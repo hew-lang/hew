@@ -390,6 +390,16 @@ fn collection_dispatch_registry_impl() -> ImplRegistry {
                 },
             ),
             (
+                "insert_vacant".to_string(),
+                MethodTarget {
+                    symbol_name: "hew_hashmap_insert_layout".to_string(),
+                    family: MethodTargetFamily::HashMap(HashMapMethod::InsertVacant),
+                    abi: RuntimeAbi::ByRefMut,
+                    call_hint: CallAbiHint::RuntimeShim,
+                    consumes_receiver: false,
+                },
+            ),
+            (
                 "get".to_string(),
                 MethodTarget {
                     symbol_name: "hew_hashmap_get_layout".to_string(),

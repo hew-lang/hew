@@ -8,18 +8,18 @@ kind = "check"
 
 [[case.expected.diagnostics]]
 severity = "error"
-code = "AmbiguousTraitMethod"
+code = "E_AMBIGUOUS_METHOD"
 line = 39
 column = 16
 
 [[case.expected.diagnostics]]
 severity = "error"
-code = "AmbiguousTraitMethod"
+code = "E_AMBIGUOUS_METHOD"
 line = 40
 column = 16
 
 [[case.expected.diagnostics]]
 severity = "error"
-code = "UndefinedVariable"
+code = "E_UNDEFINED_VARIABLE"
 line = 41
 column = 27

@@ -7,6 +7,6 @@ timeout_seconds = 30
 kind = "reject"
 
 [[case.expected.diagnostics]]
-code = "InvalidOperation"
+code = "E_NOT_ITERABLE"
 line = 15
 column = 14

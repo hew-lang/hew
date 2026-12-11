@@ -1,11 +1,11 @@
 //! Pooled stacks for running Hew code off the worker thread's own stack.
 //!
 //! [`run_turn`] switches the calling thread onto a stack taken from a
-//! per-thread pool and runs a scheduler turn there. A poll inside the turn
-//! may [`park`] it: the thread switches back to the scheduler with every
-//! frame of the turn kept on its stack, and the scheduler later resumes the
-//! [`ParkedTurn`] on the same thread. [`on_pooled_stack`] runs a closure the
-//! same way but cannot park, and returns the closure's result.
+//! per-thread pool and runs a scheduler turn there. A poll or a wait inside
+//! the turn may [`park`] it: the thread switches back to the scheduler with
+//! every frame of the turn kept on its stack, and the scheduler later resumes
+//! the [`ParkedTurn`] on the same thread. [`run_waiting_turn`] runs a turn
+//! that has its thread to itself: it parks only to wait, never to yield.
 //!
 //! The thread's stack-overflow bookkeeping follows each switch: the shared
 //! stack-limit slot that generated entry checks read, the runtime's soft and
@@ -19,13 +19,13 @@
 //! a switch routine run the closure on the current stack, and their turns
 //! never park.
 
-#[cfg(all(unix, not(miri), any(target_arch = "x86_64", target_arch = "aarch64")))]
+#[cfg(hew_stack_switch)]
 mod imp;
 
-#[cfg(all(unix, not(miri), any(target_arch = "x86_64", target_arch = "aarch64")))]
-pub(crate) use imp::{can_park, on_pooled_stack, park, run_turn, ParkedTurn, Turn};
+#[cfg(hew_stack_switch)]
+pub(crate) use imp::{can_park, can_yield, park, run_turn, run_waiting_turn, ParkedTurn, Turn};
 
-#[cfg(not(all(unix, not(miri), any(target_arch = "x86_64", target_arch = "aarch64"))))]
+#[cfg(not(hew_stack_switch))]
 mod imp {
     /// A parked turn; none exists where turns cannot park.
     pub(crate) enum ParkedTurn<'a> {
@@ -57,12 +57,17 @@ mod imp {
         Turn::Finished
     }
 
-    /// Run `body` on the current stack.
-    pub(crate) fn on_pooled_stack<R>(body: impl FnOnce() -> R) -> R {
-        body()
+    /// Run a turn on the current stack.
+    pub(crate) fn run_waiting_turn<'a, F: FnOnce() + 'a>(body: F) -> Turn<'a> {
+        body();
+        Turn::Finished
     }
 
     pub(crate) fn can_park() -> bool {
+        false
+    }
+
+    pub(crate) fn can_yield() -> bool {
         false
     }
 
@@ -71,5 +76,5 @@ mod imp {
     }
 }
 
-#[cfg(not(all(unix, not(miri), any(target_arch = "x86_64", target_arch = "aarch64"))))]
-pub(crate) use imp::{can_park, on_pooled_stack, park, run_turn, ParkedTurn, Turn};
+#[cfg(not(hew_stack_switch))]
+pub(crate) use imp::{can_park, can_yield, park, run_turn, run_waiting_turn, ParkedTurn, Turn};

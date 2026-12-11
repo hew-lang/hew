@@ -136,6 +136,9 @@ impl Txn {
     fn commit(consume self) -> i64 {
         0
     }
+
+    #[on(abandon)]
+    fn void(consume self) {}
 }
 
 fn mk() -> Txn {
@@ -594,7 +597,7 @@ fn main() {
     let refused: Vec<_> = errors
         .iter()
         .filter(|error| {
-            error.kind == TypeErrorKind::InvalidOperation
+            error.kind == TypeErrorKind::NotComparable
                 && error.message.contains("no selected Eq implementation")
         })
         .collect();
@@ -2431,7 +2434,7 @@ fn error_same_scope_shadowing() {
         output
             .errors
             .iter()
-            .any(|e| e.kind == TypeErrorKind::Shadowing
+            .any(|e| e.kind == TypeErrorKind::DuplicateDefinition
                 && e.message.contains("already defined in this scope")),
         "expected same-scope shadowing error, got: {:?}",
         output.errors
@@ -2467,7 +2470,7 @@ fn warn_nested_scope_shadowing() {
         !output
             .errors
             .iter()
-            .any(|e| e.kind == TypeErrorKind::Shadowing),
+            .any(|e| e.kind == TypeErrorKind::ForbiddenShadowing),
         "nested scope shadowing should not be an error"
     );
 }
@@ -2483,7 +2486,7 @@ fn no_shadowing_diagnostic_underscore_prefix() {
         !output
             .errors
             .iter()
-            .any(|e| e.kind == TypeErrorKind::Shadowing),
+            .any(|e| e.kind == TypeErrorKind::ForbiddenShadowing),
         "should not error for _ prefixed vars: {:?}",
         output.errors
     );
@@ -2508,7 +2511,7 @@ fn no_shadowing_diagnostic_for_loop_var() {
         !output
             .errors
             .iter()
-            .any(|e| e.kind == TypeErrorKind::Shadowing),
+            .any(|e| e.kind == TypeErrorKind::ForbiddenShadowing),
         "should not error for for-loop variable shadowing: {:?}",
         output.errors
     );
@@ -2544,7 +2547,9 @@ fn warn_deeply_nested_scope_shadowing() {
         "expected nested shadowing warning, got warnings: {warnings:?}, errors: {errors:?}"
     );
     assert!(
-        !errors.iter().any(|e| e.kind == TypeErrorKind::Shadowing),
+        !errors
+            .iter()
+            .any(|e| e.kind == TypeErrorKind::ForbiddenShadowing),
         "outer-scope shadowing of a local should not be an error: {errors:?}"
     );
 }
@@ -2562,9 +2567,11 @@ fn test_actor_field_shadowing_is_error() {
 ";
     let (errors, _warnings) = parse_and_check(source);
     assert!(
-        errors.iter().any(|e| e.kind == TypeErrorKind::Shadowing
-            && e.message
-                .contains("variable `count` shadows a binding in an outer scope")),
+        errors
+            .iter()
+            .any(|e| e.kind == TypeErrorKind::ForbiddenShadowing
+                && e.message
+                    .contains("variable `count` shadows a binding in an outer scope")),
         "should error on param shadowing actor field, got: {errors:?}",
     );
 }
@@ -2587,9 +2594,11 @@ fn for_binder_shadowing_actor_field_is_error() {
 ";
     let (errors, _warnings) = parse_and_check(source);
     assert!(
-        errors.iter().any(|e| e.kind == TypeErrorKind::Shadowing
-            && e.message
-                .contains("variable `count` shadows a binding in an outer scope")),
+        errors
+            .iter()
+            .any(|e| e.kind == TypeErrorKind::ForbiddenShadowing
+                && e.message
+                    .contains("variable `count` shadows a binding in an outer scope")),
         "should error on for binder shadowing actor field, got: {errors:?}",
     );
 }
@@ -2612,7 +2621,9 @@ fn for_binder_shadowing_a_local_stays_exempt() {
 ";
     let (errors, warnings) = parse_and_check(source);
     assert!(
-        !errors.iter().any(|e| e.kind == TypeErrorKind::Shadowing),
+        !errors
+            .iter()
+            .any(|e| e.kind == TypeErrorKind::ForbiddenShadowing),
         "a loop variable over a local is not a shadowing error, got: {errors:?}",
     );
     assert!(
@@ -2633,9 +2644,11 @@ fn test_actor_fn_method_field_shadowing_is_error() {
 ";
     let (errors, _warnings) = parse_and_check(source);
     assert!(
-        errors.iter().any(|e| e.kind == TypeErrorKind::Shadowing
-            && e.message
-                .contains("variable `count` shadows a binding in an outer scope")),
+        errors
+            .iter()
+            .any(|e| e.kind == TypeErrorKind::ForbiddenShadowing
+                && e.message
+                    .contains("variable `count` shadows a binding in an outer scope")),
         "should error on fn param shadowing actor field, got: {errors:?}",
     );
 }
@@ -2653,7 +2666,9 @@ fn warn_nested_scope_shadowing_of_free_fn_param() {
     let source = "fn f(x: i64) -> i64 { if true { let x = 2; return x; } return x; }";
     let (errors, warnings) = parse_and_check(source);
     assert!(
-        !errors.iter().any(|e| e.kind == TypeErrorKind::Shadowing),
+        !errors
+            .iter()
+            .any(|e| e.kind == TypeErrorKind::ForbiddenShadowing),
         "shadowing a free-fn parameter should not be a hard error, got errors: {errors:?}",
     );
     assert!(
@@ -2681,7 +2696,9 @@ fn warn_nested_scope_shadowing_of_receive_fn_param() {
     "#;
     let (errors, warnings) = parse_and_check(source);
     assert!(
-        !errors.iter().any(|e| e.kind == TypeErrorKind::Shadowing),
+        !errors
+            .iter()
+            .any(|e| e.kind == TypeErrorKind::ForbiddenShadowing),
         "shadowing a receive-fn parameter should not be a hard error, got errors: {errors:?}",
     );
     assert!(
@@ -2754,7 +2771,7 @@ fn duplicate_lambda_param_is_a_shadowing_error() {
 
     assert!(warnings.is_empty(), "unexpected warnings: {warnings:?}");
     assert_eq!(errors.len(), 1, "unexpected errors: {errors:?}");
-    assert_eq!(errors[0].kind.as_kind_str(), "Shadowing");
+    assert_eq!(errors[0].kind.as_kind_str(), "E_DUPLICATE_DEFINITION");
     assert_eq!(errors[0].severity, Severity::Error);
 }
 
@@ -4651,4 +4668,69 @@ fn main() {
     assert_eq!(spans(TypeErrorKind::UnusedVariable), vec![dead..dead + 4]);
     let inner = source.find("let label = 1").expect("inner label") + 4;
     assert_eq!(spans(TypeErrorKind::Shadowing), vec![inner..inner + 5]);
+}
+
+// ---- monitor_dropped ----
+
+fn monitor_dropped_lines(source: &str) -> Vec<String> {
+    let (errors, warnings) = parse_and_check_with_stdlib(source);
+    assert!(errors.is_empty(), "fixture should type-check: {errors:?}");
+    warnings
+        .iter()
+        .filter(|w| w.kind == TypeErrorKind::Lint(LintId::MonitorDropped))
+        .map(|w| source[w.span.clone()].to_string())
+        .collect()
+}
+
+const MONITOR_PRELUDE: &str = "import std.link_monitor.{ MonitorRef };
+actor Worker { receive fn ping() {} }
+";
+
+#[test]
+fn monitor_dropped_flags_a_ref_discarded_where_it_is_made() {
+    let source = format!(
+        "{MONITOR_PRELUDE}
+fn watch(w: Worker) -> bool {{
+    let _ = monitor(w);
+    if monitor(w).is_err() {{
+        return false;
+    }}
+    monitor(w).is_ok()
+}}
+"
+    );
+    assert_eq!(
+        monitor_dropped_lines(&source),
+        ["monitor(w)", "monitor(w).is_err()", "monitor(w).is_ok()"]
+    );
+}
+
+#[test]
+fn monitor_dropped_keeps_quiet_when_the_ref_is_kept_or_closed() {
+    let source = format!(
+        "{MONITOR_PRELUDE}
+actor Watcher {{
+    var watching: Vec<MonitorRef> = [];
+    receive fn watch(w: Worker) {{
+        match monitor(w) {{
+            .Ok(m) => watching.push(m),
+            .Err(_) => {{}}
+        }}
+    }}
+}}
+
+fn probe(w: Worker) {{
+    let kept = monitor(w);
+    if kept.is_ok() {{
+        println(\"kept\");
+    }}
+    let _named = monitor(w);
+    match monitor(w) {{
+        .Ok(m) => m.close(),
+        .Err(_) => {{}}
+    }}
+}}
+"
+    );
+    assert_eq!(monitor_dropped_lines(&source), Vec::<String>::new());
 }

@@ -7,16 +7,16 @@ timeout_seconds = 30
 kind = "check"
 
 [[case.expected.diagnostics]]
-code = "BoundsNotSatisfied"
+code = "E_TRAIT_BOUND"
 line = 15
 column = 5
 
 [[case.expected.diagnostics]]
-code = "BoundsNotSatisfied"
+code = "E_TRAIT_BOUND"
 line = 19
 column = 5
 
 [[case.expected.diagnostics]]
-code = "BoundsNotSatisfied"
+code = "E_TRAIT_BOUND"
 line = 24
 column = 5

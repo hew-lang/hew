@@ -1,0 +1,11 @@
+[[case]]
+id = "actor-error-outcome"
+intent = "ActorError.outcome() reports Ran for a declared error and a trap, NotRun for a call to a restarting role, and Unknown for a call to an actor that ended."
+source = "cases/actor-error-outcome.hew"
+suites = ["acceptance"]
+timeout_seconds = 30
+engines = ["threads", "vm"]
+
+[case.expected]
+stdout = "declared error: ran\ntrap: ran\nended actor: unknown\nrestarting role: not run\n"
+exit = 1

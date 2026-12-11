@@ -1,0 +1,52 @@
+// A closure that captures a linear value keeps that obligation in its own
+// type. Writing it where a plain function type is expected would let a drop
+// release the value without a consuming call, so each form is refused.
+
+#[linear]
+type Txn {
+    id: i64;
+}
+
+impl Txn {
+    fn commit(consume self) {
+        println(f"commit {self.id}");
+    }
+
+    #[on(abandon)]
+    fn rollback(consume self) {
+        println(f"rollback {self.id}");
+    }
+}
+
+fn run(f: fn()) {
+    f();
+}
+
+fn binding() {
+    let t = Txn { id: 1 };
+    let f: fn() = move || t.commit();
+    f();
+}
+
+fn argument() {
+    let t = Txn { id: 2 };
+    run(move || t.commit());
+}
+
+fn returned() -> fn() {
+    let t = Txn { id: 3 };
+    move || t.commit()
+}
+
+fn element() {
+    let t = Txn { id: 4 };
+    let fs: Vec<fn()> = [move || t.commit()];
+    fs[0]();
+}
+
+fn main() {
+    binding();
+    argument();
+    returned()();
+    element();
+}

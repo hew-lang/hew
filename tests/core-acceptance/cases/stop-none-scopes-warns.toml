@@ -7,7 +7,7 @@ timeout_seconds = 30
 kind = "check"
 
 [[case.expected.diagnostics]]
-code = "SupervisorStopNoneNamesNoValue"
+code = "E_SUPERVISOR_STOP_NONE"
 severity = "warning"
 file = "stop-none-scopes/clock.hew"
 line = 18

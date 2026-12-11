@@ -1,0 +1,32 @@
+#[linear]
+type Txn {
+    id: i64;
+}
+
+impl Txn {
+    fn commit(consume self) {
+        println(f"commit {self.id}");
+    }
+
+    #[on(abandon)]
+    fn rollback(consume self) {
+        println(f"rollback {self.id}");
+    }
+}
+
+import std.arena;
+fn main() {
+    var a: arena.Arena<Txn> = arena.new();
+    let k = a.insert(Txn { id: 1 });
+    match a.remove(k) {
+        .Some(t) => t.commit(),
+        .None => println("gone"),
+    }
+    let k2 = a.insert(Txn { id: 2 });
+    match a.remove(k2) {
+        .Some(t) => t.commit(),
+        .None => println("gone"),
+    }
+    abandon(a);
+    println("end");
+}

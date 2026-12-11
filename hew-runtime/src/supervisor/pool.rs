@@ -888,6 +888,7 @@ mod tests {
                 ),
                 crash_code: 212,
                 fault_record: actor_record.as_raw(),
+                declared: false,
             };
             supervisor_sys_dispatch_impl(
                 ptr::null_mut(),
@@ -942,6 +943,7 @@ mod tests {
                     ),
                     crash_code: 212,
                     fault_record: actor_record.as_raw(),
+                    declared: false,
                 })
             ));
             assert!(admit_child_event(
@@ -997,6 +999,7 @@ mod tests {
                     ),
                     crash_code: 0,
                     fault_record: FaultRecord::NONE.as_raw(),
+                    declared: false,
                 })
             ));
             publish_supervisor_cancellation(sup);
@@ -1760,6 +1763,7 @@ mod tests {
                 end_reason: crate::internal::types::ActorEndReason::Crashed,
                 crash_code: 0,
                 fault_record: 0,
+                declared: false,
             };
             supervisor_sys_dispatch_impl(
                 ptr::null_mut(),

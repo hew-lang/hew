@@ -1,0 +1,13 @@
+[[case]]
+id = "linear-map-index-assign-refused"
+intent = "Assigning `m[k]` on a map with a linear value type is refused like `insert`."
+source = "cases/linear-map-index-assign-refused.hew"
+suites = ["acceptance"]
+timeout_seconds = 30
+kind = "check"
+
+[[case.expected.diagnostics]]
+severity = "error"
+code = "E_OWN_ELEMENT_RELEASE"
+line = 19
+column = 5

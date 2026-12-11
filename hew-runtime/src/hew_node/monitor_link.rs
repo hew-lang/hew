@@ -734,6 +734,7 @@ fn handle_inbound_original_link_req(
         },
         None,
     );
+    rt.monitors.set_peer_ref(reverse_ref, payload.ref_id);
     match rt.monitors.register_admitted_watcher(
         selected,
         payload.target,
@@ -1028,10 +1029,10 @@ pub(crate) fn handle_inbound_monitor_down(payload: &crate::envelope::MonitorDown
 /// Handle an inbound `CTRL_LINK_DOWN`: a node owning an actor we LINK
 /// reports it reached a terminal state. Fire the cross-node link cascade —
 /// synthesize a `HewSysMsg::Exit` into the LOCAL linked actor's MAILBOX and crash it
-/// (for `CrashLinked`), keyed by the local actor id stored in our link entry.
+/// when the peer crashed, keyed by the local actor id stored in our link entry.
 ///
-/// A monitor DOWN queues a typed mailbox notification; a `CrashLinked` link DOWN
-/// queues EXIT and crashes the linked actor. The EXIT is fired exactly once and
+/// A monitor DOWN queues a typed mailbox notification; a link DOWN carrying a
+/// crash queues EXIT and crashes the linked actor. The EXIT is fired exactly once and
 /// ONLY for a link entry THIS node registered AND ONLY when
 /// `authenticated_peer` (the handshake-verified sender of the frame, resolved by
 /// the connection layer) matches that entry's own linked-to node — so neither a
@@ -1074,7 +1075,7 @@ pub(crate) fn fan_out_monitor_lost_for_member_owner(
     session_incarnation: Option<u32>,
     publication: Option<u64>,
 ) {
-    let (Some(session_incarnation), Some(publication)) = (session_incarnation, publication) else {
+    let Some(session_incarnation) = session_incarnation else {
         return;
     };
     let dead_node = with_current_node_read(|guard| {
@@ -1088,7 +1089,12 @@ pub(crate) fn fan_out_monitor_lost_for_member_owner(
     let Some(dead_node) = dead_node else {
         return;
     };
-    fan_out_monitor_lost_for_publication(dead_node, session_incarnation, publication);
+    // Observations held since the connection dropped belong to the same
+    // session and end with it.
+    settle_held_observations(dead_node, session_incarnation);
+    if let Some(publication) = publication {
+        fan_out_monitor_lost_for_publication(dead_node, session_incarnation, publication);
+    }
 }
 
 /// Settle observations and watcher registrations owned by one exact route
@@ -1124,6 +1130,269 @@ pub(crate) fn fan_out_monitor_lost_for_publication(
     let _ =
         rt.monitors
             .prune_remote_watchers_for_owner(dead_node, session_incarnation, publication);
+}
+
+/// A dropped connection is only a suspicion: the peer may come back at the
+/// same session (HEW-DIST-SPEC §9). Hold the observations this publication
+/// owns instead of ending them, and drop the peer's registrations here, which
+/// it registers again when it comes back.
+pub(crate) fn hold_observations_for_publication(
+    node: crate::node_identity::NodeId,
+    session_incarnation: u32,
+    publication: u64,
+) {
+    let Some(rt) = crate::runtime::rt_current_opt() else {
+        return;
+    };
+    rt.monitors
+        .hold_owner(node, session_incarnation, publication);
+    let _ = rt
+        .monitors
+        .prune_remote_watchers_for_owner(node, session_incarnation, publication);
+}
+
+/// The peer session was declared gone: end every observation held for it.
+pub(crate) fn settle_held_observations(node: crate::node_identity::NodeId, session: u32) {
+    let Some(rt) = crate::runtime::rt_current_opt() else {
+        return;
+    };
+    for publication in rt.monitors.take_held_owner(node, session) {
+        fan_out_monitor_lost_for_publication(node, session, publication);
+    }
+}
+
+/// The peer came back at `session`: any earlier session of it has ended.
+pub(crate) fn settle_held_observations_of_earlier_sessions(
+    node: crate::node_identity::NodeId,
+    session: u32,
+) {
+    let Some(rt) = crate::runtime::rt_current_opt() else {
+        return;
+    };
+    for (earlier, publication) in rt.monitors.take_held_other_sessions(node, session) {
+        fan_out_monitor_lost_for_publication(node, earlier, publication);
+    }
+}
+
+/// The peer session came back on a new publication: move every held
+/// observation to it and register each with the peer again. A target that
+/// ended in the meantime answers with its ordinary terminal notice.
+pub(crate) fn resume_held_observations(
+    manager: &HewConnMgr,
+    node: crate::node_identity::NodeId,
+    session: u32,
+    conn_id: c_int,
+    publication: u64,
+) {
+    let Some(rt) = crate::runtime::rt_current_opt() else {
+        return;
+    };
+    settle_held_observations_of_earlier_sessions(node, session);
+    let conn_mgr = std::ptr::from_ref(manager).cast_mut();
+    for observation in rt.monitors.resume_held_owner(node, session, publication) {
+        resume_observation(conn_mgr, conn_id, publication, observation);
+    }
+}
+
+fn resume_observation(
+    conn_mgr: *mut HewConnMgr,
+    conn_id: c_int,
+    publication: u64,
+    observation: crate::monitor::ResumedObservation,
+) {
+    use crate::util::MutexExt;
+    let job = Arc::new(ResumedSetup {
+        ready: crate::wake::scheduled::ReadyState::queued(),
+        state: std::sync::Mutex::new(None),
+    });
+    let descriptor = job.descriptor();
+    // SAFETY: job retains the descriptor allocation throughout registration.
+    let waker = unsafe { crate::wake::OwnedWaker::retain(&descriptor) };
+    let authority = observation.authority;
+    let (ctrl_kind, kind) = if observation.link_policy.is_some() {
+        (crate::envelope::CTRL_LINK_REQ, RemoteSetupKind::Link)
+    } else {
+        (crate::envelope::CTRL_MONITOR_REQ, RemoteSetupKind::Monitor)
+    };
+    let Ok(prepared) = prepare_acknowledged_setup_with_waker(
+        conn_mgr,
+        conn_id,
+        publication,
+        ctrl_kind,
+        kind,
+        Some(waker),
+        |setup_id| match observation.link_policy {
+            // The peer's end of the link already exists: register only this
+            // end's watcher, authorized by the peer's own observation.
+            Some(policy_tag) => {
+                crate::envelope::encode_link_req_payload(&crate::envelope::LinkReqPayload {
+                    grant_id: authority.grant,
+                    reciprocal_ref: observation.peer_ref,
+                    linker: authority.watcher,
+                    ref_id: observation.ref_id,
+                    target: observation.target,
+                    policy_tag,
+                    reciprocate: 0,
+                    setup_id,
+                })
+            }
+            None => crate::envelope::encode_monitor_req_payload(&MonitorReqPayload {
+                grant_id: authority.grant,
+                watcher: authority.watcher,
+                ref_id: observation.ref_id,
+                target: observation.target,
+                setup_id,
+            }),
+        },
+    ) else {
+        settle_resumed_observation(observation);
+        return;
+    };
+    let setup_id = prepared.setup_id;
+    let bytes = prepared.bytes.clone();
+    *job.state.lock_or_recover() = Some(ResumedSetupState {
+        prepared,
+        observation,
+    });
+    // SAFETY: the publishing caller pins this manager.
+    let claim = connection::claim_send(unsafe { &*conn_mgr }, conn_id, Some(publication));
+    let table = Arc::clone(&crate::runtime::rt_current().node.reply_table);
+    let completion = Arc::clone(&table);
+    let submitted = claim.ok_or(AskError::SendFailed).and_then(|claim| {
+        claim.submit(
+            move || {
+                table
+                    .pending
+                    .lock_or_recover()
+                    .contains_key(&setup_id)
+                    .then_some(bytes)
+            },
+            move |result| {
+                if result.is_err() {
+                    completion.fail(setup_id, AskError::ConnectionDropped);
+                }
+            },
+        )
+    });
+    if let Err(reason) = submitted {
+        reply_table().fail(setup_id, reason);
+    }
+    crate::wake::scheduled::enqueue(job);
+}
+
+/// A resumed observation whose peer cannot take it again: the target is gone
+/// or the peer refused, so it ends as unreachable.
+fn settle_resumed_observation(observation: crate::monitor::ResumedObservation) {
+    let rt = crate::runtime::rt_current();
+    match observation.link_policy {
+        Some(policy_tag) => {
+            let _ = link_unreachable(
+                &rt,
+                Some(observation.ref_id),
+                observation.local_actor_id,
+                observation.target,
+                policy_tag,
+            );
+        }
+        None => {
+            if let Some(down) = rt
+                .monitors
+                .deliver_monitor_to_ref(observation.ref_id, observation.target)
+            {
+                rt.monitors.enqueue_lost(down);
+            }
+        }
+    }
+}
+
+struct ResumedSetup {
+    ready: crate::wake::scheduled::ReadyState,
+    state: std::sync::Mutex<Option<ResumedSetupState>>,
+}
+
+struct ResumedSetupState {
+    prepared: PreparedRemoteSetup,
+    observation: crate::monitor::ResumedObservation,
+}
+
+impl Drop for ResumedSetupState {
+    fn drop(&mut self) {
+        reply_table().remove(self.prepared.setup_id);
+    }
+}
+
+impl ResumedSetup {
+    fn descriptor(self: &Arc<Self>) -> crate::wake::HewWaker {
+        unsafe extern "C" fn retain(context: *mut std::ffi::c_void) {
+            // SAFETY: an existing Arc keeps this allocation live during retain.
+            unsafe { Arc::increment_strong_count(context.cast::<ResumedSetup>()) };
+        }
+        unsafe extern "C" fn release(context: *mut std::ffi::c_void) {
+            // SAFETY: this callback receives one retained Arc reference.
+            drop(unsafe { Arc::from_raw(context.cast::<ResumedSetup>()) });
+        }
+        unsafe extern "C" fn wake(context: *mut std::ffi::c_void) {
+            // SAFETY: this descriptor owns a live reference for the whole call.
+            let job = unsafe { &*context.cast::<ResumedSetup>() };
+            if job.ready.notify() {
+                // SAFETY: the descriptor remains live while retaining queued work.
+                unsafe { Arc::increment_strong_count(context.cast::<ResumedSetup>()) };
+                // SAFETY: the increment above transfers one Arc to the queue.
+                crate::wake::scheduled::enqueue(unsafe {
+                    Arc::from_raw(context.cast::<ResumedSetup>())
+                });
+            }
+        }
+        crate::wake::HewWaker {
+            context: Arc::as_ptr(self).cast_mut().cast(),
+            wake,
+            retain,
+            release,
+        }
+    }
+}
+
+impl crate::wake::scheduled::ReadyWork for ResumedSetup {
+    fn poll(self: Arc<Self>) {
+        use crate::util::MutexExt;
+        self.ready.begin();
+        let completed = {
+            let mut state = self.state.lock_or_recover();
+            match state.as_mut() {
+                None => None,
+                Some(operation) => {
+                    let outcome = operation.prepared.pending.outcome.lock_or_recover().take();
+                    outcome.map(|outcome| {
+                        let operation = state.take().expect("completed resume state");
+                        (operation, outcome)
+                    })
+                }
+            }
+        };
+        let done = completed.is_some();
+        if let Some((operation, outcome)) = completed {
+            // A failed exchange means this publication dropped as well; its
+            // retirement holds the observation again.
+            if outcome.status == ReplyStatus::Success {
+                let status = crate::envelope::decode_setup_result_payload(&outcome.data)
+                    .ok()
+                    .filter(|result| {
+                        result.setup_id == operation.prepared.setup_id
+                            && result.ref_id == operation.observation.ref_id
+                            && result.target == operation.observation.target
+                    })
+                    .map_or(crate::envelope::SETUP_STATUS_TARGET_GONE, |result| {
+                        result.status
+                    });
+                if status != crate::envelope::SETUP_STATUS_ACCEPTED {
+                    settle_resumed_observation(operation.observation);
+                }
+            }
+        }
+        if self.ready.finish(done) {
+            crate::wake::scheduled::enqueue(self);
+        }
+    }
 }
 
 /// Node-side reaction to a SWIM-DEAD verdict: settle pending asks and monitors

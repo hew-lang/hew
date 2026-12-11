@@ -1,12 +1,12 @@
 [[case]]
 id = "move_into_record_owned_record"
-intent = "The fixture is refused, and the refusal names InvalidOperation."
+intent = "The fixture is refused, and the refusal names E_MAIN_SIGNATURE."
 source = "../vertical-slice/reject/move_into_record_owned_record.hew"
 suites = ["acceptance"]
 timeout_seconds = 30
 kind = "reject"
 
 [[case.expected.diagnostics]]
-code = "InvalidOperation"
+code = "E_MAIN_SIGNATURE"
 line = 4
 column = 1

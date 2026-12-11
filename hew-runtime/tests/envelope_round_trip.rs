@@ -5,6 +5,7 @@
 
 use ciborium::value::{Integer, Value};
 use hew_runtime::cluster::{GOSSIP_REGISTRY_ADD, GOSSIP_REGISTRY_REMOVE};
+use hew_runtime::envelope::WaitProbe;
 use hew_runtime::envelope::{
     decode_control_frame, decode_envelope_frame, decode_link_down_payload, decode_link_req_payload,
     decode_monitor_down_payload, decode_monitor_req_payload, decode_registry_gossip_payload,
@@ -20,7 +21,8 @@ use hew_runtime::envelope::{
     FRAME_TYPE_CONTROL, FRAME_TYPE_ENVELOPE, MAX_LINK_PAYLOAD_BYTES, MAX_MONITOR_PAYLOAD_BYTES,
     MAX_REGISTRY_GOSSIP_NAME_BYTES, MAX_REGISTRY_GOSSIP_PAYLOAD_BYTES, MAX_SWIM_GOSSIP_ENTRIES,
     MAX_SWIM_PAYLOAD_BYTES, MAX_TERMINAL_FAULT_MESSAGE_BYTES, MAX_TERMINAL_PAYLOAD_BYTES,
-    REGISTRY_GOSSIP_OP_ADD, REGISTRY_GOSSIP_OP_REMOVE, SETUP_STATUS_TARGET_GONE, WIRE_VERSION,
+    REGISTRY_GOSSIP_OP_ADD, REGISTRY_GOSSIP_OP_REMOVE, SETUP_STATUS_TARGET_GONE,
+    WAIT_PROBE_MAX_HOPS, WAIT_PROBE_VERSION, WIRE_VERSION,
 };
 use hew_runtime::node_identity::{Location, NodeId};
 
@@ -269,6 +271,15 @@ fn cddl_envelope_shape(frame: &EnvelopeFrame) {
         EnvelopeMessage::Rejected => assert_integer_value(find_field(entries, 5), 1),
         EnvelopeMessage::NotAdmitted => assert_integer_value(find_field(entries, 5), 3),
         EnvelopeMessage::Withdraw => assert_integer_value(find_field(entries, 5), 2),
+        EnvelopeMessage::WaitProbe(probe) => {
+            let Value::Array(fields) = find_field(entries, 5) else {
+                panic!("wait probe array");
+            };
+            assert_eq!(fields.len(), 3);
+            assert_integer_value(&fields[0], i128::from(WAIT_PROBE_VERSION));
+            assert_integer_value(&fields[1], i128::from(probe.probe));
+            assert_integer_value(&fields[2], i128::from(probe.hops));
+        }
         EnvelopeMessage::Service {
             handler,
             grant_id,
@@ -564,8 +575,18 @@ mod properties {
         let withdraw = actor_location().prop_map(|target| {
             envelope_frame(Some(target), None, EnvelopeMessage::Withdraw, vec![])
         });
+        let probe = (actor_location(), 1..=u64::MAX, 0..=WAIT_PROBE_MAX_HOPS).prop_map(
+            |(target, probe, hops)| {
+                envelope_frame(
+                    Some(target),
+                    None,
+                    EnvelopeMessage::WaitProbe(WaitProbe { probe, hops }),
+                    vec![],
+                )
+            },
+        );
         (
-            prop_oneof![3 => request, 2 => reply, 1 => withdraw],
+            prop_oneof![3 => request, 2 => reply, 1 => withdraw, 1 => probe],
             positive_id(),
         )
             .prop_map(|(frame, request_id)| EnvelopeFrame {
@@ -1017,6 +1038,90 @@ fn request_budgets_and_withdrawals_are_bounded_and_kind_checked() {
             .find(|(key, _)| *key == int(8u64))
             .unwrap()
             .1 = budget;
+        assert!(decode_envelope_frame(&value_to_cbor(&value)).is_err());
+    }
+}
+
+#[test]
+fn wait_probe_follows_a_request_without_payload_or_budget() {
+    let probe = EnvelopeFrame {
+        version: WIRE_VERSION,
+        target: Some(location(1, 9, 1)),
+        source: None,
+        message: EnvelopeMessage::WaitProbe(WaitProbe {
+            probe: 0x5eed,
+            hops: 3,
+        }),
+        payload: Vec::new(),
+        request_id: 11,
+        budget_ns: None,
+    };
+    for hops in [0, 3, WAIT_PROBE_MAX_HOPS] {
+        let frame = EnvelopeFrame {
+            message: EnvelopeMessage::WaitProbe(WaitProbe {
+                probe: u64::MAX,
+                hops,
+            }),
+            ..probe.clone()
+        };
+        cddl_envelope_shape(&frame);
+        assert_eq!(
+            decode_envelope_frame(&encode_envelope_frame(&frame).unwrap()).unwrap(),
+            frame
+        );
+    }
+    for invalid in [
+        EnvelopeFrame {
+            message: EnvelopeMessage::WaitProbe(WaitProbe { probe: 0, hops: 0 }),
+            ..probe.clone()
+        },
+        EnvelopeFrame {
+            message: EnvelopeMessage::WaitProbe(WaitProbe {
+                probe: 1,
+                hops: WAIT_PROBE_MAX_HOPS + 1,
+            }),
+            ..probe.clone()
+        },
+        EnvelopeFrame {
+            target: None,
+            ..probe.clone()
+        },
+        EnvelopeFrame {
+            source: probe.target,
+            ..probe.clone()
+        },
+        EnvelopeFrame {
+            payload: vec![1],
+            ..probe.clone()
+        },
+        EnvelopeFrame {
+            budget_ns: Some(1),
+            ..probe.clone()
+        },
+        EnvelopeFrame {
+            request_id: 0,
+            ..probe.clone()
+        },
+    ] {
+        assert!(encode_envelope_frame(&invalid).is_err());
+        assert!(decode_envelope_frame(&to_cbor(&invalid)).is_err());
+    }
+    // A later probe version, or a probe with a field more or less, is refused.
+    let bytes = encode_envelope_frame(&probe).unwrap();
+    for body in [
+        Value::Array(vec![int(2u64), int(1u64), int(0u64)]),
+        Value::Array(vec![int(1u64), int(1u64)]),
+        Value::Array(vec![int(1u64), int(1u64), int(0u64), int(0u64)]),
+    ] {
+        let mut value = decode_value(&bytes);
+        let Value::Map(fields) = &mut value else {
+            unreachable!()
+        };
+        fields
+            .iter_mut()
+            .find(|(key, _)| *key == int(5u64))
+            .unwrap()
+            .1 = body;
         assert!(decode_envelope_frame(&value_to_cbor(&value)).is_err());
     }
 }
@@ -2053,7 +2158,7 @@ fn setup_result_payload_round_trips_with_cddl_shape() {
 
 #[test]
 fn link_req_payload_round_trips_with_cddl_shape() {
-    // CrashLinked (policy_tag == 3) link request carrying both directions'
+    // A crash-on-partition (policy_tag == 3) link request carrying both directions'
     // identity for the bidirectional reciprocation.
     let original = LinkReqPayload {
         grant_id: 17,

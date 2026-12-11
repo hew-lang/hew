@@ -1450,6 +1450,14 @@ MUTATIONS = [
         "managed_quota",
     ),
     (
+        "managed_quota_empty_request",
+        "managed_budget",
+        "owned_value_budget/budget_limit.rs",
+        "if bytes == 0 {",
+        "if bytes == u64::MAX {",
+        "managed_quota",
+    ),
+    (
         "managed_acquisition",
         "managed_budget",
         "owned_value_budget/account.rs",

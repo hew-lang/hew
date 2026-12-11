@@ -8,12 +8,12 @@ kind = "reject"
 
 [[case.expected.diagnostics]]
 severity = "error"
-code = "UseAfterMove"
+code = "E_OWN_USE_AFTER_MOVE"
 line = 6
 column = 13
 
 [[case.expected.diagnostics]]
 severity = "error"
-code = "UseAfterConsume"
+code = "E_USE_AFTER_CONSUME"
 line = 9
 column = 13

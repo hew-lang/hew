@@ -20,6 +20,6 @@ column = 20
 
 [[case.expected.diagnostics]]
 severity = "error"
-code = "InferenceFailed"
+code = "E_TYPE_ANNOTATION_NEEDED"
 line = 13
 column = 9

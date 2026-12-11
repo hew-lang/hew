@@ -1,9 +1,13 @@
 # E_TYPE_ANNOTATION_NEEDED
 
-A decoding call cannot tell which type to decode into.
+The compiler cannot work out a type from the code, and needs it written
+down.
 
-`json.decode(text)` and the other codec calls need to know the target type.
-Nothing in the call says what it is, so give it.
+Hew infers most types from how values are built and used. When nothing pins
+a type down, such as an empty collection that is never filled, a generic
+call whose type parameter appears only in its result, or a codec call like
+`json.decode(text)` that does not say what to decode into, the type has to be
+given explicitly.
 
 ## Example
 
@@ -18,6 +22,9 @@ fn main() {
 ## How to fix
 
 Name the type on the call, or annotate the binding.
+
+The same applies to other generic calls, such as `Vec.new()` for a vector
+that is never filled: write `let items: Vec<i64> = Vec.new();`.
 
 ```hew
 import std.encoding.json;

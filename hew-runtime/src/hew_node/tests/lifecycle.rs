@@ -194,13 +194,13 @@ fn quarantine_evict_absent_node_is_noop() {
     assert!(!quarantine_is_blocked(123, Some(1), 1));
 }
 
-/// Proving gate B: a `Quarantine`-policy send to a buried peer fails closed at
-/// the consult, then resolves normally once the quarantine entry is evicted.
-/// The consult is exercised through `quarantine_blocks_send` (the exact code
-/// the send/ask paths call) with a real node + cluster so the live-incarnation
-/// lookup is genuine.
+/// Proving gate B: a send to a buried peer fails closed at the consult, then
+/// resolves normally once the quarantine entry is evicted. The consult is
+/// exercised through `quarantine_blocks_send` (the exact code the send/ask
+/// paths call) with a real node + cluster so the live-incarnation lookup is
+/// genuine.
 #[test]
-fn quarantine_blocks_send_under_policy_then_clears_on_evict() {
+fn quarantine_blocks_send_then_clears_on_evict() {
     const PEER: u16 = 602;
     let _guard = crate::runtime_test_guard();
     let bind_addr = CString::new("127.0.0.1:0").expect("valid bind addr");
@@ -220,80 +220,28 @@ fn quarantine_blocks_send_under_policy_then_clears_on_evict() {
     // the quarantine at the incarnation it died at.
     seed_authenticated_dead_peer(cluster, PEER, 1, 10, 5);
     quarantine_insert(PEER, Some(1), 5);
+    assert!(
+        quarantine_blocks_send(node, PEER),
+        "a send to a buried peer must fail closed"
+    );
 
-    // Under a Quarantine policy the buried peer (live incarnation 5 <=
-    // quarantined 5) is blocked.
-    {
-        let mut ctx = crate::execution_context::HewExecutionContext {
-            partition_policy: crate::execution_context::PartitionPolicy::Quarantine.to_slot(),
-            ..crate::execution_context::HewExecutionContext::default()
-        };
-        let _ctx_guard =
-            crate::execution_context::TestExecutionContext::install(std::mem::take(&mut ctx));
-        assert!(
-            quarantine_blocks_send(node, PEER),
-            "a Quarantine-policy send to a buried peer must fail closed"
-        );
-    }
-
-    // A FailFast policy never consults the set: the same peer is NOT blocked.
-    {
-        let mut ctx = crate::execution_context::HewExecutionContext {
-            partition_policy: crate::execution_context::PartitionPolicy::FailFast.to_slot(),
-            ..crate::execution_context::HewExecutionContext::default()
-        };
-        let _ctx_guard =
-            crate::execution_context::TestExecutionContext::install(std::mem::take(&mut ctx));
-        assert!(
-            !quarantine_blocks_send(node, PEER),
-            "a FailFast-policy send must not consult the quarantine set"
-        );
-    }
-
-    // Evict (the readmission edge) clears the block under Quarantine too.
+    // Evict (the readmission edge) clears the block.
     quarantine_evict(PEER, Some(1), 6);
-    {
-        let mut ctx = crate::execution_context::HewExecutionContext {
-            partition_policy: crate::execution_context::PartitionPolicy::Quarantine.to_slot(),
-            ..crate::execution_context::HewExecutionContext::default()
-        };
-        let _ctx_guard =
-            crate::execution_context::TestExecutionContext::install(std::mem::take(&mut ctx));
-        assert!(
-            !quarantine_blocks_send(node, PEER),
-            "after eviction the peer is sendable again"
-        );
-    }
+    assert!(
+        !quarantine_blocks_send(node, PEER),
+        "after eviction the peer is sendable again"
+    );
 
     // SAFETY: stop the node before drop.
     unsafe { assert_eq!(hew_node_stop(node_handle.as_ptr()), 0) };
 }
 
-/// The `hew_set_partition_policy` C-ABI symbol — the exact export the Hew
-/// surface (`std/link_monitor.hew`: `set_partition_policy`) lowers to —
-/// flips the real send gate. This is the policy-takes-effect leg: driving
-/// the setter (rather than pre-baking the slot as the test above does)
-/// proves the FFI entry point installed on the dispatch context is what the
-/// quarantine consult reads.
+/// A peer the failure detector buried stays unsendable on a connection that is
+/// still open: a new request would otherwise wait for a reply from a peer that
+/// has stopped answering.
 #[test]
-fn set_partition_policy_symbol_drives_the_quarantine_gate() {
-    use crate::execution_context::{
-        hew_set_partition_policy, HewExecutionContext, PartitionPolicy, TestExecutionContext,
-    };
+fn buried_peer_refuses_new_requests() {
     const PEER: u16 = 612;
-
-    // Position IS the ABI: the C-ABI tag is the discriminant, and the two
-    // Hew-side declarations that mirror it (`std/link_monitor.hew`'s
-    // `PartitionPolicy` and the `MONITOR_REF_HEW` prelude enum in
-    // `hew-types` `check::registration`) must keep this exact order. A drift
-    // here would silently misroute a policy tag across the FFI boundary
-    // (`builtin-enum-variant-mirror-discipline`).
-    assert_eq!(PartitionPolicy::FailFast as i64, 0);
-    assert_eq!(PartitionPolicy::Deadline as i64, 1);
-    assert_eq!(PartitionPolicy::MonitorLost as i64, 2);
-    assert_eq!(PartitionPolicy::CrashLinked as i64, 3);
-    assert_eq!(PartitionPolicy::Quarantine as i64, 4);
-
     let _guard = crate::runtime_test_guard();
     let bind_addr = CString::new("127.0.0.1:0").expect("valid bind addr");
     // SAFETY: bind_addr is a valid C string for the duration of this test.
@@ -303,30 +251,19 @@ fn set_partition_policy_symbol_drives_the_quarantine_gate() {
     unsafe { assert_eq!(hew_node_start(node_handle.as_ptr()), 0) };
     // SAFETY: started node has a non-null cluster.
     let node = unsafe { &*node_handle.as_ptr() };
-    assert!(!node.cluster.is_null());
     // SAFETY: cluster is valid while the node is running.
     let cluster = unsafe { &*node.cluster };
-    seed_authenticated_dead_peer(cluster, PEER, 1, 10, 5);
-    quarantine_insert(PEER, Some(1), 5);
 
-    // Install a dispatch context with the DEFAULT (null) policy slot, then
-    // drive the policy purely through the C-ABI setter.
-    let _ctx_guard = TestExecutionContext::install(HewExecutionContext::default());
-
-    // Quarantine (tag 4) installed via the setter blocks the buried peer.
-    assert!(hew_set_partition_policy(4));
-    assert!(
-        quarantine_blocks_send(node, PEER),
-        "Quarantine set via hew_set_partition_policy must block the buried peer"
-    );
-
-    // Overwriting with FailFast (tag 0) via the same setter clears the block:
-    // the slot is writable repeatedly within one dispatch, not one-shot.
-    assert!(hew_set_partition_policy(0));
-    assert!(
-        !quarantine_blocks_send(node, PEER),
-        "FailFast set via hew_set_partition_policy must not consult the set"
-    );
+    for (state, buried) in [
+        (crate::cluster::MEMBER_ALIVE, false),
+        (crate::cluster::MEMBER_SUSPECT, false),
+        (crate::cluster::MEMBER_DEAD, true),
+        (crate::cluster::MEMBER_LEFT, true),
+    ] {
+        cluster.seed_member_for_test(PEER, state, 3);
+        assert_eq!(peer_buried(node, PEER), buried, "member state {state}");
+    }
+    assert!(!peer_buried(node, 4_000), "an unknown member is not buried");
 
     // SAFETY: stop the node before drop.
     unsafe { assert_eq!(hew_node_stop(node_handle.as_ptr()), 0) };

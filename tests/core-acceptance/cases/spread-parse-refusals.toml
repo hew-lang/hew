@@ -12,6 +12,6 @@ line = 10
 column = 18
 
 [[case.expected.diagnostics]]
-code = "Other"
+code = "E_SYNTAX"
 line = 14
 column = 10

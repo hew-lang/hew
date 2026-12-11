@@ -1,0 +1,32 @@
+#[linear]
+type Txn {
+    id: i64;
+}
+
+impl Txn {
+    fn commit(consume self) {
+        println(f"commit {self.id}");
+    }
+
+    #[on(abandon)]
+    fn rollback(consume self) {
+        println(f"rollback {self.id}");
+    }
+}
+
+#[linear]
+type Outer {
+    inner: Txn;
+}
+impl Outer {
+    fn ok(consume self) { let Outer { inner } = self; inner.commit(); }
+    #[on(abandon)]
+    fn give_up(consume self) {
+        println("outer abandon");
+    }
+}
+fn main() {
+    let o = Outer { inner: Txn { id: 5 } };
+    o.give_up();
+    println("normal exit");
+}

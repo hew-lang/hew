@@ -170,6 +170,32 @@ pub(super) const EXIT_NORMAL: u64 = 0;
 pub(super) const EXIT_CANCEL: u64 = 1;
 pub(super) const EXIT_UNWIND: u64 = 2;
 
+/// Where a suspension waits: in its resumable frame, or on the turn's
+/// stack with a wait state of its own.
+#[derive(Clone, Copy)]
+pub(super) enum Wait<'a, 'ctx> {
+    Frame(&'a coro::Frame<'ctx>),
+    Stack(PointerValue<'ctx>),
+}
+
+impl<'ctx> Wait<'_, 'ctx> {
+    /// The state the suspension polls its operation and cancellation with.
+    pub(super) fn state(self) -> PointerValue<'ctx> {
+        match self {
+            Self::Frame(frame) => frame.state,
+            Self::Stack(state) => state,
+        }
+    }
+
+    /// Free a stack wait's state once its operation is freed.
+    pub(super) fn end(self, emitter: &FunctionEmitter<'_, 'ctx>) -> CodegenResult<()> {
+        if let Self::Stack(state) = self {
+            emitter.free_handle("hew_stackful_wait_end", state)?;
+        }
+        Ok(())
+    }
+}
+
 /// The exits of one suspending operation converging on a single release: each
 /// exit records its fault, leaves with a code, and the release block frees the
 /// operation once before the code selects the outgoing MIR edge.
@@ -621,10 +647,9 @@ impl<'ctx> FunctionEmitter<'_, 'ctx> {
         cancel: &PhysicalEdge,
         unwind: &PhysicalEdge,
     ) -> CodegenResult<()> {
-        let frame = self
-            .frame
-            .as_ref()
-            .ok_or_else(|| CodegenError::FailClosed("sleep requires a resumable body".into()))?;
+        // A resumable body suspends its frame; an ordinary function parks
+        // the turn's stack on a wait state of its own.
+        let wait = self.begin_wait()?;
         let pointer = self.ctx.ptr_type(AddressSpace::default());
         let waker_fn = get_or_declare_external(
             self.llvm,
@@ -634,7 +659,7 @@ impl<'ctx> FunctionEmitter<'_, 'ctx> {
         let waker = call_value(
             &self.builder,
             waker_fn,
-            &[frame.state.into()],
+            &[wait.state().into()],
             "sleep.waker",
         )?;
         let start = get_or_declare_external(
@@ -654,14 +679,13 @@ impl<'ctx> FunctionEmitter<'_, 'ctx> {
         let poll_status = self.ctx.append_basic_block(self.value, "sleep.poll.status");
         let waiting = self.ctx.append_basic_block(self.value, "sleep.pending");
         let cancelled = self.ctx.append_basic_block(self.value, "sleep.cancelled");
-        let destroyed = self.ctx.append_basic_block(self.value, "sleep.destroyed");
         let completed = self.ctx.append_basic_block(self.value, "sleep.completed");
         let failed = self.ctx.append_basic_block(self.value, "sleep.failed");
         self.builder
             .build_unconditional_branch(poll)
             .llvm_ctx("poll sleep")?;
         self.builder.position_at_end(poll);
-        let cancellation = self.state_value("hew_coro_state_is_cancelled", frame.state)?;
+        let cancellation = self.state_value("hew_coro_state_is_cancelled", wait.state())?;
         let cancellation = self
             .builder
             .build_int_compare(
@@ -687,17 +711,25 @@ impl<'ctx> FunctionEmitter<'_, 'ctx> {
             )
             .llvm_ctx("select sleep outcome")?;
         self.builder.position_at_end(waiting);
-        frame.suspend(
-            self.ctx,
-            &self.builder,
-            TurnWait::Sleep(operation),
-            poll,
-            destroyed,
-        )?;
-        self.builder.position_at_end(destroyed);
-        self.builder
-            .build_unconditional_branch(cancelled)
-            .llvm_ctx("run sleep cancellation cleanup")?;
+        match wait {
+            Wait::Frame(frame) => {
+                let destroyed = self.ctx.append_basic_block(self.value, "sleep.destroyed");
+                frame.suspend(
+                    self.ctx,
+                    &self.builder,
+                    TurnWait::Sleep(operation),
+                    poll,
+                    destroyed,
+                )?;
+                self.builder.position_at_end(destroyed);
+                self.builder
+                    .build_unconditional_branch(cancelled)
+                    .llvm_ctx("run sleep cancellation cleanup")?;
+            }
+            Wait::Stack(state) => {
+                self.stack_wait(state, TurnWait::Sleep(operation), poll)?;
+            }
+        }
         let mut join = self.exit_join("sleep.release");
         self.builder.position_at_end(completed);
         self.leave(&mut join, EXIT_NORMAL)?;
@@ -713,13 +745,187 @@ impl<'ctx> FunctionEmitter<'_, 'ctx> {
             "sleep.unwind",
         )?;
         self.builder.position_at_end(normal_block);
+        wait.end(self)?;
         self.emit_edge(normal)?;
         self.builder.position_at_end(cancel_block);
-        self.initialize_cancellation_fault()?;
+        match wait {
+            Wait::Frame(_) => self.initialize_cancellation_fault()?,
+            Wait::Stack(state) => {
+                let code = self.state_value("hew_coro_state_cancel_code", state)?;
+                wait.end(self)?;
+                self.initialize_active_fault_value(code)?;
+            }
+        }
         self.emit_edge(cancel)?;
         self.builder.position_at_end(unwind_block);
+        wait.end(self)?;
         self.initialize_active_fault(HEW_TRAP_USER_PANIC)?;
         self.emit_edge(unwind)?;
+        self.stack_wait.set(None);
+        Ok(())
+    }
+
+    /// Where the operation about to be emitted waits: in the resumable
+    /// body's frame, or on the turn's stack with a new wait state, which
+    /// operations emitted until [`Wait::end`] poll with.
+    pub(super) fn begin_wait(&self) -> CodegenResult<Wait<'_, 'ctx>> {
+        Ok(match &self.frame {
+            Some(frame) => Wait::Frame(frame),
+            None => {
+                let state = self.begin_stack_wait()?;
+                self.stack_wait.set(Some(state));
+                Wait::Stack(state)
+            }
+        })
+    }
+
+    /// The invocation the operation being emitted polls and observes
+    /// cancellation with: the resumable body's own, or in an ordinary
+    /// function the state of the wait being emitted.
+    pub(super) fn waiting_state(&self) -> CodegenResult<PointerValue<'ctx>> {
+        match &self.frame {
+            Some(frame) => Ok(frame.state),
+            None => self.stack_wait.get().ok_or_else(|| {
+                CodegenError::FailClosed("operation requires an invocation state".into())
+            }),
+        }
+    }
+
+    /// Storage that lives as long as the body: in a resumable body's frame,
+    /// or in an ordinary function's entry block.
+    pub(super) fn body_storage_aligned(
+        &self,
+        ty: inkwell::types::BasicTypeEnum<'ctx>,
+        align: u32,
+        name: &str,
+    ) -> CodegenResult<PointerValue<'ctx>> {
+        match &self.frame {
+            Some(frame) => frame.storage_aligned(self.ctx, ty, align, name),
+            None => coro::entry_storage_aligned(self.ctx, self.entry_block()?, ty, align, name),
+        }
+    }
+
+    /// As [`Self::body_storage_aligned`], at the type's own alignment.
+    pub(super) fn body_storage(
+        &self,
+        ty: inkwell::types::BasicTypeEnum<'ctx>,
+        name: &str,
+    ) -> CodegenResult<PointerValue<'ctx>> {
+        match &self.frame {
+            Some(frame) => frame.storage(self.ctx, ty, name),
+            None => coro::entry_storage(self.ctx, self.entry_block()?, ty, name),
+        }
+    }
+
+    fn entry_block(&self) -> CodegenResult<BasicBlock<'ctx>> {
+        self.value
+            .get_first_basic_block()
+            .ok_or_else(|| CodegenError::FailClosed("body lacks its entry block".into()))
+    }
+
+    /// The actor call slot an ask runs its operation in. A resumable body's
+    /// asks share one in its frame; an ordinary function's share one in its
+    /// entry block, since one ask waits at a time.
+    pub(super) fn ask_call_slot(&self) -> CodegenResult<PointerValue<'ctx>> {
+        if let Some(frame) = &self.frame {
+            return frame.shared_actor_call_storage(self.ctx);
+        }
+        if let Some(slot) = self.stack_call_slot.get() {
+            return Ok(slot);
+        }
+        let words = u32::try_from(
+            hew_runtime::actor_call_native::HEW_ACTOR_CALL_SLOT_BYTES / std::mem::size_of::<u64>(),
+        )
+        .expect("actor call slot words fit u32");
+        let slot = coro::entry_storage_aligned(
+            self.ctx,
+            self.entry_block()?,
+            self.ctx.i64_type().array_type(words).into(),
+            hew_runtime::actor_call_native::HEW_ACTOR_CALL_SLOT_ALIGN,
+            "actor.call.shared",
+        )?;
+        self.stack_call_slot.set(Some(slot));
+        Ok(slot)
+    }
+
+    /// Wait for `wait`'s operation to make progress, then poll again at
+    /// `resumed`: a resumable body suspends its frame, continuing at
+    /// `destroyed` when the frame is destroyed instead; an ordinary function
+    /// parks the turn's stack, and `destroyed` stays unreachable.
+    pub(super) fn wait_here(
+        &self,
+        wait: Wait<'_, 'ctx>,
+        recorded: TurnWait<'ctx>,
+        resumed: BasicBlock<'ctx>,
+        destroyed: BasicBlock<'ctx>,
+    ) -> CodegenResult<()> {
+        match wait {
+            Wait::Frame(frame) => {
+                frame.suspend(self.ctx, &self.builder, recorded, resumed, destroyed)
+            }
+            Wait::Stack(state) => self.stack_wait(state, recorded, resumed),
+        }
+    }
+
+    /// Make the state an ordinary function polls one operation with while
+    /// its turn's stack waits on it.
+    fn begin_stack_wait(&self) -> CodegenResult<PointerValue<'ctx>> {
+        let pointer = self.ctx.ptr_type(AddressSpace::default());
+        let begin = get_or_declare_external(
+            self.llvm,
+            "hew_stackful_wait_begin",
+            pointer.fn_type(&[], false),
+        )?;
+        Ok(call_value(&self.builder, begin, &[], "wait.state")?.into_pointer_value())
+    }
+
+    /// Park the turn's stack until `state` is woken, recording what an actor
+    /// turn parked here waits on for the program-end reports, then poll
+    /// again at `resumed`.
+    pub(super) fn stack_wait(
+        &self,
+        state: PointerValue<'ctx>,
+        recorded: TurnWait<'ctx>,
+        resumed: BasicBlock<'ctx>,
+    ) -> CodegenResult<()> {
+        let pointer = self.ctx.ptr_type(AddressSpace::default());
+        match recorded {
+            TurnWait::Unchanged => {}
+            TurnWait::Sleep(sleep) => {
+                let sleeps = get_or_declare_external(
+                    self.llvm,
+                    "hew_turn_sleeps",
+                    self.ctx.void_type().fn_type(&[pointer.into()], false),
+                )?;
+                self.builder
+                    .build_call(sleeps, &[sleep.into()], "")
+                    .llvm_ctx("record the sleep a turn waits on")?;
+            }
+            TurnWait::Named(named) => {
+                let waits = get_or_declare_external(
+                    self.llvm,
+                    "hew_turn_waits",
+                    self.ctx
+                        .void_type()
+                        .fn_type(&[self.ctx.i32_type().into()], false),
+                )?;
+                let named = self.ctx.i32_type().const_int(named as u64, false);
+                self.builder
+                    .build_call(waits, &[named.into()], "")
+                    .llvm_ctx("record what a turn waits on")?;
+            }
+        }
+        let park = get_or_declare_external(
+            self.llvm,
+            "hew_stackful_wait",
+            self.ctx.void_type().fn_type(&[pointer.into()], false),
+        )?;
+        self.builder
+            .build_call(park, &[state.into()], "")
+            .llvm_ctx("park the turn until its wait is woken")?;
+        self.builder
+            .build_unconditional_branch(resumed)
+            .llvm_ctx("poll again after the wait")?;
         Ok(())
     }
 

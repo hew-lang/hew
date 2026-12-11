@@ -136,7 +136,9 @@ pub use type_facts::{
     CloneKind, SendFact, TypeFactContext, TypeFactService, TypeFacts, TypeInstanceKey,
     ValueCapability, ValueMethodPlan, ValueMethodSelection,
 };
-pub use value_class::{ClassContext, ClassError, DeclarationMarker, DeclaredType, ValueClass};
+pub use value_class::{
+    linear_erasure_message, ClassContext, ClassError, DeclarationMarker, DeclaredType, ValueClass,
+};
 pub use vec_authority::VecElementToken;
 pub use wasm_capabilities_generated::{
     wasm_capability_ids, HostOperation, WasmCapabilityId, WasmFeatureDisposition,

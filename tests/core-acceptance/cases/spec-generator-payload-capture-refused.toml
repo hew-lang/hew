@@ -8,6 +8,6 @@ timeout_seconds = 30
 
 [[case.expected.diagnostics]]
 severity = "error"
-code = "InvalidSend"
+code = "E_NOT_SEND"
 line = 15
 column = 26

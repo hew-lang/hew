@@ -6,17 +6,50 @@
 
 [BREAKING.md](BREAKING.md#unreleased) has migration steps for each change.
 
+- `stopped` returns the `DownReason` the actor or tree ended with, instead
+  of unit.
+- A dropped connection to a peer the failure detector still counts as live
+  holds its remote monitors and links instead of ending them. They register
+  again when the peer reconnects at the same session, and end with
+  `MonitorLost` only once the peer is ruled DEAD, leaves, or restarts.
 - A type written with the wrong number of type arguments is refused. It
   compiled when unused, and otherwise failed with a mismatch such as
   ``expected `Vec<i64>`, found `Vec<i64>` `` or an internal compiler error.
+- A `#[linear]` type marks one `#[on(abandon)]` method, which runs when a live
+  value is released by a fault, a cancellation or an undelivered message;
+  `abandon(value)` runs it explicitly.
+- A linear value is never released implicitly on a normal exit. Consuming
+  methods, closes and abandonment actions consume each linear field of their
+  receiver; an abandonment action cannot move `self` whole
+  (`E_ABANDON_MOVES_SELF`); assigning, inserting or clearing linear elements
+  of a `Vec`, array or `HashMap` is refused (`E_OWN_ELEMENT_RELEASE`); a
+  linear type cannot be a map key or set element; a linear value cannot
+  become a `dyn Trait` (`E_OWN_LINEAR_ERASURE`); a linear actor state
+  field is assigned only after it is taken on every path; and streams, tasks and
+  generators holding linear values are linear themselves.
+- `Vec.append` is refused for an element type with no copy, such as a
+  resource or a linear type (`E_ELEMENT_NO_COPY`), and for a type parameter
+  without a `Clone` bound; move the elements with `into_iter` and `push`.
+- `abandon(self)` inside an ordinary consuming method runs the abandonment
+  action, and trait-impl consuming methods protect their receiver on a fault
+  like inherent ones. Unbounded recursion through an abandonment action or a
+  `close` fails with `StackOverflow` instead of crashing the process.
 - The `std.net.http` server closes a client that does not send a request
   head within the request timeout (30 seconds by default), including an idle
   kept-alive connection, and serves at most 1024 clients at once.
 - The package cache is read only from its per-registry directories under
   `~/.hew/packages/.registries/`; packages cached by older releases directly
   under `~/.hew/packages/` are no longer used.
-- `set_partition_policy` returns an error in `main` and test bodies, as it
-  already did in plain functions there; call it from an actor handler.
+- A link's partition behaviour is written at the call:
+  `link(peer, on_partition: LinkPartition.Unlink)` survives the peer's node
+  being ruled unreachable, and a plain `link(peer)` crashes with
+  `PartitionDetected`. `set_partition_policy`, `PartitionPolicy`,
+  `PartitionPolicyError` and the `hew_set_partition_policy` export are
+  removed; a send or ask to a peer ruled dead always fails with `Partition`
+  until it rejoins.
+- A remote link reports what a local link reports: the peer's crash crashes
+  the linked actor whatever the partition choice, and its clean stop,
+  termination or this node's shutdown do not.
 - `hew fmt --migrate`, `--root` and `--exclude` are removed. Retired spellings
   are still refused with the current spelling in the error.
 - `toml.encode` and `toml.decode` refuse a `Vec`, `HashSet` or `Option` as the
@@ -26,10 +59,31 @@
   `E_*` code as its `code`, matching the terminal's `error[E_*]` header,
   instead of a broader kind such as `InvalidOperation`; the message no longer
   repeats the code.
+- Type-checker and parser errors that reported a plain kind, such as
+  `Mismatch`, `UndefinedVariable` or `UnexpectedToken`, now report an `E_*`
+  code in the terminal, JSON, the language server and the playground, and
+  each code has a reference page. Raw-pointer dereferences in `unsafe` exit
+  with code 3 as a compiler limitation.
+- Fifteen kinds of `InvalidOperation` error, among them operators,
+  comparisons, indexing, `for` loops, loop labels, `defer` exits, `?`, record
+  patterns, `main`'s signature and `await`, now report their own `E_*` codes,
+  each with a reference page.
 - A `main` that panics or traps stops the program: actors still working are
   cut and reported, idle ones run their stop hooks, and the run exits 1.
   Before, it kept running until every actor finished. `HEW_SHUTDOWN_WITHIN`
   gives that work time to finish.
+- A `duration` prints in its largest unit, such as `1.156299313s` or
+  `1m30s`, instead of a nanosecond count such as `1156299313ns`.
+- A top-level supervisor that fails (budget spent, or `Escalate` past it)
+  stops its tree and requests shutdown; the run exits 1. Before, the process
+  kept running with a dead tree.
+- A crash of a `temporary` child, or one an `#[on(crash)]` hook answers with
+  `GiveUp`, no longer makes the run exit 1: the supervisor ruled as declared.
+- `stop` and `terminate` on an imported actor release this node's grant:
+  later calls return `ActorError.Dead` and `stopped` returns at once. They
+  used to do nothing. The remote actor keeps running.
+- `peer.export` refuses an imported actor with `ActorError.RoutingFailed`
+  instead of `ActorError.Dead`.
 
 ### Security
 
@@ -45,6 +99,16 @@
 
 ### Added
 
+- `std.work` shares a pipeline's work with nodes that join while it runs.
+  `work.map(name, source, transform)` works like `pipeline.map` on the busy
+  node; any enrolled node that calls `work.serve(name, transform)` takes jobs
+  from it. A helper's jobs return to the queue if its node leaves or is ruled
+  dead, and each result is delivered once.
+- `HashMap.replace(key, value)` stores a value and returns the one it
+  displaces as an `Option`, for any value type; it is how a map of linear
+  values is filled.
+- `ActorError.outcome()` says whether a failed call's handler ran, as a
+  `CallOutcome`: `NotRun` (safe to repeat), `Ran`, or `Unknown`.
 - Every compiler error code has a reference page: `hew explain E_NO_MAIN` shows
   it in the terminal, and docs.hew.sh/err/E_NO_MAIN (or hew.sh/err/E_NO_MAIN)
   online. Each page explains the cause and shows a failing example and a fix,
@@ -58,6 +122,10 @@
   hash and equality compile to a tag read with no payload dispatch, and its
   variants never share a home slot in a table with at least as many slots.
   Native code and the sandbox compute the same hashes.
+- The `monitor_dropped` warning flags a `MonitorRef` dropped where it is
+  made, as in `monitor(x).is_ok()` or `let _ = monitor(x)`. Dropping the
+  reference closes the monitor, so such a watcher never gets its DOWN
+  notification.
 
 ### Changed
 
@@ -69,14 +137,72 @@
   Optimized objects and IR shrink substantially, and recursive code runs much
   faster (`fib(32)` drops from about 330 ms to about 25 ms).
   WebAssembly keeps the coroutine lowering.
+- On the same platforms, `sleep` no longer makes a function a coroutine
+  either: a sleeping turn parks its pooled stack until the timer or a
+  cancellation wakes it. Pooled stacks are carved from shared reservations
+  instead of one mapping each, so the number of turns waiting at once is
+  not bounded by the kernel's mapping limit.
+- On the same platforms, an actor ask no longer makes a function a coroutine:
+  the asking turn parks its pooled stack until the reply, a deadline or a
+  cancellation wakes it. Code that a generator, a runtime callback or a
+  runtime-run release reaches keeps coroutine waits, so a selection can still
+  abandon a step in progress there.
+- On the same platforms, native I/O (files, sockets, processes, sink
+  finishes, shutdown waits) and offloaded calls no longer make a function a
+  coroutine: the waiting turn parks its pooled stack until the operation
+  completes or a cancellation wakes it.
+- On the same platforms, a stream `recv()` or `send()` no longer makes a
+  function a coroutine when its element needs no waiting cleanup: the turn
+  parks its pooled stack until the pipe has an item or room, or a
+  cancellation wakes it.
+- On the same platforms, a task scope, `await`, or a `handle` that recovers a
+  scope's failure no longer makes a function a coroutine: an ordinary
+  function keeps the scope's state on the turn's stack, and the body's waits
+  and calls observe the scope's cancellation and deadline. A function that
+  creates a closure, such as one that forks, is still a coroutine.
+- A turn of any depth parks its pooled stack; it used to keep its worker when
+  more than 256 frames deep. Parking walks the turn's frames with a buffer
+  off the stack, so a waiting turn keeps about two pages of its stack
+  resident (100,000 actors waiting on streams use about 7 KB each beyond an
+  idle actor).
+- Cleanup after a fault, a cancellation or an expired deadline in a
+  `#[max_heap(N)]` actor has a 512-byte reserve, so `defer` blocks and `close`
+  methods run after `HeapExceeded` instead of faulting on their first
+  allocation.
 
 ### Fixed
 
+- A generic function can offer or receive a generic actor through
+  `peer.export` and `peer.receive_service`. It failed to compile with an
+  internal compiler error.
+- `for item in v.into_iter()` over a `Vec` of linear elements compiles when
+  the loop reads every element; it was refused with `E_MUST_CONSUME` on the
+  loop's hidden cursor.
+- An actor wait cycle that crosses nodes now crashes the turn that closes it
+  with `CrashKind.WaitCycle`, as a local cycle does. Before, such calls waited
+  until a deadline, or forever without one. Both nodes need this release; the
+  wait probes it sends are gated on a new handshake feature bit, so older
+  peers are unaffected.
+- A remote call or submission to a peer the failure detector has declared
+  dead returns `ActorError.Partition` at once. When the peer stopped
+  answering without closing its connection, such as a frozen process, every
+  call after the first waited forever.
+- A `Tcp` node given a QUIC mesh identity file, or a `QuicMesh` node given a
+  TCP one, says so and names the command that creates the right key, instead
+  of reporting a bad magic number or an oversized identity file.
+- `hew check` refuses `peer.export` and `peer.receive_service` for an actor
+  with a receive handler that lacks `#[wire]`, or with no handlers, and names
+  the handlers. `hew check` used to pass and `hew build` failed with an
+  internal compiler error.
 - A call or waiting send inside `scope within` that is still waiting when the
   deadline passes cancels the scope, whose `handle failure` sees `.Deadline`.
   The call's own copy of the deadline could expire first and resume the body
   with `Err(TimedOut)`, so `.expect(...)` there panicked about once in a
   thousand rounds instead of reaching the handler.
+- A debugger shows a local of an ordinary function as unavailable until its
+  first assignment, as it already did in coroutine bodies, instead of
+  whatever its stack slot held. Functions that now park their stack while
+  they sleep stay honest in a debugger.
 
 ### Documentation
 
@@ -87,6 +213,10 @@
   codes the specification named but no compiler emits are gone, and
   `make spec-tables-check` keeps the keyword tables and every cited code
   in step with the compiler.
+- The monitor examples in the guide and the distribution specification use
+  the current `DownReason` variants (`Stopped` and `Terminated`, not
+  `Exited`) and are now compiled with the documentation tests. The guide's
+  example keeps its `MonitorRef`, since dropping it closes the monitor.
 
 ## [0.12.0] - 2026-12-08
 

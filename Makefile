@@ -29,7 +29,7 @@
 # ============================================================================
 
 .PHONY: all build bootstrap install-hooks help shell-script-lint test-install-version-resolution actionlint hew hew-debug hew-native shared-host-debug observe-functional-test observe-protocol-generate observe-protocol-check mqtt-broker-e2e libhew-link-race-test runtime stdlib wasm-runtime wasm wasm-capability wasm-capability-check playground-manifest playground-manifest-check sandbox-fixtures sandbox-fixtures-check sandbox-fixtures-record sandbox-vm-deps sandbox-vm-test sandbox-parity playground-check playground-wasi-check preflight ci-local-linux release licenses licenses-check dependency-policy release-checks baselines baselines-check
-.PHONY: test test-strict ratchet-accounting ratchet-accounting-nextest test-ratchet-accounting-runner test-cabi test-compiler-pipeline test-pkg-import test-package-install test-runtime-unit test-hew-ratchet test-o2-differential o2-differential-selftest test-release-lib-link asan tsan miri lint lint-rust structural-lint structural-lint-bootstrap-install test-ast-grep-contract stdlib-errno-gate hew-fmt-check hew-fmt-fidelity test-build-harness core-acceptance
+.PHONY: test test-strict test-cabi test-compiler-pipeline test-pkg-import test-package-install test-runtime-unit test-hew-ratchet test-o2-differential o2-differential-selftest test-release-lib-link asan tsan miri lint lint-rust structural-lint structural-lint-bootstrap-install test-ast-grep-contract stdlib-errno-gate hew-fmt-check hew-fmt-fidelity test-build-harness core-acceptance
 .PHONY: test-packaged-sdk
 .PHONY: stdlib-user-build-clean
 .PHONY: clean install uninstall test-cabi-surface cabi-surface cabi-surface-check
@@ -1359,21 +1359,6 @@ test: test-artifacts ## Test: run the ratcheted Rust workspace test suite
 test-strict: test-artifacts ## Test: run the Rust workspace test suite with no known failures
 	@rm -f "$(NEXTEST_JUNIT)" "$(NEXTEST_RATCHET_JUNIT)" "$(NEXTEST_FULL_INVENTORY)" "$(NEXTEST_SELECTED_INVENTORY)"
 	$(TEST_RUN_ENV) cargo nextest run $(NEXTEST_WORKSPACE_ARGS)
-
-# Scheduled ledger authority. Each family runs independently so a red first
-# family cannot suppress reports from the later ledgers. A row whose test now
-# passes is reported, never a blocking failure (D555 amendment); this target
-# exists to run every ratcheted suite on its schedule, not to enforce strictness
-# `xtask ratchet check` does not have.
-ratchet-accounting: ## Check: expected-failure ledger accounting across every suite
-	RATCHET_ACCOUNTING_MAKE="$(MAKE)" scripts/ratchet-accounting.sh
-
-# Platform-scoped nextest ledger entries receive their own scheduled jobs.
-ratchet-accounting-nextest: ## Check: nextest expected-failure accounting
-	$(MAKE) test
-
-test-ratchet-accounting-runner: ## Test: accounting runner executes all families after failures
-	TMPDIR="$${TMPDIR:-/tmp}" scripts/tests/test_ratchet_accounting_runner.sh
 
 # Actor-box balance counterfactual: the runtime's shutdown sweep must report a
 # deliberately skipped free. The leak oracles themselves run in the workspace

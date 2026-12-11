@@ -1,0 +1,11 @@
+[[case]]
+id = "actor-owned-budget-cleanup-reserve-shared"
+intent = "A second fault in an open cleanup window shares its reserve rather than adding another: the nested close that needs more than is left fails, and the later owner still closes."
+source = "cases/actor-owned-budget-cleanup-reserve-shared.hew"
+suites = ["acceptance", "safety"]
+timeout_seconds = 30
+engines = ["threads", "vm"]
+
+[case.expected]
+stdout = "first holds\nsecond start\nclose 3\nerr Trapped: the handler faulted before replying\n"
+exit = 1

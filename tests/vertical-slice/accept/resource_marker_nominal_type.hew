@@ -24,3 +24,8 @@ fn main() {
     let ticket = LinearTicket { id: 2 };
     ticket.redeem();
 }
+
+impl LinearTicket {
+    #[on(abandon)]
+    fn discard(consume self) {}
+}

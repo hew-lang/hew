@@ -1,4 +1,4 @@
-hew-cli/tests/fixtures/newcomer_diagnostics/actor_handler_as_field.hew:7:13: error: `total` is a handler of actor `Counter`, not a field
+hew-cli/tests/fixtures/newcomer_diagnostics/actor_handler_as_field.hew:7:13: error[E_UNDEFINED_FIELD]: `total` is a handler of actor `Counter`, not a field
  7 |     let _ = c.total;
    |             ^^^^^^^
   = help: call it with parentheses, `.total(...)`; the call returns a `Result`

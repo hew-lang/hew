@@ -771,7 +771,9 @@ pub(super) fn require_droppable(
 ) -> Result<(), PhysicalError> {
     if matches!(
         mode,
-        hew_sir::CleanupMode::Trap | hew_sir::CleanupMode::TerminalReceiver
+        hew_sir::CleanupMode::Trap
+            | hew_sir::CleanupMode::TerminalReceiver
+            | hew_sir::CleanupMode::Abandon
     ) {
         return Ok(());
     }
@@ -780,10 +782,24 @@ pub(super) fn require_droppable(
             && super::semantic_type_facts(module, &storage(function, id)?.ty)?.class
                 == hew_types::ValueClass::Linear)
     };
+    // A closure environment's captures are storages of their own; a capture
+    // the body took holds nothing here.
+    let captures: Vec<StorageId> = function
+        .storage
+        .iter()
+        .filter(|slot| matches!(slot.origin, StorageOrigin::Capture { environment, .. } if environment == id))
+        .map(|slot| slot.id)
+        .collect();
     let live = if let Some(entry) = function.place_storage.get(&id) {
         let mut live = false;
         for leaf in &entry.leaves {
             live |= live_linear(leaf.storage)?;
+        }
+        live
+    } else if !captures.is_empty() {
+        let mut live = false;
+        for capture in captures {
+            live |= live_linear(capture)?;
         }
         live
     } else {

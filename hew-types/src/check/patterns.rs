@@ -102,7 +102,7 @@ fn literal_pattern_error(
         return None;
     }
     let expected = ty.user_facing().to_string();
-    let invalid = |message| TypeError::new(TypeErrorKind::InvalidOperation, span.clone(), message);
+    let invalid = |message| TypeError::new(TypeErrorKind::RangePattern, span.clone(), message);
     if let Literal::Integer { value, .. } = literal {
         if let Some((lo, hi)) = integer_type_range(ty, pointer_width) {
             if *value < 0 && ty.is_unsigned() {
@@ -476,7 +476,7 @@ impl Checker {
         context: &str,
     ) {
         if let Some(kind) = self.binding_refutable_kind(&pattern.0, ty) {
-            self.report_error_with_suggestions(TypeErrorKind::InvalidOperation, &pattern.1,
+            self.report_error_with_suggestions(TypeErrorKind::RefutableFor, &pattern.1,
                 format!("`{context}` requires an irrefutable binding; this {kind} can fail to match"),
                 vec![format!("bind the complete value, then use `if let` or `match` inside the `{context}` body to select variants or values")]);
         }
@@ -1080,7 +1080,7 @@ impl Checker {
             }
             if !seen.insert(field.name.name.as_str()) {
                 self.report_error(
-                    TypeErrorKind::InvalidOperation,
+                    TypeErrorKind::DuplicateField,
                     span,
                     format!("duplicate field `{}` in record pattern", field.name),
                 );
@@ -1133,7 +1133,7 @@ impl Checker {
                 "variant"
             };
             self.report_error(
-                TypeErrorKind::InvalidOperation,
+                TypeErrorKind::PatternMissingFields,
                 span,
                 format!(
                     "{shape} pattern `{pattern_name}` omits field(s) {}; name them, or end the pattern with `..` to ignore them",
@@ -1320,7 +1320,7 @@ impl Checker {
         let ranged = matches!(resolved, Ty::Char | Ty::Var(_) | Ty::Error) || resolved.is_integer();
         if !ranged {
             self.report_error(
-                TypeErrorKind::InvalidOperation,
+                TypeErrorKind::RangePattern,
                 span,
                 format!(
                     "a range pattern matches an integer or `char`, not `{}`",
@@ -1347,7 +1347,7 @@ impl Checker {
                 "an exclusive range's start must be below its end"
             };
             self.report_error(
-                TypeErrorKind::InvalidOperation,
+                TypeErrorKind::RangePattern,
                 span,
                 format!(
                     "range pattern `{}` matches no value; {rule}",

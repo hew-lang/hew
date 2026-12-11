@@ -108,8 +108,6 @@ impl<'a, 'ctx> FunctionEmitter<'a, 'ctx> {
                     function,
                     target: &module.module.target,
                     slots: &slots,
-                    prologue,
-                    resumable: frame.is_some(),
                 },
             );
         }
@@ -203,7 +201,7 @@ impl<'a, 'ctx> FunctionEmitter<'a, 'ctx> {
                 )?,
             };
             values.store_value(slots[storage_id.0 as usize], param_layout, loaded)?;
-            if frame.is_some() && !parameter.is_struct_value() && !parameter.is_array_value() {
+            if !parameter.is_struct_value() && !parameter.is_array_value() {
                 if let Some((emitter, function_debug, _)) = &debug {
                     emitter.bind_argument(
                         function_debug,
@@ -286,6 +284,9 @@ impl<'a, 'ctx> FunctionEmitter<'a, 'ctx> {
             value_callbacks: &module.value_callbacks,
             ramps: &module.ramps,
             frame,
+            stack_wait: std::cell::Cell::new(None),
+            stack_call_slot: std::cell::Cell::new(None),
+            stack_scopes: std::cell::RefCell::new(BTreeMap::new()),
             chunk_invocation: None,
             task_scopes,
             debug,
@@ -472,11 +473,9 @@ impl<'a, 'ctx> FunctionEmitter<'a, 'ctx> {
         // the order they run, so each block states which locals hold a value
         // on entry. A debugger then never carries one block's reading into
         // another.
-        if self.frame.is_some() {
-            let held = attribution.available.get(&block);
-            for id in attribution.locals.keys() {
-                self.debug_local(*id, held.is_some_and(|held| held.contains(id)));
-            }
+        let held = attribution.available.get(&block);
+        for id in attribution.locals.keys() {
+            self.debug_local(*id, held.is_some_and(|held| held.contains(id)));
         }
         Ok(())
     }
@@ -593,8 +592,7 @@ impl<'a, 'ctx> FunctionEmitter<'a, 'ctx> {
         }
     }
 
-    /// Tell a debugger whether `id` holds a value from here on. Only a
-    /// coroutine body describes its locals this way.
+    /// Tell a debugger whether `id` holds a value from here on.
     fn debug_local(&self, id: StorageId, holds_value: bool) {
         let (Some((emitter, function_debug, _)), Some(block)) =
             (&self.debug, self.builder.get_insert_block())

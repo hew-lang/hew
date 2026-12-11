@@ -1778,6 +1778,21 @@
       "nul": "not-applicable",
       "ownership": "unmeasured",
       "signature": {
+        "native": "fn hew_actor_wait_end( *const HewNativeActorWait, *mut u32, ) -> i32",
+        "wasm32-wasip1": "fn hew_actor_wait_end( *const HewNativeActorWait, *mut u32, ) -> i32"
+      },
+      "symbol": "hew_actor_wait_end"
+    },
+    {
+      "availability": [
+        "native",
+        "wasm32-wasip1"
+      ],
+      "classification": "non-declarable",
+      "extent": "no-in-signature-extent",
+      "nul": "not-applicable",
+      "ownership": "unmeasured",
+      "signature": {
         "native": "fn hew_actor_wait_free( *mut HewNativeActorWait)",
         "wasm32-wasip1": "fn hew_actor_wait_free( *mut HewNativeActorWait)"
       },
@@ -7294,6 +7309,19 @@
         "native": "fn hew_dist_bound_port() -> i64"
       },
       "symbol": "hew_dist_bound_port"
+    },
+    {
+      "availability": [
+        "native"
+      ],
+      "classification": "non-declarable",
+      "extent": "not-applicable",
+      "nul": "not-applicable",
+      "ownership": "unmeasured",
+      "signature": {
+        "native": "fn hew_dist_drop_peer_connection( u16) -> i64"
+      },
+      "symbol": "hew_dist_drop_peer_connection"
     },
     {
       "availability": [
@@ -18848,21 +18876,6 @@
         "native",
         "wasm32-wasip1"
       ],
-      "classification": "stable",
-      "extent": "not-applicable",
-      "nul": "not-applicable",
-      "ownership": "unmeasured",
-      "signature": {
-        "native": "fn hew_set_partition_policy( i64) -> bool",
-        "wasm32-wasip1": "fn hew_set_partition_policy( i64) -> bool"
-      },
-      "symbol": "hew_set_partition_policy"
-    },
-    {
-      "availability": [
-        "native",
-        "wasm32-wasip1"
-      ],
       "classification": "unclassified-stdlib",
       "extent": "length-or-count",
       "nul": "not-applicable",
@@ -19439,10 +19452,115 @@
       "nul": "not-applicable",
       "ownership": "unmeasured",
       "signature": {
+        "native": "fn hew_stackful_cancelled() -> i32",
+        "wasm32-wasip1": "fn hew_stackful_cancelled() -> i32"
+      },
+      "symbol": "hew_stackful_cancelled"
+    },
+    {
+      "availability": [
+        "native",
+        "wasm32-wasip1"
+      ],
+      "classification": "non-declarable",
+      "extent": "no-in-signature-extent",
+      "nul": "not-applicable",
+      "ownership": "unmeasured",
+      "signature": {
+        "native": "fn hew_stackful_close_enter() -> *mut HewCoroState",
+        "wasm32-wasip1": "fn hew_stackful_close_enter() -> *mut HewCoroState"
+      },
+      "symbol": "hew_stackful_close_enter"
+    },
+    {
+      "availability": [
+        "native",
+        "wasm32-wasip1"
+      ],
+      "classification": "non-declarable",
+      "extent": "no-in-signature-extent",
+      "nul": "not-applicable",
+      "ownership": "unmeasured",
+      "signature": {
+        "native": "fn hew_stackful_close_leave( *mut HewCoroState)",
+        "wasm32-wasip1": "fn hew_stackful_close_leave( *mut HewCoroState)"
+      },
+      "symbol": "hew_stackful_close_leave"
+    },
+    {
+      "availability": [
+        "native",
+        "wasm32-wasip1"
+      ],
+      "classification": "non-declarable",
+      "extent": "not-applicable",
+      "nul": "not-applicable",
+      "ownership": "unmeasured",
+      "signature": {
         "native": "fn hew_stackful_poll( u32) -> i32",
         "wasm32-wasip1": "fn hew_stackful_poll( u32) -> i32"
       },
       "symbol": "hew_stackful_poll"
+    },
+    {
+      "availability": [
+        "native",
+        "wasm32-wasip1"
+      ],
+      "classification": "non-declarable",
+      "extent": "no-in-signature-extent",
+      "nul": "not-applicable",
+      "ownership": "unmeasured",
+      "signature": {
+        "native": "fn hew_stackful_publish( *mut HewCoroState) -> *mut HewCoroState",
+        "wasm32-wasip1": "fn hew_stackful_publish( *mut HewCoroState) -> *mut HewCoroState"
+      },
+      "symbol": "hew_stackful_publish"
+    },
+    {
+      "availability": [
+        "native",
+        "wasm32-wasip1"
+      ],
+      "classification": "non-declarable",
+      "extent": "no-in-signature-extent",
+      "nul": "not-applicable",
+      "ownership": "unmeasured",
+      "signature": {
+        "native": "fn hew_stackful_wait( *mut HewCoroState)",
+        "wasm32-wasip1": "fn hew_stackful_wait( *mut HewCoroState)"
+      },
+      "symbol": "hew_stackful_wait"
+    },
+    {
+      "availability": [
+        "native",
+        "wasm32-wasip1"
+      ],
+      "classification": "non-declarable",
+      "extent": "no-in-signature-extent",
+      "nul": "not-applicable",
+      "ownership": "unmeasured",
+      "signature": {
+        "native": "fn hew_stackful_wait_begin() -> *mut HewCoroState",
+        "wasm32-wasip1": "fn hew_stackful_wait_begin() -> *mut HewCoroState"
+      },
+      "symbol": "hew_stackful_wait_begin"
+    },
+    {
+      "availability": [
+        "native",
+        "wasm32-wasip1"
+      ],
+      "classification": "non-declarable",
+      "extent": "no-in-signature-extent",
+      "nul": "not-applicable",
+      "ownership": "unmeasured",
+      "signature": {
+        "native": "fn hew_stackful_wait_end( *mut HewCoroState)",
+        "wasm32-wasip1": "fn hew_stackful_wait_end( *mut HewCoroState)"
+      },
+      "symbol": "hew_stackful_wait_end"
     },
     {
       "availability": [

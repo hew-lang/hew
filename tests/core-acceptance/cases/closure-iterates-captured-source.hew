@@ -1,0 +1,46 @@
+// A fork or closure that runs a `for` over a captured generator or stream
+// takes the capture; the loop consumes it once.
+import std.stream;
+
+gen fn count(n: i64) -> i64 {
+    var i = 0;
+    while i < n {
+        yield i;
+        i += 1;
+    }
+}
+
+fn main() {
+    let g = count(4);
+    let h = fork {
+        var n = 0;
+        for x in g {
+            n += x;
+        }
+        n
+    };
+    println(f"fork {await h}");
+
+    let g2 = count(5);
+    let f = move || {
+        var n = 0;
+        for x in g2 {
+            n += x;
+        }
+        n
+    };
+    println(f"closure {f()}");
+
+    let (sink, input): (Sink<i64>, Stream<i64>) = stream.pipe(4).expect("pipe");
+    sink.send(1).expect("one");
+    sink.send(2).expect("two");
+    sink.close();
+    let s = fork {
+        var n = 0;
+        for x in input {
+            n += x;
+        }
+        n
+    };
+    println(f"stream {await s}");
+}

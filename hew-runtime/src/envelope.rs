@@ -78,14 +78,14 @@ pub const CTRL_DEMONITOR: u64 = 5;
 /// into the target — so it carries both directions' identity. On the target
 /// node this records a target-side remote-linker entry (so the target's death
 /// fans a `CTRL_LINK_DOWN` back) AND a reverse watcher entry (so the linker's
-/// death crashes the target per the policy).
+/// crash crashes the target too).
 pub const CTRL_LINK_REQ: u64 = 6;
 
 /// Control-frame kind for a cross-node link DOWN notification.
 ///
 /// Sent to a linked node when its remote peer reaches a terminal state. Unlike
-/// a `CTRL_MONITOR_DOWN` (which queues typed `HewSysMsg::Down`), a `CrashLinked`
-/// `CTRL_LINK_DOWN` synthesizes a `HewSysMsg::Exit` into the local linked actor's
+/// a `CTRL_MONITOR_DOWN` (which queues typed `HewSysMsg::Down`), a crash
+/// carried by `CTRL_LINK_DOWN` synthesizes a `HewSysMsg::Exit` into the local linked actor's
 /// mailbox and crashes it (the OTP fail-together semantic).
 /// Carries the linked node's `ref_id` and the terminal reason code.
 pub const CTRL_LINK_DOWN: u64 = 7;
@@ -215,6 +215,27 @@ pub enum EnvelopeMessage {
     Rejected,
     NotAdmitted,
     Withdraw,
+    /// Follows the request `request_id` to the actor that serves it, asking
+    /// whether that actor's turn waits, through other nodes, on the turn that
+    /// sent the probe. Only sent to peers that advertise wait probes.
+    WaitProbe(WaitProbe),
+}
+
+/// Version of the [`EnvelopeMessage::WaitProbe`] body.
+pub const WAIT_PROBE_VERSION: u8 = 1;
+/// Hops after which a probe is dropped rather than forwarded.
+pub const WAIT_PROBE_MAX_HOPS: u8 = 64;
+
+/// One edge-chasing probe for a cross-node actor wait cycle.
+///
+/// CDDL: `wait-probe` rule in `schemas/envelope.cddl`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct WaitProbe {
+    /// Random identity chosen by the node whose turn started the probe.
+    pub probe: u64,
+    /// Nodes the probe has crossed before this one, at most
+    /// [`WAIT_PROBE_MAX_HOPS`].
+    pub hops: u8,
 }
 
 impl EnvelopeMessage {
@@ -236,6 +257,11 @@ impl EnvelopeMessage {
             Self::Rejected => Value::Integer(1.into()),
             Self::NotAdmitted => Value::Integer(3.into()),
             Self::Withdraw => Value::Integer(2.into()),
+            Self::WaitProbe(probe) => Value::Array(vec![
+                Value::Integer(WAIT_PROBE_VERSION.into()),
+                Value::Integer(probe.probe.into()),
+                Value::Integer(probe.hops.into()),
+            ]),
         }
     }
 
@@ -266,6 +292,26 @@ impl EnvelopeMessage {
             Value::Integer(status) if *status == Integer::from(1) => Ok(Self::Rejected),
             Value::Integer(status) if *status == Integer::from(3) => Ok(Self::NotAdmitted),
             Value::Integer(status) if *status == Integer::from(2) => Ok(Self::Withdraw),
+            Value::Array(items) => {
+                let [version, probe, hops] = items.as_slice() else {
+                    return Err(DecodeError::MalformedFrame {
+                        reason: "wait probe has three fields",
+                    });
+                };
+                if value_to_u8(version, 5)? != WAIT_PROBE_VERSION {
+                    return Err(DecodeError::MalformedFrame {
+                        reason: "unsupported wait probe version",
+                    });
+                }
+                let probe = value_to_u64(probe, 5)?;
+                let hops = value_to_u8(hops, 5)?;
+                if probe == 0 || hops > WAIT_PROBE_MAX_HOPS {
+                    return Err(DecodeError::MalformedFrame {
+                        reason: "invalid wait probe",
+                    });
+                }
+                Ok(Self::WaitProbe(WaitProbe { probe, hops }))
+            }
             _ => Err(DecodeError::MalformedFrame {
                 reason: "invalid handler declaration or reply status",
             }),
@@ -478,8 +524,9 @@ pub struct MonitorDownPayload {
 ///   verbatim in the DOWN so the linker can match the registration and find the
 ///   local actor to crash.
 /// - `target` is the exact linked actor location on the owning (receiver) node.
-/// - `policy_tag` is the `PartitionPolicy` discriminant governing the link
-///   (`CrashLinked` == 3 crashes the linked actor on the peer's death).
+/// - `policy_tag` says what a partition does to the link: 3 crashes the linked
+///   actor (the default), any other value only removes the link
+///   (`LinkPartition.Unlink`). A peer's crash crashes the linked actor either way.
 /// - `reciprocate` is 1 for the ORIGINAL request (the receiver registers the
 ///   reverse half and sends a `reciprocate = 0` reverse request back) and 0 for
 ///   that reverse request (the original linker completes its target-side
@@ -497,7 +544,7 @@ pub struct LinkReqPayload {
     pub ref_id: u64,
     /// Exact linked actor identity on the owning node.
     pub target: Location,
-    /// `PartitionPolicy` discriminant governing the link.
+    /// What a partition does to the link (see `link::LINK_PARTITION_CRASH`).
     pub policy_tag: u8,
     /// 1 = original request (receiver reciprocates); 0 = the reverse request.
     pub reciprocate: u8,
@@ -958,6 +1005,19 @@ impl EnvelopeFrame {
                 {
                     return Err(
                         "withdrawal requires an exact target and request id without a payload",
+                    );
+                }
+            }
+            EnvelopeMessage::WaitProbe(probe) => {
+                if self.target.is_none()
+                    || self.source.is_some()
+                    || self.request_id == 0
+                    || !self.payload.is_empty()
+                    || probe.probe == 0
+                    || probe.hops > WAIT_PROBE_MAX_HOPS
+                {
+                    return Err(
+                        "wait probe requires an exact target and request id without a payload",
                     );
                 }
             }

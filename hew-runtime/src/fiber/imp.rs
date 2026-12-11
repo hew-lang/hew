@@ -4,6 +4,8 @@ use std::cell::RefCell;
 use std::panic::{self, AssertUnwindSafe};
 use std::ptr;
 
+use crate::util::MutexExt;
+
 use crate::signal::stack::{self as thread_stack, StackBounds};
 use crate::stack_limit::{self, SavedLimits};
 
@@ -11,9 +13,23 @@ use crate::stack_limit::{self, SavedLimits};
 /// stack offers, so HEW-SPEC-2026 §2.2's call-depth floor holds on either.
 pub(crate) const STACK_BYTES: usize = crate::stack_limit::HEW_STACK_BYTES;
 
-/// Pooled stacks a thread keeps for reuse. A thread needs one per level of
-/// nesting; more than this are unmapped when released.
-const POOL_DEPTH: usize = 4;
+/// Pooled stacks a thread keeps for reuse without returning their memory.
+/// A thread needs one per level of nesting and one per turn it has parked;
+/// a stack released beyond these gives its memory back and is shared.
+const POOL_DEPTH: usize = 8;
+
+/// Untouched bytes below each stack's usable memory. Generated code stops
+/// [`stack_limit`]'s reserves above the usable floor, so only runtime code
+/// running past them reaches the moat, and it would have to cross all of it
+/// to reach the stack beneath. Its first page is a guard where the kernel
+/// installs one without a mapping of its own.
+const MOAT_BYTES: usize = 1024 * 1024;
+
+/// Stacks carved from one reservation. Reserving them together keeps the
+/// process's mapping count proportional to reservations, not stacks: a
+/// guard page per stack would split one mapping per stack, and the kernel's
+/// mapping limit would bound how many turns may wait at once.
+const REGION_STACKS: usize = 64;
 
 fn page_size() -> usize {
     // SAFETY: sysconf has no preconditions.
@@ -24,54 +40,28 @@ fn page_size() -> usize {
         .unwrap_or(4096)
 }
 
-/// One mapped stack: a guard page at `base`, usable memory above it.
+/// The bytes one stack occupies in a reservation: its moat, then its usable
+/// memory.
+const SLOT_BYTES: usize = MOAT_BYTES + STACK_BYTES;
+
+/// One pooled stack: a moat at `base`, usable memory above it.
 struct Stack {
     base: *mut u8,
-    guard: usize,
     /// Sanitizer state the stack keeps from one run to the next.
     kept: sanitizer::Kept,
 }
 
 impl Stack {
-    fn map() -> Self {
-        let guard = page_size();
-        let len = STACK_BYTES + guard;
-        #[cfg(target_os = "linux")]
-        let flags = libc::MAP_PRIVATE | libc::MAP_ANONYMOUS | libc::MAP_NORESERVE | libc::MAP_STACK;
-        // FreeBSD's MAP_STACK makes a grow-down region with its own guard
-        // rules, so other systems take a plain anonymous mapping.
-        #[cfg(not(target_os = "linux"))]
-        let flags = libc::MAP_PRIVATE | libc::MAP_ANON;
-        // SAFETY: an anonymous private mapping with no address hint.
-        let base = unsafe {
-            libc::mmap(
-                ptr::null_mut(),
-                len,
-                libc::PROT_READ | libc::PROT_WRITE,
-                flags,
-                -1,
-                0,
-            )
-        };
-        // Running Hew code without a stack is impossible, and an unguarded
-        // stack could overflow into another mapping: both are fatal.
-        if base == libc::MAP_FAILED {
-            std::process::abort();
-        }
-        // SAFETY: the guard page is the first page of the mapping just made.
-        if unsafe { libc::mprotect(base, guard, libc::PROT_NONE) } != 0 {
-            std::process::abort();
-        }
+    fn carve(base: usize) -> Self {
         Self {
-            base: base.cast(),
-            guard,
+            base: base as *mut u8,
             kept: sanitizer::Kept::new(),
         }
     }
 
     /// Lowest usable address.
     fn low(&self) -> usize {
-        self.base as usize + self.guard
+        self.base as usize + MOAT_BYTES
     }
 
     /// One past the highest usable address, 16-byte aligned.
@@ -83,7 +73,7 @@ impl Stack {
         StackBounds {
             low: self.low(),
             high: self.high(),
-            guard: self.guard,
+            guard: MOAT_BYTES,
         }
     }
 }
@@ -91,10 +81,67 @@ impl Stack {
 impl Drop for Stack {
     fn drop(&mut self) {
         self.kept.discard(self.low());
-        // SAFETY: `base` is this stack's whole mapping, and no frame lives on
-        // a stack that has been released to the pool.
-        unsafe { libc::munmap(self.base.cast(), STACK_BYTES + self.guard) };
+        // SAFETY: no frame lives on a stack that has been released, so its
+        // usable memory may read back as zero pages.
+        unsafe { libc::madvise(self.low() as *mut libc::c_void, STACK_BYTES, RELEASE) };
+        SHARED.lock_or_recover().push(self.base as usize);
     }
+}
+
+#[cfg(target_os = "linux")]
+const RELEASE: libc::c_int = libc::MADV_DONTNEED;
+#[cfg(not(target_os = "linux"))]
+const RELEASE: libc::c_int = libc::MADV_FREE;
+
+/// Linux's guard regions (6.13 and later): a guard page that needs no
+/// mapping of its own. Older kernels refuse it and keep only the moat.
+#[cfg(target_os = "linux")]
+const MADV_GUARD_INSTALL: libc::c_int = 102;
+
+/// Released stacks any thread may take, by base address.
+static SHARED: std::sync::Mutex<Vec<usize>> = std::sync::Mutex::new(Vec::new());
+
+/// Reserve [`REGION_STACKS`] more stacks and share all but the one returned.
+fn reserve() -> Stack {
+    let guard = page_size();
+    let len = guard + REGION_STACKS * SLOT_BYTES;
+    #[cfg(target_os = "linux")]
+    let flags = libc::MAP_PRIVATE | libc::MAP_ANONYMOUS | libc::MAP_NORESERVE | libc::MAP_STACK;
+    // FreeBSD's MAP_STACK makes a grow-down region with its own guard
+    // rules, so other systems take a plain anonymous mapping.
+    #[cfg(not(target_os = "linux"))]
+    let flags = libc::MAP_PRIVATE | libc::MAP_ANON;
+    // SAFETY: an anonymous private mapping with no address hint.
+    let region = unsafe {
+        libc::mmap(
+            ptr::null_mut(),
+            len,
+            libc::PROT_READ | libc::PROT_WRITE,
+            flags,
+            -1,
+            0,
+        )
+    };
+    // Running Hew code without a stack is impossible, and a reservation
+    // without its floor guard could overflow into another mapping.
+    if region == libc::MAP_FAILED {
+        std::process::abort();
+    }
+    // SAFETY: the guard page is the first page of the mapping just made.
+    if unsafe { libc::mprotect(region, guard, libc::PROT_NONE) } != 0 {
+        std::process::abort();
+    }
+    let first = region as usize + guard;
+    let bases = (0..REGION_STACKS).map(|index| first + index * SLOT_BYTES);
+    #[cfg(target_os = "linux")]
+    for base in bases.clone() {
+        // SAFETY: the page is the moat's first, inside the reservation.
+        unsafe { libc::madvise(base as *mut libc::c_void, guard, MADV_GUARD_INSTALL) };
+    }
+    let mut bases = bases.collect::<Vec<_>>();
+    let own = bases.pop().expect("a reservation holds stacks");
+    SHARED.lock_or_recover().extend(bases);
+    Stack::carve(own)
 }
 
 thread_local! {
@@ -103,7 +150,8 @@ thread_local! {
 
 fn take() -> Stack {
     POOL.with(|pool| pool.borrow_mut().pop())
-        .unwrap_or_else(Stack::map)
+        .or_else(|| SHARED.lock_or_recover().pop().map(Stack::carve))
+        .unwrap_or_else(reserve)
 }
 
 fn give(stack: Stack) {
@@ -318,8 +366,10 @@ struct Header {
     /// The run's own stack pointer while it is parked.
     sp: *mut u8,
     phase: Phase,
-    /// Whether code on this stack may park it.
-    parkable: bool,
+    /// Whether a poll on this stack may park it to let other work run. Any
+    /// run may park to wait; one that has its thread to itself gains nothing
+    /// by yielding.
+    yields: bool,
     /// A panic that escaped the body, resumed in whoever drove the last
     /// switch.
     panic: Option<Box<dyn std::any::Any + Send>>,
@@ -420,7 +470,7 @@ fn drive<'a>(mut stack: Stack, header: *mut Header, start: Option<*mut u8>) -> T
 }
 
 /// Start `body` on a pooled stack.
-fn start<'a, F: FnOnce() + 'a>(body: F, parkable: bool) -> Turn<'a> {
+fn start<'a, F: FnOnce() + 'a>(body: F, yields: bool) -> Turn<'a> {
     let mut stack = take();
     let top = (stack.high() - std::mem::size_of::<Run<F>>())
         & !(std::mem::align_of::<Run<F>>().max(16) - 1);
@@ -433,7 +483,7 @@ fn start<'a, F: FnOnce() + 'a>(body: F, parkable: bool) -> Turn<'a> {
                 back: ptr::null_mut(),
                 sp: ptr::null_mut(),
                 phase: Phase::Running,
-                parkable,
+                yields,
                 panic: None,
                 sanitizer: sanitizer::Fiber::new(&mut stack),
             },
@@ -455,11 +505,17 @@ pub(crate) fn run_turn<'a, F: FnOnce() + 'a>(body: F) -> Turn<'a> {
     start(body, true)
 }
 
-/// Run `body` on a pooled stack and return its result. The run cannot
-/// park: a poll inside it only refreshes its budget.
+/// Run a turn that has its thread to itself on a pooled stack. It parks only
+/// to wait, never to yield at a poll.
+pub(crate) fn run_waiting_turn<'a, F: FnOnce() + 'a>(body: F) -> Turn<'a> {
+    start(body, false)
+}
+
+/// Run `body` on a pooled stack and return its result. Nothing in it parks.
 ///
 /// A panic in `body` is caught on the pooled stack and resumed here, so it
 /// unwinds through the caller's frames as if `body` had run in place.
+#[cfg(test)]
 pub(crate) fn on_pooled_stack<F: FnOnce() -> R, R>(body: F) -> R {
     let mut result = None;
     match start(|| result = Some(body()), false) {
@@ -469,11 +525,16 @@ pub(crate) fn on_pooled_stack<F: FnOnce() -> R, R>(body: F) -> R {
     result.expect("a finished run stored its result")
 }
 
-/// Whether the innermost run on this thread may park.
+/// Whether code runs on a pooled stack, which it may park to wait.
 pub(crate) fn can_park() -> bool {
+    !CURRENT.with(std::cell::Cell::get).is_null()
+}
+
+/// Whether the innermost run on this thread may park to let other work run.
+pub(crate) fn can_yield() -> bool {
     let header = CURRENT.with(std::cell::Cell::get);
     // SAFETY: a current header lives at the top of the stack running now.
-    !header.is_null() && unsafe { (*header).parkable }
+    !header.is_null() && unsafe { (*header).yields }
 }
 
 /// Park the innermost run: switch back to whoever drove it, and return
@@ -937,13 +998,21 @@ mod park_tests {
     }
 
     #[test]
-    fn only_a_turn_can_park() {
+    fn only_a_scheduler_turn_yields() {
         assert!(!park(), "the thread's own stack cannot park");
-        assert!(!on_pooled_stack(park), "a plain run cannot park");
+        assert!(!can_park() && !can_yield());
+        assert!(on_pooled_stack(can_park), "a run that waits may park");
+        assert!(
+            !on_pooled_stack(can_yield),
+            "a run that waits does not yield"
+        );
         let turn = run_turn(|| {
-            assert!(can_park());
-            assert!(!on_pooled_stack(can_park), "a nested plain run cannot park");
-            assert!(can_park(), "the turn can park again once it returns");
+            assert!(can_yield());
+            assert!(
+                !on_pooled_stack(can_yield),
+                "a nested waiting run does not yield"
+            );
+            assert!(can_yield(), "the turn yields again once it returns");
         });
         assert!(finished(&turn));
     }
@@ -974,6 +1043,43 @@ mod park_tests {
             let seen = seen.into_inner();
             assert_eq!(seen[0], seen[1], "a resumed turn sees its own stack again");
             assert!(seen[0].0.contains(seen[0].1));
+        })
+        .join()
+        .unwrap();
+    }
+
+    /// Waiting turns cost the process mappings per reservation, not per
+    /// stack, so the kernel's mapping limit does not bound how many wait.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn many_parked_turns_share_a_few_mappings() {
+        fn mappings() -> usize {
+            std::fs::read_to_string("/proc/self/maps")
+                .expect("read the process maps")
+                .lines()
+                .count()
+        }
+        std::thread::spawn(|| {
+            const TURNS: usize = 2048;
+            let before = mappings();
+            let parked: Vec<_> = (0..TURNS)
+                .map(|_| {
+                    match run_turn(|| {
+                        park();
+                    }) {
+                        Turn::Parked(parked) => parked,
+                        Turn::Finished => panic!("the turn parked"),
+                    }
+                })
+                .collect();
+            let grown = mappings().saturating_sub(before);
+            assert!(
+                grown < TURNS / 16,
+                "{TURNS} parked turns added {grown} mappings"
+            );
+            for turn in parked {
+                assert!(finished(&turn.resume()));
+            }
         })
         .join()
         .unwrap();

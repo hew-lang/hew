@@ -241,7 +241,7 @@ fn literal_coercion_array_literal_length_mismatch() {
         checker.errors
     );
     let error = &checker.errors[0];
-    assert_eq!(error.kind, TypeErrorKind::ArityMismatch);
+    assert_eq!(error.kind, TypeErrorKind::ArrayLength);
     assert_eq!(error.span, span);
     assert!(
         error.message.contains("expected 2") && error.message.contains("found 3"),
@@ -2102,7 +2102,7 @@ fn main() {
 
     assert!(
         output.errors.iter().any(|error| {
-            error.kind == TypeErrorKind::InvalidOperation && error.message == "type is not iterable"
+            error.kind == TypeErrorKind::NotIterable && error.message == "type is not iterable"
         }),
         "a same-spelling user VecIter without IntoIterator must not acquire the builtin loop path: {:#?}",
         output.errors
@@ -3186,10 +3186,7 @@ fn helper() {
     let mut checker = Checker::new(ModuleRegistry::new(vec![]));
     let output = checker.check_program(&program);
     assert!(
-        !output
-            .errors
-            .iter()
-            .any(|err| err.kind == TypeErrorKind::UnsafeCollectionElement),
+        output.errors.is_empty(),
         "expected non-root private Rc record to use semantic Vec clone/drop, got: {:?}",
         output.errors
     );
@@ -3372,9 +3369,7 @@ fn main() {}
         }
     ));
     assert!(
-        !checker.errors.iter().any(|err| {
-            err.kind == TypeErrorKind::UnsafeCollectionElement && err.message.contains("Vec")
-        }),
+        !checker.errors.iter().any(|err| err.message.contains("Vec")),
         "Worker should not inspect Worker state for Vec layout, got: {:?}",
         checker.errors
     );

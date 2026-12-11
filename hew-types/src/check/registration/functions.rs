@@ -670,6 +670,7 @@ impl Checker {
                                             name: m.name.to_string(),
                                             is_inherent: false,
                                             span: span.clone(),
+                                            on_hook: None,
                                         }
                                     }),
                                     type_params: type_parameters,
@@ -1408,8 +1409,8 @@ impl Checker {
                 declaration_id,
             );
         }
-        if trait_bound.is_none() && method.consumes_self {
-            self.consuming_inherent_methods.insert(declaration_id);
+        if method.consumes_self {
+            self.consuming_methods.insert(declaration_id);
         }
         // Preserve the exact trait declaration selected while this impl's
         // source scope is active. A bare module import can make a trait
@@ -1582,6 +1583,21 @@ impl Checker {
                 } else {
                     method.decl_span.clone()
                 },
+                on_hook: method
+                    .attributes
+                    .iter()
+                    .find(|attribute| attribute.name == "on")
+                    .map(|attribute| {
+                        (
+                            attribute
+                                .args
+                                .first()
+                                .map(hew_parser::ast::AttributeArg::as_str)
+                                .unwrap_or_default()
+                                .to_string(),
+                            attribute.span.clone(),
+                        )
+                    }),
             }),
             inferred_return: registered.inferred_return,
             param_defaults: registered.param_defaults.clone(),

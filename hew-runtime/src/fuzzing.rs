@@ -579,6 +579,18 @@ fn envelope_frames() -> Vec<EnvelopeFrame> {
             request_id: 3,
             budget_ns: None,
         },
+        EnvelopeFrame {
+            version: WIRE_VERSION,
+            target: Some(location(1, 9)),
+            source: None,
+            message: EnvelopeMessage::WaitProbe(crate::envelope::WaitProbe {
+                probe: 0x5eed_cafe,
+                hops: 2,
+            }),
+            payload: Vec::new(),
+            request_id: 3,
+            budget_ns: None,
+        },
     ]
 }
 

@@ -1,0 +1,13 @@
+[[case]]
+id = "linear-field-unconsumed-generic"
+intent = "A generic linear type is checked per instantiation: an action ignoring its type-parameter field is refused for a linear argument and the diagnostic names the instantiation."
+source = "cases/linear-field-unconsumed-generic.hew"
+suites = ["acceptance"]
+timeout_seconds = 30
+kind = "check"
+
+[[case.expected.diagnostics]]
+severity = "error"
+code = "E_MUST_CONSUME"
+line = 29
+column = 5

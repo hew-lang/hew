@@ -53,13 +53,11 @@ impl<'ctx> FunctionEmitter<'_, 'ctx> {
         operation: AsyncIoOp,
         request: PointerValue<'ctx>,
         waker: PointerValue<'ctx>,
+        wait: suspend::Wait<'_, 'ctx>,
     ) -> CodegenResult<()> {
         if operation.argument_loan() == AsyncIoLoan::UntilSubmitReturns {
             return Ok(());
         }
-        let frame = self.frame.as_ref().ok_or_else(|| {
-            CodegenError::FailClosed("native I/O requires a resumable body".into())
-        })?;
         let pointer = self.ctx.ptr_type(AddressSpace::default());
         let poll = self.ctx.append_basic_block(self.value, "io.drain.poll");
         let pending = self.ctx.append_basic_block(self.value, "io.drain.pending");
@@ -96,13 +94,7 @@ impl<'ctx> FunctionEmitter<'_, 'ctx> {
             .build_conditional_branch(ready, drained, pending)
             .llvm_ctx("wait for I/O producer release")?;
         self.builder.position_at_end(pending);
-        frame.suspend(
-            self.ctx,
-            &self.builder,
-            TurnWait::Named(HewTurnWait::Io),
-            poll,
-            destroyed,
-        )?;
+        self.wait_here(wait, TurnWait::Named(HewTurnWait::Io), poll, destroyed)?;
         self.builder.position_at_end(destroyed);
         self.reject_invalid_task_state()?;
         self.builder.position_at_end(drained);
@@ -191,10 +183,8 @@ impl<'ctx> FunctionEmitter<'_, 'ctx> {
     pub(super) fn wait_for_request(
         &self,
         request: PointerValue<'ctx>,
+        wait: suspend::Wait<'_, 'ctx>,
     ) -> CodegenResult<(BasicBlock<'ctx>, BasicBlock<'ctx>)> {
-        let frame = self.frame.as_ref().ok_or_else(|| {
-            CodegenError::FailClosed("a waiting call requires a resumable body".into())
-        })?;
         let poll = self.ctx.append_basic_block(self.value, "io.poll");
         let inspect = self.ctx.append_basic_block(self.value, "io.inspect");
         let pending = self.ctx.append_basic_block(self.value, "io.pending");
@@ -205,7 +195,7 @@ impl<'ctx> FunctionEmitter<'_, 'ctx> {
             .build_unconditional_branch(poll)
             .llvm_ctx("poll native I/O")?;
         self.builder.position_at_end(poll);
-        let cancellation = self.state_value("hew_coro_state_is_cancelled", frame.state)?;
+        let cancellation = self.state_value("hew_coro_state_is_cancelled", wait.state())?;
         let cancellation = self
             .builder
             .build_int_compare(
@@ -234,13 +224,7 @@ impl<'ctx> FunctionEmitter<'_, 'ctx> {
             )
             .llvm_ctx("select I/O readiness")?;
         self.builder.position_at_end(pending);
-        frame.suspend(
-            self.ctx,
-            &self.builder,
-            TurnWait::Named(HewTurnWait::Io),
-            poll,
-            invalid,
-        )?;
+        self.wait_here(wait, TurnWait::Named(HewTurnWait::Io), poll, invalid)?;
         self.builder.position_at_end(invalid);
         self.reject_invalid_task_state()?;
         Ok((completed, cancelled))
@@ -260,27 +244,28 @@ impl<'ctx> FunctionEmitter<'_, 'ctx> {
         unwind: &PhysicalEdge,
     ) -> CodegenResult<()> {
         let pointer = self.ctx.ptr_type(AddressSpace::default());
-        let frame = self.frame.as_ref().ok_or_else(|| {
-            CodegenError::FailClosed("native I/O requires a resumable body".into())
-        })?;
-        let waker = self.task_pointer_call("hew_coro_state_waker", &[frame.state.into()])?;
+        // A resumable body suspends its frame; an ordinary function parks
+        // the turn's stack on a wait state of its own.
+        let wait = self.begin_wait()?;
+        let waker = self.task_pointer_call("hew_coro_state_waker", &[wait.state().into()])?;
         let request = self.submit_native_io(operation, args, waker)?;
-        let (completed, cancelled) = self.wait_for_request(request)?;
+        let (completed, cancelled) = self.wait_for_request(request, wait)?;
         let success = self.ctx.append_basic_block(self.value, "io.success");
         let error = self.ctx.append_basic_block(self.value, "io.error");
         let resume = self.ctx.append_basic_block(self.value, "io.resume");
         self.builder.position_at_end(cancelled);
         self.state_value("hew_async_io_cancel", request)?;
-        self.drain_native_io(operation, request, waker)?;
+        self.drain_native_io(operation, request, waker, wait)?;
         self.free_handle("hew_async_io_free", request)?;
         self.initialize_cancellation_fault()?;
+        wait.end(self)?;
         self.emit_edge(cancel)?;
         self.builder.position_at_end(completed);
-        self.drain_native_io(operation, request, waker)?;
+        self.drain_native_io(operation, request, waker, wait)?;
         // Quiescence can itself suspend after readiness. Cancellation during
         // that wait abandons the untaken value before ordinary source resumes.
         let ready = self.ctx.append_basic_block(self.value, "io.result.ready");
-        let cancellation = self.state_value("hew_coro_state_is_cancelled", frame.state)?;
+        let cancellation = self.state_value("hew_coro_state_is_cancelled", wait.state())?;
         let cancellation = self
             .builder
             .build_int_compare(
@@ -327,6 +312,7 @@ impl<'ctx> FunctionEmitter<'_, 'ctx> {
             let fault = suspend::call_value(&self.builder, fault, &[], "sink.finish.fault")?;
             self.store_active_fault(fault, HEW_TRAP_USER_PANIC)?;
             self.free_handle("hew_async_io_free", request)?;
+            wait.end(self)?;
             self.emit_edge(unwind)?;
         } else if matches!(operation.resume(), AsyncIoResume::Library(_)) {
             self.take_native_io(operation, request, result)?;
@@ -352,6 +338,9 @@ impl<'ctx> FunctionEmitter<'_, 'ctx> {
         }
         self.builder.position_at_end(resume);
         self.free_handle("hew_async_io_free", request)?;
-        self.emit_result_edge(Some(result), normal)
+        wait.end(self)?;
+        self.emit_result_edge(Some(result), normal)?;
+        self.stack_wait.set(None);
+        Ok(())
     }
 }

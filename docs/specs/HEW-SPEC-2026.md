@@ -83,8 +83,9 @@ Rules:
 admission, drains queued messages, then runs `#[on(stop)]` and cleanup.
 `terminate(actor)` requests cancellation, discards queued messages, and
 returns immediately. `stopped(actor)` waits for terminal cleanup without
-requesting a stop. All three return unit and are idempotent for an actor that
-is already terminal (§4.10).
+requesting a stop, and returns the `DownReason` the actor ended with. `stop`
+and `terminate` return unit. All three are idempotent for an actor that is
+already terminal (§4.10).
 
 The same verbs apply to `self`. After `stop(self)`, the current handler runs to
 completion before the actor drains its queue. After `terminate(self)`, the
@@ -169,9 +170,28 @@ checker requires the same handler name, parameter types and reply contract.
 Dropping the request releases its payload. Rejection is the only outcome
 that returns an unaccepted request for direct resubmission; `ActorError.Restarting`
 also guarantees the handler did not run, so a caller may await `restarted(role)`
-and repeat the call. Other variants do not return the request or establish
-whether its handler ran; repeating a call may duplicate work. One view type per
-kind — `policy` completes, `mailbox` submits — and both are immutable.
+and repeat the call. Other variants do not return the request.
+
+**Whether the handler ran.** `error.outcome()` names it for every variant, as
+a `CallOutcome`. `NotRun` is `Rejected`, `Refused`, `Restarting` and
+`NodeNotRunning`: repeating the call cannot duplicate its effect. `Ran` is
+`Failed` and `Trapped`: the handler's effects up to its error or fault
+happened. `Unknown` is every other variant: `TimedOut`, `Partition`,
+`ConnectionDropped`, `Dead`, `RoutingFailed`, `EncodeFailed` and
+`MessageTooLarge` can each follow a request that was delivered, so repeating
+the call may duplicate work.
+
+```hew
+fn may_retry<E, Req>(error: ActorError<E, Req>) -> bool {
+    match error.outcome() {
+        CallOutcome.NotRun => true,
+        CallOutcome.Ran | CallOutcome.Unknown => false,
+    }
+}
+```
+
+One view type per kind — `policy` completes, `mailbox` submits — and both are
+immutable.
 
 **Rejected requests.** A rejected completion or
 submission returns `ActorError.Rejected(SendFailure<Req>)`, which retains the unaccepted request
@@ -317,9 +337,9 @@ already won completion remains selected; an unclaimed late reply is released
 with its typed ownership. Required ownership cleanup does not inherit the
 deadline being discharged; an explicit deadline established by cleanup itself
 still applies. Later unrelated calls receive their own budgets.
-A timeout or partition does not establish whether a remote effect happened;
-applications use idempotency, reconciliation or an explicit job protocol when
-that distinction matters. See HEW-DIST-SPEC §8 for relative wire budgets.
+A timeout or partition does not establish whether a remote effect happened,
+and `outcome()` reports `Unknown` for both; applications use idempotency,
+reconciliation or an explicit job protocol when that distinction matters. See HEW-DIST-SPEC §8 for relative wire budgets.
 
 ```hew
 actor Counter {
@@ -835,6 +855,24 @@ retain their live owned values; moving a value into a frame does not add another
 charge for the frame's physical slots. Values remain charged throughout their
 cleanup, including suspended cleanup. A restarted actor receives a fresh budget
 after the previous incarnation's terminal cleanup.
+
+**Cleanup reserve (normative).** Cleanup after a fault has a reserve of 512
+bytes, the same for every actor and every engine. The window opens when a
+failure of any kind begins to leave a frame that charges the budget (a task in a
+`scope` charges its actor's budget), or when the actor crashes. It closes when
+the failure is settled: recovered by `handle failure`, before the recovery value
+is created and the recovery body runs, or at the end of the incarnation's
+terminal cleanup. While it is open the budget admits up to `N + 512` bytes. The
+reserve is a cap, not a refill: further failures while it is open share it. An
+allocation beyond it faults with `HeapExceeded` as a secondary failure, and the
+remaining owners are still released. Outside the window the budget is `N`; an
+actor that leaves the window above `N` admits nothing more until it falls below
+`N`. Cleanup with no failure active is charged as usual: a `close` that exceeds
+the budget there faults with `HeapExceeded`, and the reserve then covers the
+rest of that cleanup. A cancellation, a race's cancelled branch and an expired
+deadline open the window too, as they begin to leave a frame; it closes when
+the cancelled frame's cleanup has ended, or at the end of terminal cleanup. They
+share the same reserve under the same cap.
 
 An operation that would exceed the budget faults the owning actor with
 `ExitReason::HeapExceeded` and the `HEW_TRAP_HEAP_EXCEEDED` trap discriminator.
@@ -1453,7 +1491,7 @@ does not change the declaration or another use.
 
 **The binding wall (normative).** A `let` binding cannot be reassigned, and no
 place rooted at it can be assigned. `p.x = …`, `v[0] = …`, `m["k"] = …`, and
-`t.0 = …` on a `let` binding are all `MutabilityError` (User channel) carrying
+`t.0 = …` on a `let` binding are all `E_NOT_MUTABLE` errors (User channel) carrying
 the `let`→`var` fix-it. The wall is about the binding, not about the syntax
 used to reach through it.
 
@@ -1512,7 +1550,9 @@ A vector can own elements that have no copy operation, including generators.
 `push` and `set` copy copyable elements and consume non-copyable elements.
 `pop` transfers an element out. Indexing and `get` copy a cloneable element
 or borrow a clone-free element; a borrowed read does not grant ownership.
-A vector of non-copyable elements cannot itself be copied. Generic unbounded
+A vector of non-copyable elements cannot itself be copied, and `append`,
+which copies its argument's elements, is refused for one (`E_ELEMENT_NO_COPY`);
+`for item in other.into_iter() { v.push(item); }` moves them instead. Generic unbounded
 elements are always borrowed (§3.8.1).
 
 Replacing, clearing or dropping elements completes their cleanup before
@@ -3281,44 +3321,162 @@ impl<T> Wrapper<T> {
 }
 ```
 
-##### 3.7.8.2 `#[linear]` — single-owner with no implicit drop
+##### 3.7.8.2 `#[linear]` — single-owner with an abandonment action
 
-`#[linear]` marks a type that **must be consumed** by one of its declared
-consuming methods. There is no implicit drop. Letting a `#[linear]` value
-go out of scope without consuming it is a compile error.
+`#[linear]` marks a record type that **must be consumed** by one of its
+declared consuming methods on every normal exit. The type also names one
+**abandonment action**: the method that runs when the value is released
+without such a call, because a fault, a cancellation or a runtime refusal
+ended the code that held it.
 
-Field-bearing linear declarations may also have type parameters. Their
-consuming methods specialize for the concrete receiver and may transfer an
-owned payload to the caller; specialization does not introduce implicit drop.
-
-```text
+```hew
 #[linear]
-type Transaction { ... }
+type Transaction {
+    id: i64;
+}
 
 impl Transaction {
-    fn commit(consume self) -> Result<(), DbError> { ... }
-    fn rollback(consume self) -> Result<(), DbError> { ... }
+    fn commit(consume self) {
+        println(f"commit {self.id}");
+    }
+
+    #[on(abandon)]
+    fn rollback(consume self) {
+        println(f"rollback {self.id}");
+    }
 }
 ```
 
-This declaration sketch separates the product's fields from its consuming
-methods; bodies depend on the transaction API.
-
 Semantics:
 
-1. **No implicit drop.** The compiler does not synthesise a drop call.
-   Scope exit with an unconsumed `#[linear]` value is a
-   `MustConsumeAtScopeExit` diagnostic.
-2. **Consumption discharges the obligation.** Calling any declared
-   consuming method (one whose receiver is `consume self`) is enough to
-   satisfy the must-consume check.
-3. **No canonical method name.** The type declares which methods are
-   valid consumers. `Transaction` requires `commit` or `rollback`; a
-   capability token might require `revoke`; a GPU command buffer might
-   require `submit` or `discard`.
-4. **Affine in the move-checker.** Same single-owner tracking as `#[resource]`: the move-checker
-   tracks the single live binding and rejects any use after the consuming
-   method call.
+1. **One abandonment action.** A `#[linear]` type marks exactly one inherent
+   method `#[on(abandon)] fn name(consume self)`. It takes no other
+   parameters or type parameters, returns unit and has no `fails` clause.
+   A missing action is `E_LINEAR_MISSING_ABANDON`, a second one
+   `E_LINEAR_DUPLICATE_ABANDON` and any other shape `E_ABANDON_SIGNATURE`.
+   `#[on(abandon)]` anywhere else (a trait method, a method of a type that is
+   not `#[linear]`, an actor member) is `E_ABANDON_NOT_LINEAR`, as is any
+   other `#[on(..)]` kind on an impl method. Only a record can be linear: an
+   enum or an `#[opaque]` type is `E_LINEAR_NOT_RECORD`. The action is an
+   ordinary method, so code may also call it to consume the value.
+2. **`Call` and `Outcome` abandon in the runtime.** The built-in interceptor
+   tokens (§2.1.4) declare no action. A fault that releases a live `Call`
+   abandons its delivery: the handler does not run, the delivery's owned
+   arguments are released by these rules, and the caller's completion call
+   reports the actor's crash. A fault that releases a live `Outcome` discards
+   the handler's response, and the caller receives the crash instead.
+3. **Every implicit release runs the action once.** A trap, a cancelled task,
+   a deadline, a losing `select` arm, actor termination, a crashed or
+   restarted actor's state, a message that is never delivered (sent to a
+   stopped actor, refused by an interceptor, or still queued when its actor
+   terminates), a reply to a caller that has gone and an abandoned generator
+   each release their live linear values by running the action. A send that
+   reports its failure as a value, such as a rejected `mailbox` send, returns
+   the payload in that failure instead, for the caller to consume or abandon. Each value is abandoned at most once;
+   after the action returns, the value's remaining owned fields are released
+   as an ordinary record's are.
+4. **Normal exits still consume.** On a normal exit, including `return`,
+   `break` and `?`, every live linear value must already be consumed:
+   leaving one live is `E_MUST_CONSUME` (`MustConsumeAtScopeExit`). The
+   action is never a silent substitute for a consuming call. A
+   consuming method, the abandonment action and a resource's `close` each
+   consume every linear field of their receiver before they return, by a
+   consuming call, by destructuring, or with `abandon(self.field)`; a field
+   left live is `E_MUST_CONSUME` naming the field, the type (as
+   instantiated, for a generic type) and the method. A generic type is
+   checked per instantiation, so an action that ignores a `T` field is
+   accepted while every `T` is non-linear. A `#[resource]` with a linear
+   field must author its `close`.
+5. **A consuming method finishes its receiver.** Inside a method that takes
+   `consume self` of its own linear type, an inherent method or a trait
+   impl's, the receiver is already being consumed. While the method's own
+   frame holds the receiver itself, in `self` or another local it was moved
+   to, a fault or cancellation inside the method, the abandonment action
+   included, releases the receiver's fields without abandoning it a second
+   time. `abandon(self)` in an ordinary consuming method runs the action, as
+   it does anywhere else. The abandonment action may borrow, rebind or
+   destructure `self` but may not move it whole, into a call, another value,
+   another consuming method or `abandon`: that is `E_ABANDON_MOVES_SELF`,
+   since the moved receiver would be abandoned again by the action it is
+   running. Fields destructured from the receiver are ordinary values.
+   A receiver the method passes on, as an argument (`finalize(self)`,
+   `v.push(self)`) or a return value, or stores in any other value (a tuple,
+   an `Option` or other variant, a record, a closure or a vector), is an
+   ordinary linear value from that point: if a fault then releases it, in the
+   method or in a callee, its abandonment action runs. A binding that may
+   hold either the receiver or another linear value where it may be released
+   implicitly is refused with `E_RECEIVER_AMBIGUOUS`, since one release
+   cannot both spare the one and abandon the other. Other live linear values
+   in the method are abandoned as usual.
+6. **Aggregates release their members.** A `Vec`, `Option`, enum payload,
+   tuple, record field or `move` closure capture that holds a linear value
+   releases it by these rules when the container is implicitly released.
+   Normal exits treat the container as linear: it must be consumed, taken
+   apart, or passed to `abandon`. A container operation that would release a
+   linear element on a normal path is refused with `E_OWN_ELEMENT_RELEASE`:
+   assigning a `Vec` or fixed-array element, `Vec.clear()`,
+   `HashMap.clear()`, and `HashMap.insert`, `m[k] = v` or a map literal
+   whose value type is linear. `pop`, `remove` and `swap` hand the elements
+   back instead, and `HashMap.replace(key, value)` stores a value and returns
+   the one it displaces as an `Option`. A linear type is never a `HashMap` key
+   or `HashSet` element, since an equal key would be released: the type is
+   refused where it is written, and a generic instantiation that stores one
+   is refused with `E_OWN_ELEMENT_RELEASE`. A linear value never becomes a
+   trait object, whose drop would release it: erasing one into `dyn Trait`
+   at a binding, argument, return, collection element, or an error raised
+   into `fails dyn Error`, is refused with `E_OWN_LINEAR_ERASURE`, in each
+   generic instantiation too. A `Stream` of linear elements is itself linear; a `for` loop
+   that reads it to its end consumes it, and an early exit from that loop
+   leaves it to be consumed. The same holds for `for item in v.into_iter()`
+   over a `Vec` of linear elements: the cursor is settled when it reports its
+   end, and `break`, `return` or `?` out of the loop is refused while it may
+   still hold elements. A user-written iterator's `None` proves nothing about
+   what it still holds, so a `for` loop over a linear one is refused; drive
+   it with `next` and consume it after the loop. A `for` loop over a type
+   parameter is judged per instantiation by the same rules, and a refusal in
+   a library body is reported at the program's call that instantiated it.
+   A generator whose frame can
+   hold a linear value is linear as well: a parameter or capture, a local
+   still live at a `yield`, the cursor of a loop around a `yield`, or an
+   operand evaluated before a `yield` nested inside a larger expression. A
+   `for` loop that runs it to its end consumes it, and `abandon` consumes it
+   explicitly; dropping it unfinished is `E_MUST_CONSUME`, and destroying it
+   on a fault or cancellation abandons what its frame holds. Neither it nor a
+   closure that captures a linear value becomes a plain `Generator<Y, R>` or
+   function type, which would release it (`E_OWN_LINEAR_ERASURE`). A task
+   with a linear result is linear as well: awaiting it or passing it to
+   `abandon` consumes it. Assigning an actor state field releases what it
+   holds, so a field whose type is linear may be assigned only where it was
+   taken on every path, by a `match` or `if let` that moves its payload out
+   or by moving the field itself; otherwise the assignment is
+   `E_MUST_CONSUME`. A `match` that takes
+   a linear payload in one arm consumes the scrutinee in every arm whose
+   variant holds no linear payload, such as `None` or the implicit `else` of
+   an `if let`, since nothing is left to consume.
+7. **`abandon(value)` releases now.** The prelude function
+   `abandon<T>(consume value: T)` consumes any owned value and releases it
+   immediately: linear values inside it run their action and resources close.
+   It is the explicit way to discard a linear value on a normal path, such as
+   the payload a failed send hands back:
+
+   ```hew,ignore
+   match mailbox(ledger, on_full: .Reject).apply(txn) {
+       .Ok(_) => {}
+       .Err(failure) => abandon(failure), // runs `rollback` on the returned txn
+   }
+   ```
+
+8. **A failing action is a cleanup fault.** A trap inside the action behaves
+   like a trap inside a resource's `close` (§3.7.8.4): it is reported as a
+   secondary failure when a primary one is already unwinding, the value's
+   remaining fields are still released, and release of the other owners
+   continues.
+9. **`fork` may take a linear value.** `fork f(value)` moves the value into
+   the task. The task's body owns its consumption; if the task is cancelled
+   or traps first, the value is abandoned there.
+
+Field-bearing linear declarations may have type parameters. Their consuming
+methods and abandonment action specialize for the concrete receiver.
 
 A correct use (illustrative — `Database` and `Transaction` are hypothetical
 types showing the `#[linear]` pattern):
@@ -3328,7 +3486,7 @@ fn transfer(db: Database, from: AccountId, to: AccountId, amount: Money)
     fails DbError
 {
     let tx = db.begin_transaction()?;
-    // This example assumes debit/credit are infallible staging operations.
+    // If either step traps, `tx` is rolled back by its abandonment action.
     tx.debit(from, amount);
     tx.credit(to, amount);
     tx.commit()?                // tx is consumed here.
@@ -3342,7 +3500,6 @@ fn forgot_to_commit(db: Database) fails DbError {
     let tx = db.begin_transaction()?;
     tx.debit(account, money)?;
     // ERROR: `tx` of type Transaction (#[linear]) is not consumed at scope exit.
-    //        #[linear] values must be consumed via one of: commit, rollback.
 }
 ```
 
@@ -3372,10 +3529,12 @@ fields. A fault may bypass the stop hook, but does not turn resource ownership
 into a second close obligation. Field and local cleanup follow the same
 exactly-once rules as ordinary execution.
 
-A linear value requires an explicit consuming operation on the relevant exit
-paths. A transfer into cancellable work does not waive that obligation; code
-whose consumption cannot be established is refused. `#[resource]` supplies
-automatic release when that is the intended lifetime contract.
+A linear value requires an explicit consuming operation on every normal exit.
+Cancellation, faults and runtime refusal release it through its abandonment
+action instead (§3.7.8.2), in the same order and with the same exactly-once
+rule as a resource's `close`, including when it was transferred into
+cancellable work. `#[resource]` supplies automatic release on every exit when
+that is the intended lifetime contract.
 
 Deferred cleanup is block-scoped and LIFO, including each loop iteration. A
 deferred action cannot escape with `return` or `?` or suspend. It may inspect a
@@ -3580,7 +3739,7 @@ Untaken elements are released in their original index order. A `Clone` bound
 also permits copying element reads (§2.1.1).
 
 A copy-requiring operation on a value of a type parameter - `clone()`, `m[k]`,
-`get`, a range slice, an array repeat or a spread - is refused where it is
+`get`, `append`, a range slice, an array repeat or a spread - is refused where it is
 written when that parameter carries no `Clone` bound (`E_ELEMENT_NO_COPY`).
 A generator needs an independent copy to capture a borrowed value. Each
 demanded instance whose borrowed capture cannot be copied is refused at the
@@ -4865,7 +5024,7 @@ methods. Available `Vec<T>` methods:
 | `v.set(index, item)`      | `()`       | Overwrite an element; traps out of bounds |
 | `v.contains(item)`        | `bool`     | Test membership                 |
 | `v.clear()`               | `()`       | Remove all elements             |
-| `v.append(other)`         | `()`       | Move all elements of `other` onto the end |
+| `v.append(other)`         | `()`       | Copy all elements of `other` onto the end |
 
 **Collection element contracts.** A vector may own ordinary data, resource
 handles, generators, tasks and supported callable values. Each admitted element
@@ -4916,7 +5075,9 @@ and sets have no hash and no ordering, so neither is a map key or set element.
 **HashMap value ownership.** Keys must satisfy `Hash` and `Eq` as well as the
 supported layout contract. Values need a release contract. `get` may borrow a
 clone-free value, and `remove` transfers it; operations that return independent
-copies require a clone contract. A map containing an affine value cannot be
+copies require a clone contract. `insert` releases the value a present key
+held, while `replace(key, value) -> Option<V>` returns it, so a map of linear
+values is filled with `replace`. A map containing an affine value cannot be
 implicitly copied. Admission is checked per operation, not by a fixed list of
 scalar value types.
 
@@ -6053,8 +6214,11 @@ A race also cancels its losing operands (§4.11.2). Ordinary `Err` values do not
 trigger these transitions.
 
 Cancellation is observed at suspending calls, task waits and compiler-inserted
-safepoints at loop headers and non-leaf function entry. A call-free,
-straight-line function performs bounded work and needs no structural poll.
+safepoints at loop headers and non-leaf function entry. A function with no
+loop whose callees are all such functions performs bounded work, so neither
+it nor a call tree made only of such functions has a structural poll; a
+recursive function always keeps its entry poll. A deadline that expires
+inside such a tree is observed at the next safepoint after it returns.
 The scheduler checks cancellation after each budget of 4000 structural polls;
 nested and recursive calls share the same budget. When other work is runnable,
 a spent budget also yields the current continuation. Deferred actions and their
@@ -6317,8 +6481,36 @@ one `fork` operation; scheduling choices are not public aliases.
 `stop(pid)` requests graceful stop and returns at once; `terminate(pid)`
 requests cancellation and returns at once. `stopped(pid)` waits for terminal
 cleanup. To request a graceful stop and wait, write `stop(pid); stopped(pid);`.
-To wait concurrently, `fork stopped(pid)` returns a `Task<()>` that must be
-joined. These operations are idempotent once the actor is terminal.
+To wait concurrently, `fork stopped(pid)` returns a `Task<DownReason>` that
+must be joined. These operations are idempotent once the actor is terminal.
+
+`stopped` returns how the actor ended, the same `DownReason` a monitor
+receives (§5.7.1): `Stopped` for a stop that finished, `Terminated` for a
+forced end, a cut or a stop of its own, and `Crashed(kind)` for a crash,
+including a fault in its cleanup. A supervisor's end is `Stopped` for `stop`,
+`Terminated` for `terminate`, and `Crashed(CrashKind.Fault)` when it gave up
+(§5.9.2). An end whose record is gone reads as `Stopped`. A local wait never
+returns `MonitorLost` or `LocalShutdown`.
+
+```hew
+import std.link_monitor.{DownReason};
+
+actor Worker {
+    receive fn ping() -> i64 {
+        return 1;
+    }
+}
+
+fn main() {
+    let worker = spawn Worker;
+    terminate(worker);
+    match stopped(worker) {
+        DownReason.Terminated => println("terminated"),
+        _ => println("ended otherwise"),
+    }
+}
+// stdout: terminated
+```
 
 `stopped(pid)` on an actor that crashed returns once its cleanup is complete.
 The crash was reported when it happened and counts toward the exit status on
@@ -7086,7 +7278,8 @@ fn main() {
 - `stop(sup)` — requests a graceful stop of every child in reverse start
   order (§5.9.4).
 - `terminate(sup)` — requests cancellation of every child in that order.
-- `stopped(sup)` — waits for the whole tree's terminal cleanup.
+- `stopped(sup)` — waits for the whole tree's terminal cleanup and returns
+  how it ended (§4.10).
 - `stop(sup.child_name)` / `terminate(sup.child_name)` — request a stop of the
   role: of the incarnation it holds, or, while a crash is still being ruled
   on, of the incarnation the restart installs (§5.10.3 rule 5); the child's
@@ -7178,7 +7371,9 @@ finish. The turn whose wait closes such a cycle crashes with the crash kind
 `ActorId` (§2.1.4). Its caller receives `ActorError.Trapped` with that kind,
 and its supervisor rules on it like any other crash. A wait on a timer, a
 channel, a stream or I/O does not take part in a cycle, since something else
-can wake it.
+can wake it. A cycle through an imported actor on another node is detected
+when that node supports it, and the turn whose wait closes it crashes the same way
+(distributed spec §8.1).
 
 #### 5.7.1 Links and Monitors
 
@@ -7187,18 +7382,28 @@ can wake it.
 actor's exit, for local and remote pids alike. Both share one error type with
 one inhabitant, `NoContext`. A dead, retired or unreachable target is not a
 failure: `monitor` delivers its `DOWN` at once, and `link` delivers the
-target's crash at once (for a remote pid, its `PartitionPolicy` fires), exactly
-as if the target had ended or the route had dropped after the call. Setting up
-either one for a remote pid waits for the peer's acknowledgement, and a value of
-a local actor type can name a remote pid, so `link` and `monitor` may suspend
-and a deferred action cannot call them. `unlink` and `demonitor` return at once.
+target's crash at once (for a remote pid, its partition choice applies), exactly
+as if the target had ended or its node had been ruled unreachable after the
+call. A dropped connection alone ends neither while the peer may come back at
+the same session (HEW-DIST-SPEC §9.1). Setting up either one for a remote pid
+waits for the peer's acknowledgement, and a value of a local actor type can
+name a remote pid, so `link` and `monitor` may suspend and a deferred action
+cannot call them. `unlink` and `demonitor` return at once.
 
 A `DOWN` reports every end. A link reports only a crash, and a remote link
-also a partition under its `PartitionPolicy`: a target that stops or is
-terminated, before or after the `link`, sends its linked actors nothing,
-whether it is local or remote. A supervised role with no current child answers
+also a partition: a target that stops or is terminated, before or after the
+`link`, sends its linked actors nothing, whether it is local or remote. A supervised role with no current child answers
 for the child that last held it. What each observer sees as an actor ends is
 the table of §5.10.3.
+
+A partition is the target's node being ruled unreachable: declared dead,
+gone, or restarted as a new session (HEW-DIST-SPEC §9.1). A remote link's
+partition crashes the linked actor with `CrashKind.PartitionDetected` unless
+the link was made with `link(pid, on_partition: LinkPartition.Unlink)`, which
+removes the link and leaves the actor running. The choice is written at the
+call as a variant of `LinkPartition`, `Crash` being the default, so the link a
+call makes is known where it is made. A crash of the target is fatal under
+either choice, and a local link has no partition.
 
 Their operand, and `unlink`'s, is an actor. A supervisor handle, a tree or a
 nested supervisor role, is refused at compile time, directly, through a
@@ -7246,7 +7451,8 @@ that a SIGINT requested ends by SIGINT after Stop, whatever `final` is
 **Three ways to end differ.** Returning from `main` completes its structured
 task lifetime and cleanup, and the program then runs until its work is done
 (§5.9). A `main` that ends by a trap or panic also completes its cleanup, then
-requests shutdown with no grace period (§5.9.2). `shutdown` requests an orderly stop of the work that remains, with an
+requests shutdown with no grace period, and a top-level supervisor that fails
+requests one with no deadline (§5.9.2). `shutdown` requests an orderly stop of the work that remains, with an
 optional deadline and status. `exit(code)` terminates immediately: it does not
 run lexical cleanup, deferred actions, child draining or actor stop hooks. Use
 orderly return or `shutdown` when that cleanup is required. Hardware faults
@@ -7297,9 +7503,10 @@ authority left:
   decision; a top-level supervisor actor crashing is this case, since it has no
   supervisor of its own;
 - a supervisor rules that it cannot recover the fault: the restart budget is
-  exhausted (§5.4), the child is not restartable (`temporary`, or a tripped
-  circuit breaker), the restart itself produces no child, an `#[on(crash)]` hook
-  answers `GiveUp`, or it answers `Escalate` at a supervisor with no parent;
+  exhausted (§5.4), a circuit breaker has tripped, the restart itself produces
+  no child, or an `#[on(crash)]` hook answers `Escalate` at a supervisor with
+  no parent. The last two that reach a top-level supervisor also stop the
+  program (§5.9.2);
 - a TRANSFER fails: the parent is stopped or closed and never receives the
   escalation, the restart timer cannot be armed, or a deadline cuts an armed
   restart before it takes effect. Handing a record to an authority that never
@@ -7309,8 +7516,14 @@ authority left:
   already stopping, its mailbox was closed, or shutdown joined the workers
   before the queued decision ran. An undelivered decision is not a recovery.
 
-A crash a supervisor HANDLES leaves the exit status successful. That, and only
-that, keeps a crashed actor out of the exit status. A ruling settles only its own
+**A crash the program's own policy settles is accepted.** A `temporary` child
+is declared never to come back, and an `#[on(crash)]` hook that answers
+`GiveUp` chose to leave its child down. The supervisor rules as the program
+asked, the child stays down, and the crash does not fail the run. The failure
+line for the crash is still written.
+
+A crash a supervisor HANDLES or ACCEPTS leaves the exit status successful.
+That, and only that, keeps a crashed actor out of the exit status. A ruling settles only its own
 record: one supervisor recovering its child does not clear a sibling
 supervisor's unrecovered crash, and a later successful restart does not retract
 an earlier unrecovered fault. A crash raised after shutdown has begun counts
@@ -7324,7 +7537,8 @@ supervisor recovers what it supervises, and nothing else.
 
 A Hew program runs until its work is done. Returning from `main` ends the root
 task; it is not a request to stop. A `main` that fails by a trap or panic is
-one (§5.9.2). Nothing else has a default time limit.
+one, and so is a top-level supervisor that fails (§5.9.2). Nothing else has a
+default time limit.
 
 #### 5.9.1 Work and the end of a program
 
@@ -7428,6 +7642,44 @@ fn main() {
 //   hew: shutdown deadline (0s) reached; cancelled 1 actor
 //   hew:   Slow#1 handler nap: sleeping, wakes in 59m
 // exit 1, at once
+```
+
+**A failed top-level supervisor is a request.** A supervisor that no other
+supervisor supervises fails when its restart budget is spent, or when a
+child's crash is escalated past it. It stops its tree and requests shutdown,
+as `shutdown()` would, or within `HEW_SHUTDOWN_WITHIN` when the operator set
+it. No deadline applies otherwise: `main` may still be running, and it can
+observe the failure, for example by `stopped(sup)`, and return. Close ends
+listener admission and wakes shutdown observers, so a server whose tree
+failed stops instead of answering `Dead` to every request. The process exits
+1, since the crash went unrecovered. A tree that its owner already asked to
+stop does not request shutdown when that stop cancels a restart: the crash
+stays unrecovered, but the stop ended the tree, not a failed recovery. To keep
+a part's failure local, give it a parent supervisor that restarts it.
+
+```hew,no_run
+actor Worker {
+    receive fn fail() {
+        panic("worker failed");
+    }
+}
+
+supervisor Tree {
+    intensity: 0 within 60s;
+    child worker: Worker;
+}
+
+fn main() {
+    let tree = spawn Tree;
+    let _ = tree.worker.fail();
+    stopped(tree);
+    println("the tree stopped");
+}
+// stdout: the tree stopped
+// stderr:
+//   hew: failure: UserPanic (212) at main.hew:3:9: worker failed
+//   hew: supervisor Tree#2 [one_for_one] giving up on child worker: ...
+// exit 1
 ```
 
 #### 5.9.3 Phases of a request
@@ -8125,8 +8377,8 @@ once that incarnation's hooks have finished, or once its cleanup after a cut
 has finished, and it never waits for a replacement, whether or not the
 replacement is already live. A role that has ended before returns at once;
 code that waits for a live incarnation's later end monitors it (§5.7.1).
-`stopped` is unit-typed; a program that must tell a cut from a finished stop
-monitors the role and reads `Terminated`.
+`stopped` returns the `DownReason` of the incarnation it waited for, so a cut
+reads `Terminated` and a finished stop `Stopped`.
 
 ```hew
 actor Worker {
@@ -9249,6 +9501,16 @@ Compute-only loops and recursive calls share a 4000-poll scheduling budget
 This physical scheduling does not change a function's written suspension effect.
 The deterministic native driver and sandbox advance virtual time by one tick
 per spent budget, allowing deadlines to interrupt compute-only work.
+On x86_64 and aarch64 Linux, macOS and FreeBSD, each turn runs on a pooled
+stack of its own. A turn that waits in an ordinary function, at a sleep, an
+ask, I/O, an offloaded call, a stream, a task join or a scope, parks its
+stack and leaves the worker free; the turn resumes on that worker once its
+wait is woken or cancelled, and a spent poll budget parks the same way.
+Generator bodies, and code that a runtime callback or a runtime-run release
+reaches, keep coroutine suspension so that a selection can still abandon
+them. WebAssembly keeps coroutine suspension throughout. The observable
+behaviour, including cancellation (§4.5), deadlines and the program-end
+reports, is the same either way.
 Message traffic between other actors never starves a runnable actor: the
 actor a turn has just woken runs next on that worker, every other runnable
 actor waits in arrival order, and actors woken from outside the worker pool
@@ -9286,6 +9548,8 @@ Runnable ──► Running        scheduler picks actor for execution on a worke
 Running ───► Idle           message budget exhausted or no more messages; yields to scheduler
 Running ───► Suspended      dispatch suspends at a non-final coro.suspend (slice-4 executor)
 Suspended ─► Running        readiness source fires; executor resumes the continuation
+                            (a turn parked on its stack stays Running; the
+                            program-end census counts it as Suspended)
 Running ───► Stopping       cooperative close or supervisor shutdown is requested
 Running ───► Sleeping       actor parks in the cooperative WASM sleep queue
 Sleeping ──► Runnable       sleep timer fires
@@ -9370,11 +9634,12 @@ are still initialized.
 
 The crash hook returns a `CrashAction`. `Restart` requests the supervisor's
 ordinary restart handling, including the child's restart policy, restart
-budget and circuit breaker; it does not restart a `temporary` child. `Kill`
-permanently spends the child's role and leaves its failure unrecovered.
-`Escalate` transfers the failure to the parent supervisor instead of restarting
-locally; at the root, where no parent can recover it, the failure remains
-unrecovered and the child's role is spent.
+budget and circuit breaker; it does not restart a `temporary` child. `GiveUp`
+permanently spends the child's role: the child stays down as the hook chose,
+and the crash does not fail the run (§5.8). `Escalate` transfers the failure
+to the parent supervisor instead of restarting locally; at a top-level
+supervisor, where no parent can recover it, the child's role is spent, the
+tree fails and stops, and the program is asked to shut down (§5.9.2).
 
 **Signature rules (normative):**
 
@@ -9506,9 +9771,9 @@ carries the same identity comparison.
   `reply from actor.method()` is a completion source.
 - Cross-node actor monitoring (`monitor` / `demonitor`) with exactly-once
   `DOWN` delivery; pruning on watcher-node death.
-- Explicit cross-node links with `CrashLinked` cascade semantics.
-- `PartitionPolicy.FailFast` and partition-detected-dead resolution for
-  pending remote asks.
+- Explicit cross-node links that crash together, with a per-link partition
+  choice (`LinkPartition`).
+- Fail-fast and partition-detected-dead resolution for pending remote asks.
 - SWIM-based membership with quarantine and incarnation-gated readmission.
 - Two-process CI harness covering cross-node send/ask, monitor/link
   semantics, partition handling, and SWIM membership as the distributed
@@ -10171,8 +10436,9 @@ a `duration` applies the same table and must give a `duration`: `d *= 2` and
 **Accessor methods** (return `i64`): `.nanos()`, `.micros()`, `.millis()`,
 `.secs()`, `.mins()`, `.hours()` truncate toward zero. `.millis_ceil()` rounds
 up to whole milliseconds, keeping positive sub-millisecond deadlines positive
-at millisecond-grained APIs. `duration` implements `Display` (`5s`
-prints as `5000000000ns`).
+at millisecond-grained APIs. `duration` implements `Display`: it prints
+exactly, in its largest unit, as `999ns`, `1.5us`, `10ms`, `1.156299313s`,
+`1m30s` or `1h2m5.5s`, with a leading `-` when negative and `0s` for zero.
 
 **`instant`:** a monotonic timestamp in nanoseconds read with
 `instant.now()` (no import required). `instant + duration` and
@@ -10524,7 +10790,7 @@ refuses the name it does not know rather than dropping it.
 | Attribute | Legal positions | Meaning |
 | --- | --- | --- |
 | `#[resource]` | type declaration | Affine handle: drop glue closes it at scope exit (§3.7.8). |
-| `#[linear]` | type declaration | Linear value: must be consumed by a `consume self` method before scope exit (§3.7.8). Not combinable with `#[resource]`. |
+| `#[linear]` | record type declaration | Linear value: must be consumed by a `consume self` method before every normal exit; implicit release runs its `#[on(abandon)]` method (§3.7.8.2). Not combinable with `#[resource]`. |
 | `#[opaque]` | type declaration | Opaque handle whose internal representation is not accessible (§3.10.7). |
 | `#[wire]`, `#[wire(...)]` | type declaration, enum, machine, field | Wire contract and per-field tag/naming metadata (§7.1, §7.3). |
 | `#[serial(...)]` | type declaration, field | Text-key case (`case = ".."`) on a type; text key (`key = ".."`) or `skip` on a field (§7.3.2). On a `#[test]` fn, runs it alone. |
@@ -10536,7 +10802,8 @@ refuses the name it does not know rather than dropping it.
 | `#[timeout(D)]` | `#[test]` function | A positive duration literal sets the per-test wall-clock hang guard. |
 | `#[serial]` | `#[test]` function | Runs mutually exclusively with other serial tests; non-serial tests may run concurrently. |
 | `#[real_time]` | `#[test]` function | Runs on the threaded scheduler with the host clock instead of the deterministic single-thread driver and virtual clock. |
-| `#[on(kind)]` | actor member `fn` | Lifecycle hook; `kind` is one of `start`, `stop`, `crash`, `exit`, `down` (§9.1.2). |
+| `#[on(kind)]` | actor member `fn` | Lifecycle hook; `kind` is one of `start`, `stop`, `crash`, `link`, `down` (§9.1.2). |
+| `#[on(abandon)]` | inherent `impl` method of a `#[linear]` type | The type's abandonment action, `fn name(consume self)`, run on implicit release (§3.7.8.2). |
 | `#[every(<duration>)]` | actor `receive fn` | Periodic receive handler (§2.1.2). |
 | `#[intercept]` | actor or supervisor method | Typed receive interceptor (§2.1.4). |
 | `#[confined]` | actor declaration, free function | Rejects transitive ambient authority acquisition and opaque raw escapes; supplied-service operations remain permitted (§4.7.1). |
@@ -10595,8 +10862,9 @@ fn main() {
 **Binding and evaluation (normative).** Each argument binds to the parameter
 it names; a positional argument binds to the parameter at its position. The
 arguments are evaluated left to right as written, after the receiver of a
-method call, and then passed in parameter order. When a later argument
-faults, the owners that earlier arguments produced are released. Every
+method call, and then passed in parameter order. An argument that reads a
+part of a value a later argument moves has read it before the move, so
+`keep(t.id, t)` is valid. When a later argument faults, the owners that earlier arguments produced are released. Every
 parameter without a default must be supplied exactly once. A parameter with
 `= expression` may be omitted; a name alone does not make it optional.
 

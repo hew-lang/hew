@@ -139,6 +139,11 @@ pub(super) fn bind_runtime<'ctx>(llvm: &Module<'ctx>, engine: &ExecutionEngine<'
     bind!(
         stack_limit::hew_stack_check,
         turn_poll::hew_stackful_poll,
+        turn_poll::hew_stackful_wait_begin,
+        turn_poll::hew_stackful_wait,
+        turn_poll::hew_stackful_wait_end,
+        turn_poll::hew_stackful_close_enter,
+        turn_poll::hew_stackful_close_leave,
         release_walker::hew_managed_visit_release_driver_slot,
         bytes::hew_bytes_literal_capacity,
         bytes::hew_bytes_push_checked,

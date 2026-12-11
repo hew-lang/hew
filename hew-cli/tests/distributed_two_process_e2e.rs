@@ -187,87 +187,46 @@ fn actor_crashes<'a>(stderr: &'a str, context: &str) -> Vec<ActorCrash<'a>> {
     crashes
 }
 
-struct CompiledNodeBinary {
-    _emit_dir: tempfile::TempDir,
-    path: PathBuf,
-}
-
-/// Compile `dist_node.hew` exactly once per test binary and cache the resulting
-/// native executable path. All scenario tests in this file share the artifact.
+/// The compiled `dist_node.hew`, shared by every scenario in this file.
 fn compiled_node_binary() -> &'static Path {
-    static NODE_BINARY: OnceLock<CompiledNodeBinary> = OnceLock::new();
-    &NODE_BINARY
-        .get_or_init(|| {
-            // An explicit compiler carries its own staged runtime; leave
-            // those products intact for the caller's qualification.
-            let compiler = if let Some(compiler) = std::env::var_os("HEW_DIST_E2E_HEW_BIN") {
-                PathBuf::from(compiler)
-            } else {
-                require_codegen();
-                hew_binary()
-            };
-
-            let source = repo_root()
-                .join("hew-cli")
-                .join("tests")
-                .join("fixtures")
-                .join("distributed")
-                .join("dist_node.hew");
-            assert!(
-                source.is_file(),
-                "dist_node fixture missing at {}",
-                source.display()
-            );
-
-            let emit_dir = tempfile::tempdir().expect("create dist_node compile dir");
-            let emit_path = emit_dir.path().to_path_buf();
-
-            let mut command = Command::new(compiler);
-            command.args(["tool", "compile"]);
-            let sanitize = std::env::var("HEW_SANITIZE_ADDRESS").is_ok_and(|value| value == "1");
-            if sanitize {
-                command.arg("--emit-llvm");
-            }
-            // The same scenarios prove the optimized build when requested.
-            if let Ok(level) = std::env::var("HEW_DIST_E2E_OPT_LEVEL") {
-                command.arg("--opt-level").arg(level);
-            }
-            command
-                .arg("--emit-dir")
-                .arg(&emit_path)
-                .arg(&source)
-                .env("HEW_STD", repo_root().join("std"))
-                .current_dir(repo_root());
-            let output = support::try_run_bounded_command(
-                command,
-                format!("hew tool compile {}", source.display()),
-                DIST_NODE_COMPILE_TIMEOUT,
-            )
-            .unwrap_or_else(|error| panic!("{error}"));
-            assert!(
-                output.status.success(),
-                "compiling dist_node.hew failed\n{}",
-                support::describe_output(&output)
-            );
-
-            let binary = hew_testutil::compiled_binary_path(&emit_path, "dist_node");
-            assert!(
-                binary.is_file(),
-                "compiled dist_node binary missing at {}",
-                binary.display()
-            );
-            if sanitize {
-                let ir = std::fs::read_to_string(binary.with_extension("ll"))
+    static NODE_BINARY: OnceLock<PathBuf> = OnceLock::new();
+    NODE_BINARY.get_or_init(|| {
+        // An explicit compiler carries its own staged runtime; leave
+        // those products intact for the caller's qualification.
+        let compiler = if let Some(compiler) = std::env::var_os("HEW_DIST_E2E_HEW_BIN") {
+            PathBuf::from(compiler)
+        } else {
+            require_codegen();
+            hew_binary()
+        };
+        let sanitize = std::env::var("HEW_SANITIZE_ADDRESS").is_ok_and(|value| value == "1");
+        let mut args = Vec::new();
+        if sanitize {
+            args.push("--emit-llvm".to_owned());
+        }
+        // The same scenarios prove the optimized build when requested.
+        if let Ok(level) = std::env::var("HEW_DIST_E2E_OPT_LEVEL") {
+            args.extend(["--opt-level".to_owned(), level]);
+        }
+        let args: Vec<&str> = args.iter().map(String::as_str).collect();
+        support::distributed::compiled_fixture(
+            &compiler,
+            "dist_node",
+            &args,
+            DIST_NODE_COMPILE_TIMEOUT,
+            |emit_dir| {
+                if sanitize {
+                    let ir = std::fs::read_to_string(
+                        hew_testutil::compiled_binary_path(emit_dir, "dist_node")
+                            .with_extension("ll"),
+                    )
                     .expect("read instrumented distributed LLVM IR");
-                assert!(ir.contains("sanitize_address"));
-                assert!(ir.contains("call void @__asan_init()"));
-            }
-            CompiledNodeBinary {
-                _emit_dir: emit_dir,
-                path: binary,
-            }
-        })
-        .path
+                    assert!(ir.contains("sanitize_address"));
+                    assert!(ir.contains("call void @__asan_init()"));
+                }
+            },
+        )
+    })
 }
 
 /// A child process whose stdout/stderr are captured and that is force-killed on
@@ -1128,6 +1087,51 @@ fn remote_monitor_down_on_connection_drop() {
     );
 }
 
+/// A dropped connection to a live peer is only a suspicion (HEW-DIST-SPEC §9):
+/// the monitor reports nothing while the client is away, moves to the new
+/// connection when the client reconnects at the same server session, and then
+/// reports the target's own clean exit rather than `MonitorLost`.
+#[test]
+fn remote_monitor_survives_same_session_reconnect() {
+    let scene = SecureScenario::new();
+    let scenario = "remote_monitor_survives_reconnect";
+    let mut server = scene.spawn_server(scenario);
+    let client = scene.spawn_client(scenario, &[("HEW_DIST_TEST_PROBE", "1")]);
+    let _server_stdout = wait_for_server_ready(&mut server);
+    let stdout = run_client_to_completion(client, 0, StderrExpectation::Ignore);
+    drop(server);
+    assert!(
+        stdout.contains("PASS remote_monitor_survives_reconnect reason=6"),
+        "expected the target's clean exit after a same-session reconnect; client stdout:\n{stdout}"
+    );
+    assert!(
+        !stdout.contains("FAIL "),
+        "client reported a FAIL across the reconnect; client stdout:\n{stdout}"
+    );
+}
+
+/// The same for a cross-node link: the dropped connection crashes nothing, and
+/// after the same-session reconnect the target's own crash reaches the linked
+/// observer as a fault, not as a partition.
+#[test]
+fn remote_link_survives_same_session_reconnect() {
+    let scene = SecureScenario::new();
+    let scenario = "link_survives_reconnect";
+    let mut server = scene.spawn_server(scenario);
+    let client = scene.spawn_client(scenario, &[("HEW_DIST_TEST_PROBE", "1")]);
+    let _server_stdout = wait_for_server_ready(&mut server);
+    let stdout = run_client_to_completion(client, 0, StderrExpectation::Ignore);
+    drop(server);
+    assert!(
+        stdout.contains("PASS link_survives_reconnect class=fault count=1"),
+        "expected the target's crash after a same-session reconnect; client stdout:\n{stdout}"
+    );
+    assert!(
+        !stdout.contains("FAIL "),
+        "client reported a FAIL across the reconnect; client stdout:\n{stdout}"
+    );
+}
+
 /// Cross-node monitor setup after route teardown is not an error: it delivers
 /// an immediate `MonitorLost` DOWN, never an inert `MonitorRef`.
 #[test]
@@ -1143,10 +1147,11 @@ fn remote_monitor_setup_after_drop_delivers_lost_down() {
     );
 }
 
-/// A target that exits after the request reaches its owner but before target-side
-/// registration completes must resolve setup terminally. The monitor receives
-/// one immediate DOWN and the linked actor's local monitor receives one DOWN
-/// from the link cascade; neither setup may hang or duplicate delivery.
+/// A target that ends after the request reaches its owner but before target-side
+/// registration completes must resolve setup terminally. The monitor's target
+/// stops and the monitor receives one immediate DOWN; the link's target crashes
+/// and the linked actor's local monitor receives one DOWN from the link
+/// cascade. Neither setup may hang or duplicate delivery.
 #[test]
 fn remote_monitor_and_link_target_exit_during_setup_deliver_once() {
     let stdout = run_setup_exit_race_scenario(StderrExpectation::ExactOneCrashIn("Linker"));
@@ -1263,7 +1268,24 @@ fn authenticated_service_grants_supply_and_revoke_exact_interface() {
         ),
         "{stdout}"
     );
+    assert!(
+        stdout.contains("PASS service_grants import-not-reexported stop-releases-grant"),
+        "{stdout}"
+    );
     assert!(stdout.contains("PASS service_grants file=supplied-file sum=42 unit declared-failure incompatible generic-incompatible cancelled raw-metadata mailbox-acked-before-completion reconnect no-replay disconnected-revoke actor-restart node-restart"), "{stdout}");
+}
+
+/// A turn that waits on a remote actor which calls back into it closes a wait
+/// cycle across both nodes. One wait of the cycle faults with a wait-cycle
+/// trap at once, as a local cycle does, instead of waiting forever.
+#[test]
+fn cross_node_wait_cycle_faults_instead_of_hanging() {
+    let stdout = run_two_process_scenario("wait_cycle");
+    assert!(
+        stdout.contains("PASS wait_cycle direct in-task independent-completes"),
+        "{stdout}"
+    );
+    assert!(!stdout.contains("FAIL "), "{stdout}");
 }
 
 /// The same authenticated grant follows one stable role through replacement,
@@ -1687,28 +1709,22 @@ fn monitor_watcher_node_death_prunes_target_table() {
     );
 }
 
-/// Cross-node link headline: a `CrashLinked` cross-node link crashes the LOCAL linked
-/// actor when the remote actor cleanly exits. The client spawns a linker that
-/// links the imported actor with `PartitionPolicy.CrashLinked`, then tells it to
-/// stop. The cross-node link-down lands in the linker's MAILBOX as a
-/// `HewSysMsg::Exit` and crashes it (terminal Crashed == 5) — NOT a monitor recv
-/// slot. The fixture polls the linker's terminal state (probe ledger) and
-/// asserts it reached Crashed.
+/// A link reports only a crash, across nodes as within one: the remote actor
+/// stops cleanly and the local linker keeps running.
 #[test]
-fn link_remote_crash_cascade_on_clean_exit() {
+fn link_remote_clean_exit_does_not_crash_the_linker() {
     let stdout = run_link_cascade_scenario(
         "link_remote_clean_exit",
-        1,
-        StderrExpectation::ExactOneRemoteLinkCrashIn("Linker"),
+        0,
+        StderrExpectation::NoCrashIn("Linker"),
     );
     assert!(
-        stdout.contains("PASS link_remote_clean_exit linker-crashed reason=5"),
-        "expected the local linked actor to crash (Crashed == 5) when its remote \
-         peer cleanly exits under CrashLinked; client stdout:\n{stdout}"
+        stdout.contains("PASS link_remote_clean_exit linker-survived"),
+        "expected the linker to survive its remote peer's clean stop; client stdout:\n{stdout}"
     );
     assert!(
         !stdout.contains("FAIL "),
-        "client reported a FAIL on the link clean-exit cascade; client stdout:\n{stdout}"
+        "client reported a FAIL on the link clean-exit scenario; client stdout:\n{stdout}"
     );
 }
 
@@ -1723,9 +1739,8 @@ fn link_remote_typed_crash_preserves_origin_once() {
     assert!(!stdout.contains("FAIL "), "{stdout}");
 }
 
-/// A `CrashLinked` cross-node link crashes the LOCAL linked actor when the remote
-/// actor CRASHES (panics). Same mailbox-EXIT cascade as the clean-exit case; the
-/// terminal cause differs but the linked actor still crashes.
+/// A cross-node link crashes the LOCAL linked actor when the remote actor
+/// CRASHES (panics): the link-down lands in its mailbox as an EXIT.
 #[test]
 fn link_remote_crash_cascade_on_crash() {
     let stdout = run_link_cascade_scenario(
@@ -1735,8 +1750,8 @@ fn link_remote_crash_cascade_on_crash() {
     );
     assert!(
         stdout.contains("PASS link_remote_crash linker-crashed reason=5"),
-        "expected the local linked actor to crash when its remote peer crashes \
-         under CrashLinked; client stdout:\n{stdout}"
+        "expected the local linked actor to crash when its remote peer crashes; \
+         client stdout:\n{stdout}"
     );
     assert!(
         !stdout.contains("FAIL "),
@@ -1744,10 +1759,9 @@ fn link_remote_crash_cascade_on_crash() {
     );
 }
 
-/// A `CrashLinked` cross-node link crashes the LOCAL linked actor on a PARTITION
-/// (the server process is killed, dropping the connection). The death-signal
-/// must fire on the partition terminal cause too — firing only on a clean exit
-/// would fail-open (a linked actor surviving its dead peer).
+/// The default link crashes the LOCAL linked actor on a PARTITION (the server
+/// process is killed and the failure detector rules it dead). Firing only on a
+/// crash would fail open: a linked actor surviving its unreachable peer.
 #[test]
 fn link_remote_crash_cascade_on_partition() {
     let stdout = run_conn_drop_scenario_with_env(
@@ -1758,7 +1772,7 @@ fn link_remote_crash_cascade_on_partition() {
     );
     assert!(
         stdout.contains("PASS link_remote_partition linker-crashed reason=5"),
-        "expected the local linked actor to crash on a partition under CrashLinked; \
+        "expected the local linked actor to crash on a partition; \
          client stdout:\n{stdout}"
     );
     assert!(
@@ -1767,25 +1781,23 @@ fn link_remote_crash_cascade_on_partition() {
     );
 }
 
-/// A non-`CrashLinked` link policy (`MonitorLost`) must NOT crash the linked
-/// actor when the remote dies — the policy discriminator has teeth. After the
-/// remote cleanly exits, the linker must STILL answer a liveness ask. A "crash
-/// on every death regardless of policy" implementation fails this test.
+/// `link(peer, on_partition: LinkPartition.Unlink)` survives the same
+/// partition: the server is killed, ruled dead, and the linker keeps answering.
 #[test]
-fn link_remote_non_crashlinked_policy_no_crash() {
-    let stdout = run_link_cascade_scenario(
-        "link_remote_non_crashlinked",
+fn link_remote_unlink_partition_keeps_the_linker() {
+    let stdout = run_conn_drop_scenario_with_env(
+        "link_remote_unlink_partition",
+        &[("HEW_LINK_PROBE", "1")],
         0,
         StderrExpectation::NoCrashIn("Linker"),
     );
     assert!(
-        stdout.contains("PASS link_remote_non_crashlinked linker-survived"),
-        "expected the linked actor to SURVIVE a remote death under a non-CrashLinked \
-         policy; client stdout:\n{stdout}"
+        stdout.contains("PASS link_remote_unlink_partition linker-survived"),
+        "expected the Unlink linker to survive the partition; client stdout:\n{stdout}"
     );
     assert!(
         !stdout.contains("FAIL "),
-        "client reported a FAIL on the non-CrashLinked policy scenario; client stdout:\n{stdout}"
+        "client reported a FAIL on the Unlink partition scenario; client stdout:\n{stdout}"
     );
 }
 

@@ -7,6 +7,6 @@ timeout_seconds = 30
 kind = "check"
 
 [[case.expected.diagnostics]]
-code = "InvalidSend"
+code = "E_NOT_SEND"
 line = 20
 column = 5

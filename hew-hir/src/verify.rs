@@ -1074,6 +1074,7 @@ impl Verifier {
                 self.expr(value);
             }
             HirExprKind::GeneratorNext { receiver, .. }
+            | HirExprKind::SettleCursor { cursor: receiver }
             | HirExprKind::RecordCloneCall { src: receiver, .. } => {
                 self.expr(receiver);
             }

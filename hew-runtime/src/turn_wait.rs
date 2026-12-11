@@ -5,6 +5,7 @@ use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU64, Ordering};
 use std::time::Duration;
 
 use crate::coro_sleep::HewCoroSleep;
+use crate::util::MutexExt;
 
 /// A wait that generated code names through [`hew_turn_waits`].
 #[repr(i32)]
@@ -65,6 +66,10 @@ pub(crate) struct TurnRecord {
     /// The turn parked at a poll and waits to run again: it has yielded, as
     /// a coroutine yields at a safepoint, though its stack stays live.
     yielded: AtomicBool,
+    /// The turn waits in an ordinary function, as a coroutine suspends, and
+    /// this signal resumes it. An end of the actor wakes it to observe its
+    /// cancellation.
+    waiting: std::sync::Mutex<Option<std::sync::Arc<crate::turn_poll::WaitSignal>>>,
 }
 
 impl TurnRecord {
@@ -77,6 +82,20 @@ impl TurnRecord {
     /// Whether the turn has yielded at a poll and waits to run again.
     pub(crate) fn yielded(&self) -> bool {
         self.yielded.load(Ordering::Acquire)
+    }
+
+    /// Whether the turn waits in an ordinary function on something to wake
+    /// it, as a suspended turn does.
+    pub(crate) fn waiting(&self) -> bool {
+        self.waiting.lock_or_recover().is_some()
+    }
+
+    /// Wake the turn if it waits, so that it observes an end of its actor.
+    pub(crate) fn wake_waiting(&self) {
+        let signal = self.waiting.lock_or_recover().clone();
+        if let Some(signal) = signal {
+            signal.wake();
+        }
     }
 
     /// The message whose turn parked, or `NO_MESSAGE` for a hook.
@@ -103,34 +122,88 @@ impl TurnRecord {
 }
 
 fn record(wait: i32, wakes_at_ns: u64) {
-    // SAFETY: a non-null context is the live carrier of the running code.
-    let Some(context) = (unsafe { crate::execution_context::current_context().as_ref() }) else {
-        return;
-    };
     // A task parks on its own; the turn that awaits it records that await.
-    if !context.task_wait.is_null() {
-        return;
-    }
-    // SAFETY: the running turn pins its actor; `main` runs on no actor.
-    let actor = unsafe { context.actor.as_ref() };
-    if let Some(native) = actor.and_then(|actor| actor.native.as_ref()) {
-        native
-            .turn
-            .park(context.actor_message_type, wait, wakes_at_ns);
+    if let Some(carrier) = turn_carrier() {
+        if let Some(native) = carrier_actor(carrier).native.as_ref() {
+            native
+                .turn
+                .park(carrier.actor_message_type, wait, wakes_at_ns);
+        }
     }
 }
 
 /// Mark the running actor turn as yielded at a poll, or as running again.
 pub(crate) fn mark_yielded(yielded: bool) {
-    // SAFETY: a non-null context is the live carrier of the running code.
-    let Some(context) = (unsafe { crate::execution_context::current_context().as_ref() }) else {
-        return;
-    };
-    // SAFETY: the running turn pins its actor; `main` runs on no actor.
-    let actor = unsafe { context.actor.as_ref() };
-    if let Some(native) = actor.and_then(|actor| actor.native.as_ref()) {
+    if let Some(native) = turn_actor().and_then(|actor| actor.native.as_ref()) {
         native.turn.yielded.store(yielded, Ordering::Release);
     }
+}
+
+/// Mark the running actor turn as waiting on `signal`, or as running again.
+/// A task's wait is its own: the turn that awaits it is marked for that.
+pub(crate) fn mark_waiting(signal: Option<std::sync::Arc<crate::turn_poll::WaitSignal>>) {
+    let Some(actor) = turn_actor() else {
+        return;
+    };
+    if let Some(native) = actor.native.as_ref() {
+        *native.turn.waiting.lock_or_recover() = signal;
+        return;
+    }
+    // A runtime-driven turn, such as a supervisor's restart running a
+    // child's construction, has no turn record of its own.
+    let mut waiting = RUNTIME_TURNS_WAITING.lock_or_recover();
+    let address = std::ptr::from_ref(actor) as usize;
+    if signal.is_some() {
+        waiting.insert(address);
+    } else {
+        waiting.remove(&address);
+    }
+}
+
+/// Runtime-driven actor turns waiting in generated code they run.
+static RUNTIME_TURNS_WAITING: std::sync::Mutex<std::collections::BTreeSet<usize>> =
+    std::sync::Mutex::new(std::collections::BTreeSet::new());
+
+/// Whether `actor`'s turn waits in an ordinary function, parked or blocked.
+pub(crate) fn turn_waiting(actor: &crate::actor::HewActor) -> bool {
+    match actor.native.as_ref() {
+        Some(native) => native.turn.waiting(),
+        None => RUNTIME_TURNS_WAITING
+            .lock_or_recover()
+            .contains(&(std::ptr::from_ref(actor) as usize)),
+    }
+}
+
+/// The actor whose handler turn runs this code, if any: not a task's.
+pub(crate) fn turn_actor<'a>() -> Option<&'a crate::actor::HewActor> {
+    turn_carrier().map(carrier_actor)
+}
+
+/// The carrier of the actor turn that runs this code, if any: not a task's.
+/// A runtime call that runs generated code under a carrier of its own, such
+/// as a supervisor's child construction, still belongs to that turn.
+fn turn_carrier<'a>() -> Option<&'a crate::execution_context::HewExecutionContext> {
+    let mut context = crate::execution_context::current_context();
+    // SAFETY: each installed carrier is live and keeps the one it replaced
+    // live until it is restored.
+    while let Some(carrier) = unsafe { context.as_ref() } {
+        if !carrier.task_wait.is_null() {
+            return None;
+        }
+        if !carrier.actor.is_null() {
+            return Some(carrier);
+        }
+        context = carrier.prev_context;
+    }
+    None
+}
+
+fn carrier_actor<'a>(
+    carrier: &crate::execution_context::HewExecutionContext,
+) -> &'a crate::actor::HewActor {
+    // SAFETY: the running turn pins its actor for its whole dispatch, and
+    // `turn_carrier` returns only carriers with one.
+    unsafe { &*carrier.actor }
 }
 
 /// Record the wait of the suspension the running turn is about to park on.

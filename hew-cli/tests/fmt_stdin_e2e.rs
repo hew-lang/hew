@@ -187,7 +187,7 @@ fn fmt_stdin_parse_errors_render_cli_diagnostics() {
 
     let stderr = strip_ansi(&String::from_utf8_lossy(&output.stderr));
     assert!(stderr.contains("<stdin>:1:"), "stderr: {stderr}");
-    assert!(stderr.contains("error:"), "stderr: {stderr}");
+    assert!(stderr.contains("error["), "stderr: {stderr}");
     assert!(stderr.contains("1 | fn main( {"), "stderr: {stderr}");
     assert!(stderr.contains('^'), "stderr: {stderr}");
     assert!(!stderr.contains("ParseError {"), "stderr: {stderr}");
@@ -275,7 +275,7 @@ fn fmt_file_parse_errors_render_cli_diagnostics() {
     let stderr = strip_ansi(&String::from_utf8_lossy(&output.stderr));
     let header = format!("{}:1:", path.display());
     assert!(stderr.contains(&header), "stderr: {stderr}");
-    assert!(stderr.contains("error:"), "stderr: {stderr}");
+    assert!(stderr.contains("error["), "stderr: {stderr}");
     assert!(stderr.contains("1 | fn main( {"), "stderr: {stderr}");
     assert!(stderr.contains('^'), "stderr: {stderr}");
     assert!(!stderr.contains("ParseError {"), "stderr: {stderr}");

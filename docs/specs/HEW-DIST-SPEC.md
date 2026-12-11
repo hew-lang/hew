@@ -317,6 +317,10 @@ peer session and retracts closed grants (§7.1). Nodes act on it only when both
 records set it. It does not change the schema hash, so peers without bit `5`
 can still complete the required bit `4` handshake.
 
+Optional feature bit `7` (wait probes) lets a node send wait probes (§8.1) on
+the connection. A node sends one only when the peer's record sets the bit; it
+does not change the schema hash, and a peer without it never receives one.
+
 ### 4.1 One connection per peer
 
 Two nodes can dial each other at once. Both ends MUST keep the same connection
@@ -630,6 +634,17 @@ connection is lost, and it sends no retraction. A closed grant that peer has
 already queued stays receivable there, and every call on it is refused
 `Unauthorized`. A receive wait still belongs to the issuer session. A node
 session change, actor retirement or node shutdown makes old descriptors stale.
+Every receive handler of an exported or received actor interface MUST be
+`#[wire]`; the checker refuses the `export` or `receive_service` call
+otherwise. An imported value MUST NOT be offered onward: `peer.export` returns
+`ActorError.RoutingFailed` for it without sending an offer.
+
+Lifecycle requests on an imported value do not reach the issuer. `stop` or
+`terminate` releases the recipient's grant for that value and its copies:
+later calls return `ActorError.Dead`, submissions are rejected with their
+request, and `stopped` completes at once. The issuer's actor, its export
+record and other grants for it are unchanged.
+
 Service acquisition and remote service calls are native-only; sandbox targets
 report the distributed-platform refusal at source.
 
@@ -686,7 +701,36 @@ peer rejection resolve through that authority. A terminal resolution removes
 the request exactly once; a later reply or failure signal is ignored.
 
 Distributed operations MUST return typed failure rather than fabricate success
-or wait indefinitely after the route is known dead.
+or wait indefinitely after the route is known dead. Under every partition
+policy, a new request to a member the failure detector has buried (DEAD or
+LEFT) fails with `Partition` before encoding, even while its connection stays
+open, until the member is readmitted.
+
+### 8.1 Wait cycles across nodes
+
+A completion call to an imported actor takes part in wait-cycle detection as a
+local call does (language spec §5.7). A node cannot read another node's turns,
+so it follows the request instead. When a waiting turn's set of stuck turns
+waits on exactly one remote ask, the node sends a wait probe after that ask:
+an envelope with the ask's target and request id, no source, no payload and no
+budget, whose field 5 is `[1, probe, hops]`. `1` is the probe format version,
+`probe` a nonzero random identifier and `hops` the number of nodes it has
+crossed, at most 64. A receiver matches the probe to its inbound ask for the
+same target, request id and connection publication, as for a withdrawal. If
+the actor serving that ask is stuck, and its set waits on exactly one remote
+ask, the receiver forwards the probe after that ask with `hops` raised by one;
+otherwise it drops the probe. A node forwards a given probe from a given actor
+at most once.
+
+A probe that returns to a set holding the turn that started it has found a
+cycle. The starting node reads that set again, and if it still waits on the
+same remote ask, that ask is the wait that closes the cycle: its turn crashes
+with `CrashKind.WaitCycle`, as for a local cycle. When two turns
+of one cycle start probes, the turn reached by the smaller probe sends its own
+again, so only the larger probe closes the cycle. A set that waits on two or
+more remote asks is never probed, since either could reply. Probes are
+best-effort: a lost probe leaves the cycle waiting until a deadline, a
+partition or a later probe ends it.
 
 ## 9. Monitors and `DOWN`
 
@@ -707,7 +751,7 @@ imports of `DownTarget` move from `std.link_monitor` to `std.failure`.
 
 An actor receives monitor termination through one typed hook:
 
-```hew,ignore
+```hew
 import std.failure.{DownTarget};
 import std.link_monitor.{DownNotification, DownReason};
 
@@ -726,7 +770,8 @@ actor Watcher {
             }
         }
         match note.reason {
-            DownReason.Exited => println("clean exit"),
+            DownReason.Stopped => println("clean stop"),
+            DownReason.Terminated => println("terminated"),
             DownReason.Crashed(_) => println("crash"),
             DownReason.MonitorLost => println("partition"),
             DownReason.LocalShutdown => println("local shutdown"),
@@ -745,19 +790,105 @@ The copied mailbox payload has one owner and is freed exactly once after hook
 dispatch, no-hook discard, or mailbox shutdown drain.
 
 Closing a monitor delivers no `DOWN`. Close, watcher-node death, actor teardown,
-connection replacement, and node shutdown MUST leave the corresponding
-watcher-side and target-side tables empty.
+and node shutdown MUST leave the corresponding watcher-side and target-side
+tables empty.
+
+### 9.1 A terminal `DOWN` needs certainty
+
+A terminal `DOWN` cannot be taken back, so a monitor or link ends only when the
+target's fate is settled: the target's node reports its end, the peer is ruled
+DEAD or LEFT, or the peer comes back as a new session. Suspicion alone ends
+nothing. An ask may still fail fast on suspicion, because it can be retried.
+
+When a connection drops while a running failure detector counts the peer ALIVE
+or SUSPECT at the same session, the watcher holds the observations that
+connection carried, and the target drops the peer's registrations. Then:
+
+- The peer reconnects at the same session: each held observation moves to the
+  new connection and registers with the target again, with its original grant
+  and identifier. A target that ended meanwhile answers with its ordinary
+  terminal notice, so the watcher learns the real end. A target that no longer
+  exists, or a refused registration, ends the observation as `MonitorLost`.
+  A link's two ends register again independently; each end's registration is
+  authorized by the other end's existing observation.
+- The peer is ruled DEAD or LEFT at that session, or a new session of it is
+  admitted: every held observation ends as `MonitorLost`, and a linked actor
+  crashes with `PartitionDetected` unless its link was made with
+  `LinkPartition.Unlink`.
+
+Without a running failure detector nothing would rule on the peer, so a
+dropped connection ends its observations at once, as `MonitorLost`. A monitor
+or link set up while no connection to the peer is live has nothing to hold
+and reports at once, as setup on an unreachable target does (HEW-SPEC-2026
+§5.7.1).
 
 ## 10. Links
 
 Cross-node links use the same observation identifier allocator and route/session
 validation as monitors. A link request carries the exact linker and target
-locations plus the `PartitionPolicy`.
+locations plus the link's partition choice: `policy_tag` 3 for the default
+`LinkPartition.Crash`, and 0 for `LinkPartition.Unlink`. A receiver reads any
+tag other than 3 as `Unlink`, which is what earlier nodes meant by every other
+policy.
 
-`CrashLinked` delivers a system exit to the local linked actor. Other policies
-retain their documented non-fatal behavior. Link clean exit, crash, partition,
-unlink, and shutdown cleanup are claimed by the same lifecycle authority used
-for monitor observations.
+A link reports what a local link reports (HEW-SPEC-2026 §5.7.1). A crash of
+either end delivers a system exit to the actor at the other end. A clean stop,
+a termination and the local node's shutdown deliver nothing. A partition,
+ruled as in §9.1, delivers a system exit with `PartitionDetected` under
+`Crash` and only removes the link under `Unlink`. Link clean exit, crash,
+partition, unlink, and shutdown cleanup are claimed by the same lifecycle
+authority used for monitor observations.
+
+### 10.1 Supervision stays on its node
+
+A supervisor supervises actors on its own node only. Neither this
+specification nor HEW-SPEC-2026 defines a remote child, and none is planned:
+restarting an actor on another node needs a membership and placement layer
+that Hew does not have.
+
+Recovery across nodes is composed from local parts. Each node supervises its
+own actors, and an actor that depends on a remote one monitors or links to it
+(§9, §10). When the remote actor goes down, the local actor decides what to
+do: look the name up again in the registry, wait for the peer to rejoin
+(§11), or fail and let its own supervisor restart it.
+
+```hew,ignore
+import std.link_monitor.{DownNotification};
+
+actor Client {
+    #[on(down)]
+    fn on_down(_note: DownNotification) {
+        // The remote service is gone. Fail, and let this node's
+        // supervisor restart the client, which looks the service up again.
+        panic("lost the service");
+    }
+}
+```
+
+### 10.2 Sharing work across nodes
+
+`std.work` is the composed form of §10.1 for a queue of independent jobs. It
+adds no protocol: it uses registry names (§7), supplied service grants (§7.1)
+and membership observation (§7, §11).
+
+- A hub's `work.map(name, …)` registers `work.hub.<name>`. A helper's
+  `work.serve(name, …)` registers `work.helper.<name>.<node id>` and waits for
+  the hub's grant.
+- The hub offers each registered helper session its own lane actor through
+  `peer.export`. The lane's interface carries the job and result types as its
+  generic arguments, so a helper that asks for a different specialization is
+  refused (§7.1). Jobs and results cross as CBOR.
+- A job taken through a lane is leased to that lane. When the helper's member
+  session is buried (DEAD or LEFT, §11) or its registration is withdrawn, the
+  hub revokes the lane's grant and returns the lane's jobs to the front of the
+  queue. A job returned three times fails the hub's `work.map`.
+- The hub settles a job with its first result and drops later ones, so the
+  map's consumer sees each result once while a job may run more than once.
+- When the source is exhausted and every job is settled, each lane answers
+  `Closed`; the hub then revokes the grants and `serve` returns `Ok`.
+
+A job held by a helper that stays a live member is never reclaimed: a lease
+ends only through burial or withdrawal. Remote work is native-only (§12).
 
 ## 11. Membership, burial, and rejoin
 

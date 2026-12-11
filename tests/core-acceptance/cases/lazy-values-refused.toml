@@ -8,12 +8,12 @@ timeout_seconds = 30
 
 [[case.expected.diagnostics]]
 severity = "error"
-code = "UseAfterMove"
+code = "E_OWN_USE_AFTER_MOVE"
 line = 15
 column = 5
 
 [[case.expected.diagnostics]]
 severity = "error"
-code = "BoundsNotSatisfied"
+code = "E_TRAIT_BOUND"
 line = 20
 column = 18

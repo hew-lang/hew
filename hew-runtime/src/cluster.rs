@@ -664,6 +664,10 @@ pub struct HewCluster {
     /// Atomic so `tick` takes `&self` (the SWIM driver thread drives the
     /// cluster through a shared reference).
     last_tick_ms: AtomicU64,
+    /// A failure detector ticks this cluster, so a SUSPECT member is ruled
+    /// DEAD in bounded time. Only then may a dropped connection hold its
+    /// observations instead of ending them.
+    detector_driven: AtomicBool,
     /// Protocol strategy (SWIM message handlers + tick-transition logic).
     ///
     /// Holds `Box<dyn ClusterProtocol>` so the v0.6 Lifeguard
@@ -1001,6 +1005,7 @@ impl HewCluster {
             membership_callback_binding: CallbackSlot::new(MembershipCallbackBinding::default()),
             registry_callback_binding: CallbackSlot::new(RegistryCallbackBinding::default()),
             last_tick_ms: AtomicU64::new(0),
+            detector_driven: AtomicBool::new(false),
             protocol: Box::new(SimpleSwim::new()),
             detectors: Mutex::new(HashMap::new()),
             #[cfg(test)]
@@ -1592,13 +1597,22 @@ impl HewCluster {
                 transition.publication_token,
             );
             // Resolve asks owned by this publication and quarantine its durable
-            // session/incarnation so Quarantine-policy sends fail closed until
+            // session/incarnation so sends fail closed until
             // a valid readmission.
             crate::hew_node::fail_remote_and_quarantine(
                 transition.node_id,
                 transition.session,
                 transition.publication_token,
                 transition.incarnation,
+            );
+        }
+        if transition.state == MEMBER_LEFT {
+            // A member that left will not come back at this session: end the
+            // observations held since its connection dropped.
+            crate::hew_node::fan_out_monitor_lost_for_member_owner(
+                transition.node_id,
+                transition.session,
+                None,
             );
         }
         // Readmission seam: a buried peer (DEAD or LEFT) returning ALIVE is the
@@ -3563,7 +3577,7 @@ pub unsafe extern "C" fn hew_cluster_member_state(cluster: *mut HewCluster, node
 
 impl HewCluster {
     /// The live incarnation the membership table currently records for `node_id`,
-    /// or `None` if the node is unknown. Used by the `Quarantine` send/ask consult
+    /// or `None` if the node is unknown. Used by the quarantine send/ask consult
     /// to compare a peer's live incarnation against the quarantined one.
     pub(crate) fn member_incarnation(&self, node_id: u16) -> Option<u64> {
         let members = self.members.lock_or_recover();
@@ -3594,6 +3608,25 @@ impl HewCluster {
 
     /// The membership state recorded for `node_id` (a `MEMBER_*` constant), or
     /// `-1` if the node is unknown. Used by the rejoin test-introspection probe.
+    pub(crate) fn set_detector_driven(&self, driven: bool) {
+        self.detector_driven.store(driven, Ordering::Release);
+    }
+
+    /// Whether a dropped connection to `node_id` at `session` is only a
+    /// suspicion: a ticking failure detector still counts the member as live
+    /// at that session, so it will either come back or be ruled DEAD.
+    pub(crate) fn connection_loss_is_suspicion(&self, node_id: u16, session: u32) -> bool {
+        if !self.detector_driven.load(Ordering::Acquire) {
+            return false;
+        }
+        let sessions = self.sessions.lock_or_recover();
+        let members = self.members.lock_or_recover();
+        sessions.get(&node_id) == Some(&session)
+            && members.iter().any(|member| {
+                member.node_id == node_id && matches!(member.state, MEMBER_ALIVE | MEMBER_SUSPECT)
+            })
+    }
+
     pub(crate) fn member_state(&self, node_id: u16) -> i32 {
         let members = self.members.lock_or_recover();
         members

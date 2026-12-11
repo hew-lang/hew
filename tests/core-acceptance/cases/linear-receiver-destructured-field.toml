@@ -1,0 +1,11 @@
+[[case]]
+id = "linear-receiver-destructured-field"
+intent = "A field destructured from a consuming method's receiver is an ordinary value: a fault abandons it."
+source = "cases/linear-receiver-destructured-field.hew"
+suites = ["acceptance", "safety"]
+timeout_seconds = 60
+engines = ["threads", "vm"]
+
+[case.expected]
+stdout = "took 1\nrollback 5\n"
+exit = 1

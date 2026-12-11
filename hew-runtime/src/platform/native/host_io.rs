@@ -122,11 +122,25 @@ pub(crate) fn imported_actor_handles_identical(
     }
 }
 
+/// `stop` or `terminate` on an imported value releases this node's grant;
+/// false when `token` is not an imported actor.
+pub(crate) fn release_imported_actor(token: HewLocalPidId) -> bool {
+    crate::lifetime::local_handles::current_imported_actor(token)
+        .map(|imported| imported.release())
+        .is_some()
+}
+
 pub(crate) unsafe fn try_start_imported_actor_wait(
     token: HewLocalPidId,
     waker: *const HewWaker,
 ) -> Option<(Arc<NativeActorCompletion>, ImportedWaitOperation)> {
     let imported = crate::lifetime::local_handles::current_imported_actor(token)?;
+    if imported.is_released() {
+        // A released grant has ended for this node, as a stopped local actor has.
+        let completion = Arc::new(NativeActorCompletion::default());
+        completion.finish(0);
+        return Some((completion, ImportedWaitOperation::NONE));
+    }
     // SAFETY: forwarded live wake descriptor contract.
     let (completion, operation) =
         unsafe { crate::hew_node::monitor_link::imported_actor_wait(&imported, waker) };
@@ -293,9 +307,13 @@ impl RemoteActorObservation {
 }
 
 #[inline]
-pub(crate) fn new_remote_actor_observation() -> RemoteActorObservation {
+pub(crate) fn new_remote_actor_observation(unlink_on_partition: bool) -> RemoteActorObservation {
     RemoteActorObservation {
-        policy: crate::execution_context::current_partition_policy() as u8,
+        policy: if unlink_on_partition {
+            crate::link::LINK_PARTITION_UNLINK
+        } else {
+            crate::link::LINK_PARTITION_CRASH
+        },
         ..RemoteActorObservation::EMPTY
     }
 }
@@ -356,6 +374,14 @@ impl ImportedActorCall {
             // SAFETY: request is a live CoW envelope retained until cleanup.
             unsafe { crate::cow_envelope::visit_managed(self.request.cast(), visitor) }
         }
+    }
+
+    /// Where this call's request went, for a probe that follows it.
+    pub(crate) fn remote_escape(
+        &self,
+    ) -> Option<Arc<dyn crate::actor_native::wait_graph::remote::Escape>> {
+        // SAFETY: this call owns its live remote operation.
+        unsafe { self.operation.as_ref() }.and_then(crate::hew_node::remote_call_escape)
     }
 
     #[inline]

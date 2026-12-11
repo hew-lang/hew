@@ -232,7 +232,9 @@ unsafe fn drive_root(
 /// so the segment is a turn that a poll may park. The root then waits for its
 /// turn in the schedule, exactly as when it yields at a resumable safepoint,
 /// and resumes where it parked. Elsewhere the root has the thread to itself
-/// and its polls do not park.
+/// and its polls do not park. Either way a wait in an ordinary function parks
+/// the segment, and the root waits on its readiness until the wait is woken,
+/// as at a resumable suspension.
 /// `state` is the root's live invocation, which the caller keeps live.
 fn root_segment<R>(
     state: *mut HewCoroState,
@@ -248,23 +250,41 @@ fn root_segment<R>(
         crate::turn_poll::publish_invocation(outer);
         result
     };
-    if !crate::driver::active() {
-        return crate::fiber::on_pooled_stack(body);
-    }
+    let yields = crate::driver::active();
     let mut result = None;
-    let mut turn = crate::fiber::run_turn(|| result = Some(body()));
+    let mut turn = if yields {
+        crate::fiber::run_turn(|| result = Some(body()))
+    } else {
+        crate::fiber::run_waiting_turn(|| result = Some(body()))
+    };
     while let crate::fiber::Turn::Parked(parked) = turn {
-        crate::turn_poll::note_parked(1);
         // SAFETY: the root driver keeps the invocation and its waker live.
-        unsafe {
-            let waker = &*crate::coro_state::hew_coro_state_waker(state);
-            (waker.wake)(waker.context);
+        let waker = unsafe {
+            crate::wake::OwnedWaker::retain(&*crate::coro_state::hew_coro_state_waker(state))
+        };
+        // A turn parked at a poll is ready at once, as is one whose wait was
+        // woken while it parked; otherwise the wake readies the root.
+        let ready_now = match crate::turn_poll::take_wait_park() {
+            Some(signal) => {
+                let deliver = waker.clone();
+                !signal.arm(Box::new(move || deliver.wake()))
+            }
+            None => true,
+        };
+        if ready_now {
+            waker.wake();
+        }
+        drop(waker);
+        if ready_now {
+            crate::turn_poll::note_parked(1);
         }
         match main {
             Some(main) => main.park(readiness),
             None => readiness.wait(),
         }
-        crate::turn_poll::note_parked(-1);
+        if ready_now {
+            crate::turn_poll::note_parked(-1);
+        }
         turn = parked.resume();
     }
     crate::turn_poll::settle();

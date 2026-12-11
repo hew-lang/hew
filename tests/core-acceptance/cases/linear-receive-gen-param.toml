@@ -1,0 +1,13 @@
+[[case]]
+id = "linear-receive-gen-param"
+intent = "A `receive gen fn` that may leave a linear parameter unconsumed when its reader stops early is refused once, at the parameter."
+source = "cases/linear-receive-gen-param.hew"
+suites = ["acceptance"]
+timeout_seconds = 30
+kind = "check"
+
+[[case.expected.diagnostics]]
+severity = "error"
+code = "E_MUST_CONSUME"
+line = 18
+column = 34

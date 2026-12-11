@@ -1,0 +1,11 @@
+[[case]]
+id = "linear-generator-settle"
+intent = "A generator whose frame can hold a linear value is settled by running it to its end or by `abandon`; one whose linear values never outlive a `yield`, or that only yields them, may be dropped early."
+source = "cases/linear-generator-settle.hew"
+suites = ["acceptance", "safety"]
+timeout_seconds = 60
+engines = ["threads", "vm"]
+
+[case.expected]
+stdout = "read 1\nread 2\ncommit 1\nrollback 2\nnext 1\nrollback 3\ncommit 10\nlocal 0\ncommit 11\nlocal 1\nblock 1\ncommit 4\nplain 7\ncommit 5\ncommit 6\nend\n"
+exit = 0

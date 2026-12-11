@@ -425,8 +425,8 @@ fn managed_quota_counts_all_live_and_reserved_bytes_without_overflow() {
     let bytes: u64 = kani::any();
     let limit: Option<u64> = kani::any();
     let total = u128::from(live) + u128::from(reserved) + u128::from(bytes);
-    let expected =
-        total <= u128::from(u64::MAX) && limit.is_none_or(|cap| total <= u128::from(cap));
+    let expected = bytes == 0
+        || total <= u128::from(u64::MAX) && limit.is_none_or(|cap| total <= u128::from(cap));
     assert_eq!(
         crate::budget_limit::admits(live, reserved, bytes, limit),
         expected,

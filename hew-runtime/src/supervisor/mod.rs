@@ -1052,6 +1052,10 @@ struct ChildEvent {
     /// settles it, or hands it to the next authority. `0` for a graceful stop,
     /// which is not a fault.
     fault_record: u64,
+    /// The program's own policy leaves the child down: a `temporary` child,
+    /// or a crash hook that answered `GiveUp`. A discarded event settles the
+    /// record as accepted rather than unrecovered.
+    declared: bool,
 }
 
 /// Payload of [`HewSysMsg::ChildSupervisorEscalated`]: a child SUPERVISOR
@@ -2764,6 +2768,11 @@ fn take_child_slot_for_event(
 /// reached no new authority and is `Unrecovered`. A non-null parent POINTER is
 /// not a recovery; a delivered escalation is a transfer.
 fn stop_and_maybe_escalate(sup: *mut HewSupervisor, record: FaultRecord) -> FaultRuling {
+    // A tree whose owner already asked it to stop failed its recovery because
+    // of that stop, as when `stop(sup)` cancels a restart's construction. The
+    // fault stays unrecovered, but the tree did not fail the program.
+    // SAFETY: callers keep the allocation live.
+    let stop_requested = unsafe { &(*sup).book }.ending().is_some();
     // A supervisor that gives up ends as a crash: its role is ruled so.
     begin_supervisor_end(sup, crate::actor_native::EndCause::Crash);
     // SAFETY: callers keep the allocation live through cancellation.
@@ -2782,6 +2791,11 @@ fn stop_and_maybe_escalate(sup: *mut HewSupervisor, record: FaultRecord) -> Faul
         let (token_owned, token) = unsafe { ((*sup).token_owned, (*sup).local_pid_id) };
         if token_owned {
             let _ = stop_local_supervisor(token);
+            // A failed top-level tree is a failed program (HEW-SPEC-2026
+            // §5.9.2): it asks to stop, as a failed `main` does.
+            if !stop_requested {
+                crate::program_end::request_for_failed_tree();
+            }
         }
         return FaultRuling::Unrecovered;
     }

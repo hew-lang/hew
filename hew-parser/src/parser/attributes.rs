@@ -76,7 +76,10 @@ fn legal_positions(name: &str) -> Option<&'static [AttrPosition]> {
         // On a test fn `#[serial]` runs it alone; on a type or field it sets
         // text keys (`case`, `key`, `skip`).
         "serial" => &[FreeFn, TypeDecl, Field],
-        "on" => &[ActorMemberFn],
+        // Lifecycle hooks sit on actor member functions; `#[on(abandon)]`
+        // names a `#[linear]` type's abandonment action on an impl method.
+        // The checker matches the hook kind to the position.
+        "on" => &[ActorMemberFn, ImplMethod],
         "intercept" => &[ActorMemberFn, SupervisorMemberFn],
         "every" => &[ActorReceiveFn],
         "max_heap" | "background" => &[ActorDecl],

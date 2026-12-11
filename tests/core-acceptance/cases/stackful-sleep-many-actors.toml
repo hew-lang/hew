@@ -1,0 +1,11 @@
+[[case]]
+id = "stackful-sleep-many-actors"
+intent = "Four thousand actors sleep at once in an ordinary function; each sleeping turn parks its stack, so the run takes about one sleep and every sleeper answers afterwards."
+source = "cases/stackful-sleep-many-actors.hew"
+suites = ["acceptance"]
+timeout_seconds = 60
+engines = ["threads", "driver", "vm"]
+
+[case.expected]
+stdout = "4000 sleepers rested\n"
+exit = 0

@@ -82,9 +82,10 @@ pub enum TrapKind {
 /// - `Restart`: apply the child's ordinary restart policy, budget and circuit
 ///   breaker. A `temporary` child is not restarted.
 /// - `Escalate`: transfer the failure to the parent supervisor instead of
-///   restarting locally. At the root the failure remains unrecovered.
-/// - `GiveUp`: permanently spend the child's role and leave the failure
-///   unrecovered.
+///   restarting locally. At a top-level supervisor the tree fails: it stops,
+///   the failure stays unrecovered, and the program is asked to shut down.
+/// - `GiveUp`: permanently spend the child's role. The child stays down as
+///   the hook chose, and the crash does not fail the run.
 pub enum CrashAction {
     Restart;
     Escalate;
@@ -129,7 +130,8 @@ pub enum CrashKind {
     Fault;
     /// The actor's owned managed values exceeded its byte budget.
     HeapExceeded;
-    /// A remote link became unreachable under its partition policy.
+    /// A remote link's peer was ruled unreachable: declared dead, gone, or
+    /// restarted (see `LinkPartition`).
     PartitionDetected;
     /// A mailbox handler returned a declared error without a waiting caller.
     HandlerFailed;

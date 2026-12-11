@@ -1,0 +1,23 @@
+#[linear]
+type Txn {
+    id: i64;
+}
+
+fn describe(t: Txn) -> string {
+    f"txn {t.id}"
+}
+
+impl Txn {
+    #[on(abandon)]
+    fn rollback(consume self) {
+        println(f"rollback {describe(self)}");
+        let held = self;
+        let Txn { id } = held;
+        println(f"released {id}");
+    }
+}
+
+fn main() {
+    abandon(Txn { id: 4 });
+    println("end");
+}

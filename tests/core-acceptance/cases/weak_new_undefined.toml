@@ -7,6 +7,6 @@ timeout_seconds = 30
 kind = "check"
 
 [[case.expected.diagnostics]]
-code = "UndefinedFunction"
+code = "E_UNDEFINED_FUNCTION"
 line = 2
 column = 13

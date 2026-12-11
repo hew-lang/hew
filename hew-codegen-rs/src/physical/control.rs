@@ -935,48 +935,7 @@ impl<'a, 'ctx> FunctionEmitter<'a, 'ctx> {
                 "site.fault",
             )
             .llvm_ctx("load fault for source site")?;
-        let attach = get_or_declare_external(
-            self.llvm,
-            "hew_fault_set_site_in_image",
-            self.ctx.void_type().fn_type(
-                &[
-                    self.ctx.ptr_type(AddressSpace::default()).into(),
-                    self.ctx.i32_type().into(),
-                    self.ctx.ptr_type(AddressSpace::default()).into(),
-                    self.ctx.ptr_type(AddressSpace::default()).into(),
-                    self.ctx.ptr_type(AddressSpace::default()).into(),
-                ],
-                false,
-            ),
-        )?;
-        self.builder
-            .build_call(
-                attach,
-                &[
-                    fault.into(),
-                    self.ctx.i32_type().const_int(u64::from(site), false).into(),
-                    self.llvm
-                        .get_global(hew_debug_abi::FILE_TABLE_SYMBOL)
-                        .expect("source tables emitted before functions")
-                        .as_pointer_value()
-                        .into(),
-                    self.llvm
-                        .get_global(hew_debug_abi::SITE_TABLE_SYMBOL)
-                        .expect("source tables emitted before functions")
-                        .as_pointer_value()
-                        .into(),
-                    self.llvm
-                        .get_global(hew_debug_abi::SYMTAB_SYMBOL)
-                        .map_or_else(
-                            || self.ctx.ptr_type(AddressSpace::default()).const_null(),
-                            |table| table.as_pointer_value(),
-                        )
-                        .into(),
-                ],
-                "fault.site",
-            )
-            .llvm_ctx("attach source site to fault")?;
-        Ok(())
+        attach_fault_site(self.ctx, self.llvm, &self.builder, fault, site)
     }
 
     fn emit_enter_defer(
@@ -1137,10 +1096,20 @@ impl<'a, 'ctx> FunctionEmitter<'a, 'ctx> {
         normal: &PhysicalEdge,
         unwind: &PhysicalEdge,
     ) -> CodegenResult<()> {
-        let frame = self.frame.as_ref().ok_or_else(|| {
-            CodegenError::FailClosed("scope recovery requires a resumable invocation".into())
-        })?;
-        let cancelled = self.state_value("hew_coro_state_is_cancelled", frame.state)?;
+        // The recovering function's own invocation: its frame's, or the one
+        // an ordinary function runs for once the scope has closed.
+        let cancelled = match &self.frame {
+            Some(frame) => self.state_value("hew_coro_state_is_cancelled", frame.state)?,
+            None => {
+                let cancelled = get_or_declare_external(
+                    self.llvm,
+                    "hew_stackful_cancelled",
+                    self.ctx.i32_type().fn_type(&[], false),
+                )?;
+                super::suspend::call_value(&self.builder, cancelled, &[], "recovery.cancelled")?
+                    .into_int_value()
+            }
+        };
         let cancelled = self
             .builder
             .build_int_compare(
@@ -1414,10 +1383,7 @@ impl<'a, 'ctx> FunctionEmitter<'a, 'ctx> {
     }
 
     pub(super) fn initialize_cancellation_fault(&self) -> CodegenResult<()> {
-        let frame = self.frame.as_ref().ok_or_else(|| {
-            CodegenError::FailClosed("cancellation requires a resumable invocation".into())
-        })?;
-        let code = self.state_value("hew_coro_state_cancel_code", frame.state)?;
+        let code = self.state_value("hew_coro_state_cancel_code", self.waiting_state()?)?;
         self.initialize_active_fault_value(code)
     }
 
@@ -1475,4 +1441,52 @@ impl<'a, 'ctx> FunctionEmitter<'a, 'ctx> {
             .llvm_ctx("transfer active fault to caller")?;
         self.emit_finish(status)
     }
+}
+
+/// Record fault-site id `site` on `fault`, resolved against this image's
+/// source tables.
+pub(super) fn attach_fault_site<'ctx>(
+    ctx: &'ctx Context,
+    llvm: &Module<'ctx>,
+    builder: &Builder<'ctx>,
+    fault: BasicValueEnum<'ctx>,
+    site: u32,
+) -> CodegenResult<()> {
+    let ptr = ctx.ptr_type(AddressSpace::default());
+    let attach = get_or_declare_external(
+        llvm,
+        "hew_fault_set_site_in_image",
+        ctx.void_type().fn_type(
+            &[
+                ptr.into(),
+                ctx.i32_type().into(),
+                ptr.into(),
+                ptr.into(),
+                ptr.into(),
+            ],
+            false,
+        ),
+    )?;
+    builder
+        .build_call(
+            attach,
+            &[
+                fault.into(),
+                ctx.i32_type().const_int(u64::from(site), false).into(),
+                llvm.get_global(hew_debug_abi::FILE_TABLE_SYMBOL)
+                    .expect("source tables emitted before functions")
+                    .as_pointer_value()
+                    .into(),
+                llvm.get_global(hew_debug_abi::SITE_TABLE_SYMBOL)
+                    .expect("source tables emitted before functions")
+                    .as_pointer_value()
+                    .into(),
+                llvm.get_global(hew_debug_abi::SYMTAB_SYMBOL)
+                    .map_or_else(|| ptr.const_null(), |table| table.as_pointer_value())
+                    .into(),
+            ],
+            "fault.site",
+        )
+        .llvm_ctx("attach source site to fault")?;
+    Ok(())
 }

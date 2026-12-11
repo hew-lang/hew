@@ -1,0 +1,41 @@
+// A mailbox admission refusal crashes the recipient with no handler frame
+// to fail in. Its terminal cleanup still runs inside the cleanup window, so
+// the state's close can allocate beyond the limit.
+#[resource]
+type Wide {
+    id: i64;
+}
+
+impl Wide {
+    // More than the limit leaves room for.
+    fn close(consume self) {
+        let text = "w".repeat(100);
+        println(f"close wide {self.id} {text.byte_len()}");
+    }
+}
+
+#[max_heap(64)]
+actor Small {
+    var held: Wide;
+
+    receive fn accept(values: Vec<i64>) -> i64 {
+        values.len()
+    }
+}
+
+fn main() {
+    var values: Vec<i64> = Vec.new();
+    for i in 0..16 {
+        values.push(i);
+    }
+    let small = spawn Small { held: Wide { id: 1 } };
+    let result = small.accept(values);
+    stopped(small);
+    match result {
+        .Err(.Trapped(info)) => match info.kind {
+            .HeapExceeded => println("admission refused"),
+            _ => println("other trap"),
+        }
+        _ => println("accepted"),
+    }
+}

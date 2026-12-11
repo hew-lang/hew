@@ -2326,6 +2326,16 @@ impl TypeEnv {
         self.scopes.len()
     }
 
+    /// The bindings of scopes at `floor` and deeper that still hold their
+    /// value on this path.
+    pub(crate) fn unmoved_bindings_from(&self, floor: usize) -> impl Iterator<Item = &Binding> {
+        self.scopes
+            .iter()
+            .skip(floor)
+            .flat_map(IndexMap::values)
+            .filter(|binding| !binding.is_moved)
+    }
+
     /// Check if `name` already exists in the current (innermost) scope.
     ///
     /// Returns `Some(Some(span))` when the binding has a shadow-classification

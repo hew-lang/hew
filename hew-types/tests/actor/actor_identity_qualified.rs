@@ -169,14 +169,10 @@ fn main() {
         .errors
         .iter()
         .filter(|e| {
-            matches!(
-                &e.kind,
-                TypeErrorKind::AmbiguousActorReference {
-                    actor_name,
-                    candidate_modules,
-                } if actor_name == "Account"
-                    && candidate_modules == &["hew.bank".to_string(), "hew.store".to_string()]
-            )
+            e.kind == TypeErrorKind::AmbiguousType
+                && e.message.contains("actor `Account` is ambiguous")
+                && e.message.contains("hew.bank")
+                && e.message.contains("hew.store")
         })
         .collect();
     assert_eq!(

@@ -865,7 +865,7 @@ impl Checker {
                     }
                     CloneCapabilityBlocker::Opaque { type_name, member } if is_structural_value => {
                         self.report_error(
-                            TypeErrorKind::UndefinedMethod,
+                            TypeErrorKind::NotCloneable,
                             span,
                             format!(
                                 "type `{receiver_name}` cannot be cloned because member `{member}` \
@@ -878,7 +878,7 @@ impl Checker {
                         if is_structural_value =>
                     {
                         self.report_error(
-                            TypeErrorKind::UndefinedMethod,
+                            TypeErrorKind::NotCloneable,
                             span,
                             format!(
                                 "type `{receiver_name}` cannot be cloned because member `{member}` \
@@ -2481,7 +2481,7 @@ impl Checker {
                                 member,
                             } => {
                                 self.report_error(
-                                    TypeErrorKind::UndefinedMethod,
+                                    TypeErrorKind::NotCloneable,
                                     span,
                                     format!(
                                         "type `{name}` cannot be cloned because member `{member}` \
@@ -2507,7 +2507,7 @@ impl Checker {
                             }
                             RecordCloneAdmissibility::MissingClone { member, member_ty } => {
                                 self.report_error(
-                                    TypeErrorKind::UndefinedMethod,
+                                    TypeErrorKind::NotCloneable,
                                     span,
                                     format!(
                                         "type `{}` cannot be cloned because member `{member}` of \
@@ -2520,7 +2520,7 @@ impl Checker {
                             }
                             RecordCloneAdmissibility::GenericRecord => {
                                 self.report_error(
-                                    TypeErrorKind::UndefinedMethod,
+                                    TypeErrorKind::NotCloneable,
                                     span,
                                     format!(
                                         "generic record `{name}` has no clone operation; \

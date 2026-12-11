@@ -1,0 +1,25 @@
+#[linear]
+type Txn {
+    id: i64;
+}
+
+impl Txn {
+    fn commit(consume self) {
+        println(f"commit {self.id}");
+    }
+
+    #[on(abandon)]
+    fn rollback(consume self) {
+        println(f"rollback {self.id}");
+    }
+}
+
+fn put<V>(consume m: HashMap<i64, V>, consume v: V) -> HashMap<i64, V> {
+    var held = m;
+    held.insert(1, v);
+    held
+}
+fn main() {
+    let m: HashMap<i64, Txn> = HashMap.new();
+    abandon(put(m, Txn { id: 1 }));
+}

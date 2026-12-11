@@ -1817,14 +1817,14 @@ mod tests {
     #[test]
     fn parse_error_to_wasm_emits_structured_kind() {
         let known_kinds = [
-            "UnexpectedToken",
-            "UnexpectedEof",
-            "InvalidLiteral",
-            "InvalidToken",
-            "MissingExpression",
-            "InvalidPattern",
-            "ClosurePipeSyntax",
-            "Other",
+            "E_UNEXPECTED_TOKEN",
+            "E_UNEXPECTED_EOF",
+            "E_INVALID_LITERAL",
+            "E_INVALID_TOKEN",
+            "E_EXPECTED_EXPRESSION",
+            "E_EXPECTED_PATTERN",
+            "E_CLOSURE_PIPE_SYNTAX",
+            "E_SYNTAX",
         ];
         let json = ok(analyze("fn {"));
         let v: serde_json::Value = serde_json::from_str(&json).unwrap();
@@ -1863,7 +1863,7 @@ mod tests {
 
         let undef_diag = diags
             .iter()
-            .find(|d| d["kind"].as_str() == Some("UndefinedVariable"))
+            .find(|d| d["kind"].as_str() == Some("E_UNDEFINED_VARIABLE"))
             .unwrap_or_else(|| {
                 panic!("expected an UndefinedVariable diagnostic for `fooo`; got: {analyze_json}")
             });
@@ -2034,7 +2034,7 @@ mod tests {
 
         let undef_diag = diags
             .iter()
-            .find(|d| d["kind"].as_str() == Some("UndefinedFunction"))
+            .find(|d| d["kind"].as_str() == Some("E_UNDEFINED_FUNCTION"))
             .unwrap_or_else(|| {
                 panic!("expected an UndefinedFunction diagnostic for `fooo()`; got: {analyze_json}")
             });
@@ -2120,7 +2120,7 @@ mod tests {
 
         let undef_diag = diags
             .iter()
-            .find(|d| d["kind"].as_str() == Some("UndefinedFunction"))
+            .find(|d| d["kind"].as_str() == Some("E_UNDEFINED_FUNCTION"))
             .unwrap_or_else(|| {
                 panic!(
                     "expected an UndefinedFunction diagnostic for `fooo<i64>()`; \
@@ -2562,6 +2562,7 @@ mod tests {
             callable: None,
             kind: SirDiagnosticKind::UnconsumedLinear {
                 binding: Some("token".into()),
+                within: None,
                 span: 16..26,
                 source_origin: FunctionSourceOrigin::RootUnit,
             },

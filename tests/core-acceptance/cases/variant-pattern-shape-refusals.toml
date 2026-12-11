@@ -8,25 +8,25 @@ kind = "check"
 
 [[case.expected.diagnostics]]
 severity = "error"
-code = "ArityMismatch"
+code = "E_ARGUMENT_COUNT"
 line = 28
 column = 9
 
 [[case.expected.diagnostics]]
 severity = "error"
-code = "ArityMismatch"
+code = "E_ARGUMENT_COUNT"
 line = 34
 column = 12
 
 [[case.expected.diagnostics]]
 severity = "error"
-code = "ArityMismatch"
+code = "E_ARGUMENT_COUNT"
 line = 43
 column = 9
 
 [[case.expected.diagnostics]]
 severity = "error"
-code = "ArityMismatch"
+code = "E_ARGUMENT_COUNT"
 line = 50
 column = 9
 
@@ -50,36 +50,36 @@ column = 9
 
 [[case.expected.diagnostics]]
 severity = "error"
-code = "Mismatch"
+code = "E_TYPE_MISMATCH"
 line = 79
 column = 9
 
 [[case.expected.diagnostics]]
 severity = "error"
-code = "Mismatch"
+code = "E_TYPE_MISMATCH"
 line = 85
 column = 9
 
 [[case.expected.diagnostics]]
 severity = "error"
-code = "ArityMismatch"
+code = "E_ARGUMENT_COUNT"
 line = 90
 column = 21
 
 [[case.expected.diagnostics]]
 severity = "error"
-code = "ArityMismatch"
+code = "E_ARGUMENT_COUNT"
 line = 98
 column = 9
 
 [[case.expected.diagnostics]]
 severity = "error"
-code = "Mismatch"
+code = "E_TYPE_MISMATCH"
 line = 105
 column = 23
 
 [[case.expected.diagnostics]]
 severity = "error"
-code = "Mismatch"
+code = "E_TYPE_MISMATCH"
 line = 112
 column = 15

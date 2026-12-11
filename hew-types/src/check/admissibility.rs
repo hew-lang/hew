@@ -1074,6 +1074,26 @@ impl Checker {
         collection: &str,
         span: &Span,
     ) -> bool {
+        // Inserting an equal key or element releases the one it displaces,
+        // and a set hands no element back, so a value that must be consumed
+        // cannot be a key at all.
+        if matches!(self.element_value_facts(ty), Ok((ValueClass::Linear, _))) {
+            let role = if collection == "Set" {
+                "an element of a `HashSet`"
+            } else {
+                "a `HashMap` key"
+            };
+            let message = format!(
+                "`{}` is linear and cannot be {role}: an equal entry would release it \
+                 implicitly; key the collection by an identifier and keep the linear \
+                 value in a `HashMap` value or a `Vec`",
+                ty.user_facing()
+            );
+            if !self.errors.iter().any(|error| error.message == message) {
+                self.report_error(TypeErrorKind::InvalidOperation, span, message);
+            }
+            return false;
+        }
         let mut missing = Vec::new();
         for marker in [MarkerTrait::Hash, MarkerTrait::Eq] {
             if !self.collection_key_marker_available(ty, marker) {
@@ -1350,6 +1370,35 @@ impl Checker {
                  element into an independent `Vec`, but {blocker} has no copy operation; use \
                  an owning removal such as `pop()` to move the elements out instead",
                 resolved.user_facing()
+            ),
+        );
+        false
+    }
+
+    /// Checker boundary for `xs.append(other)` over `Vec<T>`.
+    ///
+    /// `append` copies every element of `other` and leaves `other` its own,
+    /// so an element with no clone has no `append`; moving the elements one
+    /// by one with the consuming iterator is the way to join them.
+    pub(super) fn validate_vec_append_element_clone_type(&mut self, ty: &Ty, span: &Span) -> bool {
+        let Some(blocker) = self.element_clone_blocker(ty) else {
+            return true;
+        };
+        if let Some(param) = blocker.unbounded_param() {
+            let param = param.to_string();
+            self.report_unbounded_param_copy(&param, "xs.append(other)", span);
+            return false;
+        }
+        let blocker = blocker.concrete_text();
+        self.report_error(
+            TypeErrorKind::InvalidOperation,
+            span,
+            format!(
+                "E_ELEMENT_NO_COPY: `Vec<{}>` cannot `append`: it copies each element of its \
+                 argument and leaves the argument its own, but {blocker} has no copy \
+                 operation; move the elements with `for item in other.into_iter() {{ \
+                 xs.push(item); }}` instead",
+                ty.user_facing()
             ),
         );
         false

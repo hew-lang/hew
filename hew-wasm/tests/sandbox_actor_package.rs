@@ -1122,7 +1122,7 @@ fn pool_count_expression_fault_cleans_borrowed_construction_config() {
 }
 
 #[test]
-fn declined_roles_stay_spent_and_keep_the_run_unsuccessful() {
+fn declined_roles_stay_spent_and_the_run_succeeds() {
     let trace = execute(include_str!(
         "../../tests/core-acceptance/cases/supervisor-declined-role-group-restart.hew"
     ));
@@ -1130,7 +1130,8 @@ fn declined_roles_stay_spent_and_keep_the_run_unsuccessful() {
         stdout(&trace),
         "a declined role stays dead through a sibling group restart\n"
     );
-    assert_eq!(trace["final_state"]["exit_code"], 1);
+    // The declined role's crash is ruled as the program declared.
+    assert_eq!(trace["final_state"]["exit_code"], 0);
 }
 
 #[test]
@@ -1511,11 +1512,11 @@ fn imported_generic_resources_specialize_and_drain_on_every_exit() {
     assert!(rejected
         .diagnostics
         .iter()
-        .any(|diagnostic| diagnostic.severity == "error" && diagnostic.kind == "UseAfterMove"));
-    assert!(rejected
-        .diagnostics
-        .iter()
-        .any(|diagnostic| diagnostic.severity == "error" && diagnostic.kind == "UseAfterConsume"));
+        .any(|diagnostic| diagnostic.severity == "error"
+            && diagnostic.kind == "E_OWN_USE_AFTER_MOVE"));
+    assert!(rejected.diagnostics.iter().any(
+        |diagnostic| diagnostic.severity == "error" && diagnostic.kind == "E_USE_AFTER_CONSUME"
+    ));
 }
 
 #[test]
@@ -1552,7 +1553,7 @@ fn confined_supplied_services_keep_generic_and_erased_cleanup_authority() {
         ),
         (
             include_str!("../../tests/core-acceptance/cases/generic-resource-bounds-refused.hew"),
-            "BoundsNotSatisfied",
+            "E_TRAIT_BOUND",
             "trait `ValueChild<i64>`",
         ),
     ] {

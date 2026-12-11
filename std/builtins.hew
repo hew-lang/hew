@@ -40,7 +40,8 @@ import std.failure.{CrashInfo};
 //
 // - `stop(actor)` asks the actor to finish its accepted work and returns.
 // - `terminate(actor)` asks the actor to end forcefully and returns.
-// - `stopped(actor)` waits for release and requests nothing.
+// - `stopped(actor)` waits for release, requests nothing, and returns the
+//   `DownReason` the actor ended with.
 // - `restarted(role)` waits for a supervised role to become live again.
 //
 // Calls to receive handlers wait for completion, including void handlers.
@@ -400,8 +401,8 @@ impl Error for Never {}
 /// `Restarting` also guarantees the handler did not run, so callers may await
 /// `restarted(role)` and repeat the call (or use `policy(role, on_full: .Reject)`
 /// to receive `Rejected` with `SendError.Restarting` and retry the sealed
-/// request). Other variants do not establish whether the handler ran; repeating
-/// them may duplicate work.
+/// request). `outcome()` says, for every variant, whether the handler ran:
+/// repeating a call whose outcome is `Ran` or `Unknown` may duplicate work.
 pub enum ActorError<E, Req> {
     /// Nothing was accepted. `failure.reason` explains why;
     /// `failure.message.retry()` or `.to(target)` consumes the sealed request.
@@ -421,7 +422,9 @@ pub enum ActorError<E, Req> {
     /// refused by shutdown reports `Rejected` with `SendError.LocalShutdown`
     /// instead and returns its request.
     NodeNotRunning;
-    /// The destination node or actor could not be routed.
+    /// The destination node or actor could not be routed, or this node's
+    /// grant does not admit the operation, such as offering an imported
+    /// actor onward.
     RoutingFailed;
     /// The request or reply payload could not be encoded or decoded.
     EncodeFailed;
@@ -462,6 +465,43 @@ impl<E: Display, Req> Display for ActorError<E, Req> {
 }
 
 impl<E: Error, Req> Error for ActorError<E, Req> {}
+
+/// Whether the handler of a failed call ran.
+pub enum CallOutcome {
+    /// The handler did not run: the call was refused before admission, or
+    /// was queued on an incarnation that ended before running it. Repeating
+    /// the call cannot duplicate its effect.
+    NotRun;
+    /// The handler ran and returned its error or faulted. Its effects up to
+    /// that point happened.
+    Ran;
+    /// The caller cannot know whether the handler ran: the reply did not
+    /// arrive in time, the connection or route failed while the call was in
+    /// flight, the destination ended while the call was outstanding, or a
+    /// payload failed to encode, decode or fit on one of the two legs.
+    Unknown;
+}
+
+impl<E, Req> ActorError<E, Req> {
+    /// Whether the handler of the failed call ran.
+    pub fn outcome(self) -> CallOutcome {
+        match self {
+            ActorError.Rejected(_) => CallOutcome.NotRun,
+            ActorError.Refused => CallOutcome.NotRun,
+            ActorError.Restarting => CallOutcome.NotRun,
+            ActorError.NodeNotRunning => CallOutcome.NotRun,
+            ActorError.Failed(_) => CallOutcome.Ran,
+            ActorError.Trapped(_) => CallOutcome.Ran,
+            ActorError.Dead => CallOutcome.Unknown,
+            ActorError.RoutingFailed => CallOutcome.Unknown,
+            ActorError.TimedOut => CallOutcome.Unknown,
+            ActorError.EncodeFailed => CallOutcome.Unknown,
+            ActorError.ConnectionDropped => CallOutcome.Unknown,
+            ActorError.Partition => CallOutcome.Unknown,
+            ActorError.MessageTooLarge => CallOutcome.Unknown,
+        }
+    }
+}
 
 /// Failure to subscribe to an actor's exit through `link` or `monitor`.
 /// Both operations require a current actor to receive the notification; a
@@ -792,6 +832,17 @@ impl<K: Hash + Eq, V: Clone> HashMap<K, V> {
             }
             .None => .None,
         }
+    }
+}
+
+impl<K: Hash + Eq, V> HashMap<K, V> {
+    /// Store `value` under `key` and return the value it displaces, if any.
+    /// Unlike `insert`, it releases nothing, so it also stores linear values.
+    /// A fault after the old value is taken out abandons that value.
+    pub fn replace(var self, consume key: K, consume value: V) -> Option<V> {
+        let previous = self.remove(key);
+        self.insert_vacant(key, value);
+        previous
     }
 }
 
@@ -1291,16 +1342,64 @@ impl instant {
     }
 }
 
-// Render a duration as its exact nanosecond count with an `ns` suffix
-// (e.g. `10ms` prints as `10000000ns`). Integer-only and round-trippable
-// through `duration.from_nanos`, so the rendering is exact and lossless; a
-// human-unit format would need float division and lose that property. `instant`
-// has no Display body — it canonicalises to i64 and renders as raw nanos
-// through HIR's i64 dispatch arm (see `require_display_impl`).
+// Render a duration exactly in its largest unit, with integer arithmetic
+// only: `999ns`, `1.5us`, `10ms`, `1.156299313s`, `1m30s`, `1h2m5.5s`,
+// `-1.5s`, and `0s` for zero. `instant` has no Display body — it
+// canonicalises to i64 and renders as raw nanos through HIR's i64 dispatch
+// arm (see `require_display_impl`).
 impl Display for duration {
     fn fmt(self) -> string {
-        to_string(self.nanos()) + "ns"
+        let n = self.nanos();
+        if n == 0 {
+            return "0s";
+        }
+        if n < 0 {
+            // The most negative duration has no positive counterpart.
+            if n == -9223372036854775807 - 1 {
+                return "-2562047h47m16.854775808s";
+            }
+            return "-" + duration.from_nanos(-n).fmt();
+        }
+        if n < 1_000 {
+            return to_string(n) + "ns";
+        }
+        if n < 1_000_000 {
+            return duration_display_scaled(n, 1_000, 3, "us");
+        }
+        if n < 1_000_000_000 {
+            return duration_display_scaled(n, 1_000_000, 6, "ms");
+        }
+        let hours = n / 3_600_000_000_000;
+        let minutes = n % 3_600_000_000_000 / 60_000_000_000;
+        let seconds = duration_display_scaled(n % 60_000_000_000, 1_000_000_000, 9, "s");
+        if hours > 0 {
+            to_string(hours) + "h" + to_string(minutes) + "m" + seconds
+        } else if minutes > 0 {
+            to_string(minutes) + "m" + seconds
+        } else {
+            seconds
+        }
     }
+}
+
+// `n` as whole `per`-sized units with a decimal fraction of up to `width`
+// digits and no trailing zeros, followed by `unit`.
+fn duration_display_scaled(n: i64, per: i64, width: i64, unit: string) -> string {
+    var rest = n % per;
+    let whole = to_string(n / per);
+    if rest == 0 {
+        return whole + unit;
+    }
+    var places = width;
+    while rest % 10 == 0 {
+        rest = rest / 10;
+        places = places - 1;
+    }
+    var digits = to_string(rest);
+    while digits.len() < places {
+        digits = "0" + digits;
+    }
+    whole + "." + digits + unit
 }
 
 // ---------------------------------------------------------------------------

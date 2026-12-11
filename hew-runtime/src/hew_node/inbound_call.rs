@@ -132,6 +132,30 @@ impl InboundAsks {
         drop(pending);
     }
 
+    /// The local actor that serves, or holds queued, the request a wait-cycle
+    /// probe follows. Bound to the publication that submitted the request.
+    pub(crate) fn probe_target(
+        &self,
+        destination: crate::node_identity::Location,
+        publication: u64,
+        request_id: u64,
+    ) -> Option<ActorIncarnation> {
+        let targets = self.targets.lock_or_recover();
+        targets.iter().find_map(|(target, calls)| {
+            calls
+                .iter()
+                .any(|work| {
+                    let call = work.call.lock_or_recover();
+                    call.as_ref().is_some_and(|call| {
+                        call.publication == publication
+                            && call.request_id == request_id
+                            && call.destination == destination
+                    })
+                })
+                .then_some(*target)
+        })
+    }
+
     /// Admission is closed before this is called. Cleanup does not need a worker.
     pub(crate) fn cancel_all(&self) {
         let targets = std::mem::take(&mut *self.targets.lock_or_recover());

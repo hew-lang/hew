@@ -1,0 +1,11 @@
+[[case]]
+id = "linear-actor-state-take-assign"
+intent = "A linear actor state field taken on every path, by `match` or by moving it out and reading it to its end, may then be assigned."
+source = "cases/linear-actor-state-take-assign.hew"
+suites = ["acceptance", "safety"]
+timeout_seconds = 60
+engines = ["threads", "vm"]
+
+[case.expected]
+stdout = "commit 1\ncommit 3\ncommit 4\ncommit 2\ncommit 5\nend\n"
+exit = 0

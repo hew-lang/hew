@@ -1,0 +1,11 @@
+[[case]]
+id = "dyn-tuple-element"
+intent = "A tuple literal element written where the annotation or return type names a trait object becomes that object."
+source = "cases/dyn-tuple-element.hew"
+suites = ["acceptance"]
+timeout_seconds = 60
+engines = ["threads", "vm"]
+
+[case.expected]
+stdout = "1 plain 1\n1 plain 7\n2 other x\n"
+exit = 0

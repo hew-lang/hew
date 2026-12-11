@@ -691,6 +691,65 @@ impl Checker {
         sig.return_type.clone()
     }
 
+    /// Whether `target` is the `link` builtin.
+    fn is_link_target(target: &CallTarget) -> bool {
+        let family = match target {
+            CallTarget::Runtime(family) => Some(*family),
+            CallTarget::Builtin { endpoint } => {
+                crate::runtime_call::RuntimeCallFamily::from_c_symbol(endpoint)
+            }
+            _ => None,
+        };
+        family == Some(crate::runtime_call::RuntimeCallFamily::ActorLink)
+    }
+
+    /// The signature of `link(actor, on_partition: choice)`. The builtin is
+    /// registered with its one-parameter signature and gains its optional
+    /// partition choice at the call, as `assert` gains its message.
+    fn link_with_partition(mut sig: FnSig) -> FnSig {
+        sig.params.push(crate::CallableParameter::borrowed(
+            crate::actor_delivery::nominal(crate::KnownDecl::LinkPartition, Vec::new()),
+        ));
+        sig.param_names = vec!["actor".to_string(), "on_partition".to_string()];
+        sig
+    }
+
+    /// The partition choice of a `link` is labelled and written as one of
+    /// `LinkPartition`'s variants, so the link it makes is known where it is
+    /// made.
+    fn check_link_partition_argument(&mut self, arg: &CallArg) {
+        let (expr, arg_span) = arg.expr();
+        // Another label is already refused as an unknown argument.
+        if arg
+            .label()
+            .is_some_and(|(name, _)| name.name.as_str() != "on_partition")
+        {
+            return;
+        }
+        let labelled = arg.label().is_some();
+        let written = match expr {
+            Expr::FieldAccess { object, .. } => {
+                matches!(&object.0, Expr::Ident(owner) if owner.name.as_str() == "LinkPartition")
+            }
+            Expr::ContextVariant(variant) => variant.record.is_none(),
+            _ => false,
+        };
+        if labelled && written {
+            return;
+        }
+        self.report_error_with_suggestions(
+            TypeErrorKind::InvalidOperation,
+            arg_span,
+            "`link` takes its partition choice as `on_partition:` naming a `LinkPartition` \
+             variant"
+                .to_string(),
+            vec![
+                "write `on_partition: LinkPartition.Unlink` or `on_partition: LinkPartition.Crash`"
+                    .to_string(),
+            ],
+        );
+    }
+
     /// Whether parameter `i` of a built-in method is a collection index, the
     /// `i64` named `index` in its standard-library declaration. An index
     /// widens a narrower signed integer, as `x[i]` does.
@@ -2665,7 +2724,16 @@ impl Checker {
                 }
                 self.actor_delivery_calls
                     .insert(SpanKey::in_module(span, self.current_module_idx), operation);
-                return Ty::Unit;
+                // `stopped` answers how the actor ended; the requests and the
+                // restart wait answer nothing. A program without
+                // `std.link_monitor`, which every compiled program loads,
+                // has no `DownReason` to answer with.
+                let end = crate::TypeHead::Builtin(crate::BuiltinType::DownReason);
+                return if func_name == "stopped" && self.head_type_def(end).is_some() {
+                    Ty::named_head(end, Vec::new())
+                } else {
+                    Ty::Unit
+                };
             }
             "bytes::from" => {
                 self.check_arity(args, 1, "`bytes.from`", span);
@@ -2835,8 +2903,11 @@ impl Checker {
                 == CallTarget::Builtin {
                     endpoint: crate::stdlib_catalog_identity::ASSERT.to_string(),
                 };
+            let link_partition = args.len() == 2 && Self::is_link_target(&target);
             let sig = if assertion && args.len() == 2 {
                 crate::check::assertion::with_message(sig)
+            } else if link_partition {
+                Self::link_with_partition(sig)
             } else {
                 sig
             };
@@ -2872,6 +2943,9 @@ impl Checker {
             }
             if assertion {
                 self.record_unrendered_assertion_operands(args);
+            }
+            if link_partition {
+                self.check_link_partition_argument(&args[1]);
             }
             if matches!(
                 &target,

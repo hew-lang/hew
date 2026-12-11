@@ -62,6 +62,7 @@ fn repeated_requests_refresh_disk_dependencies_and_retained_sources() {
             callable: None,
             kind: hew_sir::SirDiagnosticKind::UnconsumedLinear {
                 binding: Some("value".into()),
+                within: None,
                 span: 0..3,
                 source_origin: hew_sir::FunctionSourceOrigin::Foreign("greeting".into()),
             },

@@ -37,7 +37,7 @@ pub(super) const CRASH_KIND_ROLE_MAPPING: &[(i32, hew_mir::RuntimeVariantRole)] 
     ),
 ];
 
-const DOWN_REASON_ROLE_MAPPING: &[(i32, hew_mir::RuntimeVariantRole)] = &[
+pub(super) const DOWN_REASON_ROLE_MAPPING: &[(i32, hew_mir::RuntimeVariantRole)] = &[
     (
         hew_runtime::monitor::DownReason::Stopped as i32,
         hew_mir::RuntimeVariantRole::DownReasonStopped,

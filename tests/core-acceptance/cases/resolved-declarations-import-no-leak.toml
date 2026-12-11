@@ -7,7 +7,7 @@ timeout_seconds = 30
 kind = "check"
 
 [[case.expected.diagnostics]]
-code = "UndefinedFunction"
+code = "E_UNDEFINED_FUNCTION"
 file = "resolved-declarations-import-scope/unbound/peer.hew"
 line = 2
 column = 5

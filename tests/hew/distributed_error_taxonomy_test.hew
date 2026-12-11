@@ -1,6 +1,6 @@
 //! Construction and match coverage for distributed error taxonomy enums.
 
-import std.link_monitor.{PartitionPolicy};
+import std.link_monitor.{LinkPartition};
 
 fn send_error_id(err: SendError) -> i64 {
     match err {
@@ -54,13 +54,10 @@ fn ask_error_id(err: ActorError) -> i64 {
     }
 }
 
-fn partition_policy_id(policy: PartitionPolicy) -> i64 {
-    match policy {
-        PartitionPolicy.FailFast => 1,
-        PartitionPolicy.Deadline => 2,
-        PartitionPolicy.MonitorLost => 3,
-        PartitionPolicy.CrashLinked => 4,
-        PartitionPolicy.Quarantine => 5,
+fn link_partition_id(choice: LinkPartition) -> i64 {
+    match choice {
+        LinkPartition.Crash => 1,
+        LinkPartition.Unlink => 2,
     }
 }
 
@@ -113,10 +110,7 @@ fn test_ask_error_taxonomy_variants() {
 }
 
 #[test]
-fn test_partition_policy_variants() {
-    assert(partition_policy_id(PartitionPolicy.FailFast) == 1);
-    assert(partition_policy_id(PartitionPolicy.Deadline) == 2);
-    assert(partition_policy_id(PartitionPolicy.MonitorLost) == 3);
-    assert(partition_policy_id(PartitionPolicy.CrashLinked) == 4);
-    assert(partition_policy_id(PartitionPolicy.Quarantine) == 5);
+fn test_link_partition_variants() {
+    assert(link_partition_id(LinkPartition.Crash) == 1);
+    assert(link_partition_id(LinkPartition.Unlink) == 2);
 }

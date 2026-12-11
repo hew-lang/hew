@@ -1,0 +1,43 @@
+#[linear]
+type Txn {
+    id: i64;
+}
+
+impl Txn {
+    fn commit(consume self) {
+        println(f"commit {self.id}");
+    }
+
+    #[on(abandon)]
+    fn rollback(consume self) {
+        println(f"rollback {self.id}");
+    }
+}
+
+actor Holder {
+    var t: Option<Txn>;
+    var v: Vec<Txn>;
+
+    receive fn overwrite(consume x: Txn) {
+        t = .Some(x);
+    }
+
+    receive fn maybe_taken(consume x: Txn, flag: bool) {
+        if flag {
+            if let .Some(old) = t {
+                old.commit();
+            }
+        }
+        t = .Some(x);
+    }
+
+    receive fn clear() {
+        v = Vec.new();
+    }
+}
+
+fn main() {
+    let h = spawn Holder { t: .None, v: Vec.new() };
+    stop(h);
+    stopped(h);
+}

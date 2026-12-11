@@ -163,7 +163,6 @@ jobs:
           test-tooling
           compile-determinism-selftest
           o2-differential-selftest
-          test-ratchet-accounting-runner
           fuzz-oracle-selftest
           version-locks-check
 
@@ -625,10 +624,9 @@ jobs:
       - name: Install compiled Hew artefacts
         id: native_bundle
         run: bash scripts/ci-install-compiled-hew.sh "${{ runner.temp }}/compiled-hew-download/compiled-hew-linux.tar.gz"
-      - name: Run core acceptance partition
-        run: make -o hew-native core-acceptance CORE_ACCEPTANCE_ARGS="--partition ${{ matrix.shard }}/4"
       # Pinned: the SQLite prebuilt test builds this ecosystem revision's
       # db/sqlite against this checkout's hew-cabi. Bump it deliberately.
+      # Before acceptance, so a failed case cannot skip it.
       - name: Check out the ecosystem for the SQLite prebuilt test
         if: matrix.shard == 0
         uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
@@ -637,6 +635,8 @@ jobs:
           ref: 3ebf71f4166ff8a71fdc43d27c2e20b6cb85f4df
           path: target/ecosystem
           persist-credentials: false
+      - name: Run core acceptance partition
+        run: make -o hew-native core-acceptance CORE_ACCEPTANCE_ARGS="--partition ${{ matrix.shard }}/4"
       - name: Run package integration
         if: ${{ !cancelled() && steps.native_bundle.outcome == 'success' && matrix.shard == 0 }}
         env:

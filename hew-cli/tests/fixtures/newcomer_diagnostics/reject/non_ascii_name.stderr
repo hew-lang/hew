@@ -1,4 +1,4 @@
-hew-cli/tests/fixtures/newcomer_diagnostics/reject/non_ascii_name.hew:2:12: error: `é` cannot appear in a name
+hew-cli/tests/fixtures/newcomer_diagnostics/reject/non_ascii_name.hew:2:12: error[E_INVALID_TOKEN]: `é` cannot appear in a name
  2 |     let café = 1;
    |            ^
   = help: names use ASCII letters, digits and `_`; non-ASCII text belongs in string literals

@@ -66,6 +66,15 @@ pub(crate) fn imported_actor_handles_identical(
     imp::host_io::imported_actor_handles_identical(left, right)
 }
 
+/// Release this node's grant when `token` is an imported actor: `stop` and
+/// `terminate` never end an actor another node owns.
+///
+/// Returns `true` if `target` was an imported handle.
+#[inline]
+pub(crate) fn release_imported_actor(token: HewLocalPidId) -> bool {
+    imp::host_io::release_imported_actor(token)
+}
+
 /// Attempt to start a native wait on an imported actor handle.
 ///
 /// # Safety
@@ -151,10 +160,11 @@ pub(crate) fn append_mailbox_loss_series(out: &mut String, series: &[&str; 4]) {
 /// Zero-sized on `wasm32`.
 pub(crate) type RemoteActorObservation = imp::host_io::RemoteActorObservation;
 
-/// Capture the initial target-specific state for a new actor observation.
+/// Capture the initial target-specific state for a new actor observation. A
+/// link made with `LinkPartition.Unlink` passes `unlink_on_partition`.
 #[inline]
-pub(crate) fn new_remote_actor_observation() -> RemoteActorObservation {
-    imp::host_io::new_remote_actor_observation()
+pub(crate) fn new_remote_actor_observation(unlink_on_partition: bool) -> RemoteActorObservation {
+    imp::host_io::new_remote_actor_observation(unlink_on_partition)
 }
 
 /// Poll a native imported observation, returning `None` when handled locally.

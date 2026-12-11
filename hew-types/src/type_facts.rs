@@ -520,6 +520,8 @@ pub struct TypeFactContext {
     rendering_members: HashMap<crate::NominalId, RenderingMembers>,
     /// Text keys, tags and flags of every data record and enum.
     serial_layouts: HashMap<crate::NominalId, crate::data_shape::SerialLayout>,
+    /// The value types each generator body evaluates or binds.
+    generator_frames: HashMap<crate::ty::EffectBody, Vec<ResolvedTy>>,
 }
 
 /// Source type identities before storage normalization expands aliases.
@@ -696,6 +698,7 @@ impl TypeFactContext {
             aliases: HashMap::new(),
             rendering_members: HashMap::new(),
             serial_layouts: HashMap::new(),
+            generator_frames: HashMap::new(),
         }
     }
 
@@ -765,6 +768,14 @@ impl TypeFactContext {
         self
     }
 
+    pub(crate) fn with_generator_frames(
+        mut self,
+        frames: HashMap<crate::ty::EffectBody, Vec<ResolvedTy>>,
+    ) -> Self {
+        self.generator_frames = frames;
+        self
+    }
+
     pub(crate) fn with_serial_layouts(
         mut self,
         layouts: HashMap<crate::NominalId, crate::data_shape::SerialLayout>,
@@ -817,6 +828,15 @@ impl crate::value_class::ClassDeclarations for TypeFactContext {
 
     fn parameter_source(&self, parameter: crate::ParamHead) -> crate::ParamHead {
         self.associated_types.parameter_source(parameter)
+    }
+
+    fn generator_frame(
+        &self,
+        body: &crate::ty::EffectBody,
+    ) -> Option<std::borrow::Cow<'_, [ResolvedTy]>> {
+        self.generator_frames
+            .get(body)
+            .map(|frame| std::borrow::Cow::Borrowed(frame.as_slice()))
     }
 
     fn instantiate_members(

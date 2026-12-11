@@ -189,6 +189,33 @@ fn actor_value_release<'ctx>(
 }
 
 impl<'ctx> ModuleEmitter<'ctx, '_> {
+    /// The fault site of the handler body's return, where a refused reply is
+    /// located. A body with several returns takes the last in source order.
+    fn handler_return_site(&self, handler: &SemActorHandler) -> Option<u32> {
+        let function = self
+            .module
+            .functions
+            .iter()
+            .find(|function| function.callable == handler.callable)?;
+        let attribution = self.module.debug.functions.get(&handler.callable)?;
+        let offset = function
+            .blocks
+            .iter()
+            .filter(|block| matches!(block.terminator, PhysicalTerminator::Return { .. }))
+            .filter_map(|block| {
+                let index = u32::try_from(block.ops.len())
+                    .expect("verified physical operation count fits a u32 index");
+                attribution.sites.get(&(block.id, index)).copied()
+            })
+            .max()?;
+        self.module
+            .debug
+            .fault_site_id(hew_mir::physical::SemSourceSite {
+                file: attribution.file,
+                offset,
+            })
+    }
+
     #[allow(
         clippy::too_many_arguments,
         reason = "reply emission needs the handler ABI and its enclosing cleanup frame"
@@ -295,6 +322,9 @@ impl<'ctx> ModuleEmitter<'ctx, '_> {
                 .into()],
             "reply.quota.fault",
         )?;
+        if let Some(site) = self.handler_return_site(handler) {
+            control::attach_fault_site(self.ctx, &self.llvm, builder, fault, site)?;
+        }
         builder
             .build_store(fault_slot, fault)
             .llvm_ctx("retain failed reply preflight")?;
@@ -1904,7 +1934,7 @@ impl<'ctx> FunctionEmitter<'_, 'ctx> {
         }
         if let ActorOperation::Stop(target)
         | ActorOperation::Terminate(target)
-        | ActorOperation::AwaitStopped(target)
+        | ActorOperation::AwaitStopped(target, _)
         | ActorOperation::AwaitRestarted(target) = &operation
         {
             let [ArgumentTransfer::Borrow(source)] = transfers else {
@@ -1912,8 +1942,8 @@ impl<'ctx> FunctionEmitter<'_, 'ctx> {
                     "actor lifecycle requires one borrowed handle".into(),
                 ));
             };
-            if matches!(operation, ActorOperation::AwaitStopped(_)) {
-                self.emit_actor_await_stopped(*source, unwind)?;
+            if matches!(operation, ActorOperation::AwaitStopped(..)) {
+                self.emit_actor_await_stopped(*source, result, unwind)?;
             } else if matches!(operation, ActorOperation::AwaitRestarted(_)) {
                 self.emit_actor_await_restarted(*source, unwind)?;
             } else {
@@ -1960,7 +1990,7 @@ impl<'ctx> FunctionEmitter<'_, 'ctx> {
             | ActorOperation::CallTake(_)
             | ActorOperation::Stop(_)
             | ActorOperation::Terminate(_)
-            | ActorOperation::AwaitStopped(_)
+            | ActorOperation::AwaitStopped(..)
             | ActorOperation::AwaitRestarted(_) => {
                 unreachable!("special boundary returned above")
             }
@@ -2002,7 +2032,7 @@ impl<'ctx> FunctionEmitter<'_, 'ctx> {
             | ActorOperation::CallTake(_)
             | ActorOperation::Stop(_)
             | ActorOperation::Terminate(_)
-            | ActorOperation::AwaitStopped(_)
+            | ActorOperation::AwaitStopped(..)
             | ActorOperation::AwaitRestarted(_) => {
                 unreachable!("special boundary returned above")
             }
@@ -2144,9 +2174,15 @@ impl<'ctx> FunctionEmitter<'_, 'ctx> {
                 .llvm_ctx("remove actor observation")?;
             return self.emit_result_edge(None, normal);
         }
+        // The runtime's observation kinds: 0 monitor, 1 link, 2 a link that a
+        // partition only removes.
         let status = self.emit_actor_observation_wait(
             target_value,
-            kind == LocalObservationKind::Link,
+            match kind {
+                LocalObservationKind::Monitor => 0,
+                LocalObservationKind::LinkUnlinkOnPartition => 2,
+                _ => 1,
+            },
             id,
             unwind,
         )?;
@@ -2269,10 +2305,8 @@ impl<'ctx> FunctionEmitter<'_, 'ctx> {
     }
 
     pub(super) fn sender_stamp(&self) -> CodegenResult<PointerValue<'ctx>> {
-        let frame = self.frame.as_ref().ok_or_else(|| {
-            CodegenError::FailClosed("checked actor send lacks its invocation identity".into())
-        })?;
-        sender_stamp(self.ctx, self.llvm, &self.builder, Some(frame.state))
+        let state = self.waiting_state()?;
+        sender_stamp(self.ctx, self.llvm, &self.builder, Some(state))
     }
 
     fn emit_actor_spawn(
@@ -2730,7 +2764,7 @@ impl<'ctx> FunctionEmitter<'_, 'ctx> {
         self.builder
             .build_call(abort, &[token.into(), construction.into()], "")
             .llvm_ctx("return construction to terminal cleanup")?;
-        self.emit_actor_wait(result, None, true)?;
+        self.emit_actor_wait(result, None, None, true)?;
         let identity = self.load(result, "spawn.rollback.identity")?;
         self.value_emitter().destroy_loaded_value(
             identity,

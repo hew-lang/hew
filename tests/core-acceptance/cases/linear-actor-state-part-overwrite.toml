@@ -1,0 +1,19 @@
+[[case]]
+id = "linear-actor-state-part-overwrite"
+intent = "Assigning a linear part of an actor state record or tuple that may still hold its value is refused rather than releasing the value."
+source = "cases/linear-actor-state-part-overwrite.hew"
+suites = ["acceptance"]
+timeout_seconds = 30
+kind = "check"
+
+[[case.expected.diagnostics]]
+severity = "error"
+code = "E_MUST_CONSUME"
+line = 24
+column = 9
+
+[[case.expected.diagnostics]]
+severity = "error"
+code = "E_MUST_CONSUME"
+line = 28
+column = 9

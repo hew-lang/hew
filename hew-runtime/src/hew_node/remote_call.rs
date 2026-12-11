@@ -1,9 +1,9 @@
 //! Remote actor call operations.
 
 use super::{
-    quarantine_blocks_send, remote_reply_data_to_ptr, reply_table, with_current_node_read,
-    AskError, ConnectionKey, HewNode, PendingReply, PendingReplyKind, ReplyOutcome, ReplyStatus,
-    NODE_STATE_RUNNING,
+    peer_buried, quarantine_blocks_send, remote_reply_data_to_ptr, reply_table,
+    with_current_node_read, AskError, ConnectionKey, HewNode, PendingReply, PendingReplyKind,
+    ReplyOutcome, ReplyStatus, NODE_STATE_RUNNING,
 };
 use crate::connection;
 use crate::envelope::encode_envelope_frame_from_raw_parts;
@@ -82,11 +82,10 @@ fn setup_remote_ask(
             }
         };
 
-        // Quarantine consult: under a Quarantine policy, a peer the failure
-        // detector buried and that has not yet rejoined at a strictly higher
+        // Quarantine consult: a peer the failure detector buried and that has not yet rejoined at a strictly higher
         // incarnation fails closed here — before any request bytes are serialized,
         // so nothing is allocated on the blocked path.
-        if quarantine_blocks_send(node, target_node_id) {
+        if quarantine_blocks_send(node, target_node_id) || peer_buried(node, target_node_id) {
             return RemoteAskSetupResult::Error(AskError::Partition);
         }
 
@@ -407,6 +406,71 @@ impl Drop for HewRemoteCall {
         // SAFETY: the operation uniquely owns its timer, released once here.
         unsafe { crate::coro_sleep::hew_coro_sleep_free(self.timer) };
     }
+}
+
+/// The request of a call that went over the wire, which a wait-cycle probe
+/// follows on the same authenticated connection publication.
+struct WireEscape {
+    connection: super::ConnectionKey,
+    request_id: u64,
+    target: Location,
+    publication: u64,
+}
+
+impl crate::actor_native::wait_graph::remote::Escape for WireEscape {
+    fn forward(&self, probe: crate::envelope::WaitProbe) {
+        with_current_node_read(|guard| {
+            // SAFETY: the read guard pins the optional current node for this closure.
+            let Some(node) = (unsafe { (*guard as *const HewNode).as_ref() }) else {
+                return;
+            };
+            if node.conn_mgr as usize != self.connection.conn_mgr
+                || node.state.load(Ordering::Acquire) != NODE_STATE_RUNNING
+            {
+                return;
+            }
+            // SAFETY: CURRENT_NODE pins the manager until its owned claim is acquired.
+            let Some(claim) = connection::claim_send(
+                unsafe { &*node.conn_mgr },
+                self.connection.conn_id,
+                Some(self.publication),
+            ) else {
+                return;
+            };
+            if !claim.wait_probes() {
+                return;
+            }
+            // SAFETY: the probe has no payload.
+            if let Ok(bytes) = unsafe {
+                encode_envelope_frame_from_raw_parts(
+                    Some(self.target),
+                    None,
+                    crate::envelope::EnvelopeMessage::WaitProbe(probe),
+                    ptr::null(),
+                    0,
+                    self.request_id,
+                    None,
+                )
+            } {
+                let _ = claim.submit(move || Some(bytes), |_| {});
+            }
+        });
+    }
+}
+
+/// Where `call`'s request went, when it went over the wire.
+pub(crate) fn escape(
+    call: &HewRemoteCall,
+) -> Option<Arc<dyn crate::actor_native::wait_graph::remote::Escape>> {
+    let RemoteCallRoute::Wire(pending, target, publication, _) = &call.route else {
+        return None;
+    };
+    Some(Arc::new(WireEscape {
+        connection: pending.connection,
+        request_id: pending.request_id,
+        target: *target,
+        publication: *publication,
+    }))
 }
 
 /// Best-effort withdrawal is bound to the same authenticated connection publication.

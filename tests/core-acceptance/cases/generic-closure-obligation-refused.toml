@@ -8,6 +8,6 @@ suites = ["acceptance"]
 
 [[case.expected.diagnostics]]
 severity = "error"
-code = "InvalidOperation"
+code = "E_NOT_COMPARABLE"
 line = 7
 column = 19

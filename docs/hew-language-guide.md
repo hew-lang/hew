@@ -2008,7 +2008,7 @@ submission: completion calls and stream starts wait for a slot, and queued
 requests of either kind are never evicted. The destination owns cleanup of
 every payload its declaration displaces.
 
-`policy(target)` is the other view: its calls still complete — the handler result wrapped in `Result<R, ActorError<E, Req>>`, with `Req` inferred for rejected requests — and the policy chooses only what happens when the destination mailbox is full. `.Wait` is what a bare handle does. `.Reject` refuses instead of parking and reports `ActorError.Rejected(failure)`. Read `failure.reason` for the refusal reason. The owned request remains in `failure.message`: `.retry()` consumes it and resubmits to the original actor; `.to(other)` consumes it and resubmits to a compatible handler. Both wait for completion. Dropping the request releases its payload. Only a rejection is safely retryable. `policy` completes, `mailbox` submits.
+`policy(target)` is the other view: its calls still complete — the handler result wrapped in `Result<R, ActorError<E, Req>>`, with `Req` inferred for rejected requests — and the policy chooses only what happens when the destination mailbox is full. `.Wait` is what a bare handle does. `.Reject` refuses instead of parking and reports `ActorError.Rejected(failure)`. Read `failure.reason` for the refusal reason. The owned request remains in `failure.message`: `.retry()` consumes it and resubmits to the original actor; `.to(other)` consumes it and resubmits to a compatible handler. Both wait for completion. Dropping the request releases its payload. Only a rejection returns the request to retry. For any other error, `error.outcome()` says whether the handler ran: `CallOutcome.NotRun` means a repeated call cannot run it twice, while `Ran` and `Unknown` mean it may already have taken effect. `policy` completes, `mailbox` submits.
 
 Use a mailbox view when submission must not wait for handler completion.
 Admission may still wait under `.Wait`. A callback into an actor whose handler
@@ -2257,6 +2257,12 @@ runs and then the program stops at once: work still running is cut and
 reported, idle actors run their stop hooks, and the run exits 1. Set
 `HEW_SHUTDOWN_WITHIN` to give that work time to finish first.
 
+A top-level supervisor that fails, because its restart budget is spent or a
+crash was escalated past it, also asks the program to stop. `main` keeps
+running, so it can wait with `stopped(tree)` and return, but listeners close
+and shutdown observers wake, and the run exits 1. Nest a part under a parent
+supervisor when its failure should stay local.
+
 `shutdown` asks a program that still has work to stop. `shutdown()` finishes
 what was accepted and exits. `shutdown(within: 25s)` gives that work 25 seconds
 and then cancels it, `main` included: the run exits 1 and writes a report of
@@ -2416,7 +2422,8 @@ fn main() {
 
 `#[on(crash)]` runs for a supervised child after a crash. Return
 `CrashAction.Restart` to request a replacement, or `CrashAction.GiveUp` to
-leave the role stopped. `restarted(role)` waits until that role is live again
+leave the role stopped. A child the hook gives up on, like a `temporary` child
+that crashes, stays down without failing the run: the program asked for it. `restarted(role)` waits until that role is live again
 or permanently gone. The retained role handle resolves the current incarnation
 after a restart, and the replacement starts from the child declaration and
 configuration.
@@ -2981,6 +2988,33 @@ was reported when it happened and still counts toward the exit status. The
 wait finishes after terminal cleanup. A fault from a stop or crash hook, or
 from releasing actor state, does not pass to the waiting caller either:
 `stopped` returns, and monitors and links see the actor end as a crash.
+
+`stopped` returns how the actor ended, as a `DownReason`: `Stopped` after a
+stop that finished, `Terminated` after `terminate`, a cut or `stop(self)`, and
+`Crashed(kind)` after a crash. A supervisor that gave up on a child reads
+`Crashed(CrashKind.Fault)`. A statement that only waits ignores the value.
+Name the type by importing it from `std.link_monitor`:
+
+```hew
+import std.link_monitor.{DownReason};
+
+actor Worker {
+    receive fn work() -> i64 {
+        return 1;
+    }
+}
+
+fn main() {
+    let worker = spawn Worker;
+    terminate(worker);
+    match stopped(worker) {
+        DownReason.Stopped => println("worker finished"),
+        DownReason.Terminated => println("worker was cut short"),
+        _ => println("worker crashed"),
+    }
+}
+// stdout: worker was cut short
+```
 
 ### Accepting connections and reading in a handler
 
@@ -5403,6 +5437,7 @@ impl Tx {
     fn commit(consume self) {
         println(f"commit {self.id}");
     }
+    #[on(abandon)]
     fn rollback(consume self) {
         println(f"rollback {self.id}");
     }
@@ -5417,8 +5452,10 @@ fn main() {
 Both attributes are affine — the compiler enforces a single live binding per
 value via the move checker — but they differ in what happens at scope exit.
 A `#[resource]` type auto-closes through `close(consume self)` returning unit
-unless closed early; a `#[linear]` type has **no** implicit drop at all — leaving one
-unconsumed at scope exit is a compile error. Neither supports a
+unless closed early; a `#[linear]` type has **no** implicit drop on a normal exit —
+leaving one unconsumed there is a compile error. Its one `#[on(abandon)]` method
+runs instead when a fault, a cancellation or an undelivered message releases a
+live value, and `abandon(value)` runs it explicitly. Neither supports a
 user-defined `impl Drop`.
 
 The `close` method (for `#[resource]`) and any `consume self` method (for
@@ -5507,7 +5544,7 @@ a compile error (`E_RESULT_DROPPED`); handle it, or write `let _ =`.
 `try_send` never waits and adds `Err(SendError.Full)`. `stream.recv()`
 yields `Option<T>` and `None` is end of data only; `for item in input`
 drains to the end. A zero-length `bytes` or empty `string` is an item.
-Both calls suspend the calling coroutine instead of parking a worker.
+Both calls suspend the calling turn instead of blocking a worker.
 
 `sink.clone()` adds a producer; the pipe ends when the last one finishes.
 `sink.finish()` publishes the end and keeps the handle (on a socket it
@@ -5785,8 +5822,22 @@ return `Result`.
 `Node.lookup(name)` returns `Result<Location, LookupError>` for discovery. A
 `Location` describes identity but cannot authorize an actor call. Obtain call
 authority from an authenticated `Node.peer(node_id)` session and an explicit
-service offer. All receive handlers of an exported actor must be `#[wire]`, and an imported
-service cannot be exported onward.
+service offer. All receive handlers of an exported or received actor must be
+`#[wire]`; `hew check` refuses the `export` or `receive_service` call otherwise.
+An imported service cannot be exported onward: `peer.export` refuses it with
+`ActorError.RoutingFailed`.
+
+The issuer owns the imported actor's lifetime. `stop` or `terminate` on an
+imported value releases this node's grant instead of ending the actor: later
+calls through any copy of that value return `ActorError.Dead`, submissions
+are rejected, and `stopped` returns at once. Other grants for the same actor,
+on this node or elsewhere, are unaffected.
+
+A wait cycle that crosses nodes faults like a local one. If a handler on one
+node calls an imported actor whose handler calls back into the first, still
+waiting, the turn whose call closes the cycle crashes with
+`CrashKind.WaitCycle` instead of waiting forever, and its caller receives
+`ActorError.Trapped`.
 
 Setup, encoding and queue time consume the current request budget. A lost
 connection or acknowledgement can leave remote admission uncertain. Use an
@@ -5891,16 +5942,38 @@ actor's location locally and, once a node has started, cluster-wide. Local
 `whereis<A>(name)` checks the actor type; cluster-wide lookup returns discovery
 metadata without claiming a call interface.
 
-Remote monitors deliver one typed notification through `#[on(down)]`:
+Remote monitors deliver one typed notification through `#[on(down)]`. A
+monitor lasts as long as its `MonitorRef`, so keep the reference for as long
+as you want notifications; dropping it, even as a discarded call result,
+closes the monitor. The checker warns (`monitor_dropped`) when a reference is
+dropped where it is made, as in `monitor(x).is_ok()` or `let _ = monitor(x)`:
 
-```hew,ignore
-import std.link_monitor.{DownNotification, DownReason};
+```hew
+import std.link_monitor.{DownNotification, DownReason, MonitorRef};
+
+actor Worker {
+    receive fn work() {}
+}
 
 actor Watcher {
+    // A monitor lasts as long as its `MonitorRef`: keep it.
+    var watching: Vec<MonitorRef> = [];
+
+    receive fn watch(target: Worker) -> bool {
+        match monitor(target) {
+            .Ok(reference) => {
+                watching.push(reference);
+                true
+            }
+            .Err(_) => false,
+        }
+    }
+
     #[on(down)]
     fn on_down(note: DownNotification) {
         match note.reason {
-            DownReason.Exited => println("peer exited"),
+            DownReason.Stopped => println("peer stopped"),
+            DownReason.Terminated => println("peer was terminated"),
             DownReason.Crashed(_) => println("peer crashed"),
             DownReason.MonitorLost => println("peer became unreachable"),
             DownReason.LocalShutdown => println("local node shut down"),
@@ -5912,11 +5985,90 @@ actor Watcher {
 `MonitorRef.id()` matches `DownNotification.monitor`. Closing the handle
 removes the registration and delivers no notification.
 
+For a remote actor, `MonitorLost` means its node was ruled unreachable: declared
+dead by the failure detector, gone, or restarted. A dropped connection on its
+own reports nothing. If the node reconnects, the monitor carries on and later
+reports the actor's own end.
+
+A link reports only a crash, so a linked actor crashes when its peer crashes
+and not when the peer stops. A remote link also crashes the linked actor with
+`CrashKind.PartitionDetected` when the peer's node is ruled unreachable. When
+losing the peer should not take the linker down, say so where the link is
+made, and watch the peer with a monitor if you still want to hear about it:
+
+```hew
+actor Worker {
+    receive fn work() {}
+}
+
+actor Coordinator {
+    receive fn attach(worker: Worker) -> bool {
+        link(worker, on_partition: LinkPartition.Unlink).is_ok()
+    }
+}
+```
+
 Local links and monitors use the same notification and lifetime rules on
 native and WASI targets. The complete protocol and identity rules are normative
 in [`HEW-DIST-SPEC.md`](specs/HEW-DIST-SPEC.md). Distributed nodes, remote
 messaging, and link/monitor propagation between nodes remain native-only;
 wasm32 rejects those distributed operations.
+
+#### Sharing work with nodes that join later (native only)
+
+`std.work` spreads a pipeline's work over the nodes that offer to help. The
+busy node calls `work.map`, which works like `pipeline.map` with a pool name.
+Any node enrolled in the same cluster can call `work.serve` with that name and
+the same transform, and starts taking jobs as soon as it joins. The loop that
+reads the results never learns which node ran a job.
+
+```hew,no_run
+import std.os;
+import std.work;
+
+#[wire]
+type Scan {
+    id: i64 @1;
+    path: string @2;
+}
+
+fn measure(scan: Scan) -> i64 {
+    scan.path.len()
+}
+
+fn main() {
+    var config = NodeConfig.at(os.env("HEW_BIND") ?? "127.0.0.1:9100");
+    config.key = "node.key";
+    config.cluster = "node.enrollment";
+    Node.start(config).expect("node starts");
+    if os.args().get(1) == .Some("helper") {
+        Node.connect(os.env("HEW_HUB") ?? "127.0.0.1:9100").expect("reach the hub");
+        work.serve("scans", |scan: Scan| measure(scan), workers: 8).expect("hub finished");
+    } else {
+        var scans: Vec<Scan> = [];
+        for i in 0..1000 {
+            scans.push(Scan { id: i, path: f"in/{i}" });
+        }
+        var total = 0;
+        for size in work.map("scans", scans.into_iter(), |scan: Scan| measure(scan), local: 4) {
+            total = total + size;
+        }
+        println(total);
+    }
+    Node.shutdown();
+}
+```
+
+Each job a helper takes is leased to that helper. If its node leaves or is
+ruled dead, its jobs go back to the front of the queue and run elsewhere, so
+a job can run more than once but its result is delivered once. Recovery waits
+for the failure detector, about five seconds with the default settings.
+`spill_after: n` keeps work local until more than `n` jobs are waiting. Jobs
+and results travel as CBOR, so both types must be data; `#[wire]` keeps their
+encoding stable across versions. The transform itself never travels: every
+helper runs its own copy, and a helper built with a different job or result
+type is refused. Supervision stays on each node: a helper supervises its own
+workers, and the hub supervises nothing remote.
 
 ### TLS client
 

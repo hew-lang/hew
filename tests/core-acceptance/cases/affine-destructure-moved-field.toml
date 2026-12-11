@@ -7,7 +7,7 @@ kind = "check"
 timeout_seconds = 30
 
 [[case.expected.diagnostics]]
-code = "UseAfterMove"
+code = "E_OWN_USE_AFTER_MOVE"
 severity = "error"
 line = 23
 column = 13

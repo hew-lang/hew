@@ -7,6 +7,9 @@ impl Transaction {
     fn commit(consume self) {
         println(self.id);
     }
+
+    #[on(abandon)]
+    fn rollback(consume self) {}
 }
 
 pub fn run() {

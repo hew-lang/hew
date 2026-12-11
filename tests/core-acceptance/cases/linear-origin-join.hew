@@ -24,3 +24,8 @@ impl Tx {
 fn main() {
     Tx { label: "receiver".to_upper() }.choose(false);
 }
+
+impl Tx {
+    #[on(abandon)]
+    fn discard(consume self) {}
+}

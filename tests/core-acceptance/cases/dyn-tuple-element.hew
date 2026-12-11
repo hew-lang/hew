@@ -1,0 +1,42 @@
+// A tuple literal element written where the annotation names a trait object
+// becomes that object; the tuple holds it as an element of that type.
+trait Named {
+    fn name(self) -> string;
+}
+
+type Plain {
+    id: i64;
+}
+
+impl Named for Plain {
+    fn name(self) -> string {
+        f"plain {self.id}"
+    }
+}
+
+type Other {
+    label: string;
+}
+
+impl Named for Other {
+    fn name(self) -> string {
+        f"other {self.label}"
+    }
+}
+
+fn pair(flag: bool) -> (i64, dyn Named) {
+    if flag {
+        (1, Plain { id: 7 })
+    } else {
+        (2, Other { label: "x" })
+    }
+}
+
+fn main() {
+    let v: (i64, dyn Named) = (1, Plain { id: 1 });
+    println(f"{v.0} {v.1.name()}");
+    let a = pair(true);
+    let b = pair(false);
+    println(f"{a.0} {a.1.name()}");
+    println(f"{b.0} {b.1.name()}");
+}

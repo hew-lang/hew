@@ -249,9 +249,6 @@ impl<'ctx> FunctionEmitter<'_, 'ctx> {
         cancel: &PhysicalEdge,
         unwind: &PhysicalEdge,
     ) -> CodegenResult<()> {
-        let frame = self.frame.as_ref().ok_or_else(|| {
-            CodegenError::FailClosed("an offloaded call requires a resumable body".into())
-        })?;
         let thunks = self.offload_thunks(id)?;
         let data = self.target_data;
         let size = data.get_abi_size(&thunks.env);
@@ -296,7 +293,10 @@ impl<'ctx> FunctionEmitter<'_, 'ctx> {
                 .build_store(field, value)
                 .llvm_ctx("move input into offload environment")?;
         }
-        let waker = self.task_pointer_call("hew_coro_state_waker", &[frame.state.into()])?;
+        // A resumable body suspends its frame; an ordinary function parks
+        // the turn's stack on a wait state of its own.
+        let wait = self.begin_wait()?;
+        let waker = self.task_pointer_call("hew_coro_state_waker", &[wait.state().into()])?;
         let submit = get_or_declare_external(
             self.llvm,
             "hew_async_offload",
@@ -326,11 +326,12 @@ impl<'ctx> FunctionEmitter<'_, 'ctx> {
             "offload.request",
         )?
         .into_pointer_value();
-        let (completed, cancelled) = self.wait_for_request(request)?;
+        let (completed, cancelled) = self.wait_for_request(request, wait)?;
         self.builder.position_at_end(cancelled);
         self.state_value("hew_async_io_cancel", request)?;
         self.free_handle("hew_async_io_free", request)?;
         self.initialize_cancellation_fault()?;
+        wait.end(self)?;
         self.emit_edge(cancel)?;
 
         self.builder.position_at_end(completed);
@@ -359,6 +360,7 @@ impl<'ctx> FunctionEmitter<'_, 'ctx> {
         let fault = suspend::call_value(&self.builder, fault, &[], "offload.fault")?;
         self.store_active_fault(fault, HEW_TRAP_USER_PANIC)?;
         self.free_handle("hew_async_io_free", request)?;
+        wait.end(self)?;
         self.emit_edge(unwind)?;
         self.builder.position_at_end(success);
         let (output, offset, length) = match result {
@@ -415,6 +417,9 @@ impl<'ctx> FunctionEmitter<'_, 'ctx> {
         self.reject_invalid_task_state()?;
         self.builder.position_at_end(taken);
         self.free_handle("hew_async_io_free", request)?;
-        self.emit_result_edge(result, normal)
+        wait.end(self)?;
+        self.emit_result_edge(result, normal)?;
+        self.stack_wait.set(None);
+        Ok(())
     }
 }

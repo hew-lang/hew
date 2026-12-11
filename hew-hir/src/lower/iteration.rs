@@ -865,12 +865,48 @@ impl LowerCtx<'_> {
             IntentKind::Read,
             span.clone(),
         );
-        let none_body = self.make_expr(
+        let break_expr = self.make_expr(
             HirExprKind::Break { label: None },
             ResolvedTy::Never,
             IntentKind::Read,
             span.clone(),
         );
+        // The cursor's end settles what it can; one left by `break` may still
+        // hold linear values and must be consumed by its owner's code.
+        let none_body = {
+            let cursor = self.make_binding_ref(
+                iter_binding.name.clone(),
+                iter_binding.id,
+                iter_binding.ty.clone(),
+                IntentKind::Consume,
+                iterable.1.clone(),
+            );
+            let finished = self.make_expr(
+                HirExprKind::SettleCursor {
+                    cursor: Box::new(cursor),
+                },
+                ResolvedTy::Unit,
+                IntentKind::Read,
+                iterable.1.clone(),
+            );
+            let statement = HirStmt {
+                node: self.ids.node(),
+                kind: HirStmtKind::Expr(finished),
+                span: iterable.1.clone(),
+            };
+            let block = self.make_unit_block(
+                vec![statement],
+                Some(break_expr),
+                ResolvedTy::Never,
+                span.clone(),
+            );
+            self.make_expr(
+                HirExprKind::Block(block),
+                ResolvedTy::Never,
+                IntentKind::Read,
+                span.clone(),
+            )
+        };
         let some_arm_scope = self.ids.scope();
         let match_expr = self.make_expr(
             HirExprKind::Match {
@@ -929,22 +965,13 @@ impl LowerCtx<'_> {
             ResolvedTy::Unit,
             span.clone(),
         );
-        let condition = self.make_expr(
-            HirExprKind::Literal(HirLiteral::Bool(true)),
-            ResolvedTy::Bool,
-            IntentKind::Read,
-            span.clone(),
-        );
-        let loop_expr = self.make_expr(
-            HirExprKind::While {
-                label: label.cloned(),
-                condition: Box::new(condition),
-                body: loop_body,
-            },
-            ResolvedTy::Unit,
-            IntentKind::Read,
-            span.clone(),
-        );
+        // The loop leaves only through its exits; a `while true` would add an
+        // exit that keeps the cursor.
+        let kind = HirExprKind::Loop {
+            label: label.cloned(),
+            body: loop_body,
+        };
+        let loop_expr = self.make_expr(kind, ResolvedTy::Unit, IntentKind::Read, span.clone());
         let loop_stmt = HirStmt {
             node: self.ids.node(),
             kind: HirStmtKind::Expr(loop_expr),

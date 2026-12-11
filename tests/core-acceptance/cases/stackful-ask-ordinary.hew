@@ -1,0 +1,82 @@
+// Asks made in ordinary functions park the turn's stack, so they work with
+// one worker thread: a chain of asks through helpers, a deadline that cancels
+// a waiting ask, and a wait cycle closed through a helper.
+
+actor Leaf {
+    receive fn add(n: i64) -> i64 {
+        n + 1
+    }
+
+    receive fn slow() -> i64 {
+        sleep(1s);
+        0
+    }
+}
+
+fn through(leaf: Leaf, n: i64) -> i64 {
+    leaf.add(n).expect("leaf answers")
+}
+
+actor Middle {
+    let leaf: Leaf;
+
+    receive fn sum(n: i64) -> i64 {
+        var total = 0;
+        var i = 0;
+        while i < n {
+            total += through(leaf, i);
+            i += 1;
+        }
+        total
+    }
+}
+
+fn expired(leaf: Leaf) -> string {
+    scope within 50ms {
+        let _ = leaf.slow();
+        "slow ask completed before its deadline"
+    } handle failure {
+        match failure {
+            .Deadline { message } => "deadline cancelled the ask",
+            .Fault { message } => message,
+        }
+    }
+}
+
+actor Ping {
+    receive fn start(other: Pong) -> i64 {
+        ask_back(other, self)
+    }
+
+    receive fn ping() -> i64 {
+        1
+    }
+}
+
+fn ask_back(other: Pong, me: Ping) -> i64 {
+    match other.relay(me) {
+        .Ok(v) => v,
+        .Err(_) => -1,
+    }
+}
+
+actor Pong {
+    receive fn relay(ping: Ping) -> i64 {
+        match ping.ping() {
+            .Ok(v) => v,
+            .Err(_) => -2,
+        }
+    }
+}
+
+fn main() {
+    let leaf = spawn Leaf;
+    let middle = spawn Middle { leaf: leaf };
+    println(middle.sum(1000).expect("sum"));
+    println(expired(leaf));
+    let ping = spawn Ping;
+    match ping.start(spawn Pong) {
+        .Ok(v) => println(f"cycle answered {v}"),
+        .Err(_) => println("cycle reported"),
+    }
+}

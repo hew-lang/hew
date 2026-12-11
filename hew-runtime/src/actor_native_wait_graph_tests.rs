@@ -45,6 +45,21 @@ impl Actors {
         )
     }
 
+    /// The handler of one actor's turn, waiting in an ordinary function: its
+    /// wait state is a stack wait's, which only its own waker resumes.
+    fn stack_handler(&self, index: usize) -> Poller {
+        let mut poller = self.handler(index);
+        // SAFETY: the fixture owns the state it replaces; the new one retains
+        // the descriptor of the same readiness.
+        unsafe {
+            crate::coro_state::hew_coro_state_free(poller.state);
+            let (woken, waker) = Readiness::new();
+            poller.state = crate::coro_state::wait_child(ptr::null(), waker.descriptor());
+            poller.woken = woken;
+        }
+        poller
+    }
+
     /// A running task of one actor's turn.
     fn fork(&self, index: usize) -> Poller {
         let task = fork(self.incarnation(index));
@@ -58,7 +73,7 @@ impl Actors {
         // No executor drives these tasks: their waits register the waker that
         // a report resumes them with, as a producer's do.
         // SAFETY: the fixture exclusively owns the new state.
-        unsafe { (*poller.state).execution_mut().produces = true };
+        unsafe { (*poller.state).execution_mut().resumed_by_operation = true };
         poller
     }
 }
@@ -567,4 +582,214 @@ fn a_selection_collects_the_waits_its_arms_leave_pending() {
             .end()
     });
     assert_eq!(outside, None);
+}
+
+/// Probes a remote wait sends, kept for the test to deliver.
+#[derive(Default)]
+struct Outbox(Mutex<Vec<crate::envelope::WaitProbe>>);
+
+impl remote::Escape for Outbox {
+    fn forward(&self, probe: crate::envelope::WaitProbe) {
+        self.0.lock_or_recover().push(probe);
+    }
+}
+
+impl Outbox {
+    fn take(&self) -> Vec<crate::envelope::WaitProbe> {
+        std::mem::take(&mut *self.0.lock_or_recover())
+    }
+}
+
+impl Edge {
+    /// A call to an actor of another node whose probes land in `outbox`.
+    fn remote(outbox: &Arc<Outbox>) -> Self {
+        let escape: Arc<dyn remote::Escape> = outbox.clone();
+        let edge = HewActorWaitEdge::alloc(Some(remote::register(escape)), Box::default(), ASK);
+        // SAFETY: the edge was just allocated.
+        unsafe { (*edge).owns_remote = true };
+        Self(edge)
+    }
+}
+
+#[test]
+fn a_cycle_through_another_node_faults_one_of_its_waits() {
+    // Two actors stand for two nodes: `x` calls `y` over the wire and `y`
+    // calls back. Each call's probes arrive at the other actor.
+    for _ in 0..16 {
+        remote::reset_for_test();
+        let actors = Actors::install(2);
+        let (x, y) = (actors.incarnation(0), actors.incarnation(1));
+        let (at_x, at_y) = (actors.handler(0), actors.handler(1));
+        let (to_y, to_x) = (Arc::new(Outbox::default()), Arc::new(Outbox::default()));
+        let mut x_calls_y = Edge::remote(&to_y);
+        let mut y_calls_x = Edge::remote(&to_x);
+        assert!(!at_x.pend(&mut x_calls_y));
+        // `y` has not called back yet: its turn is not stuck, so the probe ends.
+        for probe in to_y.take() {
+            remote::on_probe(y, probe);
+        }
+        assert!(to_x.take().is_empty());
+        assert!(!at_y.pend(&mut y_calls_x));
+        // Deliver until no probe is in flight.
+        loop {
+            let (for_x, for_y) = (to_x.take(), to_y.take());
+            if for_x.is_empty() && for_y.is_empty() {
+                break;
+            }
+            for probe in for_x {
+                remote::on_probe(x, probe);
+            }
+            for probe in for_y {
+                remote::on_probe(y, probe);
+            }
+        }
+        let faulted = [at_x.pend(&mut x_calls_y), at_y.pend(&mut y_calls_x)];
+        assert_eq!(
+            faulted.iter().filter(|fault| **fault).count(),
+            1,
+            "exactly one wait of the cycle faults: {faulted:?}"
+        );
+        let edge = if faulted[0] { &x_calls_y } else { &y_calls_x };
+        assert!(edge
+            .diagnostic()
+            .unwrap()
+            .starts_with("actor wait cycle across nodes at ask: "));
+        // The report resumed the faulted turn's handler.
+        while actors.scheduler.pop_global().is_some() {}
+    }
+}
+
+#[test]
+fn a_cycle_through_a_local_turn_and_another_node_faults() {
+    remote::reset_for_test();
+    let actors = Actors::install(3);
+    let [x, relay, y] = [0, 1, 2].map(|index| actors.incarnation(index));
+    let [at_x, at_relay, at_y] = [0, 1, 2].map(|index| actors.handler(index));
+    let (to_y, to_x) = (Arc::new(Outbox::default()), Arc::new(Outbox::default()));
+    // `x` waits on `relay` locally, `relay` on `y` remotely, `y` on `x`.
+    let mut relay_calls_y = Edge::remote(&to_y);
+    let mut x_asks_relay = Edge::ask(relay);
+    let mut y_calls_x = Edge::remote(&to_x);
+    assert!(!at_relay.pend(&mut relay_calls_y));
+    assert!(!at_x.pend(&mut x_asks_relay));
+    assert!(!at_y.pend(&mut y_calls_x));
+    for _ in 0..4 {
+        for probe in to_x.take() {
+            remote::on_probe(x, probe);
+        }
+        for probe in to_y.take() {
+            remote::on_probe(y, probe);
+        }
+    }
+    let faulted = [
+        at_relay.pend(&mut relay_calls_y),
+        at_y.pend(&mut y_calls_x),
+        at_x.pend(&mut x_asks_relay),
+    ];
+    assert_eq!(
+        faulted.iter().filter(|fault| **fault).count(),
+        1,
+        "{faulted:?}"
+    );
+    assert!(!faulted[2], "the local wait is not the one a probe closes");
+    // The report resumed the faulted turn's handler.
+    while actors.scheduler.pop_global().is_some() {}
+}
+
+#[test]
+fn a_cycle_through_another_node_wakes_a_wait_in_an_ordinary_function() {
+    // Both calls wait on parked stacks, which a resumed turn never reaches:
+    // the report must wake the faulted wait itself.
+    for _ in 0..16 {
+        remote::reset_for_test();
+        let actors = Actors::install(2);
+        let (x, y) = (actors.incarnation(0), actors.incarnation(1));
+        let (at_x, at_y) = (actors.stack_handler(0), actors.stack_handler(1));
+        let (to_y, to_x) = (Arc::new(Outbox::default()), Arc::new(Outbox::default()));
+        let mut x_calls_y = Edge::remote(&to_y);
+        let mut y_calls_x = Edge::remote(&to_x);
+        assert!(!at_x.pend(&mut x_calls_y));
+        assert!(!at_y.pend(&mut y_calls_x));
+        loop {
+            let (for_x, for_y) = (to_x.take(), to_y.take());
+            if for_x.is_empty() && for_y.is_empty() {
+                break;
+            }
+            for probe in for_x {
+                remote::on_probe(x, probe);
+            }
+            for probe in for_y {
+                remote::on_probe(y, probe);
+            }
+        }
+        let woken = [at_x.woken.take_ready(), at_y.woken.take_ready()];
+        assert_eq!(
+            woken.iter().filter(|woken| **woken).count(),
+            1,
+            "the report wakes exactly the faulted wait: {woken:?}"
+        );
+        let poller = if woken[0] { &at_x } else { &at_y };
+        let edge = if woken[0] {
+            &mut x_calls_y
+        } else {
+            &mut y_calls_x
+        };
+        assert!(poller.pend(edge), "the woken wait faults on its next poll");
+        assert!(
+            actors.scheduler.pop_global().is_none(),
+            "no turn resumption stands in for the wake"
+        );
+    }
+}
+
+#[test]
+fn a_local_cycle_closed_by_a_task_wakes_a_wait_in_an_ordinary_function() {
+    let actors = Actors::install(2);
+    let (x, y) = (actors.incarnation(0), actors.incarnation(1));
+    let (at_x, at_y) = (actors.stack_handler(0), actors.handler(1));
+    let worker = actors.fork(0);
+    let mut x_asks_y = Edge::ask(y);
+    let mut y_asks_x = Edge::ask(x);
+    // `x`'s task still runs, so neither wait closes a cycle yet.
+    assert!(!at_x.pend(&mut x_asks_y));
+    assert!(!at_y.pend(&mut y_asks_x));
+    // The task's end cannot fault, but leaves `x`'s turn stuck on `y` and
+    // `y`'s on `x`: its report must wake the wait parked on `x`'s stack.
+    worker.finish(None);
+    assert!(at_x.woken.take_ready());
+    assert!(actors.scheduler.pop_global().is_none());
+    assert!(at_x.pend(&mut x_asks_y));
+}
+
+#[test]
+fn a_set_waiting_on_two_remote_actors_starts_no_probe() {
+    remote::reset_for_test();
+    let actors = Actors::install(1);
+    let at_x = actors.handler(0);
+    let worker = actors.fork(0);
+    let (first, second) = (Arc::new(Outbox::default()), Arc::new(Outbox::default()));
+    let mut handler_calls = Edge::remote(&first);
+    let mut task_calls = Edge::remote(&second);
+    assert!(!worker.pend(&mut task_calls));
+    assert!(!at_x.pend(&mut handler_calls));
+    assert!(first.take().is_empty() && second.take().is_empty());
+}
+
+#[test]
+fn a_probe_reaching_a_turn_that_still_runs_ends_there() {
+    remote::reset_for_test();
+    let actors = Actors::install(2);
+    let y = actors.incarnation(1);
+    let at_x = actors.handler(0);
+    let to_y = Arc::new(Outbox::default());
+    let mut x_calls_y = Edge::remote(&to_y);
+    assert!(!at_x.pend(&mut x_calls_y));
+    let probes = to_y.take();
+    assert_eq!(probes.len(), 1);
+    // A second pend of the same wait sends nothing new.
+    assert!(!at_x.pend(&mut x_calls_y));
+    assert!(to_y.take().is_empty());
+    remote::on_probe(y, probes[0]);
+    assert!(!at_x.pend(&mut x_calls_y));
+    assert!(to_y.take().is_empty());
 }

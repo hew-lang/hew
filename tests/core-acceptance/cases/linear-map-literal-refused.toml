@@ -1,0 +1,13 @@
+[[case]]
+id = "linear-map-literal-refused"
+intent = "A map literal of linear values is refused, because a duplicate key would release the earlier value."
+source = "cases/linear-map-literal-refused.hew"
+suites = ["acceptance"]
+timeout_seconds = 30
+kind = "check"
+
+[[case.expected.diagnostics]]
+severity = "error"
+code = "E_OWN_ELEMENT_RELEASE"
+line = 18
+column = 35

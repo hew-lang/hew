@@ -38,7 +38,7 @@ import std.encoding.utf8;
 import std.failure.{CrashNotification, CrashKind, DownTarget, TrapKind};
 
 import std.observe;
-import std.link_monitor.{DownNotification, DownReason, MonitorRef, PartitionPolicy, set_partition_policy,};
+import std.link_monitor.{DownNotification, DownReason, MonitorRef,};
 
 // hew_node_api_unregister: the repoint_preserves_ref scenario re-points a
 // registered name to a DIFFERENT actor. `Node::unregister` is not yet a Hew
@@ -104,6 +104,61 @@ enum WireCmd {
 type WireResult {
     tag: i64 @1;
     sum: i64 @2;
+}
+
+/// A turn that waits on a remote actor which calls back into it: the
+/// callback can only run once the turn ends, so the two wait on each other.
+/// An exported actor's handlers all cross nodes, so the root takes the echo
+/// from its peer itself rather than as an argument.
+actor CycleRoot {
+    #[wire]
+    receive fn value() -> i64 { 41 }
+    #[wire]
+    receive fn start() -> i64 {
+        let echo = authenticated_peer().receive_service<CycleEcho>().expect("cycle echo");
+        cycle_outcome(echo.ping())
+    }
+    /// The call runs in a forked task of the turn, which waits on it.
+    #[wire]
+    receive fn start_in_task() -> i64 {
+        let echo = authenticated_peer().receive_service<CycleEcho>().expect("cycle echo");
+        let task = fork echo.ping();
+        cycle_outcome(await task)
+    }
+}
+
+/// Whichever wait of a cycle faults, its actor restarts, so the client
+/// process ends cleanly.
+supervisor CycleTree {
+    strategy: one_for_one;
+    intensity: 10 within 60s;
+    child direct: CycleRoot;
+    child in_task: CycleRoot;
+    child idle: CycleRoot;
+}
+
+actor CycleEcho {
+    let root: CycleRoot;
+    #[wire]
+    receive fn ping() -> i64 {
+        match root.value() {
+            .Ok(value) => value + 1,
+            .Err(_) => -1,
+        }
+    }
+}
+
+/// `-2` when the call trapped because a wait cycle closed, the reply value
+/// otherwise, and `-3` for any other failure.
+fn cycle_outcome(result: Result<i64, ActorError>) -> i64 {
+    match result {
+        .Ok(value) => value,
+        .Err(ActorError.Trapped(info)) => match info.kind {
+            CrashKind.WaitCycle => -2,
+            _ => -3,
+        },
+        .Err(_) => -3,
+    }
 }
 
 actor ServiceFacade {
@@ -201,6 +256,63 @@ fn connect_service_peer(port: string) {
     }
 }
 
+fn scenario_server_wait_cycle(kx: string, peer: net.PeerSession) {
+    var exports: Vec<net.Export<CycleEcho>> = [];
+    for phase in 0..3 {
+        let _ = wait_for_file(f"{kx}/cycle.root-{phase}");
+        let root = peer.receive_service<CycleRoot>().expect("cycle root");
+        let echo = spawn CycleEcho { root: root };
+        exports.push(peer.export(echo).expect("offer echo"));
+        publish_atomic(kx, f"cycle.echo-{phase}", "1");
+    }
+    let _ = wait_for_file(f"{kx}/cycle.done");
+    while !exports.is_empty() {
+        exports.pop().close();
+    }
+}
+
+/// Each echo calls back into the root that called it. The cycle closes
+/// across both nodes and one of its waits faults with a wait-cycle trap
+/// instead of waiting forever, whether the root's handler or a task it forked
+/// makes the call. A root that calls no echo is not part of a cycle, so the
+/// echo's callback completes.
+fn scenario_wait_cycle(kx: string) -> i64 {
+    let peer = authenticated_peer();
+    let tree = spawn CycleTree;
+    let roots = [tree.direct, tree.in_task, tree.idle];
+    var outcomes: Vec<i64> = [];
+    var exports: Vec<net.Export<CycleRoot>> = [];
+    for phase in 0..3 {
+        let root = roots[phase];
+        exports.push(peer.export(root).expect("offer cycle root"));
+        publish_atomic(kx, f"cycle.root-{phase}", "1");
+        let _ = wait_for_file(f"{kx}/cycle.echo-{phase}");
+        let outcome = if phase == 0 {
+            cycle_outcome(root.start())
+        } else if phase == 1 {
+            cycle_outcome(root.start_in_task())
+        } else {
+            let echo = peer.receive_service<CycleEcho>().expect("cycle echo");
+            cycle_outcome(echo.ping())
+        };
+        outcomes.push(outcome);
+    }
+    let direct = outcomes[0];
+    let in_task = outcomes[1];
+    let independent = outcomes[2];
+    if direct != -2 || in_task != -2 || independent != 42 {
+        println(f"FAIL wait_cycle direct={direct} in-task={in_task} independent={independent}");
+        return 1;
+    }
+    println("PASS wait_cycle direct in-task independent-completes");
+    publish_atomic(kx, "cycle.done", "1");
+    while !exports.is_empty() {
+        exports.pop().close();
+    }
+    stop(tree);
+    0
+}
+
 fn scenario_server_service_grants(kx: string) {
     let path = f"{kx}/service.txt";
     let _ = fs.write(path, "supplied-file");
@@ -248,7 +360,10 @@ fn scenario_server_service_grants(kx: string) {
     let restarted_peer = authenticated_peer();
     let restarted = new_service_facade(path);
     let restarted_export = restarted_peer.export(restarted).expect("restarted node offer");
+    let released_export = restarted_peer.export(restarted).expect("released grant offer");
     let _ = wait_for_file(f"{kx}/service.done");
+    // The client stopped its released grant; the actor it named stays live.
+    assert(supplied_sum(restarted) == 42);
 }
 
 fn scenario_service_grants(kx: string, port: string) -> i64 {
@@ -373,9 +488,30 @@ fn scenario_service_grants(kx: string, port: string) -> i64 {
         .Err(ActorError.Dead) => {}
         _ => panic("stale peer session imported service"),
     }
-    let restarted = authenticated_peer().receive_service<ServiceFacade>().expect("restarted service");
+    let restarted_peer = authenticated_peer();
+    let restarted = restarted_peer.receive_service<ServiceFacade>().expect("restarted service");
+    assert(supplied_sum(restarted) == 42);
+    // An import is another node's authority: it cannot be offered onward.
+    match restarted_peer.export(restarted) {
+        .Err(ActorError.RoutingFailed) => {}
+        _ => panic("imported service offered onward"),
+    }
+    // `stop` on an import releases this node's grant, not the issuer's actor.
+    let released = restarted_peer.receive_service<ServiceFacade>().expect("released grant");
+    let released_copy = released;
+    stop(released);
+    stopped(released);
+    match released_copy.add(1, 2) {
+        .Err(ActorError.Dead) => {}
+        _ => panic("released grant executed"),
+    }
+    match mailbox(released_copy).remember("after release") {
+        .Err(ActorError.Rejected(_)) => {}
+        _ => panic("released grant admitted a submission"),
+    }
     assert(supplied_sum(restarted) == 42);
     publish_atomic(kx, "service.done", "1");
+    println("PASS service_grants import-not-reexported stop-releases-grant");
     println("PASS service_grants file=supplied-file sum=42 unit declared-failure incompatible generic-incompatible cancelled raw-metadata mailbox-acked-before-completion reconnect no-replay disconnected-revoke actor-restart node-restart");
     0
 }
@@ -757,7 +893,6 @@ actor ParityDivProbe {
     receive fn arm(peer: KeyValue, name: string, out: ParityRecorder) {
         label = name;
         rec = .Some(out);
-        assert(set_partition_policy(PartitionPolicy.CrashLinked).is_ok());
         link(peer).expect("link parity kv");
     }
 
@@ -795,7 +930,6 @@ actor ParityHeapProbe {
     receive fn arm(peer: HeapHog, name: string, out: ParityRecorder) {
         label = name;
         rec = .Some(out);
-        assert(set_partition_policy(PartitionPolicy.CrashLinked).is_ok());
         link(peer).expect("link parity heap");
     }
 
@@ -1154,17 +1288,18 @@ fn scenario_message_size(kx: string) -> i64 {
 //
 // The link scenarios prove the OTP "linked processes die together" semantic
 // across the node boundary: a LOCAL actor links a REMOTE actor with
-// `set_partition_policy(PartitionPolicy.CrashLinked)` and `link(actor)`, and when the remote actor
-// dies (clean exit, crash, or partition) the LOCAL linked actor CRASHES too.
+// `link(actor)`, and when the remote actor crashes, or its node is ruled
+// unreachable, the LOCAL linked actor CRASHES too. A clean stop sends nothing,
+// as it does for a local link, and a link made with
+// `on_partition: LinkPartition.Unlink` survives a partition.
 //
-// The headline divergence from monitor: a `CrashLinked` link-down lands in the
+// The headline divergence from monitor: a fatal link-down lands in the
 // local actor's MAILBOX as a HewSysMsg::Exit and crashes a non-trapping actor — it
 // does NOT land in a monitor recv slot (a link that reused the monitor recv-slot
 // delivery would fail-OPEN: the linked actor would never crash). The fixture
 // proves the crash by LOCALLY monitoring the linker actor from `main`: when the
 // cross-node link-down crashes the linker, the local monitor observes a DOWN
-// carrying the Crashed reason (5). A non-`CrashLinked` policy must NOT crash the
-// linker — that negative case gives the policy discriminator teeth.
+// carrying the Crashed reason (5). The surviving cases give the rule teeth.
 //
 // `Linker` holds the remote KeyValue pid and a policy selector; on a `link_go`
 // ask it establishes the cross-node link from inside its own handler (so the
@@ -1174,8 +1309,8 @@ fn scenario_message_size(kx: string) -> i64 {
 //
 // `main` then polls `hew_link_probe_terminal_state(linker_id)`: the runtime
 // records each actor's terminal reason in a probe-only ledger (gated by
-// HEW_LINK_PROBE), so the death survives the actor's free. A `CrashLinked`
-// cascade records Crashed (5); a survivor never reaches terminal (sentinel).
+// HEW_LINK_PROBE), so the death survives the actor's free. A fatal cascade
+// records Crashed (5); a survivor never reaches terminal (sentinel).
 extern "C" {
     fn hew_link_probe_terminal_state(actor_id: i64) -> i64;
     fn hew_dist_bound_port() -> i64;
@@ -1194,6 +1329,9 @@ extern "C" {
     // (the same seam the SWIM-DEAD verdict reaches). Returns the count failed (0
     // when none are pending yet). Not user-callable.
     fn hew_dist_partition_pending_remote_asks() -> i64;
+    // Close the live connection to one peer while both processes keep running,
+    // as a network fault would. Returns 0 when a connection was closed.
+    fn hew_dist_drop_peer_connection(node_id: u16) -> i64;
     // Shutdown-phase probe: 1 once main-exit teardown has begun, else 0. Lets
     // the PartitionInjector's bounded poll stand down instead of holding the
     // shutdown drain open as outstanding work.
@@ -1256,7 +1394,6 @@ actor RemoteCrashObserver {
     var notices: i64 = 0;
 
     receive fn attach(peer: KeyValue) -> Result<(), LinkError> {
-        assert(set_partition_policy(PartitionPolicy.CrashLinked).is_ok());
         link(peer)
     }
 
@@ -1279,7 +1416,7 @@ actor RemoteCrashObserver {
 }
 
 actor Linker {
-    // 0 = CrashLinked (the linked actor crashes); 1 = MonitorLost (non-fatal).
+    // 0 = `link(peer)`; 1 = `link(peer, on_partition: LinkPartition.Unlink)`.
     let policy_sel: i64;
 
     // Establish the cross-node link from inside this actor's own handler so the
@@ -1288,13 +1425,11 @@ actor Linker {
     // its own process-local actor id (or 0 on registration failure) so `main`
     // can poll its terminal state.
     receive fn link_go(peer: KeyValue) -> i64 {
-        let policy = if policy_sel == 0 {
-            PartitionPolicy.CrashLinked
+        let status = if policy_sel == 0 {
+            link(peer)
         } else {
-            PartitionPolicy.MonitorLost
+            link(peer, on_partition: LinkPartition.Unlink)
         };
-        assert(set_partition_policy(policy).is_ok());
-        let status = link(peer);
         let ok = match status {
             Result.Ok(_) => true,
             Result.Err(_) => false,
@@ -1606,9 +1741,9 @@ actor MonitorProbe {
 
     // Spawn a Linker, send it to establish the cross-node link (capturing its actor
     // id from the reply), drive the remote actor to a terminal state, then poll the
-    // linker's terminal state. With CrashLinked the linker must reach Crashed (5):
-    // the cross-node link-down landed in its mailbox as a HewSysMsg::Exit and crashed
-    // it. `policy_sel` 0 = CrashLinked. `drive` selects how the remote dies.
+    // linker's terminal state. The linker must reach Crashed (5): the cross-node
+    // link-down landed in its mailbox as a HewSysMsg::Exit and crashed it.
+    // `policy_sel` 0 = the default link. `drive` selects how the remote dies.
 
     // Establish the link from inside the linker's own handler; the reply is its
     // actor id (or -1 on a registration failure).
@@ -1623,19 +1758,12 @@ actor MonitorProbe {
     // Poll the linker's terminal state until the cascade crashes it (or a bound
     // elapses). The probe returns the recorded terminal reason or -999 while live.
 
-    // Reached a terminal state other than Crashed — unexpected for a
-    // CrashLinked cascade (a clean Stopped would be a fail-open bug).
+    // Reached a terminal state other than Crashed: unexpected for a fatal
+    // cascade.
 
-    // Negative case: a non-CrashLinked link policy (MonitorLost) must NOT crash the
-    // linker when the remote dies. After driving the remote to a clean exit, the
-    // linker must STILL answer a liveness ask — proving the policy discriminator has
-    // teeth and a non-CrashLinked link does not synthesize a fatal EXIT.
-
-    // Give the cross-node link-down ample time to (wrongly) crash the linker.
-
-    // The probe must NOT report a terminal state — the linker survived.
-
-    // Liveness confirmation: a surviving linker still answers an ask.
+    // Negative cases: a clean stop, and a partition under
+    // `LinkPartition.Unlink`, must NOT crash the linker. The probe must not
+    // report a terminal state, and a surviving linker still answers an ask.
 
     // Cross-node demonitor reclamation (server-driven, mirrors the watcher-node-death
     // proof). The client monitors the remote actor, then explicitly
@@ -1723,8 +1851,9 @@ actor SetupRaceStopper {
                 let _ = monitor_target.handle(KvReq.StopSelf);
                 monitor_stopped = true;
             }
+            // A link reports only a crash, so the link target crashes.
             if kind == 2 && !link_stopped {
-                let _ = link_target.handle(KvReq.StopSelf);
+                let _ = link_target.handle(KvReq.CrashSelf);
                 link_stopped = true;
             }
             if monitor_stopped && link_stopped {
@@ -1975,6 +2104,11 @@ fn run_server(scenario: string) {
     }
     if scenario == "service_grants" {
         scenario_server_service_grants(kx);
+        Node.shutdown();
+        return;
+    }
+    if scenario == "wait_cycle" {
+        scenario_server_wait_cycle(kx, peer);
         Node.shutdown();
         return;
     }
@@ -2477,6 +2611,123 @@ fn wait_for_down(probe: MonitorProbe) -> i64 {
     100
 }
 
+// A dropped connection is only a suspicion: the monitor waits instead of
+// reporting MonitorLost, moves to the new connection when the client reconnects
+// at the same server session, and then reports the target's own clean exit.
+fn scenario_remote_monitor_survives_reconnect(kv: KeyValue, port: string) -> i64 {
+    let scenario = "remote_monitor_survives_reconnect";
+    let probe = spawn MonitorProbe { active_monitor: .Err(LinkError.NoContext), expected_monitor_id: 0, down_count: 0, down_reason: 100 };
+    match probe.arm(kv, 2) {
+        Result.Ok(0) => {}
+        _ => {
+            println(f"FAIL {scenario} arm");
+            return 2;
+        }
+    }
+    // The server is route slot 1 on the client.
+    let dropped = unsafe { hew_dist_drop_peer_connection(1) };
+    if dropped != 0 {
+        println(f"FAIL {scenario} drop={dropped}");
+        return 3;
+    }
+    sleep(500ms);
+    match probe.status() {
+        Result.Ok(100) => {}
+        Result.Ok(reason) => {
+            println(f"FAIL {scenario} down-on-drop reason={reason}");
+            return 4;
+        }
+        Result.Err(_) => {
+            println(f"FAIL {scenario} status-ask-error");
+            return 4;
+        }
+    }
+    let _ = Node.connect(f"127.0.0.1:{port}");
+    var attempts: i64 = 0;
+    loop {
+        match mailbox(kv).stop_self() {
+            Result.Ok(_) => break,
+            Result.Err(_) => {
+                attempts = attempts + 1;
+                if attempts >= 50 {
+                    println(f"FAIL {scenario} stop-after-reconnect");
+                    return 5;
+                }
+                sleep(100ms);
+            }
+        }
+    }
+    let reason = wait_for_down(probe);
+    if reason != 6 {
+        println(f"FAIL {scenario} reason={reason}");
+        return 6;
+    }
+    println(f"PASS {scenario} reason=6");
+    0
+}
+
+// The same for a link: the dropped connection crashes nothing, the link moves
+// to the new connection, and the target's own crash then reaches the observer
+// as a fault rather than a partition.
+fn scenario_link_survives_reconnect(kv: KeyValue, port: string) -> i64 {
+    let scenario = "link_survives_reconnect";
+    let observer = spawn RemoteCrashObserver { expected: discover_with_retry("kv").expect("kv metadata") };
+    observer.attach(kv).expect("observer alive").expect("remote link registered");
+    let dropped = unsafe { hew_dist_drop_peer_connection(1) };
+    if dropped != 0 {
+        println(f"FAIL {scenario} drop={dropped}");
+        return 3;
+    }
+    sleep(500ms);
+    match observer.count() {
+        Result.Ok(0) => {}
+        Result.Ok(count) => {
+            println(f"FAIL {scenario} notified-on-drop count={count}");
+            return 4;
+        }
+        Result.Err(_) => {
+            println(f"FAIL {scenario} observer-crashed-on-drop");
+            return 4;
+        }
+    }
+    let _ = Node.connect(f"127.0.0.1:{port}");
+    var attempts: i64 = 0;
+    loop {
+        match mailbox(kv).crash_self() {
+            Result.Ok(_) => break,
+            Result.Err(_) => {
+                attempts = attempts + 1;
+                if attempts >= 50 {
+                    println(f"FAIL {scenario} crash-after-reconnect");
+                    return 5;
+                }
+                sleep(100ms);
+            }
+        }
+    }
+    attempts = 0;
+    loop {
+        match observer.count() {
+            Result.Ok(1) => break,
+            Result.Ok(_) => {}
+            Result.Err(_) => {
+                println(f"FAIL {scenario} observer-crashed");
+                return 6;
+            }
+        }
+        attempts = attempts + 1;
+        if attempts >= 100 {
+            println(f"FAIL {scenario} no-notification");
+            return 7;
+        }
+        sleep(100ms);
+    }
+    stop(observer);
+    stopped(observer);
+    println(f"PASS {scenario} class=fault count=1");
+    0
+}
+
 fn scenario_remote_monitor_setup_after_drop(kv: KeyValue) -> i64 {
     // The first monitor observes the route teardown; a monitor set up after it
     // is not an error and answers with an immediate MonitorLost DOWN.
@@ -2888,8 +3139,39 @@ fn link_cascade_common(kv: KeyValue, scenario: string, drive: string) -> i64 {
     }
 }
 
+// A link reports only a crash: the default link survives its peer's clean stop.
 fn scenario_link_remote_clean_exit(kv: KeyValue) -> i64 {
-    link_cascade_common(kv, "link_remote_clean_exit", "stop")
+    let linker = spawn Linker { policy_sel: 0 };
+    let lid = match linker.link_go(kv) {
+        Result.Ok(id) if id != 0 => id,
+        _ => {
+            println("FAIL link_remote_clean_exit link-register-failed");
+            return 2;
+        }
+    };
+    if mailbox(kv).stop_self().is_err() {
+        println("FAIL link_remote_clean_exit stop-send-error");
+        return 4;
+    }
+    // The stop's notice reaches the linker well within this.
+    sleep(1500ms);
+    let st = unsafe {
+        hew_link_probe_terminal_state(lid)
+    };
+    if st >= 0 {
+        println(f"FAIL link_remote_clean_exit linker-ended reason={st}");
+        return 5;
+    }
+    match linker.ping() {
+        Result.Ok(_) => {
+            println("PASS link_remote_clean_exit linker-survived");
+            0
+        }
+        Result.Err(_) => {
+            println("FAIL link_remote_clean_exit linker-unreachable");
+            6
+        }
+    }
 }
 
 fn scenario_link_remote_typed_crash(kv: KeyValue) -> i64 {
@@ -2919,44 +3201,48 @@ fn scenario_link_remote_partition(kv: KeyValue) -> i64 {
     link_cascade_common(kv, "link_remote_partition", "partition")
 }
 
-fn scenario_link_remote_non_crashlinked(kv: KeyValue) -> i64 {
+// `on_partition: LinkPartition.Unlink`: the server's node is killed and ruled
+// dead, and the linker keeps running.
+fn scenario_link_remote_unlink_partition(kv: KeyValue) -> i64 {
     let linker = spawn Linker { policy_sel: 1 };
-    let linker_id = linker.link_go(kv);
-    let lid = match linker_id {
-        Result.Ok(id) => id,
-        Result.Err(_) => {
-            println("FAIL link_remote_non_crashlinked link-ask-error");
+    let lid = match linker.link_go(kv) {
+        Result.Ok(id) if id != 0 => id,
+        _ => {
+            println("FAIL link_remote_unlink_partition link-register-failed");
             return 2;
         }
     };
-    if lid == 0 {
-        println("FAIL link_remote_non_crashlinked link-register-failed");
-        return 3;
-    }
-    let t = mailbox(kv).stop_self();
-    match t {
-        Result.Err(_) => {
-            println("FAIL link_remote_non_crashlinked stop-send-error");
-            return 4;
+    println("READY_DROP link_remote_unlink_partition");
+    // The server is route slot 1. Wait for the failure detector's ruling,
+    // which is what ends the link.
+    var attempts: i64 = 0;
+    while unsafe {
+        hew_dist_member_state(1)
+    } != 2 {
+        attempts = attempts + 1;
+        if attempts >= 300 {
+            println("FAIL link_remote_unlink_partition peer-never-ruled-dead");
+            return 3;
         }
-        Result.Ok(_) => {}
+        sleep(100ms);
     }
-    sleep(1500ms);
+    // The ruling settles the link before this returns; give a fatal exit time
+    // to land if the runtime wrongly sent one.
+    sleep(500ms);
     let st = unsafe {
         hew_link_probe_terminal_state(lid)
     };
     if st >= 0 {
-        println(f"FAIL link_remote_non_crashlinked linker-crashed reason={st}");
+        println(f"FAIL link_remote_unlink_partition linker-ended reason={st}");
         return 5;
     }
-    let ping = linker.ping();
-    match ping {
+    match linker.ping() {
         Result.Ok(_) => {
-            println("PASS link_remote_non_crashlinked linker-survived");
+            println("PASS link_remote_unlink_partition linker-survived");
             0
         }
         Result.Err(_) => {
-            println("FAIL link_remote_non_crashlinked linker-unreachable");
+            println("FAIL link_remote_unlink_partition linker-unreachable");
             6
         }
     }
@@ -3491,6 +3777,8 @@ fn run_client(scenario: string) -> i64 {
         scenario_stable_role(kx)
     } else if scenario == "service_grants" {
         scenario_service_grants(kx, port)
+    } else if scenario == "wait_cycle" {
+        scenario_wait_cycle(kx)
     } else if scenario == "link_remote_crash_kind_parity" {
         scenario_link_remote_crash_kind_parity()
     } else {
@@ -3532,6 +3820,10 @@ fn run_client(scenario: string) -> i64 {
             scenario_remote_monitor_crash(kv)
         } else if scenario == "remote_monitor_conn_drop" {
             scenario_remote_monitor_conn_drop(kv)
+        } else if scenario == "link_survives_reconnect" {
+            scenario_link_survives_reconnect(kv, port)
+        } else if scenario == "remote_monitor_survives_reconnect" {
+            scenario_remote_monitor_survives_reconnect(kv, port)
         } else if scenario == "remote_monitor_setup_after_drop" {
             scenario_remote_monitor_setup_after_drop(kv)
         } else if scenario == "partition_ask" {
@@ -3546,8 +3838,8 @@ fn run_client(scenario: string) -> i64 {
             scenario_link_remote_crash(kv)
         } else if scenario == "link_remote_partition" {
             scenario_link_remote_partition(kv)
-        } else if scenario == "link_remote_non_crashlinked" {
-            scenario_link_remote_non_crashlinked(kv)
+        } else if scenario == "link_remote_unlink_partition" {
+            scenario_link_remote_unlink_partition(kv)
         } else if scenario == "cross_node_monitor_close_reclaim" {
             scenario_client_monitor_close_reclaim(kv)
         } else if scenario == "monitor_leak_low" {

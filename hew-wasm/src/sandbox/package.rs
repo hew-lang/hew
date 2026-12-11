@@ -492,6 +492,10 @@ pub struct Extern {
 pub struct Function {
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub actor_construction: bool,
+    /// A consuming method of a linear type: a release of its receiver
+    /// inside the method releases the members, never the abandonment action.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub finishes_receiver: bool,
     pub id: u32,
     pub name: String,
     pub params: Vec<Value>,

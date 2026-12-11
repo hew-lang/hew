@@ -440,11 +440,11 @@ fn misspelt_spawn_shorthand_reports_the_unknown_and_the_missing_keys() {
                 "actor `Pair` has no field `y`".to_string()
             ),
             (
-                "MissingActorSpawnArgument",
+                "E_SPAWN_ARG_MISSING",
                 "missing field `a` in spawn of actor `Pair`".to_string()
             ),
             (
-                "MissingActorSpawnArgument",
+                "E_SPAWN_ARG_MISSING",
                 "missing field `b` in spawn of actor `Pair`".to_string()
             ),
         ],
@@ -540,7 +540,7 @@ fn main() {{
                 "supervisor `Solo` has no parameter `x`".to_string()
             ),
             (
-                "MissingActorSpawnArgument",
+                "E_SPAWN_ARG_MISSING",
                 "missing parameter `b` in spawn of supervisor `Pool`".to_string()
             ),
         ],

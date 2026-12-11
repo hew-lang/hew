@@ -37,6 +37,10 @@ mod sync {
 mod slot;
 #[path = "actor_native_wait_graph_turn.rs"]
 mod turn;
+// WASI builds have no node transport, so no probe ever arrives there.
+#[cfg_attr(target_arch = "wasm32", allow(dead_code))]
+#[path = "actor_native_wait_graph_remote.rs"]
+pub(crate) mod remote;
 use slot::Wait;
 pub(crate) use turn::ActorTurn;
 pub use turn::TaskWait;
@@ -312,6 +316,8 @@ pub struct HewActorWaitEdge {
     seq: u64,
     binding: Option<Box<Binding>>,
     diagnostic: Option<Box<str>>,
+    /// The primary target is a remote wait this edge registered.
+    owns_remote: bool,
 }
 
 std::thread_local! {
@@ -479,6 +485,7 @@ impl HewActorWaitEdge {
             seq: 0,
             binding: None,
             diagnostic: None,
+            owns_remote: false,
         }))
     }
 
@@ -497,7 +504,7 @@ impl HewActorWaitEdge {
         Wait {
             primary: self.primary_target,
             extra: &self.extra_targets,
-            waker: execution.produces.then(|| execution.waker()),
+            waker: execution.resumed_by_operation.then(|| execution.waker()),
             shielded: self.operation == MANDATORY_CLEANUP,
         }
     }
@@ -590,6 +597,12 @@ impl HewActorWaitEdge {
 
     #[inline]
     fn pending(&mut self) -> i32 {
+        if self.owns_remote && self.binding.is_none() {
+            if let Some(diagnostic) = self.primary_target.and_then(remote::cycle) {
+                self.diagnostic = Some(diagnostic);
+                return 1;
+            }
+        }
         let current = Current::get();
         let actor = match self.binding.as_deref() {
             None => current.try_mark_pending(self.seq),
@@ -607,7 +620,7 @@ impl HewActorWaitEdge {
         let blocked = |target| {
             LiveTurns
                 .with_turn(target, |turn| turn.handler.is_pending())
-                .unwrap_or(false)
+                .unwrap_or_else(|| remote::is_remote(target))
         };
         if !self.targets().all(blocked) {
             return 0;
@@ -624,6 +637,7 @@ impl HewActorWaitEdge {
             return 0;
         }
         if ClosedSet::from(actor, &LiveTurns).is_none() {
+            remote::start(actor);
             return 0;
         }
         let _confirming = CYCLE_CHECK_LOCK.lock_or_recover();
@@ -663,6 +677,36 @@ impl HewActorWaitEdge {
     }
 }
 
+/// The continuation a wait in ordinary code belongs to. Its wake withdraws
+/// that continuation's pending wait before the code runs again, as an actor's
+/// or a task's own waker does, so no cycle check reads a woken wait as stuck.
+#[derive(Debug)]
+pub(crate) enum Waiter {
+    Handler(ActorIncarnation),
+    Task(Arc<TaskWait>),
+    Outside,
+}
+
+impl Waiter {
+    /// The continuation this thread polls now.
+    pub(crate) fn current() -> Self {
+        match Current::get().retain() {
+            Some(Continuation::Handler(actor)) => Self::Handler(actor),
+            Some(Continuation::Task(task)) => Self::Task(task),
+            None => Self::Outside,
+        }
+    }
+
+    /// Withdraw the continuation's wait before its wake resumes it.
+    pub(crate) fn ready(&self) {
+        match self {
+            Self::Handler(actor) => ready(*actor),
+            Self::Task(task) => task.wake(),
+            Self::Outside => {}
+        }
+    }
+}
+
 /// Invalidate before readiness makes the actor runnable. The operation arms
 /// its candidate again before the next poll, then confirms only a pending poll.
 #[inline]
@@ -675,6 +719,8 @@ pub(crate) fn ready(actor: ActorIncarnation) {
 /// faults.
 fn report_closed(actor: ActorIncarnation) {
     if refuted(actor, &LiveTurns) || ClosedSet::from(actor, &LiveTurns).is_none() {
+        // The step may instead have left the turn waiting on another node.
+        remote::start(actor);
         return;
     }
     let report = {
@@ -846,8 +892,23 @@ pub unsafe extern "C" fn hew_actor_wait_edge_new_for_call(
     operation: i32,
 ) -> *mut HewActorWaitEdge {
     // SAFETY: the caller exclusively owns this live call operation.
-    let target = unsafe { call.as_ref() }.and_then(|call| call.target);
-    new_edge(state, target, operation)
+    let Some(call) = (unsafe { call.as_ref() }) else {
+        return ptr::null_mut();
+    };
+    if call.target.is_some() {
+        return new_edge(state, call.target, operation);
+    }
+    // SAFETY: the caller holds its invocation state throughout construction.
+    if !Current::registers(unsafe { &*state }.execution()) {
+        return ptr::null_mut();
+    }
+    let Some(escape) = call.remote_escape() else {
+        return ptr::null_mut();
+    };
+    let edge = HewActorWaitEdge::alloc(Some(remote::register(escape)), Box::default(), operation);
+    // SAFETY: the edge was just allocated and is not yet shared.
+    unsafe { (*edge).owns_remote = true };
+    edge
 }
 
 /// Create a dependency on the incarnation selected by a terminal observer.
@@ -932,6 +993,9 @@ pub unsafe extern "C" fn hew_actor_wait_edge_free(edge: *mut HewActorWaitEdge) {
     }
     // SAFETY: this call consumes the operation's unique boxed edge.
     unsafe {
+        if (*edge).owns_remote {
+            remote::unregister((*edge).primary_target.unwrap_or(ActorIncarnation::NONE));
+        }
         let handler = (*edge).handler;
         if handler.is_none() {
             (*edge).retire();

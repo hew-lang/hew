@@ -1,0 +1,11 @@
+[[case]]
+id = "actor-owned-budget-above-limit-unit-reply"
+intent = "An account left above its limit by an allocation kept from a cleanup window still admits a unit reply, which allocates nothing."
+source = "cases/actor-owned-budget-above-limit-unit-reply.hew"
+suites = ["acceptance", "safety"]
+timeout_seconds = 30
+engines = ["threads", "vm"]
+
+[case.expected]
+stdout = "round replied\nagain replied\n"
+exit = 0

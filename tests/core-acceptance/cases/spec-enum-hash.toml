@@ -14,13 +14,13 @@ column = 9
 
 [[case.expected.diagnostics]]
 severity = "error"
-code = "BoundsNotSatisfied"
+code = "E_TRAIT_BOUND"
 line = 26
 column = 18
 
 [[case.expected.diagnostics]]
 severity = "error"
-code = "BoundsNotSatisfied"
+code = "E_TRAIT_BOUND"
 line = 26
 column = 36
 
@@ -32,12 +32,12 @@ column = 9
 
 [[case.expected.diagnostics]]
 severity = "error"
-code = "BoundsNotSatisfied"
+code = "E_TRAIT_BOUND"
 line = 27
 column = 16
 
 [[case.expected.diagnostics]]
 severity = "error"
-code = "BoundsNotSatisfied"
+code = "E_TRAIT_BOUND"
 line = 27
 column = 32

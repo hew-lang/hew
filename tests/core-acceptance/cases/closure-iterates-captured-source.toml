@@ -1,0 +1,11 @@
+[[case]]
+id = "closure-iterates-captured-source"
+intent = "A fork or closure that runs a `for` over a captured generator or stream takes the capture, and the loop consumes it once."
+source = "cases/closure-iterates-captured-source.hew"
+suites = ["acceptance"]
+timeout_seconds = 60
+engines = ["threads", "vm"]
+
+[case.expected]
+stdout = "fork 6\nclosure 10\nstream 3\n"
+exit = 0

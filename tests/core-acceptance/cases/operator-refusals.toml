@@ -26,19 +26,19 @@ column = 13
 
 [[case.expected.diagnostics]]
 severity = "error"
-code = "InvalidOperation"
+code = "E_NOT_COMPARABLE"
 line = 15
 column = 13
 
 [[case.expected.diagnostics]]
 severity = "error"
-code = "InvalidOperation"
+code = "E_NOT_COMPARABLE"
 line = 16
 column = 13
 
 [[case.expected.diagnostics]]
 severity = "error"
-code = "InvalidOperation"
+code = "E_NOT_COMPARABLE"
 line = 18
 column = 13
 
@@ -62,12 +62,12 @@ column = 17
 
 [[case.expected.diagnostics]]
 severity = "error"
-code = "Mismatch"
+code = "E_TYPE_MISMATCH"
 line = 29
 column = 18
 
 [[case.expected.diagnostics]]
 severity = "error"
-code = "InferenceFailed"
+code = "E_TYPE_ANNOTATION_NEEDED"
 line = 30
 column = 25

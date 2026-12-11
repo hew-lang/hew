@@ -1,0 +1,33 @@
+// Thousands of actors sleep in an ordinary function at once. Each sleeping
+// turn parks its own stack, so the run takes about one sleep, not thousands.
+actor Sleeper {
+    var rested: i64 = 0;
+
+    receive fn nap() {
+        rest();
+        rested = rested + 1;
+    }
+
+    receive fn count() -> i64 {
+        rested
+    }
+}
+
+fn rest() {
+    sleep(1s);
+}
+
+fn main() {
+    var sleepers: Vec<Sleeper> = [];
+    for _ in 0 .. 4000 {
+        sleepers.push(spawn Sleeper);
+    }
+    for sleeper in sleepers {
+        let _ = mailbox(sleeper).nap();
+    }
+    var total = 0;
+    for sleeper in sleepers {
+        total = total + sleeper.count().expect("a rested sleeper");
+    }
+    println(f"{total} sleepers rested");
+}

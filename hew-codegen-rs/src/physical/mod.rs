@@ -602,6 +602,18 @@ struct FunctionEmitter<'a, 'ctx> {
     value_callbacks: &'a key::CallbackTable<'ctx>,
     ramps: &'a BTreeMap<CallableId, FunctionValue<'ctx>>,
     frame: Option<coro::Frame<'ctx>>,
+    /// In an ordinary function, the state of the wait being emitted: the
+    /// invocation its operation polls and observes cancellation with, as a
+    /// resumable body's frame state is.
+    stack_wait: std::cell::Cell<Option<PointerValue<'ctx>>>,
+    /// The one actor call slot an ordinary function's asks share; one ask
+    /// waits at a time.
+    stack_call_slot: std::cell::Cell<Option<PointerValue<'ctx>>>,
+    /// In an ordinary function, each task scope's published state and the
+    /// invocation it replaced, kept while the scope is open.
+    stack_scopes: std::cell::RefCell<
+        BTreeMap<hew_mir::physical::TaskScopeId, (PointerValue<'ctx>, PointerValue<'ctx>)>,
+    >,
     /// A loop chunk runs outside its coroutine frame but charges managed
     /// storage to the same invocation, which the caller passes in.
     chunk_invocation: Option<PointerValue<'ctx>>,

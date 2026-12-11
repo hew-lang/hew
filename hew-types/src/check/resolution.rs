@@ -1620,7 +1620,7 @@ impl Checker {
                 let operand = self.subst.resolve(&check.operand);
                 operand.is_unsigned().then(|| {
                     let mut err = TypeError::new(
-                        TypeErrorKind::InvalidOperation,
+                        TypeErrorKind::InvalidOperator,
                         check.span.clone(),
                         format!("cannot negate type `{}`", operand.user_facing()),
                     );

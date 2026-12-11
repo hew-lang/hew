@@ -7,16 +7,16 @@ kind = "reject"
 timeout_seconds = 30
 
 [[case.expected.diagnostics]]
-code = "InferenceFailed"
+code = "E_TYPE_ANNOTATION_NEEDED"
 line = 1
 column = 15
 
 [[case.expected.diagnostics]]
-code = "InferenceFailed"
+code = "E_TYPE_ANNOTATION_NEEDED"
 line = 2
 column = 16
 
 [[case.expected.diagnostics]]
-code = "InferenceFailed"
+code = "E_TYPE_ANNOTATION_NEEDED"
 line = 3
 column = 17

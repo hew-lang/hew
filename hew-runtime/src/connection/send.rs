@@ -75,6 +75,11 @@ impl SendClaim {
         super::supports_terminal_fault(self.peer_feature_flags)
     }
 
+    /// Whether the peer follows wait-cycle probes after requests.
+    pub(crate) fn wait_probes(&self) -> bool {
+        super::supports_wait_probes(self.peer_feature_flags)
+    }
+
     pub(crate) fn publication_removed(&self) -> Arc<std::sync::atomic::AtomicBool> {
         Arc::clone(&self.publication_removed)
     }
@@ -361,6 +366,18 @@ pub(crate) unsafe fn hew_connmgr_send_preencoded_claimed(
     }
     // SAFETY: caller guarantees `mgr` and `data` validity.
     unsafe { send_preencoded_on_manager(&*mgr, conn_id, publication_token, data, len) }
+}
+
+/// The live connection to the peer at route slot `node_id`, if any.
+pub(crate) fn active_connection_to(mgr: &HewConnMgr, node_id: u16) -> Option<c_int> {
+    mgr.connections.access(|conns| {
+        conns
+            .iter()
+            .find(|c| {
+                c.state.load(Ordering::Acquire) == CONN_STATE_ACTIVE && c.peer_node_id == node_id
+            })
+            .map(|c| c.conn_id)
+    })
 }
 
 /// Inspect the first active physical connection to `node_id` in a test.

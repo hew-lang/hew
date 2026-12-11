@@ -7,6 +7,6 @@ timeout_seconds = 30
 kind = "reject"
 
 [[case.expected.diagnostics]]
-code = "ConflictingTraitImpl"
+code = "E_CONFLICTING_IMPL"
 line = 5
 column = 1

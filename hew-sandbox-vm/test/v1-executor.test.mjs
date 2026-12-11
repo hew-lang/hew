@@ -1063,6 +1063,68 @@ function recursionPackage() {
   });
 }
 
+/// A call tree of `depth` levels whose every entry is a stack check alone, as
+/// native code compiles a function that neither loops nor recurses. Each
+/// function calls the one below it twice.
+function callTreePackage(depth) {
+  const entry = (next) => ({
+    op: "suspend",
+    kind: "Safepoint",
+    detail: { budget: 4000, stack_check_only: true },
+    inputs: [],
+    result: null,
+    resumes: [{ to: next, args: [] }],
+    cancel: { to: 2, args: [] },
+    unwind: null,
+    span: null,
+  });
+  const call = (callee, to) => ({
+    op: "call",
+    callee,
+    args: [],
+    result: null,
+    normal: { to, args: [] },
+    unwind: { to: 2, args: [] },
+    span: null,
+  });
+  const functions = [
+    fn(0, "main", [
+      block(0, [], call(depth, 1)),
+      block(1, [], RETURN_UNIT),
+      block(2, [], { op: "resume_unwind", span: null }),
+    ]),
+    fn(1, "leaf", [
+      block(0, [], entry(1)),
+      block(1, [], RETURN_UNIT),
+      block(2, [], { op: "resume_unwind", span: null }),
+    ]),
+  ];
+  for (let id = 2; id <= depth; id += 1)
+    functions.push(
+      fn(id, `level${id}`, [
+        block(0, [], entry(1)),
+        block(1, [], call(id - 1, 3)),
+        block(2, [], { op: "resume_unwind", span: null }),
+        block(3, [], call(id - 1, 4)),
+        block(4, [], RETURN_UNIT),
+      ]),
+    );
+  return pkg({ suspend_kinds: ["Safepoint"], functions });
+}
+
+test("v1: work under entries that do not poll still moves the clock", async () => {
+  // 2^13 - 1 entries: two spent budgets of 4000.
+  const trace = await run(callTreePackage(13), { stepBudget: 1_000_000 });
+  assert.equal(trace.result, "ok", JSON.stringify(trace.final_state));
+  const advances = trace.events.filter(
+    (event) => event.type === "clock.virtual_advance",
+  );
+  assert.deepEqual(
+    advances.map((event) => event.amount_ms),
+    [1, 1],
+  );
+});
+
 test("v1: recursion past the frame limit fails with StackOverflow", async () => {
   const trace = await run(recursionPackage(), { stepBudget: 10_000_000 });
   assert.equal(

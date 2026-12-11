@@ -160,6 +160,8 @@ pub(super) fn semantic_callables(
     let mut calls = BTreeMap::<_, Vec<_>>::new();
     let mut entry_polls = BTreeSet::new();
     let mut cyclic_bodies = BTreeSet::new();
+    let mut stack_waits = BTreeSet::new();
+    let mut driven = BTreeSet::new();
     for function in &module.functions {
         if matches!(
             module.callables[function.callable.0 as usize].instance,
@@ -195,8 +197,11 @@ pub(super) fn semantic_callables(
         {
             for operation in block.operations() {
                 // A scope's runtime handle lives in the resumable frame even
-                // when `exit` leaves its drain unreachable.
-                if matches!(operation.kind, hew_sir::SemOpKind::TaskScopeEnter { .. }) {
+                // when `exit` leaves its drain unreachable. Where waits park
+                // the turn's stack, an ordinary function keeps it instead.
+                if !stackful_polls
+                    && matches!(operation.kind, hew_sir::SemOpKind::TaskScopeEnter { .. })
+                {
                     resumable.insert(function.callable);
                 }
                 lifetimes.visit_released_types(function, &types, operation, |ty, release| {
@@ -208,7 +213,8 @@ pub(super) fn semantic_callables(
                     calls
                         .entry(function.callable)
                         .or_default()
-                        .extend(dependencies);
+                        .extend(dependencies.iter().copied());
+                    driven.extend(dependencies);
                     intrinsic
                 });
             }
@@ -245,7 +251,8 @@ pub(super) fn semantic_callables(
                             calls
                                 .entry(function.callable)
                                 .or_default()
-                                .extend(dependencies);
+                                .extend(dependencies.iter().copied());
+                            driven.extend(dependencies);
                         }
                     }
                 }
@@ -264,8 +271,16 @@ pub(super) fn semantic_callables(
                     calls
                         .entry(function.callable)
                         .or_default()
-                        .extend(dependencies);
+                        .extend(dependencies.iter().copied());
+                    driven.extend(dependencies);
                 }
+            }
+            if let hew_sir::SemTerminator::Suspend {
+                kind: hew_sir::SuspendKind::Yield,
+                ..
+            } = &block.terminator
+            {
+                driven.insert(function.callable);
             }
             match &block.terminator {
                 hew_sir::SemTerminator::Suspend {
@@ -284,7 +299,8 @@ pub(super) fn semantic_callables(
                     calls
                         .entry(function.callable)
                         .or_default()
-                        .extend(dependencies);
+                        .extend(dependencies.iter().copied());
+                    driven.extend(dependencies);
                 }
                 hew_sir::SemTerminator::Suspend {
                     kind: hew_sir::SuspendKind::StreamNext { park: false },
@@ -307,9 +323,55 @@ pub(super) fn semantic_callables(
                 {
                     entry_polls.insert(function.callable);
                 }
-                // Where a poll parks the turn's stack, it leaves the
-                // function ordinary.
-                hew_sir::SemTerminator::Safepoint { .. } if stackful_polls => {}
+                // Where a poll parks the turn's stack, it leaves the function
+                // ordinary. Recovering a scope's fault only reads the
+                // invocation's cancellation, which an ordinary function can.
+                hew_sir::SemTerminator::Safepoint { .. }
+                | hew_sir::SemTerminator::RecoverFault { .. }
+                    if stackful_polls => {}
+                // So does a wait, unless a driver that must be able to
+                // abandon it runs the function; see `driven` below.
+                hew_sir::SemTerminator::Suspend {
+                    kind:
+                        hew_sir::SuspendKind::Sleep
+                        | hew_sir::SuspendKind::SleepUntil
+                        | hew_sir::SuspendKind::Ask { .. }
+                        | hew_sir::SuspendKind::NativeIo { .. }
+                        | hew_sir::SuspendKind::Offload { .. }
+                        | hew_sir::SuspendKind::Await
+                        | hew_sir::SuspendKind::Join { .. },
+                    ..
+                } if stackful_polls => {
+                    stack_waits.insert(function.callable);
+                }
+                // A parking stream receive or send waits on the turn's stack
+                // too, unless releasing a refused or abandoned element can
+                // itself wait: that release needs the coroutine's frame.
+                hew_sir::SemTerminator::Suspend {
+                    kind:
+                        hew_sir::SuspendKind::StreamNext { park: true }
+                        | hew_sir::SuspendKind::StreamSend { park: true },
+                    inputs,
+                    result,
+                    ..
+                } if stackful_polls && {
+                    let element = match (inputs.get(1), result) {
+                        (Some(value), _) => types.get(&value.operand.value).copied(),
+                        (None, hew_sir::CallResult::Value(value)) => Some(&value.ty),
+                        (None, _) => None,
+                    };
+                    element.is_some_and(|ty| {
+                        let (intrinsic, dependencies) = hew_sir::semantic_release_dependencies(
+                            module,
+                            ty,
+                            ReleaseDisposition::Whole,
+                        );
+                        !intrinsic && dependencies.is_empty()
+                    })
+                } =>
+                {
+                    stack_waits.insert(function.callable);
+                }
                 hew_sir::SemTerminator::RecoverFault { .. }
                 | hew_sir::SemTerminator::Safepoint { .. }
                 | hew_sir::SemTerminator::Suspend { .. }
@@ -317,10 +379,11 @@ pub(super) fn semantic_callables(
                     operation:
                         hew_sir::ActorOperation::SupervisorSpawn(_)
                         | hew_sir::ActorOperation::Submit { .. }
-                        | hew_sir::ActorOperation::AwaitStopped(_)
+                        | hew_sir::ActorOperation::AwaitStopped(..)
                         | hew_sir::ActorOperation::LocalObservation {
                             kind:
                                 hew_sir::LocalObservationKind::Link
+                                | hew_sir::LocalObservationKind::LinkUnlinkOnPartition
                                 | hew_sir::LocalObservationKind::Monitor,
                             ..
                         }
@@ -336,11 +399,11 @@ pub(super) fn semantic_callables(
                     args,
                     ..
                 } => {
-                    calls.entry(function.callable).or_default().extend(
-                        module
-                            .structural_format_callees(types[&args[0].operand.value])
-                            .expect("verified structural display plan"),
-                    );
+                    let callees = module
+                        .structural_format_callees(types[&args[0].operand.value])
+                        .expect("verified structural display plan");
+                    driven.extend(callees.iter().copied());
+                    calls.entry(function.callable).or_default().extend(callees);
                 }
                 hew_sir::SemTerminator::ValueCall { ty, capability, .. } => {
                     calls
@@ -361,13 +424,13 @@ pub(super) fn semantic_callables(
                         calls
                             .entry(function.callable)
                             .or_default()
-                            .extend(dependencies);
+                            .extend(dependencies.iter().copied());
+                        driven.extend(dependencies);
                     });
                     plan.visit_decode_capabilities(&mut |ty, capability| {
-                        calls
-                            .entry(function.callable)
-                            .or_default()
-                            .extend(semantic_value_callees(module, ty, capability));
+                        let callees = semantic_value_callees(module, ty, capability);
+                        driven.extend(callees.iter().copied());
+                        calls.entry(function.callable).or_default().extend(callees);
                     });
                 }
                 hew_sir::SemTerminator::RtCall { family, args, .. } => {
@@ -386,17 +449,17 @@ pub(super) fn semantic_callables(
                         calls
                             .entry(function.callable)
                             .or_default()
-                            .extend(dependencies);
+                            .extend(dependencies.iter().copied());
+                        driven.extend(dependencies);
                     }
                     for capability in family.value_callback_capabilities() {
                         let receiver = types[&args[0].operand.value];
                         let (_, arguments) =
                             hew_types::runtime_call::collection_type_arguments(receiver)
                                 .expect("verified collection callback receiver");
-                        calls
-                            .entry(function.callable)
-                            .or_default()
-                            .extend(semantic_value_callees(module, &arguments[0], *capability));
+                        let callees = semantic_value_callees(module, &arguments[0], *capability);
+                        driven.extend(callees.iter().copied());
+                        calls.entry(function.callable).or_default().extend(callees);
                     }
                 }
                 hew_sir::SemTerminator::DynCall { method, .. } => {
@@ -443,6 +506,20 @@ pub(super) fn semantic_callables(
     }
     let polled_entries: BTreeSet<_> = entry_polls.difference(&bounded).copied().collect();
     if stackful_polls {
+        // A generator body, a callback the runtime runs and a release the
+        // runtime may perform are driven by something that may abandon a
+        // step in progress, as a selection does when another arm wins, or
+        // that may run them where the turn's stack cannot park. Code those
+        // drivers reach keeps resumable waits.
+        let mut pending: Vec<_> = driven.iter().copied().collect();
+        while let Some(callable) = pending.pop() {
+            for callee in calls.get(&callable).into_iter().flatten() {
+                if driven.insert(*callee) {
+                    pending.push(*callee);
+                }
+            }
+        }
+        resumable.extend(stack_waits.intersection(&driven).copied());
         return SemanticCallables {
             resumable: close_callers(resumable, &calls),
             polled_entries,
@@ -465,12 +542,17 @@ pub(super) struct SemanticCallables {
 }
 
 pub(super) fn operation_suspends(
-    releases: &super::ReleaseEffects,
+    module: &PhysicalModule,
     function: &super::PhysicalFunction,
     operation: &super::PhysicalOp,
 ) -> bool {
-    super::partial::release_actions(function, operation).any(|action| releases.suspends(action))
-        || matches!(operation, super::PhysicalOp::TaskScopeEnter { .. })
+    super::partial::release_actions(function, operation)
+        .any(|action| module.releases.suspends(action))
+        // A scope keeps its handle in the resumable frame, except in an
+        // ordinary function whose waits park the turn's stack.
+        || (matches!(operation, super::PhysicalOp::TaskScopeEnter { .. })
+            && (!module.target.stackful_polls()
+                || module.callables[function.callable.0 as usize].is_resumable))
 }
 
 #[expect(
@@ -524,8 +606,23 @@ pub(super) fn terminator_dependencies(
         }
     }
     match terminator {
-        // A poll in an ordinary function parks the turn's stack instead.
-        PhysicalTerminator::Safepoint { .. } if module.target.stackful_polls() => {}
+        // A poll in an ordinary function parks the turn's stack instead, and
+        // scope recovery reads only the invocation's cancellation.
+        PhysicalTerminator::Safepoint { .. } | PhysicalTerminator::RecoverFault { .. }
+            if module.target.stackful_polls() => {}
+        // So does a wait, where the function is ordinary; a resumable body
+        // still suspends its frame there.
+        PhysicalTerminator::Sleep { .. }
+        | PhysicalTerminator::SleepUntil { .. }
+        | PhysicalTerminator::ActorAsk { .. }
+        | PhysicalTerminator::NativeIo { .. }
+        | PhysicalTerminator::Offload { .. }
+        | PhysicalTerminator::StreamNext { park: true, .. }
+        | PhysicalTerminator::StreamSend { park: true, .. }
+        | PhysicalTerminator::TaskAwait { .. }
+        | PhysicalTerminator::TaskScopeJoin { .. }
+            if module.target.stackful_polls()
+                && !module.callables[function.callable.0 as usize].is_resumable => {}
         PhysicalTerminator::RecoverFault { .. }
         | PhysicalTerminator::NativeIo { .. }
         | PhysicalTerminator::SemaphoreAcquire { .. }
@@ -546,10 +643,12 @@ pub(super) fn terminator_dependencies(
             operation:
                 hew_sir::ActorOperation::SupervisorSpawn(_)
                 | hew_sir::ActorOperation::Submit { .. }
-                | hew_sir::ActorOperation::AwaitStopped(_)
+                | hew_sir::ActorOperation::AwaitStopped(..)
                 | hew_sir::ActorOperation::LocalObservation {
                     kind:
-                        hew_sir::LocalObservationKind::Link | hew_sir::LocalObservationKind::Monitor,
+                        hew_sir::LocalObservationKind::Link
+                        | hew_sir::LocalObservationKind::LinkUnlinkOnPartition
+                        | hew_sir::LocalObservationKind::Monitor,
                     ..
                 }
                 | hew_sir::ActorOperation::AwaitRestarted(_)
@@ -675,7 +774,7 @@ pub(super) fn verify_callables(module: &PhysicalModule) -> Result<(), PhysicalEr
         for block in &function.blocks {
             if block
                 .operations()
-                .any(|op| operation_suspends(releases, function, op))
+                .any(|op| operation_suspends(module, function, op))
             {
                 resumable.insert(function.callable);
             }

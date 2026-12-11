@@ -1,0 +1,12 @@
+[[case]]
+id = "stackful-stream-ordinary"
+intent = "Stream receives and sends made in ordinary functions park the turn's stack, so with one worker a producer actor and its consumer trade items through a one-slot pipe, and a scope deadline cancels a receive waiting in a helper."
+source = "cases/stackful-stream-ordinary.hew"
+suites = ["acceptance"]
+timeout_seconds = 30
+engines = ["threads", "driver"]
+workers = [1, 4]
+
+[case.expected]
+stdout = "500500\ndeadline cancelled the receive\n"
+exit = 0

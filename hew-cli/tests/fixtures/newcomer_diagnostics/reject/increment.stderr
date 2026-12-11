@@ -1,4 +1,4 @@
-hew-cli/tests/fixtures/newcomer_diagnostics/reject/increment.hew:3:6: error: Hew has no `++` operator
+hew-cli/tests/fixtures/newcomer_diagnostics/reject/increment.hew:3:6: error[E_SYNTAX]: Hew has no `++` operator
  3 |     i++;
    |      ^^
   = help: write `i += 1;`

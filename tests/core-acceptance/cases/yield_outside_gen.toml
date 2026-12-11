@@ -7,6 +7,6 @@ timeout_seconds = 30
 kind = "reject"
 
 [[case.expected.diagnostics]]
-code = "YieldOutsideGenerator"
+code = "E_YIELD_OUTSIDE_GENERATOR"
 line = 4
 column = 5

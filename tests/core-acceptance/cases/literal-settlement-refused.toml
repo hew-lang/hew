@@ -7,33 +7,33 @@ suites = ["acceptance"]
 timeout_seconds = 30
 
 [[case.expected.diagnostics]]
-code = "InvalidOperation"
+code = "E_RANGE_PATTERN"
 line = 8
 
 [[case.expected.diagnostics]]
-code = "InvalidOperation"
+code = "E_RANGE_PATTERN"
 line = 9
 
 [[case.expected.diagnostics]]
-code = "InvalidOperation"
+code = "E_RANGE_PATTERN"
 line = 12
 
 [[case.expected.diagnostics]]
-code = "Mismatch"
+code = "E_TYPE_MISMATCH"
 line = 18
 
 [[case.expected.diagnostics]]
-code = "Mismatch"
+code = "E_TYPE_MISMATCH"
 line = 22
 
 [[case.expected.diagnostics]]
-code = "Mismatch"
+code = "E_TYPE_MISMATCH"
 line = 26
 
 [[case.expected.diagnostics]]
-code = "Mismatch"
+code = "E_TYPE_MISMATCH"
 line = 34
 
 [[case.expected.diagnostics]]
-code = "Mismatch"
+code = "E_TYPE_MISMATCH"
 line = 40

@@ -22,6 +22,14 @@ use hew_cabi::HewPoll;
 
 use crate::coro_state::HewCoroState;
 
+#[path = "turn_poll_wait.rs"]
+mod wait;
+pub use wait::{
+    hew_stackful_close_enter, hew_stackful_close_leave, hew_stackful_wait, hew_stackful_wait_begin,
+    hew_stackful_wait_end,
+};
+pub(crate) use wait::{next_ticket, take_wait_park, wake_waiting_turn, WaitSignal, WorkerInbox};
+
 #[cfg(not(target_arch = "wasm32"))]
 unsafe extern "C" {
     fn hew_poll_slots() -> *mut HewPoll;
@@ -95,6 +103,8 @@ struct TurnLocals {
         crate::parse_error_slot::ErrorSlotValue,
     >,
     spans: Vec<Span>,
+    release_sinks: crate::release_walker::ParkedReleaseSinks,
+    activations: u64,
 }
 
 impl TurnLocals {
@@ -124,6 +134,8 @@ impl TurnLocals {
             stream_error: crate::stream_error::take_for_park(),
             parse_errors: crate::parse_error_slot::take_for_park(),
             spans: SPANS.with(|spans| std::mem::take(&mut *spans.borrow_mut())),
+            release_sinks: crate::release_walker::take_release_sinks_for_park(),
+            activations: crate::activation::take_for_park(),
         }
     }
 
@@ -141,6 +153,8 @@ impl TurnLocals {
         crate::stream_error::restore_after_park(self.stream_error);
         crate::parse_error_slot::restore_after_park(self.parse_errors);
         SPANS.with(|spans| *spans.borrow_mut() = self.spans);
+        crate::release_walker::restore_release_sinks_after_park(self.release_sinks);
+        crate::activation::restore_after_park(self.activations);
     }
 }
 
@@ -157,8 +171,24 @@ fn outside_critical_sections() -> bool {
         && !crate::actor_native::wait_graph::selecting()
 }
 
-/// Frames a park inspects before it gives up. A deeper stack does not park.
+/// Frames a park inspects at first; a deeper turn walks again with a larger
+/// buffer.
+#[cfg(unix)]
 const PARK_FRAME_LIMIT: usize = 256;
+
+/// The most frames a turn's stack can hold: every frame keeps at least a
+/// 16-byte aligned return address.
+#[cfg(unix)]
+const PARK_FRAME_MAX: usize = crate::stack_limit::HEW_STACK_BYTES / 16;
+
+#[cfg(unix)]
+thread_local! {
+    /// The worker's frame-walk buffers (return addresses, then CFAs). They
+    /// live on the heap, not on the turn's stack: a parked stack keeps every
+    /// page it touched resident, and the walk runs on each park.
+    static FRAME_WALK: std::cell::RefCell<(Vec<usize>, Vec<usize>)> =
+        std::cell::RefCell::new((vec![0; PARK_FRAME_LIMIT], vec![0; PARK_FRAME_LIMIT]));
+}
 
 /// Whether every frame between this poll and the base of the turn's stack is
 /// generated code, apart from the turn machinery beneath all of it and the
@@ -168,20 +198,36 @@ const PARK_FRAME_LIMIT: usize = 256;
 #[cfg(unix)]
 #[inline(never)]
 fn only_generated_frames_above_the_turn() -> bool {
-    let mut pcs = [0_usize; PARK_FRAME_LIMIT];
-    let mut cfas = [0_usize; PARK_FRAME_LIMIT];
-    // Skip the capture and this function; the poll's own frames come before
-    // the first generated frame.
-    let count = crate::signal::capture_current_frames(2, &mut pcs, &mut cfas);
-    if count == pcs.len() {
-        return false;
-    }
-    let generated: Vec<bool> = pcs[..count]
+    FRAME_WALK.with(|walk| {
+        let Ok(mut walk) = walk.try_borrow_mut() else {
+            return false;
+        };
+        let (pcs, cfas) = &mut *walk;
+        loop {
+            // Skip the capture and this function; the poll's own frames come
+            // before the first generated frame.
+            let count = crate::signal::capture_current_frames(2, pcs, cfas);
+            if count < pcs.len() {
+                return frames_above_the_turn_may_park(&pcs[..count], &cfas[..count]);
+            }
+            if pcs.len() >= PARK_FRAME_MAX {
+                return false;
+            }
+            let len = (pcs.len() * 16).min(PARK_FRAME_MAX);
+            pcs.resize(len, 0);
+            cfas.resize(len, 0);
+        }
+    })
+}
+
+#[cfg(unix)]
+fn frames_above_the_turn_may_park(pcs: &[usize], cfas: &[usize]) -> bool {
+    let generated: Vec<bool> = pcs
         .iter()
         .map(|pc| crate::symtab_abi::generated_at(pc.wrapping_sub(1)))
         .collect();
     let spans = SPANS.with(|spans| spans.borrow().clone());
-    frames_may_park(&generated, &cfas[..count], &spans, cfa_shift())
+    frames_may_park(&generated, cfas, &spans, cfa_shift())
 }
 
 #[cfg(not(unix))]
@@ -193,6 +239,7 @@ fn only_generated_frames_above_the_turn() -> bool {
 /// frames, each run of runtime frames between two generated frames must be
 /// one [`ParkThrough`] span, and the runtime frames under the outermost
 /// generated frame are the turn machinery.
+#[cfg(any(unix, test))]
 fn frames_may_park(
     generated: &[bool],
     cfas: &[usize],
@@ -262,11 +309,6 @@ fn cfa_shift() -> Option<usize> {
         }
         outer()
     })
-}
-
-#[cfg(not(unix))]
-fn cfa_shift() -> Option<usize> {
-    None
 }
 
 /// The stack pointer of the frame this is inlined into: an address in that
@@ -365,6 +407,31 @@ impl Drop for ParkThrough {
     }
 }
 
+/// Whether the running turn's stack may be switched away from here: outside
+/// the runtime's thread-bound critical sections, and with only generated
+/// code and vouching runtime calls above the turn.
+fn may_park_here() -> bool {
+    outside_critical_sections() && only_generated_frames_above_the_turn()
+}
+
+/// Run a turn, or resume one, with this thread's turn state set aside. The
+/// single-thread driver runs turns from within another turn's wait, such as
+/// a root's: the turn starts from a thread between turns, and the state it
+/// parks with is its own, never the waiting turn's.
+pub(crate) fn between_turns<R>(turn: impl FnOnce() -> R) -> R {
+    /// Gives the thread its state back however the turn ends.
+    struct SetAside(Option<TurnLocals>);
+    impl Drop for SetAside {
+        fn drop(&mut self) {
+            if let Some(outer) = self.0.take() {
+                outer.restore();
+            }
+        }
+    }
+    let _outer = SetAside(Some(TurnLocals::take()));
+    turn()
+}
+
 /// Whether this thread holds parked turns waiting to resume.
 pub(crate) fn parked_here() -> bool {
     PARKED_HERE.with(Cell::get) != 0
@@ -378,10 +445,7 @@ fn other_work_waits() -> bool {
 /// Park the running turn if it may. Returns whether it parked (and has since
 /// been resumed).
 fn park_turn() -> bool {
-    if !crate::fiber::can_park()
-        || !outside_critical_sections()
-        || !only_generated_frames_above_the_turn()
-    {
+    if !crate::fiber::can_yield() || !may_park_here() {
         return false;
     }
     crate::turn_wait::mark_yielded(true);

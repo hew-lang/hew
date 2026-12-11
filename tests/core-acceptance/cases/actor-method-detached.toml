@@ -115,7 +115,7 @@ line = 175
 column = 40
 
 [[case.expected.diagnostics]]
-code = "UseAfterConsume"
+code = "E_USE_AFTER_CONSUME"
 line = 180
 column = 22
 
@@ -150,6 +150,6 @@ line = 198
 column = 23
 
 [[case.expected.diagnostics]]
-code = "UseAfterConsume"
+code = "E_USE_AFTER_CONSUME"
 line = 201
 column = 33

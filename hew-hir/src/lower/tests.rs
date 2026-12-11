@@ -922,7 +922,10 @@ fn main() {}
         &HashSet::from([resource_declaration]),
         &tco.type_fact_context,
         &lowered.module.defs,
-        &tco.resource_close,
+        &super::resource_lifecycles::ReleaseMethods {
+            close: &tco.resource_close,
+            abandon: &tco.linear_abandon,
+        },
         &mut table,
         &mut diagnostics,
     );
@@ -3288,10 +3291,10 @@ type MissingConsume { raw: i64; }
     );
     assert!(
         output.errors.iter().any(|e| {
-            e.kind == hew_types::error::TypeErrorKind::LinearNoConsumingMethods
+            e.kind == hew_types::error::TypeErrorKind::LinearMissingAbandon
                 && e.message.contains("MissingConsume")
         }),
-        "expected LinearNoConsumingMethods from checker; got: {:#?}",
+        "expected LinearMissingAbandon from checker; got: {:#?}",
         output.errors
     );
 }

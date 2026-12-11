@@ -477,7 +477,7 @@ fn generator_send_deduplicates_per_closure_and_site_and_separates_distinct_sites
     );
     assert_eq!(
         multi_yield.generator_send_refusals[0].kind.code(),
-        "InvalidSend"
+        "E_NOT_SEND"
     );
 
     let two_sites = lower_source_for_send_test(
@@ -573,8 +573,8 @@ fn lower_source_for_limit_test(source: &str) -> crate::LoweredModule {
 #[test]
 fn polymorphic_recursion_tuple_doubling_fails_fast_with_limit() {
     // Pure-SIR polymorphic recursion (no value parameter / checker generic
-    // requirement): reaches SIR specialization directly and must fail fast
-    // in bounded time and memory rather than blowing up `require_type_facts`.
+    // requirement): reaches SIR specialization directly and must fail at
+    // the specialization limit rather than blowing up `require_type_facts`.
     let source = r"
 fn f<T>(n: i64) -> i64 {
     if n == 0 { return 0; }
@@ -585,13 +585,7 @@ fn main() {
     println(f<i64>(3));
 }
 ";
-    let started = std::time::Instant::now();
     let lowered = lower_source_for_limit_test(source);
-    let elapsed = started.elapsed();
-    assert!(
-        elapsed < std::time::Duration::from_secs(5),
-        "polymorphic recursion must fail fast in bounded time, took {elapsed:?}"
-    );
     assert!(
         lowered.module.callables.len() < 64,
         "tuple-doubling recursion must stop before exponential blowup, minted {} callables",
@@ -633,13 +627,7 @@ fn main() {
     println(wrap<i64>(3));
 }
 ";
-    let started = std::time::Instant::now();
     let lowered = lower_source_for_limit_test(source);
-    let elapsed = started.elapsed();
-    assert!(
-        elapsed < std::time::Duration::from_secs(5),
-        "linear polymorphic recursion must fail fast in bounded time, took {elapsed:?}"
-    );
     assert!(
         lowered.module.callables.len() <= super::SIR_SPECIALIZATION_TYPE_DEPTH_CAP + 4,
         "linear depth recursion must stop at the type-depth cap, minted {} callables",

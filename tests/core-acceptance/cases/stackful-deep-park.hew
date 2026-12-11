@@ -1,0 +1,32 @@
+// A turn deep in recursion parks its stack at a wait like a shallow one: with
+// one worker, an actor that asks another from thousands of frames down leaves
+// the worker free for the actor that answers.
+
+actor Leaf {
+    receive fn add(n: i64) -> i64 {
+        n + 1
+    }
+}
+
+fn descend(leaf: Leaf, depth: i64) -> i64 {
+    if depth == 0 {
+        return leaf.add(41).expect("leaf answers");
+    }
+    descend(leaf, depth - 1)
+}
+
+actor Diver {
+    let leaf: Leaf;
+
+    receive fn dive(depth: i64) -> i64 {
+        descend(leaf, depth)
+    }
+}
+
+fn main() {
+    let leaf = spawn Leaf;
+    let diver = spawn Diver { leaf: leaf };
+    println(diver.dive(10).expect("shallow dive"));
+    println(diver.dive(5000).expect("deep dive"));
+    println(descend(leaf, 3000));
+}

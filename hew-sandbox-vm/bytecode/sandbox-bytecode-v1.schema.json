@@ -1129,6 +1129,10 @@
           "minimum": 0,
           "type": "integer"
         },
+        "finishes_receiver": {
+          "description": "A consuming method of a linear type: a release of its receiver\ninside the method releases the members, never the abandonment action.",
+          "type": "boolean"
+        },
         "id": {
           "format": "uint32",
           "maximum": 4294967295,
@@ -1665,6 +1669,11 @@
         {
           "const": "GetBorrow",
           "description": "`m.get(k)` where the value has no clone: `Some` carries a loan of the\nslot the map still owns, readable for the length of the receiver's\nloan, and an absent key still reads `None`.",
+          "type": "string"
+        },
+        {
+          "const": "InsertVacant",
+          "description": "Insert into a slot the caller has just emptied, so no value is\ndisplaced. Physically the same operation as `Insert`.",
           "type": "string"
         }
       ]
@@ -2272,6 +2281,29 @@
             },
             "op": {
               "const": "destroy_value",
+              "type": "string"
+            },
+            "value": {
+              "format": "uint32",
+              "maximum": 4294967295,
+              "minimum": 0,
+              "type": "integer"
+            }
+          },
+          "required": ["op", "value"],
+          "type": "object"
+        },
+        {
+          "description": "The explicit `abandon(value)`: the value's ordinary release, which\nruns a linear value's abandonment action even when the frame\nfinishes it as its receiver.",
+          "properties": {
+            "dst": {
+              "format": "uint32",
+              "maximum": 4294967295,
+              "minimum": 0,
+              "type": ["integer", "null"]
+            },
+            "op": {
+              "const": "abandon",
               "type": "string"
             },
             "value": {
@@ -6658,6 +6690,10 @@
           "maximum": 4294967295,
           "minimum": 0,
           "type": "integer"
+        },
+        "stack_check_only": {
+          "description": "A function entry that native code compiles to its stack check alone:\nit neither counts the budget down nor observes cancellation.",
+          "type": "boolean"
         }
       },
       "required": ["budget"],

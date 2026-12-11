@@ -88,6 +88,7 @@ impl NativeActor {
         code: i32,
         actor_id: u64,
         spawn_serial: u64,
+        dispatch: usize,
     ) -> bool {
         let mut retained = self.fault.lock_or_recover();
         if pending
@@ -97,7 +98,7 @@ impl NativeActor {
             return false;
         }
         if code > 0 && retained.is_none() {
-            let fault = crate::fault::HewFault::external(code, actor_id, spawn_serial);
+            let fault = crate::fault::HewFault::external(code, actor_id, spawn_serial, dispatch);
             // Publish before the common breakpoint and before any losing
             // requester can obtain the retained snapshot.
             fault.raise();
@@ -406,6 +407,14 @@ pub(crate) unsafe fn finish_native_terminal_after_terminate(actor: &HewActor) {
         // Terminal cleanup may hand the actor back to the scheduler to run its
         // crash hook, so the end is recorded before its state stops saying so.
         native.completion.begin(EndCause::Crash);
+        // Every crash writes its failure line (spec 5.8), before the secondary
+        // failures its terminal cleanup may raise.
+        if let Some(fault) = native.fault.lock_or_recover().as_ref() {
+            fault.report_unreported();
+        }
+        if let Some(owner) = &native.cleanup.value_owner {
+            owner.begin_terminal_cleanup();
+        }
     }
     // A pending timer owns a registered payload. Retire it before terminal
     // cleanup closes the inbox and waits for its remaining owners.
@@ -433,6 +442,9 @@ pub(crate) fn finish_actor_terminal(actor: &HewActor, state: i32) {
     let Some(native) = &actor.native else {
         return;
     };
+    if let Some(owner) = &native.cleanup.value_owner {
+        owner.end_terminal_cleanup();
+    }
     let completion = native.completion.clone();
     let close_fault_code = completion
         .close_fault
@@ -566,7 +578,11 @@ fn request_end_through(token: local_handles::HewLocalPidId, cause: EndCause) {
     if let Some(pin) = live_actors::pin_actor(token) {
         // SAFETY: the pin keeps the actor live while its end begins.
         unsafe { crate::supervisor::request_end(pin.as_ptr(), cause) };
+        return;
     }
+    // An imported actor's lifetime belongs to its issuer: ending it here
+    // releases this node's grant instead.
+    crate::platform::host_io::release_imported_actor(token);
 }
 
 #[derive(Debug)]
@@ -783,8 +799,56 @@ pub unsafe extern "C" fn hew_actor_wait_take_fault(
     let fault = completion.fault.lock_or_recover().clone();
     fault.map_or_else(
         || crate::fault::hew_fault_new(code),
-        |fault| Box::into_raw(Box::new(fault)),
+        |fault| Box::into_raw(Box::new(fault.entering_frame())),
     )
+}
+
+/// How the waited-for incarnation ended, once its wait completed: the
+/// `DownReason` discriminant of `stopped`'s result, with the `CrashKind` tag
+/// written to `crash_kind` (zero for a clean end). A supervisor that gave up
+/// ended `Crashed(Fault)`. An incarnation whose end was never recorded, one
+/// freed before its end was published or never found, reads as a clean stop,
+/// as a late monitor hears it.
+///
+/// # Safety
+/// `wait` is live and its poll returned ready; `crash_kind` is writable.
+#[no_mangle]
+pub unsafe extern "C" fn hew_actor_wait_end(
+    wait: *const HewNativeActorWait,
+    crash_kind: *mut u32,
+) -> i32 {
+    // SAFETY: the caller retains the completed wait.
+    let wait = unsafe { &*wait };
+    let end = wait
+        .completion
+        .as_ref()
+        .and_then(|completion| {
+            // A supervisor records only why its end began: a stop it was
+            // asked for, or the crash of giving up.
+            completion.end().or_else(|| {
+                completion
+                    .cause()
+                    .map(|cause| crate::monitor::TerminalMonitorReason::new(cause.end(), 0))
+            })
+        })
+        .or_else(|| {
+            (!wait.target.is_none())
+                .then(|| crate::monitor::recorded_end(wait.target.actor_id()))
+                .flatten()
+        })
+        .unwrap_or_else(crate::monitor::TerminalMonitorReason::stopped);
+    let reason = crate::monitor::DownReason::from(end.end);
+    if !crash_kind.is_null() {
+        // SAFETY: the caller provides a writable slot.
+        unsafe {
+            *crash_kind = if reason == crate::monitor::DownReason::Crashed {
+                end.crash_kind
+            } else {
+                0
+            };
+        }
+    }
+    reason as i32
 }
 
 /// Detach the observer without revoking any target actor cleanup.
@@ -814,7 +878,7 @@ mod tests {
                 let ready = Arc::clone(&ready);
                 std::thread::spawn(move || {
                     ready.wait();
-                    (code, native.claim_external_trap(&pending, code, 0, 0))
+                    (code, native.claim_external_trap(&pending, code, 0, 0, 0))
                 })
             })
             .collect();

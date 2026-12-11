@@ -112,7 +112,8 @@ fn main() {
 }
 ";
 
-/// A receive handler whose local becomes initialized after a real suspension.
+/// A receive handler whose local becomes initialized after a sleep. Where the
+/// runtime switches stacks, `compute` is an ordinary function whose stack parks.
 #[cfg(any(target_os = "linux", target_os = "macos", target_os = "freebsd"))]
 const SLEEP_SRC: &str = "\
 actor Worker {
@@ -1208,19 +1209,23 @@ fn debugger_names_suspended_actor_handler_frame_at_runtime_boundary() {
         "{dbg} failed while reading handler backtrace:\n{text}\n{}",
         String::from_utf8_lossy(&out.stderr)
     );
-    // The physical lowerer emits a handler as `__hew_actor_<n>_<Actor>__<fn>`;
-    // the actor index is a module-local allocation, so the assertion names the
-    // handler, not the index.
+    // A coroutine handler is emitted as `__hew_actor_<n>_<Actor>__<fn>`, and
+    // an ordinary one, whose turn parked its stack at the ask and the sleep,
+    // carries its source name. The actor index is a module-local allocation,
+    // so the assertion names the handler, not the index.
     assert!(
-        text.contains("Handler__run"),
+        text.contains("Handler__run") || text.contains("Handler.run"),
         "backtrace must name the Hew handler frame:\n{text}"
     );
+    // Below the handler is the runtime that resumed it: a coroutine resume,
+    // or the activation whose pooled stack the resumed turn runs on.
     assert!(
         text.contains("coro_resume")
             || text.contains("hew_cont_resume")
-            || text.contains("coro_exec::resume_park"),
-        "backtrace must show the honest transition into the runtime coroutine \
-         resume boundary:\n{text}"
+            || text.contains("coro_exec::resume_park")
+            || text.contains("activate_queued_actor"),
+        "backtrace must show the honest transition into the runtime that \
+         resumed the handler:\n{text}"
     );
 }
 

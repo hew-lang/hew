@@ -1,0 +1,11 @@
+[[case]]
+id = "linear-abandon-action-cancelled"
+intent = "A turn cancelled during a shielded abandonment action still settles every linear value it holds exactly once, observing the latched cancellation only where it next polls, and a terminated actor's turn that completes answers its caller `Dead`."
+source = "cases/linear-abandon-action-cancelled.hew"
+suites = ["acceptance", "safety"]
+timeout_seconds = 60
+engines = ["threads", "vm"]
+
+[case.expected]
+stdout = "slow start 1\nslow end 1\nplain 1\ny 2\ncommit 2\ndeadline\nfirst -1\nremote start 3\nremote end 3 1\ncommit 4\ndeadline\nsecond -1\nremote start 5\nremote end 5 1\ncommit 6\nrollback 9\nerr Dead: the destination actor is gone and will not come back\nend\n"
+exit = 0

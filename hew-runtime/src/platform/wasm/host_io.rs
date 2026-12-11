@@ -72,6 +72,11 @@ pub(crate) fn imported_actor_handles_identical(
 }
 
 #[inline]
+pub(crate) fn release_imported_actor(_token: HewLocalPidId) -> bool {
+    false
+}
+
+#[inline]
 pub(crate) unsafe fn try_start_imported_actor_wait(
     _token: HewLocalPidId,
     _waker: *const HewWaker,
@@ -145,7 +150,7 @@ pub(crate) fn append_mailbox_loss_series(_out: &mut String, _series: &[&str; 4])
 pub(crate) struct RemoteActorObservation;
 
 #[inline]
-pub(crate) fn new_remote_actor_observation() -> RemoteActorObservation {
+pub(crate) fn new_remote_actor_observation(_unlink_on_partition: bool) -> RemoteActorObservation {
     RemoteActorObservation
 }
 
@@ -177,6 +182,12 @@ pub(crate) unsafe fn try_start_imported_observation(
 pub(crate) enum ImportedActorCall {}
 
 impl ImportedActorCall {
+    pub(crate) fn remote_escape(
+        &self,
+    ) -> Option<std::sync::Arc<dyn crate::actor_native::wait_graph::remote::Escape>> {
+        match *self {}
+    }
+
     #[inline]
     pub(crate) unsafe fn visit_managed(
         &self,

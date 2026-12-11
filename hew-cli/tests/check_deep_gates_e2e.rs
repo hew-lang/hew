@@ -114,7 +114,7 @@ fn assert_duplicate_impl_diagnostic(
             } else {
                 assert!(
                     stderr.contains(&format!(
-                        "{}:{}:{}: error:",
+                        "{}:{}:{}: error[{code}]:",
                         path.display(),
                         primary.0,
                         primary.1
@@ -146,7 +146,7 @@ fn duplicate_impl_heads_report_user_errors_without_check_or_build_artifacts() {
                  impl Display for R {{ fn fmt(self) -> string {{ {second_body} }} }}\n\
                  fn main() {{}}"
             ),
-            "ConflictingTraitImpl",
+            "E_CONFLICTING_IMPL",
             (3, 1),
             (2, 1),
         );
@@ -157,7 +157,7 @@ fn duplicate_impl_heads_report_user_errors_without_check_or_build_artifacts() {
          impl Marker for R {}\n\
          impl Marker for R {}\n\
          fn main() {}",
-        "ConflictingTraitImpl",
+        "E_CONFLICTING_IMPL",
         (4, 1),
         (3, 1),
     );
@@ -167,7 +167,7 @@ fn duplicate_impl_heads_report_user_errors_without_check_or_build_artifacts() {
          impl<T> Label for Box<T> { fn label(self) -> i64 { 1 } }\n\
          impl<U> Label for Box<U> { fn label(self) -> i64 { 2 } }\n\
          fn main() {}",
-        "ConflictingTraitImpl",
+        "E_CONFLICTING_IMPL",
         (4, 1),
         (3, 1),
     );
@@ -178,7 +178,7 @@ fn duplicate_impl_heads_report_user_errors_without_check_or_build_artifacts() {
                  impl Display for {receiver} {{ fn fmt(self) -> string {{ \"second\" }} }}\n\
                  fn main() {{}}"
             ),
-            "ConflictingTraitImpl",
+            "E_CONFLICTING_IMPL",
             (2, 1),
             (1, 1),
         );
@@ -223,7 +223,7 @@ fn duplicate_impl_methods_report_definition_errors_without_artifacts() {
     ] {
         assert_duplicate_impl_diagnostic(
             &format!("type R {{}}\n{implementation}\nfn main() {{}}"),
-            "DuplicateDefinition",
+            "E_DUPLICATE_DEFINITION",
             (4, 5),
             (3, 5),
         );
@@ -233,7 +233,7 @@ fn duplicate_impl_methods_report_definition_errors_without_artifacts() {
          impl R {\n    fn f(self) -> i64 { 1 }\n}\n\
          impl R {\n    fn f(self) -> i64 { 2 }\n}\n\
          fn main() {}",
-        "DuplicateDefinition",
+        "E_DUPLICATE_DEFINITION",
         (6, 5),
         (3, 5),
     );
@@ -286,7 +286,7 @@ fn duplicate_impl_cross_module_error_names_previous_source_without_artifacts() {
         let module = |name: &str| std::path::Path::new(resolved).join(name);
         assert!(
             stderr.contains(&format!(
-                "{}:2:1: error: conflicting implementation",
+                "{}:2:1: error[E_CONFLICTING_IMPL]: conflicting implementation",
                 module("right.hew").display()
             )),
             "{stderr}"
@@ -799,7 +799,7 @@ fn check_misspelled_field_and_variant_types_emit_undefined_type_without_sir_ice(
             panic!("stdout must be a parseable JSON array; parse error: {error}\nstdout:\n{stdout}")
         });
         assert!(
-            diagnostics.iter().any(|d| d["code"] == "UndefinedType"
+            diagnostics.iter().any(|d| d["code"] == "E_UNDEFINED_TYPE"
                 && d["message"]
                     .as_str()
                     .is_some_and(|msg| msg.contains("Misspelled"))),

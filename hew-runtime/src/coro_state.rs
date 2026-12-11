@@ -47,9 +47,10 @@ pub(crate) struct InvocationContext {
     pub(crate) actor_stream: Option<ActorStreamBinding>,
     /// The actor construction this invocation belongs to.
     pub(crate) construction: Option<std::sync::Arc<Construction>>,
-    /// Whether a producer runs this invocation, which its consumer resumes
-    /// only after a wake of the operation the producer waits on.
-    pub(crate) produces: bool,
+    /// Whether only a wake of the operation it waits on resumes this
+    /// invocation: a producer, which its consumer resumes after that wake, or
+    /// a wait in an ordinary function, whose parked stack nothing else resumes.
+    pub(crate) resumed_by_operation: bool,
 }
 
 impl InvocationContext {
@@ -87,7 +88,7 @@ pub(crate) unsafe fn rebind_consumer(state: *mut HewCoroState, consumer: *const 
         execution.actor_turn = consumer.actor_turn;
         execution.actor_message_type = consumer.actor_message_type;
         execution.construction.clone_from(&consumer.construction);
-        execution.produces = true;
+        execution.resumed_by_operation = true;
     }
 }
 
@@ -299,7 +300,7 @@ unsafe fn context_with_token(
         previous,
         actor_stream: None,
         construction: None,
-        produces: false,
+        resumed_by_operation: false,
     }
 }
 
@@ -408,7 +409,7 @@ pub unsafe extern "C" fn hew_coro_state_init_construction(
         )
     };
     context.construction = Some(construction);
-    context.produces = execution.produces;
+    context.resumed_by_operation = execution.resumed_by_operation;
     context.actor_message_type = execution.actor_message_type;
     context.actor_link_target = execution.actor_link_target;
     context.actor_caller = execution.actor_caller;
@@ -522,7 +523,7 @@ unsafe fn owned_child(
     };
     context.actor_turn = execution.actor_turn;
     context.construction.clone_from(&execution.construction);
-    context.produces = execution.produces;
+    context.resumed_by_operation = execution.resumed_by_operation;
     context.rc_owner.clone_from(&execution.rc_owner);
     context.value_owner.clone_from(&execution.value_owner);
     context.actor_message_type = execution.actor_message_type;
@@ -534,6 +535,58 @@ unsafe fn owned_child(
         hew_cabi::coro::OWNS_CONTEXT,
         parent.invocation.poll_suppression,
     )
+}
+
+/// The state an ordinary function polls one operation with while its turn
+/// waits on it: the context of `parent`, the published invocation the code
+/// belongs to, but woken through `waker`. Cancellation reaches it through the
+/// parent's token, which it shares; with no parent, it shares the running
+/// execution context's token, if any.
+///
+/// # Safety
+/// `parent` is null or live through this call, and `waker` obeys the
+/// `HewWaker` contract.
+pub(crate) unsafe fn wait_child(
+    parent: *const HewCoroState,
+    waker: &HewWaker,
+) -> *mut HewCoroState {
+    // SAFETY: the caller keeps a non-null parent live through this call.
+    let parent = unsafe { parent.as_ref() };
+    let token = if let Some(parent) = parent {
+        parent.execution().token
+    } else {
+        let context = crate::execution_context::current_context();
+        // SAFETY: an installed context and its token are live for the
+        // dispatch that runs this code.
+        unsafe { context.as_ref() }.map_or(std::ptr::null_mut(), |context| context.cancel_token)
+    };
+    // SAFETY: the new context owns this reference to a live token or null.
+    unsafe { hew_cancel_token_retain(token) };
+    let budget = parent.map_or_else(
+        || std::sync::Arc::new(AtomicU32::new(0)),
+        |parent| parent.execution().budget.clone(),
+    );
+    // SAFETY: the waker and token stay live through construction.
+    let mut context = unsafe { context_with_token(waker, token, budget, std::ptr::null_mut()) };
+    if let Some(parent) = parent {
+        let execution = parent.execution();
+        context.actor_turn = execution.actor_turn;
+        context.construction.clone_from(&execution.construction);
+        context.rc_owner.clone_from(&execution.rc_owner);
+        context.value_owner.clone_from(&execution.value_owner);
+        context.actor_message_type = execution.actor_message_type;
+        context.actor_link_target = execution.actor_link_target;
+        context.actor_caller = execution.actor_caller;
+        context.request_deadline = execution.request_deadline;
+    }
+    // A report that faults this wait, such as a closed wait cycle, must wake
+    // it through `waker`: resuming its actor's turn does not reach the stack.
+    context.resumed_by_operation = true;
+    Box::into_raw(Box::new(HewCoroState::with_context(
+        Box::into_raw(Box::new(context)),
+        hew_cabi::coro::OWNS_CONTEXT | hew_cabi::coro::HEAP_ALLOCATED,
+        parent.map_or(0, |parent| parent.invocation.poll_suppression),
+    )))
 }
 
 /// Retain the fault-disclosure state of one consuming cleanup invocation.
@@ -690,7 +743,7 @@ pub unsafe extern "C" fn hew_coro_state_enter_token(
     };
     context.actor_turn = execution.actor_turn;
     context.construction.clone_from(&execution.construction);
-    context.produces = execution.produces;
+    context.resumed_by_operation = execution.resumed_by_operation;
     context.rc_owner.clone_from(&execution.rc_owner);
     context.value_owner.clone_from(&execution.value_owner);
     context.actor_message_type = execution.actor_message_type;

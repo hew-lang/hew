@@ -25,6 +25,7 @@ pub(crate) fn notify_child_supervisor_stopped(
 
 /// Settle the exact record of a delivered event after cancellation.
 unsafe fn settle_stopped_child_event(kind: HewSysMsg, data: *mut c_void, data_size: usize) {
+    let mut ruling = FaultRuling::Unrecovered;
     let record = if data.is_null() {
         None
     } else {
@@ -33,7 +34,11 @@ unsafe fn settle_stopped_child_event(kind: HewSysMsg, data: *mut c_void, data_si
                 if data_size >= std::mem::size_of::<ChildEvent>() =>
             {
                 // SAFETY: the privileged system envelope has this typed size.
-                Some(unsafe { (*data.cast::<ChildEvent>()).fault_record })
+                let event = unsafe { &*data.cast::<ChildEvent>() };
+                if event.declared {
+                    ruling = FaultRuling::Accepted;
+                }
+                Some(event.fault_record)
             }
             HewSysMsg::ChildSupervisorEscalated
                 if data_size >= std::mem::size_of::<ChildSupervisorEscalation>() =>
@@ -54,7 +59,7 @@ unsafe fn settle_stopped_child_event(kind: HewSysMsg, data: *mut c_void, data_si
         .map(FaultRecord::from_raw)
         .filter(|record| record.is_some())
     {
-        crate::exit_status::settle_supervised_fault(record, FaultRuling::Unrecovered);
+        crate::exit_status::settle_supervised_fault(record, ruling);
     }
 }
 
@@ -664,6 +669,10 @@ pub(crate) unsafe fn notify_child_actor_end_event(
     fault_record: u64,
 ) -> bool {
     cabi_guard!(sup.is_null(), false);
+    let declared = fault_record != 0
+        && end_reason == crate::internal::types::ActorEndReason::Crashed
+        // SAFETY: the caller retains the parent through event admission.
+        && unsafe { crash_is_declared(sup, child_index, child_id) };
     let event = ChildEvent {
         child_index,
         child_id,
@@ -671,10 +680,43 @@ pub(crate) unsafe fn notify_child_actor_end_event(
         end_reason,
         crash_code,
         fault_record,
+        declared,
     };
 
     // SAFETY: the caller retains the parent through event admission.
     unsafe { admit_child_event(sup, ConstructionEvent::Actor(event)) }
+}
+
+/// Whether the program's own policy leaves the crashed child in `index` down,
+/// as the supervisor's ruling will find: its crash hook answered `GiveUp`, or
+/// it answered nothing that escalates and the child is `temporary`.
+///
+/// # Safety
+/// `sup` is live.
+unsafe fn crash_is_declared(sup: *mut HewSupervisor, index: u32, child_id: u64) -> bool {
+    // SAFETY: forwarded from this function's contract.
+    let roster = unsafe { &(*sup).roster }.lock_or_recover();
+    let Some(spec) = roster.child_specs.get(index as usize) else {
+        return false;
+    };
+    let action = roster
+        .children
+        .get(index as usize)
+        .copied()
+        .filter(|child| !child.is_null())
+        // SAFETY: a non-null roster slot owns its actor while the roster is held.
+        .map(|child| unsafe { &*child })
+        .filter(|child| child.id == child_id)
+        .and_then(|child| child.native.as_ref())
+        .and_then(crate::actor_native::NativeActor::crash_action);
+    match action {
+        Some(CRASH_ACTION_GIVE_UP) => true,
+        Some(CRASH_ACTION_ESCALATE) => false,
+        _ => !restart_policy_restarts(
+            spec.restart_policy,
+            crate::internal::types::ActorEndReason::Crashed,
+        ),
+    }
 }
 
 /// Notify the supervisor that a child SUPERVISOR exhausted its restart budget
@@ -883,6 +925,13 @@ pub extern "C" fn hew_supervisor_terminate_native(
     {
         control.request_terminate();
     }
+    // A forced end reads as `Terminated` to `stopped`; the roles below are
+    // still ruled by the stop that carries it out.
+    if let Some(completion) = crate::lifetime::local_handles::current_supervisor_completion(token)
+        .filter(|completion| !completion.is_finished())
+    {
+        completion.begin(crate::actor_native::EndCause::Terminate);
+    }
     let _ = stop_local_supervisor(token);
 }
 
@@ -974,6 +1023,7 @@ pub(crate) mod tests {
                     ),
                     crash_code: 212,
                     fault_record: records[0].as_raw(),
+                    declared: false,
                 }),
                 ConstructionEvent::Escalated(ChildSupervisorEscalation {
                     supervisor_index: 0,
@@ -1048,6 +1098,7 @@ pub(crate) mod tests {
                     ),
                     crash_code: 0,
                     fault_record: FaultRecord::NONE.as_raw(),
+                    declared: false,
                 };
                 let mailbox = mailbox::hew_mailbox_new();
                 assert!(!mailbox.is_null());
@@ -1097,6 +1148,7 @@ pub(crate) mod tests {
                         ),
                         crash_code: 212,
                         fault_record: records[0].as_raw(),
+                        declared: false,
                     }),
                     ConstructionEvent::Escalated(ChildSupervisorEscalation {
                         supervisor_index: 0,
@@ -4053,6 +4105,7 @@ pub(crate) mod tests {
                 ),
                 crash_code: 0,
                 fault_record: 0,
+                declared: false,
             };
             supervisor_sys_dispatch_impl(
                 ptr::null_mut(),

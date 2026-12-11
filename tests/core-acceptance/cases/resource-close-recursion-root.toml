@@ -1,0 +1,11 @@
+[[case]]
+id = "resource-close-recursion-root"
+intent = "A resource close that releases a fresh value of its own type recurses without bound and fails main with StackOverflow and exit 1, never a signal."
+source = "cases/resource-close-recursion-root.hew"
+suites = ["acceptance", "safety"]
+timeout_seconds = 60
+engines = ["threads", "vm"]
+
+[case.expected]
+stdout = "start\nend\n"
+exit = 1

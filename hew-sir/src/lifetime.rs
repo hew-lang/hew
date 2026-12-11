@@ -17,8 +17,29 @@ pub(crate) struct Violation {
     pub block: BlockId,
     pub value: Option<ValueId>,
     pub place: Option<crate::PlaceId>,
-    pub linear_obligation: bool,
+    pub obligation: Obligation,
     pub reason: &'static str,
+}
+
+/// Which user-facing rule a violation breaks, if any.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Obligation {
+    /// An internal ownership invariant.
+    None,
+    /// A linear owner is still live at a normal exit.
+    Linear,
+    /// One owner may hold a consuming method's receiver or another linear
+    /// value, so its release cannot both spare the one and abandon the other.
+    ReceiverAmbiguous,
+    /// A receiver whose members a normal exit releases still holds a linear
+    /// field: the named field of the shape.
+    LinearField {
+        shape: crate::AggregateShapeId,
+        field: u32,
+    },
+    /// An abandonment action moves its receiver whole: into a call, another
+    /// value, another consuming method or `abandon`.
+    ActionMovesReceiver,
 }
 
 // A set of possible availability states. Joins union possibilities; a use
@@ -127,6 +148,10 @@ struct State {
     exit: u8,
     defers: crate::defer::Schedule,
     receiver_return: bool,
+    /// This path left an opaque close's entry safepoint on its overflow or
+    /// cancellation edge. The close has not started, and the receiver only
+    /// it can release is left behind rather than closed again.
+    unstarted_close: bool,
     linear_origins: super::linear::Origins,
     release_inputs: crate::defer::LocalReleaseInputs,
 }
@@ -142,9 +167,13 @@ pub enum CleanupMode {
     Ordinary,
     /// Explicit normal-exit completion of the exact checked receiver owner.
     TerminalReceiver,
-    /// Fault or cancellation cleanup reclaims representation without a linear consume.
-    /// Resource close behaviour remains part of the type's drop contract.
+    /// Fault or cancellation cleanup releases a linear value without an
+    /// explicit consume: it runs the value's abandonment action, as a
+    /// resource runs its close.
     Trap,
+    /// The explicit `abandon(value)` builtin: the implicit release, linear
+    /// values included, on a normal path.
+    Abandon,
 }
 
 /// How cleanup releases contents in this body.
@@ -194,6 +223,16 @@ pub struct PlaceLifetimes {
     local_release_inputs: BTreeMap<crate::OpId, BTreeSet<ValueId>>,
     own_close: Option<CloseReceiver>,
     unconsumed_close: Option<crate::OpId>,
+    /// Owners an implicit release finds holding exactly the consuming
+    /// method's receiver. They release its members, as the receiver's own
+    /// seat does, so the method never abandons the value it finishes.
+    receiver_owners: BTreeSet<PlaceBase>,
+    /// Owners an implicit release finds holding another linear value.
+    other_owners: BTreeSet<PlaceBase>,
+    /// Owners an implicit release finds holding the receiver on some paths
+    /// and another linear value on others. One release cannot do both, so
+    /// the method is refused.
+    ambiguous_owners: BTreeSet<PlaceBase>,
     reachable: BTreeSet<BlockId>,
     /// Existing owners, loans and initialized scalars after a yielded value transfers.
     generator_residency: BTreeMap<BlockId, BTreeSet<PlaceBase>>,
@@ -294,6 +333,9 @@ impl PlaceLifetimes {
             local_release_inputs: BTreeMap::new(),
             own_close: None,
             unconsumed_close: None,
+            receiver_owners: BTreeSet::new(),
+            other_owners: BTreeSet::new(),
+            ambiguous_owners: BTreeSet::new(),
             reachable: BTreeSet::new(),
             generator_residency: BTreeMap::new(),
         }
@@ -343,6 +385,16 @@ impl PlaceLifetimes {
         &self.generator_residency
     }
 
+    /// Whether `leaf` may still hold its value on some path into the
+    /// release at `operation`.
+    #[must_use]
+    pub fn may_hold(&self, operation: crate::OpId, leaf: crate::PlaceId) -> bool {
+        self.contents
+            .get(&operation)
+            .and_then(|leaves| leaves.get(&leaf))
+            .is_some_and(|contents| contents & LIVE != 0)
+    }
+
     /// The checked disposition of a reachable end-lifetime or destroy operation.
     #[must_use]
     pub fn cleanup(&self, operation: crate::OpId) -> Option<CleanupMode> {
@@ -368,9 +420,15 @@ impl PlaceLifetimes {
     pub fn release_disposition(&self, source: PlaceBase) -> ReleaseDisposition {
         self.own_close
             .as_ref()
-            .filter(|receiver| match source {
-                PlaceBase::Value(value) => receiver.value == value,
-                PlaceBase::Place(place) => receiver.seat == Some(place),
+            .filter(|receiver| {
+                let own = match source {
+                    PlaceBase::Value(value) => receiver.value == value,
+                    PlaceBase::Place(place) => receiver.seat == Some(place),
+                };
+                own || receiver.release == ReleaseDisposition::Members
+                    && self.receiver_owners.contains(&source)
+                    && !self.other_owners.contains(&source)
+                    && !self.ambiguous_owners.contains(&source)
             })
             .map_or(ReleaseDisposition::Whole, |receiver| receiver.release)
     }
@@ -383,6 +441,14 @@ impl PlaceLifetimes {
         let disposition = match resources.get(&receiver.ty) {
             Some(crate::ResourceRelease::RecordClose { close, .. })
                 if *close == function.callable =>
+            {
+                ReleaseDisposition::Members
+            }
+            // Every consuming method of a `#[linear]` value finishes its
+            // receiver, so a fault or cancellation inside it releases the
+            // members instead of abandoning the value a second time.
+            Some(crate::ResourceRelease::RecordClose { .. })
+                if function.terminal_receiver == Some(receiver.value) =>
             {
                 ReleaseDisposition::Members
             }
@@ -451,7 +517,7 @@ impl PlaceLifetimes {
             return any;
         }
         match &op.kind {
-            SemOpKind::DestroyValue { value } => types
+            SemOpKind::DestroyValue { value } | SemOpKind::Abandon { value } => types
                 .get(&value.value)
                 .is_some_and(|ty| release(PlaceBase::Value(value.value), ty)),
             SemOpKind::EndLifetime { place } | SemOpKind::StoreAssign { place, .. } => {
@@ -490,12 +556,14 @@ fn fault_releases(
                 SemOpKind::EndLifetime { place } | SemOpKind::StoreAssign { place, .. } => {
                     places.contains(place)
                 }
-                SemOpKind::DestroyValue { value } => types.get(&value.value).is_some_and(|ty| {
-                    release_may_fault(
-                        ty,
-                        lifetimes.release_disposition(PlaceBase::Value(value.value)),
-                    )
-                }),
+                SemOpKind::DestroyValue { value } | SemOpKind::Abandon { value } => {
+                    types.get(&value.value).is_some_and(|ty| {
+                        release_may_fault(
+                            ty,
+                            lifetimes.release_disposition(PlaceBase::Value(value.value)),
+                        )
+                    })
+                }
                 _ => false,
             };
             if may_fault {
@@ -542,7 +610,7 @@ pub(crate) fn verify(
 ) -> Analysis {
     let mut lifetimes = PlaceLifetimes::new();
     lifetimes.own_close = PlaceLifetimes::own_close_for(function, resources);
-    let flow = Flow::new(
+    let mut flow = Flow::new(
         function,
         actor,
         projections,
@@ -551,6 +619,14 @@ pub(crate) fn verify(
         cleanup_suffixes,
         fault_releases(function, &lifetimes, release_may_fault),
     );
+    flow.abandon_action = function.terminal_receiver.is_some()
+        && function.params.first().is_some_and(|receiver| {
+            matches!(
+                resources.get(&receiver.ty),
+                Some(crate::ResourceRelease::RecordClose { close, .. })
+                    if *close == function.callable
+            )
+        });
     let opaque_receiver = lifetimes
         .own_close
         .filter(|receiver| receiver.release == ReleaseDisposition::MustConsume)
@@ -568,6 +644,7 @@ pub(crate) fn verify(
         exit: ORDINARY,
         defers: crate::defer::Schedule::default(),
         receiver_return: false,
+        unstarted_close: false,
         linear_origins: super::linear::Origins::default(),
         release_inputs: crate::defer::LocalReleaseInputs::default(),
         locals: Cells::new(flow.local_indices.len(), DEAD),
@@ -621,6 +698,15 @@ pub(crate) fn verify(
     // Availability is joined only within one active/parked fault alternative.
     // Otherwise an absent saved return on the body-fault path would poison the
     // no-fault continuation, or a refinement could incorrectly invent a value.
+    let unstarted = opaque_receiver
+        .and_then(|_| flow.blocks.get(&function.entry))
+        .and_then(|entry| match &entry.terminator {
+            SemTerminator::Safepoint {
+                cancel: Some(cancel),
+                ..
+            } => Some(cancel.target),
+            _ => None,
+        });
     let mut incoming = BTreeMap::from([(function.entry, vec![initial])]);
     let mut queue = VecDeque::from([function.entry]);
     let mut queued = BTreeSet::from([function.entry]);
@@ -636,6 +722,9 @@ pub(crate) fn verify(
                 &mut lifetimes,
                 None,
             ) {
+                if block == function.entry && Some(target) == unstarted {
+                    state.unstarted_close = true;
+                }
                 let alternatives = incoming.entry(target).or_default();
                 let incompatible = alternatives
                     .iter()
@@ -650,6 +739,7 @@ pub(crate) fn verify(
                 }
                 if let Some(previous) = alternatives.iter_mut().find(|old| {
                     old.receiver_return == state.receiver_return
+                        && old.unstarted_close == state.unstarted_close
                         && old.fault == state.fault
                         && old.exit == state.exit
                         && old.defers.same_faults(&state.defers)
@@ -677,6 +767,9 @@ pub(crate) fn verify(
     lifetimes.contents.clear();
     lifetimes.local_release_inputs.clear();
     lifetimes.unconsumed_close = None;
+    lifetimes.receiver_owners.clear();
+    lifetimes.other_owners.clear();
+    lifetimes.ambiguous_owners.clear();
     lifetimes.generator_residency.clear();
     lifetimes.reachable.extend(incoming.keys().copied());
     for (block, alternatives) in incoming {
@@ -701,6 +794,28 @@ pub(crate) fn verify(
         lifetimes
             .debug
             .extend(availability.map(|recorded| (block, recorded)));
+    }
+    // One owner has one release recipe: it cannot release the receiver's
+    // members at one site or path and abandon another linear value at the
+    // next.
+    let conflicted: BTreeSet<PlaceBase> = lifetimes
+        .receiver_owners
+        .intersection(&lifetimes.other_owners)
+        .chain(&lifetimes.ambiguous_owners)
+        .copied()
+        .collect();
+    for owner in conflicted {
+        let (value, place) = match owner {
+            PlaceBase::Value(value) => (Some(value), None),
+            PlaceBase::Place(place) => (None, Some(place)),
+        };
+        violations.push(Violation {
+            block: function.entry,
+            value,
+            place,
+            obligation: Obligation::ReceiverAmbiguous,
+            reason: "an owner may hold the consuming method's receiver or another linear value",
+        });
     }
     Analysis {
         violations,
@@ -745,6 +860,7 @@ fn is_cleanup(op: &crate::SemOp) -> bool {
         SemOpKind::EndBorrow { .. }
             | SemOpKind::TaskScopeClose { .. }
             | SemOpKind::DestroyValue { .. }
+            | SemOpKind::Abandon { .. }
             | SemOpKind::EndLifetime { .. }
             | SemOpKind::LoadTake { .. }
             | SemOpKind::Destructure { .. }
@@ -828,6 +944,9 @@ struct Flow<'a> {
     fault_releases: BTreeSet<crate::OpId>,
     fault_release_places: BTreeSet<crate::PlaceId>,
     terminal_receiver: Option<ValueId>,
+    /// The first linear field of the receiver's record, which a normal exit
+    /// releasing the receiver's members would release implicitly.
+    receiver_linear_field: Option<(crate::AggregateShapeId, u32)>,
     linear_records: BTreeSet<crate::AggregateShapeId>,
     blocks: BTreeMap<BlockId, &'a crate::SemBlock>,
     indices: BTreeMap<ValueId, usize>,
@@ -873,6 +992,10 @@ struct Flow<'a> {
     borrowed_captures: BTreeSet<crate::PlaceId>,
     projections: &'a crate::PlacePlan,
     place_indices: BTreeMap<crate::PlaceId, usize>,
+    /// This body is a `#[linear]` type's abandonment action. It may
+    /// destructure or borrow its receiver but never move it whole, so the
+    /// value it abandons cannot be released again elsewhere.
+    abandon_action: bool,
 }
 
 impl<'a> Flow<'a> {
@@ -1141,6 +1264,20 @@ impl<'a> Flow<'a> {
             fault_releases,
             fault_release_places,
             terminal_receiver: function.terminal_receiver,
+            receiver_linear_field: function.params.first().and_then(|receiver| {
+                let shape = shapes
+                    .iter()
+                    .find(|shape| shape.aggregate_ty == receiver.ty)?;
+                let field = shape.fields.iter().position(|field| {
+                    facts
+                        .get(&hew_types::TypeInstanceKey(field.ty.clone()))
+                        .is_some_and(|row| row.class == hew_types::ValueClass::Linear)
+                })?;
+                Some((
+                    shape.id,
+                    u32::try_from(field).expect("field index fits u32"),
+                ))
+            }),
             linear_records: shapes
                 .iter()
                 .filter(|shape| shape.marker == hew_types::DeclarationMarker::Linear)
@@ -1194,6 +1331,7 @@ impl<'a> Flow<'a> {
                 .map(|param| param.value),
             borrowed_captures,
             place_indices,
+            abandon_action: false,
             projections,
         }
     }
@@ -1230,7 +1368,7 @@ impl<'a> Flow<'a> {
         self.require_no_exclusive_borrow(block, PlaceBase::Value(value), Some(value), state, emit);
         if consume && self.guaranteed.contains(&value) {
             emit(Violation {
-                linear_obligation: false,
+                obligation: Obligation::None,
                 place: None,
                 block,
                 value: Some(value),
@@ -1243,7 +1381,7 @@ impl<'a> Flow<'a> {
         };
         if state.values[index] != LIVE {
             emit(Violation {
-                linear_obligation: false,
+                obligation: Obligation::None,
                 place: None,
                 block,
                 value: Some(value),
@@ -1349,7 +1487,7 @@ impl<'a> Flow<'a> {
         }
         if borrowed {
             emit(Violation {
-                linear_obligation: false,
+                obligation: Obligation::None,
                 place: match base {
                     PlaceBase::Place(place) => Some(place),
                     PlaceBase::Value(_) => None,
@@ -1390,7 +1528,7 @@ impl<'a> Flow<'a> {
                 })
         }) {
             emit(Violation {
-                linear_obligation: false,
+                obligation: Obligation::None,
                 place: None,
                 block,
                 value,
@@ -1408,7 +1546,7 @@ impl<'a> Flow<'a> {
     ) {
         if !self.local_borrows.contains(&value) {
             emit(Violation {
-                linear_obligation: false,
+                obligation: Obligation::None,
                 place: None,
                 block,
                 value: Some(value),
@@ -1441,7 +1579,7 @@ impl<'a> Flow<'a> {
         };
         if state.values[index] != DEAD {
             emit(Violation {
-                linear_obligation: false,
+                obligation: Obligation::None,
                 place: None,
                 block,
                 value: Some(value),
@@ -1558,6 +1696,7 @@ impl<'a> Flow<'a> {
             Some(kind) => matches!(
                 kind,
                 SemOpKind::DestroyValue { .. }
+                    | SemOpKind::Abandon { .. }
                     | SemOpKind::EndLifetime { .. }
                     | SemOpKind::StoreAssign { .. }
                     | SemOpKind::TaskScopeEnter { .. }
@@ -1991,7 +2130,7 @@ impl<'a> Flow<'a> {
     ) {
         if state.places[self.place_indices[&place]] != required {
             emit(Violation {
-                linear_obligation: false,
+                obligation: Obligation::None,
                 block,
                 value: None,
                 place: Some(place),
@@ -2014,7 +2153,7 @@ impl<'a> Flow<'a> {
             )
         {
             emit(Violation {
-                linear_obligation: false,
+                obligation: Obligation::None,
                 block: id,
                 value: None,
                 place: None,
@@ -2042,7 +2181,7 @@ impl<'a> Flow<'a> {
         active.sort_unstable();
         for place in active {
             emit(Violation {
-                linear_obligation: false,
+                obligation: Obligation::None,
                 block: id,
                 value: None,
                 place: Some(place),
@@ -2105,7 +2244,7 @@ impl<'a> Flow<'a> {
         for index in state.values.positions(LIVE) {
             let value = self.values[index];
             emit(Violation {
-                linear_obligation: false,
+                obligation: Obligation::None,
                 place: None,
                 block: id,
                 value: Some(value),
@@ -2166,6 +2305,7 @@ impl<'a> Flow<'a> {
                 op.kind,
                 SemOpKind::EndLifetime { .. }
                     | SemOpKind::DestroyValue { .. }
+                    | SemOpKind::Abandon { .. }
                     | SemOpKind::StoreAssign { .. }
             ) {
                 lifetimes
@@ -2181,14 +2321,33 @@ impl<'a> Flow<'a> {
                 // before the operation's own effect on the partition.
                 let leaves = self.cleanup_leaves(&op.kind);
                 if lifetimes.unconsumed_close.is_none()
+                    && !state.unstarted_close
                     && origins.drops_opaque_receiver(&op.kind, self.projections)
                 {
                     lifetimes.unconsumed_close = Some(op.id);
                 }
+                self.record_receiver_owners(&op.kind, leaves, state, &origins, lifetimes);
+                self.require_consumed_members(
+                    id, &op.kind, leaves, cleanup, state, &origins, lifetimes, emit,
+                );
                 if let Some(leaves) = leaves {
+                    let held: Vec<_> = leaves
+                        .iter()
+                        .map(|leaf| {
+                            let left_behind = state.unstarted_close
+                                && lifetimes.release_disposition(PlaceBase::Place(*leaf))
+                                    == ReleaseDisposition::MustConsume;
+                            let contents = if left_behind {
+                                DEAD
+                            } else {
+                                state.places[self.place_indices[leaf]]
+                            };
+                            (*leaf, contents)
+                        })
+                        .collect();
                     let entry = lifetimes.contents.entry(op.id).or_default();
-                    for leaf in leaves {
-                        *entry.entry(*leaf).or_insert(0) |= state.places[self.place_indices[leaf]];
+                    for (leaf, contents) in held {
+                        *entry.entry(leaf).or_insert(0) |= contents;
                     }
                 }
                 let may_fault = leaves.map_or_else(
@@ -2208,7 +2367,7 @@ impl<'a> Flow<'a> {
                 }
             }
             self.local_lifetime(id, &op.kind, cleanup, state, emit);
-            if let SemOpKind::DestroyValue { value } = &op.kind {
+            if let SemOpKind::DestroyValue { value } | SemOpKind::Abandon { value } = &op.kind {
                 self.require_droppable_value(id, value.value, cleanup, state, emit);
             }
             if let SemOpKind::EndBorrow { borrow } = &op.kind {
@@ -2224,7 +2383,7 @@ impl<'a> Flow<'a> {
                     ) && !self.local_borrows.contains(&argument.operand.value)
                     {
                         emit(Violation {
-                            linear_obligation: false,
+                            obligation: Obligation::None,
                             place: None,
                             block: id,
                             value: Some(argument.operand.value),
@@ -2250,9 +2409,14 @@ impl<'a> Flow<'a> {
                 };
                 if !matches!(
                     op.kind,
-                    SemOpKind::DestroyValue { .. } | SemOpKind::LoadBorrow { .. }
+                    SemOpKind::DestroyValue { .. }
+                        | SemOpKind::Abandon { .. }
+                        | SemOpKind::LoadBorrow { .. }
                 ) {
                     self.require_complete_environment(id, operand.value, state, emit);
+                }
+                if consumes && self.abandon_action {
+                    self.require_receiver_kept(id, &op.kind, operand.value, &origins, emit);
                 }
                 self.access(id, operand.value, consumes, state, emit);
             });
@@ -2283,6 +2447,9 @@ impl<'a> Flow<'a> {
         state: &State,
         cleanup_exit: u8,
     ) -> CleanupMode {
+        if matches!(kind, SemOpKind::Abandon { .. }) {
+            return CleanupMode::Abandon;
+        }
         if self
             .cleanup_suffixes
             .get(&id)
@@ -2305,7 +2472,7 @@ impl<'a> Flow<'a> {
 
     fn defer_error(block: BlockId, reason: &'static str, emit: &mut impl FnMut(Violation)) {
         emit(Violation {
-            linear_obligation: false,
+            obligation: Obligation::None,
             block,
             value: None,
             place: None,
@@ -2409,7 +2576,7 @@ impl<'a> Flow<'a> {
             .any(|&index| state.places[index] != LIVE)
         {
             emit(Violation {
-                linear_obligation: false,
+                obligation: Obligation::None,
                 place: None,
                 block,
                 value: Some(value),
@@ -2431,12 +2598,205 @@ impl<'a> Flow<'a> {
     ) {
         if state.locals[self.local_indices[&place]] != LIVE {
             emit(Violation {
-                linear_obligation: false,
+                obligation: Obligation::None,
                 block,
                 value: None,
                 place: Some(place),
                 reason: "local storage is not active on every incoming path",
             });
+        }
+    }
+
+    /// Note which live released owners hold the consuming method's
+    /// receiver itself, may hold it or another linear value, or hold
+    /// another linear value.
+    fn record_receiver_owners(
+        &self,
+        kind: &SemOpKind,
+        leaves: Option<&[crate::PlaceId]>,
+        state: &State,
+        origins: &super::linear::Origins,
+        lifetimes: &mut PlaceLifetimes,
+    ) {
+        // An explicit `abandon` runs the action even on the receiver a
+        // consuming method finishes; only implicit releases spare it.
+        if self.terminal_receiver.is_none() || matches!(kind, SemOpKind::Abandon { .. }) {
+            return;
+        }
+        let place_live = |place: &crate::PlaceId| {
+            self.place_indices
+                .get(place)
+                .map(|&index| state.places[index])
+                .or_else(|| {
+                    self.local_indices
+                        .get(place)
+                        .map(|&index| state.locals[index])
+                })
+                .is_some_and(|cell| cell & LIVE != 0)
+        };
+        let mut owners: Vec<PlaceBase> = leaves
+            .unwrap_or_default()
+            .iter()
+            .filter(|leaf| place_live(leaf))
+            .map(|leaf| PlaceBase::Place(*leaf))
+            .collect();
+        // A whole-value release uses the value's own recipe even when its
+        // content is partitioned, so the value itself is an owner too.
+        match kind {
+            SemOpKind::DestroyValue { value } | SemOpKind::Abandon { value }
+                if self
+                    .indices
+                    .get(&value.value)
+                    .is_some_and(|&index| state.values[index] & LIVE != 0) =>
+            {
+                owners.push(PlaceBase::Value(value.value));
+            }
+            SemOpKind::EndLifetime { place } | SemOpKind::StoreAssign { place, .. }
+                if leaves.is_none() && place_live(place) =>
+            {
+                owners.push(PlaceBase::Place(*place));
+            }
+            _ => {}
+        }
+        for owner in owners {
+            let owners = match origins.receiver_held(self.projections, owner) {
+                super::linear::ReceiverHeld::Whole => &mut lifetimes.receiver_owners,
+                super::linear::ReceiverHeld::Ambiguous => &mut lifetimes.ambiguous_owners,
+                super::linear::ReceiverHeld::Other => &mut lifetimes.other_owners,
+                super::linear::ReceiverHeld::No => continue,
+            };
+            owners.insert(owner);
+        }
+    }
+
+    /// An abandonment action may rebind, destructure or finish its receiver,
+    /// but any other move of it whole would let a second release abandon the
+    /// value the action is already abandoning.
+    fn require_receiver_kept(
+        &self,
+        block: BlockId,
+        kind: &SemOpKind,
+        value: ValueId,
+        origins: &super::linear::Origins,
+        emit: &mut impl FnMut(Violation),
+    ) {
+        let kept = match kind {
+            SemOpKind::Move { .. }
+            | SemOpKind::Destructure { .. }
+            | SemOpKind::VariantDestructure { .. }
+            | SemOpKind::DestroyValue { .. } => true,
+            // A local of its own still holds the receiver; a field of
+            // another value stores it.
+            SemOpKind::StoreInit { place, .. } | SemOpKind::StoreAssign { place, .. } => self
+                .projections
+                .projection(*place)
+                .is_none_or(|projection| projection.path.is_empty()),
+            _ => false,
+        };
+        if !kept && origins.holds_receiver(value) {
+            emit(Violation {
+                obligation: Obligation::ActionMovesReceiver,
+                block,
+                value: Some(value),
+                place: None,
+                reason: "an abandonment action cannot move its receiver whole",
+            });
+        }
+    }
+
+    /// A normal exit releases a receiver's remaining members only when none
+    /// of them is linear: the method, close or abandonment action consumes
+    /// each linear field explicitly, and implicit release is left to fault
+    /// and cancellation edges.
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "reads the same cleanup site, flow state and receiver origins as the owner record"
+    )]
+    fn require_consumed_members(
+        &self,
+        block: BlockId,
+        kind: &SemOpKind,
+        leaves: Option<&[crate::PlaceId]>,
+        mode: CleanupMode,
+        state: &State,
+        origins: &super::linear::Origins,
+        lifetimes: &PlaceLifetimes,
+        emit: &mut impl FnMut(Violation),
+    ) {
+        if !matches!(mode, CleanupMode::Ordinary | CleanupMode::TerminalReceiver) {
+            return;
+        }
+        let Some(own) = lifetimes
+            .own_close
+            .filter(|receiver| receiver.release == ReleaseDisposition::Members)
+        else {
+            return;
+        };
+        let live_place = |place: &crate::PlaceId| {
+            self.place_indices
+                .get(place)
+                .map(|&index| state.places[index])
+                .or_else(|| {
+                    self.local_indices
+                        .get(place)
+                        .map(|&index| state.locals[index])
+                })
+                .is_some_and(|cell| cell & LIVE != 0)
+        };
+        let mut owners: Vec<PlaceBase> = leaves
+            .unwrap_or_default()
+            .iter()
+            .filter(|leaf| live_place(leaf))
+            .map(|leaf| PlaceBase::Place(*leaf))
+            .collect();
+        match kind {
+            SemOpKind::DestroyValue { value }
+                if self
+                    .indices
+                    .get(&value.value)
+                    .is_some_and(|&index| state.values[index] & LIVE != 0) =>
+            {
+                owners.push(PlaceBase::Value(value.value));
+            }
+            SemOpKind::EndLifetime { place } if leaves.is_none() && live_place(place) => {
+                owners.push(PlaceBase::Place(*place));
+            }
+            SemOpKind::DestroyValue { .. } | SemOpKind::EndLifetime { .. } => {}
+            _ => return,
+        }
+        for owner in owners {
+            let whole = match owner {
+                PlaceBase::Value(value) => own.value == value,
+                PlaceBase::Place(place) => own.seat == Some(place),
+            } || self.terminal_receiver.is_some()
+                && origins.receiver_held(self.projections, owner)
+                    == super::linear::ReceiverHeld::Whole;
+            if whole {
+                if let Some((shape, field)) = self.receiver_linear_field {
+                    let (value, place) = match owner {
+                        PlaceBase::Value(value) => (Some(value), None),
+                        PlaceBase::Place(place) => (None, Some(place)),
+                    };
+                    emit(Violation {
+                        obligation: Obligation::LinearField { shape, field },
+                        block,
+                        value,
+                        place,
+                        reason: "a linear field requires an explicit consume before a normal exit",
+                    });
+                    return;
+                }
+            } else if let PlaceBase::Place(place) = owner {
+                if mode == CleanupMode::TerminalReceiver && self.linear_places.contains(&place) {
+                    emit(Violation {
+                        obligation: Obligation::Linear,
+                        block,
+                        value: None,
+                        place: Some(place),
+                        reason: "live linear contents require an explicit consume outside trap-only cleanup",
+                    });
+                }
+            }
         }
     }
 
@@ -2447,7 +2807,7 @@ impl<'a> Flow<'a> {
     fn cleanup_leaves(&self, kind: &SemOpKind) -> Option<&[crate::PlaceId]> {
         let place = match kind {
             SemOpKind::EndLifetime { place } | SemOpKind::StoreAssign { place, .. } => *place,
-            SemOpKind::DestroyValue { value } => {
+            SemOpKind::DestroyValue { value } | SemOpKind::Abandon { value } => {
                 return self.projections.leaves(OwnerRoot::Value(value.value))
             }
             _ => return None,
@@ -2479,7 +2839,7 @@ impl<'a> Flow<'a> {
             })
         {
             emit(Violation {
-                linear_obligation: true,
+                obligation: Obligation::Linear,
                 block,
                 value: None,
                 place: Some(place),
@@ -2497,17 +2857,24 @@ impl<'a> Flow<'a> {
         state: &State,
         emit: &mut impl FnMut(Violation),
     ) {
+        let live_leaf = |leaf: &crate::PlaceId| {
+            self.linear_places.contains(leaf) && state.places[self.place_indices[leaf]] & LIVE != 0
+        };
+        // A closure environment's captures are places rooted at the
+        // environment value; a capture the body took holds nothing here.
+        let captures = self.places_by_owner.get(&OwnerRoot::Value(value));
         let live_linear = if let Some(leaves) = self.projections.leaves(OwnerRoot::Value(value)) {
-            leaves.iter().any(|leaf| {
-                self.linear_places.contains(leaf)
-                    && state.places[self.place_indices[leaf]] & LIVE != 0
-            })
+            leaves.iter().any(live_leaf)
+        } else if let Some(captures) = captures {
+            captures
+                .iter()
+                .any(|&index| live_leaf(&self.places[index].0))
         } else {
             self.linear_values.contains(&value)
         };
         if mode == CleanupMode::Ordinary && live_linear {
             emit(Violation {
-                linear_obligation: true,
+                obligation: Obligation::Linear,
                 block,
                 value: Some(value),
                 place: None,
@@ -2533,7 +2900,7 @@ impl<'a> Flow<'a> {
             let index = self.place_indices[&place];
             if state.places[index] != LIVE {
                 emit(Violation {
-                    linear_obligation: false,
+                    obligation: Obligation::None,
                     block,
                     value: None,
                     place: Some(place),
@@ -2554,7 +2921,7 @@ impl<'a> Flow<'a> {
         if matches!(kind, SemOpKind::AllocPlace { .. }) {
             if state.locals[index] != DEAD {
                 emit(Violation {
-                    linear_obligation: false,
+                    obligation: Obligation::None,
                     block,
                     value: None,
                     place: Some(place),
@@ -2632,7 +2999,7 @@ impl<'a> Flow<'a> {
                 };
                 if expected.is_some_and(|expected| state.places[index] != expected) {
                     emit(Violation {
-                        linear_obligation: false,
+                        obligation: Obligation::None,
                         place: root_value.is_none().then_some(place),
                         block,
                         value: root_value,
@@ -2662,7 +3029,9 @@ impl<'a> Flow<'a> {
         // A deferred actor seat's first store, and the re-initialization of a
         // taken seat or capture, need a dead seat (D447). Assigning an actor
         // state seat releases whatever it holds, so a seat taken on some
-        // paths only may be assigned; every other access needs a live one.
+        // paths only may be assigned; a linear seat must be taken on every
+        // path, which `element_release` refuses at the source. Every other
+        // access needs a live one.
         let initializing = matches!(kind, SemOpKind::StoreInit { .. });
         let assigns_seat =
             matches!(kind, SemOpKind::StoreAssign { .. }) && self.state_places.contains_key(&place);
@@ -2675,7 +3044,7 @@ impl<'a> Flow<'a> {
         let expected = if initializing { DEAD } else { LIVE };
         if !assigns_seat && state.places[index] != expected {
             emit(Violation {
-                linear_obligation: false,
+                obligation: Obligation::None,
                 place: None,
                 block,
                 value: Some(owner),
@@ -2725,7 +3094,7 @@ impl<'a> Flow<'a> {
             borrow != value && !self.depends_on(value, PlaceBase::Value(borrow))
         }) {
             emit(Violation {
-                linear_obligation: false,
+                obligation: Obligation::None,
                 place: None,
                 block,
                 value: Some(value),
@@ -2742,7 +3111,7 @@ impl<'a> Flow<'a> {
     ) {
         if state.fault != expected {
             emit(Violation {
-                linear_obligation: false,
+                obligation: Obligation::None,
                 place: None,
                 block,
                 value: None,
@@ -2829,7 +3198,7 @@ impl<'a> Flow<'a> {
             })
         {
             emit(Violation {
-                linear_obligation: false,
+                obligation: Obligation::None,
                 place: None,
                 block: id,
                 value: Some(receiver),
@@ -2840,7 +3209,7 @@ impl<'a> Flow<'a> {
             fields.binary_search(field).is_ok() && state.places[self.place_indices[place]] != LIVE
         }) {
             emit(Violation {
-                linear_obligation: false,
+                obligation: Obligation::None,
                 block: id,
                 place: Some(place),
                 value: None,
@@ -2895,7 +3264,7 @@ impl<'a> Flow<'a> {
                 .is_some_and(|previous| *previous || exclusive)
             {
                 emit(Violation {
-                    linear_obligation: false,
+                    obligation: Obligation::None,
                     place: None,
                     block: id,
                     value: Some(value),
@@ -2944,7 +3313,7 @@ impl<'a> Flow<'a> {
                 );
                 if !scoped_borrow {
                     emit(Violation {
-                        linear_obligation: false,
+                        obligation: Obligation::None,
                         place: None,
                         block: id,
                         value: Some(value),
@@ -2958,6 +3327,15 @@ impl<'a> Flow<'a> {
                 operand.decision,
                 BoundaryDecision::Move | BoundaryDecision::Snapshot(SnapshotDecision::Transfer)
             );
+            if consumes && self.abandon_action && state.linear_origins.holds_receiver(value) {
+                emit(Violation {
+                    obligation: Obligation::ActionMovesReceiver,
+                    block: id,
+                    value: Some(value),
+                    place: None,
+                    reason: "an abandonment action cannot move its receiver whole",
+                });
+            }
             self.access(id, value, consumes, state, emit);
         });
     }
@@ -2980,6 +3358,7 @@ pub(crate) fn operation_consumes_operands(kind: &SemOpKind) -> bool {
             | SemOpKind::VariantMake { .. }
             | SemOpKind::VariantDestructure { .. }
             | SemOpKind::DestroyValue { .. }
+            | SemOpKind::Abandon { .. }
             | SemOpKind::Move { .. }
             | SemOpKind::Fork { .. }
             | SemOpKind::Destructure { .. }

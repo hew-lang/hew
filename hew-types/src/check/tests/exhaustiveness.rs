@@ -1592,7 +1592,7 @@ fn literal_patterns_fit_the_settled_type_inside_aggregate_patterns() {
             let [error] = output.errors.as_slice() else {
                 panic!("{source}: {:?}", output.errors)
             };
-            assert_eq!(error.kind, TypeErrorKind::InvalidOperation, "{source}");
+            assert_eq!(error.kind, TypeErrorKind::RangePattern, "{source}");
             assert_eq!(error.span, start..start + pattern.len(), "{source}");
         }
     }

@@ -604,7 +604,7 @@ impl Checker {
     }
 
     /// Single authority for the `#[resource]` close contract, generic-opaque
-    /// resource/linear restriction, and `#[linear]` consuming-method rule.
+    /// resource/linear restriction, and `#[linear]` abandonment-action rule.
     ///
     /// Runs once at the end of registration, before any function body is
     /// checked, and publishes `self.resource_close: NominalId -> DefId`.
@@ -613,6 +613,8 @@ impl Checker {
     /// than scanning for `"close"`.
     pub(in crate::check) fn validate_and_index_resource_contracts(&mut self) {
         self.resource_close.clear();
+        self.linear_abandon.clear();
+        self.validate_misplaced_abandon_hooks();
 
         let mut nominals: std::collections::BTreeSet<crate::NominalId> =
             std::collections::BTreeSet::new();
@@ -682,12 +684,7 @@ impl Checker {
             .type_defs
             .get(&nominal)
             .is_some_and(|td| !td.type_params.is_empty());
-        if !is_interceptor
-            && (is_resource || is_linear)
-            && is_opaque
-            && !is_service_export
-            && has_type_params
-        {
+        if is_resource && is_opaque && !is_service_export && has_type_params {
             let mut error = TypeError::new(
                 TypeErrorKind::ResourceGenericUnsupported,
                 decl_span.clone(),
@@ -737,24 +734,172 @@ impl Checker {
             self.validate_opaque_close_methods(&close_methods, decl_source.as_deref());
         }
 
-        if is_linear && !is_interceptor {
-            let has_consuming_inherent = inherent_methods.iter().any(|id| {
-                self.fn_sigs
-                    .get(id)
-                    .is_some_and(|sig| sig.consumes_receiver)
+        let is_record = self
+            .type_defs
+            .get(&nominal)
+            .is_some_and(|definition| definition.kind == crate::check::TypeDefKind::Struct);
+        if is_linear && !is_interceptor && (is_opaque || !is_record) {
+            let what = if is_opaque {
+                "`#[opaque]` type"
+            } else {
+                "enum"
+            };
+            let mut error = TypeError::new(
+                TypeErrorKind::LinearNotRecord,
+                decl_span,
+                format!(
+                    "`#[linear]` applies only to record types; {what} `{decl_name}` has no \
+                     record whose release can run an abandonment action"
+                ),
+            );
+            error.source_module = decl_source;
+            self.errors.push(error);
+        } else if is_linear && !is_interceptor {
+            self.validate_linear_abandon(
+                nominal,
+                inherent_methods,
+                &decl_name,
+                decl_span,
+                decl_source,
+            );
+        }
+    }
+
+    /// Index the one inherent `#[on(abandon)]` method of a `#[linear]` type.
+    fn validate_linear_abandon(
+        &mut self,
+        nominal: crate::NominalId,
+        inherent_methods: &[crate::DefId],
+        decl_name: &str,
+        decl_span: Span,
+        decl_source: Option<String>,
+    ) {
+        let marked: Vec<(crate::DefId, Span)> = inherent_methods
+            .iter()
+            .filter_map(|id| {
+                let (kind, span) = self
+                    .fn_sigs
+                    .get(id)?
+                    .impl_method
+                    .as_ref()?
+                    .on_hook
+                    .clone()?;
+                (kind == "abandon").then_some((*id, span))
+            })
+            .collect();
+        let Some((abandon_id, _)) = marked.first().cloned() else {
+            let mut error = TypeError::new(
+                TypeErrorKind::LinearMissingAbandon,
+                decl_span,
+                format!(
+                    "`#[linear]` type `{decl_name}` must mark one inherent \
+                     `fn name(consume self)` method `#[on(abandon)]`; it runs when a value \
+                     is released without an explicit consuming call"
+                ),
+            );
+            error.source_module = decl_source;
+            self.errors.push(error);
+            return;
+        };
+        for (duplicate, span) in marked.iter().skip(1) {
+            let mut error = TypeError::new(
+                TypeErrorKind::LinearDuplicateAbandon,
+                span.clone(),
+                format!(
+                    "`#[linear]` type `{decl_name}` marks more than one method \
+                     `#[on(abandon)]`; keep it on one method"
+                ),
+            );
+            error.source_module = self
+                .declaration_diagnostic_source(*duplicate)
+                .or_else(|| decl_source.clone());
+            self.errors.push(error);
+        }
+        let Some(sig) = self.fn_sigs.get(&abandon_id).cloned() else {
+            return;
+        };
+        let origin = sig.impl_method.as_ref().expect("inherent provenance");
+        let return_ty = self.normalize_for_use(&sig.return_type);
+        let shaped = sig.consumes_receiver
+            && sig.params.is_empty()
+            && sig.type_params.len()
+                <= self
+                    .type_defs
+                    .get(&nominal)
+                    .map_or(0, |definition| definition.type_params.len())
+            && return_ty == Ty::Unit
+            && self.resource_close_covers_nominal(nominal, abandon_id, &sig.bounds);
+        if shaped {
+            self.linear_abandon.insert(nominal, abandon_id);
+            return;
+        }
+        let mut error = TypeError::new(
+            TypeErrorKind::AbandonSignature,
+            origin.span.clone(),
+            format!(
+                "`#[on(abandon)]` method `{decl_name}.{}` must be \
+                 `fn {}(consume self)`: no other or type parameters, a unit return and no `fails`",
+                origin.name, origin.name
+            ),
+        );
+        error.source_module = self
+            .declaration_diagnostic_source(abandon_id)
+            .or(decl_source);
+        self.errors.push(error);
+    }
+
+    /// Reject `#[on(..)]` on an impl method that is not the abandonment
+    /// action of a `#[linear]` type.
+    fn validate_misplaced_abandon_hooks(&mut self) {
+        let mut misplaced: Vec<(crate::DefId, String, Span, String)> = Vec::new();
+        for (&id, sig) in &self.fn_sigs {
+            let Some(origin) = &sig.impl_method else {
+                continue;
+            };
+            let Some((kind, span)) = &origin.on_hook else {
+                continue;
+            };
+            let linear_receiver = origin.receiver.is_some_and(|receiver| {
+                self.registry
+                    .is_linear(crate::NominalId::of_declaration(receiver))
             });
-            if !has_consuming_inherent {
-                let mut error = TypeError::new(
-                    TypeErrorKind::LinearNoConsumingMethods,
-                    decl_span,
-                    format!(
-                        "`#[linear]` type `{decl_name}` must declare at least one \
-                         `consume self` method in an inherent `impl` block"
-                    ),
-                );
-                error.source_module = decl_source;
-                self.errors.push(error);
-            }
+            let reason = if kind != "abandon" {
+                format!(
+                    "`#[on({kind})]` on method `{}` is not valid on an impl method; \
+                     only `#[on(abandon)]` is, on a `#[linear]` type",
+                    origin.name
+                )
+            } else if !origin.is_inherent {
+                format!(
+                    "`#[on(abandon)]` on trait method `{}` is not valid; mark an \
+                     inherent method of the `#[linear]` type",
+                    origin.name
+                )
+            } else if !linear_receiver {
+                let resource_receiver = origin.receiver.is_some_and(|receiver| {
+                    self.registry
+                        .is_resource(crate::NominalId::of_declaration(receiver))
+                });
+                let alternative = if resource_receiver {
+                    "a `#[resource]` type releases through `close`"
+                } else {
+                    "a value of any other type needs no abandonment action"
+                };
+                format!(
+                    "`#[on(abandon)]` on method `{}` needs a `#[linear]` receiver type; \
+                     {alternative}",
+                    origin.name
+                )
+            } else {
+                continue;
+            };
+            misplaced.push((id, kind.clone(), span.clone(), reason));
+        }
+        misplaced.sort_by_key(|(id, ..)| *id);
+        for (id, _, span, reason) in misplaced {
+            let mut error = TypeError::new(TypeErrorKind::AbandonNotLinear, span, reason);
+            error.source_module = self.declaration_diagnostic_source(id);
+            self.errors.push(error);
         }
     }
 

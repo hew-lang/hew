@@ -21,6 +21,32 @@ pub enum SirDiagnosticKind {
     /// A source linear owner remains at a normal scope exit or replacement.
     UnconsumedLinear {
         binding: Option<String>,
+        /// The instantiation the exit belongs to, for a generic body, such
+        /// as `Result<Txn, string>.ok`.
+        within: Option<String>,
+        span: std::ops::Range<usize>,
+        source_origin: crate::FunctionSourceOrigin,
+    },
+    /// An abandonment action moves its receiver whole.
+    AbandonMovesSelf {
+        method: String,
+        span: std::ops::Range<usize>,
+        source_origin: crate::FunctionSourceOrigin,
+    },
+    /// A consuming method, close or abandonment action reaches a normal exit
+    /// with a linear field of its receiver unconsumed.
+    UnconsumedLinearField {
+        /// The receiver's type, as instantiated.
+        owner: String,
+        field: String,
+        method: String,
+        span: std::ops::Range<usize>,
+        source_origin: crate::FunctionSourceOrigin,
+    },
+    /// A consuming method of a linear type releases a binding that may hold
+    /// its receiver or another linear value.
+    ReceiverAmbiguous {
+        binding: Option<String>,
         span: std::ops::Range<usize>,
         source_origin: crate::FunctionSourceOrigin,
     },
@@ -330,6 +356,30 @@ impl<'a> CallableContext<'a> {
             .and_then(|callable| callable.signature.params.get(index))
             .map(|param| param.passing)
     }
+}
+
+/// The source name of a generic body's instantiation: its receiver type and
+/// method, or its function name. `None` for a monomorphic body.
+fn generic_instance_name(
+    defs: &hew_types::DefTable,
+    function: &SemFunction,
+    callable: Option<&crate::SemCallable>,
+) -> Option<String> {
+    if !matches!(callable?.instance, crate::CallableInstance::Generic(_)) {
+        return None;
+    }
+    let name = defs.name(function.declaration);
+    let receiver = function
+        .params
+        .first()
+        .filter(|_| {
+            function
+                .bindings
+                .iter()
+                .any(|binding| binding.name == "self")
+        })
+        .map(|param| param.ty.user_facing().to_string());
+    Some(receiver.map_or_else(|| name.to_string(), |ty| format!("{ty}.{name}")))
 }
 
 fn verify_aggregate_shapes(module: &SemModule, diagnostics: &mut Vec<SirDiagnostic>) {
@@ -964,7 +1014,7 @@ fn check_module_impl<'a>(
             &module.variant_shapes,
             &module.resources,
         );
-        diagnostics.extend(function_diagnostics);
+        diagnostics.extend(at_user_request(module, function, function_diagnostics));
         if let Some(analysis) = analysis {
             functions.insert(function.callable, analysis);
         }
@@ -1785,7 +1835,9 @@ fn check_function_with_context(
             let mandatory_close = resources
                 .values()
                 .any(|release| release.close_callable() == Some(function.callable));
-            if cancel.is_none() != mandatory_close {
+            // An authored close is never cancelled; only its entry keeps the
+            // edge on which an exhausted stack fails the call.
+            if cancel.is_none() != (mandatory_close && block.id != function.entry) {
                 diagnostics.push(diag(function, SirDiagnosticKind::InvalidTerminator {
                     reason: "safepoint cancellation ancestry must match its authored close lifecycle".into(),
                 }));
@@ -1857,7 +1909,21 @@ fn check_function_with_context(
             );
         }
         diagnostics.extend(analysis.violations.into_iter().map(|violation| {
-            if violation.linear_obligation {
+            if let crate::lifetime::Obligation::LinearField { shape, field } = violation.obligation
+            {
+                let shape = &aggregate_shapes[shape.0 as usize];
+                return diag(
+                    function,
+                    SirDiagnosticKind::UnconsumedLinearField {
+                        owner: shape.aggregate_ty.user_facing().to_string(),
+                        field: shape.fields[field as usize].name.clone(),
+                        method: defs.name(function.declaration).to_string(),
+                        span: function.span.clone(),
+                        source_origin: function.source_origin.clone(),
+                    },
+                );
+            }
+            if violation.obligation != crate::lifetime::Obligation::None {
                 let binding = violation
                     .value
                     .and_then(|value| function.binding_naming(value))
@@ -1877,13 +1943,35 @@ fn check_function_with_context(
                             }
                         })
                     });
+                let name = binding.map(|binding| binding.name.clone());
+                let span =
+                    binding.map_or_else(|| function.span.clone(), |binding| binding.span.clone());
+                let source_origin = function.source_origin.clone();
+                if violation.obligation == crate::lifetime::Obligation::ActionMovesReceiver {
+                    return diag(
+                        function,
+                        SirDiagnosticKind::AbandonMovesSelf {
+                            method: defs.name(function.declaration).to_string(),
+                            span: function.span.clone(),
+                            source_origin,
+                        },
+                    );
+                }
                 return diag(
                     function,
-                    SirDiagnosticKind::UnconsumedLinear {
-                        binding: binding.map(|binding| binding.name.clone()),
-                        span: binding
-                            .map_or_else(|| function.span.clone(), |binding| binding.span.clone()),
-                        source_origin: function.source_origin.clone(),
+                    if violation.obligation == crate::lifetime::Obligation::Linear {
+                        SirDiagnosticKind::UnconsumedLinear {
+                            binding: name,
+                            within: generic_instance_name(defs, function, callable),
+                            span,
+                            source_origin,
+                        }
+                    } else {
+                        SirDiagnosticKind::ReceiverAmbiguous {
+                            binding: name,
+                            span,
+                            source_origin,
+                        }
                     },
                 );
             }
@@ -3684,6 +3772,7 @@ fn verify_operation_shape(
             | SemOpKind::TaskScopeClose { .. }
             | SemOpKind::RegisterDefer { .. }
             | SemOpKind::DestroyValue { .. }
+            | SemOpKind::Abandon { .. }
             | SemOpKind::AllocPlace { .. }
             | SemOpKind::EndBorrow { .. }
             | SemOpKind::StoreInit { .. }
@@ -3700,7 +3789,7 @@ fn verify_operation_shape(
         ));
         return;
     }
-    if let SemOpKind::DestroyValue { value } = &operation.kind {
+    if let SemOpKind::DestroyValue { value } | SemOpKind::Abandon { value } = &operation.kind {
         if let Some(ty) = types.get(&value.value) {
             if crate::OwnKind::of_ty(ty, facts) != Ok(crate::OwnKind::Owned) {
                 invalid_operation(
@@ -4557,6 +4646,7 @@ fn verify_operation_shape(
         | SemOpKind::LoadBorrow { .. }
         | SemOpKind::EndBorrow { .. }
         | SemOpKind::DestroyValue { .. }
+        | SemOpKind::Abandon { .. }
         | SemOpKind::Fork { .. }
         | SemOpKind::Destructure { .. }
         | SemOpKind::VariantDestructure { .. }
@@ -6675,6 +6765,77 @@ fn verify_own_kind(
             },
         )),
     }
+}
+
+/// A library body's unmet linear obligation belongs to the program's call
+/// that instantiated it: report it there, where the argument can change.
+fn at_user_request(
+    module: &SemModule,
+    function: &SemFunction,
+    mut diagnostics: Vec<SirDiagnostic>,
+) -> Vec<SirDiagnostic> {
+    if !matches!(
+        function.source_origin,
+        crate::FunctionSourceOrigin::Foreign(_)
+    ) {
+        return diagnostics;
+    }
+    let Some((span, origin)) = user_request_site(module, function.callable) else {
+        return diagnostics;
+    };
+    for diagnostic in &mut diagnostics {
+        if let SirDiagnosticKind::UnconsumedLinear {
+            binding,
+            span: at,
+            source_origin,
+            ..
+        } = &mut diagnostic.kind
+        {
+            // The library's own binding names mean nothing at the call.
+            *binding = None;
+            at.clone_from(&span);
+            source_origin.clone_from(&origin);
+        }
+    }
+    diagnostics
+}
+
+/// The first call outside library code on a path that reaches `callable`.
+fn user_request_site(
+    module: &SemModule,
+    callable: crate::CallableId,
+) -> Option<(std::ops::Range<usize>, crate::FunctionSourceOrigin)> {
+    let mut pending = vec![callable];
+    let mut seen = HashSet::from([callable]);
+    while let Some(callee) = pending.pop() {
+        for caller in &module.functions {
+            for block in &caller.blocks {
+                if !matches!(&block.terminator, SemTerminator::Call { callee: target, .. } if *target == callee)
+                {
+                    continue;
+                }
+                if matches!(
+                    caller.source_origin,
+                    crate::FunctionSourceOrigin::Foreign(_)
+                ) {
+                    if seen.insert(caller.callable) {
+                        pending.push(caller.callable);
+                    }
+                    continue;
+                }
+                let site = match &block.terminator_provenance {
+                    crate::Provenance::Site(site) => Some(*site),
+                    crate::Provenance::Derived(sites) => sites.first().copied(),
+                    crate::Provenance::Synthesized => None,
+                };
+                let span = site
+                    .and_then(|site| module.debug.coverage_sites.get(&site))
+                    .map_or_else(|| caller.span.clone(), |source| source.span.clone());
+                return Some((span, caller.source_origin.clone()));
+            }
+        }
+    }
+    None
 }
 
 fn diag(function: &SemFunction, kind: SirDiagnosticKind) -> SirDiagnostic {

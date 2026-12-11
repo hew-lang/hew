@@ -7,7 +7,7 @@ impl<'ctx> FunctionEmitter<'_, 'ctx> {
     pub(super) fn emit_actor_observation_wait(
         &self,
         target: BasicValueEnum<'ctx>,
-        link: bool,
+        kind: u64,
         id: PointerValue<'ctx>,
         unwind: Option<&PhysicalEdge>,
     ) -> CodegenResult<IntValue<'ctx>> {
@@ -44,7 +44,7 @@ impl<'ctx> FunctionEmitter<'_, 'ctx> {
             new,
             &[
                 target.into(),
-                self.ctx.i8_type().const_int(u64::from(link), false).into(),
+                self.ctx.i8_type().const_int(kind, false).into(),
                 waker.into(),
             ],
             "observation.operation",
@@ -241,9 +241,7 @@ impl<'ctx> FunctionEmitter<'_, 'ctx> {
         target: BasicMetadataValueEnum<'ctx>,
         operation: u64,
     ) -> CodegenResult<PointerValue<'ctx>> {
-        let frame = self.frame.as_ref().ok_or_else(|| {
-            CodegenError::FailClosed("actor wait edge requires an invocation".into())
-        })?;
+        let state = self.waiting_state()?;
         let ptr = self.ctx.ptr_type(AddressSpace::default());
         let target_data = self.target_data;
         let size_ty = self.ctx.ptr_sized_int_type(target_data, None);
@@ -259,7 +257,7 @@ impl<'ctx> FunctionEmitter<'_, 'ctx> {
             &self.builder,
             new,
             &[
-                frame.state.into(),
+                state.into(),
                 target,
                 self.ctx.i32_type().const_int(operation, false).into(),
             ],
@@ -273,9 +271,7 @@ impl<'ctx> FunctionEmitter<'_, 'ctx> {
         call: PointerValue<'ctx>,
         operation: u64,
     ) -> CodegenResult<PointerValue<'ctx>> {
-        let frame = self.frame.as_ref().ok_or_else(|| {
-            CodegenError::FailClosed("actor wait edge requires an invocation".into())
-        })?;
+        let state = self.waiting_state()?;
         let ptr = self.ctx.ptr_type(AddressSpace::default());
         let new = get_or_declare_external(
             self.llvm,
@@ -286,7 +282,7 @@ impl<'ctx> FunctionEmitter<'_, 'ctx> {
             &self.builder,
             new,
             &[
-                frame.state.into(),
+                state.into(),
                 call.into(),
                 self.ctx.i32_type().const_int(operation, false).into(),
             ],
@@ -297,9 +293,7 @@ impl<'ctx> FunctionEmitter<'_, 'ctx> {
 
     /// Arm a wait edge with the invocation that polls its operation.
     pub(super) fn prepare_actor_wait_edge(&self, edge: PointerValue<'ctx>) -> CodegenResult<()> {
-        let frame = self.frame.as_ref().ok_or_else(|| {
-            CodegenError::FailClosed("actor wait edge requires an invocation".into())
-        })?;
+        let state = self.waiting_state()?;
         let pointer = self.ctx.ptr_type(AddressSpace::default());
         let prepare = get_or_declare_external(
             self.llvm,
@@ -309,7 +303,7 @@ impl<'ctx> FunctionEmitter<'_, 'ctx> {
                 .fn_type(&[pointer.into(), pointer.into()], false),
         )?;
         self.builder
-            .build_call(prepare, &[edge.into(), frame.state.into()], "")
+            .build_call(prepare, &[edge.into(), state.into()], "")
             .llvm_ctx("arm an actor wait edge")?;
         Ok(())
     }
@@ -371,14 +365,176 @@ impl<'ctx> FunctionEmitter<'_, 'ctx> {
     pub(super) fn emit_actor_await_stopped(
         &self,
         source: StorageId,
+        result: Option<StorageId>,
         unwind: Option<&PhysicalEdge>,
     ) -> CodegenResult<()> {
-        self.emit_actor_wait(source, unwind, false)
+        self.emit_actor_wait(source, result, unwind, false)
+    }
+
+    /// Write how the waited-for incarnation ended into `result`, a
+    /// `DownReason`: one constant construction per runtime reason, and for a
+    /// crash one per kind. A value the runtime never writes reads as the first
+    /// case of its mapping.
+    fn emit_actor_wait_end(
+        &self,
+        wait: PointerValue<'ctx>,
+        result: StorageId,
+    ) -> CodegenResult<()> {
+        use hew_mir::RuntimeVariantRole as Role;
+        let glue_for = |ty: &ResolvedTy| {
+            self.module
+                .variant_glue
+                .iter()
+                .find(|glue| glue.ty == *ty)
+                .ok_or_else(|| {
+                    CodegenError::FailClosed(format!(
+                        "`stopped` lacks the {} recipe",
+                        ty.user_facing()
+                    ))
+                })
+        };
+        let reason_glue = glue_for(&self.storage(result)?.ty)?;
+        let kind_glue = glue_for(&ResolvedTy::named_builtin(
+            hew_types::BuiltinType::CrashKind,
+            Vec::new(),
+        ))?;
+        let i32_ty = self.ctx.i32_type();
+        let kind_slot = self
+            .builder
+            .build_alloca(i32_ty, "stopped.crash.kind")
+            .llvm_ctx("allocate the crash kind of an end")?;
+        let read = get_or_declare_external(
+            self.llvm,
+            "hew_actor_wait_end",
+            i32_ty.fn_type(
+                &[wait.get_type().into(), kind_slot.get_type().into()],
+                false,
+            ),
+        )?;
+        let reason = call_value(
+            &self.builder,
+            read,
+            &[wait.into(), kind_slot.into()],
+            "stopped.reason",
+        )?
+        .into_int_value();
+        let entry = self
+            .builder
+            .get_insert_block()
+            .ok_or_else(|| CodegenError::FailClosed("`stopped` lacks a block".into()))?;
+        let destination = self.slots[result.0 as usize];
+        let done = self.ctx.append_basic_block(self.value, "stopped.end.done");
+        // One block per mapped case writes that case and joins `done`.
+        let switch_over = |value: IntValue<'ctx>,
+                           mapping: &[(i32, Role)],
+                           name: &str,
+                           write: &dyn Fn(Role) -> CodegenResult<()>|
+         -> CodegenResult<()> {
+            let from = self
+                .builder
+                .get_insert_block()
+                .ok_or_else(|| CodegenError::FailClosed("`stopped` lacks a block".into()))?;
+            let mut cases = Vec::new();
+            for &(raw, role) in mapping {
+                let block = self.ctx.append_basic_block(self.value, name);
+                self.builder.position_at_end(block);
+                write(role)?;
+                if self
+                    .builder
+                    .get_insert_block()
+                    .and_then(|block| block.get_terminator())
+                    .is_none()
+                {
+                    self.builder
+                        .build_unconditional_branch(done)
+                        .llvm_ctx("finish the end of `stopped`")?;
+                }
+                cases.push((
+                    i32_ty.const_int(u64::from(raw.cast_unsigned()), false),
+                    block,
+                ));
+            }
+            self.builder.position_at_end(from);
+            let value = self
+                .builder
+                .build_int_cast(value, i32_ty, "stopped.discriminant")
+                .llvm_ctx("read the end of `stopped`")?;
+            self.builder
+                .build_switch(value, cases[0].1, &cases)
+                .llvm_ctx("select the end of `stopped`")?;
+            Ok(())
+        };
+        let tag = |glue: &hew_mir::physical::PhysicalVariantGlue, role: Role| {
+            glue.runtime_tag(role).ok_or_else(|| {
+                CodegenError::FailClosed(format!("`stopped` end lacks role {role:?}"))
+            })
+        };
+        let kind_ty = llvm_type(
+            self.ctx,
+            &self
+                .value_emitter()
+                .variant_layout(&kind_glue.ty)?
+                .object
+                .repr,
+        )?;
+        let kind_value = self
+            .builder
+            .build_alloca(kind_ty, "stopped.crash.value")
+            .llvm_ctx("allocate the crash kind value")?;
+        let write_reason = |role: Role| -> CodegenResult<()> {
+            if role != Role::DownReasonCrashed {
+                return self.write_variant_value(
+                    destination,
+                    tag(reason_glue, role)?,
+                    &[],
+                    reason_glue.id,
+                );
+            }
+            let kind = self
+                .builder
+                .build_load(i32_ty, kind_slot, "stopped.crash.raw")
+                .llvm_ctx("read the crash kind of an end")?
+                .into_int_value();
+            let write_kind = |kind_role: Role| -> CodegenResult<()> {
+                self.write_variant_value(
+                    kind_value,
+                    tag(kind_glue, kind_role)?,
+                    &[],
+                    kind_glue.id,
+                )?;
+                let kind = self
+                    .builder
+                    .build_load(kind_ty, kind_value, "stopped.crash")
+                    .llvm_ctx("take the crash kind value")?;
+                self.write_variant_value(
+                    destination,
+                    tag(reason_glue, role)?,
+                    &[kind],
+                    reason_glue.id,
+                )
+            };
+            switch_over(
+                kind,
+                super::lifecycle::CRASH_KIND_ROLE_MAPPING,
+                "stopped.crash.case",
+                &write_kind,
+            )
+        };
+        self.builder.position_at_end(entry);
+        switch_over(
+            reason,
+            super::lifecycle::DOWN_REASON_ROLE_MAPPING,
+            "stopped.end.case",
+            &write_reason,
+        )?;
+        self.builder.position_at_end(done);
+        Ok(())
     }
 
     pub(super) fn emit_actor_wait(
         &self,
         source: StorageId,
+        result: Option<StorageId>,
         unwind: Option<&PhysicalEdge>,
         mandatory_cleanup: bool,
     ) -> CodegenResult<()> {
@@ -548,6 +704,9 @@ impl<'ctx> FunctionEmitter<'_, 'ctx> {
         }
         self.builder.position_at_end(complete);
         self.free_handle("hew_actor_wait_edge_free", edge)?;
+        if let Some(result) = result {
+            self.emit_actor_wait_end(wait, result)?;
+        }
         self.free_handle("hew_actor_wait_free", wait)
     }
 

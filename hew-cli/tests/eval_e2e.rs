@@ -970,7 +970,7 @@ fn eval_repl_reports_balanced_invalid_input_without_waiting() {
 
     let stderr = strip_ansi(&String::from_utf8_lossy(&output.stderr));
     assert!(stderr.contains("<repl>:1:"), "stderr: {stderr}");
-    assert!(stderr.contains("error:"), "stderr: {stderr}");
+    assert!(stderr.contains("error["), "stderr: {stderr}");
     assert!(stderr.contains("1 | 1 + )"), "stderr: {stderr}");
     assert!(!stderr.contains("println("), "stderr: {stderr}");
 }
@@ -998,7 +998,7 @@ fn eval_stdin_reports_balanced_invalid_input() {
 
     let stderr = strip_ansi(&String::from_utf8_lossy(&output.stderr));
     assert!(stderr.contains("<stdin>:1:"), "stderr: {stderr}");
-    assert!(stderr.contains("error:"), "stderr: {stderr}");
+    assert!(stderr.contains("error["), "stderr: {stderr}");
     assert!(stderr.contains("expected expression"), "stderr: {stderr}");
     assert!(stderr.contains("1 | 1 + *"), "stderr: {stderr}");
     assert!(!stderr.contains("println("), "stderr: {stderr}");
@@ -1049,7 +1049,7 @@ fn eval_file_reports_balanced_invalid_input() {
     let stderr = strip_ansi(&String::from_utf8_lossy(&output.stderr));
     let header = format!("{}:1:", path.display());
     assert!(stderr.contains(&header), "stderr: {stderr}");
-    assert!(stderr.contains("error:"), "stderr: {stderr}");
+    assert!(stderr.contains("error["), "stderr: {stderr}");
     assert!(stderr.contains("expected expression"), "stderr: {stderr}");
     assert!(stderr.contains("1 | 1 + *"), "stderr: {stderr}");
     assert!(!stderr.contains("println("), "stderr: {stderr}");
@@ -1068,7 +1068,7 @@ fn eval_inline_parse_errors_render_cli_diagnostics() {
 
     let stderr = strip_ansi(&String::from_utf8_lossy(&output.stderr));
     assert!(stderr.contains("<eval>:1:"), "stderr: {stderr}");
-    assert!(stderr.contains("error:"), "stderr: {stderr}");
+    assert!(stderr.contains("error["), "stderr: {stderr}");
     assert!(stderr.contains("1 | 1 +"), "stderr: {stderr}");
     assert!(!stderr.contains("println("), "stderr: {stderr}");
     assert!(!stderr.contains("Error:"), "stderr: {stderr}");
@@ -1228,7 +1228,7 @@ fn eval_repl_load_parse_errors_render_cli_diagnostics() {
     let stderr = strip_ansi(&String::from_utf8_lossy(&output.stderr));
     let header = format!("{}:1:", path.display());
     assert!(stderr.contains(&header), "stderr: {stderr}");
-    assert!(stderr.contains("error:"), "stderr: {stderr}");
+    assert!(stderr.contains("error["), "stderr: {stderr}");
     assert!(stderr.contains("1 | fn broken("), "stderr: {stderr}");
 }
 

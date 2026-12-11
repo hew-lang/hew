@@ -9570,10 +9570,13 @@ class ExecutorV1 {
       if (parent) this.restartChild(parent.owner, parent.child, debts);
       else for (const debt of debts) this.settleFault(debt);
     });
+    // A tree whose owner already asked it to stop failed its recovery because
+    // of that stop, so it does not fail the program.
+    const stopRequested = !owner.alive;
     if (!owner.completed) owner.endReason = "Crashed";
     this.stopSupervisor(owner);
     // A failed top-level tree requests the program's shutdown (§5.9.2).
-    if (!parent) this.requestShutdown(null, 0n);
+    if (!parent && !stopRequested) this.requestShutdown(null, 0n);
   }
 
   /// Stop `value` as its supervisor's teardown or group restart takes it, and

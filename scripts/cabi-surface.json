@@ -7319,6 +7319,19 @@
       "nul": "not-applicable",
       "ownership": "unmeasured",
       "signature": {
+        "native": "fn hew_dist_drop_peer_connection( u16) -> i64"
+      },
+      "symbol": "hew_dist_drop_peer_connection"
+    },
+    {
+      "availability": [
+        "native"
+      ],
+      "classification": "non-declarable",
+      "extent": "not-applicable",
+      "nul": "not-applicable",
+      "ownership": "unmeasured",
+      "signature": {
         "native": "fn hew_dist_inject_swim_gossip( u16, i32, u64) -> i64"
       },
       "symbol": "hew_dist_inject_swim_gossip"

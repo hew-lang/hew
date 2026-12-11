@@ -160,6 +160,8 @@ pub(super) fn semantic_callables(
     let mut calls = BTreeMap::<_, Vec<_>>::new();
     let mut entry_polls = BTreeSet::new();
     let mut cyclic_bodies = BTreeSet::new();
+    let mut stack_waits = BTreeSet::new();
+    let mut driven = BTreeSet::new();
     for function in &module.functions {
         if matches!(
             module.callables[function.callable.0 as usize].instance,
@@ -208,7 +210,8 @@ pub(super) fn semantic_callables(
                     calls
                         .entry(function.callable)
                         .or_default()
-                        .extend(dependencies);
+                        .extend(dependencies.iter().copied());
+                    driven.extend(dependencies);
                     intrinsic
                 });
             }
@@ -245,7 +248,8 @@ pub(super) fn semantic_callables(
                             calls
                                 .entry(function.callable)
                                 .or_default()
-                                .extend(dependencies);
+                                .extend(dependencies.iter().copied());
+                            driven.extend(dependencies);
                         }
                     }
                 }
@@ -264,8 +268,16 @@ pub(super) fn semantic_callables(
                     calls
                         .entry(function.callable)
                         .or_default()
-                        .extend(dependencies);
+                        .extend(dependencies.iter().copied());
+                    driven.extend(dependencies);
                 }
+            }
+            if let hew_sir::SemTerminator::Suspend {
+                kind: hew_sir::SuspendKind::Yield,
+                ..
+            } = &block.terminator
+            {
+                driven.insert(function.callable);
             }
             match &block.terminator {
                 hew_sir::SemTerminator::Suspend {
@@ -284,7 +296,8 @@ pub(super) fn semantic_callables(
                     calls
                         .entry(function.callable)
                         .or_default()
-                        .extend(dependencies);
+                        .extend(dependencies.iter().copied());
+                    driven.extend(dependencies);
                 }
                 hew_sir::SemTerminator::Suspend {
                     kind: hew_sir::SuspendKind::StreamNext { park: false },
@@ -307,13 +320,20 @@ pub(super) fn semantic_callables(
                 {
                     entry_polls.insert(function.callable);
                 }
-                // Where a poll or a wait parks the turn's stack, it leaves
-                // the function ordinary.
-                hew_sir::SemTerminator::Safepoint { .. }
-                | hew_sir::SemTerminator::Suspend {
-                    kind: hew_sir::SuspendKind::Sleep | hew_sir::SuspendKind::SleepUntil,
+                // Where a poll parks the turn's stack, it leaves the function
+                // ordinary.
+                hew_sir::SemTerminator::Safepoint { .. } if stackful_polls => {}
+                // So does a wait, unless a driver that must be able to
+                // abandon it runs the function; see `driven` below.
+                hew_sir::SemTerminator::Suspend {
+                    kind:
+                        hew_sir::SuspendKind::Sleep
+                        | hew_sir::SuspendKind::SleepUntil
+                        | hew_sir::SuspendKind::Ask { .. },
                     ..
-                } if stackful_polls => {}
+                } if stackful_polls => {
+                    stack_waits.insert(function.callable);
+                }
                 hew_sir::SemTerminator::RecoverFault { .. }
                 | hew_sir::SemTerminator::Safepoint { .. }
                 | hew_sir::SemTerminator::Suspend { .. }
@@ -340,11 +360,11 @@ pub(super) fn semantic_callables(
                     args,
                     ..
                 } => {
-                    calls.entry(function.callable).or_default().extend(
-                        module
-                            .structural_format_callees(types[&args[0].operand.value])
-                            .expect("verified structural display plan"),
-                    );
+                    let callees = module
+                        .structural_format_callees(types[&args[0].operand.value])
+                        .expect("verified structural display plan");
+                    driven.extend(callees.iter().copied());
+                    calls.entry(function.callable).or_default().extend(callees);
                 }
                 hew_sir::SemTerminator::ValueCall { ty, capability, .. } => {
                     calls
@@ -365,13 +385,13 @@ pub(super) fn semantic_callables(
                         calls
                             .entry(function.callable)
                             .or_default()
-                            .extend(dependencies);
+                            .extend(dependencies.iter().copied());
+                        driven.extend(dependencies);
                     });
                     plan.visit_decode_capabilities(&mut |ty, capability| {
-                        calls
-                            .entry(function.callable)
-                            .or_default()
-                            .extend(semantic_value_callees(module, ty, capability));
+                        let callees = semantic_value_callees(module, ty, capability);
+                        driven.extend(callees.iter().copied());
+                        calls.entry(function.callable).or_default().extend(callees);
                     });
                 }
                 hew_sir::SemTerminator::RtCall { family, args, .. } => {
@@ -390,17 +410,17 @@ pub(super) fn semantic_callables(
                         calls
                             .entry(function.callable)
                             .or_default()
-                            .extend(dependencies);
+                            .extend(dependencies.iter().copied());
+                        driven.extend(dependencies);
                     }
                     for capability in family.value_callback_capabilities() {
                         let receiver = types[&args[0].operand.value];
                         let (_, arguments) =
                             hew_types::runtime_call::collection_type_arguments(receiver)
                                 .expect("verified collection callback receiver");
-                        calls
-                            .entry(function.callable)
-                            .or_default()
-                            .extend(semantic_value_callees(module, &arguments[0], *capability));
+                        let callees = semantic_value_callees(module, &arguments[0], *capability);
+                        driven.extend(callees.iter().copied());
+                        calls.entry(function.callable).or_default().extend(callees);
                     }
                 }
                 hew_sir::SemTerminator::DynCall { method, .. } => {
@@ -447,6 +467,20 @@ pub(super) fn semantic_callables(
     }
     let polled_entries: BTreeSet<_> = entry_polls.difference(&bounded).copied().collect();
     if stackful_polls {
+        // A generator body, a callback the runtime runs and a release the
+        // runtime may perform are driven by something that may abandon a
+        // step in progress, as a selection does when another arm wins, or
+        // that may run them where the turn's stack cannot park. Code those
+        // drivers reach keeps resumable waits.
+        let mut pending: Vec<_> = driven.iter().copied().collect();
+        while let Some(callable) = pending.pop() {
+            for callee in calls.get(&callable).into_iter().flatten() {
+                if driven.insert(*callee) {
+                    pending.push(*callee);
+                }
+            }
+        }
+        resumable.extend(stack_waits.intersection(&driven).copied());
         return SemanticCallables {
             resumable: close_callers(resumable, &calls),
             polled_entries,
@@ -528,12 +562,15 @@ pub(super) fn terminator_dependencies(
         }
     }
     match terminator {
-        // A poll or a wait in an ordinary function parks the turn's stack
-        // instead.
-        PhysicalTerminator::Safepoint { .. }
-        | PhysicalTerminator::Sleep { .. }
+        // A poll in an ordinary function parks the turn's stack instead.
+        PhysicalTerminator::Safepoint { .. } if module.target.stackful_polls() => {}
+        // So does a wait, where the function is ordinary; a resumable body
+        // still suspends its frame there.
+        PhysicalTerminator::Sleep { .. }
         | PhysicalTerminator::SleepUntil { .. }
-            if module.target.stackful_polls() => {}
+        | PhysicalTerminator::ActorAsk { .. }
+            if module.target.stackful_polls()
+                && !module.callables[function.callable.0 as usize].is_resumable => {}
         PhysicalTerminator::RecoverFault { .. }
         | PhysicalTerminator::NativeIo { .. }
         | PhysicalTerminator::SemaphoreAcquire { .. }

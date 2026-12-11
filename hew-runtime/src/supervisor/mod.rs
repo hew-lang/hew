@@ -2785,6 +2785,11 @@ fn stop_and_maybe_escalate(sup: *mut HewSupervisor, record: FaultRecord) -> Faul
         // SAFETY: as above.
         crate::exit_status::hand_over_subtree(unsafe { (*sup).local_pid_id }, record);
     }
+    // A tree whose owner already asked it to stop failed its recovery because
+    // of that stop, as when `stop(sup)` cancels a restart's construction. The
+    // fault stays unrecovered, but the tree did not fail the program.
+    // SAFETY: callers keep the allocation live.
+    let stop_requested = unsafe { &(*sup).book }.ending().is_some();
     // A supervisor that gives up ends as a crash: its role is ruled so.
     begin_supervisor_end(sup, crate::actor_native::EndCause::Crash);
     // SAFETY: callers keep the allocation live through cancellation.
@@ -2805,7 +2810,9 @@ fn stop_and_maybe_escalate(sup: *mut HewSupervisor, record: FaultRecord) -> Faul
             let _ = stop_local_supervisor(token);
             // A failed top-level tree is a failed program (HEW-SPEC-2026
             // §5.9.2): it asks to stop, as a failed `main` does.
-            crate::program_end::request_for_failed_tree();
+            if !stop_requested {
+                crate::program_end::request_for_failed_tree();
+            }
         }
         return FaultRuling::Unrecovered;
     }

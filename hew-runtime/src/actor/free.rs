@@ -2889,6 +2889,8 @@ unsafe fn defer_external_trap_until_checked_drain(actor: *mut HewActor, error_co
         mailbox::mailbox_close(a.mailbox.cast());
         mailbox::mailbox_request_stop(a.mailbox.cast());
     }
+    // A turn that waits in an ordinary function observes the latch itself.
+    crate::turn_poll::wake_waiting_turn(a);
     if a.native
         .as_ref()
         .is_some_and(|native| native.cancel_construction(error_code))

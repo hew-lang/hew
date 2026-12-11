@@ -85,6 +85,17 @@ Old spellings and layouts quoted below are history, not current guidance.
   escalates once, as an exhausted restart budget does; the parent restarts
   the whole subtree. Before, the nested supervisor kept its other children
   running. Answer `Restart` to keep the siblings running.
+- **A dropped connection no longer ends remote monitors and links at once.**
+  While the failure detector still counts the peer as alive or suspect at the
+  same session, its monitors and links wait. If the peer reconnects at that
+  session they register with it again, and a target that ended meanwhile
+  reports its own end (`Stopped`, `Terminated` or `Crashed`). If the peer is
+  ruled DEAD, leaves, or comes back as a new session, they end as before with
+  `MonitorLost`, or a `PartitionDetected` crash for a crash-linked actor. A
+  monitor of a node that was killed therefore reports `MonitorLost` once the
+  detector rules it DEAD (about `suspect_timeout_ms`, 3 seconds by default),
+  not as soon as the socket closes. Code that treated `MonitorLost` as a
+  prompt disconnect signal should allow for that delay.
 - **Diagnostic codes are the same in every output.** `hew check --format
 json`, the language server and the terminal header now report one code per
   diagnostic. Where a message carried its own code, such as

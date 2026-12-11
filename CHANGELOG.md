@@ -8,6 +8,10 @@
 
 - `stopped` returns the `DownReason` the actor or tree ended with, instead
   of unit.
+- A dropped connection to a peer the failure detector still counts as live
+  holds its remote monitors and links instead of ending them. They register
+  again when the peer reconnects at the same session, and end with
+  `MonitorLost` only once the peer is ruled DEAD, leaves, or restarts.
 - A type written with the wrong number of type arguments is refused. It
   compiled when unused, and otherwise failed with a mismatch such as
   ``expected `Vec<i64>`, found `Vec<i64>` `` or an internal compiler error.
@@ -100,6 +104,11 @@
   cancellation wakes it. Pooled stacks are carved from shared reservations
   instead of one mapping each, so the number of turns waiting at once is
   not bounded by the kernel's mapping limit.
+- On the same platforms, an actor ask no longer makes a function a coroutine:
+  the asking turn parks its pooled stack until the reply, a deadline or a
+  cancellation wakes it. Code that a generator, a runtime callback or a
+  runtime-run release reaches keeps coroutine waits, so a selection can still
+  abandon a step in progress there.
 
 ### Fixed
 

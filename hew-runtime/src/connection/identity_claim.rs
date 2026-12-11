@@ -815,11 +815,21 @@ pub(super) fn publish_identity_connection_established(
     if let Some(previous) = superseded.as_ref().filter(|previous| {
         previous.state == ClaimState::Published && previous.publication_token != publication_token
     }) {
-        crate::hew_node::fan_out_monitor_lost_for_publication(
-            peer_identity,
-            previous.session_incarnation,
-            previous.publication_token,
-        );
+        if previous.session_incarnation == peer_session_incarnation && !buried {
+            // The same session reconnected before its old connection was seen
+            // to drop: its observations move to this publication below.
+            crate::hew_node::hold_observations_for_publication(
+                peer_identity,
+                previous.session_incarnation,
+                previous.publication_token,
+            );
+        } else {
+            crate::hew_node::fan_out_monitor_lost_for_publication(
+                peer_identity,
+                previous.session_incarnation,
+                previous.publication_token,
+            );
+        }
     }
 
     if !buried
@@ -836,6 +846,19 @@ pub(super) fn publish_identity_connection_established(
         )
     {
         return false;
+    }
+
+    if !buried {
+        // Observations held while this session was away move to this
+        // publication and register with the peer again; an earlier session's
+        // observations end, since the peer restarted.
+        crate::hew_node::resume_held_observations(
+            mgr,
+            peer_identity,
+            peer_session_incarnation,
+            conn_id,
+            publication_token,
+        );
     }
 
     // Publication is COMPLETE: clear the actor's stashed superseded claim
@@ -1250,6 +1273,29 @@ pub(super) fn retire_identity_connection_publication(
         };
     }
 
+    // A dropped connection alone is a suspicion: while a ticking failure
+    // detector still counts the peer live at this session, hold the
+    // observations this publication owns until the peer comes back or is
+    // ruled DEAD (HEW-DIST-SPEC §9). The second check catches a ruling that
+    // landed before the hold, which then found nothing to settle.
+    let suspicion = || {
+        // SAFETY: the cluster is owned by the live manager.
+        !mgr.cluster.is_null()
+            && unsafe { &*mgr.cluster }
+                .connection_loss_is_suspicion(peer_route_slot, peer_session_incarnation)
+    };
+    if suspicion() {
+        crate::hew_node::hold_observations_for_publication(
+            peer_identity,
+            peer_session_incarnation,
+            publication_token,
+        );
+        if !suspicion() {
+            crate::hew_node::settle_held_observations(peer_identity, peer_session_incarnation);
+        }
+        return;
+    }
+
     // Settle monitor/link observations registered by this exact publication.
     // A replacement publication may already own observations for the same
     // identity and session, so cleanup must not fan out by identity alone.
@@ -1258,6 +1304,7 @@ pub(super) fn retire_identity_connection_publication(
         peer_session_incarnation,
         publication_token,
     );
+    crate::hew_node::settle_held_observations(peer_identity, peer_session_incarnation);
 }
 
 #[cfg(test)]

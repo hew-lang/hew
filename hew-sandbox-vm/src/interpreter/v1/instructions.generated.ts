@@ -838,6 +838,8 @@ export type RuntimeCallFamily =
   | "NodeLoadKeys"
   | "NodeLookup"
   | "NodeRegister"
+  | "NodeUnregister"
+  | "NodeWhereis"
   | "NodeSetTransport"
   | "NodeShutdown"
   | "NodeStart"

@@ -213,6 +213,8 @@ impl RuntimeCallFamily {
                 | Self::NodeLoadKeys
                 | Self::NodeLookup
                 | Self::NodeRegister
+                | Self::NodeUnregister
+                | Self::NodeWhereis
                 | Self::NodeSetTransport
                 | Self::NodeShutdown
                 | Self::NodeStart
@@ -530,6 +532,7 @@ impl RuntimeCallFamily {
                     | RuntimeValueKind::IoHandle(_)
                     | RuntimeValueKind::ServiceHandle(_)
                     | RuntimeValueKind::ServiceResult(_)
+                    | RuntimeValueKind::WhereisResult
                     | RuntimeValueKind::FileReadHandle(_)
                     | RuntimeValueKind::Named(_)
                     | RuntimeValueKind::NamedOpaque(_)
@@ -820,6 +823,8 @@ impl RuntimeCallFamily {
             | F::NodeLoadKeys
             | F::NodeLookup
             | F::NodeRegister
+            | F::NodeUnregister
+            | F::NodeWhereis
             | F::NodeSetTransport
             | F::NodeShutdown
             | F::NodeStart

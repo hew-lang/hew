@@ -320,7 +320,7 @@ fn scenario_server_service_grants(kx: string) {
     let (release, gate): (Sink<i64>, Stream<i64>) = stream.pipe(1).expect("gate");
     let facade = spawn ServiceFacade { file: fs.open_read(path).expect("file"), started: started, gate: gate };
     assert(supplied_sum(facade) == 42);
-    Node.register("service-facade", facade);
+    Node.register("service-facade", facade).expect("register");
     let peer = authenticated_peer();
     let generic = spawn GenericEcho<i64>;
     let generic_export = peer.export(generic).expect("generic offer admission");
@@ -605,7 +605,7 @@ fn serve_deadline_actors(peer: net.PeerSession) {
     let (release, gate): (Sink<i64>, Stream<i64>) = stream.pipe(1).expect("deadline gate");
     let (started, begins): (Sink<i64>, Stream<i64>) = stream.pipe(1).expect("deadline began");
     let leaf = spawn DeadlineLeaf;
-    Node.register("deadline-server-leaf", leaf);
+    Node.register("deadline-server-leaf", leaf).expect("register");
     let leaf_export = peer.export(leaf).expect("server leaf grant");
     let remote_leaf = peer.receive_service<DeadlineLeaf>().expect("client leaf grant");
     let worker = spawn DeadlineWorker { leaf: leaf, remote_leaf: remote_leaf, gate: gate, started: started };
@@ -617,7 +617,7 @@ fn serve_deadline_actors(peer: net.PeerSession) {
 
 fn scenario_deadline_budget() -> i64 {
     let leaf = spawn DeadlineLeaf;
-    Node.register("deadline-client-leaf", leaf);
+    Node.register("deadline-client-leaf", leaf).expect("register");
     let peer = fixture_peer();
     let leaf_export = peer.export(leaf).expect("client leaf grant");
     let server_leaf = peer.receive_service<DeadlineLeaf>().expect("server leaf grant");
@@ -1068,7 +1068,7 @@ fn scenario_server_stable_role(peer: net.PeerSession, kx: string) {
     let group = spawn RoleGroup;
     let rack = group.rack;
     let role = rack.worker;
-    assert(Node.register("stable-role", role) == 0);
+    assert(Node.register("stable-role", role).is_ok());
     let original = Node.lookup("stable-role").expect("role registration");
     let export = peer.export(role).expect("role grant");
     let _ = wait_for_file(f"{kx}/role.crashed");
@@ -2081,11 +2081,11 @@ fn run_server(scenario: string) {
     start_admitted(kx, "server", "client", addr);
     let s: HashMap<string, string> = HashMap.new();
     let kv = spawn KeyValue { store: s };
-    Node.register("kv", kv);
+    Node.register("kv", kv).expect("register");
     let wp = spawn WireProbe { calls: 0 };
-    Node.register("wire", wp);
+    Node.register("wire", wp).expect("register");
     let identity = spawn IdentityProbe;
-    Node.register("identity", identity);
+    Node.register("identity", identity).expect("register");
     let port = signal_server_listening(kx);
     if (os.env("HEW_DIST_RESTARTED") ?? "") == "1" {
         publish_atomic(kx, "server.restarted", "1");
@@ -2137,10 +2137,10 @@ fn run_server(scenario: string) {
     let race_exports = if scenario == "remote_setup_exit_race" {
         let monitor_store: HashMap<string, string> = HashMap.new();
         let monitor_target = spawn KeyValue { store: monitor_store };
-        Node.register("monitor-race", monitor_target);
+        Node.register("monitor-race", monitor_target).expect("register");
         let link_store: HashMap<string, string> = HashMap.new();
         let link_target = spawn KeyValue { store: link_store };
-        Node.register("link-race", link_target);
+        Node.register("link-race", link_target).expect("register");
         let stopper = spawn SetupRaceStopper { monitor_target: monitor_target, link_target: link_target };
         let _ = fork stopper.run();
         Option.Some((peer.export(monitor_target).expect("monitor race grant"), peer.export(link_target).expect("link race grant")))
@@ -2178,7 +2178,7 @@ fn run_server(scenario: string) {
                 // Registering the name again re-points it to the new actor.
                 let s2: HashMap<string, string> = HashMap.new();
                 let kv2 = spawn KeyValue { store: s2 };
-                Node.register("kv", kv2);
+                Node.register("kv", kv2).expect("register");
                 let replacement_export = peer.export(kv2).expect("replacement grant");
                 println("SERVER_REPOINTED repoint_preserves_ref");
                 sleep(2m);
@@ -2194,10 +2194,10 @@ fn scenario_server_inbound_isolation(kx: string) {
     let (release, gate) = stream.pipe(128).expect("reply gate");
     let slow = spawn HeldEcho { gate: gate };
     let releaser = spawn EchoRelease { gate: release };
-    Node.register("held", slow);
-    Node.register("release", releaser);
+    Node.register("held", slow).expect("register");
+    Node.register("release", releaser).expect("register");
     let trapped = spawn KeyValue { store: HashMap.new() };
-    Node.register("trapped", trapped);
+    Node.register("trapped", trapped).expect("register");
     let peer = fixture_peer();
     let slow_export = peer.export(slow).expect("held grant");
     let release_export = peer.export(releaser).expect("release grant");
@@ -3985,7 +3985,7 @@ fn run_transitive(role: string) -> i64 {
     let kx = os.env("HEW_DIST_KX_DIR") ?? "";
     start_admitted(kx, role, "server", "127.0.0.1:0");
     let counter = spawn TransitCounter;
-    Node.register(f"transit-{role}", counter);
+    Node.register(f"transit-{role}", counter).expect("register");
     if role == "server" {
         let _ = signal_server_listening(kx);
         println(f"READY {unsafe { hew_dist_bound_port() }}");
@@ -4070,7 +4070,7 @@ fn run_transitive_restart(role: string) -> i64 {
     };
     start_admitted(kx, role, "server", f"127.0.0.1:{port}");
     let counter = spawn TransitCounter;
-    Node.register(f"transit-{role}", counter);
+    Node.register(f"transit-{role}", counter).expect("register");
     if role == "server" {
         let _ = signal_server_listening(kx);
         println(f"READY {unsafe { hew_dist_bound_port() }}");

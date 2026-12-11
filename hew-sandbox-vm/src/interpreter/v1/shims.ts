@@ -1028,6 +1028,8 @@ const UNIT_FAMILIES = {
   NodeLoadKeys: refused("NodeLoadKeys"),
   NodeLookup: refused("NodeLookup"),
   NodeRegister: refused("NodeRegister"),
+  NodeUnregister: refused("NodeUnregister"),
+  NodeWhereis: refused("NodeWhereis"),
   NodeSetTransport: refused("NodeSetTransport"),
   NodeShutdown: refused("NodeShutdown"),
   NodeStart: refused("NodeStart"),

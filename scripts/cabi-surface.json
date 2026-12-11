@@ -14523,19 +14523,6 @@
       ],
       "classification": "stable",
       "extent": "no-in-signature-extent",
-      "nul": "not-applicable",
-      "ownership": "unmeasured",
-      "signature": {
-        "native": "fn hew_node_api_register_handle_string( *const HewString, HewLocalPidId, ) -> c_int"
-      },
-      "symbol": "hew_node_api_register_handle_string"
-    },
-    {
-      "availability": [
-        "native"
-      ],
-      "classification": "stable",
-      "extent": "no-in-signature-extent",
       "nul": "nul-terminated",
       "ownership": "unmeasured",
       "signature": {
@@ -14674,6 +14661,45 @@
         "native": "fn hew_node_lookup_location( *mut HewNode, *const c_char, *mut HewLocation, ) -> c_int"
       },
       "symbol": "hew_node_lookup_location"
+    },
+    {
+      "availability": [
+        "native"
+      ],
+      "classification": "unclassified-stdlib",
+      "extent": "no-in-signature-extent",
+      "nul": "not-applicable",
+      "ownership": "unmeasured",
+      "signature": {
+        "native": "fn hew_node_name_register( *const HewString, HewLocalPidId, u64, ) -> c_int"
+      },
+      "symbol": "hew_node_name_register"
+    },
+    {
+      "availability": [
+        "native"
+      ],
+      "classification": "unclassified-stdlib",
+      "extent": "no-in-signature-extent",
+      "nul": "not-applicable",
+      "ownership": "unmeasured",
+      "signature": {
+        "native": "fn hew_node_name_unregister( *const HewString)"
+      },
+      "symbol": "hew_node_name_unregister"
+    },
+    {
+      "availability": [
+        "native"
+      ],
+      "classification": "unclassified-stdlib",
+      "extent": "no-in-signature-extent",
+      "nul": "not-applicable",
+      "ownership": "unmeasured",
+      "signature": {
+        "native": "fn hew_node_name_whereis( *const HewString, u64, *mut HewLocalPidId, ) -> c_int"
+      },
+      "symbol": "hew_node_name_whereis"
     },
     {
       "availability": [

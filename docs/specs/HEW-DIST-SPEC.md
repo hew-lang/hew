@@ -473,19 +473,21 @@ length checks and authenticated decoding rules.
 
 ## 7. Registry and names
 
-`Node.register(name, actor: A) -> i32` publishes
-the actor's direct or stable-role `Location`; zero indicates success.
+`Node.register(name, actor: A) -> Result<(), RegisterError>` binds a name to a
+local actor handle and its type, with or without a running node. A running node
+publishes the actor's direct or stable-role `Location` under that name, and a
+node that starts publishes the names registered before it.
 `Node.lookup(name) -> Result<Location, LookupError>` returns discovery metadata
 from the authenticated registry. A location cannot authorize actor operations.
 Obtain an imported actor value from an authenticated export offer (§7.1).
+`whereis<A>(name)` answers from the local names alone (language spec §11).
 
-`Node.register` requires a running node and publishes through its registry.
-Completed direct actor shutdown withdraws its names even while handles remain.
-A role name survives worker replacement and is withdrawn when its stable owning
-supervisor completes shutdown. Explicit unregister is currently a native runtime
-operation; a `Node.unregister` Hew spelling is not implemented. Lookup returns
-metadata; it does not reconstruct an actor handle or compare actor interfaces.
-Authenticated grants validate portable handler declarations.
+Completed direct actor shutdown withdraws its published names even while
+handles remain. A role name survives worker replacement and is withdrawn when
+its stable owning supervisor completes shutdown. `Node.unregister(name)`
+withdraws a name locally and from the registry. Lookup returns metadata; it
+does not reconstruct an actor handle or compare actor interfaces. Authenticated
+grants validate portable handler declarations.
 
 Names are discovery aliases, not identity:
 

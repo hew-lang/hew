@@ -6,6 +6,8 @@
 
 [BREAKING.md](BREAKING.md#unreleased) has migration steps for each change.
 
+- `Node.register` returns `Result<(), RegisterError>` instead of an `i32`
+  status, and works before `Node.start`. `LookupError` gains `TypeMismatch`.
 - `stopped` returns the `DownReason` the actor or tree ended with, instead
   of unit.
 - A dropped connection to a peer the failure detector still counts as live
@@ -71,6 +73,10 @@
 
 ### Added
 
+- `whereis<A>(name)` returns the local actor registered under `name`, only
+  when it was registered as `A`, and `Node.unregister(name)` withdraws a
+  name. Names work without a node; a running node publishes them, including
+  names registered before it started.
 - `ActorError.outcome()` says whether a failed call's handler ran, as a
   `CallOutcome`: `NotRun` (safe to repeat), `Ran`, or `Unknown`.
 - Every compiler error code has a reference page: `hew explain E_NO_MAIN` shows

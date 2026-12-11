@@ -85,6 +85,9 @@ pub enum RuntimeValueKind {
     IoHandle(IoHandleKind),
     ServiceHandle(super::ServiceHandleKind),
     ServiceResult(super::ServiceOp),
+    /// `whereis<A>`'s `Result<A, LookupError>`, with `A` an actor type taken
+    /// from the call site's checked result.
+    WhereisResult,
     /// One generic pipe half, resolved to the receiver's checked type.
     PipeHalf(PipeHalfKind),
     /// A freshly extracted pipe half named by the operation, not by the
@@ -252,7 +255,10 @@ impl RuntimeValueKind {
                 }
                 receiver.clone()
             }
-            Self::ServiceResult(_) | Self::PipeHalfResult(_) | Self::PipePairResult => return None,
+            Self::ServiceResult(_)
+            | Self::WhereisResult
+            | Self::PipeHalfResult(_)
+            | Self::PipePairResult => return None,
             Self::StreamPair => {
                 ResolvedTy::named_opaque(nominal(KnownDecl::StreamPair), Vec::new())
             }
@@ -811,6 +817,8 @@ impl RuntimeSemanticContract {
             | RuntimeResultEffect::UpdatedReceiverAndValue(kind) => {
                 let resolved = if matches!(kind, RuntimeValueKind::IoHandle(handle) if handle.matches(result_hint))
                     || matches!(kind, RuntimeValueKind::ServiceResult(op) if op.matches_result(result_hint))
+                    || (kind == RuntimeValueKind::WhereisResult
+                        && whereis_result_matches(result_hint))
                     || matches!(kind, RuntimeValueKind::PipeHalfResult(half) if half.matches(result_hint))
                     || matches!(kind, RuntimeValueKind::PipePairResult if matches!(result_hint, ResolvedTy::Tuple(fields) if matches!(fields.as_slice(), [sink, stream, ResolvedTy::Bool] if pipe_pair_matches(sink, stream))))
                 {
@@ -1629,4 +1637,12 @@ fn pipe_pair_matches(sink: &ResolvedTy, stream: &ResolvedTy) -> bool {
         (ResolvedTy::Named { args: sink_args, .. }, ResolvedTy::Named { args: stream_args, .. })
         if sink.is_builtin(BuiltinType::Sink) && stream.is_builtin(BuiltinType::Stream)
             && sink_args.len() == 1 && sink_args == stream_args)
+}
+
+/// `Result<A, LookupError>` with `A` an actor type.
+fn whereis_result_matches(ty: &ResolvedTy) -> bool {
+    matches!(ty, ResolvedTy::Named { head, args, .. }
+        if *head == crate::TypeHead::Builtin(BuiltinType::Result)
+            && matches!(args.as_slice(), [actor, error]
+                if actor.is_actor() && error.is_builtin(BuiltinType::LookupError)))
 }

@@ -4675,6 +4675,26 @@
               "type": "null"
             },
             "family": {
+              "const": "NodeUnregister"
+            }
+          }
+        },
+        {
+          "properties": {
+            "detail": {
+              "type": "null"
+            },
+            "family": {
+              "const": "NodeWhereis"
+            }
+          }
+        },
+        {
+          "properties": {
+            "detail": {
+              "type": "null"
+            },
+            "family": {
               "const": "NodeSetTransport"
             }
           }

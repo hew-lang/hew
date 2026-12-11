@@ -254,16 +254,31 @@ impl Checker {
             vec![],
             Ty::option(Ty::builtin_named(BuiltinType::NodeId, vec![])),
         );
-        // `Node::register(name: String, actor: A) -> i32`. Codegen assumes a
-        // local actor handle (it calls `hew_actor_pid` to extract the u64 before
-        // forwarding to `hew_node_api_register_by_pid`), so the call-site arm in
-        // `calls.rs` requires one; a `Location` or bare `u64` is caught
-        // there rather than failing with a cryptic codegen error.
+        // `Node::register(name: String, actor: A) -> Result<(), RegisterError>`
+        // binds a local actor handle; the call-site arm in `calls.rs` refuses a
+        // `Location` or a bare integer.
         self.register_builtin_fn(
             "Node::register",
             vec![Ty::String, Ty::Var(TypeVar::fresh())],
-            Ty::I32,
+            Ty::result(
+                Ty::Unit,
+                crate::builtin_enums::monomorphic_builtin_enum_ty("RegisterError")
+                    .expect("generated builtin enum catalog must contain RegisterError"),
+            ),
         );
+        self.register_builtin_fn("Node::unregister", vec![Ty::String], Ty::Unit);
+        // `whereis<A>(name)`: the local handle registered under `name`, when it
+        // was registered as `A`. The call-site arm requires an actor type.
+        self.register_builtin_fn_with_bounds("whereis", vec!["A".to_string()], None, |params| {
+            (
+                vec![Ty::String],
+                Ty::result(
+                    Ty::param(params[0]),
+                    crate::builtin_enums::monomorphic_builtin_enum_ty("LookupError")
+                        .expect("generated builtin enum catalog must contain LookupError"),
+                ),
+            )
+        });
         // Discovery returns identity metadata, never callable actor authority.
         self.register_builtin_fn(
             "Node::lookup",
@@ -701,6 +716,7 @@ impl Checker {
             "LookupError",
             "NodeError",
             "NodeTransport",
+            "RegisterError",
             "ScopeFailure",
         ]
         .into_iter()
@@ -839,7 +855,7 @@ impl Checker {
         // Namespace-qualified builtins retain their exact runtime row symbols.
         let runtime_symbol = match name {
             "Node::peer" => "hew_node_peer_new".to_string(),
-            "Node::register" | "Node::lookup" => name.to_string(),
+            "Node::register" | "Node::unregister" | "Node::lookup" | "whereis" => name.to_string(),
             "link" | "monitor" | "unlink" => format!("hew_actor_{name}"),
             _ => format!("hew_{name}"),
         };

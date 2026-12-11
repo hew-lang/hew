@@ -2335,16 +2335,34 @@ const HANDWRITTEN_CATALOG: &[BuiltinEntry] = &[
         BuiltinTy::U64,
         BuiltinLinkage::CalleeNameDispatchOnly,
     ),
-    // `Node::register<T>(name: String, actor: T) -> i32`
+    // `Node::register<T>(name: String, actor: T) -> Result<(), RegisterError>`
     //
     // The actor's ordinary handle retains its direct or stable-role identity.
     // Scalar catalogue types are dispatch placeholders; physical lowering
-    // passes the managed name and local handle to the native registration ABI.
+    // passes the managed name, local handle and actor type identity to the
+    // native registration ABI.
     direct(
         "Node::register",
         BuiltinClass::ClassB,
         &[BuiltinTy::String, BuiltinTy::U64],
         BuiltinTy::I32,
+        BuiltinLinkage::CalleeNameDispatchOnly,
+    ),
+    // `Node::unregister(name: String)` removes a name here and cluster-wide.
+    direct(
+        "Node::unregister",
+        BuiltinClass::ClassB,
+        STRING,
+        BuiltinTy::Unit,
+        BuiltinLinkage::CalleeNameDispatchOnly,
+    ),
+    // `whereis<A>(name: String) -> Result<A, LookupError>`: the local handle
+    // registered under `name` as `A`. Placeholder scalar types, as above.
+    direct(
+        "whereis",
+        BuiltinClass::ClassB,
+        STRING,
+        BuiltinTy::U64,
         BuiltinLinkage::CalleeNameDispatchOnly,
     ),
     // `Node::lookup(name: String) -> Result<Location, LookupError>`

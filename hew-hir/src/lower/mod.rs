@@ -327,6 +327,7 @@ const EMPTY_BUILTIN_ENUM_SPEC: BuiltinEnumSpec = BuiltinEnumSpec {
 /// later specs replace earlier entries in `machine_ctor_registry`.
 const MONOMORPHIC_BUILTIN_ENUM_HIR_ORDER: &[&str] = &[
     "std.builtins.LookupError",
+    "std.builtins.RegisterError",
     "std.builtins.SendError",
     "std.builtins.NodeError",
     "std.builtins.LinkError",

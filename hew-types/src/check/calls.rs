@@ -2971,6 +2971,12 @@ impl Checker {
 
             let target = self.check_actor_call_operand(target, args);
             if matches!(
+                target,
+                CallTarget::Runtime(crate::RuntimeCallFamily::NodeWhereis)
+            ) {
+                self.check_whereis_type(&applied_sig.return_type, span);
+            }
+            if matches!(
                 &target,
                 CallTarget::Runtime(crate::runtime_call::RuntimeCallFamily::RcNew)
             ) {
@@ -3245,6 +3251,23 @@ impl Checker {
         }
         self.require_actor_operand(&resolved, operand, span);
         target
+    }
+
+    /// `whereis<A>` produces a local handle, so `A` must be an actor type.
+    fn check_whereis_type(&mut self, return_type: &Ty, span: &Span) {
+        let Ty::Named { args, .. } = self.subst.resolve(return_type) else {
+            return;
+        };
+        let Some(actor) = args.first() else {
+            return;
+        };
+        let operand = ActorOperand {
+            slot: 0,
+            callee: "whereis",
+            allows_view: false,
+            observes_exit: false,
+        };
+        self.require_actor_operand(&actor.clone(), operand, span);
     }
 
     /// Judge a structural actor builtin's operand, returning whether it is

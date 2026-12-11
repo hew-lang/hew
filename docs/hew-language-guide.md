@@ -5931,13 +5931,41 @@ reference count, does not keep the actor alive, and cannot be constructed from
 raw integers. A location from before a same-key restart is stale even if the
 replacement process reuses the same actor slot.
 
-Registry names are discovery aliases. Repointing a name affects future
-`Node.lookup` results; a `Location` cannot grant call authority or revoke an
-existing service grant. `Node.lookup(name)` returns
-`Result<Location, LookupError>`. `Node.register(name, actor)` publishes the
-actor's location locally and, once a node has started, cluster-wide. Local
-`whereis<A>(name)` checks the actor type; cluster-wide lookup returns discovery
-metadata without claiming a call interface.
+Names find actors in the same process. `Node.register(name, actor)` binds a
+name to an actor and remembers its type; `whereis<A>(name)` gives the handle
+back, but only as the type it was registered as:
+
+```hew
+actor Counter {
+    var count: i64;
+    receive fn increment() -> i64 {
+        count = count + 1;
+        count
+    }
+}
+
+fn main() {
+    let counter = spawn Counter { count: 0 };
+    Node.register("counter", counter).expect("register counter");
+    match whereis<Counter>("counter") {
+        .Ok(found) => println(f"count {found.increment().expect("increment")}"),
+        .Err(error) => println(f"{error}"),
+    }
+    Node.unregister("counter");
+}
+```
+
+Registration works with or without a node. `Node.register` fails with
+`RegisterError.InvalidName` for an empty name and `RegisterError.Dead` for an
+actor that has ended; registering a name again repoints it. `whereis` answers
+`LookupError.NotFound` once the actor has ended and `LookupError.TypeMismatch`
+when the name holds another actor type.
+
+A running node also publishes each name cluster-wide, including names
+registered before it started. Other nodes see discovery metadata only:
+`Node.lookup(name)` returns `Result<Location, LookupError>`, and a `Location`
+cannot grant call authority or revoke an existing service grant. Repointing a
+name affects future lookups.
 
 Remote monitors deliver one typed notification through `#[on(down)]`. A
 monitor lasts as long as its `MonitorRef`, so keep the reference for as long

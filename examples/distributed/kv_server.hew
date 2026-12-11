@@ -64,7 +64,7 @@ fn main() {
     }
     let empty: HashMap<string, string> = HashMap.new();
     let store = spawn KeyValue { store: empty };
-    Node.register("kv", store);
+    Node.register("kv", store).expect("register");
     let peer = select {
         peer from authenticated_peer() => peer,
         _ from os.wait_for_shutdown() => {

@@ -1414,10 +1414,7 @@ impl<'a, 'ctx> FunctionEmitter<'a, 'ctx> {
     }
 
     pub(super) fn initialize_cancellation_fault(&self) -> CodegenResult<()> {
-        let frame = self.frame.as_ref().ok_or_else(|| {
-            CodegenError::FailClosed("cancellation requires a resumable invocation".into())
-        })?;
-        let code = self.state_value("hew_coro_state_cancel_code", frame.state)?;
+        let code = self.state_value("hew_coro_state_cancel_code", self.waiting_state()?)?;
         self.initialize_active_fault_value(code)
     }
 

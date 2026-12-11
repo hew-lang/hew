@@ -4,9 +4,7 @@ use super::*;
 
 impl<'ctx> FunctionEmitter<'_, 'ctx> {
     pub(super) fn request_deadline(&self) -> CodegenResult<IntValue<'ctx>> {
-        let frame = self.frame.as_ref().ok_or_else(|| {
-            CodegenError::FailClosed("request budget requires an invocation state".into())
-        })?;
+        let state = self.waiting_state()?;
         let ptr = self.ctx.ptr_type(AddressSpace::default());
         Ok(call_value(
             &self.builder,
@@ -15,7 +13,7 @@ impl<'ctx> FunctionEmitter<'_, 'ctx> {
                 "hew_coro_state_request_deadline",
                 self.ctx.i64_type().fn_type(&[ptr.into()], false),
             )?,
-            &[frame.state.into()],
+            &[state.into()],
             "request.deadline",
         )?
         .into_int_value())
@@ -84,22 +82,24 @@ impl<'ctx> FunctionEmitter<'_, 'ctx> {
         cancel: &PhysicalEdge,
         unwind: &PhysicalEdge,
     ) -> CodegenResult<()> {
-        let frame = self.frame.as_ref().ok_or_else(|| {
-            CodegenError::FailClosed("ask requires a resumable invocation".into())
-        })?;
+        // A resumable body suspends its frame; an ordinary function parks
+        // the turn's stack on a wait state of its own.
+        let wait = self.begin_wait()?;
         let operation =
             self.emit_actor_call_start(actor, message, policy, sealed, args, Some(unwind), true)?;
-        frame.bind_operation(
-            self.ctx,
-            &self.builder,
-            managed::operation_layout(
+        if let suspend::Wait::Frame(frame) = wait {
+            frame.bind_operation(
                 self.ctx,
-                self.target_data,
-                self.llvm,
-                "hew_managed_visit_actor_call",
-            )?,
-            operation,
-        )?;
+                &self.builder,
+                managed::operation_layout(
+                    self.ctx,
+                    self.target_data,
+                    self.llvm,
+                    "hew_managed_visit_actor_call",
+                )?,
+                operation,
+            )?;
+        }
         let ArgumentTransfer::Borrow(target) = args[0] else {
             return Err(CodegenError::FailClosed(
                 "ask must borrow its target".into(),
@@ -111,7 +111,6 @@ impl<'ctx> FunctionEmitter<'_, 'ctx> {
         let pending = self.ctx.append_basic_block(self.value, "ask.pending");
         let completed = self.ctx.append_basic_block(self.value, "ask.completed");
         let cancelled = self.ctx.append_basic_block(self.value, "ask.cancelled");
-        let destroyed = self.ctx.append_basic_block(self.value, "ask.destroyed");
         let failed = self.ctx.append_basic_block(self.value, "ask.failed");
         let cycle = self.ctx.append_basic_block(self.value, "ask.cycle");
         self.builder
@@ -119,7 +118,7 @@ impl<'ctx> FunctionEmitter<'_, 'ctx> {
             .llvm_ctx("poll completion")?;
         self.builder.position_at_end(poll);
         self.prepare_actor_wait_edge(wait_edge)?;
-        let cancelling = self.state_value("hew_coro_state_is_cancelled", frame.state)?;
+        let cancelling = self.state_value("hew_coro_state_is_cancelled", wait.state())?;
         let cancelling = self
             .builder
             .build_int_compare(
@@ -146,20 +145,28 @@ impl<'ctx> FunctionEmitter<'_, 'ctx> {
             )
             .llvm_ctx("inspect completion readiness")?;
         self.builder.position_at_end(ready);
-        self.route_call_expiry(status, frame.state, cancelled, completed)?;
+        self.route_call_expiry(status, wait.state(), cancelled, completed)?;
         self.builder.position_at_end(pending);
         self.check_actor_wait_cycle(wait_edge, cycle)?;
-        frame.suspend(
-            self.ctx,
-            &self.builder,
-            TurnWait::Named(HewTurnWait::Reply),
-            poll,
-            destroyed,
-        )?;
-        self.builder.position_at_end(destroyed);
-        self.builder
-            .build_unconditional_branch(cancelled)
-            .llvm_ctx("abandon destroyed completion")?;
+        match wait {
+            suspend::Wait::Frame(frame) => {
+                let destroyed = self.ctx.append_basic_block(self.value, "ask.destroyed");
+                frame.suspend(
+                    self.ctx,
+                    &self.builder,
+                    TurnWait::Named(HewTurnWait::Reply),
+                    poll,
+                    destroyed,
+                )?;
+                self.builder.position_at_end(destroyed);
+                self.builder
+                    .build_unconditional_branch(cancelled)
+                    .llvm_ctx("abandon destroyed completion")?;
+            }
+            suspend::Wait::Stack(state) => {
+                self.stack_wait(state, TurnWait::Named(HewTurnWait::Reply), poll)?;
+            }
+        }
         // Every exit records its fault, then converges on one release: the
         // wait edge and the call are freed once, and the exit code selects the
         // MIR edge.
@@ -178,7 +185,9 @@ impl<'ctx> FunctionEmitter<'_, 'ctx> {
         self.leave(&mut join, suspend::EXIT_UNWIND)?;
         let selected = self.enter_join(&join)?;
         self.free_handle("hew_actor_wait_edge_free", wait_edge)?;
-        frame.clear_operation(self.ctx, &self.builder)?;
+        if let suspend::Wait::Frame(frame) = wait {
+            frame.clear_operation(self.ctx, &self.builder)?;
+        }
         self.release_handle(release::Handle::ActorCall, operation)?;
         let ([normal_block, cancel_block], unwind_block) = self.dispatch_exits(
             selected,
@@ -189,11 +198,16 @@ impl<'ctx> FunctionEmitter<'_, 'ctx> {
             "ask.unwind",
         )?;
         self.builder.position_at_end(normal_block);
+        wait.end(self)?;
         self.emit_result_edge(Some(result), normal)?;
         self.builder.position_at_end(cancel_block);
+        wait.end(self)?;
         self.emit_edge(cancel)?;
         self.builder.position_at_end(unwind_block);
-        self.emit_edge(unwind)
+        wait.end(self)?;
+        self.emit_edge(unwind)?;
+        self.stack_wait.set(None);
+        Ok(())
     }
 
     /// Transfer the checked request into the shared runtime operation. Starting
@@ -213,9 +227,6 @@ impl<'ctx> FunctionEmitter<'_, 'ctx> {
         unwind: Option<&PhysicalEdge>,
         in_shared_slot: bool,
     ) -> CodegenResult<PointerValue<'ctx>> {
-        let frame = self.frame.as_ref().ok_or_else(|| {
-            CodegenError::FailClosed("completion start requires an invocation state".into())
-        })?;
         let actor = self.module.actors.get(actor.0 as usize).ok_or_else(|| {
             CodegenError::FailClosed("completion lacks its actor descriptor".into())
         })?;
@@ -244,17 +255,20 @@ impl<'ctx> FunctionEmitter<'_, 'ctx> {
         let wrapper_ty = message_type(self.module, self.ctx, handler)?;
         let size = target.get_abi_size(&wrapper_ty);
         let use_inline = !sealed && size <= hew_runtime::cow_envelope::INLINE_PAYLOAD_CAP as u64;
-        let call_slot = if in_shared_slot {
-            frame.shared_actor_call_storage(self.ctx)?
-        } else {
-            frame.select_actor_call_storage(self.ctx)?
+        let call_slot = match &self.frame {
+            _ if in_shared_slot => self.ask_call_slot()?,
+            Some(frame) => frame.select_actor_call_storage(self.ctx)?,
+            None => {
+                return Err(CodegenError::FailClosed(
+                    "a selected call requires a resumable invocation".into(),
+                ))
+            }
         };
         let wrapper = if sealed {
             self.load(sources[1], "ask.sealed.request")?
                 .into_pointer_value()
         } else if use_inline {
-            let slot =
-                frame.storage_aligned(self.ctx, wrapper_ty.into(), 16, "ask.request.inline")?;
+            let slot = self.body_storage_aligned(wrapper_ty.into(), 16, "ask.request.inline")?;
             coro::emit_lifetime_start(self.ctx, self.llvm, &self.builder, slot)?;
             super::actor::initialize_message_occupancy(
                 self.module,
@@ -346,7 +360,12 @@ impl<'ctx> FunctionEmitter<'_, 'ctx> {
             "hew_coro_state_waker",
             ptr.fn_type(&[ptr.into()], false),
         )?;
-        let waker = call_value(&self.builder, wake, &[frame.state.into()], "ask.waker")?;
+        let waker = call_value(
+            &self.builder,
+            wake,
+            &[self.waiting_state()?.into()],
+            "ask.waker",
+        )?;
         let drop_reply = self
             .llvm
             .get_function(&reply_symbol(actor.id, message))
@@ -433,7 +452,7 @@ impl<'ctx> FunctionEmitter<'_, 'ctx> {
         let quota_status = if sealed {
             None
         } else {
-            let status = frame.storage(self.ctx, self.ctx.i32_type().into(), "ask.seal.status")?;
+            let status = self.body_storage(self.ctx.i32_type().into(), "ask.seal.status")?;
             coro::emit_lifetime_start(self.ctx, self.llvm, &self.builder, status)?;
             self.builder
                 .build_store(status, self.ctx.i32_type().const_zero())
@@ -502,6 +521,10 @@ impl<'ctx> FunctionEmitter<'_, 'ctx> {
                 } else {
                     self.clear_owned(*source)?;
                 }
+            }
+            // An ordinary function's ask began a stack wait for this call.
+            if let (None, Some(state)) = (&self.frame, self.stack_wait.get()) {
+                self.free_handle("hew_stackful_wait_end", state)?;
             }
             if let Some(unwind) = unwind {
                 self.emit_edge(unwind)?;

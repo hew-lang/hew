@@ -241,9 +241,7 @@ impl<'ctx> FunctionEmitter<'_, 'ctx> {
         target: BasicMetadataValueEnum<'ctx>,
         operation: u64,
     ) -> CodegenResult<PointerValue<'ctx>> {
-        let frame = self.frame.as_ref().ok_or_else(|| {
-            CodegenError::FailClosed("actor wait edge requires an invocation".into())
-        })?;
+        let state = self.waiting_state()?;
         let ptr = self.ctx.ptr_type(AddressSpace::default());
         let target_data = self.target_data;
         let size_ty = self.ctx.ptr_sized_int_type(target_data, None);
@@ -259,7 +257,7 @@ impl<'ctx> FunctionEmitter<'_, 'ctx> {
             &self.builder,
             new,
             &[
-                frame.state.into(),
+                state.into(),
                 target,
                 self.ctx.i32_type().const_int(operation, false).into(),
             ],
@@ -273,9 +271,7 @@ impl<'ctx> FunctionEmitter<'_, 'ctx> {
         call: PointerValue<'ctx>,
         operation: u64,
     ) -> CodegenResult<PointerValue<'ctx>> {
-        let frame = self.frame.as_ref().ok_or_else(|| {
-            CodegenError::FailClosed("actor wait edge requires an invocation".into())
-        })?;
+        let state = self.waiting_state()?;
         let ptr = self.ctx.ptr_type(AddressSpace::default());
         let new = get_or_declare_external(
             self.llvm,
@@ -286,7 +282,7 @@ impl<'ctx> FunctionEmitter<'_, 'ctx> {
             &self.builder,
             new,
             &[
-                frame.state.into(),
+                state.into(),
                 call.into(),
                 self.ctx.i32_type().const_int(operation, false).into(),
             ],
@@ -297,9 +293,7 @@ impl<'ctx> FunctionEmitter<'_, 'ctx> {
 
     /// Arm a wait edge with the invocation that polls its operation.
     pub(super) fn prepare_actor_wait_edge(&self, edge: PointerValue<'ctx>) -> CodegenResult<()> {
-        let frame = self.frame.as_ref().ok_or_else(|| {
-            CodegenError::FailClosed("actor wait edge requires an invocation".into())
-        })?;
+        let state = self.waiting_state()?;
         let pointer = self.ctx.ptr_type(AddressSpace::default());
         let prepare = get_or_declare_external(
             self.llvm,
@@ -309,7 +303,7 @@ impl<'ctx> FunctionEmitter<'_, 'ctx> {
                 .fn_type(&[pointer.into(), pointer.into()], false),
         )?;
         self.builder
-            .build_call(prepare, &[edge.into(), frame.state.into()], "")
+            .build_call(prepare, &[edge.into(), state.into()], "")
             .llvm_ctx("arm an actor wait edge")?;
         Ok(())
     }

@@ -162,6 +162,19 @@ unsafe fn drain(item: ReleaseItem) {
     }
 }
 
+/// The release sinks a turn armed, which stay its own while it is parked.
+pub(crate) type ParkedReleaseSinks = Vec<Option<(i32, *mut crate::fault::HewFault)>>;
+
+/// Take the turn's armed release sinks off the thread at a park.
+pub(crate) fn take_release_sinks_for_park() -> ParkedReleaseSinks {
+    SINKS.with(|sinks| std::mem::take(&mut *sinks.borrow_mut()))
+}
+
+/// Give a resumed turn back the release sinks it armed.
+pub(crate) fn restore_release_sinks_after_park(parked: ParkedReleaseSinks) {
+    SINKS.with(|sinks| *sinks.borrow_mut() = parked);
+}
+
 /// Arm a sink for the release about to run on this thread.
 pub(crate) fn arm_release_sink() {
     SINKS.with(|sinks| sinks.borrow_mut().push(None));
@@ -679,7 +692,7 @@ impl ReleaseDriver {
     ///
     /// # Safety
     /// As [`Self::poll`].
-    unsafe fn poll_through(
+    pub(crate) unsafe fn poll_through(
         &mut self,
         parent: *mut crate::coro_state::HewCoroState,
         through: &crate::turn_poll::ParkThrough,
@@ -801,7 +814,7 @@ impl ReleaseDriver {
                 } else if let Some(drop) = layout.drop_fn {
                     let _code = crate::code_owner::CodeRoot::acquire(layout.code_owner);
                     arm_release_sink();
-                    drop(slot);
+                    callback(&mut || drop(slot));
                     if let Some((_, fault)) = disarm_release_sink() {
                         self.fault = crate::fault::hew_fault_combine(self.fault, fault);
                     }

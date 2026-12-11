@@ -1126,6 +1126,8 @@ pub unsafe extern "C" fn hew_checked_scope_wait_pending(
 pub unsafe extern "C-unwind" fn hew_checked_scope_wait_status(
     wait: *const HewCheckedScopeWait,
 ) -> i32 {
+    // A `close` the result drain runs may park the turn through this call.
+    let through = crate::turn_poll::ParkThrough::open();
     // SAFETY: caller retains the scope drain and its task references.
     let wait = unsafe { &*wait };
     let mut pending = false;
@@ -1184,13 +1186,20 @@ pub unsafe extern "C-unwind" fn hew_checked_scope_wait_status(
             close.collected = true;
         }
         let parent = close.state;
-        let driver = close.driver.as_mut().expect("collected scope results");
-        if !driver.poll(parent) {
+        let driver: *mut ReleaseDriver =
+            &raw mut **close.driver.as_mut().expect("collected scope results");
+        // Hold no lock while a `close` runs: it may park the turn.
+        drop(close);
+        // SAFETY: the boxed driver stays in place until this wait completes,
+        // and calls on one wait are serialized.
+        let done = (*driver).poll_through(parent, &through);
+        let mut close = wait.close.lock_or_recover();
+        if !done {
             return PENDING;
         }
-        close.fault = driver.take_fault();
+        close.fault = (*driver).take_fault();
+        close.complete = true;
     }
-    close.complete = true;
     READY
 }
 

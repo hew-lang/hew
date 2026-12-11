@@ -284,6 +284,8 @@ impl<'a, 'ctx> FunctionEmitter<'a, 'ctx> {
             value_callbacks: &module.value_callbacks,
             ramps: &module.ramps,
             frame,
+            stack_wait: std::cell::Cell::new(None),
+            stack_call_slot: std::cell::Cell::new(None),
             chunk_invocation: None,
             task_scopes,
             debug,

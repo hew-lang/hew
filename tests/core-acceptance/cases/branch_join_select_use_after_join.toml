@@ -8,12 +8,12 @@ kind = "check"
 
 [[case.expected.diagnostics]]
 severity = "error"
-code = "UseAfterMove"
+code = "E_OWN_USE_AFTER_MOVE"
 line = 47
 column = 5
 
 [[case.expected.diagnostics]]
 severity = "error"
-code = "UseAfterConsume"
+code = "E_USE_AFTER_CONSUME"
 line = 47
 column = 5

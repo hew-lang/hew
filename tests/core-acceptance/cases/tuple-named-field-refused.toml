@@ -8,18 +8,18 @@ kind = "check"
 
 [[case.expected.diagnostics]]
 severity = "error"
-code = "UndefinedField"
+code = "E_UNDEFINED_FIELD"
 line = 5
 column = 13
 
 [[case.expected.diagnostics]]
 severity = "error"
-code = "UndefinedField"
+code = "E_UNDEFINED_FIELD"
 line = 6
 column = 13
 
 [[case.expected.diagnostics]]
 severity = "error"
-code = "UndefinedField"
+code = "E_UNDEFINED_FIELD"
 line = 7
 column = 13

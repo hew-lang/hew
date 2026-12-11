@@ -2372,7 +2372,7 @@ machine Bogus where U: Resource {
     let output = typecheck_isolated(source);
     assert!(
         output.errors.iter().any(|error| {
-            error.kind == TypeErrorKind::MachineExhaustivenessError
+            error.kind == TypeErrorKind::MachineDeclaration
                 && error
                     .message
                     .contains("must name a declared type parameter")

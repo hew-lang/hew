@@ -1244,12 +1244,9 @@ fn caller() -> Option<i64> {
         ] {
             let output = check_source(source);
             assert!(
-                output.errors.iter().any(|e| matches!(
-                    &e.kind,
-                    TypeErrorKind::UnknownTraitBoundShape { trait_name }
-                        if trait_name == "Eq"
-                )),
-                "expected UnknownTraitBoundShape for {label}; got: {:?}",
+                output.errors.iter().any(|e| e.kind == TypeErrorKind::ArityMismatch
+                    && e.message.contains("`Eq")),
+                "expected a bound type-argument count error for {label}; got: {:?}",
                 output.errors
             );
         }

@@ -8,18 +8,18 @@ timeout_seconds = 15
 
 [[case.expected.diagnostics]]
 severity = "error"
-code = "BoundsNotSatisfied"
+code = "E_TRAIT_BOUND"
 line = 36
 column = 5
 
 [[case.expected.diagnostics]]
 severity = "error"
-code = "BoundsNotSatisfied"
+code = "E_TRAIT_BOUND"
 line = 37
 column = 5
 
 [[case.expected.diagnostics]]
 severity = "error"
-code = "BoundsNotSatisfied"
+code = "E_TRAIT_BOUND"
 line = 38
 column = 13

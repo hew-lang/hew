@@ -40,6 +40,11 @@
   `E_*` code as its `code`, matching the terminal's `error[E_*]` header,
   instead of a broader kind such as `InvalidOperation`; the message no longer
   repeats the code.
+- Type-checker and parser errors that reported a plain kind, such as
+  `Mismatch`, `UndefinedVariable` or `UnexpectedToken`, now report an `E_*`
+  code in the terminal, JSON, the language server and the playground, and
+  each code has a reference page. Raw-pointer dereferences in `unsafe` exit
+  with code 3 as a compiler limitation.
 - A `main` that panics or traps stops the program: actors still working are
   cut and reported, idle ones run their stop hooks, and the run exits 1.
   Before, it kept running until every actor finished. `HEW_SHUTDOWN_WITHIN`

@@ -7,31 +7,31 @@ timeout_seconds = 30
 kind = "check"
 
 [[case.expected.diagnostics]]
-code = "InvalidSend"
+code = "E_NOT_SEND"
 line = 39
 column = 5
 
 [[case.expected.diagnostics]]
-code = "InvalidSend"
+code = "E_NOT_SEND"
 line = 44
 column = 5
 
 [[case.expected.diagnostics]]
-code = "InvalidSend"
+code = "E_NOT_SEND"
 line = 49
 column = 5
 
 [[case.expected.diagnostics]]
-code = "InvalidSend"
+code = "E_NOT_SEND"
 line = 55
 column = 5
 
 [[case.expected.diagnostics]]
-code = "InvalidSend"
+code = "E_NOT_SEND"
 line = 59
 column = 5
 
 [[case.expected.diagnostics]]
-code = "InvalidSend"
+code = "E_NOT_SEND"
 line = 63
 column = 5

@@ -1,7 +1,7 @@
-hew-cli/tests/fixtures/newcomer_diagnostics/foreign_type_names.hew:2:12: error: unknown type `Int`; use `i64` for fixed 64-bit integers or `isize` for pointer-sized integers
+hew-cli/tests/fixtures/newcomer_diagnostics/foreign_type_names.hew:2:12: error[E_UNDEFINED_TYPE]: unknown type `Int`; use `i64` for fixed 64-bit integers or `isize` for pointer-sized integers
  2 |     let x: Int = 3;
    |            ^^^^
-hew-cli/tests/fixtures/newcomer_diagnostics/foreign_type_names.hew:3:12: error: unknown type `String`
+hew-cli/tests/fixtures/newcomer_diagnostics/foreign_type_names.hew:3:12: error[E_UNDEFINED_TYPE]: unknown type `String`
  3 |     let s: String = "a";
    |            ^^^^^^^
   = help: Hew's string type is `string`

@@ -7,6 +7,6 @@ timeout_seconds = 30
 kind = "reject"
 
 [[case.expected.diagnostics]]
-code = "TraitNotObjectSafe"
+code = "E_TRAIT_NOT_OBJECT_SAFE"
 line = 16
 column = 23

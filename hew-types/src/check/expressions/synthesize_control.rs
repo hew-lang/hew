@@ -114,7 +114,7 @@ impl Checker {
                 && !self.is_implicit_variant_field(expected_head, variant_name, index)
             {
                 self.report_error(
-                    TypeErrorKind::UndefinedField,
+                    TypeErrorKind::MissingField,
                     span,
                     format!("missing field `{declared}` in initializer of `{surface_name}`"),
                 );
@@ -1059,7 +1059,7 @@ impl Checker {
                 }
                 let Ok(actual_len) = u64::try_from(elems.len()) else {
                     self.report_error(
-                        TypeErrorKind::ArityMismatch,
+                        TypeErrorKind::ArrayLength,
                         span,
                         format!(
                             "array literal has {} elements, which exceeds the supported fixed-array length",
@@ -1071,7 +1071,7 @@ impl Checker {
 
                 if actual_len != *size {
                     self.report_error(
-                        TypeErrorKind::ArityMismatch,
+                        TypeErrorKind::ArrayLength,
                         span,
                         format!(
                             "array literal length mismatch: expected {size} elements for `{}`, found {actual_len}",
@@ -1152,7 +1152,7 @@ impl Checker {
                 match count_value {
                     Ok(actual_count) if actual_count != *size => {
                         self.report_error(
-                            TypeErrorKind::ArityMismatch,
+                            TypeErrorKind::ArrayLength,
                             &count.1,
                             format!(
                                 "array repeat length mismatch: expected {size} elements for `{}`, found {actual_count}",
@@ -1164,7 +1164,7 @@ impl Checker {
                     Ok(_) => {}
                     Err(_) => {
                         self.report_error(
-                            TypeErrorKind::ArityMismatch,
+                            TypeErrorKind::ArrayLength,
                             &count.1,
                             format!(
                                 "array repeat count must be a compile-time integer equal to the declared length {size} of `{}`",
@@ -1328,7 +1328,7 @@ impl Checker {
                         for declared in td.fields.keys() {
                             if !provided.contains(declared.as_str()) {
                                 self.report_error(
-                                    TypeErrorKind::UndefinedField,
+                                    TypeErrorKind::MissingField,
                                     span,
                                     format!(
                                         "missing field `{declared}` in initializer of `{name}`"

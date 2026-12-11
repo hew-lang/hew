@@ -7,6 +7,6 @@ timeout_seconds = 30
 kind = "check"
 
 [[case.expected.diagnostics]]
-code = "MutabilityError"
+code = "E_NOT_MUTABLE"
 line = 5
 column = 5

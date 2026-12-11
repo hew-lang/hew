@@ -1100,7 +1100,7 @@ pub fn ownership_diagnostics_to_frontend(
                     .unit_source(&site.source)
                     .map(|(source, filename)| (site.span, source, filename));
                 FrontendDiagnostic::stage_message(
-                    "InvalidSend",
+                    "E_NOT_SEND",
                     hew_types::error::DiagChannel::User,
                     DiagnosticSource::Sir,
                     message,
@@ -1369,7 +1369,7 @@ mod session_error_totality_tests {
                     matches!(diag.kind, FrontendDiagnosticKind::Message(_)),
                     "generator InvalidSend must be a clean Sir message, not a fake TypeError"
                 );
-                assert_eq!(diag.code(), "InvalidSend");
+                assert_eq!(diag.code(), "E_NOT_SEND");
                 assert_eq!(diag.channel(), DiagChannel::User);
                 assert_eq!(diag.source_stage(), "hew-sir");
             }

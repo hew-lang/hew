@@ -1,4 +1,4 @@
-hew-cli/tests/fixtures/newcomer_diagnostics/or_pattern_binding_types.hew:4:9: error: or-pattern branches must give each name the same type and mutability
+hew-cli/tests/fixtures/newcomer_diagnostics/or_pattern_binding_types.hew:4:9: error[E_OR_PATTERN_BINDINGS]: or-pattern branches must give each name the same type and mutability
  4 |         .A(x) | .B(x) => 1,
    |         ^^^^^^^^^^^^^
 hew-cli/tests/fixtures/newcomer_diagnostics/or_pattern_binding_types.hew:4:9: note: left branch binds `x` as `i64`

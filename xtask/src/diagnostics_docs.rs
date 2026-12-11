@@ -338,7 +338,7 @@ mod tests {
         let doc = generate(&pages);
         assert!(doc.contains("[`E_SAMPLE`](E_SAMPLE.md) | A sample \\| summary."));
         assert!(
-            doc.contains("`Mismatch`"),
+            doc.contains("`InvalidOperation`"),
             "uncoded type-checker kinds are listed"
         );
         assert!(

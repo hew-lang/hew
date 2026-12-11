@@ -8,6 +8,6 @@ kind = "check"
 
 [[case.expected.diagnostics]]
 severity = "error"
-code = "UseAfterConsume"
+code = "E_USE_AFTER_CONSUME"
 line = 27
 column = 17

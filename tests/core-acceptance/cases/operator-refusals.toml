@@ -62,12 +62,12 @@ column = 17
 
 [[case.expected.diagnostics]]
 severity = "error"
-code = "Mismatch"
+code = "E_TYPE_MISMATCH"
 line = 29
 column = 18
 
 [[case.expected.diagnostics]]
 severity = "error"
-code = "InferenceFailed"
+code = "E_TYPE_ANNOTATION_NEEDED"
 line = 30
 column = 25

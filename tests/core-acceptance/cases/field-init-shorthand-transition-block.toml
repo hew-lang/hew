@@ -8,6 +8,6 @@ kind = "check"
 
 [[case.expected.diagnostics]]
 severity = "error"
-code = "MachineExhaustivenessError"
+code = "E_MACHINE_DECLARATION"
 line = 10
 column = 25

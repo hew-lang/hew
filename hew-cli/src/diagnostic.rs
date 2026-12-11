@@ -949,7 +949,7 @@ mod tests {
             let with_source = finish_diagnostic_capture();
             assert!(
                 with_source.contains(&format!(
-                    "main.hew:1:1: error: {expected_prefix}{}",
+                    "main.hew:1:1: error[E_UNDEFINED_FUNCTION]: {expected_prefix}{}",
                     error.message
                 )),
                 "unexpected sourced rendering for {channel:?}: {with_source:?}"
@@ -960,7 +960,10 @@ mod tests {
             let plain = finish_diagnostic_capture();
             assert_eq!(
                 plain,
-                format!("error: {expected_prefix}{}\n", error.message),
+                format!(
+                    "error[E_UNDEFINED_FUNCTION]: {expected_prefix}{}\n",
+                    error.message
+                ),
                 "unexpected sourceless rendering for {channel:?}"
             );
         }

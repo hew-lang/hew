@@ -7,6 +7,6 @@ timeout_seconds = 30
 kind = "reject"
 
 [[case.expected.diagnostics]]
-code = "UndefinedMethod"
+code = "E_NOT_CLONEABLE"
 line = 28
 column = 13

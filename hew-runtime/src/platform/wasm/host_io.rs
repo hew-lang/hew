@@ -72,6 +72,11 @@ pub(crate) fn imported_actor_handles_identical(
 }
 
 #[inline]
+pub(crate) fn release_imported_actor(_token: HewLocalPidId) -> bool {
+    false
+}
+
+#[inline]
 pub(crate) unsafe fn try_start_imported_actor_wait(
     _token: HewLocalPidId,
     _waker: *const HewWaker,

@@ -13,7 +13,7 @@ use crate::request_deadline::RequestDeadline;
 use crate::util::MutexExt;
 use std::ffi::{c_char, c_void, CStr};
 use std::ptr;
-use std::sync::atomic::Ordering;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Weak};
 
 struct PeerSession {
@@ -25,11 +25,29 @@ struct PeerSession {
 pub(crate) struct ImportedService {
     owner: Weak<ServiceExports>,
     offer: ServiceOfferPayload,
+    /// `stop` or `terminate` on the imported value: this node gave up the
+    /// grant. The issuer still owns the actor's lifetime.
+    released: AtomicBool,
 }
 
 impl ImportedService {
     pub(super) fn from_offer(owner: Weak<ServiceExports>, offer: ServiceOfferPayload) -> Arc<Self> {
-        Arc::new(Self { owner, offer })
+        Arc::new(Self {
+            owner,
+            offer,
+            released: AtomicBool::new(false),
+        })
+    }
+
+    /// Give up this node's use of the grant. Later calls, submissions and
+    /// observations through any copy of the value report a dead actor, and
+    /// `stopped` returns at once; the remote actor keeps running.
+    pub(crate) fn release(&self) {
+        self.released.store(true, Ordering::Release);
+    }
+
+    pub(crate) fn is_released(&self) -> bool {
+        self.released.load(Ordering::Acquire)
     }
 
     pub(crate) fn identity(&self) -> crate::node_identity::Location {
@@ -278,6 +296,11 @@ fn start_export(
     claim: SendClaim,
 ) -> Result<ExportLease, AskError> {
     let session = local_session(manager).ok_or(AskError::StaleRef)?;
+    // An imported value is authority from another node's grant, not an actor
+    // this node owns, so it cannot be offered onward.
+    if crate::lifetime::local_handles::current_imported_actor(actor).is_some() {
+        return Err(AskError::Unauthorized);
+    }
     let location = if crate::lifetime::local_handles::current_actor_role_root(actor).is_some() {
         crate::node_identity::Location::role(
             session.node_id,
@@ -379,9 +402,10 @@ pub(crate) fn with_imported_actor<R>(
     run: impl FnOnce(&HewConnMgr, SendClaim, &ServiceOfferPayload) -> Result<R, AskError>,
 ) -> Result<R, AskError> {
     with_manager(|manager| {
-        if !service
-            .owner
-            .ptr_eq(&Arc::downgrade(&manager.service_exports))
+        if service.is_released()
+            || !service
+                .owner
+                .ptr_eq(&Arc::downgrade(&manager.service_exports))
             || local_session(manager) != Some(service.offer.recipient)
         {
             return Err(AskError::StaleRef);
@@ -401,9 +425,10 @@ fn imported_actor_target(
     message: i32,
 ) -> Result<(crate::node_identity::Location, u64), AskError> {
     with_manager(|manager| {
-        if !service
-            .owner
-            .ptr_eq(&Arc::downgrade(&manager.service_exports))
+        if service.is_released()
+            || !service
+                .owner
+                .ptr_eq(&Arc::downgrade(&manager.service_exports))
             || local_session(manager) != Some(service.offer.recipient)
         {
             return Err(AskError::StaleRef);

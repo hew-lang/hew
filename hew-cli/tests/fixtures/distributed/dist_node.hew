@@ -248,7 +248,10 @@ fn scenario_server_service_grants(kx: string) {
     let restarted_peer = authenticated_peer();
     let restarted = new_service_facade(path);
     let restarted_export = restarted_peer.export(restarted).expect("restarted node offer");
+    let released_export = restarted_peer.export(restarted).expect("released grant offer");
     let _ = wait_for_file(f"{kx}/service.done");
+    // The client stopped its released grant; the actor it named stays live.
+    assert(supplied_sum(restarted) == 42);
 }
 
 fn scenario_service_grants(kx: string, port: string) -> i64 {
@@ -373,9 +376,30 @@ fn scenario_service_grants(kx: string, port: string) -> i64 {
         .Err(ActorError.Dead) => {}
         _ => panic("stale peer session imported service"),
     }
-    let restarted = authenticated_peer().receive_service<ServiceFacade>().expect("restarted service");
+    let restarted_peer = authenticated_peer();
+    let restarted = restarted_peer.receive_service<ServiceFacade>().expect("restarted service");
+    assert(supplied_sum(restarted) == 42);
+    // An import is another node's authority: it cannot be offered onward.
+    match restarted_peer.export(restarted) {
+        .Err(ActorError.RoutingFailed) => {}
+        _ => panic("imported service offered onward"),
+    }
+    // `stop` on an import releases this node's grant, not the issuer's actor.
+    let released = restarted_peer.receive_service<ServiceFacade>().expect("released grant");
+    let released_copy = released;
+    stop(released);
+    stopped(released);
+    match released_copy.add(1, 2) {
+        .Err(ActorError.Dead) => {}
+        _ => panic("released grant executed"),
+    }
+    match mailbox(released_copy).remember("after release") {
+        .Err(ActorError.Rejected(_)) => {}
+        _ => panic("released grant admitted a submission"),
+    }
     assert(supplied_sum(restarted) == 42);
     publish_atomic(kx, "service.done", "1");
+    println("PASS service_grants import-not-reexported stop-releases-grant");
     println("PASS service_grants file=supplied-file sum=42 unit declared-failure incompatible generic-incompatible cancelled raw-metadata mailbox-acked-before-completion reconnect no-replay disconnected-revoke actor-restart node-restart");
     0
 }

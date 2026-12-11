@@ -1,6 +1,6 @@
 [[case]]
 id = "on_crash_escalate_root"
-intent = "The fixture prints exactly its recorded output and exits 1."
+intent = "A crash hook that escalates past a root supervisor fails the tree: it stops, the program is asked to stop, and the run exits 1 without aborting."
 source = "../vertical-slice/accept/on_crash_escalate_root.hew"
 suites = ["acceptance"]
 timeout_seconds = 30
@@ -9,5 +9,5 @@ timeout_seconds = 30
 HEW_WORKERS = "4"
 
 [case.expected]
-stdout = "PROBE:0\n"
+stdout = "the tree stopped\n"
 exit = 1

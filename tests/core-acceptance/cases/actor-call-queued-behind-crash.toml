@@ -12,7 +12,7 @@ permanent: the crashing call Trapped, the call behind it Restarting, then Ok(1)
 transient: the crashing call Trapped, the call behind it Restarting, then Ok(1)
 temporary: the crashing call Trapped, the call behind it Dead, then Dead
 through a rejecting view: the call behind it Restarting, then Ok(1)
-budget spent: the crashing call Trapped, the call behind it Dead, then Dead
 own handle: the crashing call Trapped, the call behind it Dead, then Dead
+budget spent: the crashing call Trapped, the call behind it Dead, then Dead
 """
 exit = 1

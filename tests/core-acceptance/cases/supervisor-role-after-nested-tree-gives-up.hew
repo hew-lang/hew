@@ -1,0 +1,52 @@
+// `restarted` on a role whose supervisor's parent has given up returns at
+// once: a sibling of the role's supervisor crashed under one_for_all with the
+// restart budget spent, so the outer tree gives up and the role is gone for
+// good. A call from outside the stopping tree is then refused, whether or not
+// the store has stopped yet. The crash is not recovered, so the program
+// exits 1.
+actor Store {
+    var value: i64 = 0;
+
+    receive fn set(v: i64) {
+        value = v;
+    }
+
+    receive fn get() -> i64 {
+        value
+    }
+}
+
+actor Fragile {
+    receive fn fail() {
+        panic("a sibling failed");
+    }
+}
+
+supervisor Holder {
+    child store: Store;
+}
+
+supervisor OuterSpent {
+    strategy: one_for_all;
+    intensity: 0 within 60s;
+
+    child fragile: Fragile;
+    child inner: Holder;
+}
+
+fn answer<E, Req>(result: Result<i64, ActorError<E, Req>>) -> string {
+    match result {
+        .Ok(n) => f"Ok({n})",
+        .Err(ActorError.Dead) => "Dead",
+        .Err(ActorError.Restarting) => "Restarting",
+        .Err(_) => "another error",
+    }
+}
+
+fn main() {
+    let outer = spawn OuterSpent;
+    let _ = outer.inner.store.set(7);
+    let _ = outer.fragile.fail();
+    restarted(outer.inner.store);
+    println(f"nested store after restarted: {answer(outer.inner.store.get())}");
+}

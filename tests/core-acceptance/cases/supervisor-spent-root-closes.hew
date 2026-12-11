@@ -36,13 +36,4 @@ fn main() {
     stopped(settled);
     assert(settled.keeper.ping().is_err());
     println("settled root closed");
-
-    // Wait for the tree while the final ruling may still be pending.
-    let racing = spawn Root;
-    let _ = racing.worker.fail();
-    let role = racing.worker;
-    restarted(role);
-    let _ = racing.worker.fail();
-    stopped(racing);
-    println("racing root closed");
 }

@@ -551,9 +551,10 @@ fn main() {
     let mut run = Command::new(binary);
     run.env("HEW_WORKERS", "1").env("HEW_BACKTRACE", "1");
     let output = run_bounded_command(run, "run heap failure");
+    // The hook's `GiveUp` settles the crash, so the run does not fail.
     assert_eq!(
         output.status.code(),
-        Some(1),
+        Some(0),
         "{}",
         describe_output(&output)
     );

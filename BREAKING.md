@@ -91,6 +91,22 @@ Old spellings and layouts quoted below are history, not current guidance.
   They now print the value exactly in its largest unit: `999ns`, `1.5us`,
   `10ms`, `1.156299313s`, `1m30s`, `1h2m5.5s`, and `0s` for zero. Code that
   parsed the old text should read `d.nanos()` instead.
+- **A failed top-level supervisor asks the program to stop.** A supervisor
+  that no other supervisor supervises, and whose restart budget is spent or
+  past which an `#[on(crash)]` hook answered `Escalate`, now stops its tree
+  and requests shutdown as `shutdown()` would. `main` keeps running and can
+  return, but listeners close, shutdown observers wake, and the run exits 1.
+  Before, the process kept running with a dead tree that answered `Dead` to
+  every request. `Escalate` at a top-level supervisor used to spend only the
+  child's role; it now stops the supervisor. To keep a part's failure local,
+  put its supervisor under a parent supervisor that restarts it.
+- **A `temporary` child's crash and an `#[on(crash)]` `GiveUp` no longer fail
+  the run.** The supervisor rules on these crashes as the program declared,
+  so they leave the exit status at 0 when nothing else failed. The failure
+  line is still written. Before, either made the process exit 1. A script
+  that relied on that status should check for the failure line, or the
+  program can use `permanent` or `transient` with a restart budget, whose
+  exhaustion still fails the run.
 - **`stop` and `terminate` on an imported actor release the grant.** On a
   value from `peer.receive_service`, they used to do nothing: the remote
   actor kept answering, and `stopped` waited for that actor to end. They now

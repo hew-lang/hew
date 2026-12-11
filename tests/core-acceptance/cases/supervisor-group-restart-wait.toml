@@ -8,4 +8,4 @@ engines = ["threads", "vm"]
 
 [case.expected]
 stdout = "one_for_all: 30 of 30 waits found the replacement\none_for_all after a backoff: 0\nrest_for_one: the earlier store keeps 7, the later one reads 0\nthrough a nested owner: 0\nafter a temporary sibling's crash: 7\n"
-exit = 1
+exit = 0

@@ -117,8 +117,8 @@ pub(super) struct FunctionDebug<'ctx> {
     /// `(start, end, scope)` sorted innermost-first, so the first containing
     /// entry is the tightest scope around a byte.
     ranges: Vec<(u32, u32, u32)>,
-    /// Locals of a resumable body, which a debugger sees only while their
-    /// slot holds a value; see [`DebugEmitter::bind_local`].
+    /// Locals of the body, which a debugger sees only while their slot
+    /// holds a value; see [`DebugEmitter::bind_local`].
     locals: RefCell<HashMap<StorageId, LocalSlot<'ctx>>>,
 }
 
@@ -523,17 +523,6 @@ impl<'ctx> DebugEmitter<'ctx> {
         Some((variable, scope, line))
     }
 
-    /// Attach a whole-scope `llvm.dbg.declare` for a slot.
-    pub(super) fn declare(
-        &self,
-        slot: PointerValue<'ctx>,
-        variable: DILocalVariable<'ctx>,
-        location: DILocation<'ctx>,
-        block: inkwell::basic_block::BasicBlock<'ctx>,
-    ) {
-        insert_declare(&self.builder, slot, variable, location, block);
-    }
-
     /// Say that `id` holds its value from here: its location is the slot's
     /// memory until a later record ends it. The record names the slot, not a
     /// copy, so the slot stays the one home of the value.
@@ -563,8 +552,8 @@ impl<'ctx> DebugEmitter<'ctx> {
     }
 
     /// Describe parameter `id` by its incoming argument from the first
-    /// instruction of the body. A coroutine ramp reaches its frame only after
-    /// the frame is allocated, so until the record that names the frame slot
+    /// instruction of the body. Until the record that names its slot, after
+    /// the store (and, in a coroutine ramp, after the frame is allocated),
     /// the argument itself is the only place the value is.
     pub(super) fn bind_argument(
         &self,
@@ -725,6 +714,7 @@ pub(super) fn uwtable_kind_async() -> u64 {
 }
 
 /// Insert a local's debug record without treating it as an LLVM instruction.
+#[cfg(test)]
 pub(super) fn insert_declare<'ctx>(
     builder: &DebugInfoBuilder<'ctx>,
     slot: PointerValue<'ctx>,
@@ -882,23 +872,17 @@ pub(super) struct BodyLocals<'a, 'ctx> {
     pub target: &'a PhysicalTarget,
     /// One slot per storage entry, indexed by local id.
     pub slots: &'a [PointerValue<'ctx>],
-    /// The entry block the declarations are placed in.
-    pub prologue: inkwell::basic_block::BasicBlock<'ctx>,
-    /// The body is a coroutine. Its slots are written on one side of a
-    /// suspension and read on the other, so a local is described only over
-    /// the stretches that follow a store to it.
-    pub resumable: bool,
 }
 
 /// Describe every named local of one body by its storage slot.
 ///
-/// The slot is the variable's single home on every path, so one
-/// `dbg.declare` covers the whole body: mem2reg and SROA turn it into value
-/// locations under optimization. A coroutine body is different: a local
-/// there is honest only after its store, so it gets value records over the
-/// slot instead, bound where the slot is written and ended where it is
-/// cleared; coroutine splitting rewrites them to the frame field the slot
-/// moves into.
+/// A local is honest only after its store: before it, its slot holds
+/// whatever the stack or frame last held there. So each gets value records
+/// over its slot rather than one whole-scope declaration, bound where the
+/// slot is written and ended where it is cleared. A debugger reports it
+/// unavailable elsewhere, never a stale value. Coroutine splitting rewrites
+/// the records to the frame field the slot moves into, and mem2reg and SROA
+/// to value locations under optimization.
 pub(super) fn declare_locals<'ctx>(
     ctx: &'ctx Context,
     emitter: &DebugEmitter<'ctx>,
@@ -910,8 +894,6 @@ pub(super) fn declare_locals<'ctx>(
         function,
         target,
         slots,
-        prologue,
-        resumable,
     } = *body;
     for (id, local) in &attribution.locals {
         let (Some(storage), Some(slot)) = (
@@ -929,18 +911,14 @@ pub(super) fn declare_locals<'ctx>(
             continue;
         };
         let location = emitter.location_in(ctx, scope, line);
-        if resumable {
-            function_debug.locals.borrow_mut().insert(
-                *id,
-                LocalSlot {
-                    variable,
-                    location,
-                    slot: *slot,
-                },
-            );
-        } else {
-            emitter.declare(*slot, variable, location, prologue);
-        }
+        function_debug.locals.borrow_mut().insert(
+            *id,
+            LocalSlot {
+                variable,
+                location,
+                slot: *slot,
+            },
+        );
     }
 }
 

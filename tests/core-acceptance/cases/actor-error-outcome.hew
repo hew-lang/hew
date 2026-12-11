@@ -1,0 +1,50 @@
+// `ActorError.outcome()` says whether a failed call's handler ran: a declared
+// error and a trap ran, a call to a restarting role did not, and a call to a
+// direct handle whose actor ended cannot tell.
+import std.restart;
+
+actor Worker {
+    receive fn fail() -> i64 fails string {
+        return error "declined";
+    }
+
+    receive fn boom() -> i64 {
+        panic("worker failed");
+    }
+}
+
+supervisor Slow {
+    strategy: one_for_one;
+    intensity: 5 within 60s;
+    // The role stays restarting until the tree stops.
+    backoff: restart.exponential(initial: 60s);
+
+    child worker: Worker;
+}
+
+fn outcome<E, Req>(error: ActorError<E, Req>) -> string {
+    match error.outcome() {
+        CallOutcome.NotRun => "not run",
+        CallOutcome.Ran => "ran",
+        CallOutcome.Unknown => "unknown",
+    }
+}
+
+fn report<E, Req>(label: string, result: Result<i64, ActorError<E, Req>>) {
+    match result {
+        .Ok(_) => println(f"{label}: ok"),
+        .Err(error) => println(f"{label}: {outcome(error)}"),
+    }
+}
+
+fn main() {
+    let direct = spawn Worker;
+    report("declared error", direct.fail());
+    report("trap", direct.boom());
+    report("ended actor", direct.fail());
+    let tree = spawn Slow;
+    let _ = tree.worker.boom();
+    report("restarting role", tree.worker.fail());
+    stop(tree);
+    stopped(tree);
+}

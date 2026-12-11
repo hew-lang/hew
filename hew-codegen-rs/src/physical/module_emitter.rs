@@ -943,6 +943,45 @@ impl<'ctx> ModuleEmitter<'ctx, '_> {
             .emit(&plan)?;
             if callable.is_resumable {
                 self.emit_sync_wrapper(callable)?;
+            } else if callable.is_authored_close && self.module.target.stackful_polls() {
+                self.scope_ordinary_close(value)?;
+            }
+        }
+        Ok(())
+    }
+
+    /// Run an authored `close` that is an ordinary function in a cleanup
+    /// invocation of its own, entered at its first instruction and left at
+    /// each return, so its polls and waits see the cleanup's cancellation
+    /// rather than its cancelled owner's.
+    fn scope_ordinary_close(&self, value: FunctionValue<'ctx>) -> CodegenResult<()> {
+        let pointer = self.ctx.ptr_type(AddressSpace::default());
+        let enter = get_or_declare_external(
+            &self.llvm,
+            "hew_stackful_close_enter",
+            pointer.fn_type(&[], false),
+        )?;
+        let leave = get_or_declare_external(
+            &self.llvm,
+            "hew_stackful_close_leave",
+            self.ctx.void_type().fn_type(&[pointer.into()], false),
+        )?;
+        let entry = value
+            .get_first_basic_block()
+            .ok_or_else(|| CodegenError::FailClosed("close body has no entry".into()))?;
+        let builder = self.ctx.create_builder();
+        match entry.get_first_instruction() {
+            Some(first) => builder.position_before(&first),
+            None => builder.position_at_end(entry),
+        }
+        let outer = suspend::call_value(&builder, enter, &[], "close.outer")?;
+        for block in value.get_basic_blocks() {
+            let Some(terminator) = block.get_terminator() else {
+                continue;
+            };
+            if terminator.get_opcode() == inkwell::values::InstructionOpcode::Return {
+                builder.position_before(&terminator);
+                c_abi::emit_call(&builder, leave, &[outer.into()], "")?;
             }
         }
         Ok(())

@@ -213,17 +213,19 @@ fn debug_build_resolves_imported_function_to_its_own_source() {
     }
 }
 
+// The optimizer inlines the first call of `level2` into `main`; the
+// panic happens in the recursive call, which keeps a frame of its own.
 const PANICS: &str = "\
-fn level2(x: i64) -> i64 {
-    if x > 3 {
+fn level2(x: i64, depth: i64) -> i64 {
+    if x > 3 && depth > 0 {
         panic(\"too big\");
     }
-    if x == 0 { sleep(1ms); }
+    if depth == 0 { return level2(x, depth + 1); }
     x
 }
 
 fn main() -> i64 {
-    for x in 0..8 { println(level2(x)); }
+    for x in 0..8 { println(level2(x, 0)); }
     0
 }
 ";
@@ -271,13 +273,13 @@ fn stripped_release_build_resolves_frames_from_the_hew_tables() {
             .expect("one record"),
     )
     .expect("record parses");
-    // The call at x=4 faults in its first segment, before it can suspend.
+    // The recursive call at x=4 faults in a frame of its own.
     let frame = record["frames"]
         .as_array()
         .expect("frames")
         .iter()
         .find(|frame| frame["hew_fn"] == "level2")
-        .unwrap_or_else(|| panic!("missing eager child frame: {record}"));
+        .unwrap_or_else(|| panic!("missing child frame: {record}"));
     assert!(stderr.contains("hew:   at level2 ("), "{stderr}");
     assert!(stderr.contains("p.hew:1)"), "{stderr}");
     let output = symbolize(

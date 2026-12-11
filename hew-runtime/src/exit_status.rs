@@ -146,21 +146,57 @@ pub(crate) fn settle_supervised_fault(record: FaultRecord, ruling: FaultRuling) 
     crate::program_end::idle_edge();
 }
 
+/// The records of crashed children whose restart is in progress inside a
+/// supervisor turn that waits for a replacement's construction, which a
+/// resumable restart would instead have armed and returned from.
+static RESTARTING: std::sync::Mutex<Vec<FaultRecord>> = std::sync::Mutex::new(Vec::new());
+
+/// Count `records` as armed restarts while the guard lives: a restart that
+/// runs a replacement's construction, which may wait.
+pub(crate) fn restarting(records: Vec<FaultRecord>) -> Restarting {
+    RESTARTING.lock_or_recover().extend_from_slice(&records);
+    Restarting(records)
+}
+
+/// See [`restarting`].
+pub(crate) struct Restarting(Vec<FaultRecord>);
+
+impl Drop for Restarting {
+    fn drop(&mut self) {
+        let mut restarting = RESTARTING.lock_or_recover();
+        for record in &self.0 {
+            if let Some(at) = restarting.iter().position(|held| held == record) {
+                restarting.swap_remove(at);
+            }
+        }
+    }
+}
+
+/// Armed restarts and those in progress, each once.
+fn pending_restarts() -> Vec<FaultRecord> {
+    let mut records = ARMED_RESTARTS.lock_or_recover().clone();
+    for record in RESTARTING.lock_or_recover().iter() {
+        if !records.contains(record) {
+            records.push(*record);
+        }
+    }
+    records
+}
+
 /// Bounded by [`state::MAX_OPEN_RECORDS`], since a record is settled once.
 static ARMED_RESTARTS: std::sync::Mutex<Vec<FaultRecord>> = std::sync::Mutex::new(Vec::new());
 
 /// Whether a crashed child's restart is armed and has yet to take effect.
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn has_armed_restarts() -> bool {
-    !ARMED_RESTARTS.lock_or_recover().is_empty()
+    !pending_restarts().is_empty()
 }
 
 /// Whether a restart of a child that is not `#[background]` is armed and has
 /// yet to take effect. A `#[background]` child's backoff is not work
 /// (HEW-SPEC-2026 §5.9.1).
 pub(crate) fn has_foreground_armed_restarts() -> bool {
-    let records = ARMED_RESTARTS.lock_or_recover().clone();
-    records
+    pending_restarts()
         .into_iter()
         .any(|record| !restarts_background_child(record))
 }
@@ -178,8 +214,7 @@ fn restarts_background_child(record: FaultRecord) -> bool {
 /// The role path of each child whose armed restart holds the program, as its
 /// crash report names it.
 pub(crate) fn armed_restart_roles() -> Vec<String> {
-    let records = ARMED_RESTARTS.lock_or_recover().clone();
-    let mut roles: Vec<String> = records
+    let mut roles: Vec<String> = pending_restarts()
         .into_iter()
         .filter(|&record| !restarts_background_child(record))
         .filter_map(|record| {
@@ -488,6 +523,7 @@ pub fn reset_process_exit_status() {
     OUTCOME.reset();
     FAULT_MARKS.lock_or_recover().clear();
     ARMED_RESTARTS.lock_or_recover().clear();
+    RESTARTING.lock_or_recover().clear();
 }
 
 /// C ABI: the process exit status of a `main` that returned zero.

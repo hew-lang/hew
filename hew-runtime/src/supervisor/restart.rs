@@ -238,6 +238,8 @@ unsafe fn advance_native_construction(
     mut group: PendingGroupRestart,
 ) -> Option<(bool, Vec<(RestartChildRole, FaultRecord)>)> {
     group.readiness.clear();
+    let restarting =
+        crate::exit_status::restarting(group.failures.iter().map(|(_, record)| *record).collect());
     // SAFETY: This serialized supervisor dispatch retains the parent and exclusively owns its pending restart transaction.
     let complete = unsafe {
         group
@@ -246,6 +248,7 @@ unsafe fn advance_native_construction(
             .expect("construction phase")
             .poll(sup, &group.waker)
     };
+    drop(restarting);
     let Some(complete) = complete else {
         // SAFETY: This serialized supervisor dispatch retains the parent and exclusively owns its pending restart transaction.
         unsafe { return_group_restart(sup, group) };

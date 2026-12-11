@@ -471,7 +471,14 @@ pub(crate) unsafe fn request_turn_cancel(actor: *mut HewActor) -> bool {
     // SAFETY: caller guarantees the actor is live for this request.
     let a = unsafe { &*actor };
     let state = a.actor_state.load(Ordering::Acquire);
+    // A turn that waits in an ordinary function is parked as a suspended
+    // coroutine is, though its actor still runs it.
+    let waiting = state == HewActorState::Running as i32
+        && a.native
+            .as_ref()
+            .is_some_and(|native| native.turn.waiting());
     let parked = state == HewActorState::Suspended as i32
+        || waiting
         || (state == HewActorState::Runnable as i32 && crate::coro_exec::has_live_parked_cont(a));
     if !parked
         || a.checked_invocation.load(Ordering::Acquire).is_null()
@@ -486,6 +493,7 @@ pub(crate) unsafe fn request_turn_cancel(actor: *mut HewActor) -> bool {
     if !unsafe { mailbox::mailbox_request_turn_cancel(mb) } {
         return false;
     }
+    crate::turn_poll::wake_waiting_turn(a);
     if a.actor_state
         .compare_exchange(
             HewActorState::Suspended as i32,
@@ -619,7 +627,9 @@ unsafe fn request_terminate(actor: *mut HewActor) {
     // callback never runs. Re-read here and, when the actor is now (or already
     // was) parked, wake it: that activation takes the resume path, observes the
     // latch, and cancels the park. Fail-closed — losing the CAS means another
-    // delivery is already in flight and will drive the same path.
+    // delivery is already in flight and will drive the same path. A turn that
+    // waits in an ordinary function is woken to observe the latch itself.
+    crate::turn_poll::wake_waiting_turn(a);
     if a.actor_state.load(Ordering::Acquire) == HewActorState::Suspended as i32
         && a.actor_state
             .compare_exchange(

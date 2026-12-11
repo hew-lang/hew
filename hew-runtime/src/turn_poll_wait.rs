@@ -1,0 +1,463 @@
+//! Waits in ordinary functions, where a suspension parks the turn's stack.
+//!
+//! Generated code polls the operation it waits on with a wait state from
+//! [`hew_stackful_wait_begin`]: a child of the published invocation that
+//! shares its context and cancellation, and whose waker signals the wait.
+//! While the operation is pending, [`hew_stackful_wait`] parks the turn's
+//! stack. Whatever ran the turn then arms the [`WaitSignal`] with how to
+//! resume it: a worker queues it for itself, the single-thread driver
+//! publishes it, and a root waits on its readiness. The wake that completes
+//! the operation, or cancels the invocation, delivers it there, and the
+//! turn polls the operation again.
+//!
+//! A turn that may not park here, inside a runtime callback that does not
+//! vouch for re-entry or a critical section, blocks its thread on the signal
+//! instead. The single-thread driver runs other participants meanwhile.
+
+use std::cell::RefCell;
+use std::ffi::c_void;
+use std::sync::{Arc, Condvar, Mutex};
+
+use crate::coro_state::HewCoroState;
+use crate::util::{CondvarExt, MutexExt};
+use crate::wake::HewWaker;
+
+/// How a parked wait resumes: run once, by the wake that ends it.
+type Deliver = Box<dyn FnOnce() + Send>;
+
+/// Where one wait of an ordinary function stands.
+enum Signal {
+    /// The waiting code runs and polls its operation.
+    Running,
+    /// A wake arrived since the code last polled.
+    Woken,
+    /// The turn is switching off its stack; whatever ran it arms it next.
+    Parking,
+    /// The turn is parked, and a wake resumes it with this.
+    Armed(Deliver),
+    /// The thread itself waits for the wake.
+    Blocked,
+}
+
+/// The wake target of one wait in an ordinary function.
+pub(crate) struct WaitSignal {
+    state: Mutex<Signal>,
+    woken: Condvar,
+}
+
+impl std::fmt::Debug for WaitSignal {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("WaitSignal").finish_non_exhaustive()
+    }
+}
+
+impl WaitSignal {
+    fn new() -> Self {
+        Self {
+            state: Mutex::new(Signal::Running),
+            woken: Condvar::new(),
+        }
+    }
+
+    /// Wake the wait: resume the parked turn, release the blocked thread, or
+    /// let the running code skip its next park.
+    pub(crate) fn wake(&self) {
+        let deliver = {
+            let mut state = self.state.lock_or_recover();
+            match std::mem::replace(&mut *state, Signal::Woken) {
+                Signal::Armed(deliver) => Some(deliver),
+                Signal::Blocked => {
+                    self.woken.notify_all();
+                    None
+                }
+                Signal::Running | Signal::Woken | Signal::Parking => None,
+            }
+        };
+        if let Some(deliver) = deliver {
+            deliver();
+        }
+    }
+
+    /// Hand the signal how to resume the turn that just parked on it.
+    /// Returns `false`, dropping `deliver`, when a wake already arrived: the
+    /// turn is ready to resume now.
+    pub(crate) fn arm(&self, deliver: Deliver) -> bool {
+        let mut state = self.state.lock_or_recover();
+        match *state {
+            Signal::Parking => {
+                *state = Signal::Armed(deliver);
+                true
+            }
+            _ => false,
+        }
+    }
+
+    /// Start parking, unless a wake already arrived.
+    fn begin_park(&self) -> bool {
+        let mut state = self.state.lock_or_recover();
+        if matches!(*state, Signal::Woken) {
+            *state = Signal::Running;
+            return false;
+        }
+        *state = Signal::Parking;
+        true
+    }
+
+    /// Consume a wake, if one arrived.
+    fn take_wake(&self) -> bool {
+        let mut state = self.state.lock_or_recover();
+        let woken = matches!(*state, Signal::Woken);
+        if woken {
+            *state = Signal::Running;
+        }
+        woken
+    }
+
+    /// Wait on this thread until a wake arrives.
+    fn block(&self) {
+        let mut state = self.state.lock_or_recover();
+        if !matches!(*state, Signal::Woken) {
+            *state = Signal::Blocked;
+            while !matches!(*state, Signal::Woken) {
+                state = self.woken.wait_or_recover(state);
+            }
+        }
+        *state = Signal::Running;
+    }
+
+    /// A waker whose holders each keep a reference to `signal`.
+    fn descriptor(signal: &Arc<Self>) -> HewWaker {
+        HewWaker {
+            context: Arc::as_ptr(signal).cast_mut().cast(),
+            wake: wake_signal,
+            retain: retain_signal,
+            release: release_signal,
+        }
+    }
+}
+
+unsafe extern "C" fn wake_signal(context: *mut c_void) {
+    // SAFETY: every descriptor holder retains the signal.
+    unsafe { &*context.cast::<WaitSignal>() }.wake();
+}
+
+unsafe extern "C" fn retain_signal(context: *mut c_void) {
+    // SAFETY: an existing descriptor reference keeps the allocation live.
+    unsafe { Arc::increment_strong_count(context.cast::<WaitSignal>()) };
+}
+
+unsafe extern "C" fn release_signal(context: *mut c_void) {
+    // SAFETY: each retained descriptor transfers one reference here.
+    unsafe { Arc::decrement_strong_count(context.cast::<WaitSignal>()) };
+}
+
+thread_local! {
+    /// The wait the turn that last parked on this thread parked for. Taken
+    /// by whatever ran the turn once the switch returns to it.
+    static PARKED_FOR: RefCell<Option<Arc<WaitSignal>>> = const { RefCell::new(None) };
+}
+
+/// The wait a turn that just parked waits on, or `None` when it parked to
+/// yield at a poll.
+pub(crate) fn take_wait_park() -> Option<Arc<WaitSignal>> {
+    PARKED_FOR.with(RefCell::take)
+}
+
+/// Wake the turn of `actor` if it waits in an ordinary function, so that it
+/// observes the end or turn cancellation asked of it.
+pub(crate) fn wake_waiting_turn(actor: &crate::actor::HewActor) {
+    if let Some(native) = actor.native.as_ref() {
+        native.turn.wake_waiting();
+    }
+}
+
+/// The signal behind a wait state from [`hew_stackful_wait_begin`].
+///
+/// # Safety
+/// `state` is live.
+unsafe fn signal_of(state: *const HewCoroState) -> Arc<WaitSignal> {
+    // SAFETY: the caller keeps the state, and so its waker, live.
+    let waker = unsafe { &*crate::coro_state::hew_coro_state_waker(state) };
+    if waker.wake as *const () != wake_signal as *const () {
+        // Generated code passes only wait states it made.
+        std::process::abort();
+    }
+    let signal = waker.context.cast::<WaitSignal>().cast_const();
+    // SAFETY: the state's waker holds a reference; this takes one more.
+    unsafe {
+        Arc::increment_strong_count(signal);
+        Arc::from_raw(signal)
+    }
+}
+
+/// Make the state an ordinary function polls one operation with while its
+/// turn waits on it. Free it with [`hew_stackful_wait_end`] once the
+/// operation is freed.
+#[no_mangle]
+pub extern "C" fn hew_stackful_wait_begin() -> *mut HewCoroState {
+    let signal = Arc::new(WaitSignal::new());
+    let waker = WaitSignal::descriptor(&signal);
+    // SAFETY: the published invocation is live while code that belongs to it
+    // runs; the state retains the waker, which keeps the signal.
+    unsafe { crate::coro_state::wait_child(super::published_invocation(), &waker) }
+}
+
+/// Enter an authored `close` that runs as an ordinary function: its polls
+/// and waits belong to a cleanup invocation with its own cancellation, as a
+/// resumable close's do, so a cancelled owner still finishes its cleanup.
+/// Returns the invocation to give back to [`hew_stackful_close_leave`].
+#[no_mangle]
+pub extern "C" fn hew_stackful_close_enter() -> *mut HewCoroState {
+    let outer = super::published_invocation();
+    // SAFETY: the published invocation is live while code that belongs to
+    // it runs; a null one has no cleanup child.
+    let cleanup = unsafe { crate::coro_state::hew_coro_state_cleanup_child(outer) };
+    super::publish_invocation(cleanup);
+    outer
+}
+
+/// Leave an authored `close` entered with [`hew_stackful_close_enter`].
+///
+/// # Safety
+/// `outer` is what the matching enter returned, on the same thread, and no
+/// operation still uses the cleanup invocation.
+#[no_mangle]
+pub unsafe extern "C" fn hew_stackful_close_leave(outer: *mut HewCoroState) {
+    let cleanup = super::publish_invocation(outer);
+    // SAFETY: the matching enter created this heap state, or null.
+    unsafe { crate::coro_state::hew_coro_state_free(cleanup) };
+}
+
+/// Free a wait state from [`hew_stackful_wait_begin`].
+///
+/// # Safety
+/// `state` came from `hew_stackful_wait_begin`, and no operation still uses
+/// it.
+#[no_mangle]
+pub unsafe extern "C" fn hew_stackful_wait_end(state: *mut HewCoroState) {
+    // SAFETY: the caller hands over the heap state it was given.
+    unsafe { crate::coro_state::hew_coro_state_free(state) };
+}
+
+/// Wait until something wakes `state`: the operation polled with it, or a
+/// cancellation of the invocation it belongs to. The turn's stack parks
+/// meanwhile where it may, and the thread blocks where it may not. The
+/// caller polls its operation and the cancellation again afterwards.
+///
+/// # Safety
+/// `state` came from `hew_stackful_wait_begin` and is live.
+#[no_mangle]
+pub unsafe extern "C" fn hew_stackful_wait(state: *mut HewCoroState) {
+    // SAFETY: as above.
+    let signal = unsafe { signal_of(state) };
+    if crate::fiber::can_park() && super::may_park_here() {
+        if signal.begin_park() {
+            park(&signal);
+        }
+    } else {
+        crate::turn_wait::mark_waiting(Some(Arc::clone(&signal)));
+        wake_if_ended(&signal);
+        if crate::driver::active() {
+            drive_until(&signal);
+        } else {
+            signal.block();
+        }
+        crate::turn_wait::mark_waiting(None);
+    }
+    observe_ends();
+}
+
+/// Switch off the turn's stack until the signal resumes it.
+fn park(signal: &Arc<WaitSignal>) {
+    crate::turn_wait::mark_waiting(Some(Arc::clone(signal)));
+    wake_if_ended(signal);
+    PARKED_FOR.with(|parked| *parked.borrow_mut() = Some(Arc::clone(signal)));
+    let locals = super::TurnLocals::take();
+    let parked = crate::fiber::park();
+    locals.restore();
+    crate::turn_wait::mark_waiting(None);
+    debug_assert!(parked, "a turn that may park parks");
+    // The wake that resumed the turn is consumed by its next poll.
+    signal.take_wake();
+}
+
+/// On the single-thread driver, a wait that cannot park runs the other
+/// participants until the wake arrives. The turn's thread state is set
+/// aside meanwhile, as at a park.
+fn drive_until(signal: &WaitSignal) {
+    let locals = super::TurnLocals::take();
+    while !signal.take_wake() {
+        crate::driver::step();
+    }
+    locals.restore();
+}
+
+/// Wake the wait at once when its turn's actor already asks the turn to end
+/// in a way it has not yet observed: the end was latched before the wait was
+/// marked, so it woke nothing.
+fn wake_if_ended(signal: &WaitSignal) {
+    let Some(actor) = crate::turn_wait::turn_actor() else {
+        return;
+    };
+    let mailbox = actor.mailbox.cast::<crate::mailbox::HewMailbox>();
+    let turn = actor
+        .checked_invocation
+        .load(std::sync::atomic::Ordering::Acquire);
+    // SAFETY: the running turn owns the activation, which keeps the mailbox
+    // and its checked invocation live.
+    let unobserved = unsafe {
+        crate::mailbox::mailbox_turn_cancel_pending(mailbox)
+            || (!turn.is_null()
+                && crate::actor_native::turn_stop_requested(actor)
+                && crate::coro_state::hew_coro_state_is_cancelled(turn.cast()) == 0)
+    };
+    if unobserved {
+        signal.wake();
+    }
+}
+
+/// After a wait, observe what an actor's end asked of the turn while it
+/// waited: a stop request or a stall's turn cancellation cancels it, as at
+/// the resume of a suspended turn.
+fn observe_ends() {
+    crate::actor_native::poll_turn_stop();
+    let Some(actor) = crate::turn_wait::turn_actor() else {
+        return;
+    };
+    let mailbox = actor.mailbox.cast::<crate::mailbox::HewMailbox>();
+    // SAFETY: the running turn owns the activation, its checked invocation
+    // and the mailbox's consumer side.
+    unsafe {
+        if crate::mailbox::mailbox_take_turn_cancel(mailbox) {
+            crate::actor_native::cancel_checked_turn(actor);
+            crate::mailbox::mailbox_discard_queued(mailbox);
+        }
+    }
+}
+
+/// The wait inbox of one worker: tickets of its parked turns whose waits
+/// were woken, which it resumes. Its parked turns hold frames on its own
+/// pooled stacks, so they resume nowhere else.
+#[derive(Default)]
+pub(crate) struct WorkerInbox {
+    woken: Mutex<Inbox>,
+    pending: std::sync::atomic::AtomicBool,
+}
+
+#[derive(Default)]
+struct Inbox {
+    tickets: Vec<u64>,
+    /// Notifies the worker; `None` once it has stopped.
+    notify: Option<Arc<dyn Fn() + Send + Sync>>,
+}
+
+impl std::fmt::Debug for WorkerInbox {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("WorkerInbox")
+            .field("pending", &self.has_woken())
+            .finish_non_exhaustive()
+    }
+}
+
+impl WorkerInbox {
+    /// Start delivering to a running worker, which `notify` wakes.
+    pub(crate) fn open(&self, notify: Arc<dyn Fn() + Send + Sync>) {
+        self.woken.lock_or_recover().notify = Some(notify);
+    }
+
+    /// Stop delivering: the worker has stopped, and keeps its parked turns.
+    pub(crate) fn close(&self) {
+        let mut inbox = self.woken.lock_or_recover();
+        inbox.notify = None;
+        inbox.tickets.clear();
+        self.pending
+            .store(false, std::sync::atomic::Ordering::SeqCst);
+    }
+
+    /// Queue a woken turn for the worker and wake it.
+    pub(crate) fn deliver(&self, ticket: u64) {
+        let inbox = &mut *self.woken.lock_or_recover();
+        let Some(notify) = &inbox.notify else {
+            return;
+        };
+        inbox.tickets.push(ticket);
+        self.pending
+            .store(true, std::sync::atomic::Ordering::SeqCst);
+        // Notified under the inbox lock: a worker that stops first closes the
+        // inbox before its scheduler goes.
+        notify();
+    }
+
+    /// Whether woken turns wait to be taken.
+    pub(crate) fn has_woken(&self) -> bool {
+        self.pending.load(std::sync::atomic::Ordering::SeqCst)
+    }
+
+    /// Take the tickets of the woken turns.
+    pub(crate) fn take_woken(&self) -> Vec<u64> {
+        if !self.has_woken() {
+            return Vec::new();
+        }
+        let mut inbox = self.woken.lock_or_recover();
+        self.pending
+            .store(false, std::sync::atomic::Ordering::SeqCst);
+        std::mem::take(&mut inbox.tickets)
+    }
+}
+
+/// Tickets that name parked turns, unique across the process.
+pub(crate) fn next_ticket() -> u64 {
+    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+    NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::WaitSignal;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::Arc;
+
+    #[test]
+    fn a_wake_before_the_park_skips_it() {
+        let signal = WaitSignal::new();
+        signal.wake();
+        assert!(!signal.begin_park());
+        assert!(!signal.take_wake());
+    }
+
+    #[test]
+    fn an_armed_wait_resumes_once_on_its_wake() {
+        let signal = WaitSignal::new();
+        let resumed = Arc::new(AtomicUsize::new(0));
+        assert!(signal.begin_park());
+        let count = Arc::clone(&resumed);
+        assert!(signal.arm(Box::new(move || {
+            count.fetch_add(1, Ordering::SeqCst);
+        })));
+        signal.wake();
+        signal.wake();
+        assert_eq!(resumed.load(Ordering::SeqCst), 1);
+        assert!(signal.take_wake());
+    }
+
+    #[test]
+    fn a_wake_while_parking_leaves_the_turn_ready() {
+        let signal = WaitSignal::new();
+        assert!(signal.begin_park());
+        signal.wake();
+        assert!(!signal.arm(Box::new(|| unreachable!("the turn is ready already"))));
+    }
+
+    #[test]
+    fn a_blocked_wait_returns_on_a_wake_from_another_thread() {
+        let signal = Arc::new(WaitSignal::new());
+        let waker = Arc::clone(&signal);
+        let thread = std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_millis(5));
+            waker.wake();
+        });
+        signal.block();
+        thread.join().unwrap();
+        assert!(!signal.take_wake());
+    }
+}

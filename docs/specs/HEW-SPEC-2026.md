@@ -6213,8 +6213,11 @@ A race also cancels its losing operands (§4.11.2). Ordinary `Err` values do not
 trigger these transitions.
 
 Cancellation is observed at suspending calls, task waits and compiler-inserted
-safepoints at loop headers and non-leaf function entry. A call-free,
-straight-line function performs bounded work and needs no structural poll.
+safepoints at loop headers and non-leaf function entry. A function with no
+loop whose callees are all such functions performs bounded work, so neither
+it nor a call tree made only of such functions has a structural poll; a
+recursive function always keeps its entry poll. A deadline that expires
+inside such a tree is observed at the next safepoint after it returns.
 The scheduler checks cancellation after each budget of 4000 structural polls;
 nested and recursive calls share the same budget. When other work is runnable,
 a spent budget also yields the current continuation. Deferred actions and their

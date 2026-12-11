@@ -1052,6 +1052,10 @@ struct ChildEvent {
     /// settles it, or hands it to the next authority. `0` for a graceful stop,
     /// which is not a fault.
     fault_record: u64,
+    /// The program's own policy leaves the child down: a `temporary` child,
+    /// or a crash hook that answered `GiveUp`. A discarded event settles the
+    /// record as accepted rather than unrecovered.
+    declared: bool,
 }
 
 /// Payload of [`HewSysMsg::ChildSupervisorEscalated`]: a child SUPERVISOR

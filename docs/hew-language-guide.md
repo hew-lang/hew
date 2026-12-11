@@ -2989,6 +2989,33 @@ wait finishes after terminal cleanup. A fault from a stop or crash hook, or
 from releasing actor state, does not pass to the waiting caller either:
 `stopped` returns, and monitors and links see the actor end as a crash.
 
+`stopped` returns how the actor ended, as a `DownReason`: `Stopped` after a
+stop that finished, `Terminated` after `terminate`, a cut or `stop(self)`, and
+`Crashed(kind)` after a crash. A supervisor that gave up on a child reads
+`Crashed(CrashKind.Fault)`. A statement that only waits ignores the value.
+Name the type by importing it from `std.link_monitor`:
+
+```hew
+import std.link_monitor.{DownReason};
+
+actor Worker {
+    receive fn work() -> i64 {
+        return 1;
+    }
+}
+
+fn main() {
+    let worker = spawn Worker;
+    terminate(worker);
+    match stopped(worker) {
+        DownReason.Stopped => println("worker finished"),
+        DownReason.Terminated => println("worker was cut short"),
+        _ => println("worker crashed"),
+    }
+}
+// stdout: worker was cut short
+```
+
 ### Accepting connections and reading in a handler
 
 `listener.accept()` and `conn.recv()` are plain suspending calls. They park the

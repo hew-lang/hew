@@ -136,6 +136,9 @@ struct SupervisorIdentity {
     /// Roles rooted here, minted while the route was open. Retirement
     /// reclaims those no reference names.
     roles: Vec<HewLocalPidId>,
+    /// The incarnation's completion, kept with the identity so `stopped`
+    /// still reads how the tree ended once its control is reclaimed.
+    completion: Arc<crate::actor_native::NativeActorCompletion>,
 }
 
 /// The disjoint declared child rosters share one canonical role-token table.
@@ -858,6 +861,7 @@ impl LocalHandles {
                         book,
                         refs: 0,
                         roles: Vec::new(),
+                        completion: Arc::clone(&control.completion),
                     });
                 }
                 std::collections::hash_map::Entry::Occupied(_) => {
@@ -1421,8 +1425,12 @@ pub(crate) fn current_supervisor_completion(
     let handles = current_handles()?;
     let runtime_id = current_runtime_id()?;
     handles.state.access(|state| {
-        let control = state.controls.get(&token)?;
-        (control.runtime_id() == runtime_id).then(|| Arc::clone(&control.completion))
+        if let Some(control) = state.controls.get(&token) {
+            return (control.runtime_id() == runtime_id).then(|| Arc::clone(&control.completion));
+        }
+        // A reclaimed tree's identity lives while a handle names it.
+        let identity = state.supervisors.get(&token)?;
+        (identity.runtime_id == runtime_id).then(|| Arc::clone(&identity.completion))
     })
 }
 

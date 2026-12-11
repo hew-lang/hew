@@ -6,6 +6,8 @@
 
 [BREAKING.md](BREAKING.md#unreleased) has migration steps for each change.
 
+- `stopped` returns the `DownReason` the actor or tree ended with, instead
+  of unit.
 - A type written with the wrong number of type arguments is refused. It
   compiled when unused, and otherwise failed with a mismatch such as
   ``expected `Vec<i64>`, found `Vec<i64>` `` or an internal compiler error.

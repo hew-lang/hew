@@ -1904,7 +1904,7 @@ impl<'ctx> FunctionEmitter<'_, 'ctx> {
         }
         if let ActorOperation::Stop(target)
         | ActorOperation::Terminate(target)
-        | ActorOperation::AwaitStopped(target)
+        | ActorOperation::AwaitStopped(target, _)
         | ActorOperation::AwaitRestarted(target) = &operation
         {
             let [ArgumentTransfer::Borrow(source)] = transfers else {
@@ -1912,8 +1912,8 @@ impl<'ctx> FunctionEmitter<'_, 'ctx> {
                     "actor lifecycle requires one borrowed handle".into(),
                 ));
             };
-            if matches!(operation, ActorOperation::AwaitStopped(_)) {
-                self.emit_actor_await_stopped(*source, unwind)?;
+            if matches!(operation, ActorOperation::AwaitStopped(..)) {
+                self.emit_actor_await_stopped(*source, result, unwind)?;
             } else if matches!(operation, ActorOperation::AwaitRestarted(_)) {
                 self.emit_actor_await_restarted(*source, unwind)?;
             } else {
@@ -1960,7 +1960,7 @@ impl<'ctx> FunctionEmitter<'_, 'ctx> {
             | ActorOperation::CallTake(_)
             | ActorOperation::Stop(_)
             | ActorOperation::Terminate(_)
-            | ActorOperation::AwaitStopped(_)
+            | ActorOperation::AwaitStopped(..)
             | ActorOperation::AwaitRestarted(_) => {
                 unreachable!("special boundary returned above")
             }
@@ -2002,7 +2002,7 @@ impl<'ctx> FunctionEmitter<'_, 'ctx> {
             | ActorOperation::CallTake(_)
             | ActorOperation::Stop(_)
             | ActorOperation::Terminate(_)
-            | ActorOperation::AwaitStopped(_)
+            | ActorOperation::AwaitStopped(..)
             | ActorOperation::AwaitRestarted(_) => {
                 unreachable!("special boundary returned above")
             }
@@ -2730,7 +2730,7 @@ impl<'ctx> FunctionEmitter<'_, 'ctx> {
         self.builder
             .build_call(abort, &[token.into(), construction.into()], "")
             .llvm_ctx("return construction to terminal cleanup")?;
-        self.emit_actor_wait(result, None, true)?;
+        self.emit_actor_wait(result, None, None, true)?;
         let identity = self.load(result, "spawn.rollback.identity")?;
         self.value_emitter().destroy_loaded_value(
             identity,

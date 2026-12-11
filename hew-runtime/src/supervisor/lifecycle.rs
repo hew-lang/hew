@@ -925,6 +925,13 @@ pub extern "C" fn hew_supervisor_terminate_native(
     {
         control.request_terminate();
     }
+    // A forced end reads as `Terminated` to `stopped`; the roles below are
+    // still ruled by the stop that carries it out.
+    if let Some(completion) = crate::lifetime::local_handles::current_supervisor_completion(token)
+        .filter(|completion| !completion.is_finished())
+    {
+        completion.begin(crate::actor_native::EndCause::Terminate);
+    }
     let _ = stop_local_supervisor(token);
 }
 

@@ -16,10 +16,10 @@ struct hew_cabi_manifest_row {
   enum hew_cabi_manifest_ownership ownership;
 };
 
-#define HEW_CABI_MANIFEST_FUNCTION_COUNT 1833u
+#define HEW_CABI_MANIFEST_FUNCTION_COUNT 1834u
 #define HEW_CABI_MANIFEST_STATIC_COUNT 25u
 
-static const struct hew_cabi_manifest_row hew_cabi_manifest_functions[1833] = {
+static const struct hew_cabi_manifest_row hew_cabi_manifest_functions[1834] = {
     {"hew_actor_abort_construction",
      "{\"native\": \"fn hew_actor_abort_construction( HewLocalPidId, *mut "
      "HewCoroState, )\", \"wasm32-wasip1\": \"fn hew_actor_abort_construction( "
@@ -822,6 +822,12 @@ static const struct hew_cabi_manifest_row hew_cabi_manifest_functions[1833] = {
      "*const HewCoroState, )\", \"wasm32-wasip1\": \"fn "
      "hew_actor_wait_edge_prepare( *mut HewActorWaitEdge, *const HewCoroState, "
      ")\"}",
+     "native,wasm32-wasip1", "non-declarable", "not-applicable",
+     "no-in-signature-extent", HEW_CABI_OWNERSHIP_UNMEASURED},
+    {"hew_actor_wait_end",
+     "{\"native\": \"fn hew_actor_wait_end( *const HewNativeActorWait, *mut "
+     "u32, ) -> i32\", \"wasm32-wasip1\": \"fn hew_actor_wait_end( *const "
+     "HewNativeActorWait, *mut u32, ) -> i32\"}",
      "native,wasm32-wasip1", "non-declarable", "not-applicable",
      "no-in-signature-extent", HEW_CABI_OWNERSHIP_UNMEASURED},
     {"hew_actor_wait_free",

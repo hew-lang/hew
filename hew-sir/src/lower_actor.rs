@@ -1146,7 +1146,22 @@ impl Builder<'_, '_> {
                         crate::ActorOperation::Terminate(target)
                     }
                     hew_types::actor_delivery::ActorDeliveryCall::AwaitStopped => {
-                        crate::ActorOperation::AwaitStopped(target)
+                        // The end `stopped` returns is built by the boundary
+                        // itself, even where the source never names its type.
+                        // A module lowered without `std.link_monitor` has no
+                        // `DownReason` to build; its waits return nothing.
+                        let end = self.ty(&expression.ty);
+                        let returns_end = end != ResolvedTy::Unit
+                            && super::is_supported_call_value(
+                                self.service.module,
+                                &self.service.checked_facts,
+                                &end,
+                            );
+                        if returns_end {
+                            self.service.require_type_facts(&end)?;
+                            self.service.require_variant_shape(&end)?;
+                        }
+                        crate::ActorOperation::AwaitStopped(target, returns_end)
                     }
                     hew_types::actor_delivery::ActorDeliveryCall::AwaitRestarted => {
                         crate::ActorOperation::AwaitRestarted(target)
@@ -2336,9 +2351,12 @@ impl Builder<'_, '_> {
             ActorDeliveryCall::Submit { .. } => self
                 .lower_actor_boundary(expression)?
                 .ok_or_else(|| SirLoweringError::from("submission has no result")),
+            ActorDeliveryCall::AwaitStopped => match self.lower_actor_boundary(expression)? {
+                Some(end) => Ok(end),
+                None => self.emit(expression, SemOpKind::ConstUnit),
+            },
             ActorDeliveryCall::Stop
             | ActorDeliveryCall::Terminate
-            | ActorDeliveryCall::AwaitStopped
             | ActorDeliveryCall::AwaitRestarted => {
                 self.lower_actor_boundary(expression)?;
                 self.emit(expression, SemOpKind::ConstUnit)

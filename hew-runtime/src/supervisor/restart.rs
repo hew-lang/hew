@@ -607,7 +607,9 @@ pub(crate) unsafe fn restart_child_supervisor_with_budget(
             .and_then(Option::as_ref)
             .is_some_and(|spec| spec.restart_policy == RESTART_TEMPORARY)
         {
-            return FaultRuling::Unrecovered;
+            // A temporary subtree is declared never to come back: its failure
+            // is ruled as the program asked.
+            return FaultRuling::Accepted;
         }
         let restartable = s
             .child_supervisor_specs

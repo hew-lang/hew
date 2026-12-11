@@ -169,9 +169,28 @@ checker requires the same handler name, parameter types and reply contract.
 Dropping the request releases its payload. Rejection is the only outcome
 that returns an unaccepted request for direct resubmission; `ActorError.Restarting`
 also guarantees the handler did not run, so a caller may await `restarted(role)`
-and repeat the call. Other variants do not return the request or establish
-whether its handler ran; repeating a call may duplicate work. One view type per
-kind — `policy` completes, `mailbox` submits — and both are immutable.
+and repeat the call. Other variants do not return the request.
+
+**Whether the handler ran.** `error.outcome()` names it for every variant, as
+a `CallOutcome`. `NotRun` is `Rejected`, `Refused`, `Restarting` and
+`NodeNotRunning`: repeating the call cannot duplicate its effect. `Ran` is
+`Failed` and `Trapped`: the handler's effects up to its error or fault
+happened. `Unknown` is every other variant: `TimedOut`, `Partition`,
+`ConnectionDropped`, `Dead`, `RoutingFailed`, `EncodeFailed` and
+`MessageTooLarge` can each follow a request that was delivered, so repeating
+the call may duplicate work.
+
+```hew
+fn may_retry<E, Req>(error: ActorError<E, Req>) -> bool {
+    match error.outcome() {
+        CallOutcome.NotRun => true,
+        CallOutcome.Ran | CallOutcome.Unknown => false,
+    }
+}
+```
+
+One view type per kind — `policy` completes, `mailbox` submits — and both are
+immutable.
 
 **Rejected requests.** A rejected completion or
 submission returns `ActorError.Rejected(SendFailure<Req>)`, which retains the unaccepted request
@@ -317,9 +336,9 @@ already won completion remains selected; an unclaimed late reply is released
 with its typed ownership. Required ownership cleanup does not inherit the
 deadline being discharged; an explicit deadline established by cleanup itself
 still applies. Later unrelated calls receive their own budgets.
-A timeout or partition does not establish whether a remote effect happened;
-applications use idempotency, reconciliation or an explicit job protocol when
-that distinction matters. See HEW-DIST-SPEC §8 for relative wire budgets.
+A timeout or partition does not establish whether a remote effect happened,
+and `outcome()` reports `Unknown` for both; applications use idempotency,
+reconciliation or an explicit job protocol when that distinction matters. See HEW-DIST-SPEC §8 for relative wire budgets.
 
 ```hew
 actor Counter {

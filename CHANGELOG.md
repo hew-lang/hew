@@ -50,6 +50,8 @@
 
 ### Added
 
+- `ActorError.outcome()` says whether a failed call's handler ran, as a
+  `CallOutcome`: `NotRun` (safe to repeat), `Ran`, or `Unknown`.
 - Every compiler error code has a reference page: `hew explain E_NO_MAIN` shows
   it in the terminal, and docs.hew.sh/err/E_NO_MAIN (or hew.sh/err/E_NO_MAIN)
   online. Each page explains the cause and shows a failing example and a fix,

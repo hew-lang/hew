@@ -1,0 +1,115 @@
+import std.os;
+import std.fs;
+import std.net;
+import std.net.cluster;
+
+extern "C" {
+    fn hew_dist_bound_port() -> i64;
+}
+
+#[wire]
+type Value {
+    value: i64 @1;
+}
+
+#[wire]
+type Entry {
+    amount: Value @1;
+}
+
+#[wire]
+type Amount {
+    value: i64 @1;
+}
+
+#[wire]
+type Deposit {
+    amount: Amount @1;
+}
+
+#[wire]
+type Balance {
+    total: i64 @1;
+}
+
+#[wire]
+type Receipt {
+    balance: Balance @1;
+}
+
+actor Ledger {
+    var total: i64 = 37;
+    #[wire]
+    receive fn post(request: Entry) -> Entry {
+        total += request.amount.value;
+        Entry { amount: Value { value: total } }
+    }
+    #[wire]
+    receive fn read() -> i64 {
+        total
+    }
+}
+
+actor RequestProbe {
+    var calls: i64 = 0;
+    #[wire]
+    receive fn post(request: Deposit) -> i64 {
+        calls += 1;
+        request.amount.value
+    }
+    #[wire]
+    receive fn count() -> i64 {
+        calls
+    }
+}
+
+actor ReplyProbe {
+    var calls: i64 = 0;
+    #[wire]
+    receive fn read() -> Receipt {
+        calls += 1;
+        Receipt { balance: Balance { total: 42 } }
+    }
+    #[wire]
+    receive fn count() -> i64 {
+        calls
+    }
+}
+
+fn main() {
+    let kx = os.env("HEW_DIST_KX_DIR").expect("credentials");
+    let scenario = os.env("HEW_DIST_SCENARIO").expect("scenario");
+    Node.start(NodeConfig { bind: "127.0.0.1:0", transport: NodeTransport.Tcp, key: f"{kx}/server.key", cluster: f"{kx}/server.enrollment", seeds: [] }).expect("server start");
+    let ledger = spawn Ledger;
+    Node.register("server", ledger).expect("register server");
+    fs.write(f"{kx}/server.ready", f"{unsafe { hew_dist_bound_port() }}").expect("publish port");
+    println("READY server");
+    let client = cluster.wait_registered("client").expect("discover client");
+    let peer: net.PeerSession = Node.peer(client.node_id()).expect("client session");
+    let requests = spawn RequestProbe;
+    let replies = spawn ReplyProbe;
+    if scenario == "request" {
+        let probe = peer.export(requests).expect("offer request probe");
+        wait_done(kx);
+        probe.close();
+    } else if scenario == "reply" {
+        let probe = peer.export(replies).expect("offer reply probe");
+        wait_done(kx);
+        probe.close();
+    } else {
+        let export = peer.export(ledger).expect("offer ledger");
+        wait_done(kx);
+        assert(ledger.read().expect("server balance") == 42);
+        export.close();
+    }
+    assert(requests.count().expect("request dispatches") == 0);
+    assert(replies.count().expect("reply dispatches") == 0);
+    Node.shutdown();
+    println("PASS server probe-dispatches=0");
+}
+
+fn wait_done(kx: string) {
+    while !fs.exists(f"{kx}/done") {
+        sleep(10ms);
+    }
+}

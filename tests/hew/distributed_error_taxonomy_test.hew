@@ -30,6 +30,7 @@ fn lookup_error_id(err: LookupError) -> i64 {
         LookupError.Cancelled => 5,
         LookupError.LocalShutdown => 6,
         LookupError.VersionMismatch => 7,
+        LookupError.TypeMismatch => 8,
     }
 }
 
@@ -88,6 +89,7 @@ fn test_lookup_error_taxonomy_variants() {
     assert(lookup_error_id(LookupError.Cancelled) == 5);
     assert(lookup_error_id(LookupError.LocalShutdown) == 6);
     assert(lookup_error_id(LookupError.VersionMismatch) == 7);
+    assert(lookup_error_id(LookupError.TypeMismatch) == 8);
 }
 
 #[test]

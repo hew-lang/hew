@@ -34,6 +34,17 @@ Old spellings and layouts quoted below are history, not current guidance.
 
 ### Source changes
 
+- **`Node.register` returns `Result<(), RegisterError>`.** It returned an
+  `i32` status, `0` for success. Write `Node.register(name, actor).is_ok()`
+  where the code compared with `0`, `.is_err()` where it compared with
+  anything else, and `.expect("register")` or `let _ =` for a bare
+  `Node.register(...);` statement, which is now refused as a discarded
+  `Result`. Registration also no longer needs a started node: a name
+  registered before `Node.start` succeeds and is published when the node
+  starts, where it used to return `-1`.
+- **`LookupError` gains `TypeMismatch`.** `whereis<A>(name)` returns it for a
+  name registered as another actor type. A `match` over `LookupError` that
+  names every variant needs an arm for it.
 - **`stopped` returns a `DownReason`.** `stopped(actor)`, `stopped(sup)` and
   `stopped(role)` now return how the value ended (`Stopped`, `Terminated` or
   `Crashed(kind)`) instead of unit. A `stopped(x);` statement is unchanged. Code

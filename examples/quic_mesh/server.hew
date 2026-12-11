@@ -50,7 +50,7 @@ fn main() {
         return;
     }
     let counter = spawn Counter { count: 0 };
-    Node.register("counter", counter);
+    Node.register("counter", counter).expect("register");
     let peer = select {
         peer from authenticated_peer() => peer,
         _ from os.wait_for_shutdown() => {

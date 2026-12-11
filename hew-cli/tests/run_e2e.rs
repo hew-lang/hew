@@ -496,7 +496,7 @@ fn main() {
     }
     let me = Node.identity_key();
     let counter = spawn Counter { count: 0 };
-    Node.register("counter", counter);
+    Node.register("counter", counter).expect("register");
     let _ = counter.increment(5);
     Node.shutdown();
     println(f"peer-auth ok id={me}");

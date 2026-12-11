@@ -42,7 +42,7 @@ fn fault_rulings_preserve_pending_and_terminal_ownership() {
     for _ in 0..4 {
         let which: u8 = kani::any();
         let action: u8 = kani::any();
-        kani::assume(which < 3 && action < 4);
+        kani::assume(which < 3 && action < 5);
         let record = if which < 2 {
             records[which as usize]
         } else {
@@ -52,10 +52,11 @@ fn fault_rulings_preserve_pending_and_terminal_ownership() {
             0 => FaultRuling::Handled,
             1 => FaultRuling::Escalated,
             2 => FaultRuling::ArmedForRestart,
+            3 => FaultRuling::Accepted,
             _ => FaultRuling::Unrecovered,
         };
-        terminal |= action == 3 && which < 2;
-        let settles = action == 0 || action == 3;
+        terminal |= action == 4 && which < 2;
+        let settles = matches!(action, 0 | 3 | 4);
         let expected = which < 2 && pending[which as usize] && settles;
         assert_eq!(
             authority.settle(record, ruling),

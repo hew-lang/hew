@@ -16,10 +16,10 @@ struct hew_cabi_manifest_row {
   enum hew_cabi_manifest_ownership ownership;
 };
 
-#define HEW_CABI_MANIFEST_FUNCTION_COUNT 1836u
+#define HEW_CABI_MANIFEST_FUNCTION_COUNT 1838u
 #define HEW_CABI_MANIFEST_STATIC_COUNT 25u
 
-static const struct hew_cabi_manifest_row hew_cabi_manifest_functions[1836] = {
+static const struct hew_cabi_manifest_row hew_cabi_manifest_functions[1838] = {
     {"hew_actor_abort_construction",
      "{\"native\": \"fn hew_actor_abort_construction( HewLocalPidId, *mut "
      "HewCoroState, )\", \"wasm32-wasip1\": \"fn hew_actor_abort_construction( "
@@ -5823,11 +5823,6 @@ static const struct hew_cabi_manifest_row hew_cabi_manifest_functions[1836] = {
      "c_int\"}",
      "native", "stable", "nul-terminated", "no-in-signature-extent",
      HEW_CABI_OWNERSHIP_UNMEASURED},
-    {"hew_node_api_register_handle_string",
-     "{\"native\": \"fn hew_node_api_register_handle_string( *const HewString, "
-     "HewLocalPidId, ) -> c_int\"}",
-     "native", "stable", "not-applicable", "no-in-signature-extent",
-     HEW_CABI_OWNERSHIP_UNMEASURED},
     {"hew_node_api_set_transport",
      "{\"native\": \"fn hew_node_api_set_transport( *const c_char) -> c_int\"}",
      "native", "stable", "nul-terminated", "no-in-signature-extent",
@@ -5875,6 +5870,20 @@ static const struct hew_cabi_manifest_row hew_cabi_manifest_functions[1836] = {
      "{\"native\": \"fn hew_node_lookup_location( *mut HewNode, *const c_char, "
      "*mut HewLocation, ) -> c_int\"}",
      "native", "non-declarable", "nul-terminated", "no-in-signature-extent",
+     HEW_CABI_OWNERSHIP_UNMEASURED},
+    {"hew_node_name_register",
+     "{\"native\": \"fn hew_node_name_register( *const HewString, "
+     "HewLocalPidId, u64, ) -> c_int\"}",
+     "native", "stable", "not-applicable", "no-in-signature-extent",
+     HEW_CABI_OWNERSHIP_UNMEASURED},
+    {"hew_node_name_unregister",
+     "{\"native\": \"fn hew_node_name_unregister( *const HewString)\"}",
+     "native", "stable", "not-applicable", "no-in-signature-extent",
+     HEW_CABI_OWNERSHIP_UNMEASURED},
+    {"hew_node_name_whereis",
+     "{\"native\": \"fn hew_node_name_whereis( *const HewString, u64, *mut "
+     "HewLocalPidId, ) -> c_int\"}",
+     "native", "stable", "not-applicable", "no-in-signature-extent",
      HEW_CABI_OWNERSHIP_UNMEASURED},
     {"hew_node_new",
      "{\"native\": \"fn hew_node_new( u16, *const c_char) -> *mut HewNode\"}",

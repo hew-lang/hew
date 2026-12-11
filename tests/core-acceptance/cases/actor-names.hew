@@ -1,0 +1,96 @@
+// A name binds an actor handle with its type. `whereis<A>` answers only for
+// the type the name was registered as, a name stops answering once its actor
+// ends, and names work with or without a node: a running node publishes them,
+// including those registered before it started.
+
+import std.os;
+
+actor Echo {
+    receive fn hi() -> i64 { 1 }
+}
+
+actor Other {
+    receive fn hi() -> i64 { 2 }
+}
+
+actor Cell<T> {
+    let value: T;
+    receive fn get() -> T { value }
+}
+
+supervisor Tree {
+    strategy: one_for_one;
+    child echo: Echo;
+}
+
+fn show_register(label: string, result: Result<(), RegisterError>) {
+    match result {
+        .Ok(_) => println(f"{label} registered"),
+        .Err(error) => println(f"{label} {error}"),
+    }
+}
+
+fn ask(label: string, found: Result<Echo, LookupError>) {
+    match found {
+        .Ok(echo) => println(f"{label} answers {echo.hi().expect("hi")}"),
+        .Err(error) => println(f"{label} {error}"),
+    }
+}
+
+fn published(name: string) -> string {
+    match Node.lookup(name) {
+        .Ok(_) => "published",
+        .Err(_) => "unpublished",
+    }
+}
+
+fn configured() -> NodeConfig {
+    var config = NodeConfig.at("127.0.0.1:0");
+    config.key = f"{os.temp_dir()}/hew-actor-names-{os.pid()}.key";
+    config
+}
+
+fn main() {
+    let echo = spawn Echo;
+    show_register("echo", Node.register("echo", echo));
+    ask("echo", whereis<Echo>("echo"));
+    match whereis<Other>("echo") {
+        .Ok(_) => println("echo answered as Other"),
+        .Err(error) => println(f"echo as Other {error}"),
+    }
+    ask("nobody", whereis<Echo>("nobody"));
+    show_register("empty", Node.register("", echo));
+
+    let cell = spawn Cell<i64> { value: 7 };
+    show_register("cell", Node.register("cell", cell));
+    match whereis<Cell<string>>("cell") {
+        .Ok(_) => println("cell answered as Cell<string>"),
+        .Err(error) => println(f"cell as Cell<string> {error}"),
+    }
+    match whereis<Cell<i64>>("cell") {
+        .Ok(found) => println(f"cell holds {found.get().expect("get")}"),
+        .Err(error) => println(f"cell {error}"),
+    }
+
+    let tree = spawn Tree;
+    show_register("role", Node.register("role", tree.echo));
+    ask("role", whereis<Echo>("role"));
+
+    let ending = spawn Echo;
+    show_register("ending", Node.register("ending", ending));
+    stop(ending);
+    stopped(ending);
+    ask("ending", whereis<Echo>("ending"));
+    show_register("ended", Node.register("ended", ending));
+
+    Node.start(configured()).expect("start");
+    println(f"echo {published("echo")}");
+    let late = spawn Echo;
+    show_register("late", Node.register("late", late));
+    println(f"late {published("late")}");
+    Node.unregister("late");
+    println(f"late {published("late")}");
+    ask("late", whereis<Echo>("late"));
+    Node.shutdown();
+    ask("echo after shutdown", whereis<Echo>("echo"));
+}

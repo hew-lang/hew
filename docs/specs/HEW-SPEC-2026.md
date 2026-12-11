@@ -9752,17 +9752,22 @@ in the type system:
   `Node.shutdown()` stays `()`.
 
 **The registry knows the actor's type (normative).**
-`Node.register(name, actor: A) -> Result<(), RegisterError>` records
-`A`'s declaration identity beside the location, and `Node.lookup<A>(name)`
-compares the two, answering `Err(LookupError.TypeMismatch)` when they
-disagree. Without that record a lookup's type argument is the reader's wish and
-the handle it produces is an unchecked cast.
+`Node.register(name, actor: A) -> Result<(), RegisterError>` records `A`'s
+type identity beside the handle. `whereis<A>(name) -> Result<A, LookupError>`
+compares the two and answers `Err(LookupError.TypeMismatch)` when they
+disagree, so a name never produces a handle of a type it was not registered
+as. Instantiations of one generic actor are different types. `A` must be an
+actor type.
 
 `Node.register` is the one registration verb: it registers locally whether or
-not a node has started, and publishes cluster-wide once one has.
-`Node.unregister(name)` withdraws the name. `whereis<A>(name) ->
-Result<A, LookupError>` is the local view of the same registry, and
-carries the same identity comparison.
+not a node has started, and publishes the actor's `Location` cluster-wide once
+one has; names registered earlier are published when the node starts. It
+answers `RegisterError.InvalidName` for an empty name or one holding a NUL,
+and `RegisterError.Dead` for an actor that has ended. Registering a name again
+repoints it. `Node.unregister(name)` withdraws the name locally and
+cluster-wide. `whereis` reads the local names only, and a name whose actor has
+ended answers `NotFound`. `Node.lookup(name) -> Result<Location, LookupError>`
+returns discovery metadata, never a callable handle.
 
 **Distributed operations:**
 
@@ -9779,19 +9784,10 @@ carries the same identity comparison.
   semantics, partition handling, and SWIM membership as the distributed
   proving gate.
 
-Authentication tokens and supervisor-capability enforcement are not yet
-runtime-enforced; see `HEW-DIST-SPEC.md` §rc1-notes for the current
-status. The transport's own evidence must be distinguished from source-language
-execution evidence.
-
-**Current implementation limitation.** Node configuration and registry APIs
-have not completed the single-configuration, typed-error and identity-checking
-contracts above. Older runtime entry points and transport harnesses are not
-canonical source examples for those contracts. Node startup, registration and
-lookup must reach their intended types together; this specification does not
-promise that the final native path already realizes every distributed operation.
-Authentication and capability enforcement remain subject to the limitations
-in HEW-DIST-SPEC.md.
+Peers authenticate with their stable node keys and are admitted under the
+cluster authority; actor calls across nodes need an authenticated service
+grant (HEW-DIST-SPEC.md §3 and §7.1). The transport's own evidence must be
+distinguished from source-language execution evidence.
 
 ---
 

@@ -46,6 +46,7 @@ pub const MONOMORPHIC_CALLABLE_IDENTITIES: &[&str] = &[
     "Node::lookup",
     "Node::shutdown",
     "Node::start",
+    "Node::unregister",
     ASSERT,
     "bytes::new",
     "exit",

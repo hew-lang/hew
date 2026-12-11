@@ -19,9 +19,9 @@ supervisor ServiceRack {
 fn check_named_role() {
     let rack = spawn ServiceRack;
     let role = rack.service;
-    assert(Node.register("role", role) == 0);
+    assert(Node.register("role", role).is_ok());
     let occupant = role.instance().expect("direct occupant");
-    assert(Node.register("occupant", occupant) == 0);
+    assert(Node.register("occupant", occupant).is_ok());
     let direct = Node.lookup("occupant").expect("direct location");
     let original = Node.lookup("role").expect("stable role location");
     assert(original != direct);
@@ -35,7 +35,7 @@ fn check_named_role() {
         _ => panic("worker completion retained direct discovery"),
     }
     assert(Node.lookup("role").expect("role survives worker completion") == original);
-    assert(Node.register("role-again", role) == 0);
+    assert(Node.register("role-again", role).is_ok());
     assert(Node.lookup("role-again").expect("same role") == original);
     stop(rack);
     stopped(rack);
@@ -56,7 +56,7 @@ fn configured() -> NodeConfig {
 }
 
 fn publish(service: Service) {
-    assert(Node.register("later", service) == 0);
+    assert(Node.register("later", service).is_ok());
 }
 
 fn main() {
@@ -77,7 +77,7 @@ fn main() {
     assert(initial.registrations.is_empty());
     scope {
         let service = spawn Service;
-        assert(Node.register("first", service) == 0);
+        assert(Node.register("first", service).is_ok());
         observation.changes.recv().expect("registration readiness");
         let current = observation.snapshot().expect("snapshot after recv");
         assert(current.registrations.len() == 1);
@@ -96,8 +96,8 @@ fn main() {
         assert(observation.snapshot().expect("retained handle withdrawal").registrations.is_empty());
         let predecessor = spawn Service;
         let replacement = spawn Service;
-        assert(Node.register("repointed", predecessor) == 0);
-        assert(Node.register("repointed", replacement) == 0);
+        assert(Node.register("repointed", predecessor).is_ok());
+        assert(Node.register("repointed", replacement).is_ok());
         let repointed = Node.lookup("repointed").expect("replacement location");
         stop(predecessor);
         stopped(predecessor);

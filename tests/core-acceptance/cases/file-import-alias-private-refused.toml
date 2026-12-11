@@ -8,6 +8,6 @@ kind = "check"
 
 [[case.expected.diagnostics]]
 severity = "error"
-code = "VisibilityViolationPrivate"
+code = "E_VISIBILITY_PRIVATE"
 line = 4
 column = 13

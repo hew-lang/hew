@@ -54,7 +54,7 @@ fn json_help_preserves_the_type_checkers_guidance() {
     let diagnostics = parse_json_array(&json);
     let undefined = diagnostics
         .iter()
-        .find(|diagnostic| diagnostic["code"] == "UndefinedVariable")
+        .find(|diagnostic| diagnostic["code"] == "E_UNDEFINED_VARIABLE")
         .expect("undefined variable diagnostic");
     let help = undefined["help"].as_array().expect("structured help");
     assert!(!help.is_empty(), "the typo should offer guidance");
@@ -120,7 +120,7 @@ fn check_and_compile_type_errors_emit_structured_json_and_exit_1() {
         let diagnostics = parse_json_array(&output);
         let mismatch = diagnostics
             .iter()
-            .find(|d| d["code"] == "Mismatch")
+            .find(|d| d["code"] == "E_TYPE_MISMATCH")
             .expect("expected a Mismatch diagnostic");
 
         assert_eq!(mismatch["severity"], "error");
@@ -212,7 +212,7 @@ fn check_accepts_space_separated_format_value() {
     assert_eq!(output.status.code(), Some(1));
     let diagnostics = parse_json_array(&output);
     assert!(
-        diagnostics.iter().any(|d| d["code"] == "Mismatch"),
+        diagnostics.iter().any(|d| d["code"] == "E_TYPE_MISMATCH"),
         "space-separated `--format json` must produce the same JSON",
     );
 }

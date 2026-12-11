@@ -1317,10 +1317,7 @@ impl Checker {
             // method set to check the impl against. Accepting it would register
             // the impl's methods under a contract that does not exist.
             self.report_error(
-                TypeErrorKind::UnknownTraitInImpl {
-                    trait_name: trait_name.clone(),
-                    type_name: type_name.to_string(),
-                },
+                TypeErrorKind::UndefinedType,
                 impl_span,
                 format!("cannot find trait `{trait_name}` in this scope"),
             );

@@ -48,7 +48,7 @@ impl Checker {
                     }
                     if self.env.lookup_ref(group.name).is_some() {
                         self.report_error(
-                            TypeErrorKind::Shadowing,
+                            TypeErrorKind::DuplicateDefinition,
                             &group.span,
                             format!("regex capture `{name}` conflicts with an existing binding"),
                         );

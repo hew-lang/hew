@@ -519,31 +519,38 @@ pub(crate) fn propagate_exit_to_links(actor_id: u64, crash: Option<i32>) {
     }
 }
 
-/// `PartitionPolicy::CrashLinked` discriminant (mirrors
-/// `std/link_monitor.hew::PartitionPolicy` / `execution_context::PartitionPolicy`,
-/// where `CrashLinked == 3`). A cross-node link with this policy crashes the
-/// LOCAL linked actor when its remote peer dies; any other policy is non-fatal.
+/// Wire tag of a cross-node link whose partition crashes the linked actor, the
+/// default `link(a)`. It keeps the value older nodes sent for the same
+/// behaviour, so a mixed mesh agrees on it.
 #[cfg(not(target_arch = "wasm32"))]
-pub(crate) const POLICY_TAG_CRASH_LINKED: u8 = 3;
+pub(crate) const LINK_PARTITION_CRASH: u8 = 3;
+
+/// Wire tag of a cross-node link that a partition only removes,
+/// `link(a, on_partition: LinkPartition.Unlink)`. Any tag other than
+/// [`LINK_PARTITION_CRASH`] reads as this, which is what older nodes meant by
+/// every other policy.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) const LINK_PARTITION_UNLINK: u8 = 0;
 
 /// Fire a cross-node link-down into a LOCAL linked actor.
 ///
 /// This is the cross-node mirror of [`send_exit_signal`]: when a remote linked
-/// peer reaches a terminal state, a `CrashLinked` link must synthesize a
-/// `HewSysMsg::Exit` into the LOCAL linked actor's MAILBOX and crash it — the OTP
-/// fail-together semantic. Local and cross-node link state stores actor
-/// identities only, so delivery resolves and pins the live allocation by id.
+/// peer crashes, the link synthesizes a `HewSysMsg::Exit` into the LOCAL linked
+/// actor's MAILBOX and crashes it, exactly as a local link does. Local and
+/// cross-node link state stores actor identities only, so delivery resolves
+/// and pins the live allocation by id.
 ///
 /// `target` preserves the complete authenticated remote identity. The crash
 /// class comes from the decoded notice. `reason` is the actor fault code when
 /// available, and `end_reason` carries the terminal or partition classification.
 ///
-/// Non-`CrashLinked` policies are non-fatal: the link is recorded but the
-/// remote's death does not crash the local actor (it survives). This is the
-/// policy discriminator that the negative two-process fixture pins.
+/// A link reports only a crash (spec 5.7.1): a peer that stopped or was
+/// terminated, and this node's own shutdown, send nothing. A partition ruled
+/// certain (`MonitorLost`) crashes the linked actor with `PartitionDetected`
+/// unless the link was made with `LinkPartition.Unlink`, which only removes it.
 ///
-/// Returns true if a fatal EXIT was synthesized (`CrashLinked` + a live local
-/// actor); false if the policy was non-fatal or the local actor is already gone.
+/// Returns true if a fatal EXIT was synthesized; false if the end was not
+/// fatal to this link or the local actor is already gone.
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn deliver_cross_node_link_exit(
     local_actor_id: u64,
@@ -553,9 +560,12 @@ pub(crate) fn deliver_cross_node_link_exit(
     policy_tag: u8,
     crash_kind: i32,
 ) -> bool {
-    if policy_tag != POLICY_TAG_CRASH_LINKED {
-        // Non-CrashLinked link: the remote's death is non-fatal to the local
-        // actor (it survives). Recorded for completeness; no EXIT synthesized.
+    let fatal = match crate::monitor::DownReason::try_from(end_reason) {
+        Ok(crate::monitor::DownReason::Crashed) => true,
+        Ok(crate::monitor::DownReason::MonitorLost) => policy_tag == LINK_PARTITION_CRASH,
+        _ => false,
+    };
+    if !fatal {
         return false;
     }
     // Resolve the live local actor by id; if it is already terminal/freed, there

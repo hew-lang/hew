@@ -7,6 +7,6 @@ timeout_seconds = 30
 kind = "reject"
 
 [[case.expected.diagnostics]]
-code = "EmptyGenerator"
+code = "E_EMPTY_GENERATOR"
 line = 5
 column = 14

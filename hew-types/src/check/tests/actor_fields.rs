@@ -2037,7 +2037,7 @@ fn main() {
         shadowed
             .errors
             .iter()
-            .any(|e| e.kind == TypeErrorKind::Shadowing
+            .any(|e| e.kind == TypeErrorKind::ForbiddenShadowing
                 && e.message
                     .contains("variable `count` shadows a binding in an outer scope")),
         "an init parameter named like a field must be refused: {:#?}",
@@ -2097,7 +2097,7 @@ fn main() {
         output
             .errors
             .iter()
-            .any(|e| e.kind == TypeErrorKind::Shadowing
+            .any(|e| e.kind == TypeErrorKind::ForbiddenShadowing
                 && e.message
                     .contains("variable `items` shadows a binding in an outer scope")),
         "an init parameter named like a spawn-supplied field must be refused: {:#?}",

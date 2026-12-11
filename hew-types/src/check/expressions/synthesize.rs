@@ -912,7 +912,7 @@ impl Checker {
                             operation: "raw pointer dereference".to_string(),
                         },
                         span,
-                        "raw pointer dereference is not lowered to HIR/MIR/codegen".to_string(),
+                        "raw pointer dereference is not supported yet; read the memory through an `extern` function instead".to_string(),
                     );
                 } else {
                     self.report_error(

@@ -1,12 +1,12 @@
 [[case]]
 id = "borrow_type_outside_extern"
-intent = "The fixture is refused, and the refusal names Other."
+intent = "The fixture is refused, and the refusal names E_BORROW_OUTSIDE_EXTERN."
 source = "../vertical-slice/reject/borrow_type_outside_extern.hew"
 suites = ["acceptance"]
 timeout_seconds = 30
 kind = "reject"
 
 [[case.expected.diagnostics]]
-code = "Other"
+code = "E_BORROW_OUTSIDE_EXTERN"
 line = 1
 column = 20

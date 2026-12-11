@@ -1188,10 +1188,11 @@ fn remote_monitor_setup_after_drop_delivers_lost_down() {
     );
 }
 
-/// A target that exits after the request reaches its owner but before target-side
-/// registration completes must resolve setup terminally. The monitor receives
-/// one immediate DOWN and the linked actor's local monitor receives one DOWN
-/// from the link cascade; neither setup may hang or duplicate delivery.
+/// A target that ends after the request reaches its owner but before target-side
+/// registration completes must resolve setup terminally. The monitor's target
+/// stops and the monitor receives one immediate DOWN; the link's target crashes
+/// and the linked actor's local monitor receives one DOWN from the link
+/// cascade. Neither setup may hang or duplicate delivery.
 #[test]
 fn remote_monitor_and_link_target_exit_during_setup_deliver_once() {
     let stdout = run_setup_exit_race_scenario(StderrExpectation::ExactOneCrashIn("Linker"));
@@ -1749,28 +1750,22 @@ fn monitor_watcher_node_death_prunes_target_table() {
     );
 }
 
-/// Cross-node link headline: a `CrashLinked` cross-node link crashes the LOCAL linked
-/// actor when the remote actor cleanly exits. The client spawns a linker that
-/// links the imported actor with `PartitionPolicy.CrashLinked`, then tells it to
-/// stop. The cross-node link-down lands in the linker's MAILBOX as a
-/// `HewSysMsg::Exit` and crashes it (terminal Crashed == 5) — NOT a monitor recv
-/// slot. The fixture polls the linker's terminal state (probe ledger) and
-/// asserts it reached Crashed.
+/// A link reports only a crash, across nodes as within one: the remote actor
+/// stops cleanly and the local linker keeps running.
 #[test]
-fn link_remote_crash_cascade_on_clean_exit() {
+fn link_remote_clean_exit_does_not_crash_the_linker() {
     let stdout = run_link_cascade_scenario(
         "link_remote_clean_exit",
-        1,
-        StderrExpectation::ExactOneRemoteLinkCrashIn("Linker"),
+        0,
+        StderrExpectation::NoCrashIn("Linker"),
     );
     assert!(
-        stdout.contains("PASS link_remote_clean_exit linker-crashed reason=5"),
-        "expected the local linked actor to crash (Crashed == 5) when its remote \
-         peer cleanly exits under CrashLinked; client stdout:\n{stdout}"
+        stdout.contains("PASS link_remote_clean_exit linker-survived"),
+        "expected the linker to survive its remote peer's clean stop; client stdout:\n{stdout}"
     );
     assert!(
         !stdout.contains("FAIL "),
-        "client reported a FAIL on the link clean-exit cascade; client stdout:\n{stdout}"
+        "client reported a FAIL on the link clean-exit scenario; client stdout:\n{stdout}"
     );
 }
 
@@ -1785,9 +1780,8 @@ fn link_remote_typed_crash_preserves_origin_once() {
     assert!(!stdout.contains("FAIL "), "{stdout}");
 }
 
-/// A `CrashLinked` cross-node link crashes the LOCAL linked actor when the remote
-/// actor CRASHES (panics). Same mailbox-EXIT cascade as the clean-exit case; the
-/// terminal cause differs but the linked actor still crashes.
+/// A cross-node link crashes the LOCAL linked actor when the remote actor
+/// CRASHES (panics): the link-down lands in its mailbox as an EXIT.
 #[test]
 fn link_remote_crash_cascade_on_crash() {
     let stdout = run_link_cascade_scenario(
@@ -1797,8 +1791,8 @@ fn link_remote_crash_cascade_on_crash() {
     );
     assert!(
         stdout.contains("PASS link_remote_crash linker-crashed reason=5"),
-        "expected the local linked actor to crash when its remote peer crashes \
-         under CrashLinked; client stdout:\n{stdout}"
+        "expected the local linked actor to crash when its remote peer crashes; \
+         client stdout:\n{stdout}"
     );
     assert!(
         !stdout.contains("FAIL "),
@@ -1806,10 +1800,9 @@ fn link_remote_crash_cascade_on_crash() {
     );
 }
 
-/// A `CrashLinked` cross-node link crashes the LOCAL linked actor on a PARTITION
-/// (the server process is killed, dropping the connection). The death-signal
-/// must fire on the partition terminal cause too — firing only on a clean exit
-/// would fail-open (a linked actor surviving its dead peer).
+/// The default link crashes the LOCAL linked actor on a PARTITION (the server
+/// process is killed and the failure detector rules it dead). Firing only on a
+/// crash would fail open: a linked actor surviving its unreachable peer.
 #[test]
 fn link_remote_crash_cascade_on_partition() {
     let stdout = run_conn_drop_scenario_with_env(
@@ -1820,7 +1813,7 @@ fn link_remote_crash_cascade_on_partition() {
     );
     assert!(
         stdout.contains("PASS link_remote_partition linker-crashed reason=5"),
-        "expected the local linked actor to crash on a partition under CrashLinked; \
+        "expected the local linked actor to crash on a partition; \
          client stdout:\n{stdout}"
     );
     assert!(
@@ -1829,25 +1822,23 @@ fn link_remote_crash_cascade_on_partition() {
     );
 }
 
-/// A non-`CrashLinked` link policy (`MonitorLost`) must NOT crash the linked
-/// actor when the remote dies — the policy discriminator has teeth. After the
-/// remote cleanly exits, the linker must STILL answer a liveness ask. A "crash
-/// on every death regardless of policy" implementation fails this test.
+/// `link(peer, on_partition: LinkPartition.Unlink)` survives the same
+/// partition: the server is killed, ruled dead, and the linker keeps answering.
 #[test]
-fn link_remote_non_crashlinked_policy_no_crash() {
-    let stdout = run_link_cascade_scenario(
-        "link_remote_non_crashlinked",
+fn link_remote_unlink_partition_keeps_the_linker() {
+    let stdout = run_conn_drop_scenario_with_env(
+        "link_remote_unlink_partition",
+        &[("HEW_LINK_PROBE", "1")],
         0,
         StderrExpectation::NoCrashIn("Linker"),
     );
     assert!(
-        stdout.contains("PASS link_remote_non_crashlinked linker-survived"),
-        "expected the linked actor to SURVIVE a remote death under a non-CrashLinked \
-         policy; client stdout:\n{stdout}"
+        stdout.contains("PASS link_remote_unlink_partition linker-survived"),
+        "expected the Unlink linker to survive the partition; client stdout:\n{stdout}"
     );
     assert!(
         !stdout.contains("FAIL "),
-        "client reported a FAIL on the non-CrashLinked policy scenario; client stdout:\n{stdout}"
+        "client reported a FAIL on the Unlink partition scenario; client stdout:\n{stdout}"
     );
 }
 

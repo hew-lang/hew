@@ -1013,6 +1013,9 @@ pub enum Severity {
     Warning,
 }
 
+/// How a diagnostic names the end of the input where a token was expected.
+pub(crate) const END_OF_FILE: &str = "end of file";
+
 /// Structured discriminant for parse diagnostics.
 ///
 /// Carries only the payload that lets a client act programmatically on the
@@ -1094,6 +1097,8 @@ pub enum ParseDiagnosticKind {
     DuplicateRecordBase,
     /// A testing attribute has an invalid literal, arity or named argument.
     AttributeArgument,
+    /// `&T` was written outside an `extern` function signature.
+    BorrowOutsideExtern,
     DeferredDeclType,
     DeferredDeclPattern,
     /// Every other error not yet assigned a structured variant.
@@ -1121,23 +1126,33 @@ impl ParseDiagnosticKind {
             Self::LegacyEventHead => "E_EVENT_HEAD_PARENS",
             Self::EmptyKeyBraces => "E_EMPTY_KEY_BRACES",
             Self::SpawnBase => "E_SPAWN_BASE",
-            Self::UnexpectedToken { .. } => "UnexpectedToken",
-            Self::UnexpectedEof => "UnexpectedEof",
-            Self::InvalidLiteral => "InvalidLiteral",
-            Self::InvalidToken => "InvalidToken",
-            Self::MissingExpression { .. } => "MissingExpression",
-            Self::InvalidPattern { .. } => "InvalidPattern",
+            // Running out of input reads the same to the user whichever
+            // construct was open, so it reports one code.
+            Self::UnexpectedEof => "E_UNEXPECTED_EOF",
+            Self::UnexpectedToken { got, .. }
+            | Self::MissingExpression { got }
+            | Self::InvalidPattern { got }
+                if got == END_OF_FILE =>
+            {
+                "E_UNEXPECTED_EOF"
+            }
+            Self::UnexpectedToken { .. } => "E_UNEXPECTED_TOKEN",
+            Self::InvalidLiteral => "E_INVALID_LITERAL",
+            Self::InvalidToken => "E_INVALID_TOKEN",
+            Self::MissingExpression { .. } => "E_EXPECTED_EXPRESSION",
+            Self::InvalidPattern { .. } => "E_EXPECTED_PATTERN",
             Self::LegacyPrivateCapture => "E_CAPTURE_INFERRED",
-            Self::ClosurePipeSyntax => "ClosurePipeSyntax",
+            Self::ClosurePipeSyntax => "E_CLOSURE_PIPE_SYNTAX",
             Self::ForAwait => "E_FOR_AWAIT",
             Self::DuplicateParameter => "E_DUPLICATE_PARAMETER",
             Self::WildcardValue => "E_WILDCARD_VALUE",
             Self::DuplicateRecordBase => "E_RECORD_ONE_BASE",
             Self::ReservedName => "E_RESERVED_NAME",
             Self::AttributeArgument => "E_ATTRIBUTE_ARGUMENT",
+            Self::BorrowOutsideExtern => "E_BORROW_OUTSIDE_EXTERN",
             Self::DeferredDeclType => "E_DEFERRED_DECL_TYPE",
             Self::DeferredDeclPattern => "E_DEFERRED_DECL_PATTERN",
-            Self::Other => "Other",
+            Self::Other => "E_SYNTAX",
         }
     }
 
@@ -1198,6 +1213,9 @@ impl ParseDiagnosticKind {
             Self::WildcardValue => "`_` was read as a value; `_` may only discard a binding.",
             Self::DuplicateRecordBase => "Record literal specifies more than one `..base` spread.",
             Self::ReservedName => "Reserved keyword was used as a declaration identifier.",
+            Self::BorrowOutsideExtern => {
+                "`&T` was written outside an `extern` function signature."
+            }
             Self::AttributeArgument => {
                 "Attribute carries an invalid literal, arity, or named argument."
             }
@@ -1246,6 +1264,7 @@ impl ParseDiagnosticKind {
             Self::DuplicateParameter,
             Self::WildcardValue,
             Self::DuplicateRecordBase,
+            Self::BorrowOutsideExtern,
             Self::AttributeArgument,
             Self::DeferredDeclType,
             Self::DeferredDeclPattern,

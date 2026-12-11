@@ -1002,7 +1002,7 @@ fn machine_state_resource_payload_rejects() {
     ));
     assert!(
         errors.iter().any(|e| {
-            e.kind == crate::error::TypeErrorKind::MachineExhaustivenessError
+            e.kind == crate::error::TypeErrorKind::MachineDeclaration
                 && e.message.contains("no independent value copy")
         }),
         "a resource in a machine state payload must be rejected: {errors:?}"
@@ -1029,7 +1029,7 @@ fn machine_state_resource_payload_rejects_transitively() {
     ));
     assert!(
         errors.iter().any(|e| {
-            e.kind == crate::error::TypeErrorKind::MachineExhaustivenessError
+            e.kind == crate::error::TypeErrorKind::MachineDeclaration
                 && e.message.contains("no independent value copy")
         }),
         "a record-wrapped resource in a machine state must be rejected: {errors:?}"

@@ -878,7 +878,7 @@ supervisor Pool {
 
     let missing = diagnostics
         .iter()
-        .find(|d| d["code"] == "MissingActorSpawnArgument")
+        .find(|d| d["code"] == "E_SPAWN_ARG_MISSING")
         .unwrap_or_else(|| {
             panic!("expected a MissingActorSpawnArgument diagnostic; got: {diagnostics:#?}")
         });

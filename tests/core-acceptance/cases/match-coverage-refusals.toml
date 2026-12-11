@@ -7,16 +7,16 @@ timeout_seconds = 30
 kind = "check"
 
 [[case.expected.diagnostics]]
-code = "NonExhaustiveMatch"
+code = "E_NON_EXHAUSTIVE_MATCH"
 line = 5
 column = 5
 
 [[case.expected.diagnostics]]
-code = "NonExhaustiveMatch"
+code = "E_NON_EXHAUSTIVE_MATCH"
 line = 12
 column = 5
 
 [[case.expected.diagnostics]]
-code = "NonExhaustiveMatch"
+code = "E_NON_EXHAUSTIVE_MATCH"
 line = 18
 column = 5

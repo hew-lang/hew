@@ -8,55 +8,55 @@ kind = "check"
 
 [[case.expected.diagnostics]]
 severity = "error"
-code = "UseAfterMove"
+code = "E_OWN_USE_AFTER_MOVE"
 line = 21
 column = 13
 
 [[case.expected.diagnostics]]
 severity = "error"
-code = "UseAfterMove"
+code = "E_OWN_USE_AFTER_MOVE"
 line = 26
 column = 13
 
 [[case.expected.diagnostics]]
 severity = "error"
-code = "UseAfterMove"
+code = "E_OWN_USE_AFTER_MOVE"
 line = 31
 column = 13
 
 [[case.expected.diagnostics]]
 severity = "error"
-code = "UseAfterMove"
+code = "E_OWN_USE_AFTER_MOVE"
 line = 36
 column = 13
 
 [[case.expected.diagnostics]]
 severity = "error"
-code = "UseAfterMove"
+code = "E_OWN_USE_AFTER_MOVE"
 line = 41
 column = 13
 
 [[case.expected.diagnostics]]
 severity = "error"
-code = "UseAfterMove"
+code = "E_OWN_USE_AFTER_MOVE"
 line = 46
 column = 13
 
 [[case.expected.diagnostics]]
 severity = "error"
-code = "UseAfterMove"
+code = "E_OWN_USE_AFTER_MOVE"
 line = 51
 column = 13
 
 [[case.expected.diagnostics]]
 severity = "error"
-code = "UseAfterMove"
+code = "E_OWN_USE_AFTER_MOVE"
 line = 56
 column = 13
 
 [[case.expected.diagnostics]]
 severity = "error"
-code = "UseAfterMove"
+code = "E_OWN_USE_AFTER_MOVE"
 line = 61
 column = 13
 

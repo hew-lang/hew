@@ -4191,27 +4191,40 @@ fn parses_parameterized_type_alias() {
 
 #[test]
 fn parse_diagnostic_kind_serialises() {
-    for (kind, tag, fields) in [
+    for (kind, tag, code, fields) in [
         (
             ParseDiagnosticKind::UnexpectedToken {
                 expected: ";".to_string(),
                 got: "}".to_string(),
             },
             "UnexpectedToken",
+            "E_UNEXPECTED_TOKEN",
             vec![("expected", ";"), ("got", "}")],
         ),
-        (ParseDiagnosticKind::UnexpectedEof, "UnexpectedEof", vec![]),
+        (
+            ParseDiagnosticKind::UnexpectedEof,
+            "UnexpectedEof",
+            "E_UNEXPECTED_EOF",
+            vec![],
+        ),
         (
             ParseDiagnosticKind::InvalidLiteral,
             "InvalidLiteral",
+            "E_INVALID_LITERAL",
             vec![],
         ),
-        (ParseDiagnosticKind::InvalidToken, "InvalidToken", vec![]),
+        (
+            ParseDiagnosticKind::InvalidToken,
+            "InvalidToken",
+            "E_INVALID_TOKEN",
+            vec![],
+        ),
         (
             ParseDiagnosticKind::MissingExpression {
                 got: "end of file".to_string(),
             },
             "MissingExpression",
+            "E_UNEXPECTED_EOF",
             vec![("got", "end of file")],
         ),
         (
@@ -4219,16 +4232,17 @@ fn parse_diagnostic_kind_serialises() {
                 got: "42".to_string(),
             },
             "InvalidPattern",
+            "E_EXPECTED_PATTERN",
             vec![("got", "42")],
         ),
-        (ParseDiagnosticKind::Other, "Other", vec![]),
+        (ParseDiagnosticKind::Other, "Other", "E_SYNTAX", vec![]),
     ] {
         let json = serde_json::to_value(&kind).unwrap();
         assert_eq!(json["kind"], tag);
         for (k, v) in fields {
             assert_eq!(json[k], v);
         }
-        assert_eq!(kind.as_kind_str(), tag);
+        assert_eq!(kind.as_kind_str(), code);
     }
 }
 

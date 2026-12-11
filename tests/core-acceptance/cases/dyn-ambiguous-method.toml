@@ -8,12 +8,12 @@ kind = "check"
 
 [[case.expected.diagnostics]]
 severity = "error"
-code = "AmbiguousTraitMethod"
+code = "E_AMBIGUOUS_METHOD"
 line = 49
 column = 13
 
 [[case.expected.diagnostics]]
 severity = "error"
-code = "AmbiguousTraitMethod"
+code = "E_AMBIGUOUS_METHOD"
 line = 51
 column = 13

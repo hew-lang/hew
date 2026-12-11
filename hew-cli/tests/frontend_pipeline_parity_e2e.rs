@@ -200,7 +200,7 @@ fn regex_literal_implicit_import_same_frontend_verdict() {
     let check_diag_lines: Vec<&str> = check_stderr
         .lines()
         .filter(|l| {
-            (l.contains(": error:") || l.contains(": warning:"))
+            (l.contains(": error") || l.contains(": warning"))
                 && !l.contains("E_MIR")
                 && !l.contains("E_NOT_YET_IMPLEMENTED")
         })
@@ -221,7 +221,7 @@ fn regex_literal_implicit_import_same_frontend_verdict() {
         .lines()
         .filter(|l| {
             let l = l.trim();
-            (l.contains(": error:") || l.contains(": warning:"))
+            (l.contains(": error") || l.contains(": warning"))
                 // A genuine frontend diagnostic always references the source file
                 && compile_stderr.contains(path)
                 // The compile path now routes HIR/MIR gate diagnostics through
@@ -351,7 +351,7 @@ fn wasm_target_compile_shares_frontend_with_check() {
     let check_stderr = strip_ansi(&String::from_utf8_lossy(&check_out.stderr));
     let check_has_errors = check_stderr
         .lines()
-        .any(|l| l.contains(": error:") || l.contains(": warning:"));
+        .any(|l| l.contains(": error") || l.contains(": warning"));
     assert!(
         !check_has_errors,
         "hew check emitted frontend diagnostics for 01-arith.hew:\n{check_stderr}",
@@ -366,7 +366,7 @@ fn wasm_target_compile_shares_frontend_with_check() {
     let compile_frontend_errors: Vec<&str> = compile_stderr
         .lines()
         .filter(|l| {
-            (l.contains(": error:") || l.contains(": warning:")) && l.contains("01-arith.hew")
+            (l.contains(": error") || l.contains(": warning")) && l.contains("01-arith.hew")
         })
         .collect();
     assert!(

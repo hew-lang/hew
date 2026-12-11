@@ -908,15 +908,16 @@ fn crash_on_suspend_resume_fails_the_process_without_cascading() {
     );
 }
 
-/// A `temporary` child's crash is declined, not recovered: the exit status
-/// reports it while the supervisor keeps serving.
+/// A `temporary` child's crash is ruled as the program declared: the
+/// supervisor keeps serving and the run does not fail. The crash is still
+/// reported.
 #[test]
-fn temporary_child_crash_is_not_a_recovery() {
+fn temporary_child_crash_is_accepted() {
     require_codegen();
     assert_fixture_under_every_worker_pool(
         TEMPORARY_CHILD_CRASH,
         "temporary_child_crash",
-        1,
+        0,
         &["PROBE:7", "MAIN_DONE"],
         &["temporary child crash"],
     );

@@ -271,6 +271,7 @@ pub fn function_at(pc: usize) -> Option<HewFunction> {
 
 /// Whether `pc` lies in code the compiler generated for the executable,
 /// authored or not.
+#[cfg(unix)]
 pub(crate) fn generated_at(pc: usize) -> bool {
     // SAFETY: executable tables remain loaded for the process lifetime.
     unsafe { entry_at_in(image::file_table(), image::symtab(), pc) }.is_some()

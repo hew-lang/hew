@@ -5,27 +5,30 @@
 use super::Checker;
 use crate::{ResolvedTy, Ty};
 
+/// Every actor type `ty` names, outermost first.
+fn collect_actors(ty: &Ty, actors: &mut Vec<Ty>) {
+    if matches!(
+        ty,
+        Ty::Named {
+            head: crate::TypeHead::Actor(_),
+            ..
+        }
+    ) {
+        actors.push(ty.clone());
+    }
+    ty.map_children(&mut |child| {
+        collect_actors(child, actors);
+        child.clone()
+    });
+}
+
 impl Checker {
     pub(super) fn select_wire_actor_codecs(&mut self) {
-        fn collect(ty: &Ty, actors: &mut Vec<Ty>) {
-            if matches!(
-                ty,
-                Ty::Named {
-                    head: crate::TypeHead::Actor(_),
-                    ..
-                }
-            ) {
-                actors.push(ty.clone());
-            }
-            ty.map_children(&mut |child| {
-                collect(child, actors);
-                child.clone()
-            });
-        }
+        self.reject_unwired_service_interfaces();
         let mut instances = Vec::new();
         for (site, ty) in &self.expr_types {
             let mut actors = Vec::new();
-            collect(&self.subst.resolve(ty), &mut actors);
+            collect_actors(&self.subst.resolve(ty), &mut actors);
             instances.extend(actors.into_iter().map(|actor| (actor, site.clone())));
         }
         // A concrete actor can occur at both an argument and its enclosing
@@ -42,6 +45,87 @@ impl Checker {
                 continue;
             }
             self.select_wire_actor_instance(&instance, &site, &indices);
+        }
+    }
+
+    /// An exported or received actor crosses nodes through every one of its
+    /// receive handlers, so each must declare `#[wire]`. Refuse the offer or
+    /// import at its call rather than leaving the gap for lowering.
+    fn reject_unwired_service_interfaces(&mut self) {
+        let mut sites: Vec<crate::SpanKey> = self
+            .method_call_rewrites
+            .iter()
+            .filter(|(_, rewrite)| {
+                matches!(
+                    rewrite,
+                    super::MethodCallRewrite::RewriteToFunction {
+                        target: super::CallTarget::Runtime(crate::RuntimeCallFamily::Service(
+                            crate::runtime_call::ServiceOp::Export
+                                | crate::runtime_call::ServiceOp::Receive
+                        )),
+                        ..
+                    }
+                )
+            })
+            .map(|(site, _)| site.clone())
+            .collect();
+        sites.sort_by_key(|site| (site.module_idx, site.start, site.end));
+        let indices = std::sync::Arc::clone(&self.file_span_indices);
+        for site in sites {
+            let Some(ty) = self.expr_types.get(&site) else {
+                continue;
+            };
+            let mut actors = Vec::new();
+            collect_actors(&self.subst.resolve(ty), &mut actors);
+            let Some(Ty::Named {
+                head: crate::TypeHead::Actor(head),
+                ..
+            }) = actors.first()
+            else {
+                continue;
+            };
+            let actor_key = self.defs.path(head.id.declaration()).to_owned();
+            let Some(protocol) = self.actor_protocol_descriptors.get(&actor_key) else {
+                continue;
+            };
+            let unwired: Vec<String> = protocol
+                .handlers
+                .iter()
+                .filter(|handler| !handler.wire)
+                .map(|handler| format!("`{}`", handler.name))
+                .collect();
+            let actor = crate::short_name(&protocol.actor_name);
+            let (message, help) = if protocol.handlers.is_empty() {
+                (
+                    format!("actor `{actor}` cannot cross nodes: it has no receive handlers"),
+                    format!("declare a `#[wire] receive fn` on `{actor}` for peers to call"),
+                )
+            } else if unwired.is_empty() {
+                continue;
+            } else {
+                let (noun, verb) = if unwired.len() == 1 {
+                    ("handler", "lacks")
+                } else {
+                    ("handlers", "lack")
+                };
+                (
+                    format!(
+                        "actor `{actor}` cannot cross nodes: receive {noun} {} {verb} `#[wire]`",
+                        unwired.join(", ")
+                    ),
+                    format!(
+                        "mark every receive handler of `{actor}` with `#[wire]`, or offer a smaller actor that forwards to it"
+                    ),
+                )
+            };
+            let mut error = crate::TypeError::new(
+                super::TypeErrorKind::InvalidOperation,
+                site.start..site.end,
+                message,
+            )
+            .with_suggestion(help);
+            error.source_module = indices.module_name(site.module_idx).map(str::to_owned);
+            self.errors.push(error);
         }
     }
 

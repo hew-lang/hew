@@ -102,6 +102,17 @@ Old spellings and layouts quoted below are history, not current guidance.
   that relied on that status should check for the failure line, or the
   program can use `permanent` or `transient` with a restart budget, whose
   exhaustion still fails the run.
+- **`stop` and `terminate` on an imported actor release the grant.** On a
+  value from `peer.receive_service`, they used to do nothing: the remote
+  actor kept answering, and `stopped` waited for that actor to end. They now
+  release this node's grant. Later calls through that value or its copies
+  return `ActorError.Dead`, submissions are rejected, and `stopped` returns
+  at once. The remote actor keeps running for its issuer and other grants. A
+  program that stopped an import and kept calling it should drop the `stop`.
+- **Offering an imported actor onward reports `RoutingFailed`.**
+  `peer.export` on a value from `peer.receive_service` was refused with
+  `ActorError.Dead`, although the actor was alive. It is now refused with
+  `ActorError.RoutingFailed`. Update a `match` that expected `Dead` there.
 - **The package cache reads only per-registry directories.** `hew install`,
   `hew list` and `hew tree` look for cached packages only under
   `~/.hew/packages/.registries/<registry>/`. Packages cached directly under

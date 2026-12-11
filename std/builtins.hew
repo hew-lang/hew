@@ -421,7 +421,9 @@ pub enum ActorError<E, Req> {
     /// refused by shutdown reports `Rejected` with `SendError.LocalShutdown`
     /// instead and returns its request.
     NodeNotRunning;
-    /// The destination node or actor could not be routed.
+    /// The destination node or actor could not be routed, or this node's
+    /// grant does not admit the operation, such as offering an imported
+    /// actor onward.
     RoutingFailed;
     /// The request or reply payload could not be encoded or decoded.
     EncodeFailed;

@@ -35,6 +35,11 @@
   kept running with a dead tree.
 - A crash of a `temporary` child, or one an `#[on(crash)]` hook answers with
   `GiveUp`, no longer makes the run exit 1: the supervisor ruled as declared.
+- `stop` and `terminate` on an imported actor release this node's grant:
+  later calls return `ActorError.Dead` and `stopped` returns at once. They
+  used to do nothing. The remote actor keeps running.
+- `peer.export` refuses an imported actor with `ActorError.RoutingFailed`
+  instead of `ActorError.Dead`.
 
 ### Security
 
@@ -79,6 +84,10 @@
 
 ### Fixed
 
+- `hew check` refuses `peer.export` and `peer.receive_service` for an actor
+  with a receive handler that lacks `#[wire]`, or with no handlers, and names
+  the handlers. `hew check` used to pass and `hew build` failed with an
+  internal compiler error.
 - A call or waiting send inside `scope within` that is still waiting when the
   deadline passes cancels the scope, whose `handle failure` sees `.Deadline`.
   The call's own copy of the deadline could expire first and resume the body

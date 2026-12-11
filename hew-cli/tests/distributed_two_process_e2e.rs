@@ -1263,6 +1263,10 @@ fn authenticated_service_grants_supply_and_revoke_exact_interface() {
         ),
         "{stdout}"
     );
+    assert!(
+        stdout.contains("PASS service_grants import-not-reexported stop-releases-grant"),
+        "{stdout}"
+    );
     assert!(stdout.contains("PASS service_grants file=supplied-file sum=42 unit declared-failure incompatible generic-incompatible cancelled raw-metadata mailbox-acked-before-completion reconnect no-replay disconnected-revoke actor-restart node-restart"), "{stdout}");
 }
 

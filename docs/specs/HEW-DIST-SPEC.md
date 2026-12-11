@@ -630,6 +630,17 @@ connection is lost, and it sends no retraction. A closed grant that peer has
 already queued stays receivable there, and every call on it is refused
 `Unauthorized`. A receive wait still belongs to the issuer session. A node
 session change, actor retirement or node shutdown makes old descriptors stale.
+Every receive handler of an exported or received actor interface MUST be
+`#[wire]`; the checker refuses the `export` or `receive_service` call
+otherwise. An imported value MUST NOT be offered onward: `peer.export` returns
+`ActorError.RoutingFailed` for it without sending an offer.
+
+Lifecycle requests on an imported value do not reach the issuer. `stop` or
+`terminate` releases the recipient's grant for that value and its copies:
+later calls return `ActorError.Dead`, submissions are rejected with their
+request, and `stopped` completes at once. The issuer's actor, its export
+record and other grants for it are unchanged.
+
 Service acquisition and remote service calls are native-only; sandbox targets
 report the distributed-platform refusal at source.
 

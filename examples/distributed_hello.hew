@@ -40,7 +40,7 @@ fn main() {
         .Some(id) => println(f"this node's key-derived identity: {id}"),
         .None => println("node identity unavailable"),
     }
-    Node.register("counter", counter);
+    Node.register("counter", counter).expect("register");
     // A remote deployment can register this name for discovery, but the
     // returned Location is not callable. The issuer must offer `counter` over
     // an authenticated PeerSession, and the client must receive the service

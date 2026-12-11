@@ -59,9 +59,9 @@ fn locate(name: string) {
 fn main() {
     let server = spawn Server;
     Node.start(configured()).expect("start");
-    assert(Node.register("early", server) == 0);
+    assert(Node.register("early", server).is_ok());
     let client = spawn Client;
-    assert(Node.register("late", client) == 0);
+    assert(Node.register("late", client).is_ok());
     client.go(server).expect("go");
     locate("early");
     locate("late");
@@ -74,8 +74,8 @@ fn main() {
     let second = spawn Client;
     Node.shutdown();
     Node.start(configured()).expect("restart");
-    assert(Node.register("early", server) == 0);
-    assert(Node.register("earlier", second) == 0);
+    assert(Node.register("early", server).is_ok());
+    assert(Node.register("earlier", second).is_ok());
     locate("early");
     locate("earlier");
     let third = spawn Client;

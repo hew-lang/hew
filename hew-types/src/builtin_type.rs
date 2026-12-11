@@ -73,6 +73,7 @@ pub enum BuiltinType {
     SendError,
     NodeError,
     LookupError,
+    RegisterError,
     LinkError,
     MonitorRef,
     Iterator,
@@ -246,6 +247,7 @@ builtin_types! {
     SendError => "SendError",
     NodeError => "NodeError",
     LookupError => "LookupError",
+    RegisterError => "RegisterError",
     LinkError => "LinkError",
     MonitorRef => "MonitorRef",
     Iterator => "Iterator",
@@ -453,6 +455,7 @@ impl BuiltinType {
             | Self::SendError
             | Self::NodeError
             | Self::LookupError
+            | Self::RegisterError
             | Self::LinkError
             | Self::I8
             | Self::I16
@@ -581,6 +584,7 @@ impl BuiltinType {
             | Self::SendError
             | Self::NodeError
             | Self::LookupError
+            | Self::RegisterError
             | Self::LinkError
             | Self::MonitorRef
             | Self::Iterator
@@ -716,6 +720,7 @@ impl BuiltinType {
                 | Self::SendError
                 | Self::NodeError
                 | Self::LookupError
+                | Self::RegisterError
                 | Self::LinkError
         )
     }

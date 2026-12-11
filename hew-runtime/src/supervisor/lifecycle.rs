@@ -3587,6 +3587,10 @@ pub(crate) mod tests {
                 roster.child_supervisors[0] = ptr::null_mut();
                 roster.child_supervisor_tokens[0] = HewLocalPidId::INVALID;
             }
+            // A detached owner no longer reaches its parent, as the restart's
+            // detach claim leaves it: its stop runs off the root's lifetime,
+            // and the root may be freed before that stop writes anything.
+            (*inner).parent = ptr::null_mut();
             assert_eq!(answer(), crashed, "read from the departed owner's roster");
             hew_supervisor_stop(inner);
             assert_eq!(answer(), crashed, "read from the ends it recorded");

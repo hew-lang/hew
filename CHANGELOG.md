@@ -6,6 +6,8 @@
 
 [BREAKING.md](BREAKING.md#unreleased) has migration steps for each change.
 
+- `Node.register` returns `Result<(), RegisterError>` instead of an `i32`
+  status, and works before `Node.start`. `LookupError` gains `TypeMismatch`.
 - `stopped` returns the `DownReason` the actor or tree ended with, instead
   of unit.
 - A dropped connection to a peer the failure detector still counts as live
@@ -99,6 +101,10 @@
 
 ### Added
 
+- `whereis<A>(name)` returns the local actor registered under `name`, only
+  when it was registered as `A`, and `Node.unregister(name)` withdraws a
+  name. Names work without a node; a running node publishes them, including
+  names registered before it started.
 - `std.work` shares a pipeline's work with nodes that join while it runs.
   `work.map(name, source, transform)` works like `pipeline.map` on the busy
   node; any enrolled node that calls `work.serve(name, transform)` takes jobs

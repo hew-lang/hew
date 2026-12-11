@@ -15,7 +15,7 @@ fn node_register_accepts_an_actor_handle() {
 
 fn main() {
     let pid = spawn Worker { n: 0 };
-    Node.register("worker", pid);
+    let _ = Node.register("worker", pid);
 }
 "#,
     );
@@ -73,10 +73,9 @@ fn node_register_rejects_location() {
 
 // ── Deliverable 2: IntCmp accepts i32 operands ────────────────────────────────
 
-/// `Node::register` returns `i32`; comparing it with the literal `0` must
-/// typecheck without error (regression guard for the i32-vs-i64 width bug).
+/// `Node::register` reports a refused registration as a typed error.
 #[test]
-fn node_register_result_eq_zero_typechecks() {
+fn node_register_returns_a_register_result() {
     let output = common::typecheck(
         r#"actor Worker {
     let n: i32;
@@ -85,13 +84,56 @@ fn node_register_result_eq_zero_typechecks() {
 
 fn main() {
     let pid = spawn Worker { n: 0 };
-    let ok: bool = Node.register("worker", pid) == 0;
+    let registered: Result<(), RegisterError> = Node.register("worker", pid);
+    let _ = registered;
+    Node.unregister("worker");
 }
 "#,
     );
     assert!(
         output.errors.is_empty(),
-        "comparing Node::register result (i32) with 0 should typecheck cleanly; got: {:#?}",
+        "Node::register should return Result<(), RegisterError>; got: {:#?}",
+        output.errors
+    );
+}
+
+/// `whereis<A>` names the actor type it expects and yields that handle.
+#[test]
+fn whereis_returns_the_named_actor_type() {
+    let output = common::typecheck(
+        r#"actor Worker {
+    receive fn n() -> i64 { 1 }
+}
+
+fn main() {
+    let found: Result<Worker, LookupError> = whereis<Worker>("worker");
+    let _ = found;
+}
+"#,
+    );
+    assert!(
+        output.errors.is_empty(),
+        "whereis<Worker> should typecheck as Result<Worker, LookupError>; got: {:#?}",
+        output.errors
+    );
+}
+
+/// `whereis` yields a local actor handle, so its type argument must be one.
+#[test]
+fn whereis_rejects_a_non_actor_type() {
+    let output = common::typecheck(
+        r#"fn main() {
+    let _ = whereis<i64>("worker");
+}
+"#,
+    );
+    assert!(
+        output
+            .errors
+            .iter()
+            .any(|e| e.kind == TypeErrorKind::InvalidOperation
+                && e.message.contains("`whereis` expects an actor handle")),
+        "whereis<i64> should be refused; got: {:#?}",
         output.errors
     );
 }

@@ -476,10 +476,21 @@ fn run_client_to_completion(
                 return stdout;
             }
             Ok(None) => {
-                assert!(
-                    Instant::now() < deadline,
-                    "client did not finish within {CLIENT_RUN_TIMEOUT:?}"
-                );
+                if Instant::now() >= deadline {
+                    let _ = client.child.kill();
+                    let _ = client.child.wait();
+                    let mut stdout = String::new();
+                    if let Some(mut out) = client.child.stdout.take() {
+                        let _ = out.read_to_string(&mut stdout);
+                    }
+                    let mut stderr = String::new();
+                    if let Some(mut err) = client.child.stderr.take() {
+                        let _ = err.read_to_string(&mut stderr);
+                    }
+                    panic!(
+                        "client did not finish within {CLIENT_RUN_TIMEOUT:?}\nstdout:\n{stdout}\nstderr:\n{stderr}"
+                    );
+                }
                 std::thread::sleep(Duration::from_millis(50));
             }
             Err(error) => panic!("error polling client {}: {error}", client.label),

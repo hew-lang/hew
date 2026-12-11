@@ -854,8 +854,8 @@ pub unsafe extern "C" fn hew_node_api_register(
 
 /// Native direct-actor registration adapter for an already-known packed ID.
 ///
-/// Source `Node.register` passes its ordinary actor handle through
-/// [`hew_node_api_register_handle_string`], preserving direct and role identity.
+/// Source `Node.register` binds its ordinary actor handle through
+/// [`super::names::hew_node_name_register`], preserving direct and role identity.
 /// This native adapter accepts only an exact direct actor ID.
 ///
 /// Returns 0 on success, -1 on any of the fail-closed conditions:
@@ -903,50 +903,6 @@ pub unsafe extern "C" fn hew_node_api_register_by_pid(name: *const c_char, pid: 
         // valid C string; pid was validated above.
         unsafe { hew_node_register(node, name, pid) }
     })
-}
-
-/// Managed-string adapter for compiler-owned `Node::register` calls.
-///
-/// This keeps the public C-string ABI above available to native clients while
-/// making the Hew compiler's managed `String` ownership explicit at its FFI
-/// boundary. Embedded NUL names fail closed instead of truncating a registry
-/// identity.
-///
-/// # Safety
-///
-/// `name` must be null (the Hew empty string) or a live managed string handle.
-#[no_mangle]
-pub unsafe extern "C" fn hew_node_api_register_handle_string(
-    name: *const HewString,
-    token: crate::lifetime::local_handles::HewLocalPidId,
-) -> c_int {
-    // SAFETY: the caller lends a live managed name for this synchronous copy.
-    let Ok(name) = (unsafe { string_to_cstring(name) }) else {
-        set_last_error("Node::register: name contains an embedded NUL");
-        return -1;
-    };
-    let Some(location) = super::service_api::local_actor_identity(token) else {
-        set_last_error("Node::register: actor authority is not live");
-        return -1;
-    };
-    let (status, observer) = with_current_node_read(|current| {
-        // SAFETY: the current-node read guard pins the node and its registry.
-        let Some(node) = (unsafe { (*current as *const HewNode).as_ref() }) else {
-            return (-1, None);
-        };
-        if node.state.load(Ordering::Acquire) != super::NODE_STATE_RUNNING
-            || node.auth.node_identity() != Some(location.node())
-            || node.auth.session_incarnation() != Some(location.incarnation())
-        {
-            return (-1, None);
-        }
-        // SAFETY: the node is pinned and the owned name remains live.
-        unsafe { super::register_location(node, name.as_ptr(), location) }
-    });
-    if let Some(observer) = observer {
-        observer.notify();
-    }
-    status
 }
 
 /// `Node::unregister(name)` — remove a name registration from the active node.

@@ -47,7 +47,7 @@ fn main() {
     let fill = spawn Fill;
     fill.run(lossy).expect("mailbox filled");
     if !key.is_empty() {
-        assert(Node.register(f"observe-{os.pid()}", fill) == 0);
+        assert(Node.register(f"observe-{os.pid()}", fill).is_ok());
         let address = os.env("HEW_OBSERVE_CONNECT") ?? "";
         if !address.is_empty() {
             var attempts = 0;

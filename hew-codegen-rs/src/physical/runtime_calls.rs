@@ -384,26 +384,10 @@ impl<'a, 'ctx> FunctionEmitter<'a, 'ctx> {
                 let value = self.runtime_call_value(function, &[], "node.identity.key")?;
                 self.store(required_result()?, value)?;
             }
-            RuntimeCallFamily::NodeRegister => {
-                let status_ty = self.ctx.i32_type();
-                let ptr = self.ctx.ptr_type(AddressSpace::default());
-                let local = self
-                    .load(source(1)?, "node.register.local")?
-                    .into_int_value();
-                let register = get_or_declare_external(
-                    self.llvm,
-                    "hew_node_api_register_handle_string",
-                    status_ty.fn_type(&[ptr.into(), local.get_type().into()], false),
-                )?;
-                let status = self.runtime_call_value(
-                    register,
-                    &[
-                        self.load(source(0)?, "node.register.name")?.into(),
-                        local.into(),
-                    ],
-                    "node.register",
-                )?;
-                self.store(required_result()?, status)?;
+            RuntimeCallFamily::NodeRegister
+            | RuntimeCallFamily::NodeUnregister
+            | RuntimeCallFamily::NodeWhereis => {
+                self.emit_node_name_call(action, transfers, result)?;
             }
             RuntimeCallFamily::NodeLookup => {
                 let PhysicalRuntimeCarrier::NodeResult {

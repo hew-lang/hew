@@ -18,7 +18,7 @@ fn main() -> i64 {
         .None => return 1,
     };
     let worker = spawn Worker;
-    Node.register("identity-worker", worker);
+    Node.register("identity-worker", worker).expect("register");
     let location = match Node.lookup("identity-worker") {
         .Ok(found) => found,
         .Err(_) => return 2,

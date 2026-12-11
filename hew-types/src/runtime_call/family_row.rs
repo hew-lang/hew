@@ -5131,12 +5131,47 @@ impl RuntimeCallFamily {
                             effect: E::Borrow,
                         },
                     ],
-                    result: R::BitCopy(K::I32),
+                    result: R::IndependentValue(K::Applied(
+                        BuiltinType::Result,
+                        &[K::Unit, K::MonomorphicBuiltin(BuiltinType::RegisterError)],
+                    )),
+                    failures: &[],
+                }),
+                staging: RuntimeStaging::PreStaged,
+                abi_shape: RuntimeCallAbiShape::Other,
+                physical: RuntimePhysicalForm::NodeResult,
+                c_return: RuntimeCReturn::Storage,
+            },
+            Self::NodeUnregister => RuntimeOpRow {
+                authority: RuntimeAuthority::Ambient,
+                symbol: "Node::unregister",
+                contract: Some(RuntimeSemanticContract {
+                    arguments: &[A {
+                        ty: K::String,
+                        effect: E::Borrow,
+                    }],
+                    result: R::Unit,
                     failures: &[],
                 }),
                 staging: RuntimeStaging::PreStaged,
                 abi_shape: RuntimeCallAbiShape::Other,
                 physical: RuntimePhysicalForm::Direct,
+                c_return: RuntimeCReturn::Storage,
+            },
+            Self::NodeWhereis => RuntimeOpRow {
+                authority: RuntimeAuthority::Ambient,
+                symbol: "whereis",
+                contract: Some(RuntimeSemanticContract {
+                    arguments: &[A {
+                        ty: K::String,
+                        effect: E::Borrow,
+                    }],
+                    result: R::IndependentValue(K::WhereisResult),
+                    failures: &[],
+                }),
+                staging: RuntimeStaging::PreStaged,
+                abi_shape: RuntimeCallAbiShape::Other,
+                physical: RuntimePhysicalForm::NodeResult,
                 c_return: RuntimeCReturn::Storage,
             },
             Self::NodeSetTransport => RuntimeOpRow {

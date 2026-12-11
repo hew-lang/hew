@@ -1,0 +1,13 @@
+[[case]]
+id = "linear-action-passes-self-actor"
+intent = "An abandonment action in an actor cannot pass its receiver whole to another function."
+source = "cases/linear-action-passes-self-actor.hew"
+suites = ["acceptance"]
+timeout_seconds = 30
+kind = "check"
+
+[[case.expected.diagnostics]]
+severity = "error"
+code = "E_ABANDON_MOVES_SELF"
+line = 17
+column = 5

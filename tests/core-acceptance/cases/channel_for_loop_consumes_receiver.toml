@@ -8,5 +8,5 @@ kind = "reject"
 
 [[case.expected.diagnostics]]
 code = "E_OWN_USE_AFTER_MOVE"
-line = 16
+line = 15
 column = 5

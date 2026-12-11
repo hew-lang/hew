@@ -52,17 +52,17 @@ Debugger tests need ptrace: give a container `--cap-add=SYS_PTRACE`.
 
 The compiler pipeline, in order:
 
-| Crate | Role |
-| --- | --- |
+| Crate                     | Role                                                                 |
+| ------------------------- | -------------------------------------------------------------------- |
 | `hew-lexer`, `hew-parser` | Tokens and AST. The grammar authority; `tree-sitter-hew` mirrors it. |
-| `hew-expand` | Declarative macro expansion |
-| `hew-types` | Type checker; most user-facing diagnostics come from here |
-| `hew-hir` | Resolved HIR |
-| `hew-sir` | Value-oriented semantic SSA; ownership and resource effects |
-| `hew-mir` | Verified physical MIR |
-| `hew-codegen-rs` | LLVM object emission (inkwell) |
-| `hew-compile` | Runs the frontend pipeline |
-| `hew-cli` | The `hew` binary: build, run, test, fmt, eval, pkg, lsp |
+| `hew-expand`              | Declarative macro expansion                                          |
+| `hew-types`               | Type checker; most user-facing diagnostics come from here            |
+| `hew-hir`                 | Resolved HIR                                                         |
+| `hew-sir`                 | Value-oriented semantic SSA; ownership and resource effects          |
+| `hew-mir`                 | Verified physical MIR                                                |
+| `hew-codegen-rs`          | LLVM object emission (inkwell)                                       |
+| `hew-compile`             | Runs the frontend pipeline                                           |
+| `hew-cli`                 | The `hew` binary: build, run, test, fmt, eval, pkg, lsp              |
 
 Runtime and libraries: `hew-runtime` (actor runtime, also built for WASI),
 `hew-std` and `std/` (standard library: `.hew` sources plus Rust FFI),

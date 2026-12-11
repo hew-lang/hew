@@ -485,6 +485,7 @@ fn scan_expr_for_call_shape_inner(
             }
         }
         HirExprKind::GeneratorNext { receiver, .. }
+        | HirExprKind::SettleCursor { cursor: receiver }
         | HirExprKind::RecordCloneCall { src: receiver, .. }
         | HirExprKind::CallableSpecialize {
             source: receiver, ..

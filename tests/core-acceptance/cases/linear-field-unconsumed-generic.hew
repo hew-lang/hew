@@ -1,0 +1,41 @@
+#[linear]
+type Txn {
+    id: i64;
+}
+
+impl Txn {
+    fn commit(consume self) {
+        println(f"commit {self.id}");
+    }
+
+    #[on(abandon)]
+    fn rollback(consume self) {
+        println(f"rollback {self.id}");
+    }
+}
+
+#[linear]
+type Lease<T> {
+    item: T;
+    id: i64;
+}
+impl<T> Lease<T> {
+    fn finish(consume self) -> T {
+        let Lease { item, id } = self;
+        println(f"finish {id}");
+        item
+    }
+    #[on(abandon)]
+    fn give_up(consume self) {
+        println(f"give up {self.id}");
+    }
+}
+fn main() {
+    let a = Lease { item: "text", id: 1 };
+    let b = Lease { item: Txn { id: 7 }, id: 2 };
+    let s = a.finish();
+    println(s);
+    if true { panic("boom"); }
+    let t = b.finish();
+    t.commit();
+}

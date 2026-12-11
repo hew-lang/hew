@@ -1,0 +1,28 @@
+#[linear]
+type Txn {
+    id: i64;
+}
+
+impl Txn {
+    #[on(abandon)]
+    fn rollback(consume self) {
+        let Txn { id } = self;
+        abandon(Txn { id: id + 1 });
+    }
+}
+
+actor Worker {
+    receive fn run() -> i64 {
+        abandon(Txn { id: 1 });
+        0
+    }
+}
+
+fn main() {
+    let worker = spawn Worker;
+    match worker.run() {
+        .Ok(_) => println("finished"),
+        .Err(_) => println("crashed"),
+    }
+    println("end");
+}

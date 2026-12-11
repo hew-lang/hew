@@ -1,0 +1,43 @@
+[[case]]
+id = "linear-generator-erasure"
+intent = "A generator that can hold a linear value cannot become a plain `Generator` as an argument, a pushed, inserted or literal element, or an assigned element, whose drop would release the value."
+source = "cases/linear-generator-erasure.hew"
+suites = ["acceptance"]
+timeout_seconds = 30
+kind = "check"
+
+[[case.expected.diagnostics]]
+severity = "error"
+code = "E_OWN_LINEAR_ERASURE"
+line = 28
+column = 5
+
+[[case.expected.diagnostics]]
+severity = "error"
+code = "E_OWN_LINEAR_ERASURE"
+line = 33
+column = 5
+
+[[case.expected.diagnostics]]
+severity = "error"
+code = "E_OWN_LINEAR_ERASURE"
+line = 37
+column = 38
+
+[[case.expected.diagnostics]]
+severity = "error"
+code = "E_OWN_LINEAR_ERASURE"
+line = 51
+column = 5
+
+[[case.expected.diagnostics]]
+severity = "error"
+code = "E_OWN_LINEAR_ERASURE"
+line = 62
+column = 5
+
+[[case.expected.diagnostics]]
+severity = "error"
+code = "E_OWN_LINEAR_ERASURE"
+line = 66
+column = 5

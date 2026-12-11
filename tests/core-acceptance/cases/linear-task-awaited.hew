@@ -1,0 +1,30 @@
+#[linear]
+type Txn {
+    id: i64;
+}
+
+impl Txn {
+    fn commit(consume self) {
+        println(f"commit {self.id}");
+    }
+
+    #[on(abandon)]
+    fn rollback(consume self) {
+        println(f"rollback {self.id}");
+    }
+}
+
+fn open(id: i64) -> Txn {
+    Txn { id: id }
+}
+
+fn main() {
+    scope {
+        let first = fork open(1);
+        let second = fork open(2);
+        let t = await first;
+        t.commit();
+        abandon(second);
+    }
+    println("end");
+}

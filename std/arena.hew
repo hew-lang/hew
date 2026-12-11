@@ -106,8 +106,16 @@ impl<T> Arena<T> {
             self.slots.push(Slot { generation: generation, value: .Some(value) });
             Key { arena_id: self.arena_id, index: self.slots.len() - 1, generation: generation }
         } else {
+            // Swap the new slot in and take the freed one out by ownership, so
+            // a linear `T` is never released by an overwrite.
             let index = self.free.pop();
-            self.slots.set(index, Slot { generation: generation, value: .Some(value) });
+            let last = self.slots.len();
+            self.slots.push(Slot { generation: generation, value: .Some(value) });
+            self.slots.swap(index, last);
+            match self.slots.pop().value {
+                .Some(_) => panic("arena.insert: a freed slot still held a value"),
+                .None => {}
+            }
             Key { arena_id: self.arena_id, index: index, generation: generation }
         }
     }

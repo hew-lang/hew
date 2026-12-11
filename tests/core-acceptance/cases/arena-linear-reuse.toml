@@ -1,0 +1,11 @@
+[[case]]
+id = "arena-linear-reuse"
+intent = "An arena of linear values reuses a freed slot without releasing anything implicitly."
+source = "cases/arena-linear-reuse.hew"
+suites = ["acceptance", "safety"]
+timeout_seconds = 60
+engines = ["threads"]
+
+[case.expected]
+stdout = "commit 1\ncommit 2\nend\n"
+exit = 0

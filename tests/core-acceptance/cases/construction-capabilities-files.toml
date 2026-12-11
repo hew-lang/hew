@@ -2,6 +2,8 @@
 id = "construction-capabilities-files"
 intent = "An actor receives opened read/write file resources once and copies through an imported trait helper and captured callback."
 source = "fixtures/construction-capabilities/native.hew"
+# The program writes its order files in a fresh copy of this directory.
+fixtures = "fixtures/construction-capabilities"
 suites = ["acceptance", "safety"]
 timeout_seconds = 15
 

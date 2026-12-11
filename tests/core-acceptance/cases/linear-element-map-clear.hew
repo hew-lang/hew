@@ -1,0 +1,24 @@
+#[linear]
+type Txn {
+    id: i64;
+}
+
+impl Txn {
+    fn commit(consume self) {
+        println(f"commit {self.id}");
+    }
+
+    #[on(abandon)]
+    fn rollback(consume self) {
+        println(f"rollback {self.id}");
+    }
+}
+
+fn main() {
+    var m: HashMap<i64, Txn> = HashMap.new();
+    if let .Some(old) = m.replace(1, Txn { id: 1 }) {
+        old.commit();
+    }
+    m.clear();
+    abandon(m);
+}

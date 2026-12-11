@@ -535,7 +535,7 @@ export function* collectionOperation(
   let staged = receiver;
   const oldCapacity = receiver.capacity ?? INITIAL_CAPACITY;
   const capacity =
-    operation === "Insert"
+    operation === "Insert" || operation === "InsertVacant"
       ? insertionCapacity(oldCapacity, receiver.entries.size)
       : oldCapacity;
   if (capacity !== oldCapacity) {
@@ -572,7 +572,7 @@ export function* collectionOperation(
     if (!entry) throw new ShimFault("vector_bounds", "map key not found");
     return cloneValue(entry.value);
   }
-  if (operation === "Insert") {
+  if (operation === "Insert" || operation === "InsertVacant") {
     receiver.prepareInsert?.(
       staged,
       result.slot,

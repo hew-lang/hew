@@ -1,0 +1,20 @@
+#[linear]
+type Txn {
+    id: i64;
+}
+
+impl Txn {
+    fn park(consume self) {
+        let pair = (self, 1);
+        println(f"parked {pair.1}");
+    }
+
+    #[on(abandon)]
+    fn rollback(consume self) {
+        println(f"rollback {self.id}");
+    }
+}
+
+fn main() {
+    Txn { id: 1 }.park();
+}

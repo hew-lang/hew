@@ -1,0 +1,11 @@
+[[case]]
+id = "linear-field-generic-plain"
+intent = "An action that ignores its type-parameter field is accepted when every instantiation's argument is non-linear."
+source = "cases/linear-field-generic-plain.hew"
+suites = ["acceptance", "safety"]
+timeout_seconds = 60
+engines = ["threads", "vm"]
+
+[case.expected]
+stdout = "finish 1\ntext\ngive up 3\n"
+exit = 0

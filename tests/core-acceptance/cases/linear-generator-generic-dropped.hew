@@ -1,0 +1,42 @@
+#[linear]
+type Txn {
+    id: i64;
+}
+
+impl Txn {
+    fn commit(consume self) {
+        println(f"commit {self.id}");
+    }
+
+    #[on(abandon)]
+    fn rollback(consume self) {
+        println(f"rollback {self.id}");
+    }
+}
+
+
+fn drop_it<T>(consume v: T) {
+    let _g = gen {
+        yield 1;
+        abandon(v);
+        yield 2;
+    };
+    println("dropping");
+}
+
+fn run_it<T>(consume v: T) {
+    let g = gen {
+        yield 1;
+        abandon(v);
+        yield 2;
+    };
+    for x in g {
+        println(f"x {x}");
+    }
+}
+
+fn main() {
+    drop_it(6);
+    run_it(Txn { id: 1 });
+    drop_it(Txn { id: 2 });
+}

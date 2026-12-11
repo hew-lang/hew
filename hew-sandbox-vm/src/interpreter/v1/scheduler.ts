@@ -113,6 +113,17 @@ export class FrameScheduler {
     return this.ready.some((frame) => frame.id === id);
   }
 
+  /// Work that does not poll, counted in the units of a polling budget:
+  /// each spent budget moves the clock one slice.
+  private unpolledWork = 0;
+
+  countWork(budget: number): void {
+    this.unpolledWork += 1;
+    if (this.unpolledWork < budget) return;
+    this.unpolledWork = 0;
+    this.advanceSlice();
+  }
+
   advanceSlice(): void {
     this.trace.advanceVirtualClock(
       this.trace.replay.virtual_clock.tick_ms,

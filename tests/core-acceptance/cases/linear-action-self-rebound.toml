@@ -1,0 +1,13 @@
+[[case]]
+id = "linear-action-self-rebound"
+intent = "Rebinding the receiver does not hide a later move of it from an abandonment action."
+source = "cases/linear-action-self-rebound.hew"
+suites = ["acceptance"]
+timeout_seconds = 30
+kind = "check"
+
+[[case.expected.diagnostics]]
+severity = "error"
+code = "E_ABANDON_MOVES_SELF"
+line = 13
+column = 5

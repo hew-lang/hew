@@ -1,0 +1,13 @@
+[[case]]
+id = "check-linear-duplicate-abandon"
+intent = "A `#[linear]` type marks exactly one abandonment action; a second `#[on(abandon)]` method is refused."
+source = "cases/check-linear-duplicate-abandon.hew"
+suites = ["acceptance"]
+timeout_seconds = 30
+kind = "check"
+
+[[case.expected.diagnostics]]
+severity = "error"
+code = "E_LINEAR_DUPLICATE_ABANDON"
+line = 10
+column = 5

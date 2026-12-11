@@ -1,0 +1,11 @@
+[[case]]
+id = "linear-receiver-destructured-shell"
+intent = "Destructuring part of a receiver with a resource field closes the resource once and abandons the kept linear field once on a fault."
+source = "cases/linear-receiver-destructured-shell.hew"
+suites = ["acceptance", "safety"]
+timeout_seconds = 60
+engines = ["threads", "vm"]
+
+[case.expected]
+stdout = "close res 9\ntook\nrollback 5\n"
+exit = 1

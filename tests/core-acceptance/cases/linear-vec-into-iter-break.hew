@@ -1,0 +1,26 @@
+#[linear]
+type Txn {
+    id: i64;
+}
+
+impl Txn {
+    fn commit(consume self) {
+        println(f"commit {self.id}");
+    }
+
+    #[on(abandon)]
+    fn rollback(consume self) {
+        println(f"rollback {self.id}");
+    }
+}
+
+fn main() {
+    var v: Vec<Txn> = Vec.new();
+    v.push(Txn { id: 1 });
+    v.push(Txn { id: 2 });
+    for t in v.into_iter() {
+        t.commit();
+        break;
+    }
+    println("end");
+}

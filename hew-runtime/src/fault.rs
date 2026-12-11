@@ -30,10 +30,24 @@ pub(crate) fn cancelled_by_shutdown(code: i32) -> bool {
 
 /// An opaque, uniquely owned logical fault wrapper. Diagnostic identity is
 /// shared across terminal observers so propagation never reports it twice.
-#[derive(Debug, Clone)]
+#[derive(Debug)]
 pub struct HewFault {
     primary: Arc<FaultDiagnostic>,
     secondary: Vec<Arc<FaultDiagnostic>>,
+    /// The cleanup window this failure opened in the account whose frame it
+    /// began in, held until recovery or disposal settles it.
+    reserve: Option<crate::owned_value_budget::CleanupReserve>,
+}
+
+/// A copy shares the diagnostics for another observer; it opens no window.
+impl Clone for HewFault {
+    fn clone(&self) -> Self {
+        Self {
+            primary: Arc::clone(&self.primary),
+            secondary: self.secondary.clone(),
+            reserve: None,
+        }
+    }
 }
 
 #[derive(Debug)]
@@ -142,6 +156,22 @@ fn is_failure(code: i32) -> bool {
     code > 0
 }
 
+/// A failure or a cancellation beginning to leave a frame opens the cleanup
+/// window of the account that frame charges: the context's explicit owner, its
+/// task scope's, or its actor's. The window stays open while the fault is
+/// held, so a cancellation's closes when its cleanup has ended and the marker
+/// is consumed. A refused delivery runs no cleanup and opens none.
+fn cleanup_reserve(code: i32) -> Option<crate::owned_value_budget::CleanupReserve> {
+    let cancellation = matches!(
+        code,
+        HEW_FAULT_CANCELLED | HEW_FAULT_DEADLINE | HEW_FAULT_RACE_LOST | CHILD_FAULT_CANCELS_SCOPE
+    );
+    if !is_failure(code) && !cancellation {
+        return None;
+    }
+    crate::owned_value_budget::current_owner()?.claim_cleanup_reserve()
+}
+
 impl HewFault {
     fn new(code: i32, message: Option<Box<str>>) -> Self {
         Self::new_with_assertion(code, message, None)
@@ -149,12 +179,18 @@ impl HewFault {
 
     /// A failure raised by the runtime outside a Hew handler. It has no
     /// originating Hew stack or source location to attribute to the actor.
-    pub(crate) fn external(code: i32, actor_id: u64, spawn_serial: u64) -> Self {
+    /// `dispatch` is the actor's registered dispatch address, which names its
+    /// type in the report.
+    pub(crate) fn external(code: i32, actor_id: u64, spawn_serial: u64, dispatch: usize) -> Self {
         let fault = Self::build(code, None, None, false);
         if let Some(record) = &fault.primary.record {
             let mut record = record.lock_or_recover();
             record.actor.id = actor_id;
             record.actor.spawn_serial = spawn_serial;
+            crate::failure_record::copy_name(
+                &mut record.actor.actor_type,
+                &crate::actor_names::type_name(dispatch),
+            );
             record.wall_time_ns = crate::failure_record::wall_time_ns();
             record.build = crate::failure_record::build_info();
         }
@@ -199,7 +235,18 @@ impl HewFault {
                 reported: Mutex::new(false),
             }),
             secondary: Vec::new(),
+            // A runtime-raised external fault belongs to no frame here.
+            reserve: if capture { cleanup_reserve(code) } else { None },
         }
+    }
+
+    /// A retained failure handed to an observer's frame leaves that frame
+    /// under the observer's cleanup window.
+    pub(crate) fn entering_frame(mut self) -> Self {
+        if self.reserve.is_none() {
+            self.reserve = cleanup_reserve(self.code());
+        }
+        self
     }
 
     pub(crate) fn with_message(code: i32, message: String) -> Self {
@@ -290,6 +337,14 @@ impl HewFault {
             .unwrap_or_else(|| fault_reason(self.code()))
     }
 
+    /// Write each diagnostic no observer has reported yet. A crash that no
+    /// handler frame saw, such as a mailbox admission refusal, reaches stderr
+    /// here; one already reported writes nothing.
+    pub(crate) fn report_unreported(&self) {
+        let mut report = crate::output::Report::new(crate::output::Stream::Err);
+        let _ = write_unreported(self, &mut report);
+    }
+
     /// Raise every diagnostic that has not been raised yet.
     pub(crate) fn raise(&self) {
         for diagnostic in self.diagnostics() {
@@ -326,6 +381,11 @@ impl HewFault {
     pub(crate) fn append(&mut self, secondary: Self) {
         self.secondary.push(secondary.primary);
         self.secondary.extend(secondary.secondary);
+        // A primary that opened no window, such as a refusal, keeps its
+        // cleanup failure's open.
+        if self.reserve.is_none() {
+            self.reserve = secondary.reserve;
+        }
     }
 
     fn diagnostics(&self) -> impl Iterator<Item = &FaultDiagnostic> {
@@ -744,6 +804,9 @@ pub unsafe extern "C" fn hew_fault_take_message(fault: *mut HewFault) -> *mut He
     // SAFETY: the caller transfers the unique fault allocation.
     let fault = unsafe { Box::from_raw(fault) };
     let text = fault.recovery_message();
+    // Recovery settles the fault: its cleanup window closes before the
+    // recovery value is charged, so the recovery body runs under the limit.
+    drop(fault);
     if text.is_empty() {
         return std::ptr::null_mut();
     }
@@ -1384,6 +1447,28 @@ mod tests {
         let ordinary = HewFault::new(HEW_FAULT_CANCELLED, None);
         // SAFETY: a cancellation outside shutdown retains its failure outcome.
         assert_eq!(unsafe { hew_fault_report_entry(&raw const ordinary) }, 1);
+    }
+
+    #[test]
+    fn external_fault_names_the_actor_type() {
+        // A dispatch address no generated actor uses.
+        let dispatch = 0x5ea1_0001;
+        crate::actor_names::register_type_addr(dispatch, "Small".into());
+        let fault = HewFault::external(
+            crate::internal::types::HEW_TRAP_HEAP_EXCEEDED,
+            1,
+            1,
+            dispatch,
+        );
+        let mut report = Vec::new();
+        write_unreported(&fault, &mut report).unwrap();
+        let report = String::from_utf8(report).unwrap();
+        assert!(report.contains("hew:   in actor Small#"), "{report}");
+        let unnamed = HewFault::external(crate::internal::types::HEW_TRAP_HEAP_EXCEEDED, 1, 1, 0);
+        let mut report = Vec::new();
+        write_unreported(&unnamed, &mut report).unwrap();
+        let report = String::from_utf8(report).unwrap();
+        assert!(report.contains("hew:   in actor Actor#"), "{report}");
     }
 
     #[test]

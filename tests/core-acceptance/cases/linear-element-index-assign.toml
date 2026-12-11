@@ -1,0 +1,13 @@
+[[case]]
+id = "linear-element-index-assign"
+intent = "Assigning a Vec element of a linear type is refused, since it would release the replaced element."
+source = "cases/linear-element-index-assign.hew"
+suites = ["acceptance"]
+timeout_seconds = 30
+kind = "check"
+
+[[case.expected.diagnostics]]
+severity = "error"
+code = "E_OWN_ELEMENT_RELEASE"
+line = 20
+column = 5

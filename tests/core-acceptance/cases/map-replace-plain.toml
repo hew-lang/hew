@@ -1,0 +1,11 @@
+[[case]]
+id = "map-replace-plain"
+intent = "`replace` works for any value type and returns the displaced value as an `Option`."
+source = "cases/map-replace-plain.hew"
+suites = ["acceptance", "safety"]
+timeout_seconds = 60
+engines = ["threads", "vm"]
+
+[case.expected]
+stdout = "false\n1\n1 2\n"
+exit = 0

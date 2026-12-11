@@ -1,0 +1,13 @@
+[[case]]
+id = "linear-task-dropped"
+intent = "A task with a linear result is linear: leaving its handle unawaited would release the result on a normal exit."
+source = "cases/linear-task-dropped.hew"
+suites = ["acceptance"]
+timeout_seconds = 30
+kind = "check"
+
+[[case.expected.diagnostics]]
+severity = "error"
+code = "E_MUST_CONSUME"
+line = 23
+column = 13

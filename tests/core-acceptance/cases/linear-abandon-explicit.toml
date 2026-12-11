@@ -1,0 +1,11 @@
+[[case]]
+id = "linear-abandon-explicit"
+intent = "`abandon(value)` releases any owned value now, running the abandonment action of each linear value inside it; a failed send's linear payload is abandoned through the error it returns."
+source = "cases/linear-abandon-explicit.hew"
+suites = ["acceptance", "safety"]
+timeout_seconds = 30
+engines = ["threads", "vm"]
+
+[case.expected]
+stdout = "rollback 1\nrollback 2\nrollback 3\nrollback 4\nrollback 5\nrollback 6\nclose audit 7\nrollback 9\ndone\n"
+exit = 0

@@ -1,0 +1,31 @@
+#[linear]
+type Txn {
+    id: i64;
+}
+
+impl Txn {
+    fn commit(consume self) {
+        println(f"commit {self.id}");
+    }
+
+    #[on(abandon)]
+    fn rollback(consume self) {
+        println(f"rollback {self.id}");
+    }
+}
+
+actor Ledger {
+    receive fn apply(consume txn: Txn) {
+        txn.commit();
+    }
+}
+
+fn main() {
+    let ledger = spawn Ledger;
+    stop(ledger);
+    stopped(ledger);
+    match ledger.apply(Txn { id: 1 }) {
+        .Ok(_) => println("applied"),
+        .Err(_) => println("refused"),
+    }
+}

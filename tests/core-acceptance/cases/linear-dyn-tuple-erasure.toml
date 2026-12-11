@@ -1,0 +1,13 @@
+[[case]]
+id = "linear-dyn-tuple-erasure"
+intent = "A linear value cannot become a trait object as a tuple element, whose drop would release it without a consuming call."
+source = "cases/linear-dyn-tuple-erasure.hew"
+suites = ["acceptance"]
+timeout_seconds = 30
+kind = "check"
+
+[[case.expected.diagnostics]]
+severity = "error"
+code = "E_OWN_LINEAR_ERASURE"
+line = 30
+column = 35

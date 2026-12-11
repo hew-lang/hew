@@ -1,0 +1,13 @@
+[[case]]
+id = "linear-action-stores-self"
+intent = "An abandonment action cannot store its receiver whole in another value."
+source = "cases/linear-action-stores-self.hew"
+suites = ["acceptance"]
+timeout_seconds = 30
+kind = "check"
+
+[[case.expected.diagnostics]]
+severity = "error"
+code = "E_ABANDON_MOVES_SELF"
+line = 12
+column = 5

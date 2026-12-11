@@ -1,0 +1,27 @@
+#[linear]
+type Txn {
+    id: i64;
+}
+
+impl Txn {
+    fn commit(consume self) {
+        println(f"commit {self.id}");
+    }
+
+    #[on(abandon)]
+    fn rollback(consume self) {
+        println(f"rollback {self.id}");
+    }
+}
+
+fn settle(consume o: Option<Txn>) {
+    match o {
+        .Some(t) => t.commit(),
+        .None => println("none"),
+    }
+}
+
+fn main() {
+    settle(.Some(Txn { id: 1 }));
+    settle(.None);
+}

@@ -1,0 +1,22 @@
+#[linear]
+type Txn {
+    id: i64;
+}
+
+impl Txn {
+    #[on(abandon)]
+    fn rollback(consume self) {
+        println(f"rollback {self.id}");
+    }
+}
+
+fn open(id: i64) -> Txn {
+    Txn { id: id }
+}
+
+fn main() {
+    scope {
+        fork open(1);
+    }
+    println("end");
+}

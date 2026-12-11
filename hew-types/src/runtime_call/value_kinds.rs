@@ -1078,6 +1078,9 @@ pub enum MapValueOp {
     GetBorrow,
     ContainsKey,
     Insert,
+    /// Insert into a slot the caller has just emptied, so no value is
+    /// displaced. Physically the same operation as `Insert`.
+    InsertVacant,
     Remove,
     Clear,
     Keys,
@@ -1093,6 +1096,7 @@ impl MapValueOp {
             crate::HashMapMethod::Get => Self::Get,
             crate::HashMapMethod::ContainsKey => Self::ContainsKey,
             crate::HashMapMethod::Insert => Self::Insert,
+            crate::HashMapMethod::InsertVacant => Self::InsertVacant,
             crate::HashMapMethod::Remove => Self::Remove,
             crate::HashMapMethod::Clear => Self::Clear,
             crate::HashMapMethod::Keys => Self::Keys,

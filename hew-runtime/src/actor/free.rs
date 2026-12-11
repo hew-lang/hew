@@ -2877,6 +2877,7 @@ unsafe fn defer_external_trap_until_checked_drain(actor: *mut HewActor, error_co
                 error_code,
                 a.id,
                 a.spawn_serial(),
+                a.dispatch.map_or(0, |dispatch| dispatch as usize),
             )
         },
     );

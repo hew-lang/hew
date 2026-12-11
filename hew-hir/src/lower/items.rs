@@ -886,7 +886,7 @@ impl LowerCtx<'_> {
 
         let terminal_receiver = params
             .first()
-            .filter(|_| self.consuming_inherent_methods.contains(&declaration))
+            .filter(|_| self.consuming_methods.contains(&declaration))
             .map(|parameter| parameter.id);
         self.note_item_file(id);
         Some(HirFn {

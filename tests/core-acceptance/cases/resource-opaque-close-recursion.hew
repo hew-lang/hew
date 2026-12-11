@@ -1,0 +1,29 @@
+#[resource]
+#[opaque]
+type Dq {
+}
+
+impl Dq {
+    fn close(consume self) {
+        unsafe {
+            hew_deque_free(self)
+        };
+        churn();
+    }
+}
+
+extern "C" {
+    fn hew_deque_new() -> Dq;
+    fn hew_deque_free(consume dq: Dq);
+}
+
+fn churn() {
+    let next = unsafe { hew_deque_new() };
+    abandon(next);
+}
+
+fn main() {
+    println("start");
+    churn();
+    println("end");
+}

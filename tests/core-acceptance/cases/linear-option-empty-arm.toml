@@ -1,0 +1,11 @@
+[[case]]
+id = "linear-option-empty-arm"
+intent = "A match that takes a linear Option's payload in one arm consumes the empty variant in the other; None holds nothing to release."
+source = "cases/linear-option-empty-arm.hew"
+suites = ["acceptance", "safety"]
+timeout_seconds = 60
+engines = ["threads", "vm"]
+
+[case.expected]
+stdout = "commit 1\nnone\n"
+exit = 0

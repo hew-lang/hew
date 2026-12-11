@@ -1,0 +1,11 @@
+[[case]]
+id = "linear-abandon-aggregates"
+intent = "A trap releases linear values held in a `move` closure, an enum payload, a record field, an `Option` and a `Vec` by running each value's abandonment action once."
+source = "cases/linear-abandon-aggregates.hew"
+suites = ["acceptance", "safety"]
+timeout_seconds = 30
+engines = ["threads", "vm"]
+
+[case.expected]
+stdout = "rollback 6\nrollback 5\nrollback 4\nrollback 3\nrollback 1\nrollback 2\n"
+exit = 1

@@ -5437,6 +5437,7 @@ impl Tx {
     fn commit(consume self) {
         println(f"commit {self.id}");
     }
+    #[on(abandon)]
     fn rollback(consume self) {
         println(f"rollback {self.id}");
     }
@@ -5451,8 +5452,10 @@ fn main() {
 Both attributes are affine — the compiler enforces a single live binding per
 value via the move checker — but they differ in what happens at scope exit.
 A `#[resource]` type auto-closes through `close(consume self)` returning unit
-unless closed early; a `#[linear]` type has **no** implicit drop at all — leaving one
-unconsumed at scope exit is a compile error. Neither supports a
+unless closed early; a `#[linear]` type has **no** implicit drop on a normal exit —
+leaving one unconsumed there is a compile error. Its one `#[on(abandon)]` method
+runs instead when a fault, a cancellation or an undelivered message releases a
+live value, and `abandon(value)` runs it explicitly. Neither supports a
 user-defined `impl Drop`.
 
 The `close` method (for `#[resource]`) and any `consume self` method (for

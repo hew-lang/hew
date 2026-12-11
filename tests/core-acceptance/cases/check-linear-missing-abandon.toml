@@ -1,0 +1,13 @@
+[[case]]
+id = "check-linear-missing-abandon"
+intent = "A `#[linear]` type without an `#[on(abandon)]` method is refused at its declaration."
+source = "cases/check-linear-missing-abandon.hew"
+suites = ["acceptance"]
+timeout_seconds = 30
+kind = "check"
+
+[[case.expected.diagnostics]]
+severity = "error"
+code = "E_LINEAR_MISSING_ABANDON"
+line = 1
+column = 1

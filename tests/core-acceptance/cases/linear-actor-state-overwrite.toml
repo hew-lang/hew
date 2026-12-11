@@ -1,0 +1,25 @@
+[[case]]
+id = "linear-actor-state-overwrite"
+intent = "Assigning a linear actor state field that may still hold its value, on any path, is refused rather than releasing the value."
+source = "cases/linear-actor-state-overwrite.hew"
+suites = ["acceptance"]
+timeout_seconds = 30
+kind = "check"
+
+[[case.expected.diagnostics]]
+severity = "error"
+code = "E_MUST_CONSUME"
+line = 22
+column = 13
+
+[[case.expected.diagnostics]]
+severity = "error"
+code = "E_MUST_CONSUME"
+line = 31
+column = 13
+
+[[case.expected.diagnostics]]
+severity = "error"
+code = "E_MUST_CONSUME"
+line = 35
+column = 13

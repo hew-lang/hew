@@ -497,8 +497,23 @@ pub(crate) fn verify_resource_release(
     release: &ResourceRelease,
     facts: TypeFacts,
 ) -> Result<(), String> {
-    if facts.class != ValueClass::AffineResource || facts.clone != CloneKind::None {
-        return Err("resource release requires affine ownership without a copy recipe".into());
+    // A `#[linear]` record's abandonment action releases it like a close,
+    // and a stream, task or generator holding linear values abandons what it
+    // holds.
+    let linear_record = facts.class == ValueClass::Linear
+        && matches!(
+            release,
+            ResourceRelease::RecordClose { .. }
+                | ResourceRelease::Stream
+                | ResourceRelease::Task
+                | ResourceRelease::Generator
+        );
+    if (facts.class != ValueClass::AffineResource && !linear_record)
+        || facts.clone != CloneKind::None
+    {
+        return Err(
+            "resource release requires affine or linear ownership without a copy recipe".into(),
+        );
     }
     if builtin_resource_release(ty).is_some_and(|expected| *release != expected) {
         return Err("resource release disagrees with the required builtin recipe".into());

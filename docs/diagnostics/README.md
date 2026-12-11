@@ -11,6 +11,9 @@ a terminal with `hew explain <CODE>`, or online at
 
 | Code                                                                                | Meaning                                                                                                                   |
 | ----------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------- |
+| [`E_ABANDON_MOVES_SELF`](E_ABANDON_MOVES_SELF.md)                                   | An abandonment action moves `self` whole.                                                                                 |
+| [`E_ABANDON_NOT_LINEAR`](E_ABANDON_NOT_LINEAR.md)                                   | `#[on(abandon)]` marks a method of a type that is not `#[linear]`.                                                        |
+| [`E_ABANDON_SIGNATURE`](E_ABANDON_SIGNATURE.md)                                     | An `#[on(abandon)]` method has the wrong signature.                                                                       |
 | [`E_ACTOR_CONTEXT_REQUIRED`](E_ACTOR_CONTEXT_REQUIRED.md)                           | `link` or `monitor` was called from `main`, which cannot receive the notifications they send.                             |
 | [`E_ACTOR_FIELD_BINDING`](E_ACTOR_FIELD_BINDING.md)                                 | An actor's state field was declared without `let` or `var`.                                                               |
 | [`E_ACTOR_FIELD_CONDITIONAL_INIT`](E_ACTOR_FIELD_CONDITIONAL_INIT.md)               | An actor's `init` sets a state field on some paths of a branch or loop but not others.                                    |
@@ -136,7 +139,9 @@ a terminal with `hew explain <CODE>`, or online at
 | [`E_LET_ELSE_FALLTHROUGH`](E_LET_ELSE_FALLTHROUGH.md)                               | The `else` block of a `let ... else` can finish normally.                                                                 |
 | [`E_LIMIT_CLASS_RECURSION`](E_LIMIT_CLASS_RECURSION.md)                             | A type contains itself at a larger type argument, so its ownership cannot be decided.                                     |
 | [`E_LIMIT_SPECIALIZATION`](E_LIMIT_SPECIALIZATION.md)                               | A generic function would need an unbounded number of versions.                                                            |
-| [`E_LINEAR_NO_CONSUMING_METHODS`](E_LINEAR_NO_CONSUMING_METHODS.md)                 | A `#[linear]` type has no method that consumes it.                                                                        |
+| [`E_LINEAR_DUPLICATE_ABANDON`](E_LINEAR_DUPLICATE_ABANDON.md)                       | A `#[linear]` type marks more than one abandonment action.                                                                |
+| [`E_LINEAR_MISSING_ABANDON`](E_LINEAR_MISSING_ABANDON.md)                           | A `#[linear]` type does not mark its abandonment action.                                                                  |
+| [`E_LINEAR_NOT_RECORD`](E_LINEAR_NOT_RECORD.md)                                     | `#[linear]` is applied to something other than a record type.                                                             |
 | [`E_LIST_SEPARATOR`](E_LIST_SEPARATOR.md)                                           | Items of a list are not separated by commas.                                                                              |
 | [`E_LOCAL_CONDITIONAL_INIT`](E_LOCAL_CONDITIONAL_INIT.md)                           | A local declared without a value is assigned on only some paths before it is used.                                        |
 | [`E_LOCAL_UNINITIALIZED`](E_LOCAL_UNINITIALIZED.md)                                 | A local was used before it was given a value.                                                                             |
@@ -194,7 +199,9 @@ a terminal with `hew explain <CODE>`, or online at
 | [`E_OR_PATTERN_BINDINGS`](E_OR_PATTERN_BINDINGS.md)                                 | The alternatives of an or-pattern bind different names.                                                                   |
 | [`E_OWN_CLOSE_RECEIVER`](E_OWN_CLOSE_RECEIVER.md)                                   | A resource's `close` method can finish without releasing the resource.                                                    |
 | [`E_OWN_CONSUME_BORROWED`](E_OWN_CONSUME_BORROWED.md)                               | A function tried to give away a value it only borrowed.                                                                   |
+| [`E_OWN_ELEMENT_RELEASE`](E_OWN_ELEMENT_RELEASE.md)                                 | A collection operation would release a linear element implicitly.                                                         |
 | [`E_OWN_GUARD_CONSUME`](E_OWN_GUARD_CONSUME.md)                                     | A `match` guard consumed a value bound by its pattern.                                                                    |
+| [`E_OWN_LINEAR_ERASURE`](E_OWN_LINEAR_ERASURE.md)                                   | A linear value was erased into a type whose drop would release it.                                                        |
 | [`E_OWN_MUTATE_BORROWED`](E_OWN_MUTATE_BORROWED.md)                                 | Code changed a value through a parameter that only borrows it.                                                            |
 | [`E_OWN_PARTIAL_CONSUME`](E_OWN_PARTIAL_CONSUME.md)                                 | A field with no copy operation was moved out of a value that still needs it.                                              |
 | [`E_OWN_RECEIVER_HOLE`](E_OWN_RECEIVER_HOLE.md)                                     | A `var self` method left a field empty across a step that can fail.                                                       |
@@ -223,6 +230,7 @@ a terminal with `hew explain <CODE>`, or online at
 | [`E_RANGE_PATTERN`](E_RANGE_PATTERN.md)                                             | A range or literal pattern cannot match values of the type being matched.                                                 |
 | [`E_RAW_POINTER_OP`](E_RAW_POINTER_OP.md)                                           | A raw pointer was dereferenced inside `unsafe`, which this compiler does not support yet.                                 |
 | [`E_RC_CYCLE`](E_RC_CYCLE.md)                                                       | A type can hold a strong `Rc` reference to a value of its own type, which can form a cycle that is never freed.           |
+| [`E_RECEIVER_AMBIGUOUS`](E_RECEIVER_AMBIGUOUS.md)                                   | A binding in a consuming method may hold either the receiver or another linear value where a call can fail.               |
 | [`E_RECORD_ONE_BASE`](E_RECORD_ONE_BASE.md)                                         | A record literal has more than one `..base`.                                                                              |
 | [`E_RECURSIVE_LAMBDA_ACTOR`](E_RECURSIVE_LAMBDA_ACTOR.md)                           | A lambda actor refers to the variable that holds its own handle.                                                          |
 | [`E_RECURSIVE_TYPE`](E_RECURSIVE_TYPE.md)                                           | A type contains itself by value, so it would have no finite size.                                                         |

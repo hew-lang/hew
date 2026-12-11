@@ -1,0 +1,33 @@
+#[linear]
+type Txn {
+    id: i64;
+}
+
+impl Txn {
+    fn commit(consume self) {
+        println(f"commit {self.id}");
+    }
+
+    #[on(abandon)]
+    fn rollback(consume self) {
+        println(f"rollback {self.id}");
+    }
+}
+
+fn slow() -> i64 {
+    let txn = Txn { id: 1 };
+    sleep(5s);
+    txn.commit();
+    1
+}
+
+fn main() {
+    let value = scope within 200ms {
+        let task = fork slow();
+        await task
+    } handle failure {
+        println("deadline");
+        0 - 1
+    };
+    println(f"value {value}");
+}

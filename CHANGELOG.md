@@ -15,6 +15,25 @@
 - A type written with the wrong number of type arguments is refused. It
   compiled when unused, and otherwise failed with a mismatch such as
   ``expected `Vec<i64>`, found `Vec<i64>` `` or an internal compiler error.
+- A `#[linear]` type marks one `#[on(abandon)]` method, which runs when a live
+  value is released by a fault, a cancellation or an undelivered message;
+  `abandon(value)` runs it explicitly.
+- A linear value is never released implicitly on a normal exit. Consuming
+  methods, closes and abandonment actions consume each linear field of their
+  receiver; an abandonment action cannot move `self` whole
+  (`E_ABANDON_MOVES_SELF`); assigning, inserting or clearing linear elements
+  of a `Vec`, array or `HashMap` is refused (`E_OWN_ELEMENT_RELEASE`); a
+  linear type cannot be a map key or set element; a linear value cannot
+  become a `dyn Trait` (`E_OWN_LINEAR_ERASURE`); a linear actor state
+  field is assigned only after it is taken on every path; and streams, tasks and
+  generators holding linear values are linear themselves.
+- `Vec.append` is refused for an element type with no copy, such as a
+  resource or a linear type (`E_ELEMENT_NO_COPY`), and for a type parameter
+  without a `Clone` bound; move the elements with `into_iter` and `push`.
+- `abandon(self)` inside an ordinary consuming method runs the abandonment
+  action, and trait-impl consuming methods protect their receiver on a fault
+  like inherent ones. Unbounded recursion through an abandonment action or a
+  `close` fails with `StackOverflow` instead of crashing the process.
 - The `std.net.http` server closes a client that does not send a request
   head within the request timeout (30 seconds by default), including an idle
   kept-alive connection, and serves at most 1024 clients at once.
@@ -85,6 +104,9 @@
   node; any enrolled node that calls `work.serve(name, transform)` takes jobs
   from it. A helper's jobs return to the queue if its node leaves or is ruled
   dead, and each result is delivered once.
+- `HashMap.replace(key, value)` stores a value and returns the one it
+  displaces as an `Option`, for any value type; it is how a map of linear
+  values is filled.
 - `ActorError.outcome()` says whether a failed call's handler ran, as a
   `CallOutcome`: `NotRun` (safe to repeat), `Ran`, or `Unknown`.
 - Every compiler error code has a reference page: `hew explain E_NO_MAIN` shows
@@ -125,12 +147,19 @@
   cancellation wakes it. Code that a generator, a runtime callback or a
   runtime-run release reaches keeps coroutine waits, so a selection can still
   abandon a step in progress there.
+- Cleanup after a fault, a cancellation or an expired deadline in a
+  `#[max_heap(N)]` actor has a 512-byte reserve, so `defer` blocks and `close`
+  methods run after `HeapExceeded` instead of faulting on their first
+  allocation.
 
 ### Fixed
 
 - A generic function can offer or receive a generic actor through
   `peer.export` and `peer.receive_service`. It failed to compile with an
   internal compiler error.
+- `for item in v.into_iter()` over a `Vec` of linear elements compiles when
+  the loop reads every element; it was refused with `E_MUST_CONSUME` on the
+  loop's hidden cursor.
 - An actor wait cycle that crosses nodes now crashes the turn that closes it
   with `CrashKind.WaitCycle`, as a local cycle does. Before, such calls waited
   until a deadline, or forever without one. Both nodes need this release; the

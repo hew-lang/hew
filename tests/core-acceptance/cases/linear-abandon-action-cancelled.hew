@@ -1,0 +1,130 @@
+// A linear value that a cancelled turn still holds after a shielded
+// abandonment action is consumed or abandoned exactly once: the action's
+// latched cancellation is observed where the turn next polls, not at the
+// entry of a call that only checks its stack.
+#[linear]
+type Txn {
+    id: i64;
+}
+
+impl Txn {
+    fn commit(consume self) {
+        println(f"commit {self.id}");
+    }
+
+    #[on(abandon)]
+    fn rollback(consume self) {
+        println(f"rollback {self.id}");
+    }
+}
+
+actor Clock {
+    receive fn tick() -> i64 {
+        sleep(300ms);
+        1
+    }
+}
+
+#[linear]
+type Slow {
+    id: i64;
+}
+
+impl Slow {
+    fn done(consume self) {
+        println("done slow");
+    }
+
+    #[on(abandon)]
+    fn slow(consume self) {
+        println(f"slow start {self.id}");
+        sleep(300ms);
+        println(f"slow end {self.id}");
+    }
+}
+
+#[linear]
+type Remote {
+    id: i64;
+    c: Clock;
+}
+
+impl Remote {
+    fn done(consume self) {
+        println("done remote");
+    }
+
+    #[on(abandon)]
+    fn wait_tick(consume self) {
+        println(f"remote start {self.id}");
+        let n = self.c.tick().expect("tick");
+        println(f"remote end {self.id} {n}");
+    }
+}
+
+fn plain(x: i64) -> i64 {
+    println(f"plain {x}");
+    x + 1
+}
+
+fn sleeper() -> i64 {
+    let a = Slow { id: 1 };
+    let b = Txn { id: 2 };
+    abandon(a);
+    let y = plain(1);
+    println(f"y {y}");
+    b.commit();
+    y
+}
+
+fn caller(c: Clock) -> i64 {
+    let a = Remote { id: 3, c: c };
+    let b = Txn { id: 4 };
+    abandon(a);
+    b.commit();
+    1
+}
+
+actor Worker {
+    var held: Option<Txn>;
+
+    receive fn go(c: Clock) -> i64 {
+        let a = Remote { id: 5, c: c };
+        let b = Txn { id: 6 };
+        abandon(a);
+        b.commit();
+        0
+    }
+}
+
+fn main() {
+    let first = scope within 100ms {
+        let task = fork sleeper();
+        await task
+    } handle failure {
+        println("deadline");
+        0 - 1
+    };
+    println(f"first {first}");
+
+    let c = spawn Clock;
+    let second = scope within 100ms {
+        let task = fork caller(c);
+        await task
+    } handle failure {
+        println("deadline");
+        0 - 1
+    };
+    println(f"second {second}");
+
+    let w = spawn Worker { held: .Some(Txn { id: 9 }) };
+    let t = fork w.go(c);
+    sleep(100ms);
+    terminate(w);
+    stopped(w);
+    match await t {
+        .Ok(r) => println(f"ok {r}"),
+        .Err(e) => println(f"err {e}"),
+    }
+    println("end");
+}

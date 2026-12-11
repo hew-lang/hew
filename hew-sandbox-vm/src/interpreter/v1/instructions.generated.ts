@@ -280,6 +280,11 @@ export type FloatMethodOp =
   | "IsSignNegative";
 export type FunctionV1 = {
   actor_construction?: boolean;
+  /**
+   * A consuming method of a linear type: a release of its receiver
+   * inside the method releases the members, never the abandonment action.
+   */
+  finishes_receiver?: boolean;
   id: number;
   name: string;
   params: Array<ValueDef>;
@@ -406,6 +411,7 @@ export type MapValueOp =
   | "GetBorrow"
   | "ContainsKey"
   | "Insert"
+  | "InsertVacant"
   | "Remove"
   | "Clear"
   | "Keys"
@@ -486,6 +492,7 @@ export type OpV1 = {
   | { op: "move"; dst: number; source: number }
   | { op: "fork"; dst: number; source: number }
   | { op: "destroy_value"; dst?: number | null | null; value: number }
+  | { op: "abandon"; dst?: number | null | null; value: number }
   | { op: "begin_borrow"; dst: number; owner: number }
   | { op: "end_borrow"; dst?: number | null | null; borrow: number }
   | { op: "finish_linear_receiver"; dst?: number | null | null }
@@ -1067,7 +1074,14 @@ export type RuntimeVariantRole =
   | "DownReasonCrashed"
   | "DownReasonMonitorLost"
   | "DownReasonLocalShutdown";
-export type SafepointDetail = { budget: number };
+export type SafepointDetail = {
+  budget: number;
+  /**
+   * A function entry that native code compiles to its stack check alone:
+   * it neither counts the budget down nor observes cancellation.
+   */
+  stack_check_only?: boolean;
+};
 export type SchemaVersion = "hew.sandbox.bytecode.v1";
 export type SelectDetail = { has_timeout: boolean; order: SelectionOrder };
 export type SelectionOrder = "source" | "completion";
@@ -1496,6 +1510,7 @@ export const OP_NAMES = [
   "move",
   "fork",
   "destroy_value",
+  "abandon",
   "begin_borrow",
   "end_borrow",
   "finish_linear_receiver",

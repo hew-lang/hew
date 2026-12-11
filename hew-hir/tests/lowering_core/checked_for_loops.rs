@@ -147,7 +147,7 @@ fn total<I>(input: I) -> i64 where I: IntoIterator<Item = i64> {
     let HirStmtKind::Expr(loop_expr) = &block.statements[1].kind else {
         panic!("loop statement");
     };
-    let HirExprKind::While { body, .. } = &loop_expr.kind else {
+    let HirExprKind::Loop { body, .. } = &loop_expr.kind else {
         panic!("loop body");
     };
     let HirStmtKind::Expr(match_expr) = &body.statements[0].kind else {

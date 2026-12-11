@@ -1,0 +1,26 @@
+#[linear]
+type Txn {
+    id: i64;
+}
+
+impl Txn {
+    fn commit(consume self) {
+        println(f"commit {self.id}");
+    }
+
+    #[on(abandon)]
+    fn rollback(consume self) {
+        println(f"rollback {self.id}");
+    }
+}
+
+impl Txn {
+    fn maybe(consume self, ok: bool) {
+        if ok { self.commit(); } else { abandon(self); }
+    }
+}
+fn main() {
+    Txn { id: 1 }.maybe(true);
+    Txn { id: 2 }.maybe(false);
+    println("end");
+}

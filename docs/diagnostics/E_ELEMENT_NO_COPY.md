@@ -3,7 +3,7 @@
 An element was copied out of a collection whose element type cannot be copied.
 
 Methods such as `get` return a copy of the element and leave the original in
-the collection. A resource type has exactly one owner, so it has no copy.
+the collection, and `append` copies each element of its argument. A resource type has exactly one owner, so it has no copy.
 
 ## Example
 

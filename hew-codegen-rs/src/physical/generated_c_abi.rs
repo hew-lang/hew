@@ -1350,6 +1350,7 @@ pub(super) const FUNCTIONS: &[(&str, Option<Abi>, Option<Abi>)] = &[
     ("hew_smtp_last_error", Some(Abi::Scalar("p", "")), None),
     ("hew_smtp_was_cancelled", Some(Abi::Scalar("b", "")), None),
     ("hew_stack_check", Some(Abi::Scalar("pwi", "c")), Some(Abi::Scalar("pwi", "c"))),
+    ("hew_stackful_cancelled", Some(Abi::Scalar("i", "")), Some(Abi::Scalar("i", ""))),
     ("hew_stackful_close_enter", Some(Abi::Scalar("p", "")), Some(Abi::Scalar("p", ""))),
     ("hew_stackful_close_leave", Some(Abi::Scalar("pv", "")), Some(Abi::Scalar("pv", ""))),
     ("hew_stackful_poll", Some(Abi::Scalar("ii", "c")), Some(Abi::Scalar("ii", "c"))),

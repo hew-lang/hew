@@ -151,6 +151,10 @@
   finishes, shutdown waits) and offloaded calls no longer make a function a
   coroutine: the waiting turn parks its pooled stack until the operation
   completes or a cancellation wakes it.
+- On the same platforms, a stream `recv()` or `send()` no longer makes a
+  function a coroutine when its element needs no waiting cleanup: the turn
+  parks its pooled stack until the pipe has an item or room, or a
+  cancellation wakes it.
 - Cleanup after a fault, a cancellation or an expired deadline in a
   `#[max_heap(N)]` actor has a 512-byte reserve, so `defer` blocks and `close`
   methods run after `HeapExceeded` instead of faulting on their first

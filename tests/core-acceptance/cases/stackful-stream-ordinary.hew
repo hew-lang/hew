@@ -1,0 +1,60 @@
+// Stream receives and sends made in ordinary functions park the turn's
+// stack, so with one worker a producer actor and its consumer trade items
+// through a one-slot pipe, and a deadline cancels a receive that waits in a
+// helper.
+import std.stream;
+
+fn put(sink: Sink<i64>, n: i64) {
+    sink.send(n).expect("consumer reads");
+}
+
+fn take(input: Stream<i64>) -> Option<i64> {
+    input.recv()
+}
+
+actor Producer {
+    receive fn fill(consume sink: Sink<i64>, n: i64) {
+        var i = 1;
+        while i <= n {
+            put(sink, i);
+            i += 1;
+        }
+        sink.close();
+    }
+}
+
+fn total(input: Stream<i64>) -> i64 {
+    var sum = 0;
+    loop {
+        match take(input) {
+            .Some(v) => {
+                sum += v;
+            }
+            .None => break,
+        }
+    }
+    sum
+}
+
+fn starved(input: Stream<i64>) -> string {
+    scope within 50ms {
+        let _ = take(input);
+        "receive completed without a producer"
+    } handle failure {
+        match failure {
+            .Deadline { message } => "deadline cancelled the receive",
+            .Fault { message } => message,
+        }
+    }
+}
+
+fn main() {
+    let (sink, input): (Sink<i64>, Stream<i64>) = stream.pipe(1).expect("pipe");
+    let producer = spawn Producer;
+    let inbox = mailbox(producer);
+    inbox.fill(sink, 1000).expect("producer accepts");
+    println(total(input));
+    let (keep, idle): (Sink<i64>, Stream<i64>) = stream.pipe(1).expect("idle pipe");
+    println(starved(idle));
+    keep.close();
+}

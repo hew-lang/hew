@@ -215,6 +215,29 @@ pub extern "C" fn hew_stackful_wait_begin() -> *mut HewCoroState {
     unsafe { crate::coro_state::wait_child(super::published_invocation(), &waker) }
 }
 
+/// Whether the invocation ordinary code runs for is cancelled, as a wait
+/// state from [`hew_stackful_wait_begin`] would report it: an operation that
+/// completes without waiting checks this instead of making a wait state.
+#[no_mangle]
+pub extern "C" fn hew_stackful_cancelled() -> i32 {
+    let parent = super::published_invocation();
+    if !parent.is_null() {
+        // SAFETY: the published invocation is live while code that belongs
+        // to it runs.
+        return unsafe { crate::coro_state::hew_coro_state_is_cancelled(parent) };
+    }
+    let context = crate::execution_context::current_context();
+    // SAFETY: an installed context and its token are live for the dispatch
+    // that runs this code.
+    let token = unsafe { context.as_ref() }.map_or(std::ptr::null_mut(), |c| c.cancel_token);
+    if token.is_null() {
+        0
+    } else {
+        // SAFETY: the installed context retains this non-null token.
+        unsafe { crate::cancel_token::hew_cancel_token_is_requested(token) }
+    }
+}
+
 /// Enter an authored `close` that runs as an ordinary function: its polls
 /// and waits belong to a cleanup invocation with its own cancellation, as a
 /// resumable close's do, so a cancelled owner still finishes its cleanup.
@@ -462,6 +485,18 @@ mod tests {
         assert!(signal.begin_park());
         signal.wake();
         assert!(!signal.arm(Box::new(|| unreachable!("the turn is ready already"))));
+    }
+
+    #[test]
+    fn code_outside_any_invocation_is_not_cancelled() {
+        assert!(super::super::published_invocation().is_null());
+        assert_eq!(super::hew_stackful_cancelled(), 0);
+        let state = super::hew_stackful_wait_begin();
+        // SAFETY: the state was just made and is freed once.
+        unsafe {
+            assert_eq!(crate::coro_state::hew_coro_state_is_cancelled(state), 0);
+            super::hew_stackful_wait_end(state);
+        }
     }
 
     #[test]

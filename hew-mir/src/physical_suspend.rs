@@ -336,6 +336,34 @@ pub(super) fn semantic_callables(
                 } if stackful_polls => {
                     stack_waits.insert(function.callable);
                 }
+                // A parking stream receive or send waits on the turn's stack
+                // too, unless releasing a refused or abandoned element can
+                // itself wait: that release needs the coroutine's frame.
+                hew_sir::SemTerminator::Suspend {
+                    kind:
+                        hew_sir::SuspendKind::StreamNext { park: true }
+                        | hew_sir::SuspendKind::StreamSend { park: true },
+                    inputs,
+                    result,
+                    ..
+                } if stackful_polls && {
+                    let element = match (inputs.get(1), result) {
+                        (Some(value), _) => types.get(&value.operand.value).copied(),
+                        (None, hew_sir::CallResult::Value(value)) => Some(&value.ty),
+                        (None, _) => None,
+                    };
+                    element.is_some_and(|ty| {
+                        let (intrinsic, dependencies) = hew_sir::semantic_release_dependencies(
+                            module,
+                            ty,
+                            ReleaseDisposition::Whole,
+                        );
+                        !intrinsic && dependencies.is_empty()
+                    })
+                } =>
+                {
+                    stack_waits.insert(function.callable);
+                }
                 hew_sir::SemTerminator::RecoverFault { .. }
                 | hew_sir::SemTerminator::Safepoint { .. }
                 | hew_sir::SemTerminator::Suspend { .. }
@@ -574,6 +602,8 @@ pub(super) fn terminator_dependencies(
         | PhysicalTerminator::ActorAsk { .. }
         | PhysicalTerminator::NativeIo { .. }
         | PhysicalTerminator::Offload { .. }
+        | PhysicalTerminator::StreamNext { park: true, .. }
+        | PhysicalTerminator::StreamSend { park: true, .. }
             if module.target.stackful_polls()
                 && !module.callables[function.callable.0 as usize].is_resumable => {}
         PhysicalTerminator::RecoverFault { .. }

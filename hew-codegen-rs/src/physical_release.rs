@@ -714,16 +714,15 @@ impl<'ctx> FunctionEmitter<'_, 'ctx> {
         &self,
         operation: PointerValue<'ctx>,
     ) -> CodegenResult<()> {
-        let frame = self.frame.as_ref().ok_or_else(|| {
-            CodegenError::FailClosed("stream operation release lacks continuation".into())
-        })?;
         let pointer = self.ctx.ptr_type(AddressSpace::default());
         let begin = get_or_declare_external(
             self.llvm,
             "hew_stream_operation_release_begin",
             pointer.fn_type(&[pointer.into()], false),
         )?;
-        frame.clear_operation(self.ctx, &self.builder)?;
+        if let Some(frame) = &self.frame {
+            frame.clear_operation(self.ctx, &self.builder)?;
+        }
         let cursor = suspend::call_value(
             &self.builder,
             begin,
@@ -731,7 +730,7 @@ impl<'ctx> FunctionEmitter<'_, 'ctx> {
             "stream.release.cursor",
         )?
         .into_pointer_value();
-        drain(&self.value_emitter(), Some(frame), cursor)
+        drain(&self.value_emitter(), self.frame.as_ref(), cursor)
     }
 
     pub(super) fn release_handle(

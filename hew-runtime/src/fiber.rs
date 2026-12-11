@@ -19,13 +19,13 @@
 //! a switch routine run the closure on the current stack, and their turns
 //! never park.
 
-#[cfg(all(unix, not(miri), any(target_arch = "x86_64", target_arch = "aarch64")))]
+#[cfg(hew_stack_switch)]
 mod imp;
 
-#[cfg(all(unix, not(miri), any(target_arch = "x86_64", target_arch = "aarch64")))]
+#[cfg(hew_stack_switch)]
 pub(crate) use imp::{can_park, can_yield, park, run_turn, run_waiting_turn, ParkedTurn, Turn};
 
-#[cfg(not(all(unix, not(miri), any(target_arch = "x86_64", target_arch = "aarch64"))))]
+#[cfg(not(hew_stack_switch))]
 mod imp {
     /// A parked turn; none exists where turns cannot park.
     pub(crate) enum ParkedTurn<'a> {
@@ -76,5 +76,5 @@ mod imp {
     }
 }
 
-#[cfg(not(all(unix, not(miri), any(target_arch = "x86_64", target_arch = "aarch64"))))]
+#[cfg(not(hew_stack_switch))]
 pub(crate) use imp::{can_park, can_yield, park, run_turn, run_waiting_turn, ParkedTurn, Turn};

@@ -477,6 +477,13 @@ fn run_next() -> bool {
 thread_local! {
     /// Turns parked at a poll, by ticket. They hold frames on this thread's
     /// pooled stacks, so they never leave it; the ready list names them.
+    #[cfg_attr(
+        not(hew_stack_switch),
+        allow(
+            clippy::zero_sized_map_values,
+            reason = "no turn parks without a stack switch, so the map stays empty"
+        )
+    )]
     static PARKED: std::cell::RefCell<std::collections::BTreeMap<u64, crate::fiber::ParkedTurn<'static>>> =
         const { std::cell::RefCell::new(std::collections::BTreeMap::new()) };
 }

@@ -1881,6 +1881,13 @@ fn worker_loop(id: usize, rt: WorkerRuntimePtr, local: &WorkDeque) {
 /// once; one parked on a wait is ready once its wait is woken.
 struct ParkedTurns {
     turns: std::collections::VecDeque<crate::fiber::ParkedTurn<'static>>,
+    #[cfg_attr(
+        not(hew_stack_switch),
+        allow(
+            clippy::zero_sized_map_values,
+            reason = "no turn parks without a stack switch, so the map stays empty"
+        )
+    )]
     waiting: std::collections::HashMap<u64, crate::fiber::ParkedTurn<'static>>,
     inbox: std::sync::Arc<crate::turn_poll::WorkerInbox>,
     resume_next: bool,

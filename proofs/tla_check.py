@@ -1,0 +1,231 @@
+#!/usr/bin/env python3
+"""Run a TLA+ protocol's checks with TLC.
+
+A manifest names the module, its models (TLC constants) and its checks. Each
+check runs TLC once on one model with one property. A rule must hold on its
+model; a mutation witness must be rejected with a counterexample for the
+property it names. A rule that fails is reported with the finding the
+manifest names for it, and the run fails.
+"""
+
+import argparse
+import json
+import os
+from pathlib import Path
+import re
+import subprocess
+import sys
+import shutil
+
+DEFAULT_JAR = Path.home() / ".local/share/tlaplus/tla2tools.jar"
+
+
+def value(v):
+    if isinstance(v, bool):
+        return "TRUE" if v else "FALSE"
+    if isinstance(v, int):
+        return str(v)
+    return json.dumps(v)
+
+
+def config(model, mutation, kind, properties):
+    constants = dict(model["constants"])
+    if mutation:
+        constants["Mutation"] = mutation
+    lines = [f"SPECIFICATION {model['spec']}", "CONSTANTS"]
+    lines += [f"  {k} = {value(v)}" for k, v in constants.items()]
+    keyword = "INVARIANT" if kind == "invariant" else "PROPERTY"
+    lines += [f"{keyword} {p}" for p in properties]
+    lines += ["CHECK_DEADLOCK FALSE", ""]
+    return "\n".join(lines)
+
+
+def outcome(text):
+    """Return (verdict, violated invariant or None, states) from TLC output."""
+    states = re.findall(r"([\d,]+) distinct states found", text)
+    count = int(states[-1].replace(",", "")) if states else 0
+    invariant = re.search(r"Error: Invariant (\S+) is violated", text)
+    if invariant:
+        return "violated", invariant.group(1), count
+    if "Error: Temporal properties were violated" in text:
+        return "violated", None, count
+    if "Model checking completed. No error has been found." in text:
+        return "holds", None, count
+    return "error", None, count
+
+
+def record_fields(value):
+    """Split a TLA+ record's top-level fields: `[a |-> 1, b |-> [c |-> 2]]`."""
+    inner, depth, field, fields, i = value.strip()[1:-1], 0, "", [], 0
+    while i < len(inner):
+        pair = inner[i : i + 2]
+        if pair in ("<<", ">>"):
+            depth += 1 if pair == "<<" else -1
+            field += pair
+            i += 2
+            continue
+        ch = inner[i]
+        depth += (ch in "[{(") - (ch in "]})")
+        if ch == "," and depth == 0:
+            fields.append(field)
+            field = ""
+        else:
+            field += ch
+        i += 1
+    fields.append(field)
+    pairs = [f.split(" |-> ", 1) for f in fields]
+    if not all(len(p) == 2 for p in pairs):
+        return None
+    return {k.strip(): " ".join(v.split()) for k, v in pairs}
+
+
+def summarize(text):
+    """Render a TLC counterexample as each step's action and the state fields it changed.
+
+    A spec with one record variable has that record's fields reported instead.
+    """
+    parts = re.split(r"\nState (\d+): ", text)
+    previous, lines = {}, []
+    for number, body in zip(parts[1::2], parts[2::2]):
+        head, _, rest = body.partition("\n")
+        state = rest.split("\n\n")[0]
+        fields = {}
+        for match in re.finditer(
+            r"(?:^|\n)(?:/\\ )?(\w+) = ((?:.|\n)*?)(?=\n/\\ \w+ = |\Z)", state
+        ):
+            fields[match.group(1)] = " ".join(match.group(2).split())
+        if len(fields) == 1:
+            (only,) = fields.values()
+            if only.startswith("[") and " |-> " in only:
+                fields = record_fields(only) or fields
+        action = head.strip().split(" line ")[0].lstrip("<").rstrip(">")
+        lines.append(f"{number}: {action}")
+        lines += [f"    {k} = {v}" for k, v in fields.items() if previous.get(k) != v]
+        previous = fields
+    return "\n".join(lines) + "\n"
+
+
+def tlc(jar, module_dir, module, cfg_text, name, scratch, workers):
+    cfg = scratch / f"{name}.cfg"
+    cfg.write_text(cfg_text)
+    command = [
+        "java",
+        "-XX:+UseParallelGC",
+        f"-Djava.io.tmpdir={scratch}",
+        "-cp",
+        str(jar),
+        "tlc2.TLC",
+        "-workers",
+        str(workers),
+        "-metadir",
+        str(scratch / f"{name}.meta"),
+        "-config",
+        str(cfg),
+        f"{module}.tla",
+    ]
+    result = subprocess.run(command, capture_output=True, text=True, cwd=module_dir)
+    text = result.stdout + result.stderr
+    (scratch / f"{name}.out").write_text(text)
+    return text
+
+
+def run_group(jar, module_dir, manifest, key, checks, scratch, workers):
+    """Check one model's properties of one kind under one mutation.
+
+    TLC stops at the first violated invariant, so a violated invariant is
+    recorded with its trace and the rest are checked again without it; the
+    ones left hold when a run completes. Temporal properties run one at a
+    time, since TLC does not name the one a liveness trace violates.
+    """
+    model_name, mutation, kind = key
+    model = manifest["models"][model_name]
+    module = model.get("module", manifest.get("module"))
+    pending = [c["property"] for c in checks]
+    results = {}
+    while pending:
+        batch = pending if kind == "invariant" else pending[:1]
+        name = f"{model_name}-{mutation or 'none'}-{len(results)}"
+        text = tlc(
+            jar,
+            module_dir,
+            module,
+            config(model, mutation, kind, batch),
+            name,
+            scratch,
+            workers,
+        )
+        verdict, invariant, states = outcome(text)
+        if verdict == "violated":
+            failed = invariant or batch[0]
+            trace = scratch / f"{model_name}-{failed}-{mutation or 'none'}.trace"
+            trace.write_text(summarize(text))
+            results[failed] = ("violated", states, trace)
+            pending.remove(failed)
+            continue
+        for prop in batch:
+            results[prop] = (verdict, states, scratch / f"{name}.out")
+            pending.remove(prop)
+    return results
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("manifest", type=Path)
+    parser.add_argument("--only", help="run only checks whose name contains this text")
+    parser.add_argument("--workers", default=os.environ.get("TLC_WORKERS", "auto"))
+    parser.add_argument(
+        "--out",
+        type=Path,
+        help="TLC output and traces (default proofs/target/tla/<protocol>)",
+    )
+    args = parser.parse_args()
+
+    jar = Path(os.environ.get("TLA2TOOLS") or DEFAULT_JAR).expanduser()
+    if not jar.is_file():
+        raise SystemExit(f"tla2tools.jar not found at {jar}; set TLA2TOOLS")
+    manifest = json.loads(args.manifest.read_text())
+    module_dir = args.manifest.resolve().parent
+    out = args.out or Path(__file__).resolve().parent / "target/tla" / module_dir.name
+    if out.exists():
+        shutil.rmtree(out)
+    out.mkdir(parents=True)
+
+    groups = {}
+    for check in manifest["checks"]:
+        label = (
+            f"{check['model']}-{check['property']}-{check.get('mutation') or 'none'}"
+        )
+        if args.only and args.only not in label:
+            continue
+        key = (check["model"], check.get("mutation"), check["kind"])
+        groups.setdefault(key, []).append(check)
+
+    failures = []
+    for key, checks in groups.items():
+        results = run_group(jar, module_dir, manifest, key, checks, out, args.workers)
+        for check in checks:
+            name = f"{check['model']}-{check['property']}-{check.get('mutation') or 'none'}"
+            verdict, states, trace = results[check["property"]]
+            expected = check.get("expect") or (
+                "violated" if check.get("mutation") else "holds"
+            )
+            if verdict == expected:
+                print(f"ok    {name}: {verdict} ({states} states)", flush=True)
+                continue
+            if verdict == "error":
+                reason = f"TLC did not finish; see {trace}"
+            elif expected == "violated":
+                reason = "the mutation was not rejected"
+            else:
+                reason = check.get("finding") or "no finding recorded for this rule"
+            print(f"FAIL  {name}: {verdict} ({states} states)", flush=True)
+            print(f"      {reason}", flush=True)
+            print(f"      trace: {trace}", flush=True)
+            failures.append(name)
+    if failures:
+        print(f"{len(failures)} check(s) failed")
+        sys.exit(1)
+
+
+if __name__ == "__main__":
+    main()

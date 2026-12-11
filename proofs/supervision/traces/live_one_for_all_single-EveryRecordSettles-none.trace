@@ -1,0 +1,94 @@
+1: Initial predicate
+    now = 0
+    inc = [c |-> 1, a |-> 1, b |-> 1]
+    ast = [c |-> "run", a |-> "run", b |-> "run"]
+    occ = [c |-> TRUE, a |-> TRUE, b |-> TRUE]
+    rul = [c |-> "Live", a |-> "Live", b |-> "Live"]
+    req = [c |-> FALSE, a |-> FALSE, b |-> FALSE]
+    flt = [c |-> 0, a |-> 0, b |-> 0]
+    pend = [c |-> {}, a |-> {}, b |-> {}]
+    spent = [c |-> FALSE, a |-> FALSE, b |-> FALSE]
+    crec = [c |-> 0, a |-> 0, b |-> 0]
+    hook = [c |-> "restart", a |-> "restart", b |-> "restart"]
+    srun = [R |-> TRUE]
+    scanc = [R |-> FALSE]
+    ending = [R |-> "none"]
+    sst = [R |-> "run"]
+    selfup = [R |-> TRUE]
+    smb = [R |-> <<>>]
+    hist = [R |-> <<>>]
+    grp = [ R |-> [ on |-> FALSE, fails |-> <<>>, roles |-> {}, stopping |-> "none", phase |-> "stop", todo |-> <<>>, held |-> FALSE, origin |-> "join" ] ]
+    tdq = [R |-> <<>>]
+    tdcur = [R |-> "none"]
+    notifyUp = [R |-> FALSE]
+    rec = <<"unused", "unused">>
+    fin = <<0, 0>>
+    unrec = FALSE
+    nrec = 0
+    crashes = 0
+    roleStops = 0
+    parks = 0
+    stopReq = FALSE
+    charges = <<>>
+    escs = <<>>
+    pubs = <<>>
+    groups = <<>>
+    declined = [c |-> 0, a |-> 0, b |-> 0]
+2: StopRoot
+    srun = [R |-> FALSE]
+    scanc = [R |-> TRUE]
+    ending = [R |-> "Gone"]
+    sst = [R |-> "td_self"]
+    stopReq = TRUE
+3: TdStep
+    sst = [R |-> "td_children"]
+    selfup = [R |-> FALSE]
+    tdq = [R |-> <<"c", "b", "a">>]
+4: TdStep
+    ast = [c |-> "drain", a |-> "run", b |-> "run"]
+    occ = [c |-> FALSE, a |-> TRUE, b |-> TRUE]
+    sst = [R |-> "td_stopping"]
+    tdq = [R |-> <<"b", "a">>]
+    tdcur = [R |-> "c"]
+5: StopFinish
+    ast = [c |-> "ended", a |-> "run", b |-> "run"]
+6: TdStep
+    sst = [R |-> "td_children"]
+    tdcur = [R |-> "none"]
+7: Crash
+    ast = [c |-> "ended", a |-> "run", b |-> "crashing"]
+    rul = [c |-> "Live", a |-> "Live", b |-> "Returning"]
+    flt = [c |-> 0, a |-> 0, b |-> 1]
+    pend = [c |-> {<<1, TRUE>>}, a |-> {<<1, TRUE>>}, b |-> {<<1, TRUE>>}]
+    crec = [c |-> 0, a |-> 0, b |-> 1]
+    rec = <<"open", "unused">>
+    nrec = 1
+    crashes = 1
+8: TdStep
+    occ = [c |-> FALSE, a |-> TRUE, b |-> FALSE]
+    sst = [R |-> "td_stopping"]
+    tdq = [R |-> <<"a">>]
+    tdcur = [R |-> "b"]
+9: CrashEnd
+    ast = [c |-> "ended", a |-> "run", b |-> "ended"]
+    rec = <<"open", "unrecovered">>
+    fin = <<0, 1>>
+    unrec = TRUE
+    nrec = 2
+10: TdStep
+    sst = [R |-> "td_children"]
+    tdcur = [R |-> "none"]
+11: TdStep
+    ast = [c |-> "ended", a |-> "drain", b |-> "ended"]
+    occ = [c |-> FALSE, a |-> FALSE, b |-> FALSE]
+    sst = [R |-> "td_stopping"]
+    tdq = [R |-> <<>>]
+    tdcur = [R |-> "a"]
+12: StopFinish
+    ast = [c |-> "ended", a |-> "ended", b |-> "ended"]
+13: TdStep
+    sst = [R |-> "td_children"]
+    tdcur = [R |-> "none"]
+14: TdStep
+    sst = [R |-> "ended"]
+15: Stuttering

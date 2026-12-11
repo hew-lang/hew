@@ -1,0 +1,79 @@
+1: Initial predicate
+    now = 0
+    inc = [c |-> 1, a |-> 1, b |-> 1]
+    ast = [c |-> "run", a |-> "run", b |-> "run"]
+    occ = [c |-> TRUE, a |-> TRUE, b |-> TRUE]
+    rul = [c |-> "Live", a |-> "Live", b |-> "Live"]
+    req = [c |-> FALSE, a |-> FALSE, b |-> FALSE]
+    flt = [c |-> 0, a |-> 0, b |-> 0]
+    pend = [c |-> {}, a |-> {}, b |-> {}]
+    spent = [c |-> FALSE, a |-> FALSE, b |-> FALSE]
+    crec = [c |-> 0, a |-> 0, b |-> 0]
+    hook = [c |-> "restart", a |-> "restart", b |-> "restart"]
+    srun = [R |-> TRUE]
+    scanc = [R |-> FALSE]
+    ending = [R |-> "none"]
+    sst = [R |-> "run"]
+    selfup = [R |-> TRUE]
+    smb = [R |-> <<>>]
+    hist = [R |-> <<>>]
+    grp = [ R |-> [ on |-> FALSE, fails |-> <<>>, roles |-> {}, stopping |-> "none", phase |-> "stop", todo |-> <<>>, held |-> FALSE, origin |-> "join" ] ]
+    tdq = [R |-> <<>>]
+    tdcur = [R |-> "none"]
+    notifyUp = [R |-> FALSE]
+    rec = <<"unused", "unused", "unused", "unused", "unused", "unused">>
+    fin = <<0, 0, 0, 0, 0, 0>>
+    unrec = FALSE
+    nrec = 0
+    crashes = 0
+    roleStops = 0
+    parks = 0
+    stopReq = FALSE
+    charges = <<>>
+    escs = <<>>
+    pubs = <<>>
+    groups = <<>>
+    declined = [c |-> 0, a |-> 0, b |-> 0]
+2: Crash
+    ast = [c |-> "run", a |-> "run", b |-> "crashing"]
+    rul = [c |-> "Live", a |-> "Live", b |-> "Returning"]
+    flt = [c |-> 0, a |-> 0, b |-> 1]
+    pend = [c |-> {<<1, TRUE>>}, a |-> {}, b |-> {<<1, TRUE>>}]
+    crec = [c |-> 0, a |-> 0, b |-> 1]
+    rec = <<"open", "unused", "unused", "unused", "unused", "unused">>
+    nrec = 1
+    crashes = 1
+3: CrashEnd
+    ast = [c |-> "run", a |-> "run", b |-> "ended"]
+    smb = [R |-> <<[i |-> 1, r |-> "b", k |-> 1, t |-> "crashed"]>>]
+4: Dispatch
+    ast = [c |-> "drain", a |-> "run", b |-> "ended"]
+    occ = [c |-> FALSE, a |-> TRUE, b |-> FALSE]
+    rul = [c |-> "Returning", a |-> "Live", b |-> "Returning"]
+    smb = [R |-> <<>>]
+    hist = [R |-> <<0>>]
+    grp = [ R |-> [ on |-> TRUE, fails |-> <<<<"b", 1>>>>, roles |-> {"c", "b"}, stopping |-> "c", phase |-> "stop", todo |-> <<>>, held |-> FALSE, origin |-> "join" ] ]
+    charges = <<[s |-> "R", i |-> 1, t |-> 0]>>
+5: StopFinish
+    ast = [c |-> "ended", a |-> "run", b |-> "ended"]
+    smb = [ R |-> << [i |-> 1, r |-> "c", k |-> 0, t |-> "stopped"], [i |-> 0, r |-> "c", k |-> 0, t |-> "group"] >> ]
+6: Dispatch
+    smb = [R |-> <<[i |-> 0, r |-> "c", k |-> 0, t |-> "group"]>>]
+7: Dispatch
+    smb = [R |-> <<>>]
+    grp = [ R |-> [ on |-> TRUE, fails |-> <<<<"b", 1>>>>, roles |-> {"c", "b"}, stopping |-> "none", phase |-> "build", todo |-> <<"b", "c">>, held |-> TRUE, origin |-> "resume" ] ]
+8: BuildStep
+    inc = [c |-> 1, a |-> 1, b |-> 2]
+    ast = [c |-> "ended", a |-> "run", b |-> "run"]
+    occ = [c |-> FALSE, a |-> TRUE, b |-> TRUE]
+    rul = [c |-> "Returning", a |-> "Live", b |-> "Live"]
+    flt = [c |-> 0, a |-> 0, b |-> 0]
+    grp = [ R |-> [ on |-> TRUE, fails |-> <<<<"b", 1>>>>, roles |-> {"c", "b"}, stopping |-> "none", phase |-> "build", todo |-> <<"c">>, held |-> TRUE, origin |-> "resume" ] ]
+    pubs = << [ i |-> 2, r |-> "b", kind |-> "transient", by |-> "R", canc |-> FALSE ] >>
+9: BuildStep
+    inc = [c |-> 2, a |-> 1, b |-> 2]
+    ast = [c |-> "run", a |-> "run", b |-> "run"]
+    occ = [c |-> TRUE, a |-> TRUE, b |-> TRUE]
+    rul = [c |-> "Live", a |-> "Live", b |-> "Live"]
+    grp = [ R |-> [ on |-> TRUE, fails |-> <<<<"b", 1>>>>, roles |-> {"c", "b"}, stopping |-> "none", phase |-> "build", todo |-> <<>>, held |-> TRUE, origin |-> "resume" ] ]
+    pubs = << [i |-> 2, r |-> "b", kind |-> "transient", by |-> "R", canc |-> FALSE], [ i |-> 2, r |-> "c", kind |-> "temporary", by |-> "R", canc |-> FALSE ] >>

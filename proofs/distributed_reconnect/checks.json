@@ -1,0 +1,154 @@
+{
+  "module": "Reconnect",
+  "models": {
+    "two_ids": {
+      "spec": "Spec",
+      "constants": {
+        "Calls": 2,
+        "MaxSess": 2,
+        "MaxPub": 3,
+        "Ids": 2,
+        "Mutation": "none"
+      }
+    },
+    "three_sessions": {
+      "spec": "Spec",
+      "constants": {
+        "Calls": 2,
+        "MaxSess": 3,
+        "MaxPub": 4,
+        "Ids": 2,
+        "Mutation": "none"
+      }
+    },
+    "settle": {
+      "spec": "FairSpec",
+      "constants": {
+        "Calls": 1,
+        "MaxSess": 2,
+        "MaxPub": 3,
+        "Ids": 2,
+        "Mutation": "none"
+      }
+    }
+  },
+  "checks": [
+    {
+      "model": "two_ids",
+      "property": "AtMostOnce",
+      "kind": "invariant"
+    },
+    {
+      "model": "two_ids",
+      "property": "NoCrossIncarnationDelivery",
+      "kind": "invariant"
+    },
+    {
+      "model": "two_ids",
+      "property": "OneCompletion",
+      "kind": "invariant"
+    },
+    {
+      "model": "two_ids",
+      "property": "ReplyFromItsSession",
+      "kind": "invariant"
+    },
+    {
+      "model": "two_ids",
+      "property": "NoReplyFromOldSession",
+      "kind": "invariant"
+    },
+    {
+      "model": "two_ids",
+      "property": "NoSpuriousDrop",
+      "kind": "invariant"
+    },
+    {
+      "model": "two_ids",
+      "property": "SessionsAdvance",
+      "kind": "invariant"
+    },
+    {
+      "model": "three_sessions",
+      "property": "AtMostOnce",
+      "kind": "invariant"
+    },
+    {
+      "model": "three_sessions",
+      "property": "NoCrossIncarnationDelivery",
+      "kind": "invariant"
+    },
+    {
+      "model": "three_sessions",
+      "property": "OneCompletion",
+      "kind": "invariant"
+    },
+    {
+      "model": "three_sessions",
+      "property": "ReplyFromItsSession",
+      "kind": "invariant"
+    },
+    {
+      "model": "three_sessions",
+      "property": "NoReplyFromOldSession",
+      "kind": "invariant"
+    },
+    {
+      "model": "three_sessions",
+      "property": "NoSpuriousDrop",
+      "kind": "invariant"
+    },
+    {
+      "model": "three_sessions",
+      "property": "SessionsAdvance",
+      "kind": "invariant"
+    },
+    {
+      "model": "settle",
+      "property": "EveryCallSettles",
+      "kind": "property"
+    },
+    {
+      "model": "two_ids",
+      "property": "AtMostOnce",
+      "kind": "invariant",
+      "mutation": "replay_on_reconnect"
+    },
+    {
+      "model": "two_ids",
+      "property": "AtMostOnce",
+      "kind": "invariant",
+      "mutation": "duplicate_frames"
+    },
+    {
+      "model": "two_ids",
+      "property": "NoCrossIncarnationDelivery",
+      "kind": "invariant",
+      "mutation": "no_incarnation_checks"
+    },
+    {
+      "model": "two_ids",
+      "property": "OneCompletion",
+      "kind": "invariant",
+      "mutation": "no_remove"
+    },
+    {
+      "model": "two_ids",
+      "property": "NoSpuriousDrop",
+      "kind": "invariant",
+      "mutation": "remove_before_fail"
+    },
+    {
+      "model": "two_ids",
+      "property": "SessionsAdvance",
+      "kind": "invariant",
+      "mutation": "accept_lower_session"
+    },
+    {
+      "model": "two_ids",
+      "property": "NoReplyFromOldSession",
+      "kind": "invariant",
+      "mutation": "no_claim_gate"
+    }
+  ]
+}

@@ -35,6 +35,12 @@ def main():
             "proofs/coverage.json": "[]\n",
             "proofs/runtime_protocols/src/checks.rs": "fn proof() {}\n",
             "proofs/runtime_protocols/Cargo.lock": "version = 4\n",
+            "proofs/tla_check.py": "# runner\n",
+            "proofs/supervision/Supervision.tla": "---- MODULE Supervision ----\n",
+            "proofs/supervision/checks.json": "{}\n",
+            "proofs/distributed_reconnect/Reconnect.tla": "---- MODULE Reconnect ----\n",
+            "proofs/distributed_reconnect/checks.json": "{}\n",
+            ".github/actions/setup-tla/action.yml": "name: TLA\n",
         }
         for relative, text in originals.items():
             path = root / relative
@@ -85,8 +91,27 @@ def main():
             assert coverage.evidence("llvm")["status"] == "stale", relative
             path.write_text(originals[relative])
             assert coverage.evidence("llvm")["status"] == "passed", relative
+        tla_result = coverage.TARGET / "tla.json"
+        tla_result.write_text(
+            json.dumps({"status": "passed", "fingerprint": coverage.fingerprint("tla")})
+        )
+        tla_inputs = [
+            "hew-runtime/src/kernel.rs",
+            "proofs/tla_check.py",
+            "proofs/supervision/Supervision.tla",
+            "proofs/supervision/checks.json",
+            "proofs/distributed_reconnect/Reconnect.tla",
+            "proofs/distributed_reconnect/checks.json",
+            ".github/actions/setup-tla/action.yml",
+        ]
+        for relative in tla_inputs:
+            path = root / relative
+            path.write_text(originals[relative] + "\n# changed\n")
+            assert coverage.evidence("tla")["status"] == "stale", relative
+            path.write_text(originals[relative])
+            assert coverage.evidence("tla")["status"] == "passed", relative
         print(
-            "Evidence controls passed: missing/failed/stale results stay distinct; twelve runtime/compiler input mutations invalidate old green evidence."
+            "Evidence controls passed: missing/failed/stale results stay distinct; nineteen runtime/compiler/model input mutations invalidate old green evidence."
         )
 
 

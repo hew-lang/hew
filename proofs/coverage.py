@@ -28,7 +28,13 @@ def fingerprint(suite):
     }
     paths.update(ROOT.glob("hew-*/Cargo.toml"))
     folders = [ROOT / "hew-runtime/src", ROOT / "hew-cabi/src"]
-    if suite == "runtime":
+    if suite == "tla":
+        folders += [HERE / "supervision", HERE / "distributed_reconnect"]
+        paths.add(HERE / "tla_check.py")
+        paths.add(HERE / "supervision/checks.json")
+        paths.add(HERE / "distributed_reconnect/checks.json")
+        paths.add(ROOT / ".github/actions/setup-tla/action.yml")
+    elif suite == "runtime":
         folders += [
             HERE / "ready_gate",
             HERE / "request_deadline",
@@ -62,6 +68,7 @@ def fingerprint(suite):
                 ".py",
                 ".hew",
                 ".toml",
+                ".tla",
             ) or path.name in ("Cargo.toml", "Cargo.lock", "lean-toolchain"):
                 paths.add(path)
     digest = hashlib.sha256()
@@ -93,11 +100,11 @@ def run(suite):
     }
     output = TARGET / f"{suite}.json"
     output.write_text(json.dumps(record, indent=2) + "\n")
-    command = (
-        ["make", "--keep-going", "prove-runtime-checks"]
-        if suite == "runtime"
-        else [sys.executable, "proofs/llvm_frames/run.py"]
-    )
+    command = {
+        "runtime": ["make", "--keep-going", "prove-runtime-checks"],
+        "llvm": [sys.executable, "proofs/llvm_frames/run.py"],
+        "tla": ["make", "--keep-going", "prove-tla-checks"],
+    }[suite]
     try:
         with (TARGET / f"{suite}.log").open("w") as log:
             process = subprocess.Popen(
@@ -135,7 +142,7 @@ def run(suite):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--run", choices=["runtime", "llvm"])
+    parser.add_argument("--run", choices=["runtime", "llvm", "tla"])
     parser.add_argument("--json", action="store_true")
     parser.add_argument(
         "--rules",
@@ -145,13 +152,13 @@ def main():
     parser.add_argument(
         "--check",
         action="store_true",
-        help="require fresh passing evidence for both suites",
+        help="require fresh passing evidence for every suite",
     )
     args = parser.parse_args()
     if args.run:
         run(args.run)
         return
-    suites = {name: evidence(name) for name in ("runtime", "llvm")}
+    suites = {name: evidence(name) for name in ("runtime", "llvm", "tla")}
     groups = json.loads((HERE / "coverage.json").read_text())
     for group in groups:
         group["evidence"] = (

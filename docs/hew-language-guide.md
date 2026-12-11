@@ -5803,6 +5803,12 @@ calls through any copy of that value return `ActorError.Dead`, submissions
 are rejected, and `stopped` returns at once. Other grants for the same actor,
 on this node or elsewhere, are unaffected.
 
+A wait cycle that crosses nodes faults like a local one. If a handler on one
+node calls an imported actor whose handler calls back into the first, still
+waiting, the turn whose call closes the cycle crashes with
+`CrashKind.WaitCycle` instead of waiting forever, and its caller receives
+`ActorError.Trapped`.
+
 Setup, encoding and queue time consume the current request budget. A lost
 connection or acknowledgement can leave remote admission uncertain. Use an
 idempotency key, reconciliation or an explicit status call when the caller

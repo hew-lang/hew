@@ -1270,6 +1270,19 @@ fn authenticated_service_grants_supply_and_revoke_exact_interface() {
     assert!(stdout.contains("PASS service_grants file=supplied-file sum=42 unit declared-failure incompatible generic-incompatible cancelled raw-metadata mailbox-acked-before-completion reconnect no-replay disconnected-revoke actor-restart node-restart"), "{stdout}");
 }
 
+/// A turn that waits on a remote actor which calls back into it closes a wait
+/// cycle across both nodes. One wait of the cycle faults with a wait-cycle
+/// trap at once, as a local cycle does, instead of waiting forever.
+#[test]
+fn cross_node_wait_cycle_faults_instead_of_hanging() {
+    let stdout = run_two_process_scenario("wait_cycle");
+    assert!(
+        stdout.contains("PASS wait_cycle direct in-task independent-completes"),
+        "{stdout}"
+    );
+    assert!(!stdout.contains("FAIL "), "{stdout}");
+}
+
 /// The same authenticated grant follows one stable role through replacement,
 /// while the admitted crash and its one-shot monitor retain the selected worker.
 #[test]

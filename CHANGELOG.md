@@ -95,6 +95,11 @@
 
 ### Fixed
 
+- An actor wait cycle that crosses nodes now crashes the turn that closes it
+  with `CrashKind.WaitCycle`, as a local cycle does. Before, such calls waited
+  until a deadline, or forever without one. Both nodes need this release; the
+  wait probes it sends are gated on a new handshake feature bit, so older
+  peers are unaffected.
 - A remote call or submission to a peer the failure detector has declared
   dead returns `ActorError.Partition` at once. When the peer stopped
   answering without closing its connection, such as a frozen process, every

@@ -75,6 +75,11 @@ impl SendClaim {
         super::supports_terminal_fault(self.peer_feature_flags)
     }
 
+    /// Whether the peer follows wait-cycle probes after requests.
+    pub(crate) fn wait_probes(&self) -> bool {
+        super::supports_wait_probes(self.peer_feature_flags)
+    }
+
     pub(crate) fn publication_removed(&self) -> Arc<std::sync::atomic::AtomicBool> {
         Arc::clone(&self.publication_removed)
     }

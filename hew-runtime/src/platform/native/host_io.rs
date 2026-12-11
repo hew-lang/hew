@@ -372,6 +372,14 @@ impl ImportedActorCall {
         }
     }
 
+    /// Where this call's request went, for a probe that follows it.
+    pub(crate) fn remote_escape(
+        &self,
+    ) -> Option<Arc<dyn crate::actor_native::wait_graph::remote::Escape>> {
+        // SAFETY: this call owns its live remote operation.
+        unsafe { self.operation.as_ref() }.and_then(crate::hew_node::remote_call_escape)
+    }
+
     #[inline]
     pub(crate) fn failure_snapshot(&self) -> Option<Arc<crate::failure_snapshot::FailureSnapshot>> {
         // SAFETY: this call owns its live remote operation.

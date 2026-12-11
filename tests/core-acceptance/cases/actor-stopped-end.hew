@@ -1,0 +1,64 @@
+// `stopped` answers how the actor or tree ended: a stop, a forced end, or a
+// crash with its kind. A supervisor that gave up ended as a crash.
+import std.failure.{CrashKind};
+import std.link_monitor.{DownReason};
+
+actor Worker {
+    receive fn ping() -> i64 {
+        return 1;
+    }
+
+    receive fn boom() {
+        panic("worker failed");
+    }
+}
+
+supervisor Holder {
+    strategy: one_for_one;
+    intensity: 5 within 60s;
+
+    child worker: Worker restart: temporary;
+}
+
+supervisor Fragile {
+    strategy: one_for_one;
+    intensity: 0 within 60s;
+
+    child worker: Worker;
+}
+
+fn describe(end: DownReason) -> string {
+    match end {
+        DownReason.Stopped => "stopped",
+        DownReason.Terminated => "terminated",
+        DownReason.Crashed(CrashKind.Fault) => "crashed (fault)",
+        DownReason.Crashed(_) => "crashed (other)",
+        DownReason.MonitorLost => "monitor lost",
+        DownReason.LocalShutdown => "local shutdown",
+    }
+}
+
+fn main() {
+    let stopped_actor = spawn Worker;
+    stop(stopped_actor);
+    println(f"stop: {describe(stopped(stopped_actor))}");
+
+    let terminated_actor = spawn Worker;
+    terminate(terminated_actor);
+    println(f"terminate: {describe(stopped(terminated_actor))}");
+
+    let holder = spawn Holder;
+    let _ = holder.worker.boom();
+    println(f"crash: {describe(stopped(holder.worker))}");
+    stop(holder);
+    println(f"stopped tree: {describe(stopped(holder))}");
+
+    let forced = spawn Holder;
+    terminate(forced);
+    println(f"terminated tree: {describe(stopped(forced))}");
+
+    // Giving up fails the run, so this comes last.
+    let fragile = spawn Fragile;
+    let _ = fragile.worker.boom();
+    println(f"tree that gave up: {describe(stopped(fragile))}");
+}

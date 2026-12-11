@@ -40,7 +40,8 @@ import std.failure.{CrashInfo};
 //
 // - `stop(actor)` asks the actor to finish its accepted work and returns.
 // - `terminate(actor)` asks the actor to end forcefully and returns.
-// - `stopped(actor)` waits for release and requests nothing.
+// - `stopped(actor)` waits for release, requests nothing, and returns the
+//   `DownReason` the actor ended with.
 // - `restarted(role)` waits for a supervised role to become live again.
 //
 // Calls to receive handlers wait for completion, including void handlers.

@@ -824,7 +824,9 @@ pub enum ActorOperation {
     CallTake(ActorCallProtocol),
     Stop(LifecycleTarget),
     Terminate(LifecycleTarget),
-    AwaitStopped(LifecycleTarget),
+    /// Wait for the target's end. `true` when the wait returns the end as a
+    /// `DownReason`: every compiled program, which loads `std.link_monitor`.
+    AwaitStopped(LifecycleTarget, bool),
     AwaitRestarted(LifecycleTarget),
     Spawn(ActorId),
     /// The running actor's own handle — bare `self` in an actor body. Takes no
@@ -877,7 +879,7 @@ impl ActorOperation {
     #[must_use]
     pub const fn may_suspend(&self) -> bool {
         match self {
-            Self::AwaitStopped(_)
+            Self::AwaitStopped(..)
             | Self::AwaitRestarted(_)
             | Self::StreamStart { .. }
             | Self::SupervisorSpawn(_)
@@ -1021,9 +1023,14 @@ impl ActorOperation {
         }
         if let Self::Stop(target)
         | Self::Terminate(target)
-        | Self::AwaitStopped(target)
+        | Self::AwaitStopped(target, _)
         | Self::AwaitRestarted(target) = self
         {
+            let return_ty = if matches!(self, Self::AwaitStopped(_, true)) {
+                ResolvedTy::named_builtin(hew_types::BuiltinType::DownReason, Vec::new())
+            } else {
+                ResolvedTy::Unit
+            };
             return Ok(crate::SemSignature {
                 failure_domain: hew_types::CallableFailureDomain::HewFault,
                 params: vec![crate::SemAbiParam {
@@ -1031,7 +1038,7 @@ impl ActorOperation {
                     passing: crate::SemParamPassing::Borrow,
                     caller_visible_projection: false,
                 }],
-                return_ty: ResolvedTy::Unit,
+                return_ty,
             });
         }
         if let Self::Identity { target } = self {
@@ -1084,7 +1091,7 @@ impl ActorOperation {
             | Self::CallTake(_)
             | Self::Stop(_)
             | Self::Terminate(_)
-            | Self::AwaitStopped(_)
+            | Self::AwaitStopped(..)
             | Self::AwaitRestarted(_) => {
                 unreachable!("special boundary returned above")
             }
@@ -1110,7 +1117,7 @@ impl ActorOperation {
             | Self::CallTake(_)
             | Self::Stop(_)
             | Self::Terminate(_)
-            | Self::AwaitStopped(_)
+            | Self::AwaitStopped(..)
             | Self::AwaitRestarted(_) => {
                 unreachable!("special boundary returned above")
             }

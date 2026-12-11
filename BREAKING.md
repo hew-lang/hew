@@ -34,6 +34,13 @@ Old spellings and layouts quoted below are history, not current guidance.
 
 ### Source changes
 
+- **`stopped` returns a `DownReason`.** `stopped(actor)`, `stopped(sup)` and
+  `stopped(role)` now return how the value ended (`Stopped`, `Terminated` or
+  `Crashed(kind)`) instead of unit. A `stopped(x);` statement is unchanged. Code
+  that used the call as a unit value, such as the last expression of a
+  function returning unit, a match arm whose other arms are unit, or a
+  `Task<()>` from `fork stopped(x)`, no longer type-checks: end the call with
+  `;`, or bind the result with `let _ = stopped(x);`.
 - **Explicit type arguments must match the type's parameters.** A type written
   with the wrong number of type arguments is refused with
   ``type `Foo` has 0 type parameter(s) but 1 type argument(s) were supplied``.

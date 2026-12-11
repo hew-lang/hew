@@ -83,8 +83,9 @@ Rules:
 admission, drains queued messages, then runs `#[on(stop)]` and cleanup.
 `terminate(actor)` requests cancellation, discards queued messages, and
 returns immediately. `stopped(actor)` waits for terminal cleanup without
-requesting a stop. All three return unit and are idempotent for an actor that
-is already terminal (§4.10).
+requesting a stop, and returns the `DownReason` the actor ended with. `stop`
+and `terminate` return unit. All three are idempotent for an actor that is
+already terminal (§4.10).
 
 The same verbs apply to `self`. After `stop(self)`, the current handler runs to
 completion before the actor drains its queue. After `terminate(self)`, the
@@ -6336,8 +6337,36 @@ one `fork` operation; scheduling choices are not public aliases.
 `stop(pid)` requests graceful stop and returns at once; `terminate(pid)`
 requests cancellation and returns at once. `stopped(pid)` waits for terminal
 cleanup. To request a graceful stop and wait, write `stop(pid); stopped(pid);`.
-To wait concurrently, `fork stopped(pid)` returns a `Task<()>` that must be
-joined. These operations are idempotent once the actor is terminal.
+To wait concurrently, `fork stopped(pid)` returns a `Task<DownReason>` that
+must be joined. These operations are idempotent once the actor is terminal.
+
+`stopped` returns how the actor ended, the same `DownReason` a monitor
+receives (§5.7.1): `Stopped` for a stop that finished, `Terminated` for a
+forced end, a cut or a stop of its own, and `Crashed(kind)` for a crash,
+including a fault in its cleanup. A supervisor's end is `Stopped` for `stop`,
+`Terminated` for `terminate`, and `Crashed(CrashKind.Fault)` when it gave up
+(§5.9.2). An end whose record is gone reads as `Stopped`. A local wait never
+returns `MonitorLost` or `LocalShutdown`.
+
+```hew
+import std.link_monitor.{DownReason};
+
+actor Worker {
+    receive fn ping() -> i64 {
+        return 1;
+    }
+}
+
+fn main() {
+    let worker = spawn Worker;
+    terminate(worker);
+    match stopped(worker) {
+        DownReason.Terminated => println("terminated"),
+        _ => println("ended otherwise"),
+    }
+}
+// stdout: terminated
+```
 
 `stopped(pid)` on an actor that crashed returns once its cleanup is complete.
 The crash was reported when it happened and counts toward the exit status on
@@ -7105,7 +7134,8 @@ fn main() {
 - `stop(sup)` — requests a graceful stop of every child in reverse start
   order (§5.9.4).
 - `terminate(sup)` — requests cancellation of every child in that order.
-- `stopped(sup)` — waits for the whole tree's terminal cleanup.
+- `stopped(sup)` — waits for the whole tree's terminal cleanup and returns
+  how it ended (§4.10).
 - `stop(sup.child_name)` / `terminate(sup.child_name)` — request a stop of the
   role: of the incarnation it holds, or, while a crash is still being ruled
   on, of the incarnation the restart installs (§5.10.3 rule 5); the child's
@@ -8189,8 +8219,8 @@ once that incarnation's hooks have finished, or once its cleanup after a cut
 has finished, and it never waits for a replacement, whether or not the
 replacement is already live. A role that has ended before returns at once;
 code that waits for a live incarnation's later end monitors it (§5.7.1).
-`stopped` is unit-typed; a program that must tell a cut from a finished stop
-monitors the role and reads `Terminated`.
+`stopped` returns the `DownReason` of the incarnation it waited for, so a cut
+reads `Terminated` and a finished stop `Stopped`.
 
 ```hew
 actor Worker {

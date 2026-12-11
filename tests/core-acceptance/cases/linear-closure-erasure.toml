@@ -1,0 +1,31 @@
+[[case]]
+id = "linear-closure-erasure"
+intent = "A closure that captures a linear value cannot become a plain function type at a binding, argument, return or collection element."
+source = "cases/linear-closure-erasure.hew"
+suites = ["acceptance"]
+timeout_seconds = 30
+kind = "check"
+
+[[case.expected.diagnostics]]
+severity = "error"
+code = "E_OWN_LINEAR_ERASURE"
+line = 27
+column = 19
+
+[[case.expected.diagnostics]]
+severity = "error"
+code = "E_OWN_LINEAR_ERASURE"
+line = 33
+column = 9
+
+[[case.expected.diagnostics]]
+severity = "error"
+code = "E_OWN_LINEAR_ERASURE"
+line = 38
+column = 5
+
+[[case.expected.diagnostics]]
+severity = "error"
+code = "E_OWN_LINEAR_ERASURE"
+line = 43
+column = 26

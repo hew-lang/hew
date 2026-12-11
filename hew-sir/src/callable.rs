@@ -189,15 +189,7 @@ pub enum CoercionRefusal {
 
 impl CoercionRefusal {
     fn linear_erasure(source: &ResolvedTy, target: &ResolvedTy) -> Self {
-        Self::LinearErasure(format!(
-            "{} cannot become `{}`, whose drop would release it without a consuming call",
-            if generator_parts(source).is_some() {
-                "a generator that can hold a linear value"
-            } else {
-                "a closure that captures a linear value"
-            },
-            target.user_facing()
-        ))
+        Self::LinearErasure(hew_types::linear_erasure_message(source, target))
     }
 }
 

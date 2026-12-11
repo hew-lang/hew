@@ -10,7 +10,8 @@ is admitted up to its limit plus the reserve while a failure is being settled.
 Run `make prove-linear-cleanup` for the Lean proof; it needs Lean 4.19 and
 nothing else. Run `make prove-linear-conformance` to run the rules as programs;
 it builds the compiler and the sandbox VM. Both run in the daily/manual
-advisory workflow; normal PRs run neither.
+advisory workflow; normal PRs run neither. `make proof-status` reports the
+Lean proof only; the conformance run has no recorded evidence.
 
 ## What is proved
 
@@ -55,6 +56,11 @@ it, which is evidence for the listed programs and no proof that the checker,
 the lowering or the runtime follow the rules in general.
 
 - Only terminating turns are covered.
+- A turn is atomic: actors interleave whole turns, and an actor is stopped,
+  crashes or restarts only between turns. A send therefore never races the
+  end of its receiver; that race is covered only by the compiled cases.
+- A handler's reply to its caller is not modelled, so a linear value returned
+  from a call has no rule and no case. Only one-way sends are covered.
 - An abandonment action is atomic; a fault inside one is not modelled.
 - A vector holds linear values directly. Nested aggregates, `Option` and enum
   payloads, records with linear fields, maps and closures are not modelled.

@@ -79,7 +79,7 @@ prove-request-deadline: ## Prove: verify full-width deadline composition, arithm
 	exit $$status
 
 prove-linear-cleanup: ## Prove: kernel-check exactly-once finalization of linear values across actors and the cleanup reserve bound
-	cd proofs/linear_cleanup && lean LinearCleanup.lean
+	cd proofs/linear_cleanup && lean -DwarningAsError=true LinearCleanup.lean
 
 prove-linear-conformance: hew-native sandbox-vm-deps $(if $(strip $(HEW_WASM_MODULE)),,wasm) ## Prove: run each linear cleanup rule as a program on native O0/O2 and the sandbox VM
 	npm --prefix hew-sandbox-vm run build

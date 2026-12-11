@@ -13,6 +13,9 @@ Case headers:
     // Rule: Step.consume, ...     model constructors the case exercises
     // Exit: 0                     expected exit status
     // Native only: <reason>       skip the VM, saying why
+    // Order: not fixed            the trace's order and outcomes vary by run;
+                                   compare the other lines, and require the
+                                   exactly-once property and at least one value
     //> new 1                      one expected stdout line
     // Refused: E_MUST_CONSUME     a refused case's diagnostic code
 
@@ -49,6 +52,7 @@ def header(path):
     """The case's directives, read from its leading comment block."""
     case = {"path": path, "name": path.stem, "rules": [], "stdout": [], "exit": None}
     case["native_only"] = None
+    case["order_fixed"] = True
     case["refused"] = None
     for line in path.read_text().splitlines():
         if not line.startswith("//"):
@@ -59,6 +63,8 @@ def header(path):
             case["rules"] += [r.strip() for r in m.group(1).split(",")]
         elif m := re.match(r"// Exit: (\d+)$", line):
             case["exit"] = int(m.group(1))
+        elif line == "// Order: not fixed":
+            case["order_fixed"] = False
         elif m := re.match(r"// Native only: (.+)$", line):
             case["native_only"] = m.group(1)
         elif m := re.match(r"// Refused: (\S+)$", line):
@@ -73,7 +79,9 @@ def malformed(case, kind):
     if kind == "accept":
         if case["exit"] is None:
             return "no `// Exit:` line"
-        if not any(TRACE.fullmatch(line) for line in case["stdout"]):
+        if case["order_fixed"] and not any(
+            TRACE.fullmatch(line) for line in case["stdout"]
+        ):
             return "the expected trace creates no value"
         if problems := trace_problems(case["stdout"]):
             return "the expected trace is itself wrong: " + "; ".join(problems)
@@ -212,8 +220,15 @@ def check_run(case, stdout, code):
     """Why a run's output disagrees with its case, or None."""
     lines = stdout.splitlines()
     problems = []
-    if lines != case["stdout"]:
-        problems.append(f"stdout {lines!r}, expected {case['stdout']!r}")
+    if case["order_fixed"]:
+        if lines != case["stdout"]:
+            problems.append(f"stdout {lines!r}, expected {case['stdout']!r}")
+    else:
+        rest = [line for line in lines if not TRACE.fullmatch(line)]
+        if rest != case["stdout"]:
+            problems.append(f"untraced stdout {rest!r}, expected {case['stdout']!r}")
+        if not any(TRACE.fullmatch(line) for line in lines):
+            problems.append("the run created no value")
     if code != case["exit"]:
         problems.append(f"exit {code}, expected {case['exit']}")
     problems += trace_problems(lines)

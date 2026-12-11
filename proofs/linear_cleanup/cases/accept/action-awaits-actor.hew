@@ -1,0 +1,91 @@
+// An abandonment action that calls an actor and waits for its reply, run by
+// `abandon` and by a fault.
+// Rule: unmodelled: abandonment action awaiting an actor
+// Exit: 0
+//> new 1
+//> rollback 1
+//> ticked 1
+//> new 2
+//> new 3
+//> rollback 3
+//> rollback 2
+//> ticked 1
+//> recovered
+//> result 1
+
+#[linear]
+type Txn {
+    id: i64;
+}
+
+impl Txn {
+    fn commit(consume self) {
+        println(f"commit {self.id}");
+    }
+
+    #[on(abandon)]
+    fn rollback(consume self) {
+        println(f"rollback {self.id}");
+    }
+}
+
+fn open(id: i64) -> Txn {
+    println(f"new {id}");
+    Txn { id: id }
+}
+
+actor Clock {
+    receive fn tick() -> i64 {
+        1
+    }
+}
+
+#[linear]
+type Remote {
+    id: i64;
+    clock: Clock;
+}
+
+impl Remote {
+    fn commit(consume self) {
+        println(f"commit {self.id}");
+    }
+
+    #[on(abandon)]
+    fn rollback(consume self) {
+        let n = self.clock.tick().expect("tick");
+        println(f"rollback {self.id}");
+        println(f"ticked {n}");
+    }
+}
+
+fn remote(id: i64, clock: Clock) -> Remote {
+    println(f"new {id}");
+    Remote { id: id, clock: clock }
+}
+
+fn fail_now(n: i64) -> i64 {
+    if n > 0 {
+        panic("failed");
+    }
+    n
+}
+
+fn main() {
+    let clock = spawn Clock;
+    abandon(remote(1, clock));
+    let result = scope {
+        let r = remote(2, clock);
+        let t = open(3);
+        fail_now(1);
+        t.commit();
+        r.commit();
+        0
+    } handle failure {
+        println("recovered");
+        1
+    };
+    println(f"result {result}");
+    stop(clock);
+    stopped(clock);
+}

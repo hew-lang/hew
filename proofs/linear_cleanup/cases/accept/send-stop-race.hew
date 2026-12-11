@@ -1,0 +1,61 @@
+// Sends racing their receiver's stop, many times over: each payload is
+// committed by the handler or abandoned undelivered, exactly once. Which one
+// varies by run, so only the exactly-once property and the summary are
+// checked.
+// Rule: unmodelled: send racing stop
+// Exit: 0
+// Order: not fixed
+//> rounds 200
+
+#[linear]
+type Txn {
+    id: i64;
+}
+
+impl Txn {
+    fn commit(consume self) {
+        println(f"commit {self.id}");
+    }
+
+    #[on(abandon)]
+    fn rollback(consume self) {
+        println(f"rollback {self.id}");
+    }
+}
+
+fn open(id: i64) -> Txn {
+    println(f"new {id}");
+    Txn { id: id }
+}
+
+actor Ledger {
+    receive fn apply(consume t: Txn) {
+        t.commit();
+    }
+}
+
+fn halt(ledger: Ledger) -> i64 {
+    stop(ledger);
+    0
+}
+
+fn main() {
+    var i = 0;
+    var answered = 0;
+    while i < 200 {
+        let ledger = spawn Ledger;
+        let got = scope {
+            let stopper = fork halt(ledger);
+            let r = match ledger.apply(open(i)) {
+                .Ok(_) => 1,
+                .Err(_) => 0,
+            };
+            await stopper;
+            r
+        };
+        stopped(ledger);
+        answered = answered + got;
+        i = i + 1;
+    }
+    println(f"rounds {i}");
+}

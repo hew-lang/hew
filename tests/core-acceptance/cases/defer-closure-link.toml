@@ -19,4 +19,4 @@ column = 21
 [[case.expected.diagnostics]]
 code = "InvalidOperation"
 line = 30
-column = 21
+column = 26

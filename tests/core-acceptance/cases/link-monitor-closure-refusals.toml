@@ -7,6 +7,12 @@ timeout_seconds = 30
 kind = "check"
 
 [[case.expected.diagnostics]]
+code = "monitor_dropped"
+severity = "warning"
+line = 17
+column = 12
+
+[[case.expected.diagnostics]]
 code = "InvalidOperation"
 line = 33
 column = 9

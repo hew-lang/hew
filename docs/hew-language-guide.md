@@ -5902,7 +5902,8 @@ metadata without claiming a call interface.
 Remote monitors deliver one typed notification through `#[on(down)]`. A
 monitor lasts as long as its `MonitorRef`, so keep the reference for as long
 as you want notifications; dropping it, even as a discarded call result,
-closes the monitor:
+closes the monitor. The checker warns (`monitor_dropped`) when a reference is
+dropped where it is made, as in `monitor(x).is_ok()` or `let _ = monitor(x)`:
 
 ```hew
 import std.link_monitor.{DownNotification, DownReason, MonitorRef};

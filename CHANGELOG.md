@@ -65,6 +65,10 @@
   hash and equality compile to a tag read with no payload dispatch, and its
   variants never share a home slot in a table with at least as many slots.
   Native code and the sandbox compute the same hashes.
+- The `monitor_dropped` warning flags a `MonitorRef` dropped where it is
+  made, as in `monitor(x).is_ok()` or `let _ = monitor(x)`. Dropping the
+  reference closes the monitor, so such a watcher never gets its DOWN
+  notification.
 
 ### Changed
 

@@ -522,6 +522,18 @@ impl Roles {
         roles.get(slot.index as usize)
     }
 
+    /// Whether a crash's restart is still settling for any role. A restart
+    /// waiting out a backoff delay or an open circuit is not.
+    pub(crate) fn restarting(&self) -> bool {
+        self.actors.iter().chain(&self.nested).any(|state| {
+            !state.pending.is_empty()
+                && !matches!(
+                    state.ruling,
+                    Ruling::Returning(ChildSlotReason::BackoffDelay | ChildSlotReason::CircuitOpen)
+                )
+        })
+    }
+
     fn get_mut(&mut self, slot: Slot) -> Option<&mut RoleState> {
         let roles = if slot.nested {
             &mut self.nested

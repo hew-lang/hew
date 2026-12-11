@@ -89,6 +89,11 @@ Old spellings and layouts quoted below are history, not current guidance.
   `one_for_all` or `rest_for_one` restart takes a role whose crash hook is
   still running and the hook answers `GiveUp`, the role stays down and the
   group does not start it again. Before, the group ran its `init` again.
+- **A top-level stop waits for a crash restart.** `stop(sup)` or
+  `terminate(sup)` of a top-level supervisor that is restarting children
+  after a crash takes effect once that restart settles: the replacements run
+  `init` before they stop. Before, the stop cut the restart, the replacements
+  never started, and the run exited 1.
 - **A dropped connection no longer ends remote monitors and links at once.**
   While the failure detector still counts the peer as alive or suspect at the
   same session, its monitors and links wait. If the peer reconnects at that

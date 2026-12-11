@@ -310,6 +310,69 @@ pub(crate) unsafe fn supervisor_sys_dispatch_impl(
         // A supervisor's own actor is never linked or monitored by the runtime.
         HewSysMsg::Exit | HewSysMsg::Down => {}
     }
+    // SAFETY: this dispatch keeps the supervisor live.
+    unsafe { apply_held_stop(sup) };
+}
+
+/// Whether `sup` is restarting children to answer a crash: a crash's mark
+/// is still pending on one of its roles, or a group restart is in flight.
+///
+/// # Safety
+/// `sup` is live and `roster` is its locked roster.
+unsafe fn restarting(sup: *mut HewSupervisor, roster: &SupervisorRoster) -> bool {
+    // SAFETY: forwarded from this function's contract.
+    roster.pending_group_restart.is_some()
+        || unsafe { &(*sup).book }.read(role_book::Roles::restarting)
+}
+
+/// Hold a stop or terminate of the top-level supervisor `token` that meets a
+/// restart answering a crash: it applies once that restart settles, so the
+/// crash counts as recovered (spec 5.3). The program's end does not wait.
+fn hold_stop_for_restart(
+    token: crate::lifetime::local_handles::HewLocalPidId,
+    terminate: bool,
+) -> bool {
+    let Some(pin) = crate::lifetime::local_handles::pin_current_supervisor(token) else {
+        return false;
+    };
+    let sup = pin.supervisor();
+    if !crate::program_end::permits_restart() {
+        return false;
+    }
+    // SAFETY: the pin keeps the supervisor and its roster live.
+    unsafe {
+        if (*sup).running.load(Ordering::Acquire) == 0 || (*sup).cancelled.load(Ordering::Acquire) {
+            return false;
+        }
+        let mut roster = (*sup).roster.lock_or_recover();
+        let held = restarting(sup, &roster);
+        if held {
+            roster.stop_held = Some(terminate || roster.stop_held == Some(true));
+        }
+        held
+    }
+}
+
+/// Apply a held stop once no restart is settling. Every crash a restart
+/// answers reaches the supervisor as a turn, and a group restart resumes as
+/// one, so the turn that settles the last of them applies the stop.
+///
+/// # Safety
+/// `sup` is live and this is its own turn.
+unsafe fn apply_held_stop(sup: *mut HewSupervisor) {
+    // SAFETY: forwarded from this function's contract.
+    let (token, terminate) = unsafe {
+        let mut roster = (*sup).roster.lock_or_recover();
+        if roster.stop_held.is_none() || restarting(sup, &roster) {
+            return;
+        }
+        ((*sup).local_pid_id, roster.stop_held.take() == Some(true))
+    };
+    if terminate {
+        hew_supervisor_terminate_native(token);
+    } else {
+        let _ = stop_local_supervisor(token);
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -366,6 +429,7 @@ pub unsafe extern "C" fn hew_supervisor_new(
             retiring_children: Vec::new(),
             pending_group_restart: None,
             taken_answers: Vec::new(),
+            stop_held: None,
             restart_times: restart_history::RestartHistory::default(),
             pool_slots: Vec::new(),
             pool_specs: Vec::new(),
@@ -925,6 +989,9 @@ pub extern "C" fn hew_supervisor_stop_native(token: crate::lifetime::local_handl
         hew_supervisor_native_role_request(owner, slot, 0);
         return;
     }
+    if hold_stop_for_restart(token, false) {
+        return;
+    }
     let _ = stop_local_supervisor(token);
 }
 
@@ -937,6 +1004,9 @@ pub extern "C" fn hew_supervisor_terminate_native(
         crate::lifetime::local_handles::current_actor_role_owner_slot(token)
     {
         hew_supervisor_native_role_request(owner, slot, 1);
+        return;
+    }
+    if hold_stop_for_restart(token, true) {
         return;
     }
     if let Some(control) =

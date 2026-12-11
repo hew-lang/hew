@@ -435,6 +435,8 @@ interface SupervisorInstance {
   /// The fault whose ruling answers this subtree once it stops by
   /// escalating, or by a parent's group restart that brings it back.
   handedTo?: number;
+  /// A stop of this top-level supervisor waiting for the restart it met.
+  stopHeld?: "stop" | "terminate";
 }
 
 /// A role token's path: the slot `child` of the supervisor `ownerId` names,
@@ -7080,10 +7082,7 @@ class ExecutorV1 {
         if (role) this.roleRequest(role, cause);
         else if (target.kind === "actor") this.requestEnd(target, cause);
         else if (target.kind === "supervisor")
-          this.stopSupervisor(
-            this.supervisorFor(target),
-            cause === "terminate",
-          );
+          this.stopTopLevel(this.supervisorFor(target), cause === "terminate");
         else
           throw new Error(
             `${operation.op} requires an actor or supervisor handle`,
@@ -9643,6 +9642,41 @@ class ExecutorV1 {
       target: value,
       cancel,
     });
+  }
+
+  /// Whether a crash's restart is still settling for one of `owner`'s
+  /// roles; one waiting out a backoff delay or an open circuit is not.
+  private restartingRoles(owner: SupervisorInstance): boolean {
+    return owner.book.some(
+      (state) =>
+        state.pending.length > 0 &&
+        state.ruling !== "BackoffDelay" &&
+        state.ruling !== "CircuitOpen",
+    );
+  }
+
+  /// `stop(sup)` or `terminate(sup)` of a top-level supervisor. One that
+  /// meets a restart answering a crash is held until that restart settles,
+  /// so the crash counts as recovered (spec 5.3); the program's end does not
+  /// wait.
+  private stopTopLevel(owner: SupervisorInstance, force: boolean): void {
+    if (owner.stopHeld) {
+      if (force) owner.stopHeld = "terminate";
+      return;
+    }
+    if (!owner.alive || !this.restartingRoles(owner)) {
+      this.stopSupervisor(owner, force);
+      return;
+    }
+    owner.stopHeld = force ? "terminate" : "stop";
+    this.watchRoles(
+      () => !owner.alive || !this.restartingRoles(owner),
+      () => {
+        const cause = owner.stopHeld;
+        owner.stopHeld = undefined;
+        this.stopSupervisor(owner, cause === "terminate");
+      },
+    );
   }
 
   private stopSupervisor(owner: SupervisorInstance, force = false): void {

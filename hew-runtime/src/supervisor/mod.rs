@@ -1296,6 +1296,9 @@ pub(crate) struct SupervisorRoster {
     /// hook ran, by actor id: the event that reports the crash, which finds
     /// no slot, rules by them (spec 5.3).
     taken_answers: Vec<(u64, c_int)>,
+    /// A stop of this top-level supervisor that waits for the restart it
+    /// met to settle (spec 5.3): `Some(true)` once a terminate joined it.
+    stop_held: Option<bool>,
     restart_times: restart_history::RestartHistory,
     pool_slots: Vec<*mut HewActorPool>,
     pool_specs: Vec<InternalPoolSpec>,

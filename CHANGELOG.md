@@ -126,6 +126,13 @@
   waits for that restart to settle, so the crash counts as recovered, and no
   longer escalates to the parent, which restarted the stopped subtree and
   charged its own budget.
+- `stop` or `terminate` of a top-level supervisor while it restarts children
+  after a crash waits for that restart to settle, so the crash counts as
+  recovered and the program exits 0. Before, the stop cut the restart and the
+  run exited 1.
+- A crash of a child that a sibling's group restart had already taken counts
+  as recovered when the group starts the role again before the crash reaches
+  the supervisor. Such a run sometimes exited 1 with every role running.
 - `stopped` on a nested role whose stop waited for a restart returns only
   once that subtree has ended. It could return while the restarted child
   still answered calls.

@@ -35,7 +35,7 @@ ASSUME Mutation \in {"none", "budget_le", "window_exclusive", "no_running_check"
                      "no_hand_over", "hook_escalate_keeps_running",
                      "group_restarts_temporary", "group_restarts_stopped",
                      "stop_during_build_escalates", "group_rebuilds_given_up",
-                     "stop_not_held"}
+                     "stop_not_held", "root_stop_not_held"}
 
 (* ---------------------------------------------------------------------- *)
 (* The tree                                                                *)
@@ -119,6 +119,9 @@ Init ==
           stopReq  |-> FALSE,
           heldStop |-> FALSE,
           heldRecs |-> {},     \* records whose restart a held stop of N waits for
+          rootHeld |-> FALSE,
+          ended    |-> FALSE,  \* the program's end stopped R
+          rootHeldRecs |-> {}, \* records whose restart a held stop of R waits for
           \* history, read only by the properties
           charges  |-> <<>>,
           escs     |-> <<>>,
@@ -704,9 +707,35 @@ HeldStopApplies ==
           /\ st' = [st EXCEPT !.heldStop = FALSE]
 
 \* stop(root): lifecycle.rs:942 stop_local_supervisor
+\* R restarts children to answer a crash: a crash's mark is pending on one of
+\* its roles (lifecycle.rs restarting, role_book.rs Roles::restarting).
+RootRestarting(w) == \E r \in Roles : Owner(r) = "R" /\ w.pend[r] # {}
+
+StopRootNow(w) == [StartTeardown(w, "R", "stopped") EXCEPT !.stopReq = TRUE, !.rootHeld = FALSE]
+
+\* stop(root): lifecycle.rs hew_supervisor_stop_native.  A stop that meets a
+\* restart answering a crash is held until it settles (hold_stop_for_restart,
+\* apply_held_stop; spec 5.3, D651).  The mutation cuts the restart at once.
 StopRoot ==
+    /\ RootStop /\ ~st.stopReq /\ ~st.rootHeld /\ st.sst["R"] = "run"
+    /\ IF RootRestarting(st)
+       THEN LET recs == {m[1] : m \in UNION {st.pend[r] : r \in {q \in Roles : Owner(q) = "R"}}}
+                w == [st EXCEPT !.rootHeldRecs =
+                                  {k \in recs : st.rrole[k] # None /\ st.rul[st.rrole[k]] = "Returning"}]
+            IN st' = IF Mutation = "root_stop_not_held" THEN StopRootNow(w)
+                     ELSE [w EXCEPT !.rootHeld = TRUE]
+       ELSE st' = StopRootNow(st)
+
+\* The program's end stops R at once and cuts any restart under way
+\* (program_end.rs; spec 5.3): it does not wait.
+EndProgram ==
     /\ RootStop /\ ~st.stopReq /\ st.sst["R"] = "run"
-    /\ st' = [StartTeardown(st, "R", "stopped") EXCEPT !.stopReq = TRUE]
+    /\ st' = [StopRootNow(st) EXCEPT !.ended = TRUE]
+
+\* The held stop applies in the turn that settles the last restart.
+RootHeldApplies ==
+    /\ st.rootHeld /\ ~RootRestarting(st)
+    /\ st' = IF st.sst["R"] = "run" THEN StopRootNow(st) ELSE [st EXCEPT !.rootHeld = FALSE]
 
 (* ---------------------------------------------------------------------- *)
 (* Teardown (teardown.rs:638 SupervisorTeardown::step)                     *)
@@ -768,6 +797,7 @@ Fair ==
     \/ \E s \in Sups : Dispatch(s) \/ BuildStep(s) \/ TdStep(s)
     \/ \E r \in ActorRoles : CrashEnd(r) \/ StopFinish(r)
     \/ HeldStopApplies
+    \/ RootHeldApplies
 
 Next ==
     \/ Fair
@@ -776,13 +806,14 @@ Next ==
     \/ \E r \in Roles : RoleStop(r)
     \/ RoleStopHeld
     \/ StopRoot
+    \/ EndProgram
     \/ Tick
 
 Spec == Init /\ [][Next]_vars
 FairSpec == Spec
     /\ \A s \in Sups : WF_vars(Dispatch(s)) /\ WF_vars(BuildStep(s)) /\ WF_vars(TdStep(s))
     /\ \A r \in ActorRoles : WF_vars(CrashEnd(r)) /\ WF_vars(StopFinish(r))
-    /\ WF_vars(HeldStopApplies)
+    /\ WF_vars(HeldStopApplies) /\ WF_vars(RootHeldApplies)
 
 (* ---------------------------------------------------------------------- *)
 (* Properties                                                              *)
@@ -859,6 +890,12 @@ EveryOpenRecordHasAnOwner ==
 \* crash counts as recovered (spec 5.3, 5.5): it is settled unrecovered only
 \* when the restart itself gave up and escalated.  The stop of the whole tree
 \* does not wait.
+\* A stop of the root that meets a restart answering a crash takes the tree
+\* only once every crash that restart answers has settled (spec 5.3, D651):
+\* the stop cuts none of them.
+RootStopWaits ==
+    st.stopReq /\ ~st.ended => \A k \in st.rootHeldRecs : st.rec[k] # "open"
+
 HeldStopRecovers ==
     ~st.stopReq =>
         \A k \in st.heldRecs :

@@ -1,7 +1,8 @@
 // A top-level supervisor's child answers its crash with Escalate. With no
 // parent to restart it, the tree fails: it is ruled ending before the spent
-// role wakes `restarted`, so the sibling is already Dead and the run exits 1
-// (spec 5.5, 5.8).
+// role wakes `restarted`, so the sibling is already Dead. The failed tree
+// requests shutdown without a deadline, so `main` still runs to its end, and
+// the run exits 1 (spec 5.5, 5.8, 5.9.2).
 import std.failure;
 
 actor Leaf {
@@ -36,4 +37,5 @@ fn main() {
     };
     println(f"b={b}");
     stopped(top);
+    println("done");
 }

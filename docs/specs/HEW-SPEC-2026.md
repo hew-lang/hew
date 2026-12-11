@@ -7054,12 +7054,14 @@ role is spent, the group does not start it again and the crash is ruled as
 the program declared; after `Escalate` the supervisor gives the failure up
 once (§5.5).
 
-A stop requested of a nested supervisor through its role (`stop(parent.role)`)
-while it restarts children to answer a crash is held until that restart
-settles: the replacements start, the crash counts as recovered, and the stop
-then takes every child within its own bound (§5.5). A stop of a top-level
-supervisor, and the program's end, do not wait: they take over the siblings
-already stopping, let each finish within its own bound, and the restart does
+A stop requested of a supervisor while it restarts children to answer a
+crash, whether `stop(sup)` of a top-level supervisor or `stop(parent.role)`
+of a nested one, is held until that restart settles: the replacements start,
+the crash counts as recovered, and the stop then takes every child within its
+own bound (§5.5). `terminate` is held the same way and then applies as a
+terminate. A restart waiting out a backoff delay or an open circuit does not
+hold either. The program's end does not wait: it takes over the siblings
+already stopping, lets each finish within its own bound, and the restart does
 not run.
 
 ### 5.4 Restart Budget and Escalation
@@ -7577,10 +7579,13 @@ it. No deadline applies otherwise: `main` may still be running, and it can
 observe the failure, for example by `stopped(sup)`, and return. Close ends
 listener admission and wakes shutdown observers, so a server whose tree
 failed stops instead of answering `Dead` to every request. The process exits
-1, since the crash went unrecovered. A tree that its owner already asked to
-stop does not request shutdown when that stop cancels a restart: the crash
-stays unrecovered, but the stop ended the tree, not a failed recovery. To keep
-a part's failure local, give it a parent supervisor that restarts it.
+1, since the crash went unrecovered. A stop the owner asks for while the tree
+restarts children to answer a crash waits for that restart to settle (§5.3),
+so the crash counts as recovered and the program's status follows it. A
+stop that cancels a restart waiting out a backoff delay or an open circuit
+leaves the crash unrecovered, but the tree does not request shutdown: the
+stop ended it, not a failed recovery. To keep a part's failure local, give it
+a parent supervisor that restarts it.
 
 ```hew,no_run
 actor Worker {

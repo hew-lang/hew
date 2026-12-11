@@ -316,6 +316,11 @@
       "kind": "invariant"
     },
     {
+      "model": "flat_one_for_one",
+      "property": "RootStopWaits",
+      "kind": "invariant"
+    },
+    {
       "model": "flat_one_for_all",
       "property": "IntensityBound",
       "kind": "invariant"
@@ -363,6 +368,11 @@
     {
       "model": "flat_one_for_all",
       "property": "NoRecordLostToARestart",
+      "kind": "invariant"
+    },
+    {
+      "model": "flat_one_for_all",
+      "property": "RootStopWaits",
       "kind": "invariant"
     },
     {
@@ -468,6 +478,11 @@
     {
       "model": "flat_rest_for_one",
       "property": "NoRecordLostToARestart",
+      "kind": "invariant"
+    },
+    {
+      "model": "flat_rest_for_one",
+      "property": "RootStopWaits",
       "kind": "invariant"
     },
     {
@@ -623,6 +638,11 @@
     {
       "model": "nested_stop",
       "property": "NoRecordLostToARestart",
+      "kind": "invariant"
+    },
+    {
+      "model": "nested_stop",
+      "property": "RootStopWaits",
       "kind": "invariant"
     },
     {
@@ -694,6 +714,11 @@
       "model": "live_nested_hooks",
       "property": "ShutdownCompletes",
       "kind": "property"
+    },
+    {
+      "model": "live_nested_hooks",
+      "property": "RootStopWaits",
+      "kind": "invariant"
     },
     {
       "model": "flat_one_for_one",
@@ -860,6 +885,11 @@
       "mutation": "group_rebuilds_given_up"
     },
     {
+      "model": "group_hooks",
+      "property": "RootStopWaits",
+      "kind": "invariant"
+    },
+    {
       "model": "nested_hooks",
       "property": "TemporaryNeverRestarted",
       "kind": "invariant",
@@ -870,6 +900,18 @@
       "property": "HeldStopRecovers",
       "kind": "invariant",
       "mutation": "stop_not_held"
+    },
+    {
+      "model": "flat_rest_for_one",
+      "property": "RootStopWaits",
+      "kind": "invariant",
+      "mutation": "root_stop_not_held"
+    },
+    {
+      "model": "flat_rest_for_one",
+      "property": "NoRecordLostToARestart",
+      "kind": "invariant",
+      "mutation": "late_crash_unrecovered"
     }
   ]
 }

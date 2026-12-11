@@ -95,6 +95,11 @@
 
 ### Added
 
+- `std.work` shares a pipeline's work with nodes that join while it runs.
+  `work.map(name, source, transform)` works like `pipeline.map` on the busy
+  node; any enrolled node that calls `work.serve(name, transform)` takes jobs
+  from it. A helper's jobs return to the queue if its node leaves or is ruled
+  dead, and each result is delivered once.
 - `HashMap.replace(key, value)` stores a value and returns the one it
   displaces as an `Option`, for any value type; it is how a map of linear
   values is filled.
@@ -145,6 +150,9 @@
 
 ### Fixed
 
+- A generic function can offer or receive a generic actor through
+  `peer.export` and `peer.receive_service`. It failed to compile with an
+  internal compiler error.
 - `for item in v.into_iter()` over a `Vec` of linear elements compiles when
   the loop reads every element; it was refused with `E_MUST_CONSUME` on the
   loop's hidden cursor.

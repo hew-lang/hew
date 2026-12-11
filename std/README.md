@@ -76,6 +76,7 @@ cloneable elements. Iterator adapters consume the iterator they wrap.
 - **Keyed memoization** — [`std.cache`](cache.hew): independent cached values, renewable TTL and bounded FIFO or LRU eviction, with explicit fallible loaders
 - **Streams and coordination** — [`std.stream`](stream.hew), [`std.semaphore`](semaphore.hew), [`std.concurrency.lifecycle`](concurrency/lifecycle.hew)
 - **Concurrent iteration** — [`std.pipeline`](pipeline/pipeline.hew): bounded prefetch and parallel mapping with input or completion order
+- **Work across nodes** — [`std.work`](work.hew): map a source on this node and on every enrolled node that joins to help
 - **Data formats and wire protocols** — [`std.encoding.json`](encoding/json/json.hew), [`std.encoding.yaml`](encoding/yaml/yaml.hew), [`std.encoding.toml`](encoding/toml/toml.hew), [`std.encoding.csv`](encoding/csv/csv.hew), [`std.encoding.xml`](encoding/xml/xml.hew)
 - **Networking** — [`std.net`](net/net.hew), [`std.net.http.server`](net/http/server.hew), [`std.net.dns`](net/dns/dns.hew), [`std.net.tls`](net/tls/tls.hew), [`std.net.quic`](net/quic/quic.hew), [`std.net.url`](net/url/url.hew)
 - **Perf and observability** — [`std.bench`](bench/bench.hew), [`std.observe`](observe.hew)
@@ -173,6 +174,7 @@ Every shipped module under `std/` should appear here.
 | [`sort`](sort/sort.hew)                  | `std.sort`                  | Sorting and reversing vector helpers                                     |
 | [`stream`](stream.hew)                   | `std.stream`                | The one pipe family: `Stream<T>`/`Sink<T>` over pipes, files and sockets |
 | [`pipeline`](pipeline/pipeline.hew)      | `std.pipeline`              | Bounded prefetch and parallel map over owned iterators                   |
+| [`work`](work.hew)                       | `std.work`                  | Parallel map shared with helper nodes that join while it runs            |
 | [`semaphore`](semaphore.hew)             | `std.semaphore`             | Counting semaphore for concurrency control                               |
 | [`lifecycle`](concurrency/lifecycle.hew) | `std.concurrency.lifecycle` | Generic resource-service lifecycle state machine                         |
 | [`link_monitor`](link_monitor.hew)       | `std.link_monitor`          | Actor monitor handles and partition policies                             |

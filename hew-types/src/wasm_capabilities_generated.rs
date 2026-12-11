@@ -248,6 +248,8 @@ pub const NATIVE_ONLY_WASM_FUNCTION_REJECTIONS: &[WasmFunctionRejection] = &[
     WasmFunctionRejection { module: "std.net.cluster", function: "wait_departed", feature: WasmUnsupportedFeature::Distributed },
     WasmFunctionRejection { module: "std.net.cluster.Subscription", function: "snapshot", feature: WasmUnsupportedFeature::Distributed },
     WasmFunctionRejection { module: "std.net.cluster.Subscription", function: "wait_shutdown", feature: WasmUnsupportedFeature::Distributed },
+    WasmFunctionRejection { module: "std.work", function: "map", feature: WasmUnsupportedFeature::Distributed },
+    WasmFunctionRejection { module: "std.work", function: "serve", feature: WasmUnsupportedFeature::Distributed },
 ];
 
 /// Generated canonical native-only module identities for sandbox and checker consumers.
@@ -302,6 +304,8 @@ pub const DETERMINISTIC_FUNCTION_REJECTIONS: &[HostOperation] = &[
     HostOperation { identity: "std.net.cluster.wait_departed", capability: WasmCapabilityId("distributed") },
     HostOperation { identity: "std.net.cluster.Subscription.snapshot", capability: WasmCapabilityId("distributed") },
     HostOperation { identity: "std.net.cluster.Subscription.wait_shutdown", capability: WasmCapabilityId("distributed") },
+    HostOperation { identity: "std.work.map", capability: WasmCapabilityId("distributed") },
+    HostOperation { identity: "std.work.serve", capability: WasmCapabilityId("distributed") },
     HostOperation { identity: "std.io.read_line", capability: WasmCapabilityId("stdin-input") },
     HostOperation { identity: "std.io.read_all", capability: WasmCapabilityId("stdin-input") },
     HostOperation { identity: "std.io.scanner.from_stdin", capability: WasmCapabilityId("stdin-input") },
@@ -431,6 +435,8 @@ pub const GENERATE_FUNCTION_REJECTIONS: &[HostOperation] = &[
     HostOperation { identity: "std.net.cluster.wait_departed", capability: WasmCapabilityId("distributed") },
     HostOperation { identity: "std.net.cluster.Subscription.snapshot", capability: WasmCapabilityId("distributed") },
     HostOperation { identity: "std.net.cluster.Subscription.wait_shutdown", capability: WasmCapabilityId("distributed") },
+    HostOperation { identity: "std.work.map", capability: WasmCapabilityId("distributed") },
+    HostOperation { identity: "std.work.serve", capability: WasmCapabilityId("distributed") },
     HostOperation { identity: "std.io.read_line", capability: WasmCapabilityId("stdin-input") },
     HostOperation { identity: "std.io.read_all", capability: WasmCapabilityId("stdin-input") },
     HostOperation { identity: "std.io.scanner.from_stdin", capability: WasmCapabilityId("stdin-input") },

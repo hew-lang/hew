@@ -276,6 +276,16 @@ pub(super) fn reader_loop(
                             .withdraw(target, claim_token, envelope.request_id);
                         continue;
                     }
+                    if let crate::envelope::EnvelopeMessage::WaitProbe(probe) = envelope.message {
+                        if let Some(actor) = mgr_ref.inbound_asks.probe_target(
+                            target,
+                            claim_token,
+                            envelope.request_id,
+                        ) {
+                            crate::actor_native::wait_graph::remote::on_probe(actor, probe);
+                        }
+                        continue;
+                    }
                     let crate::envelope::EnvelopeMessage::Service {
                         handler: identity,
                         grant_id: grant,

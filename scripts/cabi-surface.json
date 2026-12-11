@@ -1778,6 +1778,21 @@
       "nul": "not-applicable",
       "ownership": "unmeasured",
       "signature": {
+        "native": "fn hew_actor_wait_end( *const HewNativeActorWait, *mut u32, ) -> i32",
+        "wasm32-wasip1": "fn hew_actor_wait_end( *const HewNativeActorWait, *mut u32, ) -> i32"
+      },
+      "symbol": "hew_actor_wait_end"
+    },
+    {
+      "availability": [
+        "native",
+        "wasm32-wasip1"
+      ],
+      "classification": "non-declarable",
+      "extent": "no-in-signature-extent",
+      "nul": "not-applicable",
+      "ownership": "unmeasured",
+      "signature": {
         "native": "fn hew_actor_wait_free( *mut HewNativeActorWait)",
         "wasm32-wasip1": "fn hew_actor_wait_free( *mut HewNativeActorWait)"
       },

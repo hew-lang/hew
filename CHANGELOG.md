@@ -6,6 +6,8 @@
 
 [BREAKING.md](BREAKING.md#unreleased) has migration steps for each change.
 
+- `stopped` returns the `DownReason` the actor or tree ended with, instead
+  of unit.
 - A type written with the wrong number of type arguments is refused. It
   compiled when unused, and otherwise failed with a mismatch such as
   ``expected `Vec<i64>`, found `Vec<i64>` `` or an internal compiler error.
@@ -49,6 +51,8 @@
   cut and reported, idle ones run their stop hooks, and the run exits 1.
   Before, it kept running until every actor finished. `HEW_SHUTDOWN_WITHIN`
   gives that work time to finish.
+- A `duration` prints in its largest unit, such as `1.156299313s` or
+  `1m30s`, instead of a nanosecond count such as `1156299313ns`.
 - A top-level supervisor that fails (budget spent, or `Escalate` past it)
   stops its tree and requests shutdown; the run exits 1. Before, the process
   kept running with a dead tree.
@@ -92,6 +96,10 @@
   hash and equality compile to a tag read with no payload dispatch, and its
   variants never share a home slot in a table with at least as many slots.
   Native code and the sandbox compute the same hashes.
+- The `monitor_dropped` warning flags a `MonitorRef` dropped where it is
+  made, as in `monitor(x).is_ok()` or `let _ = monitor(x)`. Dropping the
+  reference closes the monitor, so such a watcher never gets its DOWN
+  notification.
 
 ### Changed
 
@@ -118,6 +126,11 @@
 - `for item in v.into_iter()` over a `Vec` of linear elements compiles when
   the loop reads every element; it was refused with `E_MUST_CONSUME` on the
   loop's hidden cursor.
+- An actor wait cycle that crosses nodes now crashes the turn that closes it
+  with `CrashKind.WaitCycle`, as a local cycle does. Before, such calls waited
+  until a deadline, or forever without one. Both nodes need this release; the
+  wait probes it sends are gated on a new handshake feature bit, so older
+  peers are unaffected.
 - A remote call or submission to a peer the failure detector has declared
   dead returns `ActorError.Partition` at once. When the peer stopped
   answering without closing its connection, such as a frozen process, every

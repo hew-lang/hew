@@ -317,6 +317,10 @@ peer session and retracts closed grants (§7.1). Nodes act on it only when both
 records set it. It does not change the schema hash, so peers without bit `5`
 can still complete the required bit `4` handshake.
 
+Optional feature bit `7` (wait probes) lets a node send wait probes (§8.1) on
+the connection. A node sends one only when the peer's record sets the bit; it
+does not change the schema hash, and a peer without it never receives one.
+
 ### 4.1 One connection per peer
 
 Two nodes can dial each other at once. Both ends MUST keep the same connection
@@ -701,6 +705,32 @@ or wait indefinitely after the route is known dead. Under every partition
 policy, a new request to a member the failure detector has buried (DEAD or
 LEFT) fails with `Partition` before encoding, even while its connection stays
 open, until the member is readmitted.
+
+### 8.1 Wait cycles across nodes
+
+A completion call to an imported actor takes part in wait-cycle detection as a
+local call does (language spec §5.7). A node cannot read another node's turns,
+so it follows the request instead. When a waiting turn's set of stuck turns
+waits on exactly one remote ask, the node sends a wait probe after that ask:
+an envelope with the ask's target and request id, no source, no payload and no
+budget, whose field 5 is `[1, probe, hops]`. `1` is the probe format version,
+`probe` a nonzero random identifier and `hops` the number of nodes it has
+crossed, at most 64. A receiver matches the probe to its inbound ask for the
+same target, request id and connection publication, as for a withdrawal. If
+the actor serving that ask is stuck, and its set waits on exactly one remote
+ask, the receiver forwards the probe after that ask with `hops` raised by one;
+otherwise it drops the probe. A node forwards a given probe from a given actor
+at most once.
+
+A probe that returns to a set holding the turn that started it has found a
+cycle. The starting node reads that set again, and if it still waits on the
+same remote ask, that ask is the wait that closes the cycle: its turn crashes
+with `CrashKind.WaitCycle`, as for a local cycle. When two turns
+of one cycle start probes, the turn reached by the smaller probe sends its own
+again, so only the larger probe closes the cycle. A set that waits on two or
+more remote asks is never probed, since either could reply. Probes are
+best-effort: a lost probe leaves the cycle waiting until a deadline, a
+partition or a later probe ends it.
 
 ## 9. Monitors and `DOWN`
 

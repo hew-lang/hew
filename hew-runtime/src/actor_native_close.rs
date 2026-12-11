@@ -803,6 +803,54 @@ pub unsafe extern "C" fn hew_actor_wait_take_fault(
     )
 }
 
+/// How the waited-for incarnation ended, once its wait completed: the
+/// `DownReason` discriminant of `stopped`'s result, with the `CrashKind` tag
+/// written to `crash_kind` (zero for a clean end). A supervisor that gave up
+/// ended `Crashed(Fault)`. An incarnation whose end was never recorded, one
+/// freed before its end was published or never found, reads as a clean stop,
+/// as a late monitor hears it.
+///
+/// # Safety
+/// `wait` is live and its poll returned ready; `crash_kind` is writable.
+#[no_mangle]
+pub unsafe extern "C" fn hew_actor_wait_end(
+    wait: *const HewNativeActorWait,
+    crash_kind: *mut u32,
+) -> i32 {
+    // SAFETY: the caller retains the completed wait.
+    let wait = unsafe { &*wait };
+    let end = wait
+        .completion
+        .as_ref()
+        .and_then(|completion| {
+            // A supervisor records only why its end began: a stop it was
+            // asked for, or the crash of giving up.
+            completion.end().or_else(|| {
+                completion
+                    .cause()
+                    .map(|cause| crate::monitor::TerminalMonitorReason::new(cause.end(), 0))
+            })
+        })
+        .or_else(|| {
+            (!wait.target.is_none())
+                .then(|| crate::monitor::recorded_end(wait.target.actor_id()))
+                .flatten()
+        })
+        .unwrap_or_else(crate::monitor::TerminalMonitorReason::stopped);
+    let reason = crate::monitor::DownReason::from(end.end);
+    if !crash_kind.is_null() {
+        // SAFETY: the caller provides a writable slot.
+        unsafe {
+            *crash_kind = if reason == crate::monitor::DownReason::Crashed {
+                end.crash_kind
+            } else {
+                0
+            };
+        }
+    }
+    reason as i32
+}
+
 /// Detach the observer without revoking any target actor cleanup.
 ///
 /// # Safety

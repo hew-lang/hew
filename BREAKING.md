@@ -34,6 +34,13 @@ Old spellings and layouts quoted below are history, not current guidance.
 
 ### Source changes
 
+- **`stopped` returns a `DownReason`.** `stopped(actor)`, `stopped(sup)` and
+  `stopped(role)` now return how the value ended (`Stopped`, `Terminated` or
+  `Crashed(kind)`) instead of unit. A `stopped(x);` statement is unchanged. Code
+  that used the call as a unit value, such as the last expression of a
+  function returning unit, a match arm whose other arms are unit, or a
+  `Task<()>` from `fork stopped(x)`, no longer type-checks: end the call with
+  `;`, or bind the result with `let _ = stopped(x);`.
 - **Explicit type arguments must match the type's parameters.** A type written
   with the wrong number of type arguments is refused with
   ``type `Foo` has 0 type parameter(s) but 1 type argument(s) were supplied``.
@@ -143,6 +150,11 @@ json`, the language server and the terminal header now report one code per
   `HEW_SHUTDOWN_WITHIN` (for example `HEW_SHUTDOWN_WITHIN=30s`), or handles
   the failure in `main` and returns normally. A `main` that returns, `Err`
   included, still waits for its actors.
+- **Durations print in readable units.** `println(d)` and `f"{d}"` for a
+  `duration` used to print the nanosecond count, such as `1156299313ns`.
+  They now print the value exactly in its largest unit: `999ns`, `1.5us`,
+  `10ms`, `1.156299313s`, `1m30s`, `1h2m5.5s`, and `0s` for zero. Code that
+  parsed the old text should read `d.nanos()` instead.
 - **A failed top-level supervisor asks the program to stop.** A supervisor
   that no other supervisor supervises, and whose restart budget is spent or
   past which an `#[on(crash)]` hook answered `Escalate`, now stops its tree

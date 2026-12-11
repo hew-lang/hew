@@ -2478,7 +2478,7 @@ fn actor_operation(
     Ok(match operation {
         Op::Stop(t) => Wire::Stop { target: target(*t) },
         Op::Terminate(t) => Wire::Terminate { target: target(*t) },
-        Op::AwaitStopped(t) => Wire::AwaitStopped { target: target(*t) },
+        Op::AwaitStopped(t, _) => Wire::AwaitStopped { target: target(*t) },
         Op::AwaitRestarted(t) => Wire::AwaitRestarted { target: target(*t) },
         Op::Spawn(actor) => Wire::Spawn { actor: actor.0 },
         Op::SelfHandle(actor) => Wire::SelfHandle { actor: actor.0 },

@@ -124,6 +124,7 @@ pub(super) const FUNCTIONS: &[(&str, Option<Abi>, Option<Abi>)] = &[
     ("hew_actor_wait_edge_new_for_wait", Some(Abi::Scalar("ppip", "")), Some(Abi::Scalar("ppip", ""))),
     ("hew_actor_wait_edge_pending", Some(Abi::Scalar("pi", "")), Some(Abi::Scalar("pi", ""))),
     ("hew_actor_wait_edge_prepare", Some(Abi::Scalar("ppv", "")), Some(Abi::Scalar("ppv", ""))),
+    ("hew_actor_wait_end", Some(Abi::Scalar("ppi", "")), Some(Abi::Scalar("ppi", ""))),
     ("hew_actor_wait_free", Some(Abi::Scalar("pv", "")), Some(Abi::Scalar("pv", ""))),
     ("hew_actor_wait_new", Some(Abi::Scalar("wpp", "")), Some(Abi::Scalar("wpp", ""))),
     ("hew_actor_wait_poll", Some(Abi::Scalar("pi", "")), Some(Abi::Scalar("pi", ""))),

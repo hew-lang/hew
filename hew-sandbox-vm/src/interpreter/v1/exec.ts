@@ -425,6 +425,9 @@ interface SupervisorInstance {
   /// that slot reports it was restarted from.
   crashedIncarnations: Map<number, bigint>;
   completed: boolean;
+  /// How its end began, as `stopped` answers it: a stop, a forced end, or
+  /// the crash of giving up.
+  endReason?: "Stopped" | "Terminated" | "Crashed";
   supervisor?: { owner: SupervisorInstance; child: number };
   closed: Array<() => void>;
   /// The parent's group restart this supervisor's stop belongs to.
@@ -7661,6 +7664,66 @@ class ExecutorV1 {
     return subject.completed || !!subject.leftBehind;
   }
 
+  /// The `DownReason` `stopped` answers: how the incarnation it waited for
+  /// ended. A role answers for the incarnation it last held; one never
+  /// found, or one whose end was never recorded, reads as a clean stop.
+  private stoppedEnd(
+    term: Extract<TermV1, { op: "actor.call" }>,
+    asked: VmValue,
+    role: RoleSlot | undefined,
+  ): VmValue {
+    const result = term.result;
+    // A program without `std.link_monitor` has `stopped` return unit.
+    if (!result || result === "never" || result.managed_type == null)
+      return UNIT;
+    let end: {
+      reason: "Stopped" | "Terminated" | "Crashed";
+      crashKind: CrashKindRole;
+    } = {
+      reason: "Stopped",
+      crashKind: "CrashKindFault",
+    };
+    const subject = role
+      ? (() => {
+          const state = this.roleOwner(role)?.book[role.child];
+          return state ? (state.latest ?? state.last ?? null) : null;
+        })()
+      : asked;
+    if (subject?.kind === "actor") {
+      const actor = this.actors.get(subject.id);
+      if (actor?.endOutcome) end = actor.endOutcome;
+    } else if (subject?.kind === "supervisor") {
+      const supervisor = this.supervisors.get(subject.id);
+      if (supervisor?.endReason)
+        end = { reason: supervisor.endReason, crashKind: "CrashKindFault" };
+    }
+    const row = this.managed.row(result.managed_type);
+    if (row.kind !== "variant") throw new Error("DownReason is not a variant");
+    const payload: VmValue[] = [];
+    if (end.reason === "Crashed") {
+      const crashedTag = runtimeTag(
+        this.pkg.variants[row.shape]!,
+        "DownReasonCrashed",
+      );
+      const kindType = row.cases[crashedTag]?.[0];
+      if (kindType == null)
+        throw new Error("DownReason.Crashed lacks its CrashKind descriptor");
+      const kindRow = this.managed.row(kindType);
+      if (kindRow.kind !== "variant")
+        throw new Error("DownReason CrashKind is not a variant");
+      payload.push(this.variant(kindRow.shape, end.crashKind));
+    }
+    return this.variant(
+      row.shape,
+      end.reason === "Stopped"
+        ? "DownReasonStopped"
+        : end.reason === "Terminated"
+          ? "DownReasonTerminated"
+          : "DownReasonCrashed",
+      payload,
+    );
+  }
+
   /// `stopped` on `asked`. A role waits for its most recent end that began or
   /// was requested (spec 5.10.4): while a request is held there is no end
   /// yet, so it waits on the role book. A direct handle waits for its own
@@ -7681,11 +7744,12 @@ class ExecutorV1 {
         (!state.held && (!state.latest || this.endFinished(state.latest)))
       );
     };
+    const end = () => this.stoppedEnd(term, asked, role);
     if (ready()) {
-      this.completeShim(act, term, UNIT);
+      this.completeShim(act, term, end());
       return;
     }
-    const finish = () => wake(() => this.completeShim(act, term, UNIT));
+    const finish = () => wake(() => this.completeShim(act, term, end()));
     let unwatch: () => void;
     if (role) unwatch = this.watchRoles(ready, finish);
     else {
@@ -9549,6 +9613,7 @@ class ExecutorV1 {
       if (parent) this.restartChild(parent.owner, parent.child, debts);
       else for (const debt of debts) this.settleFault(debt);
     });
+    if (!owner.completed) owner.endReason = "Crashed";
     this.stopSupervisor(owner);
     // A failed top-level tree requests the program's shutdown (§5.9.2).
     if (!parent) this.requestShutdown(null, 0n);
@@ -9621,6 +9686,9 @@ class ExecutorV1 {
   }
 
   private stopSupervisor(owner: SupervisorInstance, force = false): void {
+    if (!owner.completed && owner.endReason !== "Crashed")
+      owner.endReason =
+        force || owner.endReason === "Terminated" ? "Terminated" : "Stopped";
     if (force) {
       owner.terminating = true;
       if (owner.teardownChild)

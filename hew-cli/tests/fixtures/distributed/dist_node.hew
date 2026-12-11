@@ -106,6 +106,61 @@ type WireResult {
     sum: i64 @2;
 }
 
+/// A turn that waits on a remote actor which calls back into it: the
+/// callback can only run once the turn ends, so the two wait on each other.
+/// An exported actor's handlers all cross nodes, so the root takes the echo
+/// from its peer itself rather than as an argument.
+actor CycleRoot {
+    #[wire]
+    receive fn value() -> i64 { 41 }
+    #[wire]
+    receive fn start() -> i64 {
+        let echo = authenticated_peer().receive_service<CycleEcho>().expect("cycle echo");
+        cycle_outcome(echo.ping())
+    }
+    /// The call runs in a forked task of the turn, which waits on it.
+    #[wire]
+    receive fn start_in_task() -> i64 {
+        let echo = authenticated_peer().receive_service<CycleEcho>().expect("cycle echo");
+        let task = fork echo.ping();
+        cycle_outcome(await task)
+    }
+}
+
+/// Whichever wait of a cycle faults, its actor restarts, so the client
+/// process ends cleanly.
+supervisor CycleTree {
+    strategy: one_for_one;
+    intensity: 10 within 60s;
+    child direct: CycleRoot;
+    child in_task: CycleRoot;
+    child idle: CycleRoot;
+}
+
+actor CycleEcho {
+    let root: CycleRoot;
+    #[wire]
+    receive fn ping() -> i64 {
+        match root.value() {
+            .Ok(value) => value + 1,
+            .Err(_) => -1,
+        }
+    }
+}
+
+/// `-2` when the call trapped because a wait cycle closed, the reply value
+/// otherwise, and `-3` for any other failure.
+fn cycle_outcome(result: Result<i64, ActorError>) -> i64 {
+    match result {
+        .Ok(value) => value,
+        .Err(ActorError.Trapped(info)) => match info.kind {
+            CrashKind.WaitCycle => -2,
+            _ => -3,
+        },
+        .Err(_) => -3,
+    }
+}
+
 actor ServiceFacade {
     let file: fs.ReadFile;
     let started: Sink<i64>;
@@ -199,6 +254,63 @@ fn connect_service_peer(port: string) {
             }
         }
     }
+}
+
+fn scenario_server_wait_cycle(kx: string, peer: net.PeerSession) {
+    var exports: Vec<net.Export<CycleEcho>> = [];
+    for phase in 0..3 {
+        let _ = wait_for_file(f"{kx}/cycle.root-{phase}");
+        let root = peer.receive_service<CycleRoot>().expect("cycle root");
+        let echo = spawn CycleEcho { root: root };
+        exports.push(peer.export(echo).expect("offer echo"));
+        publish_atomic(kx, f"cycle.echo-{phase}", "1");
+    }
+    let _ = wait_for_file(f"{kx}/cycle.done");
+    while !exports.is_empty() {
+        exports.pop().close();
+    }
+}
+
+/// Each echo calls back into the root that called it. The cycle closes
+/// across both nodes and one of its waits faults with a wait-cycle trap
+/// instead of waiting forever, whether the root's handler or a task it forked
+/// makes the call. A root that calls no echo is not part of a cycle, so the
+/// echo's callback completes.
+fn scenario_wait_cycle(kx: string) -> i64 {
+    let peer = authenticated_peer();
+    let tree = spawn CycleTree;
+    let roots = [tree.direct, tree.in_task, tree.idle];
+    var outcomes: Vec<i64> = [];
+    var exports: Vec<net.Export<CycleRoot>> = [];
+    for phase in 0..3 {
+        let root = roots[phase];
+        exports.push(peer.export(root).expect("offer cycle root"));
+        publish_atomic(kx, f"cycle.root-{phase}", "1");
+        let _ = wait_for_file(f"{kx}/cycle.echo-{phase}");
+        let outcome = if phase == 0 {
+            cycle_outcome(root.start())
+        } else if phase == 1 {
+            cycle_outcome(root.start_in_task())
+        } else {
+            let echo = peer.receive_service<CycleEcho>().expect("cycle echo");
+            cycle_outcome(echo.ping())
+        };
+        outcomes.push(outcome);
+    }
+    let direct = outcomes[0];
+    let in_task = outcomes[1];
+    let independent = outcomes[2];
+    if direct != -2 || in_task != -2 || independent != 42 {
+        println(f"FAIL wait_cycle direct={direct} in-task={in_task} independent={independent}");
+        return 1;
+    }
+    println("PASS wait_cycle direct in-task independent-completes");
+    publish_atomic(kx, "cycle.done", "1");
+    while !exports.is_empty() {
+        exports.pop().close();
+    }
+    stop(tree);
+    0
 }
 
 fn scenario_server_service_grants(kx: string) {
@@ -2002,6 +2114,11 @@ fn run_server(scenario: string) {
         Node.shutdown();
         return;
     }
+    if scenario == "wait_cycle" {
+        scenario_server_wait_cycle(kx, peer);
+        Node.shutdown();
+        return;
+    }
     if scenario == "message_size" || scenario == "mesh_large" {
         scenario_server_message_size(peer, kx);
         Node.shutdown();
@@ -3515,6 +3632,8 @@ fn run_client(scenario: string) -> i64 {
         scenario_stable_role(kx)
     } else if scenario == "service_grants" {
         scenario_service_grants(kx, port)
+    } else if scenario == "wait_cycle" {
+        scenario_wait_cycle(kx)
     } else if scenario == "link_remote_crash_kind_parity" {
         scenario_link_remote_crash_kind_parity()
     } else {

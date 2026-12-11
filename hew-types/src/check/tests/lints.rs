@@ -4655,3 +4655,68 @@ fn main() {
     let inner = source.find("let label = 1").expect("inner label") + 4;
     assert_eq!(spans(TypeErrorKind::Shadowing), vec![inner..inner + 5]);
 }
+
+// ---- monitor_dropped ----
+
+fn monitor_dropped_lines(source: &str) -> Vec<String> {
+    let (errors, warnings) = parse_and_check_with_stdlib(source);
+    assert!(errors.is_empty(), "fixture should type-check: {errors:?}");
+    warnings
+        .iter()
+        .filter(|w| w.kind == TypeErrorKind::Lint(LintId::MonitorDropped))
+        .map(|w| source[w.span.clone()].to_string())
+        .collect()
+}
+
+const MONITOR_PRELUDE: &str = "import std.link_monitor.{ MonitorRef };
+actor Worker { receive fn ping() {} }
+";
+
+#[test]
+fn monitor_dropped_flags_a_ref_discarded_where_it_is_made() {
+    let source = format!(
+        "{MONITOR_PRELUDE}
+fn watch(w: Worker) -> bool {{
+    let _ = monitor(w);
+    if monitor(w).is_err() {{
+        return false;
+    }}
+    monitor(w).is_ok()
+}}
+"
+    );
+    assert_eq!(
+        monitor_dropped_lines(&source),
+        ["monitor(w)", "monitor(w).is_err()", "monitor(w).is_ok()"]
+    );
+}
+
+#[test]
+fn monitor_dropped_keeps_quiet_when_the_ref_is_kept_or_closed() {
+    let source = format!(
+        "{MONITOR_PRELUDE}
+actor Watcher {{
+    var watching: Vec<MonitorRef> = [];
+    receive fn watch(w: Worker) {{
+        match monitor(w) {{
+            .Ok(m) => watching.push(m),
+            .Err(_) => {{}}
+        }}
+    }}
+}}
+
+fn probe(w: Worker) {{
+    let kept = monitor(w);
+    if kept.is_ok() {{
+        println(\"kept\");
+    }}
+    let _named = monitor(w);
+    match monitor(w) {{
+        .Ok(m) => m.close(),
+        .Err(_) => {{}}
+    }}
+}}
+"
+    );
+    assert_eq!(monitor_dropped_lines(&source), Vec::<String>::new());
+}

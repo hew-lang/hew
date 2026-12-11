@@ -364,12 +364,38 @@ impl ClosedSet {
     /// them is seen not to be stuck: a turn escapes when any of its
     /// dependencies can.
     pub(crate) fn from(start: ActorIncarnation, turns: &impl Turns) -> Option<Self> {
+        let (set, escapes) = Self::walk(start, turns, |_| false)?;
+        escapes.is_empty().then_some(set)
+    }
+
+    /// The stuck turns reachable from `start` when every one of them waits,
+    /// apart from waits inside the set, on one wait `is_remote` names: an
+    /// actor of another node. `None` when a turn is not stuck, when the set
+    /// waits on no remote actor, or when it waits on two: either could reply.
+    pub(crate) fn with_escape(
+        start: ActorIncarnation,
+        turns: &impl Turns,
+        is_remote: impl Fn(ActorIncarnation) -> bool,
+    ) -> Option<(Self, ActorIncarnation)> {
+        let (set, escapes) = Self::walk(start, turns, is_remote)?;
+        match escapes.as_slice() {
+            [only] => Some((set, *only)),
+            _ => None,
+        }
+    }
+
+    fn walk(
+        start: ActorIncarnation,
+        turns: &impl Turns,
+        is_remote: impl Fn(ActorIncarnation) -> bool,
+    ) -> Option<(Self, Vec<ActorIncarnation>)> {
         let read = |actor| turns.with_turn(actor, |turn| turn.read(actor)).flatten();
         let mut reads = vec![read(start)?];
         let mut seen = FxHashSet::default();
         seen.insert(start);
         let mut open = vec![0];
         let mut depends = false;
+        let mut escapes = Vec::new();
         while let Some(&current) = open.last() {
             match reads[current].next_dependency(turns) {
                 Err(()) => return None,
@@ -378,7 +404,12 @@ impl ClosedSet {
                 }
                 Ok(Some(target)) => {
                     depends = true;
-                    if seen.insert(target) {
+                    if !seen.insert(target) {
+                        continue;
+                    }
+                    if is_remote(target) {
+                        escapes.push(target);
+                    } else {
                         reads.push(read(target)?);
                         open.push(reads.len() - 1);
                     }
@@ -386,7 +417,17 @@ impl ClosedSet {
             }
         }
         // Waits on the turn's own tasks alone name no actor to report.
-        depends.then_some(Self { turns: reads })
+        depends.then_some((Self { turns: reads }, escapes))
+    }
+
+    /// Whether `actor`'s turn belongs to the set.
+    pub(crate) fn contains(&self, actor: ActorIncarnation) -> bool {
+        self.turns.iter().any(|read| read.actor == actor)
+    }
+
+    /// The first actor of the set, whose turn the walk started from.
+    pub(crate) fn first(&self) -> ActorIncarnation {
+        self.turns[0].actor
     }
 
     /// Whether all turns of the set were stuck at one instant. Each is read
@@ -434,6 +475,33 @@ impl ClosedSet {
                 .and_then(TurnRead::first_dependency);
         }
         path
+    }
+
+    /// The wait of the set on `target`, for a report that faults it.
+    pub(crate) fn report_waiting_on(
+        &self,
+        target: ActorIncarnation,
+        turns: &impl Turns,
+    ) -> Option<Report> {
+        let waits_on =
+            |node: &PendingNode| (0..).map_while(|i| node.target(i)).any(|t| t == target);
+        self.turns.iter().find_map(|read| {
+            if waits_on(&read.handler) && read.handler.can_fault() {
+                let waker = turns.with_turn(read.actor, |turn| turn.handler.waker(&read.handler));
+                return Some(match waker.flatten() {
+                    Some(waker) => Report::Operation(waker),
+                    None => Report::Handler(read.actor),
+                });
+            }
+            let (task, node) = read
+                .tasks
+                .iter()
+                .find(|(_, node)| waits_on(node) && node.can_fault())?;
+            Some(match task.slot.waker(node) {
+                Some(waker) => Report::Operation(waker),
+                None => Report::Task(task.clone()),
+            })
+        })
     }
 
     /// A wait of the set that a report may fault, the first turn's first.

@@ -425,6 +425,7 @@ in the `code` field of `hew check --format json` and in editor diagnostics.
 | `invisible_codepoint_in_comment`        | User     | `hew-types`  | Comment contains an invisible or default-ignorable Unicode code point.                                                                      |
 | `var_param_mutation_lost`               | User     | `hew-types`  | Mutation to a by-value `var` parameter is never read afterwards.                                                                            |
 | `fork_outlives_timed_select`            | User     | `hew-types`  | Forked task awaited only in a timed `select` continues running after timeout.                                                               |
+| `monitor_dropped`                       | User     | `hew-types`  | `MonitorRef` dropped where it is made, closing the monitor at once.                                                                         |
 | `UnexpectedToken`                       | User     | `hew-parser` | Encountered a token different from what the grammar expected.                                                                               |
 | `UnexpectedEof`                         | User     | `hew-parser` | Input ended before the current syntactic form was complete.                                                                                 |
 | `InvalidLiteral`                        | User     | `hew-parser` | Numeric, character, byte, or string literal is malformed.                                                                                   |

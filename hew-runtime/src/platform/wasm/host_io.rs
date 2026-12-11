@@ -182,6 +182,12 @@ pub(crate) unsafe fn try_start_imported_observation(
 pub(crate) enum ImportedActorCall {}
 
 impl ImportedActorCall {
+    pub(crate) fn remote_escape(
+        &self,
+    ) -> Option<std::sync::Arc<dyn crate::actor_native::wait_graph::remote::Escape>> {
+        match *self {}
+    }
+
     #[inline]
     pub(crate) unsafe fn visit_managed(
         &self,

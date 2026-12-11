@@ -409,6 +409,71 @@ impl Drop for HewRemoteCall {
     }
 }
 
+/// The request of a call that went over the wire, which a wait-cycle probe
+/// follows on the same authenticated connection publication.
+struct WireEscape {
+    connection: super::ConnectionKey,
+    request_id: u64,
+    target: Location,
+    publication: u64,
+}
+
+impl crate::actor_native::wait_graph::remote::Escape for WireEscape {
+    fn forward(&self, probe: crate::envelope::WaitProbe) {
+        with_current_node_read(|guard| {
+            // SAFETY: the read guard pins the optional current node for this closure.
+            let Some(node) = (unsafe { (*guard as *const HewNode).as_ref() }) else {
+                return;
+            };
+            if node.conn_mgr as usize != self.connection.conn_mgr
+                || node.state.load(Ordering::Acquire) != NODE_STATE_RUNNING
+            {
+                return;
+            }
+            // SAFETY: CURRENT_NODE pins the manager until its owned claim is acquired.
+            let Some(claim) = connection::claim_send(
+                unsafe { &*node.conn_mgr },
+                self.connection.conn_id,
+                Some(self.publication),
+            ) else {
+                return;
+            };
+            if !claim.wait_probes() {
+                return;
+            }
+            // SAFETY: the probe has no payload.
+            if let Ok(bytes) = unsafe {
+                encode_envelope_frame_from_raw_parts(
+                    Some(self.target),
+                    None,
+                    crate::envelope::EnvelopeMessage::WaitProbe(probe),
+                    ptr::null(),
+                    0,
+                    self.request_id,
+                    None,
+                )
+            } {
+                let _ = claim.submit(move || Some(bytes), |_| {});
+            }
+        });
+    }
+}
+
+/// Where `call`'s request went, when it went over the wire.
+pub(crate) fn escape(
+    call: &HewRemoteCall,
+) -> Option<Arc<dyn crate::actor_native::wait_graph::remote::Escape>> {
+    let RemoteCallRoute::Wire(pending, target, publication, _) = &call.route else {
+        return None;
+    };
+    Some(Arc::new(WireEscape {
+        connection: pending.connection,
+        request_id: pending.request_id,
+        target: *target,
+        publication: *publication,
+    }))
+}
+
 /// Best-effort withdrawal is bound to the same authenticated connection publication.
 fn withdraw_remote(route: &RemoteCallRoute) {
     let RemoteCallRoute::Wire(pending, target, publication, _) = route else {

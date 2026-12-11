@@ -148,7 +148,7 @@ envelope-frame = {
     2 => 1, ; frame_type: 1 = envelope
     3 => location / nil, ; target: nil only for replies
     4 => location / nil, ; source
-    5 => service-request / reply-status / withdrawal, ; message
+    5 => service-request / reply-status / withdrawal / wait-probe, ; message
     6 => bstr, ; payload: serialised message body; 0..* bytes.
                                          ; The bytes inside this bstr are the
                                          ; per-`#[wire]`-type CBOR body described
@@ -174,6 +174,15 @@ reply-status = 0 / 1 / 3 ; success / failure after admission or unknown / not ad
 
 ; Withdrawal has a target, nil source/budget, positive request_id and empty payload.
 withdrawal = 2
+
+; A wait probe follows the request named by request_id to the actor serving
+; it. Like a withdrawal it has a target, nil source/budget and empty payload.
+; Sent only to peers that advertise wait probes (feature bit 7).
+wait-probe = [
+    1, ; version
+    uint .gt 0, ; probe: random identity chosen by the starting node
+    0..64, ; hops: nodes crossed before this one
+]
 
 wire-version = 13        ; current schema version; decoders reject unknown values
 node-id = bstr .size 16

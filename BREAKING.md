@@ -86,6 +86,11 @@ Old spellings and layouts quoted below are history, not current guidance.
   `HEW_SHUTDOWN_WITHIN` (for example `HEW_SHUTDOWN_WITHIN=30s`), or handles
   the failure in `main` and returns normally. A `main` that returns, `Err`
   included, still waits for its actors.
+- **Durations print in readable units.** `println(d)` and `f"{d}"` for a
+  `duration` used to print the nanosecond count, such as `1156299313ns`.
+  They now print the value exactly in its largest unit: `999ns`, `1.5us`,
+  `10ms`, `1.156299313s`, `1m30s`, `1h2m5.5s`, and `0s` for zero. Code that
+  parsed the old text should read `d.nanos()` instead.
 - **`stop` and `terminate` on an imported actor release the grant.** On a
   value from `peer.receive_service`, they used to do nothing: the remote
   actor kept answering, and `stopped` waited for that actor to end. They now

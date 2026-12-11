@@ -30,6 +30,8 @@
   cut and reported, idle ones run their stop hooks, and the run exits 1.
   Before, it kept running until every actor finished. `HEW_SHUTDOWN_WITHIN`
   gives that work time to finish.
+- A `duration` prints in its largest unit, such as `1.156299313s` or
+  `1m30s`, instead of a nanosecond count such as `1156299313ns`.
 - `stop` and `terminate` on an imported actor release this node's grant:
   later calls return `ActorError.Dead` and `stopped` returns at once. They
   used to do nothing. The remote actor keeps running.

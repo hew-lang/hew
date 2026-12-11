@@ -1,0 +1,30 @@
+// A second consume of the same value. `Typed.consume` needs `x ∈ Γ`, and the
+// first consume erased it.
+// Refused: UseAfterConsume
+
+#[linear]
+type Txn {
+    id: i64;
+}
+
+impl Txn {
+    fn commit(consume self) {
+        println(f"commit {self.id}");
+    }
+
+    #[on(abandon)]
+    fn rollback(consume self) {
+        println(f"rollback {self.id}");
+    }
+}
+
+fn open(id: i64) -> Txn {
+    println(f"new {id}");
+    Txn { id: id }
+}
+
+fn main() {
+    let t = open(1);
+    t.commit();
+    t.commit();
+}

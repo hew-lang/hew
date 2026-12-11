@@ -41,7 +41,7 @@
 .PHONY: compile-determinism-verify compile-determinism-verify-build compile-determinism-selftest compile-determinism-selftest-build
 .PHONY: hew-check-all
 .PHONY: downstream-check
-.PHONY: prove prove-runtime prove-runtime-checks prove-ready-gate prove-request-deadline prove-runtime-protocols prove-linear-cleanup prove-evidence prove-llvm-frames proof-status
+.PHONY: prove prove-runtime prove-runtime-checks prove-ready-gate prove-request-deadline prove-runtime-protocols prove-linear-cleanup prove-linear-conformance prove-evidence prove-llvm-frames proof-status
 .PHONY: prove-pipeline prove-periodic prove-reactor prove-one-shot prove-machines prove-machine-codegen check-vector-widths
 
 check-vector-widths: ## Prove: execute actual vector runtime and compiled Hew on native and wasm32
@@ -78,8 +78,12 @@ prove-request-deadline: ## Prove: verify full-width deadline composition, arithm
 	python3 proofs/request_deadline/check_mutations.py || status=1; \
 	exit $$status
 
-prove-linear-cleanup: ## Prove: kernel-check exactly-once finalization of linear values and the cleanup reserve bound
+prove-linear-cleanup: ## Prove: kernel-check exactly-once finalization of linear values across actors and the cleanup reserve bound
 	cd proofs/linear_cleanup && lean LinearCleanup.lean
+
+prove-linear-conformance: hew-native sandbox-vm-deps $(if $(strip $(HEW_WASM_MODULE)),,wasm) ## Prove: run each linear cleanup rule as a program on native O0/O2 and the sandbox VM
+	npm --prefix hew-sandbox-vm run build
+	python3 proofs/linear_cleanup/run.py --hew "$(abspath $(DEBUG_HEW))"
 
 prove-pipeline: hew-native wasm-runtime ## Prove: check compiled timer, mailbox, restart and cleanup histories
 	@status=0; \

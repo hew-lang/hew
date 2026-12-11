@@ -30,11 +30,11 @@ inductive Cmd where
   | fork (x : Var) (c : Cmd)              -- `fork f(x)`: a task that owns `x`
   | newVec (v : Var)                      -- `Vec.new()`
   | push (v x : Var)                      -- `v.push(x)`
-  | pop (v x : Var) (some none : Cmd)     -- `match v.pop() { Some(x) => .., None => .. }`
+  | pop (v x : Var) (some none : Cmd)     -- `if v.is_empty() { none } else { let x = v.pop(); some }`
   | drain (v x : Var) (body : Cmd)        -- `for x in v.into_iter() { body }`
   | abandonVec (v : Var)                  -- `abandon(v)`
-  | send (b : Actor) (x : Var)            -- a send whose failure is not reported
-  | trySend (b : Actor) (x : Var) (ok fail : Cmd)  -- a send that hands `x` back on failure
+  | send (b : Actor) (x : Var)            -- a send; if it fails the payload is abandoned
+  | trySend (b : Actor) (x : Var) (ok fail : Cmd)  -- a `mailbox` send that hands `x` back when refused
   | stash (x : Var)                       -- move `x` into this actor's state
   | unstash (x : Var) (some none : Cmd)   -- take a value out of this actor's state
 
@@ -112,14 +112,15 @@ inductive Step (me : Actor) : Cmd → St → Out → St → Prop where
       Step me (.newVec v) s .ok { s with colls := (v, []) :: s.colls }
   | push (v x i l₁ l₂ m k₁ k₂ s) : s.owned = l₁ ++ (x, i) :: l₂ →
       s.colls = k₁ ++ (v, m) :: k₂ →
-      Step me (.push v x) s .ok { s with owned := l₁ ++ l₂, colls := k₁ ++ (v, i :: m) :: k₂ }
-  | popSome {a b s o s'} (v x i m k₁ k₂) : s.colls = k₁ ++ (v, i :: m) :: k₂ →
+      Step me (.push v x) s .ok { s with owned := l₁ ++ l₂, colls := k₁ ++ (v, m ++ [i]) :: k₂ }
+  | popSome {a b s o s'} (v x i m k₁ k₂) : s.colls = k₁ ++ (v, m ++ [i]) :: k₂ →
       x ∉ s.owned.map Prod.fst →
       Step me a { s with owned := (x, i) :: s.owned, colls := k₁ ++ (v, m) :: k₂ } o s' →
       Step me (.pop v x a b) s o s'
   | popNone {a b s o s'} (v x k₁ k₂) : s.colls = k₁ ++ (v, []) :: k₂ →
       Step me b s o s' → Step me (.pop v x a b) s o s'
-  /-- The cursor is settled when it reports its end. -/
+  /-- `into_iter` yields from the front; the cursor is settled when it reports
+  its end. -/
   | drainDone (v x c k₁ k₂ s) : s.colls = k₁ ++ (v, []) :: k₂ →
       Step me (.drain v x c) s .ok { s with colls := k₁ ++ k₂ }
   | drainStep {c s s₁ o s₂} (v x i m k₁ k₂) : s.colls = k₁ ++ (v, i :: m) :: k₂ →
@@ -142,7 +143,9 @@ inductive Step (me : Actor) : Cmd → St → Out → St → Prop where
   | trySendOk {a c s o s'} (b x i l₁ l₂) : s.owned = l₁ ++ (x, i) :: l₂ → s.alive b = true →
       Step me a { s with owned := l₁ ++ l₂, mail := s.mail ++ [(b, i)] } o s' →
       Step me (.trySend b x a c) s o s'
-  /-- A send that reports its failure hands the payload back. -/
+  /-- A refused `mailbox` send hands the payload back. The language returns it
+  sealed, to retry or abandon; here it is an ordinary value again, which admits
+  more programs than the language does. -/
   | trySendFail {a c s o s'} (b x) : Step me c s o s' → Step me (.trySend b x a c) s o s'
   | stash (x i l₁ l₂ s) : s.owned = l₁ ++ (x, i) :: l₂ →
       Step me (.stash x) s .ok { s with owned := l₁ ++ l₂, stash := (me, i) :: s.stash }

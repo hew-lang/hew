@@ -133,11 +133,12 @@
       "Once every actor has stopped or crashed, every linear value ever created has been finalized exactly once, on any interleaving with faults, cancellations and refused messages.",
       "A checked body holds no linear value or vector of them at a normal exit.",
       "A consuming call that faults part-way does not abandon its receiver again; a faulted frame, task or draining loop abandons what it still holds.",
-      "Cleanup that fits under the heap limit plus the reserve is never refused while a failure is being settled; no allocation passes that bound."
+      "Cleanup that fits under the heap limit plus the reserve is never refused while a failure is being settled; no allocation passes that bound.",
+      "Each model rule runs as a Hew program whose printed trace finalizes every value exactly once, identically on native O0, O2 and the sandbox VM; each construct the model has no rule for is refused by both compilers."
     ],
-    "basis": "Lean kernel proof over a model of the language rules, for all programs and interleavings of the model",
-    "confidence": "Strong for the modelled rules; implementation not connected",
-    "missing": "A proof that the checker, lowering and runtime follow the model; faults inside an abandonment action; nested aggregates, maps, closures, actor field assignment, generators, streams and select; non-terminating turns.",
+    "basis": "Lean kernel proof over a model of the language rules, for all programs and interleavings of the model; a corpus of compiled cases ties each rule to the checker and both runtimes",
+    "confidence": "Strong for the modelled rules; implementation checked case by case",
+    "missing": "A proof that the checker, lowering and runtime follow the model (the cases are examples); faults inside an abandonment action; nested aggregates, maps, closures, actor field assignment, generators, streams and select; non-terminating turns.",
     "summary": "Linear values are finalized exactly once across actors in the rule model."
   },
   {

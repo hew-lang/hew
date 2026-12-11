@@ -7,9 +7,10 @@ write. This holds across actors: a value in a mailbox, a vector or actor state
 is in exactly one place until it is finalized. A heap-limited actor's cleanup
 is admitted up to its limit plus the reserve while a failure is being settled.
 
-Run `make prove-linear-cleanup`. The Lean check needs Lean 4.19 and nothing
-else. It runs with the runtime proofs in the daily/manual advisory workflow;
-normal PRs do not run it.
+Run `make prove-linear-cleanup` for the Lean proof; it needs Lean 4.19 and
+nothing else. Run `make prove-linear-conformance` to run the rules as programs;
+it builds the compiler and the sandbox VM. Both run in the daily/manual
+advisory workflow; normal PRs run neither.
 
 ## What is proved
 
@@ -57,8 +58,12 @@ the lowering or the runtime follow the rules in general.
 - An abandonment action is atomic; a fault inside one is not modelled.
 - A vector holds linear values directly. Nested aggregates, `Option` and enum
   payloads, records with linear fields, maps and closures are not modelled.
-- The draining loop's body may still name the vector, which the language does
-  not allow; the model is more permissive there.
+- The draining loop's body may still name the vector, and a payload handed
+  back by a refused send is an ordinary value where the language returns it
+  sealed. The model admits more programs than the language there.
+- A `handle` body is closed: it may not consume a value bound outside it. The
+  checker accepts that when nothing before the consuming call can fault; the
+  model does not cover it.
 - Actor state is one bag of values per actor; field assignment is not
   modelled. Receiver protection inside a consuming method is modelled only as
   "a faulting consuming call does not abandon again".
@@ -69,3 +74,50 @@ the lowering or the runtime follow the rules in general.
   restarted at any time.
 - The reserve theorems are arithmetic; they do not show that the actions of
   the first part run within the bound.
+
+## Checked against the implementation
+
+`make prove-linear-conformance` runs `run.py`, which builds each accepted case and
+runs it natively at O0 and O2 and on the sandbox VM. Its stdout must equal the
+trace in its header, and, read on its own, every `new N` must be followed by
+exactly one `commit N` or `rollback N`. Each refused case must be rejected by
+`hew check` and by the sandbox compiler with the code its header names.
+
+| Case                              | Model rule                                                                                                                           |
+| --------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------ |
+| `accept/abandon.hew`              | `Step.abandon`                                                                                                                       |
+| `accept/consume-fault.hew`        | `Step.consumeFault`, `Step.handleFault`                                                                                              |
+| `accept/consume.hew`              | `Trans.run`, `Step.seqOk`, `Step.new`, `Step.call`, `Step.choiceL`, `Step.choiceR`, `Step.loopStep`, `Step.loopDone`, `Step.consume` |
+| `accept/crash-queued.hew`         | `Step.sendOk`, `Trans.crash`                                                                                                         |
+| `accept/fault-before-consume.hew` | `Step.interrupt`, `Step.loopStep`, `Step.loopFault`, `Step.seqFault`, `Trans.runCrash`                                               |
+| `accept/fork-complete.hew`        | `Step.forkOk`                                                                                                                        |
+| `accept/fork-deadline.hew`        | `Step.forkFault`, `Step.interrupt`                                                                                                   |
+| `accept/fork-trap.hew`            | `Step.forkFault`                                                                                                                     |
+| `accept/handle.hew`               | `Step.handleFault`, `Step.handleOk`                                                                                                  |
+| `accept/queued-at-end.hew`        | `Step.sendOk`, `Trans.stop`                                                                                                          |
+| `accept/restart-queued.hew`       | `Step.sendOk`, `Trans.crash`, `Trans.restart`, `Trans.stop`                                                                          |
+| `accept/send-live.hew`            | `Step.sendOk`, `Trans.deliver`, `Trans.stop`                                                                                         |
+| `accept/send-stopped.hew`         | `Step.sendLost`                                                                                                                      |
+| `accept/state-crash.hew`          | `Trans.crash`                                                                                                                        |
+| `accept/state-stop.hew`           | `Step.stash`, `Trans.deliver`, `Trans.stop`                                                                                          |
+| `accept/state-take.hew`           | `Step.stash`, `Step.unstashSome`, `Step.unstashNone`, `Trans.deliver`                                                                |
+| `accept/state-terminate.hew`      | `Step.stash`, `Trans.deliver`, `Trans.stop`                                                                                          |
+| `accept/stop-queued.hew`          | `Step.sendOk`, `Trans.deliver`, `Trans.stop`                                                                                         |
+| `accept/supervisor-restart.hew`   | `Trans.crash`, `Trans.restart`, `Trans.stop`                                                                                         |
+| `accept/try-send-reject.hew`      | `Step.trySendFail`, `Step.trySendOk`, `Trans.deliver`                                                                                |
+| `accept/vec-abandon.hew`          | `Step.abandonVec`                                                                                                                    |
+| `accept/vec-drain-fault.hew`      | `Step.drainFault`, `Step.handleFault`                                                                                                |
+| `accept/vec-drain.hew`            | `Step.drainStep`, `Step.drainDone`                                                                                                   |
+| `accept/vec-fault-live.hew`       | `Step.interrupt`, `Trans.runCrash`                                                                                                   |
+| `accept/vec-push-pop.hew`         | `Step.newVec`, `Step.push`, `Step.popSome`, `Step.popNone`, `Step.drainStep`, `Step.drainDone`                                       |
+| `refuse/double-consume.hew`       | `Typed.consume` needs `x ∈ Γ`; refused with `UseAfterConsume`                                                                        |
+| `refuse/drain-break.hew`          | `Typed.drain` exits only at the cursor's end; refused with `E_MUST_CONSUME`                                                          |
+| `refuse/drain-return.hew`         | `Typed.drain` exits only at the cursor's end; refused with `E_MUST_CONSUME`                                                          |
+| `refuse/dyn-erasure.hew`          | no `Typed` rule for trait objects; refused with `E_OWN_LINEAR_ERASURE`                                                               |
+| `refuse/map-insert.hew`           | no `Typed` rule for maps; refused with `E_OWN_ELEMENT_RELEASE`                                                                       |
+| `refuse/state-overwrite.hew`      | `Typed.stash` adds to state; no rule replaces it; refused with `E_MUST_CONSUME`                                                      |
+| `refuse/use-after-send.hew`       | `Typed.send` erases `x` from `Γ`; refused with `UseAfterConsume`                                                                     |
+| `refuse/value-live-at-exit.hew`   | no `Typed` derivation ends holding `t` (`Checked` needs `[] []`); refused with `E_MUST_CONSUME`                                      |
+| `refuse/vec-clear.hew`            | no `Typed` rule for `clear`; refused with `E_OWN_ELEMENT_RELEASE`                                                                    |
+| `refuse/vec-element-assign.hew`   | no `Typed` rule for element assignment; refused with `E_OWN_ELEMENT_RELEASE`                                                         |
+| `refuse/vec-live-at-exit.hew`     | no `Typed` derivation ends holding `v` (`Checked` needs `[] []`); refused with `E_MUST_CONSUME`                                      |

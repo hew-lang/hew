@@ -1,0 +1,48 @@
+// A call in a loop faults before `a` is consumed: the entry crashes and the frame
+// release abandons what it still holds.
+// Rule: Step.interrupt, Step.loopStep, Step.loopFault, Step.seqFault, Trans.runCrash
+// Exit: 1
+//> new 1
+//> new 2
+//> commit 2
+//> rollback 1
+
+#[linear]
+type Txn {
+    id: i64;
+}
+
+impl Txn {
+    fn commit(consume self) {
+        println(f"commit {self.id}");
+    }
+
+    #[on(abandon)]
+    fn rollback(consume self) {
+        println(f"rollback {self.id}");
+    }
+}
+
+fn open(id: i64) -> Txn {
+    println(f"new {id}");
+    Txn { id: id }
+}
+
+fn work(n: i64) -> i64 {
+    if n > 1 {
+        panic("work failed");
+    }
+    n + 1
+}
+
+fn main() {
+    let a = open(1);
+    let b = open(2);
+    b.commit();
+    var i = 0;
+    while i < 3 {
+        i = work(i);
+    }
+    a.commit();
+    println("unreachable");
+}

@@ -39,6 +39,10 @@ impl Parser<'_> {
         reason = "actor decl parsing has many fields and sections"
     )]
     pub(crate) fn parse_actor_decl(&mut self, visibility: Visibility) -> Option<ActorDecl> {
+        let is_interface = !self.eat(&Token::Actor);
+        if is_interface {
+            self.advance_contextual_keyword();
+        }
         let name = self.expect_ident()?;
 
         // Optional `<T, U: Bound>` type-parameter list immediately after the actor name.
@@ -69,6 +73,10 @@ impl Parser<'_> {
             }
             let member_start = self.peek_span().start;
 
+            if is_interface && self.peek() != Some(&Token::Receive) {
+                self.error("expected a `receive fn` signature in an interface".to_string());
+                return None;
+            }
             if self.peek() == Some(&Token::Init) {
                 // No attribute is legal on an `init` block.
                 self.validate_attributes_for(&attrs, AttrPosition::Unsupported);
@@ -96,9 +104,20 @@ impl Parser<'_> {
                 });
                 self.refuse_mark_after_body();
             } else if self.peek() == Some(&Token::Receive) {
-                self.validate_attributes_for(&attrs, AttrPosition::ActorReceiveFn);
+                self.validate_attributes_for(
+                    &attrs,
+                    if is_interface {
+                        AttrPosition::Unsupported
+                    } else {
+                        AttrPosition::ActorReceiveFn
+                    },
+                );
                 let recv_start = self.peek_span().start;
                 self.advance();
+                if is_interface && self.peek() == Some(&Token::Gen) {
+                    self.error("interface signatures cannot be generators".to_string());
+                    return None;
+                }
                 let is_generator = if self.eat(&Token::Gen) {
                     if !self.eat(&Token::Fn) {
                         self.error("expected 'fn' after 'receive gen'".to_string());
@@ -121,16 +140,35 @@ impl Parser<'_> {
                     });
                     continue;
                 };
+                if is_interface && self.peek() == Some(&Token::Less) {
+                    self.error(
+                        "declare type parameters on the interface instead of a receive signature"
+                            .to_string(),
+                    );
+                    return None;
+                }
                 let type_params = self.parse_opt_type_params()?;
                 self.expect(&Token::LeftParen)?;
                 let params = self.parse_params();
                 self.expect(&Token::RightParen)?;
 
                 let return_type = self.parse_opt_return_type()?;
-                let where_clause = self.parse_opt_where_clause()?;
-
-                let body = self.parse_block()?;
-                let recv_end = self.peek_span().start;
+                let (where_clause, body, recv_end) = if is_interface {
+                    let end = self.expect(&Token::Semicolon)?.end;
+                    (
+                        None,
+                        Block {
+                            stmts: Vec::new(),
+                            trailing_expr: None,
+                        },
+                        end,
+                    )
+                } else {
+                    let where_clause = self.parse_opt_where_clause()?;
+                    let body = self.parse_block()?;
+                    self.refuse_mark_after_body();
+                    (where_clause, body, self.peek_span().start)
+                };
                 receive_fns.push(ReceiveFnDecl {
                     is_generator,
                     name: handler_name,
@@ -143,7 +181,6 @@ impl Parser<'_> {
                     attributes: attrs,
                     doc_comment,
                 });
-                self.refuse_mark_after_body();
             } else if self.peek() == Some(&Token::Fn) {
                 // Lifecycle-hook attributes `#[on(start)]` and `#[on(stop)]` are
                 // permitted on plain `fn` declarations inside an actor body.
@@ -273,6 +310,7 @@ impl Parser<'_> {
         self.close_body()?;
 
         Some(ActorDecl {
+            is_interface,
             visibility,
             name,
             type_params,

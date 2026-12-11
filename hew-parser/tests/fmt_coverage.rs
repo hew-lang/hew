@@ -324,6 +324,21 @@ impl Display for MyType {
 }
 
 #[test]
+fn fmt_interface_signatures_roundtrip() {
+    let formatted = roundtrip(
+        "package interface Store<T>:Reader<T>+Writer<T>{
+/// Save a value.
+receive fn save(value:T);
+receive fn get()->T;
+}",
+    );
+    assert!(formatted.contains("package interface Store<T>: Reader<T> + Writer<T>"));
+    assert!(formatted.contains("/// Save a value."));
+    assert!(formatted.contains("receive fn save(value: T);"));
+    assert!(formatted.contains("receive fn get() -> T;"));
+}
+
+#[test]
 fn fmt_actor_declarations_and_hooks_roundtrip() {
     let out = roundtrip(
         "actor Counter {\n    let count: i32;\n\n    receive fn increment(n: i32) -> i32 {\n        count + n\n    }\n}\n",

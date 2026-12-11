@@ -1340,6 +1340,7 @@ impl<'src> Parser<'src> {
                 | Token::Pub
                 | Token::Package
                 | Token::Actor
+                | Token::Identifier("interface")
                 | Token::Type
                 | Token::Trait
                 | Token::Impl

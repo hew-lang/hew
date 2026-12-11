@@ -2102,7 +2102,11 @@ impl<'a> Formatter<'a> {
         }
         self.write_indent();
         self.write_visibility(decl.visibility);
-        self.write("actor ");
+        self.write(if decl.is_interface {
+            "interface "
+        } else {
+            "actor "
+        });
         self.write_ident(decl.name);
         if !decl.type_params.is_empty() {
             self.write("<");
@@ -2173,7 +2177,9 @@ impl<'a> Formatter<'a> {
                     }
                 }
                 ActorMember::Init(init) => self.format_actor_init(init, span_end),
-                ActorMember::Receive(recv) => self.format_receive_fn(recv, span_end),
+                ActorMember::Receive(recv) => {
+                    self.format_receive_fn(recv, span_end, decl.is_interface)
+                }
                 ActorMember::Method(method) => self.format_fn(method, span_end),
             }
         }
@@ -2913,7 +2919,7 @@ impl<'a> Formatter<'a> {
         }
     }
 
-    fn format_receive_fn(&mut self, recv: &ReceiveFnDecl, scope_end: usize) {
+    fn format_receive_fn(&mut self, recv: &ReceiveFnDecl, scope_end: usize, is_interface: bool) {
         self.write_outer_doc(recv.doc_comment.as_ref());
         self.format_attributes(&recv.attributes);
         self.flush_after_attributes(&recv.attributes);
@@ -2932,8 +2938,13 @@ impl<'a> Formatter<'a> {
             recv.return_type.as_ref(),
             recv.where_clause.as_ref(),
         );
-        self.write(" ");
-        self.format_block(&recv.body, scope_end);
+        if is_interface {
+            self.write_token(";", |t| matches!(t, hew_lexer::Token::Semicolon));
+            self.end_member(recv.span.end);
+        } else {
+            self.write(" ");
+            self.format_block(&recv.body, scope_end);
+        }
         self.newline();
     }
 

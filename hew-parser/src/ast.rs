@@ -2061,6 +2061,9 @@ impl ExternFnDecl {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ActorDecl {
+    /// An interface declares receive signatures without actor state or bodies.
+    #[serde(default)]
+    pub is_interface: bool,
     #[serde(default)]
     pub visibility: Visibility,
     pub name: Ident,

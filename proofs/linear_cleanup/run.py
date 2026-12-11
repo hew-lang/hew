@@ -311,7 +311,7 @@ def main():
         print(f"FAILED {failure}", flush=True)
 
     sets = {}
-    for kind in ("accept", "refuse"):
+    for kind in ("accept", "reject"):
         cases = [header(p) for p in sorted((CASES / kind).glob("*.hew"))]
         if args.cases:
             cases = [c for c in cases if c["name"] in args.cases]
@@ -321,7 +321,7 @@ def main():
                 fail(case["name"], "header", problem)
             else:
                 sets[kind].append(case)
-    accepted, refused = sets["accept"], sets["refuse"]
+    accepted, refused = sets["accept"], sets["reject"]
     for kind, cases in (("accepted", accepted), ("refused", refused)):
         if not cases:
             fail(kind, "corpus", "no cases")

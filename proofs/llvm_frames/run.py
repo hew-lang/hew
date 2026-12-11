@@ -25,8 +25,11 @@ def mutation_witnesses(original, env, attempt):
     source = original.read_text()
     # Mutate the real compiler output, then parse and verify the modified LLVM.
     # Never optimize it again: doing so could remove the defect being checked.
+    # Instcombine marks a release behind its null check `nonnull`, so the
+    # operand may follow parameter attributes.
     match = re.search(
-        r"(?m)^([ \t]*)call void @hew_cont_frame_free\(ptr (%[^)]+)\).*$", source
+        r"(?m)^([ \t]*)call void @hew_cont_frame_free\(ptr (?:[a-z_]+ )*(%[-\w.$]+)\).*$",
+        source,
     )
     if not match:
         raise RuntimeError("No canonical frame-free witness; review the corpus shape")

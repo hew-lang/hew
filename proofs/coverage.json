@@ -125,6 +125,21 @@
     "summary": "Explicit frame release ends generated memory/call work."
   },
   {
+    "id": "linear_cleanup",
+    "subsystem": "Linear cleanup rules",
+    "suite": "runtime",
+    "rules": [
+      "Every linear value a checked program creates is finalized exactly once on every terminating execution, with a fault or cancellation possible before any step.",
+      "A checked program holds no linear value at a normal exit.",
+      "A consuming call that faults part-way does not abandon its receiver again.",
+      "Cleanup that fits under the heap limit plus the reserve is never refused while a failure is being settled; no allocation passes that bound."
+    ],
+    "basis": "Lean kernel proof over a model of the language rules, for all programs and executions of the model",
+    "confidence": "Strong for the modelled rules; implementation not connected",
+    "missing": "Any link from the model to the checker, lowering or runtime; delivery to a receiving actor; faults inside an abandonment action; collections, actor state, maps, trait objects, generators and fork.",
+    "summary": "Linear values are finalized exactly once in the rule model."
+  },
+  {
     "id": "lowering",
     "subsystem": "HIR/SIR/MIR lowering",
     "suite": null,

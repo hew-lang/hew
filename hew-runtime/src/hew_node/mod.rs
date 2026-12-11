@@ -26,6 +26,7 @@ mod dist_probes;
 mod inbound;
 mod inbound_call;
 pub(crate) mod monitor_link;
+pub(crate) mod names;
 pub(crate) mod observation;
 mod remote_call;
 pub(crate) mod service;
@@ -2106,6 +2107,8 @@ pub unsafe extern "C" fn hew_node_start(node: *mut HewNode) -> c_int {
             crate::pid::hew_pid_set_local_node(node.route_slot);
         }
     });
+    // Names registered before the node started become cluster-visible now.
+    names::publish_all();
 
     // Drive the SWIM failure detector: a periodic ticker that calls
     // hew_cluster_tick every protocol period, issuing PING/PING_REQ probes and

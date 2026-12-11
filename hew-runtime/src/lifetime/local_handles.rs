@@ -607,6 +607,9 @@ pub(crate) struct LocalHandles {
     state: PoisonSafe<LocalHandleState>,
     #[cfg(not(target_arch = "wasm32"))]
     import_count: AtomicUsize,
+    /// Names bound by `Node.register`.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) names: crate::hew_node::names::LocalNames,
     publication_gate: PublicationGate,
     supervisor_teardown_gate: SupervisorTeardownGate,
     #[cfg(test)]
@@ -705,6 +708,8 @@ impl LocalHandles {
             state: PoisonSafe::new(LocalHandleState::default()),
             #[cfg(not(target_arch = "wasm32"))]
             import_count: AtomicUsize::new(0),
+            #[cfg(not(target_arch = "wasm32"))]
+            names: crate::hew_node::names::LocalNames::default(),
             publication_gate: PublicationGate {
                 admitted: PinState::new(),
                 drain: Mutex::new(()),

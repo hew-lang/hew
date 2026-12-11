@@ -1,0 +1,10 @@
+[[case]]
+id = "actor-names"
+intent = "A registered name answers whereis only for its registered actor type, stops answering when its actor ends, and is published by a node whether registered before or after it started."
+source = "cases/actor-names.hew"
+suites = ["acceptance"]
+timeout_seconds = 30
+
+[case.expected]
+stdout = "echo registered\necho answers 1\necho as Other TypeMismatch: the name is registered as an actor of another type\nnobody NotFound: no actor is registered under the requested name\nempty InvalidName: an actor name must be non-empty and contain no NUL\ncell registered\ncell as Cell<string> TypeMismatch: the name is registered as an actor of another type\ncell holds 7\nrole registered\nrole answers 1\nending registered\nending NotFound: no actor is registered under the requested name\nended Dead: the actor has ended\necho published\nlate registered\nlate published\nlate unpublished\nlate NotFound: no actor is registered under the requested name\necho after shutdown answers 1\n"
+exit = 0

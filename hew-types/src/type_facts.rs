@@ -2726,6 +2726,7 @@ fn main() {}"#,
                 | BuiltinType::SendError
                 | BuiltinType::NodeError
                 | BuiltinType::LookupError
+                | BuiltinType::RegisterError
                 | BuiltinType::LinkError
                 | BuiltinType::I8
                 | BuiltinType::I16

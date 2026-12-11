@@ -115,6 +115,7 @@ mod node_builtin_catalog_tests {
                 "Node::register",
                 "Node::shutdown",
                 "Node::start",
+                "Node::unregister",
             ]
         );
 

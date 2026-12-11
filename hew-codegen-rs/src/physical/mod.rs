@@ -39,6 +39,8 @@ mod debug;
 mod generators;
 #[path = "../physical_io.rs"]
 mod io;
+#[path = "../physical_names.rs"]
+mod names;
 #[path = "../physical_offload.rs"]
 mod offload;
 #[path = "../physical_select.rs"]

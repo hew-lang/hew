@@ -197,6 +197,8 @@ pub enum RuntimeCallFamily {
     NodeLoadKeys,
     NodeLookup,
     NodeRegister,
+    NodeUnregister,
+    NodeWhereis,
     NodeSetTransport,
     NodeShutdown,
     NodeStart,
@@ -1156,6 +1158,10 @@ impl RuntimeCallFamily {
     /// runtime family. Catalogue endpoint identity is established before this
     /// call; arbitrary source names never reach it.
     #[must_use]
+    #[allow(
+        clippy::too_many_lines,
+        reason = "one closed table maps every catalog endpoint to its family"
+    )]
     pub fn from_catalog_endpoint(endpoint: &str) -> Option<Self> {
         match endpoint {
             "hew_node_id_display" => Some(Self::NodeIdDisplay),
@@ -1250,6 +1256,8 @@ impl RuntimeCallFamily {
             "Node::connect" => Some(Self::NodeConnect),
             "Node::peer" => Some(Self::Service(super::ServiceOp::Peer)),
             "Node::register" => Some(Self::NodeRegister),
+            "Node::unregister" => Some(Self::NodeUnregister),
+            "whereis" => Some(Self::NodeWhereis),
             "Node::lookup" => Some(Self::NodeLookup),
             "Node::shutdown" => Some(Self::NodeShutdown),
             "Node::identity_key" => Some(Self::NodeIdentityKey),

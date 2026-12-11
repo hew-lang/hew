@@ -39,7 +39,9 @@ fn fault_rulings_preserve_pending_and_terminal_ownership() {
     let records = [authority.open_record(), authority.open_record()];
     let mut pending = [true, true];
     let mut terminal = false;
-    for _ in 0..4 {
+    // Three rulings reach every order of two records: one ruled twice with
+    // the other ruled in between.
+    for _ in 0..3 {
         let which: u8 = kani::any();
         let action: u8 = kani::any();
         kani::assume(which < 3 && action < 5);

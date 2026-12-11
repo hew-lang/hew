@@ -329,7 +329,7 @@ fn optimized_debug_build_resolves_inlined_source_frames() {
     // starts. Mach-O names also carry the C prefix underscore.
     let mut starts: Vec<u64> = image
         .symbols()
-        .filter(|symbol| symbol.is_definition())
+        .filter(object::ObjectSymbol::is_definition)
         .map(|symbol| symbol.address())
         .collect();
     starts.sort_unstable();

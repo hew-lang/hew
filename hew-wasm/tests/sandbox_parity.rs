@@ -1864,7 +1864,7 @@ fn package_coherence_native_and_vm() {
         orphan
             .diagnostics
             .iter()
-            .any(|diagnostic| diagnostic.kind == "OrphanImpl"),
+            .any(|diagnostic| diagnostic.kind == "E_ORPHAN_IMPL"),
         "{:?}",
         orphan.diagnostics
     );

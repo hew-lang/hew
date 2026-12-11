@@ -7,7 +7,7 @@ timeout_seconds = 30
 kind = "check"
 
 [[case.expected.diagnostics]]
-code = "Mismatch"
+code = "E_TYPE_MISMATCH"
 file = "pipe-endpoint-element-through-alias/main.hew"
 line = 16
 column = 23

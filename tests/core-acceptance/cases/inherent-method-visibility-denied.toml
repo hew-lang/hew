@@ -7,21 +7,21 @@ kind = "reject"
 timeout_seconds = 30
 
 [[case.expected.diagnostics]]
-code = "VisibilityViolationPrivate"
+code = "E_VISIBILITY_PRIVATE"
 line = 5
 column = 13
 
 [[case.expected.diagnostics]]
-code = "VisibilityViolationPackage"
+code = "E_VISIBILITY_PACKAGE"
 line = 6
 column = 13
 
 [[case.expected.diagnostics]]
-code = "VisibilityViolationPrivate"
+code = "E_VISIBILITY_PRIVATE"
 line = 7
 column = 17
 
 [[case.expected.diagnostics]]
-code = "VisibilityViolationPrivate"
+code = "E_VISIBILITY_PRIVATE"
 line = 9
 column = 19

@@ -7,6 +7,6 @@ timeout_seconds = 30
 kind = "reject"
 
 [[case.expected.diagnostics]]
-code = "ArityMismatch"
+code = "E_ARGUMENT_COUNT"
 line = 8
 column = 13

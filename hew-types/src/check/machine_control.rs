@@ -45,7 +45,7 @@ impl NodeVisitor for Scopes {
                         .any(|active| active.name == label.name)
                 });
                 if !local && self.error.is_none() {
-                    self.error = Some(TypeError::new(TypeErrorKind::MachineExhaustivenessError,span.clone(),
+                    self.error = Some(TypeError::new(TypeErrorKind::MachineDeclaration,span.clone(),
                         "a machine jump must target a loop declared inside the same guard, body, hook or initializer"));
                 }
             }

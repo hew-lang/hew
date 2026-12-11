@@ -1,4 +1,4 @@
-hew-cli/tests/fixtures/newcomer_diagnostics/actor_call_result_as_value.hew:7:18: error: type mismatch: expected `i64`, found `Result<i64, ActorError>`
+hew-cli/tests/fixtures/newcomer_diagnostics/actor_call_result_as_value.hew:7:18: error[E_TYPE_MISMATCH]: type mismatch: expected `i64`, found `Result<i64, ActorError>`
  7 |     let t: i64 = c.total();
    |                  ^^^^^^^^^
   = help: an actor call returns a `Result`, because the actor may fail before it replies; get the value with `match`, `?`, or `.expect("reason")`

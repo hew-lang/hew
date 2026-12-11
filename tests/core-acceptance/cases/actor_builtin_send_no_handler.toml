@@ -7,6 +7,6 @@ timeout_seconds = 30
 kind = "reject"
 
 [[case.expected.diagnostics]]
-code = "UndefinedMethod"
+code = "E_UNDEFINED_METHOD"
 line = 17
 column = 5

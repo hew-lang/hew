@@ -1,3 +1,3 @@
-hew-cli/tests/fixtures/newcomer_diagnostics/unknown_import_name.hew:1:1: error: module `std.string` has no item named `shout`
+hew-cli/tests/fixtures/newcomer_diagnostics/unknown_import_name.hew:1:1: error[E_UNRESOLVED_IMPORT]: module `std.string` has no item named `shout`
  1 | import std.string.{ shout };
    | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^

@@ -592,7 +592,7 @@ impl Checker {
             self.errors.push(TypeError {
                 fixes: Vec::new(),
                 severity: crate::error::Severity::Error,
-                kind: TypeErrorKind::Shadowing,
+                kind: TypeErrorKind::DuplicateDefinition,
                 span: span.clone(),
                 message: format!("variable `{name}` is already defined in this scope"),
                 notes: vec![(
@@ -621,7 +621,7 @@ impl Checker {
                     self.errors.push(TypeError {
                         fixes: Vec::new(),
                         severity: crate::error::Severity::Error,
-                        kind: TypeErrorKind::Shadowing,
+                        kind: TypeErrorKind::ForbiddenShadowing,
                         span: span.clone(),
                         message: format!("variable `{name}` shadows a binding in an outer scope"),
                         notes: vec![],

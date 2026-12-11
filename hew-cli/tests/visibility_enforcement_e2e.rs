@@ -115,9 +115,12 @@ fn visibility_error_has_no_debug_payload() {
     );
     // The diagnostic must use the human-readable message, never raw Rust Debug.
     assert!(
-        !stderr.contains("VisibilityViolationPrivate")
-            && !stderr.contains("VisibilityViolationPackage"),
+        !stderr.contains("VisibilityViolation"),
         "raw variant names must not appear in stderr; got:\n{stderr}",
+    );
+    assert!(
+        stderr.contains("error[E_VISIBILITY_PRIVATE]:"),
+        "the diagnostic must carry its code in the header; got:\n{stderr}",
     );
     assert!(
         !stderr.contains("TypeErrorKind"),
@@ -396,7 +399,7 @@ fn private_field_note_points_to_the_declaring_peer_file() {
     let diagnostics: serde_json::Value = serde_json::from_slice(&result.stdout).unwrap();
     let errors = diagnostics.as_array().unwrap();
     assert_eq!(errors.len(), 1, "{diagnostics}");
-    assert_eq!(errors[0]["code"], "VisibilityViolationPrivate");
+    assert_eq!(errors[0]["code"], "E_VISIBILITY_PRIVATE");
     assert_eq!(
         std::fs::canonicalize(errors[0]["notes"][0]["file"].as_str().unwrap()).unwrap(),
         std::fs::canonicalize(&declaration).unwrap(),

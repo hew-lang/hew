@@ -7,6 +7,6 @@ timeout_seconds = 30
 kind = "check"
 
 [[case.expected.diagnostics]]
-code = "UndefinedField"
+code = "E_UNDEFINED_FIELD"
 line = 10
 column = 9

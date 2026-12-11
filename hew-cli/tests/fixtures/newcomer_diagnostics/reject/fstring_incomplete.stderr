@@ -1,3 +1,3 @@
-hew-cli/tests/fixtures/newcomer_diagnostics/reject/fstring_incomplete.hew:3:19: error: expected expression before the `}` that ends the interpolation
+hew-cli/tests/fixtures/newcomer_diagnostics/reject/fstring_incomplete.hew:3:19: error[E_UNEXPECTED_EOF]: expected expression before the `}` that ends the interpolation
  3 |     println(f"{x + }");
    |                   ^

@@ -7,6 +7,6 @@ timeout_seconds = 30
 kind = "reject"
 
 [[case.expected.diagnostics]]
-code = "Shadowing"
+code = "E_FORBIDDEN_SHADOWING"
 line = 11
 column = 13

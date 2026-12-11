@@ -271,13 +271,7 @@ impl Checker {
                 bound.type_args.as_ref().map_or(0, Vec::len)
             )
         };
-        self.report_error(
-            TypeErrorKind::UnknownTraitBoundShape {
-                trait_name: written,
-            },
-            span,
-            message,
-        );
+        self.report_error(TypeErrorKind::ArityMismatch, span, message);
     }
 
     /// The declaration of the callable body currently being checked.

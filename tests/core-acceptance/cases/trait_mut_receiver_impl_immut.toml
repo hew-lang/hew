@@ -7,6 +7,6 @@ timeout_seconds = 30
 kind = "reject"
 
 [[case.expected.diagnostics]]
-code = "TraitImplSignatureMismatch"
+code = "E_TRAIT_IMPL_SIGNATURE"
 line = 11
 column = 8

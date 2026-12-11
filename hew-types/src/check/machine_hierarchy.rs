@@ -922,5 +922,5 @@ fn rewrite_target_inner(expr: &mut Expr, target: Ident, initial: Ident, machine:
 }
 
 fn refusal(span: Span, message: String) -> TypeError {
-    TypeError::new(TypeErrorKind::MachineExhaustivenessError, span, message)
+    TypeError::new(TypeErrorKind::MachineDeclaration, span, message)
 }

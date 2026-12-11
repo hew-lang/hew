@@ -101,9 +101,47 @@ Old spellings and layouts quoted below are history, not current guidance.
   code in the message text. JSON and the language server now report the
   `E_*` code and drop it from the message, and the terminal prints it as
   `error[E_ELEMENT_NO_COPY]` instead of `error: E_ELEMENT_NO_COPY: ...`.
-  Scripts that match on `code` should match the `E_*` code; diagnostics
-  without one keep their kind, such as `Mismatch`. `hew explain <CODE>`
-  describes each code.
+  Scripts that match on `code` should match the `E_*` code. `hew explain
+  <CODE>` describes each code.
+- **Compiler errors that reported a plain kind now have codes.** Type-checker
+  and parser errors that printed as a bare `error:` and reported a CamelCase
+  kind in JSON, the language server and the playground's `kind` field now
+  print `error[E_*]` and report that code, each with a reference page. A few
+  kinds were split or merged on the way. Update scripts and editor settings
+  that match on the old kinds:
+
+  | Old kind | Code |
+  | --- | --- |
+  | `Mismatch` | `E_TYPE_MISMATCH` |
+  | `ReturnTypeMismatch` | `E_RETURN_TYPE_MISMATCH` |
+  | `UndefinedVariable`, `UndefinedFunction`, `UndefinedField`, `UndefinedMethod` | `E_UNDEFINED_VARIABLE`, `E_UNDEFINED_FUNCTION`, `E_UNDEFINED_FIELD`, `E_UNDEFINED_METHOD` |
+  | `UndefinedType`, `UnknownTraitInImpl` | `E_UNDEFINED_TYPE` |
+  | `UndefinedField` for a field left out of a literal | `E_MISSING_FIELD` |
+  | `UndefinedMethod` for `.clone()` on a type without a clone | `E_NOT_CLONEABLE` |
+  | `ArityMismatch`, `ActorTypeArgArityMismatch`, `UnknownTraitBoundShape` | `E_ARGUMENT_COUNT` |
+  | `ArityMismatch` for a fixed-size array literal | `E_ARRAY_LENGTH` |
+  | `InferenceFailed`, `MissingActorTypeArgs` | `E_TYPE_ANNOTATION_NEEDED` |
+  | `AmbiguousType`, `AmbiguousActorReference` | `E_AMBIGUOUS_NAME` |
+  | `AmbiguousTraitMethod` | `E_AMBIGUOUS_METHOD` |
+  | `BoundsNotSatisfied` | `E_TRAIT_BOUND` |
+  | `MutabilityError` | `E_NOT_MUTABLE` |
+  | `DuplicateDefinition`, and `Shadowing` for a second binding in one scope | `E_DUPLICATE_DEFINITION` |
+  | `Shadowing` for a local that hides an actor field or constant | `E_FORBIDDEN_SHADOWING` |
+  | `NonExhaustiveMatch` | `E_NON_EXHAUSTIVE_MATCH` |
+  | `InvalidSend` | `E_NOT_SEND` |
+  | `UseAfterMove`, `UseAfterConsume` | `E_OWN_USE_AFTER_MOVE`, `E_USE_AFTER_CONSUME` |
+  | `MachineExhaustivenessError` | `E_MACHINE_DECLARATION` |
+  | `UnresolvedImport` | `E_UNRESOLVED_IMPORT` |
+  | `Supervisor*` kinds | the matching `E_SUPERVISOR_*` code |
+  | Parser `UnexpectedToken`, `UnexpectedEof`, `MissingExpression`, `InvalidPattern`, `InvalidLiteral`, `InvalidToken`, `Other` | `E_UNEXPECTED_TOKEN`, `E_UNEXPECTED_EOF`, `E_EXPECTED_EXPRESSION`, `E_EXPECTED_PATTERN`, `E_INVALID_LITERAL`, `E_INVALID_TOKEN`, `E_SYNTAX` |
+
+  The other renamed kinds follow the same pattern; the
+  [diagnostic index](docs/diagnostics/README.md) lists every code. Any parse
+  error that is reported at the end of the file is now `E_UNEXPECTED_EOF`.
+  Warnings such as `UnusedVariable`, lints, and `InvalidOperation` keep their
+  names for now. Dereferencing a raw pointer inside `unsafe`
+  (`E_RAW_POINTER_OP`) is now reported as a compiler limitation, with the
+  `compiler limitation:` prefix and exit code 3, instead of exit code 1.
 - **A `main` that panics or traps stops the program.** The runtime now
   requests shutdown once `main`'s cleanup has run, with no grace period:
   actors still working are cut and listed in a report, idle actors run their

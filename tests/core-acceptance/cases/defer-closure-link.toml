@@ -7,16 +7,16 @@ timeout_seconds = 30
 kind = "check"
 
 [[case.expected.diagnostics]]
-code = "InvalidOperation"
+code = "E_DEFER_SUSPENDS"
 line = 15
 column = 21
 
 [[case.expected.diagnostics]]
-code = "InvalidOperation"
+code = "E_DEFER_SUSPENDS"
 line = 23
 column = 21
 
 [[case.expected.diagnostics]]
-code = "InvalidOperation"
+code = "E_DEFER_SUSPENDS"
 line = 30
 column = 26

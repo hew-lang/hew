@@ -153,12 +153,7 @@ fn both<F: From<Low, High>>(value: F) -> F {
 }
 ",
     );
-    error_of(
-        &output,
-        &TypeErrorKind::UnknownTraitBoundShape {
-            trait_name: "From".to_string(),
-        },
-    );
+    error_of(&output, &TypeErrorKind::ArityMismatch);
 }
 
 #[test]

@@ -8,6 +8,6 @@ timeout_seconds = 30
 
 [[case.expected.diagnostics]]
 severity = "error"
-code = "UndefinedField"
+code = "E_UNDEFINED_FIELD"
 line = 12
 column = 13

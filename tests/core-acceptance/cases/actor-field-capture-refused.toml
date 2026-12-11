@@ -7,11 +7,11 @@ timeout_seconds = 30
 kind = "check"
 
 [[case.expected.diagnostics]]
-code = "ClosureExplicitMoveRequired"
+code = "E_CLOSURE_MOVE_REQUIRED"
 line = 16
 column = 23
 
 [[case.expected.diagnostics]]
-code = "UseAfterConsume"
+code = "E_USE_AFTER_CONSUME"
 line = 21
 column = 20

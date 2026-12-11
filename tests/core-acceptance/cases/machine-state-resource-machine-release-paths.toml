@@ -7,11 +7,11 @@ timeout_seconds = 30
 kind = "reject"
 
 [[case.expected.diagnostics]]
-code = "MachineExhaustivenessError"
+code = "E_MACHINE_DECLARATION"
 line = 19
 column = 40
 
 [[case.expected.diagnostics]]
-code = "MachineExhaustivenessError"
+code = "E_MACHINE_DECLARATION"
 line = 33
 column = 22

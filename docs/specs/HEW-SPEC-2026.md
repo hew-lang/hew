@@ -7496,8 +7496,10 @@ it. No deadline applies otherwise: `main` may still be running, and it can
 observe the failure, for example by `stopped(sup)`, and return. Close ends
 listener admission and wakes shutdown observers, so a server whose tree
 failed stops instead of answering `Dead` to every request. The process exits
-1, since the crash went unrecovered. To keep a part's failure local, give it
-a parent supervisor that restarts it.
+1, since the crash went unrecovered. A tree that its owner already asked to
+stop does not request shutdown when that stop cancels a restart: the crash
+stays unrecovered, but the stop ended the tree, not a failed recovery. To keep
+a part's failure local, give it a parent supervisor that restarts it.
 
 ```hew,no_run
 actor Worker {

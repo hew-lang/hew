@@ -10082,6 +10082,7 @@ an ordinary name is legal everywhere else:
 | `emit` | a machine transition body's emit statement |
 | `pool`, `count`, `backoff`, `stop` | a supervisor body's pool clause and its child clauses (§5.1) |
 | `events`, `emits`, `reenter`, `initial`, `always`, `completion`, `final`, `parallel`, `region`, `history` | machine declaration headers, state modifiers, and transition triggers and modifiers (§3.11) |
+| `interface` | a service interface declaration (§2.1.1) |
 | `mailbox`, `overflow`, `intensity`, `within`, `shutdown`, `infinity` | actor and supervisor configuration clauses, and `within` a scope deadline (§4.11.3) |
 | `handle` | the error-recovery and scope-failure clause (§2.2.1, §4.11.3) |
 | `fails`, `error`, `err` | a function's failure clause, `return error`, and `defer err` (§2.2.1) |

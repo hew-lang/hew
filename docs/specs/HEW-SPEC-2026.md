@@ -7227,7 +7227,9 @@ finish. The turn whose wait closes such a cycle crashes with the crash kind
 `ActorId` (§2.1.4). Its caller receives `ActorError.Trapped` with that kind,
 and its supervisor rules on it like any other crash. A wait on a timer, a
 channel, a stream or I/O does not take part in a cycle, since something else
-can wake it.
+can wake it. A cycle through an imported actor on another node is detected
+when that node supports it, and the turn whose wait closes it crashes the same way
+(distributed spec §8.1).
 
 #### 5.7.1 Links and Monitors
 

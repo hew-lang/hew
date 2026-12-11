@@ -132,6 +132,16 @@ pub unsafe extern "C" fn hew_managed_visit_actor_call(
 }
 
 impl HewActorCall {
+    /// Where an imported call's request went, for a wait-cycle probe.
+    pub(crate) fn remote_escape(
+        &self,
+    ) -> Option<Arc<dyn crate::actor_native::wait_graph::remote::Escape>> {
+        match &self.route {
+            CallRoute::Local(_) => None,
+            CallRoute::Imported(imported) => imported.remote_escape(),
+        }
+    }
+
     /// Read the immutable diagnostic while this operation retains its route.
     pub(crate) fn failure_snapshot(&self) -> Option<Arc<crate::failure_snapshot::FailureSnapshot>> {
         match &self.route {

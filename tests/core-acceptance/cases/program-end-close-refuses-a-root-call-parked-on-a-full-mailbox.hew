@@ -1,6 +1,14 @@
+actor Probe {
+    var began: i64 = 0;
+    receive fn begin() { began += 1; }
+    receive fn count() -> i64 { began }
+}
+
 actor Slow {
     mailbox 1;
+    let probe: Probe;
     receive fn work() {
+        let _ = probe.begin();
         sleep(1s);
     }
 }
@@ -28,15 +36,22 @@ actor Stopper {
 
 fn main() {
     let started = instant.now();
-    let direct = spawn Slow;
-    let relayed = spawn Slow;
+    let probe = spawn Probe;
+    let direct = spawn Slow { probe: probe };
+    let relay_probe = spawn Probe;
+    let relayed = spawn Slow { probe: relay_probe };
+    var sent = 0;
+    var refused = 0;
+    // Wait until the first call is running, so its slot is free again and
+    // only the next call fits: the split below does not depend on when
+    // `direct` takes its first message.
+    if mailbox(direct, on_full: .Wait).work().is_ok() { sent += 1; }
+    while probe.count().expect("probe") < 1 { sleep(1ms); }
     let relay = spawn Relay { slow: relayed };
     let stopper = spawn Stopper;
     let _ = mailbox(relay).forward();
     let _ = mailbox(stopper).stop_soon();
-    var sent = 0;
-    var refused = 0;
-    for _ in 0..5 {
+    for _ in 0..4 {
         match mailbox(direct, on_full: .Wait).work() {
             .Ok(_) => { sent += 1; }
             .Err(_) => { refused += 1; }

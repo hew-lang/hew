@@ -2299,10 +2299,8 @@ impl<'ctx> FunctionEmitter<'_, 'ctx> {
     }
 
     pub(super) fn sender_stamp(&self) -> CodegenResult<PointerValue<'ctx>> {
-        let frame = self.frame.as_ref().ok_or_else(|| {
-            CodegenError::FailClosed("checked actor send lacks its invocation identity".into())
-        })?;
-        sender_stamp(self.ctx, self.llvm, &self.builder, Some(frame.state))
+        let state = self.waiting_state()?;
+        sender_stamp(self.ctx, self.llvm, &self.builder, Some(state))
     }
 
     fn emit_actor_spawn(

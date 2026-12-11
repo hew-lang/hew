@@ -1,0 +1,12 @@
+[[case]]
+id = "stackful-ask-ordinary"
+intent = "Asks made in ordinary functions park the turn's stack, so with one worker a chain of asks through helpers completes, a scope deadline cancels a waiting ask, and a wait cycle closed through a helper is reported."
+source = "cases/stackful-ask-ordinary.hew"
+suites = ["acceptance"]
+timeout_seconds = 30
+engines = ["threads", "driver"]
+workers = [1, 4]
+
+[case.expected]
+stdout = "500500\ndeadline cancelled the ask\ncycle answered -1\n"
+exit = 1

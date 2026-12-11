@@ -2304,7 +2304,7 @@ impl<'a> Formatter<'a> {
                 }
                 ActorMember::Init(init) => self.format_actor_init(init, span_end),
                 ActorMember::Receive(recv) => {
-                    self.format_receive_fn(recv, span_end, decl.is_interface)
+                    self.format_receive_fn(recv, span_end, decl.is_interface);
                 }
                 ActorMember::Method(method) => self.format_fn(method, span_end),
             }

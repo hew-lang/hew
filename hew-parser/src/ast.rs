@@ -2060,6 +2060,10 @@ impl ExternFnDecl {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "the declaration keyword and actor attributes preserve separate source choices"
+)]
 pub struct ActorDecl {
     /// An interface declares receive signatures without actor state or bodies.
     #[serde(default)]

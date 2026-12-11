@@ -129,15 +129,16 @@
     "subsystem": "Linear cleanup rules",
     "suite": "runtime",
     "rules": [
-      "Every linear value a checked program creates is finalized exactly once on every terminating execution, with a fault or cancellation possible before any step.",
-      "A checked program holds no linear value at a normal exit.",
-      "A consuming call that faults part-way does not abandon its receiver again.",
+      "In every reachable state of a checked system of actors, each linear value ever created is in exactly one actor's state or mailbox, or has been finalized exactly once.",
+      "Once every actor has stopped or crashed, every linear value ever created has been finalized exactly once, on any interleaving with faults, cancellations and refused messages.",
+      "A checked body holds no linear value or vector of them at a normal exit.",
+      "A consuming call that faults part-way does not abandon its receiver again; a faulted frame, task or draining loop abandons what it still holds.",
       "Cleanup that fits under the heap limit plus the reserve is never refused while a failure is being settled; no allocation passes that bound."
     ],
-    "basis": "Lean kernel proof over a model of the language rules, for all programs and executions of the model",
+    "basis": "Lean kernel proof over a model of the language rules, for all programs and interleavings of the model",
     "confidence": "Strong for the modelled rules; implementation not connected",
-    "missing": "Any link from the model to the checker, lowering or runtime; delivery to a receiving actor; faults inside an abandonment action; collections, actor state, maps, trait objects, generators and fork.",
-    "summary": "Linear values are finalized exactly once in the rule model."
+    "missing": "A proof that the checker, lowering and runtime follow the model; faults inside an abandonment action; nested aggregates, maps, closures, actor field assignment, generators, streams and select; non-terminating turns.",
+    "summary": "Linear values are finalized exactly once across actors in the rule model."
   },
   {
     "id": "lowering",

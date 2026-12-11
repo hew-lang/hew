@@ -1,48 +1,71 @@
 # Exactly-once cleanup of linear values
 
 **Rule:** every `#[linear]` value a checked program creates is finalized
-exactly once: by an explicit consuming call, by delivery in a message, or by
-its `#[on(abandon)]` action where a fault, cancellation or lost message leaves
-no call to write. A heap-limited actor's cleanup is admitted up to its limit
-plus the reserve while a failure is being settled.
+exactly once: by an explicit consuming call, or by its `#[on(abandon)]` action
+where a fault, cancellation, lost message or ended actor leaves no call to
+write. This holds across actors: a value in a mailbox, a vector or actor state
+is in exactly one place until it is finalized. A heap-limited actor's cleanup
+is admitted up to its limit plus the reserve while a failure is being settled.
 
-Run `make prove-linear-cleanup`. It needs Lean 4.19 and nothing else. It runs
-with the runtime proofs in the daily/manual advisory workflow; normal PRs do
-not run it.
+Run `make prove-linear-cleanup`. The Lean check needs Lean 4.19 and nothing
+else. It runs with the runtime proofs in the daily/manual advisory workflow;
+normal PRs do not run it.
 
 ## What is proved
 
-`LinearCleanup.lean` defines a small language for one actor: create a linear
-value, consume it, send it, call something that may trap, branch, loop, and a
-frame boundary that settles a fault. A fault or cancellation may strike before
-any command, a consuming call may fault part-way, and a sent message may be
-lost. Over every program and every terminating execution of that language:
+`LinearCleanup.lean` defines a small language and a system of actors that run
+it. A frame can create a linear value, consume it, abandon it, hold vectors of
+linear values (`push`, `pop`, a full `for … in v.into_iter()`, `abandon(v)`),
+fork a task that owns a value, move a value into or out of actor state, and
+send it, with or without the payload handed back on failure. A fault or
+cancellation may strike before any command, a consuming call may fault
+part-way, and a message may be refused. Actors take turns: a turn delivers one
+queued message to its handler or runs an entry body; an actor may be stopped
+at any point, may crash when a turn faults, and may be restarted. Stopping or
+crashing abandons the actor's state and every message still queued for it.
 
-1. `step_inv`: each identity issued is held once or finalized once, never both
-   and never twice. This holds for programs the linear check would refuse.
-2. `sound`: a normal exit holds exactly what the linear check computed, so a
-   checked program ends holding nothing.
-3. `exactly_once`: a checked program inside a frame boundary ends with every
-   value it created finalized exactly once.
-4. `cleanup_fits_open`, `closed_over_limit_refuses`, `alloc_bounded`: the
+Over every program, every interleaving and every terminating turn:
+
+1. `step_inv`: inside a turn, each identity issued is held in one place or
+   finalized once, never both and never twice. This holds for programs the
+   linear check would refuse.
+2. `sound`: a normal exit holds exactly the values and vectors the linear
+   check computed, so a checked body ends its turn holding nothing.
+3. `system_inv`: in every reachable state of a checked system, each value
+   ever created is in exactly one actor's state or one mailbox, or has been
+   finalized exactly once.
+4. `system_exactly_once`: once every actor of a checked system has stopped or
+   crashed, every value ever created has been finalized exactly once.
+5. `cleanup_fits_open`, `closed_over_limit_refuses`, `alloc_bounded`: the
    reserve admits cleanup that fits under limit plus reserve, admits nothing
    to a closed account at its limit, and is never exceeded.
 
-Two concrete executions of one program, one committing and one abandoning,
-show the model is inhabited.
+The check has no rule for `clear`, element assignment, an early exit from the
+draining loop, a map insert, or erasure into a trait object. The compiler
+refuses each of those; the model shows that without them the rule holds.
+
+Concrete executions (commit, abandon on a fault, and a value sent between two
+actors, kept as state and released by a stop) show the model is inhabited.
 
 ## What is trusted or missing
 
-The proof is about the rules. Nothing connects the model to the checker, the
-lowering or the runtime, so it shows the design is sound and does not show the
-implementation follows it.
+The Lean proof is about the rules. The cases below run real programs against
+it, which is evidence for the listed programs and no proof that the checker,
+the lowering or the runtime follow the rules in general.
 
-- Delivery counts as a finalization; the receiving actor's handling of the
-  value is a separate run and is not composed with the sender's.
-- Only terminating executions are covered.
+- Only terminating turns are covered.
 - An abandonment action is atomic; a fault inside one is not modelled.
-- Frame bodies are closed, so `fork` with a linear argument is not expressible.
-- Receiver protection, collections and nested members, actor state, maps,
-  trait-object erasure and generators are not modelled.
+- A vector holds linear values directly. Nested aggregates, `Option` and enum
+  payloads, records with linear fields, maps and closures are not modelled.
+- The draining loop's body may still name the vector, which the language does
+  not allow; the model is more permissive there.
+- Actor state is one bag of values per actor; field assignment is not
+  modelled. Receiver protection inside a consuming method is modelled only as
+  "a faulting consuming call does not abandon again".
+- Generators, streams, `select`, replies to a caller that has gone, and
+  interceptor `Call`/`Outcome` tokens are not modelled.
+- Delivery order, supervision strategy and restart intensity are abstracted:
+  any queued message may be delivered next, and any actor may be stopped or
+  restarted at any time.
 - The reserve theorems are arithmetic; they do not show that the actions of
   the first part run within the bound.

@@ -521,7 +521,7 @@ impl Checker {
                         checker.expect_type(&item, &actual, &span);
                     } else {
                         checker.report_error(
-                            TypeErrorKind::InvalidOperation,
+                            TypeErrorKind::NotIterable,
                             &span,
                             format!("cannot iterate over `{}`", selected.user_facing()),
                         );
@@ -620,7 +620,7 @@ impl Checker {
                 .check_named_index(&receiver, call.args[0].expr(), trait_id, span)
                 .unwrap_or_else(|| {
                     self.report_error(
-                        TypeErrorKind::InvalidOperation,
+                        TypeErrorKind::NotIndexable,
                         span,
                         format!("cannot index into `{}`", receiver.user_facing()),
                     );

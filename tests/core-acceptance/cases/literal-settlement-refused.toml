@@ -7,15 +7,15 @@ suites = ["acceptance"]
 timeout_seconds = 30
 
 [[case.expected.diagnostics]]
-code = "InvalidOperation"
+code = "E_RANGE_PATTERN"
 line = 8
 
 [[case.expected.diagnostics]]
-code = "InvalidOperation"
+code = "E_RANGE_PATTERN"
 line = 9
 
 [[case.expected.diagnostics]]
-code = "InvalidOperation"
+code = "E_RANGE_PATTERN"
 line = 12
 
 [[case.expected.diagnostics]]

@@ -138,8 +138,31 @@ Old spellings and layouts quoted below are history, not current guidance.
   The other renamed kinds follow the same pattern; the
   [diagnostic index](docs/diagnostics/README.md) lists every code. Any parse
   error that is reported at the end of the file is now `E_UNEXPECTED_EOF`.
-  Warnings such as `UnusedVariable`, lints, and `InvalidOperation` keep their
-  names for now. Dereferencing a raw pointer inside `unsafe`
+  Warnings such as `UnusedVariable` and lints keep their names.
+
+  `InvalidOperation` is being split the same way. These errors now have their
+  own codes:
+
+  | Error | Code |
+  | --- | --- |
+  | A unary operator on a type that lacks it (`-true`) | `E_INVALID_OPERATOR` |
+  | `==`, `<` and friends on a type with no `Eq` or `PartialOrd` | `E_NOT_COMPARABLE` |
+  | `[]` on a value that cannot be indexed | `E_NOT_INDEXABLE` |
+  | A literal index outside a fixed-size array | `E_INDEX_OUT_OF_RANGE` |
+  | `for` over a value that cannot be iterated | `E_NOT_ITERABLE` |
+  | `break` or `continue` outside a loop | `E_BREAK_OUTSIDE_LOOP` |
+  | `break @label` naming no enclosing loop | `E_UNKNOWN_LOOP_LABEL` |
+  | `return`, `break`, `continue` or `?` leaving a `defer` body | `E_DEFER_ESCAPE` |
+  | `?` or `handle` on a value that is not a `Result` or `Option` | `E_TRY_OPERAND` |
+  | A field named twice in a record literal or pattern | `E_DUPLICATE_FIELD` |
+  | A record pattern that leaves out fields without `..` | `E_PATTERN_MISSING_FIELDS` |
+  | A `for` pattern that can fail to match | `E_REFUTABLE_FOR` |
+  | A literal or range pattern the scrutinee type cannot match | `E_RANGE_PATTERN` |
+  | `main` with parameters or an unsupported return type | `E_MAIN_SIGNATURE` |
+  | `await` on something that is not a task | `E_INVALID_AWAIT` |
+  | A negative or non-integer array repeat count | `E_ARRAY_LENGTH` |
+
+  The remaining `InvalidOperation` errors keep that kind until they are split. Dereferencing a raw pointer inside `unsafe`
   (`E_RAW_POINTER_OP`) is now reported as a compiler limitation, with the
   `compiler limitation:` prefix and exit code 3, instead of exit code 1.
 - **A `main` that panics or traps stops the program.** The runtime now

@@ -1206,9 +1206,9 @@ fn main() {
             (TypeErrorKind::UndefinedMethod, at("k.missing")),
             (TypeErrorKind::UndefinedMethod, at("k.wrapping_neg")),
             (TypeErrorKind::UndefinedMethod, at("k.wrapping_as_i3")),
-            (TypeErrorKind::InvalidOperation, at("k {")),
+            (TypeErrorKind::NotIterable, at("k {")),
             (TypeErrorKind::UndefinedField, at("k.absent")),
-            (TypeErrorKind::InvalidOperation, at("k[0]")),
+            (TypeErrorKind::NotIndexable, at("k[0]")),
         ],
         "{:#?}",
         output.errors

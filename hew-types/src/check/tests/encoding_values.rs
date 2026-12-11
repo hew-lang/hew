@@ -120,7 +120,7 @@ fn encoding_values_require_shipped_source_and_have_semantic_copy_facts() {
         );
         assert!(
             comparison.errors.iter().any(|error| {
-                error.kind == TypeErrorKind::InvalidOperation
+                error.kind == TypeErrorKind::NotComparable
                     && error.message.contains("no selected Eq implementation")
             }),
             "{:?}",

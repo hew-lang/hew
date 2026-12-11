@@ -594,7 +594,7 @@ fn main() {
     let refused: Vec<_> = errors
         .iter()
         .filter(|error| {
-            error.kind == TypeErrorKind::InvalidOperation
+            error.kind == TypeErrorKind::NotComparable
                 && error.message.contains("no selected Eq implementation")
         })
         .collect();

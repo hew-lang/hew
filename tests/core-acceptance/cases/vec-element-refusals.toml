@@ -37,6 +37,6 @@ line = 55
 column = 17
 
 [[case.expected.diagnostics]]
-code = "InvalidOperation"
+code = "E_NOT_ITERABLE"
 line = 59
 column = 17

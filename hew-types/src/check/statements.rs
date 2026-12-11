@@ -20,7 +20,7 @@ impl Checker {
         });
         if escapes {
             self.report_error(
-                TypeErrorKind::InvalidOperation,
+                TypeErrorKind::DeferEscape,
                 span,
                 "break or continue cannot escape a deferred body".to_string(),
             );
@@ -164,7 +164,7 @@ impl Checker {
         };
         if self.loop_depth == 0 {
             self.errors.push(TypeError::new(
-                TypeErrorKind::InvalidOperation,
+                TypeErrorKind::BreakOutsideLoop,
                 span.clone(),
                 format!("{keyword} used outside of a loop"),
             ));
@@ -177,7 +177,7 @@ impl Checker {
                 .any(|label| label == lbl.name.as_str())
             {
                 self.errors.push(TypeError::new(
-                    TypeErrorKind::InvalidOperation,
+                    TypeErrorKind::UnknownLoopLabel,
                     span.clone(),
                     format!("unknown loop label `@{lbl}`"),
                 ));
@@ -732,7 +732,7 @@ impl Checker {
         if let Some(handler) = self.stream_source_actor_handler(&iterable.0) {
             if !self.receive_generator_methods.contains(&handler) {
                 self.report_error(
-                    TypeErrorKind::InvalidOperation,
+                    TypeErrorKind::NotIterable,
                     &iterable.1,
                     format!(
                         "`for` over actor method `{}` requires a `receive gen fn`",
@@ -1236,7 +1236,7 @@ impl Checker {
     fn check_return_operand_inner(&mut self, value: Option<&Spanned<Expr>>, span: &Span) {
         if self.deferred_body.is_some() {
             self.report_error(
-                TypeErrorKind::InvalidOperation,
+                TypeErrorKind::DeferEscape,
                 span,
                 "return cannot escape a deferred body".to_string(),
             );
@@ -2312,7 +2312,7 @@ impl Checker {
             } => {
                 let elem_ty = self.check_for_iterable(iterable, span).unwrap_or_else(|| {
                     self.report_error(
-                        TypeErrorKind::InvalidOperation,
+                        TypeErrorKind::NotIterable,
                         &iterable.1,
                         "type is not iterable".to_string(),
                     );

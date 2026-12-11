@@ -105,7 +105,7 @@ impl Checker {
             end: right_span.end,
         };
         self.report_error(
-            TypeErrorKind::InvalidOperation,
+            TypeErrorKind::NotComparable,
             &span,
             format!("`{op}` requires type parameter `{param_name}` to be bounded by `PartialOrd`"),
         );
@@ -150,7 +150,7 @@ impl Checker {
             Ok(false) => {}
             Err(_) => {
                 self.report_error(
-                    TypeErrorKind::InvalidOperation,
+                    TypeErrorKind::NotComparable,
                     expr_span,
                     format!(
                         "`{op}` has no applicable ordering implementation for `{}`",
@@ -629,7 +629,7 @@ impl Checker {
             self.defs.callable_diagnostic_path(pending.callee)
         };
         let mut err = crate::error::TypeError::new(
-            TypeErrorKind::InvalidOperation,
+            TypeErrorKind::NotComparable,
             pending.report_span.clone(),
             format!(
                 "`{callee}` requires Eq for `{}`; this instantiation `{}` has no selected Eq implementation",
@@ -765,7 +765,7 @@ impl Checker {
                     ));
                 }
                 let error = TypeError::new(
-                    TypeErrorKind::InvalidOperation,
+                    TypeErrorKind::NotComparable,
                     span.clone(),
                     format!(
                         "`{}` has no selected Eq implementation for equality comparison",

@@ -1179,7 +1179,7 @@ fn for_over_a_plain_receive_fn_is_refused() {
     );
     assert!(
         output.errors.iter().any(|e| {
-            e.kind == hew_types::error::TypeErrorKind::InvalidOperation
+            e.kind == hew_types::error::TypeErrorKind::NotIterable
                 && (e.message.contains("requires a `receive gen fn`")
                     || e.message.contains("type is not iterable"))
         }),

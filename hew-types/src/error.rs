@@ -434,7 +434,7 @@ impl TypeError {
     #[must_use]
     pub fn invalid_operation(span: Span, op: &str, ty: &Ty) -> Self {
         Self::new(
-            TypeErrorKind::InvalidOperation,
+            TypeErrorKind::InvalidOperator,
             span,
             format!("cannot apply `{op}` to type `{}`", ty.user_facing()),
         )
@@ -1103,6 +1103,36 @@ pub enum TypeErrorKind {
     UndefinedMethod,
     /// A record or struct-variant initializer leaves out a declared field.
     MissingField,
+    /// An operator is applied to a type that does not support it.
+    InvalidOperator,
+    /// An equality or ordering comparison on a type that has no implementation for it.
+    NotComparable,
+    /// `[]` on a value that cannot be indexed that way.
+    NotIndexable,
+    /// A constant index that is outside a fixed-size value.
+    IndexOutOfRange,
+    /// `for` over a value that cannot be iterated.
+    NotIterable,
+    /// `break` or `continue` outside a loop.
+    BreakOutsideLoop,
+    /// `break @label` or `continue @label` names no enclosing loop.
+    UnknownLoopLabel,
+    /// Control flow tries to leave a `defer` body.
+    DeferEscape,
+    /// `?` or `handle` on a value that is not a `Result` or `Option`.
+    TryOperand,
+    /// A record literal or pattern names the same field twice.
+    DuplicateField,
+    /// A record pattern leaves out fields without `..`.
+    PatternMissingFields,
+    /// A `for` loop pattern that can fail to match.
+    RefutableFor,
+    /// A range or literal pattern that cannot match the scrutinee.
+    RangePattern,
+    /// The program entry function has parameters or an unsupported return type.
+    MainSignature,
+    /// `await` on something that is not a task.
+    InvalidAwait,
     /// `.clone()` on a type that has no clone operation.
     NotCloneable,
     /// A fixed-size array literal or repeat does not have the declared length.
@@ -1237,6 +1267,9 @@ pub enum TypeErrorKind {
     InterceptEscape,
     /// Mutation of borrowed storage requires an independent clone or owner.
     OwnMutateBorrowed,
+    /// A linear value written where a type that would release it on drop is
+    /// expected.
+    OwnLinearErasure,
     /// A `#[resource]` / `#[opaque]` type's `close` method borrows its
     /// receiver instead of consuming it (D442). A borrowing `close` runs the
     /// implicit scope-exit release a second time when called explicitly.
@@ -1245,11 +1278,21 @@ pub enum TypeErrorKind {
     ResourceMissingClose,
     /// A `#[resource]` type's inherent `close` method returns a non-unit type.
     ResourceCloseMustReturnUnit,
-    /// A generic `#[opaque]` type carries `#[resource]` or `#[linear]`, which
-    /// has no per-instance release ABI.
+    /// A generic `#[opaque]` type carries `#[resource]`, which has no
+    /// per-instance release ABI.
     ResourceGenericUnsupported,
-    /// A `#[linear]` type declares no inherent `consume self` method.
-    LinearNoConsumingMethods,
+    /// A `#[linear]` type marks no inherent method `#[on(abandon)]`.
+    LinearMissingAbandon,
+    /// A `#[linear]` type marks more than one method `#[on(abandon)]`.
+    LinearDuplicateAbandon,
+    /// An `#[on(abandon)]` method is not `fn name(consume self)` returning unit.
+    AbandonSignature,
+    /// `#[on(abandon)]` sits somewhere other than an inherent method of a
+    /// `#[linear]` type.
+    AbandonNotLinear,
+    /// `#[linear]` marks an enum or an `#[opaque]` type; an abandonment
+    /// action releases only a record.
+    LinearNotRecord,
     /// A `#[resource]`/`#[linear]` value parameter of an `extern` fn or a
     /// bodyless trait method signature does not say `consume`.
     BoundaryResourceMustConsume,
@@ -1780,6 +1823,21 @@ impl TypeErrorKind {
             Self::UndefinedField => "E_UNDEFINED_FIELD",
             Self::UndefinedMethod => "E_UNDEFINED_METHOD",
             Self::MissingField => "E_MISSING_FIELD",
+            Self::InvalidOperator => "E_INVALID_OPERATOR",
+            Self::NotComparable => "E_NOT_COMPARABLE",
+            Self::NotIndexable => "E_NOT_INDEXABLE",
+            Self::IndexOutOfRange => "E_INDEX_OUT_OF_RANGE",
+            Self::NotIterable => "E_NOT_ITERABLE",
+            Self::BreakOutsideLoop => "E_BREAK_OUTSIDE_LOOP",
+            Self::UnknownLoopLabel => "E_UNKNOWN_LOOP_LABEL",
+            Self::DeferEscape => "E_DEFER_ESCAPE",
+            Self::TryOperand => "E_TRY_OPERAND",
+            Self::DuplicateField => "E_DUPLICATE_FIELD",
+            Self::PatternMissingFields => "E_PATTERN_MISSING_FIELDS",
+            Self::RefutableFor => "E_REFUTABLE_FOR",
+            Self::RangePattern => "E_RANGE_PATTERN",
+            Self::MainSignature => "E_MAIN_SIGNATURE",
+            Self::InvalidAwait => "E_INVALID_AWAIT",
             Self::NotCloneable => "E_NOT_CLONEABLE",
             Self::ArrayLength => "E_ARRAY_LENGTH",
             Self::AmbiguousTraitMethod => "E_AMBIGUOUS_METHOD",
@@ -1830,11 +1888,16 @@ impl TypeErrorKind {
             Self::UseAfterConsume => "E_USE_AFTER_CONSUME",
             Self::InterceptEscape => "E_INTERCEPT_ESCAPE",
             Self::OwnMutateBorrowed => "E_OWN_MUTATE_BORROWED",
+            Self::OwnLinearErasure => "E_OWN_LINEAR_ERASURE",
             Self::ResourceCloseMustConsume => "E_RESOURCE_CLOSE_MUST_CONSUME",
             Self::ResourceMissingClose => "E_RESOURCE_MISSING_CLOSE",
             Self::ResourceCloseMustReturnUnit => "E_RESOURCE_CLOSE_MUST_RETURN_UNIT",
             Self::ResourceGenericUnsupported => "E_RESOURCE_GENERIC_UNSUPPORTED",
-            Self::LinearNoConsumingMethods => "E_LINEAR_NO_CONSUMING_METHODS",
+            Self::LinearMissingAbandon => "E_LINEAR_MISSING_ABANDON",
+            Self::LinearDuplicateAbandon => "E_LINEAR_DUPLICATE_ABANDON",
+            Self::AbandonSignature => "E_ABANDON_SIGNATURE",
+            Self::AbandonNotLinear => "E_ABANDON_NOT_LINEAR",
+            Self::LinearNotRecord => "E_LINEAR_NOT_RECORD",
             Self::BoundaryResourceMustConsume => "E_BOUNDARY_RESOURCE_MUST_CONSUME",
             Self::YieldOutsideGenerator => "E_YIELD_OUTSIDE_GENERATOR",
             Self::GenReturnSpelling => "E_GEN_RETURN_SPELLING",
@@ -1930,6 +1993,21 @@ impl TypeErrorKind {
             Self::UndefinedField => "Named field does not exist on the receiver type.",
             Self::UndefinedMethod => "Named method does not exist on the receiver type.",
             Self::MissingField => "Record or struct-variant initializer leaves out a declared field.",
+            Self::InvalidOperator => "An operator is applied to operand types it does not support.",
+            Self::NotComparable => "Equality or ordering comparison on a type with no `Eq` or `PartialOrd` implementation.",
+            Self::NotIndexable => "`[]` is used on a value that does not support indexing.",
+            Self::IndexOutOfRange => "A constant index is outside the bounds of a fixed-size value.",
+            Self::NotIterable => "`for` loop over a value that cannot be iterated.",
+            Self::BreakOutsideLoop => "`break` or `continue` is used outside a loop.",
+            Self::UnknownLoopLabel => "`break` or `continue` names a label that no enclosing loop has.",
+            Self::DeferEscape => "`return`, `break`, `continue` or `?` tries to leave a `defer` body.",
+            Self::TryOperand => "`?` or `handle` is applied to a value that is not a `Result` or `Option`.",
+            Self::DuplicateField => "A record literal or record pattern names the same field more than once.",
+            Self::PatternMissingFields => "A record pattern leaves out fields and does not end with `..`.",
+            Self::RefutableFor => "A `for` loop binds its elements with a pattern that can fail to match.",
+            Self::RangePattern => "A range or literal pattern cannot match values of the scrutinee type.",
+            Self::MainSignature => "`main` takes parameters or returns something other than `()`, an integer or `Result<(), E>`.",
+            Self::InvalidAwait => "`await` is applied to something that is not a task.",
             Self::NotCloneable => "`.clone()` was called on a type that has no clone operation.",
             Self::ArrayLength => "Fixed-size array literal does not have the declared length.",
             Self::AmbiguousTraitMethod => {
@@ -2036,6 +2114,9 @@ impl TypeErrorKind {
             Self::OwnMutateBorrowed => {
                 "Mutating a borrowed place requires an owned or mutable binding."
             }
+            Self::OwnLinearErasure => {
+                "A linear value was erased into a type whose drop would release it."
+            }
             Self::ResourceCloseMustConsume => {
                 "`#[resource]` or `#[opaque]` `close` method must take `consume self`."
             }
@@ -2046,11 +2127,21 @@ impl TypeErrorKind {
                 "`#[resource]` type's inherent `close` method declares a non-unit return type."
             }
             Self::ResourceGenericUnsupported => {
-                "Generic `#[opaque]` type declares `#[resource]` or `#[linear]` without a per-instance release ABI."
+                "Generic `#[opaque]` type declares `#[resource]` without a per-instance release ABI."
             }
-            Self::LinearNoConsumingMethods => {
-                "`#[linear]` type has no inherent `consume self` method."
+            Self::LinearMissingAbandon => {
+                "`#[linear]` type marks no inherent method `#[on(abandon)]`."
             }
+            Self::LinearDuplicateAbandon => {
+                "`#[linear]` type marks more than one method `#[on(abandon)]`."
+            }
+            Self::AbandonSignature => {
+                "`#[on(abandon)]` method is not `fn name(consume self)` with no other parameters and a unit return."
+            }
+            Self::AbandonNotLinear => {
+                "`#[on(abandon)]` is not on an inherent method of a `#[linear]` type."
+            }
+            Self::LinearNotRecord => "`#[linear]` marks an enum or an `#[opaque]` type; only a record can be linear.",
             Self::BoundaryResourceMustConsume => {
                 "`#[resource]` or `#[linear]` value parameter on an `extern` fn or bodyless trait method must say `consume`."
             }
@@ -2228,6 +2319,21 @@ impl TypeErrorKind {
             Self::UndefinedField,
             Self::UndefinedMethod,
             Self::MissingField,
+            Self::InvalidOperator,
+            Self::NotComparable,
+            Self::NotIndexable,
+            Self::IndexOutOfRange,
+            Self::NotIterable,
+            Self::BreakOutsideLoop,
+            Self::UnknownLoopLabel,
+            Self::DeferEscape,
+            Self::TryOperand,
+            Self::DuplicateField,
+            Self::PatternMissingFields,
+            Self::RefutableFor,
+            Self::RangePattern,
+            Self::MainSignature,
+            Self::InvalidAwait,
             Self::NotCloneable,
             Self::ArrayLength,
             Self::AmbiguousTraitMethod,
@@ -2287,11 +2393,16 @@ impl TypeErrorKind {
             Self::UseAfterConsume,
             Self::InterceptEscape,
             Self::OwnMutateBorrowed,
+            Self::OwnLinearErasure,
             Self::ResourceCloseMustConsume,
             Self::ResourceMissingClose,
             Self::ResourceCloseMustReturnUnit,
             Self::ResourceGenericUnsupported,
-            Self::LinearNoConsumingMethods,
+            Self::LinearMissingAbandon,
+            Self::LinearDuplicateAbandon,
+            Self::AbandonSignature,
+            Self::AbandonNotLinear,
+            Self::LinearNotRecord,
             Self::BoundaryResourceMustConsume,
             Self::YieldOutsideGenerator,
             Self::GenReturnSpelling,
@@ -2661,7 +2772,7 @@ mod tests {
     fn test_invalid_operation_display() {
         let err = TypeError::invalid_operation(0..3, "+", &Ty::Bool);
         assert_eq!(err.to_string(), "cannot apply `+` to type `bool`");
-        assert_eq!(err.kind, TypeErrorKind::InvalidOperation);
+        assert_eq!(err.kind, TypeErrorKind::InvalidOperator);
     }
 
     #[test]
@@ -2874,9 +2985,16 @@ mod tests {
                 "E_RESOURCE_GENERIC_UNSUPPORTED",
             ),
             (
-                TypeErrorKind::LinearNoConsumingMethods,
-                "E_LINEAR_NO_CONSUMING_METHODS",
+                TypeErrorKind::LinearMissingAbandon,
+                "E_LINEAR_MISSING_ABANDON",
             ),
+            (
+                TypeErrorKind::LinearDuplicateAbandon,
+                "E_LINEAR_DUPLICATE_ABANDON",
+            ),
+            (TypeErrorKind::AbandonSignature, "E_ABANDON_SIGNATURE"),
+            (TypeErrorKind::AbandonNotLinear, "E_ABANDON_NOT_LINEAR"),
+            (TypeErrorKind::LinearNotRecord, "E_LINEAR_NOT_RECORD"),
         ];
 
         for (kind, expected) in cases {

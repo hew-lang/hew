@@ -1,0 +1,13 @@
+[[case]]
+id = "linear-user-iterator-end"
+intent = "A user iterator's `None` does not prove it holds nothing, so a `for` loop over a linear user iterator is refused even when it reads to the end."
+source = "cases/linear-user-iterator-end.hew"
+suites = ["acceptance"]
+timeout_seconds = 30
+kind = "check"
+
+[[case.expected.diagnostics]]
+severity = "error"
+code = "E_MUST_CONSUME"
+line = 31
+column = 14

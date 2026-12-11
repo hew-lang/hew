@@ -136,6 +136,9 @@ impl Txn {
     fn commit(consume self) -> i64 {
         0
     }
+
+    #[on(abandon)]
+    fn void(consume self) {}
 }
 
 fn mk() -> Txn {
@@ -594,7 +597,7 @@ fn main() {
     let refused: Vec<_> = errors
         .iter()
         .filter(|error| {
-            error.kind == TypeErrorKind::InvalidOperation
+            error.kind == TypeErrorKind::NotComparable
                 && error.message.contains("no selected Eq implementation")
         })
         .collect();

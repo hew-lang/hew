@@ -1,0 +1,36 @@
+#[linear]
+type Txn {
+    id: i64;
+}
+
+impl Txn {
+    fn commit(consume self) {
+        println(f"commit {self.id}");
+    }
+
+    #[on(abandon)]
+    fn rollback(consume self) {
+        println(f"rollback {self.id}");
+    }
+}
+
+actor Bank {
+    receive fn open(id: i64) -> Txn {
+        sleep(300ms);
+        Txn { id: id }
+    }
+}
+fn main() {
+    let bank = spawn Bank;
+    select {
+        r from bank.open(7) => match r {
+            .Ok(t) => t.commit(),
+            .Err(e) => abandon(e),
+        },
+        after 50ms => println("timeout"),
+    };
+    sleep(500ms);
+    stop(bank);
+    stopped(bank);
+    println("end");
+}

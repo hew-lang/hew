@@ -2102,7 +2102,7 @@ fn main() {
 
     assert!(
         output.errors.iter().any(|error| {
-            error.kind == TypeErrorKind::InvalidOperation && error.message == "type is not iterable"
+            error.kind == TypeErrorKind::NotIterable && error.message == "type is not iterable"
         }),
         "a same-spelling user VecIter without IntoIterator must not acquire the builtin loop path: {:#?}",
         output.errors

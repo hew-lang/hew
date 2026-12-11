@@ -1080,7 +1080,8 @@ impl<'a> InstanceService<'a> {
         self.pending.push_back(callable);
     }
 
-    /// Demand the `close` body of every newly admitted `#[resource]` record.
+    /// Demand the `close` body of every newly admitted `#[resource]` record
+    /// and the `#[on(abandon)]` body of every `#[linear]` one.
     ///
     /// Drop glue is the only caller of a record's `close`, so the demand
     /// cannot arrive through the call graph: admitting the type is what
@@ -1091,7 +1092,10 @@ impl<'a> InstanceService<'a> {
             let index = self.scanned_record_closes;
             self.scanned_record_closes += 1;
             let shape = &self.aggregate_shapes[index];
-            if shape.marker != hew_types::DeclarationMarker::Resource {
+            if !matches!(
+                shape.marker,
+                hew_types::DeclarationMarker::Resource | hew_types::DeclarationMarker::Linear
+            ) {
                 continue;
             }
             let Some(lifecycle) =

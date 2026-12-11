@@ -52,6 +52,29 @@ impl<'a> PhysicalPlan<'a> {
         &self.inventory
     }
 
+    /// The callables whose entry safepoint observes cancellation on a target
+    /// whose ordinary functions poll on their own stack: resumable bodies,
+    /// bodies that may recurse without bound, and bodies a loop re-enters at
+    /// their entry. Every other entry is only its stack check.
+    #[must_use]
+    pub fn polled_entries(&self) -> BTreeSet<hew_sir::CallableId> {
+        let semantic = suspend::semantic_callables(&self.checked, true);
+        let mut polled = semantic.resumable;
+        polled.extend(semantic.polled_entries);
+        for function in &self.checked.module().functions {
+            if self
+                .checked
+                .function(function.callable)
+                .is_some_and(|certificate| {
+                    !certificate.cfg().predecessors_of(function.entry).is_empty()
+                })
+            {
+                polled.insert(function.callable);
+            }
+        }
+        polled
+    }
+
     /// Realize this plan with target layouts measured for its inventory.
     ///
     /// # Errors
@@ -463,7 +486,7 @@ fn project_frame_roots(
             roots.slots.extend(live);
             Ok(())
         };
-        let suspends = |op| suspend::operation_suspends(&module.releases, function, op);
+        let suspends = |op| suspend::operation_suspends(module, function, op);
         for (index, operation) in block.ops.iter().enumerate() {
             if suspends(operation) {
                 retain(index)?;

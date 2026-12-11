@@ -1,0 +1,68 @@
+// Recovery settles the fault and closes the cleanup window before the recovery
+// value exists: an allocation that fit during cleanup only because of the
+// reserve is refused afterwards, for a fault in the handler and for one raised
+// by a forked child. The account still admits work within its limit.
+#[resource]
+type Probe {
+    id: i64;
+}
+
+impl Probe {
+    // More than the slack a failed growth can leave below the limit.
+    fn close(consume self) {
+        let text = "p".repeat(100);
+        println(f"probe {self.id} {text.byte_len()}");
+    }
+}
+
+fn exceed() -> i64 {
+    let text = "x".repeat(1000);
+    text.byte_len()
+}
+
+#[max_heap(64)]
+actor A {
+    var grow: Vec<i64>;
+
+    receive fn run() -> i64 {
+        let recovered = scope {
+            let probe = Probe { id: 1 };
+            for i in 0..100 {
+                grow.push(i);
+            }
+            false
+        } handle failure { true };
+        let after = scope {
+            let text = "p".repeat(100);
+            text.byte_len()
+        } handle failure { 0 };
+        let child = scope {
+            let probe = Probe { id: 2 };
+            let task = fork exceed();
+            await task
+        } handle failure { 0 };
+        let again = scope {
+            let text = "p".repeat(100);
+            text.byte_len()
+        } handle failure { 0 };
+        // Printing allocates too, so the account is emptied first.
+        grow = Vec.new();
+        println(f"recovered {recovered}");
+        println(f"after recovery {after}");
+        println(f"child {child}");
+        println(f"after child {again}");
+        let small = "s".repeat(40);
+        small.byte_len()
+    }
+}
+
+fn main() {
+    let a = spawn A { grow: Vec.new() };
+    let result = a.run();
+    stop(a);
+    stopped(a);
+    match result {
+        .Ok(v) => println(f"within limit {v}"),
+        .Err(e) => println(f"err {e}"),
+    }
+}

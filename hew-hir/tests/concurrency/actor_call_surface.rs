@@ -162,7 +162,8 @@ fn visit_expr<'a>(expr: &'a HirExpr, out: &mut Vec<&'a HirExpr>) {
         | HirExprKind::TryWidthCast { value, .. } => {
             visit_expr(value, out);
         }
-        HirExprKind::GeneratorNext { receiver, .. } => {
+        HirExprKind::GeneratorNext { receiver, .. }
+        | HirExprKind::SettleCursor { cursor: receiver } => {
             visit_expr(receiver, out);
         }
         HirExprKind::MachineVariantCtor { payload, .. } => {

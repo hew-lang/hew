@@ -187,87 +187,46 @@ fn actor_crashes<'a>(stderr: &'a str, context: &str) -> Vec<ActorCrash<'a>> {
     crashes
 }
 
-struct CompiledNodeBinary {
-    _emit_dir: tempfile::TempDir,
-    path: PathBuf,
-}
-
-/// Compile `dist_node.hew` exactly once per test binary and cache the resulting
-/// native executable path. All scenario tests in this file share the artifact.
+/// The compiled `dist_node.hew`, shared by every scenario in this file.
 fn compiled_node_binary() -> &'static Path {
-    static NODE_BINARY: OnceLock<CompiledNodeBinary> = OnceLock::new();
-    &NODE_BINARY
-        .get_or_init(|| {
-            // An explicit compiler carries its own staged runtime; leave
-            // those products intact for the caller's qualification.
-            let compiler = if let Some(compiler) = std::env::var_os("HEW_DIST_E2E_HEW_BIN") {
-                PathBuf::from(compiler)
-            } else {
-                require_codegen();
-                hew_binary()
-            };
-
-            let source = repo_root()
-                .join("hew-cli")
-                .join("tests")
-                .join("fixtures")
-                .join("distributed")
-                .join("dist_node.hew");
-            assert!(
-                source.is_file(),
-                "dist_node fixture missing at {}",
-                source.display()
-            );
-
-            let emit_dir = tempfile::tempdir().expect("create dist_node compile dir");
-            let emit_path = emit_dir.path().to_path_buf();
-
-            let mut command = Command::new(compiler);
-            command.args(["tool", "compile"]);
-            let sanitize = std::env::var("HEW_SANITIZE_ADDRESS").is_ok_and(|value| value == "1");
-            if sanitize {
-                command.arg("--emit-llvm");
-            }
-            // The same scenarios prove the optimized build when requested.
-            if let Ok(level) = std::env::var("HEW_DIST_E2E_OPT_LEVEL") {
-                command.arg("--opt-level").arg(level);
-            }
-            command
-                .arg("--emit-dir")
-                .arg(&emit_path)
-                .arg(&source)
-                .env("HEW_STD", repo_root().join("std"))
-                .current_dir(repo_root());
-            let output = support::try_run_bounded_command(
-                command,
-                format!("hew tool compile {}", source.display()),
-                DIST_NODE_COMPILE_TIMEOUT,
-            )
-            .unwrap_or_else(|error| panic!("{error}"));
-            assert!(
-                output.status.success(),
-                "compiling dist_node.hew failed\n{}",
-                support::describe_output(&output)
-            );
-
-            let binary = hew_testutil::compiled_binary_path(&emit_path, "dist_node");
-            assert!(
-                binary.is_file(),
-                "compiled dist_node binary missing at {}",
-                binary.display()
-            );
-            if sanitize {
-                let ir = std::fs::read_to_string(binary.with_extension("ll"))
+    static NODE_BINARY: OnceLock<PathBuf> = OnceLock::new();
+    NODE_BINARY.get_or_init(|| {
+        // An explicit compiler carries its own staged runtime; leave
+        // those products intact for the caller's qualification.
+        let compiler = if let Some(compiler) = std::env::var_os("HEW_DIST_E2E_HEW_BIN") {
+            PathBuf::from(compiler)
+        } else {
+            require_codegen();
+            hew_binary()
+        };
+        let sanitize = std::env::var("HEW_SANITIZE_ADDRESS").is_ok_and(|value| value == "1");
+        let mut args = Vec::new();
+        if sanitize {
+            args.push("--emit-llvm".to_owned());
+        }
+        // The same scenarios prove the optimized build when requested.
+        if let Ok(level) = std::env::var("HEW_DIST_E2E_OPT_LEVEL") {
+            args.extend(["--opt-level".to_owned(), level]);
+        }
+        let args: Vec<&str> = args.iter().map(String::as_str).collect();
+        support::distributed::compiled_fixture(
+            &compiler,
+            "dist_node",
+            &args,
+            DIST_NODE_COMPILE_TIMEOUT,
+            |emit_dir| {
+                if sanitize {
+                    let ir = std::fs::read_to_string(
+                        hew_testutil::compiled_binary_path(emit_dir, "dist_node")
+                            .with_extension("ll"),
+                    )
                     .expect("read instrumented distributed LLVM IR");
-                assert!(ir.contains("sanitize_address"));
-                assert!(ir.contains("call void @__asan_init()"));
-            }
-            CompiledNodeBinary {
-                _emit_dir: emit_dir,
-                path: binary,
-            }
-        })
-        .path
+                    assert!(ir.contains("sanitize_address"));
+                    assert!(ir.contains("call void @__asan_init()"));
+                }
+            },
+        )
+    })
 }
 
 /// A child process whose stdout/stderr are captured and that is force-killed on

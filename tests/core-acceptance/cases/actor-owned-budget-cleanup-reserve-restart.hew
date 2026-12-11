@@ -1,0 +1,69 @@
+// A crashed incarnation's cleanup uses its reserve; the restarted incarnation
+// starts with a fresh account under the plain limit, with no window open.
+#[resource]
+type Wide {
+    id: i64;
+}
+
+impl Wide {
+    // More than the slack a failed growth can leave below the limit.
+    fn close(consume self) {
+        let text = "w".repeat(100);
+        println(f"close wide {self.id} {text.byte_len()}");
+    }
+}
+
+#[max_heap(64)]
+actor Buffer {
+    var values: Vec<i64> = Vec.new();
+
+    receive fn fill() -> i64 {
+        let wide = Wide { id: 1 };
+        for i in 0..100 {
+            values.push(i);
+        }
+        values.len()
+    }
+
+    // Fits only with a cleanup window open, which the new account has not.
+    receive fn beyond() -> string {
+        scope {
+            let text = "p".repeat(100);
+            f"fits {text.byte_len()}"
+        } handle failure {
+            match failure {
+                .Fault { message } => message,
+                _ => "other failure",
+            }
+        }
+    }
+
+    receive fn within() -> i64 {
+        let text = "s".repeat(40);
+        text.byte_len()
+    }
+}
+
+supervisor Group {
+    intensity: 2 within 60s;
+    child buffer: Buffer;
+}
+
+fn main() {
+    let group = spawn Group;
+    let crashed = match group.buffer.fill() {
+        .Err(.Trapped(info)) => match info.kind {
+            .HeapExceeded => true,
+            _ => false,
+        }
+        _ => false,
+    };
+    restarted(group.buffer);
+    println(f"heap exceeded {crashed}");
+    let beyond = group.buffer.beyond().expect("restarted");
+    println(f"beyond the limit {beyond}");
+    let within = group.buffer.within().expect("restarted");
+    println(f"within the limit {within}");
+    stop(group);
+    stopped(group);
+}

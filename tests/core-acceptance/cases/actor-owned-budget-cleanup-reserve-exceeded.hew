@@ -1,0 +1,49 @@
+// The cleanup reserve is bounded. A close that allocates more than it faults
+// as a secondary failure, and the owners released after it still close.
+#[resource]
+type R {
+    id: i64;
+}
+
+impl R {
+    fn close(consume self) {
+        println(f"close {self.id}");
+    }
+}
+
+#[resource]
+type Big {
+    id: i64;
+}
+
+impl Big {
+    fn close(consume self) {
+        println(f"big start {self.id}");
+        let scratch = [0; 1024];
+        println(f"big end {scratch.len()}");
+    }
+}
+
+#[max_heap(64)]
+actor A {
+    var grow: Vec<i64>;
+
+    receive fn fill() -> i64 {
+        let later = R { id: 7 };
+        let big = Big { id: 8 };
+        for i in 0..100 {
+            grow.push(i);
+        }
+        grow.len()
+    }
+}
+
+fn main() {
+    let a = spawn A { grow: Vec.new() };
+    let result = a.fill();
+    stopped(a);
+    match result {
+        .Ok(v) => println(v),
+        .Err(e) => println(f"err {e}"),
+    }
+}

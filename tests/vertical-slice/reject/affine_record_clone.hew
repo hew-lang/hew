@@ -34,3 +34,8 @@ fn main() {
     let _l2_copy = clone l2;
     let _ = l2.redeem();
 }
+
+impl LinearTicket {
+    #[on(abandon)]
+    fn discard(consume self) {}
+}

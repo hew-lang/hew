@@ -3954,7 +3954,7 @@ fn struct_variant_rejects_record_update_and_duplicate_fields_on_named_and_contex
         let output = check_source(source);
         assert!(
             output.errors.iter().any(|e| {
-                e.kind == TypeErrorKind::InvalidOperation
+                e.kind == TypeErrorKind::DuplicateField
                     && e.message.contains("more than once")
             }),
             "expected duplicate-field error for `{source}`; got: {:#?}",

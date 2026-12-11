@@ -15,6 +15,25 @@
 - A type written with the wrong number of type arguments is refused. It
   compiled when unused, and otherwise failed with a mismatch such as
   ``expected `Vec<i64>`, found `Vec<i64>` `` or an internal compiler error.
+- A `#[linear]` type marks one `#[on(abandon)]` method, which runs when a live
+  value is released by a fault, a cancellation or an undelivered message;
+  `abandon(value)` runs it explicitly.
+- A linear value is never released implicitly on a normal exit. Consuming
+  methods, closes and abandonment actions consume each linear field of their
+  receiver; an abandonment action cannot move `self` whole
+  (`E_ABANDON_MOVES_SELF`); assigning, inserting or clearing linear elements
+  of a `Vec`, array or `HashMap` is refused (`E_OWN_ELEMENT_RELEASE`); a
+  linear type cannot be a map key or set element; a linear value cannot
+  become a `dyn Trait` (`E_OWN_LINEAR_ERASURE`); a linear actor state
+  field is assigned only after it is taken on every path; and streams, tasks and
+  generators holding linear values are linear themselves.
+- `Vec.append` is refused for an element type with no copy, such as a
+  resource or a linear type (`E_ELEMENT_NO_COPY`), and for a type parameter
+  without a `Clone` bound; move the elements with `into_iter` and `push`.
+- `abandon(self)` inside an ordinary consuming method runs the abandonment
+  action, and trait-impl consuming methods protect their receiver on a fault
+  like inherent ones. Unbounded recursion through an abandonment action or a
+  `close` fails with `StackOverflow` instead of crashing the process.
 - The `std.net.http` server closes a client that does not send a request
   head within the request timeout (30 seconds by default), including an idle
   kept-alive connection, and serves at most 1024 clients at once.
@@ -45,6 +64,10 @@
   code in the terminal, JSON, the language server and the playground, and
   each code has a reference page. Raw-pointer dereferences in `unsafe` exit
   with code 3 as a compiler limitation.
+- Fifteen kinds of `InvalidOperation` error, among them operators,
+  comparisons, indexing, `for` loops, loop labels, `defer` exits, `?`, record
+  patterns, `main`'s signature and `await`, now report their own `E_*` codes,
+  each with a reference page.
 - A `main` that panics or traps stops the program: actors still working are
   cut and reported, idle ones run their stop hooks, and the run exits 1.
   Before, it kept running until every actor finished. `HEW_SHUTDOWN_WITHIN`
@@ -82,6 +105,14 @@
 
 ### Added
 
+- `std.work` shares a pipeline's work with nodes that join while it runs.
+  `work.map(name, source, transform)` works like `pipeline.map` on the busy
+  node; any enrolled node that calls `work.serve(name, transform)` takes jobs
+  from it. A helper's jobs return to the queue if its node leaves or is ruled
+  dead, and each result is delivered once.
+- `HashMap.replace(key, value)` stores a value and returns the one it
+  displaces as an `Option`, for any value type; it is how a map of linear
+  values is filled.
 - `ActorError.outcome()` says whether a failed call's handler ran, as a
   `CallOutcome`: `NotRun` (safe to repeat), `Ran`, or `Unknown`.
 - Every compiler error code has a reference page: `hew explain E_NO_MAIN` shows
@@ -122,9 +153,37 @@
   cancellation wakes it. Code that a generator, a runtime callback or a
   runtime-run release reaches keeps coroutine waits, so a selection can still
   abandon a step in progress there.
+- On the same platforms, native I/O (files, sockets, processes, sink
+  finishes, shutdown waits) and offloaded calls no longer make a function a
+  coroutine: the waiting turn parks its pooled stack until the operation
+  completes or a cancellation wakes it.
+- On the same platforms, a stream `recv()` or `send()` no longer makes a
+  function a coroutine when its element needs no waiting cleanup: the turn
+  parks its pooled stack until the pipe has an item or room, or a
+  cancellation wakes it.
+- On the same platforms, a task scope, `await`, or a `handle` that recovers a
+  scope's failure no longer makes a function a coroutine: an ordinary
+  function keeps the scope's state on the turn's stack, and the body's waits
+  and calls observe the scope's cancellation and deadline. A function that
+  creates a closure, such as one that forks, is still a coroutine.
+- A turn of any depth parks its pooled stack; it used to keep its worker when
+  more than 256 frames deep. Parking walks the turn's frames with a buffer
+  off the stack, so a waiting turn keeps about two pages of its stack
+  resident (100,000 actors waiting on streams use about 7 KB each beyond an
+  idle actor).
+- Cleanup after a fault, a cancellation or an expired deadline in a
+  `#[max_heap(N)]` actor has a 512-byte reserve, so `defer` blocks and `close`
+  methods run after `HeapExceeded` instead of faulting on their first
+  allocation.
 
 ### Fixed
 
+- A generic function can offer or receive a generic actor through
+  `peer.export` and `peer.receive_service`. It failed to compile with an
+  internal compiler error.
+- `for item in v.into_iter()` over a `Vec` of linear elements compiles when
+  the loop reads every element; it was refused with `E_MUST_CONSUME` on the
+  loop's hidden cursor.
 - A call that races a permanent or transient role's restart answers
   `Restarting`, not `Dead`, when the incarnation that refused it was already
   replaced, also when the role sits below a nested supervisor its parent

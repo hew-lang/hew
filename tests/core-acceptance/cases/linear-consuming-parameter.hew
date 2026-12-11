@@ -16,3 +16,8 @@ fn forget(consume tx: Tx) {
 fn main() {
     forget(Tx { label: "must finish".to_upper() });
 }
+
+impl Tx {
+    #[on(abandon)]
+    fn discard(consume self) {}
+}

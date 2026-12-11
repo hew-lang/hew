@@ -1,0 +1,37 @@
+#[linear]
+type Txn {
+    id: i64;
+}
+
+impl Txn {
+    fn commit(consume self) {
+        println(f"commit {self.id}");
+    }
+
+    #[on(abandon)]
+    fn rollback(consume self) {
+        println(f"rollback {self.id}");
+    }
+}
+
+actor Ledger {
+    var held: Txn;
+
+    receive fn apply(consume txn: Txn) -> i64 {
+        if txn.id > 0 {
+            panic("apply failed");
+        }
+        txn.commit();
+        0
+    }
+}
+
+fn main() {
+    let ledger = spawn Ledger { held: Txn { id: 1 } };
+    let trapped = match ledger.apply(Txn { id: 2 }) {
+        .Ok(_) => false,
+        .Err(_) => true,
+    };
+    stopped(ledger);
+    println(f"trapped {trapped}");
+}

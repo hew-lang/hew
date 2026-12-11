@@ -1,0 +1,11 @@
+[[case]]
+id = "linear-stream-read-to-end"
+intent = "A stream of linear elements read to its end by a for loop needs no further consumption."
+source = "cases/linear-stream-read-to-end.hew"
+suites = ["acceptance", "safety"]
+timeout_seconds = 60
+engines = ["threads", "vm"]
+
+[case.expected]
+stdout = "commit 1\nend\n"
+exit = 0

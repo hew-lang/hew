@@ -11,6 +11,9 @@ a terminal with `hew explain <CODE>`, or online at
 
 | Code                                                                                | Meaning                                                                                                                   |
 | ----------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------- |
+| [`E_ABANDON_MOVES_SELF`](E_ABANDON_MOVES_SELF.md)                                   | An abandonment action moves `self` whole.                                                                                 |
+| [`E_ABANDON_NOT_LINEAR`](E_ABANDON_NOT_LINEAR.md)                                   | `#[on(abandon)]` marks a method of a type that is not `#[linear]`.                                                        |
+| [`E_ABANDON_SIGNATURE`](E_ABANDON_SIGNATURE.md)                                     | An `#[on(abandon)]` method has the wrong signature.                                                                       |
 | [`E_ACTOR_CONTEXT_REQUIRED`](E_ACTOR_CONTEXT_REQUIRED.md)                           | `link` or `monitor` was called from `main`, which cannot receive the notifications they send.                             |
 | [`E_ACTOR_FIELD_BINDING`](E_ACTOR_FIELD_BINDING.md)                                 | An actor's state field was declared without `let` or `var`.                                                               |
 | [`E_ACTOR_FIELD_CONDITIONAL_INIT`](E_ACTOR_FIELD_CONDITIONAL_INIT.md)               | An actor's `init` sets a state field on some paths of a branch or loop but not others.                                    |
@@ -36,6 +39,7 @@ a terminal with `hew explain <CODE>`, or online at
 | [`E_BLOCK_STATEMENT_VALUE`](E_BLOCK_STATEMENT_VALUE.md)                             | A block at the start of a statement produced a value that is thrown away.                                                 |
 | [`E_BORROW_OUTSIDE_EXTERN`](E_BORROW_OUTSIDE_EXTERN.md)                             | `&T` was written outside an `extern` function signature.                                                                  |
 | [`E_BOUNDARY_RESOURCE_MUST_CONSUME`](E_BOUNDARY_RESOURCE_MUST_CONSUME.md)           | A resource is passed to an `extern` function or bodyless trait method that does not say whether it takes ownership.       |
+| [`E_BREAK_OUTSIDE_LOOP`](E_BREAK_OUTSIDE_LOOP.md)                                   | `break` or `continue` is used where there is no enclosing loop.                                                           |
 | [`E_BREAK_VALUE`](E_BREAK_VALUE.md)                                                 | `break` was given a value.                                                                                                |
 | [`E_CAPTURE_INFERRED`](E_CAPTURE_INFERRED.md)                                       | A closure spelled out how it captures a variable with the retired `capture(var ...)` prefix.                              |
 | [`E_CHILD_PAREN_ARGS`](E_CHILD_PAREN_ARGS.md)                                       | A supervisor `child` passed its arguments in parentheses.                                                                 |
@@ -59,6 +63,7 @@ a terminal with `hew explain <CODE>`, or online at
 | [`E_CONTEXT_VARIANT_NO_TYPE`](E_CONTEXT_VARIANT_NO_TYPE.md)                         | A `.Variant` shorthand was used where no enum type is expected.                                                           |
 | [`E_DEFERRED_DECL_PATTERN`](E_DEFERRED_DECL_PATTERN.md)                             | A declaration without a value used a pattern instead of a single name.                                                    |
 | [`E_DEFERRED_DECL_TYPE`](E_DEFERRED_DECL_TYPE.md)                                   | A declaration without a value did not name its type.                                                                      |
+| [`E_DEFER_ESCAPE`](E_DEFER_ESCAPE.md)                                               | `return`, `break`, `continue` or `?` tries to leave a `defer` body.                                                       |
 | [`E_DEFER_SUSPENDS`](E_DEFER_SUSPENDS.md)                                           | A `defer` body might suspend.                                                                                             |
 | [`E_DETERMINISTIC_ENTRY`](E_DETERMINISTIC_ENTRY.md)                                 | The entry point selected for a deterministic run could not be found.                                                      |
 | [`E_DETERMINISTIC_HOST_OPERATION`](E_DETERMINISTIC_HOST_OPERATION.md)               | A program run with `--deterministic` uses an operation that cannot be replayed.                                           |
@@ -66,6 +71,7 @@ a terminal with `hew explain <CODE>`, or online at
 | [`E_DETERMINISTIC_TYPECHECK_REQUIRED`](E_DETERMINISTIC_TYPECHECK_REQUIRED.md)       | A deterministic run needs a fully type-checked program.                                                                   |
 | [`E_DUPLEX_NON_SEND`](E_DUPLEX_NON_SEND.md)                                         | A value that cannot cross between actors was used as a lambda actor's message, reply or capture.                          |
 | [`E_DUPLICATE_DEFINITION`](E_DUPLICATE_DEFINITION.md)                               | The same name is declared twice where only one declaration is allowed.                                                    |
+| [`E_DUPLICATE_FIELD`](E_DUPLICATE_FIELD.md)                                         | A record literal or record pattern names the same field more than once.                                                   |
 | [`E_DUPLICATE_PARAMETER`](E_DUPLICATE_PARAMETER.md)                                 | Two parameters of one function have the same name.                                                                        |
 | [`E_DYN_NOT_SEND`](E_DYN_NOT_SEND.md)                                               | A trait object (`dyn Trait`) was used in an actor message.                                                                |
 | [`E_DYN_SLOT_SUSPENDS`](E_DYN_SLOT_SUSPENDS.md)                                     | A trait method that may suspend was used through a `dyn Trait` whose method is declared as never suspending.              |
@@ -112,14 +118,17 @@ a terminal with `hew explain <CODE>`, or online at
 | [`E_INCLUDE_NOT_FOUND`](E_INCLUDE_NOT_FOUND.md)                                     | A file named by `include_str!`, `include_bytes!` or `embed!` does not exist.                                              |
 | [`E_INCLUDE_NOT_UTF8`](E_INCLUDE_NOT_UTF8.md)                                       | A file read with `include_str!` is not valid UTF-8 text.                                                                  |
 | [`E_INCLUDE_OUTSIDE_PACKAGE`](E_INCLUDE_OUTSIDE_PACKAGE.md)                         | A compile-time include points outside the package.                                                                        |
+| [`E_INDEX_OUT_OF_RANGE`](E_INDEX_OUT_OF_RANGE.md)                                   | A constant index is outside the bounds of a fixed-size array.                                                             |
 | [`E_INTERCEPT_ESCAPE`](E_INTERCEPT_ESCAPE.md)                                       | An interceptor's `Call` or `Outcome` was kept beyond the interceptor.                                                     |
 | [`E_INTRINSIC_ON_METHOD`](E_INTRINSIC_ON_METHOD.md)                                 | `#[intrinsic(...)]` was placed on a method instead of a free function.                                                    |
 | [`E_INTRINSIC_OUTSIDE_FLOOR`](E_INTRINSIC_OUTSIDE_FLOOR.md)                         | A compiler-internal memory operation was called from ordinary code.                                                       |
 | [`E_INTRINSIC_SIGNATURE_MISMATCH`](E_INTRINSIC_SIGNATURE_MISMATCH.md)               | An `#[intrinsic]` declaration does not match the compiler's definition.                                                   |
+| [`E_INVALID_AWAIT`](E_INVALID_AWAIT.md)                                             | `await` is applied to something that is not a task.                                                                       |
 | [`E_INVALID_GENERATE`](E_INVALID_GENERATE.md)                                       | A `[[generate]]` step in `hew.toml` is not valid.                                                                         |
 | [`E_INVALID_LITERAL`](E_INVALID_LITERAL.md)                                         | A literal value is malformed.                                                                                             |
 | [`E_INVALID_MAIN`](E_INVALID_MAIN.md)                                               | `[package] main` does not name a file inside the package.                                                                 |
 | [`E_INVALID_NATIVE`](E_INVALID_NATIVE.md)                                           | A `[native]` section in `hew.toml` is not valid.                                                                          |
+| [`E_INVALID_OPERATOR`](E_INVALID_OPERATOR.md)                                       | A unary operator is applied to a type that does not support it.                                                           |
 | [`E_INVALID_REGEX`](E_INVALID_REGEX.md)                                             | A regular-expression literal is not a valid pattern.                                                                      |
 | [`E_INVALID_TOKEN`](E_INVALID_TOKEN.md)                                             | The source contains text that is not part of the language.                                                                |
 | [`E_IS_VALUE_TYPE`](E_IS_VALUE_TYPE.md)                                             | `is` was used to compare values instead of handles.                                                                       |
@@ -130,7 +139,9 @@ a terminal with `hew explain <CODE>`, or online at
 | [`E_LET_ELSE_FALLTHROUGH`](E_LET_ELSE_FALLTHROUGH.md)                               | The `else` block of a `let ... else` can finish normally.                                                                 |
 | [`E_LIMIT_CLASS_RECURSION`](E_LIMIT_CLASS_RECURSION.md)                             | A type contains itself at a larger type argument, so its ownership cannot be decided.                                     |
 | [`E_LIMIT_SPECIALIZATION`](E_LIMIT_SPECIALIZATION.md)                               | A generic function would need an unbounded number of versions.                                                            |
-| [`E_LINEAR_NO_CONSUMING_METHODS`](E_LINEAR_NO_CONSUMING_METHODS.md)                 | A `#[linear]` type has no method that consumes it.                                                                        |
+| [`E_LINEAR_DUPLICATE_ABANDON`](E_LINEAR_DUPLICATE_ABANDON.md)                       | A `#[linear]` type marks more than one abandonment action.                                                                |
+| [`E_LINEAR_MISSING_ABANDON`](E_LINEAR_MISSING_ABANDON.md)                           | A `#[linear]` type does not mark its abandonment action.                                                                  |
+| [`E_LINEAR_NOT_RECORD`](E_LINEAR_NOT_RECORD.md)                                     | `#[linear]` is applied to something other than a record type.                                                             |
 | [`E_LIST_SEPARATOR`](E_LIST_SEPARATOR.md)                                           | Items of a list are not separated by commas.                                                                              |
 | [`E_LOCAL_CONDITIONAL_INIT`](E_LOCAL_CONDITIONAL_INIT.md)                           | A local declared without a value is assigned on only some paths before it is used.                                        |
 | [`E_LOCAL_UNINITIALIZED`](E_LOCAL_UNINITIALIZED.md)                                 | A local was used before it was given a value.                                                                             |
@@ -147,6 +158,7 @@ a terminal with `hew explain <CODE>`, or online at
 | [`E_MACRO_PRIVATE_REFERENCE`](E_MACRO_PRIVATE_REFERENCE.md)                         | A public macro refers to a private item or private macro.                                                                 |
 | [`E_MACRO_RESERVED_NAME`](E_MACRO_RESERVED_NAME.md)                                 | A macro was given the name of a built-in attribute or macro.                                                              |
 | [`E_MACRO_UNBOUND_NAME`](E_MACRO_UNBOUND_NAME.md)                                   | A macro template refers to a name that does not exist where the macro is defined.                                         |
+| [`E_MAIN_SIGNATURE`](E_MAIN_SIGNATURE.md)                                           | `main` takes parameters or returns something other than `()`, an integer or `Result<(), E>`.                              |
 | [`E_MALFORMED_STD_SOURCE`](E_MALFORMED_STD_SOURCE.md)                               | The standard library source is missing a declaration the language needs.                                                  |
 | [`E_MEMBER_TERMINATOR`](E_MEMBER_TERMINATOR.md)                                     | A field or member declaration is missing its closing `;`.                                                                 |
 | [`E_MESSAGE`](E_MESSAGE.md)                                                         | A diagnostic that has no more specific code.                                                                              |
@@ -165,6 +177,9 @@ a terminal with `hew explain <CODE>`, or online at
 | [`E_NATIVE_TOOLCHAIN`](E_NATIVE_TOOLCHAIN.md)                                       | A package's native Rust crate needs a different Rust toolchain.                                                           |
 | [`E_NON_EXHAUSTIVE_MATCH`](E_NON_EXHAUSTIVE_MATCH.md)                               | A `match` does not cover every value its scrutinee can have.                                                              |
 | [`E_NOT_CLONEABLE`](E_NOT_CLONEABLE.md)                                             | `.clone()` was called on a type that has no clone operation.                                                              |
+| [`E_NOT_COMPARABLE`](E_NOT_COMPARABLE.md)                                           | Two values are compared with `==`, `!=`, `<` or similar, but their type has no equality or ordering.                      |
+| [`E_NOT_INDEXABLE`](E_NOT_INDEXABLE.md)                                             | `[]` is used on a value that does not support indexing.                                                                   |
+| [`E_NOT_ITERABLE`](E_NOT_ITERABLE.md)                                               | A `for` loop runs over a value that cannot be iterated.                                                                   |
 | [`E_NOT_MUTABLE`](E_NOT_MUTABLE.md)                                                 | A value was changed through a binding that was declared immutable.                                                        |
 | [`E_NOT_SEND`](E_NOT_SEND.md)                                                       | A value that cannot be shared safely was passed to another actor or task.                                                 |
 | [`E_NOT_SERIALIZABLE`](E_NOT_SERIALIZABLE.md)                                       | A value that is not plain data was used where data is required.                                                           |
@@ -184,7 +199,9 @@ a terminal with `hew explain <CODE>`, or online at
 | [`E_OR_PATTERN_BINDINGS`](E_OR_PATTERN_BINDINGS.md)                                 | The alternatives of an or-pattern bind different names.                                                                   |
 | [`E_OWN_CLOSE_RECEIVER`](E_OWN_CLOSE_RECEIVER.md)                                   | A resource's `close` method can finish without releasing the resource.                                                    |
 | [`E_OWN_CONSUME_BORROWED`](E_OWN_CONSUME_BORROWED.md)                               | A function tried to give away a value it only borrowed.                                                                   |
+| [`E_OWN_ELEMENT_RELEASE`](E_OWN_ELEMENT_RELEASE.md)                                 | A collection operation would release a linear element implicitly.                                                         |
 | [`E_OWN_GUARD_CONSUME`](E_OWN_GUARD_CONSUME.md)                                     | A `match` guard consumed a value bound by its pattern.                                                                    |
+| [`E_OWN_LINEAR_ERASURE`](E_OWN_LINEAR_ERASURE.md)                                   | A linear value was erased into a type whose drop would release it.                                                        |
 | [`E_OWN_MUTATE_BORROWED`](E_OWN_MUTATE_BORROWED.md)                                 | Code changed a value through a parameter that only borrows it.                                                            |
 | [`E_OWN_PARTIAL_CONSUME`](E_OWN_PARTIAL_CONSUME.md)                                 | A field with no copy operation was moved out of a value that still needs it.                                              |
 | [`E_OWN_RECEIVER_HOLE`](E_OWN_RECEIVER_HOLE.md)                                     | A `var self` method left a field empty across a step that can fail.                                                       |
@@ -196,6 +213,7 @@ a terminal with `hew explain <CODE>`, or online at
 | [`E_PATH_KIND_MISMATCH`](E_PATH_KIND_MISMATCH.md)                                   | An enum variant was built or matched with the wrong form.                                                                 |
 | [`E_PATH_LEGACY_SEPARATOR`](E_PATH_LEGACY_SEPARATOR.md)                             | A path used the removed `::` separator.                                                                                   |
 | [`E_PATH_MEMBER_NOT_FOUND`](E_PATH_MEMBER_NOT_FOUND.md)                             | The expected enum or machine has no variant with this name.                                                               |
+| [`E_PATTERN_MISSING_FIELDS`](E_PATTERN_MISSING_FIELDS.md)                           | A record pattern leaves out fields and does not end with `..`.                                                            |
 | [`E_PAYLOAD_SUBPATTERN`](E_PAYLOAD_SUBPATTERN.md)                                   | A tuple or record taken apart inside a variant's payload contains a pattern that can fail to match.                       |
 | [`E_PEER_IMPORT`](E_PEER_IMPORT.md)                                                 | An import names one file of a directory module.                                                                           |
 | [`E_PHYSICAL_LOWERING`](E_PHYSICAL_LOWERING.md)                                     | The compiler could not lay out the program's values for the target.                                                       |
@@ -209,11 +227,14 @@ a terminal with `hew explain <CODE>`, or online at
 | [`E_PUBLISH_VERSION_DRIFT`](E_PUBLISH_VERSION_DRIFT.md)                             | This version is already published with different contents.                                                                |
 | [`E_RACE_LEGACY_BRACES`](E_RACE_LEGACY_BRACES.md)                                   | `race` was written with braces.                                                                                           |
 | [`E_RANGE_BOUND_TYPES`](E_RANGE_BOUND_TYPES.md)                                     | A range's bounds are not integers of one type.                                                                            |
+| [`E_RANGE_PATTERN`](E_RANGE_PATTERN.md)                                             | A range or literal pattern cannot match values of the type being matched.                                                 |
 | [`E_RAW_POINTER_OP`](E_RAW_POINTER_OP.md)                                           | A raw pointer was dereferenced inside `unsafe`, which this compiler does not support yet.                                 |
 | [`E_RC_CYCLE`](E_RC_CYCLE.md)                                                       | A type can hold a strong `Rc` reference to a value of its own type, which can form a cycle that is never freed.           |
+| [`E_RECEIVER_AMBIGUOUS`](E_RECEIVER_AMBIGUOUS.md)                                   | A binding in a consuming method may hold either the receiver or another linear value where a call can fail.               |
 | [`E_RECORD_ONE_BASE`](E_RECORD_ONE_BASE.md)                                         | A record literal has more than one `..base`.                                                                              |
 | [`E_RECURSIVE_LAMBDA_ACTOR`](E_RECURSIVE_LAMBDA_ACTOR.md)                           | A lambda actor refers to the variable that holds its own handle.                                                          |
 | [`E_RECURSIVE_TYPE`](E_RECURSIVE_TYPE.md)                                           | A type contains itself by value, so it would have no finite size.                                                         |
+| [`E_REFUTABLE_FOR`](E_REFUTABLE_FOR.md)                                             | A `for` loop binds its elements with a pattern that can fail to match.                                                    |
 | [`E_REFUTABLE_LET`](E_REFUTABLE_LET.md)                                             | A plain `let` uses a pattern that might not match.                                                                        |
 | [`E_REGEX_NOT_STRING`](E_REGEX_NOT_STRING.md)                                       | A regular-expression pattern was matched against a value that is not a string.                                            |
 | [`E_REGEX_OP_REMOVED`](E_REGEX_OP_REMOVED.md)                                       | A regular expression was matched with a removed operator such as `=~`.                                                    |
@@ -273,6 +294,7 @@ a terminal with `hew explain <CODE>`, or online at
 | [`E_TRAIT_IMPL_MISSING_METHOD`](E_TRAIT_IMPL_MISSING_METHOD.md)                     | An `impl Trait for Type` block leaves out a method the trait requires.                                                    |
 | [`E_TRAIT_IMPL_SIGNATURE`](E_TRAIT_IMPL_SIGNATURE.md)                               | A method in an `impl Trait for Type` block does not have the signature the trait declares.                                |
 | [`E_TRAIT_NOT_OBJECT_SAFE`](E_TRAIT_NOT_OBJECT_SAFE.md)                             | A trait was used as `dyn Trait`, but one of its methods cannot be called through a trait object.                          |
+| [`E_TRY_OPERAND`](E_TRY_OPERAND.md)                                                 | `?` or `handle` is applied to a value that is not a `Result` or `Option`.                                                 |
 | [`E_TYPECHECK_REQUIRED`](E_TYPECHECK_REQUIRED.md)                                   | A command needed a fully type-checked program and did not get one.                                                        |
 | [`E_TYPE_ANNOTATION_NEEDED`](E_TYPE_ANNOTATION_NEEDED.md)                           | The compiler cannot work out a type from the code, and needs it written down.                                             |
 | [`E_TYPE_MARKER_CONFLICT`](E_TYPE_MARKER_CONFLICT.md)                               | A type combined markers that describe different kinds of value.                                                           |
@@ -287,6 +309,7 @@ a terminal with `hew explain <CODE>`, or online at
 | [`E_UNEXPECTED_EOF`](E_UNEXPECTED_EOF.md)                                           | The file ended while a construct was still open.                                                                          |
 | [`E_UNEXPECTED_TOKEN`](E_UNEXPECTED_TOKEN.md)                                       | The parser found one token where the grammar requires another.                                                            |
 | [`E_UNKNOWN_ATTRIBUTE`](E_UNKNOWN_ATTRIBUTE.md)                                     | An attribute is not defined.                                                                                              |
+| [`E_UNKNOWN_LOOP_LABEL`](E_UNKNOWN_LOOP_LABEL.md)                                   | `break @label` or `continue @label` names a label that no enclosing loop has.                                             |
 | [`E_UNKNOWN_MACRO`](E_UNKNOWN_MACRO.md)                                             | A macro call names a macro that is not defined.                                                                           |
 | [`E_UNRESOLVED_IMPORT`](E_UNRESOLVED_IMPORT.md)                                     | An import names an item the module does not have, or a module that could not be loaded.                                   |
 | [`E_UNSAFE_REQUIRED`](E_UNSAFE_REQUIRED.md)                                         | An operation that the compiler cannot check for safety was used outside an `unsafe` block.                                |

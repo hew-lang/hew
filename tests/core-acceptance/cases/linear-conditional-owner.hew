@@ -18,3 +18,8 @@ fn partial(consume tx: Tx, finish: bool) {
 fn main() {
     partial(Tx { label: "conditional".to_upper() }, true);
 }
+
+impl Tx {
+    #[on(abandon)]
+    fn discard(consume self) {}
+}

@@ -1,0 +1,31 @@
+#[linear]
+type Txn {
+    id: i64;
+}
+
+impl Txn {
+    fn commit(consume self) {
+        println(f"commit {self.id}");
+    }
+
+    fn pick(consume self, consume other: Txn, first: bool) {
+        let chosen = if first {
+            other.commit();
+            self
+        } else {
+            self.commit();
+            other
+        };
+        println("picked");
+        chosen.commit();
+    }
+
+    #[on(abandon)]
+    fn rollback(consume self) {
+        println(f"rollback {self.id}");
+    }
+}
+
+fn main() {
+    Txn { id: 3 }.pick(Txn { id: 4 }, true);
+}

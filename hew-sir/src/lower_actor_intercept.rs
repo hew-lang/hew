@@ -553,7 +553,12 @@ impl Builder<'_, '_> {
             &ResolvedTy::Unit,
         )?;
         self.end_call_loans(&loans)?;
-        for part in &parts[..4] {
+        // A refused delivery never reaches its handler: its request is
+        // abandoned, so a linear argument runs its abandonment action.
+        if self.owned_live.contains_key(&parts[0]) {
+            self.emit_abandon(parts[0])?;
+        }
+        for part in &parts[1..4] {
             self.intercept_drop(*part)?;
         }
         self.intercept_outcome(&self.ty(&expression.ty), None, None, true, parts[4])

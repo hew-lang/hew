@@ -539,6 +539,7 @@ export function validatePackageGraph(pkg: PackageV1): void {
           value(op.source);
           break;
         case "destroy_value":
+        case "abandon":
         case "unary":
         case "cast":
           value(op.value);

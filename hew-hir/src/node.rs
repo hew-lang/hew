@@ -1265,6 +1265,7 @@ impl HirExprKind {
             | Self::GeneratorNext {
                 receiver: child, ..
             }
+            | Self::SettleCursor { cursor: child }
             | Self::WireCodec { operand: child, .. }
             | Self::RecordCloneCall { src: child, .. }
             | Self::CallableSpecialize { source: child, .. }
@@ -2130,6 +2131,17 @@ pub enum HirExprKind {
     GeneratorNext {
         receiver: Box<HirExpr>,
         yield_ty: ResolvedTy,
+    },
+    /// The cursor a `for` loop owns, at the end its `next` reported.
+    ///
+    /// The cursor is taken. A stream, a generator and a `Vec` cursor hold
+    /// nothing at their end, and a value with no linear obligation holds
+    /// nothing a release could lose, so each is released here. Another linear
+    /// cursor stays live: its `None` proves nothing about what it still holds,
+    /// and its owner must consume it. Semantic lowering decides per concrete
+    /// instance, since a generic body names its cursor by a type parameter.
+    SettleCursor {
+        cursor: Box<HirExpr>,
     },
     /// Checked binary or text wire codec call for one exact value type.
     ///

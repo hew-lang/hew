@@ -1,0 +1,11 @@
+[[case]]
+id = "linear-map-replace"
+intent = "`replace` stores a linear value and hands back the one it displaces, so a linear-valued map is filled without an implicit release."
+source = "cases/linear-map-replace.hew"
+suites = ["acceptance", "safety"]
+timeout_seconds = 60
+engines = ["threads", "vm"]
+
+[case.expected]
+stdout = "fresh\ncommit 1\ncommit 2\nend\n"
+exit = 0

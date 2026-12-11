@@ -1,0 +1,11 @@
+[[case]]
+id = "actor-owned-budget-cleanup-reserve-recovered"
+intent = "Recovery by handle failure closes the cleanup window before the recovery value exists, for a handler fault and for a forked child's fault; the account is back at its limit."
+source = "cases/actor-owned-budget-cleanup-reserve-recovered.hew"
+suites = ["acceptance", "safety"]
+timeout_seconds = 30
+engines = ["threads", "vm"]
+
+[case.expected]
+stdout = "probe 1 100\nprobe 2 100\nrecovered true\nafter recovery 0\nchild 0\nafter child 0\nwithin limit 40\n"
+exit = 0

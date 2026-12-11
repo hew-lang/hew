@@ -178,6 +178,13 @@ impl Builder<'_, '_> {
         hew_parser::stack::ensure_sufficient_stack(|| Self::stable_argument_read_inner(expr))
     }
 
+    /// Whether a later argument leaves an earlier argument's place readable
+    /// until entry. An argument the call moves takes its owner away, so an
+    /// earlier read of a part of it is evaluated to a value first.
+    pub(super) fn stable_later_argument(expr: &HirExpr, moves: bool) -> bool {
+        !moves && Self::stable_argument_read(expr)
+    }
+
     fn stable_argument_read_inner(expr: &HirExpr) -> bool {
         match &expr.kind {
             HirExprKind::Literal(_) | HirExprKind::BindingRef { .. } => true,
@@ -857,6 +864,22 @@ impl Builder<'_, '_> {
                 concrete_ty.user_facing()
             )
             .into());
+        }
+        // A trait object's drop slot releases what it holds, so it cannot
+        // carry a linear value's obligation to an explicit consuming call.
+        if self
+            .service
+            .checked_facts
+            .rows()
+            .get(&hew_types::TypeInstanceKey(concrete_ty.clone()))
+            .is_some_and(|row| row.class == hew_types::ValueClass::Linear)
+        {
+            return Err(SirLoweringError::Ownership {
+                kind: SirOwnershipError::LinearErasure,
+                message: hew_types::linear_erasure_message(&concrete_ty, &dyn_ty),
+                span: Some(value.span.clone()),
+                detail: None,
+            });
         }
         // A bit-copy concrete value carries no obligation to transfer; the
         // box holds its bits and the table's drop slot has nothing to run.
@@ -1687,9 +1710,12 @@ impl Builder<'_, '_> {
         for (position, &index) in order.iter().enumerate() {
             let (arg, expected) = (&args[index], &params[index]);
             let loan_floor = loans.len();
-            let stable_tail = order[position + 1..]
-                .iter()
-                .all(|&later| Self::stable_argument_read(&args[later]));
+            let stable_tail = order[position + 1..].iter().all(|&later| {
+                Self::stable_later_argument(
+                    &args[later],
+                    params[later].passing == SemParamPassing::Consume,
+                )
+            });
             let operand = if let Some(value) = prelowered_receiver.filter(|_| index == 0) {
                 if self.value_ty(value).as_ref() != Some(&expected.ty) {
                     return Err("prelowered receiver differs from its parameter type".into());
@@ -2070,6 +2096,10 @@ impl Builder<'_, '_> {
                 self.lower_sleep_until(expr, args)?;
                 Ok(None)
             }
+            CallTarget::Builtin { endpoint } if endpoint == "abandon" => {
+                self.lower_abandon(args)?;
+                Ok(None)
+            }
             CallTarget::Extern {
                 declaration,
                 endpoint,
@@ -2117,6 +2147,41 @@ impl Builder<'_, '_> {
             )
             .into()),
         }
+    }
+
+    /// `abandon(value)` takes its argument and releases it the way an
+    /// implicit release would: a resource closes and a linear value runs its
+    /// abandonment action. A copy value has nothing to release.
+    fn lower_abandon(&mut self, args: &[HirExpr]) -> Result<(), SirLoweringError> {
+        let [input] = args else {
+            return Err("`abandon` takes exactly one value".into());
+        };
+        let live_before: std::collections::HashSet<_> = self.owned_live.keys().copied().collect();
+        let value =
+            lower_initial_value_transfer(self, input, "abandoned value", OwnedBindingUse::Move)?;
+        if self.owned_live.contains_key(&value) && !live_before.contains(&value) {
+            self.emit_abandon(value)?;
+        }
+        Ok(())
+    }
+
+    /// Settle the cursor a `for` loop read to its end (`HirExprKind::SettleCursor`).
+    pub(super) fn lower_settle_cursor(&mut self, cursor: &HirExpr) -> Result<(), SirLoweringError> {
+        let ty = self.ty(&cursor.ty);
+        self.service.require_type_facts(&ty)?;
+        let exhausted_holds_nothing = matches!(ty, ResolvedTy::Generator { .. })
+            || ty.is_builtin(hew_types::BuiltinType::Stream)
+            || ty.is_builtin(hew_types::BuiltinType::VecIter);
+        let linear = self
+            .service
+            .checked_facts
+            .rows()
+            .get(&hew_types::TypeInstanceKey(ty.clone()))
+            .is_some_and(|row| row.class == hew_types::ValueClass::Linear);
+        if exhausted_holds_nothing || !linear {
+            self.lower_abandon(std::slice::from_ref(cursor))?;
+        }
+        Ok(())
     }
 
     pub(super) fn lower_actor_attachment_runtime(
@@ -2394,12 +2459,7 @@ impl Builder<'_, '_> {
                     )
                     .into());
                 }
-                let verify = if crate::generator_parts(source).is_some() {
-                    crate::verify_generator_coercion
-                } else {
-                    crate::verify_callable_coercion
-                };
-                verify(source, target, self.service.checked_facts.rows())?;
+                crate::verify_value_coercion(source, target, self.service.checked_facts.rows())?;
             }
         }
         if matches!(
@@ -2481,8 +2541,10 @@ impl Builder<'_, '_> {
             let later = || {
                 sequence[position + 1..]
                     .iter()
-                    .filter_map(|&later| args.get(later))
-                    .all(|arg| Self::stable_argument_read(arg))
+                    .filter_map(|&later| Some((args.get(later)?, effects[later])))
+                    .all(|(arg, effect)| {
+                        Self::stable_later_argument(arg, effect == RuntimeArgumentEffect::Move)
+                    })
             };
             if let Some(&(_, value)) = prelowered.iter().find(|(at, _)| *at == index) {
                 let decision = match effect {
@@ -3212,9 +3274,12 @@ impl Builder<'_, '_> {
             let value = if *decision == crate::BoundaryDecision::Move {
                 self.lower_consuming_value(arg)?
             } else {
-                let stable_tail = order[position + 1..]
-                    .iter()
-                    .all(|&later| Self::stable_argument_read(&args[later]));
+                let stable_tail = order[position + 1..].iter().all(|&later| {
+                    Self::stable_later_argument(
+                        &args[later],
+                        decisions[later] == crate::BoundaryDecision::Move,
+                    )
+                });
                 self.lower_call_read(arg, &mut loans, stable_tail, read_only)?
                     .value
             };

@@ -1,0 +1,13 @@
+[[case]]
+id = "linear-action-passes-self-to-abandon"
+intent = "An abandonment action cannot hand its receiver to a function that abandons it."
+source = "cases/linear-action-passes-self-to-abandon.hew"
+suites = ["acceptance"]
+timeout_seconds = 30
+kind = "check"
+
+[[case.expected.diagnostics]]
+severity = "error"
+code = "E_ABANDON_MOVES_SELF"
+line = 17
+column = 5

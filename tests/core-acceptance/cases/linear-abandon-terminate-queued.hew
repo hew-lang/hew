@@ -1,0 +1,39 @@
+#[linear]
+type Txn {
+    id: i64;
+}
+
+impl Txn {
+    fn commit(consume self) {
+        println(f"commit {self.id}");
+    }
+
+    #[on(abandon)]
+    fn rollback(consume self) {
+        println(f"rollback {self.id}");
+    }
+}
+
+actor Ledger {
+    var held: Txn;
+
+    receive fn busy() {
+        sleep(5s);
+        println("busy finished");
+    }
+
+    receive fn take(consume txn: Txn) {
+        txn.commit();
+    }
+}
+
+fn main() {
+    let ledger = spawn Ledger { held: Txn { id: 1 } };
+    let _busy = fork ledger.busy();
+    sleep(100ms);
+    let _take = fork ledger.take(Txn { id: 2 });
+    sleep(100ms);
+    terminate(ledger);
+    stopped(ledger);
+    println("terminated");
+}

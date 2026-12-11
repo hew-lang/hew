@@ -14,7 +14,7 @@
       "id": 0
     }
   ],
-  "compiler_version": "hew-wasm-0.11.3",
+  "compiler_version": "hew-wasm-0.12.1",
   "entry": {
     "exit": "unit",
     "function": 0
@@ -603,8 +603,8 @@
             "result_member_shapes": [],
             "result_shape": null,
             "span": {
-              "end": 102,
-              "start": 102
+              "end": 94,
+              "start": 94
             },
             "structural": null,
             "unwind": null
@@ -795,8 +795,8 @@
               }
             ],
             "span": {
-              "end": 102,
-              "start": 102
+              "end": 94,
+              "start": 94
             },
             "unwind": {
               "args": [],
@@ -844,8 +844,8 @@
               }
             ],
             "span": {
-              "end": 102,
-              "start": 102
+              "end": 94,
+              "start": 94
             },
             "unwind": {
               "args": [],
@@ -871,8 +871,8 @@
             },
             "op": "goto",
             "span": {
-              "end": 102,
-              "start": 102
+              "end": 94,
+              "start": 94
             }
           }
         },
@@ -890,8 +890,8 @@
           "term": {
             "op": "return",
             "span": {
-              "end": 102,
-              "start": 102
+              "end": 94,
+              "start": 94
             },
             "value": null
           }
@@ -914,8 +914,8 @@
             },
             "op": "goto",
             "span": {
-              "end": 102,
-              "start": 102
+              "end": 94,
+              "start": 94
             }
           }
         }
@@ -1104,7 +1104,10 @@
             {
               "dst": null,
               "op": "destroy_value",
-              "span": null,
+              "span": {
+                "end": 75,
+                "start": 75
+              },
               "value": 0
             }
           ],
@@ -1308,7 +1311,7 @@
       "places": []
     }
   ],
-  "hew_version": "0.11.3",
+  "hew_version": "0.12.1",
   "managed_types": [
     {
       "id": 0,

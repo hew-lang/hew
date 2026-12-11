@@ -1,0 +1,11 @@
+[[case]]
+id = "linear-vec-into-iter"
+intent = "A `for` loop over a linear `Vec`'s `into_iter()` settles the cursor when it reports its end, so reading it through consumes the vector."
+source = "cases/linear-vec-into-iter.hew"
+suites = ["acceptance", "safety"]
+timeout_seconds = 60
+engines = ["threads", "vm"]
+
+[case.expected]
+stdout = "commit 1\ncommit 2\nend\n"
+exit = 0

@@ -1,0 +1,12 @@
+[[case]]
+id = "linear-receiver-ambiguous"
+intent = "A consuming method that releases a binding which may hold either its receiver or another linear value is refused, because one release cannot both spare the receiver and abandon the other value."
+source = "cases/linear-receiver-ambiguous.hew"
+suites = ["acceptance"]
+timeout_seconds = 30
+kind = "reject"
+
+[[case.expected.diagnostics]]
+code = "E_RECEIVER_AMBIGUOUS"
+line = 12
+column = 13

@@ -1,0 +1,18 @@
+#[linear]
+type Txn {
+    id: i64;
+}
+
+impl Txn {
+    #[on(abandon)]
+    fn rollback(consume self) {
+        let Txn { id } = self;
+        abandon(Txn { id: id + 1 });
+    }
+}
+
+fn main() {
+    println("start");
+    abandon(Txn { id: 1 });
+    println("end");
+}

@@ -23,10 +23,11 @@ mod walk;
 mod account;
 mod budget_limit;
 pub use account::{
-    Acquisition, BackingChange, BudgetExceeded, ManagedStorage, ResizeError, ResizePermit,
-    StorageReservation, ValueOwner,
+    Acquisition, BackingChange, BudgetExceeded, CleanupReserve, ManagedStorage, ResizeError,
+    ResizePermit, StorageReservation, ValueOwner,
 };
 use account::{Ledger, Retention};
+pub use budget_limit::CLEANUP_RESERVE_BYTES;
 
 /// Borrow the current invocation's retained account, including independently
 /// scheduled scoped tasks, before falling back to its actor incarnation.
@@ -369,6 +370,71 @@ mod tests {
         restarted.acquire(&graph).unwrap().commit();
         assert_eq!((owner.live_bytes(), restarted.live_bytes()), (0, 64));
         restarted.release(&graph);
+    }
+
+    #[test]
+    fn cleanup_window_admits_one_shared_reserve_above_the_limit() {
+        let owner = ValueOwner::new(Some(64));
+        owner.acquire(&[storage(1, 64)]).unwrap().commit();
+        assert!(owner.reserve_new(1).is_err());
+        let first = owner.claim_cleanup_reserve().unwrap();
+        // A second fault in the same window shares the cap; it is no refill.
+        let second = owner.claim_cleanup_reserve().unwrap();
+        owner
+            .reserve_new(CLEANUP_RESERVE_BYTES)
+            .unwrap()
+            .commit(&[storage(2, CLEANUP_RESERVE_BYTES)]);
+        assert!(owner.reserve_new(1).is_err());
+        drop(first);
+        assert!(owner.cleanup_reserve_open());
+        owner.release(&[storage(2, CLEANUP_RESERVE_BYTES)]);
+        owner
+            .reserve_new(CLEANUP_RESERVE_BYTES)
+            .unwrap()
+            .commit(&[storage(3, CLEANUP_RESERVE_BYTES)]);
+        // Settling the last fault restores the limit; an account above it
+        // admits nothing until it falls below it.
+        drop(second);
+        assert!(!owner.cleanup_reserve_open());
+        assert!(owner.reserve_new(1).is_err());
+        owner.release(&[storage(3, CLEANUP_RESERVE_BYTES)]);
+        assert!(owner.reserve_new(1).is_err());
+        owner.release(&[storage(1, 64)]);
+        owner.reserve_new(64).unwrap().commit(&[storage(4, 64)]);
+        owner.release(&[storage(4, 64)]);
+        assert_eq!(owner.live_bytes(), 0);
+    }
+
+    #[test]
+    fn terminal_cleanup_window_ends_for_good() {
+        let owner = ValueOwner::new(Some(8));
+        owner.begin_terminal_cleanup();
+        let pending = owner.reserve_new(8 + CLEANUP_RESERVE_BYTES).unwrap();
+        assert!(owner.reserve_new(1).is_err());
+        drop(pending);
+        let held = owner.claim_cleanup_reserve().unwrap();
+        owner.end_terminal_cleanup();
+        assert!(!owner.cleanup_reserve_open());
+        assert!(owner.reserve_new(9).is_err());
+        assert!(owner.claim_cleanup_reserve().is_none());
+        drop(held);
+        owner.reserve_new(8).unwrap();
+        // Unbounded accounts have no window to open.
+        assert!(ValueOwner::new(None).claim_cleanup_reserve().is_none());
+    }
+
+    #[test]
+    fn replacement_admitted_in_a_closed_window_commits_within_its_plan() {
+        let owner = ValueOwner::new(Some(64));
+        let old = storage(1, 32);
+        owner.acquire(&[old]).unwrap().commit();
+        let reserve = owner.claim_cleanup_reserve().unwrap();
+        let change = owner.prepare_backing_change(Some(old), 96, true).unwrap();
+        drop(reserve);
+        change.commit(2);
+        assert_eq!(owner.live_bytes(), 96);
+        assert!(owner.reserve_new(1).is_err());
+        owner.release(&[storage(2, 96)]);
     }
 
     #[test]

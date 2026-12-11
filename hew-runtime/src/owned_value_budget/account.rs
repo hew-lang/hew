@@ -29,6 +29,40 @@ pub(super) struct Ledger {
     pub(super) live: u64,
     pub(super) reserved: u64,
     pub(super) storage: HashMap<usize, Retention>,
+    pub(super) cleanup: CleanupWindow,
+}
+
+/// The fault cleanup window of one account. It is open while a fault that
+/// began in this account's frames is unsettled, or while a crashed
+/// incarnation's terminal cleanup runs; the end of terminal cleanup closes it
+/// for good.
+#[derive(Debug, Default)]
+pub(super) struct CleanupWindow {
+    faults: u64,
+    terminal: bool,
+    ended: bool,
+}
+
+impl CleanupWindow {
+    pub(super) fn is_open(&self) -> bool {
+        !self.ended && (self.faults != 0 || self.terminal)
+    }
+}
+
+/// One unsettled fault's claim on its account's cleanup window. A fault
+/// carries it from where it begins until recovery or disposal; it does not
+/// keep the account alive.
+#[derive(Debug)]
+pub struct CleanupReserve(std::sync::Weak<Account>);
+
+impl Drop for CleanupReserve {
+    fn drop(&mut self) {
+        if let Some(account) = self.0.upgrade() {
+            let owner = ValueOwner(account);
+            let mut ledger = owner.ledger();
+            ledger.cleanup.faults = ledger.cleanup.faults.saturating_sub(1);
+        }
+    }
 }
 
 #[derive(Debug)]
@@ -115,7 +149,8 @@ impl ValueOwner {
     }
 
     pub(super) fn check(&self, ledger: &Ledger, bytes: u64) -> Result<(), BudgetExceeded> {
-        if super::budget_limit::admits(ledger.live, ledger.reserved, bytes, self.0.limit) {
+        let limit = super::budget_limit::window_limit(self.0.limit, ledger.cleanup.is_open());
+        if super::budget_limit::admits(ledger.live, ledger.reserved, bytes, limit) {
             Ok(())
         } else {
             Err(BudgetExceeded {
@@ -124,6 +159,36 @@ impl ValueOwner {
                 requested: bytes,
             })
         }
+    }
+
+    /// Open this account's cleanup window for one fault leaving a frame.
+    /// Every claim shares one reserve; the window closes when the last claim
+    /// is settled. An unbounded or ended account has no window.
+    #[must_use]
+    pub fn claim_cleanup_reserve(&self) -> Option<CleanupReserve> {
+        self.0.limit?;
+        let mut ledger = self.ledger();
+        if ledger.cleanup.ended {
+            return None;
+        }
+        ledger.cleanup.faults += 1;
+        Some(CleanupReserve(Arc::downgrade(&self.0)))
+    }
+
+    /// A crashed incarnation's terminal cleanup runs inside the window.
+    pub fn begin_terminal_cleanup(&self) {
+        self.ledger().cleanup.terminal = true;
+    }
+
+    /// The end of terminal cleanup closes the window for good. An account
+    /// left above its limit admits nothing until it falls below it again.
+    pub fn end_terminal_cleanup(&self) {
+        self.ledger().cleanup.ended = true;
+    }
+
+    #[must_use]
+    pub fn cleanup_reserve_open(&self) -> bool {
+        self.ledger().cleanup.is_open()
     }
 
     /// Acquire an entire typed ownership graph atomically. Repeated backing
@@ -416,6 +481,7 @@ impl BackingChange {
     /// Panics if its actual identity contradicts the reserved storage plan.
     pub fn commit(mut self, identity: usize) {
         let mut ledger = self.owner.ledger();
+        let mut retired = 0_u64;
         for old in &self.old {
             let entry = ledger
                 .storage
@@ -425,6 +491,7 @@ impl BackingChange {
             if entry.references == 0 {
                 ledger.storage.remove(&old.identity);
                 ledger.live -= old.bytes;
+                retired += old.bytes;
             }
         }
         ledger.reserved -= self.reserved;
@@ -433,9 +500,12 @@ impl BackingChange {
             bytes: self.bytes,
         }]);
         let added = additional_bytes(&ledger, &new).expect("invalid managed replacement");
-        self.owner
-            .check(&ledger, added)
-            .expect("reserved managed replacement exceeded its plan");
+        // A reservation admitted inside a cleanup window that has closed since
+        // commits within its plan even though the plain limit now refuses it.
+        assert!(
+            added <= self.reserved + retired || self.owner.check(&ledger, added).is_ok(),
+            "reserved managed replacement exceeded its plan"
+        );
         ledger.live += added;
         insert_storage(&mut ledger, new);
         self.committed = true;

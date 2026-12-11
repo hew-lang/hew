@@ -238,6 +238,16 @@ impl crate::value_class::ClassDeclarations for CheckerClassDeclarations<'_> {
         self.checker.defs.builtin_declaration(builtin)
     }
 
+    fn generator_frame(
+        &self,
+        body: &crate::ty::EffectBody,
+    ) -> Option<std::borrow::Cow<'_, [ResolvedTy]>> {
+        self.checker
+            .generator_frame_types
+            .get(body)
+            .map(|frame| std::borrow::Cow::Owned(self.checker.resolved_generator_frame(frame)))
+    }
+
     fn declared_type(
         &self,
         id: crate::NominalId,
@@ -824,6 +834,12 @@ impl Checker {
                     .collect(),
             )
             .with_serial_layouts(self.serial_layouts.clone())
+            .with_generator_frames(
+                self.generator_frame_types
+                    .iter()
+                    .map(|(body, frame)| (body.clone(), self.resolved_generator_frame(frame)))
+                    .collect(),
+            )
             .with_impl_method_binders(self.impl_method_binders.clone())
             .with_trait_selection(self.trait_selection.clone())
             .with_display_method(
@@ -831,6 +847,18 @@ impl Checker {
                     .and_then(|display| self.trait_method_ids_of(display, "fmt"))
                     .map(|(_, method)| method),
             )
+    }
+
+    /// A generator frame's value types at the checker boundary. A type that
+    /// cannot cross it holds no declared value the class could depend on.
+    fn resolved_generator_frame(&self, frame: &[Ty]) -> Vec<ResolvedTy> {
+        frame
+            .iter()
+            .filter_map(|ty| {
+                let ty = self.normalize_for_use(ty).materialize_literal_defaults();
+                ResolvedTy::from_ty(&ty).ok()
+            })
+            .collect()
     }
 
     /// The §1.1 declaration lookup backed by this checker's tables.
@@ -1681,7 +1709,7 @@ impl Checker {
             }
             unsupported => {
                 self.errors.push(TypeError::new(
-                    TypeErrorKind::InvalidOperation,
+                    TypeErrorKind::MainSignature,
                     span.clone(),
                     format!(
                         "process entry must return `()`, an integer, or `Result<(), E>`; found `{}`",
@@ -1800,7 +1828,7 @@ impl Checker {
             .is_some_and(|signature| !signature.params.is_empty())
         {
             let mut error = TypeError::new(
-                TypeErrorKind::InvalidOperation,
+                TypeErrorKind::MainSignature,
                 span.clone(),
                 format!(
                     "process entry `{}` must not take parameters",
@@ -3140,6 +3168,7 @@ impl Checker {
                 .method_call_preserves_receiver_identity
                 .clone(),
             resource_close: self.resource_close.clone(),
+            linear_abandon: self.linear_abandon.clone(),
             source_extern_declarations: self.source_extern_declarations.clone(),
             pending_offloads: self.pending_offloads.clone(),
             current_module_direct_imports: self.current_module_direct_imports.clone(),
@@ -3207,7 +3236,7 @@ impl Checker {
             callable_receiver_outputs: self.callable_receiver_outputs.clone(),
             trait_method_ids: self.trait_method_ids.clone(),
             impl_method_declaration_ids: self.impl_method_declaration_ids.clone(),
-            consuming_inherent_methods: self.consuming_inherent_methods.clone(),
+            consuming_methods: self.consuming_methods.clone(),
             root_value_bindings: self.root_value_bindings.clone(),
             handle_bearing_structs: self.handle_bearing_structs.clone(),
             c_abi: self.c_abi.clone(),
@@ -3282,6 +3311,8 @@ impl Checker {
             dyn_trait_method_calls: self.dyn_trait_method_calls.clone(),
             closure_capture_facts: self.closure_capture_facts.clone(),
             generator_capture_facts: self.generator_capture_facts.clone(),
+            generator_frame_types: self.generator_frame_types.clone(),
+            generator_frame: self.generator_frame.clone(),
             select_sources: self.select_sources.clone(),
             race_operands: self.race_operands.clone(),
             task_lifetimes: self.task_lifetimes.clone(),
@@ -4328,6 +4359,7 @@ impl Checker {
                 &mut self.method_call_discharges_receiver,
             ),
             resource_close: std::mem::take(&mut self.resource_close),
+            linear_abandon: std::mem::take(&mut self.linear_abandon),
             method_call_preserves_receiver_identity: std::mem::take(
                 &mut self.method_call_preserves_receiver_identity,
             ),
@@ -4384,7 +4416,7 @@ impl Checker {
             trait_method_ids: std::mem::take(&mut self.trait_method_ids),
             trait_defaults,
             impl_method_declaration_ids: std::mem::take(&mut self.impl_method_declaration_ids),
-            consuming_inherent_methods: std::mem::take(&mut self.consuming_inherent_methods),
+            consuming_methods: std::mem::take(&mut self.consuming_methods),
             root_value_bindings: std::mem::take(&mut self.root_value_bindings),
             handle_bearing_structs: std::mem::take(&mut self.handle_bearing_structs),
             cycle_capable_actors: HashSet::new(),

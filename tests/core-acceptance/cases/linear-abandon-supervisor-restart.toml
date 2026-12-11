@@ -1,0 +1,11 @@
+[[case]]
+id = "linear-abandon-supervisor-restart"
+intent = "A supervised child that crashes abandons its linear state field before the restart, and the restarted child's fresh field is abandoned when the supervisor stops."
+source = "cases/linear-abandon-supervisor-restart.hew"
+suites = ["acceptance", "safety"]
+timeout_seconds = 30
+engines = ["threads", "vm"]
+
+[case.expected]
+stdout = "rollback 1\nrestarted\nid 1\nrollback 1\nstopped\n"
+exit = 0

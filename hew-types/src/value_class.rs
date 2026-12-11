@@ -127,6 +127,12 @@ pub trait ClassDeclarations {
         parameter
     }
 
+    /// The types of the values a generator body evaluates or binds, over its
+    /// own generic parameters. A suspended frame holds only such values.
+    fn generator_frame(&self, _body: &crate::ty::EffectBody) -> Option<Cow<'_, [ResolvedTy]>> {
+        None
+    }
+
     /// Instantiate declaration members using the checked associated-type schema.
     ///
     /// # Errors
@@ -792,8 +798,44 @@ fn classify_uncached(
         | ResolvedTy::Unit
         | ResolvedTy::Never => bits,
         ResolvedTy::String | ResolvedTy::Bytes => cow_retain,
-        ResolvedTy::Generator { .. } | ResolvedTy::CancellationToken | ResolvedTy::Task(_) => {
-            affine_none
+        // A generator whose frame can hold a linear value releases it when it
+        // is dropped unfinished, so it is linear itself: run to its end or
+        // abandoned explicitly.
+        ResolvedTy::Generator { producers, .. } => {
+            let mut frame_linear = false;
+            for producer in producers {
+                let Some(frame) = decls.declarations.generator_frame(&producer.body) else {
+                    continue;
+                };
+                let (parameters, arguments): (Vec<_>, Vec<_>) =
+                    producer.arguments.iter().cloned().unzip();
+                for member in frame.iter() {
+                    let member = substitute(member, &parameters, &arguments);
+                    // A generic body's own template leaves a parameter
+                    // abstract; each instantiation is classified with it
+                    // substituted.
+                    match classify(&member, decls, walk) {
+                        Ok((ValueClass::Linear, ..)) => frame_linear = true,
+                        Ok(_) | Err(ClassError::TypeParam { .. }) => {}
+                        Err(error) => return Err(error),
+                    }
+                }
+            }
+            if frame_linear {
+                linear_none
+            } else {
+                affine_none
+            }
+        }
+        ResolvedTy::CancellationToken => affine_none,
+        // Dropping a task releases its result, so a task with a linear result
+        // is awaited or abandoned explicitly.
+        ResolvedTy::Task(result) => {
+            if classify(result, decls, walk)?.0 == ValueClass::Linear {
+                linear_none
+            } else {
+                affine_none
+            }
         }
         ResolvedTy::Slice(_) | ResolvedTy::Pointer { .. } | ResolvedTy::Borrow { .. } => view,
         ResolvedTy::TraitObject { .. } => share_none,
@@ -922,12 +964,26 @@ fn classify_uncached(
                 (ValueClass::CowValue, CloneKind::DeepCopy)
             }
             BuiltinType::Rc | BuiltinType::Weak => affine_retain,
+            // Closing a read half releases the elements it has not read, so a
+            // stream of linear elements is consumed explicitly: read to its
+            // end or abandoned.
+            BuiltinType::Stream => {
+                if classify_all(args, decls, walk)?
+                    .iter()
+                    .any(|(class, _)| *class == ValueClass::Linear)
+                {
+                    linear_none
+                } else {
+                    affine_none
+                }
+            }
             BuiltinType::Generator
             | BuiltinType::BoxedActor
             | BuiltinType::Sink
-            | BuiltinType::Stream
             | BuiltinType::MonitorRef
-            | BuiltinType::CancellationToken | BuiltinType::Task | BuiltinType::ActorCall => affine_none,
+            | BuiltinType::CancellationToken
+            | BuiltinType::Task
+            | BuiltinType::ActorCall => affine_none,
             // Never the type of a value: `Iterator` is the std trait name, and
             // `ActorState`/`MachineState` are compiler-internal payload carriers.
             BuiltinType::Iterator | BuiltinType::ActorState | BuiltinType::MachineState => {
@@ -1012,6 +1068,23 @@ fn classify_declaration(
     } else {
         Ok((class, clone))
     }
+}
+
+/// The one wording of `E_OWN_LINEAR_ERASURE`: a linear value written where a
+/// type that would release it on drop is expected.
+#[must_use]
+pub fn linear_erasure_message(source: &ResolvedTy, target: &ResolvedTy) -> String {
+    let what = if source.generator_parts().is_some() {
+        "a generator that can hold a linear value".to_string()
+    } else if matches!(source.callable_body(), ResolvedTy::Closure { .. }) {
+        "a closure that captures a linear value".to_string()
+    } else {
+        format!("`{}` is linear and", source.user_facing())
+    };
+    format!(
+        "{what} cannot become `{}`, whose drop would release it without a consuming call",
+        target.user_facing()
+    )
 }
 
 #[cfg(test)]

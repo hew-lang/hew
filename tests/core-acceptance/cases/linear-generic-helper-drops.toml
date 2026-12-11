@@ -1,0 +1,13 @@
+[[case]]
+id = "linear-generic-helper-drops"
+intent = "A std helper that would drop a linear payload is refused for that instantiation, reported at the program's call and naming the helper."
+source = "cases/linear-generic-helper-drops.hew"
+suites = ["acceptance"]
+timeout_seconds = 30
+kind = "check"
+
+[[case.expected.diagnostics]]
+severity = "error"
+code = "E_MUST_CONSUME"
+line = 19
+column = 13

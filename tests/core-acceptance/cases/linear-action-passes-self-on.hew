@@ -1,0 +1,28 @@
+#[linear]
+type Txn {
+    id: i64;
+}
+
+fn helper(consume t: Txn) {
+    println(f"helper {t.id}");
+    panic("helper failed");
+    t.commit();
+}
+
+impl Txn {
+    fn commit(consume self) {
+        println(f"commit {self.id}");
+    }
+
+    #[on(abandon)]
+    fn rollback(consume self) {
+        println(f"rollback {self.id}");
+        helper(self);
+    }
+}
+
+fn main() {
+    let t = Txn { id: 1 };
+    if true { panic("primary"); }
+    t.commit();
+}

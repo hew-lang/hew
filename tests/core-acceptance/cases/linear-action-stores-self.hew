@@ -1,0 +1,24 @@
+#[linear]
+type Txn {
+    id: i64;
+}
+
+impl Txn {
+    fn commit(consume self) {
+        println(f"commit {self.id}");
+    }
+
+    #[on(abandon)]
+    fn rollback(consume self) {
+        println(f"rollback {self.id}");
+        let w = Option.Some(self);
+        panic("rollback failed");
+        abandon(w);
+    }
+}
+
+fn main() {
+    let t = Txn { id: 1 };
+    if true { panic("primary"); }
+    t.commit();
+}

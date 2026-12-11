@@ -1,0 +1,77 @@
+#[linear]
+type Txn {
+    id: i64;
+}
+
+impl Txn {
+    fn commit(consume self) {
+        println(f"commit {self.id}");
+    }
+
+    #[on(abandon)]
+    fn rollback(consume self) {
+        println(f"rollback {self.id}");
+    }
+}
+
+gen fn hold(consume t: Txn) -> i64 {
+    yield 1;
+    yield 2;
+    t.commit();
+}
+
+gen fn local_between() -> i64 {
+    for i in 0..3 {
+        let t = Txn { id: 10 + i };
+        t.commit();
+        yield i;
+    }
+}
+
+gen fn pass<T>(consume item: T) -> T {
+    yield item;
+}
+
+gen fn make() -> Txn {
+    yield Txn { id: 6 };
+    yield Txn { id: 7 };
+}
+
+fn main() {
+    for x in hold(Txn { id: 1 }) {
+        println(f"read {x}");
+    }
+    let g = hold(Txn { id: 2 });
+    abandon(g);
+    let h = hold(Txn { id: 3 });
+    if let .Some(x) = h.next() {
+        println(f"next {x}");
+    }
+    abandon(h);
+    for x in local_between() {
+        println(f"local {x}");
+        if x == 1 {
+            break;
+        }
+    }
+    let captured = Txn { id: 4 };
+    let block = gen {
+        yield 1;
+        captured.commit();
+    };
+    for x in block {
+        println(f"block {x}");
+    }
+    for x in pass(7) {
+        println(f"plain {x}");
+        break;
+    }
+    for t in pass(Txn { id: 5 }) {
+        t.commit();
+    }
+    for t in make() {
+        t.commit();
+        break;
+    }
+    println("end");
+}

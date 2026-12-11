@@ -627,29 +627,66 @@ fn main() {}
     );
 }
 
-#[test]
-fn linear_without_consuming_inherent_method_is_rejected_by_checker() {
-    let output = typecheck_inline(
-        r"#[linear]
-type Ticket {
-    id: i64;
+fn abandon_errors(source: &str) -> Vec<TypeErrorKind> {
+    typecheck_inline(source)
+        .errors
+        .into_iter()
+        .map(|error| error.kind)
+        .filter(|kind| {
+            matches!(
+                kind,
+                TypeErrorKind::LinearMissingAbandon
+                    | TypeErrorKind::LinearDuplicateAbandon
+                    | TypeErrorKind::AbandonSignature
+                    | TypeErrorKind::AbandonNotLinear
+            )
+        })
+        .collect()
 }
 
-impl Ticket {
-    fn inspect(self) -> i64 {
-        self.id
+#[test]
+fn linear_type_requires_one_abandonment_action() {
+    assert_eq!(
+        abandon_errors(
+            "#[linear]\ntype Ticket { id: i64; }\nimpl Ticket {\n    fn redeem(consume self) {}\n}\nfn main() {}\n"
+        ),
+        vec![TypeErrorKind::LinearMissingAbandon]
+    );
+    assert_eq!(
+        abandon_errors(
+            "#[linear]\ntype Ticket { id: i64; }\nimpl Ticket {\n    #[on(abandon)]\n    fn a(consume self) {}\n    #[on(abandon)]\n    fn b(consume self) {}\n}\nfn main() {}\n"
+        ),
+        vec![TypeErrorKind::LinearDuplicateAbandon]
+    );
+    assert!(abandon_errors(
+        "#[linear]\ntype Ticket { id: i64; }\nimpl Ticket {\n    #[on(abandon)]\n    fn void(consume self) {}\n}\nfn main() {}\n"
+    )
+    .is_empty());
+}
+
+#[test]
+fn abandonment_action_has_one_shape() {
+    for method in [
+        "fn void(consume self, reason: i64) {}",
+        "fn void(self) {}",
+        "fn void(consume self) -> i64 { 0 }",
+    ] {
+        assert_eq!(
+            abandon_errors(&format!(
+                "#[linear]\ntype Ticket {{ id: i64; }}\nimpl Ticket {{\n    #[on(abandon)]\n    {method}\n}}\nfn main() {{}}\n"
+            )),
+            vec![TypeErrorKind::AbandonSignature],
+            "{method}"
+        );
     }
 }
 
-fn main() {}
-",
-    );
-    assert!(
-        output
-            .errors
-            .iter()
-            .any(|e| e.kind == TypeErrorKind::LinearNoConsumingMethods),
-        "expected LinearNoConsumingMethods from checker; got: {:?}",
-        output.errors,
+#[test]
+fn abandonment_action_belongs_to_a_linear_type() {
+    assert_eq!(
+        abandon_errors(
+            "type Plain { id: i64; }\nimpl Plain {\n    #[on(abandon)]\n    fn void(consume self) {}\n}\nfn main() {}\n"
+        ),
+        vec![TypeErrorKind::AbandonNotLinear]
     );
 }

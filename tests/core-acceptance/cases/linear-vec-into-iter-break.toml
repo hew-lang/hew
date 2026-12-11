@@ -1,0 +1,13 @@
+[[case]]
+id = "linear-vec-into-iter-break"
+intent = "Leaving a `for` loop over a linear `Vec`'s cursor early leaves unread elements, so the exit is refused."
+source = "cases/linear-vec-into-iter-break.hew"
+suites = ["acceptance"]
+timeout_seconds = 30
+kind = "check"
+
+[[case.expected.diagnostics]]
+severity = "error"
+code = "E_MUST_CONSUME"
+line = 21
+column = 14

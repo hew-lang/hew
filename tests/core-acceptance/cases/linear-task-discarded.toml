@@ -1,0 +1,13 @@
+[[case]]
+id = "linear-task-discarded"
+intent = "A forked task with a linear result cannot be discarded as a statement."
+source = "cases/linear-task-discarded.hew"
+suites = ["acceptance"]
+timeout_seconds = 30
+kind = "check"
+
+[[case.expected.diagnostics]]
+severity = "error"
+code = "E_MUST_CONSUME"
+line = 17
+column = 1

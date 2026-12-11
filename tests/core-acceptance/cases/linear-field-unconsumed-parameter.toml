@@ -1,0 +1,13 @@
+[[case]]
+id = "linear-field-unconsumed-parameter"
+intent = "A plain record holding a linear field is linear: a consumed parameter of it must be consumed before a normal exit."
+source = "cases/linear-field-unconsumed-parameter.hew"
+suites = ["acceptance"]
+timeout_seconds = 30
+kind = "check"
+
+[[case.expected.diagnostics]]
+severity = "error"
+code = "E_MUST_CONSUME"
+line = 20
+column = 16

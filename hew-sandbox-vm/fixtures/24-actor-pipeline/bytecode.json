@@ -82,7 +82,7 @@
   ],
   "bytes": [],
   "closures": [],
-  "compiler_version": "hew-wasm-0.11.3",
+  "compiler_version": "hew-wasm-0.12.1",
   "entry": {
     "exit": "unit",
     "function": 0
@@ -697,7 +697,10 @@
             {
               "dst": null,
               "op": "destroy_value",
-              "span": null,
+              "span": {
+                "end": 236,
+                "start": 236
+              },
               "value": 9
             }
           ],
@@ -1605,7 +1608,10 @@
             {
               "dst": null,
               "op": "destroy_value",
-              "span": null,
+              "span": {
+                "end": 135,
+                "start": 135
+              },
               "value": 8
             }
           ],
@@ -1890,7 +1896,7 @@
       "places": []
     }
   ],
-  "hew_version": "0.11.3",
+  "hew_version": "0.12.1",
   "managed_types": [
     {
       "id": 0,
@@ -1985,6 +1991,7 @@
     },
     {
       "cases": [
+        [],
         [],
         [],
         [],
@@ -2107,6 +2114,7 @@
         [],
         [],
         [],
+        [],
         []
       ],
       "id": 18,
@@ -2183,7 +2191,7 @@
         }
       ],
       "id": 0,
-      "name": "Result<(), ActorError<Never, Never>>",
+      "name": "Result<(), ActorError>",
       "runtime_tags": {
         "ResultErr": 1,
         "ResultOk": 0
@@ -2251,7 +2259,7 @@
         }
       ],
       "id": 1,
-      "name": "ActorError<Never, Never>",
+      "name": "ActorError",
       "runtime_tags": {
         "ActorErrorConnectionDropped": 9,
         "ActorErrorDead": 4,
@@ -2397,6 +2405,10 @@
         {
           "fields": [],
           "name": "Failed"
+        },
+        {
+          "fields": [],
+          "name": "ActorWaitCycle"
         }
       ],
       "id": 5,
@@ -2428,6 +2440,10 @@
         {
           "fields": [],
           "name": "StackOverflow"
+        },
+        {
+          "fields": [],
+          "name": "WaitCycle"
         }
       ],
       "id": 6,
@@ -2438,7 +2454,8 @@
         "CrashKindHeapExceeded": 1,
         "CrashKindPartitionDetected": 2,
         "CrashKindStackOverflow": 5,
-        "CrashKindTimerOverdue": 4
+        "CrashKindTimerOverdue": 4,
+        "CrashKindWaitCycle": 6
       }
     },
     {

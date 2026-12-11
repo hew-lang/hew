@@ -8,6 +8,9 @@ pub enum SirOwnershipError {
     DeferredSuspend,
     GuardConsume,
     InvalidGeneratorSend,
+    LinearElementRelease,
+    LinearErasure,
+    LinearSeatOverwrite,
     MutateBorrowed,
     PartialConsume,
     ReceiverHole,
@@ -24,6 +27,9 @@ impl SirOwnershipError {
         Self::DeferredSuspend,
         Self::GuardConsume,
         Self::InvalidGeneratorSend,
+        Self::LinearElementRelease,
+        Self::LinearErasure,
+        Self::LinearSeatOverwrite,
         Self::MutateBorrowed,
         Self::PartialConsume,
         Self::ReceiverHole,
@@ -40,6 +46,9 @@ impl SirOwnershipError {
             Self::DeferredSuspend => "E_DEFER_SUSPENDS",
             Self::GuardConsume => "E_OWN_GUARD_CONSUME",
             Self::InvalidGeneratorSend => "E_NOT_SEND",
+            Self::LinearElementRelease => "E_OWN_ELEMENT_RELEASE",
+            Self::LinearErasure => "E_OWN_LINEAR_ERASURE",
+            Self::LinearSeatOverwrite => "E_MUST_CONSUME",
             Self::MutateBorrowed => "E_OWN_MUTATE_BORROWED",
             Self::PartialConsume => "E_OWN_PARTIAL_CONSUME",
             Self::ReceiverHole => "E_OWN_RECEIVER_HOLE",
@@ -67,6 +76,15 @@ impl SirOwnershipError {
             }
             Self::InvalidGeneratorSend => {
                 "Generator transfer retains a non-`Send` value across a suspension boundary."
+            }
+            Self::LinearElementRelease => {
+                "Assigning or clearing collection elements of a linear type, which would release them implicitly."
+            }
+            Self::LinearErasure => {
+                "Erasing a linear value into a trait object or a plain generator or function type."
+            }
+            Self::LinearSeatOverwrite => {
+                "Assigning a linear actor state field that may still hold its value."
             }
             Self::MutateBorrowed => {
                 "Mutating a borrowed parameter or place whose owner did not grant mutable access."
@@ -186,6 +204,20 @@ impl SirLoweringError {
             Self::Internal(message) | Self::Limit(message) | Self::Ownership { message, .. } => {
                 message
             }
+        }
+    }
+}
+
+impl From<crate::CoercionRefusal> for SirLoweringError {
+    fn from(refusal: crate::CoercionRefusal) -> Self {
+        match refusal {
+            crate::CoercionRefusal::LinearErasure(message) => Self::Ownership {
+                kind: SirOwnershipError::LinearErasure,
+                message,
+                span: None,
+                detail: None,
+            },
+            crate::CoercionRefusal::Contract(message) => Self::Internal(message),
         }
     }
 }

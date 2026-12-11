@@ -1,0 +1,11 @@
+[[case]]
+id = "linear-abandon-scope-deadline"
+intent = "A scope deadline cancels a forked task holding a live linear local, which runs its abandonment action before the handler sees the failure."
+source = "cases/linear-abandon-scope-deadline.hew"
+suites = ["acceptance", "safety"]
+timeout_seconds = 30
+engines = ["threads", "vm"]
+
+[case.expected]
+stdout = "rollback 1\ndeadline\nvalue -1\n"
+exit = 0

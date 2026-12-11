@@ -580,6 +580,11 @@ interface Activation {
   rcOwner: RcOwner | null;
   context: FrameContext;
   fn: FunctionV1;
+  /// The receiver an authored close, or a linear type's consuming method,
+  /// finishes. Released by this frame, it releases its members instead of
+  /// being closed or abandoned again. Passed on or stored in another value,
+  /// it is an ordinary value with its own release.
+  finishedReceiver?: object;
   block: BlockV1;
   opIndex: number;
   instruction?: OpV1 | TermV1;
@@ -772,7 +777,6 @@ class ExecutorV1 {
   /// Faults waiting on the fault that answers their subtree: joined -> into.
   private readonly joinedFaults = new Map<number, number>();
   private nextFaultDebt = 0;
-  private readonly closingResources = new WeakSet<object>();
   private readonly consumedResources = new WeakSet<object>();
   private running = false;
   private readonly root: FrameContext;
@@ -1105,13 +1109,12 @@ class ExecutorV1 {
     unwind: Edge | null,
     context?: FrameContext,
   ): Activation {
-    const mandatoryClose = (this.pkg.resources ?? []).some(
-      (resource) => "close" in resource && resource.close === fn.id,
-    );
+    const mandatoryClose = this.closes(fn);
     const parentContext = caller?.context ?? context!;
     if (!parentContext.turn) this.beginTurnContext(parentContext);
     parentContext.pollBudget ??= { remaining: 0 };
-    if (mandatoryClose && args[0]) this.closingResources.add(args[0]);
+    const finishedReceiver =
+      (fn.finishes_receiver || mandatoryClose) && args[0] ? args[0] : undefined;
     const executionContext = mandatoryClose
       ? {
           ...parentContext,
@@ -1173,6 +1176,7 @@ class ExecutorV1 {
           null),
       context: executionContext,
       fn,
+      finishedReceiver,
       block: this.blockAt(fn, fn.entry),
       opIndex: 0,
       env,
@@ -1788,6 +1792,22 @@ class ExecutorV1 {
     }
   }
 
+  /// Whether `fn` is a type's authored close or abandonment action, which
+  /// cleanup runs and nothing cancels.
+  private closes(fn: FunctionV1): boolean {
+    return (this.pkg.resources ?? []).some(
+      (resource) => "close" in resource && resource.close === fn.id,
+    );
+  }
+
+  /// A consuming method that passes its receiver on or stores it in another
+  /// value, a tuple included, no longer protects it: a later release
+  /// abandons it.
+  private passOn(act: Activation, value: VmValue): void {
+    if (act.finishedReceiver && holds(value, act.finishedReceiver))
+      act.finishedReceiver = undefined;
+  }
+
   /// Bind a call or suspension operand according to the decision the boundary
   /// owns: a copy or snapshot deep-clones, a move transfers and invalidates,
   /// and a borrow passes the live value.
@@ -1817,6 +1837,7 @@ class ExecutorV1 {
         if (type != null)
           act.managedInputs.push(this.retainRoots([{ value, type }], budget));
         this.invalidate(act, operand.value);
+        this.passOn(act, value);
         return value;
       default:
         return value;
@@ -1836,6 +1857,7 @@ class ExecutorV1 {
         case "destructure":
         case "variant.destructure":
         case "destroy_value":
+        case "abandon":
         case "end_lifetime":
         case "task_scope.close":
           act.context.actor?.budget?.changed();
@@ -1886,8 +1908,12 @@ class ExecutorV1 {
         this.define(act, op.dst, this.read(act, op.source));
         this.invalidate(act, op.source);
         return;
-      case "destroy_value": {
+      case "destroy_value":
+      case "abandon": {
         const value = this.read(act, op.value);
+        // An explicit abandonment runs the action even on the receiver this
+        // frame finishes.
+        if (op.op === "abandon") this.passOn(act, value);
         const type = act.managedTypes.get(op.value);
         const cleanup =
           type == null ? undefined : this.retainCleanup(act, [{ value, type }]);
@@ -1910,13 +1936,19 @@ class ExecutorV1 {
           type: act.fn.places[op.place]?.managed_type ?? undefined,
         });
         return;
-      case "store.init":
-        writeRef(this.placeRef(act, op.place), this.stored(act, op.value));
+      case "store.init": {
+        const ref = this.placeRef(act, op.place);
+        const value = this.stored(act, op.value);
+        writeRef(ref, value);
         this.invalidate(act, op.value);
+        // A field of another value stores the receiver; a local cell holds it.
+        if (ref.kind !== "cell") this.passOn(act, value);
         return;
+      }
       case "store.assign": {
         const ref = this.placeRef(act, op.place);
         const replacement = this.stored(act, op.value);
+        if (ref.kind !== "cell") this.passOn(act, replacement);
         const previous = liveRef(ref) ? readRef(ref) : UNIT;
         const type = act.fn.places[op.place]?.managed_type;
         const cleanup =
@@ -1968,6 +2000,7 @@ class ExecutorV1 {
           fields: op.elements.map((id) => this.stored(act, id)),
         });
         op.elements.forEach((id) => this.invalidate(act, id));
+        this.passOn(act, this.read(act, op.dst));
         return;
       case "tuple.get":
         this.define(
@@ -1984,6 +2017,7 @@ class ExecutorV1 {
           fields: op.fields.map((id) => this.stored(act, id)),
         });
         op.fields.forEach((id) => this.invalidate(act, id));
+        this.passOn(act, this.read(act, op.dst));
         return;
       case "aggregate.project_copy":
         this.define(
@@ -2010,6 +2044,7 @@ class ExecutorV1 {
           items: op.elements.map((id) => this.stored(act, id)),
         });
         op.elements.forEach((id) => this.invalidate(act, id));
+        this.passOn(act, this.read(act, op.dst));
         return;
       case "array.repeat": {
         const seed = this.stored(act, op.value);
@@ -2022,6 +2057,7 @@ class ExecutorV1 {
           ),
         });
         this.invalidate(act, op.value);
+        this.passOn(act, this.read(act, op.dst));
         return;
       }
 
@@ -2034,6 +2070,7 @@ class ExecutorV1 {
           payload: op.fields.map((id) => this.stored(act, id)),
         });
         op.fields.forEach((id) => this.invalidate(act, id));
+        this.passOn(act, this.read(act, op.dst));
         return;
       case "variant.is":
         this.define(act, op.dst, {
@@ -2121,6 +2158,7 @@ class ExecutorV1 {
           },
         });
         op.fields.forEach((id) => this.invalidate(act, id));
+        this.passOn(act, this.read(act, op.dst));
         return;
       }
       case "callable.coerce": {
@@ -2152,6 +2190,7 @@ class ExecutorV1 {
           value: this.stored(act, op.value),
         });
         this.invalidate(act, op.value);
+        this.passOn(act, this.read(act, op.dst));
         return;
 
       // The registration reserves the free places the body reaches; the drain
@@ -3229,6 +3268,12 @@ class ExecutorV1 {
             : this.pkg.variants[term.result_shape];
         if (!shape) throw new Error("recover_fault has no exact variant shape");
         const deadline = fault.kind === "panic" && fault.deadline;
+        // Recovery settles the fault: its cleanup window closes before the
+        // recovery value is charged, so the recovery body runs under the limit.
+        act.context.actor?.budget?.settleCleanup([
+          fault.primary ?? fault,
+          ...(fault.secondary ?? []),
+        ]);
         const value: VmValue = {
           kind: "enum",
           typeId: shape.name,
@@ -3432,6 +3477,12 @@ class ExecutorV1 {
   }
 
   private takeEdge(act: Activation, edge: Edge): void {
+    // A cancellation reaches its frame on a cancel edge with no capture first,
+    // and its cleanup runs inside the window it opens.
+    if (act.fault)
+      act.context.actor?.budget?.claimCleanupReserve(
+        act.fault.primary ?? act.fault,
+      );
     // Read every argument before rebinding, so a block that branches to itself
     // with permuted parameters binds the incoming values, not the rebound ones.
     const args = edge.args.map((id) => this.refOf(act, id));
@@ -3579,11 +3630,9 @@ class ExecutorV1 {
         this.keepInputs(act, term, args);
         this.raiseFault(
           act,
-          {
-            kind: "trap",
-            trap: error instanceof HeapExceeded ? "heap_exceeded" : error.trap,
-            message: error.message,
-          },
+          error instanceof HeapExceeded
+            ? { kind: "trap", trap: "heap_exceeded" }
+            : { kind: "trap", trap: error.trap, message: error.message },
           term.unwind,
         );
         return;
@@ -3662,11 +3711,12 @@ class ExecutorV1 {
         act.context.actor?.budget?.changed();
       } catch (error) {
         if (error instanceof ShimFault || error instanceof HeapExceeded) {
-          fail({
-            kind: "trap",
-            trap: error instanceof HeapExceeded ? "heap_exceeded" : error.trap,
-            message: error.message,
-          });
+          // A heap refusal carries no message, as on native.
+          fail(
+            error instanceof HeapExceeded
+              ? { kind: "trap", trap: "heap_exceeded" }
+              : { kind: "trap", trap: error.trap, message: error.message },
+          );
           return;
         }
         throw error;
@@ -3991,14 +4041,15 @@ class ExecutorV1 {
             });
         } catch (error) {
           if (!(error instanceof HeapExceeded)) throw error;
+          // The refusal carries the returning handler's frames.
+          const refused: Fault = { kind: "trap", trap: "heap_exceeded" };
+          this.captureFault(act, refused);
           this.closeValueAsync(
             value,
             error.message,
             (fault) => {
               for (const lease of act.managedInputs.splice(0)) lease.release();
-              act.context.failed(
-                combineFaults({ kind: "trap", trap: "heap_exceeded" }, fault)!,
-              );
+              act.context.failed(combineFaults(refused, fault)!);
             },
             act.context.actor,
             act.rcOwner,
@@ -4063,6 +4114,7 @@ class ExecutorV1 {
         return cloneValue(wrapped);
       case "move":
         this.invalidate(act, operand.value);
+        this.passOn(act, wrapped);
         return wrapped;
       default:
         return wrapped;
@@ -4075,6 +4127,7 @@ class ExecutorV1 {
     this.captureFault(act, fault);
     if (!unwind) {
       this.running = false;
+      this.settleCancellation(act, fault);
       act.context.failed(fault);
       return;
     }
@@ -4099,6 +4152,7 @@ class ExecutorV1 {
     const caller = act.caller;
     if (!caller) {
       this.running = false;
+      this.settleCancellation(act, fault);
       act.context.failed(fault, handback);
       for (const lease of act.managedInputs.splice(0)) lease.release();
       return;
@@ -4672,20 +4726,27 @@ class ExecutorV1 {
           this.takeEdge(act, term.cancel);
           return;
         }
-        if (act.context.pollSuppression) {
-          this.takeEdge(act, term.resumes[0]!);
-          return;
-        }
-        if (act.context.pendingCancellation && term.cancel) {
-          act.fault = act.context.pendingCancellation;
-          this.takeEdge(act, term.cancel);
-          return;
-        }
+        // An authored close is never cancelled: its entry edge serves only
+        // the stack check above.
+        const cancel = this.closes(act.fn) ? null : term.cancel;
         const budget = term.detail?.budget;
         if (!Number.isInteger(budget) || budget <= 0)
           throw new Error(
             "safepoint requires a positive compiler-authored budget",
           );
+        // An entry native code compiles to its stack check alone neither
+        // polls nor observes cancellation, but the work it starts still
+        // takes time: it moves the clock as a polling safepoint does, and a
+        // deadline that passes is observed at the next poll or suspension.
+        if (term.detail.stack_check_only) {
+          this.scheduler.countWork(budget);
+          this.takeEdge(act, term.resumes[0]!);
+          return;
+        }
+        if (act.context.pollSuppression) {
+          this.takeEdge(act, term.resumes[0]!);
+          return;
+        }
         const countdown = act.context.pollBudget!;
         countdown.remaining = (countdown.remaining || budget) - 1;
         if (countdown.remaining > 0) {
@@ -4696,9 +4757,9 @@ class ExecutorV1 {
         this.scheduler.advanceSlice();
         const fault =
           act.context.pendingCancellation ?? this.scopeDeadline(act);
-        if (fault && term.cancel) {
+        if (fault && cancel) {
           act.fault = fault;
-          this.takeEdge(act, term.cancel);
+          this.takeEdge(act, cancel);
         } else if (this.scheduler.hasRunnableWork()) {
           this.park(act, term)(UNIT);
         } else {
@@ -5582,7 +5643,7 @@ class ExecutorV1 {
             );
             if (resource?.kind === "record") {
               if (this.consumedResources.has(value)) break;
-              if (!this.closingResources.has(value)) {
+              if (value !== retainedBy?.finishedReceiver) {
                 this.invokeFrame(
                   actor,
                   resource.close,
@@ -5921,6 +5982,20 @@ class ExecutorV1 {
     return value;
   }
 
+  /// A cancellation's cleanup window closes once its cleanup has unwound the
+  /// whole chain, with any failure that cleanup raised under it. A failure's
+  /// stays open until recovery or terminal cleanup settles it.
+  private settleCancellation(act: Activation, fault: Fault): void {
+    const origin = fault.primary ?? fault;
+    if (!(origin.kind === "panic" && (origin.cancelled || origin.deadline)))
+      return;
+    act.context.actor?.budget?.settleCleanup(
+      [origin, ...(fault.secondary ?? [])].map(
+        (diagnostic) => diagnostic.primary ?? diagnostic,
+      ),
+    );
+  }
+
   /// Bytecode has real function identities but no file/line table. Capture
   /// up to the native snapshot's 48 physical activations at the origin, before
   /// unwind replaces them. The VM always captures available frames; it has no
@@ -5928,6 +6003,9 @@ class ExecutorV1 {
   private captureFault(act: Activation, fault: Fault): void {
     const origin = fault.primary ?? fault;
     if (origin.frames !== undefined) return;
+    // A failure or a cancellation beginning to leave a frame opens its
+    // account's cleanup window.
+    act.context.actor?.budget?.claimCleanupReserve(origin);
     origin.frames = [];
     let previous: number | undefined;
     let previousInstruction: OpV1 | TermV1 | undefined;
@@ -6075,7 +6153,8 @@ class ExecutorV1 {
         boundedFailureMessage(faultApplicationMessage(origin) ?? reason),
       ),
       option(siteType),
-      option(traceType, origin.frames === undefined ? undefined : frames),
+      // A capture that names no Hew frame is no trace, as on native.
+      option(traceType, origin.frames?.length ? frames : undefined),
     ]);
     if (value.kind !== "record")
       throw new Error("crash payload is not a record");
@@ -6218,6 +6297,7 @@ class ExecutorV1 {
         };
         const failed = (fault: Fault) => {
           act.context.cancel = undefined;
+          actor.budget?.beginTerminalCleanup();
           actor.active = null;
           actor.alive = false;
           actor.constructing = false;
@@ -6231,6 +6311,7 @@ class ExecutorV1 {
               (stateFault) => {
                 const retained = combineFaults(primary, stateFault)!;
                 this.sweepRcOwner(actor.rcOwner, actor, (sweepFault) => {
+                  actor.budget?.endTerminalCleanup();
                   actor.completed = true;
                   actor.endOutcome = {
                     reason: "Crashed",
@@ -7976,6 +8057,24 @@ class ExecutorV1 {
               if (fault) this.crashActor(actor, fault, message.handler);
               else this.dispatchActor(actor);
             };
+            // A turn whose cancellation was latched and never observed, as
+            // during a shielded abandonment action, completes cancelled even
+            // when it ran to its end: the caller learns the actor is gone,
+            // and the result is released as an undelivered reply.
+            const latched = frame.context.pendingCancellation;
+            if (latched?.kind === "panic" && latched.cancelled) {
+              this.closeValueAsync(
+                value,
+                null,
+                (closeFault) => {
+                  drained(closeFault);
+                  message.complete(null, "Dead");
+                },
+                actor,
+                actor.rcOwner,
+              );
+              return;
+            }
             this.trace.snapshot("actor.reply", {
               actor_id: actor.id,
               value: toJsonValue(value),
@@ -8090,14 +8189,15 @@ class ExecutorV1 {
     fault: Fault,
     handler?: ActorShape["handlers"][number],
   ): void {
-    this.reportFault(fault);
-    if (handler) {
-      const context = `${actor.layout.name}.${handler.name}`;
-      this.trace.writeStderr(
-        `hew: actor crash in ${context} (actor ${actor.identity}): ${faultInfo(fault)[1]}\n`,
-        null,
-      );
-    }
+    // Native names a handler's actor right after the failure line, before
+    // the secondary failures its frame cleanup raised.
+    this.reportFault(
+      fault,
+      handler
+        ? `hew: actor crash in ${actor.layout.name}.${handler.name} (actor ${actor.identity}): ${faultInfo(fault)[1]}\n`
+        : undefined,
+    );
+    actor.budget?.beginTerminalCleanup();
     if (actor.supervisor) {
       const { owner, child } = actor.supervisor;
       const previous = owner.crashedIncarnations.get(child);
@@ -8160,6 +8260,7 @@ class ExecutorV1 {
               if (actor.closingFault) {
                 this.reportFault(actor.closingFault);
               }
+              actor.budget?.endTerminalCleanup();
               actor.completed = true;
               actor.endOutcome = {
                 reason: "Crashed",
@@ -9905,6 +10006,7 @@ class ExecutorV1 {
                   actor.closingFault,
                 );
               }
+              actor.budget?.endTerminalCleanup();
               actor.completed = true;
               actor.alive = false;
               const endReason = actor.closingFault
@@ -10434,13 +10536,15 @@ class ExecutorV1 {
 
   // ── exit and faults ──────────────────────────────────────────────────────
 
-  private reportFault(fault: Fault): void {
+  private reportFault(fault: Fault, context?: string): void {
     const diagnostics = [fault.primary ?? fault, ...(fault.secondary ?? [])];
     diagnostics.forEach((diagnostic, index) => {
       const origin = diagnostic.primary ?? diagnostic;
-      if (origin.reported) return;
-      this.trace.writeStderr(faultDiagnostic(origin, index !== 0), null);
-      origin.reported = true;
+      if (!origin.reported) {
+        this.trace.writeStderr(faultDiagnostic(origin, index !== 0), null);
+        origin.reported = true;
+      }
+      if (index === 0 && context) this.trace.writeStderr(context, null);
     });
   }
 
@@ -10692,6 +10796,25 @@ function readRef(ref: Ref): VmValue {
 }
 
 // ── value helpers ───────────────────────────────────────────────────────────
+
+/** Whether `value` is `target` or holds it in its aggregate contents. */
+function holds(value: VmValue, target: object): boolean {
+  if (value === target) return true;
+  switch (value.kind) {
+    case "record":
+      return value.fields.some((field) => holds(field, target));
+    case "enum":
+      return value.payload.some((field) => holds(field, target));
+    case "vector":
+      return value.items.some((item) => holds(item, target));
+    case "closure":
+      return holds(value.environment, target);
+    case "dyn":
+      return holds(value.value, target);
+    default:
+      return false;
+  }
+}
 
 function fieldsOf(value: VmValue): VmValue[] {
   if (value.kind !== "record") {

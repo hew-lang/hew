@@ -1,0 +1,37 @@
+[[case]]
+id = "check-abandon-signature"
+intent = "The abandonment action is `fn name(consume self)` with no other parameters, no type parameters, a unit return and no `fails`."
+source = "cases/check-abandon-signature.hew"
+suites = ["acceptance"]
+timeout_seconds = 30
+kind = "check"
+
+[[case.expected.diagnostics]]
+severity = "error"
+code = "E_ABANDON_SIGNATURE"
+line = 8
+column = 8
+
+[[case.expected.diagnostics]]
+severity = "error"
+code = "E_ABANDON_SIGNATURE"
+line = 18
+column = 8
+
+[[case.expected.diagnostics]]
+severity = "error"
+code = "E_ABANDON_SIGNATURE"
+line = 30
+column = 8
+
+[[case.expected.diagnostics]]
+severity = "error"
+code = "E_ABANDON_SIGNATURE"
+line = 42
+column = 8
+
+[[case.expected.diagnostics]]
+severity = "error"
+code = "E_ABANDON_SIGNATURE"
+line = 52
+column = 8

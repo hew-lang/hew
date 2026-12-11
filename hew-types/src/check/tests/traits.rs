@@ -1138,7 +1138,7 @@ fn unbounded_generic_ordering_requires_partial_ord_bound() {
     let output = check_source(source);
     assert!(
         output.errors.iter().any(|e| {
-            e.kind == TypeErrorKind::InvalidOperation
+            e.kind == TypeErrorKind::NotComparable
                 && e.message.contains("requires type parameter `T`")
                 && e.message.contains("`PartialOrd`")
                 && e.span.start < e.span.end

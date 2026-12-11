@@ -3626,7 +3626,7 @@ fn main() -> i64 {
     let output = check_source(source);
     assert!(
         output.errors.iter().any(|e| {
-            e.kind == TypeErrorKind::InvalidOperation
+            e.kind == TypeErrorKind::NotComparable
                 && e.message.contains("has no selected Eq implementation")
                 && e.message.contains("[i64; 2]")
         }),
@@ -3657,7 +3657,7 @@ fn main() -> i64 {
     let output = check_source(source);
     assert!(
         output.errors.iter().any(|e| {
-            e.kind == TypeErrorKind::InvalidOperation
+            e.kind == TypeErrorKind::NotComparable
                 && e.message.contains("has no selected Eq implementation")
                 && e.message.contains("[i64; 2]")
         }),
@@ -3904,7 +3904,7 @@ fn main() -> i64 {
     assert!(
         output.errors.iter().any(|e| {
             e.message.contains("`Holder::same`")
-                && e.kind == TypeErrorKind::InvalidOperation
+                && e.kind == TypeErrorKind::NotComparable
                 && e.message.contains("has no selected Eq implementation")
                 && e.message.contains("[i64; 2]")
         }),
@@ -3985,7 +3985,7 @@ fn generic_instantiation_chain_within_the_hop_budget_still_checks_eq() {
     let output = check_source(&generic_forwarder_chain(40));
     assert!(
         output.errors.iter().any(|e| {
-            e.kind == TypeErrorKind::InvalidOperation
+            e.kind == TypeErrorKind::NotComparable
                 && e.message.contains("has no selected Eq implementation")
                 && e.message.contains("[i64; 2]")
         }),
@@ -4143,7 +4143,7 @@ fn main() -> i64 {{
     assert!(
         output.errors.iter().any(|e| {
             e.message.contains("`Store::keep`")
-                && e.kind == TypeErrorKind::InvalidOperation
+                && e.kind == TypeErrorKind::NotComparable
                 && e.message.contains("has no selected Eq implementation")
                 && e.message.contains("[i64; 2]")
         }),
@@ -4242,7 +4242,7 @@ fn main() -> i64 {{
     let output = check_source(&source);
     assert!(
         output.errors.iter().any(|e| {
-            e.kind == TypeErrorKind::InvalidOperation
+            e.kind == TypeErrorKind::NotComparable
                 && e.message.contains("has no selected Eq implementation")
                 && e.message.contains("[i64; 2]")
         }),
@@ -4591,7 +4591,7 @@ fn compare(left: NoEq, right: NoEq) -> bool {
 ";
     let output = check_source(source);
     assert_eq!(output.errors.len(), 1, "{:?}", output.errors);
-    assert_eq!(output.errors[0].kind, TypeErrorKind::InvalidOperation);
+    assert_eq!(output.errors[0].kind, TypeErrorKind::NotComparable);
     assert!(output.errors[0].message.contains("NoEq"));
     assert!(output.errors[0].message.contains("selected Eq"));
     assert_eq!(
@@ -4638,7 +4638,7 @@ fn selected_eq_inferred_generic_vector_is_checked_at_instantiation() {
     ";
     let output = check_source(source);
     assert_eq!(output.errors.len(), 1, "{:?}", output.errors);
-    assert_eq!(output.errors[0].kind, TypeErrorKind::InvalidOperation);
+    assert_eq!(output.errors[0].kind, TypeErrorKind::NotComparable);
     assert!(output.errors[0].message.contains("Vec<[i64; 2]>"));
     assert_eq!(source[output.errors[0].span.clone()].trim(), "same(value)");
 }

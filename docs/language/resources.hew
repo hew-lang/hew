@@ -25,8 +25,24 @@
 //! Ordinary data such as JSON values needs no manual close or free. Use resources
 //! for external identity and lifetime, not for bookkeeping around ordinary data.
 //!
-//! Use `#[linear]` for a value that must be consumed explicitly but has no
-//! automatic cleanup operation. A live linear value must be moved into a
-//! consuming function or method on every exit path. Choose `#[resource]` when
-//! scope exit can safely call `close`; choose `#[linear]` when the caller must
-//! make the terminal action explicit.
+//! Use `#[linear]` for a record that must be consumed explicitly on every normal
+//! exit. Its impl marks one `#[on(abandon)] fn name(consume self)` method, the
+//! abandonment action: a fault, a cancellation or an undelivered message runs it
+//! once on each live value, and a normal exit that leaves the value live is a
+//! compile error. Choose `#[resource]` when scope exit can safely call `close`;
+//! choose `#[linear]` when the caller must make the terminal action explicit.
+//!
+//! ```hew
+//! #[linear]
+//! type Transaction { id: i64; }
+//! impl Transaction {
+//!     fn commit(consume self) { println(f"commit {self.id}"); }
+//!     #[on(abandon)]
+//!     fn rollback(consume self) { println(f"rollback {self.id}"); }
+//! }
+//! fn main() {
+//!     let transaction = Transaction { id: 7 };
+//!     transaction.commit();
+//!     abandon(Transaction { id: 8 }); // runs `rollback` now
+//! }
+//! ```

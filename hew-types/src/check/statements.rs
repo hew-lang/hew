@@ -20,7 +20,7 @@ impl Checker {
         });
         if escapes {
             self.report_error(
-                TypeErrorKind::InvalidOperation,
+                TypeErrorKind::DeferEscape,
                 span,
                 "break or continue cannot escape a deferred body".to_string(),
             );
@@ -164,7 +164,7 @@ impl Checker {
         };
         if self.loop_depth == 0 {
             self.errors.push(TypeError::new(
-                TypeErrorKind::InvalidOperation,
+                TypeErrorKind::BreakOutsideLoop,
                 span.clone(),
                 format!("{keyword} used outside of a loop"),
             ));
@@ -177,7 +177,7 @@ impl Checker {
                 .any(|label| label == lbl.name.as_str())
             {
                 self.errors.push(TypeError::new(
-                    TypeErrorKind::InvalidOperation,
+                    TypeErrorKind::UnknownLoopLabel,
                     span.clone(),
                     format!("unknown loop label `@{lbl}`"),
                 ));
@@ -707,6 +707,11 @@ impl Checker {
                 _ => return self.check_iterator_loop(iterable, &receiver, span),
             }
         };
+        // The loop takes a stream or generator from its source: a closure or
+        // fork that iterates a captured one consumes its capture.
+        if matches!(kind, Kind::Stream | Kind::Generator) {
+            self.record_value_transfer(&iterable.0, &iterable.1);
+        }
         if item_type != Ty::Error {
             self.for_loop_plans.insert(
                 SpanKey::in_module(span, self.current_module_idx),
@@ -732,7 +737,7 @@ impl Checker {
         if let Some(handler) = self.stream_source_actor_handler(&iterable.0) {
             if !self.receive_generator_methods.contains(&handler) {
                 self.report_error(
-                    TypeErrorKind::InvalidOperation,
+                    TypeErrorKind::NotIterable,
                     &iterable.1,
                     format!(
                         "`for` over actor method `{}` requires a `receive gen fn`",
@@ -1236,7 +1241,7 @@ impl Checker {
     fn check_return_operand_inner(&mut self, value: Option<&Spanned<Expr>>, span: &Span) {
         if self.deferred_body.is_some() {
             self.report_error(
-                TypeErrorKind::InvalidOperation,
+                TypeErrorKind::DeferEscape,
                 span,
                 "return cannot escape a deferred body".to_string(),
             );
@@ -2312,7 +2317,7 @@ impl Checker {
             } => {
                 let elem_ty = self.check_for_iterable(iterable, span).unwrap_or_else(|| {
                     self.report_error(
-                        TypeErrorKind::InvalidOperation,
+                        TypeErrorKind::NotIterable,
                         &iterable.1,
                         "type is not iterable".to_string(),
                     );
@@ -2342,7 +2347,11 @@ impl Checker {
                     self.loop_labels.push(lbl.to_string());
                 }
                 self.loop_depth += 1;
+                let cursor = self.enter_generator_cursor(&iterable.1);
                 let body_ty = self.check_block(body, None);
+                if cursor {
+                    self.exit_generator_cursor();
+                }
                 self.exit_loop_checked(&body_ty);
                 self.loop_depth -= 1;
                 if label.is_some() {

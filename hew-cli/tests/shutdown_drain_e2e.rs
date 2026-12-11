@@ -382,11 +382,16 @@ fn sigterm_lets_accepted_work_finish_with_no_limit() {
         let (status, stdout, stderr) = finish_fixture(fixture);
         assert!(status.success(), "O{opt_level} exited {status}: {stderr}");
         assert_eq!(stdout, ["STARTED", "FINISHED", "STOP_HOOK"], "O{opt_level}");
+        // The signal can land before `main` has returned, in which case the
+        // report lists `main` ahead of the worker.
+        let mut report = stderr.lines();
+        assert_eq!(
+            report.next(),
+            Some("hew: stopping; finishing 1 actor (no deadline). Signal again to end now."),
+            "O{opt_level}: {stderr}"
+        );
         assert!(
-            stderr.starts_with(
-                "hew: stopping; finishing 1 actor (no deadline). Signal again to end now.\n\
-                 hew:   Worker#"
-            ),
+            report.any(|line| line.starts_with("hew:   Worker#")),
             "O{opt_level}: the request reports what it waits for:\n{stderr}"
         );
     }

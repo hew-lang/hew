@@ -7,6 +7,8 @@ use std::ffi::CStr;
 pub const FAILURE_TEXT_LIMIT: usize = 4096;
 /// Suffix included inside the maximum when a message is truncated.
 pub const FAILURE_TRUNCATED_SUFFIX: &str = " [truncated]";
+/// Bytes a `#[max_heap(N)]` account admits beyond `N` during fault cleanup.
+pub const CLEANUP_RESERVE_BYTES: u64 = 512;
 
 /// An actor exceeded its `#[max_heap]` owned-value budget.
 pub const HEW_TRAP_HEAP_EXCEEDED: i32 = 200;

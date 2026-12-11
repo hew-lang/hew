@@ -67,7 +67,7 @@ impl Checker {
         for (field_name, (_, field_span)) in fields {
             if !named.insert(field_name.name.as_str()) {
                 self.report_error(
-                    TypeErrorKind::InvalidOperation,
+                    TypeErrorKind::DuplicateField,
                     field_span,
                     format!("record literal names field `{field_name}` more than once"),
                 );
@@ -155,7 +155,7 @@ impl Checker {
             self.errors.push(TypeError {
                 fixes: Vec::new(),
                 severity: crate::error::Severity::Error,
-                kind: TypeErrorKind::InvalidOperation,
+                kind: TypeErrorKind::InvalidAwait,
                 span: span.clone(),
                 message: "`await` on a plain call adds nothing: the call suspends on its own"
                     .to_string(),
@@ -185,7 +185,7 @@ impl Checker {
                     .push("`closed(actor)` waits for an actor to finish terminating".to_string());
             }
             self.report_error_with_suggestions(
-                TypeErrorKind::InvalidOperation,
+                TypeErrorKind::InvalidAwait,
                 span,
                 format!("`await` joins a task; `{}` is not one", ty.user_facing()),
                 suggestions,
@@ -549,7 +549,16 @@ impl Checker {
                     } else {
                         resolved_yield
                     };
-                    self.inferred_generator_type(effect_body, final_yield, resolved_return, &[])
+                    // A block's frame can hold values of the enclosing
+                    // body's parameters; recording them lets each
+                    // instantiation classify the frame it substitutes.
+                    let parameters = self.generator_frame_parameters(&effect_body);
+                    self.inferred_generator_type(
+                        effect_body,
+                        final_yield,
+                        resolved_return,
+                        &parameters,
+                    )
                 }
             }
             _ => Ty::Unit,
@@ -643,7 +652,9 @@ impl Checker {
                 expected.clone(),
             ));
         }
+        let operand = self.enter_generator_operand(expr);
         let result = self.check_against_inner(expr, span, expected);
+        self.exit_generator_operand(operand);
         if call_context {
             self.call_result_expectations.pop();
         }
@@ -1205,7 +1216,13 @@ impl Checker {
                     .map(|(elem, expected_ty)| {
                         let actual = self.check_against(&elem.0, &elem.1, expected_ty);
                         self.record_value_transfer(&elem.0, &elem.1);
-                        actual
+                        // An element erased into a trait object holds the
+                        // object, as an element of an array literal does.
+                        if matches!(self.subst.resolve(expected_ty), Ty::TraitObject { .. }) {
+                            expected_ty.clone()
+                        } else {
+                            actual
+                        }
                     })
                     .collect();
                 let actual = Ty::Tuple(elements);

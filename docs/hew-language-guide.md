@@ -5437,6 +5437,7 @@ impl Tx {
     fn commit(consume self) {
         println(f"commit {self.id}");
     }
+    #[on(abandon)]
     fn rollback(consume self) {
         println(f"rollback {self.id}");
     }
@@ -5451,8 +5452,10 @@ fn main() {
 Both attributes are affine — the compiler enforces a single live binding per
 value via the move checker — but they differ in what happens at scope exit.
 A `#[resource]` type auto-closes through `close(consume self)` returning unit
-unless closed early; a `#[linear]` type has **no** implicit drop at all — leaving one
-unconsumed at scope exit is a compile error. Neither supports a
+unless closed early; a `#[linear]` type has **no** implicit drop on a normal exit —
+leaving one unconsumed there is a compile error. Its one `#[on(abandon)]` method
+runs instead when a fault, a cancellation or an undelivered message releases a
+live value, and `abandon(value)` runs it explicitly. Neither supports a
 user-defined `impl Drop`.
 
 The `close` method (for `#[resource]`) and any `consume self` method (for
@@ -5541,7 +5544,7 @@ a compile error (`E_RESULT_DROPPED`); handle it, or write `let _ =`.
 `try_send` never waits and adds `Err(SendError.Full)`. `stream.recv()`
 yields `Option<T>` and `None` is end of data only; `for item in input`
 drains to the end. A zero-length `bytes` or empty `string` is an item.
-Both calls suspend the calling coroutine instead of parking a worker.
+Both calls suspend the calling turn instead of blocking a worker.
 
 `sink.clone()` adds a producer; the pipe ends when the last one finishes.
 `sink.finish()` publishes the end and keeps the handle (on a socket it
@@ -6010,6 +6013,62 @@ native and WASI targets. The complete protocol and identity rules are normative
 in [`HEW-DIST-SPEC.md`](specs/HEW-DIST-SPEC.md). Distributed nodes, remote
 messaging, and link/monitor propagation between nodes remain native-only;
 wasm32 rejects those distributed operations.
+
+#### Sharing work with nodes that join later (native only)
+
+`std.work` spreads a pipeline's work over the nodes that offer to help. The
+busy node calls `work.map`, which works like `pipeline.map` with a pool name.
+Any node enrolled in the same cluster can call `work.serve` with that name and
+the same transform, and starts taking jobs as soon as it joins. The loop that
+reads the results never learns which node ran a job.
+
+```hew,no_run
+import std.os;
+import std.work;
+
+#[wire]
+type Scan {
+    id: i64 @1;
+    path: string @2;
+}
+
+fn measure(scan: Scan) -> i64 {
+    scan.path.len()
+}
+
+fn main() {
+    var config = NodeConfig.at(os.env("HEW_BIND") ?? "127.0.0.1:9100");
+    config.key = "node.key";
+    config.cluster = "node.enrollment";
+    Node.start(config).expect("node starts");
+    if os.args().get(1) == .Some("helper") {
+        Node.connect(os.env("HEW_HUB") ?? "127.0.0.1:9100").expect("reach the hub");
+        work.serve("scans", |scan: Scan| measure(scan), workers: 8).expect("hub finished");
+    } else {
+        var scans: Vec<Scan> = [];
+        for i in 0..1000 {
+            scans.push(Scan { id: i, path: f"in/{i}" });
+        }
+        var total = 0;
+        for size in work.map("scans", scans.into_iter(), |scan: Scan| measure(scan), local: 4) {
+            total = total + size;
+        }
+        println(total);
+    }
+    Node.shutdown();
+}
+```
+
+Each job a helper takes is leased to that helper. If its node leaves or is
+ruled dead, its jobs go back to the front of the queue and run elsewhere, so
+a job can run more than once but its result is delivered once. Recovery waits
+for the failure detector, about five seconds with the default settings.
+`spill_after: n` keeps work local until more than `n` jobs are waiting. Jobs
+and results travel as CBOR, so both types must be data; `#[wire]` keeps their
+encoding stable across versions. The transform itself never travels: every
+helper runs its own copy, and a helper built with a different job or result
+type is refused. Supervision stays on each node: a helper supervises its own
+workers, and the hub supervises nothing remote.
 
 ### TLS client
 

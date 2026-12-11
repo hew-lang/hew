@@ -27,3 +27,8 @@ impl<T> Delivery<T> {
         payload
     }
 }
+
+impl<T> Delivery<T> {
+    #[on(abandon)]
+    fn discard(consume self) {}
+}

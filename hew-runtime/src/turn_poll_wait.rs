@@ -43,6 +43,8 @@ enum Signal {
 pub(crate) struct WaitSignal {
     state: Mutex<Signal>,
     woken: Condvar,
+    /// The continuation whose wait the wake withdraws first.
+    waiter: crate::actor_native::wait_graph::Waiter,
 }
 
 impl std::fmt::Debug for WaitSignal {
@@ -52,16 +54,25 @@ impl std::fmt::Debug for WaitSignal {
 }
 
 impl WaitSignal {
+    #[cfg(test)]
     fn new() -> Self {
+        Self::for_waiter(crate::actor_native::wait_graph::Waiter::Outside)
+    }
+
+    fn for_waiter(waiter: crate::actor_native::wait_graph::Waiter) -> Self {
         Self {
             state: Mutex::new(Signal::Running),
             woken: Condvar::new(),
+            waiter,
         }
     }
 
     /// Wake the wait: resume the parked turn, release the blocked thread, or
     /// let the running code skip its next park.
     pub(crate) fn wake(&self) {
+        // A wait cycle check must not read the woken wait as pending while
+        // the turn is on its way back.
+        self.waiter.ready();
         let deliver = {
             let mut state = self.state.lock_or_recover();
             match std::mem::replace(&mut *state, Signal::Woken) {
@@ -195,11 +206,49 @@ unsafe fn signal_of(state: *const HewCoroState) -> Arc<WaitSignal> {
 /// operation is freed.
 #[no_mangle]
 pub extern "C" fn hew_stackful_wait_begin() -> *mut HewCoroState {
-    let signal = Arc::new(WaitSignal::new());
+    let signal = Arc::new(WaitSignal::for_waiter(
+        crate::actor_native::wait_graph::Waiter::current(),
+    ));
     let waker = WaitSignal::descriptor(&signal);
     // SAFETY: the published invocation is live while code that belongs to it
     // runs; the state retains the waker, which keeps the signal.
     unsafe { crate::coro_state::wait_child(super::published_invocation(), &waker) }
+}
+
+/// Whether the invocation ordinary code runs for is cancelled, as a wait
+/// state from [`hew_stackful_wait_begin`] would report it: an operation that
+/// completes without waiting checks this instead of making a wait state.
+#[no_mangle]
+pub extern "C" fn hew_stackful_cancelled() -> i32 {
+    let parent = super::published_invocation();
+    if !parent.is_null() {
+        // SAFETY: the published invocation is live while code that belongs
+        // to it runs.
+        return unsafe { crate::coro_state::hew_coro_state_is_cancelled(parent) };
+    }
+    let context = crate::execution_context::current_context();
+    // SAFETY: an installed context and its token are live for the dispatch
+    // that runs this code.
+    let token = unsafe { context.as_ref() }.map_or(std::ptr::null_mut(), |c| c.cancel_token);
+    if token.is_null() {
+        0
+    } else {
+        // SAFETY: the installed context retains this non-null token.
+        unsafe { crate::cancel_token::hew_cancel_token_is_requested(token) }
+    }
+}
+
+/// Make `state` the invocation the ordinary code that follows belongs to,
+/// returning the one it replaces. A task scope opened in an ordinary
+/// function publishes its own wait state while it is open, so the waits
+/// and calls in its body observe the scope's cancellation; the scope's
+/// close publishes the replaced invocation again.
+///
+/// # Safety
+/// `state` is null or live until it is replaced again on this turn.
+#[no_mangle]
+pub unsafe extern "C" fn hew_stackful_publish(state: *mut HewCoroState) -> *mut HewCoroState {
+    super::publish_invocation(state)
 }
 
 /// Enter an authored `close` that runs as an ordinary function: its polls
@@ -273,7 +322,10 @@ fn park(signal: &Arc<WaitSignal>) {
     wake_if_ended(signal);
     PARKED_FOR.with(|parked| *parked.borrow_mut() = Some(Arc::clone(signal)));
     let locals = super::TurnLocals::take();
+    crate::activation::note_waiting(locals.activations, true);
+    crate::program_end::idle_edge();
     let parked = crate::fiber::park();
+    crate::activation::note_waiting(locals.activations, false);
     locals.restore();
     crate::turn_wait::mark_waiting(None);
     debug_assert!(parked, "a turn that may park parks");
@@ -446,6 +498,18 @@ mod tests {
         assert!(signal.begin_park());
         signal.wake();
         assert!(!signal.arm(Box::new(|| unreachable!("the turn is ready already"))));
+    }
+
+    #[test]
+    fn code_outside_any_invocation_is_not_cancelled() {
+        assert!(super::super::published_invocation().is_null());
+        assert_eq!(super::hew_stackful_cancelled(), 0);
+        let state = super::hew_stackful_wait_begin();
+        // SAFETY: the state was just made and is freed once.
+        unsafe {
+            assert_eq!(crate::coro_state::hew_coro_state_is_cancelled(state), 0);
+            super::hew_stackful_wait_end(state);
+        }
     }
 
     #[test]

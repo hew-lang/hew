@@ -599,6 +599,15 @@ const HANDWRITTEN_CATALOG: &[BuiltinEntry] = &[
         BuiltinTy::Never,
         BuiltinLinkage::CalleeNameDispatchOnly,
     ),
+    // `abandon(value)` is generic over its one consumed argument; the
+    // checker types the call and SIR lowers it to the value's release.
+    direct(
+        "abandon",
+        BuiltinClass::ClassA,
+        EMPTY,
+        BuiltinTy::Unit,
+        BuiltinLinkage::CalleeNameDispatchOnly,
+    ),
     direct(
         "assert",
         BuiltinClass::ClassA,

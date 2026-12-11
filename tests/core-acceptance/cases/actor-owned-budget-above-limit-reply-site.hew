@@ -1,0 +1,27 @@
+// A refused reply is located at the handler's return: the `keep.len()` line.
+#[max_heap(64)]
+actor A {
+    var keep: Vec<string>;
+
+    receive fn count() -> i64 {
+        scope {
+            defer {
+                keep.push("k".repeat(100));
+            }
+            panic("open the window");
+        } handle failure {};
+        keep.len()
+    }
+}
+
+fn main() {
+    let a = spawn A { keep: Vec.new() };
+    match a.count() {
+        .Ok(n) => println(f"replied {n}"),
+        .Err(.Trapped(info)) => match info.site {
+            .Some(site) => println(f"refused at line {site.line}"),
+            .None => println("refused without a site"),
+        }
+        .Err(e) => println(f"err {e}"),
+    }
+}

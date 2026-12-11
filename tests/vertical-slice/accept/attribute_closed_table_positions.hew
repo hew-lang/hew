@@ -18,6 +18,9 @@ type Ticket {
 }
 
 impl Ticket {
+    #[on(abandon)]
+    fn discard(consume self) {}
+
     fn consume(consume self) {}
 }
 

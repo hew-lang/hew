@@ -277,18 +277,35 @@ impl<'ctx> FunctionEmitter<'_, 'ctx> {
         self.store(sink, sink_handle)
     }
 
-    fn stream_frame(&self) -> CodegenResult<&coro::Frame<'ctx>> {
-        self.frame.as_ref().ok_or_else(|| {
-            CodegenError::FailClosed("stream operation requires a resumable invocation".into())
-        })
+    /// The wait a stream operation being emitted polls with: the resumable
+    /// body's frame, or the stack wait it began.
+    fn stream_wait(&self) -> CodegenResult<suspend::Wait<'_, 'ctx>> {
+        match (&self.frame, self.stack_wait.get()) {
+            (Some(frame), _) => Ok(suspend::Wait::Frame(frame)),
+            (None, Some(state)) => Ok(suspend::Wait::Stack(state)),
+            (None, None) => Err(CodegenError::FailClosed(
+                "stream operation requires an invocation state".into(),
+            )),
+        }
     }
 
-    fn stream_cancelled(
-        &self,
-        frame: &coro::Frame<'ctx>,
-        name: &str,
-    ) -> CodegenResult<IntValue<'ctx>> {
-        let status = self.state_value("hew_coro_state_is_cancelled", frame.state)?;
+    /// Whether the stream operation's invocation is cancelled. An ordinary
+    /// function that has not begun a wait asks the runtime for the
+    /// invocation it runs for.
+    fn stream_cancelled(&self, name: &str) -> CodegenResult<IntValue<'ctx>> {
+        let status = match (&self.frame, self.stack_wait.get()) {
+            (Some(frame), _) => self.state_value("hew_coro_state_is_cancelled", frame.state)?,
+            (None, Some(state)) => self.state_value("hew_coro_state_is_cancelled", state)?,
+            (None, None) => {
+                let cancelled = get_or_declare_external(
+                    self.llvm,
+                    "hew_stackful_cancelled",
+                    self.ctx.i32_type().fn_type(&[], false),
+                )?;
+                suspend::call_value(&self.builder, cancelled, &[], "stream.cancelled")?
+                    .into_int_value()
+            }
+        };
         self.builder
             .build_int_compare(
                 IntPredicate::NE,
@@ -313,7 +330,7 @@ impl<'ctx> FunctionEmitter<'_, 'ctx> {
         request: PointerValue<'ctx>,
         waker: PointerValue<'ctx>,
     ) -> CodegenResult<()> {
-        let frame = self.stream_frame()?;
+        let wait = self.stream_wait()?;
         let pointer = self.ctx.ptr_type(AddressSpace::default());
         let poll = self.ctx.append_basic_block(self.value, "stream.drain.poll");
         let pending = self
@@ -352,13 +369,7 @@ impl<'ctx> FunctionEmitter<'_, 'ctx> {
             .build_conditional_branch(ready, drained, pending)
             .llvm_ctx("wait for stream producer release")?;
         self.builder.position_at_end(pending);
-        frame.suspend(
-            self.ctx,
-            &self.builder,
-            TurnWait::Named(HewTurnWait::Stream),
-            poll,
-            destroyed,
-        )?;
+        self.wait_here(wait, TurnWait::Named(HewTurnWait::Stream), poll, destroyed)?;
         self.builder.position_at_end(destroyed);
         self.reject_invalid_task_state()?;
         self.builder.position_at_end(drained);
@@ -389,7 +400,7 @@ impl<'ctx> FunctionEmitter<'_, 'ctx> {
         let ready = self
             .ctx
             .append_basic_block(self.value, "stream.result.ready");
-        let stopping = self.stream_cancelled(self.stream_frame()?, "stream.cancel.after.drain")?;
+        let stopping = self.stream_cancelled("stream.cancel.after.drain")?;
         self.builder
             .build_conditional_branch(stopping, cancelled, ready)
             .llvm_ctx("admit stream result after drain")?;
@@ -507,7 +518,6 @@ impl<'ctx> FunctionEmitter<'_, 'ctx> {
         else {
             unreachable!("ready receive belongs to StreamNext")
         };
-        let frame = self.stream_frame()?;
         let pointer = self.ctx.ptr_type(AddressSpace::default());
         let start = self.ctx.append_basic_block(self.value, "stream.next.start");
         let probe = self
@@ -531,7 +541,7 @@ impl<'ctx> FunctionEmitter<'_, 'ctx> {
         let failed = self
             .ctx
             .append_basic_block(self.value, "stream.next.ready.failed");
-        let cancelled = self.stream_cancelled(frame, "stream.ready.cancelled.before")?;
+        let cancelled = self.stream_cancelled("stream.ready.cancelled.before")?;
         self.builder
             .build_conditional_branch(cancelled, start, probe)
             .llvm_ctx("preserve cancellation before receive")?;
@@ -568,12 +578,17 @@ impl<'ctx> FunctionEmitter<'_, 'ctx> {
             .builder
             .build_load(pointer, fault_out, "stream.ready.fault.value")
             .llvm_ctx("load ready receive fault")?;
-        let cancelled = self.stream_cancelled(frame, "stream.ready.cancelled.after")?;
+        let cancelled = self.stream_cancelled("stream.ready.cancelled.after")?;
         self.builder
             .build_conditional_branch(cancelled, stopping, admitted)
             .llvm_ctx("admit ready receive after cancellation check")?;
         self.builder.position_at_end(stopping);
+        // An ordinary function classifies the cancellation with a wait state
+        // made only on this cold path.
+        let classify = self.begin_wait()?;
         self.initialize_cancellation_fault()?;
+        classify.end(self)?;
+        self.stack_wait.set(None);
         let drop_fault = get_or_declare_external(
             self.llvm,
             "hew_fault_drop",
@@ -602,7 +617,19 @@ impl<'ctx> FunctionEmitter<'_, 'ctx> {
                 .build_conditional_branch(received, release, done)
                 .llvm_ctx("release only received element ownership")?;
             self.builder.position_at_end(release);
-            release::slot(&self.value_emitter(), frame, slot, element, action)?;
+            if let Some(frame) = &self.frame {
+                release::slot(&self.value_emitter(), frame, slot, element, action)?;
+            } else {
+                let value = self
+                    .builder
+                    .build_load(
+                        llvm_type(self.ctx, &element.repr)?,
+                        slot,
+                        "stream.ready.owner",
+                    )
+                    .llvm_ctx("load cancelled receive element")?;
+                self.release_loaded(value, element, action)?;
+            }
             self.builder
                 .build_unconditional_branch(done)
                 .llvm_ctx("finish cancelled receive release")?;
@@ -686,8 +713,10 @@ impl<'ctx> FunctionEmitter<'_, 'ctx> {
             );
         }
         self.emit_stream_ready(block, handle, slot, element, witness, option.id)?;
-        let frame = self.stream_frame()?;
-        let waker = self.task_pointer_call("hew_coro_state_waker", &[frame.state.into()])?;
+        // A resumable body suspends its frame; an ordinary function parks
+        // the turn's stack on a wait state of its own.
+        let wait = self.begin_wait()?;
+        let waker = self.task_pointer_call("hew_coro_state_waker", &[wait.state().into()])?;
         let start = get_or_declare_external(
             self.llvm,
             "hew_stream_read_start_native",
@@ -700,27 +729,29 @@ impl<'ctx> FunctionEmitter<'_, 'ctx> {
                 handle.into(),
                 waker.into(),
                 witness.into(),
-                frame.state.into(),
+                wait.state().into(),
             ],
             "stream.read.operation",
         )?
         .into_pointer_value();
-        frame.bind_operation(
-            self.ctx,
-            &self.builder,
-            managed::operation_layout(
+        if let suspend::Wait::Frame(frame) = wait {
+            frame.bind_operation(
                 self.ctx,
-                self.target_data,
-                self.llvm,
-                "hew_managed_visit_stream_operation",
-            )?,
-            request,
-        )?;
+                &self.builder,
+                managed::operation_layout(
+                    self.ctx,
+                    self.target_data,
+                    self.llvm,
+                    "hew_managed_visit_stream_operation",
+                )?,
+                request,
+            )?;
+        }
         let poll = self.ctx.append_basic_block(self.value, "stream.next.poll");
         let inspect = self
             .ctx
             .append_basic_block(self.value, "stream.next.inspect");
-        let wait = self.ctx.append_basic_block(self.value, "stream.next.wait");
+        let pending = self.ctx.append_basic_block(self.value, "stream.next.wait");
         let invalid = self
             .ctx
             .append_basic_block(self.value, "stream.next.invalid.destroy");
@@ -736,7 +767,7 @@ impl<'ctx> FunctionEmitter<'_, 'ctx> {
             .build_unconditional_branch(poll)
             .llvm_ctx("poll stream")?;
         self.builder.position_at_end(poll);
-        let closing = self.stream_cancelled(frame, "stream.consumer.cancelled")?;
+        let closing = self.stream_cancelled("stream.consumer.cancelled")?;
         self.builder
             .build_conditional_branch(closing, cancelled, inspect)
             .llvm_ctx("select stream consumer cancellation")?;
@@ -747,20 +778,14 @@ impl<'ctx> FunctionEmitter<'_, 'ctx> {
                 status,
                 failed,
                 &[
-                    (self.ctx.i32_type().const_zero(), wait),
+                    (self.ctx.i32_type().const_zero(), pending),
                     (self.ctx.i32_type().const_int(1, false), some),
                     (self.ctx.i32_type().const_int(2, false), none),
                 ],
             )
             .llvm_ctx("dispatch stream receive outcome")?;
-        self.builder.position_at_end(wait);
-        frame.suspend(
-            self.ctx,
-            &self.builder,
-            TurnWait::Named(HewTurnWait::Stream),
-            poll,
-            invalid,
-        )?;
+        self.builder.position_at_end(pending);
+        self.wait_here(wait, TurnWait::Named(HewTurnWait::Stream), poll, invalid)?;
         self.builder.position_at_end(invalid);
         self.reject_invalid_task_state()?;
         // Every exit converges on one release of the operation; its code
@@ -838,15 +863,21 @@ impl<'ctx> FunctionEmitter<'_, 'ctx> {
             .load_value(slot, element, "stream.element")?;
         self.write_variant_value(self.slots[result.0 as usize], 0, &[value], option.id)?;
         self.set_place_initialized(result, true)?;
+        wait.end(self)?;
         self.emit_edge(normal)?;
         self.builder.position_at_end(none_block);
         self.write_variant_value(self.slots[result.0 as usize], 1, &[], option.id)?;
         self.set_place_initialized(result, true)?;
+        wait.end(self)?;
         self.emit_edge(normal)?;
         self.builder.position_at_end(cancel_block);
+        wait.end(self)?;
         self.emit_edge(cancel)?;
         self.builder.position_at_end(unwind_block);
-        self.emit_edge(unwind)
+        wait.end(self)?;
+        self.emit_edge(unwind)?;
+        self.stack_wait.set(None);
+        Ok(())
     }
 
     pub(super) fn emit_stream_send(&self, block: &PhysicalBlock) -> CodegenResult<()> {
@@ -879,14 +910,13 @@ impl<'ctx> FunctionEmitter<'_, 'ctx> {
                 "stream send committed slot disagrees with admission".into(),
             ));
         }
-        let frame = self.stream_frame()?;
+        // A resumable body suspends its frame; an ordinary function parks
+        // the turn's stack on a wait state of its own.
+        let wait = self.begin_wait()?;
         let pointer = self.ctx.ptr_type(AddressSpace::default());
-        let waker = self.task_pointer_call("hew_coro_state_waker", &[frame.state.into()])?;
-        let quota_status = frame.storage(
-            self.ctx,
-            self.ctx.i32_type().into(),
-            "stream.write.quota.status",
-        )?;
+        let waker = self.task_pointer_call("hew_coro_state_waker", &[wait.state().into()])?;
+        let quota_status =
+            self.body_storage(self.ctx.i32_type().into(), "stream.write.quota.status")?;
         self.builder
             .build_store(quota_status, self.ctx.i32_type().const_zero())
             .llvm_ctx("initialize checked stream envelope")?;
@@ -915,7 +945,7 @@ impl<'ctx> FunctionEmitter<'_, 'ctx> {
                 waker.into(),
                 self.slots[value.0 as usize].into(),
                 witness.into(),
-                frame.state.into(),
+                wait.state().into(),
                 self.ctx
                     .bool_type()
                     .const_int(u64::from(*park), false)
@@ -974,25 +1004,28 @@ impl<'ctx> FunctionEmitter<'_, 'ctx> {
         } else {
             self.clear_owned(*value)?;
         }
+        wait.end(self)?;
         self.emit_edge(unwind)?;
         self.builder.position_at_end(sealed);
-        frame.bind_operation(
-            self.ctx,
-            &self.builder,
-            managed::operation_layout(
+        if let suspend::Wait::Frame(frame) = wait {
+            frame.bind_operation(
                 self.ctx,
-                self.target_data,
-                self.llvm,
-                "hew_managed_visit_stream_operation",
-            )?,
-            request,
-        )?;
+                &self.builder,
+                managed::operation_layout(
+                    self.ctx,
+                    self.target_data,
+                    self.llvm,
+                    "hew_managed_visit_stream_operation",
+                )?,
+                request,
+            )?;
+        }
         self.clear_owned(*value)?;
         let poll = self.ctx.append_basic_block(self.value, "stream.send.poll");
         let inspect = self
             .ctx
             .append_basic_block(self.value, "stream.send.inspect");
-        let wait = self.ctx.append_basic_block(self.value, "stream.send.wait");
+        let pending = self.ctx.append_basic_block(self.value, "stream.send.wait");
         let invalid = self
             .ctx
             .append_basic_block(self.value, "stream.send.invalid.destroy");
@@ -1013,7 +1046,7 @@ impl<'ctx> FunctionEmitter<'_, 'ctx> {
             .build_unconditional_branch(poll)
             .llvm_ctx("poll sink capacity")?;
         self.builder.position_at_end(poll);
-        let stopping = self.stream_cancelled(frame, "stream.producer.cancelled")?;
+        let stopping = self.stream_cancelled("stream.producer.cancelled")?;
         self.builder
             .build_conditional_branch(stopping, cancelled, inspect)
             .llvm_ctx("select stream producer cancellation")?;
@@ -1024,21 +1057,15 @@ impl<'ctx> FunctionEmitter<'_, 'ctx> {
                 status,
                 failed,
                 &[
-                    (self.ctx.i32_type().const_zero(), wait),
+                    (self.ctx.i32_type().const_zero(), pending),
                     (self.ctx.i32_type().const_int(1, false), sent),
                     (self.ctx.i32_type().const_int(2, false), peer_closed),
                     (self.ctx.i32_type().const_int(4, false), timed_out),
                 ],
             )
             .llvm_ctx("dispatch stream send outcome")?;
-        self.builder.position_at_end(wait);
-        frame.suspend(
-            self.ctx,
-            &self.builder,
-            TurnWait::Named(HewTurnWait::Stream),
-            poll,
-            invalid,
-        )?;
+        self.builder.position_at_end(pending);
+        self.wait_here(wait, TurnWait::Named(HewTurnWait::Stream), poll, invalid)?;
         self.builder.position_at_end(invalid);
         self.reject_invalid_task_state()?;
         // Every exit converges on one release; peer closure reads the release
@@ -1082,6 +1109,7 @@ impl<'ctx> FunctionEmitter<'_, 'ctx> {
         self.leave(&mut join, suspend::EXIT_UNWIND)?;
         let selected = self.enter_join(&join)?;
         self.release_stream_operation(request)?;
+        wait.end(self)?;
         let ([sent_block, closed_block, timed_out_block, cancel_block], unwind_block) = self
             .dispatch_exits(
                 selected,
@@ -1120,6 +1148,8 @@ impl<'ctx> FunctionEmitter<'_, 'ctx> {
         self.builder.position_at_end(cancel_block);
         self.emit_edge(cancel)?;
         self.builder.position_at_end(unwind_block);
-        self.emit_edge(unwind)
+        self.emit_edge(unwind)?;
+        self.stack_wait.set(None);
+        Ok(())
     }
 }

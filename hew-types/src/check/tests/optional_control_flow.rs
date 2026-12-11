@@ -120,7 +120,7 @@ fn lazy_default_accepts_payload_and_rejects_error_swallowing() {
         checked
             .errors
             .iter()
-            .any(|error| matches!(error.kind, TypeErrorKind::InvalidOperation)),
+            .any(|error| matches!(error.kind, TypeErrorKind::TryOperand)),
         "{:?}",
         checked.errors
     );

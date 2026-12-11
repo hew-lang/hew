@@ -1,0 +1,13 @@
+[[case]]
+id = "linear-set-generic-element"
+intent = "A generic body that stores a linear type in a `HashSet` is refused for that instantiation."
+source = "cases/linear-set-generic-element.hew"
+suites = ["acceptance"]
+timeout_seconds = 30
+kind = "check"
+
+[[case.expected.diagnostics]]
+severity = "error"
+code = "E_OWN_ELEMENT_RELEASE"
+line = 19
+column = 5

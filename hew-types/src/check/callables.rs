@@ -1180,11 +1180,13 @@ impl Checker {
         if !self.callable_erasure_loses_obligation(expected, actual) {
             return false;
         }
-        self.report_error(
-            TypeErrorKind::InvalidOperation,
-            span,
-            "callable erasure cannot discard a captured linear ownership obligation".to_string(),
-        );
+        let message = match (ResolvedTy::from_ty(actual), ResolvedTy::from_ty(expected)) {
+            (Ok(source), Ok(target)) => crate::linear_erasure_message(&source, &target),
+            _ => "a closure that captures a linear value cannot become a plain function type, \
+                  whose drop would release it without a consuming call"
+                .to_string(),
+        };
+        self.report_error(TypeErrorKind::OwnLinearErasure, span, message);
         true
     }
 

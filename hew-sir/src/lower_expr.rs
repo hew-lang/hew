@@ -136,6 +136,10 @@ impl Builder<'_, '_> {
             HirExprKind::GeneratorNext { receiver, .. } => {
                 self.lower_generator_next(expr, receiver)
             }
+            HirExprKind::SettleCursor { cursor } => {
+                self.lower_settle_cursor(cursor)?;
+                self.emit(expr, SemOpKind::ConstUnit)
+            }
             HirExprKind::Yield { value, yield_ty } => {
                 self.lower_generator_yield(expr, value.as_deref(), yield_ty)?;
                 self.emit(expr, SemOpKind::ConstUnit)

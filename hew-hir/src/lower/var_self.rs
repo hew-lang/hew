@@ -364,6 +364,7 @@ impl LowerCtx<'_> {
             | HirExprKind::GeneratorNext {
                 receiver: object, ..
             }
+            | HirExprKind::SettleCursor { cursor: object }
             | HirExprKind::RecordCloneCall { src: object, .. }
             | HirExprKind::CallableSpecialize { source: object, .. }
             | HirExprKind::SubsumedValue { source: object, .. }

@@ -402,7 +402,7 @@ impl<'hir, 'service> Builder<'hir, 'service> {
 
     fn lower_body(&mut self, source: BodySource) -> Result<(), SirLoweringError> {
         self.enter_task_scope()?;
-        self.lower_safepoint()?;
+        self.lower_safepoint(true)?;
         let result = self.lower_source_body(source)?;
         let result = result
             .map(|operand| {
@@ -1040,16 +1040,7 @@ impl<'hir, 'service> Builder<'hir, 'service> {
         }
         self.service.require_type_facts(target)?;
         let generator = crate::generator_parts(&source).is_some();
-        let verify = if generator {
-            crate::verify_generator_coercion
-        } else {
-            crate::verify_callable_coercion
-        };
-        verify(&source, target, self.service.checked_facts.rows()).map_err(|reason| {
-            SirLoweringError::from(format!(
-                "value coercion from {source:?} to {target:?} refused: {reason}"
-            ))
-        })?;
+        crate::verify_value_coercion(&source, target, self.service.checked_facts.rows())?;
         self.service.register_callable_coercion(&source, target)?;
         self.owned_live.remove(&value);
         self.emit_typed(
@@ -1260,6 +1251,23 @@ impl<'hir, 'service> Builder<'hir, 'service> {
     }
 
     pub(super) fn emit_destroy(&mut self, value: ValueId) -> Result<(), SirLoweringError> {
+        self.emit_release(SemOpKind::DestroyValue {
+            value: Operand { value },
+        })
+    }
+
+    /// The explicit `abandon(value)`: the value's implicit release.
+    pub(super) fn emit_abandon(&mut self, value: ValueId) -> Result<(), SirLoweringError> {
+        self.emit_release(SemOpKind::Abandon {
+            value: Operand { value },
+        })
+    }
+
+    fn emit_release(&mut self, kind: SemOpKind) -> Result<(), SirLoweringError> {
+        let (SemOpKind::DestroyValue { value } | SemOpKind::Abandon { value }) = &kind else {
+            return Err("a release names the value it consumes".into());
+        };
+        let value = value.value;
         if let Some(ty) = self.value_ty(value) {
             self.note_release_may_fault(&ty);
         }
@@ -1267,9 +1275,7 @@ impl<'hir, 'service> Builder<'hir, 'service> {
         self.append_op(SemOp {
             id,
             results: Vec::new(),
-            kind: SemOpKind::DestroyValue {
-                value: Operand { value },
-            },
+            kind,
             provenance: self
                 .current_site
                 .map_or(Provenance::Synthesized, Provenance::Site),

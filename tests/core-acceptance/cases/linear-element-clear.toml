@@ -1,0 +1,13 @@
+[[case]]
+id = "linear-element-clear"
+intent = "Clearing a Vec of linear elements is refused, since it would release them."
+source = "cases/linear-element-clear.hew"
+suites = ["acceptance"]
+timeout_seconds = 30
+kind = "check"
+
+[[case.expected.diagnostics]]
+severity = "error"
+code = "E_OWN_ELEMENT_RELEASE"
+line = 20
+column = 5

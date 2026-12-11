@@ -78,7 +78,7 @@ pub enum Command {
     Bench(BenchArgs),
     /// Watch for changes and re-check automatically.
     Watch(WatchArgs),
-    /// Wire schema compatibility tools.
+    /// Wire schemas and service interfaces.
     Wire(WireCommand),
     /// Manage persistent node identities.
     Node(NodeCommand),
@@ -1047,6 +1047,17 @@ pub struct WireCommand {
 pub enum WireSubcommand {
     /// Check wire schema compatibility.
     Check(WireCheckArgs),
+    /// Write a public Hew interface and its wire data types to stdout.
+    Emit(WireEmitArgs),
+}
+
+#[derive(Debug, Args)]
+pub struct WireEmitArgs {
+    /// Hew file containing the actor.
+    pub input: PathBuf,
+    /// Actor whose wire handlers form the interface.
+    #[arg(long)]
+    pub actor: String,
 }
 
 #[derive(Debug, Args)]

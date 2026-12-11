@@ -5544,7 +5544,7 @@ a compile error (`E_RESULT_DROPPED`); handle it, or write `let _ =`.
 `try_send` never waits and adds `Err(SendError.Full)`. `stream.recv()`
 yields `Option<T>` and `None` is end of data only; `for item in input`
 drains to the end. A zero-length `bytes` or empty `string` is an item.
-Both calls suspend the calling coroutine instead of parking a worker.
+Both calls suspend the calling turn instead of blocking a worker.
 
 `sink.clone()` adds a producer; the pipe ends when the last one finishes.
 `sink.finish()` publishes the end and keeps the handle (on a socket it

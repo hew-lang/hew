@@ -171,9 +171,24 @@ fn outside_critical_sections() -> bool {
         && !crate::actor_native::wait_graph::selecting()
 }
 
-/// Frames a park inspects before it gives up. A deeper stack does not park.
+/// Frames a park inspects at first; a deeper turn walks again with a larger
+/// buffer.
 #[cfg(unix)]
 const PARK_FRAME_LIMIT: usize = 256;
+
+/// The most frames a turn's stack can hold: every frame keeps at least a
+/// 16-byte aligned return address.
+#[cfg(unix)]
+const PARK_FRAME_MAX: usize = crate::stack_limit::HEW_STACK_BYTES / 16;
+
+#[cfg(unix)]
+thread_local! {
+    /// The worker's frame-walk buffers (return addresses, then CFAs). They
+    /// live on the heap, not on the turn's stack: a parked stack keeps every
+    /// page it touched resident, and the walk runs on each park.
+    static FRAME_WALK: std::cell::RefCell<(Vec<usize>, Vec<usize>)> =
+        std::cell::RefCell::new((vec![0; PARK_FRAME_LIMIT], vec![0; PARK_FRAME_LIMIT]));
+}
 
 /// Whether every frame between this poll and the base of the turn's stack is
 /// generated code, apart from the turn machinery beneath all of it and the
@@ -183,20 +198,36 @@ const PARK_FRAME_LIMIT: usize = 256;
 #[cfg(unix)]
 #[inline(never)]
 fn only_generated_frames_above_the_turn() -> bool {
-    let mut pcs = [0_usize; PARK_FRAME_LIMIT];
-    let mut cfas = [0_usize; PARK_FRAME_LIMIT];
-    // Skip the capture and this function; the poll's own frames come before
-    // the first generated frame.
-    let count = crate::signal::capture_current_frames(2, &mut pcs, &mut cfas);
-    if count == pcs.len() {
-        return false;
-    }
-    let generated: Vec<bool> = pcs[..count]
+    FRAME_WALK.with(|walk| {
+        let Ok(mut walk) = walk.try_borrow_mut() else {
+            return false;
+        };
+        let (pcs, cfas) = &mut *walk;
+        loop {
+            // Skip the capture and this function; the poll's own frames come
+            // before the first generated frame.
+            let count = crate::signal::capture_current_frames(2, pcs, cfas);
+            if count < pcs.len() {
+                return frames_above_the_turn_may_park(&pcs[..count], &cfas[..count]);
+            }
+            if pcs.len() >= PARK_FRAME_MAX {
+                return false;
+            }
+            let len = (pcs.len() * 16).min(PARK_FRAME_MAX);
+            pcs.resize(len, 0);
+            cfas.resize(len, 0);
+        }
+    })
+}
+
+#[cfg(unix)]
+fn frames_above_the_turn_may_park(pcs: &[usize], cfas: &[usize]) -> bool {
+    let generated: Vec<bool> = pcs
         .iter()
         .map(|pc| crate::symtab_abi::generated_at(pc.wrapping_sub(1)))
         .collect();
     let spans = SPANS.with(|spans| spans.borrow().clone());
-    frames_may_park(&generated, &cfas[..count], &spans, cfa_shift())
+    frames_may_park(&generated, cfas, &spans, cfa_shift())
 }
 
 #[cfg(not(unix))]

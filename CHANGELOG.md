@@ -160,6 +160,11 @@
   function keeps the scope's state on the turn's stack, and the body's waits
   and calls observe the scope's cancellation and deadline. A function that
   creates a closure, such as one that forks, is still a coroutine.
+- A turn of any depth parks its pooled stack; it used to keep its worker when
+  more than 256 frames deep. Parking walks the turn's frames with a buffer
+  off the stack, so a waiting turn keeps about two pages of its stack
+  resident (100,000 actors waiting on streams use about 7 KB each beyond an
+  idle actor).
 - Cleanup after a fault, a cancellation or an expired deadline in a
   `#[max_heap(N)]` actor has a 512-byte reserve, so `defer` blocks and `close`
   methods run after `HeapExceeded` instead of faulting on their first

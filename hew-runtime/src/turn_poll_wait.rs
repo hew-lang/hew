@@ -43,6 +43,8 @@ enum Signal {
 pub(crate) struct WaitSignal {
     state: Mutex<Signal>,
     woken: Condvar,
+    /// The continuation whose wait the wake withdraws first.
+    waiter: crate::actor_native::wait_graph::Waiter,
 }
 
 impl std::fmt::Debug for WaitSignal {
@@ -52,16 +54,25 @@ impl std::fmt::Debug for WaitSignal {
 }
 
 impl WaitSignal {
+    #[cfg(test)]
     fn new() -> Self {
+        Self::for_waiter(crate::actor_native::wait_graph::Waiter::Outside)
+    }
+
+    fn for_waiter(waiter: crate::actor_native::wait_graph::Waiter) -> Self {
         Self {
             state: Mutex::new(Signal::Running),
             woken: Condvar::new(),
+            waiter,
         }
     }
 
     /// Wake the wait: resume the parked turn, release the blocked thread, or
     /// let the running code skip its next park.
     pub(crate) fn wake(&self) {
+        // A wait cycle check must not read the woken wait as pending while
+        // the turn is on its way back.
+        self.waiter.ready();
         let deliver = {
             let mut state = self.state.lock_or_recover();
             match std::mem::replace(&mut *state, Signal::Woken) {
@@ -195,7 +206,9 @@ unsafe fn signal_of(state: *const HewCoroState) -> Arc<WaitSignal> {
 /// operation is freed.
 #[no_mangle]
 pub extern "C" fn hew_stackful_wait_begin() -> *mut HewCoroState {
-    let signal = Arc::new(WaitSignal::new());
+    let signal = Arc::new(WaitSignal::for_waiter(
+        crate::actor_native::wait_graph::Waiter::current(),
+    ));
     let waker = WaitSignal::descriptor(&signal);
     // SAFETY: the published invocation is live while code that belongs to it
     // runs; the state retains the waker, which keeps the signal.

@@ -677,6 +677,36 @@ impl HewActorWaitEdge {
     }
 }
 
+/// The continuation a wait in ordinary code belongs to. Its wake withdraws
+/// that continuation's pending wait before the code runs again, as an actor's
+/// or a task's own waker does, so no cycle check reads a woken wait as stuck.
+#[derive(Debug)]
+pub(crate) enum Waiter {
+    Handler(ActorIncarnation),
+    Task(Arc<TaskWait>),
+    Outside,
+}
+
+impl Waiter {
+    /// The continuation this thread polls now.
+    pub(crate) fn current() -> Self {
+        match Current::get().retain() {
+            Some(Continuation::Handler(actor)) => Self::Handler(actor),
+            Some(Continuation::Task(task)) => Self::Task(task),
+            None => Self::Outside,
+        }
+    }
+
+    /// Withdraw the continuation's wait before its wake resumes it.
+    pub(crate) fn ready(&self) {
+        match self {
+            Self::Handler(actor) => ready(*actor),
+            Self::Task(task) => task.wake(),
+            Self::Outside => {}
+        }
+    }
+}
+
 /// Invalidate before readiness makes the actor runnable. The operation arms
 /// its candidate again before the next poll, then confirms only a pending poll.
 #[inline]

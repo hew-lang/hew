@@ -375,12 +375,6 @@ actor Worker {
     }
 }
 
-actor Probe {
-    receive fn ping() -> i64 {
-        7
-    }
-}
-
 supervisor App {
     strategy: one_for_one;
     intensity: 5 within 60s;
@@ -390,14 +384,8 @@ supervisor App {
 
 fn main() {
     let sup = spawn App;
-    let probe = spawn Probe;
-    let w = sup.w;
-    let _ = w.boom();
-    let _ = restarted(sup.w);
-    match probe.ping() {
-        .Ok(v) => println(f"PROBE:{v}"),
-        .Err(_) => println("PROBE_DEAD"),
-    }
+    let _ = sup.w.boom();
+    stopped(sup);
     println("MAIN_DONE");
 }
 "#;
@@ -923,8 +911,9 @@ fn temporary_child_crash_is_accepted() {
     );
 }
 
-/// `Escalate` at a root supervisor has nowhere to route: the fault reached the
-/// top of the tree unrecovered.
+/// `Escalate` at a root supervisor has nowhere to route: the tree fails and
+/// stops, the fault reached the top unrecovered, and `main`, which waits for
+/// the tree, still returns.
 #[test]
 fn crash_escalated_past_the_root_supervisor_fails_the_process() {
     require_codegen();
@@ -932,7 +921,7 @@ fn crash_escalated_past_the_root_supervisor_fails_the_process() {
         ESCALATE_AT_ROOT,
         "escalate_at_root",
         1,
-        &["PROBE:7", "MAIN_DONE"],
+        &["MAIN_DONE"],
         &["crash escalated past the root"],
     );
 }

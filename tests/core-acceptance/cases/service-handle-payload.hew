@@ -1,5 +1,6 @@
 import std.net;
 actor Invalid {
+    #[wire]
     receive fn accept(peer: net.PeerSession) {}
 }
 fn main() {

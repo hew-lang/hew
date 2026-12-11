@@ -578,7 +578,11 @@ fn request_end_through(token: local_handles::HewLocalPidId, cause: EndCause) {
     if let Some(pin) = live_actors::pin_actor(token) {
         // SAFETY: the pin keeps the actor live while its end begins.
         unsafe { crate::supervisor::request_end(pin.as_ptr(), cause) };
+        return;
     }
+    // An imported actor's lifetime belongs to its issuer: ending it here
+    // releases this node's grant instead.
+    crate::platform::host_io::release_imported_actor(token);
 }
 
 #[derive(Debug)]

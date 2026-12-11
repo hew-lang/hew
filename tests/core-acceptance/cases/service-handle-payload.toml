@@ -9,5 +9,5 @@ suites = ["acceptance"]
 [[case.expected.diagnostics]]
 severity = "error"
 code = "E_OPAQUE_MESSAGE_PAYLOAD"
-line = 3
+line = 4
 column = 29

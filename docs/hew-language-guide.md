@@ -5788,8 +5788,16 @@ return `Result`.
 `Node.lookup(name)` returns `Result<Location, LookupError>` for discovery. A
 `Location` describes identity but cannot authorize an actor call. Obtain call
 authority from an authenticated `Node.peer(node_id)` session and an explicit
-service offer. All receive handlers of an exported actor must be `#[wire]`, and an imported
-service cannot be exported onward.
+service offer. All receive handlers of an exported or received actor must be
+`#[wire]`; `hew check` refuses the `export` or `receive_service` call otherwise.
+An imported service cannot be exported onward: `peer.export` refuses it with
+`ActorError.RoutingFailed`.
+
+The issuer owns the imported actor's lifetime. `stop` or `terminate` on an
+imported value releases this node's grant instead of ending the actor: later
+calls through any copy of that value return `ActorError.Dead`, submissions
+are rejected, and `stopped` returns at once. Other grants for the same actor,
+on this node or elsewhere, are unaffected.
 
 Setup, encoding and queue time consume the current request budget. A lost
 connection or acknowledgement can leave remote admission uncertain. Use an

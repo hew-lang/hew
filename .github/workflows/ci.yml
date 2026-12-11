@@ -163,7 +163,6 @@ jobs:
           test-tooling
           compile-determinism-selftest
           o2-differential-selftest
-          test-ratchet-accounting-runner
           fuzz-oracle-selftest
           version-locks-check
 

@@ -143,6 +143,17 @@ json`, the language server and the terminal header now report one code per
   `HEW_SHUTDOWN_WITHIN` (for example `HEW_SHUTDOWN_WITHIN=30s`), or handles
   the failure in `main` and returns normally. A `main` that returns, `Err`
   included, still waits for its actors.
+- **`stop` and `terminate` on an imported actor release the grant.** On a
+  value from `peer.receive_service`, they used to do nothing: the remote
+  actor kept answering, and `stopped` waited for that actor to end. They now
+  release this node's grant. Later calls through that value or its copies
+  return `ActorError.Dead`, submissions are rejected, and `stopped` returns
+  at once. The remote actor keeps running for its issuer and other grants. A
+  program that stopped an import and kept calling it should drop the `stop`.
+- **Offering an imported actor onward reports `RoutingFailed`.**
+  `peer.export` on a value from `peer.receive_service` was refused with
+  `ActorError.Dead`, although the actor was alive. It is now refused with
+  `ActorError.RoutingFailed`. Update a `match` that expected `Dead` there.
 - **The package cache reads only per-registry directories.** `hew install`,
   `hew list` and `hew tree` look for cached packages only under
   `~/.hew/packages/.registries/<registry>/`. Packages cached directly under

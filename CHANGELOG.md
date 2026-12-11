@@ -49,6 +49,11 @@
   cut and reported, idle ones run their stop hooks, and the run exits 1.
   Before, it kept running until every actor finished. `HEW_SHUTDOWN_WITHIN`
   gives that work time to finish.
+- `stop` and `terminate` on an imported actor release this node's grant:
+  later calls return `ActorError.Dead` and `stopped` returns at once. They
+  used to do nothing. The remote actor keeps running.
+- `peer.export` refuses an imported actor with `ActorError.RoutingFailed`
+  instead of `ActorError.Dead`.
 
 ### Security
 
@@ -101,6 +106,10 @@
 - `for item in v.into_iter()` over a `Vec` of linear elements compiles when
   the loop reads every element; it was refused with `E_MUST_CONSUME` on the
   loop's hidden cursor.
+- `hew check` refuses `peer.export` and `peer.receive_service` for an actor
+  with a receive handler that lacks `#[wire]`, or with no handlers, and names
+  the handlers. `hew check` used to pass and `hew build` failed with an
+  internal compiler error.
 - A call or waiting send inside `scope within` that is still waiting when the
   deadline passes cancels the scope, whose `handle failure` sees `.Deadline`.
   The call's own copy of the deadline could expire first and resume the body

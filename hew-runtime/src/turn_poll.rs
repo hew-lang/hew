@@ -22,6 +22,14 @@ use hew_cabi::HewPoll;
 
 use crate::coro_state::HewCoroState;
 
+#[path = "turn_poll_wait.rs"]
+mod wait;
+pub use wait::{
+    hew_stackful_close_enter, hew_stackful_close_leave, hew_stackful_wait, hew_stackful_wait_begin,
+    hew_stackful_wait_end,
+};
+pub(crate) use wait::{next_ticket, take_wait_park, wake_waiting_turn, WaitSignal, WorkerInbox};
+
 #[cfg(not(target_arch = "wasm32"))]
 unsafe extern "C" {
     fn hew_poll_slots() -> *mut HewPoll;
@@ -362,6 +370,31 @@ impl Drop for ParkThrough {
     }
 }
 
+/// Whether the running turn's stack may be switched away from here: outside
+/// the runtime's thread-bound critical sections, and with only generated
+/// code and vouching runtime calls above the turn.
+fn may_park_here() -> bool {
+    outside_critical_sections() && only_generated_frames_above_the_turn()
+}
+
+/// Run a turn, or resume one, with this thread's turn state set aside. The
+/// single-thread driver runs turns from within another turn's wait, such as
+/// a root's: the turn starts from a thread between turns, and the state it
+/// parks with is its own, never the waiting turn's.
+pub(crate) fn between_turns<R>(turn: impl FnOnce() -> R) -> R {
+    /// Gives the thread its state back however the turn ends.
+    struct SetAside(Option<TurnLocals>);
+    impl Drop for SetAside {
+        fn drop(&mut self) {
+            if let Some(outer) = self.0.take() {
+                outer.restore();
+            }
+        }
+    }
+    let _outer = SetAside(Some(TurnLocals::take()));
+    turn()
+}
+
 /// Whether this thread holds parked turns waiting to resume.
 pub(crate) fn parked_here() -> bool {
     PARKED_HERE.with(Cell::get) != 0
@@ -375,10 +408,7 @@ fn other_work_waits() -> bool {
 /// Park the running turn if it may. Returns whether it parked (and has since
 /// been resumed).
 fn park_turn() -> bool {
-    if !crate::fiber::can_park()
-        || !outside_critical_sections()
-        || !only_generated_frames_above_the_turn()
-    {
+    if !crate::fiber::can_yield() || !may_park_here() {
         return false;
     }
     crate::turn_wait::mark_yielded(true);

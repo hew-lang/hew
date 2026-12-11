@@ -114,19 +114,26 @@ fn main() {
 
 /// A receive handler whose local becomes initialized after a real suspension.
 #[cfg(any(target_os = "linux", target_os = "macos", target_os = "freebsd"))]
+// The ask on line 4 keeps `compute` a coroutine on every target; a sleep
+// parks the stack of an ordinary function where the runtime switches stacks.
+// The field shares the first line so the breakpoint lines stay 4 and 7.
 const SLEEP_SRC: &str = "\
-actor Worker {
+actor Worker { let echo: Echo;
     receive fn compute(n: i64) -> i64 {
         let x: i64 = n + 1;
-        sleep(10ms);
+        let _ = echo.ping();
         let y: i64 = x + 34;
         println(y);
         y
     }
 }
 
+actor Echo {
+    receive fn ping() -> i64 { 1 }
+}
+
 fn main() {
-    let worker = spawn Worker;
+    let worker = spawn Worker { echo: spawn Echo };
     match worker.compute(7) {
         .Ok(value) => println(value),
         .Err(_) => println(-1),

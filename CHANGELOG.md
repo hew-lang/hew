@@ -96,6 +96,11 @@
   Optimized objects and IR shrink substantially, and recursive code runs much
   faster (`fib(32)` drops from about 330 ms to about 25 ms).
   WebAssembly keeps the coroutine lowering.
+- On the same platforms, `sleep` no longer makes a function a coroutine
+  either: a sleeping turn parks its pooled stack until the timer or a
+  cancellation wakes it. Pooled stacks are carved from shared reservations
+  instead of one mapping each, so the number of turns waiting at once is
+  not bounded by the kernel's mapping limit.
 - Cleanup after a fault, a cancellation or an expired deadline in a
   `#[max_heap(N)]` actor has a 512-byte reserve, so `defer` blocks and `close`
   methods run after `HeapExceeded` instead of faulting on their first

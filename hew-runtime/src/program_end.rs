@@ -1515,15 +1515,17 @@ fn decide_outcomes(turns: &mut [WatchedTurn]) {
             continue;
         };
         let state = pin.actor().actor_state.load(Ordering::Acquire);
-        // A turn parked at a poll has yielded, as a runnable one has.
-        let yielded = pin
+        // A turn parked at a poll has yielded, as a runnable one has, and
+        // one that waits in an ordinary function is suspended.
+        let parked = pin
             .actor()
             .native
             .as_ref()
-            .is_some_and(|native| native.turn.yielded());
+            .is_some_and(|native| native.turn.yielded())
+            || crate::turn_wait::turn_waiting(pin.actor());
         if state == HewActorState::Suspended as i32
             || state == HewActorState::Runnable as i32
-            || yielded
+            || parked
             || (turn.may_return && queued_messages(pin.actor()) > 0)
         {
             // SAFETY: the identity pin keeps this exact allocation live for
@@ -1744,17 +1746,23 @@ fn describe(actor: &crate::actor::HewActor, running: &[RunningTurn]) -> Option<A
         return None;
     }
     let state = actor.actor_state.load(Ordering::Acquire);
-    // A turn parked at a poll has yielded and waits to run again.
+    // A turn parked at a poll has yielded and waits to run again; one that
+    // waits in an ordinary function is suspended, as a coroutine would be.
     let yielded = actor
         .native
         .as_ref()
         .is_some_and(|native| native.turn.yielded());
+    let waiting = crate::turn_wait::turn_waiting(actor);
     let turn = running
         .iter()
         .find(|turn| turn.actor_id == actor.id)
-        .filter(|_| !yielded);
-    let is_running = state == HewActorState::Running as i32 && !yielded;
-    let suspended = state == HewActorState::Suspended as i32 && suspended_turn_holds_work(actor);
+        .filter(|_| !yielded && !waiting);
+    let is_running = state == HewActorState::Running as i32 && !yielded && !waiting;
+    // A runtime-driven turn waits only inside a child's construction, which
+    // the report names as its pending restart.
+    let suspended = (state == HewActorState::Suspended as i32
+        || (waiting && actor.native.is_some()))
+        && suspended_turn_holds_work(actor);
     let activity = if is_running {
         Some(Activity::Running(turn.map(|turn| turn.place.clone())))
     } else if state == HewActorState::Runnable as i32 || yielded {

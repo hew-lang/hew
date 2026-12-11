@@ -136,11 +136,22 @@ Old spellings and layouts quoted below are history, not current guidance.
   `one_for_all` or `rest_for_one` restart takes a role whose crash hook is
   still running and the hook answers `GiveUp`, the role stays down and the
   group does not start it again. Before, the group ran its `init` again.
-- **A top-level stop waits for a crash restart.** `stop(sup)` or
-  `terminate(sup)` of a top-level supervisor that is restarting children
-  after a crash takes effect once that restart settles: the replacements run
-  `init` before they stop. Before, the stop cut the restart, the replacements
-  never started, and the run exited 1.
+- **A top-level stop waits for a crash restart.** `stop(sup)` of a
+  top-level supervisor that is restarting children after a crash takes
+  effect once that restart settles: the replacements run `init` before they
+  stop. Before, the stop cut the restart, the replacements never started, and
+  the run exited 1. `terminate(sup)` still cuts the restart; use it where a
+  replacement's `init` may never finish.
+- **`terminate` of a restarting nested supervisor is not held.**
+  `terminate(parent.role)` while that supervisor restarts a crashed child
+  ends it at once, the restart does not run and the run exits 1. Before, it
+  waited for the restart and the crash counted as recovered. Use `stop` to
+  wait for the restart.
+- **The program's end does not wait for a restart's `init`.** When `main`
+  returns or a shutdown is requested while a crash restart's replacement is
+  still in its `init`, the replacement is cancelled, a stop held behind it
+  applies, and the crash stays unrecovered. Before, the program waited for
+  that `init` and kept running while it never finished.
 - **Remote links report what local links report.** A link to a remote actor
   now crashes the linked actor when that actor crashes, whatever partition
   behaviour the link was made with, and no longer crashes it when that actor

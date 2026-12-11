@@ -325,13 +325,11 @@ unsafe fn restarting(sup: *mut HewSupervisor, roster: &SupervisorRoster) -> bool
         || unsafe { &(*sup).book }.read(role_book::Roles::restarting)
 }
 
-/// Hold a stop or terminate of the top-level supervisor `token` that meets a
-/// restart answering a crash: it applies once that restart settles, so the
-/// crash counts as recovered (spec 5.3). The program's end does not wait.
-fn hold_stop_for_restart(
-    token: crate::lifetime::local_handles::HewLocalPidId,
-    terminate: bool,
-) -> bool {
+/// Hold a stop of the top-level supervisor `token` that meets a restart
+/// answering a crash: it applies once that restart settles, so the crash
+/// counts as recovered (spec 5.3). The program's end does not wait: an end
+/// that arrives later applies it at once.
+fn hold_stop_for_restart(token: crate::lifetime::local_handles::HewLocalPidId) -> bool {
     let Some(pin) = crate::lifetime::local_handles::pin_current_supervisor(token) else {
         return false;
     };
@@ -341,13 +339,17 @@ fn hold_stop_for_restart(
     }
     // SAFETY: the pin keeps the supervisor and its roster live.
     unsafe {
-        if (*sup).running.load(Ordering::Acquire) == 0 || (*sup).cancelled.load(Ordering::Acquire) {
+        // A nested supervisor's stop is held by its parent's role book.
+        if !(*sup).parent.is_null()
+            || (*sup).running.load(Ordering::Acquire) == 0
+            || (*sup).cancelled.load(Ordering::Acquire)
+        {
             return false;
         }
         // The roster records the hold before the book can signal it applied.
         let group = {
             let mut roster = (*sup).roster.lock_or_recover();
-            roster.stop_held = Some(terminate || roster.stop_held == Some(true));
+            roster.stop_held = Some(crate::program_end::end_epoch());
             roster.pending_group_restart.is_some()
         };
         if (*sup).book.hold_stop(token) || group {
@@ -359,27 +361,40 @@ fn hold_stop_for_restart(
     }
 }
 
-/// Apply a held stop once no restart is settling. A group restart resumes as
-/// a turn of the supervisor, and the book write that settles a role's last
-/// crash mark signals one, so the turn that follows the last applies it.
+/// Apply a held stop once no restart is settling, or once the program's end
+/// arrived after it was held. A group restart resumes as a turn of the
+/// supervisor, and the book write that settles a role's last crash mark
+/// signals one, so the turn that follows the last applies it.
 ///
 /// # Safety
 /// `sup` is live and this is its own turn.
 unsafe fn apply_held_stop(sup: *mut HewSupervisor) {
     // SAFETY: forwarded from this function's contract.
-    let (token, terminate) = unsafe {
+    let token = unsafe {
         let mut roster = (*sup).roster.lock_or_recover();
-        if roster.stop_held.is_none() || restarting(sup, &roster) {
+        let Some(held) = roster.stop_held else {
+            return;
+        };
+        if held == crate::program_end::end_epoch() && restarting(sup, &roster) {
             return;
         }
-        ((*sup).local_pid_id, roster.stop_held.take() == Some(true))
+        roster.stop_held = None;
+        (*sup).local_pid_id
     };
     // SAFETY: as above.
     unsafe { &(*sup).book }.release_stop();
-    if terminate {
-        hew_supervisor_terminate_native(token);
-    } else {
-        let _ = stop_local_supervisor(token);
+    let _ = stop_local_supervisor(token);
+}
+
+/// Forget a stop held behind a restart: a terminate cuts the restart instead.
+fn drop_held_stop(token: crate::lifetime::local_handles::HewLocalPidId) {
+    if let Some(pin) = crate::lifetime::local_handles::pin_current_supervisor(token) {
+        let sup = pin.supervisor();
+        // SAFETY: the pin keeps the supervisor, its roster and its book live.
+        unsafe {
+            (*sup).roster.lock_or_recover().stop_held = None;
+            (*sup).book.release_stop();
+        }
     }
 }
 
@@ -421,6 +436,8 @@ pub unsafe extern "C" fn hew_supervisor_new(
         running: AtomicI32::new(0),
         token_owned: false,
         constructing: AtomicBool::new(false),
+        init_parked: AtomicBool::new(false),
+        end_cut: AtomicBool::new(false),
         cancelled: AtomicBool::new(false),
         restart_timers: Arc::new(RestartTimerControl::new()),
         self_actor: ptr::null_mut(),
@@ -997,7 +1014,7 @@ pub extern "C" fn hew_supervisor_stop_native(token: crate::lifetime::local_handl
         hew_supervisor_native_role_request(owner, slot, 0);
         return;
     }
-    if hold_stop_for_restart(token, false) {
+    if hold_stop_for_restart(token) {
         return;
     }
     let _ = stop_local_supervisor(token);
@@ -1014,9 +1031,8 @@ pub extern "C" fn hew_supervisor_terminate_native(
         hew_supervisor_native_role_request(owner, slot, 1);
         return;
     }
-    if hold_stop_for_restart(token, true) {
-        return;
-    }
+    // A terminate is never held: it cuts the restart it meets (spec 5.3).
+    drop_held_stop(token);
     if let Some(control) =
         crate::lifetime::local_handles::pin_current_supervisor(token).map(|pin| pin.control())
     {

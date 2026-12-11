@@ -784,6 +784,13 @@ pub(super) struct NativeReconstruction {
 }
 
 impl NativeReconstruction {
+    /// Whether the program's end cancelled this construction in a
+    /// replacement's `init`: the restart then does not complete (spec 5.3).
+    pub(super) unsafe fn overtaken_by_program_end(sup: *mut HewSupervisor) -> bool {
+        // SAFETY: the caller keeps `sup` live.
+        unsafe { (*sup).end_cut.load(Ordering::SeqCst) }
+    }
+
     pub(super) unsafe fn new(sup: *mut HewSupervisor, roles: &[RestartChildRole]) -> Self {
         // SAFETY: The caller retains the supervisor/config; this owner creates its independent state and stable output storage.
         unsafe {
@@ -824,6 +831,7 @@ impl NativeReconstruction {
                 }
                 if (*sup).cancelled.load(Ordering::Acquire)
                     || !crate::program_end::permits_restart()
+                    || Self::overtaken_by_program_end(sup)
                 {
                     return self.drain_cancelled(sup).then_some(false);
                 }
@@ -848,7 +856,21 @@ impl NativeReconstruction {
                 }
                 let (publication, invocation) =
                     self.invocation.as_mut().expect("active restart child");
-                let outcome = invocation.poll(None)?;
+                // The replacement's `init` may suspend this turn. A program's
+                // end that arrives meanwhile sees the mark and cancels it; one
+                // that arrived as the mark went up may have missed it, so the
+                // construction cuts itself (spec 5.3).
+                let before = crate::program_end::end_epoch();
+                (*sup).init_parked.store(true, Ordering::SeqCst);
+                if crate::program_end::end_epoch() != before {
+                    (*sup).init_parked.store(false, Ordering::SeqCst);
+                    (*sup).end_cut.store(true, Ordering::SeqCst);
+                    continue;
+                }
+                let outcome = invocation.poll(None);
+                (*sup).init_parked.store(false, Ordering::SeqCst);
+                let outcome = outcome?;
+                let overtaken = Self::overtaken_by_program_end(sup);
                 let complete = match outcome {
                     Ok(token) => {
                         if publication.publish(sup, token) {
@@ -867,7 +889,10 @@ impl NativeReconstruction {
                         // The pending group owns the original failure record. A
                         // constructor refusal cannot replace or clear its ruling.
                         crate::fault::hew_fault_drop(fault);
-                        publication.failed(sup);
+                        // One the program's end cancelled did not fail.
+                        if !overtaken {
+                            publication.failed(sup);
+                        }
                         false
                     }
                 };

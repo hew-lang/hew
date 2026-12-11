@@ -912,6 +912,35 @@ impl crate::program_end::EdgeWaiter for GroupEdge {
     }
 }
 
+/// The program's end arrived (spec 5.3, 5.9): a restart whose replacement
+/// is still in its `init` is cancelled, a stop held behind a restart below a
+/// nested role applies now, and each supervisor takes a turn, which applies
+/// a top-level stop held behind a restart. A dispatch may hold its restart
+/// out of the roster as the end arrives, so every supervisor is signalled,
+/// not only those found restarting.
+pub(crate) fn cut_for_program_end() {
+    for token in crate::lifetime::local_handles::current_supervisor_tokens() {
+        if let Some(pin) = crate::lifetime::local_handles::pin_current_supervisor(token) {
+            let sup = pin.supervisor();
+            // SAFETY: the pin keeps the supervisor live.
+            if unsafe { (*sup).init_parked.load(Ordering::SeqCst) } {
+                // SAFETY: the pin keeps the supervisor live.
+                unsafe { (*sup).end_cut.store(true, Ordering::SeqCst) };
+                pin.control()
+                    .cancel_construction(crate::fault::HEW_FAULT_CANCELLED);
+            }
+            // SAFETY: the pin keeps the supervisor and its book live.
+            let book = unsafe { &(*sup).book };
+            for index in 0..book.nested_roles() {
+                let slot = role_book::Slot::nested(index);
+                let effects = book.write(slot, role_book::Event::EndArrived);
+                role::end_requested(&pin, slot, effects);
+            }
+        }
+        signal_group_restart(token);
+    }
+}
+
 /// Ask a supervisor to look at its pending group restart again.
 fn signal_group_restart(supervisor: crate::lifetime::local_handles::HewLocalPidId) {
     let Some(pin) = crate::lifetime::local_handles::pin_current_supervisor(supervisor) else {
@@ -1199,7 +1228,11 @@ unsafe fn flush_construction_events(sup: *mut HewSupervisor, target: *mut HewAct
             let mut roster = unsafe { &(*sup).roster }.lock_or_recover();
             if roster.construction_events.is_empty() {
                 // SAFETY: release publishes self_actor to later direct senders.
-                unsafe { (*sup).constructing.store(false, Ordering::Release) };
+                unsafe {
+                    (*sup).init_parked.store(false, Ordering::SeqCst);
+                    (*sup).end_cut.store(false, Ordering::SeqCst);
+                    (*sup).constructing.store(false, Ordering::Release);
+                }
                 return;
             }
             std::mem::take(&mut roster.construction_events)
@@ -1302,8 +1335,9 @@ pub(crate) struct SupervisorRoster {
     /// no slot, rules by them (spec 5.3).
     taken_answers: Vec<(u64, c_int)>,
     /// A stop of this top-level supervisor that waits for the restart it
-    /// met to settle (spec 5.3): `Some(true)` once a terminate joined it.
-    stop_held: Option<bool>,
+    /// met to settle (spec 5.3), with the program end it was held after: a
+    /// later end applies it at once.
+    stop_held: Option<u64>,
     restart_times: restart_history::RestartHistory,
     pool_slots: Vec<*mut HewActorPool>,
     pool_specs: Vec<InternalPoolSpec>,
@@ -1417,6 +1451,11 @@ pub struct HewSupervisor {
     /// Private native construction permits calls through already started roles.
     /// This does not make the supervisor running for lifecycle observations.
     constructing: AtomicBool,
+    /// A restart's replacement is in its `init`, running or suspended: the
+    /// program's end that arrives now cancels the construction (spec 5.3).
+    init_parked: AtomicBool,
+    /// The program's end cancelled the construction under way.
+    end_cut: AtomicBool,
     /// Wait-free cancellation observation for public/hot read paths. The
     /// restart-timer control mirrors this state under its mutex only for timer
     /// wakeup and raw-borrow exclusion.

@@ -436,7 +436,9 @@ interface SupervisorInstance {
   /// escalating, or by a parent's group restart that brings it back.
   handedTo?: number;
   /// A stop of this top-level supervisor waiting for the restart it met.
-  stopHeld?: "stop" | "terminate";
+  stopHeld?: boolean;
+  /// The program's end cancelled the restart construction under way.
+  endCut?: boolean;
 }
 
 /// A role token's path: the slot `child` of the supervisor `ownerId` names,
@@ -492,7 +494,8 @@ type RoleEvent =
     }
   | { kind: "requested"; cause: "stop" | "terminate"; budget: boolean }
   | { kind: "vacated"; target: VmValue }
-  | { kind: "bounded"; target: VmValue; cancel: () => void };
+  | { kind: "bounded"; target: VmValue; cancel: () => void }
+  | { kind: "endArrived" };
 
 const returning = (ruling: Ruling): boolean =>
   ruling !== "Live" && ruling !== "Gone";
@@ -7587,6 +7590,25 @@ class ExecutorV1 {
   private completeRoot(): void {
     this.rootComplete = true;
     this.rootReturnedAt = this.trace.virtualTimeMs;
+    this.endArrived();
+  }
+
+  /// The program's end arrived: `main` returned, or a shutdown was requested.
+  /// It does not wait for a restart (spec 5.3): a stop held behind one
+  /// applies now, and a replacement still in its `init` is cancelled.
+  private endArrived(): void {
+    for (const owner of [...this.supervisors.values()])
+      for (let child = 0; child < owner.book.length; child++)
+        this.rule(owner, child, { kind: "endArrived" });
+    for (const owner of this.supervisors.values()) {
+      if (owner.stopHeld) {
+        owner.stopHeld = false;
+        this.stopSupervisor(owner);
+      } else if (owner.alive && owner.constructor?.restart) {
+        owner.endCut = true;
+        this.cancelConstruction(owner.constructor);
+      }
+    }
   }
 
   private startPeriodicTimers(actor: ActorInstance): void {
@@ -8673,8 +8695,17 @@ class ExecutorV1 {
         break;
       case "requested": {
         const own = ownRuling(state);
+        // A nested supervisor restarting children below it is still
+        // running: a terminate is never held behind that restart, and cuts
+        // it (spec 5.3).
+        const cuts =
+          event.cause === "terminate" &&
+          state.occupant?.kind === "supervisor" &&
+          state.ruling === "Live" &&
+          !state.pending.some((mark) => mark.taken);
         if (own === "Gone") break;
-        if (own === "Live" && state.occupant) {
+        if ((own === "Live" || cuts) && state.occupant) {
+          state.held = null;
           state.latest = state.occupant;
           state.requested = event.cause;
           state.ruling = event.budget
@@ -8702,6 +8733,17 @@ class ExecutorV1 {
         if (!state.stop && sameValue(state.occupant, event.target))
           state.stop = event.cancel;
         else event.cancel();
+        break;
+      case "endArrived":
+        // A stop held behind a restart below a running nested role applies
+        // now (spec 5.3).
+        if (
+          state.occupant?.kind === "supervisor" &&
+          state.ruling === "Live" &&
+          !state.requested &&
+          state.held
+        )
+          applyHeld();
         break;
     }
     if (cancelRestart) this.cancelArmedRestart(owner, child);
@@ -9598,6 +9640,7 @@ class ExecutorV1 {
         owner,
         index,
         () => {
+          owner.endCut = false;
           const delay = owner.restartDelays.get(index);
           if (delay) delay.publishedAt = this.trace.virtualTimeMs;
           start();
@@ -9606,6 +9649,22 @@ class ExecutorV1 {
           if (this.ended) {
             starting.unshift(index);
             start();
+            return;
+          }
+          if (owner.endCut) {
+            // The program's end cancelled the replacement in its `init`: the
+            // restart does not run, so the roles it had not brought back stay
+            // down, and nothing failed, so the supervisor does not give up
+            // (spec 5.3).
+            owner.endCut = false;
+            owner.restarting = null;
+            for (const down of [index, ...starting]) {
+              owner.spent.add(down);
+              owner.recovering.delete(down);
+              this.rule(owner, down, { kind: "ruled", outcome: "declined" });
+            }
+            for (const failure of failures)
+              for (const debt of failure.debts) this.settleFault(debt);
             return;
           }
           owner.restarting = null;
@@ -9756,26 +9815,24 @@ class ExecutorV1 {
     );
   }
 
-  /// `stop(sup)` or `terminate(sup)` of a top-level supervisor. One that
+  /// `stop(sup)` or `terminate(sup)` of a top-level supervisor. A stop that
   /// meets a restart answering a crash is held until that restart settles,
-  /// so the crash counts as recovered (spec 5.3); the program's end does not
-  /// wait.
+  /// so the crash counts as recovered (spec 5.3); a terminate is never held
+  /// and cuts the restart, and the program's end does not wait.
   private stopTopLevel(owner: SupervisorInstance, force: boolean): void {
-    if (owner.stopHeld) {
-      if (force) owner.stopHeld = "terminate";
-      return;
-    }
-    if (!owner.alive || !this.restartingRoles(owner)) {
+    if (force) owner.stopHeld = false;
+    if (owner.stopHeld) return;
+    if (force || !owner.alive || !this.restartingRoles(owner)) {
       this.stopSupervisor(owner, force);
       return;
     }
-    owner.stopHeld = force ? "terminate" : "stop";
+    owner.stopHeld = true;
     this.watchRoles(
-      () => !owner.alive || !this.restartingRoles(owner),
+      () => !owner.stopHeld || !owner.alive || !this.restartingRoles(owner),
       () => {
-        const cause = owner.stopHeld;
-        owner.stopHeld = undefined;
-        this.stopSupervisor(owner, cause === "terminate");
+        if (!owner.stopHeld) return;
+        owner.stopHeld = false;
+        this.stopSupervisor(owner);
       },
     );
   }
@@ -10183,6 +10240,7 @@ class ExecutorV1 {
         this.scheduler.setDeadline(at, () => this.cutAtDeadline());
       }
     }
+    this.endArrived();
     if (this.phase !== "running") return;
     this.phase = "requested";
     this.closeAdmission();

@@ -1,0 +1,12 @@
+[[case]]
+id = "supervisor-nested-terminate-cuts-restart"
+intent = "A terminate of a nested supervisor role while that supervisor restarts a crashed child is never held: it ends the nested supervisor at once, the replacement in init never completes, and the unrecovered crash exits 1."
+source = "cases/supervisor-nested-terminate-cuts-restart.hew"
+suites = ["acceptance", "safety"]
+timeout_seconds = 30
+engines = ["threads", "driver", "vm"]
+workers = [4]
+
+[case.expected]
+stdout = "terminating inner during restart init\ninner ended\ndone\n"
+exit = 1

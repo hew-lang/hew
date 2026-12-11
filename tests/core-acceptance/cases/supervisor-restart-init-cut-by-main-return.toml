@@ -1,0 +1,12 @@
+[[case]]
+id = "supervisor-restart-init-cut-by-main-return"
+intent = "When main returns while a crash restart's replacement waits in init forever, the program's end cancels the replacement and the run exits 1 for the unrecovered crash."
+source = "cases/supervisor-restart-init-cut-by-main-return.hew"
+suites = ["acceptance", "safety"]
+timeout_seconds = 30
+engines = ["threads", "driver", "vm"]
+workers = [4]
+
+[case.expected]
+stdout = "main returns during restart init\n"
+exit = 1

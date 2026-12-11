@@ -267,10 +267,47 @@ unsafe fn advance_native_construction(
         unsafe { return_group_restart(sup, group) };
         return None;
     };
-    group.construction.take();
+    // SAFETY: This serialized supervisor dispatch retains the parent.
+    let overtaken = !complete
+        && group.construction.take().is_some()
+        && unsafe { native::NativeReconstruction::overtaken_by_program_end(sup) };
     // Release deferred notifications only after the complete construction wave.
     // SAFETY: This serialized supervisor dispatch retains the parent and exclusively owns its pending restart transaction.
     unsafe { flush_construction_events(sup, (*sup).self_actor) };
+    if overtaken {
+        // The program's end cancelled the replacement in its `init` (spec
+        // 5.3): the restart does not run, so the roles it had not brought
+        // back stay down, and the supervisor does not give up, since nothing
+        // failed.
+        let unbuilt: Vec<_> = {
+            let roles = group.shared.roles.lock_or_recover();
+            // SAFETY: the dispatch keeps `sup` live; the guard ends with this block.
+            let roster = unsafe { &(*sup).roster }.lock_or_recover();
+            roles
+                .iter()
+                .filter(|role| match **role {
+                    RestartChildRole::Actor(identity) => roster
+                        .child_specs
+                        .iter()
+                        .position(|spec| spec.identity == identity)
+                        .is_some_and(|index| {
+                            roster.children.get(index).is_some_and(|c| c.is_null())
+                        }),
+                    RestartChildRole::Supervisor { index, .. } => roster
+                        .child_supervisors
+                        .get(index)
+                        .is_some_and(|c| c.is_null()),
+                })
+                .map(|role| role.identity())
+                .collect()
+        };
+        for identity in unbuilt {
+            teardown::mark_child_spec_spent(sup, identity);
+        }
+        group.abandon();
+        wake_restart_waiters(sup);
+        return None;
+    }
     Some((complete, group.failures))
 }
 

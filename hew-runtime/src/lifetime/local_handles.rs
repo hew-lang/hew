@@ -1322,6 +1322,21 @@ pub(crate) fn install_current_supervisor_teardown_drain_hook_for_test(
         .install_supervisor_teardown_drain_hook(entered, release);
 }
 
+/// Every supervisor incarnation whose route is still open on the current
+/// runtime.
+pub(crate) fn current_supervisor_tokens() -> Vec<HewLocalPidId> {
+    current_handles().map_or_else(Vec::new, |handles| {
+        handles.state.access(|state| {
+            state
+                .supervisors
+                .iter()
+                .filter(|(_, identity)| !identity.retired)
+                .map(|(token, _)| *token)
+                .collect()
+        })
+    })
+}
+
 pub(crate) fn pin_current_supervisor(token: HewLocalPidId) -> Option<SupervisorPin> {
     let handles = current_handles()?;
     let runtime_id = current_runtime_id()?;

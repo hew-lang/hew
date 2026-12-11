@@ -1,0 +1,45 @@
+// `main` stops waiting for a held stop at its scope deadline and returns; the
+// program's end then applies the stop and cancels the replacement still in
+// `init` (spec 5.3), and the unrecovered crash exits 1.
+actor Gate {
+    var attempts: i64 = 0;
+    receive fn attempt() -> i64 { attempts = attempts + 1; attempts }
+    receive fn count() -> i64 { attempts }
+    receive fn open() -> bool { false }
+}
+
+// The first construction returns at once; every restart waits in `init` on a
+// gate that never opens.
+actor Worker {
+    init(gate: Gate) {
+        if gate.attempt().expect("attempt") > 1 {
+            while !gate.open().expect("gate") { sleep(5ms); }
+        }
+    }
+    receive fn fail() { panic("worker failed"); }
+}
+
+supervisor App(gate: Gate) {
+    strategy: one_for_one;
+    intensity: 3 within 60s;
+    child worker: Worker { gate: gate };
+}
+
+fn main() {
+    let gate = spawn Gate;
+    let app = spawn App { gate: gate };
+    let _ = app.worker.fail();
+    while gate.count().expect("count") < 2 { sleep(1ms); }
+    println("stopping during restart init");
+    scope within 200ms {
+        stop(app);
+        stopped(app);
+        println("stopped");
+    } handle failure {
+        match failure {
+            .Deadline { message } => println("deadline"),
+            .Fault { message } => println("fault"),
+        }
+    }
+    println("after scope");
+}

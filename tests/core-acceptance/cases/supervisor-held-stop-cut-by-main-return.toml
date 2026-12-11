@@ -1,0 +1,12 @@
+[[case]]
+id = "supervisor-held-stop-cut-by-main-return"
+intent = "When main returns, the program's end applies a stop held behind a restart and cancels the replacement still in init; the crash stays unrecovered and the run exits 1."
+source = "cases/supervisor-held-stop-cut-by-main-return.hew"
+suites = ["acceptance", "safety"]
+timeout_seconds = 30
+engines = ["threads", "driver", "vm"]
+workers = [4]
+
+[case.expected]
+stdout = "stopping during restart init\nmain returns\n"
+exit = 1

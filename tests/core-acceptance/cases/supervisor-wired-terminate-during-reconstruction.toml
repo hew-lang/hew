@@ -1,0 +1,11 @@
+[[case]]
+id = "supervisor-wired-terminate-during-reconstruction"
+intent = "A terminate of a wired supervisor while the prerequisite's init is suspended in a restart is never held: it cuts the reconstruction before the dependent is built again, releases the retained configuration and the unpublished incarnation once, and the unrecovered crash exits 1."
+source = "cases/supervisor-wired-terminate-during-reconstruction.hew"
+suites = ["acceptance", "safety"]
+timeout_seconds = 30
+engines = ["threads", "wasi", "vm"]
+
+[case.expected]
+stdout = "terminate cut the reconstruction\n"
+exit = 1

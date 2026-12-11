@@ -1,0 +1,12 @@
+[[case]]
+id = "supervisor-held-stop-cut-by-shutdown"
+intent = "A shutdown request applies a stop held behind a restart whose replacement never leaves init and cancels that replacement, so main's stopped(app) returns and the run exits 1."
+source = "cases/supervisor-held-stop-cut-by-shutdown.hew"
+suites = ["acceptance", "safety"]
+timeout_seconds = 30
+engines = ["threads", "driver", "vm"]
+workers = [4]
+
+[case.expected]
+stdout = "stopping during restart init\nshutdown requested\nstopped\n"
+exit = 1

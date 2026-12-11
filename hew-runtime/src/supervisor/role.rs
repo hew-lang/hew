@@ -511,6 +511,16 @@ pub(crate) fn role_request(
     let effects = view
         .book
         .write(slot, role_book::Event::Requested { cause, budget });
+    end_requested(&pin, slot, effects);
+}
+
+/// Run what a role request's write left to run, on the role of the
+/// supervisor `pin` holds.
+pub(crate) fn end_requested(
+    pin: &crate::lifetime::local_handles::SupervisorPin,
+    slot: Slot,
+    effects: role_book::Effects,
+) {
     if slot.nested {
         if let Some((Occupant::Nested { token, .. }, _)) = &effects.end {
             if let Some(child) = crate::lifetime::local_handles::pin_current_supervisor(*token) {
@@ -521,7 +531,7 @@ pub(crate) fn role_request(
             }
         }
     }
-    apply_effects(sup, slot, effects);
+    apply_effects(pin.supervisor(), slot, effects);
 }
 
 /// Request the end of `actor` for `cause` (spec 5.10.2): the funnel every

@@ -1,0 +1,48 @@
+// A shutdown request, like a termination signal, ends a program whose `main`
+// waits for a stop held behind a restart that never leaves `init` (spec 5.3):
+// the request applies the stop and cancels the replacement, `stopped`
+// returns, and the unrecovered crash exits 1.
+actor Gate {
+    var attempts: i64 = 0;
+    receive fn attempt() -> i64 { attempts = attempts + 1; attempts }
+    receive fn count() -> i64 { attempts }
+    receive fn open() -> bool { false }
+}
+
+// The first construction returns at once; every restart waits in `init` on a
+// gate that never opens.
+actor Worker {
+    init(gate: Gate) {
+        if gate.attempt().expect("attempt") > 1 {
+            while !gate.open().expect("gate") { sleep(5ms); }
+        }
+    }
+    receive fn fail() { panic("worker failed"); }
+}
+
+supervisor App(gate: Gate) {
+    strategy: one_for_one;
+    intensity: 3 within 60s;
+    child worker: Worker { gate: gate };
+}
+
+actor Operator {
+    receive fn later() {
+        sleep(50ms);
+        println("shutdown requested");
+        shutdown();
+    }
+}
+
+fn main() {
+    let gate = spawn Gate;
+    let app = spawn App { gate: gate };
+    let _ = app.worker.fail();
+    while gate.count().expect("count") < 2 { sleep(1ms); }
+    println("stopping during restart init");
+    let operator = spawn Operator;
+    let _ = mailbox(operator).later();
+    stop(app);
+    stopped(app);
+    println("stopped");
+}

@@ -7202,11 +7202,49 @@ A stop requested of a supervisor while it restarts children to answer a
 crash, whether `stop(sup)` of a top-level supervisor or `stop(parent.role)`
 of a nested one, is held until that restart settles: the replacements start,
 the crash counts as recovered, and the stop then takes every child within its
-own bound (§5.5). `terminate` is held the same way and then applies as a
-terminate. A restart waiting out a backoff delay or an open circuit does not
-hold either. The program's end does not wait: it takes over the siblings
-already stopping, lets each finish within its own bound, and the restart does
-not run.
+own bound (§5.5). A restart waiting out a backoff delay or an open circuit
+does not hold it. `terminate` is never held: it cuts the restart, the
+replacements that have not started never run, and the crash stays
+unrecovered. The program's end does not wait either. When `main` returns, or
+a shutdown is requested or a termination signal arrives (§5.9), a held stop
+applies at once and a replacement still in its `init` is cancelled; the
+siblings already stopping finish within their own bounds, the restart does
+not run, and the crash stays unrecovered. A restart that begins after that
+point runs as usual.
+
+```hew,no_run
+actor Gate {
+    var attempts: i64 = 0;
+    receive fn attempt() -> i64 {
+        attempts += 1;
+        attempts
+    }
+}
+
+actor Worker {
+    init(gate: Gate) {
+        if gate.attempt().expect("gate") > 1 {
+            loop { sleep(1s); }        // a replacement never finishes `init`
+        }
+    }
+    receive fn fail() { panic("worker failed"); }
+}
+
+supervisor App(gate: Gate) {
+    child worker: Worker { gate: gate };
+}
+
+fn main() {
+    let gate = spawn Gate;
+    let app = spawn App { gate: gate };
+    let _ = app.worker.fail();
+    stop(app);      // meets the restart and is held
+    stopped(app);   // keeps waiting; one termination signal ends the run
+}
+// With `terminate(app)` in place of `stop(app)`, the restart is cut,
+// `stopped(app)` returns and the run exits 1. Without `stopped(app)`, `main`
+// returns, its end applies the held stop, and the run exits 1.
+```
 
 ### 5.4 Restart Budget and Escalation
 
@@ -7302,7 +7340,8 @@ arrives while that supervisor is restarting one of its own children: a
 restart that answers a crash settles first and the crash counts as recovered
 (§5.3); the child supervisor then stops without escalating, and
 the parent neither restarts it nor charges its budget unless its kind brings
-a stopped child back (§5.2).
+a stopped child back (§5.2). `terminate(parent.role)` is not held: the child
+supervisor ends at once, its restart is cut and the crash stays unrecovered.
 
 ### 5.6 Spawning and Accessing Supervised Children
 
@@ -7640,7 +7679,9 @@ everything a `#[background]` actor does.
 `main` is work until it returns. The program is **done** when `main` has
 returned and no work remains. While work remains, everything keeps running as
 it did before `main` returned: periodic handlers tick, listeners accept and
-supervisors restart children within their budgets.
+supervisors restart children within their budgets. A restart whose
+replacement is still in its `init` when `main` returns is the exception: it is
+cancelled, and a stop held behind it applies (§5.3).
 
 - An actor parked in `accept`, `recv`, `io.read_line` or on
   `os.shutdown_signal()` holds the program open with no limit. That is a
@@ -7734,9 +7775,11 @@ failed stops instead of answering `Dead` to every request. The process exits
 1, since the crash went unrecovered. A stop the owner asks for while the tree
 restarts children to answer a crash waits for that restart to settle (§5.3),
 so the crash counts as recovered and the program's status follows it. A
-stop that cancels a restart waiting out a backoff delay or an open circuit
-leaves the crash unrecovered, but the tree does not request shutdown: the
-stop ended it, not a failed recovery. To keep a part's failure local, give it
+`terminate`, or a stop that the program's end applies before the restart
+settles, cuts the restart, as does a stop that cancels a restart waiting out
+a backoff delay or an open circuit: the crash stays unrecovered, but the tree
+does not request shutdown, since the request ended it, not a failed
+recovery. To keep a part's failure local, give it
 a parent supervisor that restarts it.
 
 ```hew,no_run
@@ -7775,7 +7818,9 @@ A request moves the program through three phases.
 2. **Finish.** Accepted turns run to completion, including the calls, sleeps
    and connections they start. Supervisors keep restarting children within
    their budgets, so a call queued behind a crash still reports `Restarting`
-   and can be retried. Nothing bounds this phase unless a `within` was given;
+   and can be retried. A restart whose replacement is still in its `init`
+   when the request arrives is cancelled, and a stop held behind it applies
+   (§5.3). Nothing bounds this phase unless a `within` was given;
    the operator's kill timer and a second signal remain the outer bound.
 3. **Stop.** The sequence in §5.9.4.
 
@@ -8437,7 +8482,9 @@ Four rules make every answer independent of scheduling:
    whichever incarnation the caller last saw. By the role's ruling when the
    request arrives:
    - `Live`: the running incarnation ends by the request, and the ruling
-     follows the request.
+     follows the request. A nested supervisor that restarts children below
+     it holds a stop until that restart settles (§5.3); a `terminate` ends it
+     at once.
    - `Returning` with no delay to wait out (a crash not yet ruled on, a crash
      hook yet to answer, a group restart): the request is held and applied to
      the incarnation the return installs, which runs its `#[on(start)]` and

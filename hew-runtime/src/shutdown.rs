@@ -330,7 +330,7 @@ pub(crate) fn host_can_wake() -> bool {
         || crate::shutdown_signal::has_subscribers()
         || crate::program_end::awaits_external_request()
         || !external_work_is_idle()
-        || crate::exit_status::has_armed_restarts()
+        || crate::exit_status::has_waking_armed_restarts()
         || child_exit_awaited()
         || rt_default().is_some_and(|runtime| runtime.node.is_active())
 }

@@ -143,6 +143,9 @@
   after a crash waits for that restart to settle, so the crash counts as
   recovered and the program exits 0. Before, the stop cut the restart and the
   run exited 1.
+- A group restart whose sibling's stop hook or resource close waits on work
+  that cannot arrive is reported as a stall, and the ladder cuts the hook.
+  Before, the restart counted as a source of progress and the program hung.
 - A crash of a child that a sibling's group restart had already taken counts
   as recovered when the group starts the role again before the crash reaches
   the supervisor. Such a run sometimes exited 1 with every role running.

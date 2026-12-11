@@ -9645,13 +9645,13 @@ class ExecutorV1 {
   }
 
   /// Whether a crash's restart is still settling for one of `owner`'s
-  /// roles; one waiting out a backoff delay or an open circuit is not.
+  /// roles: a role holds a mark and returns now. One gone, or waiting out a
+  /// backoff delay or an open circuit, does not.
   private restartingRoles(owner: SupervisorInstance): boolean {
     return owner.book.some(
       (state) =>
         state.pending.length > 0 &&
-        state.ruling !== "BackoffDelay" &&
-        state.ruling !== "CircuitOpen",
+        (state.ruling === "Live" || state.ruling === "Restarting"),
     );
   }
 

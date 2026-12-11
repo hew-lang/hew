@@ -1,6 +1,6 @@
 [[case]]
 id = "supervisor-group-restart-stop-interrupted"
-intent = "A supervisor stopped, or ended with the program, while its group restart is still stopping a sibling finishes that sibling's stop within its stop: bound, before it stops the children the restart had not reached."
+intent = "A stop that meets a group restart still stopping a sibling, or main returning then, waits for the restart: the sibling stops within its stop: bound before the rest, the restart starts every child again, and the held stop then stops them in reverse start order."
 source = "cases/supervisor-group-restart-stop-interrupted.hew"
 suites = ["acceptance", "safety"]
 timeout_seconds = 30
@@ -9,5 +9,5 @@ workers = [1, 2, 8]
 deterministic = "schedule=fifo"
 
 [case.expected]
-stdout = "stopped while a sibling stops within its bound: the running turn Ok(2)\nstopped while a sibling overruns its bound: the running turn Dead\nslow: the held turn finishes\nslow: stop hook\nfirst: stop hook\nstopped in order\nthe program ends while a sibling stops\nthe stopping sibling's turn finishes\n"
-exit = 1
+stdout = "stopped while a sibling stops within its bound: the running turn Ok(2)\nstopped while a sibling overruns its bound: the running turn Dead\nslow: the held turn finishes\nslow: stop hook\nfirst: stop hook\nslow: stop hook\ntrigger: stop hook\nfirst: stop hook\nstopped in order\nthe program ends while a sibling stops\nthe stopping sibling's turn finishes\n"
+exit = 0

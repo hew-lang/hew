@@ -66,14 +66,15 @@ holds unmutated.
 Properties per model: `IntensityBound`, `EscalateAtMostOnce`,
 `OneRulingPerRecord`, `NoRestartAfterCancel`, `StoppedRoleStaysStopped`,
 `StoppingTreeIsGone`, `StrategyRestartsItsRoles`, `TemporaryNeverRestarted`,
-`EveryOpenRecordHasAnOwner` and `NoRecordLostToARestart`; on the nested
-models `RequestedStopIsNotAFailure`, on `nested_stop` `HeldStopRecovers`, and
-on the hook models `GiveUpStaysDown`, and on the flat, `group_hooks`,
-`nested_stop` and `live_nested_hooks` models `RootStopWaits`. `nested_budget` has no role stops, so it
-does not check `StoppedRoleStaysStopped`. Liveness under weak fairness:
-`EveryRecordSettles`, `CrashIsRuled` (a crashed role is ruled Live or Gone) and
-`ShutdownCompletes`. Calls: `NoFalseDead`, `AtMostOnce`,
-`NoDeliveryToAnotherIncarnation` and `EveryCallAnswered`.
+`EveryOpenRecordHasAnOwner` and `NoRecordLostToARestart`; on the nested models
+`RequestedStopIsNotAFailure`, on `nested_stop` `HeldStopRecovers`, and on the
+hook models `GiveUpStaysDown`, and on the flat, `group_hooks`, `nested_stop`
+and `live_nested_hooks` models `RootStopWaits`. `nested_budget` has no role
+stops, so it does not check `StoppedRoleStaysStopped`. Liveness under weak
+fairness: `EveryRecordSettles`, `CrashIsRuled` (a crashed role is ruled Live
+or Gone), `ShutdownCompletes` and `HeldRootStopApplies` (a held stop of R
+applies). Calls: `NoFalseDead`, `AtMostOnce`, `NoDeliveryToAnotherIncarnation`
+and `EveryCallAnswered`.
 
 Mutation witnesses, each rejected: `budget_le` and `window_exclusive`
 (intensity), `no_running_check` (escalation), `no_publish_cancel_check`
@@ -118,10 +119,11 @@ section or one supervisor turn, and its comment cites the code it follows.
   `RoleStopHeld` and `HeldStopApplies` are a stop of N that meets the pending
   mark of a crash below it: the role book holds it and applies it once the
   restart settles (`role_book.rs` `requested` and `settled`). `StopRoot`
-  holds a stop of R the same way while a crash's mark is pending on one of
-  R's roles, and `RootHeldApplies` applies it (`lifecycle.rs`
-  `hold_stop_for_restart` and `apply_held_stop`). `EndProgram` is the
-  program's end, which stops R at once and cuts any restart.
+  holds a stop of R the same way while one of R's roles holds a crash's mark
+  and is not gone, and `RootHeldApplies` applies it (`lifecycle.rs`
+  `hold_stop_for_restart` and `apply_held_stop`, signalled by the book write
+  that settles the last mark). `EndProgram` is the program's end, which stops
+  R at once and cuts any restart.
 - `TdStep` is `SupervisorTeardown::step` (`teardown.rs:638`).
 
 ## Working with failures

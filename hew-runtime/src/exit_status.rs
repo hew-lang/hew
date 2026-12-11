@@ -208,6 +208,20 @@ pub(crate) fn has_armed_restarts() -> bool {
     !pending_restarts().is_empty()
 }
 
+/// Whether an armed restart can wake the program by itself. A group restart
+/// waiting for the siblings it stops cannot: their ends wake it, and they are
+/// the program's own work, so a stop hook stuck there is a stall the ladder
+/// cuts (HEW-SPEC-2026 §5.9.5).
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn has_waking_armed_restarts() -> bool {
+    pending_restarts().into_iter().any(|record| {
+        !fault_role(record).is_some_and(|role| {
+            crate::lifetime::local_handles::pin_current_supervisor(role.owner)
+                .is_some_and(|pin| crate::supervisor::group_waits_on_stops(pin.supervisor()))
+        })
+    })
+}
+
 /// Whether a restart of a child that is not `#[background]` is armed and has
 /// yet to take effect. A `#[background]` child's backoff is not work
 /// (HEW-SPEC-2026 §5.9.1).

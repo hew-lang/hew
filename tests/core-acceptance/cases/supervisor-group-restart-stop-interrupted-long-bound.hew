@@ -1,11 +1,12 @@
 // A stop that reaches a supervisor while its group restart is still stopping
-// a sibling waits for that sibling for as long as its `stop:` bound allows,
-// even past the five seconds the supervisor otherwise gives a child to wind
-// down once it is cut short. That holds for an actor sibling and for a nested
-// supervisor whose own child is still busy: each six-second turn finishes
-// within its ten-second bound and answers. Neither restart runs, so both
-// crashes stay unrecovered and the run exits 1. The program runs on the wall
-// clock, which is what that wait is measured on.
+// a sibling waits for the restart (spec 5.3), which waits for that sibling for
+// as long as its `stop:` bound allows, even past the five seconds the
+// supervisor otherwise gives a child to wind down once it is cut short. That
+// holds for an actor sibling and for a nested supervisor whose own child is
+// still busy: each six-second turn finishes within its ten-second bound and
+// answers. Both restarts then run, so both crashes are recovered and the run
+// exits 0. The program runs on the wall clock, which is what that wait is
+// measured on.
 import std.stream;
 
 actor Worker {

@@ -679,6 +679,11 @@ impl PendingGroupRestart {
     /// bound has passed, and free each stopped actor that has finished.
     /// Whether none is still stopping. A stop no completion reports looks
     /// again at the program's next idle edge.
+    /// Whether it waits for the siblings it stops and builds nothing yet.
+    fn waits_on_stops(&self) -> bool {
+        self.construction.is_none() && !self.stopping.is_empty()
+    }
+
     fn advance_stops(&mut self) -> bool {
         // Sampled before the look, so an end that lands while it looks wakes
         // the group again.

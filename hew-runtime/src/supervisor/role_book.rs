@@ -510,6 +510,10 @@ impl Slot {
 pub(crate) struct Roles {
     actors: Vec<RoleState>,
     nested: Vec<RoleState>,
+    /// The owner, a top-level supervisor whose stop waits for a crash's
+    /// restart to settle (spec 5.3): the write that settles it signals the
+    /// owner to apply the stop.
+    held_stop: Option<HewLocalPidId>,
 }
 
 impl Roles {
@@ -522,15 +526,13 @@ impl Roles {
         roles.get(slot.index as usize)
     }
 
-    /// Whether a crash's restart is still settling for any role. A restart
-    /// waiting out a backoff delay or an open circuit is not.
+    /// Whether a crash's restart is still settling for any role: a role
+    /// holds a mark and returns now. One gone, or waiting out a backoff delay
+    /// or an open circuit, does not, as a role request finds it (`requested`).
     pub(crate) fn restarting(&self) -> bool {
         self.actors.iter().chain(&self.nested).any(|state| {
             !state.pending.is_empty()
-                && !matches!(
-                    state.ruling,
-                    Ruling::Returning(ChildSlotReason::BackoffDelay | ChildSlotReason::CircuitOpen)
-                )
+                && state.own() == Ruling::Returning(ChildSlotReason::Restarting)
         })
     }
 
@@ -589,6 +591,10 @@ impl RoleBook {
             .get_mut(slot)
             .map(|state| rule(state, event))
             .unwrap_or_default();
+        let settled_stop = roles
+            .held_stop
+            .filter(|_| !roles.restarting())
+            .inspect(|_| roles.held_stop = None);
         // An incarnation a request applies to stops admitting before any
         // reader is woken to the ruling that follows the request.
         if let Some((Occupant::Actor { actor, .. }, cause)) = &effects.end {
@@ -599,7 +605,26 @@ impl RoleBook {
         }
         drop(roles);
         self.wakers.notify();
+        if let Some(owner) = settled_stop {
+            super::signal_group_restart(owner);
+        }
         effects
+    }
+
+    /// Hold a stop of the owner `token` while a crash's restart settles:
+    /// whether one does. The write that settles the last signals the owner.
+    pub(crate) fn hold_stop(&self, token: HewLocalPidId) -> bool {
+        let mut roles = self.roles.lock_or_recover();
+        let restarting = roles.restarting();
+        if restarting {
+            roles.held_stop = Some(token);
+        }
+        restarting
+    }
+
+    /// Forget a held stop that its owner applied.
+    pub(crate) fn release_stop(&self) {
+        self.roles.lock_or_recover().held_stop = None;
     }
 
     /// The nested supervisor `token` that `slot` holds, as the book recorded

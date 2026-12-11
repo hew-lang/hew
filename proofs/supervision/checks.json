@@ -671,6 +671,11 @@
       "kind": "property"
     },
     {
+      "model": "live_one_for_one",
+      "property": "HeldRootStopApplies",
+      "kind": "property"
+    },
+    {
       "model": "live_one_for_all",
       "property": "EveryRecordSettles",
       "kind": "property"
@@ -683,6 +688,11 @@
     {
       "model": "live_one_for_all",
       "property": "ShutdownCompletes",
+      "kind": "property"
+    },
+    {
+      "model": "live_one_for_all",
+      "property": "HeldRootStopApplies",
       "kind": "property"
     },
     {
@@ -701,6 +711,11 @@
       "kind": "property"
     },
     {
+      "model": "live_one_for_all_single",
+      "property": "HeldRootStopApplies",
+      "kind": "property"
+    },
+    {
       "model": "live_nested_hooks",
       "property": "EveryRecordSettles",
       "kind": "property"
@@ -713,6 +728,11 @@
     {
       "model": "live_nested_hooks",
       "property": "ShutdownCompletes",
+      "kind": "property"
+    },
+    {
+      "model": "live_nested_hooks",
+      "property": "HeldRootStopApplies",
       "kind": "property"
     },
     {

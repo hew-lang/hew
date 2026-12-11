@@ -716,9 +716,12 @@ HeldStopApplies ==
           /\ st' = [st EXCEPT !.heldStop = FALSE]
 
 \* stop(root): lifecycle.rs:942 stop_local_supervisor
-\* R restarts children to answer a crash: a crash's mark is pending on one of
-\* its roles (lifecycle.rs restarting, role_book.rs Roles::restarting).
-RootRestarting(w) == \E r \in Roles : Owner(r) = "R" /\ w.pend[r] # {}
+\* R restarts children to answer a crash: a group restart is in flight, or one
+\* of its roles holds a crash's mark and is not gone (lifecycle.rs
+\* restarting, role_book.rs Roles::restarting).
+RootRestarting(w) ==
+    \/ w.grp["R"].on
+    \/ \E r \in Roles : Owner(r) = "R" /\ w.pend[r] # {} /\ w.rul[r] # "Gone"
 
 StopRootNow(w) == [StartTeardown(w, "R", "stopped") EXCEPT !.stopReq = TRUE, !.rootHeld = FALSE]
 
@@ -927,6 +930,9 @@ EveryRecordSettles ==
 CrashIsRuled ==
     \A r \in ActorRoles :
         (st.ast[r] = "crashing") ~> (EffRuling(st, r) \in {"Live", "Gone"})
+
+\* A held stop of R applies, or R ends otherwise: no restart holds it forever.
+HeldRootStopApplies == st.rootHeld ~> ~st.rootHeld
 
 ShutdownCompletes ==
     st.stopReq ~> (/\ \A s \in Sups : st.sst[s] = "ended"

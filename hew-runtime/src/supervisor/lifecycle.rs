@@ -344,18 +344,24 @@ fn hold_stop_for_restart(
         if (*sup).running.load(Ordering::Acquire) == 0 || (*sup).cancelled.load(Ordering::Acquire) {
             return false;
         }
-        let mut roster = (*sup).roster.lock_or_recover();
-        let held = restarting(sup, &roster);
-        if held {
+        // The roster records the hold before the book can signal it applied.
+        let group = {
+            let mut roster = (*sup).roster.lock_or_recover();
             roster.stop_held = Some(terminate || roster.stop_held == Some(true));
+            roster.pending_group_restart.is_some()
+        };
+        if (*sup).book.hold_stop(token) || group {
+            return true;
         }
-        held
+        // Nothing settles: stop now, unless a turn of the owner already
+        // applied the hold.
+        (*sup).roster.lock_or_recover().stop_held.take().is_none()
     }
 }
 
-/// Apply a held stop once no restart is settling. Every crash a restart
-/// answers reaches the supervisor as a turn, and a group restart resumes as
-/// one, so the turn that settles the last of them applies the stop.
+/// Apply a held stop once no restart is settling. A group restart resumes as
+/// a turn of the supervisor, and the book write that settles a role's last
+/// crash mark signals one, so the turn that follows the last applies it.
 ///
 /// # Safety
 /// `sup` is live and this is its own turn.
@@ -368,6 +374,8 @@ unsafe fn apply_held_stop(sup: *mut HewSupervisor) {
         }
         ((*sup).local_pid_id, roster.stop_held.take() == Some(true))
     };
+    // SAFETY: as above.
+    unsafe { &(*sup).book }.release_stop();
     if terminate {
         hew_supervisor_terminate_native(token);
     } else {
@@ -5455,6 +5463,17 @@ fn supervisor_label(sup: *mut HewSupervisor) -> String {
 }
 
 /// Whether the actor type declared for a child slot is `#[background]`.
+/// Whether `sup`'s pending group restart waits only for the siblings it stops.
+pub(crate) fn group_waits_on_stops(sup: *mut HewSupervisor) -> bool {
+    // SAFETY: the caller's pin keeps the supervisor live; the roster is held
+    // only to read the pending restart.
+    let roster = unsafe { &(*sup).roster }.lock_or_recover();
+    roster
+        .pending_group_restart
+        .as_ref()
+        .is_some_and(PendingGroupRestart::waits_on_stops)
+}
+
 pub(crate) fn child_is_background(sup: *mut HewSupervisor, slot: u32) -> bool {
     let Ok(index) = usize::try_from(slot) else {
         return false;

@@ -115,7 +115,7 @@ pub(crate) fn register_current_thread(label: ThreadLabel) {
 /// Record that the calling thread now runs on the stack `bounds`, returning
 /// the bounds it replaces. Fault handlers classify a guard fault against
 /// whichever stack the thread is on.
-#[cfg(not(target_arch = "wasm32"))]
+#[cfg(hew_stack_switch)]
 pub(crate) fn replace_current(bounds: StackBounds) -> StackBounds {
     BOUNDS.with(|slot| slot.replace(bounds))
 }

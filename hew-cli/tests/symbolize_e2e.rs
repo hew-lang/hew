@@ -325,14 +325,34 @@ fn optimized_debug_build_resolves_inlined_source_frames() {
     let data = std::fs::read(&binary).expect("read optimized image");
     let image = object::File::parse(&*data).expect("parse optimized image");
     let symbols = hew_symbolize::Symbolizer::open(&binary).expect("open debug information");
+    // Mach-O symbols carry no size, so a body ends where the next symbol
+    // starts. Mach-O names also carry the C prefix underscore.
+    let mut starts: Vec<u64> = image
+        .symbols()
+        .filter(object::ObjectSymbol::is_definition)
+        .map(|symbol| symbol.address())
+        .collect();
+    starts.sort_unstable();
     let address = image
         .symbols()
         .filter(|symbol| {
             symbol
                 .name()
-                .is_ok_and(|name| name.starts_with("__hew_main_body"))
+                .is_ok_and(|name| name.trim_start_matches('_').starts_with("hew_main_body"))
         })
-        .flat_map(|symbol| symbol.address()..symbol.address() + symbol.size().clamp(1024, 8192))
+        .flat_map(|symbol| {
+            let start = symbol.address();
+            let end = if symbol.size() > 0 {
+                start + symbol.size()
+            } else {
+                starts
+                    .iter()
+                    .copied()
+                    .find(|&next| next > start)
+                    .unwrap_or(start + 8192)
+            };
+            start..end
+        })
         .find(|&pc| {
             let frame = hew_symbolize::Frame {
                 pc,

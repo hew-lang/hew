@@ -134,14 +134,14 @@ pub unsafe extern "C" fn hew_stack_check(slot: *mut usize, sp: usize) -> i32 {
     i32::from(sp < limits.hard)
 }
 
-#[cfg(not(target_arch = "wasm32"))]
+#[cfg(any(hew_stack_switch, all(test, not(target_arch = "wasm32"))))]
 extern "C" {
     /// The calling thread's limit slot, defined in `stack_limit.c`.
     fn hew_stack_limit_slot() -> *mut usize;
 }
 
 /// The thread's limit state while it runs Hew code on another stack.
-#[cfg(not(target_arch = "wasm32"))]
+#[cfg(hew_stack_switch)]
 #[derive(Clone, Copy)]
 pub(crate) struct SavedLimits {
     limits: Option<Limits>,
@@ -151,7 +151,7 @@ pub(crate) struct SavedLimits {
 
 /// Point the thread's limits and the shared slot at a stack whose lowest
 /// usable address is `low`, returning what to restore on the way back.
-#[cfg(not(target_arch = "wasm32"))]
+#[cfg(hew_stack_switch)]
 pub(crate) fn enter_stack(low: usize) -> SavedLimits {
     let limits = Limits {
         soft: low.saturating_add(SOFT_RESERVE),
@@ -169,7 +169,7 @@ pub(crate) fn enter_stack(low: usize) -> SavedLimits {
 
 /// Restore the limits saved by [`enter_stack`] once the thread is back on
 /// the stack it left.
-#[cfg(not(target_arch = "wasm32"))]
+#[cfg(hew_stack_switch)]
 pub(crate) fn leave_stack(saved: SavedLimits) {
     LIMITS.with(|cell| cell.set(saved.limits));
     UNWINDING.with(|cell| cell.set(saved.unwinding));
@@ -178,7 +178,7 @@ pub(crate) fn leave_stack(saved: SavedLimits) {
 }
 
 /// The value in the calling thread's shared slot.
-#[cfg(all(test, not(target_arch = "wasm32")))]
+#[cfg(all(test, hew_stack_switch))]
 pub(crate) fn thread_slot_value() -> usize {
     // SAFETY: the accessor returns the calling thread's live slot.
     unsafe { hew_stack_limit_slot().read() }

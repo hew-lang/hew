@@ -3,7 +3,7 @@ name: Nightly compiler and runtime checks
 on:
   schedule:
     # Offset from nightly-sanitizers (06:00), coverage-nightly (07:00), and
-    # nightly-ratchet-accounting (08:00) to spread daily runner demand.
+    # nightly-macos-windows (08:00) to spread daily runner demand.
     - cron: "0 9 * * *"
   workflow_dispatch:
 

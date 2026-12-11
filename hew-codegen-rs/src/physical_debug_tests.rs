@@ -282,6 +282,12 @@ mod codeview {
         String::from_utf8_lossy(&output.stdout).into_owned()
     }
 
+    /// A procedure record: `S_GPROC32_ID` for an external body,
+    /// `S_LPROC32_ID` for one with internal linkage.
+    fn is_procedure(record: &str) -> bool {
+        record.contains("S_GPROC32_ID") || record.contains("S_LPROC32_ID")
+    }
+
     /// The nesting claim the DWARF twin makes about lexical blocks: both
     /// shadowed bindings survive as their own `S_LOCAL`, the inner one inside a
     /// block that the outer one is not in.
@@ -304,13 +310,13 @@ mod codeview {
             .collect();
         let probe = records
             .iter()
-            .position(|record| record.contains("S_GPROC32_ID") && record.contains("`probe`"))
+            .position(|record| is_procedure(record) && record.contains("`probe`"))
             .unwrap_or_else(|| {
                 panic!("the probe body is described by its source name:\n{symbols}")
             });
         let body: Vec<&&str> = records[probe..]
             .iter()
-            .take_while(|record| !record.contains("S_GPROC32_ID") || records[probe] == **record)
+            .take_while(|record| !is_procedure(record) || records[probe] == **record)
             .collect();
 
         let locals: Vec<usize> = body

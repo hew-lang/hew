@@ -44,6 +44,7 @@ impl NativeInvocation {
         callback: HewNativeChildSpawnFn,
         config: *const c_void,
         waker: &OwnedWaker,
+        caller: *mut crate::cancel_token::HewCancellationToken,
     ) -> Box<Self> {
         // SAFETY: The caller retains the supervisor/config; this owner creates its independent state and stable output storage.
         unsafe {
@@ -51,8 +52,10 @@ impl NativeInvocation {
             let owner = (*sup).local_pid_id;
             let control = local_handles::current_supervisor_control_for_raw(owner, sup)
                 .expect("a live supervisor has its control");
-            // SAFETY: the descriptor remains retained by the state.
-            let state = coro_state::hew_coro_state_new(waker.descriptor(), ptr::null_mut());
+            // A construction is cancelled with the code that waits for it, or
+            // on its own. SAFETY: the descriptor remains retained by the
+            // state, and the caller retains its optional token.
+            let state = coro_state::hew_coro_state_new(waker.descriptor(), caller);
             {
                 let mut registration = control.construction();
                 assert!(
@@ -88,7 +91,10 @@ impl NativeInvocation {
 
     /// Resume only after readiness; the caller serializes every poll and keeps
     /// this boxed allocation stable until final suspension and frame destruction.
-    pub(super) unsafe fn poll(&mut self) -> Option<Result<HewLocalPidId, *mut HewFault>> {
+    pub(super) unsafe fn poll(
+        &mut self,
+        through: Option<&crate::turn_poll::ParkThrough>,
+    ) -> Option<Result<HewLocalPidId, *mut HewFault>> {
         // SAFETY: This execution owner serializes the live invocation frame, state, result and fault slots through final cleanup.
         unsafe {
             // Each resume may run on another worker or the teardown owner.
@@ -107,18 +113,24 @@ impl NativeInvocation {
             let _restore = RestoreExecutionContext(previous);
             let _ = crate::execution_context::set_current_context(&raw mut context);
             crate::fault::with_owning_actor(owner, || {
-                if self.started {
-                    crate::cont::hew_cont_resume(self.frame);
-                } else {
-                    self.started = true;
-                    // The child body consumes an owned owner reference.
-                    self.frame = (self.callback)(
-                        local_handles::hew_actor_handle_retain(self.owner),
-                        self.config,
-                        &raw mut self.result,
-                        &raw mut self.fault,
-                        self.state,
-                    );
+                let mut run = || {
+                    if self.started {
+                        crate::cont::hew_cont_resume(self.frame);
+                    } else {
+                        self.started = true;
+                        // The child body consumes an owned owner reference.
+                        self.frame = (self.callback)(
+                            local_handles::hew_actor_handle_retain(self.owner),
+                            self.config,
+                            &raw mut self.result,
+                            &raw mut self.fault,
+                            self.state,
+                        );
+                    }
+                };
+                match through {
+                    Some(through) => through.call(run),
+                    None => run(),
                 }
                 let status = coro_state::hew_coro_state_status(self.state);
                 if status == CoroStatus::Pending as i32 {
@@ -250,6 +262,20 @@ unsafe fn supervisor_type_name(name: *const std::ffi::c_char) -> Option<String> 
         .ok()
         .filter(|text| !text.is_empty())
         .map(str::to_owned)
+}
+
+/// The cancellation token of the code polling an initial construction: its
+/// published invocation's, or else its execution context's. A child body that
+/// waits on its own stack observes the caller's cancellation through it.
+fn caller_token() -> *mut crate::cancel_token::HewCancellationToken {
+    let invocation = crate::turn_poll::published_invocation();
+    if !invocation.is_null() {
+        // SAFETY: the published invocation is live while its code polls.
+        return unsafe { coro_state::hew_coro_state_token(invocation) };
+    }
+    let context = crate::execution_context::current_context();
+    // SAFETY: an installed context and its token are live for this poll.
+    unsafe { context.as_ref() }.map_or(ptr::null_mut(), |context| context.cancel_token)
 }
 
 /// Adopt config and copy descriptors without invoking child code.
@@ -396,6 +422,9 @@ pub unsafe extern "C" fn hew_supervisor_native_spawn_poll(
     cancellation: c_int,
 ) -> c_int {
     cabi_guard!(op.is_null(), 1);
+    // A child body that waits parks the caller's turn through this call:
+    // the operation holds no lock or thread state across its callback.
+    let through = &crate::turn_poll::ParkThrough::open();
     // SAFETY: The caller exclusively owns this live operation, its retained parent and boxed invocation through final rollback.
     unsafe {
         let op = &mut *op;
@@ -429,6 +458,7 @@ pub unsafe extern "C" fn hew_supervisor_native_spawn_poll(
                     op.children[declaration].spawn,
                     config.cast_const(),
                     &op.waker,
+                    caller_token(),
                 ));
             }
             let invocation = op
@@ -438,7 +468,7 @@ pub unsafe extern "C" fn hew_supervisor_native_spawn_poll(
             if cancelled {
                 invocation.cancel(cancellation);
             }
-            let Some(outcome) = invocation.poll() else {
+            let Some(outcome) = invocation.poll(Some(through)) else {
                 return 0;
             };
             // Keep the callback's owned result until adoption or discard has
@@ -792,12 +822,12 @@ impl NativeReconstruction {
                     };
                     self.invocation = Some((
                         publication,
-                        NativeInvocation::new(sup, callback, config, waker),
+                        NativeInvocation::new(sup, callback, config, waker, ptr::null_mut()),
                     ));
                 }
                 let (publication, invocation) =
                     self.invocation.as_mut().expect("active restart child");
-                let outcome = invocation.poll()?;
+                let outcome = invocation.poll(None)?;
                 let complete = match outcome {
                     Ok(token) => {
                         if publication.publish(sup, token) {
@@ -839,7 +869,7 @@ impl NativeReconstruction {
                 return true;
             };
             invocation.cancel(crate::fault::HEW_FAULT_CANCELLED);
-            let Some(outcome) = invocation.poll() else {
+            let Some(outcome) = invocation.poll(None) else {
                 return false;
             };
             match outcome {

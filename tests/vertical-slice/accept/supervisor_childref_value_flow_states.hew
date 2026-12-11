@@ -7,9 +7,9 @@
 // reaching the final sentinel without a process fault.
 //
 // A temporary static-pool member is separately left dead and exercised through
-// a stale value, the index accessor, and the Option-returning get accessor. The final
-// root-supervisor budget failures intentionally make the process exit 1; the
-// harness asserts that clean failure class plus the sentinel line.
+// a stale value, the index accessor, and the Option-returning get accessor. The
+// final root-supervisor budget failure intentionally makes the process exit 1;
+// the harness asserts that clean failure class plus the sentinel line.
 import std.restart;
 
 actor Worker {
@@ -173,36 +173,6 @@ fn main() {
     let _ = restarting_holder.child.note();
     let _ = restarting_vec[0].note();
     let _ = restarting_capture().note();
-    // Two successful restarts consume the budget. The third crash leaves the
-    // static slot terminally dead.
-    let budget_sup = spawn BudgetPool;
-    let exhausted = budget_sup.worker;
-    ok = ok && crash_and_wait_for_restart(exhausted);
-    ok = ok && crash_and_wait_for_restart(exhausted);
-    let _ = exhausted.crash_me();
-    ok = ok && wait_for_unavailable(exhausted);
-    let exhausted_inline = match budget_sup.worker.work() {
-        .Ok(_) => false,
-        .Err(_) => true,
-    };
-    ok = ok && exhausted_inline;
-    ok = ok && expect_unavailable(exhausted);
-    let exhausted_returned = pass_through(exhausted);
-    ok = ok && expect_unavailable(exhausted_returned);
-    let exhausted_holder = Holder { child: exhausted };
-    ok = ok && expect_unavailable(exhausted_holder.child);
-    var exhausted_vec: Vec<Worker> = Vec.new();
-    exhausted_vec.push(exhausted);
-    ok = ok && expect_unavailable(exhausted_vec[0]);
-    let exhausted_capture = || exhausted;
-    let exhausted_captured = exhausted_capture();
-    ok = ok && expect_unavailable(exhausted_captured);
-    let _ = budget_sup.worker.note();
-    tell_through(exhausted);
-    let _ = pass_through(exhausted).note();
-    let _ = exhausted_holder.child.note();
-    let _ = exhausted_vec[0].note();
-    let _ = exhausted_capture().note();
     // A temporary child that exits normally is permanently stopped without
     // consuming or exceeding a restart budget.
     let stop_sup = spawn StopPool;
@@ -253,6 +223,37 @@ fn main() {
     ok = ok && pool_get;
     let _ = stale_pool_member.note();
     let _ = pool_sup.workers[0].note();
+    // Two successful restarts consume the budget. The third crash leaves the
+    // static slot terminally dead. It comes last: a top-level supervisor that
+    // spends its budget asks the program to stop.
+    let budget_sup = spawn BudgetPool;
+    let exhausted = budget_sup.worker;
+    ok = ok && crash_and_wait_for_restart(exhausted);
+    ok = ok && crash_and_wait_for_restart(exhausted);
+    let _ = exhausted.crash_me();
+    ok = ok && wait_for_unavailable(exhausted);
+    let exhausted_inline = match budget_sup.worker.work() {
+        .Ok(_) => false,
+        .Err(_) => true,
+    };
+    ok = ok && exhausted_inline;
+    ok = ok && expect_unavailable(exhausted);
+    let exhausted_returned = pass_through(exhausted);
+    ok = ok && expect_unavailable(exhausted_returned);
+    let exhausted_holder = Holder { child: exhausted };
+    ok = ok && expect_unavailable(exhausted_holder.child);
+    var exhausted_vec: Vec<Worker> = Vec.new();
+    exhausted_vec.push(exhausted);
+    ok = ok && expect_unavailable(exhausted_vec[0]);
+    let exhausted_capture = || exhausted;
+    let exhausted_captured = exhausted_capture();
+    ok = ok && expect_unavailable(exhausted_captured);
+    let _ = budget_sup.worker.note();
+    tell_through(exhausted);
+    let _ = pass_through(exhausted).note();
+    let _ = exhausted_holder.child.note();
+    let _ = exhausted_vec[0].note();
+    let _ = exhausted_capture().note();
     if ok {
         println("CHILDREF_FLOW_STATE_MATRIX_OK");
     } else {

@@ -57,13 +57,13 @@ MaxRec == 2 * MaxCrash
 Recs == 1..MaxRec
 SupOf(r) == r  \* the nested role "N" names the supervisor it holds
 
-(* Restart kinds, mod.rs:512 restart_policy_restarts and role_book.rs:204.  *)
+(* Restart kinds, mod.rs:512 restart_policy_restarts and role_book.rs:210.  *)
 Restarts(kind, reason) ==
     CASE kind = "permanent" -> TRUE
       [] kind = "temporary" -> FALSE
       [] OTHER -> reason # "stopped"
 
-\* A role request's ruling (role_book.rs:204 request_ruling): a stop returns
+\* A role request's ruling (role_book.rs:210 request_ruling): a stop returns
 \* the role only when its kind restarts after Stopped.
 ReqRuling(r, cause) == IF Restarts(Kind(r), cause) THEN "Returning" ELSE "Gone"
 
@@ -145,17 +145,17 @@ EffRuling(w, r) ==
     IN IF o3 # None THEN o3 ELSE OwnRuling(w, r)
 
 (* ---------------------------------------------------------------------- *)
-(* Restart budget (restart_history.rs, mod.rs:2163-2170)                   *)
+(* Restart budget (restart_history.rs, mod.rs:2167-2174)                   *)
 (* ---------------------------------------------------------------------- *)
 InWindow(w, t) ==
     IF Mutation = "window_exclusive" THEN w.now - t < Window ELSE w.now - t <= Window
 
 Recent(w, s) == Cardinality({i \in DOMAIN w.hist[s] : InWindow(w, w.hist[s][i])})
 
-WithinBudget(w, s) ==   \* restart.rs:479 and 622
+WithinBudget(w, s) ==   \* restart.rs:522 and 622
     IF Mutation = "budget_le" THEN Recent(w, s) <= MaxR(s) ELSE Recent(w, s) < MaxR(s)
 
-\* role.rs:617 budget_allows (no backoff modelled)
+\* role.rs:664 budget_allows (no backoff modelled)
 BudgetAllows(w, s) == Parent(s) # None \/ (MaxR(s) > 0 /\ Recent(w, s) < MaxR(s))
 
 Charge(w, s) ==   \* restart_history.rs:6 record: keep at most `limit` stamps
@@ -177,7 +177,7 @@ CodeChoose(w, s, f) ==
     IN IF f \in sel THEN sel ELSE {}
 
 (* ---------------------------------------------------------------------- *)
-(* Fault records (exit_status.rs:133, exit_status/state.rs:160)            *)
+(* Fault records (exit_status.rs:143, exit_status/state.rs:164)            *)
 (* ---------------------------------------------------------------------- *)
 Release(w, k) == [w EXCEPT !.pend = [r \in Roles |-> {m \in @[r] : m[1] # k}]]
 
@@ -214,7 +214,9 @@ SettleJoined(w, k, ruling) ==
                         !.handed = [s \in Sups |-> IF @[s].k = k THEN [i |-> 0, k |-> 0] ELSE @[s]]]
     IN w1
 
-\* "handled" and "unrecovered" settle; "escalated" and "armed" leave it open.
+\* "handled", "accepted" (a ruling the program declared, exit_status.rs
+\* FaultRuling::Accepted) and "unrecovered" settle; "escalated" and "armed"
+\* leave it open.
 Settle(w, k, ruling) ==
     IF k = 0 THEN w
     ELSE IF ruling = "unrecovered" /\ Open(w, k) /\ JoinInto(w, k) # 0
@@ -225,7 +227,7 @@ Settle(w, k, ruling) ==
                                   !.lost = @ \/ (Open(w, k) /\ Restoring(w, k))]
                    ELSE w
              open == Open(w, k)
-         IN CASE ruling \in {"handled", "unrecovered"} ->
+         IN CASE ruling \in {"handled", "accepted", "unrecovered"} ->
                     LET w2 == [w1 EXCEPT !.fin[k] = @ + 1] IN
                     IF open THEN SettleJoined(Release([w2 EXCEPT !.rec[k] = ruling], k), k, ruling)
                     ELSE w2
@@ -238,21 +240,21 @@ SettleAll(w, F, ruling) ==   \* F: a sequence of <<role, record>>
     IN Go[Len(F)]
 
 (* ---------------------------------------------------------------------- *)
-(* Role book writes (role_book.rs:283 rule)                                *)
+(* Role book writes (role_book.rs:289 rule)                                *)
 (* ---------------------------------------------------------------------- *)
-RuledRestart(w, r) ==  \* role_book.rs:321
+RuledRestart(w, r) ==  \* role_book.rs:327
     IF w.rul[r] = "Gone" THEN w ELSE [w EXCEPT !.rul[r] = "Returning"]
 
-Spend(w, r) ==         \* teardown.rs:233 mark_child_spec_spent; role_book.rs:331
+Spend(w, r) ==         \* teardown.rs:233 mark_child_spec_spent; role_book.rs:337
     [w EXCEPT !.spent[r] = TRUE, !.rul[r] = "Gone"]
 
-\* role.rs:677 publish_crash_ruling: the crashed role's ruling, its record
+\* role.rs:724 publish_crash_ruling: the crashed role's ruling, its record
 \* and the pending marks on the siblings its strategy takes and on the nested
 \* role above.  `k` is a fresh record.
 PublishCrashRuling(w, r, k) ==
     LET s == Owner(r)
         returns == ~w.spent[r] /\ Restarts(Kind(r), "crashed") /\ BudgetAllows(w, s)
-        \* role_book.rs:417 faulted: only the occupant's first fault counts
+        \* role_book.rs:423 faulted: only the occupant's first fault counts
         mine == w.occ[r] /\ w.flt[r] = 0
         w1 == IF mine
               THEN [w EXCEPT !.flt[r] = k,
@@ -272,7 +274,7 @@ PublishCrashRuling(w, r, k) ==
                   !.rsup[k] = IF s = "N" THEN w.inc["N"] ELSE 0]
 
 (* ---------------------------------------------------------------------- *)
-(* Supervisor mailbox (mod.rs:1159 admit_child_event)                      *)
+(* Supervisor mailbox (mod.rs:1163 admit_child_event)                      *)
 (* ---------------------------------------------------------------------- *)
 Ev(t, r, i, k) == [t |-> t, r |-> r, i |-> i, k |-> k]
 
@@ -287,7 +289,7 @@ WakeGroup(w, s, r) ==
     THEN SendEv(w, s, Ev("group", r, 0, 0)) ELSE w
 
 (* ---------------------------------------------------------------------- *)
-(* Supervisor end (teardown.rs:31, 54, 179; mod.rs:2766)                   *)
+(* Supervisor end (teardown.rs:31, 54, 179; mod.rs:2779)                   *)
 (* ---------------------------------------------------------------------- *)
 
 \* teardown.rs:54 begin_supervisor_end: the parent's nested role is ruled by
@@ -306,7 +308,7 @@ BeginEnd(w, s, cause) ==
 
 \* teardown.rs:179 publish_supervisor_cancellation, then running = 0.  A group
 \* parked in the roster has its records settled; one a dispatch holds keeps
-\* them (restart.rs:217).
+\* them (restart.rs:230).
 Cancel(w, s) ==
     LET g == w.grp[s]
         w1 == [w EXCEPT !.scanc[s] = TRUE, !.srun[s] = FALSE]
@@ -321,7 +323,7 @@ StartTeardown(w, s, cause) ==
     IF w.sst[s] # "run" THEN w
     ELSE [Cancel(BeginEnd(w, s, cause), s) EXCEPT !.sst[s] = "td_self"]
 
-\* mod.rs:2775 stop_and_maybe_escalate, then the caller's settle.  A
+\* mod.rs:2779 stop_and_maybe_escalate, then the caller's settle.  A
 \* supervisor with a parent first hands its subtree to the record it
 \* escalates, so the records its stop settles unrecovered join it.
 HandOver(w, s, k) ==
@@ -340,22 +342,22 @@ StopAndEscalate(w, s, k) ==
          ELSE Settle(w1, k, "unrecovered")
 
 (* ---------------------------------------------------------------------- *)
-(* Group restarts (restart.rs:76-420, native.rs:744-833)                   *)
+(* Group restarts (restart.rs:76-456, native.rs:774-860)                   *)
 (* ---------------------------------------------------------------------- *)
 Ended(w, r) == IF r = None THEN TRUE ELSE IF r = "N" THEN w.sst["N"] = "ended" ELSE w.ast[r] = "ended"
 
-\* restart.rs:217 return_group_restart: park the group in the roster.
+\* restart.rs:230 return_group_restart: park the group in the roster.
 Park(w, s, g) ==
     IF w.scanc[s]
     THEN [SettleAll(w, g.fails, "unrecovered") EXCEPT !.grp[s] = [g EXCEPT !.held = FALSE, !.fails = <<>>]]
     ELSE [w EXCEPT !.grp[s] = [g EXCEPT !.held = FALSE]]
 
 \* The group came back without its roles: restart.rs:95-110 settles the
-\* earlier failures and escalates the last; restart.rs:1063-1076 escalates
+\* earlier failures and escalates the last; restart.rs:1150-1163 escalates
 \* the first and settles the rest.
 \* The ruling comes first, so the rest join an escalation.  A supervisor
 \* already stopping (a requested stop cancelled the build) has no failure of
-\* its own: it neither escalates nor charges its parent (restart.rs:457).
+\* its own: it neither escalates nor charges its parent (restart.rs:460).
 FailGroup(w, s, F, origin) ==
     IF Len(F) = 0 THEN w
     ELSE LET answered == IF origin = "join" THEN F[Len(F)][2] ELSE F[1][2]
@@ -367,7 +369,7 @@ FailGroup(w, s, F, origin) ==
                    ELSE StopAndEscalate(w, s, answered)
          IN SettleAll(w1, rest, "unrecovered")
 
-\* restart.rs:269 stop_group_role and mod.rs:2590 take_child_slot_by_identity:
+\* restart.rs:285 stop_group_role and mod.rs:2587 take_child_slot_by_identity:
 \* the role returns, its occupant leaves the slot and stops gracefully; a
 \* nested supervisor's teardown begins.  A temporary role, or one whose
 \* requested stop keeps it down, is stopped and spent, not started again
@@ -394,12 +396,12 @@ StopGroupRole(w, s, g, r) ==
        THEN StartTeardown(w2, "N", "stopped")
        ELSE [w2 EXCEPT !.ast[r] = IF @ = "run" THEN "drain" ELSE @]
 
-\* The roles a group restarts, in start order (native.rs:744).
+\* The roles a group restarts, in start order (native.rs:774).
 StartOrder(S) ==
     LET n == Cardinality(S)
     IN [i \in 1..n |-> CHOOSE r \in S : Cardinality({q \in S : Pos(q) < Pos(r)}) = i - 1]
 
-\* restart.rs:122 advance_group_restart for a group a dispatch holds.
+\* restart.rs:125 advance_group_restart for a group a dispatch holds.
 Advance(w, s, g) ==
     LET sets == {CodeChoose(w, s, g.fails[i][1]) : i \in 1..Len(g.fails)}
         roles == UNION sets
@@ -428,7 +430,7 @@ JoinGroup(w, s, f, k) ==
                               !.origin = "join"]
          IN Advance(w, s, g1)
 
-\* restart.rs:454 restart_with_budget_and_strategy and restart.rs:588
+\* restart.rs:497 restart_with_budget_and_strategy and restart.rs:631
 \* restart_child_supervisor_with_budget once the role is restartable.
 RestartWithBudget(w, s, r, k) ==
     IF WithinBudget(w, s)
@@ -450,7 +452,7 @@ FreshN(w) ==
               !.pend = [r \in Roles |-> IF r \in {"a", "b"} THEN {} ELSE @[r]],
               !.spent = [r \in Roles |-> IF r \in {"a", "b"} THEN FALSE ELSE @[r]]]
 
-\* Publication of one replacement (native.rs:645 publish; role_book.rs:363
+\* Publication of one replacement (native.rs:675 publish; role_book.rs:369
 \* installed).  An install over a gone role stops the new incarnation at once.
 Install(w, s, r) ==
     LET w0 == [w EXCEPT !.inc[r] = @ + 1, !.occ[r] = TRUE, !.flt[r] = 0, !.req[r] = FALSE,
@@ -469,12 +471,13 @@ GroupComplete(w, s, g) ==
                               built |-> g.roles, spent |-> {r \in KidSet(s) : w.spent[r]}])]
 
 (* ---------------------------------------------------------------------- *)
-(* A supervisor's ruling on one child end (restart.rs:792)                 *)
+(* A supervisor's ruling on one child end (restart.rs:837)                 *)
 (* ---------------------------------------------------------------------- *)
-\* restart.rs:836 CRASH_ACTION_ESCALATE: at the root, the role is spent; below
-\* it, the supervisor stops and escalates once, as when its budget runs out.
+\* restart.rs:876 CRASH_ACTION_ESCALATE: the supervisor stops and escalates
+\* once, as when its budget runs out; at the root the role is spent and the
+\* tree fails, which stops it and asks the program to shut down.
 EscalateHook(w, s, r, k) ==
-    IF Parent(s) = None THEN Settle(Spend(w, r), k, "unrecovered")
+    IF Parent(s) = None THEN StopAndEscalate(Spend(w, r), s, k)
     ELSE IF Mutation # "hook_escalate_keeps_running" THEN StopAndEscalate(w, s, k)
     ELSE IF w.selfup[Parent(s)]
          THEN Settle([w EXCEPT !.smb[Parent(s)] = Append(@, Ev("escalated", s, SupInc(w, s), k)),
@@ -484,41 +487,54 @@ EscalateHook(w, s, r, k) ==
 
 Decide(w, s, r, reason, gone, k) ==
     LET h == IF reason = "crashed" THEN w.hook[r] ELSE "restart" IN
-    CASE h = "giveup" -> Settle(Spend(w, r), k, "unrecovered")
+    CASE h = "giveup" -> Settle(Spend(w, r), k, "accepted")
       [] h = "escalate" -> EscalateHook(w, s, r, k)
       [] OTHER ->
-           IF gone \/ (~Restarts(Kind(r), reason) /\ Mutation # "restart_temporary")
-           THEN Settle(Spend(w, r), k, "unrecovered")
+           IF gone THEN Settle(Spend(w, r), k, "unrecovered")
+           ELSE IF ~Restarts(Kind(r), reason) /\ Mutation # "restart_temporary"
+           THEN Settle(Spend(w, r), k, "accepted")
            ELSE RestartWithBudget(RuledRestart(w, r), s, r, k)
 
 (* ---------------------------------------------------------------------- *)
-(* Supervisor dispatch (lifecycle.rs:225)                                  *)
+(* Supervisor dispatch (lifecycle.rs:241)                                  *)
 (* ---------------------------------------------------------------------- *)
-\* restart.rs:1040 join_group_restart: a crash from an incarnation whose slot
+\* restart.rs:1073 join_group_restart: a crash from an incarnation whose slot
 \* a pending group took joins that group when it brings the role back.
 JoinsGroup(w, s, r, k) ==
     LET g == w.grp[s] IN
     k # 0 /\ g.on /\ ~w.scanc[s] /\ r \in g.roles /\ ~w.spent[r] /\ Mutation # "no_group_join"
 
-HandleChildEnd(w, s, e) ==   \* restart.rs:950 and mod.rs:2707
+\* lifecycle.rs:707 crash_is_declared: a crash its role's policy leaves down
+\* (`temporary`) is ruled as declared even when no slot names it.
+CrashRuling(r) == IF Restarts(Kind(r), "crashed") THEN "unrecovered" ELSE "accepted"
+
+\* lifecycle.rs:27 settle_stopped_child_event: a crash event a stopping tree
+\* drops settles by whether the program declared its ruling, decided where
+\* the crash was reported (lifecycle.rs:673 notify_child_actor_end_event).
+DroppedCrashRuling(w, r) ==
+    CASE w.hook[r] = "giveup" -> "accepted"
+      [] w.hook[r] = "escalate" -> "unrecovered"
+      [] OTHER -> CrashRuling(r)
+
+HandleChildEnd(w, s, e) ==   \* restart.rs:991 and mod.rs:2720
     LET r == e.r IN
     IF ~(w.occ[r] /\ w.inc[r] = e.i)
     THEN IF e.t = "crashed" /\ JoinsGroup(w, s, r, e.k)
          THEN [w EXCEPT !.grp[s].fails = Append(@, <<r, e.k>>)]
-         ELSE Settle(w, e.k, IF e.t = "crashed" THEN "unrecovered" ELSE "none")
+         ELSE Settle(w, e.k, IF e.t = "crashed" THEN CrashRuling(r) ELSE "none")
     ELSE LET gone == w.req[r] /\ ReqRuling(r, "stopped") # "Returning" /\ Mutation # "stop_restarts"
          IN Decide([w EXCEPT !.occ[r] = FALSE], s, r, e.t, gone, e.k)
 
-\* lifecycle.rs:82: a nested role whose requested stop keeps it down
+\* lifecycle.rs:87: a nested role whose requested stop keeps it down
 \* (`declined` records that request) is not restarted or charged.
-HandleEscalated(w, s, e) ==   \* lifecycle.rs:82 and restart.rs:551-680
+HandleEscalated(w, s, e) ==   \* lifecycle.rs:87 and restart.rs:594-723
     IF \/ ~(w.occ["N"] /\ w.inc["N"] = e.i)
        \/ w.declined["N"] = e.i /\ Mutation # "stop_during_build_escalates"
     THEN Settle(w, e.k, "unrecovered")
-    ELSE IF Kind("N") = "temporary" THEN Settle(w, e.k, "unrecovered")
+    ELSE IF Kind("N") = "temporary" THEN Settle(w, e.k, "accepted")
     ELSE RestartWithBudget(w, s, "N", e.k)
 
-HandleNestedStopped(w, s, e) ==   \* restart.rs:1081
+HandleNestedStopped(w, s, e) ==   \* restart.rs:1168
     IF ~(w.occ["N"] /\ w.inc["N"] = e.i) THEN w
     ELSE LET restart == Restarts(Kind("N"), "stopped")
              w1 == [w EXCEPT !.spent["N"] = ~restart, !.occ["N"] = FALSE,
@@ -526,7 +542,7 @@ HandleNestedStopped(w, s, e) ==   \* restart.rs:1081
                                           ELSE IF restart THEN "Returning" ELSE "Gone"]
          IN IF restart THEN RestartWithBudget(w1, s, "N", 0) ELSE w1
 
-HandleGroup(w, s) ==   \* restart.rs:1023
+HandleGroup(w, s) ==   \* restart.rs:1110
     LET g == w.grp[s] IN
     IF ~g.on THEN w
     ELSE IF g.phase = "build"
@@ -536,14 +552,16 @@ HandleGroup(w, s) ==   \* restart.rs:1023
 
 Handle(w, s, e) ==
     IF ~w.srun[s] /\ Mutation # "no_running_check"
-    THEN Settle(w, e.k, IF e.t \in {"crashed", "escalated"} THEN "unrecovered" ELSE "none")
+    THEN Settle(w, e.k, CASE e.t = "crashed" -> DroppedCrashRuling(w, e.r)
+                          [] e.t = "escalated" -> "unrecovered"
+                          [] OTHER -> "none")
     ELSE CASE e.t \in {"crashed", "stopped"} -> HandleChildEnd(w, s, e)
            [] e.t = "escalated" -> HandleEscalated(w, s, e)
            [] e.t = "nstopped" -> HandleNestedStopped(w, s, e)
            [] OTHER -> HandleGroup(w, s)
 
 \* While a constructor is suspended, child events wait in the construction
-\* buffer (lifecycle.rs:116) and only GroupRestart resumes it.
+\* buffer (lifecycle.rs:132) and only GroupRestart resumes it.
 Building(w, s) == w.grp[s].on /\ w.grp[s].phase = "build"
 
 RemoveAt(q, i) == SubSeq(q, 1, i - 1) \o SubSeq(q, i + 1, Len(q))
@@ -559,7 +577,7 @@ Dispatch(s) ==
           /\ st' = Handle([st EXCEPT !.smb[s] = RemoveAt(@, i)], s, st.smb[s][i])
 
 (* ---------------------------------------------------------------------- *)
-(* Construction of a group's replacements (native.rs:769)                  *)
+(* Construction of a group's replacements (native.rs:799)                  *)
 (* ---------------------------------------------------------------------- *)
 BuildStep(s) ==
     LET g == st.grp[s] IN
@@ -585,7 +603,7 @@ ParkBuild(s) ==
 Alive(w, r) == w.ast[r] \in {"run", "drain"}
 
 \* A turn traps: the crash frame publishes the ruling and opens the record
-\* (actor/free.rs:3010 publish_supervised_crash_ruling).  The crash hook
+\* (actor/free.rs:3011 publish_supervised_crash_ruling).  The crash hook
 \* chooses its CrashAction here.
 Crash(r) ==
     /\ Alive(st, r)
@@ -622,9 +640,9 @@ StopFinish(r) ==
 (* ---------------------------------------------------------------------- *)
 (* Requests                                                                *)
 (* ---------------------------------------------------------------------- *)
-\* stop(sup.role) (role.rs:440 role_request) on a live role: the ruling
+\* stop(sup.role) (role.rs:487 role_request) on a live role: the ruling
 \* follows the request; an actor drains, a nested supervisor tears down and
-\* tells its parent when it has stopped (role.rs:467-476).
+\* tells its parent when it has stopped (role.rs:514-523).
 RoleStop(r) ==
     /\ st.roleStops < MaxRoleStop
     /\ st.occ[r] /\ OwnRuling(st, r) = "Live" /\ EffRuling(st, r) = OwnRuling(st, r)
@@ -637,7 +655,7 @@ RoleStop(r) ==
                 THEN [StartTeardown(w, "N", "stopped") EXCEPT !.notifyUp["N"] = TRUE]
                 ELSE [w EXCEPT !.ast[r] = "drain"]
 
-\* stop(root): lifecycle.rs:889 stop_local_supervisor
+\* stop(root): lifecycle.rs:942 stop_local_supervisor
 StopRoot ==
     /\ RootStop /\ ~st.stopReq /\ st.sst["R"] = "run"
     /\ st' = [StartTeardown(st, "R", "stopped") EXCEPT !.stopReq = TRUE]
@@ -721,7 +739,7 @@ FairSpec == Spec
 
 \* Restart intensity: at most MaxR(s) charges by one supervisor incarnation
 \* within any window of Window + 1 ticks.  The budget is charged once per
-\* ruling (restart.rs:478-480, 618-623), so one group restart of several
+\* ruling (restart.rs:521-523, 618-623), so one group restart of several
 \* roles is one charge, and each joined failure is one more.
 IntensityBound ==
     \A c \in {st.charges[j] : j \in DOMAIN st.charges} :
@@ -792,7 +810,7 @@ NoRecordLostToARestart == ~st.lost
 
 \* Liveness.
 EveryRecordSettles ==
-    \A k \in Recs : (st.rec[k] \in {"open", "escalated"}) ~> (st.rec[k] \in {"handled", "unrecovered"})
+    \A k \in Recs : (st.rec[k] \in {"open", "escalated"}) ~> (st.rec[k] \in {"handled", "accepted", "unrecovered"})
 
 \* restarted(role) returns: a crashed role is ruled Live or Gone.
 CrashIsRuled ==

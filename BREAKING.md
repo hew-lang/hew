@@ -98,6 +98,33 @@ json`, the language server and the terminal header now report one code per
   `HEW_SHUTDOWN_WITHIN` (for example `HEW_SHUTDOWN_WITHIN=30s`), or handles
   the failure in `main` and returns normally. A `main` that returns, `Err`
   included, still waits for its actors.
+- **A failed top-level supervisor asks the program to stop.** A supervisor
+  that no other supervisor supervises, and whose restart budget is spent or
+  past which an `#[on(crash)]` hook answered `Escalate`, now stops its tree
+  and requests shutdown as `shutdown()` would. `main` keeps running and can
+  return, but listeners close, shutdown observers wake, and the run exits 1.
+  Before, the process kept running with a dead tree that answered `Dead` to
+  every request. `Escalate` at a top-level supervisor used to spend only the
+  child's role; it now stops the supervisor. To keep a part's failure local,
+  put its supervisor under a parent supervisor that restarts it.
+- **A `temporary` child's crash and an `#[on(crash)]` `GiveUp` no longer fail
+  the run.** The supervisor rules on these crashes as the program declared,
+  so they leave the exit status at 0 when nothing else failed. The failure
+  line is still written. Before, either made the process exit 1. A script
+  that relied on that status should check for the failure line, or the
+  program can use `permanent` or `transient` with a restart budget, whose
+  exhaustion still fails the run.
+- **`stop` and `terminate` on an imported actor release the grant.** On a
+  value from `peer.receive_service`, they used to do nothing: the remote
+  actor kept answering, and `stopped` waited for that actor to end. They now
+  release this node's grant. Later calls through that value or its copies
+  return `ActorError.Dead`, submissions are rejected, and `stopped` returns
+  at once. The remote actor keeps running for its issuer and other grants. A
+  program that stopped an import and kept calling it should drop the `stop`.
+- **Offering an imported actor onward reports `RoutingFailed`.**
+  `peer.export` on a value from `peer.receive_service` was refused with
+  `ActorError.Dead`, although the actor was alive. It is now refused with
+  `ActorError.RoutingFailed`. Update a `match` that expected `Dead` there.
 - **The package cache reads only per-registry directories.** `hew install`,
   `hew list` and `hew tree` look for cached packages only under
   `~/.hew/packages/.registries/<registry>/`. Packages cached directly under

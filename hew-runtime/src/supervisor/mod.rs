@@ -1052,6 +1052,10 @@ struct ChildEvent {
     /// settles it, or hands it to the next authority. `0` for a graceful stop,
     /// which is not a fault.
     fault_record: u64,
+    /// The program's own policy leaves the child down: a `temporary` child,
+    /// or a crash hook that answered `GiveUp`. A discarded event settles the
+    /// record as accepted rather than unrecovered.
+    declared: bool,
 }
 
 /// Payload of [`HewSysMsg::ChildSupervisorEscalated`]: a child SUPERVISOR
@@ -2799,6 +2803,9 @@ fn stop_and_maybe_escalate(sup: *mut HewSupervisor, record: FaultRecord) -> Faul
         let (token_owned, token) = unsafe { ((*sup).token_owned, (*sup).local_pid_id) };
         if token_owned {
             let _ = stop_local_supervisor(token);
+            // A failed top-level tree is a failed program (HEW-SPEC-2026
+            // §5.9.2): it asks to stop, as a failed `main` does.
+            crate::program_end::request_for_failed_tree();
         }
         return FaultRuling::Unrecovered;
     }

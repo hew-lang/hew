@@ -112,7 +112,8 @@ fn main() {
 }
 ";
 
-/// A receive handler whose local becomes initialized after a real suspension.
+/// A receive handler whose local becomes initialized after a sleep. Where the
+/// runtime switches stacks, `compute` is an ordinary function whose stack parks.
 #[cfg(any(target_os = "linux", target_os = "macos", target_os = "freebsd"))]
 const SLEEP_SRC: &str = "\
 actor Worker {

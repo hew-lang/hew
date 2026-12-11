@@ -30,6 +30,16 @@
   cut and reported, idle ones run their stop hooks, and the run exits 1.
   Before, it kept running until every actor finished. `HEW_SHUTDOWN_WITHIN`
   gives that work time to finish.
+- A top-level supervisor that fails (budget spent, or `Escalate` past it)
+  stops its tree and requests shutdown; the run exits 1. Before, the process
+  kept running with a dead tree.
+- A crash of a `temporary` child, or one an `#[on(crash)]` hook answers with
+  `GiveUp`, no longer makes the run exit 1: the supervisor ruled as declared.
+- `stop` and `terminate` on an imported actor release this node's grant:
+  later calls return `ActorError.Dead` and `stopped` returns at once. They
+  used to do nothing. The remote actor keeps running.
+- `peer.export` refuses an imported actor with `ActorError.RoutingFailed`
+  instead of `ActorError.Dead`.
 - A `one_for_all` or `rest_for_one` restart stops a `temporary` sibling and
   does not start it again, and leaves down a sibling whose requested stop its
   kind does not bring back. Before, the group ran the sibling's `init` again.
@@ -51,6 +61,8 @@
 
 ### Added
 
+- `ActorError.outcome()` says whether a failed call's handler ran, as a
+  `CallOutcome`: `NotRun` (safe to repeat), `Ran`, or `Unknown`.
 - Every compiler error code has a reference page: `hew explain E_NO_MAIN` shows
   it in the terminal, and docs.hew.sh/err/E_NO_MAIN (or hew.sh/err/E_NO_MAIN)
   online. Each page explains the cause and shows a failing example and a fix,
@@ -75,6 +87,11 @@
   Optimized objects and IR shrink substantially, and recursive code runs much
   faster (`fib(32)` drops from about 330 ms to about 25 ms).
   WebAssembly keeps the coroutine lowering.
+- On the same platforms, `sleep` no longer makes a function a coroutine
+  either: a sleeping turn parks its pooled stack until the timer or a
+  cancellation wakes it. Pooled stacks are carved from shared reservations
+  instead of one mapping each, so the number of turns waiting at once is
+  not bounded by the kernel's mapping limit.
 
 ### Fixed
 
@@ -88,11 +105,26 @@
 - A stop requested of a nested supervisor while it restarted a child no
   longer escalates to the parent, which restarted the stopped subtree and
   charged its own budget.
-- A call inside `scope within` that is still waiting when the
+- A remote call or submission to a peer the failure detector has declared
+  dead returns `ActorError.Partition` at once. When the peer stopped
+  answering without closing its connection, such as a frozen process, every
+  call after the first waited forever.
+- A `Tcp` node given a QUIC mesh identity file, or a `QuicMesh` node given a
+  TCP one, says so and names the command that creates the right key, instead
+  of reporting a bad magic number or an oversized identity file.
+- `hew check` refuses `peer.export` and `peer.receive_service` for an actor
+  with a receive handler that lacks `#[wire]`, or with no handlers, and names
+  the handlers. `hew check` used to pass and `hew build` failed with an
+  internal compiler error.
+- A call or waiting send inside `scope within` that is still waiting when the
   deadline passes cancels the scope, whose `handle failure` sees `.Deadline`.
   The call's own copy of the deadline could expire first and resume the body
   with `Err(TimedOut)`, so `.expect(...)` there panicked about once in a
   thousand rounds instead of reaching the handler.
+- A debugger shows a local of an ordinary function as unavailable until its
+  first assignment, as it already did in coroutine bodies, instead of
+  whatever its stack slot held. Functions that now park their stack while
+  they sleep stay honest in a debugger.
 
 ### Documentation
 
@@ -103,6 +135,10 @@
   codes the specification named but no compiler emits are gone, and
   `make spec-tables-check` keeps the keyword tables and every cited code
   in step with the compiler.
+- The monitor examples in the guide and the distribution specification use
+  the current `DownReason` variants (`Stopped` and `Terminated`, not
+  `Exited`) and are now compiled with the documentation tests. The guide's
+  example keeps its `MonitorRef`, since dropping it closes the monitor.
 
 ## [0.12.0] - 2026-12-08
 

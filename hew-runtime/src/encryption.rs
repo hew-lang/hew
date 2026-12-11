@@ -20,7 +20,8 @@ use zeroize::{Zeroize, Zeroizing};
 
 const NOISE_PATTERN: &str = "Noise_XX_25519_ChaChaPoly_BLAKE2s";
 const KEY_LEN: usize = 32;
-const KEYPAIR_FILE_LEN: usize = KEY_LEN * 2;
+const KEYPAIR_FILE_LEN: usize = crate::identity_file::NOISE_KEYFILE_LEN;
+const _: () = assert!(KEY_LEN * 2 == KEYPAIR_FILE_LEN);
 fn validate_keypair(bytes: &[u8]) -> io::Result<()> {
     use snow::resolvers::{CryptoResolver, DefaultResolver};
     if bytes.len() != KEYPAIR_FILE_LEN {
@@ -91,7 +92,17 @@ pub fn noise_identity_load_or_create(
         },
         validate_keypair,
     )
-    .map_err(|error| format!("load_keys: {}: {error}", path.display()))?;
+    .map_err(|error| {
+        if crate::identity_file::starts_as_mesh_identity(path) {
+            format!(
+                "load_keys: {}: this is a QuicMesh node identity; a Tcp node needs its own, \
+                 created with `hew node identity --transport tcp --key <new file>`",
+                path.display()
+            )
+        } else {
+            format!("load_keys: {}: {error}", path.display())
+        }
+    })?;
     let mut public = [0u8; KEY_LEN];
     let mut private = Zeroizing::new([0u8; KEY_LEN]);
     public.copy_from_slice(&bytes[..KEY_LEN]);
@@ -424,6 +435,31 @@ mod tests {
         assert_eq!(load_rc, 0);
         assert_eq!(loaded_public, public);
         assert_eq!(loaded_private, private);
+    }
+
+    /// A QUIC mesh identity handed to a TCP node is named as such, with the
+    /// command that creates the right one.
+    #[cfg(unix)]
+    #[test]
+    fn noise_identity_names_a_mesh_identity_file() {
+        use std::os::unix::fs::OpenOptionsExt;
+        let dir = tempdir().unwrap();
+        let key_file = dir.path().join("mesh.key");
+        let mut contents = crate::identity_file::MESH_KEYFILE_MAGIC.to_vec();
+        contents.resize(600, 7);
+        std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .open(&key_file)
+            .and_then(|mut file| std::io::Write::write_all(&mut file, &contents))
+            .unwrap();
+        let error = noise_identity_load_or_create(&key_file).expect_err("a mesh key is refused");
+        assert!(
+            error.contains("this is a QuicMesh node identity")
+                && error.contains("hew node identity --transport tcp"),
+            "{error}"
+        );
     }
 
     /// Issue #2652 D1: `noise_identity_load_or_create` mints a stable Noise

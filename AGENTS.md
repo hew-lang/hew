@@ -52,17 +52,17 @@ Debugger tests need ptrace: give a container `--cap-add=SYS_PTRACE`.
 
 The compiler pipeline, in order:
 
-| Crate | Role |
-| --- | --- |
+| Crate                     | Role                                                                 |
+| ------------------------- | -------------------------------------------------------------------- |
 | `hew-lexer`, `hew-parser` | Tokens and AST. The grammar authority; `tree-sitter-hew` mirrors it. |
-| `hew-expand` | Declarative macro expansion |
-| `hew-types` | Type checker; most user-facing diagnostics come from here |
-| `hew-hir` | Resolved HIR |
-| `hew-sir` | Value-oriented semantic SSA; ownership and resource effects |
-| `hew-mir` | Verified physical MIR |
-| `hew-codegen-rs` | LLVM object emission (inkwell) |
-| `hew-compile` | Runs the frontend pipeline |
-| `hew-cli` | The `hew` binary: build, run, test, fmt, eval, pkg, lsp |
+| `hew-expand`              | Declarative macro expansion                                          |
+| `hew-types`               | Type checker; most user-facing diagnostics come from here            |
+| `hew-hir`                 | Resolved HIR                                                         |
+| `hew-sir`                 | Value-oriented semantic SSA; ownership and resource effects          |
+| `hew-mir`                 | Verified physical MIR                                                |
+| `hew-codegen-rs`          | LLVM object emission (inkwell)                                       |
+| `hew-compile`             | Runs the frontend pipeline                                           |
+| `hew-cli`                 | The `hew` binary: build, run, test, fmt, eval, pkg, lsp              |
 
 Runtime and libraries: `hew-runtime` (actor runtime, also built for WASI),
 `hew-std` and `std/` (standard library: `.hew` sources plus Rust FFI),
@@ -149,8 +149,8 @@ checks; PRs are squash-merged.
 `ci.yml` gates every pull request. The required checks are `Clippy & format`
 and `Build & test (Linux)`, the aggregate of the Linux build, nextest,
 acceptance, documentation-example, corpus and sandbox-parity jobs. Nightly
-workflows (sanitizers, coverage, FreeBSD, ratchet accounting on three
-platforms, formal verification) run on main only; `dev-image.yml` rebuilds
+workflows (sanitizers, coverage, FreeBSD, macOS and Windows tests and
+Clippy, formal verification) run on main only; `dev-image.yml` rebuilds
 the dev image when a pin changes.
 
 ## Releases

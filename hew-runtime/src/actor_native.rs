@@ -297,29 +297,39 @@ pub(crate) fn poll_turn_stop() {
     let Some(actor) = (unsafe { actor.as_ref() }) else {
         return;
     };
+    // SAFETY: this is the activation owner, which pins the mailbox.
+    if unsafe { turn_stop_requested(actor) } {
+        // SAFETY: this is the activation owner, not an external stopper.
+        unsafe {
+            cancel_checked_turn(actor);
+        }
+    }
+}
+
+/// Whether a poll of the running turn of `actor` would cancel it for a stop:
+/// the actor runs, and a stop is asked of it, or a termination once its
+/// terminal hooks run. A graceful stop admits terminal hooks; only forced
+/// termination cancels them. Mandatory release callbacks retain their
+/// independent ancestry.
+///
+/// # Safety
+/// The caller owns the activation, which pins the mailbox.
+pub(crate) unsafe fn turn_stop_requested(actor: &crate::actor::HewActor) -> bool {
     if actor.actor_state.load(std::sync::atomic::Ordering::Acquire)
         != crate::internal::types::HewActorState::Running as i32
     {
-        return;
+        return false;
     }
     let terminal_cleanup = actor
         .native
         .as_ref()
         .is_some_and(|native| native.cleanup.terminal_in_progress());
-    // A graceful stop admits terminal hooks; only forced termination cancels
-    // them. Mandatory release callbacks retain their independent ancestry.
-    // SAFETY: activation ownership pins the mailbox and checked invocation.
-    let stop_requested = unsafe {
+    // SAFETY: the caller's activation ownership pins the mailbox.
+    unsafe {
         if terminal_cleanup {
             crate::mailbox::mailbox_terminate_requested(actor.mailbox.cast())
         } else {
             crate::mailbox::mailbox_stop_requested(actor.mailbox.cast())
-        }
-    };
-    if stop_requested {
-        // SAFETY: this is the activation owner, not an external stopper.
-        unsafe {
-            cancel_checked_turn(actor);
         }
     }
 }

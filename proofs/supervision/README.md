@@ -12,8 +12,10 @@ The rules are those of spec §5, §5.8, §5.10 and §9.2:
 
 - restart intensity is never exceeded within its window;
 - a supervisor escalates once;
-- each fault record gets exactly one ruling, and an open record always has an
+- each fault record gets exactly one ruling (handled, accepted as the
+  program declared it, or unrecovered), and an open record always has an
   authority that will rule on it;
+- an `Escalate` answer past a top-level supervisor fails and stops its tree;
 - no record is ruled unrecovered while a restart that brings its role back
   is in flight;
 - a stopping tree publishes no restart, and its roles read Gone;
@@ -47,13 +49,13 @@ holds unmutated.
 
 | Model               | Tree and bounds                                                                                                                                     | Distinct states |
 | ------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------- | --------------- |
-| `flat_one_for_one`  | R over a (permanent), b (transient), c (temporary); intensity 2 within 1 tick; 2 ticks; 3 crashes; 1 role stop; 1 constructor suspension; root stop | 1,195,371       |
-| `flat_one_for_all`  | as above, `one_for_all`                                                                                                                             | 644,221         |
-| `flat_rest_for_one` | as above, `rest_for_one`                                                                                                                            | 693,822         |
-| `nested_hooks`      | R over N (transient) and c; N over a, b; every crash hook may answer Restart, GiveUp or Escalate; intensities 1 and 1; 1 tick; 2 crashes            | 1,402,220       |
+| `flat_one_for_one`  | R over a (permanent), b (transient), c (temporary); intensity 2 within 1 tick; 2 ticks; 3 crashes; 1 role stop; 1 constructor suspension; root stop | 1,305,301       |
+| `flat_one_for_all`  | as above, `one_for_all`                                                                                                                             | 667,524         |
+| `flat_rest_for_one` | as above, `rest_for_one`                                                                                                                            | 718,829         |
+| `nested_hooks`      | R over N (transient) and c; N over a, b; every crash hook may answer Restart, GiveUp or Escalate; intensities 1 and 1; 1 tick; 2 crashes            | 1,513,776       |
 | `nested_budget`     | R over N and c; N's intensity 0, so every crash below N escalates; 2 crashes; no role stops                                                         | 10,581          |
 | `nested_stop`       | R over N (transient) and c; 1 crash; 2 role stops, so `stop(R.N)` can meet N's own restart                                                          | 298,718         |
-| `live_*`            | flat, weak fairness on every supervisor, teardown, construction and terminal step; no clock; 1 or 2 crashes                                         | 266 to 1,574    |
+| `live_*`            | flat, weak fairness on every supervisor, teardown, construction and terminal step; no clock; 1 or 2 crashes                                         | 276 to 1,689    |
 | `send_restart`      | one role, 2 callers, 2 crashes, budget 2 (`RoleSend.tla`)                                                                                           | 391             |
 
 Properties per model: `IntensityBound`, `EscalateAtMostOnce`,
@@ -88,18 +90,18 @@ calls. Each of these keeps a rule the runtime once broke from returning:
 One state record `st` holds the runtime state. Each action is one critical
 section or one supervisor turn, and its comment cites the code it follows.
 
-- `Crash` is the crash frame (`activation.rs:1919`, `role.rs:677`).
+- `Crash` is the crash frame (`activation.rs:1919`, `role.rs:724`).
 - `CrashEnd` is the terminal publication (`free.rs`
   `publish_supervised_crash_ruling` and `publish_terminal_notification`).
 - `Settle` is `exit_status.rs` `settle_supervised_fault`, with the hand-over
   joins of `hand_over_subtree` and `join_handed_over`.
-- `Dispatch` is one supervisor mailbox turn (`lifecycle.rs:225`). The
+- `Dispatch` is one supervisor mailbox turn (`lifecycle.rs:241`). The
   construction buffer admits only `GroupRestart` while a constructor is
-  suspended (`lifecycle.rs:115`).
+  suspended (`lifecycle.rs:132`).
 - `BuildStep` and `ParkBuild` are `NativeReconstruction::poll` and its
-  suspension (`native.rs:744-833`).
+  suspension (`native.rs:774-860`).
 - `RoleStop` and `StopRoot` are role and supervisor stop requests
-  (`role.rs:440`, `lifecycle.rs:889`).
+  (`role.rs:487`, `lifecycle.rs:942`).
 - `TdStep` is `SupervisorTeardown::step` (`teardown.rs:638`).
 
 ## Working with failures

@@ -7,4 +7,4 @@ timeout_seconds = 20
 
 [case.expected]
 stdout = "a declined role stays dead through a sibling group restart\n"
-exit = 1
+exit = 0

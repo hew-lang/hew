@@ -122,11 +122,25 @@ pub(crate) fn imported_actor_handles_identical(
     }
 }
 
+/// `stop` or `terminate` on an imported value releases this node's grant;
+/// false when `token` is not an imported actor.
+pub(crate) fn release_imported_actor(token: HewLocalPidId) -> bool {
+    crate::lifetime::local_handles::current_imported_actor(token)
+        .map(|imported| imported.release())
+        .is_some()
+}
+
 pub(crate) unsafe fn try_start_imported_actor_wait(
     token: HewLocalPidId,
     waker: *const HewWaker,
 ) -> Option<(Arc<NativeActorCompletion>, ImportedWaitOperation)> {
     let imported = crate::lifetime::local_handles::current_imported_actor(token)?;
+    if imported.is_released() {
+        // A released grant has ended for this node, as a stopped local actor has.
+        let completion = Arc::new(NativeActorCompletion::default());
+        completion.finish(0);
+        return Some((completion, ImportedWaitOperation::NONE));
+    }
     // SAFETY: forwarded live wake descriptor contract.
     let (completion, operation) =
         unsafe { crate::hew_node::monitor_link::imported_actor_wait(&imported, waker) };

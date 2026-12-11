@@ -269,6 +269,57 @@ fn quarantine_blocks_send_under_policy_then_clears_on_evict() {
     unsafe { assert_eq!(hew_node_stop(node_handle.as_ptr()), 0) };
 }
 
+/// A peer the failure detector buried stays unsendable on a connection that is
+/// still open, under every partition policy: a new request would otherwise wait
+/// for a reply from a peer that has stopped answering.
+#[test]
+fn buried_peer_refuses_new_requests_under_every_policy() {
+    const PEER: u16 = 612;
+    let _guard = crate::runtime_test_guard();
+    let bind_addr = CString::new("127.0.0.1:0").expect("valid bind addr");
+    // SAFETY: bind_addr is a valid C string for the duration of this test.
+    let node_handle = unsafe { TestNode::new(611, &bind_addr) };
+    assert!(!node_handle.as_ptr().is_null());
+    // SAFETY: pointer came from TestNode::new and is valid until drop.
+    unsafe { assert_eq!(hew_node_start(node_handle.as_ptr()), 0) };
+    // SAFETY: started node has a non-null cluster.
+    let node = unsafe { &*node_handle.as_ptr() };
+    // SAFETY: cluster is valid while the node is running.
+    let cluster = unsafe { &*node.cluster };
+
+    for (state, buried) in [
+        (crate::cluster::MEMBER_ALIVE, false),
+        (crate::cluster::MEMBER_SUSPECT, false),
+        (crate::cluster::MEMBER_DEAD, true),
+        (crate::cluster::MEMBER_LEFT, true),
+    ] {
+        cluster.seed_member_for_test(PEER, state, 3);
+        for policy in [
+            crate::execution_context::PartitionPolicy::FailFast,
+            crate::execution_context::PartitionPolicy::Deadline,
+            crate::execution_context::PartitionPolicy::MonitorLost,
+            crate::execution_context::PartitionPolicy::CrashLinked,
+            crate::execution_context::PartitionPolicy::Quarantine,
+        ] {
+            let mut ctx = crate::execution_context::HewExecutionContext {
+                partition_policy: policy.to_slot(),
+                ..crate::execution_context::HewExecutionContext::default()
+            };
+            let _ctx_guard =
+                crate::execution_context::TestExecutionContext::install(std::mem::take(&mut ctx));
+            assert_eq!(
+                peer_buried(node, PEER),
+                buried,
+                "member state {state} under {policy:?}"
+            );
+        }
+    }
+    assert!(!peer_buried(node, 4_000), "an unknown member is not buried");
+
+    // SAFETY: stop the node before drop.
+    unsafe { assert_eq!(hew_node_stop(node_handle.as_ptr()), 0) };
+}
+
 /// The `hew_set_partition_policy` C-ABI symbol — the exact export the Hew
 /// surface (`std/link_monitor.hew`: `set_partition_policy`) lowers to —
 /// flips the real send gate. This is the policy-takes-effect leg: driving

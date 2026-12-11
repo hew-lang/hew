@@ -477,29 +477,37 @@ fn run_next() -> bool {
 thread_local! {
     /// Turns parked at a poll, by ticket. They hold frames on this thread's
     /// pooled stacks, so they never leave it; the ready list names them.
+    #[cfg_attr(
+        not(hew_stack_switch),
+        allow(
+            clippy::zero_sized_map_values,
+            reason = "no turn parks without a stack switch, so the map stays empty"
+        )
+    )]
     static PARKED: std::cell::RefCell<std::collections::BTreeMap<u64, crate::fiber::ParkedTurn<'static>>> =
         const { std::cell::RefCell::new(std::collections::BTreeMap::new()) };
-    static NEXT_TICKET: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
 }
 
 fn run_participant(participant: Participant) {
-    let turn = match participant {
+    let (turn, background) = match participant {
         Participant::Actor(actor) => {
             // SAFETY: the entry's queue reference keeps the actor live.
             let background = unsafe { &*actor }.is_background();
             (
-                crate::fiber::run_turn(move || activate_queued_actor(actor)),
+                run_on_its_own(|| crate::fiber::run_turn(move || activate_queued_actor(actor))),
                 background,
             )
         }
-        Participant::Task(task) => (crate::fiber::run_turn(move || task.poll()), false),
+        Participant::Task(task) => (
+            run_on_its_own(|| crate::fiber::run_turn(move || task.poll())),
+            false,
+        ),
         Participant::Parked { ticket, background } => {
             let parked = PARKED.with(|parked| parked.borrow_mut().remove(&ticket));
             let Some(parked) = parked else {
                 return;
             };
-            crate::turn_poll::note_parked(-1);
-            (parked.resume(), background)
+            (run_on_its_own(|| parked.resume()), background)
         }
         Participant::Root(readiness) => return readiness.picked(),
         #[cfg(not(target_arch = "wasm32"))]
@@ -507,15 +515,35 @@ fn run_participant(participant: Participant) {
             return crate::shutdown_signal::request_now()
         }
     };
-    crate::turn_poll::settle();
-    // A turn that parked takes its place at the back of the ready list, where
-    // one that yielded at a resumable safepoint would.
-    if let (crate::fiber::Turn::Parked(parked), background) = turn {
-        let ticket = NEXT_TICKET.with(|next| next.replace(next.get() + 1));
-        PARKED.with(|turns| turns.borrow_mut().insert(ticket, parked));
-        crate::turn_poll::note_parked(1);
-        publish(Participant::Parked { ticket, background });
+    let crate::fiber::Turn::Parked(parked) = turn else {
+        return;
+    };
+    let ticket = crate::turn_poll::next_ticket();
+    PARKED.with(|turns| turns.borrow_mut().insert(ticket, parked));
+    // A turn that waits joins the ready list when its wait is woken.
+    if let Some(signal) = crate::turn_poll::take_wait_park() {
+        if signal.arm(Box::new(move || {
+            publish(Participant::Parked { ticket, background });
+        })) {
+            return;
+        }
     }
+    // A turn that parked at a poll takes its place at the back of the ready
+    // list, where one that yielded at a resumable safepoint would.
+    publish(Participant::Parked { ticket, background });
+}
+
+/// Run or resume a turn on the thread as it stands between turns, though the
+/// driver may be stepping from within a root's wait: what the turn leaves on
+/// the thread, or parks with, is its own.
+fn run_on_its_own(
+    turn: impl FnOnce() -> crate::fiber::Turn<'static>,
+) -> crate::fiber::Turn<'static> {
+    crate::turn_poll::between_turns(|| {
+        let turn = turn();
+        crate::turn_poll::settle();
+        turn
+    })
 }
 
 fn now_ms() -> u64 {

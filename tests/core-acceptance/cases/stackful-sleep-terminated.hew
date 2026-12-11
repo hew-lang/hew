@@ -1,0 +1,72 @@
+// An actor whose handler sleeps in an ordinary function is cut by terminate
+// at once: its parked turn wakes, ends without finishing the sleep, and
+// still closes what it holds.
+#[resource]
+type Lamp {
+    label: string;
+}
+
+impl Lamp {
+    fn close(consume self) {
+        println(f"closed {self.label}");
+    }
+}
+
+actor Napper {
+    receive fn nap() {
+        let lamp = Lamp { label: "lamp" };
+        rest();
+        println("woke");
+        lamp.close();
+    }
+
+    receive fn ready() -> bool {
+        true
+    }
+}
+
+fn rest() {
+    sleep(1h);
+}
+
+actor Waiter {
+    receive fn nap() {
+        rest();
+    }
+}
+
+fn main() {
+    let napper = spawn Napper;
+    let _ = mailbox(napper).nap();
+    // The question queues behind the sleeping turn, so it is still
+    // unanswered at its deadline.
+    scope within 50ms {
+        let _ = napper.ready();
+        println("napper answered early");
+    } handle failure {
+        match failure {
+            .Deadline { message } => println("napper is sleeping"),
+            .Fault { message } => panic(message),
+        }
+    }
+    terminate(napper);
+    stopped(napper);
+    println("napper ended");
+
+    // Waiting for a sleeping actor to stop on its own is bounded by a scope
+    // deadline around the wait.
+    let waiter = spawn Waiter;
+    let _ = mailbox(waiter).nap();
+    scope within 50ms {
+        stopped(waiter);
+        println("waiter finished early");
+    } handle failure {
+        match failure {
+            .Deadline { message } => println("still sleeping at the deadline"),
+            .Fault { message } => panic(message),
+        }
+    }
+    terminate(waiter);
+    stopped(waiter);
+    println("waiter ended");
+}

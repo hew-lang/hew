@@ -2008,7 +2008,7 @@ submission: completion calls and stream starts wait for a slot, and queued
 requests of either kind are never evicted. The destination owns cleanup of
 every payload its declaration displaces.
 
-`policy(target)` is the other view: its calls still complete — the handler result wrapped in `Result<R, ActorError<E, Req>>`, with `Req` inferred for rejected requests — and the policy chooses only what happens when the destination mailbox is full. `.Wait` is what a bare handle does. `.Reject` refuses instead of parking and reports `ActorError.Rejected(failure)`. Read `failure.reason` for the refusal reason. The owned request remains in `failure.message`: `.retry()` consumes it and resubmits to the original actor; `.to(other)` consumes it and resubmits to a compatible handler. Both wait for completion. Dropping the request releases its payload. Only a rejection is safely retryable. `policy` completes, `mailbox` submits.
+`policy(target)` is the other view: its calls still complete — the handler result wrapped in `Result<R, ActorError<E, Req>>`, with `Req` inferred for rejected requests — and the policy chooses only what happens when the destination mailbox is full. `.Wait` is what a bare handle does. `.Reject` refuses instead of parking and reports `ActorError.Rejected(failure)`. Read `failure.reason` for the refusal reason. The owned request remains in `failure.message`: `.retry()` consumes it and resubmits to the original actor; `.to(other)` consumes it and resubmits to a compatible handler. Both wait for completion. Dropping the request releases its payload. Only a rejection returns the request to retry. For any other error, `error.outcome()` says whether the handler ran: `CallOutcome.NotRun` means a repeated call cannot run it twice, while `Ran` and `Unknown` mean it may already have taken effect. `policy` completes, `mailbox` submits.
 
 Use a mailbox view when submission must not wait for handler completion.
 Admission may still wait under `.Wait`. A callback into an actor whose handler
@@ -2257,6 +2257,12 @@ runs and then the program stops at once: work still running is cut and
 reported, idle actors run their stop hooks, and the run exits 1. Set
 `HEW_SHUTDOWN_WITHIN` to give that work time to finish first.
 
+A top-level supervisor that fails, because its restart budget is spent or a
+crash was escalated past it, also asks the program to stop. `main` keeps
+running, so it can wait with `stopped(tree)` and return, but listeners close
+and shutdown observers wake, and the run exits 1. Nest a part under a parent
+supervisor when its failure should stay local.
+
 `shutdown` asks a program that still has work to stop. `shutdown()` finishes
 what was accepted and exits. `shutdown(within: 25s)` gives that work 25 seconds
 and then cancels it, `main` included: the run exits 1 and writes a report of
@@ -2416,7 +2422,8 @@ fn main() {
 
 `#[on(crash)]` runs for a supervised child after a crash. Return
 `CrashAction.Restart` to request a replacement, or `CrashAction.GiveUp` to
-leave the role stopped. `restarted(role)` waits until that role is live again
+leave the role stopped. A child the hook gives up on, like a `temporary` child
+that crashes, stays down without failing the run: the program asked for it. `restarted(role)` waits until that role is live again
 or permanently gone. The retained role handle resolves the current incarnation
 after a restart, and the replacement starts from the child declaration and
 configuration.
@@ -5785,8 +5792,16 @@ return `Result`.
 `Node.lookup(name)` returns `Result<Location, LookupError>` for discovery. A
 `Location` describes identity but cannot authorize an actor call. Obtain call
 authority from an authenticated `Node.peer(node_id)` session and an explicit
-service offer. All receive handlers of an exported actor must be `#[wire]`, and an imported
-service cannot be exported onward.
+service offer. All receive handlers of an exported or received actor must be
+`#[wire]`; `hew check` refuses the `export` or `receive_service` call otherwise.
+An imported service cannot be exported onward: `peer.export` refuses it with
+`ActorError.RoutingFailed`.
+
+The issuer owns the imported actor's lifetime. `stop` or `terminate` on an
+imported value releases this node's grant instead of ending the actor: later
+calls through any copy of that value return `ActorError.Dead`, submissions
+are rejected, and `stopped` returns at once. Other grants for the same actor,
+on this node or elsewhere, are unaffected.
 
 Setup, encoding and queue time consume the current request budget. A lost
 connection or acknowledgement can leave remote admission uncertain. Use an
@@ -5891,16 +5906,37 @@ actor's location locally and, once a node has started, cluster-wide. Local
 `whereis<A>(name)` checks the actor type; cluster-wide lookup returns discovery
 metadata without claiming a call interface.
 
-Remote monitors deliver one typed notification through `#[on(down)]`:
+Remote monitors deliver one typed notification through `#[on(down)]`. A
+monitor lasts as long as its `MonitorRef`, so keep the reference for as long
+as you want notifications; dropping it, even as a discarded call result,
+closes the monitor:
 
-```hew,ignore
-import std.link_monitor.{DownNotification, DownReason};
+```hew
+import std.link_monitor.{DownNotification, DownReason, MonitorRef};
+
+actor Worker {
+    receive fn work() {}
+}
 
 actor Watcher {
+    // A monitor lasts as long as its `MonitorRef`: keep it.
+    var watching: Vec<MonitorRef> = [];
+
+    receive fn watch(target: Worker) -> bool {
+        match monitor(target) {
+            .Ok(reference) => {
+                watching.push(reference);
+                true
+            }
+            .Err(_) => false,
+        }
+    }
+
     #[on(down)]
     fn on_down(note: DownNotification) {
         match note.reason {
-            DownReason.Exited => println("peer exited"),
+            DownReason.Stopped => println("peer stopped"),
+            DownReason.Terminated => println("peer was terminated"),
             DownReason.Crashed(_) => println("peer crashed"),
             DownReason.MonitorLost => println("peer became unreachable"),
             DownReason.LocalShutdown => println("local node shut down"),

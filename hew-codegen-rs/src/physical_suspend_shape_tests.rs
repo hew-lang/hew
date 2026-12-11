@@ -41,8 +41,13 @@ fn ir_of(source: &str) -> String {
 #[test]
 fn a_refused_string_result_drains_without_a_child_suspension() {
     let ir = ir_of(
-        r#"fn main() {
-        sleep(1ms);
+        r#"actor Probe {
+        receive fn ready() -> i64 { 1 }
+    }
+
+    fn main() {
+        let probe = spawn Probe;
+        let _ = probe.ready();
         let text = "ready";
         println(text[1..4]);
     }"#,

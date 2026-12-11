@@ -375,12 +375,6 @@ actor Worker {
     }
 }
 
-actor Probe {
-    receive fn ping() -> i64 {
-        7
-    }
-}
-
 supervisor App {
     strategy: one_for_one;
     intensity: 5 within 60s;
@@ -390,14 +384,8 @@ supervisor App {
 
 fn main() {
     let sup = spawn App;
-    let probe = spawn Probe;
-    let w = sup.w;
-    let _ = w.boom();
-    let _ = restarted(sup.w);
-    match probe.ping() {
-        .Ok(v) => println(f"PROBE:{v}"),
-        .Err(_) => println("PROBE_DEAD"),
-    }
+    let _ = sup.w.boom();
+    stopped(sup);
     println("MAIN_DONE");
 }
 "#;
@@ -908,22 +896,24 @@ fn crash_on_suspend_resume_fails_the_process_without_cascading() {
     );
 }
 
-/// A `temporary` child's crash is declined, not recovered: the exit status
-/// reports it while the supervisor keeps serving.
+/// A `temporary` child's crash is ruled as the program declared: the
+/// supervisor keeps serving and the run does not fail. The crash is still
+/// reported.
 #[test]
-fn temporary_child_crash_is_not_a_recovery() {
+fn temporary_child_crash_is_accepted() {
     require_codegen();
     assert_fixture_under_every_worker_pool(
         TEMPORARY_CHILD_CRASH,
         "temporary_child_crash",
-        1,
+        0,
         &["PROBE:7", "MAIN_DONE"],
         &["temporary child crash"],
     );
 }
 
-/// `Escalate` at a root supervisor has nowhere to route: the fault reached the
-/// top of the tree unrecovered.
+/// `Escalate` at a root supervisor has nowhere to route: the tree fails and
+/// stops, the fault reached the top unrecovered, and `main`, which waits for
+/// the tree, still returns.
 #[test]
 fn crash_escalated_past_the_root_supervisor_fails_the_process() {
     require_codegen();
@@ -931,7 +921,7 @@ fn crash_escalated_past_the_root_supervisor_fails_the_process() {
         ESCALATE_AT_ROOT,
         "escalate_at_root",
         1,
-        &["PROBE:7", "MAIN_DONE"],
+        &["MAIN_DONE"],
         &["crash escalated past the root"],
     );
 }

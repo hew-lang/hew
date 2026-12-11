@@ -213,17 +213,19 @@ fn debug_build_resolves_imported_function_to_its_own_source() {
     }
 }
 
+// The optimizer inlines the first call of `level2` into `main`; the
+// panic happens in the recursive call, which keeps a frame of its own.
 const PANICS: &str = "\
-fn level2(x: i64) -> i64 {
-    if x > 3 {
+fn level2(x: i64, depth: i64) -> i64 {
+    if x > 3 && depth > 0 {
         panic(\"too big\");
     }
-    if x == 0 { sleep(1ms); }
+    if depth == 0 { return level2(x, depth + 1); }
     x
 }
 
 fn main() -> i64 {
-    for x in 0..8 { println(level2(x)); }
+    for x in 0..8 { println(level2(x, 0)); }
     0
 }
 ";
@@ -271,13 +273,13 @@ fn stripped_release_build_resolves_frames_from_the_hew_tables() {
             .expect("one record"),
     )
     .expect("record parses");
-    // The call at x=4 faults in its first segment, before it can suspend.
+    // The recursive call at x=4 faults in a frame of its own.
     let frame = record["frames"]
         .as_array()
         .expect("frames")
         .iter()
         .find(|frame| frame["hew_fn"] == "level2")
-        .unwrap_or_else(|| panic!("missing eager child frame: {record}"));
+        .unwrap_or_else(|| panic!("missing child frame: {record}"));
     assert!(stderr.contains("hew:   at level2 ("), "{stderr}");
     assert!(stderr.contains("p.hew:1)"), "{stderr}");
     let output = symbolize(
@@ -325,14 +327,34 @@ fn optimized_debug_build_resolves_inlined_source_frames() {
     let data = std::fs::read(&binary).expect("read optimized image");
     let image = object::File::parse(&*data).expect("parse optimized image");
     let symbols = hew_symbolize::Symbolizer::open(&binary).expect("open debug information");
+    // Mach-O symbols carry no size, so a body ends where the next symbol
+    // starts. Mach-O names also carry the C prefix underscore.
+    let mut starts: Vec<u64> = image
+        .symbols()
+        .filter(object::ObjectSymbol::is_definition)
+        .map(|symbol| symbol.address())
+        .collect();
+    starts.sort_unstable();
     let address = image
         .symbols()
         .filter(|symbol| {
             symbol
                 .name()
-                .is_ok_and(|name| name.starts_with("__hew_main_body"))
+                .is_ok_and(|name| name.trim_start_matches('_').starts_with("hew_main_body"))
         })
-        .flat_map(|symbol| symbol.address()..symbol.address() + symbol.size().clamp(1024, 8192))
+        .flat_map(|symbol| {
+            let start = symbol.address();
+            let end = if symbol.size() > 0 {
+                start + symbol.size()
+            } else {
+                starts
+                    .iter()
+                    .copied()
+                    .find(|&next| next > start)
+                    .unwrap_or(start + 8192)
+            };
+            start..end
+        })
         .find(|&pc| {
             let frame = hew_symbolize::Frame {
                 pc,

@@ -318,8 +318,10 @@ struct Header {
     /// The run's own stack pointer while it is parked.
     sp: *mut u8,
     phase: Phase,
-    /// Whether code on this stack may park it.
-    parkable: bool,
+    /// Whether a poll on this stack may park it to let other work run. Any
+    /// run may park to wait; one that has its thread to itself gains nothing
+    /// by yielding.
+    yields: bool,
     /// A panic that escaped the body, resumed in whoever drove the last
     /// switch.
     panic: Option<Box<dyn std::any::Any + Send>>,
@@ -420,7 +422,7 @@ fn drive<'a>(mut stack: Stack, header: *mut Header, start: Option<*mut u8>) -> T
 }
 
 /// Start `body` on a pooled stack.
-fn start<'a, F: FnOnce() + 'a>(body: F, parkable: bool) -> Turn<'a> {
+fn start<'a, F: FnOnce() + 'a>(body: F, yields: bool) -> Turn<'a> {
     let mut stack = take();
     let top = (stack.high() - std::mem::size_of::<Run<F>>())
         & !(std::mem::align_of::<Run<F>>().max(16) - 1);
@@ -433,7 +435,7 @@ fn start<'a, F: FnOnce() + 'a>(body: F, parkable: bool) -> Turn<'a> {
                 back: ptr::null_mut(),
                 sp: ptr::null_mut(),
                 phase: Phase::Running,
-                parkable,
+                yields,
                 panic: None,
                 sanitizer: sanitizer::Fiber::new(&mut stack),
             },
@@ -455,11 +457,17 @@ pub(crate) fn run_turn<'a, F: FnOnce() + 'a>(body: F) -> Turn<'a> {
     start(body, true)
 }
 
-/// Run `body` on a pooled stack and return its result. The run cannot
-/// park: a poll inside it only refreshes its budget.
+/// Run a turn that has its thread to itself on a pooled stack. It parks only
+/// to wait, never to yield at a poll.
+pub(crate) fn run_waiting_turn<'a, F: FnOnce() + 'a>(body: F) -> Turn<'a> {
+    start(body, false)
+}
+
+/// Run `body` on a pooled stack and return its result. Nothing in it parks.
 ///
 /// A panic in `body` is caught on the pooled stack and resumed here, so it
 /// unwinds through the caller's frames as if `body` had run in place.
+#[cfg(test)]
 pub(crate) fn on_pooled_stack<F: FnOnce() -> R, R>(body: F) -> R {
     let mut result = None;
     match start(|| result = Some(body()), false) {
@@ -469,11 +477,16 @@ pub(crate) fn on_pooled_stack<F: FnOnce() -> R, R>(body: F) -> R {
     result.expect("a finished run stored its result")
 }
 
-/// Whether the innermost run on this thread may park.
+/// Whether code runs on a pooled stack, which it may park to wait.
 pub(crate) fn can_park() -> bool {
+    !CURRENT.with(std::cell::Cell::get).is_null()
+}
+
+/// Whether the innermost run on this thread may park to let other work run.
+pub(crate) fn can_yield() -> bool {
     let header = CURRENT.with(std::cell::Cell::get);
     // SAFETY: a current header lives at the top of the stack running now.
-    !header.is_null() && unsafe { (*header).parkable }
+    !header.is_null() && unsafe { (*header).yields }
 }
 
 /// Park the innermost run: switch back to whoever drove it, and return

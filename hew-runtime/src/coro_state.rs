@@ -536,6 +536,57 @@ unsafe fn owned_child(
     )
 }
 
+/// The state an ordinary function polls one operation with while its turn
+/// waits on it: the context of `parent`, the published invocation the code
+/// belongs to, but woken through `waker`. Cancellation reaches it through the
+/// parent's token, which it shares; with no parent, it shares the running
+/// execution context's token, if any.
+///
+/// # Safety
+/// `parent` is null or live through this call, and `waker` obeys the
+/// `HewWaker` contract.
+pub(crate) unsafe fn wait_child(
+    parent: *const HewCoroState,
+    waker: &HewWaker,
+) -> *mut HewCoroState {
+    // SAFETY: the caller keeps a non-null parent live through this call.
+    let parent = unsafe { parent.as_ref() };
+    let token = match parent {
+        Some(parent) => parent.execution().token,
+        None => {
+            let context = crate::execution_context::current_context();
+            // SAFETY: an installed context and its token are live for the
+            // dispatch that runs this code.
+            unsafe { context.as_ref() }.map_or(std::ptr::null_mut(), |context| context.cancel_token)
+        }
+    };
+    // SAFETY: the new context owns this reference to a live token or null.
+    unsafe { hew_cancel_token_retain(token) };
+    let budget = parent.map_or_else(
+        || std::sync::Arc::new(AtomicU32::new(0)),
+        |parent| parent.execution().budget.clone(),
+    );
+    // SAFETY: the waker and token stay live through construction.
+    let mut context = unsafe { context_with_token(waker, token, budget, std::ptr::null_mut()) };
+    if let Some(parent) = parent {
+        let execution = parent.execution();
+        context.actor_turn = execution.actor_turn;
+        context.construction.clone_from(&execution.construction);
+        context.produces = execution.produces;
+        context.rc_owner.clone_from(&execution.rc_owner);
+        context.value_owner.clone_from(&execution.value_owner);
+        context.actor_message_type = execution.actor_message_type;
+        context.actor_link_target = execution.actor_link_target;
+        context.actor_caller = execution.actor_caller;
+        context.request_deadline = execution.request_deadline;
+    }
+    Box::into_raw(Box::new(HewCoroState::with_context(
+        Box::into_raw(Box::new(context)),
+        hew_cabi::coro::OWNS_CONTEXT | hew_cabi::coro::HEAP_ALLOCATED,
+        parent.map_or(0, |parent| parent.invocation.poll_suppression),
+    )))
+}
+
 /// Retain the fault-disclosure state of one consuming cleanup invocation.
 /// The diagnostic remains borrowed; freeing the invocation ends this scope.
 /// # Safety

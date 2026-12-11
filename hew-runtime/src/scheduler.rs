@@ -302,13 +302,16 @@ fn get_scheduler() -> Option<SchedulerRef> {
 struct WorkerShared {
     epoch: AtomicU64,
     lifo: std::sync::atomic::AtomicPtr<HewActor>,
+    /// Turns this worker parked on a wait that has since been woken.
+    inbox: std::sync::Arc<crate::turn_poll::WorkerInbox>,
 }
 
 impl WorkerShared {
-    const fn new() -> Self {
+    fn new() -> Self {
         Self {
             epoch: AtomicU64::new(0),
             lifo: std::sync::atomic::AtomicPtr::new(std::ptr::null_mut()),
+            inbox: std::sync::Arc::default(),
         }
     }
 }
@@ -378,6 +381,7 @@ pub(crate) fn has_runnable_work() -> bool {
             .lifo
             .load(Ordering::Relaxed)
             .is_null()
+            || sched.workers[bound.id].inbox.has_woken()
         {
             return true;
         }
@@ -1749,7 +1753,7 @@ fn worker_loop(id: usize, rt: WorkerRuntimePtr, local: &WorkDeque) {
     // Turns that parked at a poll, oldest first. They resume only here: their
     // frames hold this thread's state. A worker alternates between them and
     // newly taken work, so neither can starve the other.
-    let mut parked = ParkedTurns::default();
+    let mut parked = ParkedTurns::new(sched, id);
     loop {
         // Test-only drain handshake. In production the default-runtime pointer
         // is never swapped during a worker's lifetime, so this entire block is
@@ -1815,6 +1819,7 @@ fn worker_loop(id: usize, rt: WorkerRuntimePtr, local: &WorkDeque) {
         // No Hew frame is live between jobs, so a stack-overflow unwind from
         // the previous job has finished and the soft limit applies again.
         crate::stack_limit::rearm();
+        parked.take_woken();
         if std::mem::take(&mut parked.resume_next) && parked.resume_one() {
             continue;
         }
@@ -1872,25 +1877,64 @@ fn worker_loop(id: usize, rt: WorkerRuntimePtr, local: &WorkDeque) {
 }
 
 /// The turns a worker has parked, and whether the next one resumes before
-/// the worker takes new work.
-#[derive(Default)]
+/// the worker takes new work. A turn parked at a poll is ready to resume at
+/// once; one parked on a wait is ready once its wait is woken.
 struct ParkedTurns {
     turns: std::collections::VecDeque<crate::fiber::ParkedTurn<'static>>,
+    waiting: std::collections::HashMap<u64, crate::fiber::ParkedTurn<'static>>,
+    inbox: std::sync::Arc<crate::turn_poll::WorkerInbox>,
     resume_next: bool,
 }
 
 impl ParkedTurns {
-    /// Keep a turn that parked; the thread forgets the poll state of one that
-    /// finished.
-    fn settle(&mut self, turn: crate::fiber::Turn<'static>) {
-        crate::turn_poll::settle();
-        if let crate::fiber::Turn::Parked(turn) = turn {
-            crate::turn_poll::note_parked(1);
-            self.turns.push_back(turn);
+    /// The parked turns of worker `id`, whose inbox opens for wakes.
+    fn new(sched: &Scheduler, id: usize) -> Self {
+        let inbox = std::sync::Arc::clone(&sched.workers[id].inbox);
+        let parker = std::ptr::from_ref(&sched.parkers[id]) as usize;
+        inbox.open(std::sync::Arc::new(move || {
+            // SAFETY: the inbox notifies only while open, and the worker
+            // closes it before its scheduler, which owns the parker, goes.
+            unsafe { &*(parker as *const Parker) }.notify_one();
+        }));
+        Self {
+            turns: std::collections::VecDeque::new(),
+            waiting: std::collections::HashMap::new(),
+            inbox,
+            resume_next: false,
         }
     }
 
-    /// Resume the oldest parked turn, if there is one.
+    /// Keep a turn that parked; the thread forgets the poll state of one that
+    /// finished. A turn that waits is armed to come back through the inbox.
+    fn settle(&mut self, turn: crate::fiber::Turn<'static>) {
+        crate::turn_poll::settle();
+        let crate::fiber::Turn::Parked(turn) = turn else {
+            return;
+        };
+        if let Some(signal) = crate::turn_poll::take_wait_park() {
+            let ticket = crate::turn_poll::next_ticket();
+            let inbox = std::sync::Arc::clone(&self.inbox);
+            if signal.arm(Box::new(move || inbox.deliver(ticket))) {
+                self.waiting.insert(ticket, turn);
+                return;
+            }
+        }
+        crate::turn_poll::note_parked(1);
+        self.turns.push_back(turn);
+    }
+
+    /// Make the turns whose waits were woken ready to resume.
+    fn take_woken(&mut self) {
+        for ticket in self.inbox.take_woken() {
+            if let Some(turn) = self.waiting.remove(&ticket) {
+                crate::turn_poll::note_parked(1);
+                self.turns.push_back(turn);
+                self.resume_next = true;
+            }
+        }
+    }
+
+    /// Resume the oldest parked turn that is ready, if there is one.
     fn resume_one(&mut self) -> bool {
         let Some(turn) = self.turns.pop_front() else {
             return false;
@@ -1904,8 +1948,9 @@ impl ParkedTurns {
 
 impl Drop for ParkedTurns {
     /// A worker that stops keeps its parked turns' stacks; it no longer
-    /// counts them as waiting.
+    /// counts them as waiting, and takes no more wakes.
     fn drop(&mut self) {
+        self.inbox.close();
         let count = isize::try_from(self.turns.len()).unwrap_or(isize::MAX);
         crate::turn_poll::note_parked(-count);
     }
@@ -2373,6 +2418,7 @@ fn park_worker(
     }
     if probe_queues
         && (!local.is_empty()
+            || sched.workers[id].inbox.has_woken()
             || !sched.global_queue.is_empty()
             || sched.pending_tasks.load(Ordering::SeqCst) != 0
             || sched.stealers.iter().any(|stealer| !stealer.is_empty()))

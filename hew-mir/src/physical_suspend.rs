@@ -307,9 +307,13 @@ pub(super) fn semantic_callables(
                 {
                     entry_polls.insert(function.callable);
                 }
-                // Where a poll parks the turn's stack, it leaves the
-                // function ordinary.
+                // Where a poll or a wait parks the turn's stack, it leaves
+                // the function ordinary.
                 hew_sir::SemTerminator::Safepoint { .. } if stackful_polls => {}
+                hew_sir::SemTerminator::Suspend {
+                    kind: hew_sir::SuspendKind::Sleep | hew_sir::SuspendKind::SleepUntil,
+                    ..
+                } if stackful_polls => {}
                 hew_sir::SemTerminator::RecoverFault { .. }
                 | hew_sir::SemTerminator::Safepoint { .. }
                 | hew_sir::SemTerminator::Suspend { .. }
@@ -524,8 +528,12 @@ pub(super) fn terminator_dependencies(
         }
     }
     match terminator {
-        // A poll in an ordinary function parks the turn's stack instead.
-        PhysicalTerminator::Safepoint { .. } if module.target.stackful_polls() => {}
+        // A poll or a wait in an ordinary function parks the turn's stack
+        // instead.
+        PhysicalTerminator::Safepoint { .. }
+        | PhysicalTerminator::Sleep { .. }
+        | PhysicalTerminator::SleepUntil { .. }
+            if module.target.stackful_polls() => {}
         PhysicalTerminator::RecoverFault { .. }
         | PhysicalTerminator::NativeIo { .. }
         | PhysicalTerminator::SemaphoreAcquire { .. }

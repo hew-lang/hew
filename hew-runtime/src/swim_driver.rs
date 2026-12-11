@@ -254,6 +254,13 @@ pub(crate) unsafe fn start_swim_driver(node: *mut HewNode) -> bool {
             });
 
         if let Ok(join) = spawn {
+            // SAFETY: the caller passes a live node; its cluster outlives the
+            // ticker, which node stop joins before freeing either.
+            let cluster = unsafe { (*node).cluster };
+            if !cluster.is_null() {
+                // SAFETY: as above.
+                unsafe { &*cluster }.set_detector_driven(true);
+            }
             table.insert(
                 node as usize,
                 DriverHandle {

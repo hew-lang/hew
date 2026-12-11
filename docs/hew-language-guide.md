@@ -5985,6 +5985,11 @@ actor Watcher {
 `MonitorRef.id()` matches `DownNotification.monitor`. Closing the handle
 removes the registration and delivers no notification.
 
+For a remote actor, `MonitorLost` means its node was ruled unreachable: declared
+dead by the failure detector, gone, or restarted. A dropped connection on its
+own reports nothing. If the node reconnects, the monitor carries on and later
+reports the actor's own end.
+
 Local links and monitors use the same notification and lifetime rules on
 native and WASI targets. The complete protocol and identity rules are normative
 in [`HEW-DIST-SPEC.md`](specs/HEW-DIST-SPEC.md). Distributed nodes, remote

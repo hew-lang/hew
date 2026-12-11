@@ -223,6 +223,10 @@ mod remote {
     pub(super) struct RemoteMonitorState {
         remote_targets: Mutex<HashMap<u64, Vec<RemoteWatcher>>>,
         remote_watchers_registered_total: AtomicU64,
+        /// Publications whose connection dropped while the peer is only
+        /// suspected. Their observations wait for the peer to come back at the
+        /// same session or to be declared gone (HEW-DIST-SPEC §9).
+        held: Mutex<Vec<HeldOwner>>,
     }
 
     impl RemoteMonitorState {
@@ -230,20 +234,58 @@ mod remote {
             Self {
                 remote_targets: Mutex::new(HashMap::new()),
                 remote_watchers_registered_total: AtomicU64::new(0),
+                held: Mutex::new(Vec::new()),
             }
         }
+    }
+
+    /// One dropped publication of a peer session that has not been ruled on.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    struct HeldOwner {
+        node: NodeId,
+        session: u32,
+        publication: u64,
+    }
+
+    impl HeldOwner {
+        fn covers(held: &[Self], target: Location, publication: u64) -> bool {
+            held.iter().any(|owner| {
+                owner.node == target.node()
+                    && owner.session == target.incarnation()
+                    && owner.publication == publication
+            })
+        }
+    }
+
+    /// A held observation rebound to a new publication of its peer session,
+    /// to be registered with the peer again.
+    #[derive(Debug, Clone, Copy)]
+    pub(crate) struct ResumedObservation {
+        pub(crate) ref_id: u64,
+        pub(crate) target: Location,
+        pub(crate) authority: ObservationAuthority,
+        /// `Some(policy)` for a link, `None` for a monitor.
+        pub(crate) link_policy: Option<u8>,
+        /// The peer's own observation of the other end of a link.
+        pub(crate) peer_ref: u64,
+        /// The local watcher (monitor) or linked actor (link).
+        pub(crate) local_actor_id: u64,
     }
 
     #[derive(Debug, Clone)]
     pub(super) struct ObservationRemote {
         pub(super) authority: Option<ObservationAuthority>,
         pub(super) completion: Option<Arc<crate::actor_native::NativeActorCompletion>>,
+        /// For a link, the id of the peer's observation of this end, which a
+        /// resumed registration names to the peer.
+        pub(super) peer_ref: u64,
     }
 
     impl ObservationRemote {
         pub(super) const EMPTY: Self = Self {
             authority: None,
             completion: None,
+            peer_ref: 0,
         };
     }
 
@@ -448,6 +490,7 @@ mod remote {
                     remote: ObservationRemote {
                         authority: Some(authority),
                         completion,
+                        peer_ref: 0,
                     },
                     target: ObservationTarget::Remote(target),
                     action,
@@ -463,10 +506,13 @@ mod remote {
             publication: u64,
         ) -> bool {
             let entries = crate::util::MutexExt::lock_or_recover(&self.observations);
-            Self::reciprocal_matches(&entries, payload, publication)
+            self.reciprocal_matches(&entries, payload, publication)
         }
 
+        /// A held publication of the same peer session also matches: the peer
+        /// may register again before this node has rebound the link.
         fn reciprocal_matches(
+            &self,
             entries: &HashMap<u64, ObservationEntry>,
             payload: &crate::envelope::LinkReqPayload,
             publication: u64,
@@ -476,10 +522,123 @@ mod remote {
                     && entry.target == ObservationTarget::Remote(payload.linker)
                     && entry.remote.authority.is_some_and(|auth| {
                         auth.grant == payload.grant_id
-                            && auth.publication == publication
                             && auth.watcher == payload.target
+                            && (auth.publication == publication
+                                || self.is_held(payload.linker, auth.publication))
                     })
             })
+        }
+
+        fn is_held(&self, target: Location, publication: u64) -> bool {
+            HeldOwner::covers(
+                &crate::util::MutexExt::lock_or_recover(&self.remote.held),
+                target,
+                publication,
+            )
+        }
+
+        /// Record the peer's observation id for the other end of a link.
+        pub(crate) fn set_peer_ref(&self, id: u64, peer_ref: u64) {
+            if let Some(entry) =
+                crate::util::MutexExt::lock_or_recover(&self.observations).get_mut(&id)
+            {
+                entry.remote.peer_ref = peer_ref;
+            }
+        }
+
+        /// Hold the observations one dropped publication owns until the peer
+        /// session is ruled on: it comes back, or it is declared gone.
+        pub(crate) fn hold_owner(&self, node: NodeId, session: u32, publication: u64) {
+            let mut held = crate::util::MutexExt::lock_or_recover(&self.remote.held);
+            let owner = HeldOwner {
+                node,
+                session,
+                publication,
+            };
+            if !held.contains(&owner) {
+                held.push(owner);
+            }
+        }
+
+        /// Release every held publication of one peer session, returning them
+        /// so their observations can be settled.
+        pub(crate) fn take_held_owner(&self, node: NodeId, session: u32) -> Vec<u64> {
+            let mut held = crate::util::MutexExt::lock_or_recover(&self.remote.held);
+            let mut taken = Vec::new();
+            held.retain(|owner| {
+                let matches = owner.node == node && owner.session == session;
+                if matches {
+                    taken.push(owner.publication);
+                }
+                !matches
+            });
+            taken
+        }
+
+        /// Release every held publication of `node` from a session other than
+        /// `session`: a new session means the old one has ended.
+        pub(crate) fn take_held_other_sessions(
+            &self,
+            node: NodeId,
+            session: u32,
+        ) -> Vec<(u32, u64)> {
+            let mut held = crate::util::MutexExt::lock_or_recover(&self.remote.held);
+            let mut taken = Vec::new();
+            held.retain(|owner| {
+                let matches = owner.node == node && owner.session != session;
+                if matches {
+                    taken.push((owner.session, owner.publication));
+                }
+                !matches
+            });
+            taken
+        }
+
+        /// The peer session came back on `publication`: rebind every held
+        /// observation to it and return them to be registered with the peer
+        /// again.
+        pub(crate) fn resume_held_owner(
+            &self,
+            node: NodeId,
+            session: u32,
+            publication: u64,
+        ) -> Vec<ResumedObservation> {
+            let mut entries = crate::util::MutexExt::lock_or_recover(&self.observations);
+            let held = self.take_held_owner(node, session);
+            if held.is_empty() {
+                return Vec::new();
+            }
+            let mut resumed = Vec::new();
+            for (&ref_id, entry) in entries.iter_mut() {
+                let ObservationTarget::Remote(target) = entry.target else {
+                    continue;
+                };
+                let Some(authority) = entry.remote.authority.as_mut() else {
+                    continue;
+                };
+                if target.node() != node
+                    || target.incarnation() != session
+                    || !held.contains(&authority.publication)
+                {
+                    continue;
+                }
+                authority.publication = publication;
+                resumed.push(ResumedObservation {
+                    ref_id,
+                    target,
+                    authority: *authority,
+                    link_policy: match entry.action {
+                        WatcherAction::Link { policy_tag, .. } => Some(policy_tag),
+                        WatcherAction::Monitor { .. } => None,
+                    },
+                    peer_ref: entry.remote.peer_ref,
+                    local_actor_id: match entry.action {
+                        WatcherAction::Link { local_actor_id, .. } => local_actor_id,
+                        WatcherAction::Monitor { watcher_actor_id } => watcher_actor_id,
+                    },
+                });
+            }
+            resumed
         }
 
         pub(crate) fn remove_imported_links(
@@ -764,7 +923,7 @@ mod remote {
             payload: &crate::envelope::LinkReqPayload,
             publication: u64,
         ) -> RemoteWatcherSetup {
-            self.register_remote_watcher_kind(
+            let setup = self.register_remote_watcher_kind(
                 actor,
                 RemoteWatcher {
                     destination: payload.target,
@@ -775,7 +934,13 @@ mod remote {
                     reciprocal_ref: payload.reciprocal_ref,
                 },
                 Some(payload),
-            )
+            );
+            if setup == RemoteWatcherSetup::Registered {
+                // The link's own end learns the peer's observation of it, so a
+                // dropped connection can register the pair again.
+                self.set_peer_ref(payload.reciprocal_ref, payload.ref_id);
+            }
+            setup
         }
 
         pub(crate) fn retract_admitted_watcher(
@@ -814,10 +979,10 @@ mod remote {
                 .get(&id)
                 .is_some_and(|entry| {
                     entry.target == ObservationTarget::Remote(target)
-                        && entry
-                            .remote
-                            .authority
-                            .is_none_or(|authority| authority.publication == publication)
+                        && entry.remote.authority.is_none_or(|authority| {
+                            authority.publication == publication
+                                || self.is_held(target, authority.publication)
+                        })
                 })
         }
 
@@ -840,7 +1005,7 @@ mod remote {
             let refused =
                 |caller: Option<&std::sync::MutexGuard<'_, HashMap<u64, ObservationEntry>>>| {
                     reciprocal.zip(caller).is_some_and(|(payload, entries)| {
-                        !Self::reciprocal_matches(
+                        !self.reciprocal_matches(
                             entries,
                             payload,
                             publication.expect("authenticated reciprocal publication"),
@@ -1191,6 +1356,7 @@ mod remote {
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) use remote::{
     MonitorDown, ObservationAuthority, RemoteTerminal, RemoteWatcherSetup, RemoteWatcherTarget,
+    ResumedObservation,
 };
 
 #[inline]
@@ -3210,6 +3376,97 @@ mod tests {
         assert_eq!(successor[0].monitor_id, 42);
         assert_eq!(successor[0].target, new_target);
         assert_eq!(state.pending_observation_count(), 0);
+    }
+
+    /// A dropped publication's observations wait for a ruling: a same-session
+    /// return moves exactly them to the new publication, which then admits
+    /// their terminal notices, while another session's observations stay put.
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn held_observations_move_to_the_returning_session_only() {
+        let state = MonitorState::new();
+        let node = NodeId::from_bytes([7; 16]);
+        let held = Location::direct(node, 13, 1).unwrap();
+        let other_session = Location::direct(node, 14, 2).unwrap();
+        for (id, target, publication, action) in [
+            (
+                41,
+                held,
+                10,
+                WatcherAction::Monitor {
+                    watcher_actor_id: 99,
+                },
+            ),
+            (
+                42,
+                held,
+                10,
+                WatcherAction::Link {
+                    local_actor_id: 98,
+                    policy_tag: 3,
+                },
+            ),
+            (
+                43,
+                other_session,
+                30,
+                WatcherAction::Monitor {
+                    watcher_actor_id: 97,
+                },
+            ),
+        ] {
+            state.insert_admitted_observation(
+                id,
+                target,
+                action,
+                ObservationAuthority {
+                    grant: 1,
+                    publication,
+                    watcher: remote_location(8, 99, 1),
+                },
+                None,
+            );
+        }
+        state.set_peer_ref(42, 77);
+        state.hold_owner(node, 1, 10);
+        // A terminal notice on the new publication is admitted before the
+        // rebind lands, since the held publication covers it.
+        assert!(state.permits_terminal(41, held, 20));
+        assert!(!state.permits_terminal(43, other_session, 20));
+
+        let mut resumed = state.resume_held_owner(node, 1, 20);
+        resumed.sort_by_key(|observation| observation.ref_id);
+        assert_eq!(resumed.len(), 2);
+        assert_eq!(resumed[0].ref_id, 41);
+        assert_eq!(resumed[0].link_policy, None);
+        assert_eq!(resumed[0].local_actor_id, 99);
+        assert_eq!(resumed[1].ref_id, 42);
+        assert_eq!(resumed[1].link_policy, Some(3));
+        assert_eq!(resumed[1].peer_ref, 77);
+        assert!(resumed
+            .iter()
+            .all(|observation| observation.authority.publication == 20));
+        // Nothing stays held, and the old publication no longer owns them.
+        assert!(state.take_held_owner(node, 1).is_empty());
+        assert!(state.take_monitor_downs_for_owner(node, 1, 10).is_empty());
+        assert_eq!(state.take_monitor_downs_for_owner(node, 1, 20).len(), 1);
+        assert_eq!(state.take_monitor_downs_for_owner(node, 2, 30).len(), 1);
+    }
+
+    /// A new session of the peer ends every held publication of its earlier
+    /// sessions and leaves the new session's alone.
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn a_new_session_releases_only_earlier_held_sessions() {
+        let state = MonitorState::new();
+        let node = NodeId::from_bytes([9; 16]);
+        state.hold_owner(node, 1, 10);
+        state.hold_owner(node, 1, 11);
+        state.hold_owner(node, 2, 20);
+        let mut earlier = state.take_held_other_sessions(node, 2);
+        earlier.sort_unstable();
+        assert_eq!(earlier, vec![(1, 10), (1, 11)]);
+        assert_eq!(state.take_held_owner(node, 2), vec![20]);
     }
 
     #[test]

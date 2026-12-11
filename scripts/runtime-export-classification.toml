@@ -1919,6 +1919,10 @@ non-declarable = [
   # paused by HEW_DIST_SETUP_RACE_PROBE so the two-process fixture can stop the
   # exact target before registration. Inert by default; not JIT-reachable.
   "hew_dist_setup_race_kind",
+  # Test-only probe: closes the live connection to one peer while both nodes
+  # keep running, so the two-process reconnect fixture can come back at the
+  # same session. Inert unless HEW_DIST_TEST_PROBE=1; not JIT-reachable.
+  "hew_dist_drop_peer_connection",
   "hew_fault_clear",
   "hew_fault_clear_all",
   "hew_fault_combine",

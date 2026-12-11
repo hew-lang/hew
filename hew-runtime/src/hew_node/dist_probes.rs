@@ -262,3 +262,37 @@ pub extern "C" fn hew_dist_partition_pending_remote_asks() -> i64 {
     }
     dist_partition_drain_pending_remote_asks()
 }
+
+/// Test-only probe (FFI) for the two-process reconnect fixture: close this
+/// node's live connection to `node_id` while both processes keep running, as a
+/// network fault would, so the fixture can reconnect at the same session.
+/// Returns 0 when a connection was closed, 1 when none was live, and -1 when
+/// no node is installed or the probe is not armed.
+///
+/// Gated like [`hew_dist_partition_pending_remote_asks`]: inert unless
+/// `HEW_DIST_TEST_PROBE=1` is set on the process.
+#[no_mangle]
+pub extern "C" fn hew_dist_drop_peer_connection(node_id: u16) -> i64 {
+    if !dist_test_probe_enabled() {
+        return -1;
+    }
+    with_current_node_read(|guard| {
+        let node_ptr = *guard as *const HewNode;
+        if node_ptr.is_null() {
+            return -1;
+        }
+        // SAFETY: the read lock pins CURRENT_NODE for the duration of this call.
+        let node = unsafe { &*node_ptr };
+        if node.conn_mgr.is_null() {
+            return -1;
+        }
+        // SAFETY: the installed node owns its live manager.
+        let conn_id = crate::connection::active_connection_to(unsafe { &*node.conn_mgr }, node_id);
+        let Some(conn_id) = conn_id else {
+            return 1;
+        };
+        // SAFETY: as above; removal validates the connection id.
+        let removed = unsafe { crate::connection::hew_connmgr_remove(node.conn_mgr, conn_id) };
+        i64::from(removed != 0)
+    })
+}

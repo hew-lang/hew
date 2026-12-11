@@ -507,8 +507,8 @@ fn main() {
 #[test]
 fn crash_info_degrades_without_recursing_at_the_heap_limit() {
     // The crash hook runs inside the cleanup window, so its `CrashInfo` may use
-    // the 512-byte reserve above the limit. The deferred spill keeps most of
-    // that reserve, leaving room for the diagnostic but not its trace.
+    // the 512-byte reserve above the limit. The deferred spill keeps the whole
+    // reserve, so a trace of any size no longer fits.
     require_codegen();
     let dir = tempdir();
     let input = dir.path().join("heap-failure.hew");
@@ -518,12 +518,12 @@ actor Buffer {
     var spill: string = "";
     receive fn fill() { for i in 0..4 { values.push(i); } }
     receive fn exceed() {
-        defer { spill = "s".repeat(460); }
+        defer { spill = "s".repeat(512); }
         values.push(4);
     }
     #[on(crash)]
     fn crashed(info: CrashInfo) -> CrashAction {
-        assert(spill.byte_len() == 460);
+        assert(spill.byte_len() == 512);
         assert(match info.kind { .HeapExceeded => true, _ => false });
         assert(match info.trap { .Some(.HeapExceeded) => true, _ => false });
         assert(match info.trace { .None => true, _ => false });

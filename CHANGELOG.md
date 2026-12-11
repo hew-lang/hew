@@ -98,6 +98,10 @@
   The call's own copy of the deadline could expire first and resume the body
   with `Err(TimedOut)`, so `.expect(...)` there panicked about once in a
   thousand rounds instead of reaching the handler.
+- A debugger shows a local of an ordinary function as unavailable until its
+  first assignment, as it already did in coroutine bodies, instead of
+  whatever its stack slot held. Functions that now park their stack while
+  they sleep stay honest in a debugger.
 
 ### Documentation
 

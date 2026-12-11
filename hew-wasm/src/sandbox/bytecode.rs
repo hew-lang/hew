@@ -184,6 +184,11 @@ pub enum Suspension {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema, TS)]
 pub struct SafepointDetail {
     pub budget: u32,
+    /// A function entry that native code compiles to its stack check alone:
+    /// it neither counts the budget down nor observes cancellation.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    #[ts(optional, as = "Option<_>")]
+    pub stack_check_only: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema, TS)]

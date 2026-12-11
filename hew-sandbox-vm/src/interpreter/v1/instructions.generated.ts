@@ -1074,7 +1074,14 @@ export type RuntimeVariantRole =
   | "DownReasonCrashed"
   | "DownReasonMonitorLost"
   | "DownReasonLocalShutdown";
-export type SafepointDetail = { budget: number };
+export type SafepointDetail = {
+  budget: number;
+  /**
+   * A function entry that native code compiles to its stack check alone:
+   * it neither counts the budget down nor observes cancellation.
+   */
+  stack_check_only?: boolean;
+};
 export type SchemaVersion = "hew.sandbox.bytecode.v1";
 export type SelectDetail = { has_timeout: boolean; order: SelectionOrder };
 export type SelectionOrder = "source" | "completion";

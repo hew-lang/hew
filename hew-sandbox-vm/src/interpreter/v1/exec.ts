@@ -4723,9 +4723,12 @@ class ExecutorV1 {
           this.takeEdge(act, term.resumes[0]!);
           return;
         }
-        if (act.context.pendingCancellation && cancel) {
-          act.fault = act.context.pendingCancellation;
-          this.takeEdge(act, cancel);
+        // An entry native code compiles to its stack check alone neither
+        // counts the budget down nor observes cancellation. A polling
+        // safepoint observes a latched cancellation only when the budget it
+        // counts runs out, as native code does.
+        if (term.detail.stack_check_only) {
+          this.takeEdge(act, term.resumes[0]!);
           return;
         }
         const budget = term.detail?.budget;
@@ -7975,6 +7978,24 @@ class ExecutorV1 {
               if (fault) this.crashActor(actor, fault, message.handler);
               else this.dispatchActor(actor);
             };
+            // A turn whose cancellation was latched and never observed, as
+            // during a shielded abandonment action, completes cancelled even
+            // when it ran to its end: the caller learns the actor is gone,
+            // and the result is released as an undelivered reply.
+            const latched = frame.context.pendingCancellation;
+            if (latched?.kind === "panic" && latched.cancelled) {
+              this.closeValueAsync(
+                value,
+                null,
+                (closeFault) => {
+                  drained(closeFault);
+                  message.complete(null, "Dead");
+                },
+                actor,
+                actor.rcOwner,
+              );
+              return;
+            }
             this.trace.snapshot("actor.reply", {
               actor_id: actor.id,
               value: toJsonValue(value),

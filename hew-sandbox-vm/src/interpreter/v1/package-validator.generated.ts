@@ -4912,6 +4912,11 @@ const schema19 = {
           minimum: 0,
           type: "integer",
         },
+        stack_check_only: {
+          description:
+            "A function entry that native code compiles to its stack check alone:\nit neither counts the budget down nor observes cancellation.",
+          type: "boolean",
+        },
       },
       required: ["budget"],
       type: "object",
@@ -34684,6 +34689,11 @@ const schema66 = {
       minimum: 0,
       type: "integer",
     },
+    stack_check_only: {
+      description:
+        "A function entry that native code compiles to its stack check alone:\nit neither counts the budget down nor observes cancellation.",
+      type: "boolean",
+    },
   },
   required: ["budget"],
   type: "object",
@@ -34773,6 +34783,29 @@ function validate227(
               }
             }
           }
+          var valid0 = _errs1 === errors;
+        } else {
+          var valid0 = true;
+        }
+        if (valid0) {
+          if (data.stack_check_only !== undefined) {
+            const _errs3 = errors;
+            if (typeof data.stack_check_only !== "boolean") {
+              validate227.errors = [
+                {
+                  instancePath: instancePath + "/stack_check_only",
+                  schemaPath: "#/properties/stack_check_only/type",
+                  keyword: "type",
+                  params: { type: "boolean" },
+                  message: "must be boolean",
+                },
+              ];
+              return false;
+            }
+            var valid0 = _errs3 === errors;
+          } else {
+            var valid0 = true;
+          }
         }
       }
     } else {
@@ -34792,7 +34825,7 @@ function validate227(
   return errors === 0;
 }
 validate227.evaluated = {
-  props: { budget: true },
+  props: { budget: true, stack_check_only: true },
   dynamicProps: false,
   dynamicItems: false,
 };

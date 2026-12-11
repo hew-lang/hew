@@ -6690,6 +6690,10 @@
           "maximum": 4294967295,
           "minimum": 0,
           "type": "integer"
+        },
+        "stack_check_only": {
+          "description": "A function entry that native code compiles to its stack check alone:\nit neither counts the budget down nor observes cancellation.",
+          "type": "boolean"
         }
       },
       "required": ["budget"],

@@ -2428,12 +2428,7 @@ impl Builder<'_, '_> {
                     )
                     .into());
                 }
-                let verify = if crate::generator_parts(source).is_some() {
-                    crate::verify_generator_coercion
-                } else {
-                    crate::verify_callable_coercion
-                };
-                verify(source, target, self.service.checked_facts.rows())?;
+                crate::verify_value_coercion(source, target, self.service.checked_facts.rows())?;
             }
         }
         if matches!(

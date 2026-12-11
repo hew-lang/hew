@@ -23,6 +23,54 @@ fn drop_it(consume g: Generator<i64, ()>) {
     println("dropping");
 }
 
-fn main() {
+fn push_it() {
+    var v: Vec<Generator<i64, ()>> = Vec.new();
+    v.push(hold(Txn { id: 2 }));
+}
+
+fn insert_it() {
+    var m: HashMap<string, Generator<i64, ()>> = HashMap.new();
+    m.insert("a", hold(Txn { id: 3 }));
+}
+
+fn literal_it() {
+    let v: Vec<Generator<i64, ()>> = [hold(Txn { id: 4 })];
+    println(f"{v.len()}");
+}
+
+gen fn count(n: i64) -> i64 {
+    var i = 0;
+    while i < n {
+        yield i;
+        i += 1;
+    }
+}
+
+fn assign_it() {
+    var v: Vec<Generator<i64, ()>> = [count(1)];
+    v[0] = hold(Txn { id: 5 });
+    println(f"{v.len()}");
+}
+
+gen fn keep<T>(consume x: T) -> i64 {
+    yield 1;
+    abandon(x);
+}
+
+fn push_generic<T>(consume x: T) {
+    var v: Vec<Generator<i64, ()>> = Vec.new();
+    v.push(keep(x));
+}
+
+fn drop_direct() {
     drop_it(hold(Txn { id: 1 }));
+}
+
+fn main() {
+    drop_direct();
+    push_it();
+    insert_it();
+    literal_it();
+    assign_it();
+    push_generic(Txn { id: 6 });
 }

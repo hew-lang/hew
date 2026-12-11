@@ -208,6 +208,20 @@ impl SirLoweringError {
     }
 }
 
+impl From<crate::CoercionRefusal> for SirLoweringError {
+    fn from(refusal: crate::CoercionRefusal) -> Self {
+        match refusal {
+            crate::CoercionRefusal::LinearErasure(message) => Self::Ownership {
+                kind: SirOwnershipError::LinearErasure,
+                message,
+                span: None,
+                detail: None,
+            },
+            crate::CoercionRefusal::Contract(message) => Self::Internal(message),
+        }
+    }
+}
+
 impl From<String> for SirLoweringError {
     fn from(message: String) -> Self {
         Self::Internal(message)

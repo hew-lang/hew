@@ -1,0 +1,631 @@
+//! Share a pipeline's work with nodes that join while it runs.
+//!
+//! `work.map` is `pipeline.map` for a node: it maps a source through a
+//! transform with local workers, and also hands jobs to any admitted node
+//! that calls `work.serve` with the same pool name. The code around the call
+//! never learns which node ran a job.
+//!
+//! ```hew,no_run
+//! import std.os;
+//! import std.work;
+//!
+//! #[wire]
+//! type Image {
+//!     id: i64 @1;
+//!     path: string @2;
+//! }
+//!
+//! fn size(image: Image) -> i64 {
+//!     image.path.len()
+//! }
+//!
+//! fn main() {
+//!     var config = NodeConfig.at(os.env("HEW_BIND") ?? "127.0.0.1:9100");
+//!     config.key = "node.key";
+//!     config.cluster = "node.enrollment";
+//!     Node.start(config).expect("node starts");
+//!     if os.args().get(1) == .Some("helper") {
+//!         work.serve("sizes", |image: Image| size(image), workers: 8).expect("hub finished");
+//!     } else {
+//!         var images: Vec<Image> = [];
+//!         for i in 0..1000 {
+//!             images.push(Image { id: i, path: f"in/{i}.png" });
+//!         }
+//!         var total = 0;
+//!         for bytes in work.map("sizes", images.into_iter(), |image: Image| size(image)) {
+//!             total = total + bytes;
+//!         }
+//!         println(total);
+//!     }
+//!     Node.shutdown();
+//! }
+//! ```
+//!
+//! # Contract
+//!
+//! - **Opt-in.** The hub opts in by calling `map`; a helper by calling `serve`.
+//!   Only nodes admitted under the cluster authority can serve.
+//! - **Results** arrive in completion order, each exactly once.
+//! - **Delivery** is at least once. A job is leased to the node that took it.
+//!   When membership buries that node (Dead or Left), its jobs go back to the
+//!   front of the queue. A result that arrives for a job already finished is
+//!   dropped. A job lost with three departed nodes fails the pool.
+//! - **Spill.** Helpers are offered work only while more than `spill_after`
+//!   jobs wait; local workers always take first.
+//! - **Payloads.** Jobs and results travel to helpers as CBOR, so both types
+//!   must be data (`Serializable`); a `#[wire]` type keeps its encoding stable
+//!   across versions. The transform never crosses the wire: every helper runs
+//!   its own copy. The pool's interface check refuses a helper whose job or
+//!   result type differs from the hub's.
+//! - **Failure.** A transform fault on the hub fails `map` through its scope,
+//!   as in `pipeline.map`. A fault on a helper ends that helper's `serve`; its
+//!   jobs return to the queue when its node departs.
+//! - Without a running node, `map` runs on local workers alone.
+//!
+//! Remote work is native-only, like the rest of the distributed runtime.
+
+import std.encoding.cbor;
+import std.net;
+import std.net.cluster;
+import std.semaphore;
+import std.stream;
+
+/// Why `serve` stopped before the hub finished.
+pub enum ServeError {
+    /// No node is running on this process.
+    NotRunning;
+    /// The hub's node departed or its connection was lost.
+    HubLost;
+    /// The hub offered a pool whose job or result type differs.
+    Refused;
+}
+
+impl Display for ServeError {
+    fn fmt(self) -> string {
+        match self {
+            .NotRunning => "no node is running",
+            .HubLost => "the hub departed",
+            .Refused => "the hub offered a different job or result type",
+        }
+    }
+}
+
+/// A job as the hub's local workers see it.
+type Job<J> {
+    seq: i64;
+    value: J;
+}
+
+/// What the backlog answers a local worker.
+enum Take<J> {
+    Work(Job<J>);
+    Idle;
+    Closed;
+}
+
+/// A job as it travels to a helper: its sequence number and its CBOR value.
+#[wire]
+type Ticket {
+    seq: i64 @1;
+    payload: bytes @2;
+}
+
+/// What a remote lane answers a helper.
+#[wire]
+enum Offer {
+    Work(Ticket) @0;
+    Idle @1;
+    Closed @2;
+}
+
+/// A job that has not finished yet, and the lane that holds it (-1 for none).
+type Entry<J> {
+    job: Job<J>;
+    holder: i64;
+    losses: i64;
+}
+
+/// A job lost with this many departed helpers fails the pool.
+const MAX_LOSSES: i64 = 3;
+
+/// The hub's queue and leases. Never exported.
+///
+/// `permits` bounds the jobs in flight: the feeder acquires one per job and
+/// the backlog releases it when the job's first result arrives.
+actor Backlog<J: Send + Clone, R: Send> {
+    let out: stream.Sink<R>;
+    let permits: semaphore.Semaphore;
+    let spill_after: i64;
+    var queue: Vec<i64> = [];
+    var entries: HashMap<i64, Entry<J>> = HashMap.new();
+    var next: i64 = 0;
+    var closed: bool = false;
+
+    receive fn submit(value: J) {
+        let seq = next;
+        next = next + 1;
+        entries.insert(seq, Entry { job: Job { seq: seq, value: value }, holder: -1, losses: 0 });
+        queue.push(seq);
+    }
+
+    receive fn close() {
+        closed = true;
+        finish_if_done();
+    }
+
+    receive fn take(lane: i64, remote: bool) -> Take<J> {
+        if queue.is_empty() || (remote && queue.len() <= spill_after) {
+            if closed && entries.is_empty() {
+                return .Closed;
+            }
+            return .Idle;
+        }
+        let seq = queue.remove(0);
+        match entries.get(seq) {
+            .Some(entry) => {
+                let job = entry.job.clone();
+                entries.insert(seq, Entry { job: entry.job, holder: lane, losses: entry.losses });
+                .Work(job)
+            }
+            .None => .Idle,
+        }
+    }
+
+    /// Settle a job with its first result; a later result for it is dropped.
+    receive fn finish(seq: i64, result: R) {
+        if entries.remove(seq).is_none() {
+            return;
+        }
+        permits.release();
+        let _ = out.send(result);
+        finish_if_done();
+    }
+
+    /// Put back every job `lane` holds, ahead of the rest of the queue.
+    receive fn release(lane: i64) -> i64 {
+        var front: Vec<i64> = [];
+        for seq in entries.keys() {
+            match entries.get(seq) {
+                .Some(entry) => {
+                    if entry.holder == lane {
+                        let losses = entry.losses + 1;
+                        if losses >= MAX_LOSSES {
+                            panic(f"work: job {seq} was lost with {losses} departed helpers");
+                        }
+                        entries.insert(seq, Entry { job: entry.job, holder: -1, losses: losses });
+                        front.push(seq);
+                    }
+                }
+                .None => {}
+            }
+        }
+        let count = front.len();
+        for seq in queue {
+            front.push(seq);
+        }
+        queue = front;
+        count
+    }
+
+    fn finish_if_done() {
+        if closed && entries.is_empty() {
+            out.finish();
+        }
+    }
+}
+
+/// One helper's door into the backlog. It is exported to exactly one helper,
+/// and every handler here is safe for that helper to call.
+actor Lane<J: Send + Clone + Serializable, R: Send + Serializable> {
+    let backlog: Backlog<J, R>;
+    let id: i64;
+    var told_closed: bool = false;
+
+    #[wire]
+    receive fn take() -> Offer {
+        match backlog.take(id, true) {
+            .Ok(.Work(job)) => .Work(Ticket { seq: job.seq, payload: cbor.encode(job.value) }),
+            .Ok(.Idle) => .Idle,
+            _ => {
+                told_closed = true;
+                .Closed
+            }
+        }
+    }
+
+    /// Whether this lane has told its helper that the pool is finished.
+    #[wire]
+    receive fn told() -> bool {
+        told_closed
+    }
+
+    /// Settle a job. A payload that does not decode as `R` is ignored, so the
+    /// job stays leased to this lane until the helper departs.
+    #[wire]
+    receive fn done(seq: i64, payload: bytes) {
+        match cbor.decode<R>(payload) {
+            .Ok(result) => {
+                let _ = backlog.finish(seq, result);
+            }
+            .Err(_) => {}
+        }
+    }
+}
+
+/// Registered by a hub: `work.hub.<pool>`. Helpers wait for it.
+const HUB_PREFIX: string = "work.hub.";
+/// Registered by each helper: `work.helper.<pool>.<node id>`.
+const HELPER_PREFIX: string = "work.helper.";
+/// Remote lane ids start here, so they never meet a local worker's.
+const REMOTE_LANE_BASE: i64 = 4294967296;
+/// The longest an offer may wait for a helper to admit it.
+const OFFER_TIMEOUT: duration = 5s;
+/// Idle workers ask again after a delay that doubles up to the maximum.
+const IDLE_MIN: duration = 1ms;
+const IDLE_MAX: duration = 50ms;
+/// The longest a finished hub waits for each helper to hear that it finished.
+const FAREWELL: duration = 1s;
+
+/// Present on a helper only so its name can be registered.
+actor Marker {
+    receive fn ping() {}
+}
+
+/// How a helper worker's loop ended.
+enum Drained {
+    /// The hub has no more work.
+    Closed;
+    /// The hub withdrew the lane after it finished.
+    Withdrawn;
+    /// The hub's node or the connection to it was lost.
+    Lost;
+    /// A job did not decode as this helper's job type.
+    Mismatch;
+}
+
+/// A hub worker: take jobs straight from the backlog until it closes.
+fn work_locally<J: Send + Clone, R: Send>(backlog: Backlog<J, R>, id: i64, transform: fn[clone, suspends](consume J) -> R) {
+    var idle = IDLE_MIN;
+    loop {
+        let answer = match backlog.take(id, false) {
+            .Ok(answer) => answer,
+            .Err(_) => return,
+        };
+        match answer {
+            .Work(job) => {
+                idle = IDLE_MIN;
+                let Job { seq, value } = job;
+                let result = transform(value);
+                if backlog.finish(seq, result).is_err() {
+                    return;
+                }
+            }
+            .Idle => {
+                sleep(idle);
+                if idle < IDLE_MAX {
+                    idle = idle * 2;
+                }
+            }
+            .Closed => return,
+        }
+    }
+}
+
+/// A helper worker: take jobs through the lane until the hub is done.
+fn work_remotely<J: Send + Clone + Serializable, R: Send + Serializable>(lane: Lane<J, R>, transform: fn[clone, suspends](consume J) -> R) -> Drained {
+    var idle = IDLE_MIN;
+    loop {
+        let answer = match lane.take() {
+            .Ok(answer) => answer,
+            .Err(error) => return ended(error),
+        };
+        match answer {
+            .Work(ticket) => {
+                idle = IDLE_MIN;
+                let value = match cbor.decode<J>(ticket.payload) {
+                    .Ok(value) => value,
+                    .Err(_) => return .Mismatch,
+                };
+                let result = transform(value);
+                match lane.done(ticket.seq, cbor.encode(result)) {
+                    .Ok(_) => {}
+                    .Err(error) => return ended(error),
+                }
+            }
+            .Idle => {
+                sleep(idle);
+                if idle < IDLE_MAX {
+                    idle = idle * 2;
+                }
+            }
+            .Closed => return .Closed,
+        }
+    }
+}
+
+fn ended<E, Req>(error: ActorError<E, Req>) -> Drained {
+    match error {
+        .ConnectionDropped | .Partition | .NodeNotRunning => .Lost,
+        _ => .Withdrawn,
+    }
+}
+
+fn feed<I, J: Send + Clone, R: Send>(consume source: I, backlog: Backlog<J, R>, consume permits: semaphore.Semaphore) where I: Iterator<Item = J> {
+    for value in source {
+        permits.acquire();
+        if backlog.submit(value).is_err() {
+            return;
+        }
+    }
+    let _ = backlog.close();
+}
+
+/// A helper node the hub has offered a lane to.
+#[resource]
+type Helper<J: Send + Clone + Serializable, R: Send + Serializable> {
+    member: cluster.Member;
+    registration: string;
+    lane: Lane<J, R>;
+    id: i64;
+    export: net.Export<Lane<J, R>>;
+}
+
+impl<J: Send + Clone + Serializable, R: Send + Serializable> Helper<J, R> {
+    /// Revoke the helper's grant and stop its lane.
+    fn close(consume self) {
+        let Helper { member: _, registration: _, lane, id: _, export } = self;
+        export.close();
+        stop(lane);
+        stopped(lane);
+    }
+}
+
+/// Whether the helper's member session is still in the cluster and still
+/// serving: a helper whose `serve` returned withdraws its registration.
+fn serving<J: Send + Clone + Serializable, R: Send + Serializable>(now: cluster.Snapshot, helper: Helper<J, R>) -> bool {
+    var registered = false;
+    for registration in now.registrations {
+        if registration.name == helper.registration {
+            registered = true;
+        }
+    }
+    if !registered {
+        return false;
+    }
+    for item in now.members {
+        if item.id == helper.member.id && item.session == helper.member.session {
+            return match item.state {
+                .Alive | .Suspect => true,
+                _ => false,
+            };
+        }
+    }
+    false
+}
+
+/// A live member that registered as a helper for this pool and has no lane.
+type Joiner {
+    member: cluster.Member;
+    registration: string;
+}
+
+fn joiners<J: Send + Clone + Serializable, R: Send + Serializable>(now: cluster.Snapshot, prefix: string, attached: Vec<Helper<J, R>>) -> Vec<Joiner> {
+    var found: Vec<Joiner> = [];
+    for registration in now.registrations {
+        if !registration.name.starts_with(prefix) {
+            continue;
+        }
+        let node = registration.location.node_id();
+        for member in now.members {
+            if member.id != node || member.state != cluster.State.Alive || member.id == now.local.id {
+                continue;
+            }
+            var known = false;
+            for helper in attached {
+                if helper.member.id == member.id && helper.member.session == member.session {
+                    known = true;
+                }
+            }
+            for other in found {
+                if other.member.id == member.id && other.member.session == member.session {
+                    known = true;
+                }
+            }
+            if !known {
+                found.push(Joiner { member: member, registration: registration.name });
+            }
+        }
+    }
+    found
+}
+
+/// Offer a joining helper a lane of its own.
+fn attach<J: Send + Clone + Serializable, R: Send + Serializable>(backlog: Backlog<J, R>, joiner: Joiner, id: i64) -> Option<Helper<J, R>> {
+    let peer = match Node.peer(joiner.member.id) {
+        .Ok(peer) => peer,
+        .Err(_) => return .None,
+    };
+    let lane = spawn Lane<J, R> { backlog: backlog, id: id };
+    let offered: Option<net.Export<Lane<J, R>>> = scope within OFFER_TIMEOUT {
+        match peer.export(lane) {
+            .Ok(export) => Option.Some(export),
+            .Err(_) => Option.None,
+        }
+    } handle failure { .None };
+    match offered {
+        .Some(export) => .Some(Helper { member: joiner.member, registration: joiner.registration, lane: lane, id: id, export: export }),
+        .None => {
+            stop(lane);
+            .None
+        }
+    }
+}
+
+/// Withdraw a helper's lane and put back whatever it held.
+fn retire<J: Send + Clone + Serializable, R: Send + Serializable>(backlog: Backlog<J, R>, consume helper: Helper<J, R>) {
+    let id = helper.id;
+    helper.close();
+    let _ = backlog.release(id);
+}
+
+/// Offer lanes to helpers as they join, and take them back as they leave,
+/// until `finished` ends.
+fn admit<J: Send + Clone + Serializable, R: Send + Serializable>(name: string, backlog: Backlog<J, R>, consume finished: stream.Stream<()>) {
+    let observation = match cluster.watch() {
+        .Ok(observation) => observation,
+        .Err(_) => {
+            let _ = finished.recv();
+            return;
+        }
+    };
+    let prefix = f"{HELPER_PREFIX}{name}.";
+    var attached: Vec<Helper<J, R>> = [];
+    var next_id = REMOTE_LANE_BASE;
+    loop {
+        let now = match observation.snapshot() {
+            .Ok(now) => now,
+            .Err(_) => break,
+        };
+        var kept: Vec<Helper<J, R>> = [];
+        let current = attached;
+        attached = [];
+        for helper in current.into_iter() {
+            if serving(now, helper) {
+                kept.push(helper);
+            } else {
+                retire(backlog, helper);
+            }
+        }
+        attached = kept;
+        for joiner in joiners(now, prefix, attached) {
+            match attach(backlog, joiner, next_id) {
+                .Some(helper) => attached.push(helper),
+                .None => {}
+            }
+            next_id = next_id + 1;
+        }
+        let more = select {
+            change from observation.changes.recv() => change.is_some(),
+            _end from finished.recv() => false,
+        };
+        if !more {
+            break;
+        }
+    }
+    // Give each helper a moment to hear that the pool is finished before
+    // its lane goes away, so it reports a finished hub, not a lost one.
+    for helper in attached {
+        var waited = 0ms;
+        while waited < FAREWELL {
+            match helper.lane.told() {
+                .Ok(false) => {}
+                _ => break,
+            }
+            sleep(IDLE_MIN * 10);
+            waited = waited + IDLE_MIN * 10;
+        }
+    }
+    for helper in attached.into_iter() {
+        retire(backlog, helper);
+    }
+}
+
+/// Map `source` through `transform` on this node and on every admitted node
+/// that serves `name`. Results arrive in completion order, each exactly once.
+///
+/// `local` workers run here. Helpers are offered work only while more than
+/// `spill_after` jobs wait. At most `capacity` jobs are in flight or waiting
+/// to be read. Without a running node, the map runs on local workers alone.
+pub gen fn map<I, J, R>(name: string, consume source: I, transform: fn[clone, suspends](consume J) -> R, local: i64 = 4, spill_after: i64 = 0, capacity: i64 = 256) -> R where I: Iterator<Item = J> + Send, J: Send + Clone + Serializable, R: Send + Serializable {
+    assert(local > 0);
+    assert(capacity > 0);
+    assert(spill_after >= 0);
+    scope {
+        let (out, results): (stream.Sink<R>, stream.Stream<R>) = stream.pipe(capacity).expect("work capacity");
+        let permits = semaphore.new(capacity).expect("valid permit count");
+        let backlog = spawn Backlog<J, R> { out: out, permits: permits.clone(), spill_after: spill_after };
+        let _ = Node.register(f"{HUB_PREFIX}{name}", backlog);
+        let (done, finished): (stream.Sink<()>, stream.Stream<()>) = stream.pipe(1).expect("work signal");
+        let feeder = fork feed(source, backlog, permits);
+        let admission = fork admit(name, backlog, finished);
+        var workers = [];
+        for id in 0..local {
+            workers.push(fork work_locally(backlog, id, transform));
+        }
+        for result in results {
+            yield result;
+        }
+        done.finish();
+        await feeder;
+        await workers;
+        await admission;
+        stop(backlog);
+    };
+}
+
+/// Serve the pool named `name` with `workers` workers until its hub finishes.
+///
+/// Waits for a hub to register the pool, then takes jobs from it and runs
+/// `transform` on them here. Returns `Ok` when the hub finishes, or an error
+/// when no node is running, the hub departs, or its types differ.
+pub fn serve<J, R>(name: string, transform: fn[clone, suspends](consume J) -> R, workers: i64 = 4) -> Result<(), ServeError> where J: Send + Clone + Serializable, R: Send + Serializable {
+    assert(workers > 0);
+    let me = match Node.id() {
+        .Some(id) => id,
+        .None => return .Err(.NotRunning),
+    };
+    let hub = match cluster.wait_registered(f"{HUB_PREFIX}{name}") {
+        .Ok(location) => location,
+        .Err(_) => return .Err(.NotRunning),
+    };
+    let peer = match Node.peer(hub.node_id()) {
+        .Ok(peer) => peer,
+        .Err(_) => return .Err(.HubLost),
+    };
+    let marker = spawn Marker;
+    let _ = Node.register(f"{HELPER_PREFIX}{name}.{me}", marker);
+    let lane = match peer.receive_service<Lane<J, R>>() {
+        .Ok(lane) => lane,
+        .Err(error) => {
+            stop(marker);
+            return .Err(match error {
+                .ConnectionDropped | .Partition | .NodeNotRunning => .HubLost,
+                _ => .Refused,
+            });
+        }
+    };
+    var finished = false;
+    var lost = false;
+    var mismatch = false;
+    scope {
+        var tasks = [];
+        for _ in 0..workers {
+            tasks.push(fork work_remotely(lane, transform));
+        }
+        for end in await tasks {
+            match end {
+                .Closed | .Withdrawn => {
+                    finished = true;
+                }
+                .Lost => {
+                    lost = true;
+                }
+                .Mismatch => {
+                    mismatch = true;
+                }
+            }
+        }
+    };
+    // One worker hearing that the pool is finished settles it: siblings may
+    // still meet the hub's shutdown on their next call.
+    let outcome: Result<(), ServeError> = if mismatch {
+        .Err(.Refused)
+    } else if lost && !finished {
+        .Err(.HubLost)
+    } else {
+        .Ok(())
+    };
+    stop(lane);
+    stop(marker);
+    outcome
+}

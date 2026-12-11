@@ -22,6 +22,23 @@ fn collect_actors(ty: &Ty, actors: &mut Vec<Ty>) {
     });
 }
 
+/// The generic binders `ty` names, in first-seen order.
+fn collect_params(ty: &Ty, parameters: &mut Vec<crate::ParamHead>) {
+    if let Ty::Named {
+        head: crate::TypeHead::Param(parameter),
+        args,
+    } = ty
+    {
+        if args.is_empty() && !parameters.contains(parameter) {
+            parameters.push(*parameter);
+        }
+    }
+    ty.map_children(&mut |child| {
+        collect_params(child, parameters);
+        child.clone()
+    });
+}
+
 impl Checker {
     pub(super) fn select_wire_actor_codecs(&mut self) {
         self.reject_unwired_service_interfaces();
@@ -36,24 +53,26 @@ impl Checker {
         // independently of the expression table's hash iteration order.
         instances.sort_by_key(|(_, site)| (site.module_idx, site.start, site.end));
         let indices = std::sync::Arc::clone(&self.file_span_indices);
+        let services = self.service_sites();
         let mut seen = std::collections::HashSet::new();
         for (instance, site) in instances {
-            if !seen.insert(instance.clone()) {
+            if instance.has_inference_var() {
                 continue;
             }
-            if instance.has_inference_var() || instance.has_type_parameters() {
+            // A generic instance is reported only where it is offered or
+            // received; elsewhere it is ordinary local use of a generic actor.
+            let generic = instance.has_type_parameters();
+            let report = !generic || services.contains(&site);
+            if !seen.insert((instance.clone(), report)) {
                 continue;
             }
-            self.select_wire_actor_instance(&instance, &site, &indices);
+            self.select_wire_actor_instance(&instance, &site, &indices, report);
         }
     }
 
-    /// An exported or received actor crosses nodes through every one of its
-    /// receive handlers, so each must declare `#[wire]`. Refuse the offer or
-    /// import at its call rather than leaving the gap for lowering.
-    fn reject_unwired_service_interfaces(&mut self) {
-        let mut sites: Vec<crate::SpanKey> = self
-            .method_call_rewrites
+    /// The `peer.export` and `peer.receive_service` call sites.
+    fn service_sites(&self) -> std::collections::HashSet<crate::SpanKey> {
+        self.method_call_rewrites
             .iter()
             .filter(|(_, rewrite)| {
                 matches!(
@@ -68,7 +87,14 @@ impl Checker {
                 )
             })
             .map(|(site, _)| site.clone())
-            .collect();
+            .collect()
+    }
+
+    /// An exported or received actor crosses nodes through every one of its
+    /// receive handlers, so each must declare `#[wire]`. Refuse the offer or
+    /// import at its call rather than leaving the gap for lowering.
+    fn reject_unwired_service_interfaces(&mut self) {
+        let mut sites: Vec<crate::SpanKey> = self.service_sites().into_iter().collect();
         sites.sort_by_key(|site| (site.module_idx, site.start, site.end));
         let indices = std::sync::Arc::clone(&self.file_span_indices);
         for site in sites {
@@ -129,11 +155,15 @@ impl Checker {
         }
     }
 
+    /// Record which instance of an actor's wire handlers crosses nodes. A
+    /// generic instance records its binders, so each instantiation that
+    /// satisfies the payload check at its binders' bounds is admitted.
     fn select_wire_actor_instance(
         &mut self,
         instance: &Ty,
         site: &crate::SpanKey,
         indices: &hew_parser::module::FileSpanIndices,
+        report: bool,
     ) {
         let Ty::Named {
             head: crate::TypeHead::Actor(head),
@@ -179,6 +209,9 @@ impl Checker {
                 };
                 if let Some(reason) = self.remote_payload_error(&ty) {
                     valid = false;
+                    if !report {
+                        continue;
+                    }
                     let message = Self::not_data_message(
                         &format!("wire handler `{}`", handler.wire_identity),
                         &reason,
@@ -196,6 +229,10 @@ impl Checker {
         if !valid {
             return;
         }
+        let mut parameters = Vec::new();
+        for arg in args {
+            collect_params(arg, &mut parameters);
+        }
         let Ok(args) = args
             .iter()
             .map(ResolvedTy::from_ty)
@@ -209,7 +246,7 @@ impl Checker {
             .expect("selected actor protocol");
         for handler in protocol.handlers.iter_mut().filter(|handler| handler.wire) {
             let receiver = crate::actor_protocol::ActorRemoteReceiver {
-                parameters: Vec::new(),
+                parameters: parameters.clone(),
                 args: args.clone(),
             };
             if !handler.remote_receivers.contains(&receiver) {

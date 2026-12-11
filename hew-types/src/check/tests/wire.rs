@@ -742,3 +742,72 @@ fn service_offer_admits_an_all_wire_actor() {
         output.errors
     );
 }
+
+fn wire_receivers<'a>(
+    output: &'a TypeCheckOutput,
+    actor: &str,
+) -> &'a [crate::actor_protocol::ActorRemoteReceiver] {
+    let (_, descriptor) = output
+        .actor_protocol_descriptors
+        .iter()
+        .find(|(name, _)| crate::short_name(name) == actor)
+        .expect("actor protocol descriptor");
+    &descriptor
+        .handlers
+        .iter()
+        .find(|handler| handler.wire)
+        .expect("a wire handler")
+        .remote_receivers
+}
+
+#[test]
+fn generic_service_sites_admit_every_instantiation_of_their_binders() {
+    let output = check_wire_program(
+        r"
+        import std.net;
+        actor Lane<T: Send> {
+            #[wire]
+            receive fn take(n: i64) -> i64 { n }
+        }
+        fn acquire<T: Send>(peer: net.PeerSession) {
+            let _lane = peer.receive_service<Lane<T>>();
+        }
+        fn main() {}
+        ",
+    );
+    assert!(output.errors.is_empty(), "{:#?}", output.errors);
+    let receivers = wire_receivers(&output, "Lane");
+    assert_eq!(receivers.len(), 1, "{receivers:#?}");
+    assert_eq!(receivers[0].parameters.len(), 1, "{receivers:#?}");
+    assert!(receivers[0].matches(&[ResolvedTy::I64]));
+    assert!(receivers[0].matches(&[ResolvedTy::String]));
+}
+
+#[test]
+fn generic_service_sites_need_wire_payloads_but_local_generic_use_does_not() {
+    let source = r"
+        import std.net;
+        actor Slot<T: Send> {
+            #[wire]
+            receive fn put(value: T) {}
+        }
+        fn keep<T: Send>(slot: Slot<T>) {
+            let _ = slot;
+        }
+        fn offer<T: Send>(peer: net.PeerSession, slot: Slot<T>) {
+            let _export = peer.export(slot);
+        }
+        fn main() {}
+    ";
+    let output = check_wire_program(source);
+    let refusals: Vec<_> = output
+        .errors
+        .iter()
+        .filter(|error| error.message.starts_with("E_NOT_SERIALIZABLE"))
+        .collect();
+    assert_eq!(refusals.len(), 1, "{:#?}", output.errors);
+    let call = "peer.export(slot)";
+    let start = source.find(call).expect("export call");
+    assert_eq!(refusals[0].span, start..start + call.len());
+    assert!(wire_receivers(&output, "Slot").is_empty());
+}

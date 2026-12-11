@@ -71,6 +71,11 @@
 
 ### Added
 
+- `std.work` shares a pipeline's work with nodes that join while it runs.
+  `work.map(name, source, transform)` works like `pipeline.map` on the busy
+  node; any enrolled node that calls `work.serve(name, transform)` takes jobs
+  from it. A helper's jobs return to the queue if its node leaves or is ruled
+  dead, and each result is delivered once.
 - `ActorError.outcome()` says whether a failed call's handler ran, as a
   `CallOutcome`: `NotRun` (safe to repeat), `Ran`, or `Unknown`.
 - Every compiler error code has a reference page: `hew explain E_NO_MAIN` shows
@@ -114,6 +119,9 @@
 
 ### Fixed
 
+- A generic function can offer or receive a generic actor through
+  `peer.export` and `peer.receive_service`. It failed to compile with an
+  internal compiler error.
 - An actor wait cycle that crosses nodes now crashes the turn that closes it
   with `CrashKind.WaitCycle`, as a local cycle does. Before, such calls waited
   until a deadline, or forever without one. Both nodes need this release; the

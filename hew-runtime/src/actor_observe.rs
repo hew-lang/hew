@@ -47,7 +47,9 @@ impl Drop for HewNativeActorObservation {
 }
 
 /// Begin a monitor (kind 0) or link (kind 1), capturing the current execution
-/// context once. Local registration completes inline; imported setup suspends.
+/// context once. Kind 2 is a link that a partition only removes
+/// (`LinkPartition.Unlink`); a local link has no partition, so it is kind 1
+/// there. Local registration completes inline; imported setup suspends.
 /// # Safety
 /// The caller borrows the actor token and wake descriptor throughout creation.
 #[no_mangle]
@@ -56,19 +58,20 @@ pub unsafe extern "C" fn hew_native_actor_observe_new(
     kind: u8,
     waker: *const crate::wake::HewWaker,
 ) -> *mut HewNativeActorObservation {
+    let unlink_on_partition = kind == 2;
     let mut operation = HewNativeActorObservation {
-        transport: crate::platform::host_io::new_remote_actor_observation(),
+        transport: crate::platform::host_io::new_remote_actor_observation(unlink_on_partition),
         ref_id: 0,
         actor_id: 0,
         local_link: None,
-        kind,
+        kind: if unlink_on_partition { 1 } else { kind },
         status: None,
         taken: false,
     };
     let actor = crate::actor::hew_actor_self();
     if actor.is_null() {
         operation.status = Some(HEW_OBSERVATION_NO_CONTEXT);
-    } else if kind > 1 {
+    } else if kind > 2 {
         operation.status = Some(-crate::internal::types::HEW_TRAP_ACTOR_SEND_FAILED);
     } else {
         // SAFETY: the current activation owns its actor allocation.

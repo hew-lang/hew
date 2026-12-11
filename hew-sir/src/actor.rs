@@ -732,6 +732,9 @@ impl ActorCallProtocol {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum LocalObservationKind {
     Link,
+    /// `link(a, on_partition: LinkPartition.Unlink)`: a link that a partition
+    /// only removes.
+    LinkUnlinkOnPartition,
     Monitor,
     Unlink,
     Demonitor,
@@ -748,15 +751,16 @@ impl LocalObservationKind {
             _ => target.to_ty().as_actor_handle().is_some(),
         };
         let valid_result = match self {
-            LocalObservationKind::Link | LocalObservationKind::Monitor => result_parts(result)
-                .is_some_and(|[ok, error]| {
-                    error.is_builtin(hew_types::BuiltinType::LinkError)
-                        && if self == LocalObservationKind::Link {
-                            *ok == ResolvedTy::Unit
-                        } else {
-                            ok.is_builtin(hew_types::BuiltinType::MonitorRef)
-                        }
-                }),
+            LocalObservationKind::Link
+            | LocalObservationKind::LinkUnlinkOnPartition
+            | LocalObservationKind::Monitor => result_parts(result).is_some_and(|[ok, error]| {
+                error.is_builtin(hew_types::BuiltinType::LinkError)
+                    && if self == LocalObservationKind::Monitor {
+                        ok.is_builtin(hew_types::BuiltinType::MonitorRef)
+                    } else {
+                        *ok == ResolvedTy::Unit
+                    }
+            }),
             _ => *result == ResolvedTy::Unit,
         };
         if !valid_target || !valid_result {
@@ -884,7 +888,10 @@ impl ActorOperation {
             | Self::StreamStart { .. }
             | Self::SupervisorSpawn(_)
             | Self::LocalObservation {
-                kind: LocalObservationKind::Link | LocalObservationKind::Monitor,
+                kind:
+                    LocalObservationKind::Link
+                    | LocalObservationKind::LinkUnlinkOnPartition
+                    | LocalObservationKind::Monitor,
                 ..
             } => true,
             Self::Submit { policy, .. } => policy.may_suspend(),

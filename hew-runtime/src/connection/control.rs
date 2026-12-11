@@ -800,7 +800,7 @@ fn handle_unlink_frame(
 /// Handle an inbound `CTRL_LINK_DOWN`: the node owning an actor we LINK
 /// reports it reached a terminal state. Fire the cross-node link cascade —
 /// synthesize a `HewSysMsg::Exit` into the LOCAL linked actor's mailbox and crash it
-/// (for `CrashLinked`). A monitor DOWN queues a typed mailbox notification,
+/// when the peer crashed. A monitor DOWN queues a typed mailbox notification,
 /// while a link DOWN queues EXIT and applies the link policy. Fail-closed on
 /// malformed input; the EXIT fires exactly once and ONLY for a link entry
 /// this node registered AND ONLY when the handshake-authenticated sender of this

@@ -82,8 +82,7 @@ fn setup_remote_ask(
             }
         };
 
-        // Quarantine consult: under a Quarantine policy, a peer the failure
-        // detector buried and that has not yet rejoined at a strictly higher
+        // Quarantine consult: a peer the failure detector buried and that has not yet rejoined at a strictly higher
         // incarnation fails closed here — before any request bytes are serialized,
         // so nothing is allocated on the blocked path.
         if quarantine_blocks_send(node, target_node_id) || peer_buried(node, target_node_id) {

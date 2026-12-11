@@ -307,9 +307,13 @@ impl RemoteActorObservation {
 }
 
 #[inline]
-pub(crate) fn new_remote_actor_observation() -> RemoteActorObservation {
+pub(crate) fn new_remote_actor_observation(unlink_on_partition: bool) -> RemoteActorObservation {
     RemoteActorObservation {
-        policy: crate::execution_context::current_partition_policy() as u8,
+        policy: if unlink_on_partition {
+            crate::link::LINK_PARTITION_UNLINK
+        } else {
+            crate::link::LINK_PARTITION_CRASH
+        },
         ..RemoteActorObservation::EMPTY
     }
 }

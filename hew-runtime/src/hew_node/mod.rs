@@ -205,9 +205,8 @@ pub(crate) struct NodeSlot {
     /// their replies.
     reply_table: Arc<ReplyRoutingTable>,
     /// Quarantine set: peers the failure detector has declared DEAD, keyed
-    /// `node_id -> the incarnation the peer was quarantined at`. A
-    /// `Quarantine`-policy send/ask to a peer present here fails closed until the
-    /// peer rejoins at a strictly higher incarnation, which evicts the entry. Per
+    /// `node_id -> the incarnation the peer was quarantined at`. A send/ask
+    /// to a peer present here fails closed until the peer rejoins at a strictly higher incarnation, which evicts the entry. Per
     /// runtime, isolated like `reply_table`; written from the SWIM-DEAD verdict and
     /// the readmission dispatch, read on the send/ask path.
     quarantine: PoisonSafe<HashMap<u16, QuarantineEntry>>,
@@ -482,20 +481,10 @@ pub(crate) fn retire_member_quarantine(node_id: u16, session: Option<u32>) {
     }
 }
 
-/// Whether the current dispatch's partition policy is `Quarantine` AND a send/ask
-/// to `target_node_id` must fail closed because the peer is quarantined at a still-
-/// stale incarnation.
-///
-/// Only the `Quarantine` policy consults the set; `FailFast`/`Deadline`/the others
-/// keep their prior behaviour. The peer's live incarnation is resolved from the
-/// cluster membership table so the comparison is exact (a peer whose live
-/// incarnation already exceeds the quarantined one is not blocked, even before the
-/// readmission dispatch evicts the entry). A quarantined peer the membership table
-/// no longer knows (unknown incarnation) is treated as blocked — fail-closed.
 /// Whether the failure detector has buried `target_node_id` (DEAD or LEFT).
 /// A connection to an unresponsive peer can stay open after its burial; a new
-/// request on it would wait for a reply that cannot be expected, so every
-/// partition policy refuses it until the member is readmitted.
+/// request on it would wait for a reply that cannot be expected, so it is
+/// refused until the member is readmitted.
 fn peer_buried(node: &HewNode, target_node_id: u16) -> bool {
     if node.cluster.is_null() {
         return false;
@@ -505,12 +494,13 @@ fn peer_buried(node: &HewNode, target_node_id: u16) -> bool {
     state == crate::cluster::MEMBER_DEAD || state == crate::cluster::MEMBER_LEFT
 }
 
+/// Whether a send/ask to `target_node_id` must fail closed because the failure
+/// detector ruled the peer dead and it has not rejoined at a strictly higher
+/// incarnation. A dead ruling is certain, so it binds every send: the peer's
+/// live incarnation is resolved from the cluster membership table so the
+/// comparison is exact, and a quarantined peer the table no longer knows is
+/// treated as blocked.
 fn quarantine_blocks_send(node: &HewNode, target_node_id: u16) -> bool {
-    if crate::execution_context::current_partition_policy()
-        != crate::execution_context::PartitionPolicy::Quarantine
-    {
-        return false;
-    }
     if node.cluster.is_null() {
         // No cluster to resolve a live incarnation: if the set holds the peer at
         // any incarnation, block (fail-closed). Passing 0 as the live incarnation

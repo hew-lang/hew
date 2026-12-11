@@ -690,7 +690,7 @@ pub enum CrashKind {
     Crashed = 0,
     /// Per-actor `#[max_heap]` owned-value budget exceeded.
     HeapExceeded = 1,
-    /// A remote link became unreachable under its partition policy.
+    /// A remote link's peer was ruled unreachable (dead, left, or restarted).
     PartitionDetected = 2,
     /// A mailbox handler returned a declared error without a waiting caller.
     HandlerFailed = 3,

@@ -1084,3 +1084,56 @@ fn an_actor_helper_named_shutdown_owns_its_bare_calls() {
         );
     }
 }
+
+#[test]
+fn link_takes_a_written_partition_choice() {
+    let source = |call: &str| {
+        format!(
+            "actor W {{ receive fn hi() -> i64 {{ 1 }} }}
+            actor L {{
+                receive fn go(w: W, other: bool) -> bool {{
+                    let _ = other;
+                    {call}.is_ok()
+                }}
+            }}
+            fn main() {{}}"
+        )
+    };
+    for call in [
+        "link(w)",
+        "link(w, on_partition: LinkPartition.Crash)",
+        "link(w, on_partition: LinkPartition.Unlink)",
+        "link(w, on_partition: .Unlink)",
+    ] {
+        let output = check_source(&source(call));
+        assert!(output.errors.is_empty(), "{call}: {:?}", output.errors);
+    }
+    for (call, refused) in [
+        ("link(w, LinkPartition.Unlink)", "LinkPartition.Unlink"),
+        (
+            "link(w, on_partition: if other { LinkPartition.Crash } else { LinkPartition.Unlink })",
+            "if other",
+        ),
+    ] {
+        let source = source(call);
+        let output = check_source(&source);
+        let [refusal] = output.errors.as_slice() else {
+            panic!("{call}: one refusal: {:?}", output.errors);
+        };
+        assert!(
+            refusal.message.contains("on_partition:"),
+            "{call}: {}",
+            refusal.message
+        );
+        assert_eq!(
+            &source[refusal.span.start..refusal.span.start + refused.len()],
+            refused,
+            "{call}"
+        );
+    }
+    let output = check_source(&source("link(w, on_partition: 3)"));
+    assert!(
+        !output.errors.is_empty(),
+        "a non-LinkPartition choice is refused"
+    );
+}

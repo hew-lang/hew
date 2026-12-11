@@ -1054,7 +1054,7 @@ extern "C" {
             ("std.failure", "CrashNotification"),
             ("std.failure", "CrashKind"),
             ("std.link_monitor", "MonitorRef"),
-            ("std.link_monitor", "set_partition_policy"),
+            ("std.link_monitor", "LinkPartition"),
         ] {
             assert!(exports
                 .iter()

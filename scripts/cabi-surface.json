@@ -18876,21 +18876,6 @@
         "native",
         "wasm32-wasip1"
       ],
-      "classification": "stable",
-      "extent": "not-applicable",
-      "nul": "not-applicable",
-      "ownership": "unmeasured",
-      "signature": {
-        "native": "fn hew_set_partition_policy( i64) -> bool",
-        "wasm32-wasip1": "fn hew_set_partition_policy( i64) -> bool"
-      },
-      "symbol": "hew_set_partition_policy"
-    },
-    {
-      "availability": [
-        "native",
-        "wasm32-wasip1"
-      ],
       "classification": "unclassified-stdlib",
       "extent": "length-or-count",
       "nul": "not-applicable",

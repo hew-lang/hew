@@ -601,7 +601,6 @@ stable = [
   "hew_semaphore_new",
   "hew_semaphore_release",
   "hew_semaphore_try_acquire",
-  "hew_set_partition_policy",
   "hew_shutdown_request",
   "hew_shutdown_signal_stream",
   "hew_sink_clone",
@@ -3041,20 +3040,11 @@ release-symbol = "hew_string_drop"
 discharge-depth = "shallow"
 result-retention = "transferred"
 
-# runtime error/control singles — hew-runtime/src/lib.rs (hew_clear_error),
-# hew-runtime/src/execution_context.rs (hew_set_partition_policy: scalar tag in,
-# bool out).
+# runtime error/control singles — hew-runtime/src/lib.rs (hew_clear_error).
 [[ownership.contracts]]
 symbol = "hew_clear_error"
 result = "none"
 params = []
-release-symbol = ""
-discharge-depth = "none"
-
-[[ownership.contracts]]
-symbol = "hew_set_partition_policy"
-result = "none"
-params = ["borrow"]
 release-symbol = ""
 discharge-depth = "none"
 

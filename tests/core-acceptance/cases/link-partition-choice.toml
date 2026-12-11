@@ -1,0 +1,11 @@
+[[case]]
+id = "link-partition-choice"
+intent = "A link's partition choice changes only what a partition does: a linked actor crashes with its peer whether the link is written plainly, with on_partition: LinkPartition.Crash, or with on_partition: .Unlink. The unrecovered crashes exit 1."
+source = "cases/link-partition-choice.hew"
+suites = ["acceptance"]
+timeout_seconds = 30
+engines = ["threads", "driver", "wasi", "vm"]
+
+[case.expected]
+stdout = "spelling 0: linked=true linker crashed=true\nspelling 1: linked=true linker crashed=true\nspelling 2: linked=true linker crashed=true\n"
+exit = 1

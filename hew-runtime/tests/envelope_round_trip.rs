@@ -2158,7 +2158,7 @@ fn setup_result_payload_round_trips_with_cddl_shape() {
 
 #[test]
 fn link_req_payload_round_trips_with_cddl_shape() {
-    // CrashLinked (policy_tag == 3) link request carrying both directions'
+    // A crash-on-partition (policy_tag == 3) link request carrying both directions'
     // identity for the bidirectional reciprocation.
     let original = LinkReqPayload {
         grant_id: 17,

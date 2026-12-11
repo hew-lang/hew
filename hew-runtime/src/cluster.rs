@@ -1597,7 +1597,7 @@ impl HewCluster {
                 transition.publication_token,
             );
             // Resolve asks owned by this publication and quarantine its durable
-            // session/incarnation so Quarantine-policy sends fail closed until
+            // session/incarnation so sends fail closed until
             // a valid readmission.
             crate::hew_node::fail_remote_and_quarantine(
                 transition.node_id,
@@ -3577,7 +3577,7 @@ pub unsafe extern "C" fn hew_cluster_member_state(cluster: *mut HewCluster, node
 
 impl HewCluster {
     /// The live incarnation the membership table currently records for `node_id`,
-    /// or `None` if the node is unknown. Used by the `Quarantine` send/ask consult
+    /// or `None` if the node is unknown. Used by the quarantine send/ask consult
     /// to compare a peer's live incarnation against the quarantined one.
     pub(crate) fn member_incarnation(&self, node_id: u16) -> Option<u64> {
         let members = self.members.lock_or_recover();

@@ -812,8 +812,9 @@ connection carried, and the target drops the peer's registrations. Then:
   A link's two ends register again independently; each end's registration is
   authorized by the other end's existing observation.
 - The peer is ruled DEAD or LEFT at that session, or a new session of it is
-  admitted: every held observation ends as `MonitorLost`, and a crash-linked
-  actor crashes with `PartitionDetected`.
+  admitted: every held observation ends as `MonitorLost`, and a linked actor
+  crashes with `PartitionDetected` unless its link was made with
+  `LinkPartition.Unlink`.
 
 Without a running failure detector nothing would rule on the peer, so a
 dropped connection ends its observations at once, as `MonitorLost`. A monitor
@@ -825,12 +826,18 @@ and reports at once, as setup on an unreachable target does (HEW-SPEC-2026
 
 Cross-node links use the same observation identifier allocator and route/session
 validation as monitors. A link request carries the exact linker and target
-locations plus the `PartitionPolicy`.
+locations plus the link's partition choice: `policy_tag` 3 for the default
+`LinkPartition.Crash`, and 0 for `LinkPartition.Unlink`. A receiver reads any
+tag other than 3 as `Unlink`, which is what earlier nodes meant by every other
+policy.
 
-`CrashLinked` delivers a system exit to the local linked actor. Other policies
-retain their documented non-fatal behavior. Link clean exit, crash, partition,
-unlink, and shutdown cleanup are claimed by the same lifecycle authority used
-for monitor observations.
+A link reports what a local link reports (HEW-SPEC-2026 §5.7.1). A crash of
+either end delivers a system exit to the actor at the other end. A clean stop,
+a termination and the local node's shutdown deliver nothing. A partition,
+ruled as in §9.1, delivers a system exit with `PartitionDetected` under
+`Crash` and only removes the link under `Unlink`. Link clean exit, crash,
+partition, unlink, and shutdown cleanup are claimed by the same lifecycle
+authority used for monitor observations.
 
 ### 10.1 Supervision stays on its node
 

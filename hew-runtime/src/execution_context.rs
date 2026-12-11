@@ -28,149 +28,6 @@ pub const EXECUTION_CONTEXT_NOT_INSTALLED_AT_SPAWN: &str =
 #[derive(Debug)]
 pub enum HewActorStateLockState {}
 
-/// Policy governing how a remote `send`/`ask` resolves when the route to the
-/// peer is unavailable or the peer is declared dead by the cluster.
-///
-/// Mirrors the stdlib `PartitionPolicy` enum (`std/link_monitor.hew`) variant
-/// order so a discriminant can round-trip between the two without a translation
-/// table. The carrier is the per-dispatch
-/// [`HewExecutionContext::partition_policy`] slot, encoded **as a small
-/// repr-stable integer tag stored inside the pointer-width slot** — never a heap
-/// pointer. A null slot reads as [`PartitionPolicy::FailFast`] (the default), so
-/// the context-layout offset mirror is unchanged and no allocation
-/// or drop obligation is attached to the hot dispatch path.
-///
-/// The send/ask and link failure paths consume this; `set_partition_policy`
-/// writes a non-default policy into the slot.
-#[repr(usize)]
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub enum PartitionPolicy {
-    /// Return `Partition` immediately when the route is unavailable or suspect.
-    /// The fail-closed default for every remote ask that does not name a policy.
-    #[default]
-    FailFast = 0,
-    /// Retry until the caller deadline, then return `Timeout` or `Partition`.
-    Deadline = 1,
-    /// Resolve monitor and supervision partitions as `MonitorLost`.
-    MonitorLost = 2,
-    /// Cross-node link/supervision fail-together behaviour. **Link-only**: not a
-    /// valid `send`/`ask` policy — actor links own it. A send/ask
-    /// failure path that observes this tag fails closed rather than silently
-    /// degrading to `FailFast` (no-silent-no-op-stubs).
-    CrashLinked = 3,
-    /// Stop sending to a suspect or dead peer until a fresh incarnation appears.
-    ///
-    /// The send/ask path consults a per-runtime quarantine set keyed
-    /// `node_id -> incarnation` (the incarnation a peer was quarantined at on its
-    /// SWIM-DEAD verdict). A `Quarantine`-policy send/ask to a peer present in the
-    /// set fails closed with `Partition` until the peer rejoins at a strictly
-    /// higher incarnation, which evicts the entry. Incarnation is a property of
-    /// peer identity at the membership layer, so the quarantine set is its home —
-    /// NOT a reply-table column. The reply table correlates in-flight asks to a
-    /// connection and needs no incarnation field for this behaviour.
-    Quarantine = 4,
-}
-
-impl PartitionPolicy {
-    /// Decode a partition policy from the raw pointer-width slot value.
-    ///
-    /// A null/zero slot is the absence of an explicit policy and reads as the
-    /// `FailFast` default. An unrecognised non-zero tag fails closed to
-    /// `FailFast` rather than fabricating a policy — but such a value can only
-    /// arise from memory corruption, since every writer uses [`Self::to_slot`].
-    #[must_use]
-    pub fn from_slot(slot: *const c_void) -> Self {
-        match slot as usize {
-            1 => Self::Deadline,
-            2 => Self::MonitorLost,
-            3 => Self::CrashLinked,
-            4 => Self::Quarantine,
-            // Tag 0 is the absence of an explicit policy (the FailFast default);
-            // any other value is unreachable via `to_slot` and fails closed to
-            // the same default rather than fabricating a policy.
-            _ => Self::FailFast,
-        }
-    }
-
-    /// Encode this policy as the raw pointer-width slot value (an integer tag,
-    /// not a heap pointer).
-    #[must_use]
-    pub fn to_slot(self) -> *mut c_void {
-        (self as usize) as *mut c_void
-    }
-
-    /// Whether this policy is a valid choice for a remote `send`/`ask` call.
-    ///
-    /// `CrashLinked` is link-only; it is never a send/ask policy. A
-    /// send/ask path that reads `CrashLinked` must fail closed.
-    #[must_use]
-    pub fn is_valid_for_send_ask(self) -> bool {
-        !matches!(self, Self::CrashLinked)
-    }
-}
-
-/// Read the partition policy in effect for the current dispatch.
-///
-/// Returns [`PartitionPolicy::FailFast`] when no execution context is installed
-/// or the policy slot is null (the default). Used by the remote send/ask failure
-/// path to select the partition outcome.
-#[must_use]
-pub fn current_partition_policy() -> PartitionPolicy {
-    let ctx = current_context();
-    if ctx.is_null() {
-        return PartitionPolicy::FailFast;
-    }
-    // SAFETY: `current_context` returns either null (handled above) or a live
-    // canonical context installed by the scheduler for this dispatch. The
-    // `partition_policy` field is a plain pointer-width integer tag.
-    let slot = unsafe { (*ctx).partition_policy };
-    PartitionPolicy::from_slot(slot.cast_const())
-}
-
-/// Set the partition policy for the current dispatch's execution context.
-///
-/// Mirrors [`current_partition_policy`]: a node configuring a non-default
-/// policy through `set_partition_policy` stores it in the per-dispatch
-/// [`HewExecutionContext::partition_policy`] slot as a repr-stable integer tag
-/// — never a heap pointer, so no allocation or drop obligation is attached to
-/// the hot dispatch path. Returns `false` (fail-closed) when no actor
-/// dispatch is running: with no execution context, or in a root invocation
-/// such as `main` or a test body, whose context no send or link consults.
-#[must_use]
-pub fn set_current_partition_policy(policy: PartitionPolicy) -> bool {
-    let ctx = current_context();
-    if ctx.is_null() || crate::coro_root::current_context_is_process_root() {
-        return false;
-    }
-    // SAFETY: `current_context` returned non-null, so it is a live canonical
-    // context installed by the scheduler for this dispatch. The
-    // `partition_policy` field is a plain pointer-width integer tag; writing a
-    // new tag overwrites the old with no allocation, drop, or aliasing.
-    unsafe {
-        (*ctx).partition_policy = policy.to_slot();
-    }
-    true
-}
-
-/// C-ABI surface for configuring the current dispatch's partition policy.
-///
-/// `tag` is a [`PartitionPolicy`] discriminant, declared at a fixed 64-bit
-/// width (`i64`) so the extern is target-stable: `usize` is 32-bit on wasm32
-/// and would truncate the 64-bit argument the Hew extern pushes
-/// (`std/link_monitor.hew`: `fn hew_set_partition_policy(tag: i64) -> bool`;
-/// `ffi-abi-width-mirror`). An unrecognised tag — including a negative one, or
-/// (on a 32-bit target) one above `usize::MAX` — maps via the saturating
-/// `try_from` to `usize::MAX`, which `from_slot` fails closed to the `FailFast`
-/// default rather than fabricating a policy. Returns `false` when no execution
-/// context is installed (the slot cannot be set outside a dispatch boundary).
-#[no_mangle]
-pub extern "C" fn hew_set_partition_policy(tag: i64) -> bool {
-    // A negative or out-of-range tag saturates to `usize::MAX`, an
-    // unrecognised slot value that `from_slot` decodes as `FailFast`.
-    let slot = usize::try_from(tag).unwrap_or(usize::MAX);
-    set_current_partition_policy(PartitionPolicy::from_slot(slot as *const c_void))
-}
-
 /// Target-architecture-aware byte size of [`HewExecutionContext`].
 ///
 /// Derived from `size_of` rather than a literal so the value is correct on
@@ -204,9 +61,6 @@ pub const HEW_CTX_OFFSET_TRACE: usize = offset_of!(HewExecutionContext, trace);
 pub const HEW_TRACE_OFFSET_SPAN_ID: usize = offset_of!(HewTraceContext, span_id);
 /// Byte offset of [`HewExecutionContext::trace.span_id`].
 pub const HEW_CTX_OFFSET_TRACE_SPAN: usize = HEW_CTX_OFFSET_TRACE + HEW_TRACE_OFFSET_SPAN_ID;
-/// Byte offset of [`HewExecutionContext::partition_policy`].
-pub const HEW_CTX_OFFSET_PARTITION_POLICY: usize =
-    offset_of!(HewExecutionContext, partition_policy);
 /// Byte offset of [`HewExecutionContext::prev_context`].
 pub const HEW_CTX_OFFSET_PREV_CONTEXT: usize = offset_of!(HewExecutionContext, prev_context);
 /// Byte offset of [`HewExecutionContext::lock_seat`].
@@ -242,7 +96,7 @@ pub const HEW_CTX_FLAG_UNWIND_BOUNDARY_INSTALLED: u32 = 1 << 1;
 /// | Lane | Native 64-bit | wasm32 32-bit |
 /// |------|--------------|---------------|
 /// | `trace` start | 56 | 40 |
-/// | post-trace start (`partition_policy`) | 96 | 80 |
+/// | post-trace start (`prev_context`) | 96 | 80 |
 ///
 /// The shift between targets originates in the pre-trace pointer fields:
 /// `actor` (ptr) → `actor_id` (u64, align-padded to 8) → `parent_supervisor`
@@ -270,13 +124,6 @@ pub struct HewExecutionContext {
     pub task_scope: *mut HewTaskScope,
     /// Trace context active for this dispatch.
     pub trace: HewTraceContext,
-    /// Partition policy governing remote `send`/`ask` resolution for this
-    /// dispatch, encoded as a small repr-stable integer tag in the
-    /// pointer-width slot (see [`PartitionPolicy`]). Null reads as the
-    /// `FailFast` default. The send/ask failure path reads it;
-    /// `set_partition_policy` writes a non-default policy here. Never a heap
-    /// pointer — no allocation or drop on the hot dispatch path.
-    pub partition_policy: *mut c_void,
     /// Previous canonical context for nested dispatch restoration.
     pub prev_context: *mut HewExecutionContext,
     /// Reserved D24-1 actor-state-lock seat.
@@ -320,7 +167,6 @@ impl Default for HewExecutionContext {
             cancel_token: std::ptr::null_mut(),
             task_scope: std::ptr::null_mut(),
             trace: HewTraceContext::default(),
-            partition_policy: std::ptr::null_mut(),
             prev_context: std::ptr::null_mut(),
             lock_seat: std::ptr::null_mut(),
             reply_channel: std::ptr::null_mut(),
@@ -940,10 +786,6 @@ mod tests {
             HEW_CTX_OFFSET_TRACE_SPAN
         );
         assert_eq!(
-            offset_of!(HewExecutionContext, partition_policy),
-            HEW_CTX_OFFSET_PARTITION_POLICY
-        );
-        assert_eq!(
             offset_of!(HewExecutionContext, prev_context),
             HEW_CTX_OFFSET_PREV_CONTEXT
         );
@@ -1007,172 +849,6 @@ mod tests {
         // HEW_CTX_SIZE is now derived from size_of rather than a literal, so
         // this assertion holds without target-specific size literals.
         assert_eq!(std::mem::size_of::<HewExecutionContext>(), HEW_CTX_SIZE);
-    }
-
-    /// Every `PartitionPolicy` variant round-trips through the pointer-width
-    /// slot, and a null slot reads as the `FailFast` default.
-    #[test]
-    fn partition_policy_round_trips_through_slot() {
-        for policy in [
-            PartitionPolicy::FailFast,
-            PartitionPolicy::Deadline,
-            PartitionPolicy::MonitorLost,
-            PartitionPolicy::CrashLinked,
-            PartitionPolicy::Quarantine,
-        ] {
-            let slot = policy.to_slot();
-            assert_eq!(
-                PartitionPolicy::from_slot(slot.cast_const()),
-                policy,
-                "policy {policy:?} did not round-trip through the slot"
-            );
-        }
-        // A null slot is the absence of a policy → FailFast default.
-        assert_eq!(
-            PartitionPolicy::from_slot(ptr::null()),
-            PartitionPolicy::FailFast,
-            "null slot must read as the FailFast default"
-        );
-        // An out-of-range tag fails closed to FailFast (only reachable via
-        // memory corruption; every writer uses to_slot).
-        assert_eq!(
-            PartitionPolicy::from_slot(99usize as *const c_void),
-            PartitionPolicy::FailFast,
-            "unrecognised tag must fail closed to FailFast"
-        );
-    }
-
-    /// `CrashLinked` is rejected as a send/ask policy (link-only); every
-    /// other variant admitted on send/ask is accepted.
-    #[test]
-    fn crash_linked_is_not_valid_for_send_ask() {
-        assert!(!PartitionPolicy::CrashLinked.is_valid_for_send_ask());
-        for policy in [
-            PartitionPolicy::FailFast,
-            PartitionPolicy::Deadline,
-            PartitionPolicy::MonitorLost,
-            PartitionPolicy::Quarantine,
-        ] {
-            assert!(
-                policy.is_valid_for_send_ask(),
-                "{policy:?} must be a valid send/ask policy"
-            );
-        }
-    }
-
-    /// With no execution context installed, the policy reader returns the
-    /// `FailFast` default rather than dereferencing a null context.
-    #[test]
-    fn current_partition_policy_defaults_to_fail_fast_without_context() {
-        let _context_guard = ContextResetGuard::new();
-        let _ = set_current_context(ptr::null_mut());
-        assert_eq!(current_partition_policy(), PartitionPolicy::FailFast);
-    }
-
-    /// The policy reader projects the installed context's slot tag.
-    #[test]
-    fn current_partition_policy_reads_installed_slot() {
-        let _runtime_guard = crate::runtime_test_guard();
-        let _context_guard = ContextResetGuard::new();
-
-        let mut ctx = HewExecutionContext {
-            partition_policy: PartitionPolicy::Deadline.to_slot(),
-            ..HewExecutionContext::default()
-        };
-        let installed = &raw mut ctx;
-        let prev = set_current_context(installed);
-        assert_eq!(current_partition_policy(), PartitionPolicy::Deadline);
-        let _ = set_current_context(prev);
-    }
-
-    /// Setting the policy without an installed context fails closed and leaves
-    /// the reader at the `FailFast` default rather than mutating a null context.
-    #[test]
-    fn set_current_partition_policy_without_context_fails_closed() {
-        let _context_guard = ContextResetGuard::new();
-        let _ = set_current_context(ptr::null_mut());
-        assert!(!set_current_partition_policy(PartitionPolicy::Deadline));
-        assert_eq!(current_partition_policy(), PartitionPolicy::FailFast);
-    }
-
-    /// The setter writes the installed context slot for every variant and the
-    /// reader observes it; `FailFast` clears the slot back to the default tag.
-    #[test]
-    fn set_current_partition_policy_round_trips_through_slot() {
-        let _runtime_guard = crate::runtime_test_guard();
-        let _context_guard = ContextResetGuard::new();
-
-        let mut ctx = HewExecutionContext::default();
-        let installed = &raw mut ctx;
-        let prev = set_current_context(installed);
-        for policy in [
-            PartitionPolicy::Deadline,
-            PartitionPolicy::MonitorLost,
-            PartitionPolicy::CrashLinked,
-            PartitionPolicy::Quarantine,
-            PartitionPolicy::FailFast,
-        ] {
-            assert!(set_current_partition_policy(policy));
-            assert_eq!(
-                current_partition_policy(),
-                policy,
-                "{policy:?} did not write through the slot"
-            );
-        }
-        let _ = set_current_context(prev);
-    }
-
-    /// The C-ABI setter decodes the integer tag and writes the installed slot;
-    /// the reader projects the same policy back. The tag is passed at the
-    /// extern's `i64` width (`std/link_monitor.hew`), and a negative/unknown tag
-    /// fails closed to `FailFast`.
-    #[test]
-    fn hew_set_partition_policy_writes_slot_via_tag() {
-        let _runtime_guard = crate::runtime_test_guard();
-        let _context_guard = ContextResetGuard::new();
-
-        let mut ctx = HewExecutionContext::default();
-        let installed = &raw mut ctx;
-        let prev = set_current_context(installed);
-        assert!(hew_set_partition_policy(PartitionPolicy::Quarantine as i64));
-        assert_eq!(current_partition_policy(), PartitionPolicy::Quarantine);
-        // A negative/unrecognised tag decodes to the FailFast default rather
-        // than fabricating a policy; the call still succeeds (a context is
-        // installed) and overwrites the slot.
-        assert!(hew_set_partition_policy(-1));
-        assert_eq!(current_partition_policy(), PartitionPolicy::FailFast);
-        let _ = set_current_context(prev);
-    }
-
-    /// With no execution context installed the C-ABI setter fails closed:
-    /// it returns exactly `false` (not merely "not true"), because a partition
-    /// policy has no meaning outside an actor dispatch. This pins the
-    /// fail-closed contract the Hew wrapper (`set_partition_policy`) relies on.
-    #[test]
-    fn hew_set_partition_policy_fails_closed_without_context() {
-        let _runtime_guard = crate::runtime_test_guard();
-        let _context_guard = ContextResetGuard::new();
-
-        // No context installed for this dispatch.
-        assert!(current_context().is_null());
-        assert!(!hew_set_partition_policy(
-            PartitionPolicy::Quarantine as i64
-        ));
-    }
-
-    /// A root invocation (`main`, a test body) has an execution context but is
-    /// not an actor dispatch, so the setter refuses there too.
-    #[test]
-    fn hew_set_partition_policy_fails_closed_in_a_root_invocation() {
-        let _runtime_guard = crate::runtime_test_guard();
-        let _context_guard = ContextResetGuard::new();
-
-        crate::coro_root::as_process_root_for_test(|| {
-            assert!(!current_context().is_null());
-            assert!(!hew_set_partition_policy(
-                PartitionPolicy::Quarantine as i64
-            ));
-        });
     }
 
     /// SEC-1 regression: a scoped reply-channel swap must transfer BOTH the

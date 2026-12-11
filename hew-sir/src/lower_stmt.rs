@@ -592,7 +592,11 @@ impl Builder<'_, '_> {
                     | hew_types::actor_delivery::ActorDeliveryCall::AwaitRestarted,
                 ..
             } => {
-                self.lower_actor_boundary(expr)?;
+                if let Some(value) = self.lower_actor_boundary(expr)? {
+                    if self.owned_live.contains_key(&value) {
+                        self.emit_destroy(value)?;
+                    }
+                }
                 return Ok(());
             }
             HirExprKind::ActorDelivery { .. } => {

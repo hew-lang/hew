@@ -17,7 +17,8 @@ use super::{
 };
 use super::{
     HEW_FEATURE_RESPONDER_COMMIT, HEW_FEATURE_SUPPORTS_ENCRYPTION,
-    HEW_FEATURE_SUPPORTS_TERMINAL_FAULT, NOISE_MAX_MSG_SIZE, NOISE_PATTERN,
+    HEW_FEATURE_SUPPORTS_TERMINAL_FAULT, HEW_FEATURE_SUPPORTS_WAIT_PROBES, NOISE_MAX_MSG_SIZE,
+    NOISE_PATTERN,
 };
 
 fn local_feature_flags() -> u32 {
@@ -26,6 +27,7 @@ fn local_feature_flags() -> u32 {
         | HEW_FEATURE_RESPONDER_COMMIT
         | HEW_FEATURE_SUPPORTS_SERVICE_SESSIONS
         | HEW_FEATURE_SUPPORTS_TERMINAL_FAULT
+        | HEW_FEATURE_SUPPORTS_WAIT_PROBES
 }
 
 /// Whether both records advertise the responder-commit step. The records are
@@ -96,6 +98,10 @@ pub(crate) fn supports_service_sessions(flags: u32) -> bool {
 
 pub(crate) fn supports_terminal_fault(flags: u32) -> bool {
     flags & HEW_FEATURE_SUPPORTS_TERMINAL_FAULT != 0
+}
+
+pub(crate) fn supports_wait_probes(flags: u32) -> bool {
+    flags & HEW_FEATURE_SUPPORTS_WAIT_PROBES != 0
 }
 
 pub(super) fn local_schema_hash() -> u32 {

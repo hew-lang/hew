@@ -115,6 +115,8 @@ const HEW_FEATURE_RESPONDER_COMMIT: u32 = 1 << 4;
 const HEW_FEATURE_SUPPORTS_SERVICE_SESSIONS: u32 = 1 << 5;
 // Both ends use the extended DOWN payload when this bit is advertised.
 const HEW_FEATURE_SUPPORTS_TERMINAL_FAULT: u32 = 1 << 6;
+// The peer follows wait-cycle probes (`wait-probe` envelopes) after requests.
+const HEW_FEATURE_SUPPORTS_WAIT_PROBES: u32 = 1 << 7;
 const MAX_REGISTRY_GOSSIP_FLUSH_EVENTS: usize = 64;
 
 /// Ceiling on retry ATTEMPTS for a parked registry-gossip flush (finding:

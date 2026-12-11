@@ -215,6 +215,27 @@ pub enum EnvelopeMessage {
     Rejected,
     NotAdmitted,
     Withdraw,
+    /// Follows the request `request_id` to the actor that serves it, asking
+    /// whether that actor's turn waits, through other nodes, on the turn that
+    /// sent the probe. Only sent to peers that advertise wait probes.
+    WaitProbe(WaitProbe),
+}
+
+/// Version of the [`EnvelopeMessage::WaitProbe`] body.
+pub const WAIT_PROBE_VERSION: u8 = 1;
+/// Hops after which a probe is dropped rather than forwarded.
+pub const WAIT_PROBE_MAX_HOPS: u8 = 64;
+
+/// One edge-chasing probe for a cross-node actor wait cycle.
+///
+/// CDDL: `wait-probe` rule in `schemas/envelope.cddl`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct WaitProbe {
+    /// Random identity chosen by the node whose turn started the probe.
+    pub probe: u64,
+    /// Nodes the probe has crossed before this one, at most
+    /// [`WAIT_PROBE_MAX_HOPS`].
+    pub hops: u8,
 }
 
 impl EnvelopeMessage {
@@ -236,6 +257,11 @@ impl EnvelopeMessage {
             Self::Rejected => Value::Integer(1.into()),
             Self::NotAdmitted => Value::Integer(3.into()),
             Self::Withdraw => Value::Integer(2.into()),
+            Self::WaitProbe(probe) => Value::Array(vec![
+                Value::Integer(WAIT_PROBE_VERSION.into()),
+                Value::Integer(probe.probe.into()),
+                Value::Integer(probe.hops.into()),
+            ]),
         }
     }
 
@@ -266,6 +292,26 @@ impl EnvelopeMessage {
             Value::Integer(status) if *status == Integer::from(1) => Ok(Self::Rejected),
             Value::Integer(status) if *status == Integer::from(3) => Ok(Self::NotAdmitted),
             Value::Integer(status) if *status == Integer::from(2) => Ok(Self::Withdraw),
+            Value::Array(items) => {
+                let [version, probe, hops] = items.as_slice() else {
+                    return Err(DecodeError::MalformedFrame {
+                        reason: "wait probe has three fields",
+                    });
+                };
+                if value_to_u8(version, 5)? != WAIT_PROBE_VERSION {
+                    return Err(DecodeError::MalformedFrame {
+                        reason: "unsupported wait probe version",
+                    });
+                }
+                let probe = value_to_u64(probe, 5)?;
+                let hops = value_to_u8(hops, 5)?;
+                if probe == 0 || hops > WAIT_PROBE_MAX_HOPS {
+                    return Err(DecodeError::MalformedFrame {
+                        reason: "invalid wait probe",
+                    });
+                }
+                Ok(Self::WaitProbe(WaitProbe { probe, hops }))
+            }
             _ => Err(DecodeError::MalformedFrame {
                 reason: "invalid handler declaration or reply status",
             }),
@@ -958,6 +1004,19 @@ impl EnvelopeFrame {
                 {
                     return Err(
                         "withdrawal requires an exact target and request id without a payload",
+                    );
+                }
+            }
+            EnvelopeMessage::WaitProbe(probe) => {
+                if self.target.is_none()
+                    || self.source.is_some()
+                    || self.request_id == 0
+                    || !self.payload.is_empty()
+                    || probe.probe == 0
+                    || probe.hops > WAIT_PROBE_MAX_HOPS
+                {
+                    return Err(
+                        "wait probe requires an exact target and request id without a payload",
                     );
                 }
             }

@@ -1,0 +1,11 @@
+[[case]]
+id = "actor-stopped-end"
+intent = "stopped returns the DownReason of the end it waited for: Stopped, Terminated, Crashed with its kind, and Crashed for a supervisor that gave up."
+source = "cases/actor-stopped-end.hew"
+suites = ["acceptance"]
+timeout_seconds = 30
+engines = ["threads", "vm"]
+
+[case.expected]
+stdout = "stop: stopped\nterminate: terminated\ncrash: crashed (fault)\nstopped tree: stopped\nterminated tree: terminated\ntree that gave up: crashed (fault)\n"
+exit = 1

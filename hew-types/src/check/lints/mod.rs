@@ -46,6 +46,7 @@ use crate::ty::{Substitution, Ty};
 use super::types::SpanKey;
 
 mod len_zero_comparison;
+mod monitor_dropped;
 mod must_use;
 mod needless_bool;
 mod needless_match_to_if_let;
@@ -108,6 +109,10 @@ pub enum LintId {
     /// when the timer wins, the task keeps running and its scope waits for
     /// it (§4.11.1). A `scope within` deadline cancels the work instead.
     ForkOutlivesTimedSelect,
+    /// A `MonitorRef` dropped where it is made, as in `monitor(x).is_ok()`
+    /// or `let _ = monitor(x)`: the monitor closes at once and no DOWN
+    /// notification arrives.
+    MonitorDropped,
 }
 
 impl LintId {
@@ -130,6 +135,7 @@ impl LintId {
         LintId::InvisibleCodepointInComment,
         LintId::VarParamMutationLost,
         LintId::ForkOutlivesTimedSelect,
+        LintId::MonitorDropped,
     ];
 
     /// The stable, lowercase string name for this lint.
@@ -154,6 +160,7 @@ impl LintId {
             LintId::InvisibleCodepointInComment => "invisible_codepoint_in_comment",
             LintId::VarParamMutationLost => "var_param_mutation_lost",
             LintId::ForkOutlivesTimedSelect => "fork_outlives_timed_select",
+            LintId::MonitorDropped => "monitor_dropped",
         }
     }
 
@@ -183,7 +190,8 @@ impl LintId {
             | LintId::SleepLoopBlocksMailbox
             | LintId::InvisibleCodepointInComment
             | LintId::VarParamMutationLost
-            | LintId::ForkOutlivesTimedSelect => LintLevel::Warn,
+            | LintId::ForkOutlivesTimedSelect
+            | LintId::MonitorDropped => LintLevel::Warn,
             LintId::TextDirectionCodepointInComment => LintLevel::Deny,
         }
     }
@@ -227,6 +235,9 @@ impl LintId {
             }
             LintId::ForkOutlivesTimedSelect => {
                 "Forked task awaited only in a timed `select` continues running after timeout."
+            }
+            LintId::MonitorDropped => {
+                "`MonitorRef` dropped where it is made, closing the monitor at once."
             }
         }
     }
@@ -507,6 +518,7 @@ pub(super) fn lint_block(
     len_zero_comparison::check(ctx, levels, body, out);
     needless_bool::check(ctx, levels, body, out);
     must_use::check(ctx, levels, body, out);
+    monitor_dropped::check(ctx, levels, body, out);
     semaphore_progress::check(ctx, levels, body, out);
 }
 

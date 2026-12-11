@@ -321,7 +321,7 @@ pub(super) fn semantic_callables(
                     operation:
                         hew_sir::ActorOperation::SupervisorSpawn(_)
                         | hew_sir::ActorOperation::Submit { .. }
-                        | hew_sir::ActorOperation::AwaitStopped(_)
+                        | hew_sir::ActorOperation::AwaitStopped(..)
                         | hew_sir::ActorOperation::LocalObservation {
                             kind:
                                 hew_sir::LocalObservationKind::Link
@@ -554,7 +554,7 @@ pub(super) fn terminator_dependencies(
             operation:
                 hew_sir::ActorOperation::SupervisorSpawn(_)
                 | hew_sir::ActorOperation::Submit { .. }
-                | hew_sir::ActorOperation::AwaitStopped(_)
+                | hew_sir::ActorOperation::AwaitStopped(..)
                 | hew_sir::ActorOperation::LocalObservation {
                     kind:
                         hew_sir::LocalObservationKind::Link | hew_sir::LocalObservationKind::Monitor,

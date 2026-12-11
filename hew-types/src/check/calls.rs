@@ -2665,7 +2665,16 @@ impl Checker {
                 }
                 self.actor_delivery_calls
                     .insert(SpanKey::in_module(span, self.current_module_idx), operation);
-                return Ty::Unit;
+                // `stopped` answers how the actor ended; the requests and the
+                // restart wait answer nothing. A program without
+                // `std.link_monitor`, which every compiled program loads,
+                // has no `DownReason` to answer with.
+                let end = crate::TypeHead::Builtin(crate::BuiltinType::DownReason);
+                return if func_name == "stopped" && self.head_type_def(end).is_some() {
+                    Ty::named_head(end, Vec::new())
+                } else {
+                    Ty::Unit
+                };
             }
             "bytes::from" => {
                 self.check_arity(args, 1, "`bytes.from`", span);

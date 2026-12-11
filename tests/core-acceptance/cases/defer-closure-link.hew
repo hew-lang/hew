@@ -27,7 +27,7 @@ actor Watcher {
 
     receive fn watched(peer: Peer) {
         defer {
-            let _ = monitor(peer);
+            let _watch = monitor(peer);
         }
         println("monitor");
     }

@@ -42,6 +42,7 @@ use self::inbound::{
 };
 pub(crate) use self::inbound_call::InboundAsks;
 pub use self::monitor_link::*;
+pub(crate) use self::remote_call::escape as remote_call_escape;
 pub use self::remote_call::*;
 
 const NODE_STATE_STARTING: u8 = 0;

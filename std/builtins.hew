@@ -1330,16 +1330,64 @@ impl instant {
     }
 }
 
-// Render a duration as its exact nanosecond count with an `ns` suffix
-// (e.g. `10ms` prints as `10000000ns`). Integer-only and round-trippable
-// through `duration.from_nanos`, so the rendering is exact and lossless; a
-// human-unit format would need float division and lose that property. `instant`
-// has no Display body — it canonicalises to i64 and renders as raw nanos
-// through HIR's i64 dispatch arm (see `require_display_impl`).
+// Render a duration exactly in its largest unit, with integer arithmetic
+// only: `999ns`, `1.5us`, `10ms`, `1.156299313s`, `1m30s`, `1h2m5.5s`,
+// `-1.5s`, and `0s` for zero. `instant` has no Display body — it
+// canonicalises to i64 and renders as raw nanos through HIR's i64 dispatch
+// arm (see `require_display_impl`).
 impl Display for duration {
     fn fmt(self) -> string {
-        to_string(self.nanos()) + "ns"
+        let n = self.nanos();
+        if n == 0 {
+            return "0s";
+        }
+        if n < 0 {
+            // The most negative duration has no positive counterpart.
+            if n == -9223372036854775807 - 1 {
+                return "-2562047h47m16.854775808s";
+            }
+            return "-" + duration.from_nanos(-n).fmt();
+        }
+        if n < 1_000 {
+            return to_string(n) + "ns";
+        }
+        if n < 1_000_000 {
+            return duration_display_scaled(n, 1_000, 3, "us");
+        }
+        if n < 1_000_000_000 {
+            return duration_display_scaled(n, 1_000_000, 6, "ms");
+        }
+        let hours = n / 3_600_000_000_000;
+        let minutes = n % 3_600_000_000_000 / 60_000_000_000;
+        let seconds = duration_display_scaled(n % 60_000_000_000, 1_000_000_000, 9, "s");
+        if hours > 0 {
+            to_string(hours) + "h" + to_string(minutes) + "m" + seconds
+        } else if minutes > 0 {
+            to_string(minutes) + "m" + seconds
+        } else {
+            seconds
+        }
     }
+}
+
+// `n` as whole `per`-sized units with a decimal fraction of up to `width`
+// digits and no trailing zeros, followed by `unit`.
+fn duration_display_scaled(n: i64, per: i64, width: i64, unit: string) -> string {
+    var rest = n % per;
+    let whole = to_string(n / per);
+    if rest == 0 {
+        return whole + unit;
+    }
+    var places = width;
+    while rest % 10 == 0 {
+        rest = rest / 10;
+        places = places - 1;
+    }
+    var digits = to_string(rest);
+    while digits.len() < places {
+        digits = "0" + digits;
+    }
+    whole + "." + digits + unit
 }
 
 // ---------------------------------------------------------------------------

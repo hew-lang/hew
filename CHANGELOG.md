@@ -30,6 +30,8 @@
   cut and reported, idle ones run their stop hooks, and the run exits 1.
   Before, it kept running until every actor finished. `HEW_SHUTDOWN_WITHIN`
   gives that work time to finish.
+- A `duration` prints in its largest unit, such as `1.156299313s` or
+  `1m30s`, instead of a nanosecond count such as `1156299313ns`.
 - A top-level supervisor that fails (budget spent, or `Escalate` past it)
   stops its tree and requests shutdown; the run exits 1. Before, the process
   kept running with a dead tree.
@@ -70,6 +72,10 @@
   hash and equality compile to a tag read with no payload dispatch, and its
   variants never share a home slot in a table with at least as many slots.
   Native code and the sandbox compute the same hashes.
+- The `monitor_dropped` warning flags a `MonitorRef` dropped where it is
+  made, as in `monitor(x).is_ok()` or `let _ = monitor(x)`. Dropping the
+  reference closes the monitor, so such a watcher never gets its DOWN
+  notification.
 
 ### Changed
 

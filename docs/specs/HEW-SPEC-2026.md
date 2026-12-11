@@ -10236,8 +10236,9 @@ a `duration` applies the same table and must give a `duration`: `d *= 2` and
 **Accessor methods** (return `i64`): `.nanos()`, `.micros()`, `.millis()`,
 `.secs()`, `.mins()`, `.hours()` truncate toward zero. `.millis_ceil()` rounds
 up to whole milliseconds, keeping positive sub-millisecond deadlines positive
-at millisecond-grained APIs. `duration` implements `Display` (`5s`
-prints as `5000000000ns`).
+at millisecond-grained APIs. `duration` implements `Display`: it prints
+exactly, in its largest unit, as `999ns`, `1.5us`, `10ms`, `1.156299313s`,
+`1m30s` or `1h2m5.5s`, with a leading `-` when negative and `0s` for zero.
 
 **`instant`:** a monotonic timestamp in nanoseconds read with
 `instant.now()` (no import required). `instant + duration` and

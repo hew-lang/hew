@@ -85,3 +85,19 @@ fn test_duration_is_zero_false_for_nonzero() {
     let d = 5ns;
     assert(!d.is_zero());
 }
+
+#[test]
+fn display_uses_the_largest_exact_unit() {
+    assert(f"{0ns}" == "0s");
+    assert(f"{999ns}" == "999ns");
+    assert(f"{1500ns}" == "1.5us");
+    assert(f"{10ms}" == "10ms");
+    assert(f"{1ms + 1ns}" == "1.000001ms");
+    assert(f"{1156299313ns}" == "1.156299313s");
+    assert(f"{90s}" == "1m30s");
+    assert(f"{3600s}" == "1h0m0s");
+    assert(f"{3725s + 500ms}" == "1h2m5.5s");
+    assert(f"{-1500ms}" == "-1.5s");
+    assert(f"{duration.from_nanos(9223372036854775807)}" == "2562047h47m16.854775807s");
+    assert(f"{duration.from_nanos(-9223372036854775807 - 1)}" == "-2562047h47m16.854775808s");
+}

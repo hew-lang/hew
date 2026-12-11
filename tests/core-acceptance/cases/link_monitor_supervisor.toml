@@ -35,3 +35,27 @@ column = 17
 code = "InvalidOperation"
 line = 39
 column = 17
+
+[[case.expected.diagnostics]]
+code = "monitor_dropped"
+severity = "warning"
+line = 31
+column = 17
+
+[[case.expected.diagnostics]]
+code = "monitor_dropped"
+severity = "warning"
+line = 33
+column = 17
+
+[[case.expected.diagnostics]]
+code = "monitor_dropped"
+severity = "warning"
+line = 35
+column = 17
+
+[[case.expected.diagnostics]]
+code = "monitor_dropped"
+severity = "warning"
+line = 37
+column = 17

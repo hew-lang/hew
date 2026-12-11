@@ -707,6 +707,11 @@ impl Checker {
                 _ => return self.check_iterator_loop(iterable, &receiver, span),
             }
         };
+        // The loop takes a stream or generator from its source: a closure or
+        // fork that iterates a captured one consumes its capture.
+        if matches!(kind, Kind::Stream | Kind::Generator) {
+            self.record_value_transfer(&iterable.0, &iterable.1);
+        }
         if item_type != Ty::Error {
             self.for_loop_plans.insert(
                 SpanKey::in_module(span, self.current_module_idx),

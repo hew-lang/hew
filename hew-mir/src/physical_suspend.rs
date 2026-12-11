@@ -329,7 +329,9 @@ pub(super) fn semantic_callables(
                     kind:
                         hew_sir::SuspendKind::Sleep
                         | hew_sir::SuspendKind::SleepUntil
-                        | hew_sir::SuspendKind::Ask { .. },
+                        | hew_sir::SuspendKind::Ask { .. }
+                        | hew_sir::SuspendKind::NativeIo { .. }
+                        | hew_sir::SuspendKind::Offload { .. },
                     ..
                 } if stackful_polls => {
                     stack_waits.insert(function.callable);
@@ -570,6 +572,8 @@ pub(super) fn terminator_dependencies(
         PhysicalTerminator::Sleep { .. }
         | PhysicalTerminator::SleepUntil { .. }
         | PhysicalTerminator::ActorAsk { .. }
+        | PhysicalTerminator::NativeIo { .. }
+        | PhysicalTerminator::Offload { .. }
             if module.target.stackful_polls()
                 && !module.callables[function.callable.0 as usize].is_resumable => {}
         PhysicalTerminator::RecoverFault { .. }

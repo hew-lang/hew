@@ -1,0 +1,69 @@
+// Native I/O and offloaded calls made in ordinary functions park the turn's
+// stack, so with one worker an actor blocked reading a pipe through a helper
+// leaves the worker free for the actor that writes it, and nested helpers
+// read files while the turn waits.
+import std.fs;
+
+import std.os;
+
+import std.path;
+
+import std.process;
+
+extern "C" {
+    #[offload]
+    fn hew_file_read(path: string) -> string;
+}
+
+fn read_pipe(fifo: string) -> string {
+    unsafe {
+        hew_file_read(fifo)
+    }
+}
+
+fn sizes(paths: Vec<string>, i: i64) -> i64 {
+    if i == paths.len() {
+        return 0;
+    }
+    let text = fs.read(paths[i]).expect("read fixture");
+    text.len() + sizes(paths, i + 1)
+}
+
+actor Reader {
+    receive fn read(fifo: string) -> string {
+        read_pipe(fifo)
+    }
+}
+
+actor Writer {
+    receive fn write(fifo: string) {
+        fs.write(fifo, "through the pipe").expect("write the pipe");
+    }
+}
+
+fn main() {
+    let dir = os.temp_dir();
+    let pid = os.pid();
+    let fifo = path.combine(dir, f"hew-stackful-io-{pid}");
+    process.run(f"mkfifo {fifo}").expect("create fifo");
+    let reader = spawn Reader;
+    let writer = spawn Writer;
+    scope {
+        let read = fork reader.read(fifo);
+        writer.write(fifo).expect("writer answers");
+        println((await read).expect("reader answers"));
+    };
+    fs.delete(fifo).expect("remove fifo");
+    var paths: Vec<string> = Vec.new();
+    var i = 0;
+    while i < 3 {
+        let p = path.combine(dir, f"hew-stackful-io-{pid}-{i}");
+        fs.write(p, "abcd").expect("write fixture");
+        paths.push(p);
+        i += 1;
+    }
+    println(sizes(paths, 0));
+    for p in paths {
+        fs.delete(p).expect("remove fixture");
+    }
+}

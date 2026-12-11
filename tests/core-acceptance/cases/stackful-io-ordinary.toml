@@ -1,0 +1,13 @@
+[[case]]
+id = "stackful-io-ordinary"
+intent = "Native I/O and offloaded calls made in ordinary functions park the turn's stack, so with one worker an actor blocked on a pipe through a helper leaves the worker free for the actor that writes it, and recursive helpers read files."
+source = "cases/stackful-io-ordinary.hew"
+platforms = ["linux", "macos", "freebsd"]
+suites = ["acceptance"]
+timeout_seconds = 30
+engines = ["threads"]
+workers = [1, 4]
+
+[case.expected]
+stdout = "through the pipe\n12\n"
+exit = 0

@@ -111,6 +111,10 @@
   cancellation wakes it. Code that a generator, a runtime callback or a
   runtime-run release reaches keeps coroutine waits, so a selection can still
   abandon a step in progress there.
+- On the same platforms, native I/O (files, sockets, processes, sink
+  finishes, shutdown waits) and offloaded calls no longer make a function a
+  coroutine: the waiting turn parks its pooled stack until the operation
+  completes or a cancellation wakes it.
 
 ### Fixed
 

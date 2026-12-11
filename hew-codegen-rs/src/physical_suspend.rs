@@ -848,6 +848,25 @@ impl<'ctx> FunctionEmitter<'_, 'ctx> {
         Ok(slot)
     }
 
+    /// Wait for `wait`'s operation to make progress, then poll again at
+    /// `resumed`: a resumable body suspends its frame, continuing at
+    /// `destroyed` when the frame is destroyed instead; an ordinary function
+    /// parks the turn's stack, and `destroyed` stays unreachable.
+    pub(super) fn wait_here(
+        &self,
+        wait: Wait<'_, 'ctx>,
+        recorded: TurnWait<'ctx>,
+        resumed: BasicBlock<'ctx>,
+        destroyed: BasicBlock<'ctx>,
+    ) -> CodegenResult<()> {
+        match wait {
+            Wait::Frame(frame) => {
+                frame.suspend(self.ctx, &self.builder, recorded, resumed, destroyed)
+            }
+            Wait::Stack(state) => self.stack_wait(state, recorded, resumed),
+        }
+    }
+
     /// Make the state an ordinary function polls one operation with while
     /// its turn's stack waits on it.
     fn begin_stack_wait(&self) -> CodegenResult<PointerValue<'ctx>> {

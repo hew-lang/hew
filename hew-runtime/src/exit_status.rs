@@ -30,11 +30,11 @@
 //!                     └──────────────┬───────────────┘
 //!        ┌──────────────┬────────────┼─────────────┬──────────────────┐
 //!        │              │            │             │                  │
-//!   restart returns   timer      escalation    policy declines    ruling never
-//!   a NON-NULL child  ARMED      ACCEPTED      (temporary /       arrives
-//!        │            (admitted   by a live     breaker / Kill /       │
-//!        │             + spawned) parent        no parent / spec       │
-//!        │              │            │           retired)              │
+//!   restart returns   timer      escalation    recovery fails     ruling never
+//!   a NON-NULL child  ARMED      ACCEPTED      (breaker / spent   arrives
+//!   (or policy        (admitted   by a live     budget / spec          │
+//!   ACCEPTS: see 6)    + spawned) parent        retired)               │
+//!        │              │            │             │                   │
 //!        ▼              ▼            ▼             │                   │
 //!    ┌────────┐   ┌────────────┐ ┌───────────┐     │                   │
 //!    │Handled │   │ArmedFor    │ │Escalated  │     │              stays Open
@@ -74,6 +74,11 @@
 //!    first; what remains open after that genuinely never came.
 //! 5. `Unrecovered` is terminal and monotonic. A later `Handled` on a DIFFERENT
 //!    record cannot retract it.
+//! 6. A ruling the program declared settles [`FaultRuling::Accepted`]: a
+//!    `temporary` child is never restarted, and an `#[on(crash)]` hook that
+//!    answers `GiveUp` chose to leave the child down. The supervisor ruled as
+//!    asked, so neither fails the run. A tripped circuit breaker or a spent
+//!    restart budget is a recovery that failed, and stays `Unrecovered`.
 //!
 //! ## The final exit code
 //!
@@ -655,6 +660,18 @@ mod tests {
         assert!(authority.faulted(), "the second record is still open");
         assert!(authority.settle(second, FaultRuling::Handled));
         assert!(!authority.faulted());
+    }
+
+    /// A policy the program declared (a `temporary` child, a hook answering
+    /// `GiveUp`) settles the record without failing the run.
+    #[test]
+    fn an_accepted_ruling_settles_without_failing_the_run() {
+        let authority = ExitStatusAuthority::new();
+        let record = authority.open_record();
+        assert!(authority.faulted(), "an open record counts as failing");
+        assert!(authority.settle(record, FaultRuling::Accepted));
+        assert!(!authority.faulted());
+        assert!(!authority.is_open(record));
     }
 
     /// Two unrelated supervisors: one recovers its child, the other does not.

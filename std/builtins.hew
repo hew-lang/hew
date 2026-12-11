@@ -400,8 +400,8 @@ impl Error for Never {}
 /// `Restarting` also guarantees the handler did not run, so callers may await
 /// `restarted(role)` and repeat the call (or use `policy(role, on_full: .Reject)`
 /// to receive `Rejected` with `SendError.Restarting` and retry the sealed
-/// request). Other variants do not establish whether the handler ran; repeating
-/// them may duplicate work.
+/// request). `outcome()` says, for every variant, whether the handler ran:
+/// repeating a call whose outcome is `Ran` or `Unknown` may duplicate work.
 pub enum ActorError<E, Req> {
     /// Nothing was accepted. `failure.reason` explains why;
     /// `failure.message.retry()` or `.to(target)` consumes the sealed request.
@@ -464,6 +464,43 @@ impl<E: Display, Req> Display for ActorError<E, Req> {
 }
 
 impl<E: Error, Req> Error for ActorError<E, Req> {}
+
+/// Whether the handler of a failed call ran.
+pub enum CallOutcome {
+    /// The handler did not run: the call was refused before admission, or
+    /// was queued on an incarnation that ended before running it. Repeating
+    /// the call cannot duplicate its effect.
+    NotRun;
+    /// The handler ran and returned its error or faulted. Its effects up to
+    /// that point happened.
+    Ran;
+    /// The caller cannot know whether the handler ran: the reply did not
+    /// arrive in time, the connection or route failed while the call was in
+    /// flight, the destination ended while the call was outstanding, or a
+    /// payload failed to encode, decode or fit on one of the two legs.
+    Unknown;
+}
+
+impl<E, Req> ActorError<E, Req> {
+    /// Whether the handler of the failed call ran.
+    pub fn outcome(self) -> CallOutcome {
+        match self {
+            ActorError.Rejected(_) => CallOutcome.NotRun,
+            ActorError.Refused => CallOutcome.NotRun,
+            ActorError.Restarting => CallOutcome.NotRun,
+            ActorError.NodeNotRunning => CallOutcome.NotRun,
+            ActorError.Failed(_) => CallOutcome.Ran,
+            ActorError.Trapped(_) => CallOutcome.Ran,
+            ActorError.Dead => CallOutcome.Unknown,
+            ActorError.RoutingFailed => CallOutcome.Unknown,
+            ActorError.TimedOut => CallOutcome.Unknown,
+            ActorError.EncodeFailed => CallOutcome.Unknown,
+            ActorError.ConnectionDropped => CallOutcome.Unknown,
+            ActorError.Partition => CallOutcome.Unknown,
+            ActorError.MessageTooLarge => CallOutcome.Unknown,
+        }
+    }
+}
 
 /// Failure to subscribe to an actor's exit through `link` or `monitor`.
 /// Both operations require a current actor to receive the notification; a

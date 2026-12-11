@@ -774,6 +774,32 @@ retain their documented non-fatal behavior. Link clean exit, crash, partition,
 unlink, and shutdown cleanup are claimed by the same lifecycle authority used
 for monitor observations.
 
+### 10.1 Supervision stays on its node
+
+A supervisor supervises actors on its own node only. Neither this
+specification nor HEW-SPEC-2026 defines a remote child, and none is planned:
+restarting an actor on another node needs a membership and placement layer
+that Hew does not have.
+
+Recovery across nodes is composed from local parts. Each node supervises its
+own actors, and an actor that depends on a remote one monitors or links to it
+(§9, §10). When the remote actor goes down, the local actor decides what to
+do: look the name up again in the registry, wait for the peer to rejoin
+(§11), or fail and let its own supervisor restart it.
+
+```hew,ignore
+import std.link_monitor.{DownNotification};
+
+actor Client {
+    #[on(down)]
+    fn on_down(_note: DownNotification) {
+        // The remote service is gone. Fail, and let this node's
+        // supervisor restart the client, which looks the service up again.
+        panic("lost the service");
+    }
+}
+```
+
 ## 11. Membership, burial, and rejoin
 
 SWIM membership is keyed by `NodeId` and durable node session. SWIM's own

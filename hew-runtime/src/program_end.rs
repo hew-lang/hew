@@ -734,6 +734,19 @@ pub(crate) fn request_if_root_failed() {
     request(Origin::Program, Some(within));
 }
 
+/// A top-level supervisor that failed (its restart budget spent, or a child's
+/// crash escalated past it) is a shutdown request (HEW-SPEC-2026 §5.9.2).
+/// Unlike a failed `main`, the root task may still be running and can observe
+/// the failure, so only `HEW_SHUTDOWN_WITHIN` bounds it: Close ends admission
+/// and wakes shutdown observers, and the work left finishes.
+pub(crate) fn request_for_failed_tree() {
+    #[cfg(not(target_arch = "wasm32"))]
+    let within = crate::shutdown_signal::operator_within();
+    #[cfg(target_arch = "wasm32")]
+    let within = None;
+    request(Origin::Program, within);
+}
+
 pub(crate) fn request(origin: Origin, within: Option<Duration>) {
     let now = now_ns();
     let (first, replaced) = {

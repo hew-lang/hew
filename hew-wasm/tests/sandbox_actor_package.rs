@@ -1122,7 +1122,7 @@ fn pool_count_expression_fault_cleans_borrowed_construction_config() {
 }
 
 #[test]
-fn declined_roles_stay_spent_and_keep_the_run_unsuccessful() {
+fn declined_roles_stay_spent_and_the_run_succeeds() {
     let trace = execute(include_str!(
         "../../tests/core-acceptance/cases/supervisor-declined-role-group-restart.hew"
     ));
@@ -1130,7 +1130,8 @@ fn declined_roles_stay_spent_and_keep_the_run_unsuccessful() {
         stdout(&trace),
         "a declined role stays dead through a sibling group restart\n"
     );
-    assert_eq!(trace["final_state"]["exit_code"], 1);
+    // The declined role's crash is ruled as the program declared.
+    assert_eq!(trace["final_state"]["exit_code"], 0);
 }
 
 #[test]

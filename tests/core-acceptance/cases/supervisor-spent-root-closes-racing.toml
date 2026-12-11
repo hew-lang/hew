@@ -1,0 +1,10 @@
+[[case]]
+id = "supervisor-spent-root-closes-racing"
+intent = "A root supervisor that spends its restart budget closes its whole tree, so stopped completes even while its final ruling is pending, and the unrecovered fault fails the process."
+source = "cases/supervisor-spent-root-closes-racing.hew"
+suites = ["acceptance", "safety"]
+timeout_seconds = 30
+
+[case.expected]
+stdout = "keeper stopped\nracing root closed\n"
+exit = 1

@@ -3,8 +3,10 @@ actor Probe {
     var dependents: i64 = 0;
     receive fn admit() -> bool { attempts = attempts + 1; attempts == 1 }
     receive fn started() { dependents = dependents + 1; }
-    receive fn attempt_count() -> i64 { attempts }
-    receive fn dependent_count() -> i64 { dependents }
+    // The refused reconstruction fails the top-level tree, which asks the
+    // program to stop, so the probe reports its counts when it stops.
+    #[on(stop)]
+    fn report() { println(f"attempts {attempts}, dependents {dependents}"); }
 }
 actor Ledger {
     let label: string;
@@ -38,9 +40,6 @@ fn main() {
     assert(shop.checkout.read().expect("initial checkout") == 24);
     let _ = ledger.fail();
     restarted(ledger);
-    assert(authority.attempt_count().expect("attempt count") == 2);
-    assert(authority.dependent_count().expect("dependent count") == 1);
-    stop(shop); stopped(shop);
-    stop(authority); stopped(authority);
+    stopped(shop);
     println("group refused dependent reconstruction");
 }

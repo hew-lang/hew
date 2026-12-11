@@ -1,0 +1,32 @@
+actor Worker {
+    receive fn fail() {
+        panic("worker failed");
+    }
+    receive fn ping() {}
+}
+
+actor Keeper {
+    #[on(stop)]
+    fn stopping() {
+        println("keeper stopped");
+    }
+    receive fn ping() {}
+}
+
+supervisor Root {
+    strategy: one_for_one;
+    intensity: 1 within 60s;
+    child worker: Worker;
+    child keeper: Keeper;
+}
+
+fn main() {
+    // Wait for the tree while the final ruling may still be pending.
+    let racing = spawn Root;
+    let _ = racing.worker.fail();
+    let role = racing.worker;
+    restarted(role);
+    let _ = racing.worker.fail();
+    stopped(racing);
+    println("racing root closed");
+}

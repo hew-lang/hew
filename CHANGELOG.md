@@ -30,6 +30,11 @@
   cut and reported, idle ones run their stop hooks, and the run exits 1.
   Before, it kept running until every actor finished. `HEW_SHUTDOWN_WITHIN`
   gives that work time to finish.
+- A top-level supervisor that fails (budget spent, or `Escalate` past it)
+  stops its tree and requests shutdown; the run exits 1. Before, the process
+  kept running with a dead tree.
+- A crash of a `temporary` child, or one an `#[on(crash)]` hook answers with
+  `GiveUp`, no longer makes the run exit 1: the supervisor ruled as declared.
 - `stop` and `terminate` on an imported actor release this node's grant:
   later calls return `ActorError.Dead` and `stopped` returns at once. They
   used to do nothing. The remote actor keeps running.
@@ -50,6 +55,8 @@
 
 ### Added
 
+- `ActorError.outcome()` says whether a failed call's handler ran, as a
+  `CallOutcome`: `NotRun` (safe to repeat), `Ran`, or `Unknown`.
 - Every compiler error code has a reference page: `hew explain E_NO_MAIN` shows
   it in the terminal, and docs.hew.sh/err/E_NO_MAIN (or hew.sh/err/E_NO_MAIN)
   online. Each page explains the cause and shows a failing example and a fix,

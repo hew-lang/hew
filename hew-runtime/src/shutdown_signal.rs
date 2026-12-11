@@ -145,12 +145,12 @@ pub(crate) fn request_now() {
 /// The deadline of a stop the runtime requests on its own behalf, such as
 /// for a `main` that failed: `HEW_SHUTDOWN_WITHIN` when set, otherwise now.
 pub(crate) fn operator_within_or_now() -> Duration {
-    signal_within()
-        .as_ref()
-        .ok()
-        .copied()
-        .flatten()
-        .unwrap_or(Duration::ZERO)
+    operator_within().unwrap_or(Duration::ZERO)
+}
+
+/// The operator's deadline for a stop, `HEW_SHUTDOWN_WITHIN`; none when unset.
+pub(crate) fn operator_within() -> Option<Duration> {
+    signal_within().as_ref().ok().copied().flatten()
 }
 
 /// Whether a `shutdown_signal()` stream is open: a signal can still arrive

@@ -10221,8 +10221,8 @@ class ExecutorV1 {
   }
 
   /// Not even termination ended `actor`: what its cleanup waits for cannot
-  /// arrive. A supervisor stop waiting on it goes on to the next child. True
-  /// when one did.
+  /// arrive. Its waiters wake, as natively: a supervisor stop or a group
+  /// restart waiting on it goes on to the next child. True when one did.
   private leaveBehind(actor: ActorInstance): boolean {
     if (actor.leftBehind) return false;
     actor.leftBehind = true;
@@ -10237,9 +10237,11 @@ class ExecutorV1 {
     this.notifyRoles();
     const owner = actor.supervisor?.owner;
     const child = owner?.teardownChild;
-    if (child?.kind !== "actor" || this.actorFor(child) !== actor) return false;
-    owner!.teardownLeave?.();
-    return true;
+    const teardown = child?.kind === "actor" && this.actorFor(child) === actor;
+    if (teardown) owner!.teardownLeave?.();
+    const waiters = actor.closed.splice(0);
+    for (const wake of waiters) wake();
+    return teardown || waiters.length > 0;
   }
 
   private cancelConstruction(constructor: FrameContext): void {

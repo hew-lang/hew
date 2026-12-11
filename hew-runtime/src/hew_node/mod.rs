@@ -491,6 +491,19 @@ pub(crate) fn retire_member_quarantine(node_id: u16, session: Option<u32>) {
 /// incarnation already exceeds the quarantined one is not blocked, even before the
 /// readmission dispatch evicts the entry). A quarantined peer the membership table
 /// no longer knows (unknown incarnation) is treated as blocked — fail-closed.
+/// Whether the failure detector has buried `target_node_id` (DEAD or LEFT).
+/// A connection to an unresponsive peer can stay open after its burial; a new
+/// request on it would wait for a reply that cannot be expected, so every
+/// partition policy refuses it until the member is readmitted.
+fn peer_buried(node: &HewNode, target_node_id: u16) -> bool {
+    if node.cluster.is_null() {
+        return false;
+    }
+    // SAFETY: node.cluster is valid while the node is installed.
+    let state = unsafe { &*node.cluster }.member_state(target_node_id);
+    state == crate::cluster::MEMBER_DEAD || state == crate::cluster::MEMBER_LEFT
+}
+
 fn quarantine_blocks_send(node: &HewNode, target_node_id: u16) -> bool {
     if crate::execution_context::current_partition_policy()
         != crate::execution_context::PartitionPolicy::Quarantine

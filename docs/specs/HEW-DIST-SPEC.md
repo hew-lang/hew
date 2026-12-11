@@ -697,7 +697,10 @@ peer rejection resolve through that authority. A terminal resolution removes
 the request exactly once; a later reply or failure signal is ignored.
 
 Distributed operations MUST return typed failure rather than fabricate success
-or wait indefinitely after the route is known dead.
+or wait indefinitely after the route is known dead. Under every partition
+policy, a new request to a member the failure detector has buried (DEAD or
+LEFT) fails with `Partition` before encoding, even while its connection stays
+open, until the member is readmitted.
 
 ## 9. Monitors and `DOWN`
 
@@ -718,7 +721,7 @@ imports of `DownTarget` move from `std.link_monitor` to `std.failure`.
 
 An actor receives monitor termination through one typed hook:
 
-```hew,ignore
+```hew
 import std.failure.{DownTarget};
 import std.link_monitor.{DownNotification, DownReason};
 
@@ -737,7 +740,8 @@ actor Watcher {
             }
         }
         match note.reason {
-            DownReason.Exited => println("clean exit"),
+            DownReason.Stopped => println("clean stop"),
+            DownReason.Terminated => println("terminated"),
             DownReason.Crashed(_) => println("crash"),
             DownReason.MonitorLost => println("partition"),
             DownReason.LocalShutdown => println("local shutdown"),

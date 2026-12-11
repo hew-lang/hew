@@ -111,6 +111,13 @@
 - `for item in v.into_iter()` over a `Vec` of linear elements compiles when
   the loop reads every element; it was refused with `E_MUST_CONSUME` on the
   loop's hidden cursor.
+- A remote call or submission to a peer the failure detector has declared
+  dead returns `ActorError.Partition` at once. When the peer stopped
+  answering without closing its connection, such as a frozen process, every
+  call after the first waited forever.
+- A `Tcp` node given a QUIC mesh identity file, or a `QuicMesh` node given a
+  TCP one, says so and names the command that creates the right key, instead
+  of reporting a bad magic number or an oversized identity file.
 - `hew check` refuses `peer.export` and `peer.receive_service` for an actor
   with a receive handler that lacks `#[wire]`, or with no handlers, and names
   the handlers. `hew check` used to pass and `hew build` failed with an
@@ -130,6 +137,10 @@
   codes the specification named but no compiler emits are gone, and
   `make spec-tables-check` keeps the keyword tables and every cited code
   in step with the compiler.
+- The monitor examples in the guide and the distribution specification use
+  the current `DownReason` variants (`Stopped` and `Terminated`, not
+  `Exited`) and are now compiled with the documentation tests. The guide's
+  example keeps its `MonitorRef`, since dropping it closes the monitor.
 
 ## [0.12.0] - 2026-12-08
 

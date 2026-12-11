@@ -8,6 +8,38 @@ use zeroize::Zeroizing;
 #[cfg(windows)]
 mod windows;
 
+/// The first bytes of a QUIC mesh identity file. A TCP (Noise) identity is
+/// a bare 64-byte key pair with no header.
+pub(crate) const MESH_KEYFILE_MAGIC: &[u8] = b"HEWMESHKEY1\0";
+
+/// Length of a TCP (Noise) identity file: a 32-byte public key and its
+/// 32-byte private key.
+pub(crate) const NOISE_KEYFILE_LEN: usize = 64;
+
+/// Whether the identity file at `path` begins as a QUIC mesh identity does.
+/// Used only to explain a refusal; it reads no key material.
+pub(crate) fn starts_as_mesh_identity(path: &Path) -> bool {
+    let mut options = std::fs::OpenOptions::new();
+    options.read(true);
+    // Never block on a FIFO or follow a link while explaining a refusal.
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::custom_flags(
+        &mut options,
+        libc::O_NOFOLLOW | libc::O_CLOEXEC | libc::O_NONBLOCK,
+    );
+    let mut prefix = [0u8; 12];
+    options
+        .open(path)
+        .and_then(|mut file| {
+            if file.metadata()?.is_file() {
+                file.read_exact(&mut prefix)
+            } else {
+                Err(invalid("not a regular file"))
+            }
+        })
+        .is_ok_and(|()| prefix.as_slice() == MESH_KEYFILE_MAGIC)
+}
+
 fn invalid(message: &str) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, message)
 }

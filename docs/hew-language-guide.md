@@ -5902,16 +5902,37 @@ actor's location locally and, once a node has started, cluster-wide. Local
 `whereis<A>(name)` checks the actor type; cluster-wide lookup returns discovery
 metadata without claiming a call interface.
 
-Remote monitors deliver one typed notification through `#[on(down)]`:
+Remote monitors deliver one typed notification through `#[on(down)]`. A
+monitor lasts as long as its `MonitorRef`, so keep the reference for as long
+as you want notifications; dropping it, even as a discarded call result,
+closes the monitor:
 
-```hew,ignore
-import std.link_monitor.{DownNotification, DownReason};
+```hew
+import std.link_monitor.{DownNotification, DownReason, MonitorRef};
+
+actor Worker {
+    receive fn work() {}
+}
 
 actor Watcher {
+    // A monitor lasts as long as its `MonitorRef`: keep it.
+    var watching: Vec<MonitorRef> = [];
+
+    receive fn watch(target: Worker) -> bool {
+        match monitor(target) {
+            .Ok(reference) => {
+                watching.push(reference);
+                true
+            }
+            .Err(_) => false,
+        }
+    }
+
     #[on(down)]
     fn on_down(note: DownNotification) {
         match note.reason {
-            DownReason.Exited => println("peer exited"),
+            DownReason.Stopped => println("peer stopped"),
+            DownReason.Terminated => println("peer was terminated"),
             DownReason.Crashed(_) => println("peer crashed"),
             DownReason.MonitorLost => println("peer became unreachable"),
             DownReason.LocalShutdown => println("local node shut down"),

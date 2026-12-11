@@ -27,6 +27,7 @@ use super::machine_hierarchy::{Hierarchy, NodeId};
 mod configuration;
 mod defaults;
 mod history;
+mod interfaces;
 mod observation;
 #[cfg(feature = "verify-machines")]
 mod verification;
@@ -280,19 +281,17 @@ impl SourceSpanOrigins {
 /// Panics if cloned modules or their per-item source provenance violate the
 /// normalization invariants.
 pub fn normalize(program: &Program) -> Result<Option<Arc<NormalizedProgram>>, Vec<TypeError>> {
-    let contains_machine = program
-        .items
-        .iter()
-        .any(|(item, _)| matches!(item, Item::Machine(_)))
+    let requires_normalization = |(item, _): &Spanned<Item>| {
+        matches!(item, Item::Machine(_)) || matches!(item, Item::Actor(actor) if actor.is_interface)
+    };
+    let contains_declaration = program.items.iter().any(requires_normalization)
         || program.module_graph.as_ref().is_some_and(|graph| {
-            graph.modules.values().any(|module| {
-                module
-                    .items
-                    .iter()
-                    .any(|(item, _)| matches!(item, Item::Machine(_)))
-            })
+            graph
+                .modules
+                .values()
+                .any(|module| module.items.iter().any(requires_normalization))
         });
-    if !contains_machine && !defaults::contains_defaults(program) {
+    if !contains_declaration && !defaults::contains_defaults(program) {
         return Ok(None);
     }
     let mut builder = Builder {
@@ -375,7 +374,16 @@ pub fn normalize(program: &Program) -> Result<Option<Arc<NormalizedProgram>>, Ve
             }
         }
     }
-    project_normalized_imports(&mut normalized);
+    let mut errors = Vec::new();
+    project_modules(&mut normalized, |items, sources, owner| {
+        if let Err(mut error) = interfaces::compose(items, sources, &mut builder) {
+            error.source_module = owner;
+            errors.push(error);
+        }
+    });
+    if !errors.is_empty() {
+        return Err(errors);
+    }
     Ok(Some(Arc::new(NormalizedProgram {
         program: normalized,
         hierarchies: builder.hierarchies,
@@ -475,6 +483,12 @@ pub(super) trait FreshSpans {
 
     /// Give a copied type expression fresh spans throughout.
     fn refresh_type(&mut self, ty: &mut Spanned<TypeExpr>) {
+        self.refresh_type_parts(ty);
+    }
+
+    /// Walk children through `refresh_type` so an instantiation can replace
+    /// a type parameter without reinterpreting the argument in its own scope.
+    fn refresh_type_parts(&mut self, ty: &mut Spanned<TypeExpr>) {
         ty.1 = self.fresh_span(&ty.1);
         match &mut ty.0 {
             TypeExpr::Named { path, type_args } => {
@@ -2801,9 +2815,22 @@ fn item_sources(
 /// Import inventories are projections of the normalized graph, never a second
 /// normalization pass with different expression or method identities.
 pub(super) fn project_normalized_imports(program: &mut Program) {
+    project_modules(program, |_, _, _| {});
+}
+
+/// Visit each module after its dependencies, before any importer takes a copy.
+fn project_modules(
+    program: &mut Program,
+    mut visit: impl FnMut(&mut [Spanned<Item>], &[PathBuf], Option<String>),
+) {
     let Some(mut graph) = program.module_graph.take() else {
+        visit(&mut program.items, &[], None);
         return;
     };
+    let shared_root = graph
+        .modules
+        .get(&graph.root)
+        .is_some_and(|root| same_item_list(&root.items, &program.items));
     for id in graph.topo_order.clone() {
         let Some(module) = graph.modules.get(&id) else {
             continue;
@@ -2811,11 +2838,35 @@ pub(super) fn project_normalized_imports(program: &mut Program) {
         let updates = import_updates(&module.items, &module.imports, &graph);
         if let Some(module) = graph.modules.get_mut(&id) {
             apply_import_updates(&mut module.items, updates);
+            if id == graph.root && shared_root {
+                continue;
+            }
+            let owner = (id != graph.root).then(|| id.dotted());
+            let sources = graph
+                .item_sources
+                .get(&id.dotted())
+                .map_or(&[][..], Vec::as_slice);
+            visit(&mut module.items, sources, owner);
         }
     }
     if let Some(root) = graph.modules.get(&graph.root) {
         let updates = import_updates(&program.items, &root.imports, &graph);
         apply_import_updates(&mut program.items, updates);
+    }
+    let sources = graph
+        .item_sources
+        .get(&graph.root.dotted())
+        .map_or(&[][..], Vec::as_slice);
+    visit(&mut program.items, sources, None);
+    if shared_root {
+        let root = graph.modules.get_mut(&graph.root).expect("shared root");
+        for ((item, _), (copy, _)) in program.items.iter().zip(&mut root.items) {
+            if let (Item::Actor(actor), Item::Actor(projected)) = (item, copy) {
+                if actor.is_interface {
+                    projected.receive_fns.clone_from(&actor.receive_fns);
+                }
+            }
+        }
     }
     program.module_graph = Some(graph);
 }

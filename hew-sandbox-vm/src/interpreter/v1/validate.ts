@@ -376,9 +376,12 @@ function checkAdmission(
         const mandatoryClose = (pkg.resources ?? []).some(
           (resource) => "close" in resource && resource.close === function_.id,
         );
+        // An authored close is never cancelled; its entry keeps only the
+        // edge on which an exhausted stack fails the call.
         if (
           term.kind === "Safepoint"
-            ? (term.cancel == null) !== mandatoryClose
+            ? (term.cancel == null) !==
+              (mandatoryClose && block.id !== function_.entry)
             : term.cancel == null
         )
           return {

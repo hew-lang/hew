@@ -1,0 +1,62 @@
+#[linear]
+type Txn {
+    id: i64;
+}
+
+impl Txn {
+    fn commit(consume self) {
+        println(f"commit {self.id}");
+    }
+
+    #[on(abandon)]
+    fn rollback(consume self) {
+        println(f"rollback {self.id}");
+    }
+
+    fn hold(consume self) -> i64 {
+        sleep(5s);
+        self.commit();
+        1
+    }
+
+    fn hold_pair(consume self) -> i64 {
+        let pair = (self, 7);
+        sleep(5s);
+        let (txn, n) = pair;
+        txn.commit();
+        n
+    }
+
+    fn hold_vec(consume self) -> i64 {
+        var held: Vec<Txn> = Vec.new();
+        held.push(self);
+        sleep(5s);
+        abandon(held);
+        1
+    }
+}
+
+fn run(which: i64) -> i64 {
+    if which == 1 {
+        Txn { id: 1 }.hold()
+    } else if which == 2 {
+        Txn { id: 2 }.hold_pair()
+    } else {
+        Txn { id: 3 }.hold_vec()
+    }
+}
+
+fn main() {
+    var which = 1;
+    while which <= 3 {
+        let value = scope within 200ms {
+            let task = fork run(which);
+            await task
+        } handle failure {
+            println(f"deadline {which}");
+            0 - 1
+        };
+        println(f"value {value}");
+        which = which + 1;
+    }
+}

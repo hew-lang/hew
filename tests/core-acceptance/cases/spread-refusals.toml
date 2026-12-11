@@ -7,12 +7,12 @@ timeout_seconds = 30
 kind = "check"
 
 [[case.expected.diagnostics]]
-code = "Mismatch"
+code = "E_TYPE_MISMATCH"
 line = 24
 column = 12
 
 [[case.expected.diagnostics]]
-code = "Mismatch"
+code = "E_TYPE_MISMATCH"
 line = 28
 column = 8
 
@@ -27,6 +27,6 @@ line = 36
 column = 8
 
 [[case.expected.diagnostics]]
-code = "InvalidOperation"
+code = "E_DUPLICATE_FIELD"
 line = 40
 column = 22

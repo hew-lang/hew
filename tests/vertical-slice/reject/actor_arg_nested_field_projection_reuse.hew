@@ -34,3 +34,8 @@ fn main() -> i64 {
     let _ = gate.accept(outer.inner.ticket);
     return outer.inner.ticket.redeem();
 }
+
+impl Ticket {
+    #[on(abandon)]
+    fn discard(consume self) {}
+}

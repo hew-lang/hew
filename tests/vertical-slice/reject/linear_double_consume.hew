@@ -12,3 +12,8 @@ fn main() {
     t.commit();
     t.commit();
 }
+
+impl Tx {
+    #[on(abandon)]
+    fn discard(consume self) {}
+}

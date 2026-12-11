@@ -32,15 +32,17 @@ impl Checker {
             && matches!(expr, Expr::ReturnError(_) | Expr::PostfixTry(_))
         {
             self.report_error(
-                TypeErrorKind::InvalidOperation,
+                TypeErrorKind::DeferEscape,
                 span,
                 "a deferred body cannot propagate an error out of its scope".to_string(),
             );
             return Ty::Error;
         }
         let shorthand_mark = self.enter_field_shorthands(expr);
+        let operand = self.enter_generator_operand(expr);
         let result =
             hew_parser::stack::ensure_sufficient_stack(|| self.synthesize_inner(expr, span));
+        self.exit_generator_operand(operand);
         self.field_shorthand_values.truncate(shorthand_mark);
         self.publish_checked_expression(expr, span, result)
     }
@@ -672,7 +674,7 @@ impl Checker {
                     }
                 } else {
                     self.report_error(
-                        TypeErrorKind::InvalidOperation,
+                        TypeErrorKind::TryOperand,
                         span,
                         format!(
                             "`?` requires Result or Option, found `{}`",
@@ -856,7 +858,7 @@ impl Checker {
                         && resolved != Ty::Error)
                 {
                     self.report_error(
-                        TypeErrorKind::InvalidOperation,
+                        TypeErrorKind::InvalidOperator,
                         span,
                         format!("cannot negate type `{}`", resolved.user_facing()),
                     );
@@ -877,7 +879,7 @@ impl Checker {
                     && resolved != Ty::Error
                 {
                     self.report_error(
-                        TypeErrorKind::InvalidOperation,
+                        TypeErrorKind::InvalidOperator,
                         span,
                         format!(
                             "bitwise NOT requires integer type, found `{}`",
@@ -912,7 +914,7 @@ impl Checker {
                             operation: "raw pointer dereference".to_string(),
                         },
                         span,
-                        "raw pointer dereference is not lowered to HIR/MIR/codegen".to_string(),
+                        "raw pointer dereference is not supported yet; read the memory through an `extern` function instead".to_string(),
                     );
                 } else {
                     self.report_error(
@@ -1055,7 +1057,7 @@ impl Checker {
         let resolved_count = self.subst.resolve(&count_ty);
         if !resolved_count.is_integer() && !matches!(resolved_count, Ty::Var(_)) {
             self.report_error(
-                TypeErrorKind::InvalidOperation,
+                TypeErrorKind::ArrayLength,
                 &count.1,
                 format!(
                     "array repeat count must be an integer, found `{}`",
@@ -1066,7 +1068,7 @@ impl Checker {
         if let Expr::Literal(Literal::Integer { value, .. }) = &count.0 {
             if *value < 0 {
                 self.report_error(
-                    TypeErrorKind::InvalidOperation,
+                    TypeErrorKind::ArrayLength,
                     &count.1,
                     "array repeat count cannot be negative".to_string(),
                 );
@@ -1192,7 +1194,7 @@ impl Checker {
         .unwrap_or_else(|| {
             if !matches!(container, Ty::Error) {
                 self.report_error(
-                    TypeErrorKind::InvalidOperation,
+                    TypeErrorKind::TryOperand,
                     span,
                     if error.is_some() {
                         format!(
@@ -1376,6 +1378,13 @@ impl Checker {
                 "`yield` outside of generator function".to_string(),
             );
         }
+        let seen = self.generator_values_seen();
+        self.synthesize_yield_operand(value, span);
+        self.note_generator_suspension(seen);
+        Ty::Unit
+    }
+
+    fn synthesize_yield_operand(&mut self, value: Option<&Spanned<Expr>>, span: &Span) {
         if let Some(val_expr) = value {
             if let Some(return_ty) = &self.current_return_type {
                 let resolved = self.subst.resolve(return_ty);
@@ -1402,7 +1411,6 @@ impl Checker {
                 self.synthesize(&val_expr.0, &val_expr.1);
             }
         }
-        Ty::Unit
     }
 
     pub(in crate::check) fn read_lexical_binding(
@@ -2089,7 +2097,7 @@ impl Checker {
                 // supported. Use the explicit method call instead.
                 if self.lookup_named_method_sig(*head, args, "get").is_some() {
                     self.report_error_with_suggestions(
-                        TypeErrorKind::InvalidOperation,
+                        TypeErrorKind::NotIndexable,
                         span,
                         format!(
                             "cannot index into `{}` with `[]`; use `.get(k)` instead",
@@ -2099,7 +2107,7 @@ impl Checker {
                     );
                 } else {
                     self.report_error(
-                        TypeErrorKind::InvalidOperation,
+                        TypeErrorKind::NotIndexable,
                         span,
                         format!("cannot index into `{}`", resolved_obj.user_facing()),
                     );
@@ -2118,7 +2126,7 @@ impl Checker {
                             format!("its indexes are 0 to {}", length - 1)
                         };
                         self.report_error(
-                            TypeErrorKind::InvalidOperation,
+                            TypeErrorKind::IndexOutOfRange,
                             &index.1,
                             format!(
                                 "index {value} is out of range for `{}`; {valid}",
@@ -2155,7 +2163,7 @@ impl Checker {
                 self.check_numeric_index(&index.0, &index.1);
                 if *other != Ty::Error {
                     self.report_error(
-                        TypeErrorKind::InvalidOperation,
+                        TypeErrorKind::NotIndexable,
                         span,
                         format!("cannot index into `{}`", other.user_facing()),
                     );
@@ -2194,7 +2202,7 @@ impl Checker {
             return ty;
         }
         self.report_error(
-            TypeErrorKind::InvalidOperation,
+            TypeErrorKind::InvalidOperator,
             span,
             format!(
                 "cannot apply `{op}` to `{}` and `{}`",
@@ -2221,6 +2229,7 @@ impl Checker {
         self.expr_type_source_modules
             .insert(key.clone(), self.current_module.clone());
         self.record_expression_owner(&key);
+        self.note_generator_value(ty);
         self.expr_types.insert(key, ty.clone());
         if matches!(
             ty,

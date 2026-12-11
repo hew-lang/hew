@@ -1,0 +1,29 @@
+#[linear]
+type Txn {
+    id: i64;
+}
+
+impl Txn {
+    fn commit(consume self) {
+        println(f"commit {self.id}");
+    }
+
+    #[on(abandon)]
+    fn rollback(consume self) {
+        println(f"rollback {self.id}");
+    }
+}
+
+fn work(consume txn: Txn) -> i64 {
+    if txn.id > 0 {
+        panic("work failed");
+    }
+    txn.commit();
+    0
+}
+
+fn main() {
+    let other = Txn { id: 9 };
+    println(work(Txn { id: 1 }));
+    other.commit();
+}

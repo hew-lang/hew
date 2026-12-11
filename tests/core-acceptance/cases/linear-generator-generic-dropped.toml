@@ -1,0 +1,13 @@
+[[case]]
+id = "linear-generator-generic-dropped"
+intent = "A generator block in a generic body is linear in each instantiation whose frame can hold a linear value, so dropping it there is refused while other instantiations and a run to the end are accepted."
+source = "cases/linear-generator-generic-dropped.hew"
+suites = ["acceptance"]
+timeout_seconds = 30
+kind = "check"
+
+[[case.expected.diagnostics]]
+severity = "error"
+code = "E_MUST_CONSUME"
+line = 19
+column = 9

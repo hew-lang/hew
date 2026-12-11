@@ -14,7 +14,7 @@
   ],
   "bytes": [],
   "closures": [],
-  "compiler_version": "hew-wasm-0.11.3",
+  "compiler_version": "hew-wasm-0.12.1",
   "entry": {
     "exit": "unit",
     "function": 0
@@ -213,8 +213,8 @@
             "result_member_shapes": [],
             "result_shape": null,
             "span": {
-              "end": 256,
-              "start": 256
+              "end": 248,
+              "start": 248
             },
             "structural": null,
             "unwind": null
@@ -288,7 +288,10 @@
             {
               "dst": null,
               "op": "destroy_value",
-              "span": null,
+              "span": {
+                "end": 248,
+                "start": 248
+              },
               "value": 3
             },
             {
@@ -679,8 +682,8 @@
               "value": 22
             },
             "span": {
-              "end": 314,
-              "start": 314
+              "end": 289,
+              "start": 289
             },
             "unwind": {
               "args": [],
@@ -773,7 +776,10 @@
             {
               "dst": null,
               "op": "destroy_value",
-              "span": null,
+              "span": {
+                "end": 289,
+                "start": 289
+              },
               "value": 21
             }
           ],
@@ -793,8 +799,8 @@
             },
             "op": "goto",
             "span": {
-              "end": 314,
-              "start": 314
+              "end": 289,
+              "start": 289
             }
           }
         },
@@ -809,8 +815,8 @@
             },
             "op": "goto",
             "span": {
-              "end": 314,
-              "start": 314
+              "end": 289,
+              "start": 289
             }
           }
         },
@@ -866,7 +872,10 @@
             {
               "dst": null,
               "op": "destroy_value",
-              "span": null,
+              "span": {
+                "end": 289,
+                "start": 289
+              },
               "value": 24
             },
             {
@@ -953,8 +962,8 @@
             "result_member_shapes": [],
             "result_shape": null,
             "span": {
-              "end": 350,
-              "start": 350
+              "end": 342,
+              "start": 342
             },
             "structural": null,
             "unwind": null
@@ -982,7 +991,10 @@
             {
               "dst": null,
               "op": "destroy_value",
-              "span": null,
+              "span": {
+                "end": 342,
+                "start": 342
+              },
               "value": 27
             }
           ],
@@ -994,8 +1006,8 @@
             },
             "op": "goto",
             "span": {
-              "end": 350,
-              "start": 350
+              "end": 342,
+              "start": 342
             }
           }
         },
@@ -1013,8 +1025,8 @@
           "term": {
             "op": "return",
             "span": {
-              "end": 350,
-              "start": 350
+              "end": 342,
+              "start": 342
             },
             "value": null
           }
@@ -1542,26 +1554,56 @@
               "definitions": [
                 {
                   "managed_type": 12,
-                  "own": "owned",
+                  "own": "guaranteed",
                   "value": 2
                 }
               ],
               "dst": 2,
-              "op": "load.take",
-              "own": "owned",
+              "op": "load.borrow",
+              "own": "guaranteed",
               "place": 0,
               "span": null
             }
           ],
           "params": [],
           "term": {
-            "edge": {
-              "args": [
-                2
-              ],
-              "to": 7
-            },
-            "op": "goto",
+            "arms": [
+              {
+                "edge": {
+                  "args": [
+                    3
+                  ],
+                  "to": 7
+                },
+                "fields": [
+                  {
+                    "managed_type": 10,
+                    "own": "guaranteed",
+                    "value": 3
+                  }
+                ],
+                "variant": 0
+              },
+              {
+                "edge": {
+                  "args": [
+                    5
+                  ],
+                  "to": 8
+                },
+                "fields": [
+                  {
+                    "managed_type": 11,
+                    "own": "none",
+                    "value": 5
+                  }
+                ],
+                "variant": 1
+              }
+            ],
+            "op": "switch.variant",
+            "scrutinee": 2,
+            "shape": 4,
             "span": null
           }
         },
@@ -1638,55 +1680,101 @@
           "ops": [],
           "params": [
             {
-              "managed_type": 12,
-              "own": "owned",
-              "value": 3
+              "managed_type": 10,
+              "own": "guaranteed",
+              "value": 4
             }
           ],
           "term": {
-            "arms": [
-              {
-                "edge": {
-                  "args": [
-                    4
-                  ],
-                  "to": 8
-                },
-                "fields": [
-                  {
-                    "managed_type": 10,
-                    "own": "owned",
-                    "value": 4
-                  }
-                ],
-                "variant": 0
-              },
-              {
-                "edge": {
-                  "args": [
-                    6
-                  ],
-                  "to": 9
-                },
-                "fields": [
-                  {
-                    "managed_type": 11,
-                    "own": "none",
-                    "value": 6
-                  }
-                ],
-                "variant": 1
-              }
-            ],
-            "op": "switch.variant",
-            "scrutinee": 3,
-            "shape": 4,
+            "failure": {
+              "args": [],
+              "to": 10
+            },
+            "normal": {
+              "args": [
+                7
+              ],
+              "to": 9
+            },
+            "op": "materialize",
+            "operation": {
+              "definitions": [
+                {
+                  "managed_type": 10,
+                  "own": "owned",
+                  "value": 7
+                }
+              ],
+              "dst": 7,
+              "op": "copy_value",
+              "own": "owned",
+              "source": 4,
+              "span": null
+            },
             "span": null
           }
         },
         {
           "id": 8,
           "ops": [
+            {
+              "borrow": 2,
+              "dst": null,
+              "op": "end_borrow",
+              "span": null
+            }
+          ],
+          "params": [
+            {
+              "managed_type": 11,
+              "own": "none",
+              "value": 6
+            }
+          ],
+          "term": {
+            "failure": {
+              "args": [],
+              "to": 18
+            },
+            "normal": {
+              "args": [
+                11
+              ],
+              "to": 17
+            },
+            "op": "materialize",
+            "operation": {
+              "definitions": [
+                {
+                  "managed_type": 3,
+                  "own": "owned",
+                  "value": 11
+                }
+              ],
+              "dst": 11,
+              "op": "copy_value",
+              "own": "owned",
+              "source": 1,
+              "span": null
+            },
+            "span": null
+          }
+        },
+        {
+          "id": 9,
+          "ops": [
+            {
+              "borrow": 4,
+              "dst": null,
+              "op": "end_borrow",
+              "span": null
+            },
+            {
+              "borrow": 2,
+              "dst": null,
+              "op": "end_borrow",
+              "span": null
+            },
             {
               "dst": null,
               "op": "alloc_place",
@@ -1698,17 +1786,17 @@
               "op": "store.init",
               "place": 1,
               "span": null,
-              "value": 5
+              "value": 8
             },
             {
               "definitions": [
                 {
                   "managed_type": 10,
                   "own": "owned",
-                  "value": 8
+                  "value": 9
                 }
               ],
-              "dst": 8,
+              "dst": 9,
               "op": "load.take",
               "own": "owned",
               "place": 1,
@@ -1719,61 +1807,115 @@
             {
               "managed_type": 10,
               "own": "owned",
-              "value": 5
+              "value": 8
             }
           ],
           "term": {
             "edge": {
               "args": [
-                8
+                9
               ],
-              "to": 10
+              "to": 16
             },
             "op": "goto",
             "span": null
           }
         },
         {
-          "id": 9,
+          "id": 10,
           "ops": [],
-          "params": [
-            {
-              "managed_type": 11,
-              "own": "none",
-              "value": 7
-            }
-          ],
+          "params": [],
           "term": {
-            "failure": {
+            "cleanup": {
               "args": [],
-              "to": 12
-            },
-            "normal": {
-              "args": [
-                10
-              ],
               "to": 11
             },
-            "op": "materialize",
-            "operation": {
-              "definitions": [
-                {
-                  "managed_type": 3,
-                  "own": "owned",
-                  "value": 10
-                }
-              ],
-              "dst": 10,
-              "op": "copy_value",
-              "own": "owned",
-              "source": 1,
-              "span": null
+            "op": "checked_raise",
+            "span": null,
+            "trap": "heap_exceeded"
+          }
+        },
+        {
+          "id": 11,
+          "ops": [],
+          "params": [],
+          "term": {
+            "edge": {
+              "args": [],
+              "to": 14
             },
+            "op": "goto",
             "span": null
           }
         },
         {
-          "id": 10,
+          "id": 12,
+          "ops": [
+            {
+              "borrow": 2,
+              "dst": null,
+              "op": "end_borrow",
+              "span": null
+            }
+          ],
+          "params": [],
+          "term": {
+            "edge": {
+              "args": [],
+              "to": 4
+            },
+            "op": "goto",
+            "span": null
+          }
+        },
+        {
+          "id": 13,
+          "ops": [
+            {
+              "borrow": 4,
+              "dst": null,
+              "op": "end_borrow",
+              "span": null
+            }
+          ],
+          "params": [],
+          "term": {
+            "edge": {
+              "args": [],
+              "to": 12
+            },
+            "op": "goto",
+            "span": null
+          }
+        },
+        {
+          "id": 14,
+          "ops": [],
+          "params": [],
+          "term": {
+            "edge": {
+              "args": [],
+              "to": 15
+            },
+            "op": "goto",
+            "span": null
+          }
+        },
+        {
+          "id": 15,
+          "ops": [],
+          "params": [],
+          "term": {
+            "edge": {
+              "args": [],
+              "to": 13
+            },
+            "op": "goto",
+            "span": null
+          }
+        },
+        {
+          "id": 16,
           "ops": [
             {
               "dst": null,
@@ -1786,32 +1928,32 @@
             {
               "managed_type": 10,
               "own": "owned",
-              "value": 9
+              "value": 10
             }
           ],
           "term": {
             "edge": {
               "args": [
-                9
+                10
               ],
-              "to": 33
+              "to": 39
             },
             "op": "goto",
             "span": null
           }
         },
         {
-          "id": 11,
+          "id": 17,
           "ops": [
             {
               "definitions": [
                 {
                   "managed_type": 15,
                   "own": "none",
-                  "value": 12
+                  "value": 13
                 }
               ],
-              "dst": 12,
+              "dst": 13,
               "op": "const.str",
               "own": "none",
               "span": null,
@@ -1822,10 +1964,10 @@
                 {
                   "managed_type": 1,
                   "own": "none",
-                  "value": 13
+                  "value": 14
                 }
               ],
-              "dst": 13,
+              "dst": 14,
               "op": "const.int",
               "own": "none",
               "span": null,
@@ -1837,22 +1979,22 @@
             {
               "managed_type": 3,
               "own": "owned",
-              "value": 11
+              "value": 12
             }
           ],
           "term": {
             "args": [
               {
                 "decision": "move",
-                "value": 11
-              },
-              {
-                "decision": "copy",
                 "value": 12
               },
               {
                 "decision": "copy",
                 "value": 13
+              },
+              {
+                "decision": "copy",
+                "value": 14
               }
             ],
             "callbacks": [],
@@ -1860,16 +2002,16 @@
             "keeps_inputs_on_failure": true,
             "normal": {
               "args": [
-                14
+                15
               ],
-              "to": 14
+              "to": 20
             },
             "op": "runtime.call",
             "releases_contents": false,
             "result": {
               "managed_type": 3,
               "own": "owned",
-              "value": 14
+              "value": 15
             },
             "result_member_shapes": [],
             "result_shape": null,
@@ -1877,18 +2019,18 @@
             "structural": null,
             "unwind": {
               "args": [],
-              "to": 15
+              "to": 21
             }
           }
         },
         {
-          "id": 12,
+          "id": 18,
           "ops": [],
           "params": [],
           "term": {
             "cleanup": {
               "args": [],
-              "to": 13
+              "to": 19
             },
             "op": "checked_raise",
             "span": null,
@@ -1896,7 +2038,7 @@
           }
         },
         {
-          "id": 13,
+          "id": 19,
           "ops": [],
           "params": [],
           "term": {
@@ -1909,183 +2051,44 @@
           }
         },
         {
-          "id": 14,
+          "id": 20,
           "ops": [],
           "params": [
             {
               "managed_type": 3,
               "own": "owned",
-              "value": 15
+              "value": 16
             }
           ],
           "term": {
             "args": [
               {
                 "decision": "copy",
-                "value": 7
+                "value": 6
               }
             ],
             "callee": 5,
             "normal": {
               "args": [
-                16
+                17
               ],
-              "to": 19
+              "to": 25
             },
             "op": "call",
             "result": {
               "managed_type": 3,
               "own": "owned",
-              "value": 16
-            },
-            "span": null,
-            "unwind": {
-              "args": [],
-              "to": 20
-            }
-          }
-        },
-        {
-          "id": 15,
-          "ops": [],
-          "params": [],
-          "term": {
-            "edge": {
-              "args": [],
-              "to": 17
-            },
-            "op": "goto",
-            "span": null
-          }
-        },
-        {
-          "id": 16,
-          "ops": [
-            {
-              "dst": null,
-              "op": "destroy_value",
-              "span": null,
-              "value": 11
-            }
-          ],
-          "params": [],
-          "term": {
-            "edge": {
-              "args": [],
-              "to": 4
-            },
-            "op": "goto",
-            "span": null
-          }
-        },
-        {
-          "id": 17,
-          "ops": [],
-          "params": [],
-          "term": {
-            "edge": {
-              "args": [],
-              "to": 18
-            },
-            "op": "goto",
-            "span": null
-          }
-        },
-        {
-          "id": 18,
-          "ops": [],
-          "params": [],
-          "term": {
-            "edge": {
-              "args": [],
-              "to": 16
-            },
-            "op": "goto",
-            "span": null
-          }
-        },
-        {
-          "id": 19,
-          "ops": [],
-          "params": [
-            {
-              "managed_type": 3,
-              "own": "owned",
               "value": 17
-            }
-          ],
-          "term": {
-            "args": [
-              {
-                "decision": "move",
-                "value": 15
-              },
-              {
-                "decision": "borrow",
-                "value": 17
-              }
-            ],
-            "callbacks": [],
-            "family": 2,
-            "keeps_inputs_on_failure": true,
-            "normal": {
-              "args": [
-                18
-              ],
-              "to": 24
             },
-            "op": "runtime.call",
-            "releases_contents": false,
-            "result": {
-              "managed_type": 3,
-              "own": "owned",
-              "value": 18
-            },
-            "result_member_shapes": [],
-            "result_shape": null,
             "span": null,
-            "structural": null,
             "unwind": {
               "args": [],
-              "to": 25
+              "to": 26
             }
-          }
-        },
-        {
-          "id": 20,
-          "ops": [],
-          "params": [],
-          "term": {
-            "edge": {
-              "args": [],
-              "to": 22
-            },
-            "op": "goto",
-            "span": null
           }
         },
         {
           "id": 21,
-          "ops": [
-            {
-              "dst": null,
-              "op": "destroy_value",
-              "span": null,
-              "value": 15
-            }
-          ],
-          "params": [],
-          "term": {
-            "edge": {
-              "args": [],
-              "to": 4
-            },
-            "op": "goto",
-            "span": null
-          }
-        },
-        {
-          "id": 22,
           "ops": [],
           "params": [],
           "term": {
@@ -2098,129 +2101,13 @@
           }
         },
         {
-          "id": 23,
-          "ops": [],
-          "params": [],
-          "term": {
-            "edge": {
-              "args": [],
-              "to": 21
-            },
-            "op": "goto",
-            "span": null
-          }
-        },
-        {
-          "id": 24,
+          "id": 22,
           "ops": [
             {
               "dst": null,
               "op": "destroy_value",
               "span": null,
-              "value": 17
-            }
-          ],
-          "params": [
-            {
-              "managed_type": 3,
-              "own": "owned",
-              "value": 19
-            }
-          ],
-          "term": {
-            "assertion": null,
-            "cleanup": {
-              "args": [],
-              "to": 29
-            },
-            "message": {
-              "decision": "borrow",
-              "value": 19
-            },
-            "op": "panic",
-            "span": null
-          }
-        },
-        {
-          "id": 25,
-          "ops": [],
-          "params": [],
-          "term": {
-            "edge": {
-              "args": [],
-              "to": 27
-            },
-            "op": "goto",
-            "span": null
-          }
-        },
-        {
-          "id": 26,
-          "ops": [
-            {
-              "dst": null,
-              "op": "destroy_value",
-              "span": null,
-              "value": 17
-            }
-          ],
-          "params": [],
-          "term": {
-            "edge": {
-              "args": [],
-              "to": 21
-            },
-            "op": "goto",
-            "span": null
-          }
-        },
-        {
-          "id": 27,
-          "ops": [],
-          "params": [],
-          "term": {
-            "edge": {
-              "args": [],
-              "to": 28
-            },
-            "op": "goto",
-            "span": null
-          }
-        },
-        {
-          "id": 28,
-          "ops": [],
-          "params": [],
-          "term": {
-            "edge": {
-              "args": [],
-              "to": 26
-            },
-            "op": "goto",
-            "span": null
-          }
-        },
-        {
-          "id": 29,
-          "ops": [],
-          "params": [],
-          "term": {
-            "edge": {
-              "args": [],
-              "to": 31
-            },
-            "op": "goto",
-            "span": null
-          }
-        },
-        {
-          "id": 30,
-          "ops": [
-            {
-              "dst": null,
-              "op": "destroy_value",
-              "span": null,
-              "value": 19
+              "value": 12
             }
           ],
           "params": [],
@@ -2234,7 +2121,216 @@
           }
         },
         {
+          "id": 23,
+          "ops": [],
+          "params": [],
+          "term": {
+            "edge": {
+              "args": [],
+              "to": 24
+            },
+            "op": "goto",
+            "span": null
+          }
+        },
+        {
+          "id": 24,
+          "ops": [],
+          "params": [],
+          "term": {
+            "edge": {
+              "args": [],
+              "to": 22
+            },
+            "op": "goto",
+            "span": null
+          }
+        },
+        {
+          "id": 25,
+          "ops": [],
+          "params": [
+            {
+              "managed_type": 3,
+              "own": "owned",
+              "value": 18
+            }
+          ],
+          "term": {
+            "args": [
+              {
+                "decision": "move",
+                "value": 16
+              },
+              {
+                "decision": "borrow",
+                "value": 18
+              }
+            ],
+            "callbacks": [],
+            "family": 2,
+            "keeps_inputs_on_failure": true,
+            "normal": {
+              "args": [
+                19
+              ],
+              "to": 30
+            },
+            "op": "runtime.call",
+            "releases_contents": false,
+            "result": {
+              "managed_type": 3,
+              "own": "owned",
+              "value": 19
+            },
+            "result_member_shapes": [],
+            "result_shape": null,
+            "span": null,
+            "structural": null,
+            "unwind": {
+              "args": [],
+              "to": 31
+            }
+          }
+        },
+        {
+          "id": 26,
+          "ops": [],
+          "params": [],
+          "term": {
+            "edge": {
+              "args": [],
+              "to": 28
+            },
+            "op": "goto",
+            "span": null
+          }
+        },
+        {
+          "id": 27,
+          "ops": [
+            {
+              "dst": null,
+              "op": "destroy_value",
+              "span": null,
+              "value": 16
+            }
+          ],
+          "params": [],
+          "term": {
+            "edge": {
+              "args": [],
+              "to": 4
+            },
+            "op": "goto",
+            "span": null
+          }
+        },
+        {
+          "id": 28,
+          "ops": [],
+          "params": [],
+          "term": {
+            "edge": {
+              "args": [],
+              "to": 29
+            },
+            "op": "goto",
+            "span": null
+          }
+        },
+        {
+          "id": 29,
+          "ops": [],
+          "params": [],
+          "term": {
+            "edge": {
+              "args": [],
+              "to": 27
+            },
+            "op": "goto",
+            "span": null
+          }
+        },
+        {
+          "id": 30,
+          "ops": [
+            {
+              "dst": null,
+              "op": "destroy_value",
+              "span": null,
+              "value": 18
+            }
+          ],
+          "params": [
+            {
+              "managed_type": 3,
+              "own": "owned",
+              "value": 20
+            }
+          ],
+          "term": {
+            "assertion": null,
+            "cleanup": {
+              "args": [],
+              "to": 35
+            },
+            "message": {
+              "decision": "borrow",
+              "value": 20
+            },
+            "op": "panic",
+            "span": null
+          }
+        },
+        {
           "id": 31,
+          "ops": [],
+          "params": [],
+          "term": {
+            "edge": {
+              "args": [],
+              "to": 33
+            },
+            "op": "goto",
+            "span": null
+          }
+        },
+        {
+          "id": 32,
+          "ops": [
+            {
+              "dst": null,
+              "op": "destroy_value",
+              "span": null,
+              "value": 18
+            }
+          ],
+          "params": [],
+          "term": {
+            "edge": {
+              "args": [],
+              "to": 27
+            },
+            "op": "goto",
+            "span": null
+          }
+        },
+        {
+          "id": 33,
+          "ops": [],
+          "params": [],
+          "term": {
+            "edge": {
+              "args": [],
+              "to": 34
+            },
+            "op": "goto",
+            "span": null
+          }
+        },
+        {
+          "id": 34,
           "ops": [],
           "params": [],
           "term": {
@@ -2247,39 +2343,85 @@
           }
         },
         {
-          "id": 32,
+          "id": 35,
           "ops": [],
           "params": [],
           "term": {
             "edge": {
               "args": [],
-              "to": 30
+              "to": 37
             },
             "op": "goto",
             "span": null
           }
         },
         {
-          "id": 33,
+          "id": 36,
+          "ops": [
+            {
+              "dst": null,
+              "op": "destroy_value",
+              "span": null,
+              "value": 20
+            }
+          ],
+          "params": [],
+          "term": {
+            "edge": {
+              "args": [],
+              "to": 4
+            },
+            "op": "goto",
+            "span": null
+          }
+        },
+        {
+          "id": 37,
+          "ops": [],
+          "params": [],
+          "term": {
+            "edge": {
+              "args": [],
+              "to": 38
+            },
+            "op": "goto",
+            "span": null
+          }
+        },
+        {
+          "id": 38,
+          "ops": [],
+          "params": [],
+          "term": {
+            "edge": {
+              "args": [],
+              "to": 36
+            },
+            "op": "goto",
+            "span": null
+          }
+        },
+        {
+          "id": 39,
           "ops": [],
           "params": [
             {
               "managed_type": 10,
               "own": "owned",
-              "value": 20
+              "value": 21
             }
           ],
           "term": {
             "edge": {
               "args": [],
-              "to": 34
+              "to": 40
             },
             "op": "goto",
             "span": null
           }
         },
         {
-          "id": 34,
+          "id": 40,
           "ops": [
             {
               "dst": null,
@@ -2294,7 +2436,7 @@
             "span": null,
             "value": {
               "decision": "move",
-              "value": 20
+              "value": 21
             }
           }
         }
@@ -2428,7 +2570,7 @@
                 }
               ],
               "dst": 3,
-              "op": "load.copy",
+              "op": "load.take",
               "own": "none",
               "place": 0,
               "span": null
@@ -2844,6 +2986,29 @@
                 "end": 0,
                 "start": 0
               }
+            },
+            {
+              "aggregate": 21,
+              "definitions": [
+                {
+                  "managed_type": 12,
+                  "own": "owned",
+                  "value": 22
+                },
+                {
+                  "managed_type": 6,
+                  "own": "none",
+                  "value": 23
+                }
+              ],
+              "dst": null,
+              "op": "destructure",
+              "results": [
+                22,
+                23
+              ],
+              "shape": null,
+              "span": null
             }
           ],
           "params": [],
@@ -2867,10 +3032,10 @@
                 {
                   "managed_type": 6,
                   "own": "none",
-                  "value": 24
+                  "value": 27
                 }
               ],
-              "dst": 24,
+              "dst": 27,
               "op": "load.copy",
               "own": "none",
               "place": 0,
@@ -2890,17 +3055,17 @@
               "op": "store.init",
               "place": 7,
               "span": null,
-              "value": 24
+              "value": 27
             },
             {
               "definitions": [
                 {
                   "managed_type": 0,
                   "own": "none",
-                  "value": 25
+                  "value": 28
                 }
               ],
-              "dst": 25,
+              "dst": 28,
               "op": "const.int",
               "own": "none",
               "span": {
@@ -2921,7 +3086,7 @@
               "op": "store.init",
               "place": 8,
               "span": null,
-              "value": 25
+              "value": 28
             }
           ],
           "params": [],
@@ -2973,9 +3138,41 @@
               "span": null
             },
             {
+              "definitions": [
+                {
+                  "managed_type": 6,
+                  "own": "none",
+                  "value": 25
+                }
+              ],
+              "dst": 25,
+              "op": "load.take",
+              "own": "none",
+              "place": 0,
+              "span": null
+            },
+            {
               "dst": null,
               "op": "end_lifetime",
               "place": 0,
+              "span": null
+            },
+            {
+              "definitions": [
+                {
+                  "managed_type": 5,
+                  "own": "owned",
+                  "value": 26
+                }
+              ],
+              "dst": 26,
+              "fields": [
+                22,
+                25
+              ],
+              "op": "aggregate.make",
+              "own": "owned",
+              "shape": null,
               "span": null
             }
           ],
@@ -2988,7 +3185,7 @@
             },
             "value": {
               "decision": "move",
-              "value": 21
+              "value": 26
             }
           }
         },
@@ -3003,7 +3200,7 @@
             },
             "normal": {
               "args": [
-                26
+                29
               ],
               "to": 12
             },
@@ -3013,10 +3210,10 @@
                 {
                   "managed_type": 3,
                   "own": "owned",
-                  "value": 26
+                  "value": 29
                 }
               ],
-              "dst": 26,
+              "dst": 29,
               "op": "const.str",
               "own": "owned",
               "span": {
@@ -3042,97 +3239,7 @@
                 "end": 0,
                 "start": 0
               },
-              "value": 27
-            },
-            {
-              "definitions": [
-                {
-                  "managed_type": 2,
-                  "own": "none",
-                  "value": 29
-                }
-              ],
-              "dst": 29,
-              "op": "const.bool",
-              "own": "none",
-              "span": {
-                "end": 0,
-                "start": 0
-              },
-              "value": false
-            },
-            {
-              "dst": null,
-              "op": "alloc_place",
-              "place": 9,
-              "span": null
-            },
-            {
-              "dst": null,
-              "op": "store.init",
-              "place": 9,
-              "span": null,
-              "value": 29
-            },
-            {
-              "definitions": [
-                {
-                  "managed_type": 2,
-                  "own": "none",
-                  "value": 30
-                }
-              ],
-              "dst": 30,
-              "op": "const.bool",
-              "own": "none",
-              "span": {
-                "end": 0,
-                "start": 0
-              },
-              "value": false
-            },
-            {
-              "dst": null,
-              "op": "alloc_place",
-              "place": 10,
-              "span": null
-            },
-            {
-              "dst": null,
-              "op": "store.init",
-              "place": 10,
-              "span": null,
               "value": 30
-            },
-            {
-              "definitions": [
-                {
-                  "managed_type": 2,
-                  "own": "none",
-                  "value": 31
-                }
-              ],
-              "dst": 31,
-              "op": "const.bool",
-              "own": "none",
-              "span": {
-                "end": 0,
-                "start": 0
-              },
-              "value": false
-            },
-            {
-              "dst": null,
-              "op": "alloc_place",
-              "place": 11,
-              "span": null
-            },
-            {
-              "dst": null,
-              "op": "store.init",
-              "place": 11,
-              "span": null,
-              "value": 31
             },
             {
               "definitions": [
@@ -3154,13 +3261,13 @@
             {
               "dst": null,
               "op": "alloc_place",
-              "place": 12,
+              "place": 9,
               "span": null
             },
             {
               "dst": null,
               "op": "store.init",
-              "place": 12,
+              "place": 9,
               "span": null,
               "value": 32
             },
@@ -3184,13 +3291,13 @@
             {
               "dst": null,
               "op": "alloc_place",
-              "place": 13,
+              "place": 10,
               "span": null
             },
             {
               "dst": null,
               "op": "store.init",
-              "place": 13,
+              "place": 10,
               "span": null,
               "value": 33
             },
@@ -3214,13 +3321,13 @@
             {
               "dst": null,
               "op": "alloc_place",
-              "place": 14,
+              "place": 11,
               "span": null
             },
             {
               "dst": null,
               "op": "store.init",
-              "place": 14,
+              "place": 11,
               "span": null,
               "value": 34
             },
@@ -3233,6 +3340,96 @@
                 }
               ],
               "dst": 35,
+              "op": "const.bool",
+              "own": "none",
+              "span": {
+                "end": 0,
+                "start": 0
+              },
+              "value": false
+            },
+            {
+              "dst": null,
+              "op": "alloc_place",
+              "place": 12,
+              "span": null
+            },
+            {
+              "dst": null,
+              "op": "store.init",
+              "place": 12,
+              "span": null,
+              "value": 35
+            },
+            {
+              "definitions": [
+                {
+                  "managed_type": 2,
+                  "own": "none",
+                  "value": 36
+                }
+              ],
+              "dst": 36,
+              "op": "const.bool",
+              "own": "none",
+              "span": {
+                "end": 0,
+                "start": 0
+              },
+              "value": false
+            },
+            {
+              "dst": null,
+              "op": "alloc_place",
+              "place": 13,
+              "span": null
+            },
+            {
+              "dst": null,
+              "op": "store.init",
+              "place": 13,
+              "span": null,
+              "value": 36
+            },
+            {
+              "definitions": [
+                {
+                  "managed_type": 2,
+                  "own": "none",
+                  "value": 37
+                }
+              ],
+              "dst": 37,
+              "op": "const.bool",
+              "own": "none",
+              "span": {
+                "end": 0,
+                "start": 0
+              },
+              "value": false
+            },
+            {
+              "dst": null,
+              "op": "alloc_place",
+              "place": 14,
+              "span": null
+            },
+            {
+              "dst": null,
+              "op": "store.init",
+              "place": 14,
+              "span": null,
+              "value": 37
+            },
+            {
+              "definitions": [
+                {
+                  "managed_type": 2,
+                  "own": "none",
+                  "value": 38
+                }
+              ],
+              "dst": 38,
               "op": "load.copy",
               "own": "none",
               "place": 10,
@@ -3246,10 +3443,10 @@
                 {
                   "managed_type": 2,
                   "own": "none",
-                  "value": 36
+                  "value": 39
                 }
               ],
-              "dst": 36,
+              "dst": 39,
               "op": "unary",
               "own": "none",
               "span": {
@@ -3258,18 +3455,18 @@
               },
               "ty": "bool",
               "unary_op": "Not",
-              "value": 35
+              "value": 38
             }
           ],
           "params": [
             {
               "managed_type": 3,
               "own": "owned",
-              "value": 27
+              "value": 30
             }
           ],
           "term": {
-            "condition": 36,
+            "condition": 39,
             "else": {
               "args": [],
               "to": 17
@@ -3322,20 +3519,6 @@
           "id": 15,
           "ops": [
             {
-              "definitions": [
-                {
-                  "managed_type": 6,
-                  "own": "none",
-                  "value": 28
-                }
-              ],
-              "dst": 28,
-              "op": "load.copy",
-              "own": "none",
-              "place": 0,
-              "span": null
-            },
-            {
               "dst": null,
               "op": "end_lifetime",
               "place": 8,
@@ -3372,6 +3555,20 @@
               "span": null
             },
             {
+              "definitions": [
+                {
+                  "managed_type": 6,
+                  "own": "none",
+                  "value": 31
+                }
+              ],
+              "dst": 31,
+              "op": "load.take",
+              "own": "none",
+              "place": 0,
+              "span": null
+            },
+            {
               "dst": null,
               "op": "end_lifetime",
               "place": 0,
@@ -3382,7 +3579,7 @@
           "term": {
             "handback": {
               "decision": "copy",
-              "value": 28
+              "value": 31
             },
             "op": "resume_unwind",
             "span": {
@@ -3399,10 +3596,10 @@
                 {
                   "managed_type": 6,
                   "own": "none",
-                  "value": 37
+                  "value": 40
                 }
               ],
-              "dst": 37,
+              "dst": 40,
               "op": "load.copy",
               "own": "none",
               "place": 7,
@@ -3441,7 +3638,7 @@
               }
             ],
             "op": "switch.variant",
-            "scrutinee": 37,
+            "scrutinee": 40,
             "shape": 0,
             "span": {
               "end": 0,
@@ -3473,10 +3670,10 @@
                 {
                   "managed_type": 2,
                   "own": "none",
-                  "value": 38
+                  "value": 41
                 }
               ],
-              "dst": 38,
+              "dst": 41,
               "op": "const.bool",
               "own": "none",
               "span": {
@@ -3493,17 +3690,17 @@
                 "end": 0,
                 "start": 0
               },
-              "value": 38
+              "value": 41
             },
             {
               "definitions": [
                 {
                   "managed_type": 2,
                   "own": "none",
-                  "value": 39
+                  "value": 42
                 }
               ],
-              "dst": 39,
+              "dst": 42,
               "op": "const.bool",
               "own": "none",
               "span": {
@@ -3517,7 +3714,7 @@
           "term": {
             "edge": {
               "args": [
-                39
+                42
               ],
               "to": 21
             },
@@ -3536,10 +3733,10 @@
                 {
                   "managed_type": 2,
                   "own": "none",
-                  "value": 40
+                  "value": 43
                 }
               ],
-              "dst": 40,
+              "dst": 43,
               "op": "const.bool",
               "own": "none",
               "span": {
@@ -3553,7 +3750,7 @@
           "term": {
             "edge": {
               "args": [
-                40
+                43
               ],
               "to": 21
             },
@@ -3572,10 +3769,10 @@
                 {
                   "managed_type": 2,
                   "own": "none",
-                  "value": 41
+                  "value": 44
                 }
               ],
-              "dst": 41,
+              "dst": 44,
               "op": "const.bool",
               "own": "none",
               "span": {
@@ -3589,7 +3786,7 @@
           "term": {
             "edge": {
               "args": [
-                41
+                44
               ],
               "to": 21
             },
@@ -3611,14 +3808,14 @@
                 "end": 0,
                 "start": 0
               },
-              "value": 42
+              "value": 45
             }
           ],
           "params": [
             {
               "managed_type": 2,
               "own": "none",
-              "value": 42
+              "value": 45
             }
           ],
           "term": {
@@ -3641,10 +3838,10 @@
                 {
                   "managed_type": 2,
                   "own": "none",
-                  "value": 43
+                  "value": 46
                 }
               ],
-              "dst": 43,
+              "dst": 46,
               "op": "load.copy",
               "own": "none",
               "place": 12,
@@ -3658,10 +3855,10 @@
                 {
                   "managed_type": 2,
                   "own": "none",
-                  "value": 44
+                  "value": 47
                 }
               ],
-              "dst": 44,
+              "dst": 47,
               "op": "unary",
               "own": "none",
               "span": {
@@ -3670,12 +3867,12 @@
               },
               "ty": "bool",
               "unary_op": "Not",
-              "value": 43
+              "value": 46
             }
           ],
           "params": [],
           "term": {
-            "condition": 44,
+            "condition": 47,
             "else": {
               "args": [],
               "to": 24
@@ -3699,10 +3896,10 @@
                 {
                   "managed_type": 2,
                   "own": "none",
-                  "value": 45
+                  "value": 48
                 }
               ],
-              "dst": 45,
+              "dst": 48,
               "op": "load.copy",
               "own": "none",
               "place": 9,
@@ -3716,10 +3913,10 @@
                 {
                   "managed_type": 2,
                   "own": "none",
-                  "value": 46
+                  "value": 49
                 }
               ],
-              "dst": 46,
+              "dst": 49,
               "op": "unary",
               "own": "none",
               "span": {
@@ -3728,14 +3925,14 @@
               },
               "ty": "bool",
               "unary_op": "Not",
-              "value": 45
+              "value": 48
             }
           ],
           "params": [],
           "term": {
             "edge": {
               "args": [
-                46
+                49
               ],
               "to": 25
             },
@@ -3754,10 +3951,10 @@
                 {
                   "managed_type": 2,
                   "own": "none",
-                  "value": 47
+                  "value": 50
                 }
               ],
-              "dst": 47,
+              "dst": 50,
               "op": "const.bool",
               "own": "none",
               "span": {
@@ -3771,7 +3968,7 @@
           "term": {
             "edge": {
               "args": [
-                47
+                50
               ],
               "to": 25
             },
@@ -3789,11 +3986,11 @@
             {
               "managed_type": 2,
               "own": "none",
-              "value": 48
+              "value": 51
             }
           ],
           "term": {
-            "condition": 48,
+            "condition": 51,
             "else": {
               "args": [],
               "to": 27
@@ -3817,10 +4014,10 @@
                 {
                   "managed_type": 6,
                   "own": "none",
-                  "value": 49
+                  "value": 52
                 }
               ],
-              "dst": 49,
+              "dst": 52,
               "op": "load.copy",
               "own": "none",
               "place": 7,
@@ -3859,7 +4056,7 @@
               }
             ],
             "op": "switch.variant",
-            "scrutinee": 49,
+            "scrutinee": 52,
             "shape": 0,
             "span": {
               "end": 0,
@@ -3885,105 +4082,6 @@
         },
         {
           "id": 28,
-          "ops": [
-            {
-              "definitions": [
-                {
-                  "managed_type": 2,
-                  "own": "none",
-                  "value": 50
-                }
-              ],
-              "dst": 50,
-              "op": "const.bool",
-              "own": "none",
-              "span": {
-                "end": 0,
-                "start": 0
-              },
-              "value": false
-            }
-          ],
-          "params": [],
-          "term": {
-            "edge": {
-              "args": [
-                50
-              ],
-              "to": 31
-            },
-            "op": "goto",
-            "span": {
-              "end": 0,
-              "start": 0
-            }
-          }
-        },
-        {
-          "id": 29,
-          "ops": [
-            {
-              "definitions": [
-                {
-                  "managed_type": 2,
-                  "own": "none",
-                  "value": 51
-                }
-              ],
-              "dst": 51,
-              "op": "const.bool",
-              "own": "none",
-              "span": {
-                "end": 0,
-                "start": 0
-              },
-              "value": true
-            },
-            {
-              "dst": null,
-              "op": "store.assign",
-              "place": 12,
-              "span": {
-                "end": 0,
-                "start": 0
-              },
-              "value": 51
-            },
-            {
-              "definitions": [
-                {
-                  "managed_type": 2,
-                  "own": "none",
-                  "value": 52
-                }
-              ],
-              "dst": 52,
-              "op": "const.bool",
-              "own": "none",
-              "span": {
-                "end": 0,
-                "start": 0
-              },
-              "value": true
-            }
-          ],
-          "params": [],
-          "term": {
-            "edge": {
-              "args": [
-                52
-              ],
-              "to": 31
-            },
-            "op": "goto",
-            "span": {
-              "end": 0,
-              "start": 0
-            }
-          }
-        },
-        {
-          "id": 30,
           "ops": [
             {
               "definitions": [
@@ -4019,6 +4117,105 @@
           }
         },
         {
+          "id": 29,
+          "ops": [
+            {
+              "definitions": [
+                {
+                  "managed_type": 2,
+                  "own": "none",
+                  "value": 54
+                }
+              ],
+              "dst": 54,
+              "op": "const.bool",
+              "own": "none",
+              "span": {
+                "end": 0,
+                "start": 0
+              },
+              "value": true
+            },
+            {
+              "dst": null,
+              "op": "store.assign",
+              "place": 12,
+              "span": {
+                "end": 0,
+                "start": 0
+              },
+              "value": 54
+            },
+            {
+              "definitions": [
+                {
+                  "managed_type": 2,
+                  "own": "none",
+                  "value": 55
+                }
+              ],
+              "dst": 55,
+              "op": "const.bool",
+              "own": "none",
+              "span": {
+                "end": 0,
+                "start": 0
+              },
+              "value": true
+            }
+          ],
+          "params": [],
+          "term": {
+            "edge": {
+              "args": [
+                55
+              ],
+              "to": 31
+            },
+            "op": "goto",
+            "span": {
+              "end": 0,
+              "start": 0
+            }
+          }
+        },
+        {
+          "id": 30,
+          "ops": [
+            {
+              "definitions": [
+                {
+                  "managed_type": 2,
+                  "own": "none",
+                  "value": 56
+                }
+              ],
+              "dst": 56,
+              "op": "const.bool",
+              "own": "none",
+              "span": {
+                "end": 0,
+                "start": 0
+              },
+              "value": false
+            }
+          ],
+          "params": [],
+          "term": {
+            "edge": {
+              "args": [
+                56
+              ],
+              "to": 31
+            },
+            "op": "goto",
+            "span": {
+              "end": 0,
+              "start": 0
+            }
+          }
+        },
+        {
           "id": 31,
           "ops": [
             {
@@ -4029,14 +4226,14 @@
                 "end": 0,
                 "start": 0
               },
-              "value": 54
+              "value": 57
             }
           ],
           "params": [
             {
               "managed_type": 2,
               "own": "none",
-              "value": 54
+              "value": 57
             }
           ],
           "term": {
@@ -4059,10 +4256,10 @@
                 {
                   "managed_type": 2,
                   "own": "none",
-                  "value": 55
+                  "value": 58
                 }
               ],
-              "dst": 55,
+              "dst": 58,
               "op": "load.copy",
               "own": "none",
               "place": 14,
@@ -4076,10 +4273,10 @@
                 {
                   "managed_type": 2,
                   "own": "none",
-                  "value": 56
+                  "value": 59
                 }
               ],
-              "dst": 56,
+              "dst": 59,
               "op": "unary",
               "own": "none",
               "span": {
@@ -4088,12 +4285,12 @@
               },
               "ty": "bool",
               "unary_op": "Not",
-              "value": 55
+              "value": 58
             }
           ],
           "params": [],
           "term": {
-            "condition": 56,
+            "condition": 59,
             "else": {
               "args": [],
               "to": 34
@@ -4117,10 +4314,10 @@
                 {
                   "managed_type": 2,
                   "own": "none",
-                  "value": 57
+                  "value": 60
                 }
               ],
-              "dst": 57,
+              "dst": 60,
               "op": "load.copy",
               "own": "none",
               "place": 9,
@@ -4134,10 +4331,10 @@
                 {
                   "managed_type": 2,
                   "own": "none",
-                  "value": 58
+                  "value": 61
                 }
               ],
-              "dst": 58,
+              "dst": 61,
               "op": "unary",
               "own": "none",
               "span": {
@@ -4146,14 +4343,14 @@
               },
               "ty": "bool",
               "unary_op": "Not",
-              "value": 57
+              "value": 60
             }
           ],
           "params": [],
           "term": {
             "edge": {
               "args": [
-                58
+                61
               ],
               "to": 35
             },
@@ -4172,10 +4369,10 @@
                 {
                   "managed_type": 2,
                   "own": "none",
-                  "value": 59
+                  "value": 62
                 }
               ],
-              "dst": 59,
+              "dst": 62,
               "op": "const.bool",
               "own": "none",
               "span": {
@@ -4189,7 +4386,7 @@
           "term": {
             "edge": {
               "args": [
-                59
+                62
               ],
               "to": 35
             },
@@ -4207,11 +4404,11 @@
             {
               "managed_type": 2,
               "own": "none",
-              "value": 60
+              "value": 63
             }
           ],
           "term": {
-            "condition": 60,
+            "condition": 63,
             "else": {
               "args": [],
               "to": 37
@@ -4235,10 +4432,10 @@
                 {
                   "managed_type": 2,
                   "own": "none",
-                  "value": 61
+                  "value": 64
                 }
               ],
-              "dst": 61,
+              "dst": 64,
               "op": "load.copy",
               "own": "none",
               "place": 11,
@@ -4252,10 +4449,10 @@
                 {
                   "managed_type": 2,
                   "own": "none",
-                  "value": 62
+                  "value": 65
                 }
               ],
-              "dst": 62,
+              "dst": 65,
               "op": "unary",
               "own": "none",
               "span": {
@@ -4264,14 +4461,14 @@
               },
               "ty": "bool",
               "unary_op": "Not",
-              "value": 61
+              "value": 64
             }
           ],
           "params": [],
           "term": {
             "edge": {
               "args": [
-                62
+                65
               ],
               "to": 38
             },
@@ -4290,10 +4487,10 @@
                 {
                   "managed_type": 2,
                   "own": "none",
-                  "value": 63
+                  "value": 66
                 }
               ],
-              "dst": 63,
+              "dst": 66,
               "op": "const.bool",
               "own": "none",
               "span": {
@@ -4307,7 +4504,7 @@
           "term": {
             "edge": {
               "args": [
-                63
+                66
               ],
               "to": 38
             },
@@ -4325,11 +4522,11 @@
             {
               "managed_type": 2,
               "own": "none",
-              "value": 64
+              "value": 67
             }
           ],
           "term": {
-            "condition": 64,
+            "condition": 67,
             "else": {
               "args": [],
               "to": 40
@@ -4353,10 +4550,10 @@
                 {
                   "managed_type": 6,
                   "own": "none",
-                  "value": 65
+                  "value": 68
                 }
               ],
-              "dst": 65,
+              "dst": 68,
               "op": "load.copy",
               "own": "none",
               "place": 7,
@@ -4395,7 +4592,7 @@
               }
             ],
             "op": "switch.variant",
-            "scrutinee": 65,
+            "scrutinee": 68,
             "shape": 0,
             "span": {
               "end": 0,
@@ -4427,10 +4624,10 @@
                 {
                   "managed_type": 2,
                   "own": "none",
-                  "value": 66
+                  "value": 69
                 }
               ],
-              "dst": 66,
+              "dst": 69,
               "op": "const.bool",
               "own": "none",
               "span": {
@@ -4444,7 +4641,7 @@
           "term": {
             "edge": {
               "args": [
-                66
+                69
               ],
               "to": 44
             },
@@ -4463,10 +4660,10 @@
                 {
                   "managed_type": 2,
                   "own": "none",
-                  "value": 67
+                  "value": 70
                 }
               ],
-              "dst": 67,
+              "dst": 70,
               "op": "const.bool",
               "own": "none",
               "span": {
@@ -4480,7 +4677,7 @@
           "term": {
             "edge": {
               "args": [
-                67
+                70
               ],
               "to": 44
             },
@@ -4499,10 +4696,10 @@
                 {
                   "managed_type": 2,
                   "own": "none",
-                  "value": 68
+                  "value": 71
                 }
               ],
-              "dst": 68,
+              "dst": 71,
               "op": "const.bool",
               "own": "none",
               "span": {
@@ -4519,17 +4716,17 @@
                 "end": 0,
                 "start": 0
               },
-              "value": 68
+              "value": 71
             },
             {
               "definitions": [
                 {
                   "managed_type": 2,
                   "own": "none",
-                  "value": 69
+                  "value": 72
                 }
               ],
-              "dst": 69,
+              "dst": 72,
               "op": "const.bool",
               "own": "none",
               "span": {
@@ -4543,7 +4740,7 @@
           "term": {
             "edge": {
               "args": [
-                69
+                72
               ],
               "to": 44
             },
@@ -4565,14 +4762,14 @@
                 "end": 0,
                 "start": 0
               },
-              "value": 70
+              "value": 73
             }
           ],
           "params": [
             {
               "managed_type": 2,
               "own": "none",
-              "value": 70
+              "value": 73
             }
           ],
           "term": {
@@ -4595,10 +4792,10 @@
                 {
                   "managed_type": 2,
                   "own": "none",
-                  "value": 71
+                  "value": 74
                 }
               ],
-              "dst": 71,
+              "dst": 74,
               "op": "load.copy",
               "own": "none",
               "place": 9,
@@ -4610,7 +4807,7 @@
           ],
           "params": [],
           "term": {
-            "condition": 71,
+            "condition": 74,
             "else": {
               "args": [],
               "to": 46
@@ -4634,10 +4831,10 @@
                 {
                   "managed_type": 2,
                   "own": "none",
-                  "value": 72
+                  "value": 75
                 }
               ],
-              "dst": 72,
+              "dst": 75,
               "op": "load.copy",
               "own": "none",
               "place": 11,
@@ -4651,7 +4848,7 @@
           "term": {
             "edge": {
               "args": [
-                72
+                75
               ],
               "to": 48
             },
@@ -4664,105 +4861,6 @@
         },
         {
           "id": 47,
-          "ops": [
-            {
-              "definitions": [
-                {
-                  "managed_type": 2,
-                  "own": "none",
-                  "value": 73
-                }
-              ],
-              "dst": 73,
-              "op": "const.bool",
-              "own": "none",
-              "span": {
-                "end": 0,
-                "start": 0
-              },
-              "value": true
-            }
-          ],
-          "params": [],
-          "term": {
-            "edge": {
-              "args": [
-                73
-              ],
-              "to": 48
-            },
-            "op": "goto",
-            "span": {
-              "end": 0,
-              "start": 0
-            }
-          }
-        },
-        {
-          "id": 48,
-          "ops": [],
-          "params": [
-            {
-              "managed_type": 2,
-              "own": "none",
-              "value": 74
-            }
-          ],
-          "term": {
-            "condition": 74,
-            "else": {
-              "args": [],
-              "to": 49
-            },
-            "op": "branch",
-            "span": {
-              "end": 0,
-              "start": 0
-            },
-            "then": {
-              "args": [],
-              "to": 50
-            }
-          }
-        },
-        {
-          "id": 49,
-          "ops": [
-            {
-              "definitions": [
-                {
-                  "managed_type": 2,
-                  "own": "none",
-                  "value": 75
-                }
-              ],
-              "dst": 75,
-              "op": "load.copy",
-              "own": "none",
-              "place": 13,
-              "span": {
-                "end": 0,
-                "start": 0
-              }
-            }
-          ],
-          "params": [],
-          "term": {
-            "edge": {
-              "args": [
-                75
-              ],
-              "to": 51
-            },
-            "op": "goto",
-            "span": {
-              "end": 0,
-              "start": 0
-            }
-          }
-        },
-        {
-          "id": 50,
           "ops": [
             {
               "definitions": [
@@ -4788,6 +4886,105 @@
               "args": [
                 76
               ],
+              "to": 48
+            },
+            "op": "goto",
+            "span": {
+              "end": 0,
+              "start": 0
+            }
+          }
+        },
+        {
+          "id": 48,
+          "ops": [],
+          "params": [
+            {
+              "managed_type": 2,
+              "own": "none",
+              "value": 77
+            }
+          ],
+          "term": {
+            "condition": 77,
+            "else": {
+              "args": [],
+              "to": 49
+            },
+            "op": "branch",
+            "span": {
+              "end": 0,
+              "start": 0
+            },
+            "then": {
+              "args": [],
+              "to": 50
+            }
+          }
+        },
+        {
+          "id": 49,
+          "ops": [
+            {
+              "definitions": [
+                {
+                  "managed_type": 2,
+                  "own": "none",
+                  "value": 78
+                }
+              ],
+              "dst": 78,
+              "op": "load.copy",
+              "own": "none",
+              "place": 13,
+              "span": {
+                "end": 0,
+                "start": 0
+              }
+            }
+          ],
+          "params": [],
+          "term": {
+            "edge": {
+              "args": [
+                78
+              ],
+              "to": 51
+            },
+            "op": "goto",
+            "span": {
+              "end": 0,
+              "start": 0
+            }
+          }
+        },
+        {
+          "id": 50,
+          "ops": [
+            {
+              "definitions": [
+                {
+                  "managed_type": 2,
+                  "own": "none",
+                  "value": 79
+                }
+              ],
+              "dst": 79,
+              "op": "const.bool",
+              "own": "none",
+              "span": {
+                "end": 0,
+                "start": 0
+              },
+              "value": true
+            }
+          ],
+          "params": [],
+          "term": {
+            "edge": {
+              "args": [
+                79
+              ],
               "to": 51
             },
             "op": "goto",
@@ -4804,11 +5001,11 @@
             {
               "managed_type": 2,
               "own": "none",
-              "value": 77
+              "value": 80
             }
           ],
           "term": {
-            "condition": 77,
+            "condition": 80,
             "else": {
               "args": [],
               "to": 53
@@ -4832,10 +5029,10 @@
                 {
                   "managed_type": 0,
                   "own": "none",
-                  "value": 78
+                  "value": 81
                 }
               ],
-              "dst": 78,
+              "dst": 81,
               "op": "load.copy",
               "own": "none",
               "place": 8,
@@ -4850,11 +5047,11 @@
                 {
                   "managed_type": 2,
                   "own": "none",
-                  "value": 79
+                  "value": 82
                 }
               ],
-              "dst": 79,
-              "lhs": 78,
+              "dst": 82,
+              "lhs": 81,
               "op": "binary",
               "own": "none",
               "rhs": 2,
@@ -4867,7 +5064,7 @@
           ],
           "params": [],
           "term": {
-            "condition": 79,
+            "condition": 82,
             "else": {
               "args": [],
               "to": 55
@@ -4907,10 +5104,10 @@
                 {
                   "managed_type": 11,
                   "own": "none",
-                  "value": 80
+                  "value": 83
                 }
               ],
-              "dst": 80,
+              "dst": 83,
               "fields": [],
               "op": "variant.make",
               "own": "none",
@@ -4926,12 +5123,12 @@
                 {
                   "managed_type": 12,
                   "own": "owned",
-                  "value": 81
+                  "value": 84
                 }
               ],
-              "dst": 81,
+              "dst": 84,
               "fields": [
-                80
+                83
               ],
               "op": "variant.make",
               "own": "owned",
@@ -4947,10 +5144,10 @@
                 {
                   "managed_type": 6,
                   "own": "none",
-                  "value": 82
+                  "value": 85
                 }
               ],
-              "dst": 82,
+              "dst": 85,
               "op": "load.copy",
               "own": "none",
               "place": 0,
@@ -4964,13 +5161,13 @@
                 {
                   "managed_type": 5,
                   "own": "owned",
-                  "value": 83
+                  "value": 86
                 }
               ],
-              "dst": 83,
+              "dst": 86,
               "fields": [
-                81,
-                82
+                84,
+                85
               ],
               "op": "aggregate.make",
               "own": "owned",
@@ -4979,6 +5176,29 @@
                 "end": 0,
                 "start": 0
               }
+            },
+            {
+              "aggregate": 86,
+              "definitions": [
+                {
+                  "managed_type": 12,
+                  "own": "owned",
+                  "value": 87
+                },
+                {
+                  "managed_type": 6,
+                  "own": "none",
+                  "value": 88
+                }
+              ],
+              "dst": null,
+              "op": "destructure",
+              "results": [
+                87,
+                88
+              ],
+              "shape": null,
+              "span": null
             }
           ],
           "params": [],
@@ -5002,10 +5222,10 @@
                 {
                   "managed_type": 0,
                   "own": "none",
-                  "value": 86
+                  "value": 92
                 }
               ],
-              "dst": 86,
+              "dst": 92,
               "op": "load.copy",
               "own": "none",
               "place": 8,
@@ -5019,10 +5239,10 @@
                 {
                   "managed_type": 0,
                   "own": "none",
-                  "value": 87
+                  "value": 93
                 }
               ],
-              "dst": 87,
+              "dst": 93,
               "op": "const.int",
               "own": "none",
               "span": {
@@ -5045,10 +5265,10 @@
                 "trap": "integer_overflow"
               }
             ],
-            "lhs": 86,
+            "lhs": 92,
             "normal": {
               "args": [
-                88
+                94
               ],
               "to": 57
             },
@@ -5056,9 +5276,9 @@
             "result": {
               "managed_type": 0,
               "own": "none",
-              "value": 88
+              "value": 94
             },
-            "rhs": 87,
+            "rhs": 93,
             "span": {
               "end": 0,
               "start": 0
@@ -5142,9 +5362,41 @@
               "span": null
             },
             {
+              "definitions": [
+                {
+                  "managed_type": 6,
+                  "own": "none",
+                  "value": 90
+                }
+              ],
+              "dst": 90,
+              "op": "load.take",
+              "own": "none",
+              "place": 0,
+              "span": null
+            },
+            {
               "dst": null,
               "op": "end_lifetime",
               "place": 0,
+              "span": null
+            },
+            {
+              "definitions": [
+                {
+                  "managed_type": 5,
+                  "own": "owned",
+                  "value": 91
+                }
+              ],
+              "dst": 91,
+              "fields": [
+                87,
+                90
+              ],
+              "op": "aggregate.make",
+              "own": "owned",
+              "shape": null,
               "span": null
             }
           ],
@@ -5157,7 +5409,7 @@
             },
             "value": {
               "decision": "move",
-              "value": 83
+              "value": 91
             }
           }
         },
@@ -5172,14 +5424,14 @@
                 "end": 0,
                 "start": 0
               },
-              "value": 89
+              "value": 95
             }
           ],
           "params": [
             {
               "managed_type": 0,
               "own": "none",
-              "value": 89
+              "value": 95
             }
           ],
           "term": {
@@ -5231,20 +5483,6 @@
           "id": 60,
           "ops": [
             {
-              "definitions": [
-                {
-                  "managed_type": 6,
-                  "own": "none",
-                  "value": 90
-                }
-              ],
-              "dst": 90,
-              "op": "load.copy",
-              "own": "none",
-              "place": 0,
-              "span": null
-            },
-            {
               "dst": null,
               "op": "end_lifetime",
               "place": 14,
@@ -5317,6 +5555,20 @@
               "span": null
             },
             {
+              "definitions": [
+                {
+                  "managed_type": 6,
+                  "own": "none",
+                  "value": 96
+                }
+              ],
+              "dst": 96,
+              "op": "load.take",
+              "own": "none",
+              "place": 0,
+              "span": null
+            },
+            {
               "dst": null,
               "op": "end_lifetime",
               "place": 0,
@@ -5327,7 +5579,7 @@
           "term": {
             "handback": {
               "decision": "copy",
-              "value": 90
+              "value": 96
             },
             "op": "resume_unwind",
             "span": {
@@ -5344,10 +5596,10 @@
                 {
                   "managed_type": 2,
                   "own": "none",
-                  "value": 91
+                  "value": 97
                 }
               ],
-              "dst": 91,
+              "dst": 97,
               "op": "load.copy",
               "own": "none",
               "place": 9,
@@ -5359,7 +5611,7 @@
           ],
           "params": [],
           "term": {
-            "condition": 91,
+            "condition": 97,
             "else": {
               "args": [],
               "to": 63
@@ -5383,10 +5635,10 @@
                 {
                   "managed_type": 6,
                   "own": "none",
-                  "value": 92
+                  "value": 98
                 }
               ],
-              "dst": 92,
+              "dst": 98,
               "op": "load.copy",
               "own": "none",
               "place": 7,
@@ -5425,7 +5677,7 @@
               }
             ],
             "op": "switch.variant",
-            "scrutinee": 92,
+            "scrutinee": 98,
             "shape": 0,
             "span": {
               "end": 0,
@@ -5457,10 +5709,10 @@
                 {
                   "managed_type": 6,
                   "own": "none",
-                  "value": 93
+                  "value": 99
                 }
               ],
-              "dst": 93,
+              "dst": 99,
               "fields": [],
               "op": "variant.make",
               "own": "none",
@@ -5476,7 +5728,7 @@
           "term": {
             "edge": {
               "args": [
-                93
+                99
               ],
               "to": 67
             },
@@ -5495,10 +5747,10 @@
                 {
                   "managed_type": 6,
                   "own": "none",
-                  "value": 94
+                  "value": 100
                 }
               ],
-              "dst": 94,
+              "dst": 100,
               "op": "load.copy",
               "own": "none",
               "place": 7,
@@ -5512,7 +5764,7 @@
           "term": {
             "edge": {
               "args": [
-                94
+                100
               ],
               "to": 67
             },
@@ -5531,10 +5783,10 @@
                 {
                   "managed_type": 6,
                   "own": "none",
-                  "value": 95
+                  "value": 101
                 }
               ],
-              "dst": 95,
+              "dst": 101,
               "op": "load.copy",
               "own": "none",
               "place": 7,
@@ -5548,7 +5800,7 @@
           "term": {
             "edge": {
               "args": [
-                95
+                101
               ],
               "to": 67
             },
@@ -5570,17 +5822,17 @@
                 "end": 0,
                 "start": 0
               },
-              "value": 96
+              "value": 102
             },
             {
               "definitions": [
                 {
                   "managed_type": 0,
                   "own": "none",
-                  "value": 97
+                  "value": 103
                 }
               ],
-              "dst": 97,
+              "dst": 103,
               "op": "const.int",
               "own": "none",
               "span": {
@@ -5595,10 +5847,10 @@
                 {
                   "managed_type": 13,
                   "own": "owned",
-                  "value": 98
+                  "value": 104
                 }
               ],
-              "dst": 98,
+              "dst": 104,
               "op": "load.take",
               "own": "owned",
               "place": 5,
@@ -5612,13 +5864,13 @@
                 {
                   "managed_type": 13,
                   "own": "owned",
-                  "value": 99
+                  "value": 105
                 }
               ],
-              "dst": 99,
+              "dst": 105,
               "op": "move",
               "own": "owned",
-              "source": 98,
+              "source": 104,
               "span": {
                 "end": 0,
                 "start": 0
@@ -5629,18 +5881,18 @@
             {
               "managed_type": 6,
               "own": "none",
-              "value": 96
+              "value": 102
             }
           ],
           "term": {
             "args": [
               {
                 "decision": "move",
-                "value": 99
+                "value": 105
               },
               {
                 "decision": "borrow",
-                "value": 97
+                "value": 103
               }
             ],
             "callbacks": [],
@@ -5648,7 +5900,7 @@
             "keeps_inputs_on_failure": true,
             "normal": {
               "args": [
-                100
+                106
               ],
               "to": 68
             },
@@ -5657,7 +5909,7 @@
             "result": {
               "managed_type": 13,
               "own": "owned",
-              "value": 100
+              "value": 106
             },
             "result_member_shapes": [],
             "result_shape": null,
@@ -5683,17 +5935,17 @@
                 "end": 0,
                 "start": 0
               },
-              "value": 101
+              "value": 107
             },
             {
               "definitions": [
                 {
                   "managed_type": 9,
                   "own": "none",
-                  "value": 103
+                  "value": 109
                 }
               ],
-              "dst": 103,
+              "dst": 109,
               "fields": [],
               "op": "variant.make",
               "own": "none",
@@ -5712,14 +5964,14 @@
                 "end": 0,
                 "start": 0
               },
-              "value": 103
+              "value": 109
             }
           ],
           "params": [
             {
               "managed_type": 13,
               "own": "owned",
-              "value": 101
+              "value": 107
             }
           ],
           "term": {
@@ -5745,7 +5997,7 @@
                 "end": 0,
                 "start": 0
               },
-              "value": 99
+              "value": 105
             }
           ],
           "params": [],
@@ -5764,20 +6016,6 @@
         {
           "id": 70,
           "ops": [
-            {
-              "definitions": [
-                {
-                  "managed_type": 6,
-                  "own": "none",
-                  "value": 102
-                }
-              ],
-              "dst": 102,
-              "op": "load.copy",
-              "own": "none",
-              "place": 0,
-              "span": null
-            },
             {
               "dst": null,
               "op": "end_lifetime",
@@ -5851,6 +6089,20 @@
               "span": null
             },
             {
+              "definitions": [
+                {
+                  "managed_type": 6,
+                  "own": "none",
+                  "value": 108
+                }
+              ],
+              "dst": 108,
+              "op": "load.take",
+              "own": "none",
+              "place": 0,
+              "span": null
+            },
+            {
               "dst": null,
               "op": "end_lifetime",
               "place": 0,
@@ -5861,7 +6113,7 @@
           "term": {
             "handback": {
               "decision": "copy",
-              "value": 102
+              "value": 108
             },
             "op": "resume_unwind",
             "span": {
@@ -5878,10 +6130,10 @@
                 {
                   "managed_type": 2,
                   "own": "none",
-                  "value": 104
+                  "value": 110
                 }
               ],
-              "dst": 104,
+              "dst": 110,
               "op": "load.copy",
               "own": "none",
               "place": 11,
@@ -5893,7 +6145,7 @@
           ],
           "params": [],
           "term": {
-            "condition": 104,
+            "condition": 110,
             "else": {
               "args": [],
               "to": 73
@@ -5917,10 +6169,10 @@
                 {
                   "managed_type": 6,
                   "own": "none",
-                  "value": 105
+                  "value": 111
                 }
               ],
-              "dst": 105,
+              "dst": 111,
               "op": "load.copy",
               "own": "none",
               "place": 7,
@@ -5959,7 +6211,7 @@
               }
             ],
             "op": "switch.variant",
-            "scrutinee": 105,
+            "scrutinee": 111,
             "shape": 0,
             "span": {
               "end": 0,
@@ -5991,10 +6243,10 @@
                 {
                   "managed_type": 6,
                   "own": "none",
-                  "value": 106
+                  "value": 112
                 }
               ],
-              "dst": 106,
+              "dst": 112,
               "op": "load.copy",
               "own": "none",
               "place": 7,
@@ -6008,7 +6260,7 @@
           "term": {
             "edge": {
               "args": [
-                106
+                112
               ],
               "to": 77
             },
@@ -6027,10 +6279,10 @@
                 {
                   "managed_type": 6,
                   "own": "none",
-                  "value": 107
+                  "value": 113
                 }
               ],
-              "dst": 107,
+              "dst": 113,
               "fields": [],
               "op": "variant.make",
               "own": "none",
@@ -6046,7 +6298,7 @@
           "term": {
             "edge": {
               "args": [
-                107
+                113
               ],
               "to": 77
             },
@@ -6065,10 +6317,10 @@
                 {
                   "managed_type": 6,
                   "own": "none",
-                  "value": 108
+                  "value": 114
                 }
               ],
-              "dst": 108,
+              "dst": 114,
               "op": "load.copy",
               "own": "none",
               "place": 7,
@@ -6082,7 +6334,7 @@
           "term": {
             "edge": {
               "args": [
-                108
+                114
               ],
               "to": 77
             },
@@ -6104,17 +6356,17 @@
                 "end": 0,
                 "start": 0
               },
-              "value": 109
+              "value": 115
             },
             {
               "definitions": [
                 {
                   "managed_type": 0,
                   "own": "none",
-                  "value": 110
+                  "value": 116
                 }
               ],
-              "dst": 110,
+              "dst": 116,
               "op": "const.int",
               "own": "none",
               "span": {
@@ -6129,10 +6381,10 @@
                 {
                   "managed_type": 13,
                   "own": "owned",
-                  "value": 111
+                  "value": 117
                 }
               ],
-              "dst": 111,
+              "dst": 117,
               "op": "load.take",
               "own": "owned",
               "place": 5,
@@ -6146,13 +6398,13 @@
                 {
                   "managed_type": 13,
                   "own": "owned",
-                  "value": 112
+                  "value": 118
                 }
               ],
-              "dst": 112,
+              "dst": 118,
               "op": "move",
               "own": "owned",
-              "source": 111,
+              "source": 117,
               "span": {
                 "end": 0,
                 "start": 0
@@ -6163,18 +6415,18 @@
             {
               "managed_type": 6,
               "own": "none",
-              "value": 109
+              "value": 115
             }
           ],
           "term": {
             "args": [
               {
                 "decision": "move",
-                "value": 112
+                "value": 118
               },
               {
                 "decision": "borrow",
-                "value": 110
+                "value": 116
               }
             ],
             "callbacks": [],
@@ -6182,7 +6434,7 @@
             "keeps_inputs_on_failure": true,
             "normal": {
               "args": [
-                113
+                119
               ],
               "to": 78
             },
@@ -6191,7 +6443,7 @@
             "result": {
               "managed_type": 13,
               "own": "owned",
-              "value": 113
+              "value": 119
             },
             "result_member_shapes": [],
             "result_shape": null,
@@ -6217,17 +6469,17 @@
                 "end": 0,
                 "start": 0
               },
-              "value": 114
+              "value": 120
             },
             {
               "definitions": [
                 {
                   "managed_type": 9,
                   "own": "none",
-                  "value": 116
+                  "value": 122
                 }
               ],
-              "dst": 116,
+              "dst": 122,
               "fields": [],
               "op": "variant.make",
               "own": "none",
@@ -6246,14 +6498,14 @@
                 "end": 0,
                 "start": 0
               },
-              "value": 116
+              "value": 122
             }
           ],
           "params": [
             {
               "managed_type": 13,
               "own": "owned",
-              "value": 114
+              "value": 120
             }
           ],
           "term": {
@@ -6279,7 +6531,7 @@
                 "end": 0,
                 "start": 0
               },
-              "value": 112
+              "value": 118
             }
           ],
           "params": [],
@@ -6298,20 +6550,6 @@
         {
           "id": 80,
           "ops": [
-            {
-              "definitions": [
-                {
-                  "managed_type": 6,
-                  "own": "none",
-                  "value": 115
-                }
-              ],
-              "dst": 115,
-              "op": "load.copy",
-              "own": "none",
-              "place": 0,
-              "span": null
-            },
             {
               "dst": null,
               "op": "end_lifetime",
@@ -6385,6 +6623,20 @@
               "span": null
             },
             {
+              "definitions": [
+                {
+                  "managed_type": 6,
+                  "own": "none",
+                  "value": 121
+                }
+              ],
+              "dst": 121,
+              "op": "load.take",
+              "own": "none",
+              "place": 0,
+              "span": null
+            },
+            {
               "dst": null,
               "op": "end_lifetime",
               "place": 0,
@@ -6395,7 +6647,7 @@
           "term": {
             "handback": {
               "decision": "copy",
-              "value": 115
+              "value": 121
             },
             "op": "resume_unwind",
             "span": {
@@ -6412,10 +6664,10 @@
                 {
                   "managed_type": 2,
                   "own": "none",
-                  "value": 117
+                  "value": 123
                 }
               ],
-              "dst": 117,
+              "dst": 123,
               "op": "load.copy",
               "own": "none",
               "place": 13,
@@ -6427,7 +6679,7 @@
           ],
           "params": [],
           "term": {
-            "condition": 117,
+            "condition": 123,
             "else": {
               "args": [],
               "to": 83
@@ -6451,10 +6703,10 @@
                 {
                   "managed_type": 6,
                   "own": "none",
-                  "value": 118
+                  "value": 124
                 }
               ],
-              "dst": 118,
+              "dst": 124,
               "op": "load.copy",
               "own": "none",
               "place": 7,
@@ -6493,7 +6745,7 @@
               }
             ],
             "op": "switch.variant",
-            "scrutinee": 118,
+            "scrutinee": 124,
             "shape": 0,
             "span": {
               "end": 0,
@@ -6525,10 +6777,10 @@
                 {
                   "managed_type": 6,
                   "own": "none",
-                  "value": 119
+                  "value": 125
                 }
               ],
-              "dst": 119,
+              "dst": 125,
               "op": "load.copy",
               "own": "none",
               "place": 7,
@@ -6542,7 +6794,7 @@
           "term": {
             "edge": {
               "args": [
-                119
+                125
               ],
               "to": 87
             },
@@ -6561,10 +6813,10 @@
                 {
                   "managed_type": 6,
                   "own": "none",
-                  "value": 120
+                  "value": 126
                 }
               ],
-              "dst": 120,
+              "dst": 126,
               "op": "load.copy",
               "own": "none",
               "place": 7,
@@ -6578,7 +6830,7 @@
           "term": {
             "edge": {
               "args": [
-                120
+                126
               ],
               "to": 87
             },
@@ -6597,10 +6849,10 @@
                 {
                   "managed_type": 6,
                   "own": "none",
-                  "value": 121
+                  "value": 127
                 }
               ],
-              "dst": 121,
+              "dst": 127,
               "fields": [],
               "op": "variant.make",
               "own": "none",
@@ -6616,7 +6868,7 @@
           "term": {
             "edge": {
               "args": [
-                121
+                127
               ],
               "to": 87
             },
@@ -6638,17 +6890,17 @@
                 "end": 0,
                 "start": 0
               },
-              "value": 122
+              "value": 128
             },
             {
               "definitions": [
                 {
                   "managed_type": 0,
                   "own": "none",
-                  "value": 123
+                  "value": 129
                 }
               ],
-              "dst": 123,
+              "dst": 129,
               "op": "const.int",
               "own": "none",
               "span": {
@@ -6663,10 +6915,10 @@
                 {
                   "managed_type": 13,
                   "own": "owned",
-                  "value": 124
+                  "value": 130
                 }
               ],
-              "dst": 124,
+              "dst": 130,
               "op": "load.take",
               "own": "owned",
               "place": 5,
@@ -6680,13 +6932,13 @@
                 {
                   "managed_type": 13,
                   "own": "owned",
-                  "value": 125
+                  "value": 131
                 }
               ],
-              "dst": 125,
+              "dst": 131,
               "op": "move",
               "own": "owned",
-              "source": 124,
+              "source": 130,
               "span": {
                 "end": 0,
                 "start": 0
@@ -6697,18 +6949,18 @@
             {
               "managed_type": 6,
               "own": "none",
-              "value": 122
+              "value": 128
             }
           ],
           "term": {
             "args": [
               {
                 "decision": "move",
-                "value": 125
+                "value": 131
               },
               {
                 "decision": "borrow",
-                "value": 123
+                "value": 129
               }
             ],
             "callbacks": [],
@@ -6716,7 +6968,7 @@
             "keeps_inputs_on_failure": true,
             "normal": {
               "args": [
-                126
+                132
               ],
               "to": 88
             },
@@ -6725,7 +6977,7 @@
             "result": {
               "managed_type": 13,
               "own": "owned",
-              "value": 126
+              "value": 132
             },
             "result_member_shapes": [],
             "result_shape": null,
@@ -6751,17 +7003,17 @@
                 "end": 0,
                 "start": 0
               },
-              "value": 127
+              "value": 133
             },
             {
               "definitions": [
                 {
                   "managed_type": 9,
                   "own": "none",
-                  "value": 129
+                  "value": 135
                 }
               ],
-              "dst": 129,
+              "dst": 135,
               "fields": [],
               "op": "variant.make",
               "own": "none",
@@ -6780,14 +7032,14 @@
                 "end": 0,
                 "start": 0
               },
-              "value": 129
+              "value": 135
             }
           ],
           "params": [
             {
               "managed_type": 13,
               "own": "owned",
-              "value": 127
+              "value": 133
             }
           ],
           "term": {
@@ -6813,7 +7065,7 @@
                 "end": 0,
                 "start": 0
               },
-              "value": 125
+              "value": 131
             }
           ],
           "params": [],
@@ -6832,20 +7084,6 @@
         {
           "id": 90,
           "ops": [
-            {
-              "definitions": [
-                {
-                  "managed_type": 6,
-                  "own": "none",
-                  "value": 128
-                }
-              ],
-              "dst": 128,
-              "op": "load.copy",
-              "own": "none",
-              "place": 0,
-              "span": null
-            },
             {
               "dst": null,
               "op": "end_lifetime",
@@ -6919,6 +7157,20 @@
               "span": null
             },
             {
+              "definitions": [
+                {
+                  "managed_type": 6,
+                  "own": "none",
+                  "value": 134
+                }
+              ],
+              "dst": 134,
+              "op": "load.take",
+              "own": "none",
+              "place": 0,
+              "span": null
+            },
+            {
               "dst": null,
               "op": "end_lifetime",
               "place": 0,
@@ -6929,7 +7181,7 @@
           "term": {
             "handback": {
               "decision": "copy",
-              "value": 128
+              "value": 134
             },
             "op": "resume_unwind",
             "span": {
@@ -6982,7 +7234,7 @@
           "term": {
             "edge": {
               "args": [
-                77
+                80
               ],
               "to": 92
             },
@@ -7001,10 +7253,10 @@
                 {
                   "managed_type": 6,
                   "own": "none",
-                  "value": 131
+                  "value": 137
                 }
               ],
-              "dst": 131,
+              "dst": 137,
               "op": "load.copy",
               "own": "none",
               "place": 7,
@@ -7018,10 +7270,10 @@
                 {
                   "managed_type": 14,
                   "own": "owned",
-                  "value": 132
+                  "value": 138
                 }
               ],
-              "dst": 132,
+              "dst": 138,
               "op": "load.take",
               "own": "owned",
               "place": 2,
@@ -7035,13 +7287,13 @@
             {
               "managed_type": 2,
               "own": "none",
-              "value": 130
+              "value": 136
             }
           ],
           "term": {
             "edge": {
               "args": [
-                132
+                138
               ],
               "to": 93
             },
@@ -7060,10 +7312,10 @@
                 {
                   "managed_type": 9,
                   "own": "none",
-                  "value": 135
+                  "value": 141
                 }
               ],
-              "dst": 135,
+              "dst": 141,
               "op": "load.copy",
               "own": "none",
               "place": 3,
@@ -7077,10 +7329,10 @@
                 {
                   "managed_type": 3,
                   "own": "owned",
-                  "value": 136
+                  "value": 142
                 }
               ],
-              "dst": 136,
+              "dst": 142,
               "op": "load.take",
               "own": "owned",
               "place": 6,
@@ -7094,13 +7346,13 @@
             {
               "managed_type": 14,
               "own": "owned",
-              "value": 133
+              "value": 139
             }
           ],
           "term": {
             "edge": {
               "args": [
-                136
+                142
               ],
               "to": 94
             },
@@ -7119,10 +7371,10 @@
                 {
                   "managed_type": 13,
                   "own": "owned",
-                  "value": 139
+                  "value": 145
                 }
               ],
-              "dst": 139,
+              "dst": 145,
               "op": "load.take",
               "own": "owned",
               "place": 5,
@@ -7136,13 +7388,13 @@
             {
               "managed_type": 3,
               "own": "owned",
-              "value": 137
+              "value": 143
             }
           ],
           "term": {
             "edge": {
               "args": [
-                139
+                145
               ],
               "to": 95
             },
@@ -7161,15 +7413,15 @@
                 {
                   "managed_type": 10,
                   "own": "owned",
-                  "value": 142
+                  "value": 148
                 }
               ],
-              "dst": 142,
+              "dst": 148,
               "fields": [
-                133,
-                135,
-                137,
-                140
+                139,
+                141,
+                143,
+                146
               ],
               "op": "aggregate.make",
               "own": "owned",
@@ -7190,7 +7442,7 @@
               "op": "store.init",
               "place": 15,
               "span": null,
-              "value": 142
+              "value": 148
             },
             {
               "dst": null,
@@ -7200,17 +7452,17 @@
                 "end": 0,
                 "start": 0
               },
-              "value": 131
+              "value": 137
             },
             {
               "definitions": [
                 {
                   "managed_type": 10,
                   "own": "owned",
-                  "value": 143
+                  "value": 149
                 }
               ],
-              "dst": 143,
+              "dst": 149,
               "op": "load.take",
               "own": "owned",
               "place": 15,
@@ -7224,13 +7476,13 @@
             {
               "managed_type": 13,
               "own": "owned",
-              "value": 140
+              "value": 146
             }
           ],
           "term": {
             "edge": {
               "args": [
-                143
+                149
               ],
               "to": 96
             },
@@ -7249,12 +7501,12 @@
                 {
                   "managed_type": 12,
                   "own": "owned",
-                  "value": 146
+                  "value": 152
                 }
               ],
-              "dst": 146,
+              "dst": 152,
               "fields": [
-                144
+                150
               ],
               "op": "variant.make",
               "own": "owned",
@@ -7270,10 +7522,10 @@
                 {
                   "managed_type": 6,
                   "own": "none",
-                  "value": 147
+                  "value": 153
                 }
               ],
-              "dst": 147,
+              "dst": 153,
               "op": "load.copy",
               "own": "none",
               "place": 0,
@@ -7287,13 +7539,13 @@
                 {
                   "managed_type": 5,
                   "own": "owned",
-                  "value": 148
+                  "value": 154
                 }
               ],
-              "dst": 148,
+              "dst": 154,
               "fields": [
-                146,
-                147
+                152,
+                153
               ],
               "op": "aggregate.make",
               "own": "owned",
@@ -7302,13 +7554,36 @@
                 "end": 0,
                 "start": 0
               }
+            },
+            {
+              "aggregate": 154,
+              "definitions": [
+                {
+                  "managed_type": 12,
+                  "own": "owned",
+                  "value": 155
+                },
+                {
+                  "managed_type": 6,
+                  "own": "none",
+                  "value": 156
+                }
+              ],
+              "dst": null,
+              "op": "destructure",
+              "results": [
+                155,
+                156
+              ],
+              "shape": null,
+              "span": null
             }
           ],
           "params": [
             {
               "managed_type": 10,
               "own": "owned",
-              "value": 144
+              "value": 150
             }
           ],
           "term": {
@@ -7369,9 +7644,41 @@
               "span": null
             },
             {
+              "definitions": [
+                {
+                  "managed_type": 6,
+                  "own": "none",
+                  "value": 158
+                }
+              ],
+              "dst": 158,
+              "op": "load.take",
+              "own": "none",
+              "place": 0,
+              "span": null
+            },
+            {
               "dst": null,
               "op": "end_lifetime",
               "place": 0,
+              "span": null
+            },
+            {
+              "definitions": [
+                {
+                  "managed_type": 5,
+                  "own": "owned",
+                  "value": 159
+                }
+              ],
+              "dst": 159,
+              "fields": [
+                155,
+                158
+              ],
+              "op": "aggregate.make",
+              "own": "owned",
+              "shape": null,
               "span": null
             }
           ],
@@ -7384,7 +7691,7 @@
             },
             "value": {
               "decision": "move",
-              "value": 148
+              "value": 159
             }
           }
         }
@@ -7625,7 +7932,7 @@
       ],
       "entry": 0,
       "id": 4,
-      "name": "__hew_fn_TrafficLight::_$default_54346",
+      "name": "__hew_fn_TrafficLight::_$default_57857",
       "params": [],
       "places": []
     },
@@ -7945,7 +8252,7 @@
       "places": []
     }
   ],
-  "hew_version": "0.11.3",
+  "hew_version": "0.12.1",
   "managed_types": [
     {
       "id": 0,

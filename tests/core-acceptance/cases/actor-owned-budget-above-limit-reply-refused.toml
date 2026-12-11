@@ -1,0 +1,11 @@
+[[case]]
+id = "actor-owned-budget-above-limit-reply-refused"
+intent = "An account left above its limit by an allocation kept from a cleanup window refuses the storage of an i64 reply with HeapExceeded."
+source = "cases/actor-owned-budget-above-limit-reply-refused.hew"
+suites = ["acceptance", "safety"]
+timeout_seconds = 30
+engines = ["threads", "vm"]
+
+[case.expected]
+stdout = "refused: HeapExceeded\n"
+exit = 1

@@ -1,0 +1,209 @@
+// work_node.hew: the two-process fixture for std.work.
+//
+// One program, two roles, chosen by environment variables:
+//
+//   HEW_DIST_ROLE      "server" (the hub) | "client" (a helper)
+//   HEW_DIST_SCENARIO  "late_helper" | "killed_helper" | "mismatched_helper"
+//   HEW_DIST_KX_DIR    shared directory: keys, enrolments and markers
+//
+// The hub binds an ephemeral port, publishes it in `<kx>/server.ready` and
+// prints "READY <port>". It waits for `<kx>/client.started` before it starts
+// the pool, so a helper is always present while work remains. It prints
+// one "PASS work <scenario> ..." or "FAIL work <scenario> ..." line and exits.
+//
+// The helper prints "SERVED ok" or "SERVED <error>". In killed_helper it
+// prints "HOLDING" once its workers hold jobs they will never finish; the
+// harness then kills it with SIGKILL.
+import std.fs;
+import std.os;
+import std.work;
+
+extern "C" {
+    fn hew_dist_bound_port() -> i64;
+}
+
+#[wire]
+type Scan {
+    seq: i64 @1;
+    path: string @2;
+}
+
+#[wire]
+type Thumb {
+    seq: i64 @1;
+    host: string @2;
+}
+
+/// A job type that differs from `Scan`, for the mismatched helper.
+#[wire]
+type Sketch {
+    seq: i64 @1;
+    width: i64 @2;
+}
+
+const JOBS: i64 = 300;
+const HOLD_AFTER: i64 = 10;
+
+fn publish(dir: string, name: string, content: string) {
+    let temporary = f"{dir}/{name}.tmp";
+    let _ = fs.write(temporary, content);
+    let _ = fs.rename(temporary, f"{dir}/{name}");
+}
+
+fn wait_for_file(path: string) -> string {
+    for _ in 0..1200 {
+        if fs.exists(path) {
+            match fs.read(path) {
+                .Ok(contents) => {
+                    if !contents.is_empty() {
+                        return contents;
+                    }
+                }
+                .Err(_) => {}
+            }
+        }
+        sleep(50ms);
+    }
+    ""
+}
+
+fn start(kx: string, role: string, bind: string) {
+    let config = NodeConfig { bind: bind, transport: NodeTransport.Tcp, key: f"{kx}/{role}.key", cluster: f"{kx}/{role}.enrollment", seeds: [] };
+    match Node.start(config) {
+        .Ok(_) => {}
+        .Err(_) => {
+            println(f"FAIL work {role} start");
+            exit(2);
+        }
+    }
+}
+
+fn host() -> string {
+    match Node.id() {
+        .Some(id) => f"{id}",
+        .None => "none",
+    }
+}
+
+fn scans() -> Vec<Scan> {
+    var all: Vec<Scan> = [];
+    for seq in 0..JOBS {
+        all.push(Scan { seq: seq, path: f"in/{seq}" });
+    }
+    all
+}
+
+/// The hub is slow, so a helper always has work to take.
+fn on_hub(scan: Scan) -> Thumb {
+    sleep(10ms);
+    Thumb { seq: scan.seq, host: host() }
+}
+
+fn hub(kx: string, scenario: string) -> i64 {
+    start(kx, "server", "127.0.0.1:0");
+    let port = f"{unsafe { hew_dist_bound_port() }}";
+    publish(kx, "server.ready", port);
+    println(f"READY {port}");
+    let me = host();
+    var seen: Vec<bool> = [];
+    for _ in 0..JOBS {
+        seen.push(false);
+    }
+    var results = 0;
+    var duplicates = 0;
+    var by_helper = 0;
+    let _ = wait_for_file(f"{kx}/client.started");
+    for thumb in work.map("scans", scans().into_iter(), |scan: Scan| on_hub(scan), local: 1) {
+        results = results + 1;
+        if seen[thumb.seq] {
+            duplicates = duplicates + 1;
+        }
+        seen[thumb.seq] = true;
+        if thumb.host != me {
+            by_helper = by_helper + 1;
+        }
+    }
+    var missing = 0;
+    for value in seen {
+        if !value {
+            missing = missing + 1;
+        }
+    }
+    // A mismatched helper is refused, so the hub does every job itself.
+    let helped = if scenario == "mismatched_helper" { by_helper == 0 } else { by_helper > 0 };
+    let detail = f"results={results} missing={missing} duplicates={duplicates} helper_shared={by_helper > 0}";
+    Node.shutdown();
+    if results == JOBS && missing == 0 && duplicates == 0 && helped {
+        println(f"PASS work {scenario} {detail}");
+        0
+    } else {
+        println(f"FAIL work {scenario} {detail}");
+        1
+    }
+}
+
+/// A helper worker's transform. In killed_helper, once the helper has
+/// finished HOLD_AFTER jobs every worker holds its next job forever.
+actor Tally {
+    var done: i64 = 0;
+    var announced: bool = false;
+
+    receive fn finished() -> i64 {
+        done = done + 1;
+        done
+    }
+
+    receive fn announce() {
+        if !announced {
+            announced = true;
+            println("HOLDING");
+        }
+    }
+}
+
+fn on_helper(scan: Scan, tally: Tally, hold: bool) -> Thumb {
+    if hold && tally.finished().expect("tally") > HOLD_AFTER {
+        let _ = tally.announce();
+        sleep(1h);
+    }
+    Thumb { seq: scan.seq, host: host() }
+}
+
+fn helper(kx: string, scenario: string) -> i64 {
+    start(kx, "client", "127.0.0.1:0");
+    let port = wait_for_file(f"{kx}/server.ready");
+    match Node.connect(f"127.0.0.1:{port}") {
+        .Ok(_) => {}
+        .Err(_) => {
+            println("FAIL work client connect");
+            return 2;
+        }
+    }
+    publish(kx, "client.started", "1");
+    let outcome = if scenario == "mismatched_helper" {
+        work.serve("scans", |sketch: Sketch| Thumb { seq: sketch.seq, host: host() }, workers: 4)
+    } else {
+        let tally = spawn Tally;
+        let hold = scenario == "killed_helper";
+        work.serve("scans", |scan: Scan| on_helper(scan, tally, hold), workers: 8)
+    };
+    match outcome {
+        .Ok(_) => println("SERVED ok"),
+        .Err(error) => println(f"SERVED {error}"),
+    }
+    Node.shutdown();
+    0
+}
+
+fn main() -> i64 {
+    let kx = os.env("HEW_DIST_KX_DIR") ?? "";
+    let scenario = os.env("HEW_DIST_SCENARIO") ?? "";
+    match os.env("HEW_DIST_ROLE") {
+        .Some("server") => hub(kx, scenario),
+        .Some("client") => helper(kx, scenario),
+        _ => {
+            println("FAIL work config role");
+            99
+        }
+    }
+}

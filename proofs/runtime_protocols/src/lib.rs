@@ -50,7 +50,7 @@ mod coro_status;
 #[path = "timer_deadline_properties.rs"]
 mod deadline_failure_properties;
 mod environment;
-#[cfg(any(feature = "semaphore", feature = "vector"))]
+#[cfg(any(feature = "semaphore", feature = "vector", feature = "managed_budget"))]
 #[path = "../../../hew-runtime/src/failure_kinds.rs"]
 mod failure_kinds;
 #[path = "../../../hew-runtime/src/fault/codes.rs"]

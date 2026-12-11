@@ -1,0 +1,13 @@
+[[case]]
+id = "linear-stream-early-exit"
+intent = "Breaking out of a for loop over a stream of linear elements leaves unread elements, which must be consumed."
+source = "cases/linear-stream-early-exit.hew"
+suites = ["acceptance"]
+timeout_seconds = 30
+kind = "check"
+
+[[case.expected.diagnostics]]
+severity = "error"
+code = "E_MUST_CONSUME"
+line = 24
+column = 22

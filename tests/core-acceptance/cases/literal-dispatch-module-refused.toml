@@ -8,12 +8,12 @@ timeout_seconds = 30
 
 [[case.expected.diagnostics]]
 file = "literal_inference_support/dispatch.hew"
-code = "Mismatch"
+code = "E_TYPE_MISMATCH"
 line = 14
 column = 18
 
 [[case.expected.diagnostics]]
-code = "Mismatch"
+code = "E_TYPE_MISMATCH"
 file = "literal_inference_support/dispatch.hew"
 line = 21
 column = 29

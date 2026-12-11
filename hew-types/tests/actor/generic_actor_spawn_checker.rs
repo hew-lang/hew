@@ -73,13 +73,7 @@ fn main() {
     let missing_args_errors: Vec<_> = output
         .errors
         .iter()
-        .filter(|e| {
-            matches!(
-                &e.kind,
-                TypeErrorKind::MissingActorTypeArgs { actor_name, .. }
-                if actor_name == "Buffer"
-            )
-        })
+        .filter(|e| e.kind == TypeErrorKind::InferenceFailed && e.message.contains("`Buffer`"))
         .collect();
 
     assert!(
@@ -142,15 +136,9 @@ fn main() {
         .errors
         .iter()
         .filter(|e| {
-            matches!(
-                &e.kind,
-                TypeErrorKind::ActorTypeArgArityMismatch {
-                    actor_name,
-                    expected: 2,
-                    got: 1,
-                }
-                if actor_name == "Pair"
-            )
+            e.kind == TypeErrorKind::ArityMismatch
+                && e.message
+                    .contains("`Pair` has 2 type parameter(s) but 1 type argument(s)")
         })
         .collect();
 
@@ -186,8 +174,7 @@ fn main() {
         .filter(|e| {
             matches!(
                 &e.kind,
-                TypeErrorKind::MissingActorTypeArgs { .. }
-                    | TypeErrorKind::ActorTypeArgArityMismatch { .. }
+                TypeErrorKind::InferenceFailed | TypeErrorKind::ArityMismatch
             )
         })
         .collect();

@@ -1,0 +1,43 @@
+[[case]]
+id = "linear-dyn-erasure"
+intent = "A linear value cannot become a trait object at a binding, argument, return, collection element, `?` or `return error` into `dyn Error`."
+source = "cases/linear-dyn-erasure.hew"
+suites = ["acceptance"]
+timeout_seconds = 30
+kind = "check"
+
+[[case.expected.diagnostics]]
+severity = "error"
+code = "E_OWN_LINEAR_ERASURE"
+line = 40
+column = 28
+
+[[case.expected.diagnostics]]
+severity = "error"
+code = "E_OWN_LINEAR_ERASURE"
+line = 45
+column = 18
+
+[[case.expected.diagnostics]]
+severity = "error"
+code = "E_OWN_LINEAR_ERASURE"
+line = 49
+column = 5
+
+[[case.expected.diagnostics]]
+severity = "error"
+code = "E_OWN_LINEAR_ERASURE"
+line = 54
+column = 14
+
+[[case.expected.diagnostics]]
+severity = "error"
+code = "E_OWN_LINEAR_ERASURE"
+line = 63
+column = 13
+
+[[case.expected.diagnostics]]
+severity = "error"
+code = "E_OWN_LINEAR_ERASURE"
+line = 68
+column = 18

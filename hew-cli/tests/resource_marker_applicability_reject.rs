@@ -72,6 +72,9 @@ type LinearTicket {
 
 impl LinearTicket {
     fn redeem(consume self) {}
+
+    #[on(abandon)]
+    fn void(consume self) {}
 }
 
 fn main() {

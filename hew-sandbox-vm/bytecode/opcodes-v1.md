@@ -57,6 +57,7 @@ decide them, and it does not skip one because a value "looks" scalar.
 | `move`                   | the transferred value | `source` | Alias transfer; the source is invalidated.                                                         |
 | `fork`                   | the duplicate         | `source` | Duplicate a value both paths will consume.                                                         |
 | `destroy_value`          | —                     | `value`  | Release. A value holding no resource releases to nothing; the op still runs and still invalidates. |
+| `abandon`                | —                     | `value`  | Explicit `abandon(value)`: release that runs the abandonment action even on the frame's receiver.  |
 | `begin_borrow`           | the loan              | `owner`  | Alias the owner for the loan's scope.                                                              |
 | `end_borrow`             | —                     | `borrow` | End the loan.                                                                                      |
 | `finish_linear_receiver` | —                     | —        | Discharge the body's terminal receiver obligation.                                                 |

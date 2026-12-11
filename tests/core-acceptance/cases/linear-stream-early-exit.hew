@@ -1,0 +1,32 @@
+import std.stream;
+
+#[linear]
+type Txn {
+    id: i64;
+}
+
+impl Txn {
+    fn commit(consume self) {
+        println(f"commit {self.id}");
+    }
+
+    #[on(abandon)]
+    fn rollback(consume self) {
+        println(f"rollback {self.id}");
+    }
+}
+
+fn main() {
+    match stream.pipe(4) {
+        .Ok((sink, source)) => {
+            sink.send(Txn { id: 1 }).expect("sent");
+            sink.close();
+            for t in source {
+                t.commit();
+                break;
+            }
+            println("end");
+        },
+        .Err(e) => println(e),
+    }
+}

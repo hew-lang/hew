@@ -38,7 +38,7 @@ fn enum_constructor_mistakes_are_structured_user_errors() {
         ),
         (
             "Shape.Record { left: 1 }",
-            TypeErrorKind::UndefinedField,
+            TypeErrorKind::MissingField,
             "right",
         ),
         (

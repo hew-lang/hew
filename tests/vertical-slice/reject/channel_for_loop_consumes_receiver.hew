@@ -1,6 +1,5 @@
 // Reject: the drain loop consumes the read half, so a later `rx.close()` is a
-// use of a moved value. SIR reports the use at the source binding and
-// names the inferred element type of the stream.
+// use of a moved value, reported at the later use.
 import std.stream;
 
 fn main() {

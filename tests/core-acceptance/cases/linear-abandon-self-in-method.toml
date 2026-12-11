@@ -1,0 +1,11 @@
+[[case]]
+id = "linear-abandon-self-in-method"
+intent = "abandon(self) inside an ordinary consuming method runs the abandonment action."
+source = "cases/linear-abandon-self-in-method.hew"
+suites = ["acceptance", "safety"]
+timeout_seconds = 60
+engines = ["threads", "vm"]
+
+[case.expected]
+stdout = "commit 1\nrollback 2\nend\n"
+exit = 0

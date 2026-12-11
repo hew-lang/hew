@@ -152,7 +152,9 @@ pub fn emit_package(
     hew_version: &str,
     compiler_version: &str,
 ) -> Result<Package, EmitError> {
-    Walker::new(&session.semantics().module).emit(profile, hew_version, compiler_version)
+    let mut walker = Walker::new(&session.semantics().module);
+    walker.polled_entries = session.physical_plan().polled_entries();
+    walker.emit(profile, hew_version, compiler_version)
 }
 
 struct Walker<'m> {
@@ -174,6 +176,10 @@ struct Walker<'m> {
     value_types: BTreeMap<hew_sir::ValueId, hew_types::ResolvedTy>,
     managed_ids: BTreeMap<hew_types::ResolvedTy, u32>,
     suspend_kinds: Vec<String>,
+    /// Callables whose entry safepoint polls, as native code compiles them.
+    polled_entries: std::collections::BTreeSet<CallableId>,
+    /// Whether the block being walked is an entry that only checks the stack.
+    stack_check_only: bool,
 }
 
 impl<'m> Walker<'m> {
@@ -380,6 +386,8 @@ impl<'m> Walker<'m> {
             value_types: BTreeMap::new(),
             managed_ids: BTreeMap::new(),
             suspend_kinds: Vec::new(),
+            polled_entries: std::collections::BTreeSet::new(),
+            stack_check_only: false,
         }
     }
 
@@ -1239,6 +1247,7 @@ impl<'m> Walker<'m> {
                 self.module.callables[function.callable.0 as usize].instance,
                 hew_sir::CallableInstance::ActorConstruction { .. }
             ),
+            finishes_receiver: function.terminal_receiver.is_some(),
             id,
             name: function.name.clone(),
             params: function
@@ -1255,7 +1264,7 @@ impl<'m> Walker<'m> {
             blocks: function
                 .blocks
                 .iter()
-                .map(|block| self.block(function.callable, block))
+                .map(|block| self.block(function.callable, function.entry, block))
                 .collect::<Result<Vec<_>, _>>()?,
         })
     }
@@ -1263,6 +1272,7 @@ impl<'m> Walker<'m> {
     fn block(
         &mut self,
         callable: hew_sir::CallableId,
+        entry: hew_sir::BlockId,
         block: &SemBlock,
     ) -> Result<Block, EmitError> {
         let mut ops = block
@@ -1291,7 +1301,11 @@ impl<'m> Walker<'m> {
                 .map(|arg| block_arg(arg, &self.managed_ids))
                 .collect(),
             ops,
-            term: self.terminator(&block.terminator, &block.terminator_provenance)?,
+            term: {
+                self.stack_check_only =
+                    block.id == entry && !self.polled_entries.contains(&callable);
+                self.terminator(&block.terminator, &block.terminator_provenance)?
+            },
         })
     }
 
@@ -1375,6 +1389,10 @@ impl<'m> Walker<'m> {
                 source: operand(source),
             },
             SemOpKind::DestroyValue { value } => wire::OpKind::DestroyValue {
+                dst: Some(dst),
+                value: operand(value),
+            },
+            SemOpKind::Abandon { value } => wire::OpKind::Abandon {
                 dst: Some(dst),
                 value: operand(value),
             },
@@ -2057,6 +2075,7 @@ impl<'m> Walker<'m> {
                     suspension: wire::Suspension::Safepoint {
                         detail: wire::SafepointDetail {
                             budget: hew_sir::SAFEPOINT_BUDGET,
+                            stack_check_only: self.stack_check_only,
                         },
                     },
                     request_shapes: Some(None),

@@ -1,0 +1,78 @@
+#[linear]
+type Txn {
+    id: i64;
+}
+
+impl Txn {
+    fn commit(consume self) {
+        println(f"commit {self.id}");
+    }
+
+    #[on(abandon)]
+    fn rollback(consume self) {
+        println(f"rollback {self.id}");
+    }
+}
+
+trait Named {
+    fn name(self) -> string;
+}
+
+impl Named for Txn {
+    fn name(self) -> string {
+        f"txn {self.id}"
+    }
+}
+
+impl Display for Txn {
+    fn fmt(self) -> string {
+        f"txn {self.id}"
+    }
+}
+
+impl Error for Txn {}
+
+fn show(named: dyn Named) -> string {
+    named.name()
+}
+
+fn bound() {
+    let named: dyn Named = Txn { id: 1 };
+    println(named.name());
+}
+
+fn argument() {
+    println(show(Txn { id: 2 }));
+}
+
+fn returned() -> dyn Named {
+    Txn { id: 3 }
+}
+
+fn element() {
+    var all: Vec<dyn Named> = Vec.new();
+    all.push(Txn { id: 4 });
+    abandon(all);
+}
+
+fn raise() -> i64 fails Txn {
+    return error Txn { id: 5 };
+}
+
+fn propagated() -> i64 fails dyn Error {
+    let n = raise()?;
+    n
+}
+
+fn raised() -> i64 fails dyn Error {
+    return error Txn { id: 6 };
+}
+
+fn main() {
+    bound();
+    argument();
+    println(returned().name());
+    element();
+    let _ = propagated();
+    let _ = raised();
+}

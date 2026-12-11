@@ -1128,7 +1128,7 @@ fn call_graph(
                 if matches!(
                     method_owner,
                     hew_types::check::dispatch_table::MethodOwner::Trait(_)
-                ) || resource && output.consuming_inherent_methods.contains(&method)
+                ) || resource && output.consuming_methods.contains(&method)
                 {
                     edges.entry(owner.clone()).or_default().push(CallEdge {
                         span: span.clone(),
@@ -1883,11 +1883,10 @@ fn check_profile(
             }
 
             let mut implicit_releases = Vec::new();
-            if confined && checking {
-                let facts = value_facts
-                    .as_mut()
-                    .expect("confinement owns its value-fact service");
-                let mut implicit = Vec::new();
+            let mut implicit = Vec::new();
+            // A `for` loop's protocol calls are the caller's calls whether or
+            // not it is confined; only the release summaries need confinement.
+            if checking {
                 for (span, ty) in &output.suspension_effects.iteration_operations {
                     if output.suspension_effects.call_owners.get(span) != Some(&caller) {
                         continue;
@@ -1897,48 +1896,59 @@ fn check_profile(
                         continue;
                     }
                     if ty.as_generator().is_some() {
-                        let candidates = receiver_actual(output, span)
-                            .cloned()
-                            .unwrap_or_else(IndirectCallCandidates::unknown);
-                        implicit_releases.extend(output.owned_release_targets(
-                            facts,
-                            &ty,
-                            &HashMap::new(),
-                            &candidates,
-                        ));
+                        if let Some(facts) = value_facts.as_mut() {
+                            let candidates = receiver_actual(output, span)
+                                .cloned()
+                                .unwrap_or_else(IndirectCallCandidates::unknown);
+                            implicit_releases.extend(output.owned_release_targets(
+                                facts,
+                                &ty,
+                                &HashMap::new(),
+                                &candidates,
+                            ));
+                        }
                     } else if let Some(calls) =
                         iteration_calls(output, span, &ty, &substitutions, &caller_env)
                     {
-                        implicit_releases.extend(output.owned_release_targets(
-                            facts,
-                            &calls.iterator,
-                            &HashMap::new(),
-                            &IndirectCallCandidates::unknown(),
-                        ));
+                        if let Some(facts) = value_facts.as_mut() {
+                            implicit_releases.extend(output.owned_release_targets(
+                                facts,
+                                &calls.iterator,
+                                &HashMap::new(),
+                                &IndirectCallCandidates::unknown(),
+                            ));
+                        }
                         implicit.extend(
                             calls
                                 .calls
                                 .into_iter()
                                 .map(|(method, args)| (span.clone(), method, args)),
                         );
-                    } else if let Some((site, source, filename)) = site_for_call(
-                        program,
-                        output,
-                        root_source,
-                        root_label,
-                        &options.documents,
-                        span,
-                    ) {
-                        diagnostics.push(confinement_diagnostic(
+                    } else if confined {
+                        if let Some((site, source, filename)) = site_for_call(
+                            program,
                             output,
-                            diagnostic_root,
-                            site,
-                            &source,
-                            &filename,
-                            "an iterator protocol without a checked authority summary",
-                        ));
+                            root_source,
+                            root_label,
+                            &options.documents,
+                            span,
+                        ) {
+                            diagnostics.push(confinement_diagnostic(
+                                output,
+                                diagnostic_root,
+                                site,
+                                &source,
+                                &filename,
+                                "an iterator protocol without a checked authority summary",
+                            ));
+                        }
                     }
                 }
+            }
+            if confined && checking {
+                let facts = value_facts
+                    .as_mut()
+                    .expect("confinement owns its value-fact service");
                 for (span, ty) in &output.suspension_effects.rendering_operations {
                     if output.suspension_effects.call_owners.get(span) != Some(&caller) {
                         continue;
@@ -2058,25 +2068,25 @@ fn check_profile(
                         ));
                     }
                 }
-                for (span, method, args) in implicit {
-                    let site = site_for_call(
-                        program,
-                        output,
-                        root_source,
-                        root_label,
-                        &options.documents,
-                        &span,
-                    )
-                    .or_else(|| user_site.clone());
-                    queue.push_back((
-                        CallableNode::Declaration(method),
-                        site,
-                        args,
-                        callee_env(output, &span, method, &caller_env),
-                        ancestors.clone(),
-                        boundary,
-                    ));
-                }
+            }
+            for (span, method, args) in implicit {
+                let site = site_for_call(
+                    program,
+                    output,
+                    root_source,
+                    root_label,
+                    &options.documents,
+                    &span,
+                )
+                .or_else(|| user_site.clone());
+                queue.push_back((
+                    CallableNode::Declaration(method),
+                    site,
+                    args,
+                    callee_env(output, &span, method, &caller_env),
+                    ancestors.clone(),
+                    boundary,
+                ));
             }
             if confined && checking {
                 let mut releases: VecDeque<_> = output
@@ -3229,6 +3239,16 @@ fn main() {
         );
         assert!(
             !failure.contains("E_DETERMINISTIC_INDIRECT_CALL"),
+            "{failure}"
+        );
+    }
+
+    #[test]
+    fn for_loop_over_an_adapter_reaches_its_callback_host_operation() {
+        let source = "import std.process;\nimport std.iter;\nfn main() { var v: Vec<i64> = Vec.new(); v.push(1); for n in iter.map(v.into_iter(), |n: i64| { let _ = process.start(process.command(\"true\", Vec.new())); n }) { println(n); } }";
+        let failure = check_source(source, HostAdmission::ProcessEntry).unwrap_err();
+        assert!(
+            failure.contains("E_DETERMINISTIC_HOST_OPERATION"),
             "{failure}"
         );
     }

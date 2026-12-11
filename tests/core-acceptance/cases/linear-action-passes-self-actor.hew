@@ -1,0 +1,37 @@
+#[linear]
+type Txn {
+    id: i64;
+}
+
+fn helper(consume t: Txn) {
+    println(f"helper {t.id}");
+    abandon(t);
+}
+
+impl Txn {
+    fn commit(consume self) {
+        println(f"commit {self.id}");
+    }
+
+    #[on(abandon)]
+    fn rollback(consume self) {
+        println(f"rollback {self.id}");
+        helper(self);
+    }
+}
+
+actor W {
+    receive fn run() -> i64 {
+        abandon(Txn { id: 1 });
+        0
+    }
+}
+
+fn main() {
+    let w = spawn W;
+    match w.run() {
+        .Ok(_) => println("ok"),
+        .Err(_) => println("crashed"),
+    }
+    println("end");
+}

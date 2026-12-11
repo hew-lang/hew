@@ -3,17 +3,12 @@
   "aggregates": [],
   "bytes": [],
   "closures": [],
-  "compiler_version": "hew-wasm-0.11.3",
+  "compiler_version": "hew-wasm-0.12.1",
   "entry": {
     "exit": "unit",
     "function": 0
   },
-  "externs": [
-    {
-      "id": 0,
-      "symbol": "hew_stream_last_error"
-    }
-  ],
+  "externs": [],
   "functions": [
     {
       "blocks": [
@@ -334,8 +329,8 @@
               "value": 10
             },
             "span": {
-              "end": 65,
-              "start": 65
+              "end": 43,
+              "start": 43
             },
             "unwind": {
               "args": [],
@@ -428,7 +423,10 @@
             {
               "dst": null,
               "op": "destroy_value",
-              "span": null,
+              "span": {
+                "end": 43,
+                "start": 43
+              },
               "value": 9
             }
           ],
@@ -448,8 +446,8 @@
             },
             "op": "goto",
             "span": {
-              "end": 65,
-              "start": 65
+              "end": 43,
+              "start": 43
             }
           }
         },
@@ -464,8 +462,8 @@
             },
             "op": "goto",
             "span": {
-              "end": 65,
-              "start": 65
+              "end": 43,
+              "start": 43
             }
           }
         },
@@ -999,7 +997,10 @@
             {
               "dst": null,
               "op": "destroy_value",
-              "span": null,
+              "span": {
+                "end": 108,
+                "start": 108
+              },
               "value": 23
             }
           ],
@@ -1029,8 +1030,8 @@
             "result_member_shapes": [],
             "result_shape": null,
             "span": {
-              "end": 108,
-              "start": 108
+              "end": 100,
+              "start": 100
             },
             "structural": null,
             "unwind": null
@@ -1104,7 +1105,10 @@
             {
               "dst": null,
               "op": "destroy_value",
-              "span": null,
+              "span": {
+                "end": 100,
+                "start": 100
+              },
               "value": 25
             }
           ],
@@ -1116,8 +1120,8 @@
             },
             "op": "goto",
             "span": {
-              "end": 108,
-              "start": 108
+              "end": 100,
+              "start": 100
             }
           }
         },
@@ -1135,8 +1139,8 @@
           "term": {
             "op": "return",
             "span": {
-              "end": 108,
-              "start": 108
+              "end": 100,
+              "start": 100
             },
             "value": null
           }
@@ -1211,26 +1215,56 @@
               "definitions": [
                 {
                   "managed_type": 12,
-                  "own": "owned",
+                  "own": "guaranteed",
                   "value": 2
                 }
               ],
               "dst": 2,
-              "op": "load.take",
-              "own": "owned",
+              "op": "load.borrow",
+              "own": "guaranteed",
               "place": 0,
               "span": null
             }
           ],
           "params": [],
           "term": {
-            "edge": {
-              "args": [
-                2
-              ],
-              "to": 7
-            },
-            "op": "goto",
+            "arms": [
+              {
+                "edge": {
+                  "args": [
+                    3
+                  ],
+                  "to": 7
+                },
+                "fields": [
+                  {
+                    "managed_type": 10,
+                    "own": "guaranteed",
+                    "value": 3
+                  }
+                ],
+                "variant": 0
+              },
+              {
+                "edge": {
+                  "args": [
+                    5
+                  ],
+                  "to": 8
+                },
+                "fields": [
+                  {
+                    "managed_type": 8,
+                    "own": "guaranteed",
+                    "value": 5
+                  }
+                ],
+                "variant": 1
+              }
+            ],
+            "op": "switch.variant",
+            "scrutinee": 2,
+            "shape": 2,
             "span": null
           }
         },
@@ -1307,55 +1341,94 @@
           "ops": [],
           "params": [
             {
-              "managed_type": 12,
-              "own": "owned",
-              "value": 3
+              "managed_type": 10,
+              "own": "guaranteed",
+              "value": 4
             }
           ],
           "term": {
-            "arms": [
-              {
-                "edge": {
-                  "args": [
-                    4
-                  ],
-                  "to": 8
-                },
-                "fields": [
-                  {
-                    "managed_type": 10,
-                    "own": "owned",
-                    "value": 4
-                  }
-                ],
-                "variant": 0
-              },
-              {
-                "edge": {
-                  "args": [
-                    6
-                  ],
-                  "to": 9
-                },
-                "fields": [
-                  {
-                    "managed_type": 8,
-                    "own": "owned",
-                    "value": 6
-                  }
-                ],
-                "variant": 1
-              }
-            ],
-            "op": "switch.variant",
-            "scrutinee": 3,
-            "shape": 2,
+            "failure": {
+              "args": [],
+              "to": 10
+            },
+            "normal": {
+              "args": [
+                7
+              ],
+              "to": 9
+            },
+            "op": "materialize",
+            "operation": {
+              "definitions": [
+                {
+                  "managed_type": 10,
+                  "own": "owned",
+                  "value": 7
+                }
+              ],
+              "dst": 7,
+              "op": "copy_value",
+              "own": "owned",
+              "source": 4,
+              "span": null
+            },
             "span": null
           }
         },
         {
           "id": 8,
+          "ops": [],
+          "params": [
+            {
+              "managed_type": 8,
+              "own": "guaranteed",
+              "value": 6
+            }
+          ],
+          "term": {
+            "failure": {
+              "args": [],
+              "to": 18
+            },
+            "normal": {
+              "args": [
+                11
+              ],
+              "to": 17
+            },
+            "op": "materialize",
+            "operation": {
+              "definitions": [
+                {
+                  "managed_type": 8,
+                  "own": "owned",
+                  "value": 11
+                }
+              ],
+              "dst": 11,
+              "op": "copy_value",
+              "own": "owned",
+              "source": 6,
+              "span": null
+            },
+            "span": null
+          }
+        },
+        {
+          "id": 9,
           "ops": [
+            {
+              "borrow": 4,
+              "dst": null,
+              "op": "end_borrow",
+              "span": null
+            },
+            {
+              "borrow": 2,
+              "dst": null,
+              "op": "end_borrow",
+              "span": null
+            },
             {
               "dst": null,
               "op": "alloc_place",
@@ -1367,17 +1440,17 @@
               "op": "store.init",
               "place": 1,
               "span": null,
-              "value": 5
+              "value": 8
             },
             {
               "definitions": [
                 {
                   "managed_type": 10,
                   "own": "owned",
-                  "value": 8
+                  "value": 9
                 }
               ],
-              "dst": 8,
+              "dst": 9,
               "op": "load.take",
               "own": "owned",
               "place": 1,
@@ -1388,88 +1461,7 @@
             {
               "managed_type": 10,
               "own": "owned",
-              "value": 5
-            }
-          ],
-          "term": {
-            "edge": {
-              "args": [
-                8
-              ],
-              "to": 10
-            },
-            "op": "goto",
-            "span": null
-          }
-        },
-        {
-          "id": 9,
-          "ops": [
-            {
-              "dst": null,
-              "op": "alloc_place",
-              "place": 2,
-              "span": null
-            },
-            {
-              "dst": null,
-              "op": "store.init",
-              "place": 2,
-              "span": null,
-              "value": 7
-            }
-          ],
-          "params": [
-            {
-              "managed_type": 8,
-              "own": "owned",
-              "value": 7
-            }
-          ],
-          "term": {
-            "failure": {
-              "args": [],
-              "to": 12
-            },
-            "normal": {
-              "args": [
-                10
-              ],
-              "to": 11
-            },
-            "op": "materialize",
-            "operation": {
-              "definitions": [
-                {
-                  "managed_type": 4,
-                  "own": "owned",
-                  "value": 10
-                }
-              ],
-              "dst": 10,
-              "op": "copy_value",
-              "own": "owned",
-              "source": 1,
-              "span": null
-            },
-            "span": null
-          }
-        },
-        {
-          "id": 10,
-          "ops": [
-            {
-              "dst": null,
-              "op": "end_lifetime",
-              "place": 1,
-              "span": null
-            }
-          ],
-          "params": [
-            {
-              "managed_type": 10,
-              "own": "owned",
-              "value": 9
+              "value": 8
             }
           ],
           "term": {
@@ -1477,101 +1469,20 @@
               "args": [
                 9
               ],
-              "to": 36
+              "to": 16
             },
             "op": "goto",
             "span": null
           }
         },
         {
-          "id": 11,
-          "ops": [
-            {
-              "definitions": [
-                {
-                  "managed_type": 13,
-                  "own": "none",
-                  "value": 12
-                }
-              ],
-              "dst": 12,
-              "op": "const.str",
-              "own": "none",
-              "span": null,
-              "str": 3
-            },
-            {
-              "definitions": [
-                {
-                  "managed_type": 2,
-                  "own": "none",
-                  "value": 13
-                }
-              ],
-              "dst": 13,
-              "op": "const.int",
-              "own": "none",
-              "span": null,
-              "ty": "u32",
-              "value": "2"
-            }
-          ],
-          "params": [
-            {
-              "managed_type": 4,
-              "own": "owned",
-              "value": 11
-            }
-          ],
-          "term": {
-            "args": [
-              {
-                "decision": "move",
-                "value": 11
-              },
-              {
-                "decision": "copy",
-                "value": 12
-              },
-              {
-                "decision": "copy",
-                "value": 13
-              }
-            ],
-            "callbacks": [],
-            "family": 2,
-            "keeps_inputs_on_failure": true,
-            "normal": {
-              "args": [
-                14
-              ],
-              "to": 17
-            },
-            "op": "runtime.call",
-            "releases_contents": false,
-            "result": {
-              "managed_type": 4,
-              "own": "owned",
-              "value": 14
-            },
-            "result_member_shapes": [],
-            "result_shape": null,
-            "span": null,
-            "structural": null,
-            "unwind": {
-              "args": [],
-              "to": 18
-            }
-          }
-        },
-        {
-          "id": 12,
+          "id": 10,
           "ops": [],
           "params": [],
           "term": {
             "cleanup": {
               "args": [],
-              "to": 13
+              "to": 11
             },
             "op": "checked_raise",
             "span": null,
@@ -1579,7 +1490,60 @@
           }
         },
         {
+          "id": 11,
+          "ops": [],
+          "params": [],
+          "term": {
+            "edge": {
+              "args": [],
+              "to": 14
+            },
+            "op": "goto",
+            "span": null
+          }
+        },
+        {
+          "id": 12,
+          "ops": [
+            {
+              "borrow": 2,
+              "dst": null,
+              "op": "end_borrow",
+              "span": null
+            }
+          ],
+          "params": [],
+          "term": {
+            "edge": {
+              "args": [],
+              "to": 4
+            },
+            "op": "goto",
+            "span": null
+          }
+        },
+        {
           "id": 13,
+          "ops": [
+            {
+              "borrow": 4,
+              "dst": null,
+              "op": "end_borrow",
+              "span": null
+            }
+          ],
+          "params": [],
+          "term": {
+            "edge": {
+              "args": [],
+              "to": 12
+            },
+            "op": "goto",
+            "span": null
+          }
+        },
+        {
+          "id": 14,
           "ops": [],
           "params": [],
           "term": {
@@ -1592,7 +1556,294 @@
           }
         },
         {
-          "id": 14,
+          "id": 15,
+          "ops": [],
+          "params": [],
+          "term": {
+            "edge": {
+              "args": [],
+              "to": 13
+            },
+            "op": "goto",
+            "span": null
+          }
+        },
+        {
+          "id": 16,
+          "ops": [
+            {
+              "dst": null,
+              "op": "end_lifetime",
+              "place": 1,
+              "span": null
+            }
+          ],
+          "params": [
+            {
+              "managed_type": 10,
+              "own": "owned",
+              "value": 10
+            }
+          ],
+          "term": {
+            "edge": {
+              "args": [
+                10
+              ],
+              "to": 48
+            },
+            "op": "goto",
+            "span": null
+          }
+        },
+        {
+          "id": 17,
+          "ops": [
+            {
+              "borrow": 6,
+              "dst": null,
+              "op": "end_borrow",
+              "span": null
+            },
+            {
+              "borrow": 2,
+              "dst": null,
+              "op": "end_borrow",
+              "span": null
+            },
+            {
+              "dst": null,
+              "op": "alloc_place",
+              "place": 2,
+              "span": null
+            },
+            {
+              "dst": null,
+              "op": "store.init",
+              "place": 2,
+              "span": null,
+              "value": 12
+            }
+          ],
+          "params": [
+            {
+              "managed_type": 8,
+              "own": "owned",
+              "value": 12
+            }
+          ],
+          "term": {
+            "failure": {
+              "args": [],
+              "to": 24
+            },
+            "normal": {
+              "args": [
+                13
+              ],
+              "to": 23
+            },
+            "op": "materialize",
+            "operation": {
+              "definitions": [
+                {
+                  "managed_type": 4,
+                  "own": "owned",
+                  "value": 13
+                }
+              ],
+              "dst": 13,
+              "op": "copy_value",
+              "own": "owned",
+              "source": 1,
+              "span": null
+            },
+            "span": null
+          }
+        },
+        {
+          "id": 18,
+          "ops": [],
+          "params": [],
+          "term": {
+            "cleanup": {
+              "args": [],
+              "to": 19
+            },
+            "op": "checked_raise",
+            "span": null,
+            "trap": "heap_exceeded"
+          }
+        },
+        {
+          "id": 19,
+          "ops": [],
+          "params": [],
+          "term": {
+            "edge": {
+              "args": [],
+              "to": 21
+            },
+            "op": "goto",
+            "span": null
+          }
+        },
+        {
+          "id": 20,
+          "ops": [
+            {
+              "borrow": 6,
+              "dst": null,
+              "op": "end_borrow",
+              "span": null
+            }
+          ],
+          "params": [],
+          "term": {
+            "edge": {
+              "args": [],
+              "to": 12
+            },
+            "op": "goto",
+            "span": null
+          }
+        },
+        {
+          "id": 21,
+          "ops": [],
+          "params": [],
+          "term": {
+            "edge": {
+              "args": [],
+              "to": 22
+            },
+            "op": "goto",
+            "span": null
+          }
+        },
+        {
+          "id": 22,
+          "ops": [],
+          "params": [],
+          "term": {
+            "edge": {
+              "args": [],
+              "to": 20
+            },
+            "op": "goto",
+            "span": null
+          }
+        },
+        {
+          "id": 23,
+          "ops": [
+            {
+              "definitions": [
+                {
+                  "managed_type": 13,
+                  "own": "none",
+                  "value": 15
+                }
+              ],
+              "dst": 15,
+              "op": "const.str",
+              "own": "none",
+              "span": null,
+              "str": 3
+            },
+            {
+              "definitions": [
+                {
+                  "managed_type": 2,
+                  "own": "none",
+                  "value": 16
+                }
+              ],
+              "dst": 16,
+              "op": "const.int",
+              "own": "none",
+              "span": null,
+              "ty": "u32",
+              "value": "2"
+            }
+          ],
+          "params": [
+            {
+              "managed_type": 4,
+              "own": "owned",
+              "value": 14
+            }
+          ],
+          "term": {
+            "args": [
+              {
+                "decision": "move",
+                "value": 14
+              },
+              {
+                "decision": "copy",
+                "value": 15
+              },
+              {
+                "decision": "copy",
+                "value": 16
+              }
+            ],
+            "callbacks": [],
+            "family": 2,
+            "keeps_inputs_on_failure": true,
+            "normal": {
+              "args": [
+                17
+              ],
+              "to": 29
+            },
+            "op": "runtime.call",
+            "releases_contents": false,
+            "result": {
+              "managed_type": 4,
+              "own": "owned",
+              "value": 17
+            },
+            "result_member_shapes": [],
+            "result_shape": null,
+            "span": null,
+            "structural": null,
+            "unwind": {
+              "args": [],
+              "to": 30
+            }
+          }
+        },
+        {
+          "id": 24,
+          "ops": [],
+          "params": [],
+          "term": {
+            "cleanup": {
+              "args": [],
+              "to": 25
+            },
+            "op": "checked_raise",
+            "span": null,
+            "trap": "heap_exceeded"
+          }
+        },
+        {
+          "id": 25,
+          "ops": [],
+          "params": [],
+          "term": {
+            "edge": {
+              "args": [],
+              "to": 27
+            },
+            "op": "goto",
+            "span": null
+          }
+        },
+        {
+          "id": 26,
           "ops": [
             {
               "dst": null,
@@ -1612,238 +1863,20 @@
           }
         },
         {
-          "id": 15,
+          "id": 27,
           "ops": [],
           "params": [],
           "term": {
             "edge": {
-              "args": [],
-              "to": 16
-            },
-            "op": "goto",
-            "span": null
-          }
-        },
-        {
-          "id": 16,
-          "ops": [],
-          "params": [],
-          "term": {
-            "edge": {
-              "args": [],
-              "to": 14
-            },
-            "op": "goto",
-            "span": null
-          }
-        },
-        {
-          "id": 17,
-          "ops": [
-            {
-              "definitions": [
-                {
-                  "managed_type": 8,
-                  "own": "guaranteed",
-                  "value": 16
-                }
-              ],
-              "dst": 16,
-              "op": "load.borrow",
-              "own": "guaranteed",
-              "place": 2,
-              "span": null
-            }
-          ],
-          "params": [
-            {
-              "managed_type": 4,
-              "own": "owned",
-              "value": 15
-            }
-          ],
-          "term": {
-            "args": [
-              {
-                "decision": "borrow",
-                "value": 16
-              }
-            ],
-            "callee": 3,
-            "normal": {
-              "args": [
-                17
-              ],
-              "to": 22
-            },
-            "op": "call",
-            "result": {
-              "managed_type": 4,
-              "own": "owned",
-              "value": 17
-            },
-            "span": null,
-            "unwind": {
-              "args": [],
-              "to": 23
-            }
-          }
-        },
-        {
-          "id": 18,
-          "ops": [],
-          "params": [],
-          "term": {
-            "edge": {
-              "args": [],
-              "to": 20
-            },
-            "op": "goto",
-            "span": null
-          }
-        },
-        {
-          "id": 19,
-          "ops": [
-            {
-              "dst": null,
-              "op": "destroy_value",
-              "span": null,
-              "value": 11
-            }
-          ],
-          "params": [],
-          "term": {
-            "edge": {
-              "args": [],
-              "to": 14
-            },
-            "op": "goto",
-            "span": null
-          }
-        },
-        {
-          "id": 20,
-          "ops": [],
-          "params": [],
-          "term": {
-            "edge": {
-              "args": [],
-              "to": 21
-            },
-            "op": "goto",
-            "span": null
-          }
-        },
-        {
-          "id": 21,
-          "ops": [],
-          "params": [],
-          "term": {
-            "edge": {
-              "args": [],
-              "to": 19
-            },
-            "op": "goto",
-            "span": null
-          }
-        },
-        {
-          "id": 22,
-          "ops": [
-            {
-              "borrow": 16,
-              "dst": null,
-              "op": "end_borrow",
-              "span": null
-            }
-          ],
-          "params": [
-            {
-              "managed_type": 4,
-              "own": "owned",
-              "value": 18
-            }
-          ],
-          "term": {
-            "args": [
-              {
-                "decision": "move",
-                "value": 15
-              },
-              {
-                "decision": "borrow",
-                "value": 18
-              }
-            ],
-            "callbacks": [],
-            "family": 0,
-            "keeps_inputs_on_failure": true,
-            "normal": {
-              "args": [
-                19
-              ],
-              "to": 27
-            },
-            "op": "runtime.call",
-            "releases_contents": false,
-            "result": {
-              "managed_type": 4,
-              "own": "owned",
-              "value": 19
-            },
-            "result_member_shapes": [],
-            "result_shape": null,
-            "span": null,
-            "structural": null,
-            "unwind": {
               "args": [],
               "to": 28
-            }
-          }
-        },
-        {
-          "id": 23,
-          "ops": [
-            {
-              "borrow": 16,
-              "dst": null,
-              "op": "end_borrow",
-              "span": null
-            }
-          ],
-          "params": [],
-          "term": {
-            "edge": {
-              "args": [],
-              "to": 25
             },
             "op": "goto",
             "span": null
           }
         },
         {
-          "id": 24,
-          "ops": [
-            {
-              "dst": null,
-              "op": "destroy_value",
-              "span": null,
-              "value": 15
-            }
-          ],
-          "params": [],
-          "term": {
-            "edge": {
-              "args": [],
-              "to": 14
-            },
-            "op": "goto",
-            "span": null
-          }
-        },
-        {
-          "id": 25,
+          "id": 28,
           "ops": [],
           "params": [],
           "term": {
@@ -1856,80 +1889,55 @@
           }
         },
         {
-          "id": 26,
-          "ops": [],
-          "params": [],
-          "term": {
-            "edge": {
-              "args": [],
-              "to": 24
-            },
-            "op": "goto",
-            "span": null
-          }
-        },
-        {
-          "id": 27,
+          "id": 29,
           "ops": [
             {
-              "dst": null,
-              "op": "destroy_value",
-              "span": null,
-              "value": 18
+              "definitions": [
+                {
+                  "managed_type": 8,
+                  "own": "guaranteed",
+                  "value": 19
+                }
+              ],
+              "dst": 19,
+              "op": "load.borrow",
+              "own": "guaranteed",
+              "place": 2,
+              "span": null
             }
           ],
           "params": [
             {
               "managed_type": 4,
               "own": "owned",
-              "value": 20
-            }
-          ],
-          "term": {
-            "assertion": null,
-            "cleanup": {
-              "args": [],
-              "to": 32
-            },
-            "message": {
-              "decision": "borrow",
-              "value": 20
-            },
-            "op": "panic",
-            "span": null
-          }
-        },
-        {
-          "id": 28,
-          "ops": [],
-          "params": [],
-          "term": {
-            "edge": {
-              "args": [],
-              "to": 30
-            },
-            "op": "goto",
-            "span": null
-          }
-        },
-        {
-          "id": 29,
-          "ops": [
-            {
-              "dst": null,
-              "op": "destroy_value",
-              "span": null,
               "value": 18
             }
           ],
-          "params": [],
           "term": {
-            "edge": {
-              "args": [],
-              "to": 24
+            "args": [
+              {
+                "decision": "borrow",
+                "value": 19
+              }
+            ],
+            "callee": 3,
+            "normal": {
+              "args": [
+                20
+              ],
+              "to": 34
             },
-            "op": "goto",
-            "span": null
+            "op": "call",
+            "result": {
+              "managed_type": 4,
+              "own": "owned",
+              "value": 20
+            },
+            "span": null,
+            "unwind": {
+              "args": [],
+              "to": 35
+            }
           }
         },
         {
@@ -1939,7 +1947,7 @@
           "term": {
             "edge": {
               "args": [],
-              "to": 31
+              "to": 32
             },
             "op": "goto",
             "span": null
@@ -1947,12 +1955,19 @@
         },
         {
           "id": 31,
-          "ops": [],
+          "ops": [
+            {
+              "dst": null,
+              "op": "destroy_value",
+              "span": null,
+              "value": 14
+            }
+          ],
           "params": [],
           "term": {
             "edge": {
               "args": [],
-              "to": 29
+              "to": 26
             },
             "op": "goto",
             "span": null
@@ -1965,52 +1980,6 @@
           "term": {
             "edge": {
               "args": [],
-              "to": 34
-            },
-            "op": "goto",
-            "span": null
-          }
-        },
-        {
-          "id": 33,
-          "ops": [
-            {
-              "dst": null,
-              "op": "destroy_value",
-              "span": null,
-              "value": 20
-            }
-          ],
-          "params": [],
-          "term": {
-            "edge": {
-              "args": [],
-              "to": 14
-            },
-            "op": "goto",
-            "span": null
-          }
-        },
-        {
-          "id": 34,
-          "ops": [],
-          "params": [],
-          "term": {
-            "edge": {
-              "args": [],
-              "to": 35
-            },
-            "op": "goto",
-            "span": null
-          }
-        },
-        {
-          "id": 35,
-          "ops": [],
-          "params": [],
-          "term": {
-            "edge": {
-              "args": [],
               "to": 33
             },
             "op": "goto",
@@ -2018,15 +1987,83 @@
           }
         },
         {
-          "id": 36,
+          "id": 33,
           "ops": [],
+          "params": [],
+          "term": {
+            "edge": {
+              "args": [],
+              "to": 31
+            },
+            "op": "goto",
+            "span": null
+          }
+        },
+        {
+          "id": 34,
+          "ops": [
+            {
+              "borrow": 19,
+              "dst": null,
+              "op": "end_borrow",
+              "span": null
+            }
+          ],
           "params": [
             {
-              "managed_type": 10,
+              "managed_type": 4,
               "own": "owned",
               "value": 21
             }
           ],
+          "term": {
+            "args": [
+              {
+                "decision": "move",
+                "value": 18
+              },
+              {
+                "decision": "borrow",
+                "value": 21
+              }
+            ],
+            "callbacks": [],
+            "family": 0,
+            "keeps_inputs_on_failure": true,
+            "normal": {
+              "args": [
+                22
+              ],
+              "to": 39
+            },
+            "op": "runtime.call",
+            "releases_contents": false,
+            "result": {
+              "managed_type": 4,
+              "own": "owned",
+              "value": 22
+            },
+            "result_member_shapes": [],
+            "result_shape": null,
+            "span": null,
+            "structural": null,
+            "unwind": {
+              "args": [],
+              "to": 40
+            }
+          }
+        },
+        {
+          "id": 35,
+          "ops": [
+            {
+              "borrow": 19,
+              "dst": null,
+              "op": "end_borrow",
+              "span": null
+            }
+          ],
+          "params": [],
           "term": {
             "edge": {
               "args": [],
@@ -2037,7 +2074,221 @@
           }
         },
         {
+          "id": 36,
+          "ops": [
+            {
+              "dst": null,
+              "op": "destroy_value",
+              "span": null,
+              "value": 18
+            }
+          ],
+          "params": [],
+          "term": {
+            "edge": {
+              "args": [],
+              "to": 26
+            },
+            "op": "goto",
+            "span": null
+          }
+        },
+        {
           "id": 37,
+          "ops": [],
+          "params": [],
+          "term": {
+            "edge": {
+              "args": [],
+              "to": 38
+            },
+            "op": "goto",
+            "span": null
+          }
+        },
+        {
+          "id": 38,
+          "ops": [],
+          "params": [],
+          "term": {
+            "edge": {
+              "args": [],
+              "to": 36
+            },
+            "op": "goto",
+            "span": null
+          }
+        },
+        {
+          "id": 39,
+          "ops": [
+            {
+              "dst": null,
+              "op": "destroy_value",
+              "span": null,
+              "value": 21
+            }
+          ],
+          "params": [
+            {
+              "managed_type": 4,
+              "own": "owned",
+              "value": 23
+            }
+          ],
+          "term": {
+            "assertion": null,
+            "cleanup": {
+              "args": [],
+              "to": 44
+            },
+            "message": {
+              "decision": "borrow",
+              "value": 23
+            },
+            "op": "panic",
+            "span": null
+          }
+        },
+        {
+          "id": 40,
+          "ops": [],
+          "params": [],
+          "term": {
+            "edge": {
+              "args": [],
+              "to": 42
+            },
+            "op": "goto",
+            "span": null
+          }
+        },
+        {
+          "id": 41,
+          "ops": [
+            {
+              "dst": null,
+              "op": "destroy_value",
+              "span": null,
+              "value": 21
+            }
+          ],
+          "params": [],
+          "term": {
+            "edge": {
+              "args": [],
+              "to": 36
+            },
+            "op": "goto",
+            "span": null
+          }
+        },
+        {
+          "id": 42,
+          "ops": [],
+          "params": [],
+          "term": {
+            "edge": {
+              "args": [],
+              "to": 43
+            },
+            "op": "goto",
+            "span": null
+          }
+        },
+        {
+          "id": 43,
+          "ops": [],
+          "params": [],
+          "term": {
+            "edge": {
+              "args": [],
+              "to": 41
+            },
+            "op": "goto",
+            "span": null
+          }
+        },
+        {
+          "id": 44,
+          "ops": [],
+          "params": [],
+          "term": {
+            "edge": {
+              "args": [],
+              "to": 46
+            },
+            "op": "goto",
+            "span": null
+          }
+        },
+        {
+          "id": 45,
+          "ops": [
+            {
+              "dst": null,
+              "op": "destroy_value",
+              "span": null,
+              "value": 23
+            }
+          ],
+          "params": [],
+          "term": {
+            "edge": {
+              "args": [],
+              "to": 26
+            },
+            "op": "goto",
+            "span": null
+          }
+        },
+        {
+          "id": 46,
+          "ops": [],
+          "params": [],
+          "term": {
+            "edge": {
+              "args": [],
+              "to": 47
+            },
+            "op": "goto",
+            "span": null
+          }
+        },
+        {
+          "id": 47,
+          "ops": [],
+          "params": [],
+          "term": {
+            "edge": {
+              "args": [],
+              "to": 45
+            },
+            "op": "goto",
+            "span": null
+          }
+        },
+        {
+          "id": 48,
+          "ops": [],
+          "params": [
+            {
+              "managed_type": 10,
+              "own": "owned",
+              "value": 24
+            }
+          ],
+          "term": {
+            "edge": {
+              "args": [],
+              "to": 49
+            },
+            "op": "goto",
+            "span": null
+          }
+        },
+        {
+          "id": 49,
           "ops": [
             {
               "dst": null,
@@ -2052,7 +2303,7 @@
             "span": null,
             "value": {
               "decision": "move",
-              "value": 21
+              "value": 24
             }
           }
         }
@@ -2948,14 +3199,7 @@
         },
         {
           "id": 31,
-          "ops": [
-            {
-              "dst": null,
-              "op": "destroy_value",
-              "span": null,
-              "value": 18
-            }
-          ],
+          "ops": [],
           "params": [
             {
               "managed_type": 9,
@@ -3233,7 +3477,7 @@
           "term": {
             "edge": {
               "args": [],
-              "to": 22
+              "to": 29
             },
             "op": "goto",
             "span": null
@@ -3314,7 +3558,7 @@
           "term": {
             "edge": {
               "args": [],
-              "to": 22
+              "to": 29
             },
             "op": "goto",
             "span": null
@@ -3465,7 +3709,7 @@
           "term": {
             "edge": {
               "args": [],
-              "to": 18
+              "to": 28
             },
             "op": "goto",
             "span": null
@@ -3499,14 +3743,7 @@
         },
         {
           "id": 48,
-          "ops": [
-            {
-              "dst": null,
-              "op": "destroy_value",
-              "span": null,
-              "value": 38
-            }
-          ],
+          "ops": [],
           "params": [
             {
               "managed_type": 9,
@@ -3764,7 +4001,7 @@
           "term": {
             "edge": {
               "args": [],
-              "to": 22
+              "to": 46
             },
             "op": "goto",
             "span": null
@@ -3772,7 +4009,14 @@
         },
         {
           "id": 55,
-          "ops": [],
+          "ops": [
+            {
+              "dst": null,
+              "op": "destroy_value",
+              "span": null,
+              "value": 38
+            }
+          ],
           "params": [],
           "term": {
             "edge": {
@@ -3786,6 +4030,12 @@
         {
           "id": 56,
           "ops": [
+            {
+              "dst": null,
+              "op": "destroy_value",
+              "span": null,
+              "value": 18
+            },
             {
               "definitions": [
                 {
@@ -5183,22 +5433,29 @@
           "params": [],
           "term": {
             "args": [],
-            "extern": 0,
+            "callbacks": [],
+            "family": 8,
             "normal": {
               "args": [
                 5
               ],
               "to": 12
             },
-            "op": "extern.call",
+            "op": "runtime.call",
+            "releases_contents": false,
             "result": {
               "managed_type": 4,
               "own": "owned",
               "value": 5
             },
+            "result_member_shapes": [],
             "result_shape": null,
             "span": null,
-            "unwind": null
+            "structural": null,
+            "unwind": {
+              "args": [],
+              "to": 13
+            }
           }
         },
         {
@@ -5208,7 +5465,7 @@
           "term": {
             "edge": {
               "args": [],
-              "to": 18
+              "to": 22
             },
             "op": "goto",
             "span": null
@@ -5278,12 +5535,12 @@
               }
             ],
             "callbacks": [],
-            "family": 8,
+            "family": 9,
             "normal": {
               "args": [
                 9
               ],
-              "to": 13
+              "to": 17
             },
             "op": "runtime.call",
             "releases_contents": false,
@@ -5301,18 +5558,71 @@
         },
         {
           "id": 13,
+          "ops": [],
+          "params": [],
+          "term": {
+            "edge": {
+              "args": [],
+              "to": 15
+            },
+            "op": "goto",
+            "span": null
+          }
+        },
+        {
+          "id": 14,
+          "ops": [
+            {
+              "dst": null,
+              "op": "end_lifetime",
+              "place": 0,
+              "span": null
+            }
+          ],
+          "params": [],
+          "term": {
+            "edge": {
+              "args": [],
+              "to": 3
+            },
+            "op": "goto",
+            "span": null
+          }
+        },
+        {
+          "id": 15,
+          "ops": [],
+          "params": [],
+          "term": {
+            "edge": {
+              "args": [],
+              "to": 16
+            },
+            "op": "goto",
+            "span": null
+          }
+        },
+        {
+          "id": 16,
+          "ops": [],
+          "params": [],
+          "term": {
+            "edge": {
+              "args": [],
+              "to": 14
+            },
+            "op": "goto",
+            "span": null
+          }
+        },
+        {
+          "id": 17,
           "ops": [
             {
               "borrow": 7,
               "dst": null,
               "op": "end_borrow",
               "span": null
-            },
-            {
-              "dst": null,
-              "op": "destroy_value",
-              "span": null,
-              "value": 8
             },
             {
               "definitions": [
@@ -5329,6 +5639,12 @@
               "ty": "bool",
               "unary_op": "Not",
               "value": 10
+            },
+            {
+              "dst": null,
+              "op": "destroy_value",
+              "span": null,
+              "value": 8
             }
           ],
           "params": [
@@ -5342,18 +5658,18 @@
             "condition": 11,
             "else": {
               "args": [],
-              "to": 15
+              "to": 19
             },
             "op": "branch",
             "span": null,
             "then": {
               "args": [],
-              "to": 14
+              "to": 18
             }
           }
         },
         {
-          "id": 14,
+          "id": 18,
           "ops": [
             {
               "definitions": [
@@ -5376,14 +5692,14 @@
               "args": [
                 12
               ],
-              "to": 16
+              "to": 20
             },
             "op": "goto",
             "span": null
           }
         },
         {
-          "id": 15,
+          "id": 19,
           "ops": [
             {
               "dst": null,
@@ -5396,14 +5712,14 @@
           "term": {
             "edge": {
               "args": [],
-              "to": 18
+              "to": 22
             },
             "op": "goto",
             "span": null
           }
         },
         {
-          "id": 16,
+          "id": 20,
           "ops": [
             {
               "definitions": [
@@ -5452,14 +5768,14 @@
           "term": {
             "edge": {
               "args": [],
-              "to": 17
+              "to": 21
             },
             "op": "goto",
             "span": null
           }
         },
         {
-          "id": 17,
+          "id": 21,
           "ops": [
             {
               "dst": null,
@@ -5485,7 +5801,7 @@
           }
         },
         {
-          "id": 18,
+          "id": 22,
           "ops": [
             {
               "definitions": [
@@ -5508,14 +5824,14 @@
               "args": [
                 16
               ],
-              "to": 19
+              "to": 23
             },
             "op": "goto",
             "span": null
           }
         },
         {
-          "id": 19,
+          "id": 23,
           "ops": [
             {
               "definitions": [
@@ -5546,14 +5862,14 @@
           "term": {
             "edge": {
               "args": [],
-              "to": 20
+              "to": 24
             },
             "op": "goto",
             "span": null
           }
         },
         {
-          "id": 20,
+          "id": 24,
           "ops": [
             {
               "dst": null,
@@ -5591,7 +5907,7 @@
       ]
     }
   ],
-  "hew_version": "0.11.3",
+  "hew_version": "0.12.1",
   "managed_types": [
     {
       "id": 0,
@@ -5761,8 +6077,13 @@
       "id": 7
     },
     {
-      "family": "StringEquals",
+      "detail": "LastError",
+      "family": "FileRead",
       "id": 8
+    },
+    {
+      "family": "StringEquals",
+      "id": 9
     }
   ],
   "schema_version": "hew.sandbox.bytecode.v1",

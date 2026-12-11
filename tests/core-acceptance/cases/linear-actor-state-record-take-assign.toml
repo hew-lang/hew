@@ -1,0 +1,11 @@
+[[case]]
+id = "linear-actor-state-record-take-assign"
+intent = "A record or tuple actor state field holding a linear part is destructured, its linear part consumed, and the field assigned again."
+source = "cases/linear-actor-state-record-take-assign.hew"
+suites = ["acceptance", "safety"]
+timeout_seconds = 60
+engines = ["threads", "vm"]
+
+[case.expected]
+stdout = "commit 1\ncommit 3\ncommit 2\ncommit 4\n2 2\nfinished\nend\n"
+exit = 0

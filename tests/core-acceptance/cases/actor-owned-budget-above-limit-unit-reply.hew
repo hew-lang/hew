@@ -1,0 +1,30 @@
+// A `defer` keeps 100 bytes allocated inside a cleanup window, so the account
+// leaves the window above its limit. A unit reply allocates nothing, so the
+// account still admits it.
+#[max_heap(64)]
+actor A {
+    var keep: Vec<string>;
+
+    receive fn round() {
+        scope {
+            defer {
+                keep.push("k".repeat(100));
+            }
+            panic("open the window");
+        } handle failure {};
+    }
+
+    receive fn again() {}
+}
+
+fn main() {
+    let a = spawn A { keep: Vec.new() };
+    match a.round() {
+        .Ok(_) => println("round replied"),
+        .Err(e) => println(f"round {e}"),
+    }
+    match a.again() {
+        .Ok(_) => println("again replied"),
+        .Err(e) => println(f"again {e}"),
+    }
+}

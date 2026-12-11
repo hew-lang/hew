@@ -726,7 +726,7 @@ fn shadowing_inner_scope_shadows_outer_binding() {
         !output
             .errors
             .iter()
-            .any(|e| e.kind == TypeErrorKind::Shadowing),
+            .any(|e| e.kind == TypeErrorKind::ForbiddenShadowing),
         "Nested scope shadowing should be a warning, not an error, got: {:?}",
         output.errors
     );
@@ -927,7 +927,7 @@ fn main() {
     );
 }
 
-// ── 16. MachineExhaustivenessError — no declared state ──────────────
+// ── 16. MachineDeclaration — no declared state ──────────────
 
 // MACHINE-SPEC, "Declaration and use": a declaration requires at least one
 // state and one input event.
@@ -951,13 +951,13 @@ fn main() {}
         output
             .errors
             .iter()
-            .any(|e| e.kind == TypeErrorKind::MachineExhaustivenessError),
-        "Expected MachineExhaustivenessError for a machine with no state, got errors: {:?}",
+            .any(|e| e.kind == TypeErrorKind::MachineDeclaration),
+        "Expected MachineDeclaration for a machine with no state, got errors: {:?}",
         output.errors
     );
 }
 
-// ── 17. MachineExhaustivenessError — no events declared ─────────────
+// ── 17. MachineDeclaration — no events declared ─────────────
 
 #[test]
 fn machine_exhaustiveness_no_events() {
@@ -974,13 +974,13 @@ fn main() {}
         output
             .errors
             .iter()
-            .any(|e| e.kind == TypeErrorKind::MachineExhaustivenessError),
-        "Expected MachineExhaustivenessError for 0 events, got errors: {:?}",
+            .any(|e| e.kind == TypeErrorKind::MachineDeclaration),
+        "Expected MachineDeclaration for 0 events, got errors: {:?}",
         output.errors
     );
 }
 
-// ── 18. MachineExhaustivenessError — unknown event in transition ────
+// ── 18. MachineDeclaration — unknown event in transition ────
 
 #[test]
 fn machine_exhaustiveness_unknown_event() {
@@ -1004,13 +1004,13 @@ fn main() {}
         output
             .errors
             .iter()
-            .any(|e| e.kind == TypeErrorKind::MachineExhaustivenessError),
-        "Expected MachineExhaustivenessError for unknown event, got errors: {:?}",
+            .any(|e| e.kind == TypeErrorKind::MachineDeclaration),
+        "Expected MachineDeclaration for unknown event, got errors: {:?}",
         output.errors
     );
 }
 
-// ── 19. MachineExhaustivenessError — unknown state in transition ────
+// ── 19. MachineDeclaration — unknown state in transition ────
 
 #[test]
 fn machine_exhaustiveness_unknown_state() {
@@ -1033,13 +1033,13 @@ fn main() {}
         output
             .errors
             .iter()
-            .any(|e| e.kind == TypeErrorKind::MachineExhaustivenessError),
-        "Expected MachineExhaustivenessError for unknown state, got errors: {:?}",
+            .any(|e| e.kind == TypeErrorKind::MachineDeclaration),
+        "Expected MachineDeclaration for unknown state, got errors: {:?}",
         output.errors
     );
 }
 
-// ── 20. MachineExhaustivenessError — duplicate wildcard ─────────────
+// ── 20. MachineDeclaration — duplicate wildcard ─────────────
 
 #[test]
 fn machine_exhaustiveness_duplicate_wildcard() {
@@ -1066,8 +1066,8 @@ fn main() {}
         output
             .errors
             .iter()
-            .any(|e| e.kind == TypeErrorKind::MachineExhaustivenessError),
-        "Expected MachineExhaustivenessError for duplicate wildcard, got errors: {:?}",
+            .any(|e| e.kind == TypeErrorKind::MachineDeclaration),
+        "Expected MachineDeclaration for duplicate wildcard, got errors: {:?}",
         output.errors
     );
 }
@@ -1173,7 +1173,7 @@ fn for_over_non_iterable_no_loop_body_cascade() {
         output
             .errors
             .iter()
-            .any(|e| e.kind == TypeErrorKind::InvalidOperation),
+            .any(|e| e.kind == TypeErrorKind::NotIterable),
         "expected non-iterable diagnostic, got: {:?}",
         output.errors
     );
@@ -1770,7 +1770,7 @@ fn explicit_hole_nonitem_cast_target_annotation_still_rejects_invalid_inferred_c
     );
 }
 
-// ── 21. MachineExhaustivenessError — duplicate explicit transition ──
+// ── 21. MachineDeclaration — duplicate explicit transition ──
 
 #[test]
 fn machine_exhaustiveness_duplicate_explicit() {
@@ -1794,8 +1794,8 @@ fn main() {}
         output
             .errors
             .iter()
-            .any(|e| e.kind == TypeErrorKind::MachineExhaustivenessError),
-        "Expected MachineExhaustivenessError for duplicate transition, got errors: {:?}",
+            .any(|e| e.kind == TypeErrorKind::MachineDeclaration),
+        "Expected MachineDeclaration for duplicate transition, got errors: {:?}",
         output.errors
     );
 }

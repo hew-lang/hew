@@ -465,7 +465,7 @@ mod tests {
             "type mismatch: expected `i64`, found `string`",
         );
         let diag = from_type_error(source, "main.hew", &error, &[]);
-        assert_eq!(diag.code, "Mismatch");
+        assert_eq!(diag.code, "E_TYPE_MISMATCH");
         assert_eq!(diag.severity, "error");
         assert_eq!(diag.channel, "user");
         assert_eq!(diag.file, "main.hew");

@@ -1,0 +1,13 @@
+[[case]]
+id = "linear-set-element"
+intent = "A linear type cannot be a `HashSet` element: an equal element would release it implicitly."
+source = "cases/linear-set-element.hew"
+suites = ["acceptance"]
+timeout_seconds = 30
+kind = "check"
+
+[[case.expected.diagnostics]]
+severity = "error"
+code = "InvalidOperation"
+line = 18
+column = 12

@@ -369,23 +369,27 @@ pub unsafe extern "C" fn hew_failure_snapshot_site_column(value: *const c_void) 
     )
 }
 
-/// Number of named Hew frames, or -1 when no trace was captured.
+/// Number of named Hew frames, or -1 when no trace is available: none was
+/// captured, or no captured frame names a Hew function, as when optimization
+/// inlined every Hew frame at the origin.
 /// # Safety
 /// `value` is null or a live borrowed failure snapshot.
 #[no_mangle]
 pub unsafe extern "C" fn hew_failure_snapshot_frame_count(value: *const c_void) -> i32 {
     // SAFETY: the caller retains the null or live snapshot throughout this borrow.
-    unsafe { snapshot(value) }
+    let named = unsafe { snapshot(value) }
         .and_then(|snapshot| snapshot.frames.as_ref())
-        .map_or(-1, |frames| {
-            i32::try_from(
-                frames
-                    .iter()
-                    .filter(|frame| frame.function.is_some())
-                    .count(),
-            )
-            .unwrap_or(i32::MAX)
-        })
+        .map_or(0, |frames| {
+            frames
+                .iter()
+                .filter(|frame| frame.function.is_some())
+                .count()
+        });
+    if named == 0 {
+        -1
+    } else {
+        i32::try_from(named).unwrap_or(i32::MAX)
+    }
 }
 
 /// Copy one named frame's function into a managed string owner.

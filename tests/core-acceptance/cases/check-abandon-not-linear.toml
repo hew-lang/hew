@@ -1,0 +1,37 @@
+[[case]]
+id = "check-abandon-not-linear"
+intent = "`#[on(abandon)]` belongs only on an inherent method of a `#[linear]` type, and an impl method takes no other `#[on(..)]` hook."
+source = "cases/check-abandon-not-linear.hew"
+suites = ["acceptance"]
+timeout_seconds = 30
+kind = "check"
+
+[[case.expected.diagnostics]]
+severity = "error"
+code = "E_ABANDON_NOT_LINEAR"
+line = 9
+column = 5
+
+[[case.expected.diagnostics]]
+severity = "error"
+code = "E_ABANDON_NOT_LINEAR"
+line = 18
+column = 5
+
+[[case.expected.diagnostics]]
+severity = "error"
+code = "E_ABANDON_NOT_LINEAR"
+line = 21
+column = 5
+
+[[case.expected.diagnostics]]
+severity = "error"
+code = "E_ABANDON_NOT_LINEAR"
+line = 40
+column = 5
+
+[[case.expected.diagnostics]]
+severity = "error"
+code = "E_ABANDON_NOT_LINEAR"
+line = 47
+column = 5

@@ -1,0 +1,11 @@
+[[case]]
+id = "actor-owned-budget-cleanup-reserve-ordinary"
+intent = "A close in ordinary cleanup that exceeds the plain limit still faults with HeapExceeded; the reserve then covers the rest of that cleanup and the terminal cleanup."
+source = "cases/actor-owned-budget-cleanup-reserve-ordinary.hew"
+suites = ["acceptance", "safety"]
+timeout_seconds = 30
+engines = ["threads", "vm"]
+
+[case.expected]
+stdout = "over start 1\nclose wide 9 100\nover start 2\nover end 2 16\nerr Trapped: the handler faulted before replying\n"
+exit = 1

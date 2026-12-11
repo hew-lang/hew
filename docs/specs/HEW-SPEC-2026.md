@@ -856,6 +856,24 @@ charge for the frame's physical slots. Values remain charged throughout their
 cleanup, including suspended cleanup. A restarted actor receives a fresh budget
 after the previous incarnation's terminal cleanup.
 
+**Cleanup reserve (normative).** Cleanup after a fault has a reserve of 512
+bytes, the same for every actor and every engine. The window opens when a
+failure of any kind begins to leave a frame that charges the budget (a task in a
+`scope` charges its actor's budget), or when the actor crashes. It closes when
+the failure is settled: recovered by `handle failure`, before the recovery value
+is created and the recovery body runs, or at the end of the incarnation's
+terminal cleanup. While it is open the budget admits up to `N + 512` bytes. The
+reserve is a cap, not a refill: further failures while it is open share it. An
+allocation beyond it faults with `HeapExceeded` as a secondary failure, and the
+remaining owners are still released. Outside the window the budget is `N`; an
+actor that leaves the window above `N` admits nothing more until it falls below
+`N`. Cleanup with no failure active is charged as usual: a `close` that exceeds
+the budget there faults with `HeapExceeded`, and the reserve then covers the
+rest of that cleanup. A cancellation, a race's cancelled branch and an expired
+deadline open the window too, as they begin to leave a frame; it closes when
+the cancelled frame's cleanup has ended, or at the end of terminal cleanup. They
+share the same reserve under the same cap.
+
 An operation that would exceed the budget faults the owning actor with
 `ExitReason::HeapExceeded` and the `HEW_TRAP_HEAP_EXCEEDED` trap discriminator.
 Restart, escalation and `#[on(crash)]` observation follow ordinary supervision.
@@ -1473,7 +1491,7 @@ does not change the declaration or another use.
 
 **The binding wall (normative).** A `let` binding cannot be reassigned, and no
 place rooted at it can be assigned. `p.x = …`, `v[0] = …`, `m["k"] = …`, and
-`t.0 = …` on a `let` binding are all `MutabilityError` (User channel) carrying
+`t.0 = …` on a `let` binding are all `E_NOT_MUTABLE` errors (User channel) carrying
 the `let`→`var` fix-it. The wall is about the binding, not about the syntax
 used to reach through it.
 
@@ -1532,7 +1550,9 @@ A vector can own elements that have no copy operation, including generators.
 `push` and `set` copy copyable elements and consume non-copyable elements.
 `pop` transfers an element out. Indexing and `get` copy a cloneable element
 or borrow a clone-free element; a borrowed read does not grant ownership.
-A vector of non-copyable elements cannot itself be copied. Generic unbounded
+A vector of non-copyable elements cannot itself be copied, and `append`,
+which copies its argument's elements, is refused for one (`E_ELEMENT_NO_COPY`);
+`for item in other.into_iter() { v.push(item); }` moves them instead. Generic unbounded
 elements are always borrowed (§3.8.1).
 
 Replacing, clearing or dropping elements completes their cleanup before
@@ -3301,44 +3321,162 @@ impl<T> Wrapper<T> {
 }
 ```
 
-##### 3.7.8.2 `#[linear]` — single-owner with no implicit drop
+##### 3.7.8.2 `#[linear]` — single-owner with an abandonment action
 
-`#[linear]` marks a type that **must be consumed** by one of its declared
-consuming methods. There is no implicit drop. Letting a `#[linear]` value
-go out of scope without consuming it is a compile error.
+`#[linear]` marks a record type that **must be consumed** by one of its
+declared consuming methods on every normal exit. The type also names one
+**abandonment action**: the method that runs when the value is released
+without such a call, because a fault, a cancellation or a runtime refusal
+ended the code that held it.
 
-Field-bearing linear declarations may also have type parameters. Their
-consuming methods specialize for the concrete receiver and may transfer an
-owned payload to the caller; specialization does not introduce implicit drop.
-
-```text
+```hew
 #[linear]
-type Transaction { ... }
+type Transaction {
+    id: i64;
+}
 
 impl Transaction {
-    fn commit(consume self) -> Result<(), DbError> { ... }
-    fn rollback(consume self) -> Result<(), DbError> { ... }
+    fn commit(consume self) {
+        println(f"commit {self.id}");
+    }
+
+    #[on(abandon)]
+    fn rollback(consume self) {
+        println(f"rollback {self.id}");
+    }
 }
 ```
 
-This declaration sketch separates the product's fields from its consuming
-methods; bodies depend on the transaction API.
-
 Semantics:
 
-1. **No implicit drop.** The compiler does not synthesise a drop call.
-   Scope exit with an unconsumed `#[linear]` value is a
-   `MustConsumeAtScopeExit` diagnostic.
-2. **Consumption discharges the obligation.** Calling any declared
-   consuming method (one whose receiver is `consume self`) is enough to
-   satisfy the must-consume check.
-3. **No canonical method name.** The type declares which methods are
-   valid consumers. `Transaction` requires `commit` or `rollback`; a
-   capability token might require `revoke`; a GPU command buffer might
-   require `submit` or `discard`.
-4. **Affine in the move-checker.** Same single-owner tracking as `#[resource]`: the move-checker
-   tracks the single live binding and rejects any use after the consuming
-   method call.
+1. **One abandonment action.** A `#[linear]` type marks exactly one inherent
+   method `#[on(abandon)] fn name(consume self)`. It takes no other
+   parameters or type parameters, returns unit and has no `fails` clause.
+   A missing action is `E_LINEAR_MISSING_ABANDON`, a second one
+   `E_LINEAR_DUPLICATE_ABANDON` and any other shape `E_ABANDON_SIGNATURE`.
+   `#[on(abandon)]` anywhere else (a trait method, a method of a type that is
+   not `#[linear]`, an actor member) is `E_ABANDON_NOT_LINEAR`, as is any
+   other `#[on(..)]` kind on an impl method. Only a record can be linear: an
+   enum or an `#[opaque]` type is `E_LINEAR_NOT_RECORD`. The action is an
+   ordinary method, so code may also call it to consume the value.
+2. **`Call` and `Outcome` abandon in the runtime.** The built-in interceptor
+   tokens (§2.1.4) declare no action. A fault that releases a live `Call`
+   abandons its delivery: the handler does not run, the delivery's owned
+   arguments are released by these rules, and the caller's completion call
+   reports the actor's crash. A fault that releases a live `Outcome` discards
+   the handler's response, and the caller receives the crash instead.
+3. **Every implicit release runs the action once.** A trap, a cancelled task,
+   a deadline, a losing `select` arm, actor termination, a crashed or
+   restarted actor's state, a message that is never delivered (sent to a
+   stopped actor, refused by an interceptor, or still queued when its actor
+   terminates), a reply to a caller that has gone and an abandoned generator
+   each release their live linear values by running the action. A send that
+   reports its failure as a value, such as a rejected `mailbox` send, returns
+   the payload in that failure instead, for the caller to consume or abandon. Each value is abandoned at most once;
+   after the action returns, the value's remaining owned fields are released
+   as an ordinary record's are.
+4. **Normal exits still consume.** On a normal exit, including `return`,
+   `break` and `?`, every live linear value must already be consumed:
+   leaving one live is `E_MUST_CONSUME` (`MustConsumeAtScopeExit`). The
+   action is never a silent substitute for a consuming call. A
+   consuming method, the abandonment action and a resource's `close` each
+   consume every linear field of their receiver before they return, by a
+   consuming call, by destructuring, or with `abandon(self.field)`; a field
+   left live is `E_MUST_CONSUME` naming the field, the type (as
+   instantiated, for a generic type) and the method. A generic type is
+   checked per instantiation, so an action that ignores a `T` field is
+   accepted while every `T` is non-linear. A `#[resource]` with a linear
+   field must author its `close`.
+5. **A consuming method finishes its receiver.** Inside a method that takes
+   `consume self` of its own linear type, an inherent method or a trait
+   impl's, the receiver is already being consumed. While the method's own
+   frame holds the receiver itself, in `self` or another local it was moved
+   to, a fault or cancellation inside the method, the abandonment action
+   included, releases the receiver's fields without abandoning it a second
+   time. `abandon(self)` in an ordinary consuming method runs the action, as
+   it does anywhere else. The abandonment action may borrow, rebind or
+   destructure `self` but may not move it whole, into a call, another value,
+   another consuming method or `abandon`: that is `E_ABANDON_MOVES_SELF`,
+   since the moved receiver would be abandoned again by the action it is
+   running. Fields destructured from the receiver are ordinary values.
+   A receiver the method passes on, as an argument (`finalize(self)`,
+   `v.push(self)`) or a return value, or stores in any other value (a tuple,
+   an `Option` or other variant, a record, a closure or a vector), is an
+   ordinary linear value from that point: if a fault then releases it, in the
+   method or in a callee, its abandonment action runs. A binding that may
+   hold either the receiver or another linear value where it may be released
+   implicitly is refused with `E_RECEIVER_AMBIGUOUS`, since one release
+   cannot both spare the one and abandon the other. Other live linear values
+   in the method are abandoned as usual.
+6. **Aggregates release their members.** A `Vec`, `Option`, enum payload,
+   tuple, record field or `move` closure capture that holds a linear value
+   releases it by these rules when the container is implicitly released.
+   Normal exits treat the container as linear: it must be consumed, taken
+   apart, or passed to `abandon`. A container operation that would release a
+   linear element on a normal path is refused with `E_OWN_ELEMENT_RELEASE`:
+   assigning a `Vec` or fixed-array element, `Vec.clear()`,
+   `HashMap.clear()`, and `HashMap.insert`, `m[k] = v` or a map literal
+   whose value type is linear. `pop`, `remove` and `swap` hand the elements
+   back instead, and `HashMap.replace(key, value)` stores a value and returns
+   the one it displaces as an `Option`. A linear type is never a `HashMap` key
+   or `HashSet` element, since an equal key would be released: the type is
+   refused where it is written, and a generic instantiation that stores one
+   is refused with `E_OWN_ELEMENT_RELEASE`. A linear value never becomes a
+   trait object, whose drop would release it: erasing one into `dyn Trait`
+   at a binding, argument, return, collection element, or an error raised
+   into `fails dyn Error`, is refused with `E_OWN_LINEAR_ERASURE`, in each
+   generic instantiation too. A `Stream` of linear elements is itself linear; a `for` loop
+   that reads it to its end consumes it, and an early exit from that loop
+   leaves it to be consumed. The same holds for `for item in v.into_iter()`
+   over a `Vec` of linear elements: the cursor is settled when it reports its
+   end, and `break`, `return` or `?` out of the loop is refused while it may
+   still hold elements. A user-written iterator's `None` proves nothing about
+   what it still holds, so a `for` loop over a linear one is refused; drive
+   it with `next` and consume it after the loop. A `for` loop over a type
+   parameter is judged per instantiation by the same rules, and a refusal in
+   a library body is reported at the program's call that instantiated it.
+   A generator whose frame can
+   hold a linear value is linear as well: a parameter or capture, a local
+   still live at a `yield`, the cursor of a loop around a `yield`, or an
+   operand evaluated before a `yield` nested inside a larger expression. A
+   `for` loop that runs it to its end consumes it, and `abandon` consumes it
+   explicitly; dropping it unfinished is `E_MUST_CONSUME`, and destroying it
+   on a fault or cancellation abandons what its frame holds. Neither it nor a
+   closure that captures a linear value becomes a plain `Generator<Y, R>` or
+   function type, which would release it (`E_OWN_LINEAR_ERASURE`). A task
+   with a linear result is linear as well: awaiting it or passing it to
+   `abandon` consumes it. Assigning an actor state field releases what it
+   holds, so a field whose type is linear may be assigned only where it was
+   taken on every path, by a `match` or `if let` that moves its payload out
+   or by moving the field itself; otherwise the assignment is
+   `E_MUST_CONSUME`. A `match` that takes
+   a linear payload in one arm consumes the scrutinee in every arm whose
+   variant holds no linear payload, such as `None` or the implicit `else` of
+   an `if let`, since nothing is left to consume.
+7. **`abandon(value)` releases now.** The prelude function
+   `abandon<T>(consume value: T)` consumes any owned value and releases it
+   immediately: linear values inside it run their action and resources close.
+   It is the explicit way to discard a linear value on a normal path, such as
+   the payload a failed send hands back:
+
+   ```hew,ignore
+   match mailbox(ledger, on_full: .Reject).apply(txn) {
+       .Ok(_) => {}
+       .Err(failure) => abandon(failure), // runs `rollback` on the returned txn
+   }
+   ```
+
+8. **A failing action is a cleanup fault.** A trap inside the action behaves
+   like a trap inside a resource's `close` (§3.7.8.4): it is reported as a
+   secondary failure when a primary one is already unwinding, the value's
+   remaining fields are still released, and release of the other owners
+   continues.
+9. **`fork` may take a linear value.** `fork f(value)` moves the value into
+   the task. The task's body owns its consumption; if the task is cancelled
+   or traps first, the value is abandoned there.
+
+Field-bearing linear declarations may have type parameters. Their consuming
+methods and abandonment action specialize for the concrete receiver.
 
 A correct use (illustrative — `Database` and `Transaction` are hypothetical
 types showing the `#[linear]` pattern):
@@ -3348,7 +3486,7 @@ fn transfer(db: Database, from: AccountId, to: AccountId, amount: Money)
     fails DbError
 {
     let tx = db.begin_transaction()?;
-    // This example assumes debit/credit are infallible staging operations.
+    // If either step traps, `tx` is rolled back by its abandonment action.
     tx.debit(from, amount);
     tx.credit(to, amount);
     tx.commit()?                // tx is consumed here.
@@ -3362,7 +3500,6 @@ fn forgot_to_commit(db: Database) fails DbError {
     let tx = db.begin_transaction()?;
     tx.debit(account, money)?;
     // ERROR: `tx` of type Transaction (#[linear]) is not consumed at scope exit.
-    //        #[linear] values must be consumed via one of: commit, rollback.
 }
 ```
 
@@ -3392,10 +3529,12 @@ fields. A fault may bypass the stop hook, but does not turn resource ownership
 into a second close obligation. Field and local cleanup follow the same
 exactly-once rules as ordinary execution.
 
-A linear value requires an explicit consuming operation on the relevant exit
-paths. A transfer into cancellable work does not waive that obligation; code
-whose consumption cannot be established is refused. `#[resource]` supplies
-automatic release when that is the intended lifetime contract.
+A linear value requires an explicit consuming operation on every normal exit.
+Cancellation, faults and runtime refusal release it through its abandonment
+action instead (§3.7.8.2), in the same order and with the same exactly-once
+rule as a resource's `close`, including when it was transferred into
+cancellable work. `#[resource]` supplies automatic release on every exit when
+that is the intended lifetime contract.
 
 Deferred cleanup is block-scoped and LIFO, including each loop iteration. A
 deferred action cannot escape with `return` or `?` or suspend. It may inspect a
@@ -3600,7 +3739,7 @@ Untaken elements are released in their original index order. A `Clone` bound
 also permits copying element reads (§2.1.1).
 
 A copy-requiring operation on a value of a type parameter - `clone()`, `m[k]`,
-`get`, a range slice, an array repeat or a spread - is refused where it is
+`get`, `append`, a range slice, an array repeat or a spread - is refused where it is
 written when that parameter carries no `Clone` bound (`E_ELEMENT_NO_COPY`).
 A generator needs an independent copy to capture a borrowed value. Each
 demanded instance whose borrowed capture cannot be copied is refused at the
@@ -4885,7 +5024,7 @@ methods. Available `Vec<T>` methods:
 | `v.set(index, item)`      | `()`       | Overwrite an element; traps out of bounds |
 | `v.contains(item)`        | `bool`     | Test membership                 |
 | `v.clear()`               | `()`       | Remove all elements             |
-| `v.append(other)`         | `()`       | Move all elements of `other` onto the end |
+| `v.append(other)`         | `()`       | Copy all elements of `other` onto the end |
 
 **Collection element contracts.** A vector may own ordinary data, resource
 handles, generators, tasks and supported callable values. Each admitted element
@@ -4936,7 +5075,9 @@ and sets have no hash and no ordering, so neither is a map key or set element.
 **HashMap value ownership.** Keys must satisfy `Hash` and `Eq` as well as the
 supported layout contract. Values need a release contract. `get` may borrow a
 clone-free value, and `remove` transfers it; operations that return independent
-copies require a clone contract. A map containing an affine value cannot be
+copies require a clone contract. `insert` releases the value a present key
+held, while `replace(key, value) -> Option<V>` returns it, so a map of linear
+values is filled with `replace`. A map containing an affine value cannot be
 implicitly copied. Admission is checked per operation, not by a fixed list of
 scalar value types.
 
@@ -6073,8 +6214,11 @@ A race also cancels its losing operands (§4.11.2). Ordinary `Err` values do not
 trigger these transitions.
 
 Cancellation is observed at suspending calls, task waits and compiler-inserted
-safepoints at loop headers and non-leaf function entry. A call-free,
-straight-line function performs bounded work and needs no structural poll.
+safepoints at loop headers and non-leaf function entry. A function with no
+loop whose callees are all such functions performs bounded work, so neither
+it nor a call tree made only of such functions has a structural poll; a
+recursive function always keeps its entry poll. A deadline that expires
+inside such a tree is observed at the next safepoint after it returns.
 The scheduler checks cancellation after each budget of 4000 structural polls;
 nested and recursive calls share the same budget. When other work is runnable,
 a spent budget also yields the current continuation. Deferred actions and their
@@ -10634,7 +10778,7 @@ refuses the name it does not know rather than dropping it.
 | Attribute | Legal positions | Meaning |
 | --- | --- | --- |
 | `#[resource]` | type declaration | Affine handle: drop glue closes it at scope exit (§3.7.8). |
-| `#[linear]` | type declaration | Linear value: must be consumed by a `consume self` method before scope exit (§3.7.8). Not combinable with `#[resource]`. |
+| `#[linear]` | record type declaration | Linear value: must be consumed by a `consume self` method before every normal exit; implicit release runs its `#[on(abandon)]` method (§3.7.8.2). Not combinable with `#[resource]`. |
 | `#[opaque]` | type declaration | Opaque handle whose internal representation is not accessible (§3.10.7). |
 | `#[wire]`, `#[wire(...)]` | type declaration, enum, machine, field | Wire contract and per-field tag/naming metadata (§7.1, §7.3). |
 | `#[serial(...)]` | type declaration, field | Text-key case (`case = ".."`) on a type; text key (`key = ".."`) or `skip` on a field (§7.3.2). On a `#[test]` fn, runs it alone. |
@@ -10646,7 +10790,8 @@ refuses the name it does not know rather than dropping it.
 | `#[timeout(D)]` | `#[test]` function | A positive duration literal sets the per-test wall-clock hang guard. |
 | `#[serial]` | `#[test]` function | Runs mutually exclusively with other serial tests; non-serial tests may run concurrently. |
 | `#[real_time]` | `#[test]` function | Runs on the threaded scheduler with the host clock instead of the deterministic single-thread driver and virtual clock. |
-| `#[on(kind)]` | actor member `fn` | Lifecycle hook; `kind` is one of `start`, `stop`, `crash`, `exit`, `down` (§9.1.2). |
+| `#[on(kind)]` | actor member `fn` | Lifecycle hook; `kind` is one of `start`, `stop`, `crash`, `link`, `down` (§9.1.2). |
+| `#[on(abandon)]` | inherent `impl` method of a `#[linear]` type | The type's abandonment action, `fn name(consume self)`, run on implicit release (§3.7.8.2). |
 | `#[every(<duration>)]` | actor `receive fn` | Periodic receive handler (§2.1.2). |
 | `#[intercept]` | actor or supervisor method | Typed receive interceptor (§2.1.4). |
 | `#[confined]` | actor declaration, free function | Rejects transitive ambient authority acquisition and opaque raw escapes; supplied-service operations remain permitted (§4.7.1). |
@@ -10705,8 +10850,9 @@ fn main() {
 **Binding and evaluation (normative).** Each argument binds to the parameter
 it names; a positional argument binds to the parameter at its position. The
 arguments are evaluated left to right as written, after the receiver of a
-method call, and then passed in parameter order. When a later argument
-faults, the owners that earlier arguments produced are released. Every
+method call, and then passed in parameter order. An argument that reads a
+part of a value a later argument moves has read it before the move, so
+`keep(t.id, t)` is valid. When a later argument faults, the owners that earlier arguments produced are released. Every
 parameter without a default must be supplied exactly once. A parameter with
 `= expression` may be omitted; a name alone does not make it optional.
 

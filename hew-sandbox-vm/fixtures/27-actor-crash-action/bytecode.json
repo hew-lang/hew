@@ -66,7 +66,7 @@
   ],
   "bytes": [],
   "closures": [],
-  "compiler_version": "hew-wasm-0.11.4",
+  "compiler_version": "hew-wasm-0.12.1",
   "entry": {
     "exit": "unit",
     "function": 0
@@ -646,7 +646,10 @@
             {
               "dst": null,
               "op": "destroy_value",
-              "span": null,
+              "span": {
+                "end": 354,
+                "start": 354
+              },
               "value": 8
             }
           ],
@@ -828,7 +831,10 @@
             {
               "dst": null,
               "op": "destroy_value",
-              "span": null,
+              "span": {
+                "end": 373,
+                "start": 373
+              },
               "value": 10
             },
             {
@@ -1448,7 +1454,10 @@
             {
               "dst": null,
               "op": "destroy_value",
-              "span": null,
+              "span": {
+                "end": 472,
+                "start": 472
+              },
               "value": 17
             }
           ],
@@ -1581,8 +1590,8 @@
             "result_member_shapes": [],
             "result_shape": null,
             "span": {
-              "end": 404,
-              "start": 404
+              "end": 396,
+              "start": 396
             },
             "structural": null,
             "unwind": null
@@ -1594,7 +1603,10 @@
             {
               "dst": null,
               "op": "destroy_value",
-              "span": null,
+              "span": {
+                "end": 396,
+                "start": 396
+              },
               "value": 25
             }
           ],
@@ -1730,7 +1742,10 @@
             {
               "dst": null,
               "op": "destroy_value",
-              "span": null,
+              "span": {
+                "end": 498,
+                "start": 498
+              },
               "value": 27
             }
           ],
@@ -1912,7 +1927,10 @@
             {
               "dst": null,
               "op": "destroy_value",
-              "span": null,
+              "span": {
+                "end": 514,
+                "start": 514
+              },
               "value": 30
             }
           ],
@@ -2893,7 +2911,7 @@
       "places": []
     }
   ],
-  "hew_version": "0.11.4",
+  "hew_version": "0.12.1",
   "managed_types": [
     {
       "id": 0,
@@ -3436,7 +3454,7 @@
         }
       ],
       "id": 6,
-      "name": "Result<(), ActorError<Never, Never>>",
+      "name": "Result<(), ActorError>",
       "runtime_tags": {
         "ResultErr": 1,
         "ResultOk": 0
@@ -3504,7 +3522,7 @@
         }
       ],
       "id": 7,
-      "name": "ActorError<Never, Never>",
+      "name": "ActorError",
       "runtime_tags": {
         "ActorErrorConnectionDropped": 9,
         "ActorErrorDead": 4,

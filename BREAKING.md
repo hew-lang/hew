@@ -64,6 +64,53 @@ Old spellings and layouts quoted below are history, not current guidance.
   `E_OWN_CLOSE_RECEIVER` at the receiver. It compiled before and leaked the
   handle on that path. Pass `self` to the foreign release function on every
   path.
+- **A `#[linear]` type names its abandonment action.** Each `#[linear]` type
+  marks one inherent `#[on(abandon)] fn name(consume self)` method returning
+  unit, or the declaration is refused with `E_LINEAR_MISSING_ABANDON`. The
+  method runs when a live value is released by a fault, a cancellation or an
+  undelivered message, where before such a value was released silently. Mark
+  the method that discards the value, usually `rollback`, `cancel` or
+  `discard`; a type with none gains `#[on(abandon)] fn discard(consume self) {}`.
+  `#[linear]` on an enum or an `#[opaque]` type is refused with
+  `E_LINEAR_NOT_RECORD`, and `#[on(..)]` on an impl method other than this one
+  with `E_ABANDON_NOT_LINEAR`. Normal exits still require a consuming call;
+  `abandon(value)` is the explicit way to discard a linear value there. A
+  consuming method whose binding may hold either its receiver or another
+  linear value, where a call could fail, is refused with
+  `E_RECEIVER_AMBIGUOUS`; keep the two in separate bindings, or consume the
+  binding before the call. A receiver the method stores in another value, a
+  tuple included, or passes on is abandoned if a fault then releases it.
+- **A linear value is never released implicitly on a normal exit.** A
+  consuming method, `close` or abandonment action must consume each linear
+  field of its receiver before it returns, or it is refused with
+  `E_MUST_CONSUME` naming the field, the type (as instantiated, for a generic
+  type) and the method; `abandon(self.field)` or destructuring and consuming
+  the field fixes it. An abandonment action may destructure or borrow `self`
+  but not move it whole, into a call, another value, another consuming method
+  or `abandon`, which is refused with `E_ABANDON_MOVES_SELF`. Assigning a
+  `Vec` or fixed-array element, `Vec.clear()` and `HashMap.clear()` on linear
+  elements are refused with `E_OWN_ELEMENT_RELEASE`; take the elements out
+  with `pop`, `swap` or `remove`, which return them. `HashMap.insert`,
+  `m[k] = v` and map literals with a linear value type are refused too; use
+  `HashMap.replace(key, value)`, which returns the displaced value as an
+  `Option`. A linear type can no longer be a `HashMap` key or `HashSet`
+  element; key the collection by an identifier instead. A linear value can
+  no longer be erased into a `dyn Trait`, including an error raised into
+  `fails dyn Error`, which is refused with `E_OWN_LINEAR_ERASURE`; keep the
+  concrete type. A `Stream` of linear
+  elements is itself linear: read it to its end with `for`, or `abandon` it.
+  A task forked with a linear result is linear too: `await` it or `abandon`
+  it. So is a generator whose frame can hold a linear value, such as a
+  `consume` parameter used after a `yield`: run it to its end with `for`, or
+  `abandon` it. It cannot be passed as a plain `Generator<Y, R>`. Assigning
+  a linear actor state field that may still hold its value is refused with
+  `E_MUST_CONSUME`; take the value out first, for example with
+  `if let .Some(old) = t { old.commit(); }`.
+- **`Vec.append` needs a copyable element.** `append` copies each element of
+  its argument, so it is refused with `E_ELEMENT_NO_COPY` for a resource,
+  linear or other clone-free element type, and for a type parameter without
+  a `Clone` bound. Move the elements instead:
+  `for item in other.into_iter() { v.push(item); }`.
 - **TOML refuses a `Vec`, `HashSet` or `Option` root.** `toml.encode` and
   `toml.decode` already refused a number, string or positional record as the
   document root at compile time (`E_FORMAT_CANNOT_REPRESENT`), because a TOML
@@ -81,7 +128,16 @@ Old spellings and layouts quoted below are history, not current guidance.
   every end. A linked actor that should outlive its peer's crash monitors the
   peer instead of linking to it; one that relied on a crash after the peer's
   clean stop should monitor the peer and stop on `DownReason.Stopped`.
-
+- **An implicitly released linear value runs its abandonment action.** A
+  trap, a cancelled task, a deadline, a losing `select` arm, actor
+  termination or restart, a message refused by an interceptor or never
+  delivered, and an abandoned generator now run the `#[on(abandon)]` method
+  of each live linear value they release, once, before its fields are
+  released. A fault inside one of the type's own consuming methods does not
+  abandon that receiver again; `abandon(self)` there still runs the action,
+  and a trait-impl consuming method protects its receiver the same way.
+  Unbounded recursion through an abandonment action or a `close` fails with
+  `StackOverflow` like any other recursion.
 - **A dropped connection no longer ends remote monitors and links at once.**
   While the failure detector still counts the peer as alive or suspect at the
   same session, its monitors and links wait. If the peer reconnects at that
@@ -94,16 +150,78 @@ Old spellings and layouts quoted below are history, not current guidance.
   not as soon as the socket closes. Code that treated `MonitorLost` as a
   prompt disconnect signal should allow for that delay.
 - **Diagnostic codes are the same in every output.** `hew check --format
-  json`, the language server and the terminal header now report one code per
+json`, the language server and the terminal header now report one code per
   diagnostic. Where a message carried its own code, such as
   `E_ELEMENT_NO_COPY`, JSON used to report a broader kind (`InvalidOperation`,
   `BoundsNotSatisfied`, `Other`, `SupervisorCycle` and others) and kept the
   code in the message text. JSON and the language server now report the
   `E_*` code and drop it from the message, and the terminal prints it as
   `error[E_ELEMENT_NO_COPY]` instead of `error: E_ELEMENT_NO_COPY: ...`.
-  Scripts that match on `code` should match the `E_*` code; diagnostics
-  without one keep their kind, such as `Mismatch`. `hew explain <CODE>`
-  describes each code.
+  Scripts that match on `code` should match the `E_*` code. `hew explain
+  <CODE>` describes each code.
+- **Compiler errors that reported a plain kind now have codes.** Type-checker
+  and parser errors that printed as a bare `error:` and reported a CamelCase
+  kind in JSON, the language server and the playground's `kind` field now
+  print `error[E_*]` and report that code, each with a reference page. A few
+  kinds were split or merged on the way. Update scripts and editor settings
+  that match on the old kinds:
+
+  | Old kind                                                                                                                    | Code                                                                                                                                        |
+  | --------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------- |
+  | `Mismatch`                                                                                                                  | `E_TYPE_MISMATCH`                                                                                                                           |
+  | `ReturnTypeMismatch`                                                                                                        | `E_RETURN_TYPE_MISMATCH`                                                                                                                    |
+  | `UndefinedVariable`, `UndefinedFunction`, `UndefinedField`, `UndefinedMethod`                                               | `E_UNDEFINED_VARIABLE`, `E_UNDEFINED_FUNCTION`, `E_UNDEFINED_FIELD`, `E_UNDEFINED_METHOD`                                                   |
+  | `UndefinedType`, `UnknownTraitInImpl`                                                                                       | `E_UNDEFINED_TYPE`                                                                                                                          |
+  | `UndefinedField` for a field left out of a literal                                                                          | `E_MISSING_FIELD`                                                                                                                           |
+  | `UndefinedMethod` for `.clone()` on a type without a clone                                                                  | `E_NOT_CLONEABLE`                                                                                                                           |
+  | `ArityMismatch`, `ActorTypeArgArityMismatch`, `UnknownTraitBoundShape`                                                      | `E_ARGUMENT_COUNT`                                                                                                                          |
+  | `ArityMismatch` for a fixed-size array literal                                                                              | `E_ARRAY_LENGTH`                                                                                                                            |
+  | `InferenceFailed`, `MissingActorTypeArgs`                                                                                   | `E_TYPE_ANNOTATION_NEEDED`                                                                                                                  |
+  | `AmbiguousType`, `AmbiguousActorReference`                                                                                  | `E_AMBIGUOUS_NAME`                                                                                                                          |
+  | `AmbiguousTraitMethod`                                                                                                      | `E_AMBIGUOUS_METHOD`                                                                                                                        |
+  | `BoundsNotSatisfied`                                                                                                        | `E_TRAIT_BOUND`                                                                                                                             |
+  | `MutabilityError`                                                                                                           | `E_NOT_MUTABLE`                                                                                                                             |
+  | `DuplicateDefinition`, and `Shadowing` for a second binding in one scope                                                    | `E_DUPLICATE_DEFINITION`                                                                                                                    |
+  | `Shadowing` for a local that hides an actor field or constant                                                               | `E_FORBIDDEN_SHADOWING`                                                                                                                     |
+  | `NonExhaustiveMatch`                                                                                                        | `E_NON_EXHAUSTIVE_MATCH`                                                                                                                    |
+  | `InvalidSend`                                                                                                               | `E_NOT_SEND`                                                                                                                                |
+  | `UseAfterMove`, `UseAfterConsume`                                                                                           | `E_OWN_USE_AFTER_MOVE`, `E_USE_AFTER_CONSUME`                                                                                               |
+  | `MachineExhaustivenessError`                                                                                                | `E_MACHINE_DECLARATION`                                                                                                                     |
+  | `UnresolvedImport`                                                                                                          | `E_UNRESOLVED_IMPORT`                                                                                                                       |
+  | `Supervisor*` kinds                                                                                                         | the matching `E_SUPERVISOR_*` code                                                                                                          |
+  | Parser `UnexpectedToken`, `UnexpectedEof`, `MissingExpression`, `InvalidPattern`, `InvalidLiteral`, `InvalidToken`, `Other` | `E_UNEXPECTED_TOKEN`, `E_UNEXPECTED_EOF`, `E_EXPECTED_EXPRESSION`, `E_EXPECTED_PATTERN`, `E_INVALID_LITERAL`, `E_INVALID_TOKEN`, `E_SYNTAX` |
+
+  The other renamed kinds follow the same pattern; the
+  [diagnostic index](docs/diagnostics/README.md) lists every code. Any parse
+  error that is reported at the end of the file is now `E_UNEXPECTED_EOF`.
+  Warnings such as `UnusedVariable` and lints keep their names.
+
+  `InvalidOperation` is being split the same way. These errors now have their
+  own codes:
+
+  | Error | Code |
+  | --- | --- |
+  | A unary operator on a type that lacks it (`-true`) | `E_INVALID_OPERATOR` |
+  | `==`, `<` and friends on a type with no `Eq` or `PartialOrd` | `E_NOT_COMPARABLE` |
+  | `[]` on a value that cannot be indexed | `E_NOT_INDEXABLE` |
+  | A literal index outside a fixed-size array | `E_INDEX_OUT_OF_RANGE` |
+  | `for` over a value that cannot be iterated | `E_NOT_ITERABLE` |
+  | `break` or `continue` outside a loop | `E_BREAK_OUTSIDE_LOOP` |
+  | `break @label` naming no enclosing loop | `E_UNKNOWN_LOOP_LABEL` |
+  | `return`, `break`, `continue` or `?` leaving a `defer` body | `E_DEFER_ESCAPE` |
+  | `?` or `handle` on a value that is not a `Result` or `Option` | `E_TRY_OPERAND` |
+  | A field named twice in a record literal or pattern | `E_DUPLICATE_FIELD` |
+  | A record pattern that leaves out fields without `..` | `E_PATTERN_MISSING_FIELDS` |
+  | A `for` pattern that can fail to match | `E_REFUTABLE_FOR` |
+  | A literal or range pattern the scrutinee type cannot match | `E_RANGE_PATTERN` |
+  | `main` with parameters or an unsupported return type | `E_MAIN_SIGNATURE` |
+  | `await` on something that is not a task | `E_INVALID_AWAIT` |
+  | A negative or non-integer array repeat count | `E_ARRAY_LENGTH` |
+
+  The remaining `InvalidOperation` errors keep that kind until they are split. Dereferencing a raw pointer inside `unsafe`
+  (`E_RAW_POINTER_OP`) is now reported as a compiler limitation, with the
+  `compiler limitation:` prefix and exit code 3, instead of exit code 1.
+
 - **A `main` that panics or traps stops the program.** The runtime now
   requests shutdown once `main`'s cleanup has run, with no grace period:
   actors still working are cut and listed in a report, idle actors run their

@@ -8,6 +8,6 @@ kind = "check"
 
 [[case.expected.diagnostics]]
 severity = "error"
-code = "Other"
+code = "E_SYNTAX"
 line = 5
 column = 23

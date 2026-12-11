@@ -600,6 +600,11 @@ pub struct TypeCheckOutput {
     /// declaration. Downstream stages read this by identity instead of
     /// scanning for `"close"`.
     pub resource_close: HashMap<crate::NominalId, crate::DefId>,
+    /// Checker-owned `#[linear]` abandonment authority: maps each validated
+    /// user `#[linear]` nominal to its one inherent `#[on(abandon)]` method.
+    /// HIR admits it as the release lifecycle that runs on every implicit
+    /// release; normal exits still need an explicit consuming call.
+    pub linear_abandon: HashMap<crate::NominalId, crate::DefId>,
     /// Receiver-identity calls whose result is discarded through a borrowing
     /// method chain. HIR lowers these receivers as reads, returning the sole
     /// ownership obligation to the original binding.
@@ -791,8 +796,9 @@ pub struct TypeCheckOutput {
     /// linker presentation.  The key is a compatibility projection only;
     /// HIR uses the stored ID directly and never constructs one from it.
     pub impl_method_declaration_ids: HashMap<String, crate::DefId>,
-    /// Exact inherent methods whose first receiver transfers into a terminal body.
-    pub consuming_inherent_methods: HashSet<crate::DefId>,
+    /// Exact inherent and trait-impl methods whose first receiver transfers
+    /// into a terminal body.
+    pub consuming_methods: HashSet<crate::DefId>,
     /// Root-scope value bindings declared by the program itself.
     ///
     /// Populated at the same checker registration sites that publish root
@@ -3277,6 +3283,8 @@ pub struct ImplMethodProvenance {
     pub name: String,
     pub is_inherent: bool,
     pub span: Span,
+    /// The written `#[on(kind)]` attribute: its kind and span.
+    pub on_hook: Option<(String, Span)>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -3843,6 +3851,8 @@ pub struct Checker {
     pub(super) method_call_preserves_receiver_identity: HashSet<SpanKey>,
     /// Checker-owned `#[resource]` close authority (`NominalId -> DefId`).
     pub(super) resource_close: HashMap<crate::NominalId, crate::DefId>,
+    /// Checker-owned `#[linear]` abandonment authority (`NominalId -> DefId`).
+    pub(super) linear_abandon: HashMap<crate::NominalId, crate::DefId>,
     /// Source extern declarations retained until the output boundary, where
     /// they are joined to the generated FFI ownership graph.
     pub(super) source_extern_declarations: Vec<SourceExternDeclaration>,
@@ -4002,7 +4012,7 @@ pub struct Checker {
     /// and selected at the call site; receiver monomorphisations must not mint
     /// new declaration identities.
     pub(super) impl_method_declaration_ids: HashMap<String, crate::DefId>,
-    pub(super) consuming_inherent_methods: HashSet<crate::DefId>,
+    pub(super) consuming_methods: HashSet<crate::DefId>,
     pub(super) root_value_bindings: HashSet<String>,
     pub(super) handle_bearing_structs: HashSet<crate::NominalId>,
     /// Names of every user-declared `#[opaque]` type in this module.
@@ -4256,6 +4266,12 @@ pub struct Checker {
     pub(super) closure_capture_facts: HashMap<SpanKey, Vec<ClosureCaptureFact>>,
     pub(super) generator_capture_facts:
         HashMap<super::effects::EffectBody, Vec<ClosureCaptureFact>>,
+    /// The types of the values each generator body evaluates or binds. A
+    /// suspended frame holds only such values, so the generator's class
+    /// joins over them.
+    pub(super) generator_frame_types: HashMap<super::effects::EffectBody, Vec<Ty>>,
+    /// What the generator body being checked can hold at its suspensions.
+    pub(super) generator_frame: Option<super::generator_send::GeneratorFrameScan>,
     pub(super) select_sources: HashMap<SpanKey, Vec<CheckedSelectSource>>,
     pub(super) race_operands: HashMap<SpanKey, Vec<RaceOperandKind>>,
     pub(super) task_lifetimes: super::task_lifetimes::TaskLifetimes,
@@ -4927,6 +4943,7 @@ impl Checker {
             method_call_discharges_receiver: HashSet::new(),
             method_call_preserves_receiver_identity: HashSet::new(),
             resource_close: HashMap::new(),
+            linear_abandon: HashMap::new(),
             source_extern_declarations: Vec::new(),
             pending_offloads: Vec::new(),
             current_module_direct_imports: BTreeSet::new(),
@@ -4992,7 +5009,7 @@ impl Checker {
             callable_receiver_outputs: HashMap::new(),
             trait_method_ids: HashMap::new(),
             impl_method_declaration_ids: HashMap::new(),
-            consuming_inherent_methods: HashSet::new(),
+            consuming_methods: HashSet::new(),
             root_value_bindings: HashSet::new(),
             handle_bearing_structs: HashSet::new(),
             c_abi: crate::c_abi::SourceCAbi::default(),
@@ -5068,6 +5085,8 @@ impl Checker {
             dyn_trait_method_calls: HashMap::new(),
             closure_capture_facts: HashMap::new(),
             generator_capture_facts: HashMap::new(),
+            generator_frame_types: HashMap::new(),
+            generator_frame: None,
             select_sources: HashMap::new(),
             race_operands: HashMap::new(),
             task_lifetimes: super::task_lifetimes::TaskLifetimes::default(),

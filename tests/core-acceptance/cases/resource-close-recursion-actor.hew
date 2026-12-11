@@ -1,0 +1,27 @@
+#[resource]
+type Res {
+    id: i64;
+}
+
+impl Res {
+    fn close(consume self) {
+        let Res { id } = self;
+        let next = Res { id: id + 1 };
+    }
+}
+
+actor Worker {
+    receive fn run() -> i64 {
+        let first = Res { id: 1 };
+        0
+    }
+}
+
+fn main() {
+    let worker = spawn Worker;
+    match worker.run() {
+        .Ok(_) => println("finished"),
+        .Err(_) => println("crashed"),
+    }
+    println("end");
+}

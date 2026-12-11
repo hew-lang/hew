@@ -7,6 +7,6 @@ timeout_seconds = 30
 kind = "check"
 
 [[case.expected.diagnostics]]
-code = "InvalidToken"
+code = "E_INVALID_TOKEN"
 line = 6
 column = 1

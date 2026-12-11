@@ -202,3 +202,8 @@ fn one_actor_reference_shared_by_two_peers_still_runs() {
         .Err(_) => assert(false),
     }
 }
+
+impl Ticket {
+    #[on(abandon)]
+    fn discard(consume self) {}
+}

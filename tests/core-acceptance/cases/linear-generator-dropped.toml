@@ -1,0 +1,25 @@
+[[case]]
+id = "linear-generator-dropped"
+intent = "Dropping an unfinished generator that holds a linear parameter, local or capture is refused, in each generic instantiation too."
+source = "cases/linear-generator-dropped.hew"
+suites = ["acceptance"]
+timeout_seconds = 30
+kind = "check"
+
+[[case.expected.diagnostics]]
+severity = "error"
+code = "E_MUST_CONSUME"
+line = 29
+column = 14
+
+[[case.expected.diagnostics]]
+severity = "error"
+code = "E_MUST_CONSUME"
+line = 36
+column = 9
+
+[[case.expected.diagnostics]]
+severity = "error"
+code = "E_MUST_CONSUME"
+line = 41
+column = 9

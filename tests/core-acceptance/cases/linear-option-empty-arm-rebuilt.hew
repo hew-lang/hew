@@ -1,0 +1,34 @@
+#[linear]
+type Txn {
+    id: i64;
+}
+
+impl Txn {
+    #[on(abandon)]
+    fn rollback(consume self) {
+        println(f"rollback {self.id}");
+    }
+}
+
+fn fresh() -> Option<Txn> {
+    .Some(Txn { id: 2 })
+}
+
+fn plain(consume o: Option<Txn>) -> Option<Txn> {
+    match o {
+        .Some(v) => .Some(v),
+        .None => .None,
+    }
+}
+
+fn called(consume o: Option<Txn>) -> Option<Txn> {
+    match o {
+        .Some(v) => .Some(v),
+        .None => fresh(),
+    }
+}
+
+fn main() {
+    abandon(plain(.Some(Txn { id: 1 })));
+    abandon(called(.None));
+}

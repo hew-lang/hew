@@ -1,0 +1,66 @@
+//! std.work without a running node: `work.map` runs on local workers alone.
+
+import std.work;
+
+type Point {
+    x: i64;
+    y: i64;
+}
+
+fn numbers(count: i64) -> Vec<i64> {
+    var values: Vec<i64> = [];
+    for i in 0..count {
+        values.push(i);
+    }
+    values
+}
+
+#[test]
+#[real_time]
+fn test_map_returns_every_result_once() {
+    var seen: Vec<bool> = [];
+    for _ in 0..200 {
+        seen.push(false);
+    }
+    for doubled in work.map("local", numbers(200).into_iter(), |n: i64| n * 2, local: 3, capacity: 8) {
+        let index = doubled / 2;
+        assert(!seen[index]);
+        seen[index] = true;
+    }
+    for value in seen {
+        assert(value);
+    }
+}
+
+#[test]
+#[real_time]
+fn test_map_accepts_plain_records() {
+    var total = 0;
+    for sum in work.map("points", [Point { x: 1, y: 2 }, Point { x: 3, y: 4 }].into_iter(), |p: Point| p.x + p.y) {
+        total = total + sum;
+    }
+    assert(total == 10);
+}
+
+#[test]
+#[real_time]
+fn test_map_stops_when_the_caller_leaves_early() {
+    var taken = 0;
+    for _ in work.map("early", numbers(1000).into_iter(), |n: i64| n, local: 2, capacity: 4) {
+        taken = taken + 1;
+        if taken == 5 {
+            break;
+        }
+    }
+    assert(taken == 5);
+}
+
+#[test]
+#[real_time]
+fn test_map_of_an_empty_source_ends() {
+    var count = 0;
+    for _ in work.map("empty", numbers(0).into_iter(), |n: i64| n) {
+        count = count + 1;
+    }
+    assert(count == 0);
+}

@@ -50,13 +50,13 @@
 //! | Ordinary data | numbers, strings, bytes, records, enums, collections | Independent value behavior; recursive automatic cleanup |
 //! | Actor reference | a named actor type or `actor(M) -> R` | Copies the actor identity; `stop` requests termination |
 //! | Affine resource | files, sockets, stream halves, `#[resource]` values | Transfers ownership; scope exit closes a live owner |
-//! | Linear value | `#[linear]` declarations | Transfers ownership; every path must explicitly consume it |
+//! | Linear value | `#[linear]` declarations | Transfers ownership; every normal exit must explicitly consume it, and implicit release runs its abandonment action |
 //! | Task or generator | `Task<T>`, generator handles | Transfers ownership; the enclosing construct settles cleanup |
 //! | Callable | closures and function values | Copies or transfers according to captured owners and callable capabilities |
 //!
 //! Aggregates inherit their members' obligations. A record containing a stream
 //! half is affine; a collection of linear values must eventually move each
-//! element to a consuming operation.
+//! element to a consuming operation or pass the collection to `abandon`.
 //!
 //! ## Sending values to actors {#send}
 //!

@@ -7,6 +7,6 @@ timeout_seconds = 30
 kind = "reject"
 
 [[case.expected.diagnostics]]
-code = "AmbiguousTraitMethod"
+code = "E_AMBIGUOUS_METHOD"
 line = 22
 column = 13

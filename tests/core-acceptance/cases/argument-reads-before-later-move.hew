@@ -1,0 +1,102 @@
+// An argument that reads a part of a value a later argument of the same call
+// moves is evaluated to a value before the move. The rule holds for user
+// functions, methods and runtime operations, with linear
+// and resource values alike.
+
+#[linear]
+type Txn {
+    id: i64;
+    label: string;
+}
+
+impl Txn {
+    fn commit(consume self) {
+        println(f"commit {self.id}");
+    }
+
+    #[on(abandon)]
+    fn rollback(consume self) {
+        println(f"rollback {self.id}");
+    }
+}
+
+#[resource]
+type Handle {
+    fd: i64;
+}
+
+impl Handle {
+    fn close(consume self) {
+        println(f"close {self.fd}");
+    }
+}
+
+type Ledger {
+    base: i64;
+}
+
+impl Ledger {
+    fn settle(self, id: i64, consume t: Txn) {
+        println(f"settle {self.base + id}");
+        t.commit();
+    }
+
+    fn release(self, fd: i64, consume h: Handle) {
+        println(f"release {self.base + fd}");
+        h.close();
+    }
+}
+
+fn keep(id: i64, consume t: Txn) {
+    println(f"keep {id}");
+    t.commit();
+}
+
+fn labelled(label: string, id: i64, consume t: Txn) {
+    println(f"labelled {label} {id}");
+    t.commit();
+}
+
+fn hold(fd: i64, consume h: Handle) {
+    println(f"hold {fd}");
+    h.close();
+}
+
+fn main() {
+    let t1 = Txn { id: 3, label: "c" };
+    keep(t1.id, t1);
+
+    let t2 = Txn { id: 4, label: "d" };
+    labelled(t2.label, t2.id, t2);
+
+    let ledger = Ledger { base: 10 };
+    let t3 = Txn { id: 5, label: "e" };
+    ledger.settle(t3.id, t3);
+
+    let h1 = Handle { fd: 7 };
+    hold(h1.fd, h1);
+
+    let h2 = Handle { fd: 8 };
+    ledger.release(h2.fd, h2);
+
+    var m: HashMap<i64, Txn> = HashMap.new();
+    let t5 = Txn { id: 9, label: "g" };
+    match m.replace(t5.id, t5) {
+        .Some(old) => old.commit(),
+        .None => println("fresh"),
+    }
+    let t6 = Txn { id: 10, label: "h" };
+    match m.replace(t6.id - 1, t6) {
+        .Some(old) => old.commit(),
+        .None => println("fresh"),
+    }
+    abandon(m);
+
+    var handles: HashMap<i64, Handle> = HashMap.new();
+    let h3 = Handle { fd: 11 };
+    match handles.replace(h3.fd, h3) {
+        .Some(old) => old.close(),
+        .None => println("fresh"),
+    }
+    println("end");
+}

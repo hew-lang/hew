@@ -70,7 +70,7 @@ count
     assert!(stderr.contains("stop"), "{stderr}");
     assert!(stderr.contains("IndexOutOfBounds (205)"), "{stderr}");
     assert!(stderr.contains("unknown_name"), "{stderr}");
-    assert!(stderr.contains(":1:1: error:"), "{stderr}");
+    assert!(stderr.contains(":1:1: error["), "{stderr}");
 }
 
 #[test]

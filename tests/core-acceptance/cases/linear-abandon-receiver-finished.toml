@@ -1,0 +1,11 @@
+[[case]]
+id = "linear-abandon-receiver-finished"
+intent = "A consuming method finishes its receiver: a fault inside it, even with the receiver moved into another local, releases the receiver's members without running its abandonment action, while an explicit `abandon(self)` runs it."
+source = "cases/linear-abandon-receiver-finished.hew"
+suites = ["acceptance", "safety"]
+timeout_seconds = 30
+engines = ["threads", "vm"]
+
+[case.expected]
+stdout = "rollback 2\ngave up\nmoved 1\ntrapped\n"
+exit = 1

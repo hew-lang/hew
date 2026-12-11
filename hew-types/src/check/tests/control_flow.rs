@@ -716,7 +716,7 @@ fn foo(x: E) {
         assert!(
             errors
                 .iter()
-                .any(|e| e.kind == TypeErrorKind::InvalidOperation
+                .any(|e| e.kind == TypeErrorKind::UnknownLoopLabel
                     && e.message.contains("unknown loop label `@scan`")),
             "unknown while-let labels must still error; got: {errors:?}",
         );
@@ -738,7 +738,7 @@ fn foo(x: E) {
             assert_eq!(errors.len(), 1, "{body}: {errors:?}");
             assert_eq!(
                 errors[0].kind,
-                crate::error::TypeErrorKind::InvalidOperation,
+                crate::error::TypeErrorKind::BreakOutsideLoop,
                 "{body}: {errors:?}"
             );
         }
@@ -751,7 +751,7 @@ fn foo(x: E) {
             assert_eq!(errors.len(), 1, "{exit}: {errors:?}");
             assert_eq!(
                 errors[0].kind,
-                crate::error::TypeErrorKind::InvalidOperation,
+                crate::error::TypeErrorKind::UnknownLoopLabel,
                 "{exit}: {errors:?}"
             );
         }
@@ -793,7 +793,7 @@ mod for_loop_iterable_fail_closed {
         let output = checker.check_program(&result.program);
         assert!(
             output.errors.iter().any(|e| {
-                e.kind == TypeErrorKind::InvalidOperation && e.message.contains("not iterable")
+                e.kind == TypeErrorKind::NotIterable && e.message.contains("not iterable")
             }),
             "expected 'not iterable' diagnostic for bool iterable; got: {errs:?}",
             errs = output.errors
@@ -806,10 +806,8 @@ mod for_loop_iterable_fail_closed {
         // Ty::Error, not Ty::Var, ensuring no inference holes leak downstream.
         let errors = check_for_over(Ty::Bool);
         assert!(
-            errors
-                .iter()
-                .any(|e| e.kind == TypeErrorKind::InvalidOperation),
-            "expected InvalidOperation diagnostic for non-iterable; got: {errors:?}",
+            errors.iter().any(|e| e.kind == TypeErrorKind::NotIterable),
+            "expected NotIterable diagnostic for non-iterable; got: {errors:?}",
         );
     }
 

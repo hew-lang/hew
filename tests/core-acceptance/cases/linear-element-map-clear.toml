@@ -1,0 +1,13 @@
+[[case]]
+id = "linear-element-map-clear"
+intent = "Clearing a HashMap with linear values is refused, since it would release them."
+source = "cases/linear-element-map-clear.hew"
+suites = ["acceptance"]
+timeout_seconds = 30
+kind = "check"
+
+[[case.expected.diagnostics]]
+severity = "error"
+code = "E_OWN_ELEMENT_RELEASE"
+line = 22
+column = 5

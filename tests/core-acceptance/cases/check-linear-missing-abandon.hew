@@ -1,0 +1,14 @@
+#[linear]
+type Ticket {
+    id: i64;
+}
+
+impl Ticket {
+    fn redeem(consume self) {
+        println(self.id);
+    }
+}
+
+fn main() {
+    Ticket { id: 1 }.redeem();
+}

@@ -1,0 +1,65 @@
+#[linear]
+type Txn {
+    id: i64;
+}
+
+impl Txn {
+    fn commit(consume self) {
+        println(f"commit {self.id}");
+    }
+
+    #[on(abandon)]
+    fn rollback(consume self) {
+        println(f"rollback {self.id}");
+    }
+}
+
+actor Holder {
+    var t: Option<Txn>;
+    var v: Vec<Txn>;
+
+    receive fn put(consume x: Txn) {
+        if let .Some(old) = t {
+            old.commit();
+        }
+        t = .Some(x);
+    }
+
+    receive fn add(consume x: Txn) {
+        v.push(x);
+    }
+
+    receive fn reset() {
+        let old = v;
+        for item in old.into_iter() {
+            item.commit();
+        }
+        v = Vec.new();
+    }
+
+    receive fn finish() {
+        if let .Some(old) = t {
+            old.commit();
+        }
+        t = .None;
+        let old = v;
+        for item in old.into_iter() {
+            item.commit();
+        }
+        v = Vec.new();
+    }
+}
+
+fn main() {
+    let h = spawn Holder { t: .None, v: Vec.new() };
+    h.put(Txn { id: 1 }).expect("put 1");
+    h.put(Txn { id: 2 }).expect("put 2");
+    h.add(Txn { id: 3 }).expect("add 3");
+    h.add(Txn { id: 4 }).expect("add 4");
+    h.reset().expect("reset");
+    h.add(Txn { id: 5 }).expect("add 5");
+    h.finish().expect("finish");
+    stop(h);
+    stopped(h);
+    println("end");
+}

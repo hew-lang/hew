@@ -1,4 +1,4 @@
-hew-cli/tests/fixtures/newcomer_diagnostics/reject/unterminated_string.hew:2:13: error: unterminated string literal
+hew-cli/tests/fixtures/newcomer_diagnostics/reject/unterminated_string.hew:2:13: error[E_INVALID_LITERAL]: unterminated string literal
  2 |     println("hello);
    |             ^^^^^^^^
   = help: close the literal with `"`; write `\"` for a quote inside it

@@ -1,0 +1,45 @@
+#[linear]
+type Txn {
+    id: i64;
+}
+
+impl Txn {
+    fn commit(consume self) {
+        println(f"commit {self.id}");
+    }
+
+    #[on(abandon)]
+    fn rollback(consume self) {
+        println(f"rollback {self.id}");
+    }
+}
+
+impl Txn {
+    fn move_and_fail(consume self) {
+        let moved = self;
+        println(f"moved {moved.id}");
+        panic("move failed");
+        moved.commit();
+    }
+
+    fn give_up(consume self) {
+        abandon(self);
+    }
+}
+
+actor Worker {
+    receive fn moved() -> i64 {
+        Txn { id: 1 }.move_and_fail();
+        0
+    }
+}
+
+fn main() {
+    Txn { id: 2 }.give_up();
+    println("gave up");
+    let worker = spawn Worker;
+    match worker.moved() {
+        .Ok(_) => println("finished"),
+        .Err(_) => println("trapped"),
+    }
+}

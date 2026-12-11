@@ -728,10 +728,10 @@ fn book() -> Booking {
 
 #[test]
 fn partial_move_custom_cleanup_ancestors_must_remain_whole() {
-    for prefix in ["#[resource]", "#[linear]"] {
+    for (prefix, release) in [("#[resource]", ""), ("#[linear]", "#[on(abandon)]")] {
         let declarations = format!(
             "{prefix} type Bundle {{ done: fn[once]() -> i64; }}
-            impl Bundle {{ fn close(consume self) {{ }} }}
+            impl Bundle {{ {release} fn close(consume self) {{ }} }}
             type Outer {{ inner: (Bundle, string); }}"
         );
         for body in [
@@ -773,7 +773,10 @@ fn callable_erasure_cannot_discard_linear_capture_obligations() {
         output
             .errors
             .iter()
-            .any(|error| error.message.contains("linear ownership obligation")),
+            .any(|error| error.kind == TypeErrorKind::OwnLinearErasure
+                && error
+                    .message
+                    .contains("a closure that captures a linear value")),
         "{:?}",
         output.errors
     );

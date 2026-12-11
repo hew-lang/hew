@@ -8,42 +8,42 @@ kind = "check"
 
 [[case.expected.diagnostics]]
 severity = "error"
-code = "DuplicateDefinition"
+code = "E_DUPLICATE_DEFINITION"
 line = 9
 column = 9
 
 [[case.expected.diagnostics]]
 severity = "error"
-code = "DuplicateDefinition"
+code = "E_DUPLICATE_DEFINITION"
 line = 19
 column = 5
 
 [[case.expected.diagnostics]]
 severity = "error"
-code = "DuplicateDefinition"
+code = "E_DUPLICATE_DEFINITION"
 line = 31
 column = 5
 
 [[case.expected.diagnostics]]
 severity = "error"
-code = "DuplicateDefinition"
+code = "E_DUPLICATE_DEFINITION"
 line = 42
 column = 5
 
 [[case.expected.diagnostics]]
 severity = "error"
-code = "DuplicateDefinition"
+code = "E_DUPLICATE_DEFINITION"
 line = 48
 column = 5
 
 [[case.expected.diagnostics]]
 severity = "error"
-code = "DuplicateDefinition"
+code = "E_DUPLICATE_DEFINITION"
 line = 59
 column = 5
 
 [[case.expected.diagnostics]]
 severity = "error"
-code = "DuplicateDefinition"
+code = "E_DUPLICATE_DEFINITION"
 line = 62
 column = 5

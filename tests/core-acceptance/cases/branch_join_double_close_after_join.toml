@@ -8,36 +8,36 @@ kind = "check"
 
 [[case.expected.diagnostics]]
 severity = "error"
-code = "UseAfterMove"
+code = "E_OWN_USE_AFTER_MOVE"
 line = 21
 column = 5
 
 [[case.expected.diagnostics]]
 severity = "error"
-code = "UseAfterConsume"
+code = "E_USE_AFTER_CONSUME"
 line = 21
 column = 5
 
 [[case.expected.diagnostics]]
 severity = "error"
-code = "UseAfterMove"
+code = "E_OWN_USE_AFTER_MOVE"
 line = 28
 column = 9
 
 [[case.expected.diagnostics]]
 severity = "error"
-code = "UseAfterConsume"
+code = "E_USE_AFTER_CONSUME"
 line = 28
 column = 9
 
 [[case.expected.diagnostics]]
 severity = "error"
-code = "UseAfterMove"
+code = "E_OWN_USE_AFTER_MOVE"
 line = 38
 column = 9
 
 [[case.expected.diagnostics]]
 severity = "error"
-code = "UseAfterConsume"
+code = "E_USE_AFTER_CONSUME"
 line = 38
 column = 9

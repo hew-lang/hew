@@ -152,6 +152,22 @@ impl Checker {
             },
         );
         self.register_builtin_fn("panic", vec![Ty::String], Ty::Never);
+        // `abandon(value)` consumes any value by its implicit release: a
+        // resource closes and a linear value runs its abandonment action.
+        let owner = self.defs.builtin_callable("abandon");
+        let value = crate::ParamHead::new(crate::TypeParamId::new(owner, 0), Symbol::intern("T"));
+        self.register_builtin_sig(
+            "abandon",
+            FnSig {
+                type_params: vec![value],
+                params: vec![crate::CallableParameter {
+                    ty: Ty::param(value),
+                    ownership: crate::ParameterOwnership::from_consume(true),
+                }],
+                return_type: Ty::Unit,
+                ..FnSig::default()
+            },
+        );
 
         // Link and monitor share the closed LinkError vocabulary. A monitor
         // returns the owned handle used to end its registration.

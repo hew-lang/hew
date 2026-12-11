@@ -10,10 +10,10 @@ timeout_seconds = 15
 severity = "error"
 line = 10
 column = 5
-code = "BoundsNotSatisfied"
+code = "E_TRAIT_BOUND"
 
 [[case.expected.diagnostics]]
 severity = "error"
 line = 11
 column = 5
-code = "BoundsNotSatisfied"
+code = "E_TRAIT_BOUND"

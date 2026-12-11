@@ -676,7 +676,7 @@ fn foo(p: Point) -> i64 {
         );
         assert!(
             output.errors.iter().any(|error| {
-                error.kind == TypeErrorKind::InvalidOperation
+                error.kind == TypeErrorKind::PatternMissingFields
                     && error.message.contains("omits field(s) y")
                     && error.message.contains("end the pattern with `..`")
             }),

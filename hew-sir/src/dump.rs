@@ -369,6 +369,9 @@ fn dump_op(out: &mut String, op: &crate::SemOp) {
         SemOpKind::DestroyValue { value } => {
             writeln!(out, "destroy_value {}", operand(value)).expect("write to String");
         }
+        SemOpKind::Abandon { value } => {
+            writeln!(out, "abandon {}", operand(value)).expect("write to String");
+        }
         SemOpKind::BeginBorrow { owner } => {
             writeln!(out, "begin_borrow {}", operand(owner)).expect("write to String");
         }

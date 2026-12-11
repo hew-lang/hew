@@ -1,0 +1,31 @@
+[[case]]
+id = "linear-generic-for-refused"
+intent = "A `for` that may leave a linear cursor holding values is refused per instantiation, after `break` or over a user iterator, and a library body's refusal is reported at the program's call."
+source = "cases/linear-generic-for-refused.hew"
+suites = ["acceptance"]
+timeout_seconds = 30
+kind = "check"
+
+[[case.expected.diagnostics]]
+severity = "error"
+code = "E_MUST_CONSUME"
+line = 30
+column = 14
+
+[[case.expected.diagnostics]]
+severity = "error"
+code = "E_MUST_CONSUME"
+line = 69
+column = 14
+
+[[case.expected.diagnostics]]
+severity = "error"
+code = "E_MUST_CONSUME"
+line = 78
+column = 16
+
+[[case.expected.diagnostics]]
+severity = "error"
+code = "E_MUST_CONSUME"
+line = 80
+column = 16

@@ -1,0 +1,13 @@
+[[case]]
+id = "linear-element-array-assign"
+intent = "Assigning an element of a fixed array of linear elements is refused."
+source = "cases/linear-element-array-assign.hew"
+suites = ["acceptance"]
+timeout_seconds = 30
+kind = "check"
+
+[[case.expected.diagnostics]]
+severity = "error"
+code = "E_OWN_ELEMENT_RELEASE"
+line = 19
+column = 5

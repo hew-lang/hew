@@ -1,5 +1,5 @@
-// No sibling inherent impl declares a `consume self` method, so HIR refuses
-// this declaration. The refusal proves which pass owns a file-imported item:
+// No sibling inherent impl marks an `#[on(abandon)]` method, so the checker
+// refuses this declaration. The refusal proves which pass owns a file-imported item:
 // the splice pass lowers it once, so the refusal appears once.
 #[linear]
 pub type Handle {

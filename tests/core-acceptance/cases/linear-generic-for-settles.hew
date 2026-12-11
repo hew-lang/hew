@@ -1,0 +1,65 @@
+// A `for` that reads a type-parameter iterator to its end settles it in each
+// instantiation whose cursor holds nothing at its end: a generator or a `Vec`
+// cursor, linear or not. `std.iter` folds, counts and collects that way.
+import std.iter;
+
+#[linear]
+type Txn {
+    id: i64;
+}
+
+impl Txn {
+    fn commit(consume self) {
+        println(f"commit {self.id}");
+    }
+
+    #[on(abandon)]
+    fn rollback(consume self) {
+        println(f"rollback {self.id}");
+    }
+}
+
+gen fn hold(consume t: Txn) -> i64 {
+    yield 1;
+    yield 2;
+    t.commit();
+}
+
+gen fn plain() -> i64 {
+    yield 3;
+    yield 4;
+}
+
+fn drain<I>(consume it: I) -> i64 where I: Iterator<Item = i64> {
+    var n = 0;
+    for x in it {
+        n += x;
+    }
+    n
+}
+
+fn settle_all<I>(consume it: I) -> i64 where I: Iterator<Item = Txn> {
+    var n = 0;
+    for t in it {
+        n += t.id;
+        t.commit();
+    }
+    n
+}
+
+fn main() {
+    println(f"plain {drain(plain())}");
+    println(f"held {drain(hold(Txn { id: 1 }))}");
+    let v = [Txn { id: 2 }, Txn { id: 3 }];
+    println(f"vec {settle_all(v.into_iter())}");
+    println(f"count {iter.count(hold(Txn { id: 4 }))}");
+    println(f"fold {iter.fold(hold(Txn { id: 5 }), 10, |a: i64, x: i64| a + x)}");
+    let c = iter.collect(hold(Txn { id: 6 }));
+    println(f"collect {c.len()}");
+    let w = [Txn { id: 7 }];
+    let moved = iter.collect(w.into_iter());
+    for t in moved.into_iter() {
+        t.commit();
+    }
+    println("end");
+}

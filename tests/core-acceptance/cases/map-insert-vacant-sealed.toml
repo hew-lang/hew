@@ -1,0 +1,13 @@
+[[case]]
+id = "map-insert-vacant-sealed"
+intent = "The vacant insert `replace` uses is sealed to the standard library; user code cannot name it."
+source = "cases/map-insert-vacant-sealed.hew"
+suites = ["acceptance"]
+timeout_seconds = 30
+kind = "check"
+
+[[case.expected.diagnostics]]
+severity = "error"
+code = "E_UNDEFINED_METHOD"
+line = 19
+column = 5

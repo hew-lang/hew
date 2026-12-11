@@ -1,0 +1,81 @@
+// A `for` that may leave a linear cursor holding values is refused per
+// instantiation: one left by `break`, and a user iterator whose end proves
+// nothing about what it holds. A library body's refusal is reported at the
+// program's call.
+import std.iter;
+
+#[linear]
+type Txn {
+    id: i64;
+}
+
+impl Txn {
+    fn commit(consume self) {
+        println(f"commit {self.id}");
+    }
+
+    #[on(abandon)]
+    fn rollback(consume self) {
+        println(f"rollback {self.id}");
+    }
+}
+
+gen fn keep<T>(consume x: T) -> i64 {
+    yield 1;
+    yield 2;
+    abandon(x);
+}
+
+fn first<T>(consume x: T) {
+    for y in keep(x) {
+        println(f"y {y}");
+        break;
+    }
+}
+
+#[linear]
+type Cursor {
+    held: Txn;
+    left: i64;
+}
+
+impl Cursor {
+    fn finish(consume self) {
+        let Cursor { held, left: _ } = self;
+        held.commit();
+    }
+
+    #[on(abandon)]
+    fn drop_it(consume self) {
+        let Cursor { held, left: _ } = self;
+        held.commit();
+    }
+}
+
+impl Iterator for Cursor {
+    type Item = i64;
+
+    fn next(var self) -> Option<i64> {
+        if self.left == 0 {
+            return .None;
+        }
+        self.left -= 1;
+        .Some(self.left)
+    }
+}
+
+fn drain<I>(consume it: I) -> i64 where I: Iterator<Item = i64> {
+    var n = 0;
+    for x in it {
+        n += x;
+    }
+    n
+}
+
+fn main() {
+    first(Txn { id: 1 });
+    println(f"{drain(Cursor { held: Txn { id: 2 }, left: 2 })}");
+    println(f"{iter.any(keep(Txn { id: 3 }), |x: i64| x == 1)}");
+    let v = [Txn { id: 4 }];
+    println(f"{iter.count(v.into_iter())}");
+}

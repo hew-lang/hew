@@ -1138,7 +1138,7 @@ fn unbounded_generic_ordering_requires_partial_ord_bound() {
     let output = check_source(source);
     assert!(
         output.errors.iter().any(|e| {
-            e.kind == TypeErrorKind::InvalidOperation
+            e.kind == TypeErrorKind::NotComparable
                 && e.message.contains("requires type parameter `T`")
                 && e.message.contains("`PartialOrd`")
                 && e.span.start < e.span.end
@@ -3444,11 +3444,11 @@ fn main() {
     let mut checker = Checker::new(test_registry());
     let output = checker.check_program(&parsed.program);
     assert!(
-        output.errors.iter().any(|error| matches!(
-            &error.kind,
-            TypeErrorKind::UnknownTraitInImpl { trait_name, type_name }
-                if trait_name == "Nonexistent" && type_name == "Point"
-        )),
+        output
+            .errors
+            .iter()
+            .any(|error| error.kind == TypeErrorKind::UndefinedType
+                && error.message.contains("`Nonexistent`")),
         "an impl of an undeclared trait must be rejected: {:?}",
         output.errors
     );
@@ -3488,7 +3488,7 @@ fn main() {
         !output
             .errors
             .iter()
-            .any(|error| matches!(&error.kind, TypeErrorKind::UnknownTraitInImpl { .. })),
+            .any(|error| error.kind == TypeErrorKind::UndefinedType),
         "`impl Eq` must not be reported as an undeclared trait: {:?}",
         output.errors
     );

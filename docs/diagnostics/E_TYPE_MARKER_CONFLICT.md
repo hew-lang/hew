@@ -26,6 +26,9 @@ type Ticket { id: i64; }
 
 impl Ticket {
     fn redeem(consume self) { println(self.id); }
+
+    #[on(abandon)]
+    fn discard(consume self) {}
 }
 
 fn main() {

@@ -7,6 +7,6 @@ timeout_seconds = 30
 kind = "check"
 
 [[case.expected.diagnostics]]
-code = "MachineExhaustivenessError"
+code = "E_MACHINE_DECLARATION"
 line = 7
 column = 13

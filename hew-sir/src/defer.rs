@@ -376,7 +376,9 @@ pub(crate) fn suspensions(
         for op in block.operations() {
             if !matches!(
                 op.kind,
-                SemOpKind::StoreAssign { .. } | SemOpKind::DestroyValue { .. }
+                SemOpKind::StoreAssign { .. }
+                    | SemOpKind::DestroyValue { .. }
+                    | SemOpKind::Abandon { .. }
             ) || lifetimes.cleanup(op.id) == Some(crate::CleanupMode::Trap)
             {
                 continue;
@@ -657,7 +659,10 @@ impl<'a> ReleaseInputs<'a> {
                 // drain as part of the action's cleanup, just like its scope
                 // drain. A callee that drops one still has a release effect.
                 if action
-                    && matches!(operation.kind, SemOpKind::DestroyValue { .. })
+                    && matches!(
+                        operation.kind,
+                        SemOpKind::DestroyValue { .. } | SemOpKind::Abandon { .. }
+                    )
                     && matches!(
                         module.resources.get(ty),
                         Some(crate::ResourceRelease::Stream | crate::ResourceRelease::Sink)
@@ -668,7 +673,9 @@ impl<'a> ReleaseInputs<'a> {
                 if !LocalReleaseInputs::tracks(ty) {
                     return visit(ty, release);
                 }
-                let mut pending = if let SemOpKind::DestroyValue { value } = &operation.kind {
+                let mut pending = if let SemOpKind::DestroyValue { value }
+                | SemOpKind::Abandon { value } = &operation.kind
+                {
                     vec![value.value]
                 } else if let Some(inputs) = self.lifetimes.local_release_inputs(operation.id) {
                     inputs.iter().copied().collect()

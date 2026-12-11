@@ -1,0 +1,11 @@
+[[case]]
+id = "resource-close-recursion-actor"
+intent = "Unbounded recursion through a resource close in a handler is an ordinary actor crash: the caller sees the failed request and main ends with exit 1."
+source = "cases/resource-close-recursion-actor.hew"
+suites = ["acceptance", "safety"]
+timeout_seconds = 60
+engines = ["threads", "vm"]
+
+[case.expected]
+stdout = "crashed\nend\n"
+exit = 1

@@ -8,18 +8,18 @@ timeout_seconds = 30
 
 [[case.expected.diagnostics]]
 severity = "error"
-code = "ArityMismatch"
+code = "E_ARGUMENT_COUNT"
 line = 14
 column = 27
 
 [[case.expected.diagnostics]]
 severity = "error"
-code = "ArityMismatch"
+code = "E_ARGUMENT_COUNT"
 line = 17
 column = 18
 
 [[case.expected.diagnostics]]
 severity = "error"
-code = "ArityMismatch"
+code = "E_ARGUMENT_COUNT"
 line = 21
 column = 16

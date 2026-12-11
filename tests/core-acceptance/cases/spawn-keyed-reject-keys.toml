@@ -26,13 +26,13 @@ column = 37
 
 [[case.expected.diagnostics]]
 severity = "error"
-code = "MissingActorSpawnArgument"
+code = "E_SPAWN_ARG_MISSING"
 line = 24
 column = 21
 
 [[case.expected.diagnostics]]
 severity = "error"
-code = "MissingActorSpawnArgument"
+code = "E_SPAWN_ARG_MISSING"
 line = 24
 column = 21
 
@@ -50,6 +50,6 @@ column = 45
 
 [[case.expected.diagnostics]]
 severity = "error"
-code = "MissingActorSpawnArgument"
+code = "E_SPAWN_ARG_MISSING"
 line = 27
 column = 20

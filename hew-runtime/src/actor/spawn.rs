@@ -1157,28 +1157,33 @@ unsafe fn submit_native_request(
 ) -> crate::mailbox::SendOutcome {
     // Attachment termination is completion of work already admitted by its
     // owner. Ordinary root/external sends must finish publication before drain.
+    // A target that is already gone is refused as closed even while the
+    // program shuts down: what the target is says more than why the sender's
+    // node stops admitting work.
     let ingress = (!terminal).then(crate::platform::executor::admit_external_work);
     let refused = matches!(ingress, Some(Err(())));
-    if refused && !crate::program_end::main_can_handoff() {
-        return mailbox::SendOutcome::ShuttingDown;
-    }
     crate::lifetime::local_handles::with_current_actor(token, |actor| {
         // SAFETY: this guard pins the exact actor incarnation and its mailbox.
         let a = unsafe { &*actor };
         // SAFETY: the actor pin retains the mailbox until publication finishes.
         let mailbox = unsafe { &*a.mailbox.cast::<HewMailbox>() };
-        if refused && !mailbox.allows_first_main_turn() {
-            return mailbox::SendOutcome::ShuttingDown;
-        }
         if let Some(slot) = target_out {
             // SAFETY: `actor` is live and pinned for this closure.
             *slot = Some(unsafe { live_actors::ActorIncarnation::of(actor) });
         }
-        if let Some(waker) = capacity {
-            mailbox.native_capacity.register(waker);
-        }
         if actor_send_is_terminal(a) {
             return mailbox::SendOutcome::Closed;
+        }
+        if refused && !(crate::program_end::main_can_handoff() && mailbox.allows_first_main_turn())
+        {
+            return if role_is_gone(token) {
+                mailbox::SendOutcome::Closed
+            } else {
+                mailbox::SendOutcome::ShuttingDown
+            };
+        }
+        if let Some(waker) = capacity {
+            mailbox.native_capacity.register(waker);
         }
         // Reserve receiver cleanup before queue publication or policy disposal.
         // SAFETY: the send pin retains this receiver and the envelope is unpublished.
@@ -1200,11 +1205,17 @@ unsafe fn submit_native_request(
 
         outcome
     })
-    .unwrap_or(if refused {
-        mailbox::SendOutcome::ShuttingDown
-    } else {
-        mailbox::SendOutcome::Closed
-    })
+    .unwrap_or(mailbox::SendOutcome::Closed)
+}
+
+/// Whether `token` names a supervised role its supervisor ruled gone: a call
+/// to it is refused as `Dead` even while the program shuts down.
+fn role_is_gone(token: crate::lifetime::local_handles::HewLocalPidId) -> bool {
+    crate::lifetime::local_handles::current_actor_role_owner_slot(token).is_some()
+        && matches!(
+            crate::supervisor::actor_role_ruling(token).0,
+            crate::supervisor::Ruling::Gone(_)
+        )
 }
 
 /// Admit a timer's already-bound payload through the ordinary mailbox rules.

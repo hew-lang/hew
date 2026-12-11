@@ -245,25 +245,9 @@
       "type": "io.stdout"
     },
     {
-      "failure": {
-        "hew_fault": {
-          "code": 212,
-          "kind": "UserPanic"
-        },
-        "kind": "panic",
-        "message": "boom",
-        "span": null,
-        "trap_kind": "panic"
-      },
-      "phase": "run",
-      "seq": 24,
-      "span": null,
-      "type": "runtime.failure"
-    },
-    {
       "message": "ok",
       "phase": "run",
-      "seq": 25,
+      "seq": 24,
       "span": null,
       "type": "trace.ended"
     }
@@ -271,7 +255,7 @@
   "final_state": {
     "budget_remaining": 934,
     "diagnostics": [],
-    "exit_code": 1,
+    "exit_code": 0,
     "globals": [],
     "ids": {
       "actors": [
@@ -285,18 +269,7 @@
       ],
       "tasks": []
     },
-    "runtime_failures": [
-      {
-        "hew_fault": {
-          "code": 212,
-          "kind": "UserPanic"
-        },
-        "kind": "panic",
-        "message": "boom",
-        "span": null,
-        "trap_kind": "panic"
-      }
-    ],
+    "runtime_failures": [],
     "sandbox_rejections": [],
     "status": "ok",
     "stderr": [

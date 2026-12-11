@@ -47,6 +47,15 @@ supervisor Cascade {
     child inner: Fragile;
 }
 
+// Holds the trees that give up, so their failure stays local: a top-level
+// tree that gives up asks the program to stop.
+supervisor Holder {
+    strategy: one_for_one;
+    intensity: 5 within 60s;
+    child fragile: Fragile restart: temporary;
+    child cascade: Cascade restart: temporary;
+}
+
 actor Plain {
     receive fn arm(peer: Peer) {
         link(peer).expect("link peer");
@@ -166,13 +175,14 @@ fn main() {
     stop(kept);
     stopped(kept);
     report("role after its tree stopped", arm(kept.peer));
-    let fragile = spawn Fragile;
+    let holder = spawn Holder;
+    let fragile = holder.fragile;
     for _ in 0..2 {
         assert(fragile.peer.fail().is_err());
         restarted(fragile.peer);
     }
     report("role after its tree gave up", arm(fragile.peer));
-    let cascade = spawn Cascade;
+    let cascade = holder.cascade;
     // The peer crashes until its owner gives up; the root restarts that owner
     // once, then gives up on it too.
     for _ in 0..2 {

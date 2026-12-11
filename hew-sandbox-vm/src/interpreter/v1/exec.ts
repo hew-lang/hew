@@ -7730,6 +7730,15 @@ class ExecutorV1 {
 
   private refusesRootCall(context: FrameContext, target: VmValue): boolean {
     if (context.actor || this.phase === "running") return false;
+    // A call to an actor or role that has ended answers `Dead` whether or
+    // not shutdown was requested, as natively.
+    if (
+      target.kind === "actor" &&
+      (this.roles.has(target.id) || this.actors.has(target.id))
+    ) {
+      const admitted = this.admissionTarget(target, null);
+      if ("refused" in admitted && admitted.refused === "Dead") return false;
+    }
     return !(
       context === this.root &&
       this.phase === "requested" &&
@@ -8152,7 +8161,7 @@ class ExecutorV1 {
           ? "CrashActionGiveUp"
           : asked;
       if (actor.drainingMailbox) {
-        actor.mailboxDrained.push(() => finished(action));
+        actor.mailboxDrained.push(() => finished(asked));
         return;
       }
       this.closeValueAsync(
@@ -8211,7 +8220,11 @@ class ExecutorV1 {
                     kind: "ruled",
                     outcome: "declined",
                   });
-                  this.settleFault(debt);
+                  // A hook that answered `GiveUp` ruled the crash as the
+                  // program declared; a request that declined the role
+                  // leaves it unrecovered.
+                  if (asked === "CrashActionGiveUp") this.recoverFault(debt);
+                  else this.settleFault(debt);
                 }
               }
               for (const wake of actor.closed.splice(0)) wake();
@@ -9291,7 +9304,12 @@ class ExecutorV1 {
       owner.spent.add(child);
       owner.recovering.delete(child);
       this.rule(owner, child, { kind: "ruled", outcome: "declined" });
-      for (const debt of debts) this.settleFault(debt);
+      // A `temporary` child's crash is ruled as the program declared, even
+      // once its owner has stopped; any other crash here stays unrecovered.
+      const declared = owner.specs[child]!.restart === "temporary";
+      for (const debt of debts)
+        if (declared) this.recoverFault(debt);
+        else this.settleFault(debt);
       return;
     }
     const backoff = owner.backoffs[child];
@@ -9530,6 +9548,8 @@ class ExecutorV1 {
       else for (const debt of debts) this.settleFault(debt);
     });
     this.stopSupervisor(owner);
+    // A failed top-level tree requests the program's shutdown (§5.9.2).
+    if (!parent) this.requestShutdown(null, 0n);
   }
 
   /// Stop `value` as its supervisor's teardown or group restart takes it, and

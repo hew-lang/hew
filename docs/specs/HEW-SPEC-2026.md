@@ -169,9 +169,28 @@ checker requires the same handler name, parameter types and reply contract.
 Dropping the request releases its payload. Rejection is the only outcome
 that returns an unaccepted request for direct resubmission; `ActorError.Restarting`
 also guarantees the handler did not run, so a caller may await `restarted(role)`
-and repeat the call. Other variants do not return the request or establish
-whether its handler ran; repeating a call may duplicate work. One view type per
-kind — `policy` completes, `mailbox` submits — and both are immutable.
+and repeat the call. Other variants do not return the request.
+
+**Whether the handler ran.** `error.outcome()` names it for every variant, as
+a `CallOutcome`. `NotRun` is `Rejected`, `Refused`, `Restarting` and
+`NodeNotRunning`: repeating the call cannot duplicate its effect. `Ran` is
+`Failed` and `Trapped`: the handler's effects up to its error or fault
+happened. `Unknown` is every other variant: `TimedOut`, `Partition`,
+`ConnectionDropped`, `Dead`, `RoutingFailed`, `EncodeFailed` and
+`MessageTooLarge` can each follow a request that was delivered, so repeating
+the call may duplicate work.
+
+```hew
+fn may_retry<E, Req>(error: ActorError<E, Req>) -> bool {
+    match error.outcome() {
+        CallOutcome.NotRun => true,
+        CallOutcome.Ran | CallOutcome.Unknown => false,
+    }
+}
+```
+
+One view type per kind — `policy` completes, `mailbox` submits — and both are
+immutable.
 
 **Rejected requests.** A rejected completion or
 submission returns `ActorError.Rejected(SendFailure<Req>)`, which retains the unaccepted request
@@ -317,9 +336,9 @@ already won completion remains selected; an unclaimed late reply is released
 with its typed ownership. Required ownership cleanup does not inherit the
 deadline being discharged; an explicit deadline established by cleanup itself
 still applies. Later unrelated calls receive their own budgets.
-A timeout or partition does not establish whether a remote effect happened;
-applications use idempotency, reconciliation or an explicit job protocol when
-that distinction matters. See HEW-DIST-SPEC §8 for relative wire budgets.
+A timeout or partition does not establish whether a remote effect happened,
+and `outcome()` reports `Unknown` for both; applications use idempotency,
+reconciliation or an explicit job protocol when that distinction matters. See HEW-DIST-SPEC §8 for relative wire budgets.
 
 ```hew
 actor Counter {
@@ -7384,7 +7403,8 @@ that a SIGINT requested ends by SIGINT after Stop, whatever `final` is
 **Three ways to end differ.** Returning from `main` completes its structured
 task lifetime and cleanup, and the program then runs until its work is done
 (§5.9). A `main` that ends by a trap or panic also completes its cleanup, then
-requests shutdown with no grace period (§5.9.2). `shutdown` requests an orderly stop of the work that remains, with an
+requests shutdown with no grace period, and a top-level supervisor that fails
+requests one with no deadline (§5.9.2). `shutdown` requests an orderly stop of the work that remains, with an
 optional deadline and status. `exit(code)` terminates immediately: it does not
 run lexical cleanup, deferred actions, child draining or actor stop hooks. Use
 orderly return or `shutdown` when that cleanup is required. Hardware faults
@@ -7435,9 +7455,10 @@ authority left:
   decision; a top-level supervisor actor crashing is this case, since it has no
   supervisor of its own;
 - a supervisor rules that it cannot recover the fault: the restart budget is
-  exhausted (§5.4), the child is not restartable (`temporary`, or a tripped
-  circuit breaker), the restart itself produces no child, an `#[on(crash)]` hook
-  answers `GiveUp`, or it answers `Escalate` at a supervisor with no parent;
+  exhausted (§5.4), a circuit breaker has tripped, the restart itself produces
+  no child, or an `#[on(crash)]` hook answers `Escalate` at a supervisor with
+  no parent. The last two that reach a top-level supervisor also stop the
+  program (§5.9.2);
 - a TRANSFER fails: the parent is stopped or closed and never receives the
   escalation, the restart timer cannot be armed, or a deadline cuts an armed
   restart before it takes effect. Handing a record to an authority that never
@@ -7447,8 +7468,14 @@ authority left:
   already stopping, its mailbox was closed, or shutdown joined the workers
   before the queued decision ran. An undelivered decision is not a recovery.
 
-A crash a supervisor HANDLES leaves the exit status successful. That, and only
-that, keeps a crashed actor out of the exit status. A ruling settles only its own
+**A crash the program's own policy settles is accepted.** A `temporary` child
+is declared never to come back, and an `#[on(crash)]` hook that answers
+`GiveUp` chose to leave its child down. The supervisor rules as the program
+asked, the child stays down, and the crash does not fail the run. The failure
+line for the crash is still written.
+
+A crash a supervisor HANDLES or ACCEPTS leaves the exit status successful.
+That, and only that, keeps a crashed actor out of the exit status. A ruling settles only its own
 record: one supervisor recovering its child does not clear a sibling
 supervisor's unrecovered crash, and a later successful restart does not retract
 an earlier unrecovered fault. A crash raised after shutdown has begun counts
@@ -7462,7 +7489,8 @@ supervisor recovers what it supervises, and nothing else.
 
 A Hew program runs until its work is done. Returning from `main` ends the root
 task; it is not a request to stop. A `main` that fails by a trap or panic is
-one (§5.9.2). Nothing else has a default time limit.
+one, and so is a top-level supervisor that fails (§5.9.2). Nothing else has a
+default time limit.
 
 #### 5.9.1 Work and the end of a program
 
@@ -7566,6 +7594,42 @@ fn main() {
 //   hew: shutdown deadline (0s) reached; cancelled 1 actor
 //   hew:   Slow#1 handler nap: sleeping, wakes in 59m
 // exit 1, at once
+```
+
+**A failed top-level supervisor is a request.** A supervisor that no other
+supervisor supervises fails when its restart budget is spent, or when a
+child's crash is escalated past it. It stops its tree and requests shutdown,
+as `shutdown()` would, or within `HEW_SHUTDOWN_WITHIN` when the operator set
+it. No deadline applies otherwise: `main` may still be running, and it can
+observe the failure, for example by `stopped(sup)`, and return. Close ends
+listener admission and wakes shutdown observers, so a server whose tree
+failed stops instead of answering `Dead` to every request. The process exits
+1, since the crash went unrecovered. To keep a part's failure local, give it
+a parent supervisor that restarts it.
+
+```hew,no_run
+actor Worker {
+    receive fn fail() {
+        panic("worker failed");
+    }
+}
+
+supervisor Tree {
+    intensity: 0 within 60s;
+    child worker: Worker;
+}
+
+fn main() {
+    let tree = spawn Tree;
+    let _ = tree.worker.fail();
+    stopped(tree);
+    println("the tree stopped");
+}
+// stdout: the tree stopped
+// stderr:
+//   hew: failure: UserPanic (212) at main.hew:3:9: worker failed
+//   hew: supervisor Tree#2 [one_for_one] giving up on child worker: ...
+// exit 1
 ```
 
 #### 5.9.3 Phases of a request
@@ -9508,11 +9572,12 @@ are still initialized.
 
 The crash hook returns a `CrashAction`. `Restart` requests the supervisor's
 ordinary restart handling, including the child's restart policy, restart
-budget and circuit breaker; it does not restart a `temporary` child. `Kill`
-permanently spends the child's role and leaves its failure unrecovered.
-`Escalate` transfers the failure to the parent supervisor instead of restarting
-locally; at the root, where no parent can recover it, the failure remains
-unrecovered and the child's role is spent.
+budget and circuit breaker; it does not restart a `temporary` child. `GiveUp`
+permanently spends the child's role: the child stays down as the hook chose,
+and the crash does not fail the run (§5.8). `Escalate` transfers the failure
+to the parent supervisor instead of restarting locally; at a top-level
+supervisor, where no parent can recover it, the child's role is spent, the
+tree fails and stops, and the program is asked to shut down (§5.9.2).
 
 **Signature rules (normative):**
 

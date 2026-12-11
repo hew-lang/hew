@@ -1,0 +1,36 @@
+// `link(a, on_partition: choice)` chooses what a partition does to a
+// cross-node link. A crash is fatal to the linker whichever is chosen, and a
+// local link has no partition, so every spelling behaves alike here.
+import std.link_monitor.{DownReason};
+
+actor Doomed {
+    receive fn boom() {
+        panic("boom");
+    }
+}
+
+actor Linker {
+    receive fn attach(peer: Doomed, spelling: i64) -> bool {
+        if spelling == 0 {
+            link(peer).is_ok()
+        } else if spelling == 1 {
+            link(peer, on_partition: LinkPartition.Crash).is_ok()
+        } else {
+            link(peer, on_partition: .Unlink).is_ok()
+        }
+    }
+}
+
+fn main() {
+    for spelling in 0..3 {
+        let doomed = spawn Doomed;
+        let linker = spawn Linker;
+        let linked = linker.attach(doomed, spelling).expect("linker answers");
+        let _ = mailbox(doomed).boom();
+        let crashed = match stopped(linker) {
+            DownReason.Crashed(_) => true,
+            _ => false,
+        };
+        println(f"spelling {spelling}: linked={linked} linker crashed={crashed}");
+    }
+}

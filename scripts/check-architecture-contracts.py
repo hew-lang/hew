@@ -642,26 +642,17 @@ def check_cross_lang_abi_tables(root: Path) -> list[str]:
                         f"cross-lang-abi-tables: CrashKind[{idx}] mismatch: Rust={rs_name} vs std/failure.hew={hw_name}"
                     )
 
-    # 2. PartitionPolicy: hew-runtime/src/execution_context.rs <-> std/link_monitor.hew
-    rt_ec = root / "hew-runtime/src/execution_context.rs"
+    # 2. LinkPartition: std/link_monitor.hew <-> hew-sir/src/lower_call.rs.
+    # SIR reads the written variant by declaration index: Crash 0, Unlink 1.
     std_lm = root / "std/link_monitor.hew"
-    if rt_ec.exists() and std_lm.exists():
-        rs_pp = _parse_rust_enum_variants(
-            rt_ec.read_text(encoding="utf-8"), "PartitionPolicy"
+    if std_lm.exists():
+        hw_lp = _parse_hew_enum_variants(
+            std_lm.read_text(encoding="utf-8"), "LinkPartition"
         )
-        lm_text = std_lm.read_text(encoding="utf-8")
-        hw_pp = _parse_hew_enum_variants(lm_text, "PartitionPolicy")
-        if [n for n, _ in rs_pp] != hw_pp or not rs_pp:
+        if hw_lp != ["Crash", "Unlink"]:
             errors.append(
-                f"cross-lang-abi-tables: PartitionPolicy variants diverge: Rust={[n for n, _ in rs_pp]} vs std/link_monitor.hew={hw_pp}"
+                f"cross-lang-abi-tables: std/link_monitor.hew LinkPartition must declare [Crash, Unlink] in that order (hew-sir link_partition_kind), found {hw_lp}"
             )
-        for name, disc in rs_pp:
-            if not re.search(
-                rf"PartitionPolicy\.{re.escape(name)}\s*=>\s*{disc}\b", lm_text
-            ):
-                errors.append(
-                    f"cross-lang-abi-tables: std/link_monitor.hew missing `PartitionPolicy.{name} => {disc}`"
-                )
 
     # 3. HostStatus: hew-cabi/src/host_error.rs <-> hew-cabi/include/hew_host.h
     rs_host = root / "hew-cabi/src/host_error.rs"

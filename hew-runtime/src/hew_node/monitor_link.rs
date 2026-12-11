@@ -1029,10 +1029,10 @@ pub(crate) fn handle_inbound_monitor_down(payload: &crate::envelope::MonitorDown
 /// Handle an inbound `CTRL_LINK_DOWN`: a node owning an actor we LINK
 /// reports it reached a terminal state. Fire the cross-node link cascade —
 /// synthesize a `HewSysMsg::Exit` into the LOCAL linked actor's MAILBOX and crash it
-/// (for `CrashLinked`), keyed by the local actor id stored in our link entry.
+/// when the peer crashed, keyed by the local actor id stored in our link entry.
 ///
-/// A monitor DOWN queues a typed mailbox notification; a `CrashLinked` link DOWN
-/// queues EXIT and crashes the linked actor. The EXIT is fired exactly once and
+/// A monitor DOWN queues a typed mailbox notification; a link DOWN carrying a
+/// crash queues EXIT and crashes the linked actor. The EXIT is fired exactly once and
 /// ONLY for a link entry THIS node registered AND ONLY when
 /// `authenticated_peer` (the handshake-verified sender of the frame, resolved by
 /// the connection layer) matches that entry's own linked-to node — so neither a

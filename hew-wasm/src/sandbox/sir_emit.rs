@@ -2541,7 +2541,8 @@ fn send_policy(policy: hew_types::actor_delivery::SendPolicy) -> wire::SendPolic
 
 const fn observation_name(kind: hew_sir::LocalObservationKind) -> &'static str {
     match kind {
-        hew_sir::LocalObservationKind::Link => "link",
+        hew_sir::LocalObservationKind::Link
+        | hew_sir::LocalObservationKind::LinkUnlinkOnPartition => "link",
         hew_sir::LocalObservationKind::Monitor => "monitor",
         hew_sir::LocalObservationKind::Unlink => "unlink",
         hew_sir::LocalObservationKind::Demonitor => "demonitor",

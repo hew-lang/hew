@@ -40,8 +40,16 @@
 - The package cache is read only from its per-registry directories under
   `~/.hew/packages/.registries/`; packages cached by older releases directly
   under `~/.hew/packages/` are no longer used.
-- `set_partition_policy` returns an error in `main` and test bodies, as it
-  already did in plain functions there; call it from an actor handler.
+- A link's partition behaviour is written at the call:
+  `link(peer, on_partition: LinkPartition.Unlink)` survives the peer's node
+  being ruled unreachable, and a plain `link(peer)` crashes with
+  `PartitionDetected`. `set_partition_policy`, `PartitionPolicy`,
+  `PartitionPolicyError` and the `hew_set_partition_policy` export are
+  removed; a send or ask to a peer ruled dead always fails with `Partition`
+  until it rejoins.
+- A remote link reports what a local link reports: the peer's crash crashes
+  the linked actor whatever the partition choice, and its clean stop,
+  termination or this node's shutdown do not.
 - `hew fmt --migrate`, `--root` and `--exclude` are removed. Retired spellings
   are still refused with the current spelling in the error.
 - `toml.encode` and `toml.decode` refuse a `Vec`, `HashSet` or `Option` as the

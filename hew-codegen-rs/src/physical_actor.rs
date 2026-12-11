@@ -2174,9 +2174,15 @@ impl<'ctx> FunctionEmitter<'_, 'ctx> {
                 .llvm_ctx("remove actor observation")?;
             return self.emit_result_edge(None, normal);
         }
+        // The runtime's observation kinds: 0 monitor, 1 link, 2 a link that a
+        // partition only removes.
         let status = self.emit_actor_observation_wait(
             target_value,
-            kind == LocalObservationKind::Link,
+            match kind {
+                LocalObservationKind::Monitor => 0,
+                LocalObservationKind::LinkUnlinkOnPartition => 2,
+                _ => 1,
+            },
             id,
             unwind,
         )?;

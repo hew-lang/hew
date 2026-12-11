@@ -1311,7 +1311,6 @@ pub(super) const FUNCTIONS: &[(&str, Option<Abi>, Option<Abi>)] = &[
     ("hew_ser_variant_end", Some(Abi::Scalar("pv", "")), Some(Abi::Scalar("pv", ""))),
     ("hew_service_acquire_new", Some(Abi::Scalar("pwpwblpp", "")), None),
     ("hew_service_export_close", Some(Abi::Scalar("pv", "")), None),
-    ("hew_set_partition_policy", Some(Abi::Scalar("lb", "")), Some(Abi::Scalar("lb", ""))),
     ("hew_sha256", Some(Abi::Scalar("pwpv", "")), Some(Abi::Scalar("pwpv", ""))),
     ("hew_sha256_hew", Some(Abi::RecordResult("p", "", &c_records::bytes_triple::RECORD)), Some(Abi::RecordResult("p", "", &c_records::bytes_triple::RECORD))),
     ("hew_sha384", Some(Abi::Scalar("pwpv", "")), Some(Abi::Scalar("pwpv", ""))),

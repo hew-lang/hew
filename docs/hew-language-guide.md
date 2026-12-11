@@ -5990,6 +5990,24 @@ dead by the failure detector, gone, or restarted. A dropped connection on its
 own reports nothing. If the node reconnects, the monitor carries on and later
 reports the actor's own end.
 
+A link reports only a crash, so a linked actor crashes when its peer crashes
+and not when the peer stops. A remote link also crashes the linked actor with
+`CrashKind.PartitionDetected` when the peer's node is ruled unreachable. When
+losing the peer should not take the linker down, say so where the link is
+made, and watch the peer with a monitor if you still want to hear about it:
+
+```hew
+actor Worker {
+    receive fn work() {}
+}
+
+actor Coordinator {
+    receive fn attach(worker: Worker) -> bool {
+        link(worker, on_partition: LinkPartition.Unlink).is_ok()
+    }
+}
+```
+
 Local links and monitors use the same notification and lifetime rules on
 native and WASI targets. The complete protocol and identity rules are normative
 in [`HEW-DIST-SPEC.md`](specs/HEW-DIST-SPEC.md). Distributed nodes, remote

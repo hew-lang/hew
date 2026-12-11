@@ -150,7 +150,7 @@ pub(crate) fn append_mailbox_loss_series(_out: &mut String, _series: &[&str; 4])
 pub(crate) struct RemoteActorObservation;
 
 #[inline]
-pub(crate) fn new_remote_actor_observation() -> RemoteActorObservation {
+pub(crate) fn new_remote_actor_observation(_unlink_on_partition: bool) -> RemoteActorObservation {
     RemoteActorObservation
 }
 

@@ -120,6 +120,14 @@ Old spellings and layouts quoted below are history, not current guidance.
 
 ### Behaviour changes
 
+- **Remote links report what local links report.** A link to a remote actor
+  now crashes the linked actor when that actor crashes, whatever partition
+  behaviour the link was made with, and no longer crashes it when that actor
+  stops cleanly or is terminated, or when this node shuts down. Before, only a
+  link made under `CrashLinked` reacted to the peer at all, and it reacted to
+  every end. A linked actor that should outlive its peer's crash monitors the
+  peer instead of linking to it; one that relied on a crash after the peer's
+  clean stop should monitor the peer and stop on `DownReason.Stopped`.
 - **An implicitly released linear value runs its abandonment action.** A
   trap, a cancelled task, a deadline, a losing `select` arm, actor
   termination or restart, a message refused by an interceptor or never
@@ -220,11 +228,27 @@ json`, the language server and the terminal header now report one code per
   names the current spelling, and `hew check --fix` applies the punctuation
   fixes. Rewrite older sources by hand using the entries below for the release
   they came from.
-- **`set_partition_policy` is refused outside an actor handler.** In `main`,
-  a test body or a function they call, it now fails with
-  `PartitionPolicyError.NoActorDispatch` whether or not that code awaits. Before, a
-  `main` that awaited could set a policy that no send or link ever read.
-  Call it from the actor handler whose sends and links it should govern.
+- **A link's partition behaviour is written at the `link` call.**
+  `set_partition_policy`, `PartitionPolicy` and `PartitionPolicyError` are
+  removed. A remote link now crashes the linked actor when its peer's node is
+  ruled unreachable, as `CrashLinked` did. Where losing the peer should not
+  take the actor down, write `link(peer, on_partition: LinkPartition.Unlink)`.
+  The choice must be a `LinkPartition` variant written at the call. A
+  `set_partition_policy(PartitionPolicy.CrashLinked)` before `link(peer)` is
+  simply deleted. Sends and asks need nothing in its place: a send or ask to
+  a peer ruled dead fails with `Partition` until the peer rejoins, which only
+  `Quarantine` did before, and every other policy behaved as `FailFast`.
+
+### Native, ABI and wire changes
+
+- **`hew_set_partition_policy` is removed, and a link request's `policy_tag`
+  means its partition choice.** The runtime export is gone with the
+  surface it served. A cross-node link request still carries `policy_tag`; 3
+  (the old `CrashLinked`) now means `LinkPartition.Crash` and any other value
+  `LinkPartition.Unlink`. An older node's default link (tag 0) therefore
+  survives a partition when this node is its peer, as it did before, and an
+  older node treats this node's default link (tag 3) as `CrashLinked`. Upgrade
+  every node of a mesh together if links must behave the same on both ends.
 
 ## Hew 0.12.0
 

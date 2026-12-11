@@ -2325,8 +2325,14 @@ impl Builder<'_, '_> {
             _ => None,
         };
         if let Some(kind) = observation {
-            let [target] = args else {
-                return Err("local observation takes one target".into());
+            let (target, kind) = match (args, kind) {
+                ([target], kind) => (target, kind),
+                // The checker admits only a written `LinkPartition` variant,
+                // so the choice is known here and costs nothing at run time.
+                ([target, choice], crate::LocalObservationKind::Link) => {
+                    (target, link_partition_kind(choice)?)
+                }
+                _ => return Err("local observation takes one target".into()),
             };
             let operation = crate::ActorOperation::LocalObservation {
                 kind,
@@ -3519,5 +3525,23 @@ fn borrowed_collection_error() -> SirLoweringError {
             .to_string(),
         span: None,
         detail: None,
+    }
+}
+
+/// The link a written `LinkPartition` variant selects: `Crash` (declared
+/// first) is the default link, `Unlink` the link a partition only removes.
+fn link_partition_kind(choice: &HirExpr) -> Result<crate::LocalObservationKind, String> {
+    match &choice.kind {
+        HirExprKind::MachineVariantCtor {
+            state_idx: 0,
+            payload: None,
+            ..
+        } => Ok(crate::LocalObservationKind::Link),
+        HirExprKind::MachineVariantCtor {
+            state_idx: 1,
+            payload: None,
+            ..
+        } => Ok(crate::LocalObservationKind::LinkUnlinkOnPartition),
+        _ => Err("`link` partition choice is not a written `LinkPartition` variant".into()),
     }
 }

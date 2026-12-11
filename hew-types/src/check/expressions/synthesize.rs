@@ -32,7 +32,7 @@ impl Checker {
             && matches!(expr, Expr::ReturnError(_) | Expr::PostfixTry(_))
         {
             self.report_error(
-                TypeErrorKind::InvalidOperation,
+                TypeErrorKind::DeferEscape,
                 span,
                 "a deferred body cannot propagate an error out of its scope".to_string(),
             );
@@ -672,7 +672,7 @@ impl Checker {
                     }
                 } else {
                     self.report_error(
-                        TypeErrorKind::InvalidOperation,
+                        TypeErrorKind::TryOperand,
                         span,
                         format!(
                             "`?` requires Result or Option, found `{}`",
@@ -856,7 +856,7 @@ impl Checker {
                         && resolved != Ty::Error)
                 {
                     self.report_error(
-                        TypeErrorKind::InvalidOperation,
+                        TypeErrorKind::InvalidOperator,
                         span,
                         format!("cannot negate type `{}`", resolved.user_facing()),
                     );
@@ -877,7 +877,7 @@ impl Checker {
                     && resolved != Ty::Error
                 {
                     self.report_error(
-                        TypeErrorKind::InvalidOperation,
+                        TypeErrorKind::InvalidOperator,
                         span,
                         format!(
                             "bitwise NOT requires integer type, found `{}`",
@@ -1055,7 +1055,7 @@ impl Checker {
         let resolved_count = self.subst.resolve(&count_ty);
         if !resolved_count.is_integer() && !matches!(resolved_count, Ty::Var(_)) {
             self.report_error(
-                TypeErrorKind::InvalidOperation,
+                TypeErrorKind::ArrayLength,
                 &count.1,
                 format!(
                     "array repeat count must be an integer, found `{}`",
@@ -1066,7 +1066,7 @@ impl Checker {
         if let Expr::Literal(Literal::Integer { value, .. }) = &count.0 {
             if *value < 0 {
                 self.report_error(
-                    TypeErrorKind::InvalidOperation,
+                    TypeErrorKind::ArrayLength,
                     &count.1,
                     "array repeat count cannot be negative".to_string(),
                 );
@@ -1192,7 +1192,7 @@ impl Checker {
         .unwrap_or_else(|| {
             if !matches!(container, Ty::Error) {
                 self.report_error(
-                    TypeErrorKind::InvalidOperation,
+                    TypeErrorKind::TryOperand,
                     span,
                     if error.is_some() {
                         format!(
@@ -2089,7 +2089,7 @@ impl Checker {
                 // supported. Use the explicit method call instead.
                 if self.lookup_named_method_sig(*head, args, "get").is_some() {
                     self.report_error_with_suggestions(
-                        TypeErrorKind::InvalidOperation,
+                        TypeErrorKind::NotIndexable,
                         span,
                         format!(
                             "cannot index into `{}` with `[]`; use `.get(k)` instead",
@@ -2099,7 +2099,7 @@ impl Checker {
                     );
                 } else {
                     self.report_error(
-                        TypeErrorKind::InvalidOperation,
+                        TypeErrorKind::NotIndexable,
                         span,
                         format!("cannot index into `{}`", resolved_obj.user_facing()),
                     );
@@ -2118,7 +2118,7 @@ impl Checker {
                             format!("its indexes are 0 to {}", length - 1)
                         };
                         self.report_error(
-                            TypeErrorKind::InvalidOperation,
+                            TypeErrorKind::IndexOutOfRange,
                             &index.1,
                             format!(
                                 "index {value} is out of range for `{}`; {valid}",
@@ -2155,7 +2155,7 @@ impl Checker {
                 self.check_numeric_index(&index.0, &index.1);
                 if *other != Ty::Error {
                     self.report_error(
-                        TypeErrorKind::InvalidOperation,
+                        TypeErrorKind::NotIndexable,
                         span,
                         format!("cannot index into `{}`", other.user_facing()),
                     );
@@ -2194,7 +2194,7 @@ impl Checker {
             return ty;
         }
         self.report_error(
-            TypeErrorKind::InvalidOperation,
+            TypeErrorKind::InvalidOperator,
             span,
             format!(
                 "cannot apply `{op}` to `{}` and `{}`",

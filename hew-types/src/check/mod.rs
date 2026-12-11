@@ -1681,7 +1681,7 @@ impl Checker {
             }
             unsupported => {
                 self.errors.push(TypeError::new(
-                    TypeErrorKind::InvalidOperation,
+                    TypeErrorKind::MainSignature,
                     span.clone(),
                     format!(
                         "process entry must return `()`, an integer, or `Result<(), E>`; found `{}`",
@@ -1800,7 +1800,7 @@ impl Checker {
             .is_some_and(|signature| !signature.params.is_empty())
         {
             let mut error = TypeError::new(
-                TypeErrorKind::InvalidOperation,
+                TypeErrorKind::MainSignature,
                 span.clone(),
                 format!(
                     "process entry `{}` must not take parameters",

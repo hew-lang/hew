@@ -1225,7 +1225,7 @@ fn await_on_a_plain_call_is_refused_and_await_on_a_value_is_rejected() {
     let output = check_source(source);
     let error = output.errors.first().expect("redundant await is refused");
     assert_eq!(&source[error.span.clone()], "work()");
-    assert_eq!(error.kind, crate::error::TypeErrorKind::InvalidOperation);
+    assert_eq!(error.kind, crate::error::TypeErrorKind::InvalidAwait);
     let plain = source.replace("await ", "");
     let output = check_source(&plain);
     assert!(output.errors.is_empty(), "{:?}", output.errors);
@@ -1237,7 +1237,7 @@ fn await_on_a_plain_call_is_refused_and_await_on_a_value_is_rejected() {
     assert_eq!(output.errors.len(), 1, "{:?}", output.errors);
     assert_eq!(
         output.errors[0].kind,
-        crate::error::TypeErrorKind::InvalidOperation
+        crate::error::TypeErrorKind::InvalidAwait
     );
     let output = check_source("actor Worker { receive fn value() -> i64 { 41 } } fn main() { let worker = spawn Worker; let _reply = worker.value(); let task = fork { 1 }; let _joined = await task; let callback = actor |n: i64| -> i64 { n }; let _answer = callback(1); stop(worker); stopped(worker); }");
     assert!(output.errors.is_empty(), "{:?}", output.errors);

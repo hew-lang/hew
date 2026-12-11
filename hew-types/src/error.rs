@@ -434,7 +434,7 @@ impl TypeError {
     #[must_use]
     pub fn invalid_operation(span: Span, op: &str, ty: &Ty) -> Self {
         Self::new(
-            TypeErrorKind::InvalidOperation,
+            TypeErrorKind::InvalidOperator,
             span,
             format!("cannot apply `{op}` to type `{}`", ty.user_facing()),
         )
@@ -1103,6 +1103,36 @@ pub enum TypeErrorKind {
     UndefinedMethod,
     /// A record or struct-variant initializer leaves out a declared field.
     MissingField,
+    /// An operator is applied to a type that does not support it.
+    InvalidOperator,
+    /// An equality or ordering comparison on a type that has no implementation for it.
+    NotComparable,
+    /// `[]` on a value that cannot be indexed that way.
+    NotIndexable,
+    /// A constant index that is outside a fixed-size value.
+    IndexOutOfRange,
+    /// `for` over a value that cannot be iterated.
+    NotIterable,
+    /// `break` or `continue` outside a loop.
+    BreakOutsideLoop,
+    /// `break @label` or `continue @label` names no enclosing loop.
+    UnknownLoopLabel,
+    /// Control flow tries to leave a `defer` body.
+    DeferEscape,
+    /// `?` or `handle` on a value that is not a `Result` or `Option`.
+    TryOperand,
+    /// A record literal or pattern names the same field twice.
+    DuplicateField,
+    /// A record pattern leaves out fields without `..`.
+    PatternMissingFields,
+    /// A `for` loop pattern that can fail to match.
+    RefutableFor,
+    /// A range or literal pattern that cannot match the scrutinee.
+    RangePattern,
+    /// The program entry function has parameters or an unsupported return type.
+    MainSignature,
+    /// `await` on something that is not a task.
+    InvalidAwait,
     /// `.clone()` on a type that has no clone operation.
     NotCloneable,
     /// A fixed-size array literal or repeat does not have the declared length.
@@ -1780,6 +1810,21 @@ impl TypeErrorKind {
             Self::UndefinedField => "E_UNDEFINED_FIELD",
             Self::UndefinedMethod => "E_UNDEFINED_METHOD",
             Self::MissingField => "E_MISSING_FIELD",
+            Self::InvalidOperator => "E_INVALID_OPERATOR",
+            Self::NotComparable => "E_NOT_COMPARABLE",
+            Self::NotIndexable => "E_NOT_INDEXABLE",
+            Self::IndexOutOfRange => "E_INDEX_OUT_OF_RANGE",
+            Self::NotIterable => "E_NOT_ITERABLE",
+            Self::BreakOutsideLoop => "E_BREAK_OUTSIDE_LOOP",
+            Self::UnknownLoopLabel => "E_UNKNOWN_LOOP_LABEL",
+            Self::DeferEscape => "E_DEFER_ESCAPE",
+            Self::TryOperand => "E_TRY_OPERAND",
+            Self::DuplicateField => "E_DUPLICATE_FIELD",
+            Self::PatternMissingFields => "E_PATTERN_MISSING_FIELDS",
+            Self::RefutableFor => "E_REFUTABLE_FOR",
+            Self::RangePattern => "E_RANGE_PATTERN",
+            Self::MainSignature => "E_MAIN_SIGNATURE",
+            Self::InvalidAwait => "E_INVALID_AWAIT",
             Self::NotCloneable => "E_NOT_CLONEABLE",
             Self::ArrayLength => "E_ARRAY_LENGTH",
             Self::AmbiguousTraitMethod => "E_AMBIGUOUS_METHOD",
@@ -1930,6 +1975,21 @@ impl TypeErrorKind {
             Self::UndefinedField => "Named field does not exist on the receiver type.",
             Self::UndefinedMethod => "Named method does not exist on the receiver type.",
             Self::MissingField => "Record or struct-variant initializer leaves out a declared field.",
+            Self::InvalidOperator => "An operator is applied to operand types it does not support.",
+            Self::NotComparable => "Equality or ordering comparison on a type with no `Eq` or `PartialOrd` implementation.",
+            Self::NotIndexable => "`[]` is used on a value that does not support indexing.",
+            Self::IndexOutOfRange => "A constant index is outside the bounds of a fixed-size value.",
+            Self::NotIterable => "`for` loop over a value that cannot be iterated.",
+            Self::BreakOutsideLoop => "`break` or `continue` is used outside a loop.",
+            Self::UnknownLoopLabel => "`break` or `continue` names a label that no enclosing loop has.",
+            Self::DeferEscape => "`return`, `break`, `continue` or `?` tries to leave a `defer` body.",
+            Self::TryOperand => "`?` or `handle` is applied to a value that is not a `Result` or `Option`.",
+            Self::DuplicateField => "A record literal or record pattern names the same field more than once.",
+            Self::PatternMissingFields => "A record pattern leaves out fields and does not end with `..`.",
+            Self::RefutableFor => "A `for` loop binds its elements with a pattern that can fail to match.",
+            Self::RangePattern => "A range or literal pattern cannot match values of the scrutinee type.",
+            Self::MainSignature => "`main` takes parameters or returns something other than `()`, an integer or `Result<(), E>`.",
+            Self::InvalidAwait => "`await` is applied to something that is not a task.",
             Self::NotCloneable => "`.clone()` was called on a type that has no clone operation.",
             Self::ArrayLength => "Fixed-size array literal does not have the declared length.",
             Self::AmbiguousTraitMethod => {
@@ -2228,6 +2288,21 @@ impl TypeErrorKind {
             Self::UndefinedField,
             Self::UndefinedMethod,
             Self::MissingField,
+            Self::InvalidOperator,
+            Self::NotComparable,
+            Self::NotIndexable,
+            Self::IndexOutOfRange,
+            Self::NotIterable,
+            Self::BreakOutsideLoop,
+            Self::UnknownLoopLabel,
+            Self::DeferEscape,
+            Self::TryOperand,
+            Self::DuplicateField,
+            Self::PatternMissingFields,
+            Self::RefutableFor,
+            Self::RangePattern,
+            Self::MainSignature,
+            Self::InvalidAwait,
             Self::NotCloneable,
             Self::ArrayLength,
             Self::AmbiguousTraitMethod,
@@ -2661,7 +2736,7 @@ mod tests {
     fn test_invalid_operation_display() {
         let err = TypeError::invalid_operation(0..3, "+", &Ty::Bool);
         assert_eq!(err.to_string(), "cannot apply `+` to type `bool`");
-        assert_eq!(err.kind, TypeErrorKind::InvalidOperation);
+        assert_eq!(err.kind, TypeErrorKind::InvalidOperator);
     }
 
     #[test]

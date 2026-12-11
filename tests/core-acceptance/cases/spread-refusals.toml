@@ -27,6 +27,6 @@ line = 36
 column = 8
 
 [[case.expected.diagnostics]]
-code = "InvalidOperation"
+code = "E_DUPLICATE_FIELD"
 line = 40
 column = 22

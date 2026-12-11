@@ -1,12 +1,12 @@
 [[case]]
 id = "labeled_break_unknown_label"
-intent = "The fixture is refused, and the refusal names InvalidOperation."
+intent = "The fixture is refused, and the refusal names E_UNKNOWN_LOOP_LABEL."
 source = "../vertical-slice/reject/labeled_break_unknown_label.hew"
 suites = ["acceptance"]
 timeout_seconds = 30
 kind = "reject"
 
 [[case.expected.diagnostics]]
-code = "InvalidOperation"
+code = "E_UNKNOWN_LOOP_LABEL"
 line = 3
 column = 9

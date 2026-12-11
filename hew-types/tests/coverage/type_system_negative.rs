@@ -1173,7 +1173,7 @@ fn for_over_non_iterable_no_loop_body_cascade() {
         output
             .errors
             .iter()
-            .any(|e| e.kind == TypeErrorKind::InvalidOperation),
+            .any(|e| e.kind == TypeErrorKind::NotIterable),
         "expected non-iterable diagnostic, got: {:?}",
         output.errors
     );

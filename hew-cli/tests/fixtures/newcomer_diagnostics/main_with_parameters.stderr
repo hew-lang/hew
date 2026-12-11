@@ -1,4 +1,4 @@
-hew-cli/tests/fixtures/newcomer_diagnostics/main_with_parameters.hew:1:1: error: process entry `main` must not take parameters
+hew-cli/tests/fixtures/newcomer_diagnostics/main_with_parameters.hew:1:1: error[E_MAIN_SIGNATURE]: process entry `main` must not take parameters
  1 | fn main(args: Vec<string>) {
    | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^
   = help: read command-line arguments with `os.args()` after `import std.os;`

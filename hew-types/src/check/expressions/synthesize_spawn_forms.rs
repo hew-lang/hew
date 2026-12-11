@@ -1373,7 +1373,7 @@ impl Checker {
         for (field_name, (_, field_span)) in fields {
             if !named.insert(field_name.name.as_str()) {
                 self.report_error(
-                    TypeErrorKind::InvalidOperation,
+                    TypeErrorKind::DuplicateField,
                     field_span,
                     format!("record literal names field `{field_name}` more than once"),
                 );

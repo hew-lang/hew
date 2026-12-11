@@ -45,6 +45,10 @@
   code in the terminal, JSON, the language server and the playground, and
   each code has a reference page. Raw-pointer dereferences in `unsafe` exit
   with code 3 as a compiler limitation.
+- Fifteen kinds of `InvalidOperation` error, among them operators,
+  comparisons, indexing, `for` loops, loop labels, `defer` exits, `?`, record
+  patterns, `main`'s signature and `await`, now report their own `E_*` codes,
+  each with a reference page.
 - A `main` that panics or traps stops the program: actors still working are
   cut and reported, idle ones run their stop hooks, and the run exits 1.
   Before, it kept running until every actor finished. `HEW_SHUTDOWN_WITHIN`

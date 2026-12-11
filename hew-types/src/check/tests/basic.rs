@@ -1176,7 +1176,7 @@ fn negating_an_unsigned_value_is_rejected() {
             output
                 .errors
                 .iter()
-                .any(|err| matches!(err.kind, TypeErrorKind::InvalidOperation)
+                .any(|err| matches!(err.kind, TypeErrorKind::InvalidOperator)
                     && err.message.starts_with("cannot negate type `u")),
             "{source}: {:#?}",
             output.errors
@@ -2556,7 +2556,7 @@ fn compare(left: Wrapper, right: Wrapper) -> bool {
     let output = check_source(source);
     assert_eq!(output.errors.len(), 1, "{:?}", output.errors);
     let error = &output.errors[0];
-    assert_eq!(error.kind, TypeErrorKind::InvalidOperation);
+    assert_eq!(error.kind, TypeErrorKind::NotComparable);
     assert!(
         error.message.contains("`Wrapper` has no selected Eq"),
         "{error:?}"
@@ -2580,7 +2580,7 @@ fn selected_eq_waits_for_inference_before_rejecting_a_vector() {
     ";
     let output = check_source(source);
     assert_eq!(output.errors.len(), 1, "{:?}", output.errors);
-    assert_eq!(output.errors[0].kind, TypeErrorKind::InvalidOperation);
+    assert_eq!(output.errors[0].kind, TypeErrorKind::NotComparable);
     assert!(output.errors[0].message.contains("Vec<[i64; 2]>"));
     assert_eq!(
         source[output.errors[0].span.clone()].trim(),
@@ -2660,7 +2660,7 @@ fn selected_eq_checks_both_result_payload_capabilities() {
     ";
     let output = check_source(source);
     assert_eq!(output.errors.len(), 1, "{:?}", output.errors);
-    assert_eq!(output.errors[0].kind, TypeErrorKind::InvalidOperation);
+    assert_eq!(output.errors[0].kind, TypeErrorKind::NotComparable);
     assert!(output.errors[0].message.contains("Result<bytes, [i64; 2]>"));
     assert_eq!(
         source[output.errors[0].span.clone()].trim(),

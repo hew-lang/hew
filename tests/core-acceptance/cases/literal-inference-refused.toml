@@ -77,7 +77,7 @@ line = 97
 column = 18
 
 [[case.expected.diagnostics]]
-code = "InvalidOperation"
+code = "E_INVALID_OPERATOR"
 line = 105
 column = 20
 

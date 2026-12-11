@@ -6143,7 +6143,8 @@ class ExecutorV1 {
         boundedFailureMessage(faultApplicationMessage(origin) ?? reason),
       ),
       option(siteType),
-      option(traceType, origin.frames === undefined ? undefined : frames),
+      // A capture that names no Hew frame is no trace, as on native.
+      option(traceType, origin.frames?.length ? frames : undefined),
     ]);
     if (value.kind !== "record")
       throw new Error("crash payload is not a record");

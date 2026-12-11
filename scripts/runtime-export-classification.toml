@@ -1822,6 +1822,7 @@ non-declarable = [
   "hew_stackful_poll",
   "hew_stackful_wait_begin",
   "hew_stackful_cancelled",
+  "hew_stackful_publish",
   "hew_stackful_wait",
   "hew_stackful_wait_end",
   "hew_stackful_close_enter",

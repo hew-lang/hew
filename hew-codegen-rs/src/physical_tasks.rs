@@ -54,7 +54,7 @@ impl<'ctx> FunctionEmitter<'_, 'ctx> {
     }
 
     /// Arm the turn's wait on its own tasks before this poll checks them.
-    fn prepare_turn_wait(&self, frame: &coro::Frame<'ctx>) -> CodegenResult<IntValue<'ctx>> {
+    fn prepare_turn_wait(&self, state: PointerValue<'ctx>) -> CodegenResult<IntValue<'ctx>> {
         let prepare = get_or_declare_external(
             self.llvm,
             "hew_actor_turn_wait_prepare",
@@ -63,7 +63,7 @@ impl<'ctx> FunctionEmitter<'_, 'ctx> {
                 .fn_type(&[self.ctx.ptr_type(AddressSpace::default()).into()], false),
         )?;
         Ok(
-            suspend::call_value(&self.builder, prepare, &[frame.state.into()], "turn.wait")?
+            suspend::call_value(&self.builder, prepare, &[state.into()], "turn.wait")?
                 .into_int_value(),
         )
     }
@@ -72,7 +72,7 @@ impl<'ctx> FunctionEmitter<'_, 'ctx> {
     /// can also park on the cleanup of results, which registers its own waits.
     fn confirm_turn_wait(
         &self,
-        frame: &coro::Frame<'ctx>,
+        state: PointerValue<'ctx>,
         drain: Option<PointerValue<'ctx>>,
         armed: IntValue<'ctx>,
     ) -> CodegenResult<()> {
@@ -83,12 +83,12 @@ impl<'ctx> FunctionEmitter<'_, 'ctx> {
             None => (
                 "hew_actor_turn_wait_pending",
                 void.fn_type(&[pointer.into(), armed_ty.into()], false),
-                vec![frame.state.into(), armed.into()],
+                vec![state.into(), armed.into()],
             ),
             Some(drain) => (
                 "hew_checked_scope_wait_pending",
                 void.fn_type(&[pointer.into(), pointer.into(), armed_ty.into()], false),
-                vec![drain.into(), frame.state.into(), armed.into()],
+                vec![drain.into(), state.into(), armed.into()],
             ),
         };
         let pending = get_or_declare_external(self.llvm, symbol, signature)?;
@@ -98,10 +98,38 @@ impl<'ctx> FunctionEmitter<'_, 'ctx> {
         Ok(())
     }
 
-    fn task_frame(&self) -> CodegenResult<&coro::Frame<'ctx>> {
-        self.frame.as_ref().ok_or_else(|| {
-            CodegenError::FailClosed("task operation requires its resumable invocation".into())
-        })
+    /// The invocation a task scope's body runs for: the resumable body's
+    /// own, or in an ordinary function the state the scope published.
+    fn scope_state(&self, scope: TaskScopeId) -> CodegenResult<PointerValue<'ctx>> {
+        if let Some(frame) = &self.frame {
+            return Ok(frame.state);
+        }
+        let (state, _) = self.stack_scope_slots(scope)?;
+        Ok(self
+            .builder
+            .build_load(
+                self.ctx.ptr_type(AddressSpace::default()),
+                state,
+                "scope.state",
+            )
+            .llvm_ctx("load published scope state")?
+            .into_pointer_value())
+    }
+
+    /// An ordinary function's slots for a scope's published state and the
+    /// invocation it replaced.
+    fn stack_scope_slots(
+        &self,
+        scope: TaskScopeId,
+    ) -> CodegenResult<(PointerValue<'ctx>, PointerValue<'ctx>)> {
+        if let Some(slots) = self.stack_scopes.borrow().get(&scope) {
+            return Ok(*slots);
+        }
+        let pointer = self.ctx.ptr_type(AddressSpace::default());
+        let state = self.body_storage(pointer.into(), &format!("task.scope.{}.state", scope.0))?;
+        let outer = self.body_storage(pointer.into(), &format!("task.scope.{}.outer", scope.0))?;
+        self.stack_scopes.borrow_mut().insert(scope, (state, outer));
+        Ok((state, outer))
     }
 
     fn task_scope_handle(&self, scope: TaskScopeId) -> CodegenResult<PointerValue<'ctx>> {
@@ -126,13 +154,39 @@ impl<'ctx> FunctionEmitter<'_, 'ctx> {
         parent: Option<TaskScopeId>,
         duration: Option<StorageId>,
     ) -> CodegenResult<()> {
+        // An ordinary function gives the scope a state of its own and
+        // publishes it while the scope is open, so the body's waits and the
+        // calls it makes observe the scope's cancellation.
+        let state = match &self.frame {
+            Some(frame) => frame.state,
+            None => {
+                let (state_slot, outer_slot) = self.stack_scope_slots(scope)?;
+                let begin = get_or_declare_external(
+                    self.llvm,
+                    "hew_stackful_wait_begin",
+                    self.ctx
+                        .ptr_type(AddressSpace::default())
+                        .fn_type(&[], false),
+                )?;
+                let state = suspend::call_value(&self.builder, begin, &[], "scope.state")?
+                    .into_pointer_value();
+                let outer = self.task_pointer_call("hew_stackful_publish", &[state.into()])?;
+                self.builder
+                    .build_store(state_slot, state)
+                    .llvm_ctx("retain published scope state")?;
+                self.builder
+                    .build_store(outer_slot, outer)
+                    .llvm_ctx("retain the invocation the scope replaced")?;
+                state
+            }
+        };
         let token = if let Some(parent) = parent {
             self.task_pointer_call(
                 "hew_task_scope_cancel_token",
                 &[self.task_scope_handle(parent)?.into()],
             )?
         } else {
-            self.task_pointer_call("hew_coro_state_token", &[self.task_frame()?.state.into()])?
+            self.task_pointer_call("hew_coro_state_token", &[state.into()])?
         };
         let handle = self.task_pointer_call("hew_checked_scope_new", &[token.into()])?;
         let pointer = self.ctx.ptr_type(AddressSpace::default());
@@ -142,11 +196,7 @@ impl<'ctx> FunctionEmitter<'_, 'ctx> {
             self.ctx.void_type().fn_type(&[pointer.into(); 2], false),
         )?;
         self.builder
-            .build_call(
-                bind_owner,
-                &[handle.into(), self.task_frame()?.state.into()],
-                "",
-            )
+            .build_call(bind_owner, &[handle.into(), state.into()], "")
             .llvm_ctx("bind scoped task allocation owner")?;
         self.builder
             .build_store(self.task_scopes[&scope], handle)
@@ -159,7 +209,7 @@ impl<'ctx> FunctionEmitter<'_, 'ctx> {
             self.ctx.void_type().fn_type(&[pointer.into(); 2], false),
         )?;
         self.builder
-            .build_call(enter, &[self.task_frame()?.state.into(), token.into()], "")
+            .build_call(enter, &[state.into(), token.into()], "")
             .llvm_ctx("enter lexical cancellation token")?;
         if let Some(duration) = duration {
             let arm = get_or_declare_external(
@@ -181,7 +231,8 @@ impl<'ctx> FunctionEmitter<'_, 'ctx> {
     }
 
     pub(super) fn emit_task_scope_close(&self, scope: TaskScopeId) -> CodegenResult<()> {
-        self.free_handle("hew_coro_state_leave_token", self.task_frame()?.state)?;
+        let state = self.scope_state(scope)?;
+        self.free_handle("hew_coro_state_leave_token", state)?;
         self.free_handle("hew_checked_scope_close", self.task_scope_handle(scope)?)?;
         self.builder
             .build_store(
@@ -189,6 +240,19 @@ impl<'ctx> FunctionEmitter<'_, 'ctx> {
                 self.ctx.ptr_type(AddressSpace::default()).const_null(),
             )
             .llvm_ctx("retire the drained lexical scope root")?;
+        if self.frame.is_none() {
+            let (_, outer) = self.stack_scope_slots(scope)?;
+            let outer = self
+                .builder
+                .build_load(
+                    self.ctx.ptr_type(AddressSpace::default()),
+                    outer,
+                    "scope.outer",
+                )
+                .llvm_ctx("load the invocation the scope replaced")?;
+            self.task_pointer_call("hew_stackful_publish", &[outer.into()])?;
+            self.free_handle("hew_stackful_wait_end", state)?;
+        }
         Ok(())
     }
 
@@ -546,25 +610,29 @@ impl<'ctx> FunctionEmitter<'_, 'ctx> {
                 "await must consume its task handle".into(),
             ));
         };
-        let frame = self.task_frame()?;
+        // A resumable body suspends its frame; an ordinary function parks
+        // the turn's stack on a wait state of its own.
+        let parked = self.begin_wait()?;
         let pointer = self.ctx.ptr_type(AddressSpace::default());
-        let waker = self.task_pointer_call("hew_coro_state_waker", &[frame.state.into()])?;
+        let waker = self.task_pointer_call("hew_coro_state_waker", &[parked.state().into()])?;
         let task_value = self.load(*task, "await.task")?;
         let wait = self.task_pointer_call(
             "hew_checked_task_wait_new",
             &[task_value.into(), waker.into()],
         )?;
-        frame.bind_operation(
-            self.ctx,
-            &self.builder,
-            managed::operation_layout(
+        if let suspend::Wait::Frame(frame) = parked {
+            frame.bind_operation(
                 self.ctx,
-                self.target_data,
-                self.llvm,
-                "hew_managed_visit_task_wait",
-            )?,
-            wait,
-        )?;
+                &self.builder,
+                managed::operation_layout(
+                    self.ctx,
+                    self.target_data,
+                    self.llvm,
+                    "hew_managed_visit_task_wait",
+                )?,
+                wait,
+            )?;
+        }
         self.clear_owned(*task)?;
         let poll = self.ctx.append_basic_block(self.value, "await.poll");
         let request_cancel = self
@@ -585,8 +653,8 @@ impl<'ctx> FunctionEmitter<'_, 'ctx> {
             .build_unconditional_branch(poll)
             .llvm_ctx("poll task")?;
         self.builder.position_at_end(poll);
-        let armed = self.prepare_turn_wait(frame)?;
-        let cancellation = self.state_value("hew_coro_state_is_cancelled", frame.state)?;
+        let armed = self.prepare_turn_wait(parked.state())?;
+        let cancellation = self.state_value("hew_coro_state_is_cancelled", parked.state())?;
         let cancellation = self
             .builder
             .build_int_compare(
@@ -619,14 +687,8 @@ impl<'ctx> FunctionEmitter<'_, 'ctx> {
             .build_conditional_branch(ready, complete, pending)
             .llvm_ctx("wait for task cleanup")?;
         self.builder.position_at_end(pending);
-        self.confirm_turn_wait(frame, None, armed)?;
-        frame.suspend(
-            self.ctx,
-            &self.builder,
-            TurnWait::Named(HewTurnWait::Task),
-            poll,
-            destroyed,
-        )?;
+        self.confirm_turn_wait(parked.state(), None, armed)?;
+        self.wait_here(parked, TurnWait::Named(HewTurnWait::Task), poll, destroyed)?;
         self.builder.position_at_end(destroyed);
         self.reject_invalid_task_state()?;
         self.builder.position_at_end(complete);
@@ -634,9 +696,12 @@ impl<'ctx> FunctionEmitter<'_, 'ctx> {
             .build_conditional_branch(cancellation, abandoned, take)
             .llvm_ctx("choose task result transfer")?;
         self.builder.position_at_end(abandoned);
-        frame.clear_operation(self.ctx, &self.builder)?;
+        if let suspend::Wait::Frame(frame) = parked {
+            frame.clear_operation(self.ctx, &self.builder)?;
+        }
         self.free_handle("hew_checked_task_wait_free", wait)?;
         self.initialize_cancellation_fault()?;
+        parked.end(self)?;
         self.emit_edge(cancel)?;
         self.builder.position_at_end(take);
         let private_status = self.state_value("hew_checked_task_wait_private_status", wait)?;
@@ -672,8 +737,9 @@ impl<'ctx> FunctionEmitter<'_, 'ctx> {
             .build_load(pointer, cleanup, "await.result.cursor")
             .llvm_ctx("read unused task result cleanup")?
             .into_pointer_value();
-        release::drain(&self.value_emitter(), Some(frame), cleanup)?;
+        release::drain(&self.value_emitter(), self.frame.as_ref(), cleanup)?;
         self.free_handle("hew_checked_task_wait_free", wait)?;
+        parked.end(self)?;
         let dispatch = self.ctx.append_basic_block(self.value, "await.dispatch");
         let fault = self
             .builder
@@ -707,7 +773,9 @@ impl<'ctx> FunctionEmitter<'_, 'ctx> {
         self.builder.position_at_end(cancelled);
         self.emit_edge(cancel)?;
         self.builder.position_at_end(failure);
-        self.emit_edge(unwind)
+        self.emit_edge(unwind)?;
+        self.stack_wait.set(None);
+        Ok(())
     }
 
     #[allow(
@@ -721,25 +789,29 @@ impl<'ctx> FunctionEmitter<'_, 'ctx> {
         normal: &PhysicalEdge,
         unwind: &PhysicalEdge,
     ) -> CodegenResult<()> {
-        let frame = self.task_frame()?;
+        // A resumable body suspends its frame; an ordinary function parks
+        // the turn's stack on a wait state of its own.
+        let parked = self.begin_wait()?;
         let pointer = self.ctx.ptr_type(AddressSpace::default());
         let handle = self.task_scope_handle(scope)?;
-        let waker = self.task_pointer_call("hew_coro_state_waker", &[frame.state.into()])?;
+        let waker = self.task_pointer_call("hew_coro_state_waker", &[parked.state().into()])?;
         let wait = self.task_pointer_call(
             "hew_checked_scope_wait_new",
-            &[handle.into(), waker.into(), frame.state.into()],
+            &[handle.into(), waker.into(), parked.state().into()],
         )?;
-        frame.bind_operation(
-            self.ctx,
-            &self.builder,
-            managed::operation_layout(
+        if let suspend::Wait::Frame(frame) = parked {
+            frame.bind_operation(
                 self.ctx,
-                self.target_data,
-                self.llvm,
-                "hew_managed_visit_scope_wait",
-            )?,
-            wait,
-        )?;
+                &self.builder,
+                managed::operation_layout(
+                    self.ctx,
+                    self.target_data,
+                    self.llvm,
+                    "hew_managed_visit_scope_wait",
+                )?,
+                wait,
+            )?;
+        }
         if mode == hew_mir::physical::TaskScopeJoinMode::CancelLosers {
             self.free_handle("hew_checked_scope_wait_cancel_losers", wait)?;
         }
@@ -760,8 +832,8 @@ impl<'ctx> FunctionEmitter<'_, 'ctx> {
             .build_unconditional_branch(poll)
             .llvm_ctx("poll scope drain")?;
         self.builder.position_at_end(poll);
-        let armed = self.prepare_turn_wait(frame)?;
-        let cancellation = self.state_value("hew_coro_state_is_cancelled", frame.state)?;
+        let armed = self.prepare_turn_wait(parked.state())?;
+        let cancellation = self.state_value("hew_coro_state_is_cancelled", parked.state())?;
         let cancellation = self
             .builder
             .build_int_compare(
@@ -794,14 +866,8 @@ impl<'ctx> FunctionEmitter<'_, 'ctx> {
             .build_conditional_branch(ready, complete, pending)
             .llvm_ctx("wait for all child cleanup")?;
         self.builder.position_at_end(pending);
-        self.confirm_turn_wait(frame, Some(wait), armed)?;
-        frame.suspend(
-            self.ctx,
-            &self.builder,
-            TurnWait::Named(HewTurnWait::Task),
-            poll,
-            destroyed,
-        )?;
+        self.confirm_turn_wait(parked.state(), Some(wait), armed)?;
+        self.wait_here(parked, TurnWait::Named(HewTurnWait::Task), poll, destroyed)?;
         self.builder.position_at_end(destroyed);
         self.reject_invalid_task_state()?;
         self.builder.position_at_end(complete);
@@ -818,7 +884,9 @@ impl<'ctx> FunctionEmitter<'_, 'ctx> {
             &[wait.into(), self.active_fault.into()],
             "scope.fault.status",
         )?;
-        frame.clear_operation(self.ctx, &self.builder)?;
+        if let suspend::Wait::Frame(frame) = parked {
+            frame.clear_operation(self.ctx, &self.builder)?;
+        }
         self.free_handle("hew_checked_scope_wait_free", wait)?;
         let combined = self
             .builder
@@ -845,7 +913,10 @@ impl<'ctx> FunctionEmitter<'_, 'ctx> {
             .build_store(self.active_status, status)
             .llvm_ctx("store combined scope status")?;
         if mode.preserves_fault() {
-            return self.emit_edge(normal);
+            parked.end(self)?;
+            self.emit_edge(normal)?;
+            self.stack_wait.set(None);
+            return Ok(());
         }
         let check_cancel = self
             .ctx
@@ -862,10 +933,15 @@ impl<'ctx> FunctionEmitter<'_, 'ctx> {
             .llvm_ctx("dispatch parent cancellation")?;
         self.builder.position_at_end(cancelled);
         self.initialize_cancellation_fault()?;
+        parked.end(self)?;
         self.emit_edge(unwind)?;
         self.builder.position_at_end(failure);
+        parked.end(self)?;
         self.emit_edge(unwind)?;
         self.builder.position_at_end(success);
-        self.emit_edge(normal)
+        parked.end(self)?;
+        self.emit_edge(normal)?;
+        self.stack_wait.set(None);
+        Ok(())
     }
 }

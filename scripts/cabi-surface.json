@@ -19512,6 +19512,21 @@
       "nul": "not-applicable",
       "ownership": "unmeasured",
       "signature": {
+        "native": "fn hew_stackful_publish( *mut HewCoroState) -> *mut HewCoroState",
+        "wasm32-wasip1": "fn hew_stackful_publish( *mut HewCoroState) -> *mut HewCoroState"
+      },
+      "symbol": "hew_stackful_publish"
+    },
+    {
+      "availability": [
+        "native",
+        "wasm32-wasip1"
+      ],
+      "classification": "non-declarable",
+      "extent": "no-in-signature-extent",
+      "nul": "not-applicable",
+      "ownership": "unmeasured",
+      "signature": {
         "native": "fn hew_stackful_wait( *mut HewCoroState)",
         "wasm32-wasip1": "fn hew_stackful_wait( *mut HewCoroState)"
       },

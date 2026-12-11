@@ -1354,6 +1354,7 @@ pub(super) const FUNCTIONS: &[(&str, Option<Abi>, Option<Abi>)] = &[
     ("hew_stackful_close_enter", Some(Abi::Scalar("p", "")), Some(Abi::Scalar("p", ""))),
     ("hew_stackful_close_leave", Some(Abi::Scalar("pv", "")), Some(Abi::Scalar("pv", ""))),
     ("hew_stackful_poll", Some(Abi::Scalar("ii", "c")), Some(Abi::Scalar("ii", "c"))),
+    ("hew_stackful_publish", Some(Abi::Scalar("pp", "")), Some(Abi::Scalar("pp", ""))),
     ("hew_stackful_wait", Some(Abi::Scalar("pv", "")), Some(Abi::Scalar("pv", ""))),
     ("hew_stackful_wait_begin", Some(Abi::Scalar("p", "")), Some(Abi::Scalar("p", ""))),
     ("hew_stackful_wait_end", Some(Abi::Scalar("pv", "")), Some(Abi::Scalar("pv", ""))),

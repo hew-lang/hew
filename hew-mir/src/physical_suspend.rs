@@ -197,8 +197,11 @@ pub(super) fn semantic_callables(
         {
             for operation in block.operations() {
                 // A scope's runtime handle lives in the resumable frame even
-                // when `exit` leaves its drain unreachable.
-                if matches!(operation.kind, hew_sir::SemOpKind::TaskScopeEnter { .. }) {
+                // when `exit` leaves its drain unreachable. Where waits park
+                // the turn's stack, an ordinary function keeps it instead.
+                if !stackful_polls
+                    && matches!(operation.kind, hew_sir::SemOpKind::TaskScopeEnter { .. })
+                {
                     resumable.insert(function.callable);
                 }
                 lifetimes.visit_released_types(function, &types, operation, |ty, release| {
@@ -321,8 +324,11 @@ pub(super) fn semantic_callables(
                     entry_polls.insert(function.callable);
                 }
                 // Where a poll parks the turn's stack, it leaves the function
-                // ordinary.
-                hew_sir::SemTerminator::Safepoint { .. } if stackful_polls => {}
+                // ordinary. Recovering a scope's fault only reads the
+                // invocation's cancellation, which an ordinary function can.
+                hew_sir::SemTerminator::Safepoint { .. }
+                | hew_sir::SemTerminator::RecoverFault { .. }
+                    if stackful_polls => {}
                 // So does a wait, unless a driver that must be able to
                 // abandon it runs the function; see `driven` below.
                 hew_sir::SemTerminator::Suspend {
@@ -331,7 +337,9 @@ pub(super) fn semantic_callables(
                         | hew_sir::SuspendKind::SleepUntil
                         | hew_sir::SuspendKind::Ask { .. }
                         | hew_sir::SuspendKind::NativeIo { .. }
-                        | hew_sir::SuspendKind::Offload { .. },
+                        | hew_sir::SuspendKind::Offload { .. }
+                        | hew_sir::SuspendKind::Await
+                        | hew_sir::SuspendKind::Join { .. },
                     ..
                 } if stackful_polls => {
                     stack_waits.insert(function.callable);
@@ -534,12 +542,17 @@ pub(super) struct SemanticCallables {
 }
 
 pub(super) fn operation_suspends(
-    releases: &super::ReleaseEffects,
+    module: &PhysicalModule,
     function: &super::PhysicalFunction,
     operation: &super::PhysicalOp,
 ) -> bool {
-    super::partial::release_actions(function, operation).any(|action| releases.suspends(action))
-        || matches!(operation, super::PhysicalOp::TaskScopeEnter { .. })
+    super::partial::release_actions(function, operation)
+        .any(|action| module.releases.suspends(action))
+        // A scope keeps its handle in the resumable frame, except in an
+        // ordinary function whose waits park the turn's stack.
+        || (matches!(operation, super::PhysicalOp::TaskScopeEnter { .. })
+            && (!module.target.stackful_polls()
+                || module.callables[function.callable.0 as usize].is_resumable))
 }
 
 #[expect(
@@ -593,8 +606,10 @@ pub(super) fn terminator_dependencies(
         }
     }
     match terminator {
-        // A poll in an ordinary function parks the turn's stack instead.
-        PhysicalTerminator::Safepoint { .. } if module.target.stackful_polls() => {}
+        // A poll in an ordinary function parks the turn's stack instead, and
+        // scope recovery reads only the invocation's cancellation.
+        PhysicalTerminator::Safepoint { .. } | PhysicalTerminator::RecoverFault { .. }
+            if module.target.stackful_polls() => {}
         // So does a wait, where the function is ordinary; a resumable body
         // still suspends its frame there.
         PhysicalTerminator::Sleep { .. }
@@ -604,6 +619,8 @@ pub(super) fn terminator_dependencies(
         | PhysicalTerminator::Offload { .. }
         | PhysicalTerminator::StreamNext { park: true, .. }
         | PhysicalTerminator::StreamSend { park: true, .. }
+        | PhysicalTerminator::TaskAwait { .. }
+        | PhysicalTerminator::TaskScopeJoin { .. }
             if module.target.stackful_polls()
                 && !module.callables[function.callable.0 as usize].is_resumable => {}
         PhysicalTerminator::RecoverFault { .. }
@@ -757,7 +774,7 @@ pub(super) fn verify_callables(module: &PhysicalModule) -> Result<(), PhysicalEr
         for block in &function.blocks {
             if block
                 .operations()
-                .any(|op| operation_suspends(releases, function, op))
+                .any(|op| operation_suspends(module, function, op))
             {
                 resumable.insert(function.callable);
             }

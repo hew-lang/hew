@@ -486,7 +486,7 @@ fn project_frame_roots(
             roots.slots.extend(live);
             Ok(())
         };
-        let suspends = |op| suspend::operation_suspends(&module.releases, function, op);
+        let suspends = |op| suspend::operation_suspends(module, function, op);
         for (index, operation) in block.ops.iter().enumerate() {
             if suspends(operation) {
                 retain(index)?;

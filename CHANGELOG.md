@@ -155,6 +155,11 @@
   function a coroutine when its element needs no waiting cleanup: the turn
   parks its pooled stack until the pipe has an item or room, or a
   cancellation wakes it.
+- On the same platforms, a task scope, `await`, or a `handle` that recovers a
+  scope's failure no longer makes a function a coroutine: an ordinary
+  function keeps the scope's state on the turn's stack, and the body's waits
+  and calls observe the scope's cancellation and deadline. A function that
+  creates a closure, such as one that forks, is still a coroutine.
 - Cleanup after a fault, a cancellation or an expired deadline in a
   `#[max_heap(N)]` actor has a 512-byte reserve, so `defer` blocks and `close`
   methods run after `HeapExceeded` instead of faulting on their first

@@ -238,6 +238,19 @@ pub extern "C" fn hew_stackful_cancelled() -> i32 {
     }
 }
 
+/// Make `state` the invocation the ordinary code that follows belongs to,
+/// returning the one it replaces. A task scope opened in an ordinary
+/// function publishes its own wait state while it is open, so the waits
+/// and calls in its body observe the scope's cancellation; the scope's
+/// close publishes the replaced invocation again.
+///
+/// # Safety
+/// `state` is null or live until it is replaced again on this turn.
+#[no_mangle]
+pub unsafe extern "C" fn hew_stackful_publish(state: *mut HewCoroState) -> *mut HewCoroState {
+    super::publish_invocation(state)
+}
+
 /// Enter an authored `close` that runs as an ordinary function: its polls
 /// and waits belong to a cleanup invocation with its own cancellation, as a
 /// resumable close's do, so a cancelled owner still finishes its cleanup.

@@ -10737,8 +10737,9 @@ fn main() {
 **Binding and evaluation (normative).** Each argument binds to the parameter
 it names; a positional argument binds to the parameter at its position. The
 arguments are evaluated left to right as written, after the receiver of a
-method call, and then passed in parameter order. When a later argument
-faults, the owners that earlier arguments produced are released. Every
+method call, and then passed in parameter order. An argument that reads a
+part of a value a later argument moves has read it before the move, so
+`keep(t.id, t)` is valid. When a later argument faults, the owners that earlier arguments produced are released. Every
 parameter without a default must be supplied exactly once. A parameter with
 `= expression` may be omitted; a name alone does not make it optional.
 

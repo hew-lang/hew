@@ -1,0 +1,28 @@
+[[case]]
+id = "argument-reads-before-later-move"
+intent = "An argument reading a part of a value that a later argument moves is evaluated before the move, for functions, methods and runtime operations over linear and resource values."
+source = "cases/argument-reads-before-later-move.hew"
+suites = ["acceptance"]
+timeout_seconds = 30
+engines = ["threads", "vm"]
+
+[case.expected]
+stdout = """
+keep 3
+commit 3
+labelled d 4
+commit 4
+settle 15
+commit 5
+hold 7
+close 7
+release 18
+close 8
+fresh
+commit 9
+rollback 10
+fresh
+end
+close 11
+"""
+exit = 0

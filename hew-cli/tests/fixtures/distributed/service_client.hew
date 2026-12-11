@@ -33,50 +33,31 @@ type Receipt {
     balance: Balance @1;
 }
 
-// Local state and declaration order differ from the server's.
-actor Ledger {
-    let label: string = "client";
-    #[wire]
-    receive fn read() -> i64 {
-        -1
-    }
-    #[wire]
-    receive fn post(request: Entry) -> Entry {
-        Entry { amount: Value { value: request.amount.value } }
-    }
+// The client has no implementation. Its declaration order differs
+// from the private actor on the server.
+interface Ledger {
+    receive fn read() -> i64;
+    receive fn post(request: Entry) -> Entry;
 }
 
-actor RequestProbe {
-    var calls: i64 = 0;
-    #[wire]
-    receive fn post(request: Deposit) -> i64 {
-        calls += 1;
-        request.amount.value
-    }
-    #[wire]
-    receive fn count() -> i64 {
-        calls
-    }
+interface RequestProbe {
+    receive fn post(request: Deposit) -> i64;
+    receive fn count() -> i64;
 }
 
-actor ReplyProbe {
-    var calls: i64 = 0;
-    #[wire]
-    receive fn read() -> Receipt {
-        calls += 1;
-        Receipt { balance: Balance { total: 42 } }
-    }
-    #[wire]
-    receive fn count() -> i64 {
-        calls
-    }
+interface ReplyProbe {
+    receive fn read() -> Receipt;
+    receive fn count() -> i64;
+}
+
+actor Marker {
 }
 
 fn main() {
     let kx = os.env("HEW_DIST_KX_DIR").expect("credentials");
     let scenario = os.env("HEW_DIST_SCENARIO").expect("scenario");
     Node.start(NodeConfig { bind: "127.0.0.1:0", transport: NodeTransport.Tcp, key: f"{kx}/client.key", cluster: f"{kx}/client.enrollment", seeds: [] }).expect("client start");
-    let local = spawn Ledger;
+    let local = spawn Marker;
     Node.register("client", local).expect("register client");
     let port = fs.read(f"{kx}/server.ready").expect("server port");
     Node.connect(f"127.0.0.1:{port}").expect("connect");

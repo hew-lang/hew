@@ -55,6 +55,10 @@ pub enum CoalesceFallback {
 /// HIR into the semantic actor layout. Downstream stages consume these facts.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ActorProtocolDescriptor {
+    /// A receive-only contract has no local constructor or dispatch body.
+    pub is_interface: bool,
+    /// Public arguments selected by an implementation's declared interface.
+    pub service_interface: Option<(crate::NominalId, Vec<ResolvedTy>)>,
     /// The actor-owned interceptor entered around each receive handler.
     pub interceptor: Option<crate::DefId>,
     pub mailbox: MailboxContract,
@@ -180,6 +184,8 @@ impl ActorProtocolDescriptor {
     #[must_use]
     pub fn from_handlers(actor_name: impl Into<String>, handlers: &[ActorHandlerSpec]) -> Self {
         Self {
+            is_interface: false,
+            service_interface: None,
             interceptor: None,
             mailbox: MailboxContract::Unbounded,
             actor_name: actor_name.into(),

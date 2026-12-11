@@ -104,6 +104,10 @@
 
 ### Added
 
+- `hew wire emit file.hew --actor Name` writes an importable service
+  interface. Providers can also implement a hand-written interface composed
+  from several sets of receive signatures.
+
 - `whereis<A>(name)` returns the local actor registered under `name`, only
   when it was registered as `A`, and `Node.unregister(name)` withdraws a
   name. Names work without a node; a running node publishes them, including

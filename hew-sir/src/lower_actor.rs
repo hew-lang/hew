@@ -515,11 +515,21 @@ impl InstanceService<'_> {
             } else {
                 None
             };
+            let public_args =
+                source
+                    .protocol_descriptor
+                    .service_interface
+                    .as_ref()
+                    .map(|(_, args)| {
+                        args.iter()
+                            .map(|arg| substitution.apply(arg))
+                            .collect::<Vec<_>>()
+                    });
             let wire_identity = if codec.is_some() {
                 self.checked_facts
                     .service_operation(
                         &row.wire_identity,
-                        &substitution.args,
+                        public_args.as_deref().unwrap_or(&substitution.args),
                         &params,
                         &return_ty,
                         row.declared_failure,
@@ -757,7 +767,10 @@ impl InstanceService<'_> {
                     ResolvedTy::Named { args, .. } => args.first().cloned(),
                     _ => None,
                 }),
-                weave: None,
+                weave: source
+                    .protocol_descriptor
+                    .is_interface
+                    .then_some(super::ActorWeave::Interface),
             },
         );
         self.states.push(CallableState::Unreached);

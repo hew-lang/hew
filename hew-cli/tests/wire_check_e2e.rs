@@ -119,7 +119,7 @@ fn run_wire_emit(source: &str, actor: &str) -> Output {
 #[test]
 fn wire_emit_publishes_only_the_selected_protocol_and_reachable_data() {
     let output = run_wire_emit(
-        r#"
+        r"
 #[wire] type Unrelated { secret: i64 @1; }
 #[wire(version = 2)] type Page { text: string @3 since 1; }
 #[wire] type Document { pages: Vec<Page> @4; }
@@ -137,7 +137,7 @@ actor Analyzer {
     #[wire]
     receive fn clear(value: i64 = 1929) { secret = value; }
 }
-"#,
+",
         "Analyzer",
     );
     assert!(
@@ -171,6 +171,7 @@ pub type Problem {
 
 pub interface Analyzer {
     receive fn analyze(doc: Document) -> Analysis fails Problem;
+
     receive fn clear(value: i64);
 }
 "
@@ -222,6 +223,95 @@ fn wire_emit_refuses_missing_or_unrepresentable_contracts_without_partial_output
         assert!(output.stdout.is_empty());
         assert!(
             String::from_utf8_lossy(&output.stderr).contains(reason),
+            "{}",
+            support::describe_output(&output)
+        );
+    }
+}
+
+#[test]
+fn wire_emit_uses_the_declared_contract_instead_of_the_provider_shape() {
+    let dir = support::tempdir();
+    std::fs::write(
+        dir.path().join("contracts.hew"),
+        r"
+#[wire] pub type Amount { value: i64 @3; }
+pub interface Ledger<T> {
+    receive fn post(amount: Amount, entry: T) -> T;
+}
+",
+    )
+    .unwrap();
+    let path = dir.path().join("server.hew");
+    std::fs::write(
+        &path,
+        r"
+import contracts as api;
+#[wire] type Private { secret: string @2; }
+actor PrivateLedger: api.Ledger<i64> {
+    #[wire]
+    receive fn local(data: Private) {}
+    receive fn post(delta: api.Amount, raw: i64) -> i64 { raw + delta.value }
+}
+",
+    )
+    .unwrap();
+    let output = Command::new(hew_binary())
+        .args(["wire", "emit"])
+        .arg(path)
+        .args(["--actor", "PrivateLedger"])
+        .current_dir(dir.path())
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        support::describe_output(&output)
+    );
+    assert_eq!(
+        String::from_utf8(output.stdout).unwrap(),
+        r"#[wire]
+pub type Amount {
+    value: i64 @3;
+}
+
+pub interface Ledger<T> {
+    receive fn post(amount: Amount, entry: T) -> T;
+}
+"
+    );
+}
+
+#[test]
+fn wire_check_compares_service_operations_and_generic_binders() {
+    let published = "pub interface Counter { receive fn count(key: string) -> i64; }";
+    for incompatible in [
+        "interface Counter { receive fn count(key: bytes) -> i64; }",
+        "interface Counter { receive fn count(key: string) -> f64; }",
+        "interface Counter { receive fn reset(); }",
+        "interface Counter { receive fn count(key: string) -> i64; receive fn reset(); }",
+    ] {
+        let output = run_wire_check(incompatible, published);
+        assert!(!output.status.success(), "{incompatible}");
+        assert!(
+            String::from_utf8_lossy(&output.stderr).contains("service operation"),
+            "{}",
+            support::describe_output(&output)
+        );
+    }
+    for (current, baseline) in [
+        (
+            "actor Counter { #[wire] receive fn count(name: string) -> i64 { name.len() } }",
+            published,
+        ),
+        (
+            "interface Store<V> { receive fn get() -> V; }",
+            "interface Store<T> { receive fn get() -> T; }",
+        ),
+    ] {
+        let output = run_wire_check(current, baseline);
+        assert!(
+            output.status.success(),
             "{}",
             support::describe_output(&output)
         );

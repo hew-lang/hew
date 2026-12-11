@@ -391,7 +391,7 @@ reasons and size limits. Valid CBOR bytes remain stable; shared readers reject
 malformed or trailing input. Other frame and handshake structures remain separate
 pending the next protocol cutover.
 
-Envelope key `5` names the canonical dotted handler declaration for a request,
+Envelope key `5` carries the operation identity (§7.1) for a request,
 or carries reply status `0` (success) / `1` (rejection), or withdrawal tag `2`. Local dispatch indices
 do not cross the wire. A receiver resolves the handler within the target actor
 type before decoding the payload. Root declarations have no portable module
@@ -650,9 +650,10 @@ connection is lost, and it sends no retraction. A closed grant that peer has
 already queued stays receivable there, and every call on it is refused
 `Unauthorized`. A receive wait still belongs to the issuer session. A node
 session change, actor retirement or node shutdown makes old descriptors stale.
-Every receive handler of an exported or received actor interface MUST be
-`#[wire]`; the checker refuses the `export` or `receive_service` call
-otherwise. An imported value MUST NOT be offered onward: `peer.export` returns
+A provider exports the operations of its named interface, or the set of
+`#[wire]` receive handlers when it names no interface. That set MUST be
+nonempty. A receive requires a complete wire interface. The checker refuses
+a concrete import type with any local-only receive handlers. An imported value MUST NOT be offered onward: `peer.export` returns
 `ActorError.RoutingFailed` for it without sending an offer.
 
 Lifecycle requests on an imported value do not reach the issuer. `stop` or

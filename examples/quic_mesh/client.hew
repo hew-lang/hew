@@ -10,17 +10,9 @@ import std.net.cluster;
 
 import std.os;
 
-actor Counter {
-    var count: i64;
-    #[wire]
-    receive fn increment(by: i64) -> i64 {
-        count = count + by;
-        count
-    }
-    #[wire]
-    receive fn get_count() -> i64 {
-        count
-    }
+interface Counter {
+    receive fn increment(by: i64) -> i64;
+    receive fn get_count() -> i64;
 }
 
 fn main() {

@@ -2,7 +2,9 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use hew_parser::ast::{ActorDecl, Item, Program, TypeBodyItem, TypeDecl, TypeDeclKind, Visibility};
+use hew_parser::ast::{
+    ActorDecl, Item, Program, Spanned, TypeBodyItem, TypeDecl, TypeDeclKind, Visibility,
+};
 use hew_types::{DefTable, ParamHead, ResolvedTy, TypeFactService, TypeHead};
 
 // Snapshots of checked schema facts for comparison across independent compilations.
@@ -146,11 +148,117 @@ pub fn cmd_wire(args: &crate::args::WireCommand) {
 fn run_wire_check(current_path: &str, baseline_path: &str) -> Result<CompatibilityReport, String> {
     let mut frontend =
         hew_compile::SourceAnalysisBatch::new(hew_compile::FrontendOptions::default());
-    let current_wires =
-        extract_wire_schemas(&load_source(current_path, &mut frontend)?, current_path)?;
-    let baseline_wires =
-        extract_wire_schemas(&load_source(baseline_path, &mut frontend)?, baseline_path)?;
-    Ok(compare_wire_schemas(&current_wires, &baseline_wires))
+    let current = load_source(current_path, &mut frontend)?;
+    let baseline = load_source(baseline_path, &mut frontend)?;
+    let mut report = compare_wire_schemas(
+        &extract_wire_schemas(&current, current_path)?,
+        &extract_wire_schemas(&baseline, baseline_path)?,
+    );
+    let published = service_signatures(&baseline)?;
+    if !published.is_empty() {
+        let actual = service_signatures(&current)?;
+        for (operation, signature) in &published {
+            match actual.get(operation) {
+                None => report.errors.push(format!("missing service operation `{operation}`")),
+                Some(found) if found != signature => report.errors.push(format!("service operation `{operation}` changed its request, reply or failure contract")),
+                _ => {}
+            }
+        }
+        for operation in actual.keys() {
+            if !published.contains_key(operation)
+                && published.keys().any(|key| {
+                    key.rsplit_once('.').map(|(name, _)| name)
+                        == operation.rsplit_once('.').map(|(name, _)| name)
+                })
+            {
+                report.errors.push(format!(
+                    "additional service operation `{operation}` changes the exact grant"
+                ));
+            }
+        }
+    }
+    Ok(report)
+}
+
+// A published service requires exact admission as well as field evolution
+// checks. Compare the same concrete identities that native imports use.
+// For open type families compare binder positions until specialization.
+fn service_signatures(
+    state: &hew_compile::DocumentFrontendState,
+) -> Result<BTreeMap<String, String>, String> {
+    let checked = state
+        .typecheck_result
+        .as_ref()
+        .and_then(|result| result.tco.as_ref())
+        .ok_or("missing checked service declarations")?;
+    let facts = TypeFactService::new(
+        checked.type_fact_context.clone(),
+        checked.type_facts.clone(),
+    );
+    let program = checked
+        .normalized_program
+        .as_ref()
+        .map_or(&state.program, |normalized| &normalized.program);
+    let mut operations = BTreeMap::new();
+    for (item, _) in &program.items {
+        let Item::Actor(actor) = item else { continue };
+        let Some(protocol) = checked
+            .actor_protocol_descriptors
+            .get(actor.name.name.as_str())
+        else {
+            continue;
+        };
+        for handler in protocol.handlers.iter().filter(|h| h.wire) {
+            let signature = if actor.type_params.is_empty() {
+                let args = protocol
+                    .service_interface
+                    .as_ref()
+                    .map_or(&[][..], |(_, args)| args.as_slice());
+                facts
+                    .service_operation(
+                        &handler.wire_identity,
+                        args,
+                        &handler.param_tys,
+                        &handler.return_ty,
+                        handler.declared_failure,
+                        hew_types::PointerWidth::Bits64,
+                    )?
+                    .identity()?
+            } else {
+                let owner = checked
+                    .defs
+                    .owner(handler.declaration)
+                    .ok_or("missing service owner")?;
+                let nominal = hew_types::NominalId::of_declaration(owner);
+                let decl = facts
+                    .context()
+                    .declarations()
+                    .get(&nominal)
+                    .ok_or("missing generic service declaration")?;
+                let ty = |t: &ResolvedTy| schema_type_identity(t, &decl.type_params, &checked.defs);
+                format!(
+                    "{}({})->{} fails={}",
+                    decl.type_params.len(),
+                    handler
+                        .param_tys
+                        .iter()
+                        .map(ty)
+                        .collect::<Vec<_>>()
+                        .join(","),
+                    ty(&handler.return_ty),
+                    handler.declared_failure
+                )
+            };
+            let key = handler.wire_identity.clone();
+            if operations
+                .insert(key.clone(), signature.clone())
+                .is_some_and(|old| old != signature)
+            {
+                return Err(format!("ambiguous service operation `{key}`"));
+            }
+        }
+    }
+    Ok(operations)
 }
 
 fn load_source(
@@ -180,42 +288,88 @@ fn emit_interface(path: &str, actor: &str) -> Result<String, String> {
         .normalized_program
         .as_ref()
         .map_or(&state.program, |normalized| &normalized.program);
-    let declaration = program
-        .items
+    let defs = &checked.defs;
+    let (ordinal, (_, span)) = program.items.iter().enumerate().find(|(_, (item, _))| {
+        matches!(item, Item::Actor(decl) if !decl.is_interface && decl.name.name.as_str() == actor)
+    }).ok_or_else(|| format!("no actor named `{actor}` in {path}"))?;
+    let site = hew_types::DeclarationOccurrence::new_with_synthetic_ordinal(
+        defs.root_module(),
+        span,
+        ordinal,
+        hew_types::DeclarationKind::Actor,
+        0,
+    );
+    let provider = defs
+        .declaration(site)
+        .and_then(|id| checked.actor_protocol_descriptors.get(defs.path(id)))
+        .ok_or_else(|| format!("no checked protocol for actor `{actor}`"))?;
+
+    // A declared interface owns its public names and binders, even when the
+    // implementation uses a module alias or specializes a type parameter.
+    let (protocol, site) = if let Some((owner, _)) = &provider.service_interface {
+        let id = owner.declaration();
+        checked
+            .actor_protocol_descriptors
+            .get(defs.path(id))
+            .zip(defs.site(id))
+            .ok_or_else(|| format!("missing service declaration for `{actor}`"))?
+    } else {
+        (provider, site)
+    };
+    let items = module_items(program, defs, site.module())
+        .ok_or_else(|| format!("cannot locate service module for `{actor}`"))?;
+    let declaration = items
         .iter()
-        .find_map(|(item, _)| match item {
-            Item::Actor(decl) if !decl.is_interface && decl.name.name.as_str() == actor => {
-                Some(decl)
-            }
+        .find_map(|(item, span)| match item {
+            Item::Actor(decl) if *span == site.span() => Some(decl),
             _ => None,
         })
-        .ok_or_else(|| format!("no actor named `{actor}` in {path}"))?;
-    let protocol = checked
-        .actor_protocol_descriptors
-        .get(actor)
-        .ok_or_else(|| format!("no checked protocol for actor `{actor}`"))?;
+        .ok_or_else(|| format!("cannot locate service declaration for `{actor}`"))?;
     let facts = TypeFactService::new(checked.type_fact_context.clone(), BTreeMap::new());
+    validate_payloads(provider, &facts)?;
     let mut needed = BTreeSet::new();
     let interface = public_interface(declaration, protocol, &facts, &mut needed)?;
+    let mut output = wire_data_program(items, defs, site.module(), needed)?;
+    output.items.push((Item::Actor(interface), 0..0));
+    let source = hew_parser::fmt::format_program(&output);
+    // A source alias or a bound may still depend on names outside this module.
+    // Reject the whole projection before writing any of it to stdout.
+    let generated = frontend.run_source_frontend(&source, "interface.hew");
+    if let Some(failure) = generated.stopped {
+        crate::compile::render_frontend_diagnostics(&generated.diagnostics);
+        return Err(format!(
+            "cannot emit a self-contained interface for `{actor}`: {}",
+            failure.message
+        ));
+    }
+    Ok(source)
+}
+
+fn wire_data_program(
+    items: &[Spanned<Item>],
+    defs: &DefTable,
+    module: Option<hew_types::ModuleId>,
+    mut needed: BTreeSet<hew_types::NominalId>,
+) -> Result<Program, String> {
     let mut output = Program {
         items: Vec::new(),
         module_doc: None,
         module_graph: None,
-        expansions: Default::default(),
+        expansions: hew_parser::macro_syntax::ExpansionMap::default(),
     };
-    for (ordinal, (item, span)) in program.items.iter().enumerate() {
+    for (ordinal, (item, span)) in items.iter().enumerate() {
         let Item::TypeDecl(data) = item else { continue };
         if data.wire.is_none() || data.origin != hew_parser::ast::DeclarationOrigin::Authored {
             continue;
         }
         let occurrence = hew_types::DeclarationOccurrence::new_with_synthetic_ordinal(
-            checked.defs.root_module(),
+            module,
             span,
             ordinal,
             hew_types::DeclarationKind::Type,
             0,
         );
-        let Some(id) = checked.defs.nominal(occurrence) else {
+        let Some(id) = defs.nominal(occurrence) else {
             continue;
         };
         if !needed.remove(&id) {
@@ -234,23 +388,57 @@ fn emit_interface(path: &str, actor: &str) -> Result<String, String> {
     }
     if let Some(id) = needed.first() {
         return Err(format!(
-            "cannot emit `{actor}`: `{}` needs a local wire declaration",
-            checked.defs.path(id.declaration())
+            "cannot emit the interface: `{}` needs a local wire declaration",
+            defs.path(id.declaration())
         ));
     }
-    output.items.push((Item::Actor(interface), 0..0));
-    let source = hew_parser::fmt::format_program(&output);
-    // A source alias or a bound may still depend on names outside this module.
-    // Reject the whole projection before writing any of it to stdout.
-    let generated = frontend.run_source_frontend(&source, "interface.hew");
-    if let Some(failure) = generated.stopped {
-        crate::compile::render_frontend_diagnostics(&generated.diagnostics);
-        return Err(format!(
-            "cannot emit a self-contained interface for `{actor}`: {}",
-            failure.message
-        ));
+    Ok(output)
+}
+
+fn module_items<'a>(
+    program: &'a Program,
+    defs: &DefTable,
+    module: Option<hew_types::ModuleId>,
+) -> Option<&'a [Spanned<Item>]> {
+    if module == defs.root_module() {
+        return Some(&program.items);
     }
-    Ok(source)
+    let graph = program.module_graph.as_ref()?;
+    graph
+        .modules
+        .values()
+        .find(|source| {
+            defs.module_for_path(&source.id.dotted()) == module
+                || source
+                    .source_paths
+                    .iter()
+                    .any(|path| defs.module_for_source(path) == module)
+        })
+        .map(|source| source.items.as_slice())
+}
+
+/// Check the concrete types the provider supplies. Generic actor binders
+/// are instantiated and checked at each export or import.
+fn validate_payloads(
+    provider: &hew_types::ActorProtocolDescriptor,
+    facts: &TypeFactService,
+) -> Result<(), String> {
+    for handler in provider.handlers.iter().filter(|handler| handler.wire) {
+        let actor = facts.defs().owner(handler.declaration);
+        for ty in handler.param_tys.iter().chain([&handler.return_ty]) {
+            if let Some(reason) = facts.data_error(ty, true, &|parameter, _| {
+                parameter.id.declaration_owner() == actor
+            }) {
+                return Err(format!(
+                    "cannot emit `{}`: `{}` is {}",
+                    handler.wire_identity,
+                    reason.ty.user_facing(),
+                    reason.describe()
+                ));
+            }
+        }
+    }
+    Ok(())
 }
 
 fn public_interface(
@@ -291,21 +479,6 @@ fn public_interface(
             ));
         }
         for ty in handler.param_tys.iter().chain([&handler.return_ty]) {
-            if let Some(reason) = facts.data_error(ty, true, &|parameter, marker| {
-                actor.type_params.iter().any(|p| {
-                    p.name.name == parameter.spelling
-                        && p.bounds
-                            .iter()
-                            .any(|bound| bound.path.to_string() == marker.to_string())
-                })
-            }) {
-                return Err(format!(
-                    "cannot emit `{}`: `{}` is {}",
-                    handler.wire_identity,
-                    reason.ty.user_facing(),
-                    reason.describe()
-                ));
-            }
             collect_data(ty, facts, needed)?;
         }
         let mut signature = method.clone();

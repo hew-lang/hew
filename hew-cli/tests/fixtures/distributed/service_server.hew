@@ -37,14 +37,28 @@ type Receipt {
     balance: Balance @1;
 }
 
-actor Ledger {
+interface Posting {
+    receive fn post(request: Entry) -> Entry;
+}
+
+interface Reading {
+    receive fn read() -> i64;
+}
+
+interface Ledger: Posting + Reading {
+}
+
+actor PrivateLedger: Ledger {
     var total: i64 = 37;
-    #[wire]
+
+    receive fn reset() {
+        total = 0;
+    }
+
     receive fn post(request: Entry) -> Entry {
         total += request.amount.value;
         Entry { amount: Value { value: total } }
     }
-    #[wire]
     receive fn read() -> i64 {
         total
     }
@@ -80,7 +94,7 @@ fn main() {
     let kx = os.env("HEW_DIST_KX_DIR").expect("credentials");
     let scenario = os.env("HEW_DIST_SCENARIO").expect("scenario");
     Node.start(NodeConfig { bind: "127.0.0.1:0", transport: NodeTransport.Tcp, key: f"{kx}/server.key", cluster: f"{kx}/server.enrollment", seeds: [] }).expect("server start");
-    let ledger = spawn Ledger;
+    let ledger = spawn PrivateLedger;
     Node.register("server", ledger).expect("register server");
     fs.write(f"{kx}/server.ready", f"{unsafe { hew_dist_bound_port() }}").expect("publish port");
     println("READY server");

@@ -6447,8 +6447,7 @@ fn verify_terminator_shape(
                         let argument_types = inputs.iter().map(|input| types.get(&input.operand.value).cloned()).collect::<Option<Vec<_>>>();
                         resumes.len() == 1
                             && descriptor.id == *actor
-                            && !descriptor.handlers.is_empty()
-                            && descriptor.handlers.iter().any(|handler| handler.codec.is_some())
+                            && descriptor.admits_service(*export)
                             && inputs.iter().all(|input| input.decision == crate::BoundaryDecision::Borrow)
                             && matches!(result, crate::CallResult::Value(value)
                                 if argument_types.is_some_and(|arguments| {

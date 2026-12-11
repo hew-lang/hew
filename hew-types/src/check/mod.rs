@@ -5612,11 +5612,16 @@ fn actor_handler_specs(
         let symbol = format!("{actor_identity}__{}", rf.name);
         specs.push(crate::actor_protocol::ActorHandlerSpec {
             declaration,
-            wire_identity: defs.dotted_declaration_path(declaration),
-            wire: rf
-                .attributes
-                .iter()
-                .any(|attribute| attribute.name == "wire"),
+            wire_identity: if ad.is_interface {
+                format!("{}.{}", ad.name, rf.name)
+            } else {
+                defs.dotted_declaration_path(declaration)
+            },
+            wire: ad.is_interface
+                || rf
+                    .attributes
+                    .iter()
+                    .any(|attribute| attribute.name == "wire"),
             name: rf.name.to_string(),
             param_tys,
             return_ty,
@@ -5657,6 +5662,7 @@ fn build_actor_protocol_descriptors(
             actor_identity.clone(),
             &specs,
         );
+        descriptor.is_interface = ad.is_interface;
         descriptor.mailbox = ad
             .mailbox_capacity
             .map_or(MailboxContract::Unbounded, |capacity| {

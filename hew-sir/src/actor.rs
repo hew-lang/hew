@@ -223,6 +223,17 @@ pub(crate) fn local_actor_instance(
 }
 
 impl SemActor {
+    /// A provider can have private handlers. An import promises that every
+    /// operation on its public handle can be encoded and called.
+    #[must_use]
+    pub fn admits_service(&self, export: bool) -> bool {
+        if export {
+            self.handlers.iter().any(|handler| handler.codec.is_some())
+        } else {
+            !self.handlers.is_empty() && self.handlers.iter().all(|handler| handler.codec.is_some())
+        }
+    }
+
     /// Whether this actor's handle is an anonymous actor's `actor(M) -> R`.
     ///
     /// A lambda actor is spawned from an expression rather than a declaration.

@@ -6,6 +6,7 @@ use crate::{DefTable, PointerWidth, ResolvedTy, TypeFactService};
 use serde::Serialize;
 use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
+use std::fmt::Write as _;
 
 /// A finite graph keyed by portable type names, including recursive schemas.
 /// Keep the revision in the identity in sync with this encoding.
@@ -87,10 +88,8 @@ fn portable(defs: &DefTable, ty: &crate::Ty) -> crate::Ty {
         ..
     } = &mut ty
     {
-        *nominal = crate::NominalHead::new(
-            nominal.id,
-            &defs.dotted_declaration_path(nominal.id.declaration()),
-        );
+        *nominal =
+            crate::NominalHead::new(nominal.id, defs.name(nominal.id.declaration()).as_str());
     }
     ty
 }
@@ -189,7 +188,6 @@ impl Operation {
     pub fn identity(&self) -> Result<String, String> {
         let bytes = serde_json::to_vec(self).map_err(|error| error.to_string())?;
         let digest = Sha256::digest(bytes);
-        use std::fmt::Write as _;
         let mut identity = format!("{}#1:", self.declaration);
         for byte in digest {
             write!(identity, "{byte:02x}").map_err(|error| error.to_string())?;

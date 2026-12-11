@@ -289,7 +289,7 @@ pub(super) fn compose(
     // of the order in which those parents became ready.
     while let Some(index) = ready.pop_front() {
         let Item::Actor(actor) = &items[index].0 else {
-            unreachable!()
+            unreachable!("only interface declarations enter the composition queue")
         };
         let mut signatures = Vec::new();
         for bound in actor.super_traits.iter().flatten() {
@@ -310,7 +310,7 @@ pub(super) fn compose(
             signatures.push(own.clone());
         }
         let Item::Actor(actor) = &mut items[index].0 else {
-            unreachable!()
+            unreachable!("composition preserves the declaration at each ordinal")
         };
         actor.receive_fns = signatures;
         for child in children.remove(&index).unwrap_or_default() {

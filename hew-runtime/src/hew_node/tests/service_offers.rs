@@ -768,11 +768,19 @@ fn independent_services_match_by_contract_in_both_directions() {
     assert_eq!(imported(&waiting), None);
     exports.offer(a.clone(), true).unwrap();
     assert_eq!(imported(&waiting), Some(a.grant_id));
+    let (third, mut next) = pair.export(130_003);
+    next.handlers.clone_from(&a.handlers);
+    exports.offer(next.clone(), true).unwrap();
+    let later = pair.register_receive();
+    exports
+        .receive(issuer, next.handlers.clone(), &later)
+        .unwrap();
+    assert_eq!(imported(&later), Some(next.grant_id));
     let queued = pair.register_receive();
     exports
         .receive(issuer, b.handlers.clone(), &queued)
         .unwrap();
     assert_eq!(imported(&queued), Some(b.grant_id));
-    drop((first, second));
+    drop((first, second, third));
     pair.stop();
 }

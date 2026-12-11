@@ -469,7 +469,7 @@ fn material_from_mesh_tls(tls: &MeshTls, spki: &[u8]) -> MeshIdentityMaterial {
 /// A self-describing, dependency-free frame: `MAGIC | cert_len(u32 LE) | cert |
 /// key_len(u32 LE) | key`. No PEM/X.509 parser is pulled in — the cert and
 /// PKCS8 key are stored as the same DER bytes the mesh already produces.
-const MESH_KEYFILE_MAGIC: &[u8] = b"HEWMESHKEY1\0";
+use crate::identity_file::MESH_KEYFILE_MAGIC;
 /// Maximum accepted single-cert DER size; an rcgen P-256 leaf is well under 1 KiB.
 const MAX_KEYFILE_CERT_BYTES: usize = 8192;
 /// Maximum accepted PKCS8 key DER size.
@@ -515,6 +515,13 @@ impl MeshTls {
     fn from_keyfile_bytes(bytes: &[u8]) -> Result<(Self, Vec<u8>), MeshError> {
         let mut pos = MESH_KEYFILE_MAGIC.len();
         if !bytes.starts_with(MESH_KEYFILE_MAGIC) {
+            if bytes.len() == crate::identity_file::NOISE_KEYFILE_LEN {
+                return Err(MeshError::Tls(
+                    "this is a TCP node identity; a QuicMesh node needs its own, created with \
+                     `hew node identity --transport quic-mesh --key <new file>`"
+                        .into(),
+                ));
+            }
             return Err(MeshError::Tls("keyfile: bad magic".into()));
         }
         let take_u32 = |bytes: &[u8], pos: &mut usize| -> Result<usize, MeshError> {
@@ -2652,6 +2659,21 @@ mod tests {
             tls.private_key_pkcs8.as_slice(),
             loaded.private_key_pkcs8.as_slice(),
             "key must survive"
+        );
+    }
+
+    /// A TCP (Noise) identity handed to a mesh node is named as such.
+    #[test]
+    fn keyfile_names_a_tcp_identity() {
+        let Err(MeshError::Tls(message)) =
+            MeshTls::from_keyfile_bytes(&[3u8; crate::identity_file::NOISE_KEYFILE_LEN])
+        else {
+            panic!("a TCP identity must be refused");
+        };
+        assert!(
+            message.contains("this is a TCP node identity")
+                && message.contains("hew node identity --transport quic-mesh"),
+            "{message}"
         );
     }
 

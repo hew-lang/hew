@@ -1,9 +1,9 @@
 //! Remote actor call operations.
 
 use super::{
-    quarantine_blocks_send, remote_reply_data_to_ptr, reply_table, with_current_node_read,
-    AskError, ConnectionKey, HewNode, PendingReply, PendingReplyKind, ReplyOutcome, ReplyStatus,
-    NODE_STATE_RUNNING,
+    peer_buried, quarantine_blocks_send, remote_reply_data_to_ptr, reply_table,
+    with_current_node_read, AskError, ConnectionKey, HewNode, PendingReply, PendingReplyKind,
+    ReplyOutcome, ReplyStatus, NODE_STATE_RUNNING,
 };
 use crate::connection;
 use crate::envelope::encode_envelope_frame_from_raw_parts;
@@ -86,7 +86,7 @@ fn setup_remote_ask(
         // detector buried and that has not yet rejoined at a strictly higher
         // incarnation fails closed here — before any request bytes are serialized,
         // so nothing is allocated on the blocked path.
-        if quarantine_blocks_send(node, target_node_id) {
+        if quarantine_blocks_send(node, target_node_id) || peer_buried(node, target_node_id) {
             return RemoteAskSetupResult::Error(AskError::Partition);
         }
 

@@ -278,6 +278,10 @@ impl Checker {
             let Some((_, span)) = bound.path.segments.last() else {
                 continue;
             };
+            // Trait bounds share the actor header but grant no wire access.
+            if self.resolve_trait_path(&bound.path).is_some() {
+                continue;
+            }
             let Some((owner, contract, arguments)) = self.resolve_service_interface(bound, span)
             else {
                 continue;

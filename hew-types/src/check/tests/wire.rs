@@ -819,7 +819,8 @@ fn service_interface_selects_only_the_composed_operations() {
         interface Read<T> { receive fn read() -> T; }
         interface Write { receive fn put(n: i64); }
         interface Store: Read<i64> + Write {}
-        actor Database: Store {
+        trait Maintenance { fn reset(); }
+        actor Database: Maintenance + Store {
             receive fn reset() {}
             receive fn put(value: i64) {}
             receive fn read() -> i64 { 42 }

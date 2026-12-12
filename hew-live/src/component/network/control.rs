@@ -35,6 +35,20 @@ fn outcome(output: Option<String>) -> Vec<Value> {
     }
 }
 
+// Only a digest lookup can request an upload. An oversized file on
+// disk may be corrupt, so ask for the original without reading the file.
+// The upload still has to pass the host's size, digest and validation checks.
+fn needs_upload(error: &Error) -> bool {
+    match error {
+        Error::Cache(error) => matches!(
+            error.kind(),
+            std::io::ErrorKind::NotFound | std::io::ErrorKind::InvalidData
+        ),
+        Error::Refused(PolicyLimit::ComponentBytes) => true,
+        _ => false,
+    }
+}
+
 impl Control {
     fn identify(&self, bytes: &[u8]) -> Result<[u8; 32]> {
         self.host.policy().component(bytes.len())?;
@@ -79,14 +93,7 @@ impl Control {
             self.upload(bytes, job.digest).await?
         } else {
             match self.candidate(job.digest).await {
-                // Only a missing or damaged cache entry invites an upload.
-                // Never retry a guest fault or ambiguous transport failure.
-                Err(Error::Cache(error))
-                    if matches!(
-                        error.kind(),
-                        std::io::ErrorKind::NotFound | std::io::ErrorKind::InvalidData
-                    ) =>
-                {
+                Err(error) if needs_upload(&error) => {
                     return Ok(vec![Value::Number(0), Value::Text(String::new())]);
                 }
                 result => result?,

@@ -209,13 +209,16 @@ def exercise_native(start, ids):
 
 
 def exercise_jobs(start, worker, ids):
-    # Simulate an interrupted write from a previous run. The actor is
-    # entirely absent. A digest-only call must recover either kind of miss.
+    # Both a truncated component and an oversized file at the right
+    # digest must be replaceable without executing either damaged entry.
     root = Path("A-cache")
     jobs = root / "jobs" / hashlib.sha256(ids["hub"].encode()).hexdigest()
     jobs.mkdir(parents=True)
     digest = hashlib.sha256(Path("labels.wasm").read_bytes()).hexdigest()
     (jobs / f"{digest}.wasm").write_bytes(b"incomplete")
+    numbered = hashlib.sha256(Path("numbered.wasm").read_bytes()).hexdigest()
+    with (jobs / f"{numbered}.wasm").open("wb") as damaged:
+        damaged.truncate(64 * 1024 * 1024)
     caller = start("hub", ["./jobs", ids["A"]])
     caller.expect("waiting for processor")
     node = worker("A", jobs=True)

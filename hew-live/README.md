@@ -506,6 +506,9 @@ Emit the processor interface from the prepared transport with
 The [Hew client](examples/processor/portable.hew) accepts the resulting
 handle and a module. A call can supply the bytes directly. The convenience
 function sends them only when the worker replies `NeedComponent`.
+If the stored file is missing, corrupt or too large to read, the worker
+asks for a fresh copy. It checks the size and digest of the upload
+before preparing it. A failed upload ends the call.
 
 ```hew
 let module = portable.transform(fs.read_bytes("labels.wasm").expect("load labels"));

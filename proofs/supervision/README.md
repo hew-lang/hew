@@ -55,18 +55,18 @@ holds unmutated.
 
 | Model               | Tree and bounds                                                                                                                                                     | Distinct states |
 | ------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------- |
-| `flat_one_for_one`  | R over a (permanent), b (transient), c (temporary); intensity 2 within 1 tick; 2 ticks; 3 crashes; 1 role stop; 1 constructor suspension; root stop, program end    | 6,693,245       |
-| `flat_one_for_all`  | as above, `one_for_all`                                                                                                                                             | 3,300,691       |
-| `flat_rest_for_one` | as above, `rest_for_one`                                                                                                                                            | 3,575,654       |
-| `group_hooks`       | flat `one_for_all`, b permanent; every crash hook may answer Restart, GiveUp or Escalate; 1 tick; 2 crashes; no role stops                                          | 90,752          |
-| `nested_hooks`      | R over N (transient) and c; N over a (permanent) and b (temporary); every crash hook may answer Restart, GiveUp or Escalate; intensities 1 and 1; 1 tick; 2 crashes | 3,935,975       |
-| `nested_budget`     | R over N and c; N's intensity 0, so every crash below N escalates; 2 crashes; no role stops                                                                         | 42,056          |
-| `nested_stop`       | R over N (transient) and c; N over a and b (temporary); 1 crash; 2 role stops, so `stop(R.N)` can meet N's own restart and be held behind it                        | 554,181         |
-| `live_one_for_*`    | flat, weak fairness on every supervisor, teardown, construction and terminal step; no clock; 1 or 2 crashes                                                         | 673 to 5,356    |
-| `live_nested_hooks` | as `nested_hooks` with b permanent, under the same fairness; no clock, role stops or suspensions                                                                    | 80,981          |
-| `live_nested_stop`  | R over N and c, N over a and b (temporary), under the same fairness; 1 crash, 1 role stop, 1 suspension, so `stop(R.N)` can be held behind N's restart              | 35,181          |
-| `live_end`          | as `live_one_for_all_single`, where a replacement's `init` may never finish before the program's end                                                                | 1,102           |
-| `live_nested_end`   | as `live_nested_stop`, where a replacement's `init` may never finish before the program's end                                                                       | 38,694          |
+| `flat_one_for_one`  | R over a (permanent), b (transient), c (temporary); intensity 2 within 1 tick; 2 ticks; 3 crashes; 1 role stop; 1 constructor suspension; root stop, program end    | 9,271,340       |
+| `flat_one_for_all`  | as above, `one_for_all`                                                                                                                                             | 4,590,370       |
+| `flat_rest_for_one` | as above, `rest_for_one`                                                                                                                                            | 4,986,021       |
+| `group_hooks`       | flat `one_for_all`, b permanent; every crash hook may answer Restart, GiveUp or Escalate; 1 tick; 2 crashes; no role stops                                          | 227,534         |
+| `nested_hooks`      | R over N (transient) and c; N over a (permanent) and b (temporary); every crash hook may answer Restart, GiveUp or Escalate; intensities 1 and 1; 1 tick; 2 crashes | 5,374,205       |
+| `nested_budget`     | R over N and c; N's intensity 0, so every crash below N escalates; 2 crashes; no role stops                                                                         | 46,884          |
+| `nested_stop`       | R over N (transient) and c; N over a and b (temporary); 1 crash; 2 role stops, so `stop(R.N)` can meet N's own restart and be held behind it                        | 1,573,606       |
+| `live_one_for_*`    | flat, weak fairness on every supervisor, teardown, construction and terminal step; no clock; 1 or 2 crashes                                                         | 848 to 6,279    |
+| `live_nested_hooks` | as `nested_hooks` with b permanent, under the same fairness; no clock, role stops or suspensions                                                                    | 92,242          |
+| `live_nested_stop`  | R over N and c, N over a and b (temporary), under the same fairness; 1 crash, 1 role stop, 1 suspension, so `stop(R.N)` can be held behind N's restart              | 23,950          |
+| `live_end`          | as `live_one_for_all_single`, where a replacement's `init` may never finish before the program's end                                                                | 989             |
+| `live_nested_end`   | as `live_nested_stop`, where a replacement's `init` may never finish before the program's end                                                                       | 29,291          |
 | `send_restart`      | one role below a nested supervisor, 2 callers, 2 crashes or subtree ends, budget 2 (`RoleSend.tla`)                                                                 | 449             |
 
 Properties per model: `IntensityBound`, `EscalateAtMostOnce`,

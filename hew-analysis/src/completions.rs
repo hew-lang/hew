@@ -31,8 +31,11 @@ pub fn complete(
         return items;
     }
 
-    if let Some(items) = try_spawn_completions(source, parse_result, type_output, offset) {
-        return items;
+    let spawning = source[..offset].trim_end().ends_with("spawn");
+    if spawning {
+        if let Some(items) = try_spawn_completions(parse_result, type_output) {
+            return items;
+        }
     }
 
     if let Some(items) = try_struct_init_completions(source, type_output, offset) {
@@ -69,25 +72,14 @@ pub fn complete(
         ));
     }
 
-    // Add identifiers from AST items.
-    for (item, _span) in &parse_result.program.items {
-        if let Some((name, kind)) = item_name_and_kind(item) {
-            items.push(CompletionItem {
-                label: name,
-                kind,
-                detail: None,
-                documentation: None,
-                insert_text: None,
-                insert_text_is_snippet: false,
-                sort_text: None,
-            });
-        }
-    }
+    add_source_items(&mut items, parse_result, spawning);
 
     // Add type definitions and function signatures from the type checker.
     if let Some(tc) = type_output {
         for id in tc.type_defs.keys() {
-            if !visible_from_root(tc, id.declaration()) {
+            if !visible_from_root(tc, id.declaration())
+                || (spawning && crate::is_service_interface(tc, *id))
+            {
                 continue;
             }
             let path = tc.defs.path(id.declaration());
@@ -871,21 +863,13 @@ fn variant_completion_detail(variant_def: &VariantDef) -> Option<String> {
 /// and directly insertable instead of leaking a canonical-only identity into
 /// the editor.
 fn try_spawn_completions(
-    source: &str,
     parse_result: &hew_parser::ParseResult,
     type_output: Option<&TypeCheckOutput>,
-    offset: usize,
 ) -> Option<Vec<CompletionItem>> {
-    let before = &source[..offset];
-    let trimmed = before.trim_end();
-    if !trimmed.ends_with("spawn") {
-        return None;
-    }
-
     let mut items = Vec::new();
     for (item, _span) in &parse_result.program.items {
         match item {
-            Item::Actor(a) => {
+            Item::Actor(a) if !a.is_interface => {
                 items.push(CompletionItem {
                     label: a.name.to_string(),
                     kind: CompletionKind::Actor,
@@ -950,7 +934,7 @@ fn imported_actor_spawn_labels(output: &TypeCheckOutput) -> Vec<String> {
     let scope = viewed_import_scope(output);
     let mut labels = BTreeSet::new();
     for (id, definition) in &output.type_defs {
-        if definition.kind != TypeDefKind::Actor {
+        if definition.kind != TypeDefKind::Actor || crate::is_service_interface(output, *id) {
             continue;
         }
         let identity = output.defs.path(id.declaration());
@@ -1577,8 +1561,35 @@ pub fn keyword_snippets() -> Vec<CompletionItem> {
         .collect()
 }
 
+fn add_source_items(
+    items: &mut Vec<CompletionItem>,
+    parse_result: &hew_parser::ParseResult,
+    spawning: bool,
+) {
+    // Add identifiers from AST items.
+    for (item, _span) in &parse_result.program.items {
+        if spawning && matches!(item, Item::Actor(a) if a.is_interface) {
+            continue;
+        }
+        if let Some((name, kind)) = item_name_and_kind(item) {
+            items.push(CompletionItem {
+                label: name,
+                kind,
+                detail: None,
+                documentation: None,
+                insert_text: None,
+                insert_text_is_snippet: false,
+                sort_text: None,
+            });
+        }
+    }
+}
+
 fn item_name_and_kind(item: &Item) -> Option<(String, CompletionKind)> {
     let info = crate::ast_visit::top_level_item_info(item)?;
+    if matches!(item, Item::Actor(a) if a.is_interface) {
+        return Some((info.name.to_string(), CompletionKind::Type));
+    }
     let kind = match info.kind {
         crate::ast_visit::TopLevelItemKind::Function => CompletionKind::Function,
         crate::ast_visit::TopLevelItemKind::Actor
@@ -1888,6 +1899,26 @@ fn main() {
         let registry = hew_types::module_registry::ModuleRegistry::new(vec![]);
         let mut checker = hew_types::Checker::new(registry);
         checker.check_program(&program)
+    }
+
+    #[test]
+    fn spawn_excludes_local_and_imported_service_interfaces() {
+        let local = "interface Local { receive fn read() -> i32; }";
+        let api = "pub interface Remote { receive fn read() -> i32; }
+                   pub actor Worker { receive fn read() -> i32 { 42 } }";
+        let output = type_check_with_modules(local, &[(&["hew", "api"], None, api)]);
+        let src = format!("{local} fn main() {{ let x = spawn  }}");
+        let offset = src.find("spawn ").unwrap() + 6;
+        let parsed = hew_parser::parse(&src);
+        let items = complete(&src, &parsed, Some(&output), offset);
+        assert!(items.iter().any(|item| item.label == "api.Worker"));
+        let only_interface = type_check(local);
+        for checked in [Some(&output), Some(&only_interface), None] {
+            let items = complete(&src, &parsed, checked, offset);
+            assert!(!items
+                .iter()
+                .any(|item| matches!(item.label.as_str(), "Local" | "api.Remote")));
+        }
     }
 
     /// Two same-named imported actors surface as two distinct

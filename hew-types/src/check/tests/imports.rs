@@ -743,6 +743,37 @@ fn imported_actor_i32_uses_exact_module_binding_and_owner() {
 }
 
 #[test]
+fn resolved_service_alias_cannot_be_spawned_or_supervised() {
+    for (source, expected) in [
+        (
+            "fn main() { let w = spawn Remote; }",
+            "cannot spawn interface",
+        ),
+        (
+            "supervisor App { child w: Remote restart: temporary; }",
+            "a supervisor needs a concrete actor",
+        ),
+    ] {
+        let import = selected_actor_import(
+            &["services", "workers"],
+            Some("Remote"),
+            "pub interface Worker { receive fn identify() -> i64; }",
+        );
+        let mut items = vec![(Item::Import(import), 0..1)];
+        items.extend(parsed_import_items(source));
+        let output = check_items(items);
+        assert!(
+            output
+                .errors
+                .iter()
+                .any(|error| error.message.contains(expected)),
+            "{:?}",
+            output.errors
+        );
+    }
+}
+
+#[test]
 fn supervisor_actor_named_and_aliased_imports_publish_exact_identity() {
     for (alias, binding) in [(None, "Worker"), (Some("Renamed"), "Renamed")] {
         let import = selected_actor_import(

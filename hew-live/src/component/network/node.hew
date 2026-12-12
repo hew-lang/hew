@@ -263,13 +263,9 @@ fn offer_until_departure<A>(target: A, member: cluster.Member, peers: cluster.Su
         return false;
     };
     loop {
-        var alive = false;
-        for current in peers.snapshot().expect("granted peer snapshot").members {
-            if current.id == member.id && current.session == member.session && current.state == cluster.State.Alive {
-                alive = true;
-            }
-        }
-        if !alive {
+        // A stalled peer can resume this same session. Its caller still
+        // holds the original handle and will not request another grant.
+        if service.retired(peers.snapshot().expect("granted peer snapshot"), member) {
             return true;
         }
         peers.changes.recv().expect("granted peer observation");

@@ -337,12 +337,23 @@ pub fn attend(queue: Queue, name: string, module: Option<Transform>) {
     let (signal, wake): (stream.Sink<()>, stream.Stream<()>) = stream.pipe(1).expect("worker notification");
     queue.subscribe(name, signal).expect("subscribe worker");
     var current: Option<Ready> = .None;
-    var last: Option<u32> = .None;
+    var last: Option<cluster.Member> = .None;
+    var paused = false;
     while !queue.closing().expect("queue state") {
-        let member = member_for(peers.snapshot().expect("current peers"), name);
-        if let .Some(live) = member {
-            if last != .Some(live.session) {
-                last = .Some(live.session);
+        let snapshot = peers.snapshot().expect("current peers");
+        // Only a retired session needs a new grant. A suspect worker
+        // keeps its handle but takes no jobs until it is alive again.
+        if let .Some(previous) = last {
+            if service.retired(snapshot, previous) {
+                println(f"left {name}");
+                current = .None;
+                last = .None;
+                paused = false;
+            }
+        }
+        if let .Some(live) = member_for(snapshot, name) {
+            if last.is_none() {
+                last = .Some(live);
                 current = scope within 60s {
                     join(live, module, name)
                 } handle problem {
@@ -353,6 +364,10 @@ pub fn attend(queue: Queue, name: string, module: Option<Transform>) {
                     println(f"refused {name}");
                 }
                 continue;
+            }
+            if paused {
+                println(f"resumed {name} {live.session}");
+                paused = false;
             }
             if let .Some(ready) = current {
                 if let .Some(work) = queue.take(name).expect("claim work") {
@@ -369,10 +384,9 @@ pub fn attend(queue: Queue, name: string, module: Option<Transform>) {
                     continue;
                 }
             }
-        } else if last.is_some() {
-            println(f"left {name}");
-            current = .None;
-            last = .None;
+        } else if last.is_some() && !paused {
+            println(f"paused {name}");
+            paused = true;
         }
         select {
             _ from peers.changes.recv() => {}

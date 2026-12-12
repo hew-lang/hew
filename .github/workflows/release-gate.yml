@@ -891,14 +891,13 @@ jobs:
         uses: vmactions/freebsd-vm@c46abacb49f09938ca4e1702d15d836285d694cc # v1.5.9
         with:
           release: "15.1"
-          # Full-LTO compiler linking showed material pressure at 8 GiB in
-          # controlled SDK builds; retain the measured 12 GiB headroom here too.
-          mem: 12288
+          # The guest killed rustc during full LTO at 12 GiB even with
+          # a bounded ARC. Leave 2 GiB for the runner and QEMU.
+          mem: 14336
           # Return JUnit reports without copying the guest's build tree.
           copyback: true
           prepare: |
-            # The full-LTO link can outpace cache reclaim in this 12 GiB
-            # guest. Bound the ZFS cache before populating it with packages.
+            # Bound the ZFS cache before populating it with packages.
             if sysctl -n vfs.zfs.arc.max >/dev/null 2>&1; then
               sysctl vfs.zfs.arc.max=1073741824
               sysctl kstat.zfs.misc.arcstats.c_max

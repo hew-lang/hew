@@ -254,11 +254,3 @@ fn close(probe: WaitProbe, reached: &ClosedSet) -> bool {
     }
     true
 }
-
-/// Forget every probe and remote wait, for tests that reuse the process.
-#[cfg(test)]
-pub(crate) fn reset_for_test() {
-    WAITS.lock_or_recover().clear();
-    STARTED.lock_or_recover().clear();
-    FORWARDED.lock_or_recover().clear();
-}

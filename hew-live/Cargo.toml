@@ -64,6 +64,10 @@ required-features = ["component"]
 name = "live_loop"
 required-features = ["component"]
 
+[[example]]
+name = "transform_pool"
+required-features = ["component"]
+
 [[bin]]
 name = "hew-live-node"
 required-features = ["component"]

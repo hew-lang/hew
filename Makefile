@@ -642,6 +642,8 @@ bench-live-loop: require-host-cargo-target ## Measure: authoring and retained ru
 .PHONY: test-live-network
 LIVE_NETWORK_TEST_ARGS ?=
 test-live-network: hew-native live-node wasm-runtime-debug ## Test: source replacement through authenticated QUIC nodes
+	cargo build -p hew-live --features component --example transform_pool
+	HEW_LIVE_JOINER="$(abspath $(DEBUG_DIR))/examples/transform_pool$(EXE_SUFFIX)" \
 	HEW_LIVE_COMPILER="$(abspath $(DEBUG_HEW))" \
 	HEW_LIVE_RUNTIME_DIR="$(abspath $(DEBUG_DIR))" \
 	HEW_LIVE_WASM_LIB_DIR="$(abspath $(WASM_DEBUG_DIR))" \

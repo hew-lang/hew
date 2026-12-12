@@ -239,6 +239,24 @@ pub struct Module {
     pub manifest: Manifest,
 }
 
+impl Module {
+    /// Read a prepared local transport manifest without loading native code.
+    ///
+    /// # Errors
+    /// Returns file or decoding errors for the manifest.
+    pub fn read(directory: &Path) -> Result<Self> {
+        let manifest = serde_json::from_slice(&std::fs::read(directory.join("network.json"))?)?;
+        Ok(Self {
+            path: directory.join(if cfg!(target_os = "macos") {
+                "network.dylib"
+            } else {
+                "network.so"
+            }),
+            manifest,
+        })
+    }
+}
+
 /// Generate the ordinary Hew node service and its SDK callback adapter.
 /// Event records come from the same WIT declarations as component bindings.
 ///

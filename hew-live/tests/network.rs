@@ -151,7 +151,16 @@ fn peer(compiler: &Path, directory: &Path, name: &str) -> String {
 }
 
 fn node(directory: &Path, module: &Path, name: &str, address: &str) -> Command {
-    let mut command = companion();
+    configure_node(companion(), directory, module, name, address)
+}
+
+fn configure_node(
+    mut command: Command,
+    directory: &Path,
+    module: &Path,
+    name: &str,
+    address: &str,
+) -> Command {
     command
         .env("HEW_NODE_BIND", address)
         .env("HEW_NODE_TRANSPORT", "quic-mesh")
@@ -514,4 +523,95 @@ fn one_portable_source_uses_two_nodes_destination_grants() {
     client.process.finish();
     west.finish();
     east.finish();
+}
+
+#[test]
+fn joining_peer_supplies_a_transform_and_processes_a_batch_with_the_running_node() {
+    let directory = tempfile::tempdir().unwrap();
+    let root = directory.path();
+    let compiler = environment("HEW_LIVE_COMPILER");
+    let module = transport(root, &compiler);
+    run(Command::new(&compiler)
+        .args(["node", "authority", "--key"])
+        .arg(root.join("authority.key")));
+    let server_id = peer(&compiler, root, "server");
+    let client_id = peer(&compiler, root, "client");
+    let address = std::net::UdpSocket::bind("127.0.0.1:0")
+        .unwrap()
+        .local_addr()
+        .unwrap()
+        .to_string();
+    let (server, deliveries) = spawn_server(
+        node(root, &module, "server", &address)
+            .args(["serve", "--allow-peer", &client_id, "--cache"])
+            .arg(root.join("cache")),
+    );
+
+    // The first node is already serving before the component exists.
+    let build = |source: &str| {
+        let file = root.join(source).with_extension("wasm");
+        run(companion()
+            .arg("build")
+            .arg("--source")
+            .arg(
+                Path::new(env!("CARGO_MANIFEST_DIR"))
+                    .join("examples")
+                    .join(source),
+            )
+            .arg("--output")
+            .arg(&file));
+        file
+    };
+    let component = build("normalize.hew");
+    let digest = hew_live::component::network::format_digest(
+        Sha256::digest(std::fs::read(&component).unwrap()).into(),
+    );
+    let join = |file: &Path| {
+        let mut command = configure_node(
+            Command::new(environment("HEW_LIVE_JOINER")),
+            root,
+            &module,
+            "client",
+            "127.0.0.1:0",
+        );
+        command
+            .args(["--endpoint", &address, "--node", &server_id, "--component"])
+            .arg(file);
+        command
+    };
+    let check = |uploaded: bool| {
+        let output = run(join(&component).args(["  NORTH  ", "  NORTH  ", " ", " ", " South "]));
+        let replies: Vec<Value> = output
+            .lines()
+            .map(|line| serde_json::from_str(line).unwrap())
+            .collect();
+        assert_eq!(
+            replies,
+            [
+                json!({"digest":digest, "uploaded":uploaded}),
+                json!({"local":"sample-1", "body":"north"}),
+                json!({"remote_accepted":true, "local_accepted":true}),
+                json!({"remote_accepted":false, "local_accepted":false}),
+                json!({"remote_accepted":true}),
+            ]
+        );
+        expect_delivery(&deliveries, "sample-0", "north");
+        expect_delivery(&deliveries, "sample-4", "south");
+    };
+    check(true);
+    let other = build("live_router.hew");
+    let refusal = join(&other).arg("must not run").output().unwrap();
+    assert!(!refusal.status.success());
+    let error = String::from_utf8_lossy(&refusal.stderr);
+    assert!(
+        error.contains("peer already runs a different transform"),
+        "{error}"
+    );
+    check(false);
+    server.finish();
+    for line in deliveries {
+        if let Ok(event) = serde_json::from_str::<Value>(&line) {
+            assert_ne!(event["event"], "delivery", "unexpected delivery: {event}");
+        }
+    }
 }

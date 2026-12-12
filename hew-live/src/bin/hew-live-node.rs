@@ -1,7 +1,7 @@
 //! Native node adapter for the portable component host.
 
 use std::io::{BufRead, Write};
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::sync::Arc;
 
 use clap::{Args, Parser, Subcommand};
@@ -221,18 +221,6 @@ impl host::Services for Services {
     }
 }
 
-fn module(directory: &Path) -> Result<network::Module> {
-    let manifest = serde_json::from_slice(&std::fs::read(directory.join("network.json"))?)?;
-    Ok(network::Module {
-        path: directory.join(if cfg!(target_os = "macos") {
-            "network.dylib"
-        } else {
-            "network.so"
-        }),
-        manifest,
-    })
-}
-
 fn status(value: host::Status) -> Value {
     json!({"epoch":value.epoch, "digest":network::format_digest(value.digest)})
 }
@@ -327,7 +315,7 @@ async fn main() -> Result<()> {
             let server = unsafe {
                 network::Server::open(
                     native.runtime()?,
-                    module(&native.module()?)?,
+                    network::Module::read(&native.module()?)?,
                     ArtifactCache::open(cache)?,
                     Arc::new(Services { destination_prefix }),
                 )
@@ -357,7 +345,7 @@ async fn main() -> Result<()> {
             let client = unsafe {
                 network::Client::connect(
                     native.runtime()?,
-                    module(&native.module()?)?,
+                    network::Module::read(&native.module()?)?,
                     endpoint,
                     node,
                 )

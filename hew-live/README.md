@@ -386,6 +386,35 @@ The same network oracle also installs identical component bytes on two running
 nodes with different destination services. Select only that witness with
 `LIVE_NETWORK_TEST_ARGS=one_portable_source_uses_two_nodes_destination_grants`.
 
+### Bring a transform to a running processor
+
+Start one node without any application component. A second node joins,
+supplies a [Hew sensor-label transform](examples/normalize.hew) as portable
+Wasm, and shares work with the first. Run the two processes on Linux with
+a WASI SDK and the normal Hew build dependencies installed.
+
+```sh
+HEW_WASI_SDK=/path/to/wasi-sdk make test-live-network LIVE_NETWORK_TEST_ARGS=joining_peer
+```
+
+The test creates temporary identities, enrols both nodes and grants the
+joining peer control of the first. It starts the receiver **before** building
+the component. Both processes use the compiled Hew transport. The
+[joining application](examples/transform_pool.rs) embeds the component
+host and sends the portable bytes through the authenticated control actor.
+It checks the receiver's digest against its own instance before activation.
+
+Each pair of labels runs concurrently, one per node. Each node trims and
+lowercases its label in Hew, rejects a blank label and delivers accepted
+labels to its own service. The test checks both deliveries, tries to
+substitute a different component and rejoins with the original one.
+The joining application leaves a different active transform untouched. Rejoining with the same digest skips upload.
+
+This example processes one transform per batch with one authorized writer.
+It drains each pair before taking the next. It does not retry uncertain
+deliveries. Only the local operator supplies the native runtime and transport.
+Use the explicit replacement protocol above to change a running deployment.
+
 ### Measuring authoring and runtime loops
 
 Use a staged SDK from the same revision as the host library:

@@ -123,6 +123,7 @@ fn main() {
 }
 
 fn wait_done(kx: string) {
+    fs.write(f"{kx}/offered", "1").expect("export acknowledged");
     while !fs.exists(f"{kx}/done") {
         sleep(10ms);
     }

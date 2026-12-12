@@ -8,8 +8,7 @@
 // Then run `HEW_NODE_CLUSTER=server.enrollment kv_server [port]` and
 // `HEW_NODE_CLUSTER=client.enrollment kv_client [host] [port]`. Without
 // HEW_NODE_CLUSTER, each program prints its credential and exits.
-import std.net;
-import std.net.cluster;
+import std.net.service;
 
 import std.os;
 
@@ -38,9 +37,7 @@ fn main() -> i64 {
     }
     let address = f"{host}:{port}";
     Node.connect(address).expect("connect to admitted KV server");
-    let location = cluster.wait_registered("kv").expect("discover KV server");
-    let peer = Node.peer(location.node_id()).expect("admitted KV server");
-    let kv: KeyValue = peer.receive_service<KeyValue>().expect("receive KeyValue service");
+    let kv = service.acquire<KeyValue>("kv").expect("receive KeyValue service");
     println("[kv-client] received the KeyValue service");
     let first = kv.put("hello", "world").expect("store first value completes");
     let second = kv.put("count", "42").expect("store second value completes");

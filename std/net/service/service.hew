@@ -1,0 +1,140 @@
+//! Discover typed actor services on authenticated nodes.
+//!
+//! Registration names locate peers. Only an explicit offer grants access.
+//! Keep the returned export alive while the peer uses the service. Leaving
+//! its scope revokes the grant. Use `scope within` to bound acquisition.
+
+import std.net;
+import std.net.cluster;
+
+/// The stage that failed before the service became available.
+pub enum ServiceError {
+    Discovery(cluster.ObserveError);
+    Peer(NodeError);
+    Grant(ActorError<Never, Never>);
+}
+
+impl Display for ServiceError {
+    fn fmt(self) -> string {
+        match self {
+            .Discovery(reason) => f"service discovery: {reason}",
+            .Peer(reason) => f"peer session: {reason}",
+            .Grant(reason) => f"service grant: {reason}",
+        }
+    }
+}
+
+impl Error for ServiceError {}
+
+fn session(id: NodeId) -> net.PeerSession fails ServiceError {
+    Node.peer(id) handle reason {
+        return error .Peer(reason);
+    }
+}
+
+/// Offer a local actor to this admitted peer once. The caller owns revocation.
+pub fn offer<A>(id: NodeId, target: A) -> net.Export<A> fails ServiceError {
+    let peer = session(id)?;
+    peer.export(target) handle reason {
+        return error .Grant(reason);
+    }
+}
+
+/// Accept a compatible service from this admitted peer, without replaying calls.
+pub fn receive_from<A>(id: NodeId) -> A fails ServiceError {
+    let peer = session(id)?;
+    peer.receive_service<A>() handle reason {
+        return error .Grant(reason);
+    }
+}
+
+/// Locate the named node and wait for its compatible offer.
+pub fn acquire<A>(name: string) -> A fails ServiceError {
+    let location = cluster.wait_registered(name) handle reason {
+        return error .Discovery(reason);
+    };
+    receive_from<A>(location.node_id())?
+}
+
+/// For two-node applications only. Wait for an admitted non-local member.
+pub fn wait_peer() -> NodeId fails cluster.ObserveError {
+    let observation = cluster.watch()?;
+    loop {
+        let snapshot = observation.snapshot()?;
+        for member in snapshot.members {
+            if member.id != snapshot.local.id && member.state == cluster.State.Alive {
+                return member.id;
+            }
+        }
+        if observation.changes.recv().is_none() {
+            return error .NotRunning;
+        }
+    }
+}
+
+/// A suspect member may recover without starting a new session.
+pub fn present(snapshot: cluster.Snapshot, member: cluster.Member) -> bool {
+    for current in snapshot.members {
+        if current.id == member.id && current.session == member.session {
+            return current.state == cluster.State.Alive || current.state == cluster.State.Suspect;
+        }
+    }
+    false
+}
+
+/// A buried member can return with the same session. Keep its grants until
+/// that session leaves, disappears or is superseded.
+pub fn retired(snapshot: cluster.Snapshot, member: cluster.Member) -> bool {
+    var listed = false;
+    for current in snapshot.members {
+        if current.id == member.id {
+            if current.session > member.session {
+                return true;
+            }
+            if current.session == member.session && current.state != cluster.State.Left {
+                listed = true;
+            }
+        }
+    }
+    !listed
+}
+
+/// Test the registration's owner as well as its name.
+pub fn registered(snapshot: cluster.Snapshot, member: cluster.Member, name: string) -> bool {
+    for registration in snapshot.registrations {
+        if registration.name == name && registration.location.node_id() == member.id {
+            return true;
+        }
+    }
+    false
+}
+
+/// Exchange the same interface in both directions on one authenticated session.
+/// Only an unreachable peer is retried, twice, before either offer is made.
+/// An acknowledged offer is queued, so neither side needs to fork a receiver.
+pub fn exchange<A>(member: cluster.Member, local: A) -> (net.Export<A>, A) fails ServiceError {
+    var retries = 2;
+    loop {
+        let peer = Node.peer(member.id) handle reason {
+            if reason == NodeError.Unreachable && retries > 0 {
+                retries -= 1;
+                sleep(250ms);
+                continue;
+            }
+            return error .Peer(reason);
+        };
+        let snapshot = cluster.snapshot() handle reason {
+            return error .Discovery(reason);
+        };
+        if !present(snapshot, member) {
+            return error .Grant(.Partition);
+        }
+        let grant = peer.export(local) handle reason {
+            return error .Grant(reason);
+        };
+        let remote = peer.receive_service<A>() handle reason {
+            return error .Grant(reason);
+        };
+        return (grant, remote);
+    }
+}

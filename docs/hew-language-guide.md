@@ -2277,6 +2277,13 @@ Once you take a request, read its body and write the reply normally.
 The standard HTTP server does this for keep-alive connections. WebSocket
 servers finish a partly received message before starting the closing handshake.
 
+To drain one HTTP server while the rest of the program keeps running,
+call `server.stop_accepting()`. Finish the requests you already accepted.
+If your drain period runs out, call `server.cancel_connections()` to close
+the remaining client connections. Use [`http.listen_with`](../std/net/http/README.md)
+to set a connection cap, a request timeout and an optional lifetime for
+each connection. The lifetime still applies during the drain.
+
 A daemon can call `os.wait_for_shutdown()` in `main` to wait for a signal or
 a call to `shutdown()`. The call returns immediately once Close takes effect.
 It leaves default signal handling active. A task or actor waiting only to

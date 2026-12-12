@@ -2233,7 +2233,7 @@ This provides clean, namespaced access to stdlib functionality. The module name 
 
 | Module             | Example functions                                                                                                                                            |
 | ------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `std.net.http.server` | `http.listen`, listener `.accept()`/`.port()`, request accessors and consuming `.respond*()` methods |
+| `std.net.http.server` | `http.listen`, `http.listen_with`, listener `.accept()`/`.port()`, `.stop_accepting()`, `.cancel_connections()`, request accessors and consuming `.respond*()` methods |
 | `std.fs`           | `fs.read`, `fs.write`, `fs.append`, `fs.exists`, `fs.delete`, `fs.size`                                                                                     |
 | `std.io`           | `io.read_line`, `io.write`, `io.write_err`, `io.read_all`                                                                                                   |
 | `std.os`           | `os.args_count`, `os.args`, `os.env`, `os.set_env`, `os.has_env`, `os.cwd`, `os.home_dir`, `os.hostname`, `os.pid`                                          |
@@ -5414,7 +5414,7 @@ Every acquisition and every operation that can fail reports it as a `Result`
 
 | Type             | Created by                                 | Methods                                                                                                                              |
 | ---------------- | ------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------- |
-| `http.Server`    | `http.listen(addr) -> Result<Server, NetError>` | `.accept()` → `Result<http.Request, NetError>`, `.close()`                                                                       |
+| `http.Server`    | `http.listen(addr)` or `http.listen_with(addr, limits)` → `Result<Server, NetError>` | `.accept()` → `Result<http.Request, NetError>`, `.stop_accepting()`, `.cancel_connections()`, `.close()` |
 | `http.Request` | `server.accept()` | `.path()`/`.method()` → `string`, `.body(encoding)` → `Result<string, NetError>`, `.header(name)` → `Result<Option<string>, NetError>`; `.respond*()` consumes the request; `.close()` abandons it |
 | `client.Response` | `client.request/get/post` → `Result<Response, HttpError>` | `.status()`, `.body()` → `Result<string, HttpError>`, `.header(name)`/`.content_type()` → `Result<Option<string>, HttpError>`, `.headers()`, `.close()` |
 | `net.Listener`   | `net.listen(addr) -> Result<Listener, NetError>` | `.accept()` → `Result<net.Connection, NetError>`, `.close()` |
@@ -8281,7 +8281,23 @@ The deadline bounds the time allowed for that write.
 The standard HTTP server releases idle keep-alive connections at Close.
 It finishes admitted requests, including reading their bodies and delivering
 their responses, and sends `connection: close` when the response headers
-are still open. It declines the next request. A WebSocket server begins
+are still open. It declines the next request.
+
+`server.stop_accepting()` starts this drain for one HTTP listener. Pending
+and subsequent accepts return `NetError.Cancelled`. The address is released
+before the method returns. `server.cancel_connections()` also stops admission
+and interrupts open connections. Both methods borrow the server. Releasing
+the handle through `close()` or scope exit stops admission and lets accepted
+requests finish.
+
+`http.listen_with(addr, limits)` applies `http.Limits` from the first TCP
+connection. It closes connections beyond `max_connections` (1 to 1024).
+`request_timeout` bounds each request head and body separately.
+`max_connection_age: .Some(age)` sets one deadline from TCP acceptance through
+all requests and responses, including the drain. `.None` omits this deadline.
+Durations must be positive and round up to whole milliseconds.
+
+A WebSocket server begins
 the closing handshake at a message boundary. If a message has started,
 the session finishes receiving it first.
 

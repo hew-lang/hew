@@ -405,8 +405,10 @@ actor Private: Store {
         &contract_command(home, &package, &["key", "generate"]),
         "generate a local test key",
     );
-    let published = contract_command(home, &package, &["publish", "--local"]);
-    support::assert_success(&published, "publish only to the temporary registry");
+    support::assert_success(
+        &contract_command(home, &package, &["publish", "--local"]),
+        "publish only to the temporary registry",
+    );
 
     let registry = hew_pkg::registry::Registry::with_root(home.join("packages"));
     let cached = registry.package_dir_for(

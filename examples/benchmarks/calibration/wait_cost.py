@@ -9,13 +9,19 @@ virtual address space. The active workload times complete request/reply waves,
 including the coordinator, excluding setup, the stdin barrier and task joins.
 Compare --tasks 1 --rounds 10000 with and without --batch 10000 to measure
 buffering the same work versus waiting for each reply. Process CPU time also
-includes setup and joins. Phase timers describe the coordinator's wall clock.
-Participants may start before the final fork or reply while gates open.
+includes setup and joins. Its user and system components and the context
+switch counts cover the same process lifetime. Phase timers describe the
+coordinator's wall clock. Participants may start before the final fork or
+reply while gates open.
 
 Pass --reply-shards 1 100 with --tasks 10000 to spread the same replies and
 total capacity over 100 senders. This reduces contention per gate while
 keeping the task population fixed. --compare-hew runs a second installation
 adjacent to each sample and reverses order on alternate repetitions.
+For the complementary control, keep --tasks 4096 --reply-shards 16 and
+--rounds 1 fixed. Repeat with --reply-capacity 16, 32 and 256 for one,
+two and 16 slots per sender. Compare system CPU time and voluntary
+switches alongside exchange time to identify frequent blocking.
 
 To isolate sender contention, run with --count-wakes --rounds 1 --workers 1
 --tasks 1024 2048 4096 --reply-capacity 16 --reply-shards 1 16. Repeat without
@@ -142,6 +148,8 @@ def sample(
         ):
             raise RuntimeError(f"invalid writer counters: {probe}")
         counters.update(write_starts=int(words[1]), write_wakes=int(words[3]))
+    user = after.ru_utime - before.ru_utime
+    system = after.ru_stime - before.ru_stime
     return dict(
         **counters,
         mode=program.name,
@@ -159,8 +167,11 @@ def sample(
         reply_ns=int(done[3]) - int(done[4]),
         exchange_ns=int(done[3]),
         join_ns=int(done[5]),
-        process_cpu_s=(after.ru_utime - before.ru_utime)
-        + (after.ru_stime - before.ru_stime),
+        process_cpu_s=user + system,
+        process_user_s=user,
+        process_system_s=system,
+        voluntary_switches=after.ru_nvcsw - before.ru_nvcsw,
+        involuntary_switches=after.ru_nivcsw - before.ru_nivcsw,
         rss_kib=fields["Rss"],
         virtual_kib=fields["VmSize"],
         threads=fields["Threads"],

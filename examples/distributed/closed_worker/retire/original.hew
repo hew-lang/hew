@@ -1,0 +1,25 @@
+import updated.{Updated};
+
+interface Worker {
+    receive fn compute(value: i64) -> i64 fails string;
+}
+
+pub actor Original: Worker {
+    let owner: Updated;
+    let release: Stream<bool>;
+    var attempts: i64 = 0;
+
+    receive fn compute(value: i64) -> i64 fails string {
+        attempts += 1;
+        if !owner.admit().expect("admission") {
+            return error "draining";
+        }
+        println(f"IN_FLIGHT original {value}");
+        assert(release.recv().expect("release job"));
+        owner.complete(value).expect("complete job")
+    }
+
+    receive fn count() -> i64 {
+        attempts
+    }
+}

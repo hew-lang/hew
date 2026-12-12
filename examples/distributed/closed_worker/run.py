@@ -16,12 +16,12 @@ HERE = Path(__file__).resolve().parent
 BINARY = "demo.exe" if os.name == "nt" else "demo"
 
 
-def build(hew, root):
+def build(hew, root, *, retirement=False, provider_hew=None):
     home = root / "consumer"
 
-    def command(directory, *args, hew_home=home, refusal=None):
+    def command(directory, *args, hew_home=home, refusal=None, compiler=hew):
         result = subprocess.run(
-            [hew, *args],
+            [compiler, *args],
             cwd=directory,
             env=dict(
                 os.environ, HEW_HOME=str(hew_home), HEW_REGISTRY="http://127.0.0.1:9"
@@ -36,6 +36,83 @@ def build(hew, root):
         if refusal and (result.returncode != 1 or refusal not in result.stderr):
             raise RuntimeError(f"expected {refusal!r}, got {result.stderr!r}")
         return result.stdout
+
+    authority = root / "authority.key"
+    command(root, "node", "authority", "--key", authority)
+
+    def create_package(role):
+        package = root / role
+        package.mkdir()
+        name = f"demo_{role.lower()}"
+        print(f"Building {name}", flush=True)
+        (package / "hew.toml").write_text(
+            f'[package]\nname = "{name}"\nversion = "1.0.0"\n', encoding="utf-8"
+        )
+        return package
+
+    def compile_package(package, compiler=hew):
+        command(
+            package,
+            "build",
+            ".",
+            "-o",
+            BINARY,
+            hew_home=package / "empty_home",
+            compiler=compiler,
+        )
+        command(
+            package,
+            "node",
+            "admit",
+            "--authority",
+            authority,
+            "--key",
+            "node.key",
+            "--output",
+            "node.enrollment",
+        )
+
+    if retirement:
+        provider = create_package("provider")
+        compiler = provider_hew or hew
+        shutil.copyfile(HERE / "contract.hew", provider / "contract.hew")
+        shutil.copyfile(HERE / "upgraded.hew", provider / "engine.hew")
+        for source in ("updated.hew", "original.hew", "provider.hew"):
+            target = "main.hew" if source == "provider.hew" else source
+            shutil.copyfile(HERE / "retire" / source, provider / target)
+        compile_package(provider, compiler)
+
+        def emit(source, actor):
+            return command(
+                provider, "wire", "emit", source, "--actor", actor, compiler=compiler
+            )
+
+        for role, actor in [("legacy", "Original"), ("modern", "Updated")]:
+            package = create_package(role)
+            (package / "view.hew").write_text(
+                emit(f"{actor.lower()}.hew", actor),
+                encoding="utf-8",
+            )
+            if role == "legacy":
+                (package / "audit.hew").write_text(
+                    emit("main.hew", "Audit"), encoding="utf-8"
+                )
+            shutil.copyfile(HERE / "retire/client.hew", package / "main.hew")
+            shutil.copyfile(HERE / "retire" / f"{role}.hew", package / "operations.hew")
+            compile_package(package)
+        original = root / "legacy/view.hew"
+        updated = root / "modern/view.hew"
+        command(root, "wire", "check", updated, "--against", original)
+        command(
+            root,
+            "wire",
+            "check",
+            original,
+            "--against",
+            updated,
+            refusal="missing service operation `Worker.capacity`",
+        )
+        return
 
     # Only the publisher has the reference actor and the generated package.
     with tempfile.TemporaryDirectory(dir=root) as directory:
@@ -67,8 +144,6 @@ def build(hew, root):
         command(public, "key", "generate", hew_home=publisher)
         command(public, "publish", "--local", hew_home=publisher)
 
-    authority = root / "authority.key"
-    command(root, "node", "authority", "--key", authority)
     for role, engine in [
         ("coordinator", None),
         ("A", "engine.hew"),
@@ -78,13 +153,7 @@ def build(hew, root):
         ("fallible", "fallible.hew"),
         ("next", None),
     ]:
-        package = root / role
-        package.mkdir()
-        name = f"demo_{role.lower()}"
-        print(f"Building {name}", flush=True)
-        (package / "hew.toml").write_text(
-            f'[package]\nname = "{name}"\nversion = "1.0.0"\n', encoding="utf-8"
-        )
+        package = create_package(role)
         if role == "next":
             # Give the new coordinator only the public Worker interface and data.
             view = command(
@@ -102,19 +171,7 @@ def build(hew, root):
         shutil.copyfile(HERE / entry, package / "main.hew")
         if engine:
             shutil.copyfile(HERE / engine, package / "engine.hew")
-        # Build from the local installation without consulting the registry.
-        command(package, "build", ".", "-o", BINARY, hew_home=package / "empty_home")
-        command(
-            package,
-            "node",
-            "admit",
-            "--authority",
-            authority,
-            "--key",
-            "node.key",
-            "--output",
-            "node.enrollment",
-        )
+        compile_package(package)
 
     original = root / "coordinator/.hew/packages/contract/contract.hew"
     successor = root / "next/contract.hew"
@@ -162,11 +219,17 @@ class Node:
             self.lines.put(line.rstrip())
         self.lines.put(None)
 
-    def expect(self, event):
+    def read(self, event):
         try:
             line = self.lines.get(timeout=30)
         except Empty as error:
             raise RuntimeError(f"{self.role} timed out waiting for {event}") from error
+        if line is None:
+            raise RuntimeError(f"{self.role} exited before {event}")
+        return line
+
+    def expect(self, event):
+        line = self.read(event)
         if line != event:
             raise RuntimeError(f"{self.role} expected {event!r}, got {line!r}")
 
@@ -192,7 +255,50 @@ def local_address():
         return f"127.0.0.1:{listener.getsockname()[1]}"
 
 
-def run(root):
+def retire(start):
+    def identity(client):
+        prefix = f"READY {client.role} "
+        line = client.read(prefix)
+        if not line.startswith(prefix) or not line[len(prefix) :]:
+            raise RuntimeError(f"expected a client identity, got {line!r}")
+        return line[len(prefix) :]
+
+    legacy = start("legacy")
+    first = identity(legacy)
+    address = local_address()
+    modern = start("modern", address)
+    second = identity(modern)
+    provider = start("provider")
+    provider.expect(f"OFFER original to legacy {first}")
+    provider.send(address)
+    provider.expect(f"OFFER updated to modern {second}")
+
+    legacy.send("start")
+    provider.expect("IN_FLIGHT original 9")
+    provider.send("drain")
+    provider.expect("DRAIN original outstanding=1")
+    modern.send("draining")
+    modern.expect("DONE updated 10 100")
+    provider.send("release")
+    legacy.expect("DONE original 9 81")
+    legacy.expect("DECLINED original draining")
+
+    provider.send("retire")
+    provider.expect("RETIRED original outstanding=0")
+    legacy.send("retired")
+    legacy.expect("REFUSED original revoked")
+    provider.send("reconnect")
+    legacy.expect("REFUSED original after reconnect attempts=2")
+    modern.send("retired")
+    modern.expect("DONE updated 11 121")
+    provider.send("finish")
+    provider.expect("STOP provider original-attempts=2 worker-calls=4")
+    provider.finish()
+    legacy.finish()
+    modern.finish()
+
+
+def run(root, retirement=False):
     address = local_address()
 
     with ExitStack() as cleanup:
@@ -201,6 +307,9 @@ def run(root):
             node = Node(root, role, endpoint)
             cleanup.callback(node.kill)
             return node
+
+        if retirement:
+            return retire(start)
 
         hub = start("coordinator")
         hub.expect("READY coordinator")
@@ -246,11 +355,25 @@ def run(root):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--hew", default="hew", help="Hew compiler executable")
+    parser.add_argument(
+        "--retire", action="store_true", help="drain and retire the first service view"
+    )
+    parser.add_argument(
+        "--provider-hew", type=Path, help="use a separate compiler for the provider"
+    )
     args = parser.parse_args()
+    if args.provider_hew and not args.retire:
+        parser.error("--provider-hew requires --retire")
     executable = shutil.which(args.hew)
     if not executable:
         parser.error(f"cannot find Hew compiler {args.hew!r}")
     with tempfile.TemporaryDirectory(prefix="hew-closed-worker-") as directory:
         workspace = Path(directory).resolve()
-        build(Path(executable).resolve(), workspace)
-        run(workspace)
+        provider = args.provider_hew.resolve() if args.provider_hew else None
+        build(
+            Path(executable).resolve(),
+            workspace,
+            retirement=args.retire,
+            provider_hew=provider,
+        )
+        run(workspace, args.retire)

@@ -118,6 +118,11 @@ const handled = new Set();
 
 function updatePatterns(patterns, path) {
   for (const pattern of patterns) {
+    // A bare identifier named interface is ordinary Hew. Give the word
+    // declaration scope only before an actor-style type name.
+    if (pattern.comment === 'Actor declaration') {
+      pattern.match = String.raw`\b(actor|interface)\s+([A-Z][a-zA-Z0-9_]*)`;
+    }
     const scope = pattern.name;
     if (scope && allGroups[scope] && pattern.match) {
       const newRegex = buildRegex(allGroups[scope]);

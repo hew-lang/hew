@@ -13,20 +13,8 @@ use super::*;
 /// closed-table validation ahead of these — the redirect emits its own
 /// targeted diagnostic and never constructs an item.
 const FOREIGN_KEYWORD_IDENTS: &[&str] = &[
-    "record",
-    "struct",
-    "class",
-    "object",
-    "func",
-    "function",
-    "def",
-    "sub",
-    "proc",
-    "method",
-    "interface",
-    "protocol",
-    "wire",
-    "foreign",
+    "record", "struct", "class", "object", "func", "function", "def", "sub", "proc", "method",
+    "protocol", "wire", "foreign",
 ];
 
 impl Parser<'_> {
@@ -357,10 +345,10 @@ impl Parser<'_> {
                 );
                 true
             }
-            "interface" | "protocol" => {
+            "protocol" => {
                 self.error_with_hint(
                     format!("unexpected '{id}'"),
-                    "Hew uses 'trait' to declare interfaces: trait Name { ... }",
+                    "use `interface Name { ... }` for actor messages or `trait Name { ... }` for methods",
                 );
                 true
             }
@@ -515,8 +503,7 @@ impl Parser<'_> {
                         t.doc_comment = doc_comment;
                         Item::Trait(t)
                     }
-                    Some(Token::Actor) => {
-                        self.advance();
+                    Some(Token::Actor | Token::Identifier("interface")) => {
                         let mut a = self.parse_actor_decl(vis)?;
                         a.doc_comment = doc_comment;
                         Item::Actor(a)
@@ -541,7 +528,7 @@ impl Parser<'_> {
                             }
                         }
                         self.error(
-                            "invalid item after visibility modifier (expected fn, type, trait, actor, machine, supervisor, enum, indirect, or const)".to_string(),
+                            "invalid item after visibility modifier (expected fn, type, trait, actor, interface, machine, supervisor, enum, indirect, or const)".to_string(),
                         );
                         return None;
                     }
@@ -594,8 +581,7 @@ impl Parser<'_> {
                 i.doc_comment = doc_comment;
                 Item::Impl(i)
             }
-            Some(Token::Actor) => {
-                self.advance();
+            Some(Token::Actor | Token::Identifier("interface")) => {
                 let mut a = self.parse_actor_decl(Visibility::Private)?;
                 a.doc_comment = doc_comment;
                 Item::Actor(a)

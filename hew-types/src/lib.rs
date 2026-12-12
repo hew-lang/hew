@@ -35,6 +35,7 @@ pub mod range_value;
 pub mod resolved_ty;
 pub mod runtime_call;
 pub mod runtime_calling_convention;
+pub mod service_contract;
 pub mod session;
 pub mod stdlib;
 pub mod stdlib_authority;

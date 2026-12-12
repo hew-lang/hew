@@ -1094,3 +1094,93 @@ fn a_comment_before_a_closure_parameter_stays_before_it() {
     assert_faithful("const i: c = (|||/**/y|l);\n");
     assert_faithful("fn f() { let g = |a, /* b */ consume b| a; }\n");
 }
+
+#[test]
+fn comments_beside_a_token_printed_in_halves_keep_their_place() {
+    // `>>` closes two type lists, `||` is an empty closure's pipes.
+    assert_faithful("fn f(x: Result<i64, E<R/*c*/>>) {}\n");
+    assert_faithful("fn f(x: Result<i64, E<R>>/*c*/) {}\n");
+    assert_faithful("fn f() { let g = move /*c*/|| { 1 }; }\n");
+    assert_faithful("fn f() { let g = h /*c*/|| 1; }\n");
+}
+
+#[test]
+fn a_comment_after_a_dropped_separator_keeps_its_place() {
+    assert_faithful("fn f() -> i64 { match p { .Some(_) => { b(); s }, ./*c*/None => 0 } }\n");
+}
+
+#[test]
+fn a_comment_before_a_slice_bracket_stays_inside_it() {
+    assert_faithful("fn f() { let a = v[1..2/*c*/]; }\n");
+    assert_faithful("fn f() { let a = v[..n //c\n]; }\n");
+    assert_faithful("fn f() { let a = v[..2/*c*/]; }\n");
+}
+
+#[test]
+fn a_written_unit_return_keeps_its_comment() {
+    assert_faithful("fn f(g: fn() -> (/*c*/)) {}\n");
+    assert_faithful("fn f() { let g: fn() -> () /*c*/ = h; }\n");
+}
+
+#[test]
+fn a_race_keeps_its_written_layout_and_comments() {
+    assert_faithful("fn f() { let x = await race [a(1), /*c*/b(2)]; }\n");
+    assert_faithful(
+        "fn f() {\n    let x = await race [\n        a(1),\n        b(2),\n    ];\n}\n",
+    );
+}
+
+#[test]
+fn comments_stay_with_the_fields_when_a_record_base_moves_first() {
+    assert_faithful("fn f() { let b = Point { y: /*c*/10, ..a }; }\n");
+    assert_faithful("fn f() { let b = Point { y: 10/*c*/, ..a }; }\n");
+    assert_faithful("fn f() {\n    let u = P { value: v + 1//c\n, ..packet };\n}\n");
+    assert_faithful("fn f() { let b = Point { y: 10, ..a /*c*/ }; }\n");
+}
+
+#[test]
+fn a_macro_attribute_prints_as_written() {
+    assert_faithful("#[observed\n(\"pending\")]\nfn f() {}\n");
+    assert_faithful("#[observed( \"pending\" )]\nfn f() {}\n");
+    assert_faithful("#[/*c*/observed(\"x\")]\nfn f() {}\n");
+    assert_faithful("#[wrappers./*c*/layer(\"o\")/*d*/]\nfn g() {}\n");
+}
+
+#[test]
+fn a_comment_after_a_backoff_colon_stays_there() {
+    assert_faithful(
+        "supervisor Team {\n    backoff: /*c*/restart.exponential(initial: 1h, maximum: 2h);\n    child w: W;\n}\n",
+    );
+}
+
+#[test]
+fn a_comment_between_a_brace_and_else_on_one_line_stays_there() {
+    assert_faithful(
+        "fn f() { println(if ok {\n        1\n    } /*c*/else {\n        0\n    }); }\n",
+    );
+}
+
+#[test]
+fn select_comments_keep_their_lines() {
+    assert_faithful("fn f() { select { () from unit() => println(\"u\"), /*c*/}; }\n");
+    assert_faithful("fn f() { select {/*c*/}; }\n");
+    assert_faithful(
+        "fn f() {\n    select {\n        () from unit() => {\n            1\n        },\n        /*c*/after 1s => {\n            2\n        },\n    };\n}\n",
+    );
+}
+
+#[test]
+fn a_comment_after_a_kept_trailing_comma_stays_after_it() {
+    assert_faithful("import x.{a,/*c*/};\n");
+}
+
+#[test]
+fn a_comment_inside_a_parenthesized_block_value_stays_inside() {
+    assert_faithful("fn f() -> i64 {\n    (/*c*/opt ?? fallback)\n}\n");
+    assert_faithful("fn f() {\n    (/*c*/g)();\n}\n");
+}
+
+#[test]
+fn a_comment_after_a_leading_dot_stays_after_it() {
+    assert_faithful("const i: c = ||./**/y;\n");
+}

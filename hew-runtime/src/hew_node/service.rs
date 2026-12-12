@@ -77,6 +77,23 @@ struct Retraction {
     target: Location,
 }
 
+// A peer can supply several unrelated services in any order. The dotted
+// owner selects a conversation only. The complete handler list below is
+// still required for admission, including every operation's schema digest.
+fn service_owner(handlers: &[String]) -> Option<&str> {
+    let (operation, _) = handlers.first()?.split_once("#1:")?;
+    operation.rsplit_once('.').map(|(owner, _)| owner)
+}
+
+fn same_service(left: &[String], right: &[String]) -> bool {
+    match (service_owner(left), service_owner(right)) {
+        (Some(a), Some(b)) => a == b,
+        // Unversioned peers have no contract selector. Keep the original
+        // prompt mismatch instead of waiting indefinitely for an upgrade.
+        _ => true,
+    }
+}
+
 fn issuer_session(offer: &ServiceOfferPayload) -> NodeSessionIdentity {
     NodeSessionIdentity {
         node_id: offer.target.node(),
@@ -576,7 +593,12 @@ impl ServiceExports {
         while let Some(index) = state
             .waiters
             .iter()
-            .position(|waiter| waiter.issuer == issuer)
+            .position(|waiter| waiter.issuer == issuer && waiter.handlers == offer.handlers)
+            .or_else(|| {
+                state.waiters.iter().position(|waiter| {
+                    waiter.issuer == issuer && same_service(&waiter.handlers, &offer.handlers)
+                })
+            })
         {
             let compatible = state.waiters[index].handlers == offer.handlers;
             let pending = state.waiters[index].pending.upgrade();
@@ -627,7 +649,15 @@ impl ServiceExports {
         if let Some(index) = state
             .offers
             .iter()
-            .position(|queued| issuer_session(&queued.offer) == issuer)
+            .position(|queued| {
+                issuer_session(&queued.offer) == issuer && queued.offer.handlers == handlers
+            })
+            .or_else(|| {
+                state.offers.iter().position(|queued| {
+                    issuer_session(&queued.offer) == issuer
+                        && same_service(&queued.offer.handlers, &handlers)
+                })
+            })
         {
             if state.offers[index].offer.handlers != handlers {
                 return Err(AskError::Unauthorized);

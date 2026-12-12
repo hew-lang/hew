@@ -55,41 +55,6 @@ impl InstanceService<'_> {
         })
     }
 
-    pub(super) fn actor_wire_identity(
-        &self,
-        declaration: &str,
-        arguments: &[ResolvedTy],
-    ) -> Result<String, SirLoweringError> {
-        // Only rendering changes: nominal identities stay intact, while root
-        // source paths and import aliases never become portable type names.
-        fn portable(defs: &hew_types::DefTable, ty: &hew_types::Ty) -> hew_types::Ty {
-            let mut ty = ty.map_children_pub(&|child| portable(defs, child));
-            if let hew_types::Ty::Named {
-                head: hew_types::TypeHead::Nominal(nominal) | hew_types::TypeHead::Actor(nominal),
-                ..
-            } = &mut ty
-            {
-                *nominal = hew_types::NominalHead::new(
-                    nominal.id,
-                    &defs.dotted_declaration_path(nominal.id.declaration()),
-                );
-            }
-            ty
-        }
-        if arguments.is_empty() {
-            return Ok(declaration.to_string());
-        }
-        let arguments = arguments
-            .iter()
-            .map(|ty| {
-                ResolvedTy::from_ty(&portable(&self.module.defs, &ty.to_ty()))
-                    .map(|ty| ty.canonical_string())
-                    .map_err(|error| SirLoweringError::from(error.to_string()))
-            })
-            .collect::<Result<Vec<_>, SirLoweringError>>()?;
-        Ok(format!("{declaration}<{}>", arguments.join(",")))
-    }
-
     pub(super) fn resolve_actor_codec(
         &mut self,
         params: &[ResolvedTy],

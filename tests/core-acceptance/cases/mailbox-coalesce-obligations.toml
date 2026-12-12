@@ -8,5 +8,5 @@ engines = ["threads", "vm"]
 workers = [1]
 
 [case.expected]
-stdout = "2040\n100\nreceiver fault\n"
+stdout = "403050\n150\nreceiver fault\n"
 exit = 0

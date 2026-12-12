@@ -1,8 +1,8 @@
 //! Two-process distributed end-to-end harness.
 //!
 //! This is the compiled-`.hew` proving gate for cross-node messaging: it spawns
-//! a real server process and a real client process — each a native binary built
-//! from `tests/fixtures/distributed/dist_node.hew` — that talk to each other
+//! a real server process and a real client process — native binaries built from
+//! `tests/fixtures/distributed/` — that talk to each other
 //! over a loopback TCP socket using the `Node::` distributed API. A Rust unit
 //! test exercising the runtime crate can be green over a broken codegen path;
 //! only a compiled `.hew` round-trip proves the whole stack (frontend → MIR →
@@ -187,46 +187,47 @@ fn actor_crashes<'a>(stderr: &'a str, context: &str) -> Vec<ActorCrash<'a>> {
     crashes
 }
 
-/// The compiled `dist_node.hew`, shared by every scenario in this file.
+/// The compiled `dist_node.hew`, shared by scenarios that use the same program on both peers.
 fn compiled_node_binary() -> &'static Path {
     static NODE_BINARY: OnceLock<PathBuf> = OnceLock::new();
-    NODE_BINARY.get_or_init(|| {
-        // An explicit compiler carries its own staged runtime; leave
-        // those products intact for the caller's qualification.
-        let compiler = if let Some(compiler) = std::env::var_os("HEW_DIST_E2E_HEW_BIN") {
-            PathBuf::from(compiler)
-        } else {
-            require_codegen();
-            hew_binary()
-        };
-        let sanitize = std::env::var("HEW_SANITIZE_ADDRESS").is_ok_and(|value| value == "1");
-        let mut args = Vec::new();
-        if sanitize {
-            args.push("--emit-llvm".to_owned());
-        }
-        // The same scenarios prove the optimized build when requested.
-        if let Ok(level) = std::env::var("HEW_DIST_E2E_OPT_LEVEL") {
-            args.extend(["--opt-level".to_owned(), level]);
-        }
-        let args: Vec<&str> = args.iter().map(String::as_str).collect();
-        support::distributed::compiled_fixture(
-            &compiler,
-            "dist_node",
-            &args,
-            DIST_NODE_COMPILE_TIMEOUT,
-            |emit_dir| {
-                if sanitize {
-                    let ir = std::fs::read_to_string(
-                        hew_testutil::compiled_binary_path(emit_dir, "dist_node")
-                            .with_extension("ll"),
-                    )
-                    .expect("read instrumented distributed LLVM IR");
-                    assert!(ir.contains("sanitize_address"));
-                    assert!(ir.contains("call void @__asan_init()"));
-                }
-            },
-        )
-    })
+    NODE_BINARY.get_or_init(|| compile_node("dist_node"))
+}
+
+fn compile_node(name: &str) -> PathBuf {
+    // An explicit compiler carries its own staged runtime; leave
+    // those products intact for the caller's qualification.
+    let compiler = if let Some(compiler) = std::env::var_os("HEW_DIST_E2E_HEW_BIN") {
+        PathBuf::from(compiler)
+    } else {
+        require_codegen();
+        hew_binary()
+    };
+    let sanitize = std::env::var("HEW_SANITIZE_ADDRESS").is_ok_and(|value| value == "1");
+    let mut args = Vec::new();
+    if sanitize {
+        args.push("--emit-llvm".to_owned());
+    }
+    // The same scenarios prove the optimized build when requested.
+    if let Ok(level) = std::env::var("HEW_DIST_E2E_OPT_LEVEL") {
+        args.extend(["--opt-level".to_owned(), level]);
+    }
+    let args: Vec<&str> = args.iter().map(String::as_str).collect();
+    support::distributed::compiled_fixture(
+        &compiler,
+        name,
+        &args,
+        DIST_NODE_COMPILE_TIMEOUT,
+        |emit_dir| {
+            if sanitize {
+                let ir = std::fs::read_to_string(
+                    hew_testutil::compiled_binary_path(emit_dir, name).with_extension("ll"),
+                )
+                .expect("read instrumented distributed LLVM IR");
+                assert!(ir.contains("sanitize_address"));
+                assert!(ir.contains("call void @__asan_init()"));
+            }
+        },
+    )
 }
 
 /// A child process whose stdout/stderr are captured and that is force-killed on
@@ -370,7 +371,16 @@ impl SecureScenario {
     /// Spawn one node process with the strict-binding environment, shared
     /// key-exchange directory, and fixture role and scenario.
     fn spawn(&self, role: &str, scenario: &str, extra_env: &[(&str, &str)]) -> ManagedChild {
-        let binary = compiled_node_binary();
+        self.spawn_binary(compiled_node_binary(), role, scenario, extra_env)
+    }
+
+    fn spawn_binary(
+        &self,
+        binary: &Path,
+        role: &str,
+        scenario: &str,
+        extra_env: &[(&str, &str)],
+    ) -> ManagedChild {
         let mut command = Command::new(binary);
         command
             .env(
@@ -1261,6 +1271,46 @@ fn remote_ask_under_partition_fails_closed_not_hang() {
         !stdout.contains("FAIL "),
         "client reported a FAIL on the partition-ask scenario; client stdout:\n{stdout}"
     );
+}
+
+fn independent_peers(scenario: &str) {
+    let server_bin = compile_node("service_server");
+    let client_bin = compile_node("service_client");
+    let scene = SecureScenario::new();
+    let mut server = scene.spawn_binary(&server_bin, "server", scenario, &[]);
+    let reader = wait_for_server_ready(&mut server);
+    let client = scene.spawn_binary(&client_bin, "client", scenario, &[]);
+    let output = run_client_to_completion(client, 0, StderrExpectation::NoFaultDiagnostics);
+    assert!(
+        output
+            .lines()
+            .any(|line| line == format!("PASS client {scenario}")),
+        "{output}"
+    );
+    std::fs::write(scene.kx_dir.path().join("done"), "").expect("release server");
+    server.child.stdout = Some(reader.into_inner());
+    let output = run_client_to_completion(server, 0, StderrExpectation::NoFaultDiagnostics);
+    assert!(
+        output
+            .lines()
+            .any(|line| line == "PASS server probe-dispatches=0"),
+        "{output}"
+    );
+}
+
+#[test]
+fn independent_service_preserves_calls_across_handler_reordering() {
+    independent_peers("compatible");
+}
+
+#[test]
+fn independent_service_refuses_changed_nested_request_tag_at_import() {
+    independent_peers("request");
+}
+
+#[test]
+fn independent_service_refuses_changed_nested_reply_tag_at_import() {
+    independent_peers("reply");
 }
 
 #[test]

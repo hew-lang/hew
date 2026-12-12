@@ -747,3 +747,40 @@ fn send_without_a_pool_worker_reports_local_capacity() {
     );
     pair.stop();
 }
+
+/// The same two services can arrive in either order, including while the
+/// client is already waiting. Neither import may consume the other's grant.
+#[test]
+fn independent_services_match_by_contract_in_both_directions() {
+    let _guard = crate::runtime_test_guard();
+    let pair = Pair::start(421, 422);
+    let exports = &pair.recipient_manager().service_exports;
+    let issuer = pair.issuer_session();
+    let (first, mut a) = pair.export(130_001);
+    let (second, mut b) = pair.export(130_002);
+    a.handlers = vec!["vendor.A.read#1:one".into()];
+    b.handlers = vec!["vendor.B.read#1:two".into()];
+    let waiting = pair.register_receive();
+    exports
+        .receive(issuer, a.handlers.clone(), &waiting)
+        .unwrap();
+    exports.offer(b.clone(), true).unwrap();
+    assert_eq!(imported(&waiting), None);
+    exports.offer(a.clone(), true).unwrap();
+    assert_eq!(imported(&waiting), Some(a.grant_id));
+    let (third, mut next) = pair.export(130_003);
+    next.handlers.clone_from(&a.handlers);
+    exports.offer(next.clone(), true).unwrap();
+    let later = pair.register_receive();
+    exports
+        .receive(issuer, next.handlers.clone(), &later)
+        .unwrap();
+    assert_eq!(imported(&later), Some(next.grant_id));
+    let queued = pair.register_receive();
+    exports
+        .receive(issuer, b.handlers.clone(), &queued)
+        .unwrap();
+    assert_eq!(imported(&queued), Some(b.grant_id));
+    drop((first, second, third));
+    pair.stop();
+}

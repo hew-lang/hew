@@ -396,6 +396,18 @@ impl Checker {
         };
         let declaration = self.resolve_supervisor_child_type(&child.actor_type);
         let identity = declaration.map(|id| self.defs.path(id.declaration()).to_string());
+        if identity
+            .as_ref()
+            .and_then(|name| self.actor_protocol_descriptors.get(name))
+            .is_some_and(|d| d.is_interface)
+        {
+            self.report_error(
+                TypeErrorKind::InvalidOperation,
+                &child_span,
+                "a supervisor needs a concrete actor child, not a service interface".to_owned(),
+            );
+            return None;
+        }
         let definition = declaration.and_then(|id| self.type_defs.get(&id));
         let is_actor = definition.is_some_and(|definition| definition.kind == TypeDefKind::Actor);
         let is_supervisor = definition
@@ -1703,6 +1715,9 @@ impl Checker {
         self.effect_graph.current_body = previous_effect_body;
         self.current_function = previous_function;
 
+        if !ad.is_interface {
+            self.bind_service_interface(ad, &identity);
+        }
         self.check_private_actor_methods(ad, &identity);
 
         // Type-check init body if present
@@ -1711,7 +1726,7 @@ impl Checker {
         }
 
         for rf in &ad.receive_fns {
-            self.check_receive_fn(&identity, rf, &ad.fields);
+            self.check_receive_fn(&identity, rf, &ad.fields, ad.is_interface);
         }
 
         // Separate lifecycle-hook fns from regular methods. Hooks carry
@@ -3015,6 +3030,7 @@ impl Checker {
         actor_name: &str,
         rf: &ReceiveFnDecl,
         fields: &[FieldDecl],
+        signature_only: bool,
     ) {
         // Validate #[every(duration)] attribute if present.
         self.validate_every_attribute(rf);
@@ -3149,7 +3165,11 @@ impl Checker {
         } else {
             Some(&expected_ret)
         };
-        let actual = self.check_block(&rf.body, block_expected);
+        let actual = if signature_only {
+            Ty::Never
+        } else {
+            self.check_block(&rf.body, block_expected)
+        };
         if self.current_failure_edge.is_some()
             && !rf.is_generator
             && !matches!(self.subst.resolve(&actual), Ty::Never | Ty::Error)

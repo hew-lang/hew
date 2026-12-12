@@ -18,6 +18,9 @@
 //! against the observed unparsable files, so a new unparsable file or a
 //! listed file that now parses fails the test.
 
+#[path = "fmt_roundtrip_corpus/sweep.rs"]
+mod sweep;
+
 use hew_parser::fmt::{fidelity, format_source};
 use hew_parser::{parse, Severity};
 use std::collections::BTreeSet;

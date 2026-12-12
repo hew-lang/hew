@@ -8,8 +8,8 @@
 //! A client has a 30s deadline by default to send each request head, and the
 //! same again for its body, so idle and trickle-feed clients cannot hold the
 //! server. Use [`hew_http_server_set_request_timeout_ms`] to tune it. A server
-//! serves at most [`MAX_CONNECTIONS`] clients at once; further clients wait in
-//! the listen backlog.
+//! serves at most [`MAX_CONNECTIONS`] clients at once. The default listener
+//! leaves further clients in the backlog. Explicit limits reject excess clients.
 
 use super::headers_vec::{string_pair_elem_layout, HewStringPair};
 use super::runtime::record_failure;
@@ -91,15 +91,20 @@ const DEFAULT_REQUEST_BODY_TIMEOUT_MS: i64 = 30_000;
 /// Client connections one server serves at once.
 const MAX_CONNECTIONS: usize = 1024;
 
+#[derive(Clone, Copy)]
+struct Limits {
+    max_connections: usize,
+    request_timeout_ms: i64,
+    max_connection_age: Option<Duration>,
+}
+
 /// Opaque HTTP server handle.
 pub struct HewHttpServer {
     queue: Arc<Queue>,
     address: SocketAddr,
-    /// Dropped with the server: connections finish the response in progress
-    /// and leave.
-    open: Option<library::CloseObserver>,
-    /// Answers once the listener is closed.
-    listener: mpsc::Receiver<()>,
+    _observer: library::CloseObserver,
+    /// Disconnected once the listener has released its address.
+    listener: Mutex<mpsc::Receiver<()>>,
 }
 
 impl std::fmt::Debug for HewHttpServer {
@@ -108,12 +113,17 @@ impl std::fmt::Debug for HewHttpServer {
     }
 }
 
+impl HewHttpServer {
+    fn stop_accepting(&self) {
+        self.queue.close();
+        let listener = self.listener.lock().unwrap_or_else(PoisonError::into_inner);
+        let _ = listener.recv();
+    }
+}
+
 impl Drop for HewHttpServer {
     fn drop(&mut self) {
-        self.queue.close();
-        drop(self.open.take());
-        // The address is free again once the listener has seen that.
-        let _ = self.listener.recv();
+        self.stop_accepting();
     }
 }
 
@@ -209,11 +219,23 @@ enum Arrival {
     },
 }
 
+impl Arrival {
+    fn wire(&self) -> Option<&Arc<Wire>> {
+        match self {
+            Self::Request(request) => Some(&request.inner.as_ref()?.wire),
+            Self::Failed { .. } => None,
+        }
+    }
+}
+
 /// Requests that wait for an accept, and accepts that wait for a request.
 struct Queue {
     state: Mutex<QueueState>,
     max_body_size: AtomicI64,
     request_body_timeout_ms: AtomicI64,
+    stopped: watch::Sender<()>,
+    // Connections retain the queue. Releasing the server must not force them closed.
+    cancelled: watch::Sender<()>,
 }
 
 #[derive(Default)]
@@ -235,6 +257,14 @@ impl Queue {
         )
     }
 
+    fn discard(&self, wire: &Arc<Wire>) {
+        self.state().arrived.retain(|arrival| {
+            !arrival
+                .wire()
+                .is_some_and(|current| Arc::ptr_eq(current, wire))
+        });
+    }
+
     fn push(self: &Arc<Self>, arrival: Arrival) {
         self.admit(arrival, false);
     }
@@ -244,7 +274,10 @@ impl Queue {
     fn admit(self: &Arc<Self>, arrival: Arrival, first: bool) {
         let accept = {
             let mut state = self.state();
-            if state.closed || library::listeners_closed() {
+            if state.closed
+                || library::listeners_closed()
+                || (first && arrival.wire().is_some_and(|wire| wire.aborted()))
+            {
                 return;
             }
             state.accepts.retain(LibraryOperation::is_pending);
@@ -295,6 +328,9 @@ impl Queue {
     fn close(self: &Arc<Self>) {
         let state = {
             let mut state = self.state();
+            if state.closed {
+                return;
+            }
             std::mem::replace(
                 &mut *state,
                 QueueState {
@@ -303,6 +339,7 @@ impl Queue {
                 },
             )
         };
+        self.stopped.send_replace(());
         for accept in state.accepts {
             accept.complete(Accepted {
                 arrival: None,
@@ -337,8 +374,9 @@ async fn listen(
     listener: tokio::net::TcpListener,
     queue: Arc<Queue>,
     open: watch::Receiver<()>,
+    limits: Option<Limits>,
 ) {
-    admit(&listener, &queue, open).await;
+    admit(&listener, &queue, open, limits).await;
     library::stop_listening(&listener);
     drop(listener);
     drop(closed);
@@ -348,18 +386,21 @@ async fn admit(
     listener: &tokio::net::TcpListener,
     queue: &Arc<Queue>,
     mut open: watch::Receiver<()>,
+    limits: Option<Limits>,
 ) {
-    let connections = Arc::new(tokio::sync::Semaphore::new(MAX_CONNECTIONS));
+    let cap = limits.map_or(MAX_CONNECTIONS, |limits| limits.max_connections);
+    let connections = Arc::new(tokio::sync::Semaphore::new(cap));
     loop {
-        // At the connection limit, leave further clients in the listen backlog
-        // until one leaves.
-        let permit = tokio::select! {
-            biased;
-            _ = open.changed() => return,
-            permit = Arc::clone(&connections).acquire_owned() => match permit {
-                Ok(permit) => permit,
-                Err(_) => return,
-            },
+        // The default listener waits for room before accepting. A configured
+        // listener takes a socket first so it can reject excess clients promptly.
+        let reserved = if limits.is_none() {
+            tokio::select! {
+                biased;
+                _ = open.changed() => return,
+                permit = Arc::clone(&connections).acquire_owned() => permit.ok(),
+            }
+        } else {
+            None
         };
         let accepted = tokio::select! {
             biased;
@@ -368,9 +409,18 @@ async fn admit(
         };
         match accepted {
             Ok((stream, _)) => {
+                let Some(permit) =
+                    reserved.or_else(|| Arc::clone(&connections).try_acquire_owned().ok())
+                else {
+                    continue;
+                };
+                let expires = limits
+                    .and_then(|limits| limits.max_connection_age)
+                    .map(|age| Instant::now() + age);
+                let cancelled = queue.cancelled.subscribe();
                 let (queue, open) = (Arc::clone(queue), open.clone());
                 tokio::spawn(async move {
-                    connection::serve(stream, queue, open).await;
+                    connection::serve(stream, queue, open, cancelled, expires).await;
                     drop(permit);
                 });
             }
@@ -475,6 +525,14 @@ async fn read_body(
         () = interrupted.notified() => None,
     };
     let error = match outcome {
+        Some(Ok(())) if inner.wire.aborted() => {
+            slot.take();
+            drop(slot);
+            operation.complete(ReadBody(Err(
+                "http.request.body: connection closed".to_owned()
+            )));
+            return;
+        }
         Some(Ok(())) => {
             drop(slot);
             operation.complete(ReadBody(Ok(inner)));
@@ -590,6 +648,60 @@ fn content_type_header(value: &str) -> Result<Option<HeaderValue>, String> {
 /// `addr` must be a live managed string handle.
 #[no_mangle]
 pub unsafe extern "C" fn hew_http_server_new(addr: *const HewString) -> *mut HewHttpServer {
+    // SAFETY: the caller lends a live address for the call.
+    unsafe { new_server(addr, None) }
+}
+
+/// Bind with an explicit admission limit and deadlines, in milliseconds.
+/// A zero age disables the absolute connection deadline.
+///
+/// # Safety
+///
+/// `addr` must be a live managed string handle.
+#[no_mangle]
+pub unsafe extern "C" fn hew_http_server_new_with_limits(
+    addr: *const HewString,
+    max_connections: i64,
+    request_timeout_ms: i64,
+    max_connection_age_ms: i64,
+) -> *mut HewHttpServer {
+    let Some(cap) = usize::try_from(max_connections)
+        .ok()
+        .filter(|n| (1..=MAX_CONNECTIONS).contains(n))
+    else {
+        set_listen_error(
+            -1,
+            format!("http.listen_with: max_connections must be between 1 and {MAX_CONNECTIONS}"),
+        );
+        return std::ptr::null_mut();
+    };
+    if !valid_timeout(request_timeout_ms)
+        || (max_connection_age_ms != 0 && !valid_timeout(max_connection_age_ms))
+    {
+        set_listen_error(
+            -1,
+            "http.listen_with: deadlines must be positive, representable durations".to_owned(),
+        );
+        return std::ptr::null_mut();
+    }
+    let limits = Limits {
+        max_connections: cap,
+        request_timeout_ms,
+        max_connection_age: (max_connection_age_ms != 0)
+            .then(|| Duration::from_millis(max_connection_age_ms.unsigned_abs())),
+    };
+    // SAFETY: the caller lends a live address for the call.
+    unsafe { new_server(addr, Some(limits)) }
+}
+
+fn valid_timeout(ms: i64) -> bool {
+    ms > 0
+        && Instant::now()
+            .checked_add(Duration::from_millis(ms.unsigned_abs()))
+            .is_some()
+}
+
+unsafe fn new_server(addr: *const HewString, limits: Option<Limits>) -> *mut HewHttpServer {
     if addr.is_null() {
         set_listen_error(-1, "http.listen: address is null".to_owned());
         return std::ptr::null_mut();
@@ -608,7 +720,7 @@ pub unsafe extern "C" fn hew_http_server_new(addr: *const HewString) -> *mut Hew
         );
         return std::ptr::null_mut();
     }
-    match bind(normalize_bind_addr(addr_str).as_ref()) {
+    match bind(normalize_bind_addr(addr_str).as_ref(), limits) {
         Ok(server) => {
             clear_listen_error();
             Box::into_raw(Box::new(server))
@@ -623,7 +735,7 @@ pub unsafe extern "C" fn hew_http_server_new(addr: *const HewString) -> *mut Hew
     }
 }
 
-fn bind(addr: &str) -> io::Result<HewHttpServer> {
+fn bind(addr: &str, limits: Option<Limits>) -> io::Result<HewHttpServer> {
     let listener = std::net::TcpListener::bind(addr)?;
     listener.set_nonblocking(true)?;
     let address = listener.local_addr()?;
@@ -632,23 +744,26 @@ fn bind(addr: &str) -> io::Result<HewHttpServer> {
         let _entered = runtime.enter();
         tokio::net::TcpListener::from_std(listener)?
     };
+    let (stopped, open) = watch::channel(());
     let queue = Arc::new(Queue {
         state: Mutex::default(),
         max_body_size: AtomicI64::new(MAX_BODY_SIZE),
-        request_body_timeout_ms: AtomicI64::new(DEFAULT_REQUEST_BODY_TIMEOUT_MS),
+        request_body_timeout_ms: AtomicI64::new(
+            limits.map_or(DEFAULT_REQUEST_BODY_TIMEOUT_MS, |limits| {
+                limits.request_timeout_ms
+            }),
+        ),
+        stopped,
+        cancelled: watch::channel(()).0,
     });
-    let (open, opened) = watch::channel(());
     let (closing, closed) = mpsc::channel();
-    runtime.spawn(listen(closing, listener, Arc::clone(&queue), opened));
+    runtime.spawn(listen(closing, listener, Arc::clone(&queue), open, limits));
     let accepting = Arc::clone(&queue);
     Ok(HewHttpServer {
         queue,
         address,
-        open: Some(library::CloseObserver::new(move || {
-            accepting.close();
-            open.send_replace(());
-        })),
-        listener: closed,
+        _observer: library::CloseObserver::new(move || accepting.close()),
+        listener: Mutex::new(closed),
     })
 }
 
@@ -806,7 +921,7 @@ pub unsafe extern "C" fn hew_http_server_set_request_timeout_ms(
     let Some(server) = (unsafe { srv.as_ref() }) else {
         return -1;
     };
-    if timeout_ms <= 0 {
+    if !valid_timeout(timeout_ms) {
         return -1;
     }
     server
@@ -1085,6 +1200,33 @@ pub unsafe extern "C" fn hew_http_respond_stream(
         outgoing,
     ));
     sink
+}
+
+/// Release the listener and finish pending accepts without aborting responses.
+///
+/// # Safety
+///
+/// `srv` is null or a live borrowed server.
+#[no_mangle]
+pub unsafe extern "C" fn hew_http_server_stop_accepting(srv: *const HewHttpServer) {
+    // SAFETY: the caller lends a live server, or null.
+    if let Some(server) = unsafe { srv.as_ref() } {
+        server.stop_accepting();
+    }
+}
+
+/// Stop accepting and interrupt all remaining connections, including drains.
+///
+/// # Safety
+///
+/// `srv` is null or a live borrowed server.
+#[no_mangle]
+pub unsafe extern "C" fn hew_http_server_cancel_connections(srv: *const HewHttpServer) {
+    // SAFETY: the caller lends a live server, or null.
+    if let Some(server) = unsafe { srv.as_ref() } {
+        server.stop_accepting();
+        server.queue.cancelled.send_replace(());
+    }
 }
 
 /// Close and free the HTTP server. Requests already accepted, and their

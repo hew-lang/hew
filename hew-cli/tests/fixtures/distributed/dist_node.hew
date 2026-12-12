@@ -1337,10 +1337,6 @@ extern "C" {
     // Close the live connection to one peer while both processes keep running,
     // as a network fault would. Returns 0 when a connection was closed.
     fn hew_dist_drop_peer_connection(node_id: u16) -> i64;
-    // Shutdown-phase probe: 1 once main-exit teardown has begun, else 0. Lets
-    // the PartitionInjector's bounded poll stand down instead of holding the
-    // shutdown drain open as outstanding work.
-    fn hew_is_shutting_down() -> i32;
 }
 
 // Deterministic partition seam for `scenario_partition_ask`. A fire-and-forget
@@ -1361,32 +1357,13 @@ extern "C" {
 actor PartitionInjector {
     receive fn arm() {
 
-        // Poll until a remote ask is pending, then fail it closed via the
-        // production fan-out. Bounded (~30s, under the harness 40s cap) so a true
-        // deadlock surfaces as a timeout rather than an infinite spin; on give-up
-        // the ask falls back to the socket / failure-detector path (the original
-        // behaviour) -- never a fabricated success.
-        var spins: i64 = 0;
+        // The caller ends this actor as soon as the scenario finishes.
+        // A dropped connection may reject the ask before it can register.
         loop {
             let failed = unsafe {
                 hew_dist_partition_pending_remote_asks()
             };
             if failed >= 1 {
-                return;
-            }
-            // Stand down once main-exit teardown begins: the ask this poller
-            // exists to partition has already resolved (or never registered —
-            // the send itself failed), and a poller still sleep-parking here
-            // is outstanding work that would hold the shutdown drain open to
-            // its timeout and turn the client's clean exit into a failure.
-            let shutting_down = unsafe {
-                hew_is_shutting_down()
-            };
-            if shutting_down != 0 {
-                return;
-            }
-            spins = spins + 1;
-            if spins >= 15000 {
                 return;
             }
             sleep(2ms);
@@ -2830,7 +2807,8 @@ fn scenario_remote_setup_exit_race(monitor_target: KeyValue, link_target: KeyVal
 
 fn scenario_partition_ask(kv: KeyValue) -> i64 {
     let injector = spawn PartitionInjector;
-    let _ = fork injector.arm();
+    defer { terminate(injector); }
+    let _ = mailbox(injector).arm();
     let fast_fail_ceiling_ms: i64 = 900;
     // Phase A — the armed probe must PROVE it fired. The route is still live
     // (READY_DROP has not been printed, so the harness has not killed the
@@ -2875,7 +2853,7 @@ fn scenario_partition_ask(kv: KeyValue) -> i64 {
     // must fail closed with ANY typed cause without hanging. Re-arm the
     // injector (phase A consumed its first arm) so the typed verdict again
     // does not race the socket-teardown / SWIM detector latency.
-    let _ = fork injector.arm();
+    let _ = mailbox(injector).arm();
     println("READY_DROP partition_ask");
     var attempts: i64 = 0;
     loop {

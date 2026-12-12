@@ -7636,6 +7636,38 @@ example `hew: failure: IndexOutOfBounds (205)`. The code in that line is the
 runtime's internal fault tag and names the failure for a reader; it is never
 the process exit status.
 
+**A failure names the actor it ends.** When a fault ends an incarnation as
+`Crashed` (§5.10.1), the failure line is followed by a line that names that
+incarnation and, for a supervised actor, a line that gives its role:
+
+```text
+hew: failure: UserPanic (212) at app.hew:10:15: worker failed
+hew:   in actor Worker#2 handler Worker.run
+hew:   supervised as App#3/Pool#1/worker
+```
+
+The actor is written as its type, `#` and its `ActorId` number (§2.1.4). The
+role is the path of supervisors from the outermost inwards, each written the
+same way, then the child's name, which for a pool member carries its place in
+the pool, as `workers[1]`. A supervisor takes its number once its children are
+constructed; until then it is written as its type alone. Native runs add the source location to the
+failure line when the build carries it, and the worker thread to the actor
+line; the sandbox has neither. Everything else in these lines is the same on
+every engine. The actor named is the one whose incarnation the fault ends:
+
+- A fault in a handler, or in anything its turn calls, names the handler's
+  actor and ` handler ` with the handler as `Type.handler`.
+- A fault in a field initializer or in `init` ends the turn that evaluates the
+  `spawn`, since no actor exists until construction finishes. The lines name
+  the spawning actor, its handler and its own role. This holds when the
+  `spawn` is of a supervisor and the fault is in one of its children: the
+  supervisor is not constructed, and neither it nor the child is named.
+- A fault in an `#[on(stop)]` hook, or in a `#[resource]` close of the state
+  an ending actor releases, names the ending actor without a handler, and its
+  role. The actor that asked for the stop is not charged.
+- A fault that ends no actor, such as one in `main` or in a `spawn` that
+  `main` evaluates, is followed by neither line.
+
 **`fn main() -> Result<(), E>`** requires `E: Error` (§2.2.1). Returning
 `Ok(())` sets `user_code` to 0. Returning `Err(e)` writes one line to stderr —
 `error: ` followed by the error's `Display` text — and sets `user_code` to 1.

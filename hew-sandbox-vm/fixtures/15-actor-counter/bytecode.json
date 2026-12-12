@@ -1203,7 +1203,8 @@
               "to": 2
             },
             "detail": {
-              "budget": 4000
+              "budget": 4000,
+              "stack_check_only": true
             },
             "error_shape": null,
             "inputs": [],
@@ -2151,7 +2152,7 @@
       ],
       "entry": 0,
       "id": 2,
-      "name": "__hew_fn_std.result.Result::expect$$i64$std$mbuiltins$mActorError$lstd$mbuiltins$mNever$cstd$mbuiltins$mNever$g",
+      "name": "__hew_fn_std.result.Result::expect$instance$2",
       "params": [
         {
           "managed_type": 15,
@@ -2189,7 +2190,8 @@
               "to": 2
             },
             "detail": {
-              "budget": 4000
+              "budget": 4000,
+              "stack_check_only": true
             },
             "error_shape": null,
             "inputs": [],
@@ -2448,7 +2450,8 @@
               "to": 2
             },
             "detail": {
-              "budget": 4000
+              "budget": 4000,
+              "stack_check_only": true
             },
             "error_shape": null,
             "inputs": [],
@@ -4250,7 +4253,7 @@
       ],
       "entry": 0,
       "id": 4,
-      "name": "__hew_fn_std.builtins.ActorError::fmt$$std$mbuiltins$mNever$std$mbuiltins$mNever",
+      "name": "__hew_fn_std.builtins.ActorError::fmt$instance$4",
       "params": [
         {
           "managed_type": 5,
@@ -4272,7 +4275,8 @@
               "to": 2
             },
             "detail": {
-              "budget": 4000
+              "budget": 4000,
+              "stack_check_only": true
             },
             "error_shape": null,
             "inputs": [],
@@ -6004,7 +6008,8 @@
               "to": 2
             },
             "detail": {
-              "budget": 4000
+              "budget": 4000,
+              "stack_check_only": true
             },
             "error_shape": null,
             "inputs": [],
@@ -6205,6 +6210,9 @@
       ],
       "id": 4,
       "kind": "aggregate",
+      "release": [
+        0
+      ],
       "slot_bytes": "8"
     },
     {
@@ -6233,6 +6241,27 @@
       "indirect": false,
       "kind": "variant",
       "payload_bytes": "64",
+      "release": [
+        [
+          0
+        ],
+        [
+          0
+        ],
+        [],
+        [
+          0
+        ],
+        [],
+        [],
+        [],
+        [],
+        [],
+        [],
+        [],
+        [],
+        []
+      ],
       "shape": 0,
       "slot_bytes": "64"
     },
@@ -6242,6 +6271,7 @@
       "indirect": false,
       "kind": "variant",
       "payload_bytes": "4",
+      "release": [],
       "shape": 6,
       "slot_bytes": "4"
     },
@@ -6252,6 +6282,10 @@
       ],
       "id": 7,
       "kind": "aggregate",
+      "release": [
+        1,
+        0
+      ],
       "shape": 3,
       "slot_bytes": "16"
     },
@@ -6263,6 +6297,11 @@
       ],
       "id": 8,
       "kind": "aggregate",
+      "release": [
+        2,
+        1,
+        0
+      ],
       "shape": 2,
       "slot_bytes": "24"
     },
@@ -6274,6 +6313,11 @@
       ],
       "id": 9,
       "kind": "aggregate",
+      "release": [
+        2,
+        1,
+        0
+      ],
       "shape": 1,
       "slot_bytes": "44"
     },
@@ -6302,6 +6346,26 @@
       "indirect": false,
       "kind": "variant",
       "payload_bytes": "4",
+      "release": [
+        [],
+        [],
+        [],
+        [],
+        [],
+        [],
+        [],
+        [],
+        [],
+        [],
+        [],
+        [],
+        [],
+        [],
+        [],
+        [],
+        [],
+        []
+      ],
       "shape": 4,
       "slot_bytes": "4"
     },
@@ -6322,6 +6386,12 @@
       "indirect": false,
       "kind": "variant",
       "payload_bytes": "28",
+      "release": [
+        [
+          0
+        ],
+        []
+      ],
       "shape": 2,
       "slot_bytes": "28"
     },
@@ -6336,6 +6406,12 @@
       "indirect": false,
       "kind": "variant",
       "payload_bytes": "8",
+      "release": [
+        [
+          0
+        ],
+        []
+      ],
       "shape": 3,
       "slot_bytes": "8"
     },
@@ -6350,6 +6426,12 @@
       "indirect": false,
       "kind": "variant",
       "payload_bytes": "12",
+      "release": [
+        [
+          0
+        ],
+        []
+      ],
       "shape": 1,
       "slot_bytes": "12"
     },
@@ -6366,6 +6448,14 @@
       "indirect": false,
       "kind": "variant",
       "payload_bytes": "68",
+      "release": [
+        [
+          0
+        ],
+        [
+          0
+        ]
+      ],
       "shape": 8,
       "slot_bytes": "68"
     },
@@ -6386,6 +6476,13 @@
       ],
       "id": 17,
       "kind": "aggregate",
+      "release": [
+        4,
+        3,
+        2,
+        1,
+        0
+      ],
       "shape": 0,
       "slot_bytes": "60"
     },
@@ -6403,6 +6500,15 @@
       "indirect": false,
       "kind": "variant",
       "payload_bytes": "4",
+      "release": [
+        [],
+        [],
+        [],
+        [],
+        [],
+        [],
+        []
+      ],
       "shape": 5,
       "slot_bytes": "4"
     },
@@ -6430,6 +6536,25 @@
       "indirect": false,
       "kind": "variant",
       "payload_bytes": "12",
+      "release": [
+        [],
+        [],
+        [],
+        [],
+        [],
+        [],
+        [],
+        [],
+        [],
+        [
+          0
+        ],
+        [],
+        [],
+        [],
+        [],
+        []
+      ],
       "shape": 7,
       "slot_bytes": "12"
     },
@@ -6442,6 +6567,10 @@
   ],
   "profile": "sandbox.sandbox-vm-export.v0",
   "regex_patterns": [],
+  "release_order": {
+    "elements": "forward",
+    "fields": "reverse"
+  },
   "resources": [],
   "runtime_families": [
     {

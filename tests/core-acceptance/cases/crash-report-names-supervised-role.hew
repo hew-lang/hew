@@ -1,0 +1,58 @@
+// A failure's role line names the actor the failure ends: a spawning actor's
+// own role when the `init` of what it spawns faults, a pool member by its
+// place in the pool, and a stopping actor whose stop hook faults.
+actor Built {
+    var value: i64;
+    init() {
+        value = 1;
+        panic("init failed");
+    }
+    receive fn ready() {}
+}
+
+actor Maker {
+    receive fn make() {
+        let _built = spawn Built;
+        println("unreachable");
+    }
+}
+
+actor Closer {
+    receive fn ready() {}
+    #[on(stop)]
+    fn finish() {
+        panic("hook failed");
+    }
+}
+
+actor Member {
+    receive fn fail() {
+        panic("member failed");
+    }
+}
+
+supervisor Crew {
+    strategy: one_for_one;
+    intensity: 3 within 60s;
+    child maker: Maker restart: temporary;
+    child closer: Closer;
+}
+
+supervisor Team {
+    strategy: simple_one_for_one;
+    intensity: 3 within 60s;
+    pool members: Member count: 2 restart: temporary;
+}
+
+fn main() {
+    let team = spawn Team;
+    let _ = team.members.get(1).expect("member").fail();
+    stop(team);
+    stopped(team);
+    let crew = spawn Crew;
+    let _ = crew.maker.make();
+    crew.closer.ready().expect("ready");
+    stop(crew);
+    stopped(crew);
+    println("main done");
+}

@@ -1,0 +1,13 @@
+[[case]]
+id = "crash-report-names-state-close"
+intent = "A fault while a stopping actor's state is closed is reported in that actor, with its supervised role, and not in the actor that asked for the stop."
+source = "cases/crash-report-names-state-close.hew"
+suites = ["acceptance"]
+timeout_seconds = 30
+engines = ["threads", "driver", "vm"]
+workers = [1, 2, 8]
+deterministic = "schedule=fifo"
+
+[case.expected]
+stdout = "plain holder: crashed\nsupervised holder: crashed\nowner: stopped\n"
+exit = 1

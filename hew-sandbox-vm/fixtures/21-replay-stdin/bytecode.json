@@ -22,7 +22,8 @@
               "to": 2
             },
             "detail": {
-              "budget": 4000
+              "budget": 4000,
+              "stack_check_only": true
             },
             "error_shape": null,
             "inputs": [],
@@ -1189,7 +1190,8 @@
               "to": 2
             },
             "detail": {
-              "budget": 4000
+              "budget": 4000,
+              "stack_check_only": true
             },
             "error_shape": null,
             "inputs": [],
@@ -2310,7 +2312,7 @@
       ],
       "entry": 0,
       "id": 1,
-      "name": "__hew_fn_std.result.Result::expect$$Option$lstring$g$std$mio$mIoError",
+      "name": "__hew_fn_std.result.Result::expect$instance$1",
       "params": [
         {
           "managed_type": 12,
@@ -2353,7 +2355,8 @@
               "to": 2
             },
             "detail": {
-              "budget": 4000
+              "budget": 4000,
+              "stack_check_only": true
             },
             "error_shape": null,
             "inputs": [],
@@ -4221,7 +4224,8 @@
               "to": 2
             },
             "detail": {
-              "budget": 4000
+              "budget": 4000,
+              "stack_check_only": true
             },
             "error_shape": null,
             "inputs": [],
@@ -5198,7 +5202,8 @@
               "to": 2
             },
             "detail": {
-              "budget": 4000
+              "budget": 4000,
+              "stack_check_only": true
             },
             "error_shape": null,
             "inputs": [],
@@ -5951,6 +5956,10 @@
       ],
       "id": 7,
       "kind": "aggregate",
+      "release": [
+        1,
+        0
+      ],
       "slot_bytes": "13"
     },
     {
@@ -5966,6 +5975,14 @@
       "indirect": false,
       "kind": "variant",
       "payload_bytes": "12",
+      "release": [
+        [
+          0
+        ],
+        [
+          0
+        ]
+      ],
       "shape": 1,
       "slot_bytes": "12"
     },
@@ -5980,6 +5997,12 @@
       "indirect": false,
       "kind": "variant",
       "payload_bytes": "5",
+      "release": [
+        [
+          0
+        ],
+        []
+      ],
       "shape": 4,
       "slot_bytes": "5"
     },
@@ -5994,6 +6017,12 @@
       "indirect": false,
       "kind": "variant",
       "payload_bytes": "12",
+      "release": [
+        [
+          0
+        ],
+        []
+      ],
       "shape": 0,
       "slot_bytes": "12"
     },
@@ -6010,6 +6039,14 @@
       "indirect": false,
       "kind": "variant",
       "payload_bytes": "16",
+      "release": [
+        [
+          0
+        ],
+        [
+          0
+        ]
+      ],
       "shape": 3,
       "slot_bytes": "16"
     },
@@ -6026,6 +6063,14 @@
       "indirect": false,
       "kind": "variant",
       "payload_bytes": "16",
+      "release": [
+        [
+          0
+        ],
+        [
+          0
+        ]
+      ],
       "shape": 2,
       "slot_bytes": "16"
     },
@@ -6038,6 +6083,10 @@
   ],
   "profile": "sandbox.sandbox-vm-export.v0",
   "regex_patterns": [],
+  "release_order": {
+    "elements": "forward",
+    "fields": "reverse"
+  },
   "resources": [],
   "runtime_families": [
     {

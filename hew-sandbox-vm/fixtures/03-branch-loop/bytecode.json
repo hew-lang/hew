@@ -1234,12 +1234,25 @@
       ],
       "id": 4,
       "kind": "aggregate",
+      "release": [
+        6,
+        5,
+        4,
+        3,
+        2,
+        1,
+        0
+      ],
       "shape": 0,
       "slot_bytes": "42"
     }
   ],
   "profile": "sandbox.sandbox-vm-export.v0",
   "regex_patterns": [],
+  "release_order": {
+    "elements": "forward",
+    "fields": "reverse"
+  },
   "resources": [],
   "runtime_families": [
     {

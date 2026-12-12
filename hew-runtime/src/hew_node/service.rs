@@ -80,33 +80,46 @@ struct Retraction {
 // A peer can supply several unrelated services in any order. The dotted
 // owner selects a conversation only. Admission checks each requested
 // operation, including its schema digest, against the issued grant.
-fn service_owner(handlers: &[String]) -> Option<&str> {
-    operation_owner(handlers.first()?)
-}
-
 fn operation_owner(identity: &str) -> Option<&str> {
     let (operation, _) = identity.split_once("#1:")?;
     operation.rsplit_once('.').map(|(owner, _)| owner)
 }
 
-fn same_service(left: &[String], right: &[String]) -> bool {
-    match (service_owner(left), service_owner(right)) {
-        (Some(a), Some(b)) => a == b,
-        // Unversioned peers have no contract selector. Keep the original
-        // prompt mismatch instead of waiting indefinitely for an upgrade.
-        _ => true,
+// Both arrival orders use the same preference. Stop at the first exact
+// grant, otherwise keep FIFO order within each compatibility class.
+fn select_contract<'a>(
+    candidates: impl Iterator<Item = (usize, &'a [String], &'a [String])>,
+) -> Option<(usize, bool)> {
+    let mut compatible = None;
+    let mut mismatch = None;
+    for (index, offered, required) in candidates {
+        if offered == required {
+            return Some((index, true));
+        }
+        if compatible.is_some() {
+            continue;
+        }
+        let provider = offered.first().and_then(|id| operation_owner(id));
+        let client = required.first().and_then(|id| operation_owner(id));
+        if let (Some(provider), Some(client)) = (provider, client) {
+            if provider != client {
+                continue;
+            }
+            if offered.len() > required.len()
+                && offered.iter().all(|id| operation_owner(id) == Some(client))
+                && required.iter().all(|id| offered.binary_search(id).is_ok())
+            {
+                compatible = Some(index);
+                continue;
+            }
+        }
+        // Legacy identities lack a service selector and schema evidence.
+        // Fail promptly unless another candidate matches.
+        mismatch.get_or_insert(index);
     }
-}
-
-// A provider may add operations while an older client keeps its published
-// view. Legacy identities have no schema evidence, so retain exact matching.
-fn supports(offered: &[String], required: &[String]) -> bool {
-    offered == required
-        || (offered.len() > required.len()
-            && service_owner(required).is_some_and(|owner| {
-                offered.iter().all(|id| operation_owner(id) == Some(owner))
-                    && required.iter().all(|id| offered.binary_search(id).is_ok())
-            }))
+    compatible
+        .map(|index| (index, true))
+        .or_else(|| mismatch.map(|index| (index, false)))
 }
 
 fn issuer_session(offer: &ServiceOfferPayload) -> NodeSessionIdentity {
@@ -605,22 +618,16 @@ impl ServiceExports {
         state
             .waiters
             .retain(|waiter| waiter.pending.strong_count() != 0);
-        while let Some(index) = state
-            .waiters
-            .iter()
-            .position(|waiter| waiter.issuer == issuer && waiter.handlers == offer.handlers)
-            .or_else(|| {
-                state.waiters.iter().position(|waiter| {
-                    waiter.issuer == issuer && supports(&offer.handlers, &waiter.handlers)
-                })
-            })
-            .or_else(|| {
-                state.waiters.iter().position(|waiter| {
-                    waiter.issuer == issuer && same_service(&waiter.handlers, &offer.handlers)
-                })
-            })
-        {
-            let compatible = supports(&offer.handlers, &state.waiters[index].handlers);
+        while let Some((index, compatible)) = select_contract(
+            state
+                .waiters
+                .iter()
+                .enumerate()
+                .filter(|(_, waiter)| waiter.issuer == issuer)
+                .map(|(index, waiter)| {
+                    (index, offer.handlers.as_slice(), waiter.handlers.as_slice())
+                }),
+        ) {
             let pending = state.waiters[index].pending.upgrade();
             if let Some(pending) = pending {
                 if compatible {
@@ -666,26 +673,17 @@ impl ServiceExports {
         if state.closed {
             return Err(AskError::LocalShutdown);
         }
-        if let Some(index) = state
-            .offers
-            .iter()
-            .position(|queued| {
-                issuer_session(&queued.offer) == issuer && queued.offer.handlers == handlers
-            })
-            .or_else(|| {
-                state.offers.iter().position(|queued| {
-                    issuer_session(&queued.offer) == issuer
-                        && supports(&queued.offer.handlers, &handlers)
-                })
-            })
-            .or_else(|| {
-                state.offers.iter().position(|queued| {
-                    issuer_session(&queued.offer) == issuer
-                        && same_service(&queued.offer.handlers, &handlers)
-                })
-            })
-        {
-            if !supports(&state.offers[index].offer.handlers, &handlers) {
+        if let Some((index, compatible)) = select_contract(
+            state
+                .offers
+                .iter()
+                .enumerate()
+                .filter(|(_, queued)| issuer_session(&queued.offer) == issuer)
+                .map(|(index, queued)| {
+                    (index, queued.offer.handlers.as_slice(), handlers.as_slice())
+                }),
+        ) {
+            if !compatible {
                 return Err(AskError::Refused);
             }
             let offer = state.offers[index].offer.clone();

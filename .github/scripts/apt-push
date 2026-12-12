@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
-# apt-push: publish .deb files to a spod/hew apt repository.
+# apt-push: publish packages to the Hew package repository (dist.hewpkg.com).
 #
-#   apt-push [--repo hewpkg|spod] [--suite stable|testing] [--url URL] [--auth auto|github|access|token] FILE...
+#   apt-push [--repo hewpkg] [--suite stable|testing] [--url URL] [--auth auto|github|access|token] FILE...
 #   apt-push promote --repo R [--format deb|rpm|pacman] --package P --version V --arch A --from testing --to stable
 # FILE is a .deb, .rpm or .pkg.tar.* (pacman); the format comes from the name.
 #
@@ -42,12 +42,10 @@ done
 
 case "$repo" in
   hewpkg) : "${url:=https://dist.hewpkg.com}" ;;
-  spod) : "${url:=https://apt.spod.ca}" ;;
   "")
     case "$url" in
       *dist.hewpkg.com*) repo=hewpkg ;;
-      *apt.spod.ca*) repo=spod ;;
-      *) die "give --repo (hewpkg or spod)" 3 ;;
+      *) die "give --repo hewpkg" 3 ;;
     esac ;;
   *) die "unknown repo $repo" 3 ;;
 esac

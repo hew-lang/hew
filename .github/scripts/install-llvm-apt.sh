@@ -15,7 +15,14 @@ echo "deb [signed-by=/etc/apt/keyrings/llvm.asc] http://apt.llvm.org/noble/ llvm
     | sudo tee "${list}" >/dev/null
 sudo apt-get -o Acquire::Retries=3 update -qq \
     -o Dir::Etc::sourcelist="${list}" -o Dir::Etc::sourceparts=- -o APT::Get::List-Cleanup=0
-"${here}/install-ubuntu-packages.sh" "$@"
+# Recommends stay on: llvm-N recommends llvm-N-dev, whose headers llvm-sys
+# needs. Ubuntu's own lists come from the image, refreshed once if a
+# dependency's recorded download is gone.
+apt=(sudo apt-get -o Acquire::Retries=1 -o DPkg::Lock::Timeout=30)
+if ! "${apt[@]}" install -y -qq "$@"; then
+    "${apt[@]}" update -qq || echo "::warning::apt-get update failed for some sources"
+    "${apt[@]}" install -y -qq "$@"
+fi
 if [[ -x "/usr/bin/clang-${LLVM_MAJOR}" ]]; then
     sudo update-alternatives --install /usr/bin/clang clang "/usr/bin/clang-${LLVM_MAJOR}" 100
 fi

@@ -18,8 +18,15 @@ fn tracked_router_sources_build_with_their_generated_service_context() {
         wasi_sdk: environment("HEW_WASI_SDK"),
         wasm_lib_dir: environment("HEW_LIVE_WASM_LIB_DIR"),
     };
+    let router = Path::new(env!("CARGO_MANIFEST_DIR")).join("examples/live_router.hew");
+    let first = build(&router, &toolchain).unwrap();
+    let second = build(&router, &toolchain).unwrap();
+    assert!(
+        first == second,
+        "the same router produced different component bytes"
+    );
+
     for relative in [
-        "examples/live_router.hew",
         "tests/fixtures/router.hew",
         "tests/fixtures/preview_router.hew",
     ] {

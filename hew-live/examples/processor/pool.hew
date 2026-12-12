@@ -1,4 +1,6 @@
-import portable.{Transform};
+import portable.{self, Transform};
+import processor;
+import std.string;
 import std.net;
 import std.net.cluster;
 import std.net.service;
@@ -14,6 +16,27 @@ pub type Job {
     target: string @3;
 }
 
+// The operator supplies a portable implementation. HTTP callers can only
+// select an existing name. The queue retains its bytes until dispatch.
+pub type Work {
+    job: Job;
+    module: Option<Transform>;
+}
+
+#[wire]
+pub type JobResult {
+    seq: i64 @1;
+    worker: string @2;
+    outcome: string @3;
+    body: string @4;
+}
+
+pub enum Lookup {
+    Pending;
+    Finished(JobResult);
+    Missing;
+}
+
 #[wire]
 pub type Report {
     queued: i64 @1;
@@ -23,6 +46,7 @@ pub type Report {
     duplicates: i64 @5;
     late: i64 @6;
     cancelled: i64 @7;
+    rejected: i64 @8;
 }
 
 pub enum Admission {
@@ -35,6 +59,8 @@ pub enum Admission {
 
 pub enum Outcome {
     Delivered;
+    Output(string);
+    Rejected;
     Filtered;
     Stale;
     Unknown;
@@ -45,7 +71,8 @@ pub enum Outcome {
 pub actor Queue {
     let workers: Vec<string>;
     let capacity: i64;
-    var waiting: Vec<Job> = [];
+    var waiting: Vec<Work> = [];
+    var results: Vec<JobResult> = [];
     var running: HashMap<string, i64> = HashMap.new();
     var signals: HashMap<string, stream.Sink<()>> = HashMap.new();
     var highest: i64 = 0;
@@ -54,6 +81,7 @@ pub actor Queue {
     var duplicates: i64 = 0;
     var late: i64 = 0;
     var cancelled: i64 = 0;
+    var rejected: i64 = 0;
     var closed: bool = false;
 
     receive fn subscribe(name: string, signal: stream.Sink<()>) {
@@ -61,11 +89,11 @@ pub actor Queue {
         signals.insert(name, signal);
     }
 
-    receive fn submit(job: Job) -> Admission {
+    receive fn submit(job: Job, module: Option<Transform>) -> Admission {
         if closed {
             return .Closed;
         }
-        if job.seq <= 0 || job.label.to_bytes().len() > 1024 || (!job.target.is_empty() && !workers.contains(job.target)) {
+        if job.seq <= 0 || job.label.byte_len() > 1024 || (!job.target.is_empty() && !workers.contains(job.target)) {
             return .Invalid;
         }
         if job.seq <= highest {
@@ -79,7 +107,7 @@ pub actor Queue {
             return .Full;
         }
         highest = job.seq;
-        waiting.push(job);
+        waiting.push(Work { job, module });
         wake();
         .Queued
     }
@@ -92,15 +120,15 @@ pub actor Queue {
         }
     }
 
-    receive fn take(name: string) -> Option<Job> {
+    receive fn take(name: string) -> Option<Work> {
         if closed || !workers.contains(name) || running.contains_key(name) {
             return .None;
         }
         for index in 0..waiting.len() {
-            if waiting[index].target.is_empty() || waiting[index].target == name {
-                let job = waiting.remove(index);
-                running.insert(name, job.seq);
-                return .Some(job);
+            if waiting[index].job.target.is_empty() || waiting[index].job.target == name {
+                let work = waiting.remove(index);
+                running.insert(name, work.job.seq);
+                return .Some(work);
             }
         }
         .None
@@ -113,24 +141,61 @@ pub actor Queue {
             return;
         }
         let _ = running.remove(name);
-        match outcome {
+        let result = match outcome {
             .Unknown => {
                 uncertain += 1;
-                println(f"unknown {seq} {name}");
+                "unknown"
             }
             .Delivered => {
                 completed += 1;
-                println(f"delivered {seq} {name}");
+                "delivered"
             }
             .Filtered => {
                 completed += 1;
-                println(f"filtered {seq} {name}");
+                "filtered"
+            }
+            .Output(_) => {
+                completed += 1;
+                "output"
+            }
+            .Rejected => {
+                rejected += 1;
+                "rejected"
             }
             .Stale => {
                 cancelled += 1;
-                println(f"stale {seq} {name}");
+                "stale"
+            }
+        };
+        let body = match outcome {
+            .Output(text) => text,
+            _ => "",
+        };
+        println(f"{result} {seq} {name}");
+        if results.len() == capacity {
+            let _ = results.remove(0);
+        }
+        results.push(JobResult { seq, worker: name, outcome: result, body });
+    }
+
+    // A lookup never consumes a result. Eviction follows completion order.
+    receive fn lookup(seq: i64) -> Lookup {
+        for result in results {
+            if result.seq == seq {
+                return .Finished(result);
             }
         }
+        for work in waiting {
+            if work.job.seq == seq {
+                return .Pending;
+            }
+        }
+        for n in running.values() {
+            if n == seq {
+                return .Pending;
+            }
+        }
+        .Missing
     }
 
     receive fn closing() -> bool {
@@ -140,7 +205,7 @@ pub actor Queue {
     receive fn close() {
         closed = true;
         while !waiting.is_empty() {
-            let job = waiting.remove(0);
+            let job = waiting.remove(0).job;
             cancelled += 1;
             println(f"cancelled {job.seq}");
         }
@@ -148,7 +213,7 @@ pub actor Queue {
     }
 
     receive fn report() -> Report {
-        Report { queued: waiting.len(), running: running.len(), completed, uncertain, duplicates, late, cancelled }
+        Report { queued: waiting.len(), running: running.len(), completed, uncertain, duplicates, late, cancelled, rejected }
     }
 }
 
@@ -200,7 +265,7 @@ fn activate(worker: Control, module: Transform, name: string) -> Status fails st
     Status { epoch: receipt.epoch, digest: receipt.digest }
 }
 
-fn execute(worker: Control, status: Status, job: Job) -> Outcome {
+fn deliver(worker: Control, status: Status, job: Job) -> Outcome {
     let event = Event { source: f"job-{job.seq}", body: job.label };
     match worker.route_at(status, event) {
         .Ok(.Ok(.Some(true))) => .Delivered,
@@ -219,13 +284,40 @@ fn member_for(peers: cluster.Snapshot, name: string) -> Option<cluster.Member> {
     .None
 }
 
-type Ready {
-    worker: Control;
-    status: Status;
-    session: u32;
+enum Ready {
+    Router(Control, Status);
+    Isolated(processor.Processor);
 }
 
-fn join(member: cluster.Member, module: Transform, name: string) -> Option<Ready> {
+fn execute(ready: Ready, work: Work) -> Outcome {
+    let job = work.job;
+    match ready {
+        .Router(worker, status) => deliver(worker, status, job),
+        .Isolated(worker) => {
+            let event = processor.Event { source: f"job-{job.seq}", body: job.label };
+            let module = work.module.expect("job requires a portable transform");
+            match portable.attempt(worker, module, event) {
+                .Ok(.Ok(.Some(value))) => .Output(value),
+                .Ok(.Ok(.None)) => .Filtered,
+                .Ok(.Err(_)) => .Rejected,
+                .Err(_) => .Unknown,
+            }
+        }
+    }
+}
+
+fn join(member: cluster.Member, router: Option<Transform>, name: string) -> Option<Ready> {
+    let module = match router {
+        .Some(value) => value,
+        .None => {
+            let worker = service.receive_from<processor.Processor>(member.id) handle reason {
+                println(f"grant {name} {reason}");
+                return .None;
+            };
+            println(f"ready {name} {member.session} isolated");
+            return .Some(.Isolated(worker));
+        }
+    };
     let worker = service.receive_from<Control>(member.id) handle reason {
         println(f"grant {name} {reason}");
         return .None;
@@ -234,12 +326,13 @@ fn join(member: cluster.Member, module: Transform, name: string) -> Option<Ready
         println(f"activation {name} {reason}");
         return .None;
     };
-    .Some(Ready { worker, status, session: member.session })
+    println(f"ready {name} {member.session} {status.epoch} {status.digest}");
+    .Some(.Router(worker, status))
 }
 
 // One outstanding call per worker. Loss of an answer leaves an unknown
 // effect. Never turn it into a second delivery on a surviving peer.
-pub fn attend(queue: Queue, name: string, module: Transform) {
+pub fn attend(queue: Queue, name: string, module: Option<Transform>) {
     let peers = cluster.watch().expect("observe membership");
     let (signal, wake): (stream.Sink<()>, stream.Stream<()>) = stream.pipe(1).expect("worker notification");
     queue.subscribe(name, signal).expect("subscribe worker");
@@ -256,18 +349,17 @@ pub fn attend(queue: Queue, name: string, module: Transform) {
                     println(f"join failed {name} {problem}");
                     .None
                 };
-                match current {
-                    .Some(ready) => println(f"ready {name} {ready.session} {ready.status.epoch} {ready.status.digest}"),
-                    .None => println(f"refused {name}"),
+                if current.is_none() {
+                    println(f"refused {name}");
                 }
                 continue;
             }
             if let .Some(ready) = current {
-                if let .Some(job) = queue.take(name).expect("claim work") {
+                if let .Some(work) = queue.take(name).expect("claim work") {
                     let result = scope within 30s {
-                        execute(ready.worker, ready.status, job)
+                        execute(ready, work)
                     } handle _ { .Unknown };
-                    queue.finish(job.seq, name, result).expect("record result");
+                    queue.finish(work.job.seq, name, result).expect("record result");
                     match result {
                         .Stale | .Unknown => {
                             current = .None;

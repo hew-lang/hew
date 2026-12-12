@@ -447,6 +447,33 @@ worker. The test damages the stopped worker's cache and verifies that a
 fresh upload restores the component before the next delivery. A caller
 must reconcile an unknown effect before retrying it.
 
+### Choose a transform for each HTTP request
+
+Run `make live-processor LIVE_PROCESSOR_ARGS=--jobs` and use the port it
+prints. The coordinator starts with an empty queue. Each worker grants
+it permission to run jobs. Only the operator can choose which components
+the coordinator offers.
+
+```sh
+curl -i "http://127.0.0.1:$PORT/jobs/normalize" -H 'Content-Type: application/json' \
+  -d '{"seq":1,"label":"  CAFÉ  ","target":""}'
+curl "http://127.0.0.1:$PORT/results/1"
+```
+
+A submission returns 202. A lookup returns 202 while the job is pending
+and 200 with the sequence, worker, outcome and body when it finishes.
+Here the body is `café`. The queue retains the last four completions.
+An unknown or evicted sequence returns 404. Submit sequence 2 to
+`/jobs/number` for an actor that starts fresh on every job. Both
+endpoints share the same sequence and capacity.
+
+To use your own portable router component, pass
+`LIVE_PROCESSOR_ARGS="--jobs normalize=/absolute/path/labels.wasm"`.
+Supply additional `NAME=FILE` pairs to offer more transforms. The
+caller sends bytes on a cache miss. HTTP paths never name local files.
+A worker rejection and an uncertain reply have separate counts.
+Only a missing component triggers a second request.
+
 ### Run an isolated job
 
 Use `hew-live-node serve --cache ./cache --allow-jobs NODE_ID` on an

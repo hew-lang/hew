@@ -6,22 +6,26 @@ fn test_held_slots_late_results_and_shutdown() {
     let first = Job { seq: 1, label: "north", target: "A" };
     let second = Job { seq: 2, label: "south", target: "" };
     let third = Job { seq: 3, label: "east", target: "B" };
-    assert(queue.submit(second).expect("gap") == .Invalid);
-    assert(queue.submit(Job { seq: 1, label: "x", target: "C" }).expect("peer") == .Invalid);
-    assert(queue.submit(first).expect("targeted") == .Queued);
-    assert(queue.submit(first).expect("duplicate") == .Duplicate);
-    assert(queue.submit(second).expect("movable") == .Queued);
+    assert(queue.submit(second, .None).expect("gap") == .Invalid);
+    assert(queue.submit(Job { seq: 1, label: "x", target: "C" }, .None).expect("peer") == .Invalid);
+    assert(queue.submit(first, .None).expect("targeted") == .Queued);
+    assert(queue.submit(first, .None).expect("duplicate") == .Duplicate);
+    assert(queue.submit(second, .None).expect("movable") == .Queued);
     assert(queue.take("C").expect("unknown worker").is_none());
-    assert(queue.take("B").expect("claim").expect("free job").seq == 2);
-    assert(queue.take("A").expect("claim").expect("pinned job").seq == 1);
+    assert(queue.take("B").expect("claim").expect("free job").job.seq == 2);
+    assert(queue.take("A").expect("claim").expect("pinned job").job.seq == 1);
     queue.finish(1, "B", .Delivered).expect("wrong worker");
-    assert(queue.submit(third).expect("still full") == .Full);
+    assert(queue.submit(third, .None).expect("still full") == .Full);
     queue.finish(2, "B", .Unknown).expect("lost reply");
-    assert(queue.submit(third).expect("recovered capacity") == .Queued);
+    assert(queue.submit(third, .None).expect("recovered capacity") == .Queued);
     queue.finish(2, "B", .Delivered).expect("late reply");
+    match queue.lookup(2).expect("original outcome") {
+        .Finished(old) => assert(old.outcome == "unknown"),
+        _ => panic("lost uncertain outcome"),
+    }
     queue.close().expect("cancel waiting jobs");
     queue.finish(1, "A", .Delivered).expect("drain");
-    assert(queue.submit(third).expect("no further admission") == .Closed);
+    assert(queue.submit(third, .None).expect("no further admission") == .Closed);
     let report = queue.report().expect("report");
     assert(report.queued == 0 && report.running == 0);
     assert(report.completed == 1 && report.cancelled == 1 && report.uncertain == 1);

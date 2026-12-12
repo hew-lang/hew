@@ -196,6 +196,8 @@
 
 ### Fixed
 
+- A callback that wakes an actor while its task waits on a remote peer
+  can no longer suppress both nodes' checks for the same wait cycle.
 - A work hub waits for a helper to acknowledge the end of the queue before
   withdrawing its grant. The last reply could be lost during shutdown.
 - Actor construction keeps explicit arguments alive while initializing

@@ -16,8 +16,8 @@
 //! wait, and faults that wait, as a local cycle faults its closing wait.
 //!
 //! A set that waits on two remote actors is never probed: either could reply.
-//! A probe whose next actor is not stuck is dropped; the last turn of a cycle
-//! to become stuck starts a probe of its own, so dropping loses nothing. When
+//! A probe whose next actor is not stuck ends there. Invalidate that turn's
+//! old probe so it can probe again when it parks on the same request. When
 //! several turns of one cycle start probes, a turn that meets a probe smaller
 //! than its own sends its own round again instead, so the largest closes the
 //! cycle and one wait faults.
@@ -148,6 +148,21 @@ pub(super) fn start(actor: ActorIncarnation) {
 /// holds it queued. Either way the request waits on `target`'s turn.
 pub(crate) fn on_probe(target: ActorIncarnation, probe: WaitProbe) {
     let Some((set, escape)) = ClosedSet::with_escape(target, &LiveTurns, is_remote) else {
+        // A callback can wake a handler while its task still waits on the
+        // same remote request. Its earlier probe may have reached the peer
+        // before the callback. If we drop this probe too, neither end will
+        // revisit the cycle. Let the target probe again on its next park.
+        let retry = {
+            let mut started = STARTED.lock_or_recover();
+            let previous = started.len();
+            started.retain(|known| known.set.first() != target);
+            started.len() != previous
+        };
+        if retry {
+            // The target may already have parked between the walk and the
+            // invalidation. Recheck outside the lock that start acquires.
+            start(target);
+        }
         return;
     };
     if close(probe, &set) {

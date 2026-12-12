@@ -45,10 +45,11 @@ impl host::Services for Local {
 }
 
 async fn share(client: &network::Client, batch: &Batch, local: &host::Deployment) -> Result<()> {
-    let digest = local.status().await.digest;
+    let local_status = local.status().await;
+    let digest = local_status.digest;
     let remote = client.status().await?;
     let uploaded = remote.epoch == 0;
-    if uploaded {
+    let remote_status = if uploaded {
         // Preparation alone cannot change the active deployment. Compare
         // what the peer received with the local guest before committing it.
         let received = client.prepare(batch.component.clone()).await?;
@@ -59,9 +60,12 @@ async fn share(client: &network::Client, batch: &Batch, local: &host::Deployment
         if receipt.status.digest != digest {
             return Err("peer activated a different component".into());
         }
+        receipt.status
     } else if remote.digest != digest {
         return Err("peer already runs a different transform".into());
-    }
+    } else {
+        remote
+    };
     println!(
         "{}",
         json!({"digest": network::format_digest(digest), "uploaded": uploaded})
@@ -79,10 +83,19 @@ async fn share(client: &network::Client, batch: &Batch, local: &host::Deployment
         });
     while let Some(first) = jobs.next() {
         if let Some(second) = jobs.next() {
-            let (a, b) = tokio::join!(client.route(first), local.route(second));
-            println!("{}", json!({"remote_accepted": a?, "local_accepted": b?}));
+            let (a, b) = tokio::join!(
+                client.route_at(remote_status, first),
+                local.route_at(local_status, second)
+            );
+            println!(
+                "{}",
+                json!({"remote_accepted": a?.ok_or("peer activation changed")?, "local_accepted": b?})
+            );
         } else {
-            println!("{}", json!({"remote_accepted": client.route(first).await?}));
+            println!(
+                "{}",
+                json!({"remote_accepted": client.route_at(remote_status, first).await?.ok_or("peer activation changed")?})
+            );
         }
     }
     Ok(())

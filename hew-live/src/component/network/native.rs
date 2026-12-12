@@ -409,6 +409,48 @@ impl Driver {
         Ok(value != 0)
     }
 
+    pub fn route_at(
+        &mut self,
+        expected: super::super::host::Status,
+        source: &str,
+        body: &str,
+    ) -> Result<Option<bool>> {
+        type RouteAt = unsafe extern "C" fn(
+            *const c_void,
+            u64,
+            *const c_void,
+            *const c_void,
+            *const c_void,
+            *mut u64,
+            *mut Pointer,
+        ) -> i32;
+        let digest = self.api.text(&super::format_digest(expected.digest))?;
+        let source = self.api.text(source)?;
+        let body = self.api.text(body)?;
+        let mut value = 0;
+        let mut error = ptr::null_mut();
+        // SAFETY: Client, scalar epoch, text borrows and result/error
+        // storage follow the generated network_client_route_at header.
+        let status = unsafe {
+            self.symbol::<RouteAt>(b"network_client_route_at")?(
+                self.client,
+                expected.epoch,
+                digest.pointer,
+                source.pointer,
+                body.pointer,
+                &raw mut value,
+                &raw mut error,
+            )
+        };
+        self.api.check(status, error)?;
+        match value {
+            0 => Ok(Some(false)),
+            1 => Ok(Some(true)),
+            2 => Ok(None),
+            _ => Err("invalid route disposition".into()),
+        }
+    }
+
     pub fn preview(
         &mut self,
         digest: &str,

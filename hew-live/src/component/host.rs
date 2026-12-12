@@ -388,7 +388,21 @@ impl Deployment {
     /// # Errors
     /// Returns guest faults, service refusals or a closed host.
     pub async fn route(&self, event: Event) -> Result<bool, Error> {
-        match self.invoke(Invocation::Route(event)).await? {
+        self.route_checked(None, event).await
+    }
+
+    /// Route only if the code and epoch observed on this deployment still match.
+    /// A stale job never reaches the guest, even after reloading the same bytes.
+    ///
+    /// # Errors
+    /// Returns [`Error::PredecessorChanged`] on a stale observation, or the same
+    /// guest, service and host failures as [`Self::route`].
+    pub async fn route_at(&self, expected: Status, event: Event) -> Result<bool, Error> {
+        self.route_checked(Some(expected), event).await
+    }
+
+    async fn route_checked(&self, expected: Option<Status>, event: Event) -> Result<bool, Error> {
+        match self.invoke(Invocation::Route(event), expected).await? {
             Reply::Routed(accepted) => Ok(accepted),
             Reply::Observed(_) => Err(Error::Engine(wasmtime::Error::msg(
                 "unexpected telemetry result",
@@ -396,7 +410,11 @@ impl Deployment {
         }
     }
 
-    pub(super) async fn invoke(&self, input: Invocation) -> Result<Reply, Error> {
+    pub(super) async fn invoke(
+        &self,
+        input: Invocation,
+        expected: Option<Status>,
+    ) -> Result<Reply, Error> {
         let lengths = match &input {
             Invocation::Route(event) => [event.source.len(), event.body.len()],
             Invocation::Observe(_) => [size_of::<u64>(), size_of::<u32>()],
@@ -404,6 +422,12 @@ impl Deployment {
         self.host.policy.payload(&lengths)?;
         let admission = policy::reserve(&self.host.budgets.routes, PolicyLimit::Routes)?;
         let lease = Arc::clone(&self.active).read_owned().await;
+        // The same lease moves into the invocation. Replacement cannot
+        // slip between this comparison and the guest's final cleanup.
+        let status = lease.status();
+        if expected.is_some_and(|expected| expected != status) {
+            return Err(Error::PredecessorChanged);
+        }
         let instance = Arc::clone(&lease.instance);
         let (reply, result) = oneshot::channel();
         // Reserve command capacity before assigning the immutable admission.
@@ -412,14 +436,7 @@ impl Deployment {
             return Err(instance.closed_error().await);
         };
         let invocation = next_identity()?;
-        let identity = self.identity(
-            Status {
-                epoch: lease.epoch,
-                digest: instance.digest,
-            },
-            Some(invocation),
-            "admitted",
-        );
+        let identity = self.identity(status, Some(invocation), "admitted");
         let observation =
             inspection::InvocationObservation::new(self.host.observer.clone(), identity);
         permit.send(Command::Invoke {
@@ -439,11 +456,7 @@ impl Deployment {
 
     /// Observe the active epoch and component identity under one admission read.
     pub async fn status(&self) -> Status {
-        let active = self.active.read().await;
-        Status {
-            epoch: active.epoch,
-            digest: active.instance.digest,
-        }
+        self.active.read().await.status()
     }
 
     /// Replace the expected activation within one fenced interval. Candidate
@@ -593,6 +606,15 @@ pub(super) struct Replacement {
 struct Activation {
     epoch: u64,
     instance: Arc<Instance>,
+}
+
+impl Activation {
+    fn status(&self) -> Status {
+        Status {
+            epoch: self.epoch,
+            digest: self.instance.digest,
+        }
+    }
 }
 
 #[derive(Debug)]

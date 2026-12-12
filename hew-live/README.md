@@ -349,6 +349,11 @@ Standard output contains only protocol replies. The operations are:
   A successful reply includes the new `epoch`, `digest` and retained `accepted`
   count. A stale predecessor leaves the active instance unchanged.
 - `route`: supplies an event's `source` and `body` and returns `accepted`.
+- `route_at` supplies the same event plus the `epoch` and `digest` returned
+  by `status` or `replace` on this deployment. A stale job returns
+  `{"accepted":null}` before the guest runs. A guest can return `false`
+  after running. If the connection drops, the effect may already have
+  happened. Reconcile it before retrying and read the new peer's status.
 - `preview`: supplies a prepared `digest`, `within_ms`, and a `preview` object
   containing independent `state`, `input` and ordered service `fixtures`.
   The result reports `accepted`, `needs_input`, fixture consumption and whether
@@ -420,7 +425,10 @@ goes to the receiver. Both nodes reject blank labels and deliver accepted
 labels to their own services. The test checks both deliveries, attempts to
 substitute a different component and rejoins with the original one.
 A different active transform stays untouched. Rejoining with the same
-digest skips upload.
+digest skips upload. Each job names the chosen processor's own activation
+epoch and the shared digest. A replacement, even with identical bytes,
+closes admission to jobs from that batch. Jobs already running finish
+under their original activation.
 
 | Transform | Receiver on first batch | Receiver after rejoin | Joining process each time |
 | --------- | ----------------------- | --------------------- | ------------------------- |

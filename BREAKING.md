@@ -30,6 +30,16 @@ The [2026 specification](docs/specs/HEW-SPEC-2026.md) and the
 [language guide](docs/hew-language-guide.md) describe the current language.
 Old spellings and layouts quoted below are history, not current guidance.
 
+## Unreleased
+
+### Native, ABI and wire changes
+
+- **Rebuild both ends of the experimental live transport.** The control
+  actor gains generation-checked routing and the native callback now
+  carries its activation. Run `hew-live-node prepare-transport` with the
+  matching SDK on both peers. Existing `route` requests still use the
+  current activation.
+
 ## Hew 0.13.0
 
 ### Source changes

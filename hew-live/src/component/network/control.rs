@@ -120,13 +120,17 @@ impl Control {
         }
     }
 
-    async fn route(&self, event: Event) -> Result<bool> {
+    async fn route(&self, expected: Option<Status>, event: Event) -> Result<Option<bool>> {
         let active = self.deployment.read().await;
-        Ok(active
-            .as_ref()
-            .ok_or("no active deployment")?
-            .route(event)
-            .await?)
+        let deployment = active.as_ref().ok_or("no active deployment")?;
+        let Some(expected) = expected else {
+            return Ok(Some(deployment.route(event).await?));
+        };
+        match deployment.route_at(expected, event).await {
+            Ok(accepted) => Ok(Some(accepted)),
+            Err(super::super::host::Error::PredecessorChanged) => Ok(None),
+            Err(error) => Err(error.into()),
+        }
     }
 
     async fn preview(
@@ -259,7 +263,6 @@ struct Replies {
 
 enum Value {
     Number(u64),
-    Boolean(bool),
     Text(String),
 }
 
@@ -283,13 +286,6 @@ impl Replies {
                         match value {
                             Value::Number(value) => {
                                 (api.sink_write)(sink, (&raw const value).cast(), size_of::<u64>());
-                            }
-                            Value::Boolean(value) => {
-                                (api.sink_write)(
-                                    sink,
-                                    (&raw const value).cast(),
-                                    size_of::<bool>(),
-                                );
                             }
                             Value::Text(value) => {
                                 (api.sink_write)(sink, value.as_ptr().cast(), value.len());
@@ -368,6 +364,9 @@ struct Callbacks {
     status: unsafe extern "C" fn(*const Control, Pointer, Pointer, Pointer, Pointer),
     route: unsafe extern "C" fn(
         *const Control,
+        bool,
+        u64,
+        *const c_void,
         *const c_void,
         *const c_void,
         Pointer,
@@ -492,6 +491,9 @@ unsafe extern "C" fn status(
 
 unsafe extern "C" fn route(
     pointer: *const Control,
+    guarded: bool,
+    epoch: u64,
+    digest: *const c_void,
     source: *const c_void,
     body: *const c_void,
     status: Pointer,
@@ -500,21 +502,30 @@ unsafe extern "C" fn route(
 ) {
     // SAFETY: Driver retains context; bridge borrows immutable input text.
     let control = unsafe { context(pointer) };
-    // SAFETY: bridge retains both immutable strings during the callback.
-    let event = unsafe {
-        (|| -> Result<Event> {
-            Ok(Event {
-                source: read_text(source, control.host.policy().max_payload_bytes)?,
-                body: read_text(body, control.host.policy().max_payload_bytes)?,
-            })
+    // SAFETY: bridge retains the immutable texts until this callback returns.
+    let inputs = unsafe {
+        (|| -> Result<(Option<Status>, Event)> {
+            let expected = if guarded {
+                Some(Status {
+                    epoch,
+                    digest: parse_digest(&read_text(digest, 64)?)?,
+                })
+            } else {
+                None
+            };
+            let limit = control.host.policy().max_payload_bytes;
+            let event = Event {
+                source: read_text(source, limit)?,
+                body: read_text(body, limit)?,
+            };
+            Ok((expected, event))
         })()
     };
     let replies = Replies::new(&control, &[status, accepted, error]);
     control.dispatch(replies, move |control| async move {
-        control
-            .route(event?)
-            .await
-            .map(|accepted| vec![Value::Boolean(accepted)])
+        let (expected, event) = inputs?;
+        let result = control.route(expected, event).await?;
+        Ok(vec![Value::Number(result.map_or(2, u64::from))])
     });
 }
 
@@ -558,7 +569,7 @@ pub(super) fn install(driver: &mut Driver, control: Arc<Control>) -> Result<()> 
     };
     // SAFETY: same-build SDK bridge copies this complete callback table.
     unsafe {
-        driver.symbol::<Install>(b"live_control_install")?(&raw const callbacks);
+        driver.symbol::<Install>(b"live_control_install_v2")?(&raw const callbacks);
     }
     driver.context = Some(control);
     driver.start()

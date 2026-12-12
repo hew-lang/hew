@@ -2,19 +2,20 @@
 #include "hew.h"
 #include "hew_host.h"
 #include <assert.h>
+#include <stdbool.h>
 
 typedef struct LiveControlCallbacks {
     void *context;
     void (*prepare)(void *, const HewBytes *, void *, void *, void *);
     void (*replace)(void *, const HewText *, uint64_t, uint64_t, void *, void *, void *, void *, void *);
     void (*status)(void *, void *, void *, void *, void *);
-    void (*route)(void *, const HewText *, const HewText *, void *, void *, void *);
+    void (*route)(void *, bool, uint64_t, const HewText *, const HewText *, const HewText *, void *, void *, void *);
     void (*preview)(void *, const HewText *, const HewText *, uint64_t, void *, void *, void *);
 } LiveControlCallbacks;
 
 static LiveControlCallbacks callbacks;
 
-void live_control_install(const LiveControlCallbacks *value) {
+void live_control_install_v2(const LiveControlCallbacks *value) {
     assert(value != NULL && callbacks.context == NULL);
     callbacks = *value;
 }
@@ -36,8 +37,9 @@ void live_control_status(void *status, void *epoch, void *digest, void *error) {
     callbacks.status(callbacks.context, status, epoch, digest, error);
 }
 
-void live_control_route(const HewText *source, const HewText *body, void *status, void *accepted, void *error) {
-    callbacks.route(callbacks.context, source, body, status, accepted, error);
+void live_control_route(bool guarded, uint64_t epoch, const HewText *digest,
+                        const HewText *source, const HewText *body, void *status, void *accepted, void *error) {
+    callbacks.route(callbacks.context, guarded, epoch, digest, source, body, status, accepted, error);
 }
 
 void live_control_preview(const HewText *digest, const HewText *input, uint64_t within_ms,

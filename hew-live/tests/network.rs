@@ -331,6 +331,24 @@ fn verify_preview(client: &mut Editor, active_digest: &Value, observe: &str) {
     );
 }
 
+fn verify_stale_jobs(client: &mut Editor, digest: &Value) {
+    // Replacing the same bytes changes the epoch. Neither a stale observation
+    // nor a different component at the current epoch may enter the guest.
+    for (epoch, identity) in [(1, (*digest).clone()), (2, json!("00".repeat(32)))] {
+        assert_eq!(
+            client.request(
+                json!({"op":"route_at", "epoch":epoch, "digest":identity, "source":"inbox", "body":"stale"}),
+                true
+            ),
+            json!({"accepted":null})
+        );
+    }
+    client.request(
+        json!({"op":"route_at", "epoch":2, "digest":"", "source":"inbox", "body":"malformed"}),
+        false,
+    );
+}
+
 #[test]
 fn authenticated_source_replacement_retains_state_and_recovers_connection() {
     let directory = tempfile::tempdir().unwrap();
@@ -402,17 +420,23 @@ fn authenticated_source_replacement_retains_state_and_recovers_connection() {
     );
     assert_eq!(replacement["epoch"], 2);
     assert_eq!(replacement["accepted"], 1);
+    verify_stale_jobs(&mut client, &digest);
     verify_preview(&mut client, &digest, &observe);
     client.process.finish();
     let mut client = editor(root, &module, &server_id, &address);
     assert_eq!(client.request(json!({"op":"status"}), true)["epoch"], 2);
     assert_eq!(
         client.request(
-            json!({"op":"route", "source":"inbox", "body":"after reconnect"}),
+            json!({"op":"route_at", "epoch":2, "digest":digest, "source":"inbox", "body":"after reconnect"}),
             true
         )["accepted"],
         true
     );
+    let next = client.request(
+        json!({"op":"replace", "digest":digest, "predecessor":2, "within_ms":10000}),
+        true,
+    );
+    assert_eq!(next["accepted"], 2, "only the two admitted calls ran");
     client.process.finish();
     service.finish();
     // The same immutable bytes remain usable after the host process restarts.

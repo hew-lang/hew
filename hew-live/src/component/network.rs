@@ -19,7 +19,11 @@ pub struct Receipt {
 
 pub use super::cache::format_digest;
 
-fn parse_digest(value: &str) -> Result<[u8; 32]> {
+/// Read a component identity as exactly 32 hexadecimal bytes.
+///
+/// # Errors
+/// Returns an error for any other spelling or length.
+pub fn parse_digest(value: &str) -> Result<[u8; 32]> {
     // `from_str_radix` alone accepts a leading `+`, so check every digit.
     if value.len() != 64 || !value.bytes().all(|byte| byte.is_ascii_hexdigit()) {
         return Err("component identity must contain 64 hexadecimal digits".into());
@@ -207,6 +211,22 @@ impl Client {
             .await
     }
 
+    /// Route only at the observed active epoch and digest. `None` means the
+    /// peer refused a stale job before calling the guest. `Some(false)` is
+    /// the guest's own decision. A transport failure has no such guarantee.
+    ///
+    /// # Errors
+    /// Returns transport or guest failures.
+    pub async fn route_at(
+        &self,
+        expected: super::host::Status,
+        event: super::host::Event,
+    ) -> Result<Option<bool>> {
+        self.worker
+            .execute(move |driver| driver.route_at(expected, &event.source, &event.body))
+            .await
+    }
+
     /// Execute an isolated candidate using explicit simulated service results.
     /// The active deployment and production services are not used.
     /// # Errors
@@ -310,6 +330,7 @@ pub fn prepare(
         "client_replace",
         "client_status",
         "client_route",
+        "client_route_at",
         "client_preview",
     ] {
         compile.args(["--export-c", &format!("{name}=network_{name}")]);

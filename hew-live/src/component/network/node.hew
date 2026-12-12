@@ -52,7 +52,7 @@ extern "C" {
     fn live_control_prepare(artifact: bytes, consume status: Sink<i64>, consume digest: Sink<string>, consume error: Sink<string>);
     fn live_control_replace(digest: string, predecessor: u64, within_ms: u64, consume status: Sink<i64>, consume epoch: Sink<u64>, consume identity: Sink<string>, consume accepted: Sink<u64>, consume error: Sink<string>);
     fn live_control_status(consume status: Sink<i64>, consume epoch: Sink<u64>, consume digest: Sink<string>, consume error: Sink<string>);
-    fn live_control_route(source: string, body: string, consume status: Sink<i64>, consume accepted: Sink<bool>, consume error: Sink<string>);
+    fn live_control_route(guarded: bool, epoch: u64, digest: string, source: string, body: string, consume status: Sink<i64>, consume accepted: Sink<u64>, consume error: Sink<string>);
     fn live_control_preview(digest: string, input: string, within_ms: u64, consume status: Sink<i64>, consume outcome: Sink<string>, consume error: Sink<string>);
 }
 
@@ -115,15 +115,36 @@ pub actor Control {
 
     #[wire]
     receive fn route(event: network_records.Event) -> Result<bool, string> {
-        let (status, statuses): (Sink<i64>, Stream<i64>) = stream.pipe(1).expect("route status");
-        let (accepted, results): (Sink<bool>, Stream<bool>) = stream.pipe(1).expect("route result");
-        let (error, errors): (Sink<string>, Stream<string>) = stream.pipe(1).expect("route error");
-        unsafe { live_control_route(event.source, event.body, status, accepted, error); };
-        if statuses.recv().expect("route completion") == 0 {
-            .Ok(results.recv().expect("route result"))
-        } else {
-            .Err(errors.recv().expect("route refusal"))
+        match dispatch_route(.None, event) {
+            .Ok(result) => .Ok(result.expect("unconditional route")),
+            .Err(reason) => .Err(reason)
         }
+    }
+
+    #[wire]
+    receive fn route_at(expected: Status, event: network_records.Event) -> Result<Option<bool>, string> {
+        dispatch_route(.Some(expected), event)
+    }
+}
+
+// Only the local SDK boundary uses scalar dispositions. The peer sees a
+// typed absent result for a stale observation and the guest's boolean otherwise.
+fn dispatch_route(expected: Option<Status>, event: network_records.Event) -> Result<Option<bool>, string> {
+    let (status, statuses): (Sink<i64>, Stream<i64>) = stream.pipe(1).expect("route status");
+    let (accepted, results): (Sink<u64>, Stream<u64>) = stream.pipe(1).expect("route result");
+    let (error, errors): (Sink<string>, Stream<string>) = stream.pipe(1).expect("route error");
+    match expected {
+        .Some(active) => unsafe { live_control_route(true, active.epoch, active.digest, event.source, event.body, status, accepted, error); },
+        .None => unsafe { live_control_route(false, 0, "", event.source, event.body, status, accepted, error); }
+    }
+    if statuses.recv().expect("route completion") != 0 {
+        return .Err(errors.recv().expect("route refusal"));
+    }
+    match results.recv().expect("route result") {
+        0 => .Ok(.Some(false)),
+        1 => .Ok(.Some(true)),
+        2 => .Ok(.None),
+        _ => .Err("invalid route disposition")
     }
 }
 
@@ -271,6 +292,15 @@ pub fn client_status(client: Client) -> Status {
 
 pub fn client_route(client: Client, source: string, body: string) -> bool {
     client.control.route(network_records.Event { source: source, body: body }).expect("route call").expect("route event")
+}
+
+pub fn client_route_at(client: Client, epoch: u64, digest: string, source: string, body: string) -> u64 {
+    let expected = Status { epoch: epoch, digest: digest };
+    let event = network_records.Event { source: source, body: body };
+    match client.control.route_at(expected, event).expect("route call").expect("route event") {
+        .Some(accepted) => if accepted { 1 } else { 0 },
+        .None => 2
+    }
 }
 
 pub fn client_preview(client: Client, digest: string, input: string, within_ms: u64) -> string {

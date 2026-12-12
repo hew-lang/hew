@@ -2,6 +2,11 @@
 
 ## [Unreleased]
 
+### Changed (breaking)
+
+- Regenerate the experimental live node transport on both peers for the
+  new generation-checked `route_at` operation.
+
 ## [0.13.0] - 2026-12-11
 
 ### Changed (breaking)

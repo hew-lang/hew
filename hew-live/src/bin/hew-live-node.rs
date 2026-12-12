@@ -196,6 +196,12 @@ enum RequestOperation {
         preview: host::Preview,
         within_ms: u64,
     },
+    RouteAt {
+        epoch: u64,
+        digest: String,
+        source: String,
+        body: String,
+    },
     Route {
         source: String,
         body: String,
@@ -269,6 +275,21 @@ async fn request(
             client.preview(digest, preview, within_ms).await?,
         )?),
         RequestOperation::Status => Ok(status(client.status().await?)),
+        RequestOperation::RouteAt {
+            epoch,
+            digest,
+            source,
+            body,
+        } => {
+            let expected = host::Status {
+                epoch,
+                digest: network::parse_digest(&digest)?,
+            };
+            let accepted = client
+                .route_at(expected, host::Event { source, body })
+                .await?;
+            Ok(json!({"accepted": accepted}))
+        }
         RequestOperation::Route { source, body } => {
             Ok(json!({"accepted":client.route(host::Event { source, body }).await?}))
         }

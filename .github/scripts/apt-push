@@ -78,7 +78,9 @@ credential_header() {
         token_cmd=(cloudflared access token -app="$app"); login_cmd=(cloudflared access login "$app")
       else die "install cf or cloudflared for Cloudflare Access logins" 3; fi
       t=$("${token_cmd[@]}" 2>/dev/null) || {
-        "${login_cmd[@]}" >&2 || die "Cloudflare Access login failed" 1
+        # Show the login prompt and URL, but not the token the login prints when it finishes.
+        "${login_cmd[@]}" > >(grep -vE '^[[:space:]]*eyJ|fetched your token' >&2 || true) 2>&1 ||
+          die "Cloudflare Access login failed" 1
         t=$("${token_cmd[@]}") || die "could not get an Access token" 1
       }
       echo "Cf-Access-Jwt-Assertion: $t" ;;

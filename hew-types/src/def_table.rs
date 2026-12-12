@@ -712,6 +712,7 @@ type DefaultBodyKey = (DefId, DefId);
 #[derive(Clone, PartialEq, Eq)]
 pub struct DefTable {
     modules: Vec<ModuleEntry>,
+    pub(crate) source_namespace: crate::module_registry::SourceNamespace,
     module_by_source: HashMap<PathBuf, ModuleId>,
     module_by_path: HashMap<String, ModuleId>,
     root: Option<ModuleId>,
@@ -783,6 +784,7 @@ impl DefTable {
     pub fn new() -> Self {
         let mut table = Self {
             modules: Vec::new(),
+            source_namespace: crate::module_registry::SourceNamespace::Filesystem,
             module_by_source: HashMap::new(),
             module_by_path: HashMap::new(),
             root: None,
@@ -1221,23 +1223,6 @@ impl DefTable {
             .map(|index| DefId(u32::try_from(index).expect("row count fits the minted id range")))
     }
 
-    /// Canonicalize a source path for interning. Falls back to the path as
-    /// given when the file is not resolvable on this filesystem (synthetic
-    /// test paths, embedded sources): identity must be deterministic, never
-    /// dependent on `canonicalize` succeeding.
-    fn intern_source_key(source: &Path) -> PathBuf {
-        std::fs::canonicalize(source).unwrap_or_else(|_| {
-            // Embedded documents can reach one source both as `std/file.hew`
-            // and `./std/file.hew`. A host without a filesystem cannot
-            // canonicalize either spelling, but `.` never changes identity.
-            // Preserve `..` because resolving it could cross a symlink.
-            source
-                .components()
-                .filter(|part| !matches!(part, std::path::Component::CurDir))
-                .collect()
-        })
-    }
-
     /// Mint (or resolve) the identity of a graph module with canonical dotted
     /// path `canonical_path`. Dedupe axis is the canonical source: a second
     /// spelling reaching the same source resolves to the existing identity.
@@ -1250,7 +1235,7 @@ impl DefTable {
     /// mints (compiler-owned surfaces such as `std.builtins`) keep the path as
     /// their only dedupe axis.
     pub(crate) fn mint_module(&mut self, canonical_path: &str, sources: &[PathBuf]) -> ModuleId {
-        let source_key = sources.first().map(|s| Self::intern_source_key(s));
+        let source_key = sources.first().map(|s| self.source_namespace.key(s));
         let Some(key) = source_key else {
             if let Some(existing) = self.module_by_path.get(canonical_path) {
                 return *existing;
@@ -1298,7 +1283,7 @@ impl DefTable {
     /// synthetic-root occurrence authority instead.
     pub(crate) fn mint_root_module(&mut self, sources: &[PathBuf]) -> Option<ModuleId> {
         let source = sources.first()?;
-        let source_key = Self::intern_source_key(source);
+        let source_key = self.source_namespace.key(source);
         if let Some(existing) = self.module_by_source.get(&source_key) {
             self.root = Some(*existing);
             return self.root;
@@ -1375,7 +1360,7 @@ impl DefTable {
     /// a false split diagnoses loudly, a false merge would equate two
     /// declarations.
     pub(crate) fn mint_source_file_module(&mut self, assembler: &str, source: &Path) -> ModuleId {
-        let source_key = Self::intern_source_key(source);
+        let source_key = self.source_namespace.key(source);
         if let Some(existing) = self.module_by_source.get(&source_key) {
             return *existing;
         }
@@ -1399,6 +1384,13 @@ impl DefTable {
         self.insert_module(render, Some(source_key), true)
     }
 
+    /// Whether the paths in the file table identify files on the host.
+    /// An embedded program can share a name with an unrelated local file.
+    #[must_use]
+    pub fn uses_filesystem_sources(&self) -> bool {
+        self.source_namespace == crate::module_registry::SourceNamespace::Filesystem
+    }
+
     /// The minted module identity of a canonical source file, when any mint
     /// recorded that source.
     #[must_use]
@@ -1408,7 +1400,10 @@ impl DefTable {
             // that interned key; only an unfamiliar spelling needs another
             // filesystem canonicalization to find its established identity.
             .get(source)
-            .or_else(|| self.module_by_source.get(&Self::intern_source_key(source)))
+            .or_else(|| {
+                self.module_by_source
+                    .get(&self.source_namespace.key(source))
+            })
             .copied()
     }
 

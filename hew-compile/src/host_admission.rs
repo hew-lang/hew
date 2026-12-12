@@ -17,8 +17,8 @@ use hew_types::{
 };
 
 use crate::{
-    configured_stdlib_roots, path_is_below, read_source, FrontendDiagnostic, FrontendOptions,
-    HostAdmission, SourceSet,
+    diagnostics::StdlibSources, read_source, FrontendDiagnostic, FrontendOptions, HostAdmission,
+    SourceSet,
 };
 
 type Operation = hew_types::HostOperation;
@@ -1010,7 +1010,7 @@ fn call_graph(
     output: &TypeCheckOutput,
     generating: bool,
     confined: bool,
-    stdlib_roots: &[PathBuf],
+    stdlib: &StdlibSources<'_>,
 ) -> HashMap<CallableNode, Vec<CallEdge>> {
     let owner_for = |span: &SpanKey| output.suspension_effects.call_owners.get(span).cloned();
     let mut edges: HashMap<CallableNode, Vec<CallEdge>> = HashMap::new();
@@ -1242,9 +1242,7 @@ fn call_graph(
                     .defs
                     .module(id)
                     .and_then(|module| output.defs.module_source(module))
-                    .is_some_and(|source| {
-                        stdlib_roots.iter().any(|root| path_is_below(source, root))
-                    });
+                    .is_some_and(|source| stdlib.contains(source));
             edges
                 .entry(CallableNode::Declaration(id))
                 .or_default()
@@ -1365,7 +1363,7 @@ fn target_declaration(target: &CallTarget) -> Option<DefId> {
 fn target_operation(
     output: &TypeCheckOutput,
     target: &CallTarget,
-    stdlib_roots: &[PathBuf],
+    stdlib: &StdlibSources<'_>,
     admission: &HostAdmission,
 ) -> Option<&'static Operation> {
     if let Some(declaration) = target_declaration(target) {
@@ -1373,7 +1371,7 @@ fn target_operation(
             .defs
             .module(declaration)
             .and_then(|module| output.defs.module_source(module))
-            .is_some_and(|source| stdlib_roots.iter().any(|root| path_is_below(source, root)))
+            .is_some_and(|source| stdlib.contains(source))
         {
             if let Some(operation) = refused_function(output.defs.path(declaration), admission) {
                 return Some(operation);
@@ -1487,7 +1485,7 @@ pub(super) fn check(
 fn confined_roots(
     output: &TypeCheckOutput,
     graph: &HashMap<CallableNode, Vec<CallEdge>>,
-    stdlib_roots: &[PathBuf],
+    stdlib: &StdlibSources<'_>,
 ) -> Vec<DefId> {
     let incoming: HashSet<_> = graph
         .values()
@@ -1512,9 +1510,7 @@ fn confined_roots(
                     .defs
                     .module(*id)
                     .and_then(|module| output.defs.module_source(module))
-                    .is_some_and(|source| {
-                        stdlib_roots.iter().any(|root| path_is_below(source, root))
-                    })
+                    .is_some_and(|source| stdlib.contains(source))
             {
                 return None;
             }
@@ -1647,10 +1643,10 @@ fn check_profile(
         return Vec::new();
     }
     let generating = !confined && matches!(options.host_admission, HostAdmission::Generate);
-    let stdlib_roots = configured_stdlib_roots(options);
-    let graph = call_graph(output, generating, confined, &stdlib_roots);
+    let stdlib = StdlibSources::new(options);
+    let graph = call_graph(output, generating, confined, &stdlib);
     let roots = if confined {
-        confined_roots(output, &graph, &stdlib_roots)
+        confined_roots(output, &graph, &stdlib)
     } else {
         selected_entries(output, options)
     };
@@ -1682,9 +1678,7 @@ fn check_profile(
                 .defs
                 .module(id)
                 .and_then(|module| output.defs.module_source(module));
-            if source_path
-                .is_some_and(|path| stdlib_roots.iter().any(|root| path_is_below(path, root)))
-            {
+            if source_path.is_some_and(|path| stdlib.contains(path)) {
                 continue;
             }
             let source = source_path
@@ -1851,7 +1845,7 @@ fn check_profile(
             };
             let caller_is_std = caller_source
                 .as_deref()
-                .is_some_and(|path| stdlib_roots.iter().any(|root| path_is_below(path, root)));
+                .is_some_and(|path| stdlib.contains(path));
             if let CallableNode::Declaration(id) = &caller {
                 let deferred = CallableNode::Generator(*id);
                 if output.suspension_effects.bodies.contains_key(&deferred) {
@@ -2377,12 +2371,7 @@ fn check_profile(
                     }
                 } else if let Some(operation) = (!confined)
                     .then(|| {
-                        target_operation(
-                            output,
-                            &call.target,
-                            &stdlib_roots,
-                            &options.host_admission,
-                        )
+                        target_operation(output, &call.target, &stdlib, &options.host_admission)
                     })
                     .flatten()
                 {

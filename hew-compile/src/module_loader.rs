@@ -53,7 +53,7 @@ pub(crate) fn undeclared_imports(
     let Some(manifest_deps) = ctx.manifest_deps else {
         return Ok(Vec::new());
     };
-    let std_roots = comparable_std_roots(ctx.std_roots);
+    let std_roots = comparable_std_roots(ctx.std_roots, ctx.documents);
     let anchor = importer_anchor(source_file, ctx, &std_roots)?;
     let mut errors = Vec::new();
     for (item, _) in items {
@@ -269,7 +269,13 @@ fn escaped_file_module_segment(kind: &str, component: &std::ffi::OsStr) -> Strin
 
 /// A run's standard-library roots in the spelling resolved sources are
 /// compared in.
-pub(crate) fn comparable_std_roots(std_roots: &[PathBuf]) -> Vec<PathBuf> {
+pub(crate) fn comparable_std_roots(std_roots: &[PathBuf], documents: &SourceSet) -> Vec<PathBuf> {
+    if !documents.filesystem {
+        return std_roots
+            .iter()
+            .map(|root| compile_time::normalize(root))
+            .collect();
+    }
     std_roots
         .iter()
         .map(|root| compile_time::normalize(&root.canonicalize().unwrap_or_else(|_| root.clone())))
@@ -298,7 +304,12 @@ pub(crate) fn anchor_for(
     documents: &SourceSet,
 ) -> Result<hew_types::module_registry::ModuleAnchor, FrontendFailure> {
     use hew_types::module_registry::ModuleAnchor;
-    if let Some(anchor) = hew_types::module_registry::std_anchor_for(file, std_roots) {
+    let standard = if documents.filesystem {
+        hew_types::module_registry::std_anchor_for(file, std_roots)
+    } else {
+        hew_types::module_registry::virtual_std_anchor_for(file, std_roots)
+    };
+    if let Some(anchor) = standard {
         return Ok(anchor);
     }
     let Some(dir) = file
@@ -377,8 +388,8 @@ pub fn module_membership(
     path: &Path,
     options: &FrontendOptions,
 ) -> Option<hew_types::module_registry::ModuleMembership> {
-    let path = path.canonicalize().unwrap_or_else(|_| path.to_path_buf());
-    let std_roots = comparable_std_roots(&options.std_roots());
+    let path = resolve_candidate(&options.documents, path).unwrap_or_else(|| path.to_path_buf());
+    let std_roots = comparable_std_roots(&options.std_roots(), &options.documents);
     membership_of(&path, &std_roots, &options.documents).ok()
 }
 
@@ -395,9 +406,8 @@ pub fn resolve_module_import(
     if path.segments.is_empty() {
         return None;
     }
-    let importer = importer
-        .canonicalize()
-        .unwrap_or_else(|_| importer.to_path_buf());
+    let importer =
+        resolve_candidate(&options.documents, importer).unwrap_or_else(|| importer.to_path_buf());
     let project_dir = options.project_dir.clone().unwrap_or_else(|| {
         let dir = importer.parent().unwrap_or(Path::new("."));
         dir.ancestors()
@@ -424,7 +434,7 @@ pub fn resolve_module_import(
         std_roots: &std_roots,
         documents: &options.documents,
     };
-    let std_roots = comparable_std_roots(ctx.std_roots);
+    let std_roots = comparable_std_roots(ctx.std_roots, ctx.documents);
     let anchor = anchor_for(&importer, &std_roots, &options.documents).ok()?;
     let mut resolved = module_candidates(path, &importer, &anchor, &ctx, &std_roots)
         .candidates
@@ -463,11 +473,32 @@ pub(crate) fn import_segments(path: &hew_parser::ast::Path) -> Vec<&'static str>
         .collect()
 }
 
+impl hew_types::compile_time::VirtualStdlib for SourceSet {
+    fn module_for_source(&self, source: &Path, roots: &[PathBuf]) -> Option<ModulePath> {
+        // A path alone is never proof of ownership. Resolve the file and
+        // its directory peers from the same documents that supplied it.
+        let file = resolve_candidate(self, source)?;
+        let anchor = hew_types::module_registry::virtual_std_anchor_for(&file, roots)?;
+        Some(
+            hew_types::module_registry::module_membership(&anchor, &file, &|dir| {
+                self.files_in(dir)
+            })
+            .module,
+        )
+    }
+}
+
 pub(crate) fn canonical_direct_stdlib_module_for_source(
     source_file: &Path,
     std_roots: &[PathBuf],
-) -> Option<hew_parser::module::ModulePath> {
-    hew_types::module_registry::canonical_stdlib_module_for_source(source_file, std_roots)
+    documents: &SourceSet,
+) -> Option<ModulePath> {
+    use hew_types::compile_time::VirtualStdlib;
+    if documents.filesystem {
+        hew_types::module_registry::canonical_stdlib_module_for_source(source_file, std_roots)
+    } else {
+        documents.module_for_source(source_file, std_roots)
+    }
 }
 
 /// Resolve the prelude source `std/<name>.hew` from the run's
@@ -911,7 +942,7 @@ pub(crate) fn resolve_file_imports_internal(
         return Ok(());
     }
 
-    let std_roots = comparable_std_roots(ctx.std_roots);
+    let std_roots = comparable_std_roots(ctx.std_roots, ctx.documents);
     let anchor = importer_anchor(source_file, ctx, &std_roots)?;
 
     for idx in &import_indices {
@@ -1180,7 +1211,7 @@ fn build_resolved_import_internal(
     import_item: &Item,
     diagnostics: &mut Vec<FrontendDiagnostic>,
 ) -> Result<ResolvedImport, FrontendFailure> {
-    let std_roots = comparable_std_roots(ctx.std_roots);
+    let std_roots = comparable_std_roots(ctx.std_roots, ctx.documents);
     let membership = membership_of(canonical, &std_roots, ctx.documents)?;
     let peer_files = if membership.role == hew_types::module_registry::MembershipRole::Entry {
         membership.peers.clone()
@@ -1193,7 +1224,7 @@ fn build_resolved_import_internal(
     let mut source_paths = vec![canonical.to_path_buf()];
 
     for peer in &peer_files {
-        let peer_canonical = peer.canonicalize().unwrap_or_else(|_| peer.clone());
+        let peer_canonical = resolve_candidate(ctx.documents, peer).unwrap_or_else(|| peer.clone());
         let Some(peer_resolved) =
             resolve_completed_import_internal(&peer_canonical, ctx, import_item, diagnostics)?
         else {
@@ -1322,6 +1353,48 @@ mod source_anchor_tests {
     use super::{anchor_for, package_module_path};
     use crate::source_set::SourceSet;
     use hew_types::module_registry::ModuleAnchor;
+
+    #[test]
+    fn virtual_standard_library_ownership_requires_the_selected_document() {
+        use hew_types::compile_time::VirtualStdlib;
+        let mut documents = SourceSet::in_memory();
+        let roots = [std::path::PathBuf::from(".")];
+        for file in [
+            "std/math/math.hew",
+            "std/io.hew",
+            "std/text/regex/regex.hew",
+            "mine/std/math/math.hew",
+            "std/text/regex/peer.hew",
+        ] {
+            documents.insert(file, "");
+        }
+        let owner = |file: &str| {
+            documents
+                .module_for_source(Path::new(file), &roots)
+                .map(|id| id.dotted())
+        };
+        assert_eq!(owner("./std/math/math.hew").as_deref(), Some("std.math"));
+        assert_eq!(owner("std/math/math.hew").as_deref(), Some("std.math"));
+        assert_eq!(owner("./std/io.hew").as_deref(), Some("std.io"));
+        assert_eq!(
+            owner("./std/text/regex/regex.hew").as_deref(),
+            Some("std.text.regex")
+        );
+        assert_eq!(
+            owner("std/text/regex/peer.hew").as_deref(),
+            Some("std.text.regex")
+        );
+        assert_eq!(owner("std/math/helper.hew"), None);
+        assert_eq!(owner("./mine/std/math/math.hew"), None);
+        assert_eq!(owner("std/../mine/std/math/math.hew"), None);
+        assert_eq!(
+            documents.module_for_source(Path::new("std/io.hew"), &[]),
+            None
+        );
+        let local = std::env::current_dir().unwrap().join("std/io.hew");
+        assert!(!documents.is_file(&local));
+        assert!(documents.files_in(local.parent().unwrap()).is_empty());
+    }
 
     #[test]
     fn rooted_in_memory_sources_use_the_supplied_package_manifest() {

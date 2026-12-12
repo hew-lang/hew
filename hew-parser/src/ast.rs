@@ -1601,6 +1601,12 @@ pub struct ImportDecl {
 }
 
 impl ImportDecl {
+    /// The local qualifier for a module-path import or an aliased file.
+    #[must_use]
+    pub fn module_binding(&self) -> Option<Ident> {
+        self.module_alias.or_else(|| self.path.last())
+    }
+
     /// Whether this is a quoted file import that binds the file's public
     /// items unqualified (`import "lib.hew";`). An aliased file import
     /// (`import "lib.hew" as lib;`) binds only the module, like a whole-module
@@ -1620,6 +1626,29 @@ pub struct ImportName {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub enum ImportSpec {
     Names(Vec<ImportName>),
+}
+
+impl ImportName {
+    /// A plain `self` in a selection names the module, not an exported item.
+    #[must_use]
+    pub fn is_module_marker(&self) -> bool {
+        self.alias.is_none() && self.name.name.as_str() == "self"
+    }
+}
+
+impl ImportSpec {
+    /// Whether the selection makes its module qualifier explicit.
+    #[must_use]
+    pub fn has_module_marker(&self) -> bool {
+        let Self::Names(names) = self;
+        names.iter().any(ImportName::is_module_marker)
+    }
+
+    /// Selected declarations only. The module qualifier has its own binding.
+    pub fn items(&self) -> impl Iterator<Item = &ImportName> {
+        let Self::Names(names) = self;
+        names.iter().filter(|name| !name.is_module_marker())
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

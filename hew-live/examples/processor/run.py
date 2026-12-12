@@ -10,6 +10,7 @@ from pathlib import Path
 import queue
 import re
 import shutil
+import signal
 import socket
 import subprocess
 import tempfile
@@ -294,7 +295,19 @@ def exercise_inbox(start, worker, ids):
     # Four recent completions are retained in completion order.
     request(port, "GET", "/results/2", 404)
     request(port, "GET", "/results/1", 200)
-    submit(6, "normalize", " NORTH ", "B")
+    if hasattr(signal, "SIGSTOP"):
+        # Wait for the failure detector's observation, then queue a job
+        # while the worker is paused. No replacement grant should be needed.
+        b.child.send_signal(signal.SIGSTOP)
+        try:
+            caller.expect(f"paused {ids['B']}")
+            submit(6, "normalize", " NORTH ", "B")
+            request(port, "GET", "/results/6", 202)
+        finally:
+            b.child.send_signal(signal.SIGCONT)
+        caller.expect(f"resumed {ids['B']} ")
+    else:
+        submit(6, "normalize", " NORTH ", "B")
     result(6, "B", "output", "north")
     request(port, "GET", "/results/1", 404)
     caller.stop()
@@ -437,6 +450,47 @@ def job_arguments(modules):
     return ["--jobs", *(part for pair in modules.items() for part in pair), "--"]
 
 
+def cluster(cleanup, tools, *, check=False):
+    """Enrol two peers and return launchers for a caller and its workers."""
+    run(HEW, "node", "authority", "--key", "authority.key")
+    ids = {name: enrol(name) for name in ("hub", "A", "B")}
+    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sock:
+        sock.bind(("127.0.0.1", 0))
+        address = f"127.0.0.1:{sock.getsockname()[1]}"
+
+    def start(name, command):
+        hub = name == "hub"
+        env = dict(
+            os.environ,
+            **tools,
+            HEW_NODE_BIND=address if hub else "127.0.0.1:0",
+            HEW_NODE_TRANSPORT="quic-mesh",
+            HEW_NODE_KEY=f"{name}.key",
+            HEW_NODE_CLUSTER=f"{name}.enrollment",
+            HEW_FIRST_LABEL="  WEST  ",
+            HEW_NODE_SEEDS=json.dumps([] if hub else [address]),
+        )
+        env.setdefault("HEW_WORKERS", "3")
+        return Process(cleanup, name, command, env, check)
+
+    def worker(name, *, jobs=False):
+        return start(
+            name,
+            [
+                NODE,
+                "serve",
+                "--allow-jobs" if jobs else "--allow-peer",
+                ids["hub"],
+                "--cache",
+                f"{name}-cache",
+                "--destination-prefix",
+                f"{name}-",
+            ],
+        )
+
+    return start, worker, ids
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     mode = parser.add_mutually_exclusive_group()
@@ -466,42 +520,7 @@ def main():
         cleanup.callback(os.chdir, Path.cwd())
         os.chdir(root)
         tools = build(root, args.check, args.actor, args.jobs)
-        run(HEW, "node", "authority", "--key", "authority.key")
-        ids = {name: enrol(name) for name in ("hub", "A", "B")}
-        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sock:
-            sock.bind(("127.0.0.1", 0))
-            address = f"127.0.0.1:{sock.getsockname()[1]}"
-
-        def start(name, command):
-            hub = name == "hub"
-            env = dict(
-                os.environ,
-                **tools,
-                HEW_NODE_BIND=address if hub else "127.0.0.1:0",
-                HEW_NODE_TRANSPORT="quic-mesh",
-                HEW_NODE_KEY=f"{name}.key",
-                HEW_NODE_CLUSTER=f"{name}.enrollment",
-                HEW_FIRST_LABEL="  WEST  ",
-                HEW_NODE_SEEDS=json.dumps([] if hub else [address]),
-            )
-            env.setdefault("HEW_WORKERS", "3")
-            return Process(cleanup, name, command, env, args.check)
-
-        def worker(name, *, jobs=False):
-            return start(
-                name,
-                [
-                    NODE,
-                    "serve",
-                    "--allow-jobs" if jobs else "--allow-peer",
-                    ids["hub"],
-                    "--cache",
-                    f"{name}-cache",
-                    "--destination-prefix",
-                    f"{name}-",
-                ],
-            )
-
+        start, worker, ids = cluster(cleanup, tools, check=args.check)
         if args.check:
             exercise_jobs(start, worker, ids)
             exercise_native(start, ids)

@@ -348,18 +348,42 @@ fn wire_check_compares_service_operations_and_generic_binders() {
     }
 }
 
-#[test]
-fn public_package_installs_without_the_provider_and_cannot_overwrite_it() {
-    let root = support::tempdir();
-    let provider = root.path().join("provider.hew");
-    std::fs::write(&provider, "interface Store { receive fn get() -> i64; } actor Private: Store { receive fn get() -> i64 { 42 } receive fn reset() {} }").unwrap();
-    let invoke = |dir: &std::path::Path, args: &[&str]| {
-        Command::new(hew_binary())
-            .current_dir(dir)
-            .args(args)
-            .output()
-            .unwrap()
-    };
+fn contract_command(home: &Path, dir: &Path, args: &[&str]) -> Output {
+    let mut cmd = support::hew_command();
+    cmd.current_dir(dir)
+        .env("HOME", home)
+        .env("USERPROFILE", home)
+        .env("HEW_HOME", home)
+        .env("HEW_REGISTRY", "http://127.0.0.1:9")
+        .args(args);
+    support::run_bounded_command(cmd, "service package handoff")
+}
+
+fn publish_store(home: &Path) {
+    use std::fs;
+
+    let publisher = support::tempdir();
+    let dir = publisher.path();
+    fs::write(
+        home.join("config.toml"),
+        "[defaults]\nauthor = 'Library team'\nlicense = 'MIT'\n",
+    )
+    .unwrap();
+    fs::write(dir.join("engine.hew"), "pub fn value() -> i64 { 42 }").unwrap();
+    fs::write(
+        dir.join("provider.hew"),
+        r"import engine;
+interface Reader { receive fn get() -> i64; }
+interface Writer { receive fn put(value: i64); }
+interface Store: Reader + Writer {}
+actor Private: Store {
+    var hidden: i64 = 0;
+    receive fn get() -> i64 { hidden + engine.value() }
+    receive fn put(value: i64) { hidden = value; }
+    receive fn reset() { hidden = 0; }
+}",
+    )
+    .unwrap();
     let emit = [
         "wire",
         "emit",
@@ -369,42 +393,137 @@ fn public_package_installs_without_the_provider_and_cannot_overwrite_it() {
         "--package",
         "store",
     ];
-    let output = invoke(root.path(), &emit);
-    assert!(
-        output.status.success(),
-        "{}",
-        support::describe_output(&output)
-    );
+    let output = contract_command(home, dir, &emit);
+    support::assert_success(&output, "emit the composed contract");
     assert!(output.stdout.is_empty());
-    assert!(!invoke(root.path(), &emit).status.success());
-    std::fs::remove_file(provider).unwrap();
-    let package = root.path().join("store");
-    for file in ["store.hew", "README.md", "contract.json", "hew.toml"] {
-        let text = std::fs::read_to_string(package.join(file)).unwrap();
-        assert!(!text.contains("Private") && !text.contains("reset"));
+    assert!(!contract_command(home, dir, &emit).status.success());
+
+    // A provider copied into the output directory later must stay private.
+    let package = dir.join("store");
+    fs::copy(dir.join("provider.hew"), package.join("private.hew")).unwrap();
+    support::assert_success(
+        &contract_command(home, &package, &["key", "generate"]),
+        "generate a local test key",
+    );
+    let published = contract_command(home, &package, &["publish", "--local"]);
+    support::assert_success(&published, "publish only to the temporary registry");
+
+    let registry = hew_pkg::registry::Registry::with_root(home.join("packages"));
+    let cached = registry.package_dir_for(
+        &hew_pkg::config::default_registry_identity(),
+        "store",
+        "0.1.0",
+    );
+    let archive = fs::read(cached.join(".hew-registry-cache.tar.zst")).unwrap();
+    let unpacked = dir.join("unpacked");
+    hew_pkg::tarball::unpack(&archive, &unpacked).unwrap();
+    let manifest = hew_pkg::manifest::parse_manifest(&unpacked.join("hew.toml")).unwrap();
+    assert_eq!(manifest.package.authors.unwrap(), ["Library team"]);
+    assert_eq!(manifest.package.license.as_deref(), Some("MIT"));
+    let files = ["README.md", "contract.json", "hew.toml", "store.hew"];
+    assert_eq!(fs::read_dir(&unpacked).unwrap().count(), files.len());
+    for file in files {
+        let text = fs::read_to_string(unpacked.join(file)).unwrap();
+        for private in ["Private", "reset", "hidden", "engine", "Reader", "Writer"] {
+            assert!(!text.contains(private), "{file}: {text}");
+        }
     }
-    let metadata: serde_json::Value =
-        serde_json::from_slice(&std::fs::read(package.join("contract.json")).unwrap()).unwrap();
-    assert!(metadata["operations"]["Store.get"]
-        .as_str()
+    let api = fs::read_to_string(unpacked.join("store.hew")).unwrap();
+    assert!(fs::read_to_string(unpacked.join("README.md"))
         .unwrap()
-        .starts_with("Store.get#1:"));
-    let client = root.path().join("client");
-    std::fs::create_dir(&client).unwrap();
-    std::fs::write(client.join("hew.toml"), "[package]\nname = 'consumer'\nversion = '1.0.0'\n[dependencies]\nstore = { path = '../store' }\n").unwrap();
-    std::fs::write(
-        client.join("main.hew"),
-        "import store;\nfn read(kv: store.Store) { let _ = kv.get(); }\nfn main() {}",
+        .contains(&api));
+    let metadata: serde_json::Value =
+        serde_json::from_slice(&fs::read(unpacked.join("contract.json")).unwrap()).unwrap();
+    let operations = metadata["operations"].as_object().unwrap();
+    assert_eq!(operations.len(), 2);
+    for name in ["Store.get", "Store.put"] {
+        assert!(operations[name]
+            .as_str()
+            .unwrap()
+            .starts_with(&format!("{name}#1:")));
+    }
+}
+
+#[test]
+fn installed_contract_exposes_only_the_published_interface() {
+    use std::fs;
+
+    let client = support::tempdir();
+    let dir = client.path();
+    fs::write(
+        dir.join("hew.toml"),
+        "[package]\nname = 'consumer'\nversion = '1.0.0'\n[dependencies]\nstore = '0.1.0'\n",
     )
     .unwrap();
-    for args in [&["install"][..], &["check", "main.hew"]] {
-        let output = invoke(&client, args);
+    let registry = support::tempdir();
+    publish_store(registry.path());
+    let install = |args: &[&str]| {
+        support::assert_success(
+            &contract_command(registry.path(), dir, args),
+            "offline install",
+        );
+    };
+    install(&["install", "--offline"]);
+    fs::remove_dir_all(dir.join(".hew")).unwrap();
+    install(&["install", "--locked", "--offline"]);
+    drop(registry);
+
+    let check = |source: &str| {
+        fs::write(
+            dir.join("main.hew"),
+            format!("import store;\n{source}\nfn main() {{}}"),
+        )
+        .unwrap();
+        contract_command(dir, dir, &["check", "main.hew"])
+    };
+    let output = check(
+        r#"fn _use(kv: store.Store) -> i64 { kv.put(1).expect("put"); kv.get().expect("get") }"#,
+    );
+    support::assert_success(
+        &output,
+        "use both inherited operations with only the installed library",
+    );
+    for (source, code) in [
+        (
+            "fn _reset(kv: store.Store) { kv.reset(); }",
+            "E_UNDEFINED_METHOD",
+        ),
+        (
+            "fn _owner(kv: store.Private) { let _ = kv; }",
+            "E_UNDEFINED_TYPE",
+        ),
+    ] {
+        let output = check(source);
+        assert_eq!(output.status.code(), Some(1));
         assert!(
-            output.status.success(),
+            String::from_utf8_lossy(&output.stderr).contains(code),
             "{}",
             support::describe_output(&output)
         );
     }
+    fs::write(
+        dir.join("changed.hew"),
+        "interface Store { receive fn get() -> string; receive fn put(value: i64); }",
+    )
+    .unwrap();
+    let output = contract_command(
+        dir,
+        dir,
+        &[
+            "wire",
+            "check",
+            "changed.hew",
+            "--against",
+            ".hew/packages/store/store.hew",
+        ],
+    );
+    assert_eq!(output.status.code(), Some(1));
+    assert!(
+        String::from_utf8_lossy(&output.stderr)
+            .contains("service operation `Store.get` changed reply"),
+        "{}",
+        support::describe_output(&output)
+    );
 }
 
 #[test]

@@ -574,20 +574,25 @@ fn write_contract_package(
     let readme = format!(
         "# {name}\n\nImport the public module with `import {name};`.\n\n```hew\n{source}\n```\n\nCheck a provider before deployment with `hew wire check provider.hew --against {module}`.\n"
     );
-    // Reserve a new directory. Never replace or merge with an existing package.
-    std::fs::create_dir(destination)
-        .map_err(|error| format!("cannot create {}: {error}", destination.display()))?;
-    manifest::write_manifest_with_template(
-        &destination.join("hew.toml"),
-        name,
-        ManifestTemplate::Lib,
-    )
-    .map_err(|error| error.to_string())?;
-    for (file, bytes) in [
+    let files = [
         (module.as_str(), source.as_bytes()),
         ("contract.json", metadata.as_slice()),
         ("README.md", readme.as_bytes()),
-    ] {
+    ];
+    let config = hew_pkg::config::load_config().map_err(|error| error.to_string())?;
+    let mut library = ManifestTemplate::Lib.manifest(name, config.defaults.as_ref());
+    library.package.readme = Some("README.md".into());
+    // Publish only the projection, even if a provider or a build artefact
+    // is later placed beside it.
+    let mut include = vec!["hew.toml".to_owned()];
+    include.extend(files.iter().map(|(file, _)| (*file).to_owned()));
+    library.package.include = Some(include);
+    // Reserve a new directory. Never replace or merge with an existing package.
+    std::fs::create_dir(destination)
+        .map_err(|error| format!("cannot create {}: {error}", destination.display()))?;
+    manifest::save_manifest(&destination.join("hew.toml"), &library)
+        .map_err(|error| error.to_string())?;
+    for (file, bytes) in files {
         std::fs::write(destination.join(file), bytes)
             .map_err(|error| format!("cannot write {file}: {error}"))?;
     }

@@ -5861,11 +5861,23 @@ hew wire emit examples/distributed/kv_server.hew --actor KeyValue --package stor
 hew wire check examples/distributed/kv_server.hew --against store/store.hew
 ```
 
-For local use, add `store = { path = "../store" }` under `[dependencies]`
-in the client's `hew.toml` and run `hew install`. Set the package version
-and licensing terms before publishing. The module is the source of truth
-for compatibility checks. A generic operation receives its wire identity
-when the compiler knows the concrete type arguments.
+Review `store/hew.toml` before publishing. Set the version, `authors` and
+`license` there. If you have configured `author` and `license` under
+`[defaults]` in your Hew home’s `config.toml`, emission uses those values
+just as `hew init` does. The generated `include` list limits the archive to
+the manifest, public module, README and operation identities.
+
+To try the handoff locally, run `hew publish --local` from `store/` with
+a local signing key. In a separate project using the same local registry,
+add `store = "0.1.0"` under `[dependencies]`, using your chosen version.
+Run `hew install --offline` to create the lock file. You can install the
+locked version again with `hew install --locked --offline` and build without
+the provider’s source. For development, you can also use
+`store = { path = "../store" }` and run `hew install`.
+
+The module is the source of truth for compatibility checks. A generic
+operation receives its wire identity when the compiler knows the concrete
+type arguments.
 
 Use `service.acquire<store.KeyValue>("kv")` from `std.net.service` for a
 registered service. The provider offers a grant to the chosen peer and

@@ -2,6 +2,7 @@
 
 import argparse
 from contextlib import ExitStack
+import json
 import os
 from pathlib import Path
 from queue import Empty, Queue
@@ -16,10 +17,15 @@ BINARY = "demo.exe" if os.name == "nt" else "demo"
 
 
 def build(hew, root):
-    def command(directory, *args):
+    home = root / "consumer"
+
+    def command(directory, *args, hew_home=home):
         return subprocess.run(
             [hew, *args],
             cwd=directory,
+            env=dict(
+                os.environ, HEW_HOME=str(hew_home), HEW_REGISTRY="http://127.0.0.1:9"
+            ),
             check=True,
             timeout=180,
             stdout=subprocess.PIPE,
@@ -27,15 +33,36 @@ def build(hew, root):
             encoding="utf-8",
         ).stdout
 
-    public = root / "contract"
-    command(
-        HERE, "wire", "emit", "reference.hew", "--actor", "Worker", "--package", public
-    )
-    contract = (public / "contract.hew").read_text(encoding="utf-8")
-    if contract != (HERE / "contract.hew").read_text(encoding="utf-8"):
-        raise RuntimeError(
-            "contract.hew differs from hew wire emit reference.hew --actor Worker"
+    # Only the publisher has the reference actor and the generated package.
+    with tempfile.TemporaryDirectory(dir=root) as directory:
+        publisher = Path(directory)
+        # Share the local registry with consumers, never the signing key.
+        (publisher / "config.toml").write_text(
+            '[defaults]\nauthor = "Hew project"\nlicense = "MIT OR Apache-2.0"\n'
+            f"[registry]\npath = {json.dumps(str(home / 'packages'), ensure_ascii=False)}\n",
+            encoding="utf-8",
         )
+        shutil.copyfile(HERE / "reference.hew", publisher / "reference.hew")
+        public = publisher / "contract"
+        command(
+            publisher,
+            "wire",
+            "emit",
+            "reference.hew",
+            "--actor",
+            "Worker",
+            "--package",
+            public,
+            hew_home=publisher,
+        )
+        contract = (public / "contract.hew").read_text(encoding="utf-8")
+        if contract != (HERE / "contract.hew").read_text(encoding="utf-8"):
+            raise RuntimeError(
+                "contract.hew differs from hew wire emit reference.hew --actor Worker"
+            )
+        command(public, "key", "generate", hew_home=publisher)
+        command(public, "publish", "--local", hew_home=publisher)
+
     # Exercise two independent releases of the same named contract.
     upgraded = contract.replace(
         "pub interface Worker {",
@@ -64,15 +91,16 @@ def build(hew, root):
         )
         if module == contract:
             with (package / "hew.toml").open("a", encoding="utf-8") as manifest:
-                manifest.write('[dependencies]\ncontract = { path = "../contract" }\n')
-            command(package, "install")
+                manifest.write('[dependencies]\ncontract = "0.1.0"\n')
+            command(package, "install", "--offline")
         else:
             (package / "contract.hew").write_text(module, encoding="utf-8")
         entry = "worker.hew" if engine else f"{role}.hew"
         shutil.copyfile(HERE / entry, package / "main.hew")
         if engine:
             shutil.copyfile(HERE / engine, package / "engine.hew")
-        command(package, "build", ".", "-o", BINARY)
+        # Build from the local installation without consulting the registry.
+        command(package, "build", ".", "-o", BINARY, hew_home=package / "empty_home")
         command(
             package,
             "node",

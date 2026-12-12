@@ -14,18 +14,32 @@ the binaries over loopback TCP and removes the temporary packages on exit.
 
 ## What each package gets
 
-The publisher runs the following command in this directory. The launcher
-checks that its output matches [contract.hew](contract.hew).
+The launcher copies [reference.hew](reference.hew) into a temporary publisher
+directory. It configures the example’s author and licence in the publisher’s
+Hew home and points the local registry at a separate directory. It then runs
 
 ```sh
 hew wire emit reference.hew --actor Worker --package contract
+cd contract
+hew key generate
+hew publish --local
 ```
 
-The output contains the public data types and the `Worker` interface. Only
-the publisher sees [reference.hew](reference.hew). The launcher gives each
-package its own manifest, source directory, build and credentials.
-The coordinator and the first two workers each install the public library
-with `hew install`. The other workers use their own revisions of the module.
+The launcher compares the generated module with [contract.hew](contract.hew)
+and removes the publisher directory, including the signing key, before building
+any clients. The archive contains the public module, README, operation
+identities in `contract.json` and `hew.toml`.
+
+The coordinator and workers A and B each declare the published version in
+their own `hew.toml` and run `hew install --offline` against the local registry.
+
+```toml
+[dependencies]
+contract = "0.1.0"
+```
+
+Each build uses an empty Hew home and its own installed dependencies. The
+other packages use local revisions of the public module to test compatibility.
 
 | Package             | Entry point                        | Implementation                     | Contract                                  |
 | ------------------- | ---------------------------------- | ---------------------------------- | ----------------------------------------- |

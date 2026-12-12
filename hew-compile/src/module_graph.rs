@@ -30,7 +30,12 @@ pub(crate) fn resolve_imports_internal(
 
     let input_path = Path::new(input);
     let std_roots = options.std_roots();
-    inject_prelude_module_loads(&mut program.items, input_path, &std_roots);
+    inject_prelude_module_loads(
+        &mut program.items,
+        input_path,
+        &std_roots,
+        &options.documents,
+    );
     let mut import_ctx = ImportResolutionContext {
         in_progress_imports: HashSet::new(),
         resolved_imports: HashMap::new(),
@@ -151,8 +156,9 @@ fn inject_prelude_module_loads(
     items: &mut Vec<Spanned<Item>>,
     input: &Path,
     std_roots: &[PathBuf],
+    documents: &SourceSet,
 ) {
-    if canonical_direct_stdlib_module_for_source(input, std_roots).is_some() {
+    if canonical_direct_stdlib_module_for_source(input, std_roots, documents).is_some() {
         return;
     }
     for leaf in hew_types::stdlib_authority::IMPLICIT_PRELUDE_MODULE_LOADS {
@@ -306,7 +312,9 @@ fn rewrite_direct_stdlib_module_root(
 ) -> Result<(), FrontendFailure> {
     use hew_parser::module::Module;
 
-    let Some(stdlib_id) = canonical_direct_stdlib_module_for_source(source_file, std_roots) else {
+    let Some(stdlib_id) =
+        canonical_direct_stdlib_module_for_source(source_file, std_roots, documents)
+    else {
         return Ok(());
     };
 
@@ -384,7 +392,7 @@ fn build_module_graph_with_diagnostics(
         return Err(cycle_error_to_frontend_failure(
             &graph,
             &cycle_err,
-            &comparable_std_roots(ctx.std_roots),
+            &comparable_std_roots(ctx.std_roots, ctx.documents),
             ctx.documents,
         ));
     }
@@ -397,7 +405,7 @@ fn build_module_graph_with_diagnostics(
         &mut graph,
         items,
         &input_canonical,
-        &comparable_std_roots(ctx.std_roots),
+        &comparable_std_roots(ctx.std_roots, ctx.documents),
         ctx.documents,
     )?;
 
@@ -659,11 +667,12 @@ fn extract_module_info(
                 .first()
                 .and_then(|source| graph_module_for_source(graph, source));
             let module_id = existing.unwrap_or_else(|| {
-                hew_types::module_registry::canonical_source_module_identity(
-                    &ModulePath::new(import_segments(&decl.path)),
-                    &decl.resolved_source_paths,
-                    std_roots,
-                )
+                decl.resolved_source_paths
+                    .iter()
+                    .find_map(|path| {
+                        canonical_direct_stdlib_module_for_source(path, std_roots, documents)
+                    })
+                    .unwrap_or_else(|| ModulePath::new(import_segments(&decl.path)))
             });
             (module_id, None)
         } else if let Some(file_path) = &decl.file_path {

@@ -26,13 +26,10 @@ impl Checker {
             let module = graph
                 .modules
                 .get(&hew_parser::module::ModulePath::new(["std", "builtins"]))?;
-            let canonical = module.source_paths.iter().any(|source| {
-                crate::module_registry::is_canonical_stdlib_module_source(
-                    source,
-                    "std.builtins",
-                    self.module_registry.std_roots(),
-                )
-            });
+            let canonical = module
+                .source_paths
+                .iter()
+                .any(|source| self.module_registry.is_std_source(source, "std.builtins"));
             canonical.then(|| {
                 std::sync::Arc::new(Program {
                     items: module.items.clone(),
@@ -337,13 +334,9 @@ impl Checker {
         // imported declaration must not turn a documentation stub into a body.
         let source = self.builtin_program();
         let trusted_module = self.defs.module_for_path("std.builtins").filter(|module| {
-            self.defs.module_source(*module).is_none_or(|path| {
-                crate::module_registry::is_canonical_stdlib_module_source(
-                    path,
-                    "std.builtins",
-                    self.module_registry.std_roots(),
-                )
-            })
+            self.defs
+                .module_source(*module)
+                .is_none_or(|path| self.module_registry.is_std_source(path, "std.builtins"))
         });
         if let Some(module) = trusted_module {
             for (item, _) in &source.items {

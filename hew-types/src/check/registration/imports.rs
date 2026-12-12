@@ -191,11 +191,8 @@ impl Checker {
                     .get(&resolved.target)
                     .is_some_and(|target| {
                         target.source_paths.iter().any(|source| {
-                            crate::module_registry::is_canonical_stdlib_module_source(
-                                source,
-                                &canonical_module,
-                                self.module_registry.std_roots(),
-                            )
+                            self.module_registry
+                                .is_std_source(source, &canonical_module)
                         })
                     });
             let module_binding = decl.module_binding().map_or_else(
@@ -302,13 +299,11 @@ impl Checker {
             "std.link_monitor" => "std.link_monitor",
             _ => return,
         };
-        if !decl.resolved_source_paths.iter().any(|source| {
-            crate::module_registry::is_canonical_stdlib_module_source(
-                source,
-                &module_name,
-                self.module_registry.std_roots(),
-            )
-        }) {
+        if !decl
+            .resolved_source_paths
+            .iter()
+            .any(|source| self.module_registry.is_std_source(source, &module_name))
+        {
             return;
         }
         let module_binding = decl.module_binding().map_or_else(
@@ -671,12 +666,10 @@ impl Checker {
                 import_module_path(decl)
             };
             let primary = self.defs.mint_module(
-                &crate::module_registry::canonical_source_module_identity(
-                    &requested_owner,
-                    &decl.resolved_source_paths,
-                    self.module_registry.std_roots(),
-                )
-                .dotted(),
+                &self
+                    .module_registry
+                    .source_module_identity(&requested_owner, &decl.resolved_source_paths)
+                    .dotted(),
                 &decl.resolved_source_paths,
             );
             target = Some(primary);
@@ -761,12 +754,12 @@ impl Checker {
                         resolved_source_path.as_ref().map_or_else(
                             || requested_owner.clone(),
                             |source_path| {
-                                crate::module_registry::canonical_source_module_identity(
-                                    &import_module_path(decl),
-                                    std::slice::from_ref(source_path),
-                                    self.module_registry.std_roots(),
-                                )
-                                .dotted()
+                                self.module_registry
+                                    .source_module_identity(
+                                        &import_module_path(decl),
+                                        std::slice::from_ref(source_path),
+                                    )
+                                    .dotted()
                             },
                         )
                     });

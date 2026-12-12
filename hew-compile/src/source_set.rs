@@ -316,6 +316,18 @@ impl SourceSet {
     /// The documents directly inside `dir`, so a host without a filesystem
     /// lists a directory module's peers from the sources it was given.
     pub(crate) fn files_in(&self, dir: &Path) -> Vec<PathBuf> {
+        if !self.filesystem {
+            // Document keys are normalized on insertion. All descendants of
+            // a directory are adjacent, so a peer lookup stays local.
+            let dir = compile_time::normalize(dir);
+            return self
+                .sources
+                .range(dir.clone()..)
+                .take_while(|(path, _)| path.starts_with(&dir))
+                .filter(|(path, _)| path.parent() == Some(&dir))
+                .map(|(path, _)| path.clone())
+                .collect();
+        }
         let cwd = std::env::current_dir().unwrap_or_default();
         let relative_dir = compile_time::normalize(dir.strip_prefix(&cwd).unwrap_or(dir));
         self.sources
@@ -395,14 +407,17 @@ impl SourceSet {
             return Some(source);
         }
         if !self.filesystem {
-            if let Some(source) = self.sources.get(&compile_time::normalize(path)) {
-                return Some(source);
-            }
+            let path = compile_time::normalize(path);
+            // Includes are rooted at the virtual workspace. The directory
+            // where the host process happens to run has no such meaning.
+            return self.sources.get(&path).or_else(|| {
+                path.strip_prefix("/")
+                    .ok()
+                    .and_then(|relative| self.sources.get(relative))
+            });
         }
-        if self.filesystem {
-            if let Some(source) = buffer_identity(path).and_then(|path| self.sources.get(&path)) {
-                return Some(source);
-            }
+        if let Some(source) = buffer_identity(path).and_then(|path| self.sources.get(&path)) {
+            return Some(source);
         }
         std::env::current_dir()
             .ok()

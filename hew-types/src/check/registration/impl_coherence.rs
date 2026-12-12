@@ -25,11 +25,10 @@ impl Checker {
             .collect();
         for (module, source) in sources {
             let Some(provider) = &provider else {
-                let package = if crate::module_registry::is_canonical_stdlib_module_source(
-                    &source,
-                    self.defs.module_path(module),
-                    self.module_registry.std_roots(),
-                ) {
+                let package = if self
+                    .module_registry
+                    .is_std_source(&source, self.defs.module_path(module))
+                {
                     PackageOrigin::StandardLibrary
                 } else {
                     PackageOrigin::Compilation

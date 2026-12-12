@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import os
+import re
 from pathlib import Path
 import subprocess
 import tempfile
@@ -37,6 +38,21 @@ def run_bash(
 
 
 class QualificationInputs(unittest.TestCase):
+    def test_freebsd_amd64_packaging_matches_qualified_memory(self) -> None:
+        def guest_memory(workflow: str, job: str) -> int:
+            content = workflow.split(f"\n  {job}:\n", 1)[1]
+            content = re.split(r"^  \S", content, maxsplit=1, flags=re.MULTILINE)[0]
+            for line in content.splitlines():
+                if line.strip().startswith("mem:"):
+                    return int(line.split()[1])
+            self.fail(f"Missing VM memory for {job}")
+
+        packaging = (ROOT / ".github/workflows/release.yml").read_text()
+        self.assertEqual(
+            guest_memory(packaging, "build-freebsd"),
+            guest_memory(WORKFLOW, "gate-freebsd-x86_64"),
+        )
+
     def resolve(
         self, source: str = "", platforms: str = ""
     ) -> tuple[subprocess.CompletedProcess[str], str]:

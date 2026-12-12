@@ -1055,11 +1055,10 @@ jobs:
         uses: vmactions/freebsd-vm@c46abacb49f09938ca4e1702d15d836285d694cc # v1.5.9
         with:
           release: "15.1"
-          # Leave headroom for the full-LTO driver and guest kernel/file cache.
-          mem: 12288
+          # Match the amd64 qualification guest for the full-LTO link.
+          mem: 14336
           prepare: |
-            # The full-LTO link can outpace cache reclaim in this 12 GiB
-            # guest. Bound the ZFS cache before populating it with packages.
+            # Bound the ZFS cache before populating it with packages.
             if sysctl -n vfs.zfs.arc.max >/dev/null 2>&1; then
               sysctl vfs.zfs.arc.max=1073741824
               sysctl kstat.zfs.misc.arcstats.c_max

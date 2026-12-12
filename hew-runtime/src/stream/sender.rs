@@ -24,8 +24,13 @@ pub(super) static BYTES: HewValueLayout = HewValueLayout {
 #[derive(Default)]
 struct WriteGate {
     busy: bool,
-    writers: BTreeMap<u64, Weak<dyn WakeTarget>>,
+    writers: BTreeMap<u64, Writer>,
     turn: Option<WriteTurn>,
+}
+
+struct Writer {
+    target: Weak<dyn WakeTarget>,
+    thread: std::thread::ThreadId,
 }
 
 /// A queued head keeps the same allowance until it runs or cancels.
@@ -72,7 +77,13 @@ impl WriteGate {
                 last.checked_add(1).expect("shared sender ticket exhausted")
             });
             let target: Weak<T> = Arc::downgrade(waker);
-            self.writers.insert(key, target);
+            self.writers.insert(
+                key,
+                Writer {
+                    target,
+                    thread: std::thread::current().id(),
+                },
+            );
             *ticket = Some(key);
         }
         false
@@ -80,24 +91,32 @@ impl WriteGate {
 
     fn next(&mut self, endpoints: &AtomicUsize) -> Option<Arc<dyn WakeTarget>> {
         use std::ops::Bound::{Excluded, Unbounded};
-        // Several releases may precede the previous writer's next poll.
-        // Rotate the wake target until only the head can proceed.
-        let (&key, writer) = self
+        let first = self.writers.first_key_value()?;
+        let start = self
             .turn
             .as_ref()
-            .filter(|turn| turn.remaining != 0)
-            .and_then(|turn| {
-                self.writers
-                    .range((Excluded(turn.notified), Unbounded))
-                    .next()
-            })
-            .or_else(|| self.writers.first_key_value())?;
+            .map_or(Unbounded, |turn| Excluded(turn.notified));
         let turn = self.turn.get_or_insert_with(|| WriteTurn {
-            notified: key,
+            notified: *first.0,
             remaining: endpoints.load(Ordering::Relaxed).saturating_sub(1),
         });
+        // A parked stack can resume only on its own thread. Prefer
+        // nearby writers from this thread while the head can be passed.
+        // Bound the search even when no such writer exists.
+        let (&key, writer) = if turn.remaining == 0 {
+            first
+        } else {
+            let mut queue = self.writers.range((start, Unbounded));
+            let next = queue.next().unwrap_or(first);
+            let here = std::thread::current().id();
+            std::iter::once(next)
+                .chain(queue)
+                .take(8)
+                .find(|(_, writer)| writer.thread == here)
+                .unwrap_or(next)
+        };
         turn.notified = key;
-        writer.upgrade()
+        writer.target.upgrade()
     }
 }
 
@@ -1006,6 +1025,31 @@ mod tests {
     use super::*;
     use crate::owned_value_budget::{with_value_owner, ValueOwner};
     use hew_cabi::managed::HewManagedValueDescriptor;
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn a_local_writer_yields_to_the_queued_head_after_one_bypass() {
+        let mut gate = WriteGate::default();
+        let endpoints = AtomicUsize::new(2);
+        let (first_ready, first) = crate::wake::blocking::Readiness::new();
+        let (local_ready, local) = crate::wake::blocking::Readiness::new();
+        let (first, local) = (Arc::new(first), Arc::new(local));
+        let (mut waiting, mut sending) = (None, None);
+        assert!(gate.claim());
+        std::thread::scope(|scope| {
+            scope.spawn(|| assert!(!gate.poll(&mut waiting, &first)));
+        });
+        assert!(!gate.poll(&mut sending, &local));
+        gate.busy = false;
+        gate.next(&endpoints).unwrap().wake();
+        assert!(local_ready.is_pending());
+        assert!(!first_ready.is_pending());
+        assert!(gate.poll(&mut sending, &local));
+        gate.busy = false;
+        assert!(!gate.poll(&mut sending, &local));
+        gate.next(&endpoints).unwrap().wake();
+        assert!(first_ready.is_pending());
+    }
 
     #[test]
     fn a_continuous_sender_must_yield_to_a_notified_writer() {

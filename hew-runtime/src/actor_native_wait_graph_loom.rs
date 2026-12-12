@@ -103,7 +103,7 @@ impl Graph {
     fn fork(&self, owner: ActorIncarnation) -> Task {
         let task = Task::default();
         task.slot.disarm();
-        task.join(self.turn(owner).share_tasks(owner));
+        task.join(&self.turn(owner).share_tasks(owner));
         task
     }
 
@@ -465,7 +465,7 @@ fn loom_a_task_that_moves_during_a_walk_hides_none_that_runs() {
             loom::thread::spawn(move || {
                 running.wake();
                 let next = graph.turn(c).share_tasks(c);
-                assert_eq!(moving.rehome(next), None, "`running` runs");
+                assert_eq!(moving.rehome(&next), None, "`running` runs");
                 (running, moving)
             })
         };

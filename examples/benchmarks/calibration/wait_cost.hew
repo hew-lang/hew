@@ -28,47 +28,72 @@ fn main() {
     let count = (args[1]).to_int().expect("task count");
     let rounds = (args[2]).to_int().expect("round count");
     let batch = (args[3]).to_int().expect("batch size");
+    let shards = (args[4]).to_int().expect("reply channels");
+    let writers = count / shards;
+    let capacity = (args[5]).to_int().expect("total reply capacity");
     let start = instant.now();
-    let (ready, replies): (stream.Sink<i64>, stream.Stream<i64>) = stream.pipe(count * batch).expect("replies");
+    // Keep total reply capacity fixed while varying writers per sender.
+    var ready: Vec<stream.Sink<i64>> = Vec.new();
+    var replies: Vec<stream.Stream<i64>> = Vec.new();
+    for _ in 0..shards {
+        let (sink, receiver): (stream.Sink<i64>, stream.Stream<i64>) = stream.pipe(capacity / shards).expect("replies");
+        ready.push(sink);
+        replies.push(receiver);
+    }
     var gates: Vec<stream.Sink<i64>> = Vec.new();
     let (first, gate): (stream.Sink<i64>, stream.Stream<i64>) = stream.pipe(batch).expect("gate");
     gates.push(first);
-    var tasks = [fork participant(0, gate, ready.clone(), rounds)];
+    var tasks = [fork participant(0, gate, ready[0].clone(), rounds)];
     for id in 1..count {
         let (sender, next_gate): (stream.Sink<i64>, stream.Stream<i64>) = stream.pipe(batch).expect("gate");
         gates.push(sender);
-        tasks.push(fork participant(id, next_gate, ready.clone(), rounds));
+        tasks.push(fork participant(id, next_gate, ready[id % shards].clone(), rounds));
     }
-    ready.close();
+    while !ready.is_empty() {
+        let sink = ready.pop();
+        sink.close();
+    }
+    let spawned = start.elapsed().nanos();
     var ids = 0;
-    for _ in 0..count {
-        ids += replies.recv().expect("announce");
+    for r in 0..shards {
+        for _ in 0..writers {
+            ids += replies[r].recv().expect("announce");
+        }
     }
     let elapsed = start.elapsed().nanos();
-    println(f"ready {count} {ids} {elapsed}");
+    println(f"ready {count} {ids} {elapsed} {spawned}");
     let line = io.read_line().expect("release").expect("stdin closed");
     if line != "go" {
         panic("missing release");
     }
-    if replies.try_recv().is_some() {
-        panic("reply before release");
+    for r in 0..shards {
+        if replies[r].try_recv().is_some() {
+            panic("reply before release");
+        }
     }
     let before = instant.now();
+    var release_ns = 0;
     for index in 0..rounds {
+        let release = instant.now();
         for sender in gates {
             sender.send(index).expect("release");
         }
+        release_ns += release.elapsed().nanos();
         if (index + 1) % batch == 0 {
-            for _ in 0 .. (count * batch) {
-                ids += replies.recv().expect("reply");
+            for r in 0..shards {
+                for _ in 0 .. (writers * batch) {
+                    ids += replies[r].recv().expect("reply");
+                }
             }
         }
     }
     let elapsed_rounds = before.elapsed().nanos();
+    let joining = instant.now();
     let sums = await tasks;
+    let join_ns = joining.elapsed().nanos();
     var checksum = 0;
     for sum in sums {
         checksum += sum;
     }
-    println(f"done {ids} {checksum} {elapsed_rounds}");
+    println(f"done {ids} {checksum} {elapsed_rounds} {release_ns} {join_ns}");
 }

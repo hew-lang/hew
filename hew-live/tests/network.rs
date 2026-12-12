@@ -242,7 +242,11 @@ fn editor(directory: &Path, module: &Path, server_id: &str, address: &str) -> Ed
 fn observe_events(address: &str) -> Vec<Value> {
     let mut events = Vec::new();
     let mut target = "/api/traces?limit=256".to_owned();
-    for _ in 0..64 {
+    // Freeze the upper bound from the first response. The running node
+    // continues to emit events while this reader follows the cursor.
+    let mut through = None;
+    let mut after = 0;
+    loop {
         let mut stream = std::net::TcpStream::connect(address).unwrap();
         stream
             .set_read_timeout(Some(Duration::from_secs(5)))
@@ -257,17 +261,33 @@ fn observe_events(address: &str) -> Vec<Value> {
         assert!(response.starts_with("HTTP/1.1 200"), "{response}");
         let body: Value = serde_json::from_str(response.split_once("\r\n\r\n").unwrap().1).unwrap();
         let batch = &body["data"];
-        events.extend(batch["events"].as_array().unwrap().iter().cloned());
-        if !batch["has_more"].as_bool().unwrap() {
+        let counter = |key: &str| batch[key].as_str().unwrap().parse::<u64>().unwrap();
+        let last = *through.get_or_insert_with(|| counter("next_sequence") - 1);
+        let cursor = counter("next_cursor");
+        assert_eq!(batch["overrun"], Value::Null, "trace overrun after {after}");
+        events.extend(
+            batch["events"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .take_while(|event| {
+                    event["sequence"].as_str().unwrap().parse::<u64>().unwrap() <= last
+                })
+                .cloned(),
+        );
+        if cursor >= last {
             return events;
         }
+        assert!(
+            cursor > after && batch["has_more"] == true,
+            "trace stalled after {after}"
+        );
+        after = cursor;
         target = format!(
-            "/api/traces?limit=256&stream_id={}&after={}",
+            "/api/traces?limit=256&stream_id={}&after={cursor}",
             batch["stream_id"].as_str().unwrap(),
-            batch["next_cursor"].as_str().unwrap()
         );
     }
-    panic!("Observe trace stream did not reach its tail");
 }
 
 fn verify_preview(client: &mut Editor, active_digest: &Value, observe: &str) {

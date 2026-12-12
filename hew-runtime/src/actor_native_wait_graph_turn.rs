@@ -12,16 +12,16 @@ use super::{OwnedWaker, TaskRoot};
 use crate::lifetime::live_actors::ActorIncarnation;
 use rustc_hash::FxHashSet;
 use std::ptr;
-use std::sync::{Arc, OnceLock, PoisonError};
+use std::sync::{Arc, OnceLock, PoisonError, Weak};
 
 /// One forked task's wait, retained by its executor and by its turn.
 #[derive(Debug, Default)]
 pub struct TaskWait {
     pub(crate) slot: WaitSlot,
-    /// The turn this task belongs to while it lives. The lock makes leaving
-    /// the pending period and counting it one step, so a second wake cannot
-    /// run the task in between.
-    membership: Mutex<Option<Arc<TurnTasks>>>,
+    /// The turn owns its members. A late wake may retain this record past
+    /// turn retirement, so the back reference must not keep the set alive.
+    /// The lock makes leaving the pending period and counting it one step.
+    membership: Mutex<Weak<TurnTasks>>,
     joined: AtomicBool,
     /// Its place among the members of its turn, guarded by their lock.
     index: AtomicUsize,
@@ -97,11 +97,11 @@ impl TurnTasks {
 
 impl TaskWait {
     /// Join `turn` as a running task.
-    pub(crate) fn join(self: &Arc<Self>, turn: Arc<TurnTasks>) {
+    pub(crate) fn join(self: &Arc<Self>, turn: &Arc<TurnTasks>) {
         let mut membership = lock(&self.membership);
         turn.unparked.fetch_add(1, Ordering::SeqCst);
         turn.insert(Arc::clone(self));
-        *membership = Some(turn);
+        *membership = Arc::downgrade(turn);
         self.joined.store(true, Ordering::Relaxed);
     }
 
@@ -115,7 +115,7 @@ impl TaskWait {
     /// task to park, unless a wake disarmed it first or another task runs on.
     pub(crate) fn try_mark_pending(&self, reg_seq: u64) -> Option<ActorIncarnation> {
         let membership = lock(&self.membership);
-        let turn = membership.as_ref()?;
+        let turn = membership.upgrade()?;
         let last = self.slot.try_mark_pending(reg_seq)
             && turn.unparked.fetch_sub(1, Ordering::SeqCst) == 1;
         last.then_some(turn.owner)
@@ -124,26 +124,26 @@ impl TaskWait {
     /// Withdraw the wait before readiness makes the task runnable.
     pub(crate) fn wake(&self) {
         let membership = lock(&self.membership);
-        Self::unpark(membership.as_ref(), self.slot.disarm());
+        Self::unpark(&membership, self.slot.disarm());
     }
 
     pub(crate) fn retire(&self, reg_seq: u64) {
         let membership = lock(&self.membership);
-        Self::unpark(membership.as_ref(), self.slot.retire(reg_seq));
+        Self::unpark(&membership, self.slot.retire(reg_seq));
     }
 
     fn claim_pending(&self, node: &PendingNode) -> bool {
         let membership = lock(&self.membership);
         let claimed = self.slot.claim_pending(node);
-        Self::unpark(membership.as_ref(), claimed);
+        Self::unpark(&membership, claimed);
         claimed
     }
 
-    fn unpark(turn: Option<&Arc<TurnTasks>>, was_pending: bool) {
+    fn unpark(membership: &Weak<TurnTasks>, was_pending: bool) {
         if was_pending {
-            turn.expect("a pending task belongs to a turn")
-                .unparked
-                .fetch_add(1, Ordering::SeqCst);
+            if let Some(turn) = membership.upgrade() {
+                turn.unparked.fetch_add(1, Ordering::SeqCst);
+            }
         }
     }
 
@@ -151,7 +151,7 @@ impl TaskWait {
     /// only parked tasks left.
     pub(crate) fn leave(&self) -> Option<ActorIncarnation> {
         let mut membership = lock(&self.membership);
-        let turn = membership.take()?;
+        let turn = std::mem::take(&mut *membership).upgrade()?;
         turn.remove(self);
         let last = turn.unparked.fetch_sub(1, Ordering::SeqCst) == 1;
         last.then_some(turn.owner)
@@ -159,19 +159,19 @@ impl TaskWait {
 
     /// Move a task that no one runs to the turn of the actor that took over
     /// its frame. The actor whose turn it left with only parked tasks.
-    pub(crate) fn rehome(self: &Arc<Self>, next: Arc<TurnTasks>) -> Option<ActorIncarnation> {
+    pub(crate) fn rehome(self: &Arc<Self>, next: &Arc<TurnTasks>) -> Option<ActorIncarnation> {
         let mut membership = lock(&self.membership);
         let pending = self.slot.is_pending();
         if !pending {
             next.unparked.fetch_add(1, Ordering::SeqCst);
         }
-        let previous = membership.take();
+        let previous = membership.upgrade();
         if let Some(previous) = &previous {
             previous.remove(self);
         }
         next.insert(Arc::clone(self));
         self.joined.store(true, Ordering::Relaxed);
-        *membership = Some(next);
+        *membership = Arc::downgrade(next);
         let previous = previous?;
         let last = if pending {
             previous.all_parked()
@@ -189,7 +189,7 @@ impl ActorTurn {
         unsafe { self.tasks.load(Ordering::Acquire).as_ref() }
     }
 
-    /// The tasks of `owner`'s turn, for a new member to retain.
+    /// Pin the task set while a new member joins this turn.
     pub(crate) fn share_tasks(&self, owner: ActorIncarnation) -> Arc<TurnTasks> {
         let mut shared = self.tasks.load(Ordering::Acquire);
         if shared.is_null() {

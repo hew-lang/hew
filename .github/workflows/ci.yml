@@ -632,7 +632,7 @@ jobs:
         uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
         with:
           repository: hew-lang/ecosystem
-          ref: 3ebf71f4166ff8a71fdc43d27c2e20b6cb85f4df
+          ref: 2b1b8c97ab407fcfe293c865aadb48852beb3c4f
           path: target/ecosystem
           persist-credentials: false
       - name: Run core acceptance partition

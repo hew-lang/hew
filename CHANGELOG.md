@@ -2,14 +2,22 @@
 
 ## [Unreleased]
 
+## [0.13.0] - 2026-12-11
+
 ### Changed (breaking)
 
-[BREAKING.md](BREAKING.md#unreleased) has migration steps for each change.
+[BREAKING.md](BREAKING.md#hew-0130) has migration steps for each change.
 
+- Rust tools constructing `HirModule` must reserve binding IDs for synthetic
+  callables with `first_synthetic_binding`.
 - Service grants check request and reply schemas at import. Rebuild both
   ends. Handle `ActorError.Refused` on a contract mismatch.
   Offers for other services stay available for their own receivers.
-
+- Native registration moves from `hew_node_api_register_handle_string` to
+  `hew_node_name_register` with an actor type ID. Use unsigned 32-bit
+  restart and time limits with `hew_supervisor_new`.
+- Move `link` and `monitor` outside `defer` because they may wait. An
+  `#[opaque]` close must consume its receiver on every path.
 - `Node.register` returns `Result<(), RegisterError>` instead of an `i32`
   status, and works before `Node.start`. `LookupError` gains `TypeMismatch`.
 - `stopped` returns the `DownReason` the actor or tree ended with, instead
@@ -129,7 +137,6 @@
   an importable library with API documentation and operation identities.
 - `std.net.service` acquires named services and exchanges grants between
   peers. Providers can add operations while retaining existing clients.
-
 - `whereis<A>(name)` returns the local actor registered under `name`, only
   when it was registered as `A`, and `Node.unregister(name)` withdraws a
   name. Names work without a node; a running node publishes them, including
@@ -207,6 +214,19 @@
 
 ### Fixed
 
+- A callback that wakes an actor while its task waits on a remote peer
+  can no longer suppress both nodes' checks for the same wait cycle.
+- A work hub waits for a helper to acknowledge the end of the queue before
+  withdrawing its grant. The last reply could be lost during shutdown.
+- Actor construction keeps explicit arguments alive while initializing
+  collection defaults. This combination could crash the compiler.
+- `hew test` finds inline tests when given a standard library source file.
+- Retiring an actor turn releases its wait graph entries, even when a
+  task still holds a wake handle.
+- The language server identifies service interfaces in hover and hierarchy
+  views and excludes them from `spawn` suggestions.
+- FreeBSD release libraries retain the stack and scheduler thread-local
+  symbols when cross-linked with Zig.
 - A generic function can offer or receive a generic actor through
   `peer.export` and `peer.receive_service`. It failed to compile with an
   internal compiler error.

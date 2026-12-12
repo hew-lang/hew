@@ -110,7 +110,12 @@ impl<'a, 'ctx> FunctionEmitter<'a, 'ctx> {
                     })?;
                     self.emit_stack_check(overflow)?;
                 }
-                self.emit_safepoint(normal, cancel.as_ref())
+                // A mandatory close uses the fault edge for overflow alone.
+                let callable = &self.module.callables[self.function.callable.0 as usize];
+                self.emit_safepoint(
+                    normal,
+                    cancel.as_ref().filter(|_| !callable.is_authored_close),
+                )
             }
             PhysicalTerminator::StackCheck { normal, overflow } => {
                 self.emit_stack_check(overflow)?;

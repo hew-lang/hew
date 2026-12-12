@@ -1,3 +1,6 @@
+#[path = "../hew-cabi/src/stack_switch.rs"]
+mod stack_switch;
+
 fn main() {
     println!("cargo:rustc-check-cfg=cfg(hew_fault_loom)");
     println!("cargo:rustc-check-cfg=cfg(kani)");
@@ -11,11 +14,8 @@ fn main() {
     // only they compile the switch and its stack bookkeeping. Miri cannot
     // run the routine's assembly.
     println!("cargo:rustc-check-cfg=cfg(hew_stack_switch)");
-    let unix = std::env::var("CARGO_CFG_TARGET_FAMILY")
-        .is_ok_and(|families| families.split(',').any(|family| family == "unix"));
-    let switch_arch = std::env::var("CARGO_CFG_TARGET_ARCH")
-        .is_ok_and(|arch| arch == "x86_64" || arch == "aarch64");
-    if unix && switch_arch && std::env::var_os("CARGO_CFG_MIRI").is_none() {
+    let target = std::env::var("TARGET").expect("Cargo supplies the target triple");
+    if stack_switch::stackful_polls(&target) && std::env::var_os("CARGO_CFG_MIRI").is_none() {
         println!("cargo:rustc-cfg=hew_stack_switch");
     }
     if let Ok(sanitizers) = std::env::var("CARGO_CFG_SANITIZE") {

@@ -1501,6 +1501,7 @@ mod tests {
 
     fn module(items: Vec<HirItem>) -> HirModule {
         HirModule {
+            first_synthetic_binding: crate::BindingId(0),
             session_entry: None,
             source_origins: Arc::default(),
             checked_sites: HashMap::new(),

@@ -189,20 +189,11 @@ pub struct PhysicalVariantLayout {
     pub variants: Vec<PhysicalLayout>,
 }
 
-/// Whether the target `triple` runs turns on stacks the runtime switches.
-#[must_use]
-pub fn stackful_polls(triple: &str) -> bool {
-    let mut parts = triple.split('-');
-    let arch = parts.next().unwrap_or_default();
-    let rest: Vec<_> = parts.collect();
-    matches!(arch, "x86_64" | "aarch64" | "arm64")
-        && rest.iter().any(|part| {
-            part.starts_with("linux")
-                || part.starts_with("darwin")
-                || part.starts_with("macos")
-                || part.starts_with("freebsd")
-        })
-}
+// Share the target rule with the runtime build without linking native
+// C helpers into the browser compiler.
+#[path = "../../hew-cabi/src/stack_switch.rs"]
+mod stack_switch;
+pub use stack_switch::stackful_polls;
 
 /// Complete target authority used to create one physical module.
 ///
@@ -1400,7 +1391,8 @@ pub enum PhysicalTerminator {
     /// A structural scheduling poll with SIR-authored cancellation cleanup.
     /// At a function's entry it is also the stack check: a frame below the
     /// thread's stack limit leaves through `cancel` with a `StackOverflow`
-    /// fault.
+    /// fault. For mandatory cleanup this edge carries only overflow.
+    /// The scheduling poll cannot cancel the cleanup.
     Safepoint {
         normal: PhysicalEdge,
         cancel: Option<PhysicalEdge>,

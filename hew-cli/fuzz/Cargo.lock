@@ -1526,37 +1526,37 @@ checksum = "2304e00983f87ffb38b55b444b5e3b60a884b5d30c0fca7d82fe33449bbe55ea"
 
 [[package]]
 name = "hew-analysis"
-version = "0.12.1"
+version = "0.13.0"
 dependencies = [
  "hew-lexer",
  "hew-parser",
  "hew-types",
  "serde",
  "sha2 0.11.1",
- "tracing",
 ]
 
 [[package]]
 name = "hew-cabi"
-version = "0.12.1"
+version = "0.13.0"
 dependencies = [
  "libc",
 ]
 
 [[package]]
 name = "hew-calendar"
-version = "0.12.1"
+version = "0.13.0"
 dependencies = [
  "time",
 ]
 
 [[package]]
 name = "hew-cli"
-version = "0.12.1"
+version = "0.13.0"
 dependencies = [
  "cc",
  "clap",
  "clap_complete",
+ "getrandom 0.3.4",
  "hew-analysis",
  "hew-cabi",
  "hew-codec",
@@ -1605,7 +1605,7 @@ dependencies = [
 
 [[package]]
 name = "hew-codec"
-version = "0.12.1"
+version = "0.13.0"
 dependencies = [
  "ayaml",
  "base64 0.22.1",
@@ -1621,7 +1621,7 @@ dependencies = [
 
 [[package]]
 name = "hew-codegen-rs"
-version = "0.12.1"
+version = "0.13.0"
 dependencies = [
  "cc",
  "hew-cabi",
@@ -1641,7 +1641,7 @@ dependencies = [
 
 [[package]]
 name = "hew-compile"
-version = "0.12.1"
+version = "0.13.0"
 dependencies = [
  "hew-expand",
  "hew-hir",
@@ -1658,11 +1658,11 @@ dependencies = [
 
 [[package]]
 name = "hew-debug-abi"
-version = "0.12.1"
+version = "0.13.0"
 
 [[package]]
 name = "hew-expand"
-version = "0.12.1"
+version = "0.13.0"
 dependencies = [
  "hew-lexer",
  "hew-parser",
@@ -1670,16 +1670,15 @@ dependencies = [
 
 [[package]]
 name = "hew-hir"
-version = "0.12.1"
+version = "0.13.0"
 dependencies = [
  "hew-parser",
  "hew-types",
- "serde",
 ]
 
 [[package]]
 name = "hew-lexer"
-version = "0.12.1"
+version = "0.13.0"
 dependencies = [
  "logos",
  "serde",
@@ -1687,7 +1686,7 @@ dependencies = [
 
 [[package]]
 name = "hew-live"
-version = "0.12.1"
+version = "0.13.0"
 dependencies = [
  "clap",
  "hew-cabi",
@@ -1702,7 +1701,7 @@ dependencies = [
 
 [[package]]
 name = "hew-lsp"
-version = "0.12.1"
+version = "0.13.0"
 dependencies = [
  "clap",
  "dashmap",
@@ -1723,7 +1722,7 @@ dependencies = [
 
 [[package]]
 name = "hew-mir"
-version = "0.12.1"
+version = "0.13.0"
 dependencies = [
  "hew-debug-abi",
  "hew-parser",
@@ -1734,7 +1733,7 @@ dependencies = [
 
 [[package]]
 name = "hew-observe"
-version = "0.12.1"
+version = "0.13.0"
 dependencies = [
  "clap",
  "crossterm",
@@ -1748,7 +1747,7 @@ dependencies = [
 
 [[package]]
 name = "hew-observe-protocol"
-version = "0.12.1"
+version = "0.13.0"
 dependencies = [
  "serde",
  "serde_json",
@@ -1756,7 +1755,7 @@ dependencies = [
 
 [[package]]
 name = "hew-parser"
-version = "0.12.1"
+version = "0.13.0"
 dependencies = [
  "finl_unicode",
  "hew-lexer",
@@ -1768,7 +1767,7 @@ dependencies = [
 
 [[package]]
 name = "hew-pkg"
-version = "0.12.1"
+version = "0.13.0"
 dependencies = [
  "base64 0.22.1",
  "cargo-config2",
@@ -1793,7 +1792,7 @@ dependencies = [
 
 [[package]]
 name = "hew-runtime"
-version = "0.12.1"
+version = "0.13.0"
 dependencies = [
  "bytes",
  "cap-std",
@@ -1832,7 +1831,7 @@ dependencies = [
 
 [[package]]
 name = "hew-sir"
-version = "0.12.1"
+version = "0.13.0"
 dependencies = [
  "hew-codec",
  "hew-hir",
@@ -1842,7 +1841,7 @@ dependencies = [
 
 [[package]]
 name = "hew-symbolize"
-version = "0.12.1"
+version = "0.13.0"
 dependencies = [
  "addr2line",
  "crc32fast",
@@ -1855,7 +1854,7 @@ dependencies = [
 
 [[package]]
 name = "hew-types"
-version = "0.12.1"
+version = "0.13.0"
 dependencies = [
  "heck",
  "hew-codec",
@@ -1866,13 +1865,14 @@ dependencies = [
  "schemars",
  "serde",
  "serde_json",
+ "sha2 0.11.1",
  "strum",
  "ts-rs",
 ]
 
 [[package]]
 name = "hew-wasm"
-version = "0.12.1"
+version = "0.13.0"
 dependencies = [
  "finl_unicode",
  "hew-analysis",
@@ -3820,9 +3820,9 @@ checksum = "8a7852d02fc848982e0c167ef163aaff9cd91dc640ba85e263cb1ce46fae51cd"
 
 [[package]]
 name = "serde"
-version = "1.0.229"
+version = "1.0.230"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "4148590afebada386688f18773da617792bf2ef03ffc1e4cbd2b1d45b023e0ba"
+checksum = "8437a8b4601ee770ce0c773480d21c760ee62f8fd64acfa662c4ab70a984f7a9"
 dependencies = [
  "serde_core",
  "serde_derive",
@@ -3830,18 +3830,18 @@ dependencies = [
 
 [[package]]
 name = "serde_core"
-version = "1.0.229"
+version = "1.0.230"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "67dca2c9c51e58a4791a4b1ed58308b39c64224d349a935ab5039aa360942a48"
+checksum = "10d1b8f4d9b0d838d1d99669695e4f1624eee663c864b8082bf19e9ee97d9d28"
 dependencies = [
  "serde_derive",
 ]
 
 [[package]]
 name = "serde_derive"
-version = "1.0.229"
+version = "1.0.230"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "e7a5d71263a5a7d47b41f6b3f06ba276f10cc18b0931f1799f710578e2309348"
+checksum = "b0ae7ca74a3d1f19b1f0505dd53c9be96d8f4b54175516764124da7422cfb85e"
 dependencies = [
  "proc-macro2",
  "quote",

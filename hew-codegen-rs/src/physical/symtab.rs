@@ -175,20 +175,56 @@ pub(super) fn capture_layout<'ctx>(
     Ok(defined)
 }
 
+/// An ELF shared object's exports can be interposed. Debug ranges must
+/// always refer to the body in this image. Give those bodies private aliases
+/// so a PC-relative fixup never needs a dynamic relocation against an export.
+fn image_address<'ctx>(
+    module: &Module<'ctx>,
+    function: FunctionValue<'ctx>,
+    local_aliases: bool,
+) -> IntValue<'ctx> {
+    use inkwell::llvm_sys::core::{
+        LLVMAddAlias2, LLVMGetPointerAddressSpace, LLVMGlobalGetValueType, LLVMSetLinkage,
+        LLVMTypeOf,
+    };
+    use inkwell::llvm_sys::LLVMLinkage;
+    use inkwell::values::PointerValue;
+
+    let address = function.as_global_value().as_pointer_value();
+    let address = if local_aliases && function.get_linkage() == Linkage::External {
+        let body = function.as_value_ref();
+        // SAFETY: the captured definition belongs to this module. The alias
+        // uses its exact type and address space and lives with the module.
+        unsafe {
+            let alias = LLVMAddAlias2(
+                module.as_mut_ptr(),
+                LLVMGlobalGetValueType(body),
+                LLVMGetPointerAddressSpace(LLVMTypeOf(body)),
+                body,
+                c"__hew_local_body".as_ptr(),
+            );
+            LLVMSetLinkage(alias, LLVMLinkage::LLVMPrivateLinkage);
+            PointerValue::new(alias)
+        }
+    } else {
+        address
+    };
+    address.const_to_int(module.get_context().i64_type())
+}
+
 /// Emit `__hew_symtab` for the optimized callable layout. Each entry's start
 /// and end are PC-relative fixups to consecutive pre-instrumentation functions;
 /// a trailing marker bounds the last entry.
-pub(super) fn emit_symtab(
-    module: &Module<'_>,
+pub(super) fn emit_symtab<'ctx>(
+    module: &Module<'ctx>,
     physical: &PhysicalModule,
-    defined: &[FunctionValue<'_>],
+    defined: &[FunctionValue<'ctx>],
 ) -> CodegenResult<Vec<hew_debug_abi::SymbolSlots>> {
     let ctx = module.get_context();
     let file_ids = table_file_ids(&physical.debug);
     let mut records = Vec::new();
-    let mut bounds = Vec::new();
     // The end marker bounds the last entry and has none of its own.
-    for (index, function) in defined.iter().enumerate().take(defined.len() - 1) {
+    for function in defined.iter().take(defined.len() - 1) {
         let named = tagged_callable(*function).and_then(|callable| {
             physical
                 .debug
@@ -206,7 +242,6 @@ pub(super) fn emit_symtab(
                 file_id: NO_FILE,
                 decl_line: 0,
             });
-            bounds.push((*function, defined[index + 1]));
             continue;
         };
         let (file_id, decl_line) = physical
@@ -226,8 +261,6 @@ pub(super) fn emit_symtab(
             file_id,
             decl_line,
         });
-        // The marker is defined last, so every function has a successor.
-        bounds.push((*function, defined[index + 1]));
     }
     let (bytes, slots) = TableWriter::symtab(&records);
     let i32_type = ctx.i32_type();
@@ -259,15 +292,14 @@ pub(super) fn emit_symtab(
             )
         })
         .collect();
-    for (slot, (function, next)) in slots.iter().zip(&bounds) {
-        let start = function
-            .as_global_value()
-            .as_pointer_value()
-            .const_to_int(i64_type);
-        let end = next
-            .as_global_value()
-            .as_pointer_value()
-            .const_to_int(i64_type);
+    let local_aliases =
+        table_linkage(physical) == Linkage::Internal && is_elf(&physical.target.triple);
+    let addresses: Vec<_> = defined
+        .iter()
+        .map(|f| image_address(module, *f, local_aliases))
+        .collect();
+    for (slot, pair) in slots.iter().zip(addresses.windows(2)) {
+        let (start, end) = (pair[0], pair[1]);
         words[slot.start / 4] = start.const_sub(base).const_truncate(i32_type);
         words[slot.end / 4] = end.const_sub(base).const_truncate(i32_type);
     }
@@ -308,11 +340,15 @@ fn gdb_loader_script(script_dir: &Path) -> Vec<u8> {
     entry
 }
 
+fn is_elf(triple: &str) -> bool {
+    !triple.contains("apple") && !triple.contains("windows") && !triple.starts_with("wasm")
+}
+
 /// Name the toolchain's gdb extensions in a `.debug_gdb_scripts` section so
 /// gdb loads them without a manual `source`. ELF only: gdb reads this section
 /// from ELF images, and other formats have their own loaders.
 pub(super) fn emit_gdb_script_section(module: &Module<'_>, script_dir: &Path, triple: &str) {
-    if triple.contains("apple") || triple.contains("windows") || triple.starts_with("wasm") {
+    if !is_elf(triple) {
         return;
     }
     let ctx = module.get_context();

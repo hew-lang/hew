@@ -814,3 +814,45 @@ fn a_probe_reaching_a_turn_that_still_runs_ends_there() {
     drop(x_calls_y);
     assert_eq!(Arc::strong_count(&to_y), 1);
 }
+
+#[test]
+fn a_callback_between_task_wait_polls_cannot_lose_both_probes() {
+    let actors = Actors::install(2);
+    let (x, y) = (actors.incarnation(0), actors.incarnation(1));
+    let (handler, echo) = (actors.handler(0), actors.handler(1));
+    let worker = actors.fork(0);
+    let (to_y, to_x) = (Arc::new(Outbox::default()), Arc::new(Outbox::default()));
+    let mut outbound = Edge::remote(&to_y);
+    let mut callback = Edge::remote(&to_x);
+    handler.await_tasks();
+    assert!(!worker.pend(&mut outbound));
+    // The original probe reaches the echo before it asks the root.
+    for probe in to_y.take() {
+        remote::on_probe(y, probe);
+    }
+    // The callback wakes the handler, but its fork still holds the same
+    // outbound request. The echo's probe arrives before the handler parks.
+    ready(x);
+    assert!(!echo.pend(&mut callback));
+    for probe in to_x.take() {
+        remote::on_probe(x, probe);
+    }
+    handler.await_tasks();
+    for _ in 0..4 {
+        for probe in to_y.take() {
+            remote::on_probe(y, probe);
+        }
+        for probe in to_x.take() {
+            remote::on_probe(x, probe);
+        }
+    }
+    let faults = [worker.pend(&mut outbound), echo.pend(&mut callback)];
+    assert_eq!(
+        faults.iter().filter(|&&fault| fault).count(),
+        1,
+        "{faults:?}"
+    );
+    drop((outbound, callback));
+    worker.finish(Some(x));
+    while actors.scheduler.pop_global().is_some() {}
+}

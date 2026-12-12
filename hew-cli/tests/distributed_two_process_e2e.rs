@@ -1555,13 +1555,12 @@ fn run_transitive_scenario(mesh: bool) {
 #[test]
 fn relayed_call_fails_once_then_higher_origin_session_rejoins_without_replay() {
     let scene = SecureScenario::with_roles(false, &["server", "relay", "client"]);
-    let reservation = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-    let port = reservation.local_addr().unwrap().port().to_string();
-    drop(reservation);
-    let mut origin = scene.spawn_server_with_env(
-        "transitive_restart",
-        &[("HEW_DIST_ORIGIN_BIND_PORT", &port)],
-    );
+    // Hold the seed address for the entire test. Each origin binds its own
+    // ephemeral port and publishes it to the forwarding link. A competing
+    // process cannot take the seed between allocation and either bind.
+    let seed = PeerLink::new(scene.kx_dir.path());
+    let port = seed.port.to_string();
+    let mut origin = scene.spawn_server("transitive_restart");
     let _first_output = wait_for_server_ready(&mut origin);
     let mut relay = scene.spawn(
         "relay",
@@ -1588,10 +1587,7 @@ fn relayed_call_fails_once_then_higher_origin_session_rejoins_without_replay() {
     // configured-seed owner discovers the same-key replacement.
     origin.child.kill().unwrap();
     origin.child.wait().unwrap();
-    let mut replacement = scene.spawn_server_with_env(
-        "transitive_restart",
-        &[("HEW_DIST_ORIGIN_BIND_PORT", &port)],
-    );
+    let mut replacement = scene.spawn_server("transitive_restart");
     let _replacement_output = wait_for_server_ready(&mut replacement);
     reader.read_to_string(&mut captured).unwrap();
     let status = client.child.wait().unwrap();

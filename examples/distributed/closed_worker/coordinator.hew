@@ -1,4 +1,5 @@
 import contract.{Answer, Job, Operand, Worker};
+import std.io;
 import std.net.service;
 import std.os;
 
@@ -43,6 +44,9 @@ fn dispatch() {
         .Ok(_) => panic("changed input tag admitted"),
     }
     finish(b, "B", job(6));
+    let resume = io.read_line().expect("wait for rollback").expect("launcher closed");
+    assert(resume == "resume");
+    finish(next, "upgraded", job(8));
 }
 
 fn main() {

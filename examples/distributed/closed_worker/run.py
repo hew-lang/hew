@@ -49,6 +49,7 @@ def build(hew, root):
     command(root, "node", "authority", "--key", authority)
     for role, engine, module in [
         ("coordinator", None, contract),
+        ("next", None, upgraded),
         ("A", "engine.hew", contract),
         ("B", "alternative.hew", contract),
         ("upgraded", "alternative.hew", upgraded),
@@ -67,9 +68,8 @@ def build(hew, root):
             command(package, "install")
         else:
             (package / "contract.hew").write_text(module, encoding="utf-8")
-        shutil.copyfile(
-            HERE / ("worker.hew" if engine else "coordinator.hew"), package / "main.hew"
-        )
+        entry = "worker.hew" if engine else f"{role}.hew"
+        shutil.copyfile(HERE / entry, package / "main.hew")
         if engine:
             shutil.copyfile(HERE / engine, package / "engine.hew")
         command(package, "build", ".", "-o", BINARY)
@@ -117,6 +117,10 @@ class Node:
         if line != event:
             raise RuntimeError(f"{self.role} expected {event!r}, got {line!r}")
 
+    def send(self, line):
+        self.process.stdin.write(line + "\n")
+        self.process.stdin.flush()
+
     def finish(self):
         self.process.stdin.close()
         status = self.process.wait(timeout=15)
@@ -129,15 +133,19 @@ class Node:
         self.process.wait(timeout=15)
 
 
-def run(root):
+def local_address():
     with socket.socket() as listener:
         listener.bind(("127.0.0.1", 0))
-        address = f"127.0.0.1:{listener.getsockname()[1]}"
+        return f"127.0.0.1:{listener.getsockname()[1]}"
+
+
+def run(root):
+    address = local_address()
 
     with ExitStack() as cleanup:
 
-        def start(role):
-            node = Node(root, role, address)
+        def start(role, endpoint=address):
+            node = Node(root, role, endpoint)
             cleanup.callback(node.kill)
             return node
 
@@ -159,8 +167,18 @@ def run(root):
         incompatible = start("incompatible")
         hub.expect("REFUSED incompatible")
         hub.expect("DONE B 6 81")
+        endpoint = local_address()
+        successor = start("next", endpoint)
+        successor.expect("READY next")
+        second.send(endpoint)
+        successor.expect("REFUSED B missing capacity")
+        upgraded.send(endpoint)
+        successor.expect("DONE capacity=1 7 100")
+        successor.finish()
+        hub.send("resume")
+        hub.expect("DONE upgraded 8 121")
         hub.finish()
-        for node, count in [(second, 4), (upgraded, 1), (incompatible, 0)]:
+        for node, count in [(second, 4), (upgraded, 3), (incompatible, 0)]:
             node.finish()
             node.expect(f"STOP {node.role} calls={count}")
 

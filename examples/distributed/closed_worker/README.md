@@ -30,6 +30,7 @@ with `hew install`. The other workers use their own revisions of the module.
 | Package             | Entry point                        | Implementation                     | Contract                                  |
 | ------------------- | ---------------------------------- | ---------------------------------- | ----------------------------------------- |
 | `demo_coordinator`  | [coordinator.hew](coordinator.hew) | No worker code                     | Emitted module                            |
+| `demo_next`         | [next.hew](next.hew)               | No worker code                     | Requires `capacity()`                     |
 | `demo_a`            | [worker.hew](worker.hew)           | [engine.hew](engine.hew)           | Emitted module                            |
 | `demo_b`            | [worker.hew](worker.hew)           | [alternative.hew](alternative.hew) | Emitted module                            |
 | `demo_upgraded`     | Same as B                          | Same as B                          | Adds `capacity()`                         |
@@ -59,14 +60,29 @@ DONE B 4 49
 DONE upgraded 5 64
 REFUSED incompatible
 DONE B 6 81
+READY next
+REFUSED B missing capacity
+DONE capacity=1 7 100
+DONE upgraded 8 121
 STOP B calls=4
-STOP upgraded calls=1
+STOP upgraded calls=3
 STOP incompatible calls=0
 ```
 
 The coordinator keeps running unchanged throughout. It can use the upgraded
 worker’s original operations. It refuses the changed nested tag while acquiring
 the grant, before any job runs there. B still completes job 6.
+
+## Upgrade and roll back the coordinator
+
+The second coordinator requires `capacity()`. B has a handler with that
+name, but its public contract omits it. The second coordinator refuses B
+without sending it a job. The upgraded worker grants access to the new
+coordinator separately. It reports one available slot and completes job 7.
+
+The launcher stops the new coordinator and sends traffic back to the first.
+Job 8 uses the original handle to the same running worker. Its final count
+of three includes jobs 5, 7 and 8 across both coordinator versions.
 
 The launcher checks each event and exits with an error on a mismatch or
 timeout. Run `cargo test -p hew-cli --test closed_worker` for the repository

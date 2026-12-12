@@ -49,6 +49,12 @@ fn closed_worker_recovers_an_interrupted_job_and_checks_upgrades() {
         "DONE upgraded 5 64",
         "REFUSED incompatible",
         "DONE B 6 81",
+        "READY next",
+        "REFUSED B missing capacity",
+        "DONE capacity=1 7 100",
+        "DONE upgraded 8 121",
+        "STOP B calls=4",
+        "STOP upgraded calls=3",
         "STOP incompatible calls=0",
     ] {
         assert_eq!(

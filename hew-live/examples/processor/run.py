@@ -74,6 +74,24 @@ def build(root, check, actor):
             run(HEW, "wire", "check", transport / "node.hew", "--against", path)
     if check:
         run(HEW, "test", caller / "queue_test.hew")
+        run(
+            HEW,
+            "build",
+            "--emit-obj",
+            "--export-c",
+            "apply=filter_event_v1",
+            LABELS / "local_filter.hew",
+            "-o",
+            root / "local.o",
+        )
+        run(
+            NODE,
+            "build",
+            "--source",
+            LABELS / "function_router.hew",
+            "--output",
+            root / "local.wasm",
+        )
         run(HEW, "build", caller / "jobs.hew", "-o", root / "jobs")
         run(
             NODE,
@@ -167,6 +185,38 @@ def request(port, method, path, expected, body=None):
         return data
     finally:
         conn.close()
+
+
+def exercise_native(start, ids):
+    def send(process, operation):
+        process.child.stdin.write(operation + "\n")
+        process.child.stdin.flush()
+
+    caller = start("hub", ["./jobs", ids["B"], "local"])
+    caller.expect("waiting for processor")
+    node = start("B", [os.environ["HEW_LIVE_FILTER"], ids["hub"]])
+    node.expect("processor started")
+    caller.expect("deployment refused")
+    caller.expect("awaiting installation")
+    send(node, "install")
+    node.expect("installed ")
+    send(caller, "installed")
+    caller.expect("awaiting retirement")
+    if any(Path("local-cache").glob("*.wasm")):
+        raise RuntimeError("native calls populated the portable cache")
+    send(node, "retire")
+    node.expect("retired")
+    send(caller, "retired")
+    caller.expect("portable fallback verified")
+    if len(list(Path("local-cache").glob("*.wasm"))) != 1:
+        raise RuntimeError("portable fallback did not cache exactly one component")
+    if caller.child.wait(timeout=30):
+        raise RuntimeError("native comparison failed during shutdown")
+    node.stop()
+    reference = Path("local.wasm").read_bytes()
+    name = hashlib.sha256(reference).hexdigest() + ".wasm"
+    if node.child.returncode or (Path("local-cache") / name).read_bytes() != reference:
+        raise RuntimeError("portable fallback failed")
 
 
 def exercise_jobs(start, worker, ids):
@@ -352,6 +402,7 @@ def main():
 
         if args.check:
             exercise_jobs(start, worker, ids)
+            exercise_native(start, ids)
         hub = start("hub", [root / "coordinator", "labels.wasm", ids["A"], ids["B"]])
         port = int(hub.expect("listening ").split()[1])
         if args.check:

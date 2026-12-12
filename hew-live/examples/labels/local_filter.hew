@@ -1,0 +1,6 @@
+import function;
+
+// The same normalization as the portable router. An empty label is filtered.
+pub fn apply(_source: string, body: string) -> string {
+    function.normalize(body)
+}

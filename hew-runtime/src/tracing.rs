@@ -1190,7 +1190,7 @@ pub unsafe extern "C" fn hew_trace_live_execution(json: *const u8, length: usize
             .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
         || !matches!(
             metadata.mode.as_str(),
-            "production" | "preview" | "transform"
+            "production" | "preview" | "transform" | "native_transform"
         )
         || metadata.phase.len() > 64
     {
@@ -2042,6 +2042,7 @@ mod tests {
         })
         .to_string();
         let transform = metadata.replace("production", "transform");
+        let native = metadata.replace("production", "native_transform");
         let unknown = metadata.replace("production", "unknown");
         // SAFETY: these immutable JSON allocations live throughout each synchronous call.
         unsafe {
@@ -2053,6 +2054,7 @@ mod tests {
                 hew_trace_live_execution(transform.as_ptr(), transform.len()),
                 0
             );
+            assert_eq!(hew_trace_live_execution(native.as_ptr(), native.len()), 0);
             assert_eq!(
                 hew_trace_live_execution(unknown.as_ptr(), unknown.len()),
                 -1
@@ -2064,7 +2066,11 @@ mod tests {
             );
         }
         let snapshot = trace_snapshot(None, None, 4).unwrap();
-        assert_eq!(snapshot.events.len(), 2);
+        assert_eq!(snapshot.events.len(), 3);
+        assert_eq!(
+            snapshot.events[2].live_execution.as_ref().unwrap().mode,
+            "native_transform"
+        );
         assert_eq!(
             snapshot.events[1].live_execution.as_ref().unwrap().mode,
             "transform"

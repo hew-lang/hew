@@ -202,9 +202,22 @@ impl Worker {
     }
 }
 
+type Apply = unsafe extern "C" fn(*const c_void, *const c_void, *mut Pointer, *mut Pointer) -> i32;
+
+// The driver owns selection, calls and retirement on one thread. The entry
+// point cannot outlive its code root or be switched partway through a call.
+struct Filter {
+    portable: [u8; 32],
+    _generation: Generation,
+    apply: Apply,
+    code_id: String,
+}
+
 pub(super) struct Driver {
     pub api: Api,
+    host: NativeHost,
     generation: Generation,
+    filter: Option<Filter>,
     runtime: Pointer,
     server: Pointer,
     client: Pointer,
@@ -241,7 +254,9 @@ impl Driver {
         };
         Ok(Self {
             api,
+            host,
             generation,
+            filter: None,
             runtime,
             server: ptr::null_mut(),
             client: ptr::null_mut(),
@@ -253,6 +268,80 @@ impl Driver {
     pub unsafe fn symbol<T: Copy>(&self, name: &[u8]) -> Result<T> {
         // SAFETY: callers match the SDK-generated node header and this driver pins its code.
         Ok(unsafe { *self.generation.symbol::<T>(name)? })
+    }
+
+    pub(super) unsafe fn install_filter(
+        &mut self,
+        portable: [u8; 32],
+        module: &Module,
+    ) -> Result<()> {
+        // SAFETY: only the local application can supply trusted immutable code.
+        let generation = unsafe { self.host.load(&module.path, &module.manifest)? };
+        // SAFETY: the approved module promises exactly this generated signature.
+        let apply = unsafe { generation.symbol::<Apply>(b"filter_event_v1") };
+        let apply = match apply {
+            Ok(symbol) => *symbol,
+            Err(error) => {
+                drop(generation);
+                self.host.collect()?;
+                return Err(error);
+            }
+        };
+        self.filter = Some(Filter {
+            portable,
+            _generation: generation,
+            apply,
+            code_id: module.manifest.module_sha256.clone(),
+        });
+        self.host
+            .collect()
+            .map_err(|error| format!("filter activated but collection failed: {error}"))?;
+        Ok(())
+    }
+
+    pub(super) fn retire_filter(&mut self) -> Result<()> {
+        self.filter = None;
+        self.host
+            .collect()
+            .map_err(|error| format!("filter retired but collection failed: {error}"))?;
+        Ok(())
+    }
+
+    pub(super) fn filter(
+        &self,
+        digest: [u8; 32],
+        event: super::super::host::Event,
+    ) -> Result<super::control::Selection> {
+        use super::control::Selection;
+        let Some(filter) = self.filter.as_ref().filter(|f| f.portable == digest) else {
+            return Ok(Selection::Portable(event));
+        };
+        let host = &self.context.as_ref().ok_or("node closed")?.host;
+        let result = host.native_filter(&filter.code_id, || -> Result<Option<String>> {
+            let source = self.api.text(&event.source)?;
+            let body = self.api.text(&event.body)?;
+            let mut output = ptr::null_mut();
+            let mut error = ptr::null_mut();
+            // SAFETY: the generation and input text owners remain live for
+            // the synchronous call, with distinct uninitialized output slots.
+            let status = unsafe {
+                (filter.apply)(
+                    source.pointer,
+                    body.pointer,
+                    &raw mut output,
+                    &raw mut error,
+                )
+            };
+            self.api.check(status, error)?;
+            let value = Text {
+                pointer: output,
+                api: self.api,
+            };
+            // SAFETY: the successful call returned a live owned string.
+            let body = unsafe { self.api.read(value.pointer) };
+            Ok((!body.is_empty()).then_some(body))
+        })?;
+        Ok(Selection::Native(result))
     }
 
     pub fn start(&mut self) -> Result<()> {
@@ -565,6 +654,7 @@ impl Driver {
             }
         }
         self.context = None;
+        self.filter = None;
         if !self.runtime.is_null() {
             // SAFETY: all hosted values and synchronous calls have completed on this thread.
             unsafe {

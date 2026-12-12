@@ -1,5 +1,6 @@
 //! `hew.toml` manifest parsing for the Hew package manager.
 
+pub use crate::package_name::check_importable;
 use std::collections::BTreeMap;
 use std::fmt;
 use std::path::{Component, Path};

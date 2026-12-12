@@ -119,7 +119,11 @@ impl CompatibilityReport {
 pub fn cmd_wire(args: &crate::args::WireCommand) {
     match &args.command {
         crate::args::WireSubcommand::Emit(args) => {
-            match emit_interface(&args.input.display().to_string(), &args.actor) {
+            match emit_interface(
+                &args.input.display().to_string(),
+                &args.actor,
+                args.package.as_deref(),
+            ) {
                 Ok(source) => print!("{source}"),
                 Err(error) => {
                     eprintln!("error: {error}");
@@ -164,23 +168,11 @@ fn run_wire_check(current_path: &str, baseline_path: &str) -> Result<Compatibili
                 _ => {}
             }
         }
-        for operation in actual.keys() {
-            if !published.contains_key(operation)
-                && published.keys().any(|key| {
-                    key.rsplit_once('.').map(|(name, _)| name)
-                        == operation.rsplit_once('.').map(|(name, _)| name)
-                })
-            {
-                report.errors.push(format!(
-                    "additional service operation `{operation}` changes the exact grant"
-                ));
-            }
-        }
     }
     Ok(report)
 }
 
-// A published service requires exact admission as well as field evolution
+// Each published operation requires exact admission as well as field evolution
 // checks. Compare the same concrete identities that native imports use.
 // For open type families compare binder positions until specialization.
 fn service_signatures(
@@ -275,7 +267,11 @@ fn load_source(
     Ok(state)
 }
 
-fn emit_interface(path: &str, actor: &str) -> Result<String, String> {
+fn emit_interface(
+    path: &str,
+    actor: &str,
+    package: Option<&std::path::Path>,
+) -> Result<String, String> {
     let mut frontend =
         hew_compile::SourceAnalysisBatch::new(hew_compile::FrontendOptions::default());
     let state = load_source(path, &mut frontend)?;
@@ -335,14 +331,58 @@ fn emit_interface(path: &str, actor: &str) -> Result<String, String> {
     // A source alias or a bound may still depend on names outside this module.
     // Reject the whole projection before writing any of it to stdout.
     let generated = frontend.run_source_frontend(&source, "interface.hew");
-    if let Some(failure) = generated.stopped {
+    if let Some(failure) = &generated.stopped {
         crate::compile::render_frontend_diagnostics(&generated.diagnostics);
         return Err(format!(
             "cannot emit a self-contained interface for `{actor}`: {}",
             failure.message
         ));
     }
+    if let Some(destination) = package {
+        write_contract_package(destination, &source, &generated)?;
+        return Ok(String::new());
+    }
     Ok(source)
+}
+
+fn write_contract_package(
+    destination: &std::path::Path,
+    source: &str,
+    generated: &hew_compile::DocumentFrontendState,
+) -> Result<(), String> {
+    use hew_pkg::manifest::{self, ManifestTemplate};
+    let name = destination
+        .file_name()
+        .and_then(std::ffi::OsStr::to_str)
+        .ok_or("expected a new directory named for the contract package")?;
+    manifest::check_importable(name)?;
+    let module = manifest::package_root_source(name);
+    let operations = service_signatures(generated)?;
+    let metadata = serde_json::to_vec_pretty(&serde_json::json!({
+        "package": name, "operations": operations,
+    }))
+    .map_err(|error| error.to_string())?;
+    let readme = format!(
+        "# {name}\n\nImport the public module with `import {name};`.\n\n```hew\n{source}\n```\n\nCheck a provider before deployment with `hew wire check provider.hew --against {module}`.\n"
+    );
+    // Reserve a new directory. Never replace or merge with an existing package.
+    std::fs::create_dir(destination)
+        .map_err(|error| format!("cannot create {}: {error}", destination.display()))?;
+    manifest::write_manifest_with_template(
+        &destination.join("hew.toml"),
+        name,
+        ManifestTemplate::Lib,
+    )
+    .map_err(|error| error.to_string())?;
+    for (file, bytes) in [
+        (module.as_str(), source.as_bytes()),
+        ("contract.json", metadata.as_slice()),
+        ("README.md", readme.as_bytes()),
+    ] {
+        std::fs::write(destination.join(file), bytes)
+            .map_err(|error| format!("cannot write {file}: {error}"))?;
+    }
+    Ok(())
 }
 
 fn wire_data_program(

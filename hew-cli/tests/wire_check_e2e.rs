@@ -285,11 +285,14 @@ pub interface Ledger<T> {
 #[test]
 fn wire_check_compares_service_operations_and_generic_binders() {
     let published = "pub interface Counter { receive fn count(key: string) -> i64; }";
+    let extended =
+        "interface Counter { receive fn count(key: string) -> i64; receive fn reset(); }";
+    assert!(run_wire_check(extended, published).status.success());
+    assert!(!run_wire_check(published, extended).status.success());
     for incompatible in [
         "interface Counter { receive fn count(key: bytes) -> i64; }",
         "interface Counter { receive fn count(key: string) -> f64; }",
         "interface Counter { receive fn reset(); }",
-        "interface Counter { receive fn count(key: string) -> i64; receive fn reset(); }",
     ] {
         let output = run_wire_check(incompatible, published);
         assert!(!output.status.success(), "{incompatible}");
@@ -310,6 +313,65 @@ fn wire_check_compares_service_operations_and_generic_binders() {
         ),
     ] {
         let output = run_wire_check(current, baseline);
+        assert!(
+            output.status.success(),
+            "{}",
+            support::describe_output(&output)
+        );
+    }
+}
+
+#[test]
+fn public_package_installs_without_the_provider_and_cannot_overwrite_it() {
+    let root = support::tempdir();
+    let provider = root.path().join("provider.hew");
+    std::fs::write(&provider, "interface Store { receive fn get() -> i64; } actor Private: Store { receive fn get() -> i64 { 42 } receive fn reset() {} }").unwrap();
+    let invoke = |dir: &std::path::Path, args: &[&str]| {
+        Command::new(hew_binary())
+            .current_dir(dir)
+            .args(args)
+            .output()
+            .unwrap()
+    };
+    let emit = [
+        "wire",
+        "emit",
+        "provider.hew",
+        "--actor",
+        "Private",
+        "--package",
+        "store",
+    ];
+    let output = invoke(root.path(), &emit);
+    assert!(
+        output.status.success(),
+        "{}",
+        support::describe_output(&output)
+    );
+    assert!(output.stdout.is_empty());
+    assert!(!invoke(root.path(), &emit).status.success());
+    std::fs::remove_file(provider).unwrap();
+    let package = root.path().join("store");
+    for file in ["store.hew", "README.md", "contract.json", "hew.toml"] {
+        let text = std::fs::read_to_string(package.join(file)).unwrap();
+        assert!(!text.contains("Private") && !text.contains("reset"));
+    }
+    let metadata: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(package.join("contract.json")).unwrap()).unwrap();
+    assert!(metadata["operations"]["Store.get"]
+        .as_str()
+        .unwrap()
+        .starts_with("Store.get#1:"));
+    let client = root.path().join("client");
+    std::fs::create_dir(&client).unwrap();
+    std::fs::write(client.join("hew.toml"), "[package]\nname = 'consumer'\nversion = '1.0.0'\n[dependencies]\nstore = { path = '../store' }\n").unwrap();
+    std::fs::write(
+        client.join("main.hew"),
+        "import store;\nfn read(kv: store.Store) { let _ = kv.get(); }\nfn main() {}",
+    )
+    .unwrap();
+    for args in [&["install"][..], &["check", "main.hew"]] {
+        let output = invoke(&client, args);
         assert!(
             output.status.success(),
             "{}",

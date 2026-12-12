@@ -25,9 +25,10 @@
 //!
 //! # mTLS peer authentication
 //!
-//! Connections use QUIC/TLS 1.3. Peer certificates are verified against a
-//! per-[`Mesh`] SPKI allowlist ([`MeshTls::allowed_peer_spkis`]). The
-//! verifier is installed as both [`rustls::server::danger::ClientCertVerifier`]
+//! Connections use QUIC/TLS 1.3 with X25519MLKEM768 key establishment. Peer
+//! certificates are verified against a per-[`Mesh`] SPKI allowlist
+//! ([`MeshTls::allowed_peer_spkis`]). The verifier is installed as both
+//! [`rustls::server::danger::ClientCertVerifier`]
 //! and [`rustls::client::danger::ServerCertVerifier`].
 //!
 //! Node listeners install their frozen cluster admission facts through
@@ -54,6 +55,7 @@ use zeroize::Zeroizing;
 use bytes::Bytes;
 use quinn::{Endpoint, RecvStream, SendStream, VarInt};
 use rcgen::generate_simple_self_signed;
+use rustls::crypto::{aws_lc_rs, WebPkiSupportedAlgorithms};
 use rustls_pki_types::{CertificateDer, PrivateKeyDer, PrivatePkcs8KeyDer};
 use tokio::runtime::Runtime;
 use tokio::sync::{Mutex, Semaphore};
@@ -203,6 +205,7 @@ struct SpkiClientVerifier {
     cluster_admission: bool,
     /// DER-encoded SPKI bytes that are accepted.
     allowed: std::collections::HashSet<Vec<u8>>,
+    signature_algorithms: WebPkiSupportedAlgorithms,
 }
 
 impl rustls::server::danger::ClientCertVerifier for SpkiClientVerifier {
@@ -242,18 +245,11 @@ impl rustls::server::danger::ClientCertVerifier for SpkiClientVerifier {
         cert: &CertificateDer<'_>,
         dss: &rustls::DigitallySignedStruct,
     ) -> Result<rustls::client::danger::HandshakeSignatureValid, rustls::Error> {
-        rustls::crypto::verify_tls13_signature(
-            message,
-            cert,
-            dss,
-            &rustls::crypto::ring::default_provider().signature_verification_algorithms,
-        )
+        rustls::crypto::verify_tls13_signature(message, cert, dss, &self.signature_algorithms)
     }
 
     fn supported_verify_schemes(&self) -> Vec<rustls::SignatureScheme> {
-        rustls::crypto::ring::default_provider()
-            .signature_verification_algorithms
-            .supported_schemes()
+        self.signature_algorithms.supported_schemes()
     }
 }
 
@@ -267,6 +263,7 @@ struct SpkiServerVerifier {
     cluster_admission: bool,
     /// DER-encoded SPKI bytes that are accepted.
     allowed: std::collections::HashSet<Vec<u8>>,
+    signature_algorithms: WebPkiSupportedAlgorithms,
 }
 
 impl rustls::client::danger::ServerCertVerifier for SpkiServerVerifier {
@@ -304,18 +301,11 @@ impl rustls::client::danger::ServerCertVerifier for SpkiServerVerifier {
         cert: &CertificateDer<'_>,
         dss: &rustls::DigitallySignedStruct,
     ) -> Result<rustls::client::danger::HandshakeSignatureValid, rustls::Error> {
-        rustls::crypto::verify_tls13_signature(
-            message,
-            cert,
-            dss,
-            &rustls::crypto::ring::default_provider().signature_verification_algorithms,
-        )
+        rustls::crypto::verify_tls13_signature(message, cert, dss, &self.signature_algorithms)
     }
 
     fn supported_verify_schemes(&self) -> Vec<rustls::SignatureScheme> {
-        rustls::crypto::ring::default_provider()
-            .signature_verification_algorithms
-            .supported_schemes()
+        self.signature_algorithms.supported_schemes()
     }
 }
 
@@ -567,7 +557,7 @@ impl MeshTls {
         let certified = rustls::sign::CertifiedKey::from_der(
             tls.cert_chain.clone(),
             tls.private_key_der(),
-            &rustls::crypto::ring::default_provider(),
+            &aws_lc_rs::default_provider(),
         )
         .map_err(|_| MeshError::Tls("keyfile: invalid certificate/private key".into()))?;
         certified
@@ -1911,25 +1901,26 @@ pub(crate) fn checked_tls_configs(
     tls: &MeshTls,
     cluster_admission: bool,
 ) -> Result<(rustls::ServerConfig, rustls::ClientConfig), MeshError> {
-    let provider = Arc::new(rustls::crypto::ring::default_provider());
+    let mut provider = aws_lc_rs::default_provider();
+    // Mesh peers are Hew nodes. Require the hybrid group for direct QUIC
+    // and for the TLS channel carried inside a relay.
+    provider.kx_groups = vec![aws_lc_rs::kx_group::X25519MLKEM768];
+    let provider = Arc::new(provider);
 
     // ── Server config (verifies client certs via SPKI allowlist) ────────────
 
     let client_verifier = Arc::new(SpkiClientVerifier {
         cluster_admission,
         allowed: tls.allowed_peer_spkis.clone(),
+        signature_algorithms: provider.signature_verification_algorithms,
     });
 
-    let key_der = tls.private_key_der();
-    let signing_key = rustls::crypto::ring::sign::any_supported_type(&key_der)
-        .map_err(|e| MeshError::Tls(format!("signing key: {e}")))?;
-    let certified_key = rustls::sign::CertifiedKey::new(tls.cert_chain.clone(), signing_key);
-
     let mut server_rustls = rustls::ServerConfig::builder_with_provider(Arc::clone(&provider))
-        .with_safe_default_protocol_versions()
+        .with_protocol_versions(&[&rustls::version::TLS13])
         .map_err(|e| MeshError::Tls(format!("rustls server proto: {e}")))?
         .with_client_cert_verifier(client_verifier)
-        .with_cert_resolver(Arc::new(AlwaysResolveCert(Arc::new(certified_key))));
+        .with_single_cert(tls.cert_chain.clone(), tls.private_key_der())
+        .map_err(|e| MeshError::Tls(format!("server auth cert: {e}")))?;
 
     server_rustls.alpn_protocols = vec![HEW_MESH_ALPN.to_vec()];
 
@@ -1938,10 +1929,11 @@ pub(crate) fn checked_tls_configs(
     let server_verifier = Arc::new(SpkiServerVerifier {
         cluster_admission,
         allowed: tls.allowed_peer_spkis.clone(),
+        signature_algorithms: provider.signature_verification_algorithms,
     });
 
-    let mut client_rustls = rustls::ClientConfig::builder_with_provider(Arc::clone(&provider))
-        .with_safe_default_protocol_versions()
+    let mut client_rustls = rustls::ClientConfig::builder_with_provider(provider)
+        .with_protocol_versions(&[&rustls::version::TLS13])
         .map_err(|e| MeshError::Tls(format!("rustls client proto: {e}")))?
         .dangerous()
         .with_custom_certificate_verifier(server_verifier)
@@ -1986,24 +1978,6 @@ fn build_tls_configs(
     client_config.transport_config(Arc::new(client_transport));
 
     Ok((server_config, client_config))
-}
-
-/// A rustls [`ResolvesServerCert`] that always resolves to the same key.
-struct AlwaysResolveCert(Arc<rustls::sign::CertifiedKey>);
-
-impl rustls::server::ResolvesServerCert for AlwaysResolveCert {
-    fn resolve(
-        &self,
-        _client_hello: rustls::server::ClientHello<'_>,
-    ) -> Option<Arc<rustls::sign::CertifiedKey>> {
-        Some(Arc::clone(&self.0))
-    }
-}
-
-impl std::fmt::Debug for AlwaysResolveCert {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("AlwaysResolveCert").finish()
-    }
 }
 
 // ---------------------------------------------------------------------------
@@ -2377,6 +2351,93 @@ impl PeerConn {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn tls_handshake_groups(
+        client: Arc<rustls::ClientConfig>,
+        server: Arc<rustls::ServerConfig>,
+    ) -> Result<(rustls::NamedGroup, rustls::NamedGroup), rustls::Error> {
+        fn transfer(
+            sender: &mut rustls::Connection,
+            receiver: &mut rustls::Connection,
+        ) -> Result<usize, rustls::Error> {
+            let mut data = Vec::new();
+            while sender.wants_write() {
+                assert_ne!(sender.write_tls(&mut data).unwrap(), 0);
+            }
+            let size = data.len();
+            let mut input = data.as_slice();
+            while !input.is_empty() {
+                assert_ne!(receiver.read_tls(&mut input).unwrap(), 0);
+                receiver.process_new_packets()?;
+            }
+            Ok(size)
+        }
+
+        let mut client = rustls::Connection::Client(rustls::ClientConnection::new(
+            client,
+            "localhost".try_into().unwrap(),
+        )?);
+        let mut server = rustls::Connection::Server(rustls::ServerConnection::new(server)?);
+        while client.is_handshaking() || server.is_handshaking() {
+            let sent = transfer(&mut client, &mut server)?;
+            let received = transfer(&mut server, &mut client)?;
+            assert_ne!(sent + received, 0, "TLS handshake stalled");
+        }
+        Ok((
+            client.negotiated_key_exchange_group().unwrap().name(),
+            server.negotiated_key_exchange_group().unwrap().name(),
+        ))
+    }
+
+    #[test]
+    fn mesh_tls_requires_hybrid_key_establishment() {
+        let (server, server_spki) = MeshTls::self_signed(vec!["localhost".into()]).unwrap();
+        let (client, client_spki) = MeshTls::self_signed(vec!["localhost".into()]).unwrap();
+        let server = server.with_peer_spki(client_spki);
+        let client = client.with_peer_spki(server_spki);
+        let (server_config, _) = checked_tls_configs(&server, false).unwrap();
+        let (_, client_config) = checked_tls_configs(&client, false).unwrap();
+        let server_config = Arc::new(server_config);
+        let client_config = Arc::new(client_config);
+        let hybrid = rustls::NamedGroup::X25519MLKEM768;
+        assert_eq!(
+            tls_handshake_groups(Arc::clone(&client_config), Arc::clone(&server_config)),
+            Ok((hybrid, hybrid))
+        );
+
+        let mut classical = aws_lc_rs::default_provider();
+        classical.kx_groups = vec![aws_lc_rs::kx_group::X25519];
+        let classical = Arc::new(classical);
+        let mut root_certs = rustls::RootCertStore::empty();
+        root_certs.add(server.cert_chain[0].clone()).unwrap();
+        let mut classical_client =
+            rustls::ClientConfig::builder_with_provider(Arc::clone(&classical))
+                .with_protocol_versions(&[&rustls::version::TLS13])
+                .unwrap()
+                .with_root_certificates(root_certs)
+                .with_client_auth_cert(client.cert_chain.clone(), client.private_key_der())
+                .unwrap();
+        classical_client.alpn_protocols = vec![HEW_MESH_ALPN.to_vec()];
+        let mut classical_server = rustls::ServerConfig::builder_with_provider(classical)
+            .with_protocol_versions(&[&rustls::version::TLS13])
+            .unwrap()
+            .with_no_client_auth()
+            .with_single_cert(server.cert_chain.clone(), server.private_key_der())
+            .unwrap();
+        classical_server.alpn_protocols = vec![HEW_MESH_ALPN.to_vec()];
+
+        let incompatible = Err(rustls::Error::PeerIncompatible(
+            rustls::PeerIncompatible::NoKxGroupsInCommon,
+        ));
+        assert_eq!(
+            tls_handshake_groups(Arc::new(classical_client), server_config),
+            incompatible
+        );
+        assert_eq!(
+            tls_handshake_groups(client_config, Arc::new(classical_server)),
+            incompatible
+        );
+    }
 
     #[test]
     fn resolver_deadline_retires_the_dial_without_accumulating_retry_work() {

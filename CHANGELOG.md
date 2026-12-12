@@ -6,6 +6,9 @@
 
 [BREAKING.md](BREAKING.md#unreleased) has migration steps for each change.
 
+- TCP nodes, QUIC mesh and node relays require hybrid post-quantum key
+  establishment. Upgrade communicating clusters together.
+
 - Service grants check request and reply schemas at import. Rebuild both
   ends. Handle `ActorError.Refused` on a contract mismatch.
   Offers for other services stay available for their own receivers.
@@ -110,6 +113,9 @@
   work.
 
 ### Security
+
+- Encrypted standard library connections and HTTPS clients prefer
+  X25519MLKEM768 with compatible servers.
 
 - A quic-mesh node completes inbound handshakes concurrently, each within
   5 seconds. One client that stalled its handshake blocked every other peer

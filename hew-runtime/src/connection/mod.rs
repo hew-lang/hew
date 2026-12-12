@@ -54,6 +54,7 @@ pub(crate) mod fuzz_fixture;
 mod gossip;
 mod handshake;
 mod identity_claim;
+mod noise;
 pub(crate) use identity_claim::expire_refuting_claims;
 mod manager;
 mod peer;
@@ -117,6 +118,8 @@ const HEW_FEATURE_SUPPORTS_SERVICE_SESSIONS: u32 = 1 << 5;
 const HEW_FEATURE_SUPPORTS_TERMINAL_FAULT: u32 = 1 << 6;
 // The peer follows wait-cycle probes (`wait-probe` envelopes) after requests.
 const HEW_FEATURE_SUPPORTS_WAIT_PROBES: u32 = 1 << 7;
+// TCP node peers must use the hybrid Noise handshake.
+const HEW_FEATURE_HYBRID_NOISE: u32 = 1 << 8;
 const MAX_REGISTRY_GOSSIP_FLUSH_EVENTS: usize = 64;
 
 /// Ceiling on retry ATTEMPTS for a parked registry-gossip flush (finding:
@@ -129,7 +132,6 @@ const FNV1A32_OFFSET_BASIS: u32 = 2_166_136_261;
 const FNV1A32_PRIME: u32 = 16_777_619;
 
 const NOISE_STATIC_PUBKEY_LEN: usize = 32;
-const NOISE_PATTERN: &str = "Noise_XX_25519_ChaChaPoly_BLAKE2s";
 const NOISE_MAX_MSG_SIZE: usize = 65_535;
 
 const RECONNECT_DEFAULT_MAX_RETRIES: u32 = 5;

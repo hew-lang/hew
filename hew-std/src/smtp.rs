@@ -655,6 +655,23 @@ mod tests {
     }
 
     #[test]
+    fn implicit_tls_offers_hybrid_key_exchange_by_default() {
+        let (port, server) = crate::tls::tests::serve_untrusted_peer();
+
+        let account = Account {
+            host: "localhost".to_owned(),
+            port: i64::from(port),
+            user: String::new(),
+            pass: String::new(),
+        };
+        assert!(account.connect(Security::ImplicitTls).is_err());
+        assert_eq!(
+            server.join().expect("SMTP TLS peer"),
+            rustls::NamedGroup::X25519MLKEM768,
+        );
+    }
+
+    #[test]
     fn connection_probe_rejects_reachable_non_smtp_endpoint() {
         let listener = TcpListener::bind("127.0.0.1:0").expect("bind loopback oracle");
         let port = listener.local_addr().expect("listener address").port();

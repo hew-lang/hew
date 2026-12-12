@@ -1025,9 +1025,7 @@ pub unsafe extern "C" fn hew_actor_abort_construction(
         if let Some(construction) = &execution.construction {
             construction.end();
         }
-        mailbox::mailbox_request_terminate(actor.mailbox.cast());
-        mailbox::mailbox_close(actor.mailbox.cast());
-        mailbox::mailbox_request_stop(actor.mailbox.cast());
+        mailbox::mailbox_close_for_termination(actor.mailbox.cast());
     }
     crate::timer_periodic::cancel_all_timers_for_actor(raw);
     // Timer cancellation joins every winning fault handoff. The constructor

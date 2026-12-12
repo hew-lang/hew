@@ -49,6 +49,79 @@ def package(name, source=SHA, payload=b"producer"):
     return output.getvalue()
 
 
+class PackagePublisher(unittest.TestCase):
+    def setUp(self):
+        temporary = self.enterContext(tempfile.TemporaryDirectory())
+        self.enterContext(contextlib.chdir(temporary))
+        for name, script in {
+            "cf": """
+                echo "$2" >> calls
+                case "$2" in
+                  login) echo "login-secret"; echo "login-secret" >&2; touch ready ;;
+                  token) test -e ready && echo token-secret ;;
+                esac
+            """,
+            "curl": """
+                echo request >> calls
+                printf '%s\\n' "$@" > request
+                echo 200
+            """,
+        }.items():
+            Path(name).write_text("#!/bin/sh\n" + script)
+            Path(name).chmod(0o755)
+
+    def promote(self, *args):
+        return subprocess.run(
+            [
+                ROOT / ".github/scripts/apt-push",
+                "promote",
+                *args,
+                "--auth",
+                "access",
+                "--package",
+                "hew",
+                "--arch",
+                "amd64",
+                "--version",
+                VERSION,
+                "--from",
+                "testing",
+                "--to",
+                "stable",
+            ],
+            env={
+                "PATH": f"{Path.cwd()}:{os.environ['PATH']}",
+                "TMPDIR": str(Path.cwd()),
+            },
+            capture_output=True,
+            text=True,
+        )
+
+    def test_rejects_other_destinations_before_login(self):
+        for args in [
+            ("--repo", "other"),
+            ("--repo", "hewpkg", "--url", "https://mirror.invalid"),
+            ("--url", "https://dist.hewpkg.com.invalid"),
+            ("--url", "http://dist.hewpkg.com"),
+        ]:
+            with self.subTest(args=args):
+                result = self.promote(*args)
+                self.assertEqual(result.returncode, 3, result.stderr)
+                self.assertFalse(Path("calls").exists())
+
+    def test_login_keeps_the_credential_in_the_request(self):
+        result = self.promote("--repo", "hewpkg")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(
+            Path("calls").read_text().splitlines(),
+            ["token", "login", "token", "request"],
+        )
+        self.assertNotIn("secret", result.stdout + result.stderr)
+        request = Path("request").read_text().splitlines()
+        self.assertIn("Cf-Access-Jwt-Assertion: token-secret", request)
+        self.assertIn("https://dist.hewpkg.com/v1/promote", request)
+
+
 class DistroRelease(unittest.TestCase):
     def setUp(self):
         temporary = self.enterContext(tempfile.TemporaryDirectory())

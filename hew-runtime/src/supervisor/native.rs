@@ -774,6 +774,19 @@ impl NativePublication {
     }
 }
 
+/// How a group restart's construction ended.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Built {
+    /// Every role is published.
+    Complete,
+    /// The supervisor's stop, the program's end or a retired declaration
+    /// refused the rest: nothing failed, and nothing more starts.
+    Refused,
+    /// This role's replacement faulted in its `init`: a crash of the role,
+    /// which its supervisor answers like any other (spec 5.5).
+    Faulted(RestartChildRole),
+}
+
 /// The construction phase of the existing group restart transaction. The
 /// stopped wave and fault records remain owned by `PendingGroupRestart`.
 pub(super) struct NativeReconstruction {
@@ -832,25 +845,35 @@ impl NativeReconstruction {
         }
     }
 
+    /// The roles this construction has not started, in start order.
+    pub(super) fn unbuilt(&self) -> &[RestartChildRole] {
+        &self.roles[self.next.min(self.roles.len())..]
+    }
+
+    /// Leave the next role unbuilt: its own delayed restart brings it back.
+    pub(super) fn skip(&mut self) {
+        self.next += 1;
+    }
+
     /// None retains this transaction until its ordinary readiness notification.
     pub(super) unsafe fn poll(
         &mut self,
         sup: *mut HewSupervisor,
         waker: &OwnedWaker,
-    ) -> Option<bool> {
+    ) -> Option<Built> {
         // SAFETY: This execution owner serializes the live invocation frame, state, result and fault slots through final cleanup.
         unsafe {
             loop {
                 // Every role published: a stop that began after the last
                 // publication finds the group restarted.
                 if self.invocation.is_none() && self.next == self.roles.len() {
-                    return Some(true);
+                    return Some(Built::Complete);
                 }
                 if (*sup).cancelled.load(Ordering::Acquire)
                     || !crate::program_end::permits_restart()
                     || self.overtaken_by_program_end()
                 {
-                    return self.drain_cancelled(sup).then_some(false);
+                    return self.drain_cancelled(sup).then_some(Built::Refused);
                 }
                 if self.invocation.is_none()
                     && NativePublication::spent_actor(sup, self.roles[self.next])
@@ -864,7 +887,7 @@ impl NativeReconstruction {
                     let Some((publication, callback, config)) =
                         NativePublication::snapshot(sup, self.roles[self.next])
                     else {
-                        return Some(false);
+                        return Some(Built::Refused);
                     };
                     self.invocation = Some((
                         publication,
@@ -882,10 +905,10 @@ impl NativeReconstruction {
                 // end cancels its registration (spec 5.3).
                 let outcome = invocation.poll(None)?;
                 let overtaken = crate::program_end::end_epoch() != self.began;
-                let complete = match outcome {
+                let built = match outcome {
                     Ok(token) => {
                         if publication.publish(sup, token) {
-                            true
+                            Built::Complete
                         } else {
                             discard_native_result(
                                 sup,
@@ -893,23 +916,26 @@ impl NativeReconstruction {
                                 publication.index(),
                                 token,
                             );
-                            false
+                            Built::Refused
                         }
                     }
                     Err(fault) => {
                         // The pending group owns the original failure record. A
                         // constructor refusal cannot replace or clear its ruling.
                         crate::fault::hew_fault_drop(fault);
-                        // One the program's end cancelled did not fail.
-                        if !overtaken {
+                        // One the program's end or the supervisor's stop
+                        // cancelled did not fail.
+                        if overtaken || (*sup).cancelled.load(Ordering::Acquire) {
+                            Built::Refused
+                        } else {
                             publication.failed(sup);
+                            Built::Faulted(self.roles[self.next])
                         }
-                        false
                     }
                 };
                 self.invocation.take();
-                if !complete {
-                    return Some(false);
+                if built != Built::Complete {
+                    return Some(built);
                 }
                 self.next += 1;
             }

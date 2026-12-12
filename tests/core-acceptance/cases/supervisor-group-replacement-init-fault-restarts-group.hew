@@ -1,0 +1,43 @@
+// a crashes and the group restarts. b's replacement faults in `init`, which
+// is a crash of b (spec 5.5): under `one_for_all` the a that the restart had
+// just brought back stops again, and the group starts a third time, c
+// included.
+actor Gate {
+    var attempts: i64 = 0;
+    receive fn attempt() -> i64 { attempts = attempts + 1; attempts }
+}
+
+actor Worker {
+    var name: string = "";
+    init(label: string, gate: Gate, bad: i64) {
+        name = label;
+        let n = gate.attempt().expect("attempt");
+        println(f"init {name} {n}");
+        if n == bad {
+            panic("init failed");
+        }
+    }
+    receive fn fail() { panic("worker failed"); }
+    receive fn ping() -> i64 { 1 }
+
+    #[on(stop)]
+    fn finish() { println(f"stop {name}"); }
+}
+
+supervisor App(gate: Gate) {
+    strategy: one_for_all;
+    intensity: 3 within 60s;
+    child a: Worker { label: "a", gate: gate, bad: 0 };
+    child b: Worker { label: "b", gate: gate, bad: 5 };
+    child c: Worker { label: "c", gate: gate, bad: 0 };
+}
+
+fn main() {
+    let gate = spawn Gate;
+    let app = spawn App { gate: gate };
+    let _ = app.a.fail();
+    restarted(app.c);
+    println(f"c answers {app.c.ping().is_ok()}");
+    stop(app);
+    stopped(app);
+}

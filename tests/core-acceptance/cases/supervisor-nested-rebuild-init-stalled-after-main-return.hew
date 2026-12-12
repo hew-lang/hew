@@ -1,0 +1,45 @@
+// Inner's intensity is 0, so the worker's crash escalates and Root rebuilds
+// Inner. The rebuilt worker waits in `init` on `stopped` of an idle actor
+// that nothing stops. That restart is Root's, and what it waits on is the
+// program's own work (spec 5.9.5): once `main` returns nothing can move, so
+// the program reports the pending restart and exits 1.
+actor Gate {
+    var attempts: i64 = 0;
+    receive fn attempt() -> i64 { attempts = attempts + 1; attempts }
+    receive fn count() -> i64 { attempts }
+}
+
+actor Idle {
+    receive fn ping() {}
+}
+
+actor Worker {
+    init(gate: Gate, idle: Idle) {
+        if gate.attempt().expect("attempt") > 1 {
+            stopped(idle);
+        }
+    }
+    receive fn fail() { panic("worker failed"); }
+}
+
+supervisor Inner(gate: Gate, idle: Idle) {
+    strategy: one_for_one;
+    intensity: 0 within 60s;
+    child worker: Worker { gate: gate, idle: idle };
+}
+
+supervisor Root(gate: Gate, idle: Idle) {
+    strategy: one_for_one;
+    intensity: 3 within 60s;
+    child inner: Inner { gate: gate, idle: idle };
+}
+
+fn main() {
+    let gate = spawn Gate;
+    let idle = spawn Idle;
+    let root = spawn Root { gate: gate, idle: idle };
+    let _ = root.inner.worker.fail();
+    while gate.count().expect("count") < 2 { sleep(1ms); }
+    sleep(20ms);
+    println("main returns during nested rebuild");
+}

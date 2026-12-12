@@ -111,6 +111,12 @@
   finished kept the program running, and a termination signal did not end
   it. A restart under way when `main` returns still finishes as ordinary
   work.
+- A replacement that faults in its `init` is a crash of its role: the
+  supervisor restarts the role again within its intensity and after its
+  `backoff`, and gives up, with the give-up line, only once the intensity is
+  spent. Before, a compiled program's supervisor gave up at the first such
+  fault whatever its intensity, without the give-up line, and a parent
+  rebuilt an escalated nested supervisor once.
 
 ### Security
 
@@ -243,6 +249,13 @@
   waits for that restart to settle, so the crash counts as recovered, and no
   longer escalates to the parent, which restarted the stopped subtree and
   charged its own budget.
+- A `permanent` nested supervisor stopped by a `stop(parent.role)` that was
+  held behind its restart is started again once it has stopped. Before, the
+  role answered `Restarting` for the rest of the run.
+- A parent's rebuild of an escalated nested supervisor whose replacement's
+  `init` waits on work that cannot arrive is reported as a stall, naming the
+  crashed role, and the run exits 1. Before, the program idled until a
+  signal.
 - A restart whose replacement's `init` waits on work that cannot arrive is
   reported as a stall and the run exits 1 on every engine. Before, native
   runs counted the restart as a source of progress and hung.

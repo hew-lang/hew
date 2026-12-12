@@ -1,0 +1,13 @@
+[[case]]
+id = "supervisor-nested-rebuild-init-stalled-after-main-return"
+intent = "A parent's rebuild of an escalated nested supervisor whose replacement waits in init on work that cannot arrive stalls once main returns: the program reports the pending restart and exits 1."
+source = "cases/supervisor-nested-rebuild-init-stalled-after-main-return.hew"
+suites = ["acceptance", "safety"]
+timeout_seconds = 30
+engines = ["threads", "driver", "vm"]
+workers = [4]
+
+[case.expected]
+stdout = "main returns during nested rebuild\n"
+exit = 1
+reports = "hew: program cannot finish: 1 actor waits on work that cannot arrive\nhew:   Root#5/Inner#4/worker: restart pending\n"

@@ -1,0 +1,13 @@
+[[case]]
+id = "supervisor-group-replacement-init-fault-restarts-group"
+intent = "Under one_for_all a replacement that faults in init is a crash of that role: the siblings the restart had already brought back stop again and the whole group starts once more."
+source = "cases/supervisor-group-replacement-init-fault-restarts-group.hew"
+suites = ["acceptance", "safety"]
+timeout_seconds = 30
+engines = ["threads", "driver", "vm"]
+workers = [4]
+
+[case.expected]
+stdout = "init a 1\ninit b 2\ninit c 3\nstop c\nstop b\ninit a 4\ninit b 5\nstop a\ninit a 6\ninit b 7\ninit c 8\nc answers true\nstop c\nstop b\nstop a\n"
+exit = 0
+reports = ""

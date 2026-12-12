@@ -1,0 +1,32 @@
+// Every replacement faults in `init`. Each fault is a crash of the role
+// (spec 5.5): the crash and the first faulting replacement spend the
+// intensity of 2, so the second faulting replacement makes the supervisor
+// give up. The top-level tree failed, so the run exits 1.
+actor Gate {
+    var attempts: i64 = 0;
+    receive fn attempt() -> i64 { attempts = attempts + 1; attempts }
+}
+
+actor Worker {
+    init(gate: Gate) {
+        let n = gate.attempt().expect("attempt");
+        println(f"init {n}");
+        if n > 1 {
+            panic("init failed");
+        }
+    }
+    receive fn fail() { panic("worker failed"); }
+}
+
+supervisor App(gate: Gate) {
+    strategy: one_for_one;
+    intensity: 2 within 60s;
+    child worker: Worker { gate: gate };
+}
+
+fn main() {
+    let gate = spawn Gate;
+    let app = spawn App { gate: gate };
+    let _ = app.worker.fail();
+    stopped(app);
+}

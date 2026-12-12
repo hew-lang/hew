@@ -1,0 +1,39 @@
+// Two replacements in a row fault in `init`. Each is a crash of the role
+// (spec 5.5), so the role's `backoff:` delays the next restart, as it delays
+// the restart after any crash (spec 5.4). The fourth incarnation answers.
+import std.restart;
+
+actor Gate {
+    var attempts: i64 = 0;
+    receive fn attempt() -> i64 { attempts = attempts + 1; attempts }
+    receive fn count() -> i64 { attempts }
+}
+
+actor Worker {
+    init(gate: Gate) {
+        let n = gate.attempt().expect("attempt");
+        if n == 2 || n == 3 {
+            panic("init failed");
+        }
+    }
+    receive fn fail() { panic("worker failed"); }
+    receive fn ping() -> i64 { 1 }
+}
+
+supervisor App(gate: Gate) {
+    strategy: one_for_one;
+    intensity: 5 within 60s;
+    backoff: restart.exponential(initial: 10ms, maximum: 40ms);
+    child worker: Worker { gate: gate };
+}
+
+fn main() {
+    let gate = spawn Gate;
+    let app = spawn App { gate: gate };
+    let _ = app.worker.fail();
+    restarted(app.worker);
+    println(f"worker answers {app.worker.ping().is_ok()}");
+    println(f"attempts {gate.count().expect("count")}");
+    stop(app);
+    stopped(app);
+}

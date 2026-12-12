@@ -160,6 +160,7 @@
       "Each fault record is settled by one ruling, and an open record always has an authority that will rule on it.",
       "A supervisor whose stop has begun publishes no replacement, and every role below a stopping root reads Gone.",
       "one_for_one, one_for_all and rest_for_one restart exactly the roles spec 5.3 names; temporary and stopped roles do not come back.",
+      "A replacement that faults in init is charged to the intensity like a crash, and a permanent nested supervisor stopped by request is restarted.",
       "Under weak fairness every record settles, a crashed role is ruled Live or Gone, and shutdown ends every incarnation.",
       "A call through a restarting role never answers Dead, runs at most once, only in the incarnation that admitted it, and is always answered."
     ],

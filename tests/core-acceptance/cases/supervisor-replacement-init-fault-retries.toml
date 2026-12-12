@@ -1,0 +1,13 @@
+[[case]]
+id = "supervisor-replacement-init-fault-retries"
+intent = "A replacement that faults in init is a crash of its role: the supervisor restarts it again within its intensity, the role answers, and the crash counts as recovered."
+source = "cases/supervisor-replacement-init-fault-retries.hew"
+suites = ["acceptance", "safety"]
+timeout_seconds = 30
+engines = ["threads", "driver", "vm"]
+workers = [4]
+
+[case.expected]
+stdout = "main returns\nthird init ok\n"
+exit = 0
+reports = ""

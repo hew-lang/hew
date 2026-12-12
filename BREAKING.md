@@ -164,6 +164,15 @@ Old spellings and layouts quoted below are history, not current guidance.
   cancelled, a stop held behind it applies, and the crash stays unrecovered.
   Before, the program waited for that `init` and kept running while it never
   finished. `main` returning still lets the restart finish.
+- **A replacement that faults in `init` is restarted within the
+  intensity.** A supervisor whose replacement child faults in its `init`
+  counts that as a crash of the role and starts another replacement, after
+  the role's `backoff`, until its intensity is spent; a parent rebuilds an
+  escalated nested supervisor the same way. Before, a compiled program's
+  supervisor gave up at the first faulting replacement and a parent rebuilt
+  a nested supervisor once. A program that relied on a single attempt sets
+  the intensity to the number of replacements it wants, or has the child's
+  `#[on(crash)]` hook answer `GiveUp`.
 - **Remote links report what local links report.** A link to a remote actor
   now crashes the linked actor when that actor crashes, whatever partition
   behaviour the link was made with, and no longer crashes it when that actor

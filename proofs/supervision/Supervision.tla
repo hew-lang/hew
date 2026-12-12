@@ -29,6 +29,7 @@ CONSTANTS
     MainReturn,   \* BOOLEAN: main may return before the program's end
     Terminate,    \* BOOLEAN: terminate(root) and terminate(R.N) may be requested
     StuckInit,    \* BOOLEAN: a replacement's init may never finish before the program's end
+    MaxInitFault, \* bound on replacements that fault in init
     Mutation      \* "none" or the name of one deliberate defect (README)
 
 ASSUME Mutation \in {"none", "budget_le", "window_exclusive", "no_running_check",
@@ -42,7 +43,9 @@ ASSUME Mutation \in {"none", "budget_le", "window_exclusive", "no_running_check"
                      "late_crash_unrecovered", "terminate_held",
                      "end_waits_for_init", "held_stop_never_applies",
                      "nested_left_running", "root_held_never_applies",
-                     "end_skips_held_stops", "main_return_cuts"}
+                     "end_skips_held_stops", "main_return_cuts",
+                     "init_fault_uncharged", "init_fault_gives_up",
+                     "held_stop_no_notify"}
 
 (* ---------------------------------------------------------------------- *)
 (* The tree                                                                *)
@@ -125,6 +128,7 @@ Init ==
           crashes  |-> 0,
           roleStops |-> 0,
           parks    |-> 0,
+          initFaults |-> 0,
           stopReq  |-> FALSE,
           heldStop |-> FALSE,
           heldRecs |-> {},     \* records whose restart a held stop of N waits for
@@ -136,6 +140,8 @@ Init ==
           rootHeldRecs |-> {}, \* records whose restart a held stop of R waits for
           \* history, read only by the properties
           charges  |-> <<>>,
+          retries  |-> <<>>,   \* replacements retried after a fault in init
+          initGiveups |-> <<>>, \* give-ups a fault in init caused
           escs     |-> <<>>,
           pubs     |-> <<>>,
           groups   |-> <<>>,
@@ -646,6 +652,33 @@ BuildStep(s) ==
                        THEN st' = [st EXCEPT !.grp[s].todo = Tail(g.todo), !.grp[s].roles = @ \ {r}]
                        ELSE st' = [Install(st, s, r) EXCEPT !.grp[s].todo = Tail(g.todo)]
 
+\* A replacement faults in its init (spec 5.5): a crash of its role.  Within
+\* the intensity it is charged and the strategy picks the roles again, so a
+\* group strategy stops the siblings already rebuilt and roles not yet built
+\* still start; past it the supervisor gives up as for any crash
+\* (restart.rs answer_faulted_replacement).  A nested supervisor whose
+\* rebuild fails is the same step at its parent.
+InitFault(s) ==
+    LET g == st.grp[s] IN
+    /\ st.initFaults < MaxInitFault
+    /\ Building(st, s) /\ g.held /\ ~g.cut /\ ~g.stuck /\ Len(g.todo) > 0
+    /\ LET r == Head(g.todo)
+           unbuilt == {g.todo[i] : i \in DOMAIN g.todo}
+           w == [st EXCEPT !.initFaults = @ + 1]
+           within == WithinBudget(st, s)
+           stamp == [s |-> s, i |-> SupInc(st, s), t |-> st.now]
+       IN /\ ~st.scanc[s] /\ ~st.spent[r]
+          /\ IF within /\ Mutation # "init_fault_gives_up"
+             THEN LET w1 == IF Mutation = "init_fault_uncharged" THEN w ELSE Charge(w, s)
+                      fails == [i \in DOMAIN g.fails |->
+                                   IF g.fails[i][1] \in unbuilt THEN g.fails[i]
+                                   ELSE <<r, g.fails[i][2]>>]
+                  IN st' = Advance([w1 EXCEPT !.retries = Append(@, stamp)], s,
+                                   [g EXCEPT !.fails = fails, !.phase = "stop", !.todo = <<>>])
+             ELSE st' = FailGroup([w EXCEPT !.grp[s] = NoGroup,
+                                            !.initGiveups = Append(@, [within |-> within])],
+                                  s, g.fails, g.origin)
+
 \* A replacement's init waits on something that never comes, before the
 \* program's end arrives.
 StickBuild(s) ==
@@ -746,7 +779,8 @@ HeldStopApplies ==
     /\ Mutation # "held_stop_never_applies"
     /\ st.heldStop
     /\ \/ /\ st.occ["N"] /\ OwnRuling(st, "N") = "Live" /\ st.sst["N"] = "run"
-          /\ st' = ApplyStop([st EXCEPT !.heldStop = FALSE], "N")
+          /\ st' = [ApplyStop([st EXCEPT !.heldStop = FALSE], "N") EXCEPT
+                       !.notifyUp["N"] = Mutation # "held_stop_no_notify"]
        \/ /\ st.rul["N"] = "Gone"
           /\ st' = [st EXCEPT !.heldStop = FALSE]
 
@@ -912,7 +946,7 @@ Fair ==
 
 Next ==
     \/ Fair
-    \/ \E s \in Sups : ParkBuild(s) \/ StickBuild(s)
+    \/ \E s \in Sups : ParkBuild(s) \/ StickBuild(s) \/ InitFault(s)
     \/ \E r \in ActorRoles : Crash(r)
     \/ \E r \in Roles : RoleStop(r)
     \/ RoleStopHeld
@@ -944,6 +978,15 @@ IntensityBound ==
                         /\ st.charges[j].s = c.s /\ st.charges[j].i = c.i
                         /\ c.t - Window <= st.charges[j].t /\ st.charges[j].t <= c.t})
             <= MaxR(c.s)
+
+\* A replacement that faults in init counts against the intensity like any
+\* crash (spec 5.5): each retry is a charge, and the supervisor gives up over
+\* one only when the intensity is spent.
+Same(log, e) == Cardinality({j \in DOMAIN log : log[j] = e})
+InitFaultCharged ==
+    \A j \in DOMAIN st.retries : Same(st.retries, st.retries[j]) <= Same(st.charges, st.retries[j])
+InitFaultRetriedWithinIntensity ==
+    \A j \in DOMAIN st.initGiveups : ~st.initGiveups[j].within
 
 \* A supervisor incarnation escalates at most once.
 EscalateAtMostOnce ==
@@ -1042,6 +1085,13 @@ HeldRootStopApplies == st.rootHeld ~> ~st.rootHeld
 \* A held stop of N applies once N's restart settles, or the tree's stop takes
 \* it over (spec 5.3, 5.5).
 HeldStopSettles == st.heldStop ~> (~st.heldStop \/ st.stopReq)
+
+\* A requested stop of a nested role whose kind restarts after Stopped brings
+\* it back, held or not: its parent hears of the stop and rules on the role
+\* (spec 5.5), or the tree's own end takes it over.
+StoppedNestedIsRuled ==
+    (st.occ["N"] /\ st.sst["N"] = "ended" /\ st.req["N"]) ~>
+        (~(st.occ["N"] /\ st.sst["N"] = "ended") \/ st.sst["R"] # "run")
 
 \* A terminate takes effect at once (spec 5.3, D652): the supervisor it names
 \* has begun to stop, whatever restart it met.

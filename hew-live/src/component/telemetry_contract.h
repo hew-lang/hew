@@ -34,16 +34,6 @@ static int32_t invoke_start(const GuestState *state, const GuestInput *input,
 
 // Checked exports keep records opaque. Read their scalar fields before
 // releasing the owner, and preserve any primary failure through release.
-static int32_t settle_owner(int32_t status, HewError **error,
-                            int32_t cleanup_status, HewError *cleanup_error) {
-  if (status == 0 && cleanup_status != 0) {
-    *error = cleanup_error;
-    return cleanup_status;
-  }
-  hew_host_error_release(cleanup_error);
-  return status;
-}
-
 static int32_t invoke_result(HewCall_guest_route *call, GuestReply *reply,
                              HewError **error) {
   hew_result_guest_route *owner = NULL;

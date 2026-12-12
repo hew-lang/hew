@@ -9671,8 +9671,12 @@ ordinary confinement, effects, ownership and cleanup checks still apply.
 Fixed-width scalars cross directly; `bool` is a `uint8_t` zero or one, and unit
 needs no C slot. Other concrete values use typed opaque owners. An opaque
 consuming parameter takes an owner-slot pointer and clears it at handoff, even
-when the checked call subsequently faults. The host keeps borrowed owners alive
-until the call completes; mutable borrows require exclusive host access. Text
+when the checked call subsequently faults. For a const opaque pointer, the
+generated header defines `hew_borrows_argN_SYMBOL` using the zero-based
+parameter index and the selected export symbol. It is 1 for a borrowed owner
+and 0 for a read-only value without an ownership obligation. The host keeps
+the pointed-to storage alive until the call completes. Mutable borrows
+require exclusive host access. Text
 inputs preserve the public text API's borrowed-copy contract. Results and errors
 are independent owners. Scalar result slots are written only on success.
 

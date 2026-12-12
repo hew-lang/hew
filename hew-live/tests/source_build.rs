@@ -11,13 +11,17 @@ fn environment(name: &str) -> PathBuf {
     )
 }
 
-#[test]
-fn tracked_router_sources_build_with_their_generated_service_context() {
-    let toolchain = Toolchain {
+fn toolchain() -> Toolchain {
+    Toolchain {
         compiler: environment("HEW_LIVE_COMPILER"),
         wasi_sdk: environment("HEW_WASI_SDK"),
         wasm_lib_dir: environment("HEW_LIVE_WASM_LIB_DIR"),
-    };
+    }
+}
+
+#[test]
+fn tracked_router_sources_build_with_their_generated_service_context() {
+    let toolchain = toolchain();
     let router = Path::new(env!("CARGO_MANIFEST_DIR")).join("examples/live_router.hew");
     let first = build(&router, &toolchain).unwrap();
     let second = build(&router, &toolchain).unwrap();
@@ -33,6 +37,20 @@ fn tracked_router_sources_build_with_their_generated_service_context() {
         let source = Path::new(env!("CARGO_MANIFEST_DIR")).join(relative);
         build(&source, &toolchain).unwrap_or_else(|error| panic!("{relative}: {error}"));
     }
+}
+
+#[test]
+fn disposal_cannot_borrow_a_resource_with_suspending_cleanup() {
+    let directory = tempfile::tempdir().unwrap();
+    let source = directory.path().join("router.hew");
+    let borrowed =
+        include_str!("fixtures/router.hew").replace("dispose(consume router:", "dispose(router:");
+    std::fs::write(&source, borrowed).unwrap();
+    let error = build(&source, &toolchain()).unwrap_err().to_string();
+    assert!(
+        error.contains("dispose must consume owning state"),
+        "{error}"
+    );
 }
 
 #[test]
@@ -78,11 +96,7 @@ fn source_build_preserves_project_imports_and_helper_diagnostics() {
         ),
     )
     .unwrap();
-    let toolchain = Toolchain {
-        compiler: environment("HEW_LIVE_COMPILER"),
-        wasi_sdk: environment("HEW_WASI_SDK"),
-        wasm_lib_dir: environment("HEW_LIVE_WASM_LIB_DIR"),
-    };
+    let toolchain = toolchain();
     let installed = std::process::Command::new(&toolchain.compiler)
         .arg("install")
         .current_dir(&project)

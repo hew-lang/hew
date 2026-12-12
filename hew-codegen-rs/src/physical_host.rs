@@ -212,6 +212,8 @@ impl<'a> HostExport<'a> {
     /// C11/C++17 declarations with explicit consuming slots and borrowed owners.
     #[must_use]
     pub fn header(&self) -> String {
+        use hew_mir::physical::SemParamPassing;
+
         let mut header = String::from("/* Experimental same-build Hew exports. */\n#include \"hew_host.h\"\n#ifdef __cplusplus\nextern \"C\" {\n#endif\n");
         for (_, name) in &self.types {
             header.push_str(&format!("typedef struct {name} {name};\nint32_t {name}_release({name} **owner, HewError **error);\n"));
@@ -235,13 +237,19 @@ impl<'a> HostExport<'a> {
                     let name = self.type_name(&param.ty);
                     if opaque(&param.ty) {
                         match param.passing {
-                            hew_mir::physical::SemParamPassing::Consume => {
-                                format!("{name} **arg{index}")
+                            SemParamPassing::Consume => format!("{name} **arg{index}"),
+                            SemParamPassing::BorrowMut => format!("{name} *arg{index}"),
+                            // C spells both inputs the same way. Adapters
+                            // must distinguish a trivial read from borrowing
+                            // an owner whose final cleanup can suspend.
+                            SemParamPassing::ReadOnly | SemParamPassing::Borrow => {
+                                let borrows = u8::from(param.passing == SemParamPassing::Borrow);
+                                header.push_str(&format!(
+                                    "#define hew_borrows_arg{index}_{} {borrows}\n",
+                                    export.symbol
+                                ));
+                                format!("const {name} *arg{index}")
                             }
-                            hew_mir::physical::SemParamPassing::BorrowMut => {
-                                format!("{name} *arg{index}")
-                            }
-                            _ => format!("const {name} *arg{index}"),
                         }
                     } else if param.ty == ResolvedTy::String
                         && param.carrier == ParamCarrier::Indirect

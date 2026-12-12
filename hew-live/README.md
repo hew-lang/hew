@@ -380,6 +380,13 @@ the SDK does not write into the authored source tree or relocate diagnostic path
 `tests/fixtures/router.hew`. `hew-live-node build --source router.hew --output
 router.wasm` runs this build without connecting to a node.
 
+For a router that retains only a count, use an ordinary
+`pub type Router { initial: u64; }` and `pub fn dispose(consume router: Router) {}`.
+The adapter keeps the record alive until disposal finishes and releases its
+storage. For an owning state, `dispose` must consume its parameter. Hew takes
+ownership at admission so the resource's `close` method can suspend during
+cleanup.
+
 The Linux native QUIC regression, `HEW_WASI_SDK=/path/to/wasi-sdk make
 test-live-network`, executes source preparation, activation, state-preserving
 replacement, stale-predecessor refusal, client reconnection, cache reuse after

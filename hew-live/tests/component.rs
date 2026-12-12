@@ -221,6 +221,71 @@ fn policy_services() -> Arc<DeploymentServices> {
     })
 }
 
+#[tokio::test(flavor = "current_thread")]
+async fn plain_state_retires_into_a_resource_that_closes_once() {
+    use hew_live::component::build::{build, Toolchain};
+    use hew_live::component::host::Host;
+    use std::time::Duration;
+
+    let tools = Toolchain {
+        compiler: environment("HEW_LIVE_COMPILER"),
+        wasi_sdk: environment("HEW_WASI_SDK"),
+        wasm_lib_dir: environment("HEW_LIVE_WASM_LIB_DIR"),
+    };
+    let services = policy_services();
+    let host = Arc::new(Host::new(services.clone()).unwrap());
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("router.hew");
+    let prepare = |state: &str| {
+        let source = format!(
+            r"import router_services;
+{state}
+pub fn create(accepted: u64) -> Router {{ Router {{ initial: accepted }} }}
+pub fn snapshot(router: Router) -> u64 {{ router.initial }}
+pub fn route(router: Router, _source: string, _body: string) -> bool {{ router.initial == 17 }}
+pub fn dispose(consume router: Router) {{
+    sleep(1ms);
+    assert(router.initial == 17);
+}}
+"
+        );
+        std::fs::write(&path, source).unwrap();
+        host.prepare(&build(&path, &tools).unwrap()).unwrap()
+    };
+    let plain = prepare("pub type Router { initial: u64; }");
+    let resource = prepare(
+        r#"#[resource]
+pub type Router { initial: u64; }
+impl Router {
+    fn close(consume self) {
+        sleep(1ms);
+        router_services.emit(router_services.Delivery { destination: "audit", body: "closed" }).expect("close");
+    }
+}"#,
+    );
+    let deployment = host
+        .activate(plain, Snapshot { accepted: 17 })
+        .await
+        .unwrap();
+    let event = Event {
+        source: "test".into(),
+        body: String::new(),
+    };
+    assert!(deployment.route(event.clone()).await.unwrap());
+    let committed = deployment
+        .replace(resource, 1, Duration::from_secs(10))
+        .await
+        .unwrap();
+    assert_eq!(committed.snapshot.accepted, 17);
+    committed.retirement.await.unwrap().unwrap();
+    assert!(services.delivered.lock().unwrap().is_empty());
+    assert!(deployment.route(event).await.unwrap());
+    deployment.dispose().await.unwrap().unwrap();
+    let deliveries = services.delivered.lock().unwrap();
+    assert_eq!(deliveries.len(), 1);
+    assert_eq!(deliveries[0].body, "closed");
+}
+
 fn foreign_bytes() -> Vec<u8> {
     component_bytes(&std::fs::read(environment("HEW_LIVE_FOREIGN_COMPONENT")).unwrap())
 }

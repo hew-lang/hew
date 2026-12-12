@@ -329,16 +329,9 @@ jobs:
           python-version: "3.12"
 
       - name: Install llvm-${{ env.LLVM_MAJOR }} (symbolizer + clang for link step)
-        run: |
-          sudo mkdir -p /etc/apt/keyrings
-          wget -qO- https://apt.llvm.org/llvm-snapshot.gpg.key \
-            | sudo tee /etc/apt/keyrings/llvm.asc >/dev/null
-          echo "deb [signed-by=/etc/apt/keyrings/llvm.asc] http://apt.llvm.org/noble/ llvm-toolchain-noble-${{ env.LLVM_MAJOR }} main" \
-            | sudo tee /etc/apt/sources.list.d/llvm.list >/dev/null
-          sudo apt-get update -qq
-          sudo apt-get install -y -qq llvm-${{ env.LLVM_MAJOR }} clang-${{ env.LLVM_MAJOR }} libpolly-${{ env.LLVM_MAJOR }}-dev
-          sudo update-alternatives --install /usr/bin/clang clang \
-            /usr/bin/clang-${{ env.LLVM_MAJOR }} 100
+        # Refreshes only apt.llvm.org: a third-party source on the image
+        # must not fail the install.
+        run: .github/scripts/install-llvm-apt.sh llvm-${{ env.LLVM_MAJOR }} clang-${{ env.LLVM_MAJOR }} libpolly-${{ env.LLVM_MAJOR }}-dev
 
       - uses: dtolnay/rust-toolchain@3c5f7ea28cd621ae0bf5283f0e981fb97b8a7af9 # master 2026-03-27
         with:

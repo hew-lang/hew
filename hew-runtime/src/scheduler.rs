@@ -1895,6 +1895,13 @@ struct ParkedTurns {
 
 impl ParkedTurns {
     /// The parked turns of worker `id`, whose inbox opens for wakes.
+    #[cfg_attr(
+        not(hew_stack_switch),
+        allow(
+            clippy::zero_sized_map_values,
+            reason = "no turn parks without a stack switch, so the map stays empty"
+        )
+    )]
     fn new(sched: &Scheduler, id: usize) -> Self {
         let inbox = std::sync::Arc::clone(&sched.workers[id].inbox);
         let parker = std::ptr::from_ref(&sched.parkers[id]) as usize;

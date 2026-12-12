@@ -19,19 +19,23 @@ BINARY = "demo.exe" if os.name == "nt" else "demo"
 def build(hew, root):
     home = root / "consumer"
 
-    def command(directory, *args, hew_home=home):
-        return subprocess.run(
+    def command(directory, *args, hew_home=home, refusal=None):
+        result = subprocess.run(
             [hew, *args],
             cwd=directory,
             env=dict(
                 os.environ, HEW_HOME=str(hew_home), HEW_REGISTRY="http://127.0.0.1:9"
             ),
-            check=True,
+            check=refusal is None,
+            stderr=subprocess.PIPE if refusal else None,
             timeout=180,
             stdout=subprocess.PIPE,
             text=True,
             encoding="utf-8",
-        ).stdout
+        )
+        if refusal and (result.returncode != 1 or refusal not in result.stderr):
+            raise RuntimeError(f"expected {refusal!r}, got {result.stderr!r}")
+        return result.stdout
 
     # Only the publisher has the reference actor and the generated package.
     with tempfile.TemporaryDirectory(dir=root) as directory:
@@ -63,24 +67,16 @@ def build(hew, root):
         command(public, "key", "generate", hew_home=publisher)
         command(public, "publish", "--local", hew_home=publisher)
 
-    # Exercise two independent releases of the same named contract.
-    upgraded = contract.replace(
-        "pub interface Worker {",
-        "pub interface Worker {\n    receive fn capacity() -> i64;",
-    )
-    changed = contract.replace("value: i64 @1;", "value: i64 @9;")
-    if contract in (upgraded, changed):
-        raise RuntimeError("expected a new operation and a changed nested tag")
-
     authority = root / "authority.key"
     command(root, "node", "authority", "--key", authority)
-    for role, engine, module in [
-        ("coordinator", None, contract),
-        ("next", None, upgraded),
-        ("A", "engine.hew", contract),
-        ("B", "alternative.hew", contract),
-        ("upgraded", "alternative.hew", upgraded),
-        ("incompatible", "alternative.hew", changed),
+    for role, engine in [
+        ("coordinator", None),
+        ("A", "engine.hew"),
+        ("B", "alternative.hew"),
+        ("upgraded", "upgraded.hew"),
+        ("incompatible", "alternative.hew"),
+        ("fallible", "fallible.hew"),
+        ("next", None),
     ]:
         package = root / role
         package.mkdir()
@@ -89,12 +85,19 @@ def build(hew, root):
         (package / "hew.toml").write_text(
             f'[package]\nname = "{name}"\nversion = "1.0.0"\n', encoding="utf-8"
         )
-        if module == contract:
+        if role == "next":
+            # Give the new coordinator only the public Worker interface and data.
+            view = command(
+                root / "upgraded", "wire", "emit", "engine.hew", "--actor", "Engine"
+            )
+            (package / "contract.hew").write_text(view, encoding="utf-8")
+        elif role == "incompatible":
+            changed = contract.replace("value: i64 @1;", "value: i64 @9;")
+            (package / "contract.hew").write_text(changed, encoding="utf-8")
+        else:
             with (package / "hew.toml").open("a", encoding="utf-8") as manifest:
                 manifest.write('[dependencies]\ncontract = "0.1.0"\n')
             command(package, "install", "--offline")
-        else:
-            (package / "contract.hew").write_text(module, encoding="utf-8")
         entry = "worker.hew" if engine else f"{role}.hew"
         shutil.copyfile(HERE / entry, package / "main.hew")
         if engine:
@@ -112,6 +115,28 @@ def build(hew, root):
             "--output",
             "node.enrollment",
         )
+
+    original = root / "coordinator/.hew/packages/contract/contract.hew"
+    successor = root / "next/contract.hew"
+    for provider, required, refusal in [
+        ("B", original, None),
+        ("upgraded", original, None),
+        ("B", successor, "missing service operation `Worker.capacity`"),
+        ("upgraded", successor, None),
+        ("incompatible", original, "changed tag of `Operand.value` from @1 to @9"),
+        ("fallible", original, "added `fails string`"),
+    ]:
+        command(
+            root / provider,
+            "wire",
+            "check",
+            "engine.hew",
+            "--against",
+            required,
+            refusal=refusal,
+        )
+        client = "next" if required == successor else "coordinator"
+        print(f"CHECK {provider} for {client}: {refusal or 'compatible'}", flush=True)
 
 
 class Node:
@@ -190,10 +215,12 @@ def run(root):
         hub.expect("RETRY 3")
         hub.expect("DONE B 3 36")
         hub.expect("DONE B 4 49")
-        upgraded = start("upgraded")
-        hub.expect("DONE upgraded 5 64")
         incompatible = start("incompatible")
         hub.expect("REFUSED incompatible")
+        fallible = start("fallible")
+        hub.expect("REFUSED fallible")
+        upgraded = start("upgraded")
+        hub.expect("DONE upgraded 5 64")
         hub.expect("DONE B 6 81")
         endpoint = local_address()
         successor = start("next", endpoint)
@@ -206,7 +233,12 @@ def run(root):
         hub.send("resume")
         hub.expect("DONE upgraded 8 121")
         hub.finish()
-        for node, count in [(second, 4), (upgraded, 3), (incompatible, 0)]:
+        for node, count in [
+            (second, 8),
+            (upgraded, 6),
+            (incompatible, 0),
+            (fallible, 0),
+        ]:
             node.finish()
             node.expect(f"STOP {node.role} calls={count}")
 

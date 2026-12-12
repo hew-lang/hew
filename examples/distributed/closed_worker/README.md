@@ -30,29 +30,46 @@ and removes the publisher directory, including the signing key, before building
 any clients. The archive contains the public module, README, operation
 identities in `contract.json` and `hew.toml`.
 
-The coordinator and workers A and B each declare the published version in
-their own `hew.toml` and run `hew install --offline` against the local registry.
+The first coordinator, A, B and the upgraded and fallible workers declare the
+published version in `hew.toml` and run `hew install --offline` against the
+local registry.
 
 ```toml
 [dependencies]
 contract = "0.1.0"
 ```
 
-Each build uses an empty Hew home and its own installed dependencies. The
-other packages use local revisions of the public module to test compatibility.
+Each build uses an empty Hew home. The first coordinator uses the published
+interface. The second gets a standalone interface emitted from the upgraded
+worker. The launcher gives the incompatible worker a copy of the original
+module with a single changed field tag.
 
-| Package             | Entry point                        | Implementation                     | Contract                                  |
-| ------------------- | ---------------------------------- | ---------------------------------- | ----------------------------------------- |
-| `demo_coordinator`  | [coordinator.hew](coordinator.hew) | No worker code                     | Emitted module                            |
-| `demo_next`         | [next.hew](next.hew)               | No worker code                     | Requires `capacity()`                     |
-| `demo_a`            | [worker.hew](worker.hew)           | [engine.hew](engine.hew)           | Emitted module                            |
-| `demo_b`            | [worker.hew](worker.hew)           | [alternative.hew](alternative.hew) | Emitted module                            |
-| `demo_upgraded`     | Same as B                          | Same as B                          | Adds `capacity()`                         |
-| `demo_incompatible` | Same as B                          | Same as B                          | Changes `Operand.value` from `@1` to `@9` |
+## Compare the offline and live decisions
 
-Workers A and B use different private state and handler order. Each registers
-its name for discovery and offers a grant to the coordinator. The coordinator
-needs that grant to call the worker.
+For each pairing, the launcher runs `hew wire check engine.hew --against`
+with the path to the interface the coordinator compiled. The workers then
+run as separate processes using [worker.hew](worker.hew). Work starts on
+[A](engine.hew), then moves to [B](alternative.hew).
+
+| Worker                   | Coordinator                 | Offline check                           | Live result                          |
+| ------------------------ | --------------------------- | --------------------------------------- | ------------------------------------ |
+| B                        | [Original](coordinator.hew) | Exact match                             | Completes jobs 2, 3, 4 and 6         |
+| [Upgraded](upgraded.hew) | Original                    | Extra operation allowed                 | Completes jobs 5 and 8               |
+| B                        | [Next](next.hew)            | Missing `Worker.capacity`               | Refuses the grant                    |
+| Upgraded                 | Next                        | Exact match                             | Reports one slot and completes job 7 |
+| Incompatible             | Original                    | `Operand.value` moved from `@1` to `@9` | Refuses the grant, zero calls        |
+| [Fallible](fallible.hew) | Original                    | `Worker.compute` added `fails string`   | Refuses the grant, zero calls        |
+
+The upgraded worker declares `Worker: Compute + Status`. Both parents inherit
+`Identity.name`. The emitted interface includes `name()` once. One actor
+owns the mailbox and state for all three operations.
+
+Each registration locates a node. The cluster credentials authenticate the
+peer, and the worker explicitly offers that peer a grant. Only then does the
+coordinator check whether the offered operations satisfy its interface.
+The launcher expects `ServiceError.Incompatible` for a mismatch. A discovery,
+peer or grant error fails the example. The detailed schema differences in
+the table come from the local files supplied to `hew wire check`.
 
 ## What to look for
 
@@ -71,21 +88,25 @@ IN_FLIGHT A 3
 RETRY 3
 DONE B 3 36
 DONE B 4 49
-DONE upgraded 5 64
 REFUSED incompatible
+REFUSED fallible
+DONE upgraded 5 64
 DONE B 6 81
 READY next
 REFUSED B missing capacity
 DONE capacity=1 7 100
 DONE upgraded 8 121
-STOP B calls=4
-STOP upgraded calls=3
+STOP B calls=8
+STOP upgraded calls=6
 STOP incompatible calls=0
+STOP fallible calls=0
 ```
 
-The coordinator keeps running unchanged throughout. It can use the upgraded
-worker’s original operations. It refuses the changed nested tag while acquiring
-the grant, before any job runs there. B still completes job 6.
+Each job makes two calls, one to `name()` or `capacity()` and one to
+`compute()`. The workers count both so even an unexpected query changes
+the final total. After both refusals the same listener accepts a new
+connection from the upgraded worker for job 5. B then completes job 6
+through its original grant.
 
 ## Upgrade and roll back the coordinator
 
@@ -95,8 +116,8 @@ without sending it a job. The upgraded worker grants access to the new
 coordinator separately. It reports one available slot and completes job 7.
 
 The launcher stops the new coordinator and sends traffic back to the first.
-Job 8 uses the original handle to the same running worker. Its final count
-of three includes jobs 5, 7 and 8 across both coordinator versions.
+Job 8 uses the original handle to the same running worker. Its six calls
+cover jobs 5, 7 and 8 across both coordinator versions.
 
 The launcher checks each event and exits with an error on a mismatch or
 timeout. Run `cargo test -p hew-cli --test closed_worker` for the repository

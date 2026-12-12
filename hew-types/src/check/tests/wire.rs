@@ -853,6 +853,10 @@ fn service_interface_refuses_construction_and_incomplete_providers() {
             "lacks receive handler",
         ),
         (
+            "interface Store: Reader {} actor Local: Store { fn read() -> i64 { 1 } } fn main() {}",
+            "lacks receive handler `read` required by `Store`",
+        ),
+        (
             "actor Bad: Reader { receive fn read() -> string { \"bad\" } } fn main() {}",
             "different signature",
         ),

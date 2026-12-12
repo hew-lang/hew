@@ -36,13 +36,18 @@ fn dispatch() {
     }
     finish(b, "B", outstanding);
     finish(b, "B", job(4));
-    let next = service.acquire<Worker>("upgraded").expect("compatible upgrade");
-    finish(next, "upgraded", job(5));
     match service.acquire<Worker>("incompatible") {
         .Err(.Incompatible) => println("REFUSED incompatible"),
         .Err(error) => panic(f"failed before admission: {error}"),
         .Ok(_) => panic("changed input tag admitted"),
     }
+    match service.acquire<Worker>("fallible") {
+        .Err(.Incompatible) => println("REFUSED fallible"),
+        .Err(error) => panic(f"failed before admission: {error}"),
+        .Ok(_) => panic("changed failure signature admitted"),
+    }
+    let next = service.acquire<Worker>("upgraded").expect("compatible upgrade");
+    finish(next, "upgraded", job(5));
     finish(b, "B", job(6));
     let resume = io.read_line().expect("wait for rollback").expect("launcher closed");
     assert(resume == "resume");

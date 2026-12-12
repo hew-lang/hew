@@ -1,0 +1,1215 @@
+{
+  "module": "Supervision",
+  "models": {
+    "flat_one_for_one": {
+      "spec": "Spec",
+      "constants": {
+        "Nested": false,
+        "StratR": "one_for_one",
+        "StratN": "one_for_one",
+        "KindA": "permanent",
+        "KindB": "transient",
+        "KindC": "temporary",
+        "KindN": "permanent",
+        "MaxRR": 2,
+        "MaxRN": 1,
+        "Window": 1,
+        "MaxTime": 2,
+        "MaxCrash": 3,
+        "MaxRoleStop": 1,
+        "MaxPark": 1,
+        "Hooks": false,
+        "RootStop": true,
+        "MainReturn": true,
+        "Terminate": false,
+        "StuckInit": false,
+        "Mutation": "none"
+      }
+    },
+    "flat_one_for_all": {
+      "spec": "Spec",
+      "constants": {
+        "Nested": false,
+        "StratR": "one_for_all",
+        "StratN": "one_for_one",
+        "KindA": "permanent",
+        "KindB": "transient",
+        "KindC": "temporary",
+        "KindN": "permanent",
+        "MaxRR": 2,
+        "MaxRN": 1,
+        "Window": 1,
+        "MaxTime": 2,
+        "MaxCrash": 3,
+        "MaxRoleStop": 1,
+        "MaxPark": 1,
+        "Hooks": false,
+        "RootStop": true,
+        "MainReturn": false,
+        "Terminate": false,
+        "StuckInit": false,
+        "Mutation": "none"
+      }
+    },
+    "flat_rest_for_one": {
+      "spec": "Spec",
+      "constants": {
+        "Nested": false,
+        "StratR": "rest_for_one",
+        "StratN": "one_for_one",
+        "KindA": "permanent",
+        "KindB": "transient",
+        "KindC": "temporary",
+        "KindN": "permanent",
+        "MaxRR": 2,
+        "MaxRN": 1,
+        "Window": 1,
+        "MaxTime": 2,
+        "MaxCrash": 3,
+        "MaxRoleStop": 1,
+        "MaxPark": 1,
+        "Hooks": false,
+        "RootStop": true,
+        "MainReturn": false,
+        "Terminate": false,
+        "StuckInit": false,
+        "Mutation": "none"
+      }
+    },
+    "nested_hooks": {
+      "spec": "Spec",
+      "constants": {
+        "Nested": true,
+        "StratR": "one_for_one",
+        "StratN": "one_for_one",
+        "KindA": "permanent",
+        "KindB": "temporary",
+        "KindC": "permanent",
+        "KindN": "transient",
+        "MaxRR": 1,
+        "MaxRN": 1,
+        "Window": 1,
+        "MaxTime": 1,
+        "MaxCrash": 2,
+        "MaxRoleStop": 1,
+        "MaxPark": 1,
+        "Hooks": true,
+        "RootStop": true,
+        "MainReturn": false,
+        "Terminate": false,
+        "StuckInit": false,
+        "Mutation": "none"
+      }
+    },
+    "nested_budget": {
+      "spec": "Spec",
+      "constants": {
+        "Nested": true,
+        "StratR": "one_for_one",
+        "StratN": "one_for_one",
+        "KindA": "permanent",
+        "KindB": "permanent",
+        "KindC": "permanent",
+        "KindN": "permanent",
+        "MaxRR": 2,
+        "MaxRN": 0,
+        "Window": 1,
+        "MaxTime": 1,
+        "MaxCrash": 2,
+        "MaxRoleStop": 0,
+        "MaxPark": 0,
+        "Hooks": false,
+        "RootStop": true,
+        "MainReturn": false,
+        "Terminate": false,
+        "StuckInit": false,
+        "Mutation": "none"
+      }
+    },
+    "nested_stop": {
+      "spec": "Spec",
+      "constants": {
+        "Nested": true,
+        "StratR": "one_for_one",
+        "StratN": "one_for_one",
+        "KindA": "permanent",
+        "KindB": "temporary",
+        "KindC": "permanent",
+        "KindN": "transient",
+        "MaxRR": 1,
+        "MaxRN": 1,
+        "Window": 1,
+        "MaxTime": 1,
+        "MaxCrash": 1,
+        "MaxRoleStop": 2,
+        "MaxPark": 1,
+        "Hooks": false,
+        "RootStop": true,
+        "MainReturn": true,
+        "Terminate": true,
+        "StuckInit": false,
+        "Mutation": "none"
+      }
+    },
+    "live_one_for_one": {
+      "spec": "FairSpec",
+      "constants": {
+        "Nested": false,
+        "StratR": "one_for_one",
+        "StratN": "one_for_one",
+        "KindA": "permanent",
+        "KindB": "transient",
+        "KindC": "temporary",
+        "KindN": "permanent",
+        "MaxRR": 2,
+        "MaxRN": 1,
+        "Window": 1,
+        "MaxTime": 0,
+        "MaxCrash": 2,
+        "MaxRoleStop": 0,
+        "MaxPark": 0,
+        "Hooks": false,
+        "RootStop": true,
+        "MainReturn": false,
+        "Terminate": false,
+        "StuckInit": false,
+        "Mutation": "none"
+      }
+    },
+    "live_one_for_all": {
+      "spec": "FairSpec",
+      "constants": {
+        "Nested": false,
+        "StratR": "one_for_all",
+        "StratN": "one_for_one",
+        "KindA": "permanent",
+        "KindB": "transient",
+        "KindC": "temporary",
+        "KindN": "permanent",
+        "MaxRR": 2,
+        "MaxRN": 1,
+        "Window": 1,
+        "MaxTime": 0,
+        "MaxCrash": 2,
+        "MaxRoleStop": 0,
+        "MaxPark": 0,
+        "Hooks": false,
+        "RootStop": true,
+        "MainReturn": false,
+        "Terminate": false,
+        "StuckInit": false,
+        "Mutation": "none"
+      }
+    },
+    "live_one_for_all_single": {
+      "spec": "FairSpec",
+      "constants": {
+        "Nested": false,
+        "StratR": "one_for_all",
+        "StratN": "one_for_one",
+        "KindA": "permanent",
+        "KindB": "transient",
+        "KindC": "temporary",
+        "KindN": "permanent",
+        "MaxRR": 2,
+        "MaxRN": 1,
+        "Window": 1,
+        "MaxTime": 0,
+        "MaxCrash": 1,
+        "MaxRoleStop": 0,
+        "MaxPark": 1,
+        "Hooks": false,
+        "RootStop": true,
+        "MainReturn": false,
+        "Terminate": false,
+        "StuckInit": false,
+        "Mutation": "none"
+      }
+    },
+    "send_restart": {
+      "module": "RoleSend",
+      "spec": "Spec",
+      "constants": {
+        "NCallers": 2,
+        "MaxCrash": 2,
+        "Budget": 2,
+        "Mutation": "none"
+      }
+    },
+    "send_restart_live": {
+      "module": "RoleSend",
+      "spec": "FairSpec",
+      "constants": {
+        "NCallers": 2,
+        "MaxCrash": 2,
+        "Budget": 1,
+        "Mutation": "none"
+      }
+    },
+    "group_hooks": {
+      "spec": "Spec",
+      "constants": {
+        "Nested": false,
+        "StratR": "one_for_all",
+        "StratN": "one_for_one",
+        "KindA": "permanent",
+        "KindB": "permanent",
+        "KindC": "temporary",
+        "KindN": "permanent",
+        "MaxRR": 2,
+        "MaxRN": 1,
+        "Window": 1,
+        "MaxTime": 1,
+        "MaxCrash": 2,
+        "MaxRoleStop": 0,
+        "MaxPark": 1,
+        "Hooks": true,
+        "RootStop": true,
+        "MainReturn": false,
+        "Terminate": true,
+        "StuckInit": false,
+        "Mutation": "none"
+      }
+    },
+    "live_nested_hooks": {
+      "spec": "FairSpec",
+      "constants": {
+        "Nested": true,
+        "StratR": "one_for_one",
+        "StratN": "one_for_one",
+        "KindA": "permanent",
+        "KindB": "permanent",
+        "KindC": "permanent",
+        "KindN": "transient",
+        "MaxRR": 1,
+        "MaxRN": 1,
+        "Window": 1,
+        "MaxTime": 0,
+        "MaxCrash": 2,
+        "MaxRoleStop": 0,
+        "MaxPark": 0,
+        "Hooks": true,
+        "RootStop": true,
+        "MainReturn": false,
+        "Terminate": false,
+        "StuckInit": false,
+        "Mutation": "none"
+      }
+    },
+    "live_nested_stop": {
+      "spec": "FairSpec",
+      "constants": {
+        "Nested": true,
+        "StratR": "one_for_one",
+        "StratN": "one_for_one",
+        "KindA": "permanent",
+        "KindB": "temporary",
+        "KindC": "permanent",
+        "KindN": "transient",
+        "MaxRR": 1,
+        "MaxRN": 1,
+        "Window": 1,
+        "MaxTime": 0,
+        "MaxCrash": 1,
+        "MaxRoleStop": 1,
+        "MaxPark": 1,
+        "Hooks": false,
+        "RootStop": true,
+        "MainReturn": false,
+        "Terminate": false,
+        "StuckInit": false,
+        "Mutation": "none"
+      }
+    },
+    "live_end": {
+      "spec": "FairSpec",
+      "constants": {
+        "Nested": false,
+        "StratR": "one_for_all",
+        "StratN": "one_for_one",
+        "KindA": "permanent",
+        "KindB": "transient",
+        "KindC": "temporary",
+        "KindN": "permanent",
+        "MaxRR": 2,
+        "MaxRN": 1,
+        "Window": 1,
+        "MaxTime": 0,
+        "MaxCrash": 1,
+        "MaxRoleStop": 0,
+        "MaxPark": 1,
+        "Hooks": false,
+        "RootStop": true,
+        "MainReturn": true,
+        "Terminate": false,
+        "StuckInit": true,
+        "Mutation": "none"
+      }
+    },
+    "live_nested_end": {
+      "spec": "FairSpec",
+      "constants": {
+        "Nested": true,
+        "StratR": "one_for_one",
+        "StratN": "one_for_one",
+        "KindA": "permanent",
+        "KindB": "temporary",
+        "KindC": "permanent",
+        "KindN": "transient",
+        "MaxRR": 1,
+        "MaxRN": 1,
+        "Window": 1,
+        "MaxTime": 0,
+        "MaxCrash": 1,
+        "MaxRoleStop": 1,
+        "MaxPark": 1,
+        "Hooks": false,
+        "RootStop": true,
+        "MainReturn": true,
+        "Terminate": false,
+        "StuckInit": true,
+        "Mutation": "none"
+      }
+    }
+  },
+  "checks": [
+    {
+      "model": "flat_one_for_one",
+      "property": "IntensityBound",
+      "kind": "invariant"
+    },
+    {
+      "model": "flat_one_for_one",
+      "property": "EscalateAtMostOnce",
+      "kind": "invariant"
+    },
+    {
+      "model": "flat_one_for_one",
+      "property": "OneRulingPerRecord",
+      "kind": "invariant"
+    },
+    {
+      "model": "flat_one_for_one",
+      "property": "NoRestartAfterCancel",
+      "kind": "invariant"
+    },
+    {
+      "model": "flat_one_for_one",
+      "property": "StoppedRoleStaysStopped",
+      "kind": "invariant"
+    },
+    {
+      "model": "flat_one_for_one",
+      "property": "StoppingTreeIsGone",
+      "kind": "invariant"
+    },
+    {
+      "model": "flat_one_for_one",
+      "property": "StrategyRestartsItsRoles",
+      "kind": "invariant"
+    },
+    {
+      "model": "flat_one_for_one",
+      "property": "TemporaryNeverRestarted",
+      "kind": "invariant"
+    },
+    {
+      "model": "flat_one_for_one",
+      "property": "EveryOpenRecordHasAnOwner",
+      "kind": "invariant"
+    },
+    {
+      "model": "flat_one_for_one",
+      "property": "NoRecordLostToARestart",
+      "kind": "invariant"
+    },
+    {
+      "model": "flat_one_for_one",
+      "property": "RootStopWaits",
+      "kind": "invariant"
+    },
+    {
+      "model": "flat_one_for_all",
+      "property": "IntensityBound",
+      "kind": "invariant"
+    },
+    {
+      "model": "flat_one_for_all",
+      "property": "EscalateAtMostOnce",
+      "kind": "invariant"
+    },
+    {
+      "model": "flat_one_for_all",
+      "property": "OneRulingPerRecord",
+      "kind": "invariant"
+    },
+    {
+      "model": "flat_one_for_all",
+      "property": "NoRestartAfterCancel",
+      "kind": "invariant"
+    },
+    {
+      "model": "flat_one_for_all",
+      "property": "StoppedRoleStaysStopped",
+      "kind": "invariant"
+    },
+    {
+      "model": "flat_one_for_all",
+      "property": "StoppingTreeIsGone",
+      "kind": "invariant"
+    },
+    {
+      "model": "flat_one_for_all",
+      "property": "StrategyRestartsItsRoles",
+      "kind": "invariant"
+    },
+    {
+      "model": "flat_one_for_all",
+      "property": "TemporaryNeverRestarted",
+      "kind": "invariant"
+    },
+    {
+      "model": "flat_one_for_all",
+      "property": "EveryOpenRecordHasAnOwner",
+      "kind": "invariant"
+    },
+    {
+      "model": "flat_one_for_all",
+      "property": "NoRecordLostToARestart",
+      "kind": "invariant"
+    },
+    {
+      "model": "flat_one_for_all",
+      "property": "RootStopWaits",
+      "kind": "invariant"
+    },
+    {
+      "model": "group_hooks",
+      "property": "IntensityBound",
+      "kind": "invariant"
+    },
+    {
+      "model": "group_hooks",
+      "property": "EscalateAtMostOnce",
+      "kind": "invariant"
+    },
+    {
+      "model": "group_hooks",
+      "property": "OneRulingPerRecord",
+      "kind": "invariant"
+    },
+    {
+      "model": "group_hooks",
+      "property": "NoRestartAfterCancel",
+      "kind": "invariant"
+    },
+    {
+      "model": "group_hooks",
+      "property": "StoppedRoleStaysStopped",
+      "kind": "invariant"
+    },
+    {
+      "model": "group_hooks",
+      "property": "StoppingTreeIsGone",
+      "kind": "invariant"
+    },
+    {
+      "model": "group_hooks",
+      "property": "StrategyRestartsItsRoles",
+      "kind": "invariant"
+    },
+    {
+      "model": "group_hooks",
+      "property": "TemporaryNeverRestarted",
+      "kind": "invariant"
+    },
+    {
+      "model": "group_hooks",
+      "property": "EveryOpenRecordHasAnOwner",
+      "kind": "invariant"
+    },
+    {
+      "model": "group_hooks",
+      "property": "NoRecordLostToARestart",
+      "kind": "invariant"
+    },
+    {
+      "model": "group_hooks",
+      "property": "GiveUpStaysDown",
+      "kind": "invariant"
+    },
+    {
+      "model": "flat_rest_for_one",
+      "property": "IntensityBound",
+      "kind": "invariant"
+    },
+    {
+      "model": "flat_rest_for_one",
+      "property": "EscalateAtMostOnce",
+      "kind": "invariant"
+    },
+    {
+      "model": "flat_rest_for_one",
+      "property": "OneRulingPerRecord",
+      "kind": "invariant"
+    },
+    {
+      "model": "flat_rest_for_one",
+      "property": "NoRestartAfterCancel",
+      "kind": "invariant"
+    },
+    {
+      "model": "flat_rest_for_one",
+      "property": "StoppedRoleStaysStopped",
+      "kind": "invariant"
+    },
+    {
+      "model": "flat_rest_for_one",
+      "property": "StoppingTreeIsGone",
+      "kind": "invariant"
+    },
+    {
+      "model": "flat_rest_for_one",
+      "property": "StrategyRestartsItsRoles",
+      "kind": "invariant"
+    },
+    {
+      "model": "flat_rest_for_one",
+      "property": "TemporaryNeverRestarted",
+      "kind": "invariant"
+    },
+    {
+      "model": "flat_rest_for_one",
+      "property": "EveryOpenRecordHasAnOwner",
+      "kind": "invariant"
+    },
+    {
+      "model": "flat_rest_for_one",
+      "property": "NoRecordLostToARestart",
+      "kind": "invariant"
+    },
+    {
+      "model": "flat_rest_for_one",
+      "property": "RootStopWaits",
+      "kind": "invariant"
+    },
+    {
+      "model": "nested_hooks",
+      "property": "IntensityBound",
+      "kind": "invariant"
+    },
+    {
+      "model": "nested_hooks",
+      "property": "EscalateAtMostOnce",
+      "kind": "invariant"
+    },
+    {
+      "model": "nested_hooks",
+      "property": "OneRulingPerRecord",
+      "kind": "invariant"
+    },
+    {
+      "model": "nested_hooks",
+      "property": "NoRestartAfterCancel",
+      "kind": "invariant"
+    },
+    {
+      "model": "nested_hooks",
+      "property": "StoppedRoleStaysStopped",
+      "kind": "invariant"
+    },
+    {
+      "model": "nested_hooks",
+      "property": "StoppingTreeIsGone",
+      "kind": "invariant"
+    },
+    {
+      "model": "nested_hooks",
+      "property": "StrategyRestartsItsRoles",
+      "kind": "invariant"
+    },
+    {
+      "model": "nested_hooks",
+      "property": "TemporaryNeverRestarted",
+      "kind": "invariant"
+    },
+    {
+      "model": "nested_hooks",
+      "property": "EveryOpenRecordHasAnOwner",
+      "kind": "invariant"
+    },
+    {
+      "model": "nested_hooks",
+      "property": "NoRecordLostToARestart",
+      "kind": "invariant"
+    },
+    {
+      "model": "nested_hooks",
+      "property": "RequestedStopIsNotAFailure",
+      "kind": "invariant"
+    },
+    {
+      "model": "nested_hooks",
+      "property": "GiveUpStaysDown",
+      "kind": "invariant"
+    },
+    {
+      "model": "nested_budget",
+      "property": "IntensityBound",
+      "kind": "invariant"
+    },
+    {
+      "model": "nested_budget",
+      "property": "EscalateAtMostOnce",
+      "kind": "invariant"
+    },
+    {
+      "model": "nested_budget",
+      "property": "OneRulingPerRecord",
+      "kind": "invariant"
+    },
+    {
+      "model": "nested_budget",
+      "property": "NoRestartAfterCancel",
+      "kind": "invariant"
+    },
+    {
+      "model": "nested_budget",
+      "property": "StoppingTreeIsGone",
+      "kind": "invariant"
+    },
+    {
+      "model": "nested_budget",
+      "property": "StrategyRestartsItsRoles",
+      "kind": "invariant"
+    },
+    {
+      "model": "nested_budget",
+      "property": "TemporaryNeverRestarted",
+      "kind": "invariant"
+    },
+    {
+      "model": "nested_budget",
+      "property": "EveryOpenRecordHasAnOwner",
+      "kind": "invariant"
+    },
+    {
+      "model": "nested_budget",
+      "property": "NoRecordLostToARestart",
+      "kind": "invariant"
+    },
+    {
+      "model": "nested_stop",
+      "property": "IntensityBound",
+      "kind": "invariant"
+    },
+    {
+      "model": "nested_stop",
+      "property": "EscalateAtMostOnce",
+      "kind": "invariant"
+    },
+    {
+      "model": "nested_stop",
+      "property": "OneRulingPerRecord",
+      "kind": "invariant"
+    },
+    {
+      "model": "nested_stop",
+      "property": "NoRestartAfterCancel",
+      "kind": "invariant"
+    },
+    {
+      "model": "nested_stop",
+      "property": "StoppedRoleStaysStopped",
+      "kind": "invariant"
+    },
+    {
+      "model": "nested_stop",
+      "property": "StoppingTreeIsGone",
+      "kind": "invariant"
+    },
+    {
+      "model": "nested_stop",
+      "property": "StrategyRestartsItsRoles",
+      "kind": "invariant"
+    },
+    {
+      "model": "nested_stop",
+      "property": "TemporaryNeverRestarted",
+      "kind": "invariant"
+    },
+    {
+      "model": "nested_stop",
+      "property": "EveryOpenRecordHasAnOwner",
+      "kind": "invariant"
+    },
+    {
+      "model": "nested_stop",
+      "property": "NoRecordLostToARestart",
+      "kind": "invariant"
+    },
+    {
+      "model": "nested_stop",
+      "property": "RootStopWaits",
+      "kind": "invariant"
+    },
+    {
+      "model": "nested_stop",
+      "property": "RequestedStopIsNotAFailure",
+      "kind": "invariant"
+    },
+    {
+      "model": "nested_stop",
+      "property": "HeldStopRecovers",
+      "kind": "invariant"
+    },
+    {
+      "model": "live_one_for_one",
+      "property": "EveryRecordSettles",
+      "kind": "property"
+    },
+    {
+      "model": "live_one_for_one",
+      "property": "CrashIsRuled",
+      "kind": "property"
+    },
+    {
+      "model": "live_one_for_one",
+      "property": "ShutdownCompletes",
+      "kind": "property"
+    },
+    {
+      "model": "live_one_for_one",
+      "property": "HeldRootStopApplies",
+      "kind": "property"
+    },
+    {
+      "model": "live_one_for_all",
+      "property": "EveryRecordSettles",
+      "kind": "property"
+    },
+    {
+      "model": "live_one_for_all",
+      "property": "CrashIsRuled",
+      "kind": "property"
+    },
+    {
+      "model": "live_one_for_all",
+      "property": "ShutdownCompletes",
+      "kind": "property"
+    },
+    {
+      "model": "live_one_for_all",
+      "property": "HeldRootStopApplies",
+      "kind": "property"
+    },
+    {
+      "model": "live_one_for_all_single",
+      "property": "EveryRecordSettles",
+      "kind": "property"
+    },
+    {
+      "model": "live_one_for_all_single",
+      "property": "CrashIsRuled",
+      "kind": "property"
+    },
+    {
+      "model": "live_one_for_all_single",
+      "property": "ShutdownCompletes",
+      "kind": "property"
+    },
+    {
+      "model": "live_one_for_all_single",
+      "property": "HeldRootStopApplies",
+      "kind": "property"
+    },
+    {
+      "model": "live_nested_hooks",
+      "property": "EveryRecordSettles",
+      "kind": "property"
+    },
+    {
+      "model": "live_nested_hooks",
+      "property": "CrashIsRuled",
+      "kind": "property"
+    },
+    {
+      "model": "live_nested_hooks",
+      "property": "ShutdownCompletes",
+      "kind": "property"
+    },
+    {
+      "model": "live_nested_hooks",
+      "property": "HeldRootStopApplies",
+      "kind": "property"
+    },
+    {
+      "model": "live_nested_hooks",
+      "property": "RootStopWaits",
+      "kind": "invariant"
+    },
+    {
+      "model": "flat_one_for_one",
+      "property": "IntensityBound",
+      "kind": "invariant",
+      "mutation": "budget_le"
+    },
+    {
+      "model": "flat_one_for_one",
+      "property": "IntensityBound",
+      "kind": "invariant",
+      "mutation": "window_exclusive"
+    },
+    {
+      "model": "nested_budget",
+      "property": "EscalateAtMostOnce",
+      "kind": "invariant",
+      "mutation": "no_running_check"
+    },
+    {
+      "model": "flat_one_for_all",
+      "property": "NoRestartAfterCancel",
+      "kind": "invariant",
+      "mutation": "no_publish_cancel_check"
+    },
+    {
+      "model": "flat_one_for_all",
+      "property": "OneRulingPerRecord",
+      "kind": "invariant",
+      "mutation": "settle_joined_twice"
+    },
+    {
+      "model": "flat_rest_for_one",
+      "property": "StrategyRestartsItsRoles",
+      "kind": "invariant",
+      "mutation": "rest_prefix"
+    },
+    {
+      "model": "flat_one_for_one",
+      "property": "TemporaryNeverRestarted",
+      "kind": "invariant",
+      "mutation": "restart_temporary"
+    },
+    {
+      "model": "flat_one_for_one",
+      "property": "StoppingTreeIsGone",
+      "kind": "invariant",
+      "mutation": "ending_not_gone"
+    },
+    {
+      "model": "flat_one_for_one",
+      "property": "StoppedRoleStaysStopped",
+      "kind": "invariant",
+      "mutation": "stop_restarts"
+    },
+    {
+      "model": "live_one_for_all_single",
+      "property": "CrashIsRuled",
+      "kind": "property",
+      "mutation": "no_group_wake"
+    },
+    {
+      "model": "flat_one_for_all",
+      "property": "EveryOpenRecordHasAnOwner",
+      "kind": "invariant",
+      "mutation": "detached_new_record"
+    },
+    {
+      "model": "live_one_for_all",
+      "property": "EveryRecordSettles",
+      "kind": "property",
+      "mutation": "detached_new_record"
+    },
+    {
+      "model": "flat_one_for_all",
+      "property": "NoRecordLostToARestart",
+      "kind": "invariant",
+      "mutation": "no_group_join"
+    },
+    {
+      "model": "nested_hooks",
+      "property": "NoRecordLostToARestart",
+      "kind": "invariant",
+      "mutation": "no_hand_over"
+    },
+    {
+      "model": "nested_hooks",
+      "property": "EscalateAtMostOnce",
+      "kind": "invariant",
+      "mutation": "hook_escalate_keeps_running"
+    },
+    {
+      "model": "flat_one_for_all",
+      "property": "TemporaryNeverRestarted",
+      "kind": "invariant",
+      "mutation": "group_restarts_temporary"
+    },
+    {
+      "model": "flat_one_for_all",
+      "property": "StoppedRoleStaysStopped",
+      "kind": "invariant",
+      "mutation": "group_restarts_stopped"
+    },
+    {
+      "model": "nested_stop",
+      "property": "RequestedStopIsNotAFailure",
+      "kind": "invariant",
+      "mutation": "stop_during_build_escalates"
+    },
+    {
+      "model": "send_restart",
+      "property": "NoFalseDead",
+      "kind": "invariant"
+    },
+    {
+      "model": "send_restart",
+      "property": "AtMostOnce",
+      "kind": "invariant"
+    },
+    {
+      "model": "send_restart",
+      "property": "NoDeliveryToAnotherIncarnation",
+      "kind": "invariant"
+    },
+    {
+      "model": "send_restart_live",
+      "property": "EveryCallAnswered",
+      "kind": "property"
+    },
+    {
+      "model": "send_restart",
+      "property": "AtMostOnce",
+      "kind": "invariant",
+      "mutation": "rerun"
+    },
+    {
+      "model": "send_restart",
+      "property": "NoDeliveryToAnotherIncarnation",
+      "kind": "invariant",
+      "mutation": "redeliver"
+    },
+    {
+      "model": "send_restart_live",
+      "property": "EveryCallAnswered",
+      "kind": "property",
+      "mutation": "drop_fallback"
+    },
+    {
+      "model": "send_restart",
+      "property": "NoFalseDead",
+      "kind": "invariant",
+      "mutation": "classify_by_ruling"
+    },
+    {
+      "model": "send_restart",
+      "property": "NoFalseDead",
+      "kind": "invariant",
+      "mutation": "close_before_ruling"
+    },
+    {
+      "model": "group_hooks",
+      "property": "GiveUpStaysDown",
+      "kind": "invariant",
+      "mutation": "group_rebuilds_given_up"
+    },
+    {
+      "model": "group_hooks",
+      "property": "RootStopWaits",
+      "kind": "invariant"
+    },
+    {
+      "model": "nested_hooks",
+      "property": "TemporaryNeverRestarted",
+      "kind": "invariant",
+      "mutation": "restart_temporary"
+    },
+    {
+      "model": "nested_stop",
+      "property": "HeldStopRecovers",
+      "kind": "invariant",
+      "mutation": "stop_not_held"
+    },
+    {
+      "model": "flat_rest_for_one",
+      "property": "RootStopWaits",
+      "kind": "invariant",
+      "mutation": "root_stop_not_held"
+    },
+    {
+      "model": "flat_rest_for_one",
+      "property": "NoRecordLostToARestart",
+      "kind": "invariant",
+      "mutation": "late_crash_unrecovered"
+    },
+    {
+      "model": "live_nested_stop",
+      "property": "EveryRecordSettles",
+      "kind": "property"
+    },
+    {
+      "model": "live_nested_stop",
+      "property": "CrashIsRuled",
+      "kind": "property"
+    },
+    {
+      "model": "live_nested_stop",
+      "property": "ShutdownCompletes",
+      "kind": "property"
+    },
+    {
+      "model": "live_nested_stop",
+      "property": "HeldRootStopApplies",
+      "kind": "property"
+    },
+    {
+      "model": "live_nested_stop",
+      "property": "HeldStopSettles",
+      "kind": "property"
+    },
+    {
+      "model": "live_nested_stop",
+      "property": "RootStopWaits",
+      "kind": "invariant"
+    },
+    {
+      "model": "live_nested_stop",
+      "property": "HeldStopSettles",
+      "kind": "property",
+      "mutation": "held_stop_never_applies"
+    },
+    {
+      "model": "live_end",
+      "property": "EndDoesNotWait",
+      "kind": "property"
+    },
+    {
+      "model": "live_end",
+      "property": "ShutdownCompletes",
+      "kind": "property"
+    },
+    {
+      "model": "live_nested_end",
+      "property": "EndDoesNotWait",
+      "kind": "property"
+    },
+    {
+      "model": "live_nested_end",
+      "property": "ShutdownCompletes",
+      "kind": "property"
+    },
+    {
+      "model": "live_end",
+      "property": "EndDoesNotWait",
+      "kind": "property",
+      "mutation": "end_waits_for_init"
+    },
+    {
+      "model": "live_nested_end",
+      "property": "EndDoesNotWait",
+      "kind": "property",
+      "mutation": "end_waits_for_init"
+    },
+    {
+      "model": "nested_stop",
+      "property": "TerminateCuts",
+      "kind": "invariant"
+    },
+    {
+      "model": "group_hooks",
+      "property": "TerminateCuts",
+      "kind": "invariant"
+    },
+    {
+      "model": "nested_stop",
+      "property": "TerminateCuts",
+      "kind": "invariant",
+      "mutation": "terminate_held"
+    },
+    {
+      "model": "group_hooks",
+      "property": "TerminateCuts",
+      "kind": "invariant",
+      "mutation": "terminate_held"
+    },
+    {
+      "model": "live_nested_hooks",
+      "property": "ShutdownCompletes",
+      "kind": "property",
+      "mutation": "nested_left_running"
+    },
+    {
+      "model": "live_one_for_all_single",
+      "property": "HeldRootStopApplies",
+      "kind": "property",
+      "mutation": "root_held_never_applies"
+    },
+    {
+      "model": "flat_one_for_one",
+      "property": "EndAppliesHeldStops",
+      "kind": "property"
+    },
+    {
+      "model": "flat_one_for_all",
+      "property": "EndAppliesHeldStops",
+      "kind": "property"
+    },
+    {
+      "model": "flat_rest_for_one",
+      "property": "EndAppliesHeldStops",
+      "kind": "property"
+    },
+    {
+      "model": "nested_stop",
+      "property": "EndAppliesHeldStops",
+      "kind": "property"
+    },
+    {
+      "model": "flat_one_for_one",
+      "property": "MainReturnCutsNothing",
+      "kind": "invariant"
+    },
+    {
+      "model": "nested_stop",
+      "property": "MainReturnCutsNothing",
+      "kind": "invariant"
+    },
+    {
+      "model": "live_end",
+      "property": "MainReturnCutsNothing",
+      "kind": "invariant"
+    },
+    {
+      "model": "live_nested_end",
+      "property": "MainReturnCutsNothing",
+      "kind": "invariant"
+    },
+    {
+      "model": "live_end",
+      "property": "EndAppliesHeldStops",
+      "kind": "property"
+    },
+    {
+      "model": "live_nested_end",
+      "property": "EndAppliesHeldStops",
+      "kind": "property"
+    },
+    {
+      "model": "flat_rest_for_one",
+      "property": "EndAppliesHeldStops",
+      "kind": "property",
+      "mutation": "end_skips_held_stops"
+    },
+    {
+      "model": "nested_stop",
+      "property": "EndAppliesHeldStops",
+      "kind": "property",
+      "mutation": "end_skips_held_stops"
+    },
+    {
+      "model": "live_end",
+      "property": "MainReturnCutsNothing",
+      "kind": "invariant",
+      "mutation": "main_return_cuts"
+    }
+  ]
+}

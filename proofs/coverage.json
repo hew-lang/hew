@@ -151,13 +151,37 @@
     "summary": "No semantic preservation proof maintained."
   },
   {
+    "id": "supervision",
+    "subsystem": "Supervision",
+    "suite": "tla",
+    "rules": [
+      "Restarts charged to one supervisor incarnation stay within its intensity over any inclusive window.",
+      "A supervisor incarnation escalates at most once.",
+      "Each fault record is settled by one ruling, and an open record always has an authority that will rule on it.",
+      "A supervisor whose stop has begun publishes no replacement, and every role below a stopping root reads Gone.",
+      "one_for_one, one_for_all and rest_for_one restart exactly the roles spec 5.3 names; temporary and stopped roles do not come back.",
+      "Under weak fairness every record settles, a crashed role is ruled Live or Gone, and shutdown ends every incarnation.",
+      "A call through a restarting role never answers Dead, runs at most once, only in the incarnation that admitted it, and is always answered."
+    ],
+    "basis": "TLC on Supervision.tla and RoleSend.tla: flat and nested trees of up to four roles, three crashes, two role stops, crash hooks and root stop; mutation witnesses for each rule the runtime keeps",
+    "confidence": "Bounded protocol model; seven properties fail against the runtime",
+    "missing": "Findings A-F, with B's stuck-record part and E unconfirmed at runtime,, with B's stuck-record part and E unconfirmed at runtime, (proofs/supervision/README.md) are open runtime defects: false Dead answers, a second fault record for a detached crashing child, double hook escalation, temporary and stopped siblings rebuilt by group restarts, and a nested stop racing its own restart. Backoff, pools, circuit breakers, stop bounds, links and monitors are not modelled.",
+    "summary": "Restart budgets, strategies, escalation, teardown and role calls, checked against the runtime's own steps."
+  },
+  {
     "id": "distributed",
     "subsystem": "Distributed transport",
-    "suite": null,
-    "rules": [],
-    "basis": "No maintained formal target",
-    "confidence": "Uncovered",
-    "missing": "Authentication/authority, reconnect fencing, wire parsing and distributed delivery guarantees.",
-    "summary": "No formal transport contract maintained."
+    "suite": "tla",
+    "rules": [
+      "A remote request runs at most once across reconnects and peer restarts.",
+      "A request runs only in the session incarnation its PID names.",
+      "At most one reply completes a call; it comes from the publication and session the call went to, and never from a session older than the newest one admitted.",
+      "A call fails ConnectionDropped only when its own connection failed, although transport ids are reused.",
+      "The session a node routes to for a peer never goes backwards, and every sent call is answered or failed."
+    ],
+    "basis": "TLC on Reconnect.tla: one caller, a peer that starts up to three times, up to four admissions over two reused transport ids; mutation witnesses for replay, duplication, incarnation checks, reply removal, the publication gate, the publication gate, cleanup order and lower sessions",
+    "confidence": "Bounded reconnect-fencing model; no counterexample against the runtime",
+    "missing": "Authentication, enrollment, crossing dials, SWIM verdicts, session-scoped replies, wire encoding and the per-frame gate's atomicity with dispatch are trusted rather than modelled. At-most-once rests on the Noise channel rejecting duplicates; nothing deduplicates on receipt.",
+    "summary": "Reconnects and restarts neither replay requests nor accept replies from another session."
   }
 ]

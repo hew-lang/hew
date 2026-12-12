@@ -1,0 +1,12 @@
+[[case]]
+id = "supervisor-group-restart-stop-phase-shutdown"
+intent = "A shutdown request during a group restart's stop phase does not cut the restart: the stopping sibling finishes within its bound, the replacements start, and the run exits 0."
+source = "cases/supervisor-group-restart-stop-phase-shutdown.hew"
+suites = ["acceptance", "safety"]
+timeout_seconds = 30
+engines = ["threads", "driver", "vm"]
+workers = [4]
+
+[case.expected]
+stdout = "shutdown in stop phase\nmain returns\nheld turn finishes\nstop hook\nstop hook\nstop hook\n"
+exit = 0

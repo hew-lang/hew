@@ -7248,9 +7248,10 @@ does not hold it. `terminate` is never held: it cuts the restart, the
 replacements that have not started never run, and the crash stays
 unrecovered. A shutdown request or a termination signal (§5.9) does not
 wait either: a held stop applies at once and a replacement still in its
-`init` is cancelled; the siblings already stopping finish within their own
-bounds, the restart does not run, and the crash stays unrecovered. A restart
-that begins after that point runs as usual. `main` returning is not such an
+`init` is cancelled, which leaves its crash unrecovered. A restart still
+stopping siblings is not cut: they finish within their own bounds and the
+replacements then start. A restart that begins after that point runs as
+usual. `main` returning is not such an
 end: a restart under way then is ordinary work, so it finishes and a stop
 held behind it applies once it settles. A replacement whose `init` never
 finishes keeps the program running until a signal, like any actor that never

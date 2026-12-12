@@ -44,7 +44,8 @@ pub fn credentials(mesh: bool, roles: &[&str]) -> tempfile::TempDir {
 /// target directory under a key that covers everything the compile reads: the
 /// compiler and the runtime archives beside it, the standard library, the
 /// fixture and the arguments. A process that finds the key reuses the
-/// executable; a changed input misses and compiles afresh.
+/// executable; a changed input misses and compiles afresh. One process
+/// compiles a fixture at a time, and the rest wait for its executable.
 ///
 /// `check` inspects a fresh compile's emit directory before it is published.
 pub fn compiled_fixture(
@@ -75,6 +76,16 @@ pub fn compiled_fixture(
     }
 
     std::fs::create_dir_all(&cache_root).expect("create fixture cache directory");
+    // The cases of one binary start together. Without the lock each would
+    // compile the same fixture at once, and those compiles slow each other
+    // and the rest of the run past their deadlines. The first compiles; the
+    // others wait for it and reuse its executable.
+    let lock = std::fs::File::create(cache_root.join("compile.lock"))
+        .expect("create fixture compile lock");
+    lock.lock().expect("take fixture compile lock");
+    if binary.is_file() {
+        return binary;
+    }
     let emit_dir = tempfile::tempdir_in(&cache_root).expect("create fixture compile directory");
     let mut command = std::process::Command::new(compiler);
     command

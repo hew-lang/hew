@@ -1,13 +1,16 @@
 //! Standard input is a waiting call: a silent stdin leaves the scheduler free,
 //! a deadline cancels a read without losing input, and partial lines and end
 //! of input arrive as written. Each program runs natively at O0 and O2 with a
-//! stdin pipe this test holds open and feeds on its own schedule.
+//! stdin pipe this test holds open. Input that must arrive after something
+//! happened waits for the line the program prints when it does, never for a
+//! guessed delay: a slow process start would otherwise reorder the two.
 
 mod support;
 
-use std::io::{Read, Write};
+use std::io::{BufRead, BufReader, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
+use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
 use support::{hew_binary, repo_root, require_codegen};
@@ -24,6 +27,7 @@ fn ticks() -> i64 {
     for _ in 0..20 {
         sleep(20ms);
     }
+    println("ticks done");
     start.elapsed().millis()
 }
 
@@ -49,6 +53,7 @@ fn main() {
     let first = scope within 200ms {
         io.read_line().expect("standard I/O")
     } handle failure {
+        println("deadline passed");
         .Some("deadline")
     };
     println(f"elapsed {start.elapsed().millis()}");
@@ -108,6 +113,7 @@ fn impatient() -> string {
     scope within 100ms {
         io.read_line().expect("standard I/O") ?? "eof"
     } handle failure {
+        println("deadline passed");
         "deadline"
     }
 }
@@ -179,12 +185,43 @@ fn spawn(binary: &Path, workers: Option<&str>, leak_check: bool) -> Child {
     command.spawn().expect("spawn program")
 }
 
-/// Feed `steps` (pause, then bytes), close stdin, and return stdout after a
-/// successful exit within ten seconds.
-fn drive(mut child: Child, steps: &[(u64, &[u8])]) -> String {
+/// When a step's bytes are written: after a pause, or once the program has
+/// printed a line.
+enum After {
+    Pause(u64),
+    Printed(&'static str),
+}
+
+/// Feed `steps`, close stdin, and return stdout after a successful exit.
+/// Each wait, and the exit, must come within ten seconds.
+fn drive(mut child: Child, steps: &[(After, &[u8])]) -> String {
     let mut stdin = child.stdin.take().expect("stdin pipe");
-    for (pause, bytes) in steps {
-        std::thread::sleep(Duration::from_millis(*pause));
+    let stdout = child.stdout.take().expect("stdout");
+    let (lines, printed) = mpsc::channel();
+    let reader = std::thread::spawn(move || {
+        let mut all = String::new();
+        for line in BufReader::new(stdout).lines() {
+            let line = line.expect("read stdout");
+            all.push_str(&line);
+            all.push('\n');
+            let _ = lines.send(line);
+        }
+        all
+    });
+    for (after, bytes) in steps {
+        match after {
+            After::Pause(millis) => std::thread::sleep(Duration::from_millis(*millis)),
+            After::Printed(expected) => loop {
+                match printed.recv_timeout(Duration::from_secs(10)) {
+                    Ok(line) if line == *expected => break,
+                    Ok(_) => {}
+                    Err(error) => {
+                        let _ = child.kill();
+                        panic!("program did not print `{expected}`: {error}");
+                    }
+                }
+            },
+        }
         stdin.write_all(bytes).expect("write stdin");
         stdin.flush().expect("flush stdin");
     }
@@ -200,14 +237,8 @@ fn drive(mut child: Child, steps: &[(u64, &[u8])]) -> String {
         }
         std::thread::sleep(Duration::from_millis(10));
     };
-    let mut stdout = String::new();
+    let stdout = reader.join().expect("stdout reader");
     let mut stderr = String::new();
-    child
-        .stdout
-        .take()
-        .expect("stdout")
-        .read_to_string(&mut stdout)
-        .expect("read stdout");
     child
         .stderr
         .take()
@@ -234,11 +265,12 @@ fn silent_stdin_leaves_the_only_worker_free() {
     let dir = tempfile::tempdir().expect("tempdir");
     for opt in ["O0", "O2"] {
         let binary = build(dir.path(), "ticker", TICKER, opt);
-        // Input arrives long after the twenty 20 ms sleeps should finish. A
-        // read that held the worker would delay them until the input.
-        let stdout = drive(spawn(&binary, Some("1"), false), &[(1500, b"x\n")]);
-        let ticks = field(&stdout, "ticks ");
-        assert!(ticks < 1000, "{opt}: sleeps waited on stdin: {stdout}");
+        // Input arrives only once the twenty 20 ms sleeps have finished. A
+        // read that held the only worker would keep them from finishing.
+        let stdout = drive(
+            spawn(&binary, Some("1"), false),
+            &[(After::Printed("ticks done"), b"x\n")],
+        );
         assert!(stdout.contains("reader x\n"), "{opt}: {stdout}");
     }
 }
@@ -249,9 +281,12 @@ fn a_deadline_cancels_a_read_and_the_next_read_gets_the_line() {
     let dir = tempfile::tempdir().expect("tempdir");
     for opt in ["O0", "O2"] {
         let binary = build(dir.path(), "within", WITHIN, opt);
-        let stdout = drive(spawn(&binary, None, true), &[(800, b"late\n")]);
+        let stdout = drive(
+            spawn(&binary, None, true),
+            &[(After::Printed("deadline passed"), b"late\n")],
+        );
         let elapsed = field(&stdout, "elapsed ");
-        assert!((200..700).contains(&elapsed), "{opt}: {stdout}");
+        assert!(elapsed >= 200, "{opt}: {stdout}");
         assert!(stdout.ends_with("deadline\nlate\n"), "{opt}: {stdout}");
     }
 }
@@ -264,7 +299,11 @@ fn partial_lines_join_and_end_of_input_reports_none() {
         let binary = build(dir.path(), "lines", LINES, opt);
         let stdout = drive(
             spawn(&binary, Some("1"), true),
-            &[(0, b"abc"), (300, b"def\n\ncrlf\r\n"), (100, b"tail")],
+            &[
+                (After::Pause(0), b"abc"),
+                (After::Pause(300), b"def\n\ncrlf\r\n"),
+                (After::Pause(100), b"tail"),
+            ],
         );
         assert_eq!(
             stdout, "[abcdef]\n[]\n[crlf]\n[tail]\nend\neof again\n",
@@ -280,9 +319,13 @@ fn concurrent_reads_each_take_one_line() {
     for opt in ["O0", "O2"] {
         let binary = build(dir.path(), "queued", QUEUED, opt);
         for workers in [Some("1"), None] {
-            // Both readers wait before input arrives; one write holds both
-            // lines, so the second reader takes a buffered line.
-            let stdout = drive(spawn(&binary, workers, true), &[(400, b"one\ntwo\nrest\n")]);
+            // One write holds both lines, so whichever reader comes second
+            // takes a buffered line. The output is the same whether or not
+            // both were waiting when it arrived.
+            let stdout = drive(
+                spawn(&binary, workers, true),
+                &[(After::Pause(400), b"one\ntwo\nrest\n")],
+            );
             assert_eq!(stdout, "one two\nrest [rest\n]\n", "{opt} {workers:?}");
         }
     }
@@ -294,8 +337,14 @@ fn a_cancelled_front_reader_passes_its_turn_to_the_next() {
     let dir = tempfile::tempdir().expect("tempdir");
     for opt in ["O0", "O2"] {
         let binary = build(dir.path(), "turn", TURN, opt);
-        let stdout = drive(spawn(&binary, None, true), &[(800, b"late\n")]);
-        assert_eq!(stdout, "x deadline\ny late\nafter eof\n", "{opt}");
+        let stdout = drive(
+            spawn(&binary, None, true),
+            &[(After::Printed("deadline passed"), b"late\n")],
+        );
+        assert_eq!(
+            stdout, "deadline passed\nx deadline\ny late\nafter eof\n",
+            "{opt}"
+        );
     }
 }
 

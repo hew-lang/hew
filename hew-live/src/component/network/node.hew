@@ -280,7 +280,6 @@ actor GrantKeeper {
     let offered: Offered;
     let identity: string;
 
-    #[every(10ms)]
     receive fn maintain() {
         let peers = cluster.watch().expect("watch authorized peer");
         loop {
@@ -313,12 +312,19 @@ impl Grant {
     }
 }
 
+fn watch_grant(offered: Offered, identity: string) -> Grant {
+    let keeper = spawn GrantKeeper { offered, identity };
+    // One turn owns the watch. Membership changes wake it until revocation.
+    mailbox(keeper, on_full: .Reject).maintain().expect("start grant watcher");
+    Grant { keeper }
+}
+
 pub fn grant(server: Server, identity: string) -> Grant {
-    Grant { keeper: spawn GrantKeeper { offered: .Admin(server.control), identity } }
+    watch_grant(.Admin(server.control), identity)
 }
 
 pub fn grant_processor(server: Server, identity: string) -> Grant {
-    Grant { keeper: spawn GrantKeeper { offered: .Jobs(server.processor), identity } }
+    watch_grant(.Jobs(server.processor), identity)
 }
 
 pub fn revoke(consume grant: Grant) {}

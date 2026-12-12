@@ -112,7 +112,10 @@
 
 - `hew wire emit file.hew --actor Name` writes an importable service
   interface. Providers can also implement a hand-written interface composed
-  from several sets of receive signatures.
+  from several sets of receive signatures. Use `--package store` to create
+  an importable library with API documentation and operation identities.
+- `std.net.service` acquires named services and exchanges grants between
+  peers. Providers can add operations while retaining existing clients.
 - `whereis<A>(name)` returns the local actor registered under `name`, only
   when it was registered as `A`, and `Node.unregister(name)` withdraws a
   name. Names work without a node; a running node publishes them, including

@@ -462,3 +462,46 @@ fn shipped_receive_service_requires_its_actor_parameter_as_success_type() {
         }
     }
 }
+
+#[test]
+fn service_arguments_are_checked_where_a_wrapper_selects_the_actor() {
+    for (call, expected) in [
+        ("acquire<i64>(peer)", "requires an actor or interface"),
+        (
+            "acquire<Option<Reader>>(peer)",
+            "requires an actor or interface",
+        ),
+        ("acquire<Private>(peer)", "cannot cross nodes"),
+        ("acquire<Group>(peer)", "requires an actor or interface"),
+        (
+            "peer.receive_service<i64>()",
+            "requires an actor or interface",
+        ),
+        ("offer(peer, 7)", "requires an actor or interface"),
+    ] {
+        let source = format!(
+            "import std.net;
+             interface Reader {{ receive fn read() -> i64; }}
+             actor Private {{ receive fn read() -> i64 {{ 1 }} }}
+             supervisor Group {{ child worker: Private; }}
+             fn accept<A>(peer: net.PeerSession) {{ let _actor = peer.receive_service<A>(); }}
+             fn acquire<B>(peer: net.PeerSession) {{ accept<B>(peer); }}
+             fn offer<A>(peer: net.PeerSession, value: A) {{ let _grant = peer.export(value); }}
+             fn probe(peer: net.PeerSession) {{
+                 acquire<Reader>(peer);
+                 let _ = {call};
+             }}"
+        );
+        let parsed = hew_parser::parse(&source);
+        assert!(parsed.errors.is_empty(), "{:?}", parsed.errors);
+        let output = super::Checker::new(super::test_registry()).check_program(&parsed.program);
+        let start = source.find(call).unwrap();
+        assert_eq!(output.errors.len(), 1, "{call}: {:?}", output.errors);
+        assert!(
+            output.errors[0].message.contains(expected),
+            "{call}: {:?}",
+            output.errors
+        );
+        assert_eq!(output.errors[0].span, start..start + call.len());
+    }
+}

@@ -87,4 +87,17 @@ if ! grep -Eq '[[:space:]]T[[:space:]]hew_alloc$' "${symbols}"; then
     exit 1
 fi
 
+# The FreeBSD archive travels with a shared runtime. Generated code reads
+# both C thread-locals directly, so verify their dynamic definitions too.
+if [ "${expected_os_abi}" = FreeBSD ]; then
+    runtime=${archive_dir}/libhew_native.so
+    llvm-readelf --dyn-syms --wide "${runtime}" >"${symbols}"
+    for slot in hew_stack_limit hew_poll; do
+        if ! awk -v slot="${slot}" '$4 == "TLS" && $5 == "GLOBAL" && $7 != "UND" && $8 == slot { found = 1 } END { exit !found }' "${symbols}"; then
+            echo "missing exported thread-local ${slot} in ${runtime}" >&2
+            exit 1
+        fi
+    done
+fi
+
 echo "verified ${target}: formats=${formats}, arch=${expected_arch}"

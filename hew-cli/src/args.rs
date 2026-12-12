@@ -1317,6 +1317,9 @@ pub struct NodeIdentityArgs {
     /// Transport whose public credential should be printed.
     #[arg(long, value_enum, default_value = "tcp")]
     pub transport: NodeIdentityTransport,
+    /// Print the public credential and its node ID as JSON.
+    #[arg(long)]
+    pub json: bool,
 }
 
 #[derive(Debug, Args)]

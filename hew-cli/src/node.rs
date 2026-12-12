@@ -96,11 +96,21 @@ fn load_credential(
 fn identity(args: &crate::args::NodeIdentityArgs) {
     use hew_runtime::peer_binding::PeerCredential;
     match load_credential(&args.key, args.transport) {
-        Ok(PeerCredential::NoiseKey(key)) => {
-            println!("{}", hew_runtime::peer_binding::hex_lower(&key));
-        }
-        Ok(PeerCredential::Spki(spki)) => {
-            println!("{}", hew_runtime::peer_binding::hex_lower(&spki));
+        Ok(credential) => {
+            let bytes: &[u8] = match &credential {
+                PeerCredential::NoiseKey(key) => key,
+                PeerCredential::Spki(spki) => spki,
+            };
+            let public = hew_runtime::peer_binding::hex_lower(bytes);
+            if args.json {
+                let record = serde_json::json!({
+                    "credential": public,
+                    "node_id": credential.node_id().to_string(),
+                });
+                println!("{record}");
+            } else {
+                println!("{public}");
+            }
         }
         Err(error) => {
             eprintln!("node identity: {error}");

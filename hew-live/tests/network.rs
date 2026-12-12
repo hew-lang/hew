@@ -2,7 +2,6 @@
 
 //! The editor protocol reaches ordinary authenticated Hew node services.
 
-use std::fmt::Write as _;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
@@ -122,32 +121,25 @@ impl Editor {
 }
 
 fn peer(compiler: &Path, directory: &Path, name: &str) -> String {
-    let credential = run(Command::new(compiler)
-        .args(["node", "identity", "--transport", "quic-mesh", "--key"])
+    let public = run(Command::new(compiler)
+        .args([
+            "node",
+            "identity",
+            "--json",
+            "--transport",
+            "quic-mesh",
+            "--key",
+        ])
         .arg(directory.join(format!("{name}.key"))));
+    let record: Value = serde_json::from_str(&public).unwrap();
     run(Command::new(compiler)
         .args(["node", "admit", "--transport", "quic-mesh", "--authority"])
         .arg(directory.join("authority.key"))
         .arg("--credential")
-        .arg(&credential)
+        .arg(record["credential"].as_str().unwrap())
         .arg("--output")
         .arg(directory.join(format!("{name}.enrollment"))));
-    let bytes: Vec<_> = credential
-        .as_bytes()
-        .chunks_exact(2)
-        .map(|pair| u8::from_str_radix(std::str::from_utf8(pair).unwrap(), 16).unwrap())
-        .collect();
-    // The CLI exposes the credential; derive its documented authenticated ID.
-    let mut hash = Sha256::new();
-    hash.update(b"hew-node-id-v1\0");
-    hash.update([2]);
-    hash.update(u32::try_from(bytes.len()).unwrap().to_be_bytes());
-    hash.update(bytes);
-    let mut identity = String::with_capacity(32);
-    for byte in &hash.finalize()[..16] {
-        write!(identity, "{byte:02x}").unwrap();
-    }
-    identity
+    record["node_id"].as_str().unwrap().to_owned()
 }
 
 fn node(directory: &Path, module: &Path, name: &str, address: &str) -> Command {

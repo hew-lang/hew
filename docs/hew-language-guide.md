@@ -5944,8 +5944,10 @@ whose key you hold, `hew node admit --authority authority.key --key node.key
 For a node that keeps its key elsewhere, run `hew node identity --key node.key`
 there and enrol the printed credential with `--credential HEX` in place of
 `--key`. For mesh identities, add `--transport quic-mesh` to identity and admit.
-Install each enrolment alongside its matching key; keep the authority key with
-the operator.
+Add `--json` to `hew node identity` to get both the public `credential` for
+enrolment and the `node_id` to use for service grants. This reads the same
+key without starting a session. Install each enrolment alongside its
+matching key and keep the authority key with the operator.
 `std.net.quic` remains a separate socket API.
 
 `Node.set_transport`, `Node.load_keys`, and `Node.allow_peer` are gone: each

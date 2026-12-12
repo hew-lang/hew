@@ -22,16 +22,39 @@ fn identity_is_stable_and_does_not_create_session_state() {
         assert!(second.status.success(), "{second:?}");
         assert_eq!(first.stdout, second.stdout);
         assert_eq!(bytes, std::fs::read(&key).expect("unchanged key"));
-        let expected = if transport == "tcp" {
+        let (expected, node_id) = if transport == "tcp" {
             let identity = hew_runtime::encryption::noise_identity_load_or_create(&key)
                 .expect("node TCP identity");
-            hew_runtime::peer_binding::hex_lower(&identity.public())
+            (
+                hew_runtime::peer_binding::hex_lower(&identity.public()),
+                hew_runtime::node_identity::NodeId::from_noise_static_key(&identity.public()),
+            )
         } else {
             let identity = hew_runtime::quic_mesh::mesh_identity_load_or_create(&key)
                 .expect("node QUIC identity");
-            hew_runtime::peer_binding::hex_lower(identity.spki())
+            (
+                hew_runtime::peer_binding::hex_lower(identity.spki()),
+                hew_runtime::node_identity::NodeId::from_spki(identity.spki()),
+            )
         };
         assert_eq!(first.stdout, format!("{expected}\n").as_bytes());
+        let report = Command::new(env!("CARGO_BIN_EXE_hew"))
+            .args([
+                "node",
+                "identity",
+                "--json",
+                "--transport",
+                transport,
+                "--key",
+            ])
+            .arg(&key)
+            .output()
+            .expect("machine-readable identity");
+        assert!(report.status.success(), "{report:?}");
+        assert_eq!(
+            serde_json::from_slice::<serde_json::Value>(&report.stdout).unwrap(),
+            serde_json::json!({"node_id": node_id.to_string(), "credential": expected})
+        );
         assert_eq!(std::fs::read_dir(directory.path()).unwrap().count(), 1);
         #[cfg(unix)]
         {

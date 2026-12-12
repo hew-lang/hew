@@ -1,0 +1,74 @@
+//! Linux wait calibration. Run with wait_cost.py to control the release barrier.
+import std.io;
+import std.os;
+import std.stream;
+import std.string;
+
+fn participant(id: i64, consume gate: stream.Stream<i64>, consume ready: stream.Sink<i64>, rounds: i64) -> i64 {
+    exchange(id, gate, ready, rounds)
+}
+
+fn exchange(id: i64, gate: stream.Stream<i64>, ready: stream.Sink<i64>, rounds: i64) -> i64 {
+    // The runner inserts the coroutine control here.
+    ready.send(id).expect("announce");
+    var sum = 0;
+    for index in 0..rounds {
+        let value = gate.recv().expect("start");
+        if value != index {
+            panic("out of sequence");
+        }
+        sum += value + 1;
+        ready.send(id).expect("reply");
+    }
+    sum
+}
+
+fn main() {
+    let args = os.args();
+    let count = (args[1]).to_int().expect("task count");
+    let rounds = (args[2]).to_int().expect("round count");
+    let batch = (args[3]).to_int().expect("batch size");
+    let start = instant.now();
+    let (ready, replies): (stream.Sink<i64>, stream.Stream<i64>) = stream.pipe(count * batch).expect("replies");
+    var gates: Vec<stream.Sink<i64>> = Vec.new();
+    let (first, gate): (stream.Sink<i64>, stream.Stream<i64>) = stream.pipe(batch).expect("gate");
+    gates.push(first);
+    var tasks = [fork participant(0, gate, ready.clone(), rounds)];
+    for id in 1..count {
+        let (sender, next_gate): (stream.Sink<i64>, stream.Stream<i64>) = stream.pipe(batch).expect("gate");
+        gates.push(sender);
+        tasks.push(fork participant(id, next_gate, ready.clone(), rounds));
+    }
+    ready.close();
+    var ids = 0;
+    for _ in 0..count {
+        ids += replies.recv().expect("announce");
+    }
+    let elapsed = start.elapsed().nanos();
+    println(f"ready {count} {ids} {elapsed}");
+    let line = io.read_line().expect("release").expect("stdin closed");
+    if line != "go" {
+        panic("missing release");
+    }
+    if replies.try_recv().is_some() {
+        panic("reply before release");
+    }
+    let before = instant.now();
+    for index in 0..rounds {
+        for sender in gates {
+            sender.send(index).expect("release");
+        }
+        if (index + 1) % batch == 0 {
+            for _ in 0 .. (count * batch) {
+                ids += replies.recv().expect("reply");
+            }
+        }
+    }
+    let elapsed_rounds = before.elapsed().nanos();
+    let sums = await tasks;
+    var checksum = 0;
+    for sum in sums {
+        checksum += sum;
+    }
+    println(f"done {ids} {checksum} {elapsed_rounds}");
+}

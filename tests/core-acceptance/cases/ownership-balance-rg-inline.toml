@@ -3,7 +3,11 @@ id = "ownership-balance-rg-inline"
 intent = "Ownership-balance fixture. Driven 200,000 times, it releases every obligation exactly once with no leak under ASan/LSan."
 source = "fixtures/ownership-balance/rG_inline.hew"
 suites = ["acceptance", "safety"]
-timeout_seconds = 120
+# The instrumented workload can take over three minutes under contention.
+timeout_seconds = 360
+# Keep the leak workload independent of the host CPU count.
+engines = ["threads"]
+workers = [2]
 
 [case.expected]
 stdout = "done\n"

@@ -1,0 +1,35 @@
+import std.stream;
+
+actor Worker {
+    receive fn hold(started: stream.Sink<i64>, span: duration) {
+        started.send(1).expect("sig");
+        sleep(span);
+        println("held turn finishes");
+    }
+    receive fn fail() {
+        panic("sibling failed");
+    }
+    #[on(stop)]
+    fn finish() {
+        println("stop hook");
+    }
+}
+
+supervisor Patient {
+    strategy: one_for_all;
+    intensity: 5 within 60s;
+    child trigger: Worker;
+    child slow: Worker stop: 5s;
+}
+
+fn main() {
+    let p = spawn Patient;
+    let (started, signal): (stream.Sink<i64>, stream.Stream<i64>) = stream.pipe(1).expect("signal");
+    let _ = mailbox(p.slow).hold(started, 200ms);
+    let _ = signal.recv();
+    let _ = p.trigger.fail();
+    sleep(30ms);
+    println("shutdown in stop phase");
+    shutdown();
+    println("main returns");
+}

@@ -1,0 +1,36 @@
+// A failure in a role that failed before names the incarnation it replaced,
+// also when it is raised while the replacement's state is closed.
+#[resource]
+type Held {
+    id: i64;
+}
+
+impl Held {
+    fn close(consume self) {
+        panic(f"close {self.id} failed");
+    }
+}
+
+actor Holder {
+    let held: Held = Held { id: 1 };
+    receive fn fail() {
+        panic("handler failed");
+    }
+    receive fn ready() {}
+}
+
+supervisor Tree {
+    strategy: one_for_one;
+    intensity: 3 within 60s;
+    child holder: Holder;
+}
+
+fn main() {
+    let tree = spawn Tree;
+    let _ = tree.holder.fail();
+    restarted(tree.holder);
+    tree.holder.ready().expect("ready");
+    stop(tree);
+    stopped(tree);
+    println("main done");
+}

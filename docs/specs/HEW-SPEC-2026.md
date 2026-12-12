@@ -7642,18 +7642,21 @@ incarnation and, for a supervised actor, a line that gives its role:
 
 ```text
 hew: failure: UserPanic (212) at app.hew:10:15: worker failed
-hew:   in actor Worker#2 handler Worker.run
+hew:   in actor Worker#5 handler Worker.run
 hew:   supervised as App#3/Pool#1/worker
+hew:   restarted from actor #2
 ```
 
 The actor is written as its type, `#` and its `ActorId` number (§2.1.4). The
 role is the path of supervisors from the outermost inwards, each written the
 same way, then the child's name, which for a pool member carries its place in
 the pool, as `workers[1]`. A supervisor takes its number once its children are
-constructed; until then it is written as its type alone. Native runs add the source location to the
-failure line when the build carries it, and the worker thread to the actor
-line; the sandbox has neither. Everything else in these lines is the same on
-every engine. The actor named is the one whose incarnation the fault ends:
+constructed; until then it is written as its type alone. A third line names
+the incarnation that last failed in the same role, when there was one. Native
+runs add the source location to the failure line when the build carries it,
+and the worker thread to the actor line; the sandbox has neither. Everything
+else in these lines is the same on every engine. The actor named is the one
+whose incarnation the fault ends:
 
 - A fault in a handler, or in anything its turn calls, names the handler's
   actor and ` handler ` with the handler as `Type.handler`.

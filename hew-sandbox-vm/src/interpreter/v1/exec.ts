@@ -8207,8 +8207,9 @@ class ExecutorV1 {
   }
 
   /// The lines under a failure that name the actor it ends (spec 5.8): the
-  /// incarnation, the handler when a turn faulted, and the supervised role
-  /// from the outermost supervisor inwards.
+  /// incarnation, the handler when a turn faulted, the supervised role from
+  /// the outermost supervisor inwards, and the incarnation last seen failing
+  /// in that role, which this one is recorded as replacing.
   private crashContext(
     actor: ActorInstance,
     handler?: ActorShape["handlers"][number],
@@ -8225,6 +8226,11 @@ class ExecutorV1 {
       )
         path = `${this.supervisorLabel(owner)}/${path}`;
       text += `hew:   supervised as ${path}\n`;
+      const { owner, child } = actor.supervisor;
+      const previous = owner.crashedIncarnations.get(child);
+      if (previous !== undefined && previous !== actor.identity)
+        text += `hew:   restarted from actor #${previous}\n`;
+      owner.crashedIncarnations.set(child, actor.identity);
     }
     return text;
   }
@@ -8254,16 +8260,6 @@ class ExecutorV1 {
   ): void {
     this.reportFault(fault, this.crashContext(actor, handler));
     actor.budget?.beginTerminalCleanup();
-    if (actor.supervisor) {
-      const { owner, child } = actor.supervisor;
-      const previous = owner.crashedIncarnations.get(child);
-      if (previous !== undefined && previous !== actor.identity)
-        this.trace.writeStderr(
-          `hew:   restarted from actor #${previous}\n`,
-          null,
-        );
-      owner.crashedIncarnations.set(child, actor.identity);
-    }
     const debt = this.openFaultDebt(actor.supervisor, fault);
     // The role's ruling is published before the caller's `Trapped` or any
     // discarded request is answered (spec 5.10.3, rule 1).

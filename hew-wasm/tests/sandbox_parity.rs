@@ -1251,6 +1251,17 @@ fn crash_reports_match_native() {
                 "hew:   supervised as Crew#6/closer",
             ][..],
         ),
+        (
+            "crash-report-names-replaced-incarnation",
+            "tests/core-acceptance/cases/crash-report-names-replaced-incarnation.hew",
+            &[
+                "hew:   in actor Holder#1 handler Holder.fail",
+                "hew:   supervised as Tree#2/holder",
+                "hew:   in actor Holder#3",
+                "hew:   supervised as Tree#2/holder",
+                "hew:   restarted from actor #1",
+            ][..],
+        ),
     ] {
         let case = ParityCase {
             test_name,
@@ -1265,7 +1276,12 @@ fn crash_reports_match_native() {
         let contexts: Vec<&str> = stderr
             .lines()
             .filter(|line| {
-                line.starts_with("hew:   in actor ") || line.starts_with("hew:   supervised as ")
+                ["in actor ", "supervised as ", "restarted from "]
+                    .iter()
+                    .any(|detail| {
+                        line.strip_prefix("hew:   ")
+                            .is_some_and(|rest| rest.starts_with(detail))
+                    })
             })
             .collect();
         assert_eq!(contexts, expected, "{stderr}");
@@ -1995,9 +2011,9 @@ fn assert_stderr_parity(case: &ParityCase, native: &Output, sandbox: &Output) {
 }
 
 /// Compare stderr line for line, the actor and supervised role a failure
-/// names included. Three things the sandbox cannot represent are set aside:
-/// the source location of a failure, the worker thread of a turn, and the
-/// closing count of unrecovered crashes.
+/// names included. Three things only native writes are set aside: the source
+/// location of a failure, the worker thread of a turn, and the closing count
+/// of unrecovered crashes.
 #[cfg(unix)]
 fn comparable_stderr(stderr: &str) -> Vec<String> {
     stderr

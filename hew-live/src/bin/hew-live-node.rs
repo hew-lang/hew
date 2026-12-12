@@ -147,8 +147,16 @@ enum Operation {
         native: Native,
         #[arg(long)]
         cache: PathBuf,
+        /// Authenticate this administrator for deployment and delivery.
+        #[arg(
+            long,
+            required_unless_present = "allow_jobs",
+            conflicts_with = "allow_jobs"
+        )]
+        allow_peer: Option<String>,
+        /// Offer only isolated portable jobs to this authenticated node.
         #[arg(long)]
-        allow_peer: String,
+        allow_jobs: Option<String>,
         /// Prefix destinations provided by this reference node's service grant.
         #[arg(long, default_value = "")]
         destination_prefix: String,
@@ -330,8 +338,19 @@ async fn main() -> Result<()> {
             native,
             cache,
             allow_peer,
+            allow_jobs,
             destination_prefix,
         } => {
+            // A job grant cannot populate or read the deployment cache. Hash
+            // the exact peer spelling so the path cannot contain separators.
+            let cache = if let Some(peer) = &allow_jobs {
+                use sha2::{Digest, Sha256};
+                cache.join("jobs").join(network::format_digest(
+                    Sha256::digest(peer.as_bytes()).into(),
+                ))
+            } else {
+                cache
+            };
             // SAFETY: explicitly selected local SDK artefacts are trusted native code.
             let server = unsafe {
                 network::Server::open(
@@ -342,8 +361,15 @@ async fn main() -> Result<()> {
                 )
                 .await?
             };
-            eprintln!("node started; waiting for authorized peer {allow_peer}");
-            server.grant(allow_peer).await?;
+            if let Some(peer) = allow_peer {
+                eprintln!("node started; waiting for authorized peer {peer}");
+                server.grant(peer).await?;
+            } else if let Some(peer) = allow_jobs {
+                eprintln!("node started; waiting for authorized job submitter {peer}");
+                server.grant_processor(peer).await?;
+            } else {
+                return Err("missing peer identity".into());
+            }
             eprintln!("authorized peer watcher active");
             // EOF is an orderly service shutdown, convenient for parent process ownership.
             tokio::task::spawn_blocking(|| {

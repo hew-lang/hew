@@ -1,5 +1,4 @@
-import std.crypto.hash;
-import std.encoding.hex;
+import portable.{Transform};
 import std.net;
 import std.net.cluster;
 import std.net.service;
@@ -151,16 +150,6 @@ pub actor Queue {
     receive fn report() -> Report {
         Report { queued: waiting.len(), running: running.len(), completed, uncertain, duplicates, late, cancelled }
     }
-}
-
-pub type Transform {
-    artifact: bytes;
-    digest: string;
-}
-
-pub fn transform(artifact: bytes) -> Transform {
-    let digest = hex.encode(hash.sha256(artifact));
-    Transform { artifact, digest }
 }
 
 fn activate(worker: Control, module: Transform, name: string) -> Status fails string {

@@ -627,6 +627,7 @@ fn wire_emit_packages_the_live_control_service_and_its_imported_records() {
         "network_records",
         "Unrelated",
         "GrantKeeper",
+        "TransformJob",
         "live_control_",
     ] {
         assert!(!published.contains(private), "{published}");
@@ -636,6 +637,11 @@ fn wire_emit_packages_the_live_control_service_and_its_imported_records() {
         output.status.success(),
         "{}",
         support::describe_output(&output)
+    );
+    let diagnostics = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        diagnostics.contains("wire check: 0 error(s), 0 warning(s)"),
+        "{diagnostics}"
     );
     std::fs::write(
         &records,

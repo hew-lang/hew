@@ -1,0 +1,41 @@
+import std.crypto.hash;
+import std.encoding.hex;
+import processor.{Event, Processor, TransformJob, TransformResult};
+
+pub type Transform {
+    artifact: bytes;
+    digest: string;
+}
+
+pub fn transform(artifact: bytes) -> Transform {
+    let digest = hex.encode(hash.sha256(artifact));
+    Transform { artifact, digest }
+}
+
+// The first request contains only the job input and the content identity.
+// A miss is an explicit refusal before execution. No other result is retried.
+pub fn apply(worker: Processor, module: Transform, input: Event) -> Option<string> fails string {
+    let query = TransformJob { digest: module.digest, component: .None, input };
+    let result = submit(worker, query)?;
+    match result {
+        .Output(value) => .Some(value),
+        .Filtered => .None,
+        .NeedComponent => {
+            let job = TransformJob { digest: module.digest, component: .Some(module.artifact), input };
+            match submit(worker, job)? {
+                .Output(value) => .Some(value),
+                .Filtered => .None,
+                .NeedComponent => return error "worker still requires the supplied component",
+            }
+        }
+    }
+}
+
+pub fn submit(worker: Processor, job: TransformJob) -> TransformResult fails string {
+    let reply = worker.transform(job) handle reason {
+        return error f"transform call: {reason}";
+    };
+    reply handle reason {
+        return error reason;
+    }
+}

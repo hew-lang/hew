@@ -1,4 +1,5 @@
 import pool.{self, Job, Queue};
+import portable;
 import std.encoding.json;
 import std.fs;
 import std.net.http.server as http;
@@ -63,7 +64,7 @@ fn main() {
     let filename = workers.remove(0);
     let artifact = fs.read_bytes(filename).expect("read portable transform");
     assert(artifact.len() <= 32 * 1024 * 1024);
-    let module = pool.transform(artifact);
+    let module = portable.transform(artifact);
     Node.start(NodeConfig.load().expect("node configuration")).expect("start coordinator");
     let queue = spawn Queue { workers, capacity: 4 };
     if let .Some(label) = os.env("HEW_FIRST_LABEL") {

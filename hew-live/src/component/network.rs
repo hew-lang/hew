@@ -46,6 +46,12 @@ impl std::fmt::Debug for Server {
     }
 }
 
+#[derive(Clone, Copy)]
+enum Service {
+    Control,
+    Processor,
+}
+
 impl Server {
     /// Start the node described by the ordinary `HEW_NODE_CONFIG` configuration.
     ///
@@ -116,7 +122,19 @@ impl Server {
     pub async fn grant(&self, identity: String) -> Result<()> {
         self.control
             .worker
-            .execute(move |driver| driver.grant(&identity))
+            .execute(move |driver| driver.grant(&identity, Service::Control))
+            .await
+    }
+
+    /// Grant isolated jobs to one authenticated node. The peer can supply
+    /// components to this cache, but cannot activate, route or inspect a
+    /// deployment. Use a dedicated cache per trust domain.
+    /// # Errors
+    /// Returns native peer or export errors.
+    pub async fn grant_processor(&self, identity: String) -> Result<()> {
+        self.control
+            .worker
+            .execute(move |driver| driver.grant(&identity, Service::Processor))
             .await
     }
 
@@ -322,6 +340,7 @@ pub fn prepare(
     }
     for name in [
         "grant",
+        "grant_processor",
         "revoke",
         "close_server",
         "connect",

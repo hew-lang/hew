@@ -10,12 +10,14 @@ typedef struct LiveControlCallbacks {
     void (*replace)(void *, const HewText *, uint64_t, uint64_t, void *, void *, void *, void *, void *);
     void (*status)(void *, void *, void *, void *, void *);
     void (*route)(void *, bool, uint64_t, const HewText *, const HewText *, const HewText *, void *, void *, void *);
+    void (*transform)(void *, const HewText *, bool, const HewBytes *, const HewText *, const HewText *,
+                      void *, void *, void *, void *);
     void (*preview)(void *, const HewText *, const HewText *, uint64_t, void *, void *, void *);
 } LiveControlCallbacks;
 
 static LiveControlCallbacks callbacks;
 
-void live_control_install_v2(const LiveControlCallbacks *value) {
+void live_control_install_v3(const LiveControlCallbacks *value) {
     assert(value != NULL && callbacks.context == NULL);
     callbacks = *value;
 }
@@ -40,6 +42,13 @@ void live_control_status(void *status, void *epoch, void *digest, void *error) {
 void live_control_route(bool guarded, uint64_t epoch, const HewText *digest,
                         const HewText *source, const HewText *body, void *status, void *accepted, void *error) {
     callbacks.route(callbacks.context, guarded, epoch, digest, source, body, status, accepted, error);
+}
+
+void live_control_transform(const HewText *digest, bool supplied, const HewBytes *component,
+                            const HewText *source, const HewText *body,
+                            void *status, void *disposition, void *output, void *error) {
+    callbacks.transform(callbacks.context, digest, supplied, component, source, body,
+                        status, disposition, output, error);
 }
 
 void live_control_preview(const HewText *digest, const HewText *input, uint64_t within_ms,

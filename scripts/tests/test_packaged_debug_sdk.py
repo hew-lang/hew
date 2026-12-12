@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Check that Windows packaged debug qualification fails closed."""
+"""Check packaged SDK loop and debug qualification."""
 
 import importlib.util
 import io
@@ -19,6 +19,78 @@ spec = importlib.util.spec_from_file_location(
 )
 packaged_sdk = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(packaged_sdk)
+
+
+class RegisterRecurrence(unittest.TestCase):
+    loops = """Loop info for function 'run':
+Loop at depth 1 containing: %head<header>,%slow<exiting>,%join<latch><exiting>
+"""
+    ir = """@hew_poll = external thread_local local_unnamed_addr global { i32, i32, ptr }
+@other_poll = external thread_local global i32
+declare ptr @llvm.threadlocal.address.p0(ptr)
+declare i32 @hew_stackful_poll(i32)
+declare void @other()
+define i64 @run(ptr %scratch, i1 %again) {
+entry:
+  %slot = tail call align 8 ptr @llvm.threadlocal.address.p0(ptr @hew_poll)
+  %start = load i32, ptr %slot, align 8
+  br label %head
+head:
+  %budget = phi i32 [ %carry, %join ], [ %start, %entry ]
+  %value = phi i64 [ %result, %join ], [ 3, %entry ]
+  %next = add i32 %budget, -1
+  store i32 %next, ptr %slot, align 8
+  %empty = icmp slt i32 %next, 1
+  br i1 %empty, label %slow, label %join, !prof !0
+slow:
+  %status = call i32 @hew_stackful_poll(i32 4000)
+  store i32 4000, ptr %slot, align 8
+  %ok = icmp eq i32 %status, 0
+  br i1 %ok, label %join, label %cancel
+join:
+  %carry = phi i32 [ %next, %head ], [ 4000, %slow ]
+  %product = mul i64 %value, 1664525
+  %result = urem i64 %product, 2147483647
+  br i1 %again, label %head, label %exit
+cancel:
+  ret i64 -1
+exit:
+  ret i64 %result
+}
+!0 = !{!"branch_weights", i32 1, i32 3999}
+"""
+
+    def test_countdown_and_refill_are_scheduler_state(self):
+        self.assertEqual(
+            packaged_sdk.require_register_recurrence(self.ir, self.loops),
+            [("run", ["head", "slow", "join"])],
+        )
+
+    def test_budget_and_branch_weights_can_change(self):
+        changed = self.ir.replace("4000", "200").replace(", !prof !0", "")
+        packaged_sdk.require_register_recurrence(changed, self.loops)
+
+    def test_spills_calls_and_poll_lookalikes_fail(self):
+        for old, new in (
+            ("%next = add", "store i64 %value, ptr %scratch\n  %next = add"),
+            ("%product = mul", "%spill = load i64, ptr %scratch\n  %product = mul"),
+            ("%ok = icmp", "call void @other()\n  %ok = icmp"),
+            ("%product = mul", "call void @other()\n  %product = mul"),
+            ("@hew_stackful_poll(", "@hew_stackful_poll_disguised("),
+            ("ptr @hew_poll)", "ptr @other_poll)"),
+            ("store i32 %next, ptr %slot", "store i32 %next, ptr %scratch"),
+            ("store i32 4000, ptr %slot", "store i32 4000, ptr %scratch"),
+            ("store i32 %next", "store i32 %start"),
+            ("i32 4000)", "i32 1)"),
+            ("label %slow, label %join", "label %join, label %slow"),
+        ):
+            with (
+                self.subTest(change=new),
+                self.assertRaisesRegex(RuntimeError, "keep loop state in registers"),
+            ):
+                packaged_sdk.require_register_recurrence(
+                    self.ir.replace(old, new), self.loops
+                )
 
 
 class WindowsDebugAcceptance(unittest.TestCase):

@@ -123,7 +123,7 @@ fn stop_order() {
 fn program_ends() {
     let ending = spawn Patient;
     let (started, signal): (stream.Sink<i64>, stream.Stream<i64>) = stream.pipe(1).expect("signal");
-    let _ = fork ending.slow.hold_then_report(started, 100ms);
+    let _ = mailbox(ending.slow).hold_then_report(started, 100ms);
     let _ = signal.recv();
     let _ = ending.trigger.fail();
     println("the program ends while a sibling stops");

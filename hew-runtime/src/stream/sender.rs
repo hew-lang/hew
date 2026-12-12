@@ -2,12 +2,14 @@
 
 use super::HewSink;
 use crate::callable::HewCallableValue;
+use crate::util::MutexExt;
 use crate::vec::HewValueLayout;
 use crate::wake::{ReadinessRegistrations, WakeTarget};
 use hew_cabi::sink::SinkOwners;
+use std::collections::BTreeMap;
 use std::ffi::c_void;
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex, Weak};
 
 // Content encoding uses the Bytes envelope mode while retaining the canonical
 // Bytes ownership and accounting descriptor used by runtime collections.
@@ -16,13 +18,51 @@ pub(super) static BYTES: HewValueLayout = HewValueLayout {
     ..crate::layout_intrinsics::hew_layout_val_bytes
 };
 
+/// One write can use the encoder and backing at a time. Keep a writer in
+/// line until it claims the gate or withdraws, even after notifying it.
+/// The ticket lets cancellation unlink a writer without scanning its peers.
+#[derive(Default)]
+struct WriteGate {
+    busy: bool,
+    writers: BTreeMap<u64, Weak<dyn WakeTarget>>,
+}
+
+impl WriteGate {
+    fn claim(&mut self) -> bool {
+        !std::mem::replace(&mut self.busy, true)
+    }
+
+    fn poll<T: WakeTarget + 'static>(&mut self, ticket: &mut Option<u64>, waker: &Arc<T>) -> bool {
+        if self.writers.first_key_value().map(|(&key, _)| key) == *ticket && self.claim() {
+            if let Some(key) = ticket.take() {
+                self.writers.remove(&key);
+            }
+            return true;
+        }
+        if ticket.is_none() {
+            let key = self.writers.last_key_value().map_or(0, |(&last, _)| {
+                last.checked_add(1).expect("shared sender ticket exhausted")
+            });
+            let target: Weak<T> = Arc::downgrade(waker);
+            self.writers.insert(key, target);
+            *ticket = Some(key);
+        }
+        false
+    }
+
+    fn next(&self) -> Option<Arc<dyn WakeTarget>> {
+        self.writers.first_key_value()?.1.upgrade()
+    }
+}
+
 pub(crate) struct SharedSender {
     pub(super) sink: *mut HewSink,
     pub(super) channel: Option<Arc<crate::channel_core::ChannelCore>>,
     sink_layout: HewValueLayout,
     pub(super) encoder: Option<HewCallableValue>,
     encoder_layout: Option<HewValueLayout>,
-    busy: AtomicBool,
+    gate: Mutex<WriteGate>,
+    // Blocking flush/close and asynchronous finish observe idleness independently.
     waiters: ReadinessRegistrations,
     endpoints: AtomicUsize,
     _code: [crate::code_owner::CodeRoot; 2],
@@ -30,7 +70,7 @@ pub(crate) struct SharedSender {
 
 // SAFETY: admission proves Send for the encoder; the gate serializes every access.
 unsafe impl Send for SharedSender {}
-// SAFETY: endpoint counts/readiness are atomic; sink and encoder require the exclusive gate.
+// SAFETY: endpoint counts are atomic; sink and encoder require the exclusive gate.
 unsafe impl Sync for SharedSender {}
 
 impl SharedSender {
@@ -52,19 +92,45 @@ impl SharedSender {
     }
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn idle(&self) -> bool {
-        !self.busy.load(Ordering::Acquire)
+        !self.gate.lock_or_recover().busy
     }
     pub(crate) fn observe<T: WakeTarget + 'static>(&self, waker: &Arc<T>) {
         self.waiters.register(waker);
     }
     pub(super) fn claim(&self) -> bool {
-        self.busy
-            .compare_exchange(false, true, Ordering::Acquire, Ordering::Relaxed)
-            .is_ok()
+        self.gate.lock_or_recover().claim()
     }
+
     pub(super) fn release(&self) {
-        self.busy.store(false, Ordering::Release);
+        let next = {
+            let mut gate = self.gate.lock_or_recover();
+            gate.busy = false;
+            gate.next()
+        };
+        if let Some(writer) = next {
+            writer.wake();
+        }
         self.waiters.notify();
+    }
+
+    fn withdraw(&self, key: u64) {
+        let next = {
+            let mut gate = self.gate.lock_or_recover();
+            let pass = !gate.busy
+                && gate
+                    .writers
+                    .first_key_value()
+                    .is_some_and(|(&head, _)| head == key);
+            gate.writers.remove(&key);
+            if !pass {
+                return;
+            }
+            gate.next()
+        };
+        // A writer can be cancelled after notification but before its poll.
+        if let Some(writer) = next {
+            writer.wake();
+        }
     }
 
     fn wait_claim(&self) {
@@ -170,7 +236,7 @@ pub(super) struct SharedWrite {
     owner: Arc<SharedSender>,
     child: *mut super::native::HewNativeStream,
     claimed: bool,
-    observed: bool,
+    ticket: Option<u64>,
     input: Option<(*mut c_void, std::alloc::Layout, bool)>,
     value_owner: Option<crate::owned_value_budget::ValueOwner>,
     input_slot_bytes: u64,
@@ -285,7 +351,7 @@ impl SharedWrite {
             owner,
             child: std::ptr::null_mut(),
             claimed: false,
-            observed: false,
+            ticket: None,
             input: Some((slot, allocation, true)),
             fault: std::ptr::null_mut(),
             source,
@@ -308,10 +374,6 @@ impl SharedWrite {
             return 3;
         }
         if !self.claimed {
-            if self.park && !self.observed {
-                self.owner.observe(waker);
-                self.observed = true;
-            }
             // SAFETY: the source loan pins the installed owner through admission.
             let admission = unsafe {
                 (*self.source).with_shared(
@@ -319,6 +381,9 @@ impl SharedWrite {
                     |_, closed| {
                         if closed {
                             2
+                        } else if self.park {
+                            let mut gate = self.owner.gate.lock_or_recover();
+                            i32::from(gate.poll(&mut self.ticket, waker))
                         } else {
                             i32::from(self.owner.claim())
                         }
@@ -472,6 +537,9 @@ impl SharedWrite {
         {
             return 0;
         }
+        if let Some(key) = self.ticket.take() {
+            self.owner.withdraw(key);
+        }
         if self.claimed {
             self.owner.release();
             self.claimed = false;
@@ -534,7 +602,12 @@ impl SharedWrite {
 
 impl Drop for SharedWrite {
     fn drop(&mut self) {
-        if self.claimed || !self.child.is_null() || self.input.is_some() || self.encoded_live {
+        if self.claimed
+            || self.ticket.is_some()
+            || !self.child.is_null()
+            || self.input.is_some()
+            || self.encoded_live
+        {
             std::process::abort();
         }
         // SAFETY: an unobserved fault remains uniquely owned by this completed write.
@@ -774,7 +847,7 @@ pub unsafe extern "C" fn hew_sink_from_encoder(
         sink_layout: unsafe { *sink_layout },
         // SAFETY: this checked encoder descriptor is immutable and static.
         encoder_layout: Some(unsafe { *encoder_layout }),
-        busy: AtomicBool::new(false),
+        gate: Mutex::default(),
         waiters: ReadinessRegistrations::default(),
         endpoints: AtomicUsize::new(usize::from(!finished)),
     });
@@ -869,7 +942,7 @@ pub(super) unsafe fn retain(
                     encoder: None,
                     sink_layout: *layout,
                     encoder_layout: None,
-                    busy: AtomicBool::new(false),
+                    gate: Mutex::default(),
                     waiters: ReadinessRegistrations::default(),
                     endpoints: AtomicUsize::new(usize::from(!closed)),
                 });

@@ -1330,6 +1330,77 @@ mod tests {
     }
 
     #[test]
+    fn shared_sender_wakes_one_writer_and_passes_a_cancelled_turn() {
+        for count in [1, 128] {
+            let (signal, notifications) = mpsc::channel();
+            let signal = Arc::new(signal);
+            let wake = waker(&signal);
+            let drops = Arc::new(AtomicUsize::new(0));
+            let layout = owned_layout();
+            let sink_layout = sink_layout();
+            let mut sink = std::ptr::null_mut();
+            // SAFETY: each cloned endpoint, layout and waker outlives its operation.
+            // Cleanup precedes disposal, including for unadmitted typed inputs.
+            unsafe {
+                let stream =
+                    super::super::hew_stream_pipe_native(count, &raw const layout, &raw mut sink);
+                let (owner, _) = super::super::sender::retain(sink, &raw const sink_layout, false);
+                assert!(owner.claim());
+                let mut writes = Vec::new();
+                for _ in 0..count {
+                    let endpoint = super::super::hew_sink_clone(sink, &raw const sink_layout);
+                    let mut value = Box::into_raw(Box::new(Arc::clone(&drops)));
+                    let operation = hew_stream_write_start_native(
+                        endpoint,
+                        &raw const wake,
+                        (&raw mut value).cast(),
+                        &raw const layout,
+                        std::ptr::null(),
+                        true,
+                        &raw const sink_layout,
+                        &mut 0,
+                    );
+                    assert!(!operation.is_null());
+                    // A spurious poll must not register the same writer twice.
+                    assert_eq!(hew_stream_write_poll_native(operation), 0);
+                    assert_eq!(hew_stream_write_poll_native(operation), 0);
+                    writes.push((endpoint, operation));
+                }
+                assert!(notifications.try_recv().is_err());
+                owner.release();
+                for (index, (endpoint, operation)) in writes.into_iter().enumerate() {
+                    assert_eq!(notifications.try_iter().count(), 1);
+                    if index % 2 == 0 && count > 1 {
+                        // Cancellation races the notification before the next poll.
+                        hew_stream_cancel_native(operation);
+                    } else {
+                        assert_eq!(hew_stream_write_poll_native(operation), 1);
+                        // The underlying receipt can signal the accepted write.
+                        while notifications.try_recv().is_ok() {}
+                    }
+                    assert_eq!(
+                        hew_stream_cleanup_status_native(operation, &raw const wake),
+                        1
+                    );
+                    crate::release_walker::hew_release_sync(hew_stream_operation_release_begin(
+                        operation,
+                    ));
+                    super::super::hew_sink_close(endpoint);
+                }
+                assert!(notifications.try_recv().is_err());
+                drop(owner);
+                super::super::hew_sink_close(sink);
+                super::super::hew_stream_close(stream);
+            }
+            assert_eq!(Arc::strong_count(&signal), 1);
+            assert_eq!(
+                drops.load(Ordering::SeqCst),
+                usize::try_from(count).unwrap()
+            );
+        }
+    }
+
+    #[test]
     fn shared_write_cancel_before_admission_releases_its_typed_input() {
         let (signal, _) = mpsc::channel();
         let signal = Arc::new(signal);

@@ -32,6 +32,12 @@ Old spellings and layouts quoted below are history, not current guidance.
 
 ## Unreleased
 
+### Behaviour changes
+
+- **A validated upload repairs damaged portable cache entries.** Reads
+  still reject corruption. If you need the damaged file for diagnosis,
+  copy it before uploading the component with that digest again.
+
 ### Native, ABI and wire changes
 
 - **Rebuild both ends of the experimental live transport.** The control

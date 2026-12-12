@@ -1,0 +1,89 @@
+import pool.{self, Job, Queue};
+import std.encoding.json;
+import std.fs;
+import std.net.http.server as http;
+import std.os;
+
+fn submit(queue: Queue, req: http.Request) -> i64 {
+    let length = match req.header("Content-Length") {
+        .Ok(.Some(text)) => text.to_int() handle _ { -1 },
+        _ => return 411,
+    };
+    if length < 0 || length > 4096 {
+        return 413;
+    }
+    let body = req.body("utf-8") handle _ {
+        return 400;
+    };
+    if body.to_bytes().len() != length {
+        return 400;
+    }
+    let job = match json.decode<Job>(body) {
+        .Ok(value) => value,
+        .Err(_) => return 400,
+    };
+    match queue.submit(job).expect("queue admission") {
+        .Queued => 202,
+        .Duplicate => 409,
+        .Invalid => 400,
+        .Full => 429,
+        .Closed => 503,
+    }
+}
+
+fn serve(queue: Queue) {
+    let signal = os.shutdown_signal();
+    let server = http.listen("127.0.0.1:0").expect("local ingress");
+    server.set_request_timeout(3s).expect("request deadline");
+    println(f"listening {server.port()}");
+    loop {
+        let req = select {
+            _ from signal.recv() => return,
+            request from server.accept() => match request {
+                .Ok(value) => value,
+                .Err(.Cancelled(_)) => return,
+                .Err(reason) => panic(f"HTTP request failed: {reason}"),
+            }
+        };
+        if req.method() == "GET" && req.path() == "/status" {
+            let snapshot = queue.report().expect("queue status");
+            let _ = req.respond_json(200, json.encode(snapshot));
+        } else if req.method() == "POST" && req.path() == "/jobs" {
+            let status = submit(queue, req);
+            let _ = req.respond_text(status, f"{status}");
+        } else {
+            let _ = req.respond_text(404, "unknown path");
+        }
+    }
+}
+
+fn main() {
+    var workers = os.args_tail();
+    assert(workers.len() >= 2);
+    let filename = workers.remove(0);
+    let artifact = fs.read_bytes(filename).expect("read portable transform");
+    assert(artifact.len() <= 32 * 1024 * 1024);
+    let module = pool.transform(artifact);
+    Node.start(NodeConfig.load().expect("node configuration")).expect("start coordinator");
+    let queue = spawn Queue { workers, capacity: 4 };
+    if let .Some(label) = os.env("HEW_FIRST_LABEL") {
+        match queue.submit(Job { seq: 1, label, target: "" }).expect("first job") {
+            .Queued => {}
+            _ => panic("invalid first job"),
+        }
+    }
+    scope {
+        var tasks = [];
+        for name in workers {
+            tasks.push(fork pool.attend(queue, name, module));
+        }
+        serve(queue);
+        queue.close().expect("close admission");
+        await tasks;
+    };
+    let report = queue.report().expect("final report");
+    println(json.encode(report));
+    stop(queue);
+    stopped(queue);
+    Node.shutdown();
+}

@@ -4,6 +4,8 @@
 
 ### Changed (breaking)
 
+- Re-uploading a validated live component repairs a damaged cache entry
+  with the same digest.
 - Regenerate the experimental live node transport on both peers for the
   new generation-checked `route_at` operation.
 

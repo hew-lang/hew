@@ -1,0 +1,301 @@
+import std.crypto.hash;
+import std.encoding.hex;
+import std.net;
+import std.net.cluster;
+import std.net.service;
+import std.stream;
+import control.{Control, Event, Replacement, Status};
+
+// Sequence numbers increase within one input stream. Leave target empty
+// for movable jobs or name a processor for state that belongs to that peer.
+#[wire]
+pub type Job {
+    seq: i64 @1;
+    label: string @2;
+    target: string @3;
+}
+
+#[wire]
+pub type Report {
+    queued: i64 @1;
+    running: i64 @2;
+    completed: i64 @3;
+    uncertain: i64 @4;
+    duplicates: i64 @5;
+    late: i64 @6;
+    cancelled: i64 @7;
+}
+
+pub enum Admission {
+    Queued;
+    Duplicate;
+    Invalid;
+    Full;
+    Closed;
+}
+
+pub enum Outcome {
+    Delivered;
+    Filtered;
+    Stale;
+    Unknown;
+}
+
+// The queue owns admission, including the executing slots. Notifications
+// only wake a waiting processor. It must still claim its job here.
+pub actor Queue {
+    let workers: Vec<string>;
+    let capacity: i64;
+    var waiting: Vec<Job> = [];
+    var running: HashMap<string, i64> = HashMap.new();
+    var signals: HashMap<string, stream.Sink<()>> = HashMap.new();
+    var highest: i64 = 0;
+    var completed: i64 = 0;
+    var uncertain: i64 = 0;
+    var duplicates: i64 = 0;
+    var late: i64 = 0;
+    var cancelled: i64 = 0;
+    var closed: bool = false;
+
+    receive fn subscribe(name: string, signal: stream.Sink<()>) {
+        assert(workers.contains(name) && !signals.contains_key(name));
+        signals.insert(name, signal);
+    }
+
+    receive fn submit(job: Job) -> Admission {
+        if closed {
+            return .Closed;
+        }
+        if job.seq <= 0 || job.label.to_bytes().len() > 1024 || (!job.target.is_empty() && !workers.contains(job.target)) {
+            return .Invalid;
+        }
+        if job.seq <= highest {
+            duplicates += 1;
+            return .Duplicate;
+        }
+        if job.seq != highest + 1 {
+            return .Invalid;
+        }
+        if waiting.len() + running.len() >= capacity {
+            return .Full;
+        }
+        highest = job.seq;
+        waiting.push(job);
+        wake();
+        .Queued
+    }
+
+    fn wake() {
+        for name in signals.keys() {
+            if let .Some(signal) = signals.get(name) {
+                let _ = signal.try_send(());
+            }
+        }
+    }
+
+    receive fn take(name: string) -> Option<Job> {
+        if closed || !workers.contains(name) || running.contains_key(name) {
+            return .None;
+        }
+        for index in 0..waiting.len() {
+            if waiting[index].target.is_empty() || waiting[index].target == name {
+                let job = waiting.remove(index);
+                running.insert(name, job.seq);
+                return .Some(job);
+            }
+        }
+        .None
+    }
+
+    receive fn finish(seq: i64, name: string, outcome: Outcome) {
+        if running.get(name) != .Some(seq) {
+            late += 1;
+            println(f"late {seq} {name}");
+            return;
+        }
+        let _ = running.remove(name);
+        match outcome {
+            .Unknown => {
+                uncertain += 1;
+                println(f"unknown {seq} {name}");
+            }
+            .Delivered => {
+                completed += 1;
+                println(f"delivered {seq} {name}");
+            }
+            .Filtered => {
+                completed += 1;
+                println(f"filtered {seq} {name}");
+            }
+            .Stale => {
+                cancelled += 1;
+                println(f"stale {seq} {name}");
+            }
+        }
+    }
+
+    receive fn closing() -> bool {
+        closed
+    }
+
+    receive fn close() {
+        closed = true;
+        while !waiting.is_empty() {
+            let job = waiting.remove(0);
+            cancelled += 1;
+            println(f"cancelled {job.seq}");
+        }
+        wake();
+    }
+
+    receive fn report() -> Report {
+        Report { queued: waiting.len(), running: running.len(), completed, uncertain, duplicates, late, cancelled }
+    }
+}
+
+pub type Transform {
+    artifact: bytes;
+    digest: string;
+}
+
+pub fn transform(artifact: bytes) -> Transform {
+    let digest = hex.encode(hash.sha256(artifact));
+    Transform { artifact, digest }
+}
+
+fn activate(worker: Control, module: Transform, name: string) -> Status fails string {
+    let current = worker.status() handle reason {
+        return error f"status: {reason}";
+    };
+    let active = current handle reason {
+        return error reason;
+    };
+    if active.epoch != 0 {
+        if active.digest != module.digest {
+            return error "different active transform";
+        }
+        println(f"active {name} {active.epoch} {active.digest}");
+        return active;
+    }
+    let request = Replacement { predecessor: 0, digest: module.digest, within_ms: 10000 };
+    let restored = worker.replace(request) handle reason {
+        return error f"restore: {reason}";
+    };
+    let receipt = match restored {
+        .Ok(cached) => {
+            println(f"cached {name}");
+            cached
+        }
+        .Err(_) => {
+            let prepared = worker.prepare(module.artifact) handle reason {
+                return error f"upload: {reason}";
+            };
+            let received = prepared handle reason {
+                return error reason;
+            };
+            if received != module.digest {
+                return error "component changed in transit";
+            }
+            println(f"uploaded {name}");
+            let installed = worker.replace(request) handle reason {
+                return error f"activate: {reason}";
+            };
+            installed handle reason {
+                return error reason;
+            }
+        }
+    };
+    if receipt.digest != module.digest {
+        return error "wrong activation";
+    }
+    Status { epoch: receipt.epoch, digest: receipt.digest }
+}
+
+fn execute(worker: Control, status: Status, job: Job) -> Outcome {
+    let event = Event { source: f"job-{job.seq}", body: job.label };
+    match worker.route_at(status, event) {
+        .Ok(.Ok(.Some(true))) => .Delivered,
+        .Ok(.Ok(.Some(false))) => .Filtered,
+        .Ok(.Ok(.None)) => .Stale,
+        _ => .Unknown,
+    }
+}
+
+fn member_for(peers: cluster.Snapshot, name: string) -> Option<cluster.Member> {
+    for member in peers.members {
+        if member.id.display() == name && member.state == cluster.State.Alive {
+            return .Some(member);
+        }
+    }
+    .None
+}
+
+type Ready {
+    worker: Control;
+    status: Status;
+    session: u32;
+}
+
+fn join(member: cluster.Member, module: Transform, name: string) -> Option<Ready> {
+    let worker = service.receive_from<Control>(member.id) handle reason {
+        println(f"grant {name} {reason}");
+        return .None;
+    };
+    let status = activate(worker, module, name) handle reason {
+        println(f"activation {name} {reason}");
+        return .None;
+    };
+    .Some(Ready { worker, status, session: member.session })
+}
+
+// One outstanding call per worker. Loss of an answer leaves an unknown
+// effect. Never turn it into a second delivery on a surviving peer.
+pub fn attend(queue: Queue, name: string, module: Transform) {
+    let peers = cluster.watch().expect("observe membership");
+    let (signal, wake): (stream.Sink<()>, stream.Stream<()>) = stream.pipe(1).expect("worker notification");
+    queue.subscribe(name, signal).expect("subscribe worker");
+    var current: Option<Ready> = .None;
+    var last: Option<u32> = .None;
+    while !queue.closing().expect("queue state") {
+        let member = member_for(peers.snapshot().expect("current peers"), name);
+        if let .Some(live) = member {
+            if last != .Some(live.session) {
+                last = .Some(live.session);
+                current = scope within 60s {
+                    join(live, module, name)
+                } handle problem {
+                    println(f"join failed {name} {problem}");
+                    .None
+                };
+                match current {
+                    .Some(ready) => println(f"ready {name} {ready.session} {ready.status.epoch} {ready.status.digest}"),
+                    .None => println(f"refused {name}"),
+                }
+                continue;
+            }
+            if let .Some(ready) = current {
+                if let .Some(job) = queue.take(name).expect("claim work") {
+                    let result = scope within 30s {
+                        execute(ready.worker, ready.status, job)
+                    } handle _ { .Unknown };
+                    queue.finish(job.seq, name, result).expect("record result");
+                    match result {
+                        .Stale | .Unknown => {
+                            current = .None;
+                        }
+                        _ => {}
+                    }
+                    continue;
+                }
+            }
+        } else if last.is_some() {
+            println(f"left {name}");
+            current = .None;
+            last = .None;
+        }
+        select {
+            _ from peers.changes.recv() => {}
+            _ from wake.recv() => {}
+        }
+    }
+}

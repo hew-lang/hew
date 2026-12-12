@@ -276,7 +276,9 @@ inside a Tokio runtime.
 The host oracle exercises admission drain, caller cancellation, snapshot expiry,
 non-terminating candidate initialization, retained-state recovery, predecessor
 fencing, autonomous service calls without ingress, cache reopening and disposal.
-The cache also rejects corrupt entries without overwriting them.
+Reads reject corrupt entries. Uploading the validated component again
+atomically repairs its cache entry. Matching concurrent requests share
+one compilation and live instances retain their own leases.
 
 ### Vibration monitor
 
@@ -396,6 +398,54 @@ those responses.
 The same network oracle also installs identical component bytes on two running
 nodes with different destination services. Select only that witness with
 `LIVE_NETWORK_TEST_ARGS=one_portable_source_uses_two_nodes_destination_grants`.
+
+### Run a processing queue
+
+On Linux, start a local coordinator and two processors from this checkout.
+Set `HEW_WASI_SDK` to the root of your WASI SDK.
+
+```sh
+make live-processor
+```
+
+The [coordinator](examples/processor/main.hew) queues the first label
+before any processor connects. Watch for `listening` and the port. Use
+that port in a second terminal to send the next label and read the totals.
+
+```sh
+curl -i "http://127.0.0.1:$PORT/jobs" -H 'Content-Type: application/json' \
+  -d '{"seq":2,"label":"  NORTH  ","target":""}'
+curl "http://127.0.0.1:$PORT/status"
+```
+
+Look for a delivery of `north` on A or B and a matching completion from
+the coordinator. A blank label is filtered. Send consecutive sequence
+numbers starting at 2. An empty target lets either worker take a job.
+Use the node ID in a `ready` line to request a particular processor. Try
+`make live-processor LIVE_PROCESSOR_ARGS=--actor` for per-processor numbering.
+A restarted actor starts a new sequence. Cached bytes preserve code alone.
+
+The [queue](examples/processor/pool.hew) admits four jobs across waiting
+and running work. Its direct caller and HTTP endpoint submit the same
+`Job`. HTTP 202 confirms admission. A full queue returns 429 without
+taking the sequence number. A repeat returns 409. Requests are limited to
+4 KiB and labels to 1 KiB. The sequence and queue are local to this run.
+
+The launcher creates temporary credentials and runs three processes on
+loopback. The AOT Hew coordinator compiles against an emitted interface.
+It gives each worker the component only on a cache miss and sends jobs
+through the observed activation. Each worker grants control only to the
+coordinator. The HTTP example accepts local jobs and has no endpoint for
+publishing code. Press Ctrl+C to close admission, classify queued work
+and drain the running calls.
+
+Run `make test-live-processor` for the interruption test. One processor
+leaves and returns with a warm cache. The test later kills it immediately
+after a delivery, while the guest holds the reply. The queue reports
+`unknown`, refuses an automatic repeat and continues on the surviving
+worker. The test damages the stopped worker's cache and verifies that a
+fresh upload restores the component before the next delivery. A caller
+must reconcile an unknown effect before retrying it.
 
 ### Bring a transform to a running processor
 

@@ -5,10 +5,10 @@ use std::ffi::c_void;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use tokio::sync::{Notify, RwLock};
+use tokio::sync::{Notify, OnceCell, RwLock};
 
 use super::super::cache::ArtifactCache;
-use super::super::host::{Deployment, Event, Host, Prepared, Snapshot, Status};
+use super::super::host::{Deployment, Error, Event, Host, PolicyLimit, Prepared, Snapshot, Status};
 use super::native::{Api, Driver, Pointer, Worker};
 use super::{format_digest, parse_digest, Receipt, Result};
 
@@ -20,55 +20,28 @@ pub(super) struct Control {
     pub lifecycle: Mutex<Lifecycle>,
     pub drained: Notify,
     pub deployment: RwLock<Option<Deployment>>,
-    pub prepared: Mutex<HashMap<[u8; 32], Prepared>>,
+    pub prepared: Arc<Preparations>,
 }
 
 impl Control {
     async fn prepare(self: &Arc<Self>, bytes: Vec<u8>) -> Result<String> {
         self.host.policy().component(bytes.len())?;
         let digest = super::super::cache::digest(&bytes);
-        if self
-            .prepared
-            .lock()
-            .expect("prepared cache poisoned")
-            .contains_key(&digest)
-        {
-            return Ok(format_digest(digest));
-        }
         let control = Arc::clone(self);
-        let prepared = tokio::task::spawn_blocking(move || {
-            prepare_with_eviction(&control.host, &control.cache, &control.prepared, &bytes)
-        })
-        .await??;
-        let digest = prepared.digest();
         self.prepared
-            .lock()
-            .expect("prepared cache poisoned")
-            .insert(digest, prepared);
+            .get(digest, move || {
+                control.host.prepare_cached(&control.cache, &bytes)
+            })
+            .await?;
         Ok(format_digest(digest))
     }
 
     async fn candidate(self: &Arc<Self>, digest: [u8; 32]) -> Result<Prepared> {
-        if let Some(prepared) = self
-            .prepared
-            .lock()
-            .expect("prepared cache poisoned")
-            .get(&digest)
-            .cloned()
-        {
-            return Ok(prepared);
-        }
         let control = Arc::clone(self);
-        // Reclaim unused compiled entries before restoring a durable digest,
-        // just as for a new save. Active/inflight clones keep their own lease.
-        Ok(tokio::task::spawn_blocking(move || {
-            let bytes = control
-                .cache
-                .load_limited(digest, control.host.policy().max_component_bytes)
-                .map_err(super::super::host::Error::Cache)?;
-            prepare_with_eviction(&control.host, &control.cache, &control.prepared, &bytes)
-        })
-        .await??)
+        Ok(self
+            .prepared
+            .get(digest, move || control.host.restore(&control.cache, digest))
+            .await?)
     }
 
     async fn replace(
@@ -210,28 +183,73 @@ impl Control {
     }
 }
 
-fn prepare_with_eviction(
-    host: &Host,
-    cache: &ArtifactCache,
-    prepared: &Mutex<HashMap<[u8; 32], Prepared>>,
-    bytes: &[u8],
-) -> std::result::Result<Prepared, super::super::host::Error> {
-    use super::super::host::{Error, PolicyLimit};
-    let mut remaining = prepared.lock().expect("prepared cache poisoned").len();
-    loop {
-        match host.prepare_cached(cache, bytes) {
-            Err(error @ Error::Refused(PolicyLimit::PreparedComponents)) => {
-                let mut entries = prepared.lock().expect("prepared cache poisoned");
-                let unused = entries
-                    .iter()
-                    .find_map(|(digest, entry)| entry.cache_exclusive().then_some(*digest));
-                if remaining == 0 || unused.is_none() {
-                    return Err(error);
-                }
-                entries.remove(&unused.expect("unused entry identified"));
-                remaining -= 1;
+type Slot = Arc<OnceCell<Prepared>>;
+
+// Concurrent uploads and restores share one compilation per digest. Keep the
+// map lock out of validation, disk I/O and waits on the same component.
+#[derive(Default)]
+pub(super) struct Preparations {
+    entries: Mutex<HashMap<[u8; 32], Slot>>,
+}
+
+impl Preparations {
+    async fn get(
+        self: &Arc<Self>,
+        digest: [u8; 32],
+        prepare: impl Fn() -> std::result::Result<Prepared, Error> + Send + 'static,
+    ) -> std::result::Result<Prepared, Error> {
+        let slot = {
+            let mut entries = self.entries.lock().expect("prepared cache poisoned");
+            Arc::clone(entries.entry(digest).or_default())
+        };
+        let result = slot
+            .get_or_try_init(|| async {
+                let cache = Arc::clone(self);
+                tokio::task::spawn_blocking(move || cache.with_eviction(prepare))
+                    .await
+                    .map_err(|error| Error::Engine(error.into()))?
+            })
+            .await
+            .cloned();
+        if result.is_err() {
+            let mut entries = self.entries.lock().expect("prepared cache poisoned");
+            // Release this caller's reference before unlocking. The last
+            // failing waiter removes the slot unless a retry has filled it.
+            drop(slot);
+            if entries
+                .get(&digest)
+                .is_some_and(|entry| Arc::strong_count(entry) == 1 && entry.get().is_none())
+            {
+                entries.remove(&digest);
             }
-            result => return result,
+        }
+        result
+    }
+
+    fn with_eviction(
+        &self,
+        prepare: impl Fn() -> std::result::Result<Prepared, Error>,
+    ) -> std::result::Result<Prepared, Error> {
+        let mut remaining = self.entries.lock().expect("prepared cache poisoned").len();
+        loop {
+            match prepare() {
+                Err(error @ Error::Refused(PolicyLimit::PreparedComponents)) if remaining > 0 => {
+                    let mut entries = self.entries.lock().expect("prepared cache poisoned");
+                    // A caller may still be acquiring the prepared owner. Live
+                    // deployments and previews retain independent leases.
+                    let unused = entries.iter().find_map(|(digest, slot)| {
+                        (Arc::strong_count(slot) == 1
+                            && slot.get().is_some_and(Prepared::cache_exclusive))
+                        .then_some(*digest)
+                    });
+                    let Some(unused) = unused else {
+                        return Err(error);
+                    };
+                    entries.remove(&unused);
+                    remaining -= 1;
+                }
+                result => return result,
+            }
         }
     }
 }
@@ -577,7 +595,7 @@ pub(super) fn install(driver: &mut Driver, control: Arc<Control>) -> Result<()> 
 
 #[cfg(test)]
 mod tests {
-    use super::super::super::host::{Error, HostPolicy, PolicyLimit, ServiceCall, Services};
+    use super::super::super::host::{HostPolicy, ServiceCall, Services};
     use super::*;
 
     struct NoServices;
@@ -587,6 +605,18 @@ mod tests {
         }
         fn emit(&self, _: super::super::super::host::Delivery) -> ServiceCall<()> {
             panic!("cache lifecycle must not emit")
+        }
+    }
+
+    #[tokio::test]
+    async fn failed_preparations_do_not_retain_slots_for_missing_digests() {
+        let entries = Arc::new(Preparations::default());
+        for digest in [[1; 32], [2; 32]] {
+            let missing = || Err(Error::Cache(std::io::ErrorKind::NotFound.into()));
+            let (a, b) = tokio::join!(entries.get(digest, missing), entries.get(digest, missing));
+            assert!(matches!(a, Err(Error::Cache(_))));
+            assert!(matches!(b, Err(Error::Cache(_))));
+            assert!(entries.entries.lock().unwrap().is_empty());
         }
     }
 
@@ -625,24 +655,30 @@ mod tests {
             .unwrap(),
         );
         let directory = tempfile::tempdir().unwrap();
-        let cache = ArtifactCache::open(directory.path()).unwrap();
-        let entries = Mutex::new(HashMap::new());
-        let save = |bytes: &[u8]| {
-            let value = prepare_with_eviction(&host, &cache, &entries, bytes)?;
-            entries
-                .lock()
-                .unwrap()
-                .insert(value.digest(), value.clone());
-            Ok::<_, Error>(value)
+        let cache = Arc::new(ArtifactCache::open(directory.path()).unwrap());
+        let entries = Arc::new(Preparations::default());
+        let save = |bytes: Vec<u8>| {
+            let host = host.clone();
+            let cache = cache.clone();
+            entries.get(super::super::super::cache::digest(&bytes), move || {
+                host.prepare_cached(&cache, &bytes)
+            })
         };
-        let first = save(&variant(0)).unwrap();
+        let (one, two) = tokio::join!(save(variant(0)), save(variant(0)));
+        let first = one.unwrap();
+        let other = two.unwrap();
+        assert_eq!(first.digest(), other.digest());
+        // There must still be one of the two compiled slots available
+        // while both callers hold their copy of the original.
+        drop(save(variant(1)).await.unwrap());
+        drop(other);
         let first_digest = first.digest();
         let deployment = host
             .activate(first, Snapshot { accepted: 7 })
             .await
             .unwrap();
         for revision in 1..5 {
-            let prepared = save(&variant(revision)).unwrap();
+            let prepared = save(variant(revision)).await.unwrap();
             let committed = deployment
                 .replace(prepared, u64::from(revision), Duration::from_secs(2))
                 .await
@@ -650,17 +686,25 @@ mod tests {
             assert_eq!(committed.snapshot.accepted, 7);
             committed.retirement.await.unwrap().unwrap();
             tokio::task::yield_now().await;
-            assert!(entries.lock().unwrap().len() <= 2);
+            assert!(entries.entries.lock().unwrap().len() <= 2);
         }
-        let held = save(&variant(10)).unwrap();
+        let held = save(variant(10)).await.unwrap();
         assert!(matches!(
-            save(&variant(11)),
+            save(variant(11)).await,
             Err(Error::Refused(PolicyLimit::PreparedComponents))
         ));
         drop(held);
-        drop(save(&variant(11)).unwrap());
-        assert!(!entries.lock().unwrap().contains_key(&first_digest));
-        let restored = save(&cache.load(first_digest).unwrap()).unwrap();
+        drop(save(variant(11)).await.unwrap());
+        assert!(!entries.entries.lock().unwrap().contains_key(&first_digest));
+        let restored = entries
+            .get(first_digest, move || host.restore(&cache, first_digest))
+            .await
+            .unwrap();
+        let hit = entries
+            .get(first_digest, || panic!("restored component was recompiled"))
+            .await
+            .unwrap();
+        assert_eq!(hit.digest(), first_digest);
         let committed = deployment
             .replace(restored, 5, Duration::from_secs(2))
             .await

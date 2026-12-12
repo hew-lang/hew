@@ -97,7 +97,7 @@ impl Server {
             lifecycle: Mutex::new(control::Lifecycle::default()),
             drained: tokio::sync::Notify::new(),
             deployment: tokio::sync::RwLock::new(None),
-            prepared: Mutex::new(std::collections::HashMap::new()),
+            prepared: Arc::new(control::Preparations::default()),
         });
         let context = Arc::clone(&control);
         if let Err(error) = worker

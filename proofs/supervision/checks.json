@@ -23,6 +23,7 @@
         "MainReturn": true,
         "Terminate": false,
         "StuckInit": false,
+        "MaxInitFault": 0,
         "Mutation": "none"
       }
     },
@@ -48,6 +49,7 @@
         "MainReturn": false,
         "Terminate": false,
         "StuckInit": false,
+        "MaxInitFault": 0,
         "Mutation": "none"
       }
     },
@@ -73,6 +75,7 @@
         "MainReturn": false,
         "Terminate": false,
         "StuckInit": false,
+        "MaxInitFault": 0,
         "Mutation": "none"
       }
     },
@@ -98,6 +101,7 @@
         "MainReturn": false,
         "Terminate": false,
         "StuckInit": false,
+        "MaxInitFault": 0,
         "Mutation": "none"
       }
     },
@@ -123,6 +127,7 @@
         "MainReturn": false,
         "Terminate": false,
         "StuckInit": false,
+        "MaxInitFault": 0,
         "Mutation": "none"
       }
     },
@@ -148,6 +153,7 @@
         "MainReturn": true,
         "Terminate": true,
         "StuckInit": false,
+        "MaxInitFault": 0,
         "Mutation": "none"
       }
     },
@@ -173,6 +179,7 @@
         "MainReturn": false,
         "Terminate": false,
         "StuckInit": false,
+        "MaxInitFault": 0,
         "Mutation": "none"
       }
     },
@@ -198,6 +205,7 @@
         "MainReturn": false,
         "Terminate": false,
         "StuckInit": false,
+        "MaxInitFault": 0,
         "Mutation": "none"
       }
     },
@@ -223,6 +231,7 @@
         "MainReturn": false,
         "Terminate": false,
         "StuckInit": false,
+        "MaxInitFault": 0,
         "Mutation": "none"
       }
     },
@@ -268,6 +277,7 @@
         "MainReturn": false,
         "Terminate": true,
         "StuckInit": false,
+        "MaxInitFault": 0,
         "Mutation": "none"
       }
     },
@@ -293,6 +303,7 @@
         "MainReturn": false,
         "Terminate": false,
         "StuckInit": false,
+        "MaxInitFault": 0,
         "Mutation": "none"
       }
     },
@@ -318,6 +329,7 @@
         "MainReturn": false,
         "Terminate": false,
         "StuckInit": false,
+        "MaxInitFault": 0,
         "Mutation": "none"
       }
     },
@@ -343,6 +355,7 @@
         "MainReturn": true,
         "Terminate": false,
         "StuckInit": true,
+        "MaxInitFault": 0,
         "Mutation": "none"
       }
     },
@@ -368,6 +381,111 @@
         "MainReturn": true,
         "Terminate": false,
         "StuckInit": true,
+        "MaxInitFault": 0,
+        "Mutation": "none"
+      }
+    },
+    "init_fault_group": {
+      "spec": "Spec",
+      "constants": {
+        "Nested": false,
+        "StratR": "one_for_all",
+        "StratN": "one_for_one",
+        "KindA": "permanent",
+        "KindB": "permanent",
+        "KindC": "permanent",
+        "KindN": "permanent",
+        "MaxRR": 2,
+        "MaxRN": 1,
+        "Window": 1,
+        "MaxTime": 1,
+        "MaxCrash": 1,
+        "MaxRoleStop": 0,
+        "MaxPark": 1,
+        "Hooks": false,
+        "RootStop": true,
+        "MainReturn": false,
+        "Terminate": false,
+        "StuckInit": false,
+        "MaxInitFault": 3,
+        "Mutation": "none"
+      }
+    },
+    "init_fault_nested": {
+      "spec": "Spec",
+      "constants": {
+        "Nested": true,
+        "StratR": "one_for_one",
+        "StratN": "one_for_all",
+        "KindA": "permanent",
+        "KindB": "permanent",
+        "KindC": "permanent",
+        "KindN": "permanent",
+        "MaxRR": 2,
+        "MaxRN": 1,
+        "Window": 1,
+        "MaxTime": 1,
+        "MaxCrash": 1,
+        "MaxRoleStop": 0,
+        "MaxPark": 0,
+        "Hooks": false,
+        "RootStop": true,
+        "MainReturn": false,
+        "Terminate": false,
+        "StuckInit": false,
+        "MaxInitFault": 3,
+        "Mutation": "none"
+      }
+    },
+    "live_init_fault": {
+      "spec": "FairSpec",
+      "constants": {
+        "Nested": true,
+        "StratR": "one_for_one",
+        "StratN": "one_for_all",
+        "KindA": "permanent",
+        "KindB": "permanent",
+        "KindC": "permanent",
+        "KindN": "permanent",
+        "MaxRR": 2,
+        "MaxRN": 1,
+        "Window": 1,
+        "MaxTime": 0,
+        "MaxCrash": 1,
+        "MaxRoleStop": 0,
+        "MaxPark": 0,
+        "Hooks": false,
+        "RootStop": true,
+        "MainReturn": false,
+        "Terminate": false,
+        "StuckInit": false,
+        "MaxInitFault": 3,
+        "Mutation": "none"
+      }
+    },
+    "live_nested_stop_permanent": {
+      "spec": "FairSpec",
+      "constants": {
+        "Nested": true,
+        "StratR": "one_for_one",
+        "StratN": "one_for_one",
+        "KindA": "permanent",
+        "KindB": "temporary",
+        "KindC": "permanent",
+        "KindN": "permanent",
+        "MaxRR": 1,
+        "MaxRN": 1,
+        "Window": 1,
+        "MaxTime": 0,
+        "MaxCrash": 1,
+        "MaxRoleStop": 1,
+        "MaxPark": 1,
+        "Hooks": false,
+        "RootStop": true,
+        "MainReturn": false,
+        "Terminate": false,
+        "StuckInit": false,
+        "MaxInitFault": 0,
         "Mutation": "none"
       }
     }
@@ -1210,6 +1328,191 @@
       "property": "MainReturnCutsNothing",
       "kind": "invariant",
       "mutation": "main_return_cuts"
+    },
+    {
+      "model": "init_fault_group",
+      "property": "IntensityBound",
+      "kind": "invariant"
+    },
+    {
+      "model": "init_fault_group",
+      "property": "EscalateAtMostOnce",
+      "kind": "invariant"
+    },
+    {
+      "model": "init_fault_group",
+      "property": "OneRulingPerRecord",
+      "kind": "invariant"
+    },
+    {
+      "model": "init_fault_group",
+      "property": "NoRestartAfterCancel",
+      "kind": "invariant"
+    },
+    {
+      "model": "init_fault_group",
+      "property": "StoppingTreeIsGone",
+      "kind": "invariant"
+    },
+    {
+      "model": "init_fault_group",
+      "property": "StrategyRestartsItsRoles",
+      "kind": "invariant"
+    },
+    {
+      "model": "init_fault_group",
+      "property": "TemporaryNeverRestarted",
+      "kind": "invariant"
+    },
+    {
+      "model": "init_fault_group",
+      "property": "EveryOpenRecordHasAnOwner",
+      "kind": "invariant"
+    },
+    {
+      "model": "init_fault_group",
+      "property": "NoRecordLostToARestart",
+      "kind": "invariant"
+    },
+    {
+      "model": "init_fault_group",
+      "property": "InitFaultCharged",
+      "kind": "invariant"
+    },
+    {
+      "model": "init_fault_group",
+      "property": "InitFaultRetriedWithinIntensity",
+      "kind": "invariant"
+    },
+    {
+      "model": "init_fault_group",
+      "property": "InitFaultCharged",
+      "kind": "invariant",
+      "mutation": "init_fault_uncharged"
+    },
+    {
+      "model": "init_fault_group",
+      "property": "InitFaultRetriedWithinIntensity",
+      "kind": "invariant",
+      "mutation": "init_fault_gives_up"
+    },
+    {
+      "model": "init_fault_nested",
+      "property": "IntensityBound",
+      "kind": "invariant"
+    },
+    {
+      "model": "init_fault_nested",
+      "property": "EscalateAtMostOnce",
+      "kind": "invariant"
+    },
+    {
+      "model": "init_fault_nested",
+      "property": "OneRulingPerRecord",
+      "kind": "invariant"
+    },
+    {
+      "model": "init_fault_nested",
+      "property": "NoRestartAfterCancel",
+      "kind": "invariant"
+    },
+    {
+      "model": "init_fault_nested",
+      "property": "StoppingTreeIsGone",
+      "kind": "invariant"
+    },
+    {
+      "model": "init_fault_nested",
+      "property": "StrategyRestartsItsRoles",
+      "kind": "invariant"
+    },
+    {
+      "model": "init_fault_nested",
+      "property": "TemporaryNeverRestarted",
+      "kind": "invariant"
+    },
+    {
+      "model": "init_fault_nested",
+      "property": "EveryOpenRecordHasAnOwner",
+      "kind": "invariant"
+    },
+    {
+      "model": "init_fault_nested",
+      "property": "NoRecordLostToARestart",
+      "kind": "invariant"
+    },
+    {
+      "model": "init_fault_nested",
+      "property": "InitFaultCharged",
+      "kind": "invariant"
+    },
+    {
+      "model": "init_fault_nested",
+      "property": "InitFaultRetriedWithinIntensity",
+      "kind": "invariant"
+    },
+    {
+      "model": "init_fault_nested",
+      "property": "InitFaultCharged",
+      "kind": "invariant",
+      "mutation": "init_fault_uncharged"
+    },
+    {
+      "model": "init_fault_nested",
+      "property": "InitFaultRetriedWithinIntensity",
+      "kind": "invariant",
+      "mutation": "init_fault_gives_up"
+    },
+    {
+      "model": "live_init_fault",
+      "property": "EveryRecordSettles",
+      "kind": "property"
+    },
+    {
+      "model": "live_init_fault",
+      "property": "CrashIsRuled",
+      "kind": "property"
+    },
+    {
+      "model": "live_init_fault",
+      "property": "ShutdownCompletes",
+      "kind": "property"
+    },
+    {
+      "model": "live_nested_stop_permanent",
+      "property": "EveryRecordSettles",
+      "kind": "property"
+    },
+    {
+      "model": "live_nested_stop_permanent",
+      "property": "CrashIsRuled",
+      "kind": "property"
+    },
+    {
+      "model": "live_nested_stop_permanent",
+      "property": "ShutdownCompletes",
+      "kind": "property"
+    },
+    {
+      "model": "live_nested_stop_permanent",
+      "property": "HeldRootStopApplies",
+      "kind": "property"
+    },
+    {
+      "model": "live_nested_stop_permanent",
+      "property": "HeldStopSettles",
+      "kind": "property"
+    },
+    {
+      "model": "live_nested_stop_permanent",
+      "property": "StoppedNestedIsRuled",
+      "kind": "property"
+    },
+    {
+      "model": "live_nested_stop_permanent",
+      "property": "StoppedNestedIsRuled",
+      "kind": "property",
+      "mutation": "held_stop_no_notify"
     }
   ]
 }

@@ -5,9 +5,10 @@ use std::collections::{BTreeMap, BTreeSet};
 use hew_parser::ast::{
     ActorDecl, Item, Program, Spanned, TypeBodyItem, TypeDecl, TypeDeclKind, Visibility,
 };
+use hew_types::service_contract::Operation;
 use hew_types::{
-    DeclarationKind, DeclarationOccurrence, ModuleId, ParamHead, ResolvedTy, TypeFactService,
-    TypeHead,
+    ActorHandlerDescriptor, DeclarationKind, DeclarationOccurrence, ModuleId, ParamHead,
+    ResolvedTy, TypeFactService, TypeHead,
 };
 
 // Snapshots of checked schema facts for comparison across independent compilations.
@@ -166,13 +167,124 @@ fn run_wire_check(current_path: &str, baseline_path: &str) -> Result<Compatibili
         let actual = service_signatures(&current, current_path)?;
         for (operation, signature) in &published {
             match actual.get(operation) {
-                None => report.errors.push(format!("missing service operation `{operation}`")),
-                Some(found) if found != signature => report.errors.push(format!("service operation `{operation}` changed its request, reply or failure contract")),
+                None => report
+                    .errors
+                    .push(format!("missing service operation `{operation}`")),
+                Some(found) if found.identity != signature.identity => {
+                    report.errors.push(format!(
+                        "service operation `{operation}` {}",
+                        found.explain(signature)
+                    ));
+                }
                 _ => {}
             }
         }
     }
     Ok(report)
+}
+
+// Keep the checked facts beside the admission key. Only the key is published.
+struct ServiceSignature {
+    identity: String,
+    concrete: Option<Operation>,
+    parameters: usize,
+    request: Vec<String>,
+    reply: String,
+    failure: Option<String>,
+}
+
+impl ServiceSignature {
+    fn new(
+        handler: &ActorHandlerDescriptor,
+        concrete: Option<Operation>,
+        parameters: &[ParamHead],
+        module: &WireModule<'_>,
+    ) -> Result<Self, String> {
+        let ty = |t: &ResolvedTy| schema_type_identity(t, parameters, module);
+        let request = handler.param_tys.iter().map(ty).collect::<Vec<_>>();
+        let identity = match &concrete {
+            Some(operation) => operation.identity()?,
+            None => format!(
+                "{}({})->{} fails={}",
+                parameters.len(),
+                request.join(","),
+                ty(&handler.return_ty),
+                handler.declared_failure
+            ),
+        };
+        // A declared failure lowers to Result, which can also be an ordinary reply.
+        let (reply, failure) = if handler.declared_failure {
+            let ResolvedTy::Named {
+                head: TypeHead::Builtin(hew_types::BuiltinType::Result),
+                args,
+                ..
+            } = &handler.return_ty
+            else {
+                return Err("missing checked service failure type".into());
+            };
+            let [value, error] = args.as_slice() else {
+                return Err("missing checked service failure type".into());
+            };
+            (ty(value), Some(ty(error)))
+        } else {
+            (ty(&handler.return_ty), None)
+        };
+        Ok(Self {
+            identity,
+            concrete,
+            parameters: parameters.len(),
+            request,
+            reply,
+            failure,
+        })
+    }
+
+    fn explain(&self, old: &Self) -> String {
+        let mut changes = Vec::new();
+        if old.parameters != self.parameters {
+            changes.push(format!(
+                "changed type parameter count from {} to {}",
+                old.parameters, self.parameters
+            ));
+        }
+        if old.request != self.request {
+            changes.push(format!(
+                "changed request from `({})` to `({})`",
+                old.request.join(", "),
+                self.request.join(", ")
+            ));
+        }
+        if old.reply != self.reply {
+            changes.push(format!(
+                "changed reply from `{}` to `{}`",
+                old.reply, self.reply
+            ));
+        }
+        match (&old.failure, &self.failure) {
+            (Some(from), Some(to)) if from != to => {
+                changes.push(format!("changed failure from `{from}` to `{to}`"));
+            }
+            (None, Some(to)) => changes.push(format!("added `fails {to}`")),
+            (Some(from), None) => changes.push(format!("removed `fails {from}`")),
+            _ => {}
+        }
+        if let (Some(before), Some(after)) = (&old.concrete, &self.concrete) {
+            if before.arguments != after.arguments {
+                changes.push(format!(
+                    "changed type arguments from `<{}>` to `<{}>`",
+                    before.arguments.join(", "),
+                    after.arguments.join(", ")
+                ));
+            }
+            changes.extend(after.schema_changes(before));
+        }
+        if changes.is_empty() {
+            // Opaque generic data can change which plans are reachable
+            // without changing a member of a shared schema.
+            return "changed the set of payload schemas".into();
+        }
+        changes.join(", ")
+    }
 }
 
 // A package entry is checked through a synthetic importing root. Use the
@@ -267,14 +379,14 @@ impl<'a> WireModule<'a> {
 fn service_signatures(
     state: &hew_compile::DocumentFrontendState,
     path: &str,
-) -> Result<BTreeMap<String, String>, String> {
+) -> Result<BTreeMap<String, ServiceSignature>, String> {
     let module = WireModule::select(state, path)?;
     let checked = module.checked;
     let facts = TypeFactService::new(
         checked.type_fact_context.clone(),
         checked.type_facts.clone(),
     );
-    let mut operations = BTreeMap::new();
+    let mut operations: BTreeMap<String, ServiceSignature> = BTreeMap::new();
     for (ordinal, (item, _)) in module.items.iter().enumerate() {
         let Item::Actor(actor) = item else { continue };
         let site = module.site(ordinal, DeclarationKind::Actor);
@@ -293,16 +405,15 @@ fn service_signatures(
                     .service_interface
                     .as_ref()
                     .map_or(&[][..], |(_, args)| args.as_slice());
-                facts
-                    .service_operation(
-                        &handler.wire_identity,
-                        args,
-                        &handler.param_tys,
-                        &handler.return_ty,
-                        handler.declared_failure,
-                        hew_types::PointerWidth::Bits64,
-                    )?
-                    .identity()?
+                let operation = facts.service_operation(
+                    &handler.wire_identity,
+                    args,
+                    &handler.param_tys,
+                    &handler.return_ty,
+                    handler.declared_failure,
+                    hew_types::PointerWidth::Bits64,
+                )?;
+                ServiceSignature::new(handler, Some(operation), &[], &module)?
             } else {
                 let owner = checked
                     .defs
@@ -314,27 +425,16 @@ fn service_signatures(
                     .declarations()
                     .get(&nominal)
                     .ok_or("missing generic service declaration")?;
-                let ty = |t: &ResolvedTy| schema_type_identity(t, &decl.type_params, &module);
-                format!(
-                    "{}({})->{} fails={}",
-                    decl.type_params.len(),
-                    handler
-                        .param_tys
-                        .iter()
-                        .map(ty)
-                        .collect::<Vec<_>>()
-                        .join(","),
-                    ty(&handler.return_ty),
-                    handler.declared_failure
-                )
+                ServiceSignature::new(handler, None, &decl.type_params, &module)?
             };
             let key = handler.wire_identity.clone();
             if operations
-                .insert(key.clone(), signature.clone())
-                .is_some_and(|old| old != signature)
+                .get(&key)
+                .is_some_and(|old| old.identity != signature.identity)
             {
                 return Err(format!("ambiguous service operation `{key}`"));
             }
+            operations.insert(key, signature);
         }
     }
     Ok(operations)
@@ -433,7 +533,10 @@ fn write_contract_package(
         .ok_or("expected a new directory named for the contract package")?;
     manifest::check_importable(name)?;
     let module = manifest::package_root_source(name);
-    let operations = service_signatures(generated, "interface.hew")?;
+    let operations: BTreeMap<_, _> = service_signatures(generated, "interface.hew")?
+        .into_iter()
+        .map(|(name, signature)| (name, signature.identity))
+        .collect();
     let metadata = serde_json::to_vec_pretty(&serde_json::json!({
         "package": name, "operations": operations,
     }))

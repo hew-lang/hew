@@ -291,17 +291,42 @@ fn wire_check_compares_service_operations_and_generic_binders() {
         "interface Counter { receive fn count(key: string) -> i64; receive fn reset(); }";
     assert!(run_wire_check(extended, published).status.success());
     assert!(!run_wire_check(published, extended).status.success());
-    for incompatible in [
-        "interface Counter { receive fn count(key: bytes) -> i64; }",
-        "interface Counter { receive fn count(key: string) -> f64; }",
-        "interface Counter { receive fn reset(); }",
+    let failing = "interface Counter { receive fn count(key: string) -> i64 fails string; }";
+    for (baseline, current, reason) in [
+        (
+            published,
+            "interface Counter { receive fn count(key: bytes) -> i64; }",
+            "changed request from `(string)` to `(bytes)`",
+        ),
+        (
+            published,
+            "interface Counter { receive fn count(key: string) -> f64; }",
+            "changed reply from `i64` to `f64`",
+        ),
+        (published, failing, "added `fails string`"),
+        (
+            "interface Counter { receive fn count(key: string) -> Result<i64, string>; }",
+            failing,
+            "added `fails string`",
+        ),
+        (failing, published, "removed `fails string`"),
+        (
+            failing,
+            "interface Counter { receive fn count(key: string) -> i64 fails i64; }",
+            "changed failure from `string` to `i64`",
+        ),
+        (
+            published,
+            "interface Counter { receive fn reset(); }",
+            "missing service operation `Counter.count`",
+        ),
     ] {
-        let output = run_wire_check(incompatible, published);
-        assert!(!output.status.success(), "{incompatible}");
+        let output = run_wire_check(current, baseline);
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert_eq!(output.status.code(), Some(1), "{stderr}");
         assert!(
-            String::from_utf8_lossy(&output.stderr).contains("service operation"),
-            "{}",
-            support::describe_output(&output)
+            stderr.contains("service operation `Counter.count`") && stderr.contains(reason),
+            "{stderr}"
         );
     }
     for (current, baseline) in [
@@ -406,6 +431,20 @@ fn wire_check_compares_an_emitted_package_in_either_position() {
     );
     let module = package.join("worker.hew");
     let contract = include_str!("../../examples/distributed/closed_worker/contract.hew");
+    assert_eq!(std::fs::read_to_string(&module).unwrap(), contract);
+    // The diagnostic field labels must not enter the revision 1 identity.
+    let operations: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(package.join("contract.json")).unwrap()).unwrap();
+    assert_eq!(
+        operations,
+        serde_json::json!({
+            "package": "worker",
+            "operations": {
+                "Worker.compute": "Worker.compute#1:3a594e437eb6e2bcc1ce7c3c4eb723cb68c784522b7691c683e56331556464cf",
+                "Worker.name": "Worker.name#1:28a77fa6db67949c2325364660538b46e16bdf5645e23314acd2501a6a283b8f"
+            }
+        })
+    );
     let provider = repo_root().join("examples/distributed/closed_worker/reference.hew");
     let output = check_paths(&provider, &module);
     assert!(
@@ -415,12 +454,17 @@ fn wire_check_compares_an_emitted_package_in_either_position() {
     );
     let file = dir.path().join("current.hew");
     std::fs::write(&file, contract.replace("value: i64 @1;", "value: i64 @9;")).unwrap();
-    for (current, baseline) in [(&file, &module), (&module, &file)] {
+    for (current, baseline, tags) in [
+        (&file, &module, "from @1 to @9"),
+        (&module, &file, "from @9 to @1"),
+    ] {
         let output = check_paths(current, baseline);
         let stderr = String::from_utf8_lossy(&output.stderr);
         assert_eq!(output.status.code(), Some(1), "{stderr}");
         assert!(
-            stderr.contains("Operand.value") && stderr.contains("Worker.compute"),
+            stderr.contains(&format!(
+                "service operation `Worker.compute` changed tag of `Operand.value` {tags}"
+            )) && !stderr.contains("Worker.name"),
             "{stderr}"
         );
     }
@@ -470,6 +514,35 @@ fn wire_check_selects_the_package_module_without_publishing_its_imports() {
     );
     assert!(
         !stderr.contains("Other.hidden") && !stderr.contains("Item.key"),
+        "{stderr}"
+    );
+}
+
+#[test]
+fn wire_check_explains_imported_payload_changes_at_the_operation() {
+    let release = |root: &Path, field: &str| {
+        let service = root.join("service.hew");
+        std::fs::write(
+            &service,
+            "import models.{Item}; interface Reader { receive fn get() -> Item; }",
+        )
+        .unwrap();
+        std::fs::write(
+            root.join("models.hew"),
+            format!("#[wire] pub type Item {{ key: {field} @1; }}"),
+        )
+        .unwrap();
+        service
+    };
+    let old = support::tempdir();
+    let new = support::tempdir();
+    let output = check_paths(&release(new.path(), "string"), &release(old.path(), "i64"));
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert_eq!(output.status.code(), Some(1), "{stderr}");
+    assert!(
+        stderr.contains(
+            "service operation `Reader.get` changed payload of `Item.key` from `i64` to `string`"
+        ),
         "{stderr}"
     );
 }

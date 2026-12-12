@@ -8,6 +8,7 @@ import json
 import os
 from pathlib import Path
 import queue
+import re
 import shutil
 import socket
 import subprocess
@@ -45,7 +46,7 @@ def enrol(name):
     return public["node_id"]
 
 
-def build(root, check, actor):
+def build(root, check, actor, jobs):
     transport = root / "transport"
     compiler = Path(shutil.which(HEW)).resolve()
     runtime = os.environ.get(
@@ -93,6 +94,7 @@ def build(root, check, actor):
             root / "local.wasm",
         )
         run(HEW, "build", caller / "jobs.hew", "-o", root / "jobs")
+    if check or jobs == []:
         run(
             NODE,
             "build",
@@ -108,7 +110,8 @@ def build(root, check, actor):
         source = root / "guest" / "interrupt.hew"
         shutil.copytree(LABELS, source.parent)
         shutil.copy(HERE.parents[1] / "tests/fixtures/interrupt.hew", source)
-    run(NODE, "build", "--source", source, "--output", root / "labels.wasm")
+    if not jobs:
+        run(NODE, "build", "--source", source, "--output", root / "labels.wasm")
     return {"HEW_LIVE_NODE_MODULE": str(transport), "HEW_LIVE_RUNTIME": str(runtime)}
 
 
@@ -249,6 +252,70 @@ def exercise_jobs(start, worker, ids):
             raise RuntimeError("job cache is missing or shared with deployment")
 
 
+def exercise_inbox(start, worker, ids):
+    # Admit before any processor exists. A job selects an operator-provided
+    # component by name. The worker receives no administration credential.
+    Path("invalid.wasm").write_bytes(b"not a component")
+    modules = job_modules(
+        argparse.ArgumentParser(),
+        ["normalize=labels.wasm", "number=numbered.wasm", "invalid=invalid.wasm"],
+    )
+    caller = start(
+        "hub", ["./coordinator", *job_arguments(modules), ids["A"], ids["B"]]
+    )
+    port = int(caller.expect("listening ").split()[1])
+
+    def submit(seq, operation, label, target, status=202):
+        body = json.dumps({"seq": seq, "label": label, "target": ids[target]}).encode()
+        request(port, "POST", f"/jobs/{operation}", status, body)
+
+    def result(seq, name, outcome, body=""):
+        caller.expect(f"{outcome} {seq} {ids[name]}")
+        expected = dict(seq=seq, worker=ids[name], outcome=outcome, body=body)
+        actual = json.loads(request(port, "GET", f"/results/{seq}", 200))
+        if actual != expected:
+            raise RuntimeError(f"expected {expected}, received {actual}")
+
+    submit(1, "../labels.wasm", "hidden", "B", 404)
+    submit(1, "number", "  CAFÉ  ", "B")
+    request(port, "GET", "/results/1", 202)
+    submit(1, "number", "duplicate", "B", 409)
+    submit(2, "normalize", " West ", "A")
+    a = worker("A", jobs=True)
+    result(2, "A", "output", "west")
+    b = worker("B", jobs=True)
+    result(1, "B", "output", "1:café")
+    submit(3, "number", "east", "B")
+    result(3, "B", "output", "1:east")
+    submit(4, "invalid", "skip", "B")
+    result(4, "B", "rejected")
+    submit(5, "normalize", "  ", "B")
+    result(5, "B", "filtered")
+    # Four recent completions are retained in completion order.
+    request(port, "GET", "/results/2", 404)
+    request(port, "GET", "/results/1", 200)
+    submit(6, "normalize", " NORTH ", "B")
+    result(6, "B", "output", "north")
+    request(port, "GET", "/results/1", 404)
+    caller.stop()
+    report = json.loads(caller.expect("{"))
+    if report != dict(
+        queued=0,
+        running=0,
+        completed=5,
+        uncertain=0,
+        duplicates=1,
+        late=0,
+        cancelled=0,
+        rejected=1,
+    ):
+        raise RuntimeError(f"unexpected isolated totals {report}")
+    for node in (a, b):
+        node.stop()
+        if any(line.startswith("{") for line in iter(node.lines.get, None)):
+            raise RuntimeError("job-only worker made a production delivery")
+
+
 def exercise(hub, worker, port, ids):
     def post(seq, label, target="", status=202):
         job = {"seq": seq, "label": label, "target": ids.get(target, target)}
@@ -332,7 +399,14 @@ def exercise(hub, worker, port, ids):
     hub.expect(f"left {ids['B']}")
     post(11, "pending", "B")
     expected = dict(
-        queued=1, running=0, completed=9, uncertain=1, duplicates=2, late=0, cancelled=0
+        queued=1,
+        running=0,
+        completed=9,
+        uncertain=1,
+        duplicates=2,
+        late=0,
+        cancelled=0,
+        rejected=0,
     )
     if json.loads(request(port, "GET", "/status", 200)) != expected:
         raise RuntimeError("unexpected job accounting before shutdown")
@@ -340,6 +414,27 @@ def exercise(hub, worker, port, ids):
     hub.expect("cancelled 11")
     if json.loads(hub.expect("{")) != dict(expected, queued=0, cancelled=1):
         raise RuntimeError("unsettled jobs at shutdown")
+
+
+def job_modules(parser, specs):
+    if not specs:
+        return {"normalize": "labels.wasm", "number": "numbered.wasm"}
+    modules = {}
+    for spec in specs:
+        name, _, filename = spec.partition("=")
+        if name == "--" or not re.fullmatch(r"[A-Za-z0-9_-]+", name) or name in modules:
+            parser.error(f"expected a unique job name, got {name!r}")
+        path = Path(filename).resolve()
+        if not path.is_file() or not 0 < path.stat().st_size <= 32 * 1024 * 1024:
+            parser.error(
+                f"expected NAME=FILE with a component of at most 32 MiB, got {spec!r}"
+            )
+        modules[name] = str(path)
+    return modules
+
+
+def job_arguments(modules):
+    return ["--jobs", *(part for pair in modules.items() for part in pair), "--"]
 
 
 def main():
@@ -355,7 +450,14 @@ def main():
         action="store_true",
         help="number labels separately on each processor",
     )
+    mode.add_argument(
+        "--jobs",
+        nargs="*",
+        metavar="NAME=FILE",
+        help="choose a fresh portable transform per request and read its result",
+    )
     args = parser.parse_args()
+    modules = job_modules(parser, args.jobs) if args.jobs is not None else {}
     with (
         tempfile.TemporaryDirectory(prefix="hew-processor-") as directory,
         ExitStack() as cleanup,
@@ -363,7 +465,7 @@ def main():
         root = Path(directory).resolve()
         cleanup.callback(os.chdir, Path.cwd())
         os.chdir(root)
-        tools = build(root, args.check, args.actor)
+        tools = build(root, args.check, args.actor, args.jobs)
         run(HEW, "node", "authority", "--key", "authority.key")
         ids = {name: enrol(name) for name in ("hub", "A", "B")}
         with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sock:
@@ -403,18 +505,26 @@ def main():
         if args.check:
             exercise_jobs(start, worker, ids)
             exercise_native(start, ids)
-        hub = start("hub", [root / "coordinator", "labels.wasm", ids["A"], ids["B"]])
+            exercise_inbox(start, worker, ids)
+        programs = job_arguments(modules) if modules else ["labels.wasm"]
+        hub = start("hub", [root / "coordinator", *programs, ids["A"], ids["B"]])
         port = int(hub.expect("listening ").split()[1])
         if args.check:
             exercise(hub, worker, port, ids)
         else:
             hub.lines = None
-            worker("A")
-            worker("B")
-            print(
-                f"POST http://127.0.0.1:{port}/jobs starting with sequence 2. Ctrl+C to drain.",
-                flush=True,
-            )
+            worker("A", jobs=bool(modules))
+            worker("B", jobs=bool(modules))
+            if modules:
+                for name in modules:
+                    print(f"POST http://127.0.0.1:{port}/jobs/{name}", flush=True)
+                print(f"GET http://127.0.0.1:{port}/results/1", flush=True)
+                print("Start with sequence 1. Ctrl+C to drain.", flush=True)
+            else:
+                print(
+                    f"POST http://127.0.0.1:{port}/jobs starting with sequence 2. Ctrl+C to drain.",
+                    flush=True,
+                )
             try:
                 if hub.child.wait():
                     raise RuntimeError("coordinator stopped unexpectedly")

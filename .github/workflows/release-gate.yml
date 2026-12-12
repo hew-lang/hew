@@ -875,6 +875,15 @@ jobs:
 
       - uses: ./.workflow-actions/.github/actions/setup-ubuntu-dns
 
+      - name: Reserve host disk for the FreeBSD VM
+        # The guest disk grows as the workspace builds. The Ubuntu runner
+        # ran out of space writing its own log during the native suite.
+        run: |
+          df -h /
+          sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc /usr/local/.ghcup \
+            /opt/hostedtoolcache/CodeQL /usr/local/share/boost /usr/share/swift
+          df -h /
+
       - name: Record FreeBSD VM host capacity
         run: |
           getconf _NPROCESSORS_ONLN

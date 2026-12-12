@@ -308,10 +308,13 @@ pub(crate) fn resolve_hew_path_with_inputs(
     root: &Path,
     inputs: Option<&dyn crate::compile_time::InputProvider>,
 ) -> Option<std::path::PathBuf> {
-    let segments: Vec<&str> = module_path.split("::").collect();
-    if segments.is_empty() {
+    // The frontend supplies standard-library roots. A user module can sit
+    // beside std/ in the same document set. Looking it up again here would
+    // replace its resolved declarations with the loader's signature summary.
+    if inputs.is_some() && !module_path.starts_with("std::") {
         return None;
     }
+    let segments: Vec<&str> = module_path.split("::").collect();
 
     // Build the relative path from segments
     let rel: std::path::PathBuf = segments.iter().collect();

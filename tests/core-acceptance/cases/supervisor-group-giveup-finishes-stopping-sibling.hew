@@ -6,10 +6,14 @@ import std.stream;
 actor Hooked {
     let name: string;
 
-    receive fn hold(started: stream.Sink<i64>, span: duration) {
-        started.send(1).expect("the started signal is read");
-        sleep(span);
+    receive fn hold(started: stream.Sink<()>, release: stream.Stream<()>) {
+        started.send(()).expect("the started signal is read");
+        release.recv().expect("both failures arrived");
         println(f"{name}: the held turn finishes");
+    }
+
+    receive fn instance() -> Hooked {
+        self
     }
 
     receive fn fail() {
@@ -34,13 +38,19 @@ supervisor Tree {
 
 fn main() {
     let tree = spawn Tree;
-    let (started, signal): (stream.Sink<i64>, stream.Stream<i64>) = stream.pipe(1).expect("signal");
-    let _ = mailbox(tree.slow).hold(started, 100ms);
-    let _ = signal.recv();
-    // The first crash starts the group restart, which waits on the held turn;
-    // the second spends the budget, so the supervisor gives up.
-    let _ = mailbox(tree.trigger).fail();
-    let _ = mailbox(tree.second).fail();
+    let trigger = tree.trigger.instance().expect("first incarnation");
+    let second = tree.second.instance().expect("second incarnation");
+    let (started, signal): (stream.Sink<()>, stream.Stream<()>) = stream.pipe(1).expect("signal");
+    let (release, gate): (stream.Sink<()>, stream.Stream<()>) = stream.pipe(1).expect("release");
+    mailbox(tree.slow).hold(started, gate).expect("start held turn");
+    signal.recv().expect("held turn started");
+    // The first crash starts the group restart. Keep the sibling in
+    // its turn until both original incarnations have ended.
+    mailbox(trigger).fail().expect("first failure");
+    mailbox(second).fail().expect("second failure");
+    stopped(trigger);
+    stopped(second);
+    release.send(()).expect("finish the held turn");
     stopped(tree);
     println("the tree gave up");
 }

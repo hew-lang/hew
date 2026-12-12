@@ -98,6 +98,33 @@ test('language cohort executes through the browser compiler and VM', async t => 
   }
 });
 
+test('file maps and projects keep the same imported supervisor declarations', async t => {
+  const cases = [
+    ['fixtures/imported-supervisor-stop-bound/main.hew', 'fixtures/imported-supervisor-stop-bound/lib.hew',
+      'lib.hew', 'kept flushed\nstore stopped\nentry flushed\ncache stopped\n'],
+    ['cases/default-argument-authority.hew', 'cases/default_argument_support/authority.hew',
+      'default_argument_support/authority.hew', 'supplied defaults require no ambient authority\n'],
+    ['cases/default-argument-constructors.hew', 'cases/default_argument_support/provider.hew',
+      'default_argument_support/provider.hew', '1\n2\n4\n5\n10\n8\n6\n4\n5\nconstructor defaults passed\n'],
+  ];
+  const read = path => readFileSync(join('tests/core-acceptance', path), 'utf8');
+  for (const [entry, support, name, expected] of cases) {
+    await t.test(entry, async () => {
+      const main = read(entry);
+      const dependency = read(support);
+      const files = new Map([[name, dependency]]);
+      const buffer = JSON.parse(compiler.compileToSandboxBytecode(main, 'sandbox-vm-export', files));
+      const project = compile('main.hew', [source('main.hew', main), source(name, dependency)]);
+      for (const output of [buffer, project]) {
+        const {trace, stdout} = await execute(output);
+        assert.equal(trace.result, 'ok');
+        assert.equal(trace.final_state.exit_code, 0);
+        assert.equal(stdout, expected);
+      }
+    });
+  }
+});
+
 test('named imports execute through the browser and retain the exact transitive closure', async () => {
   for (const [declaration, alias] of [['import user.nav;', 'nav'], ['import user . nav;', 'nav'], ['import user.nav as route;', 'route']]) {
     const output = compile('main.hew', [

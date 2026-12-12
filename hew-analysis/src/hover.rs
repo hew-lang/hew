@@ -111,32 +111,40 @@ pub fn hover(
                 });
             }
 
-            let head = type_output.visible_type_head(word)?;
-            method_resolution::lookup_type_def(&type_output.defs, &type_output.type_defs, head).map(
-                |mut type_def| {
-                    let receiver = Ty::named_head(
-                        head,
-                        type_def
-                            .type_params
-                            .iter()
-                            .copied()
-                            .map(Ty::param)
-                            .collect(),
-                    );
-                    type_def.methods.extend(
-                        crate::method_lookup::collect_method_sigs_for_receiver(
-                            type_output,
-                            &receiver,
-                        ),
-                    );
-                    HoverResult {
-                        contents: format_type_def_hover(&type_def),
-                        span: None,
-                    }
-                },
-            )
+            hover_named_type(type_output, word)
         })
     })
+}
+
+fn hover_named_type(type_output: &TypeCheckOutput, word: &str) -> Option<HoverResult> {
+    let head = type_output.visible_type_head(word)?;
+    method_resolution::lookup_type_def(&type_output.defs, &type_output.type_defs, head).map(
+        |mut type_def| {
+            let receiver = Ty::named_head(
+                head,
+                type_def
+                    .type_params
+                    .iter()
+                    .copied()
+                    .map(Ty::param)
+                    .collect(),
+            );
+            type_def
+                .methods
+                .extend(crate::method_lookup::collect_method_sigs_for_receiver(
+                    type_output,
+                    &receiver,
+                ));
+            HoverResult {
+                contents: render_type_def(
+                    &type_def,
+                    head.nominal()
+                        .is_some_and(|id| crate::is_service_interface(type_output, id)),
+                ),
+                span: None,
+            }
+        },
+    )
 }
 
 /// Render a type for hover, preferring the checker-boundary [`ResolvedTy`]
@@ -1557,10 +1565,15 @@ fn format_fn_hover_params(sig: &FnSig) -> Vec<String> {
 /// Format a type definition for hover display.
 #[must_use]
 pub fn format_type_def_hover(type_def: &TypeDef) -> String {
+    render_type_def(type_def, false)
+}
+
+fn render_type_def(type_def: &TypeDef, is_interface: bool) -> String {
     use std::fmt::Write;
     let kind_str = match type_def.kind {
         TypeDefKind::Struct => "type",
         TypeDefKind::Enum => "enum",
+        TypeDefKind::Actor if is_interface => "interface",
         TypeDefKind::Actor => "actor",
         TypeDefKind::Supervisor => "supervisor",
         TypeDefKind::Machine => "machine",
@@ -2521,6 +2534,19 @@ trait Neat { /// Trait tidy.
     }
 
     // ── machine / supervisor hover tests ────────────────────────────────
+
+    #[test]
+    fn hover_service_interface_uses_its_declaration_kind() {
+        let source = "interface Reader { receive fn read() -> i32; }";
+        let pr = hew_parser::parse(source);
+        let tc = type_check(&pr);
+        let result = hover(source, &pr, Some(&tc), source.find("Reader").unwrap()).unwrap();
+        assert!(
+            result.contents.contains("interface Reader"),
+            "{}",
+            result.contents
+        );
+    }
 
     #[test]
     fn hover_machine_declaration_name_shows_type_def() {

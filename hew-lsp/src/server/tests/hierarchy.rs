@@ -83,6 +83,19 @@ fn type_hierarchy_item_for_actor() {
 }
 
 #[test]
+fn type_hierarchy_distinguishes_an_actor_from_its_service() {
+    let source = "interface Reader { receive fn read() -> i32; }
+                  actor Store: Reader { receive fn read() -> i32 { 42 } }";
+    let parsed = hew_parser::parse(source);
+    let lo = compute_line_offsets(source);
+    let uri = Url::parse("file:///test.hew").unwrap();
+    let supers = collect_supertypes(&uri, "Store", source, &lo, &parsed);
+    assert_eq!(supers.len(), 1);
+    assert_eq!(supers[0].name, "Reader");
+    assert_eq!(supers[0].kind, SymbolKind::INTERFACE);
+}
+
+#[test]
 fn type_hierarchy_item_for_trait() {
     let source = "trait Drawable { fn draw() -> i32; }";
     let parse_result = hew_parser::parse(source);

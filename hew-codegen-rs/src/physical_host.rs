@@ -12,6 +12,16 @@ struct ExportedFunction {
     asynchronous: bool,
 }
 
+impl ExportedFunction {
+    // Keep the result name independent of the module defining the owner.
+    fn result_names(&self) -> [String; 2] {
+        [
+            format!("hew_result_{}", self.symbol),
+            format!("hew_release_result_{}", self.symbol),
+        ]
+    }
+}
+
 /// Explicit checked exports and their opaque C presentation types.
 #[derive(Debug)]
 pub struct HostExport<'a> {
@@ -151,7 +161,7 @@ impl<'a> HostExport<'a> {
             }
         }
         for export in &self.functions {
-            let symbols = if export.asynchronous {
+            let mut symbols = if export.asynchronous {
                 vec![
                     format!("HewCall_{}", export.symbol),
                     format!("{}_start", export.symbol),
@@ -163,6 +173,9 @@ impl<'a> HostExport<'a> {
             } else {
                 vec![export.symbol.clone()]
             };
+            if opaque(&callable(self.verified.module(), export.callable)?.return_ty) {
+                symbols.extend(export.result_names());
+            }
             for symbol in symbols {
                 if !names.insert(symbol.clone())
                     || self
@@ -206,6 +219,13 @@ impl<'a> HostExport<'a> {
         for export in &self.functions {
             let body =
                 callable(self.verified.module(), export.callable).expect("checked host callable");
+            if opaque(&body.return_ty) {
+                let [result, release] = export.result_names();
+                let owner = self.type_name(&body.return_ty);
+                header.push_str(&format!(
+                    "typedef {owner} {result};\n#define {release} {owner}_release\n"
+                ));
+            }
             let mut params = body
                 .params
                 .iter()

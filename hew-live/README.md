@@ -16,6 +16,12 @@ stay in the selected Cargo target; `make clean` cleans that target after its
 consumers finish. Native preparation is implemented for ELF and Mach-O; the
 end-to-end SDK controls currently run on Linux.
 
+For a checked C export called `create` that returns an opaque owner, the
+generated header defines `hew_result_create` and `hew_release_result_create`.
+The same names work for an asynchronous export. They refer to the actual
+owner and its release function, including when another module defines it.
+The component adapters use these names for guest state and owned results.
+
 The staged reference source is `share/hew/live/router.hew`. For the persistent
 source prompt, run `hew tool live --runtime /path/to/new/hew-live-sdk/lib/hew/libhew.so`
 (use `libhew.dylib` on macOS).

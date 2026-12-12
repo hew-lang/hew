@@ -1,3 +1,7 @@
+// A stop that reaches a wired supervisor while its group restart waits in the
+// prerequisite's `init` is held until the restart settles (spec 5.3): once the
+// gate releases that `init`, the dependent is constructed again, and the stop
+// then takes the rebuilt tree. The crash is recovered, so the run exits 0.
 actor Gate {
     var attempts: i64 = 0;
     var dependents: i64 = 0;
@@ -46,7 +50,7 @@ fn main() {
     gate.release().expect("release cancelled construction");
     stopped(shop);
     assert(gate.attempt_count().expect("attempt count") == 2);
-    assert(gate.dependent_count().expect("dependent did not reconstruct") == 1);
+    assert(gate.dependent_count().expect("dependent reconstructed") == 2);
     stop(gate); stopped(gate);
-    println("cancelled reconstruction");
+    println("reconstructed before the stop");
 }

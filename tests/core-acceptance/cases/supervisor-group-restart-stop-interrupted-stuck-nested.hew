@@ -1,8 +1,9 @@
-// A stop that interrupts a group restart waits for a nested supervisor the
-// restart was still stopping. When a child of that nested supervisor has a
-// stop hook that waits on something that cannot arrive, the stall is
-// reported once, the hook is cut, and the outer supervisor goes on to stop
-// the children the restart had not reached.
+// A stop that meets a group restart waits for it to settle (spec 5.3), and the
+// restart waits for a nested supervisor it is stopping. When a child of that
+// nested supervisor has a stop hook that waits on something that cannot
+// arrive, the restart cannot finish: the stall is reported once, naming the
+// pending restart, the hook is cut, and the outer supervisor stops the
+// children the restart had not reached.
 import std.stream;
 
 actor Hooked {
@@ -53,8 +54,7 @@ fn main() {
     let (started, signal): (stream.Sink<i64>, stream.Stream<i64>) = stream.pipe(1).expect("signal");
     let _ = mailbox(tree.branch.stuck).hold(started, 50ms);
     let _ = signal.recv();
-    let _ = mailbox(tree.trigger).fail();
-    sleep(10ms);
+    let _ = tree.trigger.fail();
     stop(tree);
     stopped(tree);
     println("stopped");

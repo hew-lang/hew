@@ -1,0 +1,13 @@
+[[case]]
+id = "supervisor-stopped-subtree-admits-no-call"
+intent = "Once stopped returns for a nested role that was restarting a child, no incarnation in that subtree admits a call: stopped waits for the supervisor the held stop applied to."
+source = "cases/supervisor-stopped-subtree-admits-no-call.hew"
+suites = ["acceptance", "safety"]
+timeout_seconds = 60
+engines = ["threads", "driver", "vm"]
+workers = [4]
+deterministic = "schedule=fifo"
+
+[case.expected]
+stdout = "after stopped: ok=0 dead=200 other=0\n"
+exit = 0

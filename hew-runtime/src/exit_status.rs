@@ -135,10 +135,21 @@ pub(crate) fn open_supervised_fault() -> FaultRecord {
 /// this one function is what makes "a settled record is never still pending
 /// under a role" structural rather than a rule each of the six settle sites
 /// has to remember.
+///
+/// A crash in a subtree that an ancestor's restart has taken over is that
+/// restart's to rule on (spec 5.3, 5.5): an `Unrecovered` ruling made below,
+/// where the subtree's own supervisor can no longer act, joins the record the
+/// restart answers, and settles with it.
 pub(crate) fn settle_supervised_fault(record: FaultRecord, ruling: FaultRuling) {
+    if ruling == FaultRuling::Unrecovered && join_handed_over(record) {
+        return;
+    }
     let settled = AUTHORITY.settle(record, ruling);
     if settled {
         release_marks(record);
+        for joined in take_joined(record) {
+            settle_supervised_fault(joined, ruling);
+        }
     }
     let mut armed = ARMED_RESTARTS.lock_or_recover();
     armed.retain(|restart| *restart != record);
@@ -195,6 +206,20 @@ static ARMED_RESTARTS: std::sync::Mutex<Vec<FaultRecord>> = std::sync::Mutex::ne
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn has_armed_restarts() -> bool {
     !pending_restarts().is_empty()
+}
+
+/// Whether an armed restart can wake the program by itself. A group restart
+/// waiting for the siblings it stops, or for a replacement's `init`, cannot:
+/// what it waits on is the program's own work, so a stop hook or an `init`
+/// stuck there is a stall the ladder reports (HEW-SPEC-2026 §5.9.5).
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn has_waking_armed_restarts() -> bool {
+    pending_restarts().into_iter().any(|record| {
+        !fault_role(record).is_some_and(|role| {
+            crate::lifetime::local_handles::pin_current_supervisor(role.owner)
+                .is_some_and(|pin| crate::supervisor::group_waits_on_program(pin.supervisor()))
+        })
+    })
 }
 
 /// Whether a restart of a child that is not `#[background]` is armed and has
@@ -263,6 +288,9 @@ pub(crate) struct RoleKey {
 struct FaultMarks {
     record: u64,
     role: RoleKey,
+    /// The supervisor of the crashed role and each one above it, innermost
+    /// first.
+    chain: Vec<crate::lifetime::local_handles::HewLocalPidId>,
     marks: Vec<(
         std::sync::Arc<crate::supervisor::RoleBook>,
         crate::supervisor::Slot,
@@ -277,6 +305,7 @@ static FAULT_MARKS: std::sync::Mutex<Vec<FaultMarks>> = std::sync::Mutex::new(Ve
 pub(crate) fn mark_supervised_fault(
     record: FaultRecord,
     role: RoleKey,
+    chain: Vec<crate::lifetime::local_handles::HewLocalPidId>,
     marks: Vec<(
         std::sync::Arc<crate::supervisor::RoleBook>,
         crate::supervisor::Slot,
@@ -292,6 +321,7 @@ pub(crate) fn mark_supervised_fault(
         open.push(FaultMarks {
             record: record.as_raw(),
             role,
+            chain,
             marks,
         });
         return;
@@ -304,6 +334,88 @@ pub(crate) fn mark_supervised_fault(
                 .end,
         );
     }
+}
+
+/// Subtrees an ancestor's restart has taken over: a supervisor's token and the
+/// open record whose ruling decides it. Bounded by [`state::MAX_OPEN_RECORDS`]
+/// per record; an entry leaves when its record settles.
+static HANDED_OVER: std::sync::Mutex<Vec<(crate::lifetime::local_handles::HewLocalPidId, u64)>> =
+    std::sync::Mutex::new(Vec::new());
+
+/// Records waiting on the record of the restart that took their subtree:
+/// `(joined, into)`. Bounded by [`state::MAX_OPEN_RECORDS`].
+static JOINED: std::sync::Mutex<Vec<(u64, u64)>> = std::sync::Mutex::new(Vec::new());
+
+/// Hand the subtree of the supervisor `token` to the restart that answers
+/// `record`: an escalation it made, or a parent's restart that stops it. The
+/// first hand-over stands until its record settles.
+pub(crate) fn hand_over_subtree(
+    token: crate::lifetime::local_handles::HewLocalPidId,
+    record: FaultRecord,
+) {
+    let mut handed = HANDED_OVER.lock_or_recover();
+    // A settle removes its entries after it closes the record, so one added
+    // while the record is open is removed later.
+    if AUTHORITY.is_open(record) && !handed.iter().any(|&(held, _)| held == token) {
+        handed.push((token, record.as_raw()));
+    }
+}
+
+/// Join `record` to the open record of a restart that took over a subtree its
+/// crash is in. Whether it joined.
+fn join_handed_over(record: FaultRecord) -> bool {
+    if !AUTHORITY.is_open(record) {
+        return false;
+    }
+    let chain = FAULT_MARKS
+        .lock_or_recover()
+        .iter()
+        .find(|marks| marks.record == record.as_raw())
+        .map(|marks| marks.chain.clone())
+        .unwrap_or_default();
+    let into = {
+        let handed = HANDED_OVER.lock_or_recover();
+        chain.iter().find_map(|token| {
+            handed
+                .iter()
+                .find(|&&(held, into)| held == *token && into != record.as_raw())
+                .map(|&(_, into)| into)
+        })
+    };
+    let Some(into) = into else {
+        return false;
+    };
+    let mut joined = JOINED.lock_or_recover();
+    // `into` settles before it takes this lock, so one still open here takes
+    // `record` with it when it does.
+    if !AUTHORITY.is_open(FaultRecord::from_raw(into)) {
+        return false;
+    }
+    for entry in joined.iter_mut() {
+        if entry.1 == record.as_raw() {
+            entry.1 = into;
+        }
+    }
+    joined.push((record.as_raw(), into));
+    true
+}
+
+/// The records joined to `record`, now that it settled, and the end of every
+/// hand-over to it.
+fn take_joined(record: FaultRecord) -> Vec<FaultRecord> {
+    HANDED_OVER
+        .lock_or_recover()
+        .retain(|&(_, into)| into != record.as_raw());
+    let mut joined = JOINED.lock_or_recover();
+    let mut taken = Vec::new();
+    joined.retain(|&(held, into)| {
+        let keep = into != record.as_raw();
+        if !keep {
+            taken.push(FaultRecord::from_raw(held));
+        }
+        keep
+    });
+    taken
 }
 
 /// Clear `record`'s marks: each role it held returns to its own ruling, and
@@ -527,6 +639,8 @@ pub fn reset_process_exit_status() {
     AUTHORITY.reset();
     OUTCOME.reset();
     FAULT_MARKS.lock_or_recover().clear();
+    HANDED_OVER.lock_or_recover().clear();
+    JOINED.lock_or_recover().clear();
     ARMED_RESTARTS.lock_or_recover().clear();
     RESTARTING.lock_or_recover().clear();
 }

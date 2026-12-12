@@ -1,0 +1,48 @@
+// `terminate(root.inner)` while `inner` restarts a crashed child is never held
+// behind that restart (spec 5.3): it ends `inner` at once, the replacement in
+// `init` is cancelled before the gate opens, and the unrecovered crash exits 1.
+actor Gate {
+    var attempts: i64 = 0;
+    var opened: bool = false;
+    receive fn attempt() -> i64 { attempts = attempts + 1; attempts }
+    receive fn count() -> i64 { attempts }
+    receive fn open() { opened = true; }
+    receive fn is_open() -> bool { opened }
+}
+
+actor Worker {
+    init(gate: Gate) {
+        if gate.attempt().expect("attempt") > 1 {
+            while !gate.is_open().expect("gate") { sleep(5ms); }
+            println("replacement constructed");
+        }
+    }
+    receive fn fail() { panic("worker failed"); }
+}
+
+supervisor Inner(gate: Gate) {
+    strategy: one_for_one;
+    intensity: 3 within 60s;
+    child worker: Worker { gate: gate };
+}
+
+supervisor Root(gate: Gate) {
+    strategy: one_for_one;
+    intensity: 3 within 60s;
+    child inner: Inner { gate: gate } restart: temporary;
+}
+
+fn main() {
+    let gate = spawn Gate;
+    let root = spawn Root { gate: gate };
+    let _ = root.inner.worker.fail();
+    while gate.count().expect("count") < 2 { sleep(1ms); }
+    println("terminating inner during restart init");
+    terminate(root.inner);
+    stopped(root.inner);
+    let _ = gate.open();
+    println("inner ended");
+    stop(root);
+    stopped(root);
+    println("done");
+}

@@ -1,0 +1,13 @@
+[[case]]
+id = "supervisor-hook-escalate-once"
+intent = "A crash hook answering Escalate stops its supervisor and escalates once; a second escalating crash under the stopping supervisor joins that escalation, so the restored tree exits 0."
+source = "cases/supervisor-hook-escalate-once.hew"
+suites = ["acceptance", "safety"]
+timeout_seconds = 30
+engines = ["threads", "driver", "vm"]
+workers = [4]
+deterministic = "schedule=fifo"
+
+[case.expected]
+stdout = "a true b true\n"
+exit = 0

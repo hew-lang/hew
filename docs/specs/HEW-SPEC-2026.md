@@ -7167,13 +7167,62 @@ its hook faults, or when a turn queued before the stop faults while it
 drains. Its monitors and links still see the end that happened: `Terminated`
 for a cut and `Crashed(kind)` for a fault (§5.10.3).
 
+The kind decides every restart, a group restart's (§5.3) included. A group
+restart stops a `temporary` sibling with the rest and does not start it
+again, and it does not start again a sibling whose requested stop its kind
+does not bring back, even when that stop is still finishing:
+
+```hew
+actor Worker {
+    var label: string;
+
+    init(name: string) {
+        label = name;
+        println(f"init {name}");
+    }
+
+    receive fn fail() {
+        panic("worker failed");
+    }
+
+    receive fn ping() -> i64 {
+        1
+    }
+}
+
+supervisor Group {
+    strategy: one_for_all;
+    intensity: 10 within 60s;
+    child p: Worker { name: "p" };
+    child t: Worker { name: "t" } restart: temporary;
+}
+
+fn main() {
+    let group = spawn Group;
+    let _ = group.p.fail();
+    restarted(group.p);
+    match group.t.ping() {
+        .Ok(_) => println("t answered"),
+        .Err(ActorError.Dead) => println("t is gone"),
+        .Err(_) => println("t is returning"),
+    }
+    stop(group);
+    stopped(group);
+}
+// Output:
+// init p
+// init t
+// init p
+// t is gone
+```
+
 ### 5.3 Restart Strategies
 
 | Strategy              | Behaviour                                                           |
 | --------------------- | ------------------------------------------------------------------- |
 | `one_for_one`         | Only the crashed child is restarted.                                |
-| `one_for_all`         | All children are stopped and restarted.                             |
-| `rest_for_one`        | The crashed child and all children declared after it are restarted. |
+| `one_for_all`         | All children are stopped; each whose kind restarts is started again (§5.2). |
+| `rest_for_one`        | The crashed child and all children declared after it are stopped; each whose kind restarts is started again. |
 | `simple_one_for_one`  | A pool-oriented strategy; only the specific crashed `pool` child instance is restarted. Required for supervisors that use `pool` declarations. |
 
 A group restart stops the siblings it restarts as a supervisor's own stop
@@ -7182,10 +7231,66 @@ own `stop:` bound, and all of them before any replacement starts. Their
 answers, and the cut of a sibling that would wait on its own stop, are given
 in §5.10. A crash that arrives while a group restart is still stopping its
 siblings joins it: the roles that crash restarts are stopped with the rest,
-and each role restarts once. A stop that reaches the supervisor in the
-meantime, including the program's end, takes over the siblings already
-stopping and lets each finish within its own bound, as it stops any child;
-the restart does not run.
+and each role restarts once. The crash of a sibling the group has already
+taken, such as one whose `#[on(crash)]` hook was still running when the group
+stopped it, is ruled by that hook's answer: after `Restart` the crash joins
+the group, which recovers it when the roles come back; after `GiveUp` the
+role is spent, the group does not start it again and the crash is ruled as
+the program declared; after `Escalate` the supervisor gives the failure up
+once (§5.5).
+
+A stop requested of a supervisor while it restarts children to answer a
+crash, whether `stop(sup)` of a top-level supervisor or `stop(parent.role)`
+of a nested one, is held until that restart settles: the replacements start,
+the crash counts as recovered, and the stop then takes every child within its
+own bound (§5.5). A restart waiting out a backoff delay or an open circuit
+does not hold it. `terminate` is never held: it cuts the restart, the
+replacements that have not started never run, and the crash stays
+unrecovered. A shutdown request or a termination signal (§5.9) does not
+wait either: a held stop applies at once and a replacement still in its
+`init` is cancelled; the siblings already stopping finish within their own
+bounds, the restart does not run, and the crash stays unrecovered. A restart
+that begins after that point runs as usual. `main` returning is not such an
+end: a restart under way then is ordinary work, so it finishes and a stop
+held behind it applies once it settles. A replacement whose `init` never
+finishes keeps the program running until a signal, like any actor that never
+finishes, and one whose `init` waits on work that cannot arrive is a stall
+(§5.9.5).
+
+```hew,no_run
+actor Gate {
+    var attempts: i64 = 0;
+    receive fn attempt() -> i64 {
+        attempts += 1;
+        attempts
+    }
+}
+
+actor Worker {
+    init(gate: Gate) {
+        if gate.attempt().expect("gate") > 1 {
+            loop { sleep(1s); }        // a replacement never finishes `init`
+        }
+    }
+    receive fn fail() { panic("worker failed"); }
+}
+
+supervisor App(gate: Gate) {
+    child worker: Worker { gate: gate };
+}
+
+fn main() {
+    let gate = spawn Gate;
+    let app = spawn App { gate: gate };
+    let _ = app.worker.fail();
+    stop(app);      // meets the restart and is held
+    stopped(app);   // keeps waiting; one termination signal ends the run
+}
+// With `terminate(app)` in place of `stop(app)`, the restart is cut,
+// `stopped(app)` returns and the run exits 1. Without `stopped(app)`, `main`
+// returns and the restart keeps running; one termination signal cuts it,
+// applies the held stop and the run exits 1.
+```
 
 ### 5.4 Restart Budget and Escalation
 
@@ -7268,7 +7373,21 @@ supervisor Root {
 }
 ```
 
-When a child supervisor's restart budget is exhausted, it escalates to its parent. The parent attempts to restart the entire child supervision subtree. If the parent's budget is also exhausted, the escalation propagates further up the tree.
+When a child supervisor's restart budget is exhausted, or a child's
+`#[on(crash)]` hook answers `Escalate`, the child supervisor stops and
+escalates to its parent, once. The parent attempts to restart the entire
+child supervision subtree. If the parent's budget is also exhausted, the
+escalation propagates further up the tree. A crash below a supervisor that
+has escalated, or that a parent's group restart is stopping, is the parent's
+restart to answer: it settles with the failure that restart answers (§5.8).
+
+A stop requested of a child supervisor is not a failure, also when it
+arrives while that supervisor is restarting one of its own children: a
+restart that answers a crash settles first and the crash counts as recovered
+(§5.3); the child supervisor then stops without escalating, and
+the parent neither restarts it nor charges its budget unless its kind brings
+a stopped child back (§5.2). `terminate(parent.role)` is not held: the child
+supervisor ends at once, its restart is cut and the crash stays unrecovered.
 
 ### 5.6 Spawning and Accessing Supervised Children
 
@@ -7556,6 +7675,10 @@ authority left:
 - a supervised crash whose supervisor never rules at all — its supervisor was
   already stopping, its mailbox was closed, or shutdown joined the workers
   before the queued decision ran. An undelivered decision is not a recovery.
+  The exception is a supervisor that stops because it escalated, or because
+  a parent's group restart took it: a crash below it joins the record that
+  escalation or restart answers, and settles with it, so a subtree the parent
+  restores leaves the exit status successful.
 
 **A crash the program's own policy settles is accepted.** A `temporary` child
 is declared never to come back, and an `#[on(crash)]` hook that answers
@@ -7602,7 +7725,8 @@ everything a `#[background]` actor does.
 `main` is work until it returns. The program is **done** when `main` has
 returned and no work remains. While work remains, everything keeps running as
 it did before `main` returned: periodic handlers tick, listeners accept and
-supervisors restart children within their budgets.
+supervisors restart children within their budgets. A restart under way when
+`main` returns finishes, and a stop held behind it then applies (§5.3).
 
 - An actor parked in `accept`, `recv`, `io.read_line` or on
   `os.shutdown_signal()` holds the program open with no limit. That is a
@@ -7693,10 +7817,15 @@ it. No deadline applies otherwise: `main` may still be running, and it can
 observe the failure, for example by `stopped(sup)`, and return. Close ends
 listener admission and wakes shutdown observers, so a server whose tree
 failed stops instead of answering `Dead` to every request. The process exits
-1, since the crash went unrecovered. A tree that its owner already asked to
-stop does not request shutdown when that stop cancels a restart: the crash
-stays unrecovered, but the stop ended the tree, not a failed recovery. To keep
-a part's failure local, give it a parent supervisor that restarts it.
+1, since the crash went unrecovered. A stop the owner asks for while the tree
+restarts children to answer a crash waits for that restart to settle (§5.3),
+so the crash counts as recovered and the program's status follows it. A
+`terminate`, or a stop that a shutdown request or a signal applies before the
+restart settles, cuts the restart, as does a stop that cancels a restart waiting out
+a backoff delay or an open circuit: the crash stays unrecovered, but the tree
+does not request shutdown, since the request ended it, not a failed
+recovery. To keep a part's failure local, give it
+a parent supervisor that restarts it.
 
 ```hew,no_run
 actor Worker {
@@ -7734,7 +7863,9 @@ A request moves the program through three phases.
 2. **Finish.** Accepted turns run to completion, including the calls, sleeps
    and connections they start. Supervisors keep restarting children within
    their budgets, so a call queued behind a crash still reports `Restarting`
-   and can be retried. Nothing bounds this phase unless a `within` was given;
+   and can be retried. A restart whose replacement is still in its `init`
+   when the request arrives is cancelled, and a stop held behind it applies
+   (§5.3). Nothing bounds this phase unless a `within` was given;
    the operator's kill timer and a second signal remain the outer bound.
 3. **Stop.** The sequence in §5.9.4.
 
@@ -7869,7 +8000,10 @@ and in Stop alike. A cancelled turn unwinds as at a suspension and its caller
 is answered `Dead`; the actor is not stopped, serves later messages and stops
 in order with its hooks. A stop hook that waits is cut only when nothing more
 can be cancelled, and an actor whose cleanup still waits after that is left
-behind while the stop order goes on. A program reports one stall.
+behind while the stop order goes on. A restart whose replacement's `init`
+waits on work that cannot arrive is stalled the same way, whether or not
+`main` has returned: the report names its role as `restart pending` and the
+run exits 1. A program reports one stall.
 
 A stall is only visible when no timer of any kind is armed, so a program with a
 live `#[every]` handler, or with work that keeps re-sending to itself, is not
@@ -8373,7 +8507,9 @@ Four rules make every answer independent of scheduling:
    back to `Returning`: a turn queued before a requested stop that faults
    while the actor drains does not turn the stop into a restart, although
    monitors and links see `Crashed(kind)`. A discarded request is answered
-   from the ruling, never from the actor's state.
+   from the ruling, never from the actor's state. A call or submission that
+   an incarnation refused answers `Restarting` once the role holds a newer
+   incarnation, never `Dead`: only a `Gone` role answers `Dead`.
 2. **A stopping tree is closed to the outside.** A supervisor is ending when
    it, or any supervisor above it, has begun to stop. From that moment, before
    its own fault settles and before any waiter wakes, every role under it is
@@ -8394,7 +8530,9 @@ Four rules make every answer independent of scheduling:
    whichever incarnation the caller last saw. By the role's ruling when the
    request arrives:
    - `Live`: the running incarnation ends by the request, and the ruling
-     follows the request.
+     follows the request. A nested supervisor that restarts children below
+     it holds a stop until that restart settles (§5.3); a `terminate` ends it
+     at once.
    - `Returning` with no delay to wait out (a crash not yet ruled on, a crash
      hook yet to answer, a group restart): the request is held and applied to
      the incarnation the return installs, which runs its `#[on(start)]` and
@@ -9682,10 +9820,12 @@ The crash hook returns a `CrashAction`. `Restart` requests the supervisor's
 ordinary restart handling, including the child's restart policy, restart
 budget and circuit breaker; it does not restart a `temporary` child. `GiveUp`
 permanently spends the child's role: the child stays down as the hook chose,
-and the crash does not fail the run (§5.8). `Escalate` transfers the failure
-to the parent supervisor instead of restarting locally; at a top-level
-supervisor, where no parent can recover it, the child's role is spent, the
-tree fails and stops, and the program is asked to shut down (§5.9.2).
+also when a group restart took its slot while the hook ran (§5.3), and the
+crash does not fail the run (§5.8). `Escalate` gives the failure up as
+an exhausted budget does: the supervisor stops and transfers the failure to its
+parent once, instead of restarting locally (§5.5); at a top-level supervisor,
+where no parent can recover it, the child's role is spent, the tree fails and
+stops, and the program is asked to shut down (§5.9.2).
 
 **Signature rules (normative):**
 

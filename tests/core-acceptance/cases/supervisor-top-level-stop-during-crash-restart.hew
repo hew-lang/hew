@@ -1,0 +1,46 @@
+// A top-level rest_for_one supervisor restarts `p` and the transient `q`
+// after `p` crashes, stopping the temporary `t` for good, when its owner asks
+// it to stop. The crash marks the roles before `fail` answers, so the stop
+// always meets the restart and is held until it settles: the crash counts as
+// recovered, the restarted children then stop in reverse start order, and the
+// run exits 0 (spec 5.3).
+actor Worker {
+    var label: string;
+
+    init(name: string) {
+        label = name;
+    }
+
+    receive fn fail() {
+        panic("worker failed");
+    }
+
+    receive fn ping() -> i64 {
+        1
+    }
+
+    #[on(stop)]
+    fn bye() {
+        sleep(100ms);
+        println(f"stop {label}");
+    }
+}
+
+supervisor Group {
+    strategy: rest_for_one;
+    intensity: 10 within 60s;
+    child p: Worker { name: "p" };
+    child t: Worker { name: "t" } restart: temporary;
+    child q: Worker { name: "q" } restart: transient;
+}
+
+fn main() {
+    let g = spawn Group;
+    let _ = g.p.ping();
+    let _ = g.t.ping();
+    let _ = g.q.ping();
+    let _ = g.p.fail();
+    stop(g);
+    stopped(g);
+    println("done");
+}

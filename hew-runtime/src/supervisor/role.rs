@@ -253,7 +253,7 @@ pub(super) unsafe fn actor_slot_lookup(
 }
 
 /// The ruling of the role `owner` and `slot` name.
-#[cfg(not(target_arch = "wasm32"))]
+#[cfg(all(test, not(target_arch = "wasm32")))]
 pub(crate) fn role_ruling(
     owner: crate::lifetime::local_handles::HewLocalPidId,
     slot: u32,
@@ -276,6 +276,30 @@ pub(crate) fn actor_role_ruling(
             Err(ruling) => (ruling, None),
         },
         _ => (Ruling::Gone(ChildSlotReason::SupervisorShutdown), None),
+    }
+}
+
+/// Whether a request that `refused` turned away (`None` when the role's slot
+/// held no incarnation) meets its role restarting (spec 5.10.3): the role
+/// returns, or another incarnation than the one that refused already holds
+/// it. The refusal is classified by the incarnation, not by the ruling alone,
+/// since a replacement published after the refusal reads `Live`. A refusal by
+/// the live occupant itself, a gone role, or an actor's own handle is `Dead`.
+pub(crate) fn actor_role_refusal_restarts(
+    token: crate::lifetime::local_handles::HewLocalPidId,
+    refused: Option<ActorIncarnation>,
+) -> bool {
+    refusal_restarts(actor_role_ruling(token), refused)
+}
+
+fn refusal_restarts(
+    (ruling, current): (Ruling, Option<ActorIncarnation>),
+    refused: Option<ActorIncarnation>,
+) -> bool {
+    match ruling {
+        Ruling::Returning(_) => true,
+        Ruling::Live => current.is_none() || current != refused,
+        Ruling::Gone(_) => false,
     }
 }
 
@@ -431,6 +455,29 @@ pub(crate) fn apply_effects(sup: *mut HewSupervisor, slot: Slot, effects: role_b
     }
 }
 
+/// The slot of a role a group restart takes and brings back: a temporary
+/// role stops with the group and does not return (spec 5.2).
+fn returning_slot(
+    roster: &super::SupervisorRoster,
+    role: super::restart_policy::RestartChildRole,
+) -> Option<Slot> {
+    match role {
+        super::restart_policy::RestartChildRole::Actor(identity) => roster
+            .child_specs
+            .iter()
+            .position(|spec| {
+                spec.identity == identity && spec.restart_policy != super::RESTART_TEMPORARY
+            })
+            .map(|position| Slot::actor(u32::try_from(position).unwrap_or(u32::MAX))),
+        super::restart_policy::RestartChildRole::Supervisor { index, .. } => roster
+            .child_supervisor_specs
+            .get(index)
+            .and_then(Option::as_ref)
+            .filter(|spec| spec.restart_policy != super::RESTART_TEMPORARY)
+            .map(|_| Slot::nested(u32::try_from(index).unwrap_or(u32::MAX))),
+    }
+}
+
 /// Request the end of role `slot` under `owner` (spec 5.10.3, rule 5): the
 /// request is addressed to the role, not to whichever incarnation holds it
 /// now. A running role ends now; a role on its way back holds the request for
@@ -464,6 +511,16 @@ pub(crate) fn role_request(
     let effects = view
         .book
         .write(slot, role_book::Event::Requested { cause, budget });
+    end_requested(&pin, slot, effects);
+}
+
+/// Run what a role request's write left to run, on the role of the
+/// supervisor `pin` holds.
+pub(crate) fn end_requested(
+    pin: &crate::lifetime::local_handles::SupervisorPin,
+    slot: Slot,
+    effects: role_book::Effects,
+) {
     if slot.nested {
         if let Some((Occupant::Nested { token, .. }, _)) = &effects.end {
             if let Some(child) = crate::lifetime::local_handles::pin_current_supervisor(*token) {
@@ -474,7 +531,7 @@ pub(crate) fn role_request(
             }
         }
     }
-    apply_effects(sup, slot, effects);
+    apply_effects(pin.supervisor(), slot, effects);
 }
 
 /// Request the end of `actor` for `cause` (spec 5.10.2): the funnel every
@@ -682,9 +739,12 @@ pub(crate) unsafe fn publish_crash_ruling(
     let slot = Slot::actor(index);
     // SAFETY: forwarded from this function's contract.
     let book = unsafe { &(*sup).book };
+    // A group restart or teardown may have taken the slot since the crash
+    // frame opened the record; the slot keeps the incarnation that left it
+    // until a replacement is installed, which waits for this end.
     let opened = book.read(|roles| {
         let state = roles.get(slot)?;
-        (state.occupant()?.actor()? == actor)
+        (state.occupant_or_last()?.actor()? == actor)
             .then(|| state.fault())
             .flatten()
     });
@@ -723,19 +783,9 @@ pub(crate) unsafe fn publish_crash_ruling(
                 for taken in
                     super::restart_policy::choose_roles(roles.iter().copied(), strategy, failed)
                 {
-                    let taken = match taken {
-                        super::restart_policy::RestartChildRole::Actor(identity) => roster
-                            .child_specs
-                            .iter()
-                            .position(|spec| spec.identity == identity)
-                            .map(|position| {
-                                Slot::actor(u32::try_from(position).unwrap_or(u32::MAX))
-                            }),
-                        super::restart_policy::RestartChildRole::Supervisor { index, .. } => {
-                            Some(Slot::nested(u32::try_from(index).unwrap_or(u32::MAX)))
-                        }
-                    };
-                    if let Some(taken) = taken.filter(|taken| *taken != slot) {
+                    if let Some(taken) =
+                        returning_slot(&roster, taken).filter(|taken| *taken != slot)
+                    {
                         book.write(
                             taken,
                             role_book::Event::Marked {
@@ -750,6 +800,8 @@ pub(crate) unsafe fn publish_crash_ruling(
         }
     }
     // Each nested role on the chain above, one book at a time.
+    // SAFETY: forwarded from this function's contract.
+    let mut chain = vec![unsafe { (*sup).local_pid_id }];
     let mut current = sup;
     loop {
         // SAFETY: each parent outlives its children; the links are immutable.
@@ -768,6 +820,8 @@ pub(crate) unsafe fn publish_crash_ruling(
             },
         );
         marks.push((Arc::clone(parent_book), Slot::nested(hop)));
+        // SAFETY: as above.
+        chain.push(unsafe { (*parent).local_pid_id });
         current = parent;
     }
     // SAFETY: forwarded from this function's contract.
@@ -779,6 +833,7 @@ pub(crate) unsafe fn publish_crash_ruling(
             slot: index,
             nested: false,
         },
+        chain,
         marks,
     );
     record
@@ -827,13 +882,21 @@ pub(crate) fn actor_role_export_metadata(
 /// incarnation was retired before the pinned submission could begin. Fail-closed
 /// and named: the ask enqueued nothing.
 #[cfg(not(target_arch = "wasm32"))]
-fn role_ask_refuse_retired(token: crate::lifetime::local_handles::HewLocalPidId, key: u32) -> i32 {
+fn role_ask_refuse_retired(
+    token: crate::lifetime::local_handles::HewLocalPidId,
+    key: u32,
+    retired: ActorIncarnation,
+) -> i32 {
     set_last_error(format!(
         "stable-role ask refused: child slot {key} incarnation retired during submission"
     ));
     // Nothing was admitted because the pin refused before enqueueing, so the
-    // role's ruling classifies the refusal.
-    let error = if matches!(role_ruling(token, key, false), Ruling::Returning(_)) {
+    // role's ruling and the incarnation that retired classify the refusal.
+    let view = read_role(token, key, false, None).map_or_else(
+        |ruling| (ruling, None),
+        |view| (view.ruling, live_occupant(&view)),
+    );
+    let error = if refusal_restarts(view, Some(retired)) {
         crate::internal::types::AskError::ActorRestarting
     } else {
         crate::internal::types::AskError::ActorStopped
@@ -929,7 +992,7 @@ pub unsafe extern "C" fn hew_supervisor_role_ask_with_channel(
         // wrong-actor enqueue can occur here.
         unsafe { crate::actor::ask_with_channel_pinned(pin.as_ptr(), msg_type, data, size, ch) }
     })
-    .unwrap_or_else(|| role_ask_refuse_retired(token, key))
+    .unwrap_or_else(|| role_ask_refuse_retired(token, key, child))
 }
 
 /// Blocking twin of [`hew_supervisor_role_ask_with_channel`] for callers with
@@ -1348,6 +1411,23 @@ pub unsafe fn test_wait_for_restart(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A refusal is classified by the incarnation that refused it: a role
+    /// already holding another incarnation answers restarting, even though
+    /// its ruling reads `Live` (spec 5.10.3).
+    #[test]
+    fn a_refusal_by_a_replaced_incarnation_reads_restarting() {
+        let token = crate::lifetime::local_handles::HewLocalPidId::INVALID;
+        let old = ActorIncarnation::from_parts(1, token);
+        let new = ActorIncarnation::from_parts(2, token);
+        let returning = Ruling::Returning(ChildSlotReason::Restarting);
+        let gone = Ruling::Gone(ChildSlotReason::BudgetExhausted);
+        assert!(refusal_restarts((returning, None), Some(old)));
+        assert!(refusal_restarts((Ruling::Live, Some(new)), Some(old)));
+        assert!(refusal_restarts((Ruling::Live, None), Some(old)));
+        assert!(!refusal_restarts((Ruling::Live, Some(old)), Some(old)));
+        assert!(!refusal_restarts((gone, Some(new)), Some(old)));
+    }
 
     #[test]
     fn native_restart_wait_entry_points_fail_closed_on_null() {

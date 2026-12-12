@@ -1,0 +1,12 @@
+[[case]]
+id = "supervisor-group-joins-detached-crash"
+intent = "A crash whose slot a sibling's one_for_all restart took while its crash hook ran joins that restart: both roles return and the program exits 0."
+source = "cases/supervisor-group-joins-detached-crash.hew"
+suites = ["acceptance", "safety"]
+timeout_seconds = 30
+engines = ["driver", "vm"]
+deterministic = "schedule=fifo"
+
+[case.expected]
+stdout = "a true b true\n"
+exit = 0

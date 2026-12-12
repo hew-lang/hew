@@ -1,0 +1,13 @@
+[[case]]
+id = "supervisor-call-during-restart-never-dead"
+intent = "A call that races a permanent role's restart hears Restarting, not Dead: a refusal by an incarnation the role has already replaced is classified by incarnation, not by the ruling read afterwards."
+source = "cases/supervisor-call-during-restart-never-dead.hew"
+suites = ["acceptance", "safety"]
+timeout_seconds = 60
+engines = ["threads", "driver", "vm"]
+workers = [4]
+deterministic = "schedule=fifo"
+
+[case.expected]
+stdout = "dead answers from a permanent role: 0\n"
+exit = 0

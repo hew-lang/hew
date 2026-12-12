@@ -1,0 +1,38 @@
+// A one_for_all restart stops the temporary sibling with the group and does
+// not start it again (spec 5.2, 5.3).
+actor Worker {
+    var label: string;
+
+    init(name: string) {
+        label = name;
+        println(f"init {name}");
+    }
+
+    receive fn fail() {
+        panic("worker failed");
+    }
+
+    receive fn ping() -> i64 {
+        1
+    }
+}
+
+supervisor Group {
+    strategy: one_for_all;
+    intensity: 10 within 60s;
+    child p: Worker { name: "p" };
+    child t: Worker { name: "t" } restart: temporary;
+}
+
+fn main() {
+    let group = spawn Group;
+    let _ = group.p.fail();
+    restarted(group.p);
+    match group.t.ping() {
+        .Ok(_) => println("temporary answered"),
+        .Err(ActorError.Dead) => println("temporary is gone"),
+        .Err(_) => println("temporary is returning"),
+    }
+    stop(group);
+    stopped(group);
+}

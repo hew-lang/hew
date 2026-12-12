@@ -98,6 +98,24 @@
   used to do nothing. The remote actor keeps running.
 - `peer.export` refuses an imported actor with `ActorError.RoutingFailed`
   instead of `ActorError.Dead`.
+- A `one_for_all` or `rest_for_one` restart stops a `temporary` sibling and
+  does not start it again, and leaves down a sibling whose requested stop its
+  kind does not bring back. Before, the group ran the sibling's `init` again.
+- An `#[on(crash)]` hook that answers `Escalate` stops its supervisor, which
+  escalates once, as when its restart budget runs out. Before, the supervisor
+  kept running and escalated again on its next escalating crash.
+- `stop` of a top-level supervisor while it restarts children after a crash
+  waits for that restart to settle, so the crash counts as recovered and the
+  program exits 0. Before, the stop cut the restart and the run exited 1.
+- `terminate` of a supervisor, top-level or nested, while it restarts
+  children after a crash is never held: it cuts the restart and the crash
+  stays unrecovered.
+- When a shutdown is requested or a termination signal arrives while a crash
+  restart's replacement is still in its `init`, the replacement is cancelled
+  and a stop held behind it applies. Before, a replacement whose `init` never
+  finished kept the program running, and a termination signal did not end
+  it. A restart under way when `main` returns still finishes as ordinary
+  work.
 
 ### Security
 
@@ -215,6 +233,35 @@
 - `for item in v.into_iter()` over a `Vec` of linear elements compiles when
   the loop reads every element; it was refused with `E_MUST_CONSUME` on the
   loop's hidden cursor.
+- A call that races a permanent or transient role's restart answers
+  `Restarting`, not `Dead`, when the incarnation that refused it was already
+  replaced, also when the role sits below a nested supervisor its parent
+  restarts.
+- A crash whose role a sibling's group restart took while its
+  `#[on(crash)]` hook ran is ruled by the hook's answer: `Restart` joins that
+  restart, `GiveUp` leaves the role down instead of the group starting it
+  again, and `Escalate` escalates once. A crash below a supervisor that
+  escalated joins the escalation. These left the program exiting 1 after
+  every role had returned.
+- A stop requested of a nested supervisor while it restarted a crashed child
+  waits for that restart to settle, so the crash counts as recovered, and no
+  longer escalates to the parent, which restarted the stopped subtree and
+  charged its own budget.
+- A restart whose replacement's `init` waits on work that cannot arrive is
+  reported as a stall and the run exits 1 on every engine. Before, native
+  runs counted the restart as a source of progress and hung.
+- A group restart whose sibling's stop hook or resource close waits on work
+  that cannot arrive is reported as a stall, and the ladder cuts the hook.
+  Before, the restart counted as a source of progress and the program hung.
+- A crash of a child that a sibling's group restart had already taken counts
+  as recovered when the group starts the role again before the crash reaches
+  the supervisor. Such a run sometimes exited 1 with every role running.
+- `stopped` on a nested role whose stop waited for a restart returns only
+  once that subtree has ended. It could return while the restarted child
+  still answered calls.
+- An `Escalate` answer under a top-level supervisor rules the tree ending
+  before `restarted` returns, so a sibling called next is `Dead` instead of
+  sometimes still answering.
 - An actor wait cycle that crosses nodes now crashes the turn that closes it
   with `CrashKind.WaitCycle`, as a local cycle does. Before, such calls waited
   until a deadline, or forever without one. Both nodes need this release; the

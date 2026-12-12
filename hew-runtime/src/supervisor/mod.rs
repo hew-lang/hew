@@ -679,6 +679,13 @@ impl PendingGroupRestart {
     /// bound has passed, and free each stopped actor that has finished.
     /// Whether none is still stopping. A stop no completion reports looks
     /// again at the program's next idle edge.
+    /// Whether it waits only on the program's own work: the siblings it
+    /// stops, or a replacement's `init` under way, which wakes it when the
+    /// work it waits on moves.
+    fn waits_on_program(&self) -> bool {
+        self.construction.is_some() || !self.stopping.is_empty()
+    }
+
     fn advance_stops(&mut self) -> bool {
         // Sampled before the look, so an end that lands while it looks wakes
         // the group again.
@@ -904,6 +911,33 @@ impl crate::program_end::EdgeWaiter for GroupEdge {
     fn wake(self: Arc<Self>) {
         self.parked.store(false, Ordering::Release);
         self.waker.wake();
+    }
+}
+
+/// A shutdown request or a signal arrived (spec 5.3, 5.9): a restart whose
+/// replacement is still in its `init` is cancelled, a stop held behind a
+/// restart below a nested role applies now, and each supervisor takes a
+/// turn, which applies a top-level stop held behind a restart and finds the
+/// cancelled restart. A dispatch may hold its restart out of the roster as
+/// the end arrives; its next look at the end epoch cuts it, so every
+/// supervisor is signalled, not only those found restarting.
+pub(crate) fn cut_for_program_end() {
+    for token in crate::lifetime::local_handles::current_supervisor_tokens() {
+        if let Some(pin) = crate::lifetime::local_handles::pin_current_supervisor(token) {
+            let sup = pin.supervisor();
+            // The replacement's `init` may hold the supervisor's turn or wait
+            // with the restart back in the roster; either way its invocation
+            // is registered with the control.
+            pin.control().cancel_reconstruction();
+            // SAFETY: the pin keeps the supervisor and its book live.
+            let book = unsafe { &(*sup).book };
+            for index in 0..book.nested_roles() {
+                let slot = role_book::Slot::nested(index);
+                let effects = book.write(slot, role_book::Event::EndArrived);
+                role::end_requested(&pin, slot, effects);
+            }
+        }
+        signal_group_restart(token);
     }
 }
 
@@ -1292,6 +1326,14 @@ pub(crate) struct SupervisorRoster {
     child_supervisor_specs: Vec<Option<SupervisorChildSpec>>,
     retiring_children: Vec<Arc<crate::actor_native::NativeActorCompletion>>,
     pending_group_restart: Option<PendingGroupRestart>,
+    /// Crash-hook answers of incarnations a group restart took while their
+    /// hook ran, by actor id: the event that reports the crash, which finds
+    /// no slot, rules by them (spec 5.3).
+    taken_answers: Vec<(u64, c_int)>,
+    /// A stop of this top-level supervisor that waits for the restart it
+    /// met to settle (spec 5.3), with the program end it was held after: a
+    /// later end applies it at once.
+    stop_held: Option<u64>,
     restart_times: restart_history::RestartHistory,
     pool_slots: Vec<*mut HewActorPool>,
     pool_specs: Vec<InternalPoolSpec>,
@@ -1359,7 +1401,14 @@ impl SupervisorRoster {
             token,
             // SAFETY: forwarded from this function's contract.
             book: Arc::clone(unsafe { &(*child).book }),
-            target: None,
+            // The completion `stopped` waits for, so a held request that
+            // applies here names the end it waits on.
+            target: crate::lifetime::local_handles::current_supervisor_completion(token).map(
+                |completion| crate::actor_native::NativeWaitTarget {
+                    completion,
+                    actor: crate::lifetime::live_actors::ActorIncarnation::NONE,
+                },
+            ),
         };
         let slot = role_book::Slot::nested(u32::try_from(index).unwrap_or(u32::MAX));
         // A held role request applies to the incarnation installed here; the
@@ -2602,11 +2651,28 @@ fn take_child_slot_by_identity(
     let mut taken = None;
     if !child.is_null() {
         // The group restarts this role: it returns until its replacement is
-        // installed, and `stopped` follows the child it stops.
+        // installed, and `stopped` follows the child it stops. A temporary
+        // role, one whose requested stop its restart kind does not bring
+        // back, or one whose crash hook answered GiveUp, is stopped with the
+        // group and not started again (spec 5.2, 5.3).
         let slot = role_book::Slot::actor(u32::try_from(index).unwrap_or(u32::MAX));
         // SAFETY: callers keep `sup` live; the roster keeps `child` live.
         let book = unsafe { &(*sup).book };
-        book.write(slot, role_book::Event::Ruled(role_book::Outcome::Restart));
+        // SAFETY: as above.
+        let child_id = unsafe { (*child).id };
+        let gave_up = roster
+            .taken_answers
+            .iter()
+            .any(|&(id, action)| id == child_id && action == CRASH_ACTION_GIVE_UP);
+        let stays_down = roster.child_specs[index].restart_policy == RESTART_TEMPORARY
+            || gave_up
+            || book.read(|roles| roles.get(slot).is_some_and(role_book::RoleState::declined));
+        if stays_down {
+            roster.child_specs[index].spent = true;
+            book.write(slot, role_book::Event::Ruled(role_book::Outcome::Declined));
+        } else {
+            book.write(slot, role_book::Event::Ruled(role_book::Outcome::Restart));
+        }
         taken = book.write(slot, role_book::Event::StopTaken).stop;
         // SAFETY: as above.
         book.write(
@@ -2768,6 +2834,14 @@ fn take_child_slot_for_event(
 /// reached no new authority and is `Unrecovered`. A non-null parent POINTER is
 /// not a recovery; a delivered escalation is a transfer.
 fn stop_and_maybe_escalate(sup: *mut HewSupervisor, record: FaultRecord) -> FaultRuling {
+    // The subtree is the parent's to rule on from here: a crash below that
+    // this stopping supervisor can no longer rule on, a pending restart's
+    // among them, joins the escalation.
+    // SAFETY: callers keep the allocation live for these scalar reads.
+    if unsafe { !(*sup).parent.is_null() } {
+        // SAFETY: as above.
+        crate::exit_status::hand_over_subtree(unsafe { (*sup).local_pid_id }, record);
+    }
     // A tree whose owner already asked it to stop failed its recovery because
     // of that stop, as when `stop(sup)` cancels a restart's construction. The
     // fault stays unrecovered, but the tree did not fail the program.

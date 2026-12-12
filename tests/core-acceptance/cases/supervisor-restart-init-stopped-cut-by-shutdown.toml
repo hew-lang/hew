@@ -1,0 +1,12 @@
+[[case]]
+id = "supervisor-restart-init-stopped-cut-by-shutdown"
+intent = "A shutdown request cancels a restart's replacement suspended in init on stopped of an idle actor, and the unrecovered crash exits 1."
+source = "cases/supervisor-restart-init-stopped-cut-by-shutdown.hew"
+suites = ["acceptance", "safety"]
+timeout_seconds = 30
+engines = ["threads", "driver", "vm"]
+workers = [4]
+
+[case.expected]
+stdout = "shutdown during restart init\nmain returns\n"
+exit = 1

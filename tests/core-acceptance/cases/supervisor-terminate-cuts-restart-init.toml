@@ -1,0 +1,12 @@
+[[case]]
+id = "supervisor-terminate-cuts-restart-init"
+intent = "A terminate of a top-level supervisor is never held behind a crash restart: it cuts the restart whose replacement never leaves init, the crash stays unrecovered and the run exits 1."
+source = "cases/supervisor-terminate-cuts-restart-init.hew"
+suites = ["acceptance", "safety"]
+timeout_seconds = 30
+engines = ["threads", "driver", "vm"]
+workers = [4]
+
+[case.expected]
+stdout = "terminating during restart init\nstopped\n"
+exit = 1

@@ -623,6 +623,19 @@ impl NativePublication {
         }
     }
 
+    /// Whether `role` is an actor role whose spec is spent.
+    unsafe fn spent_actor(sup: *mut HewSupervisor, role: RestartChildRole) -> bool {
+        let RestartChildRole::Actor(identity) = role else {
+            return false;
+        };
+        // SAFETY: the caller retains the supervisor.
+        let roster = unsafe { &(*sup).roster }.lock_or_recover();
+        roster
+            .child_specs
+            .iter()
+            .any(|spec| spec.identity == identity && spec.spent)
+    }
+
     /// Read the callback and exact-generation publication facts together.
     unsafe fn snapshot(
         sup: *mut HewSupervisor,
@@ -768,9 +781,27 @@ pub(super) struct NativeReconstruction {
     next: usize,
     invocation: Option<(NativePublication, Box<NativeInvocation>)>,
     _code: Option<crate::code_owner::CodeRoot>,
+    /// Marked rebuilding while this construction lives.
+    control: Arc<local_handles::SupervisorControl>,
+    /// The program's end epoch when this construction began, read after the
+    /// control was marked: an end that the cut finds unmarked arrived first.
+    began: u64,
+}
+
+impl Drop for NativeReconstruction {
+    fn drop(&mut self) {
+        self.control.set_rebuilding(false);
+    }
 }
 
 impl NativeReconstruction {
+    /// Whether a shutdown request or a signal arrived after this construction
+    /// began: it cancels a replacement still in its `init`, and the restart
+    /// then does not complete (spec 5.3).
+    pub(super) fn overtaken_by_program_end(&self) -> bool {
+        crate::program_end::end_epoch() != self.began
+    }
+
     pub(super) unsafe fn new(sup: *mut HewSupervisor, roles: &[RestartChildRole]) -> Self {
         // SAFETY: The caller retains the supervisor/config; this owner creates its independent state and stable output storage.
         unsafe {
@@ -786,11 +817,17 @@ impl NativeReconstruction {
             // Keep lifecycle policy serialized throughout suspended construction,
             // as it was during a synchronous supervisor turn.
             (*sup).constructing.store(true, Ordering::Release);
+            let control =
+                local_handles::current_supervisor_control_for_raw((*sup).local_pid_id, sup)
+                    .expect("a live supervisor has its control");
+            control.set_rebuilding(true);
             Self {
                 _code: roster.native_code.clone(),
                 roles,
                 next: 0,
                 invocation: None,
+                control,
+                began: crate::program_end::end_epoch(),
             }
         }
     }
@@ -811,8 +848,17 @@ impl NativeReconstruction {
                 }
                 if (*sup).cancelled.load(Ordering::Acquire)
                     || !crate::program_end::permits_restart()
+                    || self.overtaken_by_program_end()
                 {
                     return self.drain_cancelled(sup).then_some(false);
+                }
+                if self.invocation.is_none()
+                    && NativePublication::spent_actor(sup, self.roles[self.next])
+                {
+                    // A crash hook that answered GiveUp after the group took
+                    // its role spent it: the group does not start it again.
+                    self.next += 1;
+                    continue;
                 }
                 if self.invocation.is_none() {
                     let Some((publication, callback, config)) =
@@ -824,10 +870,18 @@ impl NativeReconstruction {
                         publication,
                         NativeInvocation::new(sup, callback, config, waker, ptr::null_mut()),
                     ));
+                    // An end whose cut found no invocation registered arrived
+                    // before this registration, so this look sees it.
+                    if self.overtaken_by_program_end() {
+                        continue;
+                    }
                 }
                 let (publication, invocation) =
                     self.invocation.as_mut().expect("active restart child");
+                // While the replacement's `init` is suspended, the program's
+                // end cancels its registration (spec 5.3).
                 let outcome = invocation.poll(None)?;
+                let overtaken = crate::program_end::end_epoch() != self.began;
                 let complete = match outcome {
                     Ok(token) => {
                         if publication.publish(sup, token) {
@@ -846,7 +900,10 @@ impl NativeReconstruction {
                         // The pending group owns the original failure record. A
                         // constructor refusal cannot replace or clear its ruling.
                         crate::fault::hew_fault_drop(fault);
-                        publication.failed(sup);
+                        // One the program's end cancelled did not fail.
+                        if !overtaken {
+                            publication.failed(sup);
+                        }
                         false
                     }
                 };

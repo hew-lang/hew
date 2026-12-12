@@ -356,6 +356,9 @@ pub(crate) struct SupervisorControl {
     /// Cancellation of the declared-child invocation the supervisor is
     /// running, which teardown requests without touching the suspended frame.
     construction: Mutex<Option<crate::coro_state::RetainedCancellation>>,
+    /// A crash restart's construction is under way: a shutdown request or a
+    /// signal cancels its invocation (spec 5.3).
+    rebuilding: AtomicBool,
     parent_stop_notification: Mutex<Option<(HewLocalPidId, u32)>>,
     drain_mutex: Mutex<()>,
     drained: Condvar,
@@ -388,6 +391,7 @@ impl SupervisorControl {
             group_stop: std::sync::OnceLock::new(),
             completion: Arc::default(),
             construction: Mutex::new(None),
+            rebuilding: AtomicBool::new(false),
             parent_stop_notification: Mutex::new(None),
             drain_mutex: Mutex::new(()),
             drained: Condvar::new(),
@@ -479,6 +483,19 @@ impl SupervisorControl {
         &self,
     ) -> std::sync::MutexGuard<'_, Option<crate::coro_state::RetainedCancellation>> {
         self.construction.lock_or_recover()
+    }
+
+    /// Mark a crash restart's construction as under way, or as over.
+    pub(crate) fn set_rebuilding(&self, rebuilding: bool) {
+        self.rebuilding.store(rebuilding, Ordering::SeqCst);
+    }
+
+    /// Cancel the invocation of a crash restart's construction, if one is
+    /// under way: a shutdown request or a signal arrived (spec 5.3).
+    pub(crate) fn cancel_reconstruction(&self) {
+        if self.rebuilding.load(Ordering::SeqCst) {
+            self.cancel_construction(crate::fault::HEW_FAULT_CANCELLED);
+        }
     }
 
     pub(crate) fn cancel_construction(&self, reason: i32) {
@@ -1325,6 +1342,21 @@ pub(crate) fn install_current_supervisor_teardown_drain_hook_for_test(
     current_handles()
         .expect("runtime authority for supervisor teardown drain hook")
         .install_supervisor_teardown_drain_hook(entered, release);
+}
+
+/// Every supervisor incarnation whose route is still open on the current
+/// runtime.
+pub(crate) fn current_supervisor_tokens() -> Vec<HewLocalPidId> {
+    current_handles().map_or_else(Vec::new, |handles| {
+        handles.state.access(|state| {
+            state
+                .supervisors
+                .iter()
+                .filter(|(_, identity)| !identity.retired)
+                .map(|(token, _)| *token)
+                .collect()
+        })
+    })
 }
 
 pub(crate) fn pin_current_supervisor(token: HewLocalPidId) -> Option<SupervisorPin> {

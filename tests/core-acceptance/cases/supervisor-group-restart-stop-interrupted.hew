@@ -1,10 +1,14 @@
 // A stop that reaches a supervisor while its group restart is still stopping
-// a sibling finishes that sibling's stop as it would stop any child: the
-// sibling's running turn completes within its `stop:` bound, and one that
-// outlasts the bound is terminated when it passes. That sibling finishes,
-// stop hook included, before the supervisor stops the children the restart
-// had not reached yet. The program's end stops the supervisor the same way.
-// The restart never runs, so each crash stays unrecovered.
+// a sibling waits for that restart to settle (spec 5.3). The restart stops the
+// sibling as it would stop any child: the sibling's running turn completes
+// within its `stop:` bound, and one that outlasts the bound is terminated when
+// it passes. Its stop hook runs before the restart stops the children it had
+// not reached, the restart starts them all again, and the held stop then
+// stops the new children in reverse start order. When `main` returns while
+// such a restart is still stopping a sibling, nothing cuts it: `main`
+// returning is not an end that cuts a restart, so the restart finishes
+// before the program stops. Each crash is recovered, so
+// the run exits 0.
 import std.stream;
 
 actor Worker {
@@ -110,8 +114,7 @@ fn stop_order() {
     let (started, signal): (stream.Sink<i64>, stream.Stream<i64>) = stream.pipe(1).expect("signal");
     let _ = mailbox(ordered.slow).hold(started, 100ms);
     let _ = signal.recv();
-    let _ = mailbox(ordered.trigger).fail();
-    sleep(10ms);
+    let _ = ordered.trigger.fail();
     stop(ordered);
     stopped(ordered);
     println("stopped in order");

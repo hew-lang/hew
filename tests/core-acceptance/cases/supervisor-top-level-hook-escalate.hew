@@ -1,0 +1,41 @@
+// A top-level supervisor's child answers its crash with Escalate. With no
+// parent to restart it, the tree fails: it is ruled ending before the spent
+// role wakes `restarted`, so the sibling is already Dead. The failed tree
+// requests shutdown without a deadline, so `main` still runs to its end, and
+// the run exits 1 (spec 5.5, 5.8, 5.9.2).
+import std.failure;
+
+actor Leaf {
+    receive fn fail() {
+        panic("leaf failed");
+    }
+
+    receive fn ping() -> i64 {
+        1
+    }
+
+    #[on(crash)]
+    fn crashed(info: failure.CrashInfo) -> failure.CrashAction {
+        failure.CrashAction.Escalate
+    }
+}
+
+supervisor Top {
+    intensity: 10 within 60s;
+    child a: Leaf;
+    child b: Leaf;
+}
+
+fn main() {
+    let top = spawn Top;
+    let _ = top.a.fail();
+    restarted(top.a);
+    let b = match top.b.ping() {
+        .Ok(_) => "ok",
+        .Err(ActorError.Dead) => "dead",
+        .Err(_) => "returning",
+    };
+    println(f"b={b}");
+    stopped(top);
+    println("done");
+}

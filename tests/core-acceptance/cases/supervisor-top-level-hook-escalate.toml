@@ -1,0 +1,13 @@
+[[case]]
+id = "supervisor-top-level-hook-escalate"
+intent = "A hook's Escalate under a top-level supervisor fails the tree: its end is ruled before restarted returns, so a sibling call is Dead; main still runs to its end and the run exits 1."
+source = "cases/supervisor-top-level-hook-escalate.hew"
+suites = ["acceptance", "safety"]
+timeout_seconds = 30
+engines = ["threads", "driver", "vm"]
+workers = [4]
+deterministic = "schedule=fifo"
+
+[case.expected]
+stdout = "b=dead\ndone\n"
+exit = 1

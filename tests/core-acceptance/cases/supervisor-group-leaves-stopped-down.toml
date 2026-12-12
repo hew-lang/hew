@@ -1,0 +1,12 @@
+[[case]]
+id = "supervisor-group-leaves-stopped-down"
+intent = "A transient role stopped by request stays down when a sibling's one_for_all restart catches it still stopping: its init and stop hook run once."
+source = "cases/supervisor-group-leaves-stopped-down.hew"
+suites = ["acceptance", "safety"]
+timeout_seconds = 30
+engines = ["driver", "vm"]
+deterministic = "schedule=fifo"
+
+[case.expected]
+stdout = "init p\ninit t\nstop t\ninit p\nstopped transient is gone\nstop p\n"
+exit = 0

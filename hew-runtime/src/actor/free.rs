@@ -3145,6 +3145,48 @@ impl TerminalNotification {
     }
 }
 
+/// Publish the supervised ruling of a crash the actor's own activation
+/// raises while the actor still admits sends, as the unwinding crash frame
+/// does: the terminal state that follows refuses every sender, and a refusal
+/// must find a returning role returning (spec 5.10.3). Taking `Crashing`
+/// first means any terminal that follows is this crash's.
+///
+/// Only a crash raised under [`TrapMailboxReclaim::OwnedActivation`] is
+/// published here.
+///
+/// # Safety
+///
+/// `actor` is live.
+unsafe fn publish_owned_crash_ruling(
+    actor: *mut HewActor,
+    mailbox_reclaim: TrapMailboxReclaim,
+    terminal: i32,
+) {
+    if !matches!(mailbox_reclaim, TrapMailboxReclaim::OwnedActivation)
+        || terminal != HewActorState::Crashed as i32
+    {
+        return;
+    }
+    // SAFETY: forwarded from this function's contract.
+    let a = unsafe { &*actor };
+    let crashing = [HewActorState::Running, HewActorState::Stopping]
+        .into_iter()
+        .any(|from| {
+            a.actor_state
+                .compare_exchange(
+                    from as i32,
+                    HewActorState::Crashing as i32,
+                    Ordering::AcqRel,
+                    Ordering::Acquire,
+                )
+                .is_ok()
+        });
+    if crashing {
+        // SAFETY: as above.
+        unsafe { publish_supervised_crash_ruling(actor) };
+    }
+}
+
 /// Implementation seam for [`hew_actor_trap`].
 ///
 /// Tests use `OmitForTest` to execute the precise pre-fix counterfactual: all
@@ -3187,6 +3229,9 @@ pub(crate) unsafe fn hew_actor_trap_inner(
     } else {
         HewActorState::Stopped as i32
     };
+
+    // SAFETY: Caller guarantees `actor` is valid.
+    unsafe { publish_owned_crash_ruling(actor, mailbox_reclaim, terminal) };
 
     // Read supervisor fields before setting terminal state to avoid a race
     // where the supervisor on another thread frees the actor between the

@@ -1,0 +1,25 @@
+import contract as api;
+
+pub actor Engine: api.Worker {
+    let role: string;
+    var completed: Vec<i64> = [];
+
+    receive fn count() -> i64 {
+        completed.len()
+    }
+
+    receive fn name() -> string {
+        role
+    }
+
+    // Exposed only when the newer interface declares it.
+    receive fn capacity() -> i64 {
+        1
+    }
+
+    receive fn compute(request: api.Job) -> api.Answer {
+        let n = request.input.value;
+        completed.push(request.id);
+        api.Answer { id: request.id, square: n * n }
+    }
+}

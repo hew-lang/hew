@@ -712,6 +712,11 @@ generate_functions = [
   "std.net.cluster.wait_departed",
   "std.net.cluster.Subscription.snapshot",
   "std.net.cluster.Subscription.wait_shutdown",
+  "std.net.service.offer",
+  "std.net.service.receive_from",
+  "std.net.service.acquire",
+  "std.net.service.wait_peer",
+  "std.net.service.exchange",
   "std.work.map",
   "std.work.serve",
 ]
@@ -752,6 +757,11 @@ deterministic_functions = [
   "std.net.cluster.wait_departed",
   "std.net.cluster.Subscription.snapshot",
   "std.net.cluster.Subscription.wait_shutdown",
+  "std.net.service.offer",
+  "std.net.service.receive_from",
+  "std.net.service.acquire",
+  "std.net.service.wait_peer",
+  "std.net.service.exchange",
   "std.work.map",
   "std.work.serve",
 ]
@@ -786,7 +796,7 @@ deterministic_endpoints = [
 ]
 enum_variant = "Distributed"
 label = "Distributed node and remote-actor operations"
-prose_label = "`Node.*` (`start`, `shutdown`, `connect`, `set_transport`, `load_keys`, `identity_key`, `id`, `allow_peer`, `register`, `lookup`), `std.net.cluster` observation operations, `std.work`, remote actor calls, and remote monitor/link operations"
+prose_label = "`Node.*` (`start`, `shutdown`, `connect`, `set_transport`, `load_keys`, `identity_key`, `id`, `allow_peer`, `register`, `lookup`), `std.net.cluster` observation operations, `std.net.service` acquisition and grants, `std.work`, remote actor calls, and remote monitor/link operations"
 reason = "the Node cluster API and remote actor calls route through the native mesh transport (hew_node_api_* / hew_remote_call_*), which is not compiled for wasm32"
 checker = "reject"
 runtime = "native-only"
@@ -801,6 +811,11 @@ native_only_functions = [
   "std.net.cluster.wait_departed",
   "std.net.cluster.Subscription.snapshot",
   "std.net.cluster.Subscription.wait_shutdown",
+  "std.net.service.offer",
+  "std.net.service.receive_from",
+  "std.net.service.acquire",
+  "std.net.service.wait_peer",
+  "std.net.service.exchange",
   "std.work.map",
   "std.work.serve",
 ]

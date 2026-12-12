@@ -155,17 +155,26 @@ fn work_map_finishes_the_jobs_a_killed_helper_held() {
     );
 }
 
-#[test]
-fn work_serve_refuses_a_pool_of_another_job_type() {
-    let (hub, helper) = run("mismatched_helper", false);
+fn assert_refused(scenario: &str) {
+    let (hub, helper) = run(scenario, false);
     assert!(
-        hub.contains(
-            "PASS work mismatched_helper results=300 missing=0 duplicates=0 helper_shared=false"
-        ),
+        hub.contains(&format!(
+            "PASS work {scenario} results=300 missing=0 duplicates=0 helper_shared=false"
+        )),
         "{hub}"
     );
     assert!(
         helper.contains("SERVED the hub offered a different job or result type"),
         "{helper}"
     );
+}
+
+#[test]
+fn work_serve_refuses_a_pool_of_another_job_type() {
+    assert_refused("mismatched_helper");
+}
+
+#[test]
+fn work_serve_refuses_an_incompatible_result_before_dispatch() {
+    assert_refused("mismatched_reply");
 }

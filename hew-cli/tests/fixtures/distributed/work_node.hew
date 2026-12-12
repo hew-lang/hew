@@ -3,7 +3,7 @@
 // One program, two roles, chosen by environment variables:
 //
 //   HEW_DIST_ROLE      "server" (the hub) | "client" (a helper)
-//   HEW_DIST_SCENARIO  "late_helper" | "killed_helper" | "mismatched_helper"
+//   HEW_DIST_SCENARIO  "late_helper" | "killed_helper" | "mismatched_helper" | "mismatched_reply"
 //   HEW_DIST_KX_DIR    shared directory: keys, enrolments and markers
 //
 // The hub binds an ephemeral port, publishes it in `<kx>/server.ready` and
@@ -130,7 +130,11 @@ fn hub(kx: string, scenario: string) -> i64 {
         }
     }
     // A mismatched helper is refused, so the hub does every job itself.
-    let helped = if scenario == "mismatched_helper" { by_helper == 0 } else { by_helper > 0 };
+    let helped = if scenario == "mismatched_helper" || scenario == "mismatched_reply" {
+        by_helper == 0
+    } else {
+        by_helper > 0
+    };
     let detail = f"results={results} missing={missing} duplicates={duplicates} helper_shared={by_helper > 0}";
     Node.shutdown();
     if results == JOBS && missing == 0 && duplicates == 0 && helped {
@@ -169,6 +173,12 @@ fn on_helper(scan: Scan, tally: Tally, hold: bool) -> Thumb {
     Thumb { seq: scan.seq, host: host() }
 }
 
+// This helper can decode every job. An incompatible result must prevent
+// admission before the first job reaches the transform.
+fn incompatible_reply(scan: Scan) -> Sketch {
+    panic(f"worker with an incompatible result received job {scan.seq}")
+}
+
 fn helper(kx: string, scenario: string) -> i64 {
     start(kx, "client", "127.0.0.1:0");
     let port = wait_for_file(f"{kx}/server.ready");
@@ -182,6 +192,8 @@ fn helper(kx: string, scenario: string) -> i64 {
     publish(kx, "client.started", "1");
     let outcome = if scenario == "mismatched_helper" {
         work.serve("scans", |sketch: Sketch| Thumb { seq: sketch.seq, host: host() }, workers: 4)
+    } else if scenario == "mismatched_reply" {
+        work.serve("scans", |scan: Scan| incompatible_reply(scan), workers: 1)
     } else {
         let tally = spawn Tally;
         let hold = scenario == "killed_helper";

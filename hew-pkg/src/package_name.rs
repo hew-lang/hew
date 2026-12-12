@@ -89,7 +89,7 @@ pub(crate) fn unimportable_segment(name: &str) -> Option<&str> {
 /// # Errors
 ///
 /// Returns the diagnostic for the first rule `name` breaks.
-pub(crate) fn check_importable(name: &str) -> Result<(), String> {
+pub fn check_importable(name: &str) -> Result<(), String> {
     if !is_valid(name) {
         return Err(invalid_message(name));
     }

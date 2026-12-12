@@ -476,6 +476,12 @@ impl Checker {
             .collect::<Option<Vec<_>>>()
         {
             self.record_concrete_call_type_args(span, &arguments);
+            if let ([actor], Some(Ok(crate::RuntimeCallFamily::Service(operation)))) = (
+                arguments.as_slice(),
+                self.extern_table.runtime_family(declaration),
+            ) {
+                self.require_service_interface(actor, operation, span);
+            }
         }
 
         // Nothing pinned means nothing to discharge; a partially pinned
@@ -806,6 +812,9 @@ impl Checker {
                     format!("capture `{root}` has no independent snapshot operation; use `move` to transfer it into the closure"))
                 }
             }
+            GenericRequirementKind::Service(operation) => {
+                self.service_interface_error(concrete, *operation, span)?
+            }
             GenericRequirementKind::ActorOperand(operand) => {
                 let error = self.actor_operand_error(concrete, *operand, span.clone())?;
                 match pending {
@@ -983,7 +992,9 @@ impl Checker {
                                 return false;
                             };
                             match requirement.kind {
-                                GenericRequirementKind::Eq => true,
+                                GenericRequirementKind::Eq | GenericRequirementKind::Service(_) => {
+                                    true
+                                }
                                 GenericRequirementKind::CaptureSnapshot { .. } => {
                                     !self.capture_is_cloneable(&concrete)
                                 }

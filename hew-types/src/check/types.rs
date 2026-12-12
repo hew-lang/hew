@@ -2835,6 +2835,8 @@ pub(super) enum GenericRequirementKind {
     /// where the call was checked: a closure parameter passed to `monitor`,
     /// `link`, `stop` and the like.
     ActorOperand(super::calls::ActorOperand),
+    /// An import or offer whose actor is supplied by a generic caller.
+    Service(crate::runtime_call::ServiceOp),
 }
 
 /// One generic function call site, recorded so type obligations

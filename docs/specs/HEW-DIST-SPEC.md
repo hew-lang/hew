@@ -572,22 +572,25 @@ fn offer(peer: net.PeerSession, store: Store, done: Stream<i64>) {
 The recipient's cancellable
 `peer.receive_service<A>()` waits for an offer and returns an ordinary actor
 value `A` inside `Result<A, ActorError<Never, Never>>`. An incompatible offer for the requested service fails
-promptly with `ActorError.RoutingFailed`. A receive waits past unrelated
+promptly with `ActorError.Refused` (`ServiceError.Incompatible` through
+`std.net.service`). A receive waits past unrelated
 services under ordinary scope cancellation and deadlines. An exact match
 takes priority among queued offers and among pending receives. Unmatched
 offers stay queued and can be received in a different order from publication.
 
 Each operation carries its dotted declaration followed by `#1:` and the
 lowercase hexadecimal SHA-256 digest of the compact JSON encoding of
-`hew_types::service_contract::Operation`. Revision 1 compares exact contracts.
+`hew_types::service_contract::Operation`. Revision 1 compares each required operation exactly.
 The encoding covers the declaration, concrete type arguments, ordered
 parameters, reply, declared failure and a sorted graph of payload schemas.
 A tagged field or variant is identified by its number, a named payload field
 by its encoded key. Local dispatch order, actor state and method bodies do
 not participate. The issuer session and service owner select candidates.
-Only equality of all operation identities admits the grant. This comparison
+A provider must offer every operation the client requests with the same
+identity. It may add operations. Among candidates, an exact set wins first,
+then the earliest compatible superset. This comparison
 does not establish that the implementation fulfils its business promises.
- Different generic specializations are incompatible even when
+Different generic specializations are incompatible even when
 they share a handler declaration.
 Imported actor methods use ordinary named or positional arguments and the same
 completion-call results as local actor methods. Every

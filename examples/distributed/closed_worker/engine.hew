@@ -1,0 +1,25 @@
+import contract.{Answer, Job, Worker};
+import std.os;
+
+pub actor Engine: Worker {
+    let role: string;
+    var jobs: i64 = 0;
+
+    receive fn compute(job: Job) -> Answer {
+        jobs += 1;
+        if job.id == 3 {
+            println(f"IN_FLIGHT {role} {job.id}");
+            os.wait_for_shutdown();
+        }
+        let n = job.input.value;
+        Answer { id: job.id, square: n * n }
+    }
+
+    receive fn count() -> i64 {
+        jobs
+    }
+
+    receive fn name() -> string {
+        role
+    }
+}

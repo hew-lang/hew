@@ -60,9 +60,9 @@ if [[ "${tag}" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
     breaking_problem=""
     if [[ ! -f BREAKING.md ]]; then
         breaking_problem="BREAKING.md is missing"
-    elif ! tr -d '\r' <BREAKING.md | grep -Eq "^## Hew ${version//./\\.}[[:space:]]*$"; then
+    elif ! grep -Eq "^## Hew ${version//./\\.}[[:space:]]*$" BREAKING.md; then
         breaking_problem="BREAKING.md has no '## Hew ${version}' section; list this release's breaking changes there or write 'No breaking changes.'"
-    elif tr -d '\r' <BREAKING.md | grep -Eiq '^## \[?Unreleased\]?[[:space:]]*$'; then
+    elif grep -Eiq '^## \[?Unreleased\]?[[:space:]]*$' BREAKING.md; then
         breaking_problem="BREAKING.md still has an '## Unreleased' section; move its entries under '## Hew ${version}'"
     fi
     if [[ -n "${breaking_problem}" ]]; then

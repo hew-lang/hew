@@ -1058,6 +1058,9 @@ pub struct WireEmitArgs {
     /// Actor whose wire handlers form the interface.
     #[arg(long)]
     pub actor: String,
+    /// Create a new public library directory named for its package instead of printing the module.
+    #[arg(long)]
+    pub package: Option<PathBuf>,
 }
 
 #[derive(Debug, Args)]

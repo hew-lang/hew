@@ -1,0 +1,33 @@
+// The publisher emits a contract from its own implementation. None of the
+// deployed packages contains this file or links this actor.
+#[wire]
+type Operand {
+    value: i64 @1;
+}
+
+#[wire]
+type Job {
+    id: i64 @1;
+    input: Operand @2;
+}
+
+#[wire]
+type Answer {
+    id: i64 @1;
+    square: i64 @2;
+}
+
+actor Worker {
+    var last_job: i64 = 0;
+
+    #[wire]
+    receive fn name() -> string {
+        "reference"
+    }
+
+    #[wire]
+    receive fn compute(job: Job) -> Answer {
+        last_job = job.id;
+        Answer { id: last_job, square: job.input.value * job.input.value }
+    }
+}

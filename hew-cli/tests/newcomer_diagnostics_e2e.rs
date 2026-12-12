@@ -84,18 +84,39 @@ fn newcomer_diagnostics_match_their_snapshots() {
     );
 }
 
-/// A method the runtime implements is still reached through its module's
-/// import: `peer.receive_service<A>()` is the only use of `import std.net`
-/// here, and the import must not be reported as unused.
+/// `Node.peer` returns an inferred handle. Both a runtime method and a
+/// source method on that handle need the module that declares them.
 #[test]
 fn runtime_bound_method_call_uses_its_import() {
-    let output = Command::new(hew_binary())
-        .args(["check", "examples/distributed/kv_client.hew"])
-        .env("NO_COLOR", "1")
-        .current_dir(repo_root())
-        .output()
-        .expect("hew check must run");
-    let stderr = strip_ansi(&String::from_utf8_lossy(&output.stderr));
-    assert!(output.status.success(), "{stderr}");
-    assert!(!stderr.contains("unused import"), "{stderr}");
+    let dir = support::tempdir();
+    let source = dir.path().join("reader.hew");
+    for (call, unused) in [
+        ("let _reader = peer.receive_service<Reader>();", false),
+        ("peer.close();", false),
+        ("", true),
+    ] {
+        fs::write(
+            &source,
+            format!(
+                r#"import std.net as transport;
+                 interface Reader {{ receive fn read() -> i64; }}
+                 fn main() {{
+                     let id = Node.id().expect("running node");
+                     let peer = Node.peer(id).expect("admitted peer");
+                     {call}
+                 }}"#
+            ),
+        )
+        .unwrap();
+        let output = Command::new(hew_binary())
+            .arg("check")
+            .arg(&source)
+            .env("NO_COLOR", "1")
+            .current_dir(repo_root())
+            .output()
+            .expect("hew check must run");
+        let stderr = strip_ansi(&String::from_utf8_lossy(&output.stderr));
+        assert!(output.status.success(), "{stderr}");
+        assert_eq!(stderr.contains("unused import"), unused, "{call}: {stderr}");
+    }
 }

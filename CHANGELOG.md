@@ -8,6 +8,8 @@
 
 [BREAKING.md](BREAKING.md#hew-0130) has migration steps for each change.
 
+- Rust tools constructing `HirModule` must reserve binding IDs for synthetic
+  callables with `first_synthetic_binding`.
 - Service grants check request and reply schemas at import. Rebuild both
   ends. Handle `ActorError.Refused` on a contract mismatch.
   Offers for other services stay available for their own receivers.
@@ -194,6 +196,11 @@
 
 ### Fixed
 
+- A work hub waits for a helper to acknowledge the end of the queue before
+  withdrawing its grant. The last reply could be lost during shutdown.
+- Actor construction keeps explicit arguments alive while initializing
+  collection defaults. This combination could crash the compiler.
+- `hew test` finds inline tests when given a standard library source file.
 - Retiring an actor turn releases its wait graph entries, even when a
   task still holds a wake handle.
 - The language server identifies service interfaces in hover and hierarchy

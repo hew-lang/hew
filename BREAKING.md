@@ -314,6 +314,10 @@ json`, the language server and the terminal header now report one code per
 
 ### Native, ABI and wire changes
 
+- **Rust tools constructing `HirModule` literals** must set
+  `first_synthetic_binding` to a binding ID above every binding in the
+  module, including temporaries in default expressions. The standard
+  HIR lowering pass supplies it automatically.
 - **Native actor registration requires the actor type.** Replace
   `hew_node_api_register_handle_string` with `hew_node_name_register`.
   Pass the managed name, local handle and the same 64-bit actor type ID

@@ -27,6 +27,9 @@ pub enum HirSpawnSlot {
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct HirModule {
+    /// Start of the callable-local binding range available to synthesized
+    /// bodies that embed expressions from this module.
+    pub first_synthetic_binding: BindingId,
     /// One compiler-generated interactive entry and its persistent bindings.
     /// The entry's source parameters describe retained values; SIR lowers them
     /// as session-owned places, not value transfers at invocation entry.

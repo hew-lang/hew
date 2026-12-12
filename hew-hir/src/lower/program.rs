@@ -2361,6 +2361,7 @@ pub fn lower_program(
     );
 
     let module = HirModule {
+        first_synthetic_binding: ctx.ids.binding(),
         session_entry: None,
         source_origins: type_check_output
             .normalized_program

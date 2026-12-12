@@ -167,10 +167,15 @@ fn run_wire_check(current_path: &str, baseline_path: &str) -> Result<Compatibili
     } else {
         service_signatures(&mut current, Some(&published))?
     };
-    let mut report = compare_wire_schemas(
-        &extract_wire_schemas(&current, &baseline.payloads)?,
-        &extract_wire_schemas(&baseline, &current.payloads)?,
-    );
+    let mut current_schemas = extract_wire_schemas(&current, &baseline.payloads)?;
+    let baseline_schemas = extract_wire_schemas(&baseline, &current.payloads)?;
+    if !published.is_empty() {
+        // An emitted interface projects just one service. A sibling service's
+        // records cannot add required fields to the published contract.
+        let required = build_wire_map(&baseline_schemas);
+        current_schemas.retain(|schema| required.contains_key(schema.schema.name.as_str()));
+    }
+    let mut report = compare_wire_schemas(&current_schemas, &baseline_schemas);
     if !published.is_empty() {
         for (operation, signature) in &published {
             match actual.get(operation) {

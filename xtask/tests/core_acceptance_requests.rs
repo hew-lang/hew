@@ -116,8 +116,11 @@ impl Run {
 #[test]
 fn a_request_reaches_the_running_case_and_ends_the_run_by_its_signal() {
     for (signal, name) in [(libc::SIGINT, "INT"), (libc::SIGTERM, "TERM")] {
+        // Keep the shell in builtins after announcing readiness. If the
+        // signal arrives as it forks sleep, the child can miss the signal
+        // and the shell defers its trap until the runner kills the group.
         let mut run = Run::start(&format!(
-            "trap 'echo {name} >&3; exit 0' {name}\necho ready >&3\nsleep 600"
+            "trap 'echo {name} >&3; exit 0' {name}\necho ready >&3\nwhile :; do :; done"
         ));
         assert_eq!(run.request(signal), Some(signal), "{name}");
         assert_eq!(run.line(), format!("{name}\n"));
@@ -127,7 +130,7 @@ fn a_request_reaches_the_running_case_and_ends_the_run_by_its_signal() {
 
 #[test]
 fn a_case_that_ignores_the_request_is_ended_with_its_descendants() {
-    let mut run = Run::start("trap '' INT\necho ready >&3\nsleep 600");
+    let mut run = Run::start("trap '' INT\nsleep 600 &\necho ready >&3\nwait");
     assert_eq!(run.request(libc::SIGINT), Some(libc::SIGINT));
     assert_eq!(run.line(), "");
 }

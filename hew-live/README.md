@@ -539,6 +539,11 @@ behaviour. Keep native filters bounded and stateless. They run with host
 privileges and have no Wasm fuel limit. A job cannot supply a path or a
 native executable.
 
+The native path charges a successful result for the same destination
+lookup and delivery as the isolated router. The payload limit includes
+the destination and the transformed UTF-8 bytes. Lowercasing a short
+input can expand it beyond that limit. Filtered inputs emit nothing.
+
 `make test-live-processor` installs the local filter while the worker is
 running, refuses incompatible replacements and then retires it. The next
 job supplies the portable component and subsequent calls reuse the cache.

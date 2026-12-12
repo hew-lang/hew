@@ -318,30 +318,34 @@ impl Driver {
             return Ok(Selection::Portable(event));
         };
         let host = &self.context.as_ref().ok_or("node closed")?.host;
-        let result = host.native_filter(&filter.code_id, || -> Result<Option<String>> {
-            let source = self.api.text(&event.source)?;
-            let body = self.api.text(&event.body)?;
-            let mut output = ptr::null_mut();
-            let mut error = ptr::null_mut();
-            // SAFETY: the generation and input text owners remain live for
-            // the synchronous call, with distinct uninitialized output slots.
-            let status = unsafe {
-                (filter.apply)(
-                    source.pointer,
-                    body.pointer,
-                    &raw mut output,
-                    &raw mut error,
-                )
-            };
-            self.api.check(status, error)?;
-            let value = Text {
-                pointer: output,
-                api: self.api,
-            };
-            // SAFETY: the successful call returned a live owned string.
-            let body = unsafe { self.api.read(value.pointer) };
-            Ok((!body.is_empty()).then_some(body))
-        })?;
+        let result = host.native_filter(
+            &filter.code_id,
+            event.source.len(),
+            || -> Result<Option<String>> {
+                let source = self.api.text(&event.source)?;
+                let body = self.api.text(&event.body)?;
+                let mut output = ptr::null_mut();
+                let mut error = ptr::null_mut();
+                // SAFETY: the generation and input text owners remain live for
+                // the synchronous call, with distinct uninitialized output slots.
+                let status = unsafe {
+                    (filter.apply)(
+                        source.pointer,
+                        body.pointer,
+                        &raw mut output,
+                        &raw mut error,
+                    )
+                };
+                self.api.check(status, error)?;
+                let value = Text {
+                    pointer: output,
+                    api: self.api,
+                };
+                // SAFETY: the successful call returned a live owned string.
+                let body = unsafe { self.api.read(value.pointer) };
+                Ok((!body.is_empty()).then_some(body))
+            },
+        )?;
         Ok(Selection::Native(result))
     }
 

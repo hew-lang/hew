@@ -7,6 +7,7 @@ import std.net;
 import std.net.cluster;
 import std.net.service;
 import std.os;
+import std.string;
 
 // Request an extra administration operation on this very service. An
 // unrelated service name would wait for its own offer instead.
@@ -79,6 +80,23 @@ fn missing(worker: processor.Processor, id: string) {
 }
 
 fn compare(worker: processor.Processor, module: portable.Transform) {
+    // A dotted capital I expands from two UTF-8 bytes to three. The
+    // result and its six-byte destination must fit in the same 1 KiB.
+    let fits = Event { source: "sensor", body: "İ".repeat(339) + "x" };
+    let exact = portable.apply(worker, module, fits).expect("exact payload limit").expect("result");
+    assert(exact.byte_len() == 1018);
+    let larger = Event { source: "sensor", body: "İ".repeat(340) };
+    let job = TransformJob { digest: module.digest, component: .None, input: larger };
+    match worker.transform(job).expect("output limit") {
+        .Err(reason) => {
+            assert(reason.contains("PayloadBytes"));
+        }
+        .Ok(.Output(value)) => {
+            let size = value.byte_len();
+            panic(f"accepted oversized result of {size} bytes");
+        }
+        _ => panic("expected oversized result refusal"),
+    }
     let labels = ["  CAFÉ  ", " ", " East ", "  NORTH  "];
     let expected: Vec<Option<string>> = [.Some("café"), .None, .Some("east"), .Some("north")];
     for i in 0..labels.len() {

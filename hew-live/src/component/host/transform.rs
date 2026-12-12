@@ -50,6 +50,7 @@ impl Host {
     pub(in crate::component) fn native_filter<E: From<Error>>(
         &self,
         code_id: &str,
+        source_bytes: usize,
         call: impl FnOnce() -> Result<Option<String>, E>,
     ) -> Result<Option<String>, E> {
         let _admission = super::policy::reserve(&self.budgets.routes, super::PolicyLimit::Routes)?;
@@ -66,11 +67,10 @@ impl Host {
         let mut observed =
             super::inspection::InvocationObservation::new(self.observer.clone(), metadata);
         let result = call().and_then(|output| {
-            if output
-                .as_ref()
-                .is_some_and(|text| text.len() > self.policy.max_output_bytes)
-            {
-                return Err(Error::Refused(super::PolicyLimit::OutputBytes).into());
+            if let Some(body) = &output {
+                super::policy::ServicesBudget::new(Arc::clone(&self.policy), &self.budgets)
+                    .filter_output(source_bytes, body.len())
+                    .map_err(Error::from)?;
             }
             Ok(output)
         });

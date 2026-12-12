@@ -96,11 +96,15 @@ async fn main() -> Result<()> {
     // SAFETY: this private launcher uses the same local compiler and runtime
     // for the transport and filter. No network input selects either module.
     let server = unsafe {
-        network::Server::open(
+        network::Server::open_with_policy(
             runtime,
             transport.clone(),
             ArtifactCache::open("local-cache")?,
             Arc::new(NoDelivery),
+            host::HostPolicy {
+                max_payload_bytes: 1024,
+                ..host::HostPolicy::default()
+            },
         )
         .await?
     };

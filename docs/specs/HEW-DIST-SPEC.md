@@ -572,7 +572,8 @@ fn offer(peer: net.PeerSession, store: Store, done: Stream<i64>) {
 The recipient's cancellable
 `peer.receive_service<A>()` waits for an offer and returns an ordinary actor
 value `A` inside `Result<A, ActorError<Never, Never>>`. An incompatible offer for the requested service fails
-promptly with `ActorError.RoutingFailed`. A receive waits past unrelated
+promptly with `ActorError.Refused` (`ServiceError.Incompatible` through
+`std.net.service`). A receive waits past unrelated
 services under ordinary scope cancellation and deadlines. An exact match
 takes priority among queued offers and among pending receives. Unmatched
 offers stay queued and can be received in a different order from publication.

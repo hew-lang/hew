@@ -27,7 +27,11 @@ def build(hew, root):
             encoding="utf-8",
         ).stdout
 
-    contract = command(HERE, "wire", "emit", "reference.hew", "--actor", "Worker")
+    public = root / "contract"
+    command(
+        HERE, "wire", "emit", "reference.hew", "--actor", "Worker", "--package", public
+    )
+    contract = (public / "contract.hew").read_text(encoding="utf-8")
     if contract != (HERE / "contract.hew").read_text(encoding="utf-8"):
         raise RuntimeError(
             "contract.hew differs from hew wire emit reference.hew --actor Worker"
@@ -57,7 +61,12 @@ def build(hew, root):
         (package / "hew.toml").write_text(
             f'[package]\nname = "{name}"\nversion = "1.0.0"\n', encoding="utf-8"
         )
-        (package / "contract.hew").write_text(module, encoding="utf-8")
+        if module == contract:
+            with (package / "hew.toml").open("a", encoding="utf-8") as manifest:
+                manifest.write('[dependencies]\ncontract = { path = "../contract" }\n')
+            command(package, "install")
+        else:
+            (package / "contract.hew").write_text(module, encoding="utf-8")
         shutil.copyfile(
             HERE / ("worker.hew" if engine else "coordinator.hew"), package / "main.hew"
         )

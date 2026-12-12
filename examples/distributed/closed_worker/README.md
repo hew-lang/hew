@@ -18,12 +18,14 @@ The publisher runs the following command in this directory. The launcher
 checks that its output matches [contract.hew](contract.hew).
 
 ```sh
-hew wire emit reference.hew --actor Worker
+hew wire emit reference.hew --actor Worker --package contract
 ```
 
 The output contains the public data types and the `Worker` interface. Only
 the publisher sees [reference.hew](reference.hew). The launcher gives each
 package its own manifest, source directory, build and credentials.
+The coordinator and the first two workers each install the public library
+with `hew install`. The other workers use their own revisions of the module.
 
 | Package             | Entry point                        | Implementation                     | Contract                                  |
 | ------------------- | ---------------------------------- | ---------------------------------- | ----------------------------------------- |

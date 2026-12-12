@@ -38,10 +38,7 @@ fn dispatch() {
     let next = service.acquire<Worker>("upgraded").expect("compatible upgrade");
     finish(next, "upgraded", job(5));
     match service.acquire<Worker>("incompatible") {
-        .Err(.Grant(reason)) => match reason {
-            .RoutingFailed => println("REFUSED incompatible"),
-            _ => panic(f"unexpected refusal: {reason}"),
-        }
+        .Err(.Incompatible) => println("REFUSED incompatible"),
         .Err(error) => panic(f"failed before admission: {error}"),
         .Ok(_) => panic("changed input tag admitted"),
     }

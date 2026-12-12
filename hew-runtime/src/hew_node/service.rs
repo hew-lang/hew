@@ -629,7 +629,7 @@ impl ServiceExports {
                         return Ok(());
                     }
                 } else {
-                    super::reply_table().fail(pending.request_id, AskError::Unauthorized);
+                    super::reply_table().fail(pending.request_id, AskError::Refused);
                 }
             }
             state.waiters.remove(index);
@@ -686,7 +686,7 @@ impl ServiceExports {
             })
         {
             if !supports(&state.offers[index].offer.handlers, &handlers) {
-                return Err(AskError::Unauthorized);
+                return Err(AskError::Refused);
             }
             let offer = state.offers[index].offer.clone();
             let session_scoped = state.offers[index].session_scoped;

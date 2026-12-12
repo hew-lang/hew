@@ -1383,6 +1383,18 @@ fn register() {
     // check time on wasm32, before undefined runtime imports can be emitted.
 
     #[test]
+    fn wasm_service_acquisition_requires_native_transport() {
+        let output = check_wasm_with_registry(
+            "import std.net.service; fn discover() { let _ = service.wait_peer(); }",
+        );
+        assert!(
+            platform_error_contains(&output, "Distributed node"),
+            "{:?}",
+            output.errors
+        );
+    }
+
+    #[test]
     fn wasm_cluster_observation_refuses_operations_but_keeps_data_helpers() {
         for call in [
             "cluster.snapshot()",

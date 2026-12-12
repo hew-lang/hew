@@ -12,6 +12,7 @@ pub enum ServiceError {
     Discovery(cluster.ObserveError);
     Peer(NodeError);
     Grant(ActorError<Never, Never>);
+    Incompatible;
 }
 
 impl Display for ServiceError {
@@ -19,12 +20,20 @@ impl Display for ServiceError {
         match self {
             .Discovery(reason) => f"service discovery: {reason}",
             .Peer(reason) => f"peer session: {reason}",
+            .Incompatible => "service contract mismatch: check the required operations and payloads with hew wire check",
             .Grant(reason) => f"service grant: {reason}",
         }
     }
 }
 
 impl Error for ServiceError {}
+
+fn import_error(reason: ActorError<Never, Never>) -> ServiceError {
+    match reason {
+        .Refused => .Incompatible,
+        _ => .Grant(reason),
+    }
+}
 
 fn session(id: NodeId) -> net.PeerSession fails ServiceError {
     Node.peer(id) handle reason {
@@ -44,7 +53,7 @@ pub fn offer<A>(id: NodeId, target: A) -> net.Export<A> fails ServiceError {
 pub fn receive_from<A>(id: NodeId) -> A fails ServiceError {
     let peer = session(id)?;
     peer.receive_service<A>() handle reason {
-        return error .Grant(reason);
+        return error import_error(reason);
     }
 }
 
@@ -133,7 +142,7 @@ pub fn exchange<A>(member: cluster.Member, local: A) -> (net.Export<A>, A) fails
             return error .Grant(reason);
         };
         let remote = peer.receive_service<A>() handle reason {
-            return error .Grant(reason);
+            return error import_error(reason);
         };
         return (grant, remote);
     }

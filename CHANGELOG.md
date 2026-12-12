@@ -9,7 +9,8 @@
 [BREAKING.md](BREAKING.md#hew-0130) has migration steps for each change.
 
 - Service grants check request and reply schemas at import. Rebuild both
-  ends. Offers for other services stay available for their own receivers.
+  ends. Handle `ActorError.Refused` on a contract mismatch.
+  Offers for other services stay available for their own receivers.
 - Native registration moves from `hew_node_api_register_handle_string` to
   `hew_node_name_register` with an actor type ID. Use unsigned 32-bit
   restart and time limits with `hew_supervisor_new`.

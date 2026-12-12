@@ -34,8 +34,12 @@ fn submit(queue: Queue, req: http.Request) -> i64 {
 
 fn serve(queue: Queue) {
     let signal = os.shutdown_signal();
-    let server = http.listen("127.0.0.1:0").expect("local ingress");
-    server.set_request_timeout(3s).expect("request deadline");
+    let limits = http.Limits {
+        max_connections: 64,
+        request_timeout: 3s,
+        max_connection_age: .Some(15s),
+    };
+    let server = http.listen_with("127.0.0.1:0", limits).expect("local ingress");
     println(f"listening {server.port()}");
     loop {
         let req = select {

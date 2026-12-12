@@ -4220,6 +4220,13 @@ mod tests {
             let Ok(mut ws) = tungstenite::accept_hdr(tls, callback) else {
                 return;
             };
+            assert_eq!(
+                ws.get_ref()
+                    .conn
+                    .negotiated_key_exchange_group()
+                    .map(rustls::crypto::SupportedKxGroup::name),
+                Some(rustls::NamedGroup::X25519MLKEM768),
+            );
             if let Ok(message) = ws.read() {
                 let _ = ws.send(message);
             }

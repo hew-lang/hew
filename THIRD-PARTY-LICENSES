@@ -6,7 +6,7 @@ with the Hew compiler, runtime, and tools. Hew itself is dual-licensed under
 MIT OR Apache-2.0 (see LICENSE-MIT and LICENSE-APACHE in this archive).
 
 License summary by SPDX identifier:
-  Apache License 2.0 (396 packages)
+  Apache License 2.0 (394 packages)
   MIT License (106 packages)
   Unicode License v3 (19 packages)
   ISC License (9 packages)
@@ -6463,7 +6463,7 @@ Apache License 2.0
   * rustix-linux-procfs 0.1.1 — https://github.com/sunfishcode/rustix-linux-procfs
   * rustix 1.1.6 — https://github.com/bytecodealliance/rustix
   * rustls-native-certs 0.8.5 — https://github.com/rustls/rustls-native-certs
-  * rustls 0.23.46 — https://github.com/rustls/rustls
+  * rustls 0.23.48 — https://github.com/rustls/rustls
   * rusty-fork 0.3.1 — https://github.com/altsysrq/rusty-fork
   * scoped-tls 1.0.1 — https://github.com/alexcrichton/scoped-tls
   * scopeguard 1.2.0 — https://github.com/bluss/scopeguard

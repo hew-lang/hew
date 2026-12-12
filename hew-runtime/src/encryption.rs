@@ -1,9 +1,8 @@
 //! Noise-protocol static-identity key management.
 //!
-//! Mints, persists, and loads the per-node Noise XX static keypair
-//! (`Noise_XX_25519_ChaChaPoly_BLAKE2s`) that the tcp-noise transport pins for
-//! its in-band `upgrade_noise` handshake. Key material is written owner-only
-//! and zeroised on every exit path.
+//! Mints, persists, and loads the per-node X25519 static identity used by
+//! the TCP Noise handshake. Key material is written owner-only and zeroised
+//! on every exit path.
 
 use std::ffi::{c_char, c_int};
 #[cfg(test)]
@@ -18,10 +17,14 @@ use zeroize::{Zeroize, Zeroizing};
 // Constants
 // ---------------------------------------------------------------------------
 
-const NOISE_PATTERN: &str = "Noise_XX_25519_ChaChaPoly_BLAKE2s";
+const NOISE_IDENTITY_PATTERN: &str = "Noise_XX_25519_ChaChaPoly_BLAKE2s";
 const KEY_LEN: usize = 32;
 const KEYPAIR_FILE_LEN: usize = crate::identity_file::NOISE_KEYFILE_LEN;
 const _: () = assert!(KEY_LEN * 2 == KEYPAIR_FILE_LEN);
+pub(crate) fn generate_noise_keypair() -> Result<snow::Keypair, snow::Error> {
+    Builder::new(NOISE_IDENTITY_PATTERN.parse()?).generate_keypair()
+}
+
 fn validate_keypair(bytes: &[u8]) -> io::Result<()> {
     use snow::resolvers::{CryptoResolver, DefaultResolver};
     if bytes.len() != KEYPAIR_FILE_LEN {
@@ -82,8 +85,7 @@ pub fn noise_identity_load_or_create(
         path,
         KEYPAIR_FILE_LEN,
         || {
-            let builder = Builder::new(NOISE_PATTERN.parse().map_err(io::Error::other)?);
-            let mut keypair = builder.generate_keypair().map_err(io::Error::other)?;
+            let mut keypair = generate_noise_keypair().map_err(io::Error::other)?;
             let mut bytes = Zeroizing::new(Vec::with_capacity(KEYPAIR_FILE_LEN));
             bytes.extend_from_slice(&keypair.public);
             bytes.extend_from_slice(&keypair.private);
@@ -127,11 +129,7 @@ pub unsafe extern "C" fn hew_noise_keygen(
 ) -> c_int {
     cabi_guard!(public_key_out.is_null() || private_key_out.is_null(), -1);
 
-    let Ok(pattern) = NOISE_PATTERN.parse() else {
-        return -1;
-    };
-    let builder = Builder::new(pattern);
-    let Ok(mut keypair) = builder.generate_keypair() else {
+    let Ok(mut keypair) = generate_noise_keypair() else {
         return -1;
     };
 
@@ -234,11 +232,7 @@ pub unsafe extern "C" fn hew_noise_key_load(
 /// Returns null if the pattern is invalid or keypair generation fails.
 #[no_mangle]
 pub unsafe extern "C" fn hew_noise_keypair_generate() -> *mut u8 {
-    let Ok(params) = NOISE_PATTERN.parse() else {
-        return ptr::null_mut();
-    };
-    let builder = Builder::new(params);
-    let Ok(mut keypair) = builder.generate_keypair() else {
+    let Ok(mut keypair) = generate_noise_keypair() else {
         return ptr::null_mut();
     };
 
@@ -651,7 +645,7 @@ mod tests {
         // initiator's static key. After the exchange the responder sees the
         // initiator's public key via get_remote_static(). If it matches the
         // public key we got from hew_noise_keypair_generate, the pair is valid.
-        let params: snow::params::NoiseParams = NOISE_PATTERN.parse().unwrap();
+        let params: snow::params::NoiseParams = NOISE_IDENTITY_PATTERN.parse().unwrap();
 
         let mut initiator = snow::Builder::new(params.clone())
             .local_private_key(private)

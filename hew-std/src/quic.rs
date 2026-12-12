@@ -169,19 +169,15 @@ impl rustls::client::danger::ServerCertVerifier for NoVerifier {
     }
 
     fn supported_verify_schemes(&self) -> Vec<rustls::SignatureScheme> {
-        rustls::crypto::ring::default_provider()
+        crate::tls::tls_provider()
             .signature_verification_algorithms
             .supported_schemes()
     }
 }
 
-fn ring_provider() -> Arc<rustls::crypto::CryptoProvider> {
-    Arc::new(rustls::crypto::ring::default_provider())
-}
-
 /// Build a development-only [`ClientConfig`] that skips certificate verification.
 fn insecure_client_config() -> Result<ClientConfig, BoxError> {
-    let crypto = rustls::ClientConfig::builder_with_provider(ring_provider())
+    let crypto = rustls::ClientConfig::builder_with_provider(crate::tls::tls_provider())
         .with_protocol_versions(rustls::DEFAULT_VERSIONS)?
         .dangerous()
         .with_custom_certificate_verifier(Arc::new(NoVerifier))
@@ -204,7 +200,7 @@ fn client_config_with_ca(ca_pem: &str) -> Result<ClientConfig, BoxError> {
     for cert in certs_from_pem(ca_pem)? {
         roots.add(cert)?;
     }
-    let crypto = rustls::ClientConfig::builder_with_provider(ring_provider())
+    let crypto = rustls::ClientConfig::builder_with_provider(crate::tls::tls_provider())
         .with_protocol_versions(rustls::DEFAULT_VERSIONS)?
         .with_root_certificates(roots)
         .with_no_client_auth();
@@ -216,7 +212,7 @@ fn client_config_with_ca(ca_pem: &str) -> Result<ClientConfig, BoxError> {
 fn server_config_from_pem(cert_pem: &str, key_pem: &str) -> Result<ServerConfig, BoxError> {
     let certs = certs_from_pem(cert_pem)?;
     let key = PrivateKeyDer::from_pem_slice(key_pem.as_bytes())?;
-    let crypto = rustls::ServerConfig::builder_with_provider(ring_provider())
+    let crypto = rustls::ServerConfig::builder_with_provider(crate::tls::tls_provider())
         .with_protocol_versions(rustls::DEFAULT_VERSIONS)?
         .with_no_client_auth()
         .with_single_cert(certs, key)?;
@@ -231,7 +227,7 @@ fn self_signed_server_config() -> Result<ServerConfig, BoxError> {
     let cert_der = CertificateDer::from(cert.cert);
     let key_der = PrivateKeyDer::Pkcs8(PrivatePkcs8KeyDer::from(cert.signing_key.serialize_der()));
 
-    let crypto = rustls::ServerConfig::builder_with_provider(ring_provider())
+    let crypto = rustls::ServerConfig::builder_with_provider(crate::tls::tls_provider())
         .with_protocol_versions(rustls::DEFAULT_VERSIONS)?
         .with_no_client_auth()
         .with_single_cert(vec![cert_der], key_der)?;
@@ -2013,6 +2009,17 @@ mod tests {
         let conn_ptr =
             unsafe { hew_quic_endpoint_connect(client_ep_ptr, addr.as_ptr(), sn.as_ptr()) };
         assert!(!conn_ptr.is_null(), "client must connect");
+        // SAFETY: the connection just returned by the client API is live.
+        let handshake = unsafe { &*conn_ptr }
+            .conn
+            .handshake_data()
+            .expect("QUIC handshake data")
+            .downcast::<quinn::crypto::rustls::HandshakeData>()
+            .expect("rustls QUIC handshake data");
+        assert_eq!(
+            handshake.negotiated_key_exchange_group,
+            rustls::NamedGroup::X25519MLKEM768,
+        );
         assert_eq!(
             // SAFETY: event pointer comes from QUIC API.
             unsafe { take_event_kind(hew_quic_endpoint_on_event(client_ep_ptr)) },

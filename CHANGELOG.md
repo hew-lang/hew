@@ -18,6 +18,9 @@
 
 - Rust tools constructing `HirModule` must reserve binding IDs for synthetic
   callables with `first_synthetic_binding`.
+- TCP nodes, QUIC mesh and node relays require hybrid post-quantum key
+  establishment. Upgrade communicating clusters together.
+
 - Service grants check request and reply schemas at import. Rebuild both
   ends. Handle `ActorError.Refused` on a contract mismatch.
   Offers for other services stay available for their own receivers.
@@ -124,8 +127,17 @@
   finished kept the program running, and a termination signal did not end
   it. A restart under way when `main` returns still finishes as ordinary
   work.
+- A replacement that faults in its `init` is a crash of its role: the
+  supervisor restarts the role again within its intensity and after its
+  `backoff`, and gives up, with the give-up line, only once the intensity is
+  spent. Before, a compiled program's supervisor gave up at the first such
+  fault whatever its intensity, without the give-up line, and a parent
+  rebuilt an escalated nested supervisor once.
 
 ### Security
+
+- Encrypted standard library connections and HTTPS clients prefer
+  X25519MLKEM768 with compatible servers.
 
 - A quic-mesh node completes inbound handshakes concurrently, each within
   5 seconds. One client that stalled its handshake blocked every other peer
@@ -179,6 +191,11 @@
 
 ### Changed
 
+- The sandbox VM names the actor a failure ends in the lines native writes,
+  `hew:   in actor Worker#2 handler Worker.run` and
+  `hew:   supervised as App#3/worker`, in place of
+  `hew: actor crash in Worker.run (actor 2): UserPanic`. Spec §5.8 states
+  which actor a failure names.
 - On x86_64 and aarch64 Linux, macOS and FreeBSD, a function whose only
   suspension points are loop or recursion safepoints is compiled as an
   ordinary function instead of a coroutine. When its turn has run long enough
@@ -235,6 +252,11 @@
   views and excludes them from `spawn` suggestions.
 - FreeBSD release libraries retain the stack and scheduler thread-local
   symbols when cross-linked with Zig.
+- A fault in a field initializer or `init` of a supervisor's child names the
+  actor whose turn spawned the supervisor. Native named no actor.
+- A fault in an `#[on(stop)]` hook or a `#[resource]` close of an ending
+  actor's state names that actor and its supervised role in the sandbox VM,
+  which named no actor.
 - A generic function can offer or receive a generic actor through
   `peer.export` and `peer.receive_service`. It failed to compile with an
   internal compiler error.
@@ -255,6 +277,13 @@
   waits for that restart to settle, so the crash counts as recovered, and no
   longer escalates to the parent, which restarted the stopped subtree and
   charged its own budget.
+- A `permanent` nested supervisor stopped by a `stop(parent.role)` that was
+  held behind its restart is started again once it has stopped. Before, the
+  role answered `Restarting` for the rest of the run.
+- A parent's rebuild of an escalated nested supervisor whose replacement's
+  `init` waits on work that cannot arrive is reported as a stall, naming the
+  crashed role, and the run exits 1. Before, the program idled until a
+  signal.
 - A restart whose replacement's `init` waits on work that cannot arrive is
   reported as a stall and the run exits 1 on every engine. Before, native
   runs counted the restart as a source of progress and hung.

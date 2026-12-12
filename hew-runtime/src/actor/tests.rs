@@ -6836,6 +6836,42 @@ fn terminate_fires_on_normal_stop_and_not_on_crash() {
 
 #[test]
 fn a_turn_that_ends_as_termination_closes_admission_runs_no_stop_hook() {
+    assert_termination_skips_stop_hook(|actor| {
+        let raw = actor as usize;
+        super::send::TERMINATE_ADMISSION_CLOSED_HOOK.set(Some(Box::new(move || {
+            let actor = raw as *mut HewActor;
+            // SAFETY: the test keeps the actor live through the request.
+            unsafe { finish_turn_after_admission_closes(actor) };
+        })));
+        // SAFETY: the fixture owns the actor for the request.
+        unsafe { hew_actor_terminate(actor) };
+    });
+}
+
+#[test]
+fn a_turn_that_ends_during_role_termination_runs_no_stop_hook() {
+    assert_termination_skips_stop_hook(|actor| {
+        // The role book closes admission before the rest of the request
+        // runs. Let the worker finish in that interval.
+        // SAFETY: the fixture owns the actor throughout the request and turn.
+        unsafe {
+            super::send::close_for_end(actor, crate::actor_native::EndCause::Terminate);
+            finish_turn_after_admission_closes(actor);
+        }
+    });
+}
+
+/// Drive a worker that finds admission closed and no messages left.
+/// The caller keeps the actor alive and owns its activation.
+unsafe fn finish_turn_after_admission_closes(actor: *mut HewActor) {
+    // SAFETY: the caller keeps the actor live and owns its activation.
+    unsafe { &*actor }
+        .actor_state
+        .store(HewActorState::Runnable as i32, Ordering::Release);
+    crate::activation::activate_actor_for_test(actor);
+}
+
+fn assert_termination_skips_stop_hook(terminate: impl FnOnce(*mut HewActor)) {
     let _guard = crate::runtime_test_guard();
     TERMINATE_CALL_COUNT.store(0, Ordering::SeqCst);
     let src = crate::mem::buf_try_alloc(8);
@@ -6847,19 +6883,7 @@ fn a_turn_that_ends_as_termination_closes_admission_runs_no_stop_hook() {
     unsafe { crate::mem::buf_free(src) };
     // SAFETY: the actor is live and idle.
     unsafe { hew_actor_set_terminate(actor, counting_terminate_callback) };
-    let raw = actor as usize;
-    // A worker's turn ends inside the request: it finds admission closed and
-    // nothing queued, and ends the actor itself.
-    super::send::TERMINATE_ADMISSION_CLOSED_HOOK.set(Some(Box::new(move || {
-        let actor = raw as *mut HewActor;
-        // SAFETY: the test keeps the actor live through the request.
-        unsafe { &*actor }
-            .actor_state
-            .store(HewActorState::Runnable as i32, Ordering::Release);
-        crate::activation::activate_actor_for_test(actor);
-    })));
-    // SAFETY: the actor is live for the request.
-    unsafe { hew_actor_terminate(actor) };
+    terminate(actor);
     assert_eq!(
         // SAFETY: the actor stays live until the free below.
         unsafe { &*actor }.actor_state.load(Ordering::Acquire),

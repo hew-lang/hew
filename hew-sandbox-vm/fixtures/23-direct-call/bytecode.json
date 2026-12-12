@@ -22,7 +22,8 @@
               "to": 2
             },
             "detail": {
-              "budget": 4000
+              "budget": 4000,
+              "stack_check_only": true
             },
             "error_shape": null,
             "inputs": [],
@@ -242,7 +243,8 @@
               "to": 2
             },
             "detail": {
-              "budget": 4000
+              "budget": 4000,
+              "stack_check_only": true
             },
             "error_shape": null,
             "inputs": [],
@@ -344,7 +346,7 @@
       ],
       "entry": 0,
       "id": 1,
-      "name": "__hew_fn_id$$i64",
+      "name": "__hew_fn_id$instance$1",
       "params": [
         {
           "managed_type": 0,
@@ -370,6 +372,10 @@
   ],
   "profile": "sandbox.sandbox-vm-export.v0",
   "regex_patterns": [],
+  "release_order": {
+    "elements": "forward",
+    "fields": "reverse"
+  },
   "resources": [],
   "runtime_families": [
     {

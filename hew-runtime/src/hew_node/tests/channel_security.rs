@@ -1,6 +1,5 @@
-//! Node channels are always protected (#3332): a TCP peer that does not
-//! speak Noise is refused in both directions, a Noise peer is admitted, and
-//! node traffic never crosses the wire in the clear.
+//! Node channels require hybrid key establishment. TCP refuses plaintext and
+//! classical-only peers, and node traffic never crosses the wire in the clear.
 
 use super::*;
 use crate::connection::ChannelRefusal;
@@ -73,28 +72,49 @@ fn contains(haystack: &[u8], needle: &[u8]) -> bool {
 }
 
 #[test]
-fn tcp_dial_refuses_plaintext_and_previous_protocol_peers() {
+fn tcp_dial_refuses_plaintext_classical_noise_and_previous_protocol_peers() {
     let _guard = crate::runtime_test_guard();
     let version = u16::from(crate::envelope::WIRE_VERSION);
-    for (offers_noise, version, reason) in [
-        (false, version, ChannelRefusal::PlaintextPeer.to_string()),
-        (true, version - 1, "handshake protocol mismatch".to_owned()),
+    for (offers_noise, offers_hybrid, version, reason) in [
+        (
+            false,
+            false,
+            version,
+            ChannelRefusal::PlaintextPeer.to_string(),
+        ),
+        (
+            true,
+            false,
+            version,
+            ChannelRefusal::ClassicalNoisePeer.to_string(),
+        ),
+        (
+            true,
+            true,
+            version - 1,
+            "handshake protocol mismatch".to_owned(),
+        ),
     ] {
         let dir = tempfile::tempdir().expect("key directory");
         let (local, local_path) = mint_identity(dir.path(), "local.key");
-        let (plaintext_peer, _) = mint_identity(dir.path(), "peer.key");
-        let peer_pub = plaintext_peer.public();
+        let (peer_identity, _) = mint_identity(dir.path(), "peer.key");
+        let peer_pub = peer_identity.public();
         let peer_node = crate::node_identity::NodeId::from_noise_static_key(&peer_pub);
         // The peer's key is pinned, so only the missing channel can refuse it.
         let (node, _port) = start_tcp_node_pinning(710, local, &local_path, &[(711, peer_pub)]);
 
-        let listener = TcpListener::bind("127.0.0.1:0").expect("plaintext peer listener");
+        let listener = TcpListener::bind("127.0.0.1:0").expect("raw peer listener");
         let peer_addr = listener.local_addr().expect("listener address");
         let peer = thread::spawn(move || {
             let (mut stream, _) = listener.accept().expect("node dials the peer");
             let _ = read_frame(&mut stream);
-            let bytes =
-                crate::connection::test_handshake_record(peer_node, 1, peer_pub, offers_noise);
+            let bytes = crate::connection::test_handshake_record(
+                peer_node,
+                1,
+                peer_pub,
+                offers_noise,
+                offers_hybrid,
+            );
             let mut handshake = crate::node_protocol_generated::NodeHandshake::decode(
                 hew_codec::Format::Cbor,
                 &bytes,
@@ -114,7 +134,7 @@ fn tcp_dial_refuses_plaintext_and_previous_protocol_peers() {
         assert_eq!(
             rc,
             hew_cabi::node::NodeFailure::Refused as i32,
-            "a plaintext peer must be refused"
+            "an incompatible peer must be refused"
         );
         assert!(
             error.contains(&reason),
@@ -127,7 +147,7 @@ fn tcp_dial_refuses_plaintext_and_previous_protocol_peers() {
             assert!(connection::first_active_connection_for_test(mgr, 711) < 0);
         }
         assert!(
-            peer.join().expect("plaintext peer thread").is_empty(),
+            peer.join().expect("raw peer thread").is_empty(),
             "the node sends nothing after refusing the channel"
         );
 
@@ -137,40 +157,39 @@ fn tcp_dial_refuses_plaintext_and_previous_protocol_peers() {
 }
 
 #[test]
-fn tcp_accept_refuses_a_plaintext_dialler_and_then_admits_a_noise_peer() {
+fn tcp_accept_requires_hybrid_noise() {
     let _guard = crate::runtime_test_guard();
     let dir = tempfile::tempdir().expect("key directory");
     let (a, a_path) = mint_identity(dir.path(), "a.key");
     let (b, b_path) = mint_identity(dir.path(), "b.key");
-    let (plaintext_peer, _) = mint_identity(dir.path(), "plaintext.key");
-    let (a_pub, b_pub, plaintext_pub) = (a.public(), b.public(), plaintext_peer.public());
+    let (raw_peer, _) = mint_identity(dir.path(), "raw.key");
+    let (a_pub, b_pub, raw_pub) = (a.public(), b.public(), raw_peer.public());
     let (node_a, _) = start_tcp_node_pinning(720, a, &a_path, &[(721, b_pub)]);
-    let (node_b, port_b) =
-        start_tcp_node_pinning(721, b, &b_path, &[(720, a_pub), (722, plaintext_pub)]);
+    let (node_b, port_b) = start_tcp_node_pinning(721, b, &b_path, &[(720, a_pub), (722, raw_pub)]);
 
-    // A pinned key over a plaintext channel is still refused.
-    let mut raw = TcpStream::connect(("127.0.0.1", port_b)).expect("raw dial");
-    write_frame(
-        &mut raw,
-        &crate::connection::test_handshake_record(
-            crate::node_identity::NodeId::from_noise_static_key(&plaintext_pub),
-            1,
-            plaintext_pub,
-            false,
-        ),
-    );
-    let _ = read_frame(&mut raw);
-    offer_plaintext_frame(&mut raw);
-    assert!(
-        read_until_closed(&mut raw).is_empty(),
-        "the node closes a plaintext dialler without sending node traffic"
-    );
-    // SAFETY: node_b is live and started.
-    let installed = unsafe { connection::hew_connmgr_count((*node_b.as_ptr()).conn_mgr) };
-    assert_eq!(
-        installed, 0,
-        "no connection is installed for the plaintext dialler"
-    );
+    // A pinned key cannot admit a dialler that omits hybrid Noise.
+    for offers_noise in [false, true] {
+        let mut raw = TcpStream::connect(("127.0.0.1", port_b)).expect("raw dial");
+        write_frame(
+            &mut raw,
+            &crate::connection::test_handshake_record(
+                crate::node_identity::NodeId::from_noise_static_key(&raw_pub),
+                1,
+                raw_pub,
+                offers_noise,
+                false,
+            ),
+        );
+        let _ = read_frame(&mut raw);
+        offer_plaintext_frame(&mut raw);
+        assert!(
+            read_until_closed(&mut raw).is_empty(),
+            "the node closes a non-hybrid dialler without sending node traffic"
+        );
+        // SAFETY: node_b is live and started.
+        let installed = unsafe { connection::hew_connmgr_count((*node_b.as_ptr()).conn_mgr) };
+        assert_eq!(installed, 0, "the non-hybrid dialler must stay unroutable");
+    }
 
     let target = CString::new(format!("127.0.0.1:{port_b}")).expect("connect target");
     // SAFETY: both nodes are live and started.

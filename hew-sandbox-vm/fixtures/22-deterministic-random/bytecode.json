@@ -31,7 +31,8 @@
               "to": 2
             },
             "detail": {
-              "budget": 4000
+              "budget": 4000,
+              "stack_check_only": true
             },
             "error_shape": null,
             "inputs": [],
@@ -594,7 +595,8 @@
               "to": 2
             },
             "detail": {
-              "budget": 4000
+              "budget": 4000,
+              "stack_check_only": true
             },
             "error_shape": null,
             "inputs": [],
@@ -746,7 +748,8 @@
               "to": 2
             },
             "detail": {
-              "budget": 4000
+              "budget": 4000,
+              "stack_check_only": true
             },
             "error_shape": null,
             "inputs": [],
@@ -1694,7 +1697,7 @@
       ],
       "entry": 0,
       "id": 2,
-      "name": "__hew_fn_std.result.Result::expect$$i64$std$mrandom$mRandomError",
+      "name": "__hew_fn_std.result.Result::expect$instance$2",
       "params": [
         {
           "managed_type": 6,
@@ -1732,7 +1735,8 @@
               "to": 2
             },
             "detail": {
-              "budget": 4000
+              "budget": 4000,
+              "stack_check_only": true
             },
             "error_shape": null,
             "inputs": [],
@@ -2013,7 +2017,8 @@
               "to": 2
             },
             "detail": {
-              "budget": 4000
+              "budget": 4000,
+              "stack_check_only": true
             },
             "error_shape": null,
             "inputs": [],
@@ -3278,6 +3283,18 @@
       "indirect": false,
       "kind": "variant",
       "payload_bytes": "20",
+      "release": [
+        [
+          1,
+          0
+        ],
+        [
+          0
+        ],
+        [
+          0
+        ]
+      ],
       "shape": 0,
       "slot_bytes": "20"
     },
@@ -3294,6 +3311,14 @@
       "indirect": false,
       "kind": "variant",
       "payload_bytes": "24",
+      "release": [
+        [
+          0
+        ],
+        [
+          0
+        ]
+      ],
       "shape": 1,
       "slot_bytes": "24"
     },
@@ -3306,6 +3331,10 @@
   ],
   "profile": "sandbox.sandbox-vm-export.v0",
   "regex_patterns": [],
+  "release_order": {
+    "elements": "forward",
+    "fields": "reverse"
+  },
   "resources": [],
   "runtime_families": [
     {

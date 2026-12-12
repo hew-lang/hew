@@ -1,10 +1,10 @@
 [[case]]
 id = "supervisor-wired-group-init-refusal"
-intent = "A group restart reconstructs its prerequisite first; a failing prerequisite init prevents dependent reconstruction and releases owned configuration and partial state."
+intent = "A group restart reconstructs its prerequisite first; a prerequisite whose init fails every retry within the intensity prevents dependent reconstruction and releases owned configuration and partial state."
 source = "cases/supervisor-wired-group-init-refusal.hew"
 suites = ["acceptance", "safety"]
 timeout_seconds = 30
 
 [case.expected]
-stdout = "group refused dependent reconstruction\nattempts 2, dependents 1\n"
+stdout = "group refused dependent reconstruction\nattempts 4, dependents 1\n"
 exit = 1

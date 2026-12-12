@@ -155,9 +155,8 @@ fn generated_handshake_u16_bounds_share_existing_formats() {
 
 #[test]
 fn noise_transcript_binds_canonical_sessions_contract_and_enrollment() {
-    let builder = snow::Builder::new(NOISE_PATTERN.parse().expect("pattern"));
-    let a = builder.generate_keypair().expect("a key");
-    let b = builder.generate_keypair().expect("b key");
+    let a = crate::encryption::generate_noise_keypair().expect("a key");
+    let b = crate::encryption::generate_noise_keypair().expect("b key");
     let a_public: [u8; 32] = a.public.as_slice().try_into().expect("a public");
     let b_public: [u8; 32] = b.public.as_slice().try_into().expect("b public");
     let a_record = local_handshake(NodeId::from_noise_static_key(&a_public), 17, a_public);
@@ -189,6 +188,7 @@ fn noise_transcript_binds_canonical_sessions_contract_and_enrollment() {
         let n = initiator
             .write_message(&[], &mut message)
             .expect("message one");
+        assert_eq!(n, 32 + 1184, "first flight carries X25519 and ML-KEM-768");
         responder
             .read_message(&message[..n], &mut payload)
             .expect("ephemeral key");

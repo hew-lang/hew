@@ -18,7 +18,7 @@ use crate::peer_binding::{PeerAuthSnapshot, PeerCredential};
 use crate::transport::HewTransport;
 use crate::util::MutexExt;
 
-use super::handshake::{send_frame, supports_encryption, upgrade_noise};
+use super::handshake::{send_frame, supports_encryption, supports_hybrid_noise, upgrade_noise};
 use super::{HewHandshake, NOISE_MAX_MSG_SIZE, NOISE_STATIC_PUBKEY_LEN};
 
 /// Authentication tag `ChaChaPoly` appends to every Noise transport message.
@@ -82,7 +82,9 @@ pub(crate) enum ChannelRefusal {
     NoLocalNoiseIdentity,
     /// The TCP peer does not speak Noise; node traffic is never plaintext.
     PlaintextPeer,
-    /// The Noise-XX handshake failed or could not pick roles.
+    /// The TCP peer speaks Noise without hybrid key establishment.
+    ClassicalNoisePeer,
+    /// The hybrid Noise handshake failed or could not pick roles.
     NoiseHandshake,
     /// The peer credential has no configured admission authority.
     KeyNotPinned,
@@ -104,7 +106,8 @@ impl fmt::Display for ChannelRefusal {
             }
             Self::NoLocalNoiseIdentity => "no stable local Noise identity is loaded",
             Self::PlaintextPeer => "peer does not offer Noise; plaintext node channels are refused",
-            Self::NoiseHandshake => "noise handshake failed",
+            Self::ClassicalNoisePeer => "peer does not offer hybrid Noise key establishment",
+            Self::NoiseHandshake => "hybrid Noise handshake failed",
             Self::KeyNotPinned => "peer credential has no installed cluster admission",
             Self::KeyMismatch => "authenticated Noise key does not match the checked handshake key",
             #[cfg(feature = "quic")]
@@ -262,19 +265,14 @@ impl ChannelProtection {
     /// the peer's, used to read what the connection sent.
     #[cfg(any(test, feature = "fuzzing"))]
     pub(super) fn test_noise_pair() -> (Self, snow::TransportState) {
-        let pattern: snow::params::NoiseParams = super::NOISE_PATTERN.parse().expect("pattern");
-        let initiator_key = snow::Builder::new(pattern.clone())
-            .generate_keypair()
-            .expect("initiator keypair");
-        let responder_key = snow::Builder::new(pattern.clone())
-            .generate_keypair()
-            .expect("responder keypair");
-        let mut initiator = snow::Builder::new(pattern.clone())
+        let initiator_key = crate::encryption::generate_noise_keypair().expect("initiator keypair");
+        let responder_key = crate::encryption::generate_noise_keypair().expect("responder keypair");
+        let mut initiator = super::noise::hybrid_builder(true)
             .local_private_key(&initiator_key.private)
             .expect("initiator key")
             .build_initiator()
             .expect("initiator");
-        let mut responder = snow::Builder::new(pattern)
+        let mut responder = super::noise::hybrid_builder(false)
             .local_private_key(&responder_key.private)
             .expect("responder key")
             .build_responder()
@@ -371,6 +369,9 @@ pub(super) unsafe fn establish(
         ChannelKind::TcpNoise => {
             if !supports_encryption(peer.feature_flags) {
                 return Err(ChannelRefusal::PlaintextPeer);
+            }
+            if !supports_hybrid_noise(peer.feature_flags) {
+                return Err(ChannelRefusal::ClassicalNoisePeer);
             }
             // SAFETY: forwarded caller contract; the records are stack-local.
             let (noise, peer_static_key) =

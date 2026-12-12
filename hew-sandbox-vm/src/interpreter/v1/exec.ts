@@ -8208,30 +8208,60 @@ class ExecutorV1 {
     });
   }
 
+  /// The lines under a failure that name the actor it ends (spec 5.8): the
+  /// incarnation, the handler when a turn faulted, the supervised role from
+  /// the outermost supervisor inwards, and the incarnation last seen failing
+  /// in that role, which this one is recorded as replacing.
+  private crashContext(
+    actor: ActorInstance,
+    handler?: ActorShape["handlers"][number],
+  ): string {
+    let text = `hew:   in actor ${actor.layout.name}#${actor.identity}`;
+    if (handler) text += ` handler ${actor.layout.name}.${handler.name}`;
+    text += "\n";
+    if (actor.supervisor) {
+      let path = this.roleName(actor.supervisor.owner, actor.supervisor.child);
+      for (
+        let owner: SupervisorInstance | undefined = actor.supervisor.owner;
+        owner;
+        owner = owner.supervisor?.owner
+      )
+        path = `${this.supervisorLabel(owner)}/${path}`;
+      text += `hew:   supervised as ${path}\n`;
+      const { owner, child } = actor.supervisor;
+      const previous = owner.crashedIncarnations.get(child);
+      if (previous !== undefined && previous !== actor.identity)
+        text += `hew:   restarted from actor #${previous}\n`;
+      owner.crashedIncarnations.set(child, actor.identity);
+    }
+    return text;
+  }
+
+  /// A supervisor as reports write it: its type and its number, which it
+  /// takes once its children are constructed.
+  private supervisorLabel(owner: SupervisorInstance): string {
+    const name = owner.layout.name ?? "supervisor";
+    return owner.identity === 0n ? name : `${name}#${owner.identity}`;
+  }
+
+  /// A role as reports write it: a pool member by its place in the pool, and
+  /// a nested supervisor by its place among the supervisor children.
+  private roleName(owner: SupervisorInstance, child: number): string {
+    const spec = owner.specs[child]!;
+    return "supervisor" in spec.role
+      ? `supervisor[${owner.specs.slice(0, child).filter((other) => "supervisor" in other.role).length}]`
+      : spec.is_pool
+        ? `${spec.name}[${child - owner.specs.indexOf(spec)}]`
+        : spec.name;
+  }
+
   private crashActor(
     actor: ActorInstance,
     fault: Fault,
     handler?: ActorShape["handlers"][number],
   ): void {
-    // Native names a handler's actor right after the failure line, before
-    // the secondary failures its frame cleanup raised.
-    this.reportFault(
-      fault,
-      handler
-        ? `hew: actor crash in ${actor.layout.name}.${handler.name} (actor ${actor.identity}): ${faultInfo(fault)[1]}\n`
-        : undefined,
-    );
+    this.reportFault(fault, this.crashContext(actor, handler));
     actor.budget?.beginTerminalCleanup();
-    if (actor.supervisor) {
-      const { owner, child } = actor.supervisor;
-      const previous = owner.crashedIncarnations.get(child);
-      if (previous !== undefined && previous !== actor.identity)
-        this.trace.writeStderr(
-          `hew:   restarted from actor #${previous}\n`,
-          null,
-        );
-      owner.crashedIncarnations.set(child, actor.identity);
-    }
     const debt = this.openFaultDebt(actor.supervisor, fault);
     // The role's ruling is published before the caller's `Trapped` or any
     // discarded request is answered (spec 5.10.3, rule 1).
@@ -9698,20 +9728,11 @@ class ExecutorV1 {
   }
 
   /// Report that `owner` exhausted its restart intensity on `child`, in the
-  /// line native writes: a pool member is named by its place in the pool, and
-  /// a nested supervisor by its place among the supervisor children.
+  /// line native writes.
   private reportGiveup(owner: SupervisorInstance, child: number): void {
-    const spec = owner.specs[child]!;
-    const name =
-      "supervisor" in spec.role
-        ? `supervisor[${owner.specs.slice(0, child).filter((other) => "supervisor" in other.role).length}]`
-        : spec.is_pool
-          ? `${spec.name}[${child - owner.specs.indexOf(spec)}]`
-          : spec.name;
     const outcome = owner.supervisor ? "escalating" : "stopping";
-    const supLabel = `${owner.layout.name ?? "supervisor"}#${owner.identity}`;
     this.trace.writeStderr(
-      `hew: supervisor ${supLabel} [${owner.layout.strategy}] giving up on child ${name}: restart intensity ${owner.restartTimes.length} in ${owner.layout.window_secs}s exceeded; ${outcome}\n`,
+      `hew: supervisor ${this.supervisorLabel(owner)} [${owner.layout.strategy}] giving up on child ${this.roleName(owner, child)}: restart intensity ${owner.restartTimes.length} in ${owner.layout.window_secs}s exceeded; ${outcome}\n`,
       null,
     );
   }
@@ -10059,7 +10080,7 @@ class ExecutorV1 {
               // status; it is not delivered to a `stopped` waiter (D633(5)).
               let closeDebt: number | undefined;
               if (actor.closingFault) {
-                this.reportFault(actor.closingFault);
+                this.reportFault(actor.closingFault, this.crashContext(actor));
                 closeDebt = this.openFaultDebt(
                   actor.supervisor,
                   actor.closingFault,

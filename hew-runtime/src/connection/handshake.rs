@@ -16,13 +16,13 @@ use super::{
     HEW_FEATURE_SUPPORTS_SERVICE_SESSIONS, MAX_HANDSHAKE_BYTES, NOISE_STATIC_PUBKEY_LEN,
 };
 use super::{
-    HEW_FEATURE_RESPONDER_COMMIT, HEW_FEATURE_SUPPORTS_ENCRYPTION,
+    HEW_FEATURE_HYBRID_NOISE, HEW_FEATURE_RESPONDER_COMMIT, HEW_FEATURE_SUPPORTS_ENCRYPTION,
     HEW_FEATURE_SUPPORTS_TERMINAL_FAULT, HEW_FEATURE_SUPPORTS_WAIT_PROBES, NOISE_MAX_MSG_SIZE,
-    NOISE_PATTERN,
 };
 
 fn local_feature_flags() -> u32 {
     HEW_FEATURE_SUPPORTS_ENCRYPTION
+        | HEW_FEATURE_HYBRID_NOISE
         | HEW_FEATURE_SUPPORTS_GOSSIP
         | HEW_FEATURE_RESPONDER_COMMIT
         | HEW_FEATURE_SUPPORTS_SERVICE_SESSIONS
@@ -136,18 +136,21 @@ pub(super) fn local_handshake(
     }
 }
 
-/// A genuine checked handshake record for a raw-socket test peer, optionally without the
-/// Noise capability so the peer presents itself as plaintext.
+/// A genuine checked handshake record for a raw-socket test peer.
 #[cfg(test)]
 pub(crate) fn test_handshake_record(
     node_id: NodeId,
     session_incarnation: u32,
     static_noise_pubkey: [u8; NOISE_STATIC_PUBKEY_LEN],
     offers_noise: bool,
+    offers_hybrid: bool,
 ) -> Vec<u8> {
     let mut record = local_handshake(node_id, session_incarnation, static_noise_pubkey);
     if !offers_noise {
         record.feature_flags &= !HEW_FEATURE_SUPPORTS_ENCRYPTION;
+    }
+    if !offers_hybrid {
+        record.feature_flags &= !HEW_FEATURE_HYBRID_NOISE;
     }
     record.serialize()
 }
@@ -276,6 +279,10 @@ pub(super) fn supports_encryption(flags: u32) -> bool {
     flags & HEW_FEATURE_SUPPORTS_ENCRYPTION != 0
 }
 
+pub(super) fn supports_hybrid_noise(flags: u32) -> bool {
+    flags & HEW_FEATURE_HYBRID_NOISE != 0
+}
+
 fn noise_is_initiator(local: &HewHandshake, peer: &HewHandshake) -> Option<bool> {
     if local.node_id != peer.node_id {
         return Some(local.node_id.to_bytes() < peer.node_id.to_bytes());
@@ -307,7 +314,7 @@ pub(super) fn noise_handshake_state(
     transcript.update(first.serialize());
     transcript.update(second.serialize());
     let prologue = transcript.finalize();
-    let builder = snow::Builder::new(NOISE_PATTERN.parse().ok()?)
+    let builder = super::noise::hybrid_builder(initiator)
         .prologue(&prologue)
         .ok()?
         .local_private_key(local_private_key)
@@ -332,7 +339,6 @@ pub(super) unsafe fn upgrade_noise(
     let t = unsafe { &*transport };
     // SAFETY: vtable pointer validity is guaranteed by transport construction.
     let ops = unsafe { t.ops.as_ref() }?;
-    let send_fn = ops.send?;
     let recv_fn = ops.recv?;
 
     // Wrap handshake buffers in Zeroizing so ephemeral key material is
@@ -342,8 +348,8 @@ pub(super) unsafe fn upgrade_noise(
 
     if initiator {
         let n = handshake.write_message(&[], &mut msg).ok()?;
-        // SAFETY: msg points to n readable bytes.
-        if unsafe { send_fn(t.r#impl, conn_id, msg.as_ptr().cast(), n) } < 0 {
+        // SAFETY: transport and connection remain live through the handshake.
+        if !unsafe { send_frame(transport, conn_id, &msg[..n]) } {
             return None;
         }
         // SAFETY: msg has NOISE_MAX_MSG_SIZE writable bytes.
@@ -358,8 +364,8 @@ pub(super) unsafe fn upgrade_noise(
         }
         handshake.read_message(&msg[..n], &mut payload).ok()?;
         let n = handshake.write_message(&[], &mut msg).ok()?;
-        // SAFETY: msg points to n readable bytes.
-        if unsafe { send_fn(t.r#impl, conn_id, msg.as_ptr().cast(), n) } < 0 {
+        // SAFETY: transport and connection remain live through the handshake.
+        if !unsafe { send_frame(transport, conn_id, &msg[..n]) } {
             return None;
         }
     } else {
@@ -375,8 +381,8 @@ pub(super) unsafe fn upgrade_noise(
         }
         handshake.read_message(&msg[..n], &mut payload).ok()?;
         let n = handshake.write_message(&[], &mut msg).ok()?;
-        // SAFETY: msg points to n readable bytes.
-        if unsafe { send_fn(t.r#impl, conn_id, msg.as_ptr().cast(), n) } < 0 {
+        // SAFETY: transport and connection remain live through the handshake.
+        if !unsafe { send_frame(transport, conn_id, &msg[..n]) } {
             return None;
         }
         // SAFETY: msg has NOISE_MAX_MSG_SIZE writable bytes.

@@ -1,0 +1,13 @@
+[[case]]
+id = "supervisor-nested-held-stop-refills-permanent"
+intent = "A stop of a permanent nested supervisor role held behind that supervisor's restart applies once the restart settles, and the parent then starts the role again as it does after any stop."
+source = "cases/supervisor-nested-held-stop-refills-permanent.hew"
+suites = ["acceptance", "safety"]
+timeout_seconds = 30
+engines = ["threads", "driver", "vm"]
+workers = [4]
+
+[case.expected]
+stdout = "worker answers true\nattempts 3\n"
+exit = 0
+reports = ""

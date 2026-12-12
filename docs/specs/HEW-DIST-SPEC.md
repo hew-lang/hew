@@ -234,12 +234,12 @@ Every node connection is authenticated and encrypted. No plaintext node
 transport exists, and the transport alone selects the protection; nothing a
 peer sends can select a weaker one.
 
-- **TCP** runs `Noise_XX_25519_ChaChaPoly_BLAKE2s` with the node's stable
-  static key directly after the record of §4. A TCP peer whose record does not
-  set feature bit `0` (Noise) MUST be refused before any actor traffic, as MUST
-  a failed Noise handshake.
-- **quic-mesh** relies on its mutually authenticated TLS 1.3 session. Its record
-  carries a zero Noise key.
+- **TCP** runs `Noise_XXhfs_25519+MLKEM768_ChaChaPoly_BLAKE2s` with the node's
+  stable X25519 static key directly after the record of §4. A TCP peer MUST
+  advertise feature bits `0` (Noise) and `8` (hybrid Noise) and complete the
+  hybrid handshake before any actor traffic.
+- **quic-mesh** relies on a mutually authenticated TLS 1.3 session that MUST
+  negotiate `X25519MLKEM768`. Its record carries a zero Noise key.
 - **Any other transport**, including plain QUIC and Unix sockets, carries no
   node traffic.
 
@@ -262,8 +262,9 @@ Version 12 adds checked relay-open, byte-chunk and close controls. An admitted
 carrier may introduce another enrolled node's identity and session as a hint.
 The recipient establishes a separate end-to-end authenticated logical session
 through the carrier before accepting that origin's names, grants or calls.
-Noise uses the same transcript and credential verification as direct TCP; TLS
-uses the direct mesh certificate verifier and identity material. Both feed the
+Noise uses the same transcript and credential verification as direct TCP. TLS
+uses the direct mesh certificate verifier and identity material. Each requires
+the same hybrid key establishment as its direct counterpart. Both feed the
 same checked enrolment, session, publication and grant authorities.
 The carrier forwards opaque protected bytes; its own credential cannot attest
 to another node's identity. Circuit identifiers, ordered byte offsets and the

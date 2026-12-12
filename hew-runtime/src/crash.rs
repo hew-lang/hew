@@ -159,8 +159,22 @@ fn push_crash_to(log: &PoisonSafe<VecDeque<StoredCrash>>, record: &FailureRecord
 
 /// Fill the actor half of `record` from the running turn: identity, type,
 /// handler, supervisor role, worker and the incarnation it replaced.
+///
+/// The construction a turn drives, a spawned actor's field initializers and
+/// `init` and those of a spawned supervisor's children, runs under a context
+/// of its own with no actor. Its fault ends the turn that spawned, so the
+/// record names that turn (spec §5.8).
 pub(crate) fn describe_current_actor(record: &mut FailureRecord) {
-    let context = crate::execution_context::current_context();
+    let mut context = crate::execution_context::current_context();
+    // SAFETY: the installed context, and each one it replaced, is live until
+    // its matching restore.
+    while let Some(current) = unsafe { context.as_ref() } {
+        // A task carries its owner; whatever this thread ran before is not it.
+        if !current.actor.is_null() || !current.task_scope.is_null() {
+            break;
+        }
+        context = current.prev_context;
+    }
     if context.is_null() {
         return;
     }

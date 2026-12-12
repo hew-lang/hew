@@ -1,0 +1,13 @@
+[[case]]
+id = "crash-report-names-init"
+intent = "A fault in `init` is reported in the spawning actor's turn, for a plain spawn and for the spawn of a supervisor whose child faults."
+source = "cases/crash-report-names-init.hew"
+suites = ["acceptance"]
+timeout_seconds = 30
+engines = ["threads", "driver", "vm"]
+workers = [1, 2, 8]
+deterministic = "schedule=fifo"
+
+[case.expected]
+stdout = "plain spawner: crashed\ntree spawner: crashed\n"
+exit = 1

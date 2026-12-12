@@ -1866,7 +1866,9 @@
             ],
             "error_shape": null,
             "normal": {
-              "args": [],
+              "args": [
+                31
+              ],
               "to": 72
             },
             "op": "actor.call",
@@ -1874,14 +1876,27 @@
               "op": "await_stopped",
               "supervisor": 0
             },
-            "request_shapes": null,
-            "result": null,
-            "result_shape": null,
+            "request_shapes": {
+              "failure": null,
+              "message": null,
+              "reason": null,
+              "request": null
+            },
+            "result": {
+              "managed_type": 21,
+              "own": "none",
+              "value": 31
+            },
+            "result_shape": 10,
             "span": {
               "end": 514,
               "start": 514
             },
-            "submission_shapes": null,
+            "submission_shapes": {
+              "failure": null,
+              "reason": null,
+              "success": null
+            },
             "unwind": {
               "args": [],
               "to": 73
@@ -1934,7 +1949,13 @@
               "value": 30
             }
           ],
-          "params": [],
+          "params": [
+            {
+              "managed_type": 21,
+              "own": "none",
+              "value": 32
+            }
+          ],
           "term": {
             "edge": {
               "args": [],
@@ -2079,7 +2100,8 @@
               "to": 2
             },
             "detail": {
-              "budget": 4000
+              "budget": 4000,
+              "stack_check_only": true
             },
             "error_shape": null,
             "inputs": [],
@@ -2261,7 +2283,8 @@
               "to": 2
             },
             "detail": {
-              "budget": 4000
+              "budget": 4000,
+              "stack_check_only": true
             },
             "error_shape": null,
             "inputs": [],
@@ -2937,6 +2960,7 @@
       "fields": [],
       "id": 4,
       "kind": "aggregate",
+      "release": [],
       "slot_bytes": "0"
     },
     {
@@ -2965,6 +2989,27 @@
       "indirect": false,
       "kind": "variant",
       "payload_bytes": "64",
+      "release": [
+        [
+          0
+        ],
+        [
+          0
+        ],
+        [],
+        [
+          0
+        ],
+        [],
+        [],
+        [],
+        [],
+        [],
+        [],
+        [],
+        [],
+        []
+      ],
       "shape": 7,
       "slot_bytes": "64"
     },
@@ -2974,16 +3019,21 @@
       "indirect": false,
       "kind": "variant",
       "payload_bytes": "4",
+      "release": [],
       "shape": 8,
       "slot_bytes": "4"
     },
     {
       "fields": [
-        21,
+        22,
         6
       ],
       "id": 7,
       "kind": "aggregate",
+      "release": [
+        1,
+        0
+      ],
       "shape": 3,
       "slot_bytes": "16"
     },
@@ -2995,6 +3045,11 @@
       ],
       "id": 8,
       "kind": "aggregate",
+      "release": [
+        2,
+        1,
+        0
+      ],
       "shape": 2,
       "slot_bytes": "24"
     },
@@ -3006,6 +3061,11 @@
       ],
       "id": 9,
       "kind": "aggregate",
+      "release": [
+        2,
+        1,
+        0
+      ],
       "shape": 1,
       "slot_bytes": "44"
     },
@@ -3034,6 +3094,26 @@
       "indirect": false,
       "kind": "variant",
       "payload_bytes": "4",
+      "release": [
+        [],
+        [],
+        [],
+        [],
+        [],
+        [],
+        [],
+        [],
+        [],
+        [],
+        [],
+        [],
+        [],
+        [],
+        [],
+        [],
+        [],
+        []
+      ],
       "shape": 3,
       "slot_bytes": "4"
     },
@@ -3060,6 +3140,12 @@
       "indirect": false,
       "kind": "variant",
       "payload_bytes": "28",
+      "release": [
+        [
+          0
+        ],
+        []
+      ],
       "shape": 1,
       "slot_bytes": "28"
     },
@@ -3074,6 +3160,12 @@
       "indirect": false,
       "kind": "variant",
       "payload_bytes": "8",
+      "release": [
+        [
+          0
+        ],
+        []
+      ],
       "shape": 2,
       "slot_bytes": "8"
     },
@@ -3088,6 +3180,12 @@
       "indirect": false,
       "kind": "variant",
       "payload_bytes": "12",
+      "release": [
+        [
+          0
+        ],
+        []
+      ],
       "shape": 0,
       "slot_bytes": "12"
     },
@@ -3104,6 +3202,14 @@
       "indirect": false,
       "kind": "variant",
       "payload_bytes": "68",
+      "release": [
+        [
+          0
+        ],
+        [
+          0
+        ]
+      ],
       "shape": 6,
       "slot_bytes": "68"
     },
@@ -3124,6 +3230,13 @@
       ],
       "id": 18,
       "kind": "aggregate",
+      "release": [
+        4,
+        3,
+        2,
+        1,
+        0
+      ],
       "shape": 0,
       "slot_bytes": "60"
     },
@@ -3137,6 +3250,11 @@
       "indirect": false,
       "kind": "variant",
       "payload_bytes": "4",
+      "release": [
+        [],
+        [],
+        []
+      ],
       "shape": 5,
       "slot_bytes": "4"
     },
@@ -3154,8 +3272,43 @@
       "indirect": false,
       "kind": "variant",
       "payload_bytes": "4",
+      "release": [
+        [],
+        [],
+        [],
+        [],
+        [],
+        [],
+        []
+      ],
       "shape": 4,
       "slot_bytes": "4"
+    },
+    {
+      "cases": [
+        [],
+        [],
+        [
+          20
+        ],
+        [],
+        []
+      ],
+      "id": 21,
+      "indirect": false,
+      "kind": "variant",
+      "payload_bytes": "8",
+      "release": [
+        [],
+        [],
+        [
+          0
+        ],
+        [],
+        []
+      ],
+      "shape": 10,
+      "slot_bytes": "8"
     },
     {
       "cases": [
@@ -3177,16 +3330,39 @@
         [],
         []
       ],
-      "id": 21,
+      "id": 22,
       "indirect": false,
       "kind": "variant",
       "payload_bytes": "12",
+      "release": [
+        [],
+        [],
+        [],
+        [],
+        [],
+        [],
+        [],
+        [],
+        [],
+        [
+          0
+        ],
+        [],
+        [],
+        [],
+        [],
+        []
+      ],
       "shape": 9,
       "slot_bytes": "12"
     }
   ],
   "profile": "sandbox.sandbox-vm-export.v0",
   "regex_patterns": [],
+  "release_order": {
+    "elements": "forward",
+    "fields": "reverse"
+  },
   "resources": [],
   "runtime_families": [
     {
@@ -3628,6 +3804,41 @@
         "SendErrorUnauthorized": 10,
         "SendErrorVersionMismatch": 6,
         "SendErrorWriteTimedOut": 9
+      }
+    },
+    {
+      "cases": [
+        {
+          "fields": [],
+          "name": "Stopped"
+        },
+        {
+          "fields": [],
+          "name": "Terminated"
+        },
+        {
+          "fields": [
+            "0"
+          ],
+          "name": "Crashed"
+        },
+        {
+          "fields": [],
+          "name": "MonitorLost"
+        },
+        {
+          "fields": [],
+          "name": "LocalShutdown"
+        }
+      ],
+      "id": 10,
+      "name": "DownReason",
+      "runtime_tags": {
+        "DownReasonCrashed": 2,
+        "DownReasonLocalShutdown": 4,
+        "DownReasonMonitorLost": 3,
+        "DownReasonStopped": 0,
+        "DownReasonTerminated": 1
       }
     }
   ],

@@ -7297,6 +7297,9 @@ fn main() {
 
 The supervisor's `intensity: N within <window>` budget caps restarts; exceeding it escalates failure to the parent supervisor. The runtime tracks restarts in a sliding window.
 
+A replacement that faults in its `init` counts against the budget like any
+crash of its role (§5.5).
+
 An optional `backoff` delays crash recovery per stable child role, including
 nested supervisors and individual pool members. Its first delay is `initial`;
 later failures double it up to `maximum` and never decrease, so a `maximum`
@@ -7374,10 +7377,29 @@ supervisor Root {
 }
 ```
 
+A replacement that faults in its `init` is a crash of its role, and the
+supervisor answers it as it answers any crash of that role: the restart
+counts against the intensity, the role's `backoff` delays it, and the
+strategy decides which roles it takes. Under `one_for_all` and
+`rest_for_one` the siblings the restart had already brought back stop again
+and the group starts once more; a role the restart had not yet started
+still starts. The crashes that restart was answering are recovered when a
+later replacement finishes `init`, and stay unrecovered when the supervisor
+gives up. A supervisor whose intensity is `N` therefore starts at most `N`
+replacements for one failing role within the window: with `intensity: 2`, a
+child whose replacements always fault runs `init` three times, the first
+incarnation included, before the supervisor gives up. A fault in a child's
+`init` while its supervisor is first spawned is not a restart: it fails the
+`spawn`.
+
 When a child supervisor's restart budget is exhausted, or a child's
 `#[on(crash)]` hook answers `Escalate`, the child supervisor stops and
 escalates to its parent, once. The parent attempts to restart the entire
-child supervision subtree. If the parent's budget is also exhausted, the
+child supervision subtree. A rebuild in which a child faults in its `init`
+builds nothing: it is a crash of the nested role, which the parent answers
+against its own intensity, so a parent with `intensity: N` rebuilds a
+subtree that keeps failing `N` times and then gives up. If the parent's
+budget is also exhausted, the
 escalation propagates further up the tree. A crash below a supervisor that
 has escalated, or that a parent's group restart is stopping, is the parent's
 restart to answer: it settles with the failure that restart answers (§5.8).
@@ -7387,8 +7409,12 @@ arrives while that supervisor is restarting one of its own children: a
 restart that answers a crash settles first and the crash counts as recovered
 (§5.3); the child supervisor then stops without escalating, and
 the parent neither restarts it nor charges its budget unless its kind brings
-a stopped child back (§5.2). `terminate(parent.role)` is not held: the child
-supervisor ends at once, its restart is cut and the crash stays unrecovered.
+a stopped child back (§5.2). A `permanent` child supervisor comes back after
+a stop that was held as after any other: the parent starts it again once it
+has stopped. When the restart the stop waited behind fails and the child
+supervisor escalates, the stop applies to the supervisor the parent rebuilds.
+`terminate(parent.role)` is not held: the child supervisor ends at once, its
+restart is cut and the crash stays unrecovered.
 
 ### 5.6 Spawning and Accessing Supervised Children
 
@@ -7635,6 +7661,41 @@ by the trap kind and its code, and, for a panic, `: ` and the panic text — for
 example `hew: failure: IndexOutOfBounds (205)`. The code in that line is the
 runtime's internal fault tag and names the failure for a reader; it is never
 the process exit status.
+
+**A failure names the actor it ends.** When a fault ends an incarnation as
+`Crashed` (§5.10.1), the failure line is followed by a line that names that
+incarnation and, for a supervised actor, a line that gives its role:
+
+```text
+hew: failure: UserPanic (212) at app.hew:10:15: worker failed
+hew:   in actor Worker#5 handler Worker.run
+hew:   supervised as App#3/Pool#1/worker
+hew:   restarted from actor #2
+```
+
+The actor is written as its type, `#` and its `ActorId` number (§2.1.4). The
+role is the path of supervisors from the outermost inwards, each written the
+same way, then the child's name, which for a pool member carries its place in
+the pool, as `workers[1]`. A supervisor takes its number once its children are
+constructed; until then it is written as its type alone. A third line names
+the incarnation that last failed in the same role, when there was one. Native
+runs add the source location to the failure line when the build carries it,
+and the worker thread to the actor line; the sandbox has neither. Everything
+else in these lines is the same on every engine. The actor named is the one
+whose incarnation the fault ends:
+
+- A fault in a handler, or in anything its turn calls, names the handler's
+  actor and ` handler ` with the handler as `Type.handler`.
+- A fault in a field initializer or in `init` ends the turn that evaluates the
+  `spawn`, since no actor exists until construction finishes. The lines name
+  the spawning actor, its handler and its own role. This holds when the
+  `spawn` is of a supervisor and the fault is in one of its children: the
+  supervisor is not constructed, and neither it nor the child is named.
+- A fault in an `#[on(stop)]` hook, or in a `#[resource]` close of the state
+  an ending actor releases, names the ending actor without a handler, and its
+  role. The actor that asked for the stop is not charged.
+- A fault that ends no actor, such as one in `main` or in a `spawn` that
+  `main` evaluates, is followed by neither line.
 
 **`fn main() -> Result<(), E>`** requires `E: Error` (§2.2.1). Returning
 `Ok(())` sets `user_code` to 0. Returning `Err(e)` writes one line to stderr —

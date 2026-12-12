@@ -74,7 +74,9 @@ jsonwebtoken = { version = "11.1.0", default-features = false, features = [
 lettre = { version = "0.11.26", default-features = false, features = [
   "builder",
   "smtp-transport",
-  "rustls-tls",
+  "rustls",
+  "aws-lc-rs",
+  "webpki-roots",
 ] }
 bytes = "1"
 http-body = "1"
@@ -84,9 +86,15 @@ hyper = { version = "1", default-features = false, features = [
 ] }
 hyper-util = { version = "0.1", default-features = false, features = ["tokio"] }
 parking_lot = "0.12"
-quinn = "0.11"
+quinn = { version = "0.11", default-features = false, features = [
+  "bloom",
+  "log",
+  "platform-verifier",
+  "runtime-tokio",
+  "rustls-aws-lc-rs",
+] }
 rcgen = "0.14.8"
-rustls = { version = "0.23.46", default-features = false, features = ["ring"] }
+rustls = { workspace = true, features = ["tls12"] }
 tokio = { version = "1", default-features = false, features = [
   "rt",
   "rt-multi-thread",
@@ -100,6 +108,10 @@ reqwest.workspace = true
 webpki-roots = "1.0.10"
 
 [target.'cfg(not(target_family = "wasm"))'.dev-dependencies]
+# Quinn exposes the negotiated group for its handshake tests behind this feature.
+quinn = { version = "0.11", default-features = false, features = [
+  "__rustls-post-quantum-test",
+] }
 reqwest = { workspace = true, features = ["blocking"] }
 ring = "0.17"
 tiny_http = "0.12"

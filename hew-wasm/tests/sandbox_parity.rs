@@ -1214,6 +1214,54 @@ fn crash_reports_match_native() {
                 "hew:   in actor Plain#4 handler Plain.run",
             ][..],
         ),
+        (
+            "crash-report-names-construction",
+            "tests/core-acceptance/cases/crash-report-names-construction.hew",
+            &[
+                "hew:   in actor Plain#1 handler Plain.make",
+                "hew:   in actor Rooted#2 handler Rooted.make",
+            ][..],
+        ),
+        (
+            "crash-report-names-init",
+            "tests/core-acceptance/cases/crash-report-names-init.hew",
+            &[
+                "hew:   in actor Plain#1 handler Plain.make",
+                "hew:   in actor Rooted#3 handler Rooted.make",
+            ][..],
+        ),
+        (
+            "crash-report-names-state-close",
+            "tests/core-acceptance/cases/crash-report-names-state-close.hew",
+            &[
+                "hew:   in actor Holder#2",
+                "hew:   in actor Holder#3",
+                "hew:   supervised as Tree#4/holder",
+            ][..],
+        ),
+        (
+            "crash-report-names-supervised-role",
+            "tests/core-acceptance/cases/crash-report-names-supervised-role.hew",
+            &[
+                "hew:   in actor Member#2 handler Member.fail",
+                "hew:   supervised as Team#3/members[1]",
+                "hew:   in actor Maker#4 handler Maker.make",
+                "hew:   supervised as Crew#6/maker",
+                "hew:   in actor Closer#5",
+                "hew:   supervised as Crew#6/closer",
+            ][..],
+        ),
+        (
+            "crash-report-names-replaced-incarnation",
+            "tests/core-acceptance/cases/crash-report-names-replaced-incarnation.hew",
+            &[
+                "hew:   in actor Holder#1 handler Holder.fail",
+                "hew:   supervised as Tree#2/holder",
+                "hew:   in actor Holder#3",
+                "hew:   supervised as Tree#2/holder",
+                "hew:   restarted from actor #1",
+            ][..],
+        ),
     ] {
         let case = ParityCase {
             test_name,
@@ -1227,7 +1275,14 @@ fn crash_reports_match_native() {
         let stderr = String::from_utf8_lossy(&native.stderr);
         let contexts: Vec<&str> = stderr
             .lines()
-            .filter(|line| line.starts_with("hew:   in actor "))
+            .filter(|line| {
+                ["in actor ", "supervised as ", "restarted from "]
+                    .iter()
+                    .any(|detail| {
+                        line.strip_prefix("hew:   ")
+                            .is_some_and(|rest| rest.starts_with(detail))
+                    })
+            })
             .collect();
         assert_eq!(contexts, expected, "{stderr}");
     }
@@ -1955,47 +2010,26 @@ fn assert_stderr_parity(case: &ParityCase, native: &Output, sandbox: &Output) {
     );
 }
 
-/// Compare shared failure identity and messages while retaining ordinary
-/// stderr. Native faults carry source and worker context that the sandbox
-/// package cannot currently represent.
+/// Compare stderr line for line, the actor and supervised role a failure
+/// names included. Three things only native writes are set aside: the source
+/// location of a failure, the worker thread of a turn, and the closing count
+/// of unrecovered crashes.
 #[cfg(unix)]
 fn comparable_stderr(stderr: &str) -> Vec<String> {
-    let mut fault_kind = None;
     stderr
         .split('\n')
         .filter_map(|line| {
-            if let Some(failure) = line.strip_prefix("hew: failure: ") {
-                fault_kind = failure.split_once(" (").map(|(kind, _)| kind);
-            }
-            if line.starts_with("hew:   supervised as ")
-                || line.starts_with("hew: exiting 1: ")
-                    && (line.ends_with(" unrecovered actor crash")
-                        || line.ends_with(" unrecovered actor crashes"))
+            if line.starts_with("hew: exiting 1: ")
+                && (line.ends_with(" unrecovered actor crash")
+                    || line.ends_with(" unrecovered actor crashes"))
             {
                 return None;
             }
-            if let Some(context) = line.strip_prefix("hew:   in actor ") {
-                // The sandbox names the actor of a handler's fault only.
-                if !context.contains(" handler ") {
-                    return None;
-                }
-                if let Some((actor, handler)) = context.split_once(" handler ") {
-                    // The deterministic driver runs every turn on one thread,
-                    // which it does not name.
-                    let handler = handler
-                        .split_once(" (thread ")
-                        .map_or(handler, |part| part.0);
-                    if let Some((_, id)) = actor.rsplit_once('#') {
-                        return Some(format!("hew: actor crash in {handler} (actor {id})"));
-                    }
-                }
-            }
-            if let Some(context) = line.strip_prefix("hew: actor crash in ") {
-                if let Some((actor, kind)) = context.rsplit_once(": ") {
-                    if Some(kind) == fault_kind {
-                        return Some(format!("hew: actor crash in {actor}"));
-                    }
-                }
+            if line.starts_with("hew:   in actor ") {
+                // The deterministic driver and the sandbox run every turn on
+                // one thread, which they do not name.
+                let actor = line.split_once(" (thread ").map_or(line, |part| part.0);
+                return Some(actor.to_string());
             }
             if line.starts_with("hew: failure: ") || line.starts_with("hew: secondary failure: ") {
                 if let Some((failure, location)) = line.split_once(") at ") {
@@ -2039,7 +2073,8 @@ hew:   supervised as supervisor#3/worker\n\
 hew: supervisor supervisor#3 [one_for_one] giving up on child worker: restart intensity 0 in 60s exceeded; escalating\n\
 user stderr\nhew: exiting 1: 1 unrecovered actor crashes\n";
     let sandbox = "hew: failure: UserPanic (212): bad: value\n\
-hew: actor crash in Worker.run (actor 2): UserPanic\n\
+hew:   in actor Worker#2 handler Worker.run\n\
+hew:   supervised as supervisor#3/worker\n\
 hew: supervisor supervisor#3 [one_for_one] giving up on child worker: restart intensity 0 in 60s exceeded; escalating\n\
 user stderr\n";
     assert_eq!(comparable_stderr(native), comparable_stderr(sandbox));
@@ -2057,7 +2092,19 @@ user stderr\n";
     );
     assert_ne!(
         comparable_stderr(native),
-        comparable_stderr(&sandbox.replace("(actor 2): UserPanic", "(actor 2): DivideByZero"))
+        comparable_stderr(&sandbox.replace("Worker#2", "Worker#3"))
+    );
+    assert_ne!(
+        comparable_stderr(native),
+        comparable_stderr(&sandbox.replace(" handler Worker.run", ""))
+    );
+    assert_ne!(
+        comparable_stderr(native),
+        comparable_stderr(&sandbox.replace("supervisor#3/worker", "supervisor#3/other"))
+    );
+    assert_ne!(
+        comparable_stderr(native),
+        comparable_stderr(&sandbox.replace("hew:   supervised as supervisor#3/worker\n", ""))
     );
     assert_ne!(
         comparable_stderr(native),

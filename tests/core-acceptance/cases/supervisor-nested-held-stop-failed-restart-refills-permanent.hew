@@ -1,0 +1,51 @@
+// `stop(root.inner)` is held behind Inner's restart of its worker. The
+// replacement faults in `init`, Inner's intensity is spent and it escalates;
+// Root rebuilds it (third `init`). The held stop applies to that Inner, and
+// its `permanent` kind brings the stopped role back (spec 5.2): Root starts
+// it once more (fourth `init`) and the worker answers.
+actor Gate {
+    var attempts: i64 = 0;
+    var open: bool = false;
+    receive fn attempt() -> i64 { attempts = attempts + 1; attempts }
+    receive fn count() -> i64 { attempts }
+    receive fn release() { open = true; }
+    receive fn released() -> bool { open }
+}
+
+actor Worker {
+    init(gate: Gate) {
+        if gate.attempt().expect("attempt") == 2 {
+            while !gate.released().expect("released") { sleep(1ms); }
+            panic("init failed");
+        }
+    }
+    receive fn fail() { panic("worker failed"); }
+    receive fn ping() -> i64 { 1 }
+}
+
+supervisor Inner(gate: Gate) {
+    strategy: one_for_one;
+    intensity: 1 within 60s;
+    child worker: Worker { gate: gate };
+}
+
+supervisor Root(gate: Gate) {
+    strategy: one_for_one;
+    intensity: 5 within 60s;
+    child inner: Inner { gate: gate };
+}
+
+fn main() {
+    let gate = spawn Gate;
+    let root = spawn Root { gate: gate };
+    let _ = root.inner.worker.fail();
+    while gate.count().expect("count") < 2 { sleep(1ms); }
+    stop(root.inner);
+    gate.release().expect("release");
+    while gate.count().expect("count") < 4 { sleep(1ms); }
+    restarted(root.inner.worker);
+    println(f"worker answers {root.inner.worker.ping().is_ok()}");
+    println(f"attempts {gate.count().expect("count")}");
+    stop(root);
+    stopped(root);
+}

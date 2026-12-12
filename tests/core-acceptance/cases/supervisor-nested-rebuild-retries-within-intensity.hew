@@ -1,0 +1,38 @@
+// The worker's replacement always faults in `init`. Inner restarts it once
+// (second `init`), which spends its intensity, and escalates. Each rebuild
+// Root makes faults the same way and counts against Root's intensity like any
+// crash (spec 5.5): three rebuilds, then Root gives up and the run exits 1.
+actor Gate {
+    var attempts: i64 = 0;
+    receive fn attempt() -> i64 { attempts = attempts + 1; attempts }
+}
+
+actor Worker {
+    init(gate: Gate) {
+        let n = gate.attempt().expect("attempt");
+        println(f"init {n}");
+        if n > 1 {
+            panic("init failed");
+        }
+    }
+    receive fn fail() { panic("worker failed"); }
+}
+
+supervisor Inner(gate: Gate) {
+    strategy: one_for_one;
+    intensity: 1 within 60s;
+    child worker: Worker { gate: gate };
+}
+
+supervisor Root(gate: Gate) {
+    strategy: one_for_one;
+    intensity: 3 within 60s;
+    child inner: Inner { gate: gate };
+}
+
+fn main() {
+    let gate = spawn Gate;
+    let root = spawn Root { gate: gate };
+    let _ = root.inner.worker.fail();
+    stopped(root);
+}

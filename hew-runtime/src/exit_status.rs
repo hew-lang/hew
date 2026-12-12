@@ -211,12 +211,14 @@ pub(crate) fn has_armed_restarts() -> bool {
 /// Whether an armed restart can wake the program by itself. A group restart
 /// waiting for the siblings it stops, or for a replacement's `init`, cannot:
 /// what it waits on is the program's own work, so a stop hook or an `init`
-/// stuck there is a stall the ladder reports (HEW-SPEC-2026 §5.9.5).
+/// stuck there is a stall the ladder reports (HEW-SPEC-2026 §5.9.5). The
+/// restart is that of the crashed role's supervisor, or of one above it that
+/// rebuilds a subtree which escalated.
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn has_waking_armed_restarts() -> bool {
     pending_restarts().into_iter().any(|record| {
-        !fault_role(record).is_some_and(|role| {
-            crate::lifetime::local_handles::pin_current_supervisor(role.owner)
+        !fault_chain(record).into_iter().any(|supervisor| {
+            crate::lifetime::local_handles::pin_current_supervisor(supervisor)
                 .is_some_and(|pin| crate::supervisor::group_waits_on_program(pin.supervisor()))
         })
     })
@@ -233,12 +235,7 @@ pub(crate) fn has_foreground_armed_restarts() -> bool {
 
 /// Whether `record`'s armed restart brings back a `#[background]` child.
 fn restarts_background_child(record: FaultRecord) -> bool {
-    fault_role(record).is_some_and(|role| {
-        !role.nested
-            && crate::lifetime::local_handles::pin_current_supervisor(role.owner).is_some_and(
-                |pin| crate::supervisor::child_is_background(pin.supervisor(), role.slot),
-            )
-    })
+    fault_label(record).is_some_and(|label| label.background)
 }
 
 /// The role path of each child whose armed restart holds the program, as its
@@ -246,13 +243,9 @@ fn restarts_background_child(record: FaultRecord) -> bool {
 pub(crate) fn armed_restart_roles() -> Vec<String> {
     let mut roles: Vec<String> = pending_restarts()
         .into_iter()
-        .filter(|&record| !restarts_background_child(record))
-        .filter_map(|record| {
-            let role = fault_role(record)?;
-            let pin = crate::lifetime::local_handles::pin_current_supervisor(role.owner)?;
-            let slot = i32::try_from(role.slot).ok()?;
-            Some(crate::supervisor::role_path(pin.supervisor(), slot))
-        })
+        .filter_map(fault_label)
+        .filter(|label| !label.background)
+        .map(|label| label.path)
         .collect();
     roles.sort();
     roles
@@ -269,25 +262,22 @@ pub(crate) fn supervised_fault_is_open(record: FaultRecord) -> bool {
 
 // ── Role attribution ────────────────────────────────────────────────────────
 
-/// One declared supervisor role: a slot on a named supervisor.
-///
-/// `owner` is the supervisor's stable local-handle token, so a key outlives the
-/// incarnations that occupy the slot and no supervisor pointer is ever stored
-/// or dereferenced here. `nested` picks the slot space: `false` indexes the
-/// actor children (`hew_supervisor_child_get`), `true` the child supervisors
-/// (`hew_supervisor_nested_get`).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) struct RoleKey {
-    pub(crate) owner: crate::lifetime::local_handles::HewLocalPidId,
-    pub(crate) slot: u32,
-    pub(crate) nested: bool,
+/// How a crashed role is named and counted while its record is open, read
+/// when it crashed: a supervisor that escalates ends before the restart above
+/// it brings the role back.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct RoleLabel {
+    /// The role's path, as its crash report names it.
+    pub(crate) path: String,
+    /// Whether the child's actor type is `#[background]`.
+    pub(crate) background: bool,
 }
 
 /// The roles one open supervised record is pending under: the role that
 /// crashed, and each book slot its crash marked.
 struct FaultMarks {
     record: u64,
-    role: RoleKey,
+    label: RoleLabel,
     /// The supervisor of the crashed role and each one above it, innermost
     /// first.
     chain: Vec<crate::lifetime::local_handles::HewLocalPidId>,
@@ -304,7 +294,7 @@ static FAULT_MARKS: std::sync::Mutex<Vec<FaultMarks>> = std::sync::Mutex::new(Ve
 /// Keep the slots `record`'s crash marked, to clear when it settles.
 pub(crate) fn mark_supervised_fault(
     record: FaultRecord,
-    role: RoleKey,
+    label: RoleLabel,
     chain: Vec<crate::lifetime::local_handles::HewLocalPidId>,
     marks: Vec<(
         std::sync::Arc<crate::supervisor::RoleBook>,
@@ -320,7 +310,7 @@ pub(crate) fn mark_supervised_fault(
     if AUTHORITY.is_open(record) {
         open.push(FaultMarks {
             record: record.as_raw(),
-            role,
+            label,
             chain,
             marks,
         });
@@ -400,6 +390,29 @@ fn join_handed_over(record: FaultRecord) -> bool {
     true
 }
 
+/// Join `record` to `into`, the record a delayed restart carries for both:
+/// it settles with `into`'s ruling.
+pub(crate) fn join_supervised_fault(record: FaultRecord, into: FaultRecord) {
+    if record == into || !AUTHORITY.is_open(record) {
+        return;
+    }
+    {
+        let mut joined = JOINED.lock_or_recover();
+        // `into` settles before it takes this lock, so one still open here
+        // takes `record` with it when it does.
+        if AUTHORITY.is_open(into) {
+            for entry in joined.iter_mut() {
+                if entry.1 == record.as_raw() {
+                    entry.1 = into.as_raw();
+                }
+            }
+            joined.push((record.as_raw(), into.as_raw()));
+            return;
+        }
+    }
+    settle_supervised_fault(record, FaultRuling::Unrecovered);
+}
+
 /// The records joined to `record`, now that it settled, and the end of every
 /// hand-over to it.
 fn take_joined(record: FaultRecord) -> Vec<FaultRecord> {
@@ -435,23 +448,34 @@ fn release_marks(record: FaultRecord) {
     }
 }
 
-/// The roles of every open record that is still marked.
+/// Whether `record` still holds its marks.
 #[cfg(test)]
-pub(crate) fn marked_roles() -> Vec<RoleKey> {
+pub(crate) fn fault_is_marked(record: FaultRecord) -> bool {
     FAULT_MARKS
         .lock_or_recover()
         .iter()
-        .map(|marks| marks.role)
-        .collect()
+        .any(|marks| marks.record == record.as_raw())
 }
 
-/// The declared role `record`'s crash occupied.
-fn fault_role(record: FaultRecord) -> Option<RoleKey> {
+/// How the role `record`'s crash occupied is named and counted.
+fn fault_label(record: FaultRecord) -> Option<RoleLabel> {
     FAULT_MARKS
         .lock_or_recover()
         .iter()
         .find(|marks| marks.record == record.as_raw())
-        .map(|marks| marks.role)
+        .map(|marks| marks.label.clone())
+}
+
+/// The supervisor of the role `record`'s crash occupied and each one above
+/// it, innermost first.
+#[cfg(not(target_arch = "wasm32"))]
+fn fault_chain(record: FaultRecord) -> Vec<crate::lifetime::local_handles::HewLocalPidId> {
+    FAULT_MARKS
+        .lock_or_recover()
+        .iter()
+        .find(|marks| marks.record == record.as_raw())
+        .map(|marks| marks.chain.clone())
+        .unwrap_or_default()
 }
 
 /// Whether this runtime's fault accounting is still moving.

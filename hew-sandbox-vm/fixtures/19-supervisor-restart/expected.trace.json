@@ -151,7 +151,7 @@
       "phase": "run",
       "seq": 15,
       "span": null,
-      "text": "hew: actor crash in Worker.fail (actor 1): UserPanic\n",
+      "text": "hew:   in actor Worker#1 handler Worker.fail\nhew:   supervised as WorkerTree#2/worker\n",
       "type": "io.stderr"
     },
     {
@@ -365,7 +365,7 @@
     "status": "ok",
     "stderr": [
       "hew: failure: UserPanic (212): restart me\n",
-      "hew: actor crash in Worker.fail (actor 1): UserPanic\n"
+      "hew:   in actor Worker#1 handler Worker.fail\nhew:   supervised as WorkerTree#2/worker\n"
     ],
     "stdout": [
       "done\n"

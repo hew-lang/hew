@@ -5,9 +5,9 @@
 // it passes. Its stop hook runs before the restart stops the children it had
 // not reached, the restart starts them all again, and the held stop then
 // stops the new children in reverse start order. When `main` returns while
-// such a restart is still stopping a sibling, nothing cuts it: only a
-// replacement already in its `init` is cancelled at the program's end, so
-// the restart finishes before the program stops. Each crash is recovered, so
+// such a restart is still stopping a sibling, nothing cuts it: `main`
+// returning is not an end that cuts a restart, so the restart finishes
+// before the program stops. Each crash is recovered, so
 // the run exits 0.
 import std.stream;
 
@@ -123,7 +123,7 @@ fn stop_order() {
 fn program_ends() {
     let ending = spawn Patient;
     let (started, signal): (stream.Sink<i64>, stream.Stream<i64>) = stream.pipe(1).expect("signal");
-    let _ = mailbox(ending.slow).hold_then_report(started, 100ms);
+    let _ = fork ending.slow.hold_then_report(started, 100ms);
     let _ = signal.recv();
     let _ = ending.trigger.fail();
     println("the program ends while a sibling stops");

@@ -6,7 +6,7 @@ with the Hew compiler, runtime, and tools. Hew itself is dual-licensed under
 MIT OR Apache-2.0 (see LICENSE-MIT and LICENSE-APACHE in this archive).
 
 License summary by SPDX identifier:
-  Apache License 2.0 (396 packages)
+  Apache License 2.0 (394 packages)
   MIT License (106 packages)
   Unicode License v3 (19 packages)
   ISC License (9 packages)
@@ -2191,7 +2191,7 @@ Apache License 2.0
   * ciborium-io 0.2.2 — https://github.com/enarx/ciborium
   * ciborium-ll 0.2.2 — https://github.com/enarx/ciborium
   * ciborium 0.2.2 — https://github.com/enarx/ciborium
-  * email-encoding 0.4.3 — https://github.com/lettre/email-encoding
+  * email-encoding 0.4.4 — https://github.com/lettre/email-encoding
   * quinn-proto 0.11.19 — https://github.com/quinn-rs/quinn
   * quinn-udp 0.5.16 — https://github.com/quinn-rs/quinn
   * quinn 0.11.12 — https://github.com/quinn-rs/quinn
@@ -8614,36 +8614,36 @@ limitations under the License.
 
 ================================================================================
 Apache License 2.0
-  * hew-analysis 0.12.1 — https://github.com/hew-lang/hew
-  * hew-cabi 0.12.1 — https://github.com/hew-lang/hew
-  * hew-calendar 0.12.1 — https://github.com/hew-lang/hew
-  * hew-capability-gen 0.12.1 — https://github.com/hew-lang/hew
-  * hew-cli 0.12.1 — https://github.com/hew-lang/hew
-  * hew-codec 0.12.1 — https://github.com/hew-lang/hew
-  * hew-codegen-rs 0.12.1 — https://github.com/hew-lang/hew
-  * hew-compile 0.12.1 — https://github.com/hew-lang/hew
-  * hew-debug-abi 0.12.1 — https://github.com/hew-lang/hew
-  * hew-expand 0.12.1 — https://github.com/hew-lang/hew
-  * hew-hir 0.12.1 — https://github.com/hew-lang/hew
-  * hew-lexer 0.12.1 — https://github.com/hew-lang/hew
-  * hew-lib 0.12.1
-  * hew-live 0.12.1 — https://github.com/hew-lang/hew
-  * hew-lsp 0.12.1 — https://github.com/hew-lang/hew
-  * hew-mir 0.12.1 — https://github.com/hew-lang/hew
-  * hew-observe 0.12.1 — https://github.com/hew-lang/hew
-  * hew-observe-protocol 0.12.1 — https://github.com/hew-lang/hew
-  * hew-parity-gen 0.12.1 — https://github.com/hew-lang/hew
-  * hew-parser 0.12.1 — https://github.com/hew-lang/hew
-  * hew-pkg 0.12.1 — https://github.com/hew-lang/hew
-  * hew-runtime 0.12.1 — https://github.com/hew-lang/hew
-  * hew-sir 0.12.1 — https://github.com/hew-lang/hew
-  * hew-std 0.12.1 — https://github.com/hew-lang/hew
-  * hew-symbolize 0.12.1 — https://github.com/hew-lang/hew
-  * hew-testutil 0.12.1
-  * hew-types 0.12.1 — https://github.com/hew-lang/hew
-  * hew-wasm 0.12.1 — https://github.com/hew-lang/hew
+  * hew-analysis 0.13.0 — https://github.com/hew-lang/hew
+  * hew-cabi 0.13.0 — https://github.com/hew-lang/hew
+  * hew-calendar 0.13.0 — https://github.com/hew-lang/hew
+  * hew-capability-gen 0.13.0 — https://github.com/hew-lang/hew
+  * hew-cli 0.13.0 — https://github.com/hew-lang/hew
+  * hew-codec 0.13.0 — https://github.com/hew-lang/hew
+  * hew-codegen-rs 0.13.0 — https://github.com/hew-lang/hew
+  * hew-compile 0.13.0 — https://github.com/hew-lang/hew
+  * hew-debug-abi 0.13.0 — https://github.com/hew-lang/hew
+  * hew-expand 0.13.0 — https://github.com/hew-lang/hew
+  * hew-hir 0.13.0 — https://github.com/hew-lang/hew
+  * hew-lexer 0.13.0 — https://github.com/hew-lang/hew
+  * hew-lib 0.13.0
+  * hew-live 0.13.0 — https://github.com/hew-lang/hew
+  * hew-lsp 0.13.0 — https://github.com/hew-lang/hew
+  * hew-mir 0.13.0 — https://github.com/hew-lang/hew
+  * hew-observe 0.13.0 — https://github.com/hew-lang/hew
+  * hew-observe-protocol 0.13.0 — https://github.com/hew-lang/hew
+  * hew-parity-gen 0.13.0 — https://github.com/hew-lang/hew
+  * hew-parser 0.13.0 — https://github.com/hew-lang/hew
+  * hew-pkg 0.13.0 — https://github.com/hew-lang/hew
+  * hew-runtime 0.13.0 — https://github.com/hew-lang/hew
+  * hew-sir 0.13.0 — https://github.com/hew-lang/hew
+  * hew-std 0.13.0 — https://github.com/hew-lang/hew
+  * hew-symbolize 0.13.0 — https://github.com/hew-lang/hew
+  * hew-testutil 0.13.0
+  * hew-types 0.13.0 — https://github.com/hew-lang/hew
+  * hew-wasm 0.13.0 — https://github.com/hew-lang/hew
   * hew-runtime-protocol-verification 0.1.0
-  * xtask 0.12.1 — https://github.com/hew-lang/hew
+  * xtask 0.13.0 — https://github.com/hew-lang/hew
   * allocator-api2 0.2.21 — https://github.com/zakarumych/allocator-api2
   * anes 0.1.6 — https://github.com/zrzka/anes-rs
   * anyhow 1.0.104 — https://github.com/dtolnay/anyhow
@@ -8684,9 +8684,9 @@ Apache License 2.0
   * rustversion 1.0.23 — https://github.com/dtolnay/rustversion
   * ryu 1.0.23 — https://github.com/dtolnay/ryu
   * semver 1.0.28 — https://github.com/dtolnay/semver
-  * serde 1.0.229 — https://github.com/serde-rs/serde
-  * serde_core 1.0.229 — https://github.com/serde-rs/serde
-  * serde_derive 1.0.229 — https://github.com/serde-rs/serde
+  * serde 1.0.230 — https://github.com/serde-rs/serde
+  * serde_core 1.0.230 — https://github.com/serde-rs/serde
+  * serde_derive 1.0.230 — https://github.com/serde-rs/serde
   * serde_derive_internals 0.30.0 — https://github.com/serde-rs/serde
   * serde_json 1.0.157 — https://github.com/serde-rs/json
   * shlex 2.0.1 — https://github.com/comex/rust-shlex
@@ -9347,7 +9347,7 @@ WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 
 ================================================================================
 MIT License
-  * lettre 0.11.24 — https://github.com/lettre/lettre
+  * lettre 0.11.26 — https://github.com/lettre/lettre
 
 Copyright (c) 2014-2024 Alexis Mousset <contact@amousset.me>
 Copyright (c) 2019-2025 Paolo Barbolini <paolo@paolo565.org>

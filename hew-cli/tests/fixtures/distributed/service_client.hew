@@ -82,6 +82,11 @@ fn main() {
         assert(receipt.amount.value == 42);
         assert(ledger.read().expect("live ledger") == 42);
     }
+    // A refused import can finish before the export acknowledgement reaches
+    // the issuer. Keep the connection alive until both peers have settled.
+    while !fs.exists(f"{kx}/offered") {
+        sleep(10ms);
+    }
     Node.shutdown();
     println(f"PASS client {scenario}");
 }

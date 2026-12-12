@@ -22,7 +22,8 @@
               "to": 2
             },
             "detail": {
-              "budget": 4000
+              "budget": 4000,
+              "stack_check_only": true
             },
             "error_shape": null,
             "inputs": [],
@@ -323,6 +324,10 @@
   ],
   "profile": "sandbox.sandbox-vm-export.v0",
   "regex_patterns": [],
+  "release_order": {
+    "elements": "forward",
+    "fields": "reverse"
+  },
   "resources": [],
   "runtime_families": [
     {

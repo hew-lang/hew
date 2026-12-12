@@ -1793,7 +1793,9 @@
             ],
             "error_shape": null,
             "normal": {
-              "args": [],
+              "args": [
+                30
+              ],
               "to": 69
             },
             "op": "actor.call",
@@ -1801,14 +1803,27 @@
               "op": "await_stopped",
               "supervisor": 0
             },
-            "request_shapes": null,
-            "result": null,
-            "result_shape": null,
+            "request_shapes": {
+              "failure": null,
+              "message": null,
+              "reason": null,
+              "request": null
+            },
+            "result": {
+              "managed_type": 21,
+              "own": "none",
+              "value": 30
+            },
+            "result_shape": 10,
             "span": {
               "end": 442,
               "start": 442
             },
-            "submission_shapes": null,
+            "submission_shapes": {
+              "failure": null,
+              "reason": null,
+              "success": null
+            },
             "unwind": {
               "args": [],
               "to": 70
@@ -1861,7 +1876,13 @@
               "value": 29
             }
           ],
-          "params": [],
+          "params": [
+            {
+              "managed_type": 21,
+              "own": "none",
+              "value": 31
+            }
+          ],
           "term": {
             "edge": {
               "args": [],
@@ -1992,7 +2013,8 @@
               "to": 2
             },
             "detail": {
-              "budget": 4000
+              "budget": 4000,
+              "stack_check_only": true
             },
             "error_shape": null,
             "inputs": [],
@@ -2245,7 +2267,8 @@
               "to": 2
             },
             "detail": {
-              "budget": 4000
+              "budget": 4000,
+              "stack_check_only": true
             },
             "error_shape": null,
             "inputs": [],
@@ -2683,7 +2706,8 @@
               "to": 2
             },
             "detail": {
-              "budget": 4000
+              "budget": 4000,
+              "stack_check_only": true
             },
             "error_shape": null,
             "inputs": [],
@@ -3234,7 +3258,7 @@
             {
               "definitions": [
                 {
-                  "managed_type": 22,
+                  "managed_type": 23,
                   "own": "none",
                   "value": 15
                 }
@@ -3804,7 +3828,7 @@
       ],
       "entry": 0,
       "id": 4,
-      "name": "__hew_fn_std.result.Result::expect$$string$std$mbuiltins$mActorError$lstd$mbuiltins$mNever$cstd$mbuiltins$mNever$g",
+      "name": "__hew_fn_std.result.Result::expect$instance$4",
       "params": [
         {
           "managed_type": 16,
@@ -4033,7 +4057,8 @@
               "to": 2
             },
             "detail": {
-              "budget": 4000
+              "budget": 4000,
+              "stack_check_only": true
             },
             "error_shape": null,
             "inputs": [],
@@ -4695,7 +4720,7 @@
               "aggregate": 2,
               "definitions": [
                 {
-                  "managed_type": 21,
+                  "managed_type": 22,
                   "own": "none",
                   "value": 9
                 }
@@ -5835,7 +5860,7 @@
       ],
       "entry": 0,
       "id": 6,
-      "name": "__hew_fn_std.builtins.ActorError::fmt$$std$mbuiltins$mNever$std$mbuiltins$mNever",
+      "name": "__hew_fn_std.builtins.ActorError::fmt$instance$6",
       "params": [
         {
           "managed_type": 5,
@@ -5857,7 +5882,8 @@
               "to": 2
             },
             "detail": {
-              "budget": 4000
+              "budget": 4000,
+              "stack_check_only": true
             },
             "error_shape": null,
             "inputs": [],
@@ -7078,7 +7104,7 @@
             {
               "definitions": [
                 {
-                  "managed_type": 22,
+                  "managed_type": 23,
                   "own": "none",
                   "value": 25
                 }
@@ -7570,7 +7596,7 @@
       "name": "__hew_fn_std.builtins.SendError::fmt",
       "params": [
         {
-          "managed_type": 21,
+          "managed_type": 22,
           "own": "none",
           "value": 0
         }
@@ -7589,7 +7615,8 @@
               "to": 2
             },
             "detail": {
-              "budget": 4000
+              "budget": 4000,
+              "stack_check_only": true
             },
             "error_shape": null,
             "inputs": [],
@@ -7788,6 +7815,7 @@
       "fields": [],
       "id": 4,
       "kind": "aggregate",
+      "release": [],
       "slot_bytes": "0"
     },
     {
@@ -7816,6 +7844,27 @@
       "indirect": false,
       "kind": "variant",
       "payload_bytes": "64",
+      "release": [
+        [
+          0
+        ],
+        [
+          0
+        ],
+        [],
+        [
+          0
+        ],
+        [],
+        [],
+        [],
+        [],
+        [],
+        [],
+        [],
+        [],
+        []
+      ],
       "shape": 1,
       "slot_bytes": "64"
     },
@@ -7825,16 +7874,21 @@
       "indirect": false,
       "kind": "variant",
       "payload_bytes": "4",
+      "release": [],
       "shape": 7,
       "slot_bytes": "4"
     },
     {
       "fields": [
-        21,
+        22,
         6
       ],
       "id": 7,
       "kind": "aggregate",
+      "release": [
+        1,
+        0
+      ],
       "shape": 3,
       "slot_bytes": "16"
     },
@@ -7846,6 +7900,11 @@
       ],
       "id": 8,
       "kind": "aggregate",
+      "release": [
+        2,
+        1,
+        0
+      ],
       "shape": 2,
       "slot_bytes": "24"
     },
@@ -7857,6 +7916,11 @@
       ],
       "id": 9,
       "kind": "aggregate",
+      "release": [
+        2,
+        1,
+        0
+      ],
       "shape": 1,
       "slot_bytes": "44"
     },
@@ -7885,6 +7949,26 @@
       "indirect": false,
       "kind": "variant",
       "payload_bytes": "4",
+      "release": [
+        [],
+        [],
+        [],
+        [],
+        [],
+        [],
+        [],
+        [],
+        [],
+        [],
+        [],
+        [],
+        [],
+        [],
+        [],
+        [],
+        [],
+        []
+      ],
       "shape": 5,
       "slot_bytes": "4"
     },
@@ -7911,6 +7995,12 @@
       "indirect": false,
       "kind": "variant",
       "payload_bytes": "28",
+      "release": [
+        [
+          0
+        ],
+        []
+      ],
       "shape": 3,
       "slot_bytes": "28"
     },
@@ -7925,6 +8015,12 @@
       "indirect": false,
       "kind": "variant",
       "payload_bytes": "8",
+      "release": [
+        [
+          0
+        ],
+        []
+      ],
       "shape": 4,
       "slot_bytes": "8"
     },
@@ -7939,6 +8035,12 @@
       "indirect": false,
       "kind": "variant",
       "payload_bytes": "12",
+      "release": [
+        [
+          0
+        ],
+        []
+      ],
       "shape": 2,
       "slot_bytes": "12"
     },
@@ -7955,6 +8057,14 @@
       "indirect": false,
       "kind": "variant",
       "payload_bytes": "68",
+      "release": [
+        [
+          0
+        ],
+        [
+          0
+        ]
+      ],
       "shape": 9,
       "slot_bytes": "68"
     },
@@ -7971,6 +8081,14 @@
       "indirect": false,
       "kind": "variant",
       "payload_bytes": "68",
+      "release": [
+        [
+          0
+        ],
+        [
+          0
+        ]
+      ],
       "shape": 0,
       "slot_bytes": "68"
     },
@@ -7991,6 +8109,13 @@
       ],
       "id": 19,
       "kind": "aggregate",
+      "release": [
+        4,
+        3,
+        2,
+        1,
+        0
+      ],
       "shape": 0,
       "slot_bytes": "60"
     },
@@ -8008,8 +8133,43 @@
       "indirect": false,
       "kind": "variant",
       "payload_bytes": "4",
+      "release": [
+        [],
+        [],
+        [],
+        [],
+        [],
+        [],
+        []
+      ],
       "shape": 6,
       "slot_bytes": "4"
+    },
+    {
+      "cases": [
+        [],
+        [],
+        [
+          20
+        ],
+        [],
+        []
+      ],
+      "id": 21,
+      "indirect": false,
+      "kind": "variant",
+      "payload_bytes": "8",
+      "release": [
+        [],
+        [],
+        [
+          0
+        ],
+        [],
+        []
+      ],
+      "shape": 10,
+      "slot_bytes": "8"
     },
     {
       "cases": [
@@ -8031,22 +8191,45 @@
         [],
         []
       ],
-      "id": 21,
+      "id": 22,
       "indirect": false,
       "kind": "variant",
       "payload_bytes": "12",
+      "release": [
+        [],
+        [],
+        [],
+        [],
+        [],
+        [],
+        [],
+        [],
+        [],
+        [
+          0
+        ],
+        [],
+        [],
+        [],
+        [],
+        []
+      ],
       "shape": 8,
       "slot_bytes": "12"
     },
     {
       "category": "pointer",
-      "id": 22,
+      "id": 23,
       "kind": "handle",
       "slot_bytes": "8"
     }
   ],
   "profile": "sandbox.sandbox-vm-export.v0",
   "regex_patterns": [],
+  "release_order": {
+    "elements": "forward",
+    "fields": "reverse"
+  },
   "resources": [],
   "runtime_families": [
     {
@@ -8528,6 +8711,41 @@
       "runtime_tags": {
         "ResultErr": 1,
         "ResultOk": 0
+      }
+    },
+    {
+      "cases": [
+        {
+          "fields": [],
+          "name": "Stopped"
+        },
+        {
+          "fields": [],
+          "name": "Terminated"
+        },
+        {
+          "fields": [
+            "0"
+          ],
+          "name": "Crashed"
+        },
+        {
+          "fields": [],
+          "name": "MonitorLost"
+        },
+        {
+          "fields": [],
+          "name": "LocalShutdown"
+        }
+      ],
+      "id": 10,
+      "name": "DownReason",
+      "runtime_tags": {
+        "DownReasonCrashed": 2,
+        "DownReasonLocalShutdown": 4,
+        "DownReasonMonitorLost": 3,
+        "DownReasonStopped": 0,
+        "DownReasonTerminated": 1
       }
     }
   ],

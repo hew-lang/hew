@@ -170,6 +170,11 @@
 
 ### Changed
 
+- The sandbox VM names the actor a failure ends in the lines native writes,
+  `hew:   in actor Worker#2 handler Worker.run` and
+  `hew:   supervised as App#3/worker`, in place of
+  `hew: actor crash in Worker.run (actor 2): UserPanic`. Spec §5.8 states
+  which actor a failure names.
 - On x86_64 and aarch64 Linux, macOS and FreeBSD, a function whose only
   suspension points are loop or recursion safepoints is compiled as an
   ordinary function instead of a coroutine. When its turn has run long enough
@@ -213,6 +218,11 @@
 
 ### Fixed
 
+- A fault in a field initializer or `init` of a supervisor's child names the
+  actor whose turn spawned the supervisor. Native named no actor.
+- A fault in an `#[on(stop)]` hook or a `#[resource]` close of an ending
+  actor's state names that actor and its supervised role in the sandbox VM,
+  which named no actor.
 - A generic function can offer or receive a generic actor through
   `peer.export` and `peer.receive_service`. It failed to compile with an
   internal compiler error.

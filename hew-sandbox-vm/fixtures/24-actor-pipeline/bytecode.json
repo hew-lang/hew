@@ -1221,7 +1221,8 @@
               "to": 2
             },
             "detail": {
-              "budget": 4000
+              "budget": 4000,
+              "stack_check_only": true
             },
             "error_shape": null,
             "inputs": [],
@@ -1751,7 +1752,8 @@
               "to": 2
             },
             "detail": {
-              "budget": 4000
+              "budget": 4000,
+              "stack_check_only": true
             },
             "error_shape": null,
             "inputs": [],
@@ -1917,6 +1919,7 @@
       "fields": [],
       "id": 3,
       "kind": "aggregate",
+      "release": [],
       "slot_bytes": "0"
     },
     {
@@ -1945,6 +1948,27 @@
       "indirect": false,
       "kind": "variant",
       "payload_bytes": "64",
+      "release": [
+        [
+          0
+        ],
+        [
+          0
+        ],
+        [],
+        [
+          0
+        ],
+        [],
+        [],
+        [],
+        [],
+        [],
+        [],
+        [],
+        [],
+        []
+      ],
       "shape": 1,
       "slot_bytes": "64"
     },
@@ -1954,6 +1978,7 @@
       "indirect": false,
       "kind": "variant",
       "payload_bytes": "4",
+      "release": [],
       "shape": 7,
       "slot_bytes": "4"
     },
@@ -1964,6 +1989,10 @@
       ],
       "id": 6,
       "kind": "aggregate",
+      "release": [
+        1,
+        0
+      ],
       "shape": 3,
       "slot_bytes": "16"
     },
@@ -1975,6 +2004,11 @@
       ],
       "id": 7,
       "kind": "aggregate",
+      "release": [
+        2,
+        1,
+        0
+      ],
       "shape": 2,
       "slot_bytes": "24"
     },
@@ -1986,6 +2020,11 @@
       ],
       "id": 8,
       "kind": "aggregate",
+      "release": [
+        2,
+        1,
+        0
+      ],
       "shape": 1,
       "slot_bytes": "44"
     },
@@ -2014,6 +2053,26 @@
       "indirect": false,
       "kind": "variant",
       "payload_bytes": "4",
+      "release": [
+        [],
+        [],
+        [],
+        [],
+        [],
+        [],
+        [],
+        [],
+        [],
+        [],
+        [],
+        [],
+        [],
+        [],
+        [],
+        [],
+        [],
+        []
+      ],
       "shape": 5,
       "slot_bytes": "4"
     },
@@ -2040,6 +2099,12 @@
       "indirect": false,
       "kind": "variant",
       "payload_bytes": "28",
+      "release": [
+        [
+          0
+        ],
+        []
+      ],
       "shape": 3,
       "slot_bytes": "28"
     },
@@ -2054,6 +2119,12 @@
       "indirect": false,
       "kind": "variant",
       "payload_bytes": "8",
+      "release": [
+        [
+          0
+        ],
+        []
+      ],
       "shape": 4,
       "slot_bytes": "8"
     },
@@ -2068,6 +2139,12 @@
       "indirect": false,
       "kind": "variant",
       "payload_bytes": "12",
+      "release": [
+        [
+          0
+        ],
+        []
+      ],
       "shape": 2,
       "slot_bytes": "12"
     },
@@ -2084,6 +2161,14 @@
       "indirect": false,
       "kind": "variant",
       "payload_bytes": "68",
+      "release": [
+        [
+          0
+        ],
+        [
+          0
+        ]
+      ],
       "shape": 0,
       "slot_bytes": "68"
     },
@@ -2104,6 +2189,13 @@
       ],
       "id": 17,
       "kind": "aggregate",
+      "release": [
+        4,
+        3,
+        2,
+        1,
+        0
+      ],
       "shape": 0,
       "slot_bytes": "60"
     },
@@ -2121,6 +2213,15 @@
       "indirect": false,
       "kind": "variant",
       "payload_bytes": "4",
+      "release": [
+        [],
+        [],
+        [],
+        [],
+        [],
+        [],
+        []
+      ],
       "shape": 6,
       "slot_bytes": "4"
     },
@@ -2148,12 +2249,35 @@
       "indirect": false,
       "kind": "variant",
       "payload_bytes": "12",
+      "release": [
+        [],
+        [],
+        [],
+        [],
+        [],
+        [],
+        [],
+        [],
+        [],
+        [
+          0
+        ],
+        [],
+        [],
+        [],
+        [],
+        []
+      ],
       "shape": 8,
       "slot_bytes": "12"
     }
   ],
   "profile": "sandbox.sandbox-vm-export.v0",
   "regex_patterns": [],
+  "release_order": {
+    "elements": "forward",
+    "fields": "reverse"
+  },
   "resources": [],
   "runtime_families": [
     {

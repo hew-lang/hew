@@ -1,0 +1,13 @@
+[[case]]
+id = "crash-report-names-supervised-role"
+intent = "A failure names the supervised role of the actor it ends: the spawner whose spawn faulted in `init`, a pool member by its place, and an actor whose stop hook faulted."
+source = "cases/crash-report-names-supervised-role.hew"
+suites = ["acceptance"]
+timeout_seconds = 30
+engines = ["threads", "driver", "vm"]
+workers = [1, 2, 8]
+deterministic = "schedule=fifo"
+
+[case.expected]
+stdout = "main done\n"
+exit = 1

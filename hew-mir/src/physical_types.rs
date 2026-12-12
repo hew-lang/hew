@@ -1400,7 +1400,8 @@ pub enum PhysicalTerminator {
     /// A structural scheduling poll with SIR-authored cancellation cleanup.
     /// At a function's entry it is also the stack check: a frame below the
     /// thread's stack limit leaves through `cancel` with a `StackOverflow`
-    /// fault.
+    /// fault. For mandatory cleanup this edge carries only overflow.
+    /// The scheduling poll cannot cancel the cleanup.
     Safepoint {
         normal: PhysicalEdge,
         cancel: Option<PhysicalEdge>,

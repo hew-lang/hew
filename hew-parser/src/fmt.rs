@@ -2213,6 +2213,10 @@ impl<'a> Formatter<'a> {
     fn format_actor(&mut self, decl: &ActorDecl, span_start: usize, span_end: usize) {
         self.write_outer_doc(decl.doc_comment.as_ref());
         if !self.format_item_attributes(span_start) {
+            if let Some(owner) = &decl.wire_owner {
+                self.write_indent();
+                self.write(&format!("#[wire(owner = \"{owner}\")]\n"));
+            }
             if decl.is_confined {
                 self.write_indent();
                 self.write("#[confined]\n");

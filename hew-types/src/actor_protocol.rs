@@ -57,6 +57,8 @@ pub enum CoalesceFallback {
 pub struct ActorProtocolDescriptor {
     /// A receive-only contract has no local constructor or dispatch body.
     pub is_interface: bool,
+    /// Qualified owner retained when projecting the public interface.
+    pub wire_owner: Option<String>,
     /// Public arguments selected by an implementation's declared interface.
     pub service_interface: Option<(crate::NominalId, Vec<ResolvedTy>)>,
     /// The actor-owned interceptor entered around each receive handler.
@@ -185,6 +187,7 @@ impl ActorProtocolDescriptor {
     pub fn from_handlers(actor_name: impl Into<String>, handlers: &[ActorHandlerSpec]) -> Self {
         Self {
             is_interface: false,
+            wire_owner: None,
             service_interface: None,
             interceptor: None,
             mailbox: MailboxContract::Unbounded,

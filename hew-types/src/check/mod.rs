@@ -1372,33 +1372,30 @@ impl Checker {
             }
             return;
         }
-        match &decl.spec {
-            None => {
-                if let Some(binding_name) = decl.module_alias.or_else(|| decl.path.last()) {
-                    self.scopes.bind_import(
-                        file,
-                        binding_name.name,
-                        scope::Binding::Module(target),
-                        site,
-                    );
-                }
+        // A selection also binds its module for qualified siblings. A plain
+        // selection yields to a whole import or an explicit `self` selector.
+        if let Some(module) = decl.module_binding() {
+            if decl
+                .spec
+                .as_ref()
+                .is_none_or(hew_parser::ast::ImportSpec::has_module_marker)
+            {
+                self.scopes
+                    .bind_import(file, module.name, scope::Binding::Module(target), site);
+            } else {
+                self.scopes
+                    .bind_implicit_module_import(file, module.name, target, site);
             }
-            Some(hew_parser::ast::ImportSpec::Names(names)) => {
-                // A selection also binds its module for qualified siblings
-                // (`net.listen` beside `import std.net.{Connection}`).
-                if let Some(module_name) = decl.path.last() {
-                    self.scopes
-                        .bind_implicit_module_import(file, module_name.name, target, site);
-                }
-                for selected in names {
-                    if let Some(binding) = self
-                        .scopes
-                        .item(namespace, Ident::from_symbol(selected.name.name))
-                    {
-                        if self.binding_is_importable(file, binding) {
-                            let bound = selected.alias.unwrap_or(selected.name);
-                            self.scopes.bind_import(file, bound.name, binding, site);
-                        }
+        }
+        if let Some(spec) = &decl.spec {
+            for selected in spec.items() {
+                if let Some(binding) = self
+                    .scopes
+                    .item(namespace, Ident::from_symbol(selected.name.name))
+                {
+                    if self.binding_is_importable(file, binding) {
+                        let bound = selected.alias.unwrap_or(selected.name);
+                        self.scopes.bind_import(file, bound.name, binding, site);
                     }
                 }
             }

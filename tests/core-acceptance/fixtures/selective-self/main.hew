@@ -1,0 +1,12 @@
+import pool.{Job};
+import pool.{self, Queue};
+import portable.{self, Transform};
+
+interface Service: pool.Reader {
+}
+
+fn main() {
+    let queue = Queue { job: Job { id: pool.seed!() } };
+    let transform = Transform { factor: 7 };
+    println(pool.read(queue) * 10 + portable.read(transform));
+}

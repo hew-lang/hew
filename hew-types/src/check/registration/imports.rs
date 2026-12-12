@@ -198,7 +198,7 @@ impl Checker {
                             )
                         })
                     });
-            let module_binding = decl.module_alias.or_else(|| decl.path.last()).map_or_else(
+            let module_binding = decl.module_binding().map_or_else(
                 || owner.rsplit('.').next().unwrap_or(owner).to_string(),
                 |ident| ident.to_string(),
             );
@@ -311,7 +311,7 @@ impl Checker {
         }) {
             return;
         }
-        let module_binding = decl.module_alias.or_else(|| decl.path.last()).map_or_else(
+        let module_binding = decl.module_binding().map_or_else(
             || owner.rsplit('.').next().unwrap_or(owner).to_string(),
             |ident| ident.to_string(),
         );
@@ -380,9 +380,8 @@ impl Checker {
                 // under this import? None = this import does not bind it.
                 let source_name = match spec {
                     None => return None,
-                    Some(ImportSpec::Names(names)) => {
-                        names
-                            .iter()
+                    Some(spec) => {
+                        spec.items()
                             .find(|n| {
                                 n.alias
                                     .map_or(n.name.name.as_str(), |ident| ident.name.as_str())
@@ -418,21 +417,32 @@ impl Checker {
         }
     }
 
-    pub(super) fn import_publication_candidates(decl: &ImportDecl) -> Vec<(String, String)> {
+    pub(in crate::check) fn import_publication_candidates(
+        decl: &ImportDecl,
+    ) -> Vec<(String, String)> {
         let mut candidates = Vec::new();
-        let module_binding = decl.module_alias.or_else(|| decl.path.last());
-        if let Some(binding) = module_binding {
-            candidates.push((binding.to_string(), binding.to_string()));
-        }
-
+        let mut implicit = decl.module_binding();
         if let Some(ImportSpec::Names(names)) = &decl.spec {
-            candidates.extend(names.iter().map(|name| {
-                (
-                    name.alias.unwrap_or(name.name).to_string(),
-                    name.name.to_string(),
-                )
-            }));
-            return candidates;
+            for selected in names {
+                // An explicit qualifier replaces the implicit one. Keep
+                // repeated selectors visible to the ordinary collision check.
+                let source = if selected.is_module_marker() {
+                    implicit = None;
+                    let Some(module) = decl.module_binding() else {
+                        continue;
+                    };
+                    module
+                } else {
+                    selected.name
+                };
+                candidates.push((
+                    selected.alias.unwrap_or(source).to_string(),
+                    source.to_string(),
+                ));
+            }
+        }
+        if let Some(binding) = implicit {
+            candidates.push((binding.to_string(), binding.to_string()));
         }
 
         if !decl.publishes_file_items() {
@@ -1018,8 +1028,7 @@ impl Checker {
                 // the default last-segment qualifier, so the module's qualified
                 // keys, exports, and importer bindings are all keyed on `m`.
                 let short = decl
-                    .module_alias
-                    .or_else(|| decl.path.last())
+                    .module_binding()
                     .expect("import path is non-empty")
                     .to_string();
                 let full_dot_path = resolved_module_owner
@@ -1123,7 +1132,7 @@ impl Checker {
     pub(in crate::check) fn should_import_name(name: &str, spec: &Option<ImportSpec>) -> bool {
         match spec {
             None => false, // bare import → qualified only
-            Some(ImportSpec::Names(names)) => names.iter().any(|n| n.name == Ident::new(name)),
+            Some(spec) => spec.items().any(|n| n.name == Ident::new(name)),
         }
     }
 
@@ -1134,13 +1143,11 @@ impl Checker {
         name: &str,
     ) -> Option<String> {
         match spec {
-            Some(ImportSpec::Names(names)) => {
-                names.iter().find(|n| n.name == Ident::new(name)).map(|n| {
-                    n.alias
-                        .map_or(n.name.name.as_str(), |ident| ident.name.as_str())
-                        .to_string()
-                })
-            }
+            Some(spec) => spec.items().find(|n| n.name == Ident::new(name)).map(|n| {
+                n.alias
+                    .map_or(n.name.name.as_str(), |ident| ident.name.as_str())
+                    .to_string()
+            }),
             None => None,
         }
     }

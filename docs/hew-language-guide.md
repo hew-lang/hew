@@ -4956,10 +4956,11 @@ fn main() {
 }
 ```
 
-Selective import (`import src.a.b.{Thing, other_fn};`) brings specific
-names into scope unqualified instead of binding the module name. Both forms
-resolve `pub` items only — a non-`pub` fn, type, `machine`, or `const` is
-invisible outside its defining file.
+A selective import such as `import src.a.b.{Thing, other_fn};` makes
+`Thing` and `other_fn` available by name. You can still use `b` to qualify
+other public items. Writing `import src.a.b.{self, Thing, other_fn};`
+makes that qualifier explicit. Each `self` refers to its own module.
+Both forms resolve only `pub` items.
 
 **Reserved-word module path segments.** A dotted path segment may be a
 keyword: `import src.workflow.machine.{Thing};`. Bare and selective imports

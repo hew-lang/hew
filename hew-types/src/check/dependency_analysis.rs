@@ -8,8 +8,8 @@
 use std::path::PathBuf;
 
 use hew_parser::ast::{
-    FnDecl, ImportSpec, Item, Param, Program, RecordKind, Spanned, TraitBound, TraitItem,
-    TypeBodyItem, TypeExpr, TypeParam, VariantKind, WhereClause,
+    FnDecl, Item, Param, Program, RecordKind, Spanned, TraitBound, TraitItem, TypeBodyItem,
+    TypeExpr, TypeParam, VariantKind, WhereClause,
 };
 use hew_parser::module::{ModuleGraph, ModulePath};
 
@@ -468,17 +468,11 @@ fn root_registration_is_independent(
                 }
             }
             Item::Import(import) => {
-                if let Some(ImportSpec::Names(names)) = &import.spec {
-                    bindings.extend(
-                        names
-                            .iter()
-                            .map(|name| name.alias.unwrap_or(name.name).to_string()),
-                    );
-                } else if let Some(alias) = import.module_alias {
-                    bindings.push(alias.to_string());
-                } else if let Some(name) = import.path.segments.last() {
-                    bindings.push(name.0.to_string());
-                }
+                bindings.extend(
+                    Checker::import_publication_candidates(import)
+                        .into_iter()
+                        .map(|(binding, _)| binding),
+                );
             }
             _ => return false,
         }

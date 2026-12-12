@@ -14,7 +14,7 @@ use std::time::{Duration, SystemTime};
 use dashmap::DashMap;
 use hew_analysis::util::compute_line_offsets;
 use hew_analysis::{OffsetSpan, RenameError};
-use hew_parser::ast::{ImportDecl, ImportSpec};
+use hew_parser::ast::ImportDecl;
 use hew_parser::ParseResult;
 use tower_lsp_server::ls_types::{FileChangeType, FileEvent, Range, Uri as Url};
 
@@ -1159,11 +1159,11 @@ fn collect_raw_named_imports(source: &str, parse_result: &ParseResult) -> Vec<Ra
     collect_import_items(parse_result)
         .into_iter()
         .filter_map(|(decl, span)| {
-            let Some(ImportSpec::Names(names)) = &decl.spec else {
+            let Some(spec) = &decl.spec else {
                 return None;
             };
-            let names = names
-                .iter()
+            let names = spec
+                .items()
                 .filter_map(|name| {
                     let (import_name_span, visible_name_span) =
                         find_named_import_spans(source, &span, name)?;

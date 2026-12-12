@@ -2179,6 +2179,11 @@ import std.net.{Connection};        // Import specific symbol
 import std.net.{Connection, connect};  // Import multiple
 ```
 
+A selective import also binds the final path segment as a module qualifier.
+An explicit `self` in the selection names that same qualifier once.
+For example, `import std.net.{self, Connection};` binds `net` and `Connection`.
+Selecting `self` from a different module binds its own qualifier.
+
 Glob imports are rejected. Import the specific symbols required by the module
 instead.
 

@@ -1,0 +1,24 @@
+#[wire]
+pub type Job {
+    id: i64 @1;
+}
+
+#[wire]
+pub type Queue {
+    job: Job @1;
+}
+
+#[wire]
+pub type Reply {
+    value: i64 @1;
+}
+
+pub interface Reader {
+    receive fn get(queue: Queue) -> Reply;
+}
+
+pub macro seed { () => expr { 6 } }
+
+pub fn read(queue: Queue) -> i64 {
+    queue.job.id
+}

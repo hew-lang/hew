@@ -1571,6 +1571,26 @@ fn assert_case(case: &ParityCase, stdin: &str) {
 
 #[cfg(unix)]
 #[test]
+fn selective_self_imports_match_native() {
+    set_test_hewpath();
+    ensure_native_toolchain();
+    let root = repo_root().join("tests/core-acceptance/fixtures/selective-self");
+    let mut inputs = hew_compile::SourceSet::in_memory();
+    for path in ["pool.hew", "portable.hew"] {
+        inputs.insert(path, std::fs::read_to_string(root.join(path)).unwrap());
+    }
+    assert_case_with_inputs(
+        &ParityCase {
+            test_name: "selective_self",
+            source_rel: "tests/core-acceptance/fixtures/selective-self/main.hew",
+        },
+        "",
+        inputs,
+    );
+}
+
+#[cfg(unix)]
+#[test]
 fn quoted_file_import_aliases_match_native() {
     set_test_hewpath();
     ensure_native_toolchain();

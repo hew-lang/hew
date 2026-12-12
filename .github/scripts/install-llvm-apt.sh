@@ -1,0 +1,21 @@
+#!/usr/bin/env bash
+# Install packages of LLVM ${LLVM_MAJOR} from apt.llvm.org, and make that
+# Clang the `clang` on PATH when it is installed. Only the LLVM source is
+# refreshed, so an unrelated source on the image cannot fail the step.
+set -euo pipefail
+
+: "${LLVM_MAJOR:?LLVM_MAJOR must be set}"
+here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+list=/etc/apt/sources.list.d/llvm.list
+
+sudo mkdir -p /etc/apt/keyrings
+"${here}/retry-download.sh" wget -qO /tmp/llvm-snapshot.gpg.key https://apt.llvm.org/llvm-snapshot.gpg.key
+sudo cp /tmp/llvm-snapshot.gpg.key /etc/apt/keyrings/llvm.asc
+echo "deb [signed-by=/etc/apt/keyrings/llvm.asc] http://apt.llvm.org/noble/ llvm-toolchain-noble-${LLVM_MAJOR} main" \
+    | sudo tee "${list}" >/dev/null
+sudo apt-get -o Acquire::Retries=3 update -qq \
+    -o Dir::Etc::sourcelist="${list}" -o Dir::Etc::sourceparts=- -o APT::Get::List-Cleanup=0
+"${here}/install-ubuntu-packages.sh" "$@"
+if [[ -x "/usr/bin/clang-${LLVM_MAJOR}" ]]; then
+    sudo update-alternatives --install /usr/bin/clang clang "/usr/bin/clang-${LLVM_MAJOR}" 100
+fi

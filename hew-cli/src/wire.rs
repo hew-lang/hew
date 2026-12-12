@@ -5,7 +5,10 @@ use std::collections::{BTreeMap, BTreeSet};
 use hew_parser::ast::{
     ActorDecl, Item, Program, Spanned, TypeBodyItem, TypeDecl, TypeDeclKind, Visibility,
 };
-use hew_types::{DefTable, ParamHead, ResolvedTy, TypeFactService, TypeHead};
+use hew_types::{
+    DeclarationKind, DeclarationOccurrence, ModuleId, ParamHead, ResolvedTy, TypeFactService,
+    TypeHead,
+};
 
 // Snapshots of checked schema facts for comparison across independent compilations.
 
@@ -57,10 +60,10 @@ struct SchemaType {
 }
 
 impl SchemaType {
-    fn new(ty: &ResolvedTy, parameters: &[ParamHead], defs: &DefTable) -> Self {
+    fn new(ty: &ResolvedTy, parameters: &[ParamHead], local: &WireModule<'_>) -> Self {
         Self {
             spelling: ty.user_facing().to_string(),
-            identity: schema_type_identity(ty, parameters, defs),
+            identity: schema_type_identity(ty, parameters, local),
         }
     }
 }
@@ -158,9 +161,9 @@ fn run_wire_check(current_path: &str, baseline_path: &str) -> Result<Compatibili
         &extract_wire_schemas(&current, current_path)?,
         &extract_wire_schemas(&baseline, baseline_path)?,
     );
-    let published = service_signatures(&baseline)?;
+    let published = service_signatures(&baseline, baseline_path)?;
     if !published.is_empty() {
-        let actual = service_signatures(&current)?;
+        let actual = service_signatures(&current, current_path)?;
         for (operation, signature) in &published {
             match actual.get(operation) {
                 None => report.errors.push(format!("missing service operation `{operation}`")),
@@ -172,34 +175,118 @@ fn run_wire_check(current_path: &str, baseline_path: &str) -> Result<Compatibili
     Ok(report)
 }
 
+// A package entry is checked through a synthetic importing root. Use the
+// selected file's module for both the items and their declaration identities.
+struct WireModule<'a> {
+    checked: &'a hew_types::TypeCheckOutput,
+    program: &'a Program,
+    items: &'a [Spanned<Item>],
+    primary: Option<ModuleId>,
+    // Directory modules share a namespace but each file owns its spans.
+    owners: Vec<Option<ModuleId>>,
+}
+
+impl<'a> WireModule<'a> {
+    fn select(state: &'a hew_compile::DocumentFrontendState, path: &str) -> Result<Self, String> {
+        let checked = state
+            .typecheck_result
+            .as_ref()
+            .and_then(|result| result.tco.as_ref())
+            .ok_or_else(|| format!("missing checked declarations in {path}"))?;
+        let program = checked
+            .normalized_program
+            .as_ref()
+            .map_or(&state.program, |normalized| &normalized.program);
+        let defs = &checked.defs;
+        let module = defs
+            .module_for_source(std::path::Path::new(path))
+            .or(defs.root_module());
+        Self::for_module(checked, program, module)
+            .ok_or_else(|| format!("cannot locate the checked module for {path}"))
+    }
+
+    fn for_module(
+        checked: &'a hew_types::TypeCheckOutput,
+        program: &'a Program,
+        module: Option<ModuleId>,
+    ) -> Option<Self> {
+        let defs = &checked.defs;
+        if module == defs.root_module() {
+            return Some(Self {
+                checked,
+                program,
+                items: &program.items,
+                primary: module,
+                owners: Vec::new(),
+            });
+        }
+        let graph = program.module_graph.as_ref()?;
+        let source = graph.modules.values().find(|source| {
+            defs.module_for_path(&source.id.dotted()) == module
+                || source
+                    .source_paths
+                    .iter()
+                    .any(|path| defs.module_for_source(path) == module)
+        })?;
+        let primary = source
+            .source_paths
+            .first()
+            .and_then(|path| defs.module_for_source(path))
+            .or(module);
+        let owners = graph
+            .item_sources
+            .get(&source.id.dotted())
+            .into_iter()
+            .flatten()
+            .map(|path| defs.module_for_source(path))
+            .collect();
+        Some(Self {
+            checked,
+            program,
+            items: &source.items,
+            primary,
+            owners,
+        })
+    }
+
+    fn site(&self, ordinal: usize, kind: DeclarationKind) -> DeclarationOccurrence {
+        let owner = self.owners.get(ordinal).copied().flatten().or(self.primary);
+        DeclarationOccurrence::new_with_synthetic_ordinal(
+            owner,
+            &self.items[ordinal].1,
+            ordinal,
+            kind,
+            0,
+        )
+    }
+}
+
 // Each published operation requires exact admission as well as field evolution
 // checks. Compare the same concrete identities that native imports use.
 // For open type families compare binder positions until specialization.
 fn service_signatures(
     state: &hew_compile::DocumentFrontendState,
+    path: &str,
 ) -> Result<BTreeMap<String, String>, String> {
-    let checked = state
-        .typecheck_result
-        .as_ref()
-        .and_then(|result| result.tco.as_ref())
-        .ok_or("missing checked service declarations")?;
+    let module = WireModule::select(state, path)?;
+    let checked = module.checked;
     let facts = TypeFactService::new(
         checked.type_fact_context.clone(),
         checked.type_facts.clone(),
     );
-    let program = checked
-        .normalized_program
-        .as_ref()
-        .map_or(&state.program, |normalized| &normalized.program);
     let mut operations = BTreeMap::new();
-    for (item, _) in &program.items {
+    for (ordinal, (item, _)) in module.items.iter().enumerate() {
         let Item::Actor(actor) = item else { continue };
-        let Some(protocol) = checked
-            .actor_protocol_descriptors
-            .get(actor.name.name.as_str())
-        else {
-            continue;
-        };
+        let site = module.site(ordinal, DeclarationKind::Actor);
+        let protocol = checked
+            .defs
+            .declaration(site)
+            .and_then(|id| {
+                checked
+                    .actor_protocol_descriptors
+                    .get(checked.defs.path(id))
+            })
+            .ok_or_else(|| format!("no checked protocol for actor `{}`", actor.name))?;
         for handler in protocol.handlers.iter().filter(|h| h.wire) {
             let signature = if actor.type_params.is_empty() {
                 let args = protocol
@@ -227,7 +314,7 @@ fn service_signatures(
                     .declarations()
                     .get(&nominal)
                     .ok_or("missing generic service declaration")?;
-                let ty = |t: &ResolvedTy| schema_type_identity(t, &decl.type_params, &checked.defs);
+                let ty = |t: &ResolvedTy| schema_type_identity(t, &decl.type_params, &module);
                 format!(
                     "{}({})->{} fails={}",
                     decl.type_params.len(),
@@ -275,26 +362,13 @@ fn emit_interface(
     let mut frontend =
         hew_compile::SourceAnalysisBatch::new(hew_compile::FrontendOptions::default());
     let state = load_source(path, &mut frontend)?;
-    let checked = state
-        .typecheck_result
-        .as_ref()
-        .and_then(|result| result.tco.as_ref())
-        .ok_or_else(|| format!("no checked actor declarations in {path}"))?;
-    let program = checked
-        .normalized_program
-        .as_ref()
-        .map_or(&state.program, |normalized| &normalized.program);
+    let module = WireModule::select(&state, path)?;
+    let checked = module.checked;
     let defs = &checked.defs;
-    let (ordinal, (_, span)) = program.items.iter().enumerate().find(|(_, (item, _))| {
+    let (ordinal, _) = module.items.iter().enumerate().find(|(_, (item, _))| {
         matches!(item, Item::Actor(decl) if !decl.is_interface && decl.name.name.as_str() == actor)
     }).ok_or_else(|| format!("no actor named `{actor}` in {path}"))?;
-    let site = hew_types::DeclarationOccurrence::new_with_synthetic_ordinal(
-        defs.root_module(),
-        span,
-        ordinal,
-        hew_types::DeclarationKind::Actor,
-        0,
-    );
+    let site = module.site(ordinal, DeclarationKind::Actor);
     let provider = defs
         .declaration(site)
         .and_then(|id| checked.actor_protocol_descriptors.get(defs.path(id)))
@@ -312,12 +386,14 @@ fn emit_interface(
     } else {
         (provider, site)
     };
-    let items = module_items(program, defs, site.module())
+    let owner = WireModule::for_module(checked, module.program, site.module())
         .ok_or_else(|| format!("cannot locate service module for `{actor}`"))?;
-    let declaration = items
+    let declaration = owner
+        .items
         .iter()
-        .find_map(|(item, span)| match item {
-            Item::Actor(decl) if *span == site.span() => Some(decl),
+        .enumerate()
+        .find_map(|(index, (item, _))| match item {
+            Item::Actor(decl) if owner.site(index, DeclarationKind::Actor) == site => Some(decl),
             _ => None,
         })
         .ok_or_else(|| format!("cannot locate service declaration for `{actor}`"))?;
@@ -325,7 +401,7 @@ fn emit_interface(
     validate_payloads(provider, &facts)?;
     let mut needed = BTreeSet::new();
     let interface = public_interface(declaration, protocol, &facts, &mut needed)?;
-    let mut output = wire_data_program(items, defs, site.module(), needed)?;
+    let mut output = wire_data_program(&owner, needed)?;
     output.items.push((Item::Actor(interface), 0..0));
     let source = hew_parser::fmt::format_program(&output);
     // A source alias or a bound may still depend on names outside this module.
@@ -357,7 +433,7 @@ fn write_contract_package(
         .ok_or("expected a new directory named for the contract package")?;
     manifest::check_importable(name)?;
     let module = manifest::package_root_source(name);
-    let operations = service_signatures(generated)?;
+    let operations = service_signatures(generated, "interface.hew")?;
     let metadata = serde_json::to_vec_pretty(&serde_json::json!({
         "package": name, "operations": operations,
     }))
@@ -386,9 +462,7 @@ fn write_contract_package(
 }
 
 fn wire_data_program(
-    items: &[Spanned<Item>],
-    defs: &DefTable,
-    module: Option<hew_types::ModuleId>,
+    module: &WireModule<'_>,
     mut needed: BTreeSet<hew_types::NominalId>,
 ) -> Result<Program, String> {
     let mut output = Program {
@@ -397,18 +471,13 @@ fn wire_data_program(
         module_graph: None,
         expansions: hew_parser::macro_syntax::ExpansionMap::default(),
     };
-    for (ordinal, (item, span)) in items.iter().enumerate() {
+    let defs = &module.checked.defs;
+    for (ordinal, (item, span)) in module.items.iter().enumerate() {
         let Item::TypeDecl(data) = item else { continue };
         if data.wire.is_none() || data.origin != hew_parser::ast::DeclarationOrigin::Authored {
             continue;
         }
-        let occurrence = hew_types::DeclarationOccurrence::new_with_synthetic_ordinal(
-            module,
-            span,
-            ordinal,
-            hew_types::DeclarationKind::Type,
-            0,
-        );
+        let occurrence = module.site(ordinal, DeclarationKind::Type);
         let Some(id) = defs.nominal(occurrence) else {
             continue;
         };
@@ -433,28 +502,6 @@ fn wire_data_program(
         ));
     }
     Ok(output)
-}
-
-fn module_items<'a>(
-    program: &'a Program,
-    defs: &DefTable,
-    module: Option<hew_types::ModuleId>,
-) -> Option<&'a [Spanned<Item>]> {
-    if module == defs.root_module() {
-        return Some(&program.items);
-    }
-    let graph = program.module_graph.as_ref()?;
-    graph
-        .modules
-        .values()
-        .find(|source| {
-            defs.module_for_path(&source.id.dotted()) == module
-                || source
-                    .source_paths
-                    .iter()
-                    .any(|path| defs.module_for_source(path) == module)
-        })
-        .map(|source| source.items.as_slice())
 }
 
 /// Check the concrete types the provider supplies. Generic actor binders
@@ -580,44 +627,29 @@ fn extract_wire_schemas(
     state: &hew_compile::DocumentFrontendState,
     label: &str,
 ) -> Result<Vec<VersionedWireSchema>, String> {
-    let checked = state
-        .typecheck_result
-        .as_ref()
-        .and_then(|result| result.tco.as_ref())
-        .ok_or_else(|| format!("Error: wire declarations in {label} have no checked type facts"))?;
-    let program = checked
-        .normalized_program
-        .as_ref()
-        .map_or(&state.program, |normalized| &normalized.program);
+    let module = WireModule::select(state, label)?;
+    let checked = module.checked;
     let facts = TypeFactService::new(
         checked.type_fact_context.clone(),
         checked.type_facts.clone(),
     );
-    program
+    module
         .items
         .iter()
         .enumerate()
-        .filter_map(|(ordinal, (item, span))| {
+        .filter_map(|(ordinal, (item, _))| {
             let Item::TypeDecl(declaration) = item else {
                 return None;
             };
             declaration.wire.as_ref()?;
             let kind = match declaration.origin {
-                hew_parser::ast::DeclarationOrigin::MachineState => {
-                    hew_types::DeclarationKind::Machine
-                }
+                hew_parser::ast::DeclarationOrigin::MachineState => DeclarationKind::Machine,
                 hew_parser::ast::DeclarationOrigin::MachineEventType { .. } => {
-                    hew_types::DeclarationKind::MachineEventType
+                    DeclarationKind::MachineEventType
                 }
-                _ => hew_types::DeclarationKind::Type,
+                _ => DeclarationKind::Type,
             };
-            let occurrence = hew_types::DeclarationOccurrence::new_with_synthetic_ordinal(
-                checked.defs.root_module(),
-                span,
-                ordinal,
-                kind,
-                0,
-            );
+            let occurrence = module.site(ordinal, kind);
             Some(
                 checked
                     .defs
@@ -625,7 +657,9 @@ fn extract_wire_schemas(
                     .ok_or_else(|| {
                         format!("wire `{}` has no checked declaration", declaration.name)
                     })
-                    .and_then(|identity| schema_from_declaration(declaration, identity, &facts)),
+                    .and_then(|identity| {
+                        schema_from_declaration(declaration, identity, &facts, &module)
+                    }),
             )
         })
         .collect()
@@ -635,6 +669,7 @@ fn schema_from_declaration(
     td: &TypeDecl,
     identity: hew_types::NominalId,
     facts: &TypeFactService,
+    local: &WireModule<'_>,
 ) -> Result<VersionedWireSchema, String> {
     let wire = td
         .wire
@@ -678,7 +713,7 @@ fn schema_from_declaration(
                 fields.push(WireSchemaField {
                     name: name.clone(),
                     key: member.key.clone(),
-                    ty: SchemaType::new(ty, parameters, facts.defs()),
+                    ty: SchemaType::new(ty, parameters, local),
                     field_number,
                     is_optional: member.flags & hew_codec::Member::ACCEPT_ABSENT != 0,
                     is_deprecated: wire
@@ -689,7 +724,7 @@ fn schema_from_declaration(
             }
         }
         WireSchemaKind::Enum => {
-            variants = schema_variants(&ty, layout, parameters, facts)?;
+            variants = schema_variants(&ty, layout, parameters, facts, local)?;
         }
     }
     Ok(VersionedWireSchema {
@@ -715,6 +750,7 @@ fn schema_variants(
     layout: &hew_types::data_shape::SerialLayout,
     parameters: &[ParamHead],
     facts: &TypeFactService,
+    local: &WireModule<'_>,
 ) -> Result<Vec<WireVariant>, String> {
     let mut variants = Vec::new();
     let checked_variants = facts.data_variants(ty)?;
@@ -732,10 +768,7 @@ fn schema_variants(
                     .iter()
                     .zip(&member.fields)
                     .map(|((_, ty), field)| {
-                        (
-                            field.key.clone(),
-                            SchemaType::new(ty, parameters, facts.defs()),
-                        )
+                        (field.key.clone(), SchemaType::new(ty, parameters, local))
                     })
                     .collect(),
             )
@@ -744,7 +777,7 @@ fn schema_variants(
                 variant
                     .fields
                     .iter()
-                    .map(|(_, ty)| SchemaType::new(ty, parameters, facts.defs()))
+                    .map(|(_, ty)| SchemaType::new(ty, parameters, local))
                     .collect(),
             )
         } else {
@@ -1080,7 +1113,11 @@ fn warn_new_required_and_deprecated_fields(
     }
 }
 
-fn schema_type_identity(ty: &ResolvedTy, parameters: &[ParamHead], defs: &DefTable) -> String {
+fn schema_type_identity(
+    ty: &ResolvedTy,
+    parameters: &[ParamHead],
+    local: &WireModule<'_>,
+) -> String {
     match ty {
         ResolvedTy::TypeParam { name } => parameters
             .iter()
@@ -1091,7 +1128,18 @@ fn schema_type_identity(ty: &ResolvedTy, parameters: &[ParamHead], defs: &DefTab
             ),
         ResolvedTy::Named { head, args, .. } => {
             let name = match head {
-                TypeHead::Nominal(identity) => defs.path(identity.id.declaration()).to_string(),
+                // A package's local declarations carry a module prefix that
+                // standalone files lack. Keep imported identities qualified.
+                TypeHead::Nominal(identity) => {
+                    let id = identity.id.declaration();
+                    let defs = &local.checked.defs;
+                    let owner = defs.module(id);
+                    if owner == local.primary || local.owners.contains(&owner) {
+                        defs.name(id).to_string()
+                    } else {
+                        defs.path(id).to_string()
+                    }
+                }
                 _ => ResolvedTy::Named {
                     head: *head,
                     args: Vec::new(),
@@ -1106,7 +1154,7 @@ fn schema_type_identity(ty: &ResolvedTy, parameters: &[ParamHead], defs: &DefTab
                 format!(
                     "{name}<{}>",
                     args.iter()
-                        .map(|arg| schema_type_identity(arg, parameters, defs))
+                        .map(|arg| schema_type_identity(arg, parameters, local))
                         .collect::<Vec<_>>()
                         .join(", ")
                 )
@@ -1116,13 +1164,13 @@ fn schema_type_identity(ty: &ResolvedTy, parameters: &[ParamHead], defs: &DefTab
             "({})",
             items
                 .iter()
-                .map(|item| schema_type_identity(item, parameters, defs))
+                .map(|item| schema_type_identity(item, parameters, local))
                 .collect::<Vec<_>>()
                 .join(", ")
         ),
         ResolvedTy::Array(element, size) => format!(
             "[{}; {size}]",
-            schema_type_identity(element, parameters, defs)
+            schema_type_identity(element, parameters, local)
         ),
         _ => ty.user_facing().to_string(),
     }

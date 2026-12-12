@@ -1,0 +1,55 @@
+// A consuming method passes its receiver on to a callee that faults: the
+// receiver is an ordinary value from then on and is abandoned once.
+// Rule: unmodelled: receiver protection
+// Exit: 0
+//> new 1
+//> finalizing 1
+//> rollback 1
+//> recovered
+//> result 1
+
+#[linear]
+type Txn {
+    id: i64;
+}
+
+impl Txn {
+    fn commit(consume self) {
+        println(f"commit {self.id}");
+    }
+
+    #[on(abandon)]
+    fn rollback(consume self) {
+        println(f"rollback {self.id}");
+    }
+}
+
+fn open(id: i64) -> Txn {
+    println(f"new {id}");
+    Txn { id: id }
+}
+
+fn finalize(consume t: Txn) {
+    println(f"finalizing {t.id}");
+    if t.id > 0 {
+        panic("finalize failed");
+    }
+    t.commit();
+}
+
+impl Txn {
+    fn hand_off(consume self) {
+        finalize(self);
+    }
+}
+
+fn main() {
+    let result = scope {
+        open(1).hand_off();
+        0
+    } handle failure {
+        println("recovered");
+        1
+    };
+    println(f"result {result}");
+}

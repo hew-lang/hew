@@ -1,0 +1,86 @@
+// `HashMap<i64, Txn>`: `replace` hands back the displaced value, `remove`
+// takes one out, `abandon` releases the rest, and a fault releases a
+// non-empty map.
+// Rule: unmodelled: HashMap
+// Exit: 0
+//> new 1
+//> fresh
+//> new 2
+//> commit 1
+//> commit 2
+//> gone
+//> new 3
+//> fresh
+//> rollback 3
+//> new 4
+//> fresh
+//> rollback 4
+//> recovered
+//> faulted 1
+
+#[linear]
+type Txn {
+    id: i64;
+}
+
+impl Txn {
+    fn commit(consume self) {
+        println(f"commit {self.id}");
+    }
+
+    #[on(abandon)]
+    fn rollback(consume self) {
+        println(f"rollback {self.id}");
+    }
+}
+
+fn open(id: i64) -> Txn {
+    println(f"new {id}");
+    Txn { id: id }
+}
+
+fn fail_now(n: i64) -> i64 {
+    if n > 0 {
+        panic("failed");
+    }
+    n
+}
+
+fn main() {
+    var m: HashMap<i64, Txn> = HashMap.new();
+    match m.replace(1, open(1)) {
+        .Some(old) => old.commit(),
+        .None => println("fresh"),
+    }
+    match m.replace(1, open(2)) {
+        .Some(old) => old.commit(),
+        .None => println("fresh"),
+    }
+    match m.remove(1) {
+        .Some(t) => t.commit(),
+        .None => println("gone"),
+    }
+    match m.remove(1) {
+        .Some(t) => t.commit(),
+        .None => println("gone"),
+    }
+    match m.replace(2, open(3)) {
+        .Some(old) => old.commit(),
+        .None => println("fresh"),
+    }
+    abandon(m);
+    let faulted = scope {
+        var n: HashMap<i64, Txn> = HashMap.new();
+        match n.replace(4, open(4)) {
+            .Some(old) => old.commit(),
+            .None => println("fresh"),
+        }
+        fail_now(1);
+        abandon(n);
+        0
+    } handle failure {
+        println("recovered");
+        1
+    };
+    println(f"faulted {faulted}");
+}

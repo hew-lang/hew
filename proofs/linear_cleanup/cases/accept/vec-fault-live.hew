@@ -1,0 +1,50 @@
+// A fault with a non-empty vector and a value live: the entry crashes and its
+// release abandons the value and every element.
+// Rule: Step.interrupt, Trans.runCrash
+// Exit: 1
+//> new 1
+//> new 2
+//> new 3
+//> rollback 3
+//> rollback 1
+//> rollback 2
+
+#[linear]
+type Txn {
+    id: i64;
+}
+
+impl Txn {
+    fn commit(consume self) {
+        println(f"commit {self.id}");
+    }
+
+    #[on(abandon)]
+    fn rollback(consume self) {
+        println(f"rollback {self.id}");
+    }
+}
+
+fn open(id: i64) -> Txn {
+    println(f"new {id}");
+    Txn { id: id }
+}
+
+fn work(n: i64) -> i64 {
+    if n > 0 {
+        panic("work failed");
+    }
+    n
+}
+
+fn main() {
+    var v: Vec<Txn> = Vec.new();
+    v.push(open(1));
+    v.push(open(2));
+    let t = open(3);
+    work(1);
+    t.commit();
+    for x in v.into_iter() {
+        x.commit();
+    }
+}

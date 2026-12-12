@@ -1,0 +1,75 @@
+// A `Stream<Txn>` read to its end, and one faulted mid-read: the value in
+// hand and the values still queued are abandoned once each.
+// Rule: unmodelled: stream
+// Exit: 0
+//> new 1
+//> new 2
+//> commit 1
+//> commit 2
+//> new 3
+//> new 4
+//> new 5
+//> commit 3
+//> rollback 4
+//> rollback 5
+//> recovered
+//> result 1
+
+import std.stream;
+
+#[linear]
+type Txn {
+    id: i64;
+}
+
+impl Txn {
+    fn commit(consume self) {
+        println(f"commit {self.id}");
+    }
+
+    #[on(abandon)]
+    fn rollback(consume self) {
+        println(f"rollback {self.id}");
+    }
+}
+
+fn open(id: i64) -> Txn {
+    println(f"new {id}");
+    Txn { id: id }
+}
+
+fn main() {
+    match stream.pipe(4) {
+        .Ok((sink, source)) => {
+            sink.send(open(1)).expect("sent");
+            sink.send(open(2)).expect("sent");
+            sink.close();
+            for t in source {
+                t.commit();
+            }
+        },
+        .Err(e) => println(e),
+    }
+    let result = scope {
+        match stream.pipe(4) {
+            .Ok((sink, source)) => {
+                sink.send(open(3)).expect("sent");
+                sink.send(open(4)).expect("sent");
+                sink.send(open(5)).expect("sent");
+                sink.close();
+                for t in source {
+                    if t.id == 4 {
+                        panic("read failed");
+                    }
+                    t.commit();
+                }
+            },
+            .Err(e) => println(e),
+        }
+        0
+    } handle failure {
+        println("recovered");
+        1
+    };
+    println(f"result {result}");
+}

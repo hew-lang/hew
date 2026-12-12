@@ -1,0 +1,79 @@
+// `Vec<Vec<Txn>>`: drained level by level, and faulted mid-drain of an
+// inner vector.
+// Rule: unmodelled: Vec of Vec
+// Exit: 0
+//> new 1
+//> new 2
+//> new 3
+//> new 4
+//> commit 1
+//> commit 2
+//> commit 3
+//> commit 4
+//> new 5
+//> new 6
+//> new 7
+//> new 8
+//> commit 5
+//> rollback 6
+//> rollback 7
+//> rollback 8
+//> recovered
+//> faulted 1
+
+#[linear]
+type Txn {
+    id: i64;
+}
+
+impl Txn {
+    fn commit(consume self) {
+        println(f"commit {self.id}");
+    }
+
+    #[on(abandon)]
+    fn rollback(consume self) {
+        println(f"rollback {self.id}");
+    }
+}
+
+fn open(id: i64) -> Txn {
+    println(f"new {id}");
+    Txn { id: id }
+}
+
+fn batch(first: i64) -> Vec<Txn> {
+    var v: Vec<Txn> = Vec.new();
+    v.push(open(first));
+    v.push(open(first + 1));
+    v
+}
+
+fn main() {
+    var outer: Vec<Vec<Txn>> = Vec.new();
+    outer.push(batch(1));
+    outer.push(batch(3));
+    for inner in outer.into_iter() {
+        for t in inner.into_iter() {
+            t.commit();
+        }
+    }
+    let faulted = scope {
+        var nested: Vec<Vec<Txn>> = Vec.new();
+        nested.push(batch(5));
+        nested.push(batch(7));
+        for inner in nested.into_iter() {
+            for t in inner.into_iter() {
+                if t.id == 6 {
+                    panic("failed");
+                }
+                t.commit();
+            }
+        }
+        0
+    } handle failure {
+        println("recovered");
+        1
+    };
+    println(f"faulted {faulted}");
+}

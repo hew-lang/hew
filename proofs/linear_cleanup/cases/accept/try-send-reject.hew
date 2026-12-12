@@ -1,0 +1,94 @@
+// A `mailbox(..., on_full: .Reject)` send to a full mailbox reports its
+// failure and hands the payload back; the program resends it later and the
+// handler commits it. A send that succeeds moves the payload into the
+// mailbox.
+// Rule: Step.trySendFail, Step.trySendOk, Trans.deliver
+// Exit: 0
+//> new 1
+//> rejected: Full: the destination mailbox is full
+//> commit 1
+//> resent true
+//> new 2
+//> commit 2
+//> sent true
+//> end
+
+import std.stream;
+
+#[linear]
+type Txn {
+    id: i64;
+}
+
+impl Txn {
+    fn commit(consume self) {
+        println(f"commit {self.id}");
+    }
+
+    #[on(abandon)]
+    fn rollback(consume self) {
+        println(f"rollback {self.id}");
+    }
+}
+
+fn open(id: i64) -> Txn {
+    println(f"new {id}");
+    Txn { id: id }
+}
+
+actor Ledger {
+    mailbox 1;
+
+    receive fn hold(gate: stream.Stream<i64>) {
+        gate.recv();
+    }
+
+    receive fn apply(consume t: Txn) {
+        t.commit();
+    }
+
+    receive fn ping() -> i64 {
+        0
+    }
+}
+
+fn main() {
+    let ledger = spawn Ledger;
+    let inbox = mailbox(ledger, on_full: .Wait);
+    let (release, held): (stream.Sink<i64>, stream.Stream<i64>) = stream.pipe(1).expect("gate");
+    let (opened, seat): (stream.Sink<i64>, stream.Stream<i64>) = stream.pipe(1).expect("gate");
+    opened.send(1).expect("open");
+    inbox.hold(held).expect("hold");
+    inbox.hold(seat).expect("seat");
+    let retained = match mailbox(ledger, on_full: .Reject).apply(open(1)) {
+        .Ok(_) => panic("the full mailbox accepted the payload"),
+        .Err(ActorError.Rejected(failure)) => {
+            println(f"rejected: {failure.reason}");
+            failure.message
+        }
+        .Err(_) => panic("the send failed for another reason"),
+    };
+    release.send(1).expect("release");
+    ledger.ping().expect("drained");
+    let resent = match retained.retry() {
+        .Ok(_) => true,
+        .Err(failure) => {
+            abandon(failure);
+            false
+        }
+    };
+    ledger.ping().expect("resent delivered");
+    println(f"resent {resent}");
+    let sent = match inbox.apply(open(2)) {
+        .Ok(_) => true,
+        .Err(failure) => {
+            abandon(failure);
+            false
+        }
+    };
+    ledger.ping().expect("delivered");
+    println(f"sent {sent}");
+    stop(ledger);
+    stopped(ledger);
+    println("end");
+}

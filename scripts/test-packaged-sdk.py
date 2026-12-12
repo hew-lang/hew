@@ -198,6 +198,38 @@ def check_macos_debug_sdk(sdk, debug_archive, output, run):
     }
 
 
+def exclude_scheduler_poll(blocks, members):
+    """Only exempt the two TLS budget stores and the matching direct poll."""
+    header = blocks[members[0]]  # LLVM prints the natural loop header first.
+    local = r"[-A-Za-z$._0-9]+"
+    spend = re.fullmatch(
+        rf"%(?P<next>{local}) = add i32 %{local}, -1\n"
+        rf"store i32 %(?P=next), ptr %(?P<slot>{local}), align \d+\n"
+        rf"%(?P<empty>{local}) = icmp slt i32 %(?P=next), 1\n"
+        rf"br i1 %(?P=empty), label %(?P<slow>{local}), label %{local}(?:, !prof !\d+)?",
+        "\n".join(header[-4:]),
+    )
+    if not spend or spend["slow"] not in members:
+        return
+    # Follow the pointer to its definition. A name like %poll.slots alone
+    # proves nothing about whether the store targets scheduler state.
+    slot = re.escape(spend["slot"])
+    tls = re.compile(
+        rf"%{slot} = (?:tail )?call (?:align \d+ )?ptr "
+        r"@llvm\.threadlocal\.address\.p0\(ptr @hew_poll\)"
+    )
+    if not any(tls.fullmatch(line) for body in blocks.values() for line in body):
+        return
+    slow = blocks[spend["slow"]]
+    if re.fullmatch(
+        rf"%{local} = (?:tail )?call i32 @hew_stackful_poll\(i32 ([1-9]\d*)\)\n"
+        rf"store i32 \1, ptr %{slot}, align \d+",
+        "\n".join(slow[:2]),
+    ):
+        del header[-3]
+        del slow[:2]
+
+
 def require_register_recurrence(ir, loop_info):
     identifier = r'"(?:[^"\\]|\\.)*"|[-A-Za-z$._0-9]+'
     functions = {}
@@ -233,20 +265,25 @@ def require_register_recurrence(ir, loop_info):
             all(member in blocks for member in members),
             f"missing LLVM loop member body: {line}",
         )
-        code = "\n".join(
-            instruction.split(";", 1)[0]
-            for member in members
-            for instruction in blocks[member].splitlines()
-        )
+        instructions = {
+            name: [
+                line
+                for raw in body.splitlines()
+                if (line := raw.split(";", 1)[0].strip())
+            ]
+            for name, body in blocks.items()
+        }
+        code = "\n".join(line for member in members for line in instructions[member])
         if not all(re.search(rf"\b{value}\b", code) for value in (1664525, 2147483647)):
             continue
         # Check complete natural loops, including enclosing loops when present.
         # A clean arithmetic block must not hide a spill or call in its header.
+        exclude_scheduler_poll(instructions, members)
         forbidden = re.search(
             rf"(?m)^\s*(?:%({identifier})\s*=\s*)?"
             r"(?:(?:tail|musttail|notail)\s+)?"
             r"(?:load|store|alloca|call|invoke|callbr|atomicrmw|cmpxchg)\s",
-            code,
+            "\n".join(line for member in members for line in instructions[member]),
         )
         require(
             not forbidden,
@@ -488,10 +525,10 @@ def main():
         # The shared runtime ships under its release-versioned name on the
         # platforms that support --link=dynamic, and a relocated SDK links
         # against it in place.
-        shared = sorted(
-            [*sdk.glob("lib/libhew.so.*"), *sdk.glob("lib/libhew.*.dylib")]
+        shared = sorted([*sdk.glob("lib/libhew.so.*"), *sdk.glob("lib/libhew.*.dylib")])
+        glibc_linux = (
+            sys.platform.startswith("linux") and platform.libc_ver()[0] == "glibc"
         )
-        glibc_linux = sys.platform.startswith("linux") and platform.libc_ver()[0] == "glibc"
         if glibc_linux or sys.platform.startswith(("freebsd", "darwin")):
             require(len(shared) == 1, f"expected one shared runtime, found {shared}")
             dynamic = output / "pkg-smoke-dynamic"

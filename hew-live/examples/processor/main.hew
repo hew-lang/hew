@@ -103,7 +103,7 @@ fn main() {
         .Some(load(filename))
     };
     Node.start(NodeConfig.load().expect("node configuration")).expect("start coordinator");
-    let queue = spawn Queue { workers, capacity: 4 };
+    let queue = spawn Queue { workers, capacity: 4, byte_capacity: 64 * 1024 * 1024 };
     if module.is_some() {
         if let .Some(label) = os.env("HEW_FIRST_LABEL") {
             match queue.submit(Job { seq: 1, label, target: "" }, .None).expect("first job") {

@@ -267,11 +267,15 @@ def exercise_inbox(start, worker, ids):
     port = int(caller.expect("listening ").split()[1])
 
     def submit(seq, operation, label, target, status=202):
-        body = json.dumps({"seq": seq, "label": label, "target": ids[target]}).encode()
+        body = json.dumps(
+            {"seq": seq, "label": label, "target": ids[target] if target else ""}
+        ).encode()
         request(port, "POST", f"/jobs/{operation}", status, body)
 
     def result(seq, name, outcome, body=""):
-        caller.expect(f"{outcome} {seq} {ids[name]}")
+        line = caller.expect(f"{outcome} ")
+        if line != f"{outcome} {seq} {ids[name]}":
+            raise RuntimeError(f"expected {outcome} for {seq} on {name}, got {line}")
         expected = dict(seq=seq, worker=ids[name], outcome=outcome, body=body)
         actual = json.loads(request(port, "GET", f"/results/{seq}", 200))
         if actual != expected:
@@ -295,7 +299,10 @@ def exercise_inbox(start, worker, ids):
     # Four recent completions are retained in completion order.
     request(port, "GET", "/results/2", 404)
     request(port, "GET", "/results/1", 200)
+    completion_count = 5
     if hasattr(signal, "SIGSTOP"):
+        a.stop()
+        caller.expect(f"left {ids['A']}")
         # Wait for the failure detector's observation, then queue a job
         # while the worker is paused. No replacement grant should be needed.
         b.child.send_signal(signal.SIGSTOP)
@@ -303,19 +310,29 @@ def exercise_inbox(start, worker, ids):
             caller.expect(f"paused {ids['B']}")
             submit(6, "normalize", " NORTH ", "B")
             request(port, "GET", "/results/6", 202)
+            # The pinned job stays first. B can reuse the transform for 8,
+            # then must serve 7 before it reuses that transform for 9.
+            submit(7, "number", "South", "")
+            submit(8, "normalize", "East", "")
+            submit(9, "normalize", "West", "")
         finally:
             b.child.send_signal(signal.SIGCONT)
         caller.expect(f"resumed {ids['B']} ")
     else:
         submit(6, "normalize", " NORTH ", "B")
     result(6, "B", "output", "north")
+    if hasattr(signal, "SIGSTOP"):
+        result(8, "B", "output", "east")
+        result(7, "B", "output", "1:south")
+        result(9, "B", "output", "west")
+        completion_count += 3
     request(port, "GET", "/results/1", 404)
     caller.stop()
     report = json.loads(caller.expect("{"))
     if report != dict(
         queued=0,
         running=0,
-        completed=5,
+        completed=completion_count,
         uncertain=0,
         duplicates=1,
         late=0,

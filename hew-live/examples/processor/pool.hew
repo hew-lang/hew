@@ -23,6 +23,18 @@ pub type Work {
     module: Option<Transform>;
 }
 
+type Claim {
+    seq: i64;
+    charge: i64;
+}
+
+fn charge(module: Option<Transform>) -> i64 {
+    match module {
+        .None => 0,
+        .Some(code) => code.artifact.len(),
+    }
+}
+
 #[wire]
 pub type JobResult {
     seq: i64 @1;
@@ -71,9 +83,12 @@ pub enum Outcome {
 pub actor Queue {
     let workers: Vec<string>;
     let capacity: i64;
+    let byte_capacity: i64;
+    var reserved: i64 = 0;
+    var deferred: i64 = 0;
     var waiting: Vec<Work> = [];
     var results: Vec<JobResult> = [];
-    var running: HashMap<string, i64> = HashMap.new();
+    var running: HashMap<string, Claim> = HashMap.new();
     var signals: HashMap<string, stream.Sink<()>> = HashMap.new();
     var highest: i64 = 0;
     var completed: i64 = 0;
@@ -103,9 +118,14 @@ pub actor Queue {
         if job.seq != highest + 1 {
             return .Invalid;
         }
-        if waiting.len() + running.len() >= capacity {
+        let size = charge(module);
+        if size > byte_capacity {
+            return .Invalid;
+        }
+        if waiting.len() + running.len() >= capacity || size > byte_capacity - reserved {
             return .Full;
         }
+        reserved += size;
         highest = job.seq;
         waiting.push(Work { job, module });
         wake();
@@ -120,14 +140,42 @@ pub actor Queue {
         }
     }
 
-    receive fn take(name: string) -> Option<Work> {
+    // Prefer the next movable job only when it matches this session's
+    // last successful transform. The head can be passed once. No worker
+    // waits for a match and targeted or stateful work keeps its order.
+    fn choose(index: i64, recent: string) -> i64 {
+        if recent.is_empty() || index + 1 >= waiting.len() {
+            return index;
+        }
+        let head = waiting[index];
+        if head.job.seq <= deferred || !head.job.target.is_empty() {
+            return index;
+        }
+        let first = match head.module {
+            .None => return index,
+            .Some(code) => code.digest,
+        };
+        if first == recent || !waiting[index + 1].job.target.is_empty() {
+            return index;
+        }
+        if let .Some(next) = waiting[index + 1].module {
+            if next.digest == recent {
+                deferred = head.job.seq;
+                return index + 1;
+            }
+        }
+        index
+    }
+
+    receive fn take(name: string, recent: string) -> Option<Work> {
         if closed || !workers.contains(name) || running.contains_key(name) {
             return .None;
         }
         for index in 0..waiting.len() {
             if waiting[index].job.target.is_empty() || waiting[index].job.target == name {
-                let work = waiting.remove(index);
-                running.insert(name, work.job.seq);
+                let selected = choose(index, recent);
+                let work = waiting.remove(selected);
+                running.insert(name, Claim { seq: work.job.seq, charge: charge(work.module) });
                 return .Some(work);
             }
         }
@@ -135,12 +183,13 @@ pub actor Queue {
     }
 
     receive fn finish(seq: i64, name: string, outcome: Outcome) {
-        if running.get(name) != .Some(seq) {
+        let claim = running.get(name);
+        if claim.is_none() || claim.expect("worker claim").seq != seq {
             late += 1;
             println(f"late {seq} {name}");
             return;
         }
-        let _ = running.remove(name);
+        reserved -= running.remove(name).expect("finished claim").charge;
         let result = match outcome {
             .Unknown => {
                 uncertain += 1;
@@ -190,8 +239,8 @@ pub actor Queue {
                 return .Pending;
             }
         }
-        for n in running.values() {
-            if n == seq {
+        for claim in running.values() {
+            if claim.seq == seq {
                 return .Pending;
             }
         }
@@ -205,7 +254,9 @@ pub actor Queue {
     receive fn close() {
         closed = true;
         while !waiting.is_empty() {
-            let job = waiting.remove(0).job;
+            let work = waiting.remove(0);
+            reserved -= charge(work.module);
+            let job = work.job;
             cancelled += 1;
             println(f"cancelled {job.seq}");
         }
@@ -339,6 +390,7 @@ pub fn attend(queue: Queue, name: string, module: Option<Transform>) {
     var current: Option<Ready> = .None;
     var last: Option<cluster.Member> = .None;
     var paused = false;
+    var recent = "";
     while !queue.closing().expect("queue state") {
         let snapshot = peers.snapshot().expect("current peers");
         // Only a retired session needs a new grant. A suspect worker
@@ -348,6 +400,7 @@ pub fn attend(queue: Queue, name: string, module: Option<Transform>) {
                 println(f"left {name}");
                 current = .None;
                 last = .None;
+                recent = "";
                 paused = false;
             }
         }
@@ -370,12 +423,17 @@ pub fn attend(queue: Queue, name: string, module: Option<Transform>) {
                 paused = false;
             }
             if let .Some(ready) = current {
-                if let .Some(work) = queue.take(name).expect("claim work") {
+                if let .Some(work) = queue.take(name, recent).expect("claim work") {
                     let result = scope within 30s {
                         execute(ready, work)
                     } handle _ { .Unknown };
                     queue.finish(work.job.seq, name, result).expect("record result");
                     match result {
+                        .Output(_) | .Filtered => {
+                            if let .Some(code) = work.module {
+                                recent = code.digest;
+                            }
+                        }
                         .Stale | .Unknown => {
                             current = .None;
                         }

@@ -1,8 +1,9 @@
+import portable;
 import pool.{Job, Queue};
 
 #[test]
 fn test_held_slots_late_results_and_shutdown() {
-    let queue = spawn Queue { workers: ["A", "B"], capacity: 2 };
+    let queue = spawn Queue { workers: ["A", "B"], capacity: 2, byte_capacity: 8 };
     let first = Job { seq: 1, label: "north", target: "A" };
     let second = Job { seq: 2, label: "south", target: "" };
     let third = Job { seq: 3, label: "east", target: "B" };
@@ -11,9 +12,9 @@ fn test_held_slots_late_results_and_shutdown() {
     assert(queue.submit(first, .None).expect("targeted") == .Queued);
     assert(queue.submit(first, .None).expect("duplicate") == .Duplicate);
     assert(queue.submit(second, .None).expect("movable") == .Queued);
-    assert(queue.take("C").expect("unknown worker").is_none());
-    assert(queue.take("B").expect("claim").expect("free job").job.seq == 2);
-    assert(queue.take("A").expect("claim").expect("pinned job").job.seq == 1);
+    assert(queue.take("C", "").expect("unknown worker").is_none());
+    assert(queue.take("B", "").expect("claim").expect("free job").job.seq == 2);
+    assert(queue.take("A", "").expect("claim").expect("pinned job").job.seq == 1);
     queue.finish(1, "B", .Delivered).expect("wrong worker");
     assert(queue.submit(third, .None).expect("still full") == .Full);
     queue.finish(2, "B", .Unknown).expect("lost reply");
@@ -30,6 +31,58 @@ fn test_held_slots_late_results_and_shutdown() {
     assert(report.queued == 0 && report.running == 0);
     assert(report.completed == 1 && report.cancelled == 1 && report.uncertain == 1);
     assert(report.duplicates == 1 && report.late == 2);
+    stop(queue);
+    stopped(queue);
+}
+
+#[test]
+fn test_running_work_retains_its_byte_reservation() {
+    let queue = spawn Queue { workers: ["A", "B"], capacity: 4, byte_capacity: 8 };
+    let code = portable.transform("12345".to_bytes());
+    let small = portable.transform("123".to_bytes());
+    let huge = portable.transform("123456789".to_bytes());
+    let first = Job { seq: 1, label: "north", target: "" };
+    let second = Job { seq: 2, label: "east", target: "" };
+    let third = Job { seq: 3, label: "west", target: "" };
+    assert(queue.submit(first, .Some(huge)).expect("cannot fit") == .Invalid);
+    assert(queue.submit(first, .Some(code)).expect("first") == .Queued);
+    assert(queue.submit(second, .Some(small)).expect("exact limit") == .Queued);
+    assert(queue.take("A", "").expect("claim").expect("first").job.seq == 1);
+    queue.finish(1, "B", .Delivered).expect("wrong owner");
+    assert(queue.submit(third, .Some(code)).expect("bytes held") == .Full);
+    queue.finish(1, "A", .Rejected).expect("release once");
+    assert(queue.submit(third, .Some(code)).expect("retry same sequence") == .Queued);
+    queue.close().expect("close");
+    let report = queue.report().expect("report");
+    assert(report.cancelled == 2 && report.rejected == 1 && report.late == 1);
+    stop(queue);
+    stopped(queue);
+}
+
+#[test]
+fn test_cache_preference_is_bounded_and_respects_targeted_work() {
+    let queue = spawn Queue { workers: ["A", "B"], capacity: 4, byte_capacity: 16 };
+    let x = portable.transform("x".to_bytes());
+    let y = portable.transform("y".to_bytes());
+    for seq in 1..5 {
+        let target = if seq == 1 { "B" } else { "" };
+        let code = if seq == 2 { x } else { y };
+        let job = Job { seq, label: "sensor", target };
+        assert(queue.submit(job, .Some(code)).expect("submit") == .Queued);
+    }
+    let a = queue.take("A", y.digest).expect("warm A").expect("movable");
+    assert(a.job.seq == 3);
+    let b = queue.take("B", x.digest).expect("target B").expect("pinned");
+    assert(b.job.seq == 1);
+    queue.finish(3, "A", .Filtered).expect("done A");
+    let next = queue.take("A", y.digest).expect("again A").expect("oldest");
+    assert(next.job.seq == 2);
+    queue.finish(1, "B", .Filtered).expect("done B");
+    let last = queue.take("B", x.digest).expect("cold B").expect("no waiting");
+    assert(last.job.seq == 4);
+    queue.finish(2, "A", .Filtered).expect("done A");
+    queue.finish(4, "B", .Filtered).expect("done B");
+    queue.close().expect("close");
     stop(queue);
     stopped(queue);
 }

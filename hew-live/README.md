@@ -467,6 +467,17 @@ An unknown or evicted sequence returns 404. Submit sequence 2 to
 `/jobs/number` for an actor that starts fresh on every job. Both
 endpoints share the same sequence and capacity.
 
+The queue reserves the full component size for each waiting or running
+job, up to 64 MiB in total. A full queue returns 429 and leaves the
+sequence free for another attempt. This bounds potential uploads even
+when several jobs arrive before the first worker connects.
+
+When two movable jobs are waiting, a worker can take the second one
+first if it uses the worker's most recent successful transform. The
+first job can be passed only once. A worker without a match takes the
+oldest eligible job immediately. Targeted jobs keep their order. The
+worker still checks the digest, so eviction just causes a cache miss.
+
 To use your own portable router component, pass
 `LIVE_PROCESSOR_ARGS="--jobs normalize=/absolute/path/labels.wasm"`.
 Supply additional `NAME=FILE` pairs to offer more transforms. The

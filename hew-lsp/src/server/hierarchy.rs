@@ -21,6 +21,15 @@ enum Target {
     Name(String),
 }
 
+fn actor_detail(actor: &hew_parser::ast::ActorDecl) -> String {
+    let kind = if actor.is_interface {
+        "interface"
+    } else {
+        "actor"
+    };
+    format!("{kind} {}", actor.name)
+}
+
 fn callable_item(
     uri: &Url,
     source: &str,
@@ -132,7 +141,7 @@ fn actor_callable_at_offset(
                 method.name.name.as_str(),
                 SymbolKind::METHOD,
                 (&method.fn_span, &method.decl_span),
-                Some(format!("actor {}", actor.name)),
+                Some(actor_detail(actor)),
             ));
         }
     }
@@ -150,7 +159,7 @@ fn actor_callable_at_offset(
                 receive.name.name.as_str(),
                 SymbolKind::METHOD,
                 (&receive.span, &(name.start..name.end)),
-                Some(format!("actor {}", actor.name)),
+                Some(actor_detail(actor)),
             ));
         }
     }
@@ -266,7 +275,14 @@ pub(super) fn find_type_hierarchy_item(
                 };
                 (td.name.name.as_str(), kind)
             }
-            Item::Actor(a) => (a.name.name.as_str(), SymbolKind::CLASS),
+            Item::Actor(a) => (
+                a.name.name.as_str(),
+                if a.is_interface {
+                    SymbolKind::INTERFACE
+                } else {
+                    SymbolKind::CLASS
+                },
+            ),
             Item::Trait(t) => (t.name.name.as_str(), SymbolKind::INTERFACE),
             _ => continue,
         };
@@ -427,7 +443,7 @@ pub(super) fn find_callable_at(
                             name: recv.name.to_string(),
                             kind: SymbolKind::METHOD,
                             tags: None,
-                            detail: Some(format!("actor {}", a.name)),
+                            detail: Some(actor_detail(a)),
                             uri: uri.clone(),
                             range,
                             selection_range: range,
@@ -545,7 +561,7 @@ pub(super) fn find_incoming_calls(
                             name: recv.name.to_string(),
                             kind: SymbolKind::METHOD,
                             tags: None,
-                            detail: Some(format!("actor {}", a.name)),
+                            detail: Some(actor_detail(a)),
                             uri: uri.clone(),
                             range,
                             selection_range: range,
@@ -578,7 +594,7 @@ pub(super) fn find_incoming_calls(
                             name: method.name.to_string(),
                             kind: SymbolKind::METHOD,
                             tags: None,
-                            detail: Some(format!("actor {}", a.name)),
+                            detail: Some(actor_detail(a)),
                             uri: uri.clone(),
                             range,
                             selection_range: range,

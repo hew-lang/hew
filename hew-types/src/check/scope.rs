@@ -512,6 +512,18 @@ impl Scopes {
         let mut pending = std::collections::VecDeque::new();
         if let Some(scope) = self.files.get(&file) {
             for (binding, site) in scope.imports.values() {
+                // A written receiver type or alias may already have credited
+                // the provider. Keep a redundant sibling import unused.
+                if self.import_used(*site) {
+                    let owner = match binding {
+                        Binding::Module(module) => Some(*module),
+                        Binding::Type(id) | Binding::Actor(id) => defs.module(id.declaration()),
+                        _ => None,
+                    };
+                    if owner.is_some_and(|module| self.namespace_of(module) == provider) {
+                        return;
+                    }
+                }
                 if let Binding::Module(module) = binding {
                     pending.push_back((*module, vec![*site]));
                 }

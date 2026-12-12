@@ -6,6 +6,10 @@
 
 [BREAKING.md](BREAKING.md#unreleased) has migration steps for each change.
 
+- Service grants check request and reply schemas at import. Rebuild both
+  ends. Handle `ActorError.Refused` on a contract mismatch.
+  Offers for other services stay available for their own receivers.
+
 - `Node.register` returns `Result<(), RegisterError>` instead of an `i32`
   status, and works before `Node.start`. `LookupError` gains `TypeMismatch`.
 - `stopped` returns the `DownReason` the actor or tree ended with, instead
@@ -106,6 +110,13 @@
   session's commands.
 
 ### Added
+
+- `hew wire emit file.hew --actor Name` writes an importable service
+  interface. Providers can also implement a hand-written interface composed
+  from several sets of receive signatures. Use `--package store` to create
+  an importable library with API documentation and operation identities.
+- `std.net.service` acquires named services and exchanges grants between
+  peers. Providers can add operations while retaining existing clients.
 
 - `whereis<A>(name)` returns the local actor registered under `name`, only
   when it was registered as `A`, and `Node.unregister(name)` withdraws a

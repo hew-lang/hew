@@ -1,0 +1,76 @@
+// A generator holding a value: run to its end, abandoned unfinished, and
+// destroyed by a fault.
+// Rule: unmodelled: generator
+// Exit: 0
+//> new 1
+//> read 1
+//> read 2
+//> commit 1
+//> new 2
+//> next 1
+//> rollback 2
+//> new 3
+//> next 1
+//> rollback 3
+//> recovered
+//> result 1
+
+#[linear]
+type Txn {
+    id: i64;
+}
+
+impl Txn {
+    fn commit(consume self) {
+        println(f"commit {self.id}");
+    }
+
+    #[on(abandon)]
+    fn rollback(consume self) {
+        println(f"rollback {self.id}");
+    }
+}
+
+fn open(id: i64) -> Txn {
+    println(f"new {id}");
+    Txn { id: id }
+}
+
+gen fn hold(consume t: Txn) -> i64 {
+    yield 1;
+    yield 2;
+    t.commit();
+}
+
+fn fail_now(n: i64) -> i64 {
+    if n > 0 {
+        panic("failed");
+    }
+    n
+}
+
+fn main() {
+    for x in hold(open(1)) {
+        println(f"read {x}");
+    }
+    let g = hold(open(2));
+    if let .Some(x) = g.next() {
+        println(f"next {x}");
+    }
+    abandon(g);
+    let result = scope {
+        let h = hold(open(3));
+        if let .Some(x) = h.next() {
+            println(f"next {x}");
+            fail_now(x);
+        }
+        for x in h {
+            println(f"rest {x}");
+        }
+        0
+    } handle failure {
+        println("recovered");
+        1
+    };
+    println(f"result {result}");
+}

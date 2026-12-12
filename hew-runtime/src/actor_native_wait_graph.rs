@@ -746,7 +746,7 @@ fn report_closed(actor: ActorIncarnation) {
 pub(crate) fn fork(actor: ActorIncarnation) -> Arc<TaskWait> {
     let task = Arc::<TaskWait>::default();
     if let Some(turn) = with_turn(actor, |turn| turn.share_tasks(actor)) {
-        task.join(turn);
+        task.join(&turn);
     }
     task
 }
@@ -754,7 +754,7 @@ pub(crate) fn fork(actor: ActorIncarnation) -> Arc<TaskWait> {
 /// Move a frozen task to the turn of the actor that took over its frame.
 pub(crate) fn rehome(task: &Arc<TaskWait>, actor: ActorIncarnation) {
     let turn = with_turn(actor, |turn| turn.share_tasks(actor));
-    if let Some(left) = turn.and_then(|turn| task.rehome(turn)) {
+    if let Some(left) = turn.and_then(|turn| task.rehome(&turn)) {
         report_closed(left);
     }
 }

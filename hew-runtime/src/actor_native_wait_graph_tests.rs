@@ -616,7 +616,6 @@ fn a_cycle_through_another_node_faults_one_of_its_waits() {
     // Two actors stand for two nodes: `x` calls `y` over the wire and `y`
     // calls back. Each call's probes arrive at the other actor.
     for _ in 0..16 {
-        remote::reset_for_test();
         let actors = Actors::install(2);
         let (x, y) = (actors.incarnation(0), actors.incarnation(1));
         let (at_x, at_y) = (actors.handler(0), actors.handler(1));
@@ -661,7 +660,6 @@ fn a_cycle_through_another_node_faults_one_of_its_waits() {
 
 #[test]
 fn a_cycle_through_a_local_turn_and_another_node_faults() {
-    remote::reset_for_test();
     let actors = Actors::install(3);
     let [x, relay, y] = [0, 1, 2].map(|index| actors.incarnation(index));
     let [at_x, at_relay, at_y] = [0, 1, 2].map(|index| actors.handler(index));
@@ -701,7 +699,6 @@ fn a_cycle_through_another_node_wakes_a_wait_in_an_ordinary_function() {
     // Both calls wait on parked stacks, which a resumed turn never reaches:
     // the report must wake the faulted wait itself.
     for _ in 0..16 {
-        remote::reset_for_test();
         let actors = Actors::install(2);
         let (x, y) = (actors.incarnation(0), actors.incarnation(1));
         let (at_x, at_y) = (actors.stack_handler(0), actors.stack_handler(1));
@@ -763,7 +760,6 @@ fn a_local_cycle_closed_by_a_task_wakes_a_wait_in_an_ordinary_function() {
 
 #[test]
 fn a_set_waiting_on_two_remote_actors_starts_no_probe() {
-    remote::reset_for_test();
     let actors = Actors::install(1);
     let at_x = actors.handler(0);
     let worker = actors.fork(0);
@@ -773,11 +769,33 @@ fn a_set_waiting_on_two_remote_actors_starts_no_probe() {
     assert!(!worker.pend(&mut task_calls));
     assert!(!at_x.pend(&mut handler_calls));
     assert!(first.take().is_empty() && second.take().is_empty());
+    drop((handler_calls, task_calls));
+    worker.finish(None);
+}
+
+#[test]
+fn a_pending_task_can_outlive_its_turn_without_retaining_the_set() {
+    let actors = Actors::install(1);
+    let owner = actors.incarnation(0);
+    let worker = actors.fork(0);
+    let mut call = Edge::ask(retired(owner));
+    assert!(!worker.pend(&mut call));
+    assert!(worker.task().slot.is_pending());
+    let tasks = with_turn(owner, |turn| Arc::downgrade(&turn.share_tasks(owner))).unwrap();
+    actors.tracked[0].reincarnate_parked();
+    assert!(
+        tasks.upgrade().is_none(),
+        "the task kept its retired turn alive"
+    );
+    // A late notification must disarm the slot even without a turn to count it.
+    worker.task().wake();
+    assert!(!worker.task().slot.is_pending());
+    drop(call);
+    assert_eq!(worker.task().leave(), None);
 }
 
 #[test]
 fn a_probe_reaching_a_turn_that_still_runs_ends_there() {
-    remote::reset_for_test();
     let actors = Actors::install(2);
     let y = actors.incarnation(1);
     let at_x = actors.handler(0);
@@ -792,4 +810,7 @@ fn a_probe_reaching_a_turn_that_still_runs_ends_there() {
     remote::on_probe(y, probes[0]);
     assert!(!at_x.pend(&mut x_calls_y));
     assert!(to_y.take().is_empty());
+    // The edge owns this registration, even when its probe never returns.
+    drop(x_calls_y);
+    assert_eq!(Arc::strong_count(&to_y), 1);
 }

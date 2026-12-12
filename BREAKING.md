@@ -346,6 +346,14 @@ json`, the language server and the terminal header now report one code per
 
 ### Native, ABI and wire changes
 
+- **Service identities include the payload contract.** Rebuild both ends of
+  each service. An older node can still join the mesh, but its name-only
+  grants cannot satisfy a checked import. A receive waits past offers of
+  unrelated services from the same peer. Use a scope deadline when a service
+  might be absent. A different signature for the requested service still
+  fails with `ActorError.Refused`. Match `service.ServiceError.Incompatible`
+  when using the higher-level acquisition helpers.
+
 - **`hew_set_partition_policy` is removed, and a link request's `policy_tag`
   means its partition choice.** The runtime export is gone with the
   surface it served. A cross-node link request still carries `policy_tag`; 3

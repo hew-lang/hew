@@ -1,0 +1,63 @@
+import contract.{Answer, Job, Operand, Worker};
+import std.net.service;
+import std.os;
+
+actor Coordinator {
+}
+
+fn job(id: i64) -> Job {
+    Job { id, input: Operand { value: id + 3 } }
+}
+
+fn finish(worker: Worker, expected: string, request: Job) {
+    let name = worker.name().expect("worker identity");
+    assert(name == expected);
+    let result: Answer = worker.compute(request).expect("worker reply");
+    assert(result.id == request.id);
+    assert(result.square == request.input.value * request.input.value);
+    println(f"DONE {name} {result.id} {result.square}");
+}
+
+fn dispatch() {
+    let a = service.acquire<Worker>("A").expect("first worker");
+    finish(a, "A", job(1));
+    let b = service.acquire<Worker>("B").expect("second worker");
+    finish(b, "B", job(2));
+
+    // The launcher removes A only after it has entered compute. A lost
+    // reply cannot prove the handler did nothing. Retry this pure calculation
+    // with the original job ID, never an arbitrary effectful request.
+    let outstanding = job(3);
+    match a.compute(outstanding) {
+        .Err(ActorError.ConnectionDropped) => println("RETRY 3"),
+        .Err(error) => panic(f"unexpected interruption: {error}"),
+        .Ok(_) => panic("A completed the interrupted job"),
+    }
+    finish(b, "B", outstanding);
+    finish(b, "B", job(4));
+    let next = service.acquire<Worker>("upgraded").expect("compatible upgrade");
+    finish(next, "upgraded", job(5));
+    match service.acquire<Worker>("incompatible") {
+        .Err(.Incompatible) => println("REFUSED incompatible"),
+        .Err(error) => panic(f"failed before admission: {error}"),
+        .Ok(_) => panic("changed input tag admitted"),
+    }
+    finish(b, "B", job(6));
+}
+
+fn main() {
+    let address = os.env("COORDINATOR").expect("coordinator address");
+    Node.start(NodeConfig { bind: address, transport: NodeTransport.Tcp, key: "node.key", cluster: "node.enrollment", seeds: [] }).expect("coordinator start");
+    let coordinator = spawn Coordinator;
+    Node.register("dispatch", coordinator).expect("register coordinator");
+    println("READY coordinator");
+    scope within 60s {
+        dispatch();
+    } handle failure {
+        match failure {
+            .Deadline { message } => panic("worker demo timed out"),
+            .Fault { message } => panic(message),
+        }
+    };
+    Node.shutdown();
+}

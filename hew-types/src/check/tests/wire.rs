@@ -662,7 +662,7 @@ fn service_interface_refusals(output: &TypeCheckOutput) -> Vec<&str> {
 }
 
 #[test]
-fn service_offer_and_import_refuse_handlers_without_wire() {
+fn service_export_projects_wire_handlers_but_import_requires_the_public_view() {
     let source = r"
         import std.net;
         actor Mixed {
@@ -683,12 +683,12 @@ fn service_offer_and_import_refuse_handlers_without_wire() {
     let expected = "actor `Mixed` cannot cross nodes: receive handlers `local_only`, `also_local` lack `#[wire]`";
     assert_eq!(
         service_interface_refusals(&output),
-        [expected, expected],
+        [expected],
         "{:#?}",
         output.errors
     );
-    let call = "peer.export(target)";
-    let start = source.find(call).expect("export call");
+    let call = "peer.receive_service<Mixed>()";
+    let start = source.find(call).expect("import call");
     let refusal = output
         .errors
         .iter()
@@ -810,4 +810,68 @@ fn generic_service_sites_need_wire_payloads_but_local_generic_use_does_not() {
     let start = source.find(call).expect("export call");
     assert_eq!(refusals[0].span, start..start + call.len());
     assert!(wire_receivers(&output, "Slot").is_empty());
+}
+
+#[test]
+fn service_interface_selects_only_the_composed_operations() {
+    let output = check_wire_program(
+        r"
+        interface Read<T> { receive fn read() -> T; }
+        interface Write { receive fn put(n: i64); }
+        interface Store: Read<i64> + Write {}
+        trait Maintenance { fn reset(); }
+        actor Database: Maintenance + Store {
+            receive fn reset() {}
+            receive fn put(value: i64) {}
+            receive fn read() -> i64 { 42 }
+        }
+        fn main() {}
+    ",
+    );
+    assert!(output.errors.is_empty(), "{:?}", output.errors);
+    let provider = &output.actor_protocol_descriptors["Database"];
+    assert_eq!(
+        provider
+            .handlers
+            .iter()
+            .filter(|h| h.wire)
+            .map(|h| h.wire_identity.as_str())
+            .collect::<Vec<_>>(),
+        ["Store.put", "Store.read"]
+    );
+}
+
+#[test]
+fn service_interface_refuses_construction_and_incomplete_providers() {
+    for (source, message) in [
+        (
+            "fn main() { let handle = spawn Reader; }",
+            "cannot spawn interface",
+        ),
+        (
+            "actor Empty: Reader {} fn main() {}",
+            "lacks receive handler",
+        ),
+        (
+            "actor Bad: Reader { receive fn read() -> string { \"bad\" } } fn main() {}",
+            "different signature",
+        ),
+        (
+            "actor Bad: Reader { receive fn read(n: i64) -> i64 { n } } fn main() {}",
+            "different signature",
+        ),
+        (
+            "actor Bad: Missing { receive fn read() -> i64 { 1 } } fn main() {}",
+            "unknown service interface",
+        ),
+    ] {
+        let output = check_wire_program(&format!(
+            "interface Reader {{ receive fn read() -> i64; }} {source}"
+        ));
+        assert!(
+            output.errors.iter().any(|e| e.message.contains(message)),
+            "{source}: {:?}",
+            output.errors
+        );
+    }
 }

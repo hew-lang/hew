@@ -35,12 +35,8 @@ impl Builder<'_, '_> {
         };
         let actor = self.service.require_actor(actor_ty)?;
         let descriptor = &self.service.actors[actor.0 as usize];
-        if !descriptor
-            .handlers
-            .iter()
-            .any(|handler| handler.codec.is_some())
-        {
-            return Err("service acquisition requires at least one wire handler".into());
+        if !descriptor.admits_service(export) {
+            return Err("service acquisition lacks a complete wire interface".into());
         }
         if export
             && args

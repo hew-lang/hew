@@ -41,7 +41,7 @@
 .PHONY: compile-determinism-verify compile-determinism-verify-build compile-determinism-selftest compile-determinism-selftest-build
 .PHONY: hew-check-all
 .PHONY: downstream-check
-.PHONY: prove prove-runtime prove-runtime-checks prove-ready-gate prove-request-deadline prove-runtime-protocols prove-evidence prove-llvm-frames proof-status
+.PHONY: prove prove-runtime prove-runtime-checks prove-ready-gate prove-request-deadline prove-runtime-protocols prove-linear-cleanup prove-linear-conformance prove-evidence prove-llvm-frames proof-status
 .PHONY: prove-tla prove-tla-checks prove-supervision prove-distributed-reconnect
 .PHONY: prove-pipeline prove-periodic prove-reactor prove-one-shot prove-machines prove-machine-codegen check-vector-widths
 
@@ -53,7 +53,7 @@ prove: prove-runtime prove-llvm-frames prove-machines prove-tla ## Prove: verify
 prove-runtime: ## Prove: verify runtime rules and record evidence for this source tree
 	@python3 proofs/coverage.py --run runtime
 
-prove-runtime-checks: prove-ready-gate prove-request-deadline prove-runtime-protocols prove-evidence
+prove-runtime-checks: prove-ready-gate prove-request-deadline prove-runtime-protocols prove-linear-cleanup prove-evidence
 
 prove-evidence:
 	@python3 proofs/check_evidence.py
@@ -92,6 +92,13 @@ prove-request-deadline: ## Prove: verify full-width deadline composition, arithm
 	kani proofs/request_deadline/check.rs --output-format terse -Z concrete-playback --concrete-playback print || status=1; \
 	python3 proofs/request_deadline/check_mutations.py || status=1; \
 	exit $$status
+
+prove-linear-cleanup: ## Prove: kernel-check exactly-once finalization of linear values across actors and the cleanup reserve bound
+	cd proofs/linear_cleanup && lean -DwarningAsError=true LinearCleanup.lean
+
+prove-linear-conformance: hew-native sandbox-vm-deps $(if $(strip $(HEW_WASM_MODULE)),,wasm) ## Prove: run each linear cleanup rule as a program on native O0/O2 and the sandbox VM
+	npm --prefix hew-sandbox-vm run build
+	python3 proofs/linear_cleanup/run.py --hew "$(abspath $(DEBUG_HEW))"
 
 prove-pipeline: hew-native wasm-runtime ## Prove: check compiled timer, mailbox, restart and cleanup histories
 	@status=0; \
@@ -1816,6 +1823,13 @@ HEW_FMT_FIDELITY_ROOTS ?=
 hew-fmt-fidelity: ## Check: prove every .hew source reprints faithfully through hew fmt
 	HEW_FMT_FIDELITY_ROOTS="$(HEW_FMT_FIDELITY_ROOTS)" cargo test -p hew-parser \
 		--test fmt_roundtrip_corpus --test fmt_fidelity -- --nocapture
+
+# Every token gap of every workspace .hew file, with a comment or line break
+# written there, must still reprint faithfully. Release mode for millions of
+# formats.
+.PHONY: hew-fmt-sweep
+hew-fmt-sweep: ## Check: prove hew fmt keeps a comment or line break at every token gap
+	cargo test --release -p hew-parser --test fmt_roundtrip_corpus -- --ignored sweep::
 
 # Check that std/ and examples/ .hew sources are formatted.
 # Run `find std examples -type f -name "*.hew" -print0 | xargs -0 hew fmt` to fix.

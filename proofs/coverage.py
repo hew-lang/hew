@@ -39,6 +39,7 @@ def fingerprint(suite):
             HERE / "ready_gate",
             HERE / "request_deadline",
             HERE / "runtime_protocols",
+            HERE / "linear_cleanup",
         ]
     else:
         folders += (

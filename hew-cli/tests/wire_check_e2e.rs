@@ -102,3 +102,280 @@ fn wire_check_cli_exits_nonzero_on_frontend_and_io_errors() {
     assert_eq!(io_err.status.code(), Some(1), "{io_stderr}");
     assert!(io_stderr.contains("cannot read"), "{io_stderr}");
 }
+
+fn run_wire_emit(source: &str, actor: &str) -> Output {
+    let dir = support::tempdir();
+    let path = dir.path().join("server.hew");
+    std::fs::write(&path, source).unwrap();
+    Command::new(hew_binary())
+        .args(["wire", "emit"])
+        .arg(path)
+        .args(["--actor", actor])
+        .current_dir(repo_root())
+        .output()
+        .unwrap()
+}
+
+#[test]
+fn wire_emit_publishes_only_the_selected_protocol_and_reachable_data() {
+    let output = run_wire_emit(
+        r"
+#[wire] type Unrelated { secret: i64 @1; }
+#[wire(version = 2)] type Page { text: string @3 since 1; }
+#[wire] type Document { pages: Vec<Page> @4; }
+#[wire] enum Analysis { Empty @1; Found(Page) @2; }
+#[wire] type Problem { code: i64 @5; }
+actor Analyzer {
+    var secret: i64 = 19;
+    fn helper() -> i64 { secret }
+    receive fn local(data: Unrelated) { secret += data.secret; }
+    #[wire]
+    receive fn analyze(doc: Document) -> Analysis fails Problem {
+        if doc.pages.is_empty() { return error Problem { code: secret }; }
+        Analysis.Found(doc.pages[0])
+    }
+    #[wire]
+    receive fn clear(value: i64 = 1929) { secret = value; }
+}
+",
+        "Analyzer",
+    );
+    assert!(
+        output.status.success(),
+        "{}",
+        support::describe_output(&output)
+    );
+    let source = String::from_utf8(output.stdout).unwrap();
+    assert_eq!(
+        source,
+        r"#[wire(version = 2)]
+pub type Page {
+    text: string @3 since 1;
+}
+
+#[wire]
+pub type Document {
+    pages: Vec<Page> @4;
+}
+
+#[wire]
+pub enum Analysis {
+    Empty @1;
+    Found(Page) @2;
+}
+
+#[wire]
+pub type Problem {
+    code: i64 @5;
+}
+
+pub interface Analyzer {
+    receive fn analyze(doc: Document) -> Analysis fails Problem;
+
+    receive fn clear(value: i64);
+}
+"
+    );
+    let dir = support::tempdir();
+    let module = dir.path().join("contract.hew");
+    std::fs::write(&module, source).unwrap();
+    let formatted = Command::new(hew_binary())
+        .args(["fmt", "--check"])
+        .arg(module)
+        .output()
+        .unwrap();
+    assert!(
+        formatted.status.success(),
+        "{}",
+        support::describe_output(&formatted)
+    );
+    let client = dir.path().join("client.hew");
+    std::fs::write(&client, "import contract as api;\nfn use_service(service: api.Analyzer, doc: api.Document) { let _ = service.analyze(doc); }\n").unwrap();
+    let checked = Command::new(hew_binary())
+        .arg("check")
+        .arg(client)
+        .output()
+        .unwrap();
+    assert!(
+        checked.status.success(),
+        "{}",
+        support::describe_output(&checked)
+    );
+}
+
+#[test]
+fn wire_emit_refuses_missing_or_unrepresentable_contracts_without_partial_output() {
+    for (source, reason) in [
+        ("actor Other {}", "no actor named"),
+        ("actor Selected { receive fn local() {} }", "no `#[wire]`"),
+        (
+            "type Private { n: i64; } actor Selected { #[wire] receive fn put(value: Private) {} }",
+            "without `#[wire]`",
+        ),
+    ] {
+        let output = run_wire_emit(source, "Selected");
+        assert_eq!(
+            output.status.code(),
+            Some(1),
+            "{}",
+            support::describe_output(&output)
+        );
+        assert!(output.stdout.is_empty());
+        assert!(
+            String::from_utf8_lossy(&output.stderr).contains(reason),
+            "{}",
+            support::describe_output(&output)
+        );
+    }
+}
+
+#[test]
+fn wire_emit_uses_the_declared_contract_instead_of_the_provider_shape() {
+    let dir = support::tempdir();
+    std::fs::write(
+        dir.path().join("contracts.hew"),
+        r"
+#[wire] pub type Amount { value: i64 @3; }
+pub interface Ledger<T> {
+    receive fn post(amount: Amount, entry: T) -> T;
+}
+",
+    )
+    .unwrap();
+    let path = dir.path().join("server.hew");
+    std::fs::write(
+        &path,
+        r"
+import contracts as api;
+#[wire] type Private { secret: string @2; }
+actor PrivateLedger: api.Ledger<i64> {
+    #[wire]
+    receive fn local(data: Private) {}
+    receive fn post(delta: api.Amount, raw: i64) -> i64 { raw + delta.value }
+}
+",
+    )
+    .unwrap();
+    let output = Command::new(hew_binary())
+        .args(["wire", "emit"])
+        .arg(path)
+        .args(["--actor", "PrivateLedger"])
+        .current_dir(dir.path())
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        support::describe_output(&output)
+    );
+    assert_eq!(
+        String::from_utf8(output.stdout).unwrap(),
+        r"#[wire]
+pub type Amount {
+    value: i64 @3;
+}
+
+pub interface Ledger<T> {
+    receive fn post(amount: Amount, entry: T) -> T;
+}
+"
+    );
+}
+
+#[test]
+fn wire_check_compares_service_operations_and_generic_binders() {
+    let published = "pub interface Counter { receive fn count(key: string) -> i64; }";
+    let extended =
+        "interface Counter { receive fn count(key: string) -> i64; receive fn reset(); }";
+    assert!(run_wire_check(extended, published).status.success());
+    assert!(!run_wire_check(published, extended).status.success());
+    for incompatible in [
+        "interface Counter { receive fn count(key: bytes) -> i64; }",
+        "interface Counter { receive fn count(key: string) -> f64; }",
+        "interface Counter { receive fn reset(); }",
+    ] {
+        let output = run_wire_check(incompatible, published);
+        assert!(!output.status.success(), "{incompatible}");
+        assert!(
+            String::from_utf8_lossy(&output.stderr).contains("service operation"),
+            "{}",
+            support::describe_output(&output)
+        );
+    }
+    for (current, baseline) in [
+        (
+            "actor Counter { #[wire] receive fn count(name: string) -> i64 { name.len() } }",
+            published,
+        ),
+        (
+            "interface Store<V> { receive fn get() -> V; }",
+            "interface Store<T> { receive fn get() -> T; }",
+        ),
+    ] {
+        let output = run_wire_check(current, baseline);
+        assert!(
+            output.status.success(),
+            "{}",
+            support::describe_output(&output)
+        );
+    }
+}
+
+#[test]
+fn public_package_installs_without_the_provider_and_cannot_overwrite_it() {
+    let root = support::tempdir();
+    let provider = root.path().join("provider.hew");
+    std::fs::write(&provider, "interface Store { receive fn get() -> i64; } actor Private: Store { receive fn get() -> i64 { 42 } receive fn reset() {} }").unwrap();
+    let invoke = |dir: &std::path::Path, args: &[&str]| {
+        Command::new(hew_binary())
+            .current_dir(dir)
+            .args(args)
+            .output()
+            .unwrap()
+    };
+    let emit = [
+        "wire",
+        "emit",
+        "provider.hew",
+        "--actor",
+        "Private",
+        "--package",
+        "store",
+    ];
+    let output = invoke(root.path(), &emit);
+    assert!(
+        output.status.success(),
+        "{}",
+        support::describe_output(&output)
+    );
+    assert!(output.stdout.is_empty());
+    assert!(!invoke(root.path(), &emit).status.success());
+    std::fs::remove_file(provider).unwrap();
+    let package = root.path().join("store");
+    for file in ["store.hew", "README.md", "contract.json", "hew.toml"] {
+        let text = std::fs::read_to_string(package.join(file)).unwrap();
+        assert!(!text.contains("Private") && !text.contains("reset"));
+    }
+    let metadata: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(package.join("contract.json")).unwrap()).unwrap();
+    assert!(metadata["operations"]["Store.get"]
+        .as_str()
+        .unwrap()
+        .starts_with("Store.get#1:"));
+    let client = root.path().join("client");
+    std::fs::create_dir(&client).unwrap();
+    std::fs::write(client.join("hew.toml"), "[package]\nname = 'consumer'\nversion = '1.0.0'\n[dependencies]\nstore = { path = '../store' }\n").unwrap();
+    std::fs::write(
+        client.join("main.hew"),
+        "import store;\nfn read(kv: store.Store) { let _ = kv.get(); }\nfn main() {}",
+    )
+    .unwrap();
+    for args in [&["install"][..], &["check", "main.hew"]] {
+        let output = invoke(&client, args);
+        assert!(
+            output.status.success(),
+            "{}",
+            support::describe_output(&output)
+        );
+    }
+}

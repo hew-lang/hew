@@ -3,6 +3,7 @@
 //! `#[wire]` (D524).
 
 use super::Checker;
+use crate::runtime_call::ServiceOp;
 use crate::{ResolvedTy, Ty};
 
 /// Every actor type `ty` names, outermost first.
@@ -41,7 +42,6 @@ fn collect_params(ty: &Ty, parameters: &mut Vec<crate::ParamHead>) {
 
 impl Checker {
     pub(super) fn select_wire_actor_codecs(&mut self) {
-        self.reject_unwired_service_interfaces();
         let mut instances = Vec::new();
         for (site, ty) in &self.expr_types {
             let mut actors = Vec::new();
@@ -53,7 +53,6 @@ impl Checker {
         // independently of the expression table's hash iteration order.
         instances.sort_by_key(|(_, site)| (site.module_idx, site.start, site.end));
         let indices = std::sync::Arc::clone(&self.file_span_indices);
-        let services = self.service_sites();
         let mut seen = std::collections::HashSet::new();
         for (instance, site) in instances {
             if instance.has_inference_var() {
@@ -62,7 +61,16 @@ impl Checker {
             // A generic instance is reported only where it is offered or
             // received; elsewhere it is ordinary local use of a generic actor.
             let generic = instance.has_type_parameters();
-            let report = !generic || services.contains(&site);
+            let report = !generic
+                || matches!(
+                    self.method_call_rewrites.get(&site),
+                    Some(super::MethodCallRewrite::RewriteToFunction {
+                        target: super::CallTarget::Runtime(crate::RuntimeCallFamily::Service(
+                            ServiceOp::Export | ServiceOp::Receive
+                        )),
+                        ..
+                    })
+                );
             if !seen.insert((instance.clone(), report)) {
                 continue;
             }
@@ -70,89 +78,100 @@ impl Checker {
         }
     }
 
-    /// The `peer.export` and `peer.receive_service` call sites.
-    fn service_sites(&self) -> std::collections::HashSet<crate::SpanKey> {
-        self.method_call_rewrites
-            .iter()
-            .filter(|(_, rewrite)| {
-                matches!(
-                    rewrite,
-                    super::MethodCallRewrite::RewriteToFunction {
-                        target: super::CallTarget::Runtime(crate::RuntimeCallFamily::Service(
-                            crate::runtime_call::ServiceOp::Export
-                                | crate::runtime_call::ServiceOp::Receive
-                        )),
-                        ..
-                    }
-                )
-            })
-            .map(|(site, _)| site.clone())
-            .collect()
-    }
-
-    /// An exported or received actor crosses nodes through every one of its
-    /// receive handlers, so each must declare `#[wire]`. Refuse the offer or
-    /// import at its call rather than leaving the gap for lowering.
-    fn reject_unwired_service_interfaces(&mut self) {
-        let mut sites: Vec<crate::SpanKey> = self.service_sites().into_iter().collect();
-        sites.sort_by_key(|site| (site.module_idx, site.start, site.end));
-        let indices = std::sync::Arc::clone(&self.file_span_indices);
-        for site in sites {
-            let Some(ty) = self.expr_types.get(&site) else {
-                continue;
-            };
-            let mut actors = Vec::new();
-            collect_actors(&self.subst.resolve(ty), &mut actors);
-            let Some(Ty::Named {
-                head: crate::TypeHead::Actor(head),
-                ..
-            }) = actors.first()
-            else {
-                continue;
-            };
-            let actor_key = self.defs.path(head.id.declaration()).to_owned();
-            let Some(protocol) = self.actor_protocol_descriptors.get(&actor_key) else {
-                continue;
-            };
-            let unwired: Vec<String> = protocol
-                .handlers
-                .iter()
-                .filter(|handler| !handler.wire)
-                .map(|handler| format!("`{}`", handler.name))
-                .collect();
-            let actor = crate::short_name(&protocol.actor_name);
-            let (message, help) = if protocol.handlers.is_empty() {
-                (
-                    format!("actor `{actor}` cannot cross nodes: it has no receive handlers"),
-                    format!("declare a `#[wire] receive fn` on `{actor}` for peers to call"),
-                )
-            } else if unwired.is_empty() {
-                continue;
-            } else {
-                let (noun, verb) = if unwired.len() == 1 {
-                    ("handler", "lacks")
-                } else {
-                    ("handlers", "lack")
-                };
-                (
-                    format!(
-                        "actor `{actor}` cannot cross nodes: receive {noun} {} {verb} `#[wire]`",
-                        unwired.join(", ")
-                    ),
-                    format!(
-                        "mark every receive handler of `{actor}` with `#[wire]`, or offer a smaller actor that forwards to it"
-                    ),
-                )
-            };
-            let mut error = crate::TypeError::new(
-                super::TypeErrorKind::InvalidOperation,
-                site.start..site.end,
-                message,
-            )
-            .with_suggestion(help);
-            error.source_module = indices.module_name(site.module_idx).map(str::to_owned);
+    /// Discharge a known actor at its use, and an abstract actor at the
+    /// application that fixes its identity, including through wrapper calls.
+    pub(super) fn require_service_interface(
+        &mut self,
+        actor: &Ty,
+        operation: ServiceOp,
+        span: &super::Span,
+    ) {
+        if !matches!(operation, ServiceOp::Receive | ServiceOp::Export) {
+            return;
+        }
+        if matches!(
+            actor,
+            Ty::Var(_)
+                | Ty::Named {
+                    head: crate::TypeHead::Param(_),
+                    ..
+                }
+        ) {
+            self.record_generic_requirement(
+                super::types::GenericRequirementKind::Service(operation),
+                actor,
+                span,
+            );
+        } else if let Some(mut error) = self.service_interface_error(actor, operation, span) {
+            error.source_module.clone_from(&self.current_module);
             self.errors.push(error);
         }
+    }
+
+    /// An export exposes only the wire operations. An imported handle must
+    /// be callable through every receive member of its requested type.
+    pub(super) fn service_interface_error(
+        &self,
+        actor: &Ty,
+        operation: ServiceOp,
+        span: &super::Span,
+    ) -> Option<crate::TypeError> {
+        let Some(protocol) = actor.actor_handle_identity().and_then(|(head, _)| {
+            self.actor_protocol_descriptors
+                .get(self.defs.path(head.id.declaration()))
+        }) else {
+            return (!actor.contains_error()).then(|| {
+                crate::TypeError::new(
+                    super::TypeErrorKind::InvalidOperation,
+                    span.clone(),
+                    format!(
+                        "a service requires an actor or interface, found `{}`",
+                        actor.user_facing()
+                    ),
+                )
+            });
+        };
+        if operation == ServiceOp::Export && protocol.handlers.iter().any(|handler| handler.wire) {
+            return None;
+        }
+        let unwired: Vec<String> = protocol
+            .handlers
+            .iter()
+            .filter(|handler| !handler.wire)
+            .map(|handler| format!("`{}`", handler.name))
+            .collect();
+        let actor = crate::short_name(&protocol.actor_name);
+        let (message, help) = if protocol.handlers.is_empty() {
+            (
+                format!("actor `{actor}` cannot cross nodes: it has no receive handlers"),
+                format!("declare a `#[wire] receive fn` on `{actor}` for peers to call"),
+            )
+        } else if unwired.is_empty() {
+            return None;
+        } else {
+            let (noun, verb) = if unwired.len() == 1 {
+                ("handler", "lacks")
+            } else {
+                ("handlers", "lack")
+            };
+            (
+                format!(
+                    "actor `{actor}` cannot cross nodes: receive {noun} {} {verb} `#[wire]`",
+                    unwired.join(", ")
+                ),
+                format!(
+                    "receive the published interface or mark each public handler of `{actor}` with `#[wire]`"
+                ),
+            )
+        };
+        Some(
+            crate::TypeError::new(
+                super::TypeErrorKind::InvalidOperation,
+                span.clone(),
+                message,
+            )
+            .with_suggestion(help),
+        )
     }
 
     /// Record which instance of an actor's wire handlers crosses nodes. A
@@ -170,15 +189,6 @@ impl Checker {
             args,
         } = instance
         else {
-            if !instance.has_inference_var() && !instance.has_type_parameters() {
-                let mut error = crate::TypeError::new(
-                    super::TypeErrorKind::InvalidOperation,
-                    site.start..site.end,
-                    "a supplied service names a concrete actor interface",
-                );
-                error.source_module = indices.module_name(site.module_idx).map(str::to_owned);
-                self.errors.push(error);
-            }
             return;
         };
         let Some(definition) = self.head_type_def(crate::TypeHead::Actor(*head)) else {
@@ -253,5 +263,157 @@ impl Checker {
                 handler.remote_receivers.push(receiver);
             }
         }
+    }
+}
+
+impl Checker {
+    /// An actor can publish a composed interface without forwarding its
+    /// messages. Keep the implementation's local indices and private members.
+    pub(super) fn bind_service_interface(
+        &mut self,
+        actor: &hew_parser::ast::ActorDecl,
+        identity: &str,
+    ) {
+        let Some(bounds) = &actor.super_traits else {
+            return;
+        };
+        for bound in bounds {
+            let Some((_, span)) = bound.path.segments.last() else {
+                continue;
+            };
+            // Trait bounds share the actor header but grant no wire access.
+            if self.resolve_trait_path(&bound.path).is_some() {
+                continue;
+            }
+            let Some((owner, contract, arguments)) = self.resolve_service_interface(bound, span)
+            else {
+                continue;
+            };
+            let parameters = &self.type_defs[&owner].type_params;
+            let Some(provider) = self.actor_protocol_descriptors.get_mut(identity) else {
+                continue;
+            };
+            if provider.service_interface.is_some() {
+                self.report_error(
+                    super::TypeErrorKind::InvalidOperation,
+                    span,
+                    "combine the service interfaces in a single interface declaration".to_owned(),
+                );
+                return;
+            }
+            let mut errors = Vec::new();
+            for handler in &mut provider.handlers {
+                handler.wire = false;
+            }
+            for required in &contract.handlers {
+                let Some(handler) = provider
+                    .handlers
+                    .iter_mut()
+                    .find(|h| h.name == required.name)
+                else {
+                    errors.push(format!(
+                        "actor `{identity}` lacks receive handler `{}` required by `{}`",
+                        required.name, bound.path
+                    ));
+                    continue;
+                };
+                let substitute =
+                    |ty: &ResolvedTy| ty.substitute_type_params(parameters, &arguments);
+                if !handler
+                    .param_tys
+                    .iter()
+                    .cloned()
+                    .eq(required.param_tys.iter().map(substitute))
+                    || handler.return_ty != substitute(&required.return_ty)
+                    || self.receive_fails_methods.contains(&handler.declaration)
+                        != self.receive_fails_methods.contains(&required.declaration)
+                {
+                    errors.push(format!(
+                        "receive handler `{identity}.{}` has a different signature from `{}`",
+                        handler.name, required.wire_identity
+                    ));
+                    continue;
+                }
+                handler.wire = true;
+                handler.wire_identity.clone_from(&required.wire_identity);
+            }
+            provider.service_interface = Some((owner, arguments));
+            for error in errors {
+                self.report_error(super::TypeErrorKind::InvalidOperation, span, error);
+            }
+        }
+    }
+
+    fn resolve_service_interface(
+        &mut self,
+        bound: &hew_parser::ast::TraitBound,
+        span: &hew_parser::ast::Span,
+    ) -> Option<(
+        crate::NominalId,
+        crate::ActorProtocolDescriptor,
+        Vec<ResolvedTy>,
+    )> {
+        if !bound.assoc_type_bindings.is_empty() {
+            self.report_error(
+                super::TypeErrorKind::InvalidOperation,
+                span,
+                "service interfaces have no associated type bindings".to_owned(),
+            );
+            return None;
+        }
+        let Some(super::scope::Resolution::Nominal(owner)) = self.resolve_type_path(&bound.path)
+        else {
+            self.report_error(
+                super::TypeErrorKind::InvalidOperation,
+                span,
+                format!("unknown service interface `{}`", bound.path),
+            );
+            return None;
+        };
+        if !self.check_declaration_visible(owner.declaration(), span) {
+            return None;
+        }
+        let key = self.defs.path(owner.declaration());
+        let Some(contract) = self
+            .actor_protocol_descriptors
+            .get(key)
+            .filter(|d| d.is_interface)
+            .cloned()
+        else {
+            self.report_error(
+                super::TypeErrorKind::InvalidOperation,
+                span,
+                format!("expected a service interface, found `{key}`"),
+            );
+            return None;
+        };
+        let parameters = self.type_defs.get(&owner)?.type_params.clone();
+        let arguments: Vec<_> = bound
+            .type_args
+            .iter()
+            .flatten()
+            .map(|arg| self.resolve_type_expr(arg))
+            .collect();
+        if arguments.len() != parameters.len() {
+            self.report_error(
+                super::TypeErrorKind::ArityMismatch,
+                span,
+                format!(
+                    "interface `{}` expects {} type arguments",
+                    bound.path,
+                    parameters.len()
+                ),
+            );
+            return None;
+        }
+        self.enforce_nominal_instantiation_bounds(owner, &arguments, span);
+        let Ok(arguments) = arguments
+            .iter()
+            .map(ResolvedTy::from_ty)
+            .collect::<Result<Vec<_>, _>>()
+        else {
+            return None;
+        };
+        Some((owner, contract, arguments))
     }
 }

@@ -319,6 +319,14 @@ pub(crate) fn visible_from_root(
         )
 }
 
+/// Match the checker's spawn restriction by declaration, including imports.
+fn is_service_interface(output: &hew_types::TypeCheckOutput, id: hew_types::NominalId) -> bool {
+    output
+        .actor_protocol_descriptors
+        .get(output.defs.path(id.declaration()))
+        .is_some_and(|protocol| protocol.is_interface)
+}
+
 #[cfg(test)]
 mod tests {
     use super::{token_modifiers, token_types};

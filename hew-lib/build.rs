@@ -43,7 +43,7 @@ fn main() {
             std::fs::write(&script, format!("{{\n  global:{globals}\n}};\n"))
                 .expect("write the runtime's extra export list");
             for slot in THREAD_SLOTS {
-                println!("cargo:rustc-link-arg-cdylib=-Wl,--undefined={slot}");
+                println!("cargo:rustc-link-arg-cdylib=-Wl,-u,{slot}");
             }
             println!(
                 "cargo:rustc-link-arg-cdylib=-Wl,--version-script={}",

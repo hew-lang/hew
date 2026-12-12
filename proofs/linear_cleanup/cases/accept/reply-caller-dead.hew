@@ -1,0 +1,64 @@
+// The calling actor is terminated while it waits for a reply: the reply
+// finds no caller and is abandoned. Streams order the steps.
+// Rule: unmodelled: reply
+// Exit: 0
+//> client gone
+//> new 1
+//> rollback 1
+//> end
+
+import std.stream;
+
+#[linear]
+type Txn {
+    id: i64;
+}
+
+impl Txn {
+    fn commit(consume self) {
+        println(f"commit {self.id}");
+    }
+
+    #[on(abandon)]
+    fn rollback(consume self) {
+        println(f"rollback {self.id}");
+    }
+}
+
+fn open(id: i64) -> Txn {
+    println(f"new {id}");
+    Txn { id: id }
+}
+
+actor Bank {
+    receive fn open_gated(id: i64, started: stream.Sink<i64>, gate: stream.Stream<i64>) -> Txn {
+        started.send(1).expect("started");
+        gate.recv();
+        open(id)
+    }
+}
+
+actor Client {
+    receive fn ask(bank: Bank, started: stream.Sink<i64>, gate: stream.Stream<i64>) {
+        match bank.open_gated(1, started, gate) {
+            .Ok(t) => t.commit(),
+            .Err(e) => abandon(e),
+        }
+    }
+}
+
+fn main() {
+    let bank = spawn Bank;
+    let client = spawn Client;
+    let (started, waiting): (stream.Sink<i64>, stream.Stream<i64>) = stream.pipe(1).expect("pipe");
+    let (release, gate): (stream.Sink<i64>, stream.Stream<i64>) = stream.pipe(1).expect("pipe");
+    mailbox(client, on_full: .Wait).ask(bank, started, gate).expect("ask queued");
+    waiting.recv();
+    terminate(client);
+    stopped(client);
+    println("client gone");
+    release.send(1).expect("release");
+    stop(bank);
+    stopped(bank);
+    println("end");
+}

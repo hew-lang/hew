@@ -2835,6 +2835,8 @@ pub(super) enum GenericRequirementKind {
     /// where the call was checked: a closure parameter passed to `monitor`,
     /// `link`, `stop` and the like.
     ActorOperand(super::calls::ActorOperand),
+    /// An import or offer whose actor is supplied by a generic caller.
+    Service(crate::runtime_call::ServiceOp),
 }
 
 /// One generic function call site, recorded so type obligations
@@ -4869,13 +4871,6 @@ impl Checker {
             .allocate_embedded_module_index(dotted_module)
     }
 
-    #[cfg_attr(
-        not(any(test, feature = "test")),
-        expect(
-            clippy::unused_self,
-            reason = "only test builds can override this per checker"
-        )
-    )]
     pub(super) fn allows_prelude_redeclaration(&self) -> bool {
         self.allow_prelude_redeclaration
     }

@@ -5784,9 +5784,9 @@ non-zero program exit status is preserved.
 
 ### Authenticated remote actor calls
 
-An actor's ordinary type is used for local and imported handles. Mark each
-receive handler with `#[wire]` before exporting the actor; its named arguments and result cross
-the node using Hew's checked wire codec:
+Mark the receive handlers you want to publish with `#[wire]`. Other
+handlers stay local. The arguments and results cross the node using Hew's
+checked wire codec.
 
 ```hew
 import std.net;
@@ -5822,10 +5822,57 @@ return `Result`.
 `Node.lookup(name)` returns `Result<Location, LookupError>` for discovery. A
 `Location` describes identity but cannot authorize an actor call. Obtain call
 authority from an authenticated `Node.peer(node_id)` session and an explicit
-service offer. All receive handlers of an exported or received actor must be
-`#[wire]`; `hew check` refuses the `export` or `receive_service` call otherwise.
+service offer. A client receiving a concrete actor type must be able to call
+every receive handler over the wire.
 An imported service cannot be exported onward: `peer.export` refuses it with
 `ActorError.RoutingFailed`.
+
+To distribute the API without the implementation, generate a Hew module.
+
+```sh
+hew wire emit examples/distributed/kv_server.hew --actor KeyValue > store.hew
+```
+
+The output contains public data declarations used by the service and an
+interface. Before deploying a new version, run
+`hew wire check examples/distributed/kv_server.hew --against store.hew`
+to compare its service operations and data declarations with the published module. The client can import the file with `import store;` and receive
+the handle with `peer.receive_service<store.KeyValue>()`. Its normal calls
+such as `kv.get("hello")` need no stub implementation.
+
+To give another team a package, use a new directory with an importable
+name. The package includes the public source, a README and a sorted
+`contract.json` map of operation identities.
+
+```sh
+hew wire emit examples/distributed/kv_server.hew --actor KeyValue --package store
+hew wire check examples/distributed/kv_server.hew --against store/store.hew
+```
+
+For local use, add `store = { path = "../store" }` under `[dependencies]`
+in the client's `hew.toml` and run `hew install`. Set the package version
+and licensing terms before publishing. The module is the source of truth
+for compatibility checks. A generic operation receives its wire identity
+when the compiler knows the concrete type arguments.
+
+Use `service.acquire<store.KeyValue>("kv")` from `std.net.service` for a
+registered service. The provider offers a grant to the chosen peer and
+keeps it alive for the session. See the [closed worker](../examples/distributed/closed_worker/README.md)
+for separately compiled providers and recovery after an interrupted job.
+
+You can also write the interface by hand. For example, publish
+`interface Reader { receive fn get(key: string) -> string; }` and
+declare `actor KeyValue: Reader` on the server. Only `get` crosses the
+boundary. Combine declarations with `interface Store: Reader + Writer {}`
+to expose both sets of operations through one actor. The compiler checks
+each signature against the implementation. The receiving peer checks the
+required operations, including nested request and reply schemas, before
+returning a handle. Deploy providers first when adding an operation. Existing
+clients keep working, but clients that require the new operation cannot
+acquire an older provider. For incompatible changes, publish two named
+interfaces side by side and withdraw the old grant once its clients retire.
+A different service from the same peer stays queued.
+Use a scope deadline when the requested service might never be offered.
 
 The issuer owns the imported actor's lifetime. `stop` or `terminate` on an
 imported value releases this node's grant instead of ending the actor: later

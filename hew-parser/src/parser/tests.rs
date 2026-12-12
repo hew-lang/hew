@@ -716,6 +716,53 @@ fn type_tuple_declaration_preserves_positional_constructor_surface() {
 }
 
 #[test]
+fn interface_signatures_keep_parameters_and_parents() {
+    let result = parse(
+        "pub interface Analyzer<T>: Reader<T> + Writer { receive fn analyze(doc: T) -> Analysis; }
+         actor Worker: Analyzer<Document> { receive fn analyze(doc: Document) -> Analysis { analyze(doc) } }
+         fn interface(interface: i64) -> i64 { interface }"
+    );
+    assert!(result.errors.is_empty(), "{:?}", result.errors);
+    let Item::Actor(contract) = &result.program.items[0].0 else {
+        panic!("expected interface");
+    };
+    assert!(contract.is_interface);
+    assert_eq!(contract.visibility, Visibility::Pub);
+    assert_eq!(contract.type_params.len(), 1);
+    assert_eq!(contract.super_traits.as_ref().unwrap().len(), 2);
+    let signature = &contract.receive_fns[0];
+    assert_eq!(signature.name, Ident::new("analyze"));
+    assert_eq!(signature.params.len(), 1);
+    assert!(signature.return_type.is_some());
+    assert!(signature.body.stmts.is_empty());
+    assert!(signature.body.trailing_expr.is_none());
+    let Item::Actor(worker) = &result.program.items[1].0 else {
+        panic!("expected implementing actor");
+    };
+    assert!(!worker.is_interface);
+    assert!(worker.receive_fns[0].body.trailing_expr.is_some());
+}
+
+#[test]
+fn interface_rejects_implementation_members_and_malformed_signatures() {
+    for member in [
+        "let state: i64;",
+        "var state: i64;",
+        "mailbox 4;",
+        "init() {}",
+        "fn helper() {}",
+        "receive fn run() {}",
+        "receive fn run()",
+        "receive gen fn run() -> i64;",
+        "receive fn run<T>(value: T);",
+        "receive fn run() where T: Copy;",
+    ] {
+        let result = parse(&format!("interface Worker {{ {member} }}"));
+        assert!(!result.errors.is_empty(), "accepted {member}");
+    }
+}
+
+#[test]
 fn parse_actor_decl() {
     let source =
         "actor Counter {\n    var count: i32 = 0;\n    receive fn increment() {\n        count = count + 1;\n    }\n}\n";

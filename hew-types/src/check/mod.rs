@@ -5547,14 +5547,10 @@ fn collect_program_actors<'a>(
 ) -> Vec<(crate::DefId, &'a ActorDecl)> {
     let mut actors = Vec::new();
     let mut collect = |items: &'a [(Item, Span)],
-                       module: Option<&hew_parser::module::ModulePath>| {
+                       owner: &dyn Fn(usize) -> Option<crate::ModuleId>| {
         for (index, (item, span)) in items.iter().enumerate() {
             let Item::Actor(actor) = item else { continue };
-            let file = module
-                .and_then(|module| program.module_graph.as_ref()?.item_source(module, index))
-                .and_then(|source| defs.module_for_source(source))
-                .or_else(|| module.and_then(|module| defs.module_for_path(&module.dotted())))
-                .or_else(|| defs.root_module());
+            let file = owner(index);
             let occurrence = crate::DeclarationOccurrence::new_with_synthetic_ordinal(
                 file,
                 span,
@@ -5567,14 +5563,47 @@ fn collect_program_actors<'a>(
             }
         }
     };
-    collect(
-        &program.items,
-        program.module_graph.as_ref().map(|graph| &graph.root),
-    );
     if let Some(graph) = &program.module_graph {
+        let owner = |module: &hew_parser::module::ModulePath, index| {
+            graph
+                .item_source(module, index)
+                .and_then(|source| defs.module_for_source(source))
+                .or_else(|| defs.module_for_path(&module.dotted()))
+                .or_else(|| defs.root_module())
+        };
+        collect(&program.items, &|i| owner(&graph.root, i));
         for (id, module) in &graph.modules {
             if *id != graph.root {
-                collect(&module.items, Some(id));
+                collect(&module.items, &|i| owner(id, i));
+            }
+        }
+    } else {
+        collect(&program.items, &|_| defs.root_module());
+        // Editor and embedding clients can supply resolved imports directly.
+        // Use their declaration owners even without a filesystem module graph.
+        let mut pending = vec![program.items.as_slice()];
+        let mut seen = std::collections::HashSet::new();
+        while let Some(items) = pending.pop() {
+            for (item, _) in items {
+                let Item::Import(import) = item else { continue };
+                let Some(resolved) = import.resolved_items.as_deref() else {
+                    continue;
+                };
+                let module = import
+                    .resolved_source_paths
+                    .first()
+                    .and_then(|path| defs.module_for_source(path))
+                    .or_else(|| defs.module_for_path(&import.path.to_string()));
+                if seen.insert((module, std::ptr::from_ref(resolved))) {
+                    collect(resolved, &|i| {
+                        import
+                            .resolved_item_source_paths
+                            .get(i)
+                            .and_then(|path| defs.module_for_source(path))
+                            .or(module)
+                    });
+                    pending.push(resolved);
+                }
             }
         }
     }
@@ -5612,11 +5641,16 @@ fn actor_handler_specs(
         let symbol = format!("{actor_identity}__{}", rf.name);
         specs.push(crate::actor_protocol::ActorHandlerSpec {
             declaration,
-            wire_identity: defs.dotted_declaration_path(declaration),
-            wire: rf
-                .attributes
-                .iter()
-                .any(|attribute| attribute.name == "wire"),
+            wire_identity: if ad.is_interface {
+                format!("{}.{}", ad.name, rf.name)
+            } else {
+                defs.dotted_declaration_path(declaration)
+            },
+            wire: ad.is_interface
+                || rf
+                    .attributes
+                    .iter()
+                    .any(|attribute| attribute.name == "wire"),
             name: rf.name.to_string(),
             param_tys,
             return_ty,
@@ -5657,6 +5691,7 @@ fn build_actor_protocol_descriptors(
             actor_identity.clone(),
             &specs,
         );
+        descriptor.is_interface = ad.is_interface;
         descriptor.mailbox = ad
             .mailbox_capacity
             .map_or(MailboxContract::Unbounded, |capacity| {

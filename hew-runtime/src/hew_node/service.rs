@@ -77,6 +77,51 @@ struct Retraction {
     target: Location,
 }
 
+// A peer can supply several unrelated services in any order. The dotted
+// owner selects a conversation only. Admission checks each requested
+// operation, including its schema digest, against the issued grant.
+fn operation_owner(identity: &str) -> Option<&str> {
+    let (operation, _) = identity.split_once("#1:")?;
+    operation.rsplit_once('.').map(|(owner, _)| owner)
+}
+
+// Both arrival orders use the same preference. Stop at the first exact
+// grant, otherwise keep FIFO order within each compatibility class.
+fn select_contract<'a>(
+    candidates: impl Iterator<Item = (usize, &'a [String], &'a [String])>,
+) -> Option<(usize, bool)> {
+    let mut compatible = None;
+    let mut mismatch = None;
+    for (index, offered, required) in candidates {
+        if offered == required {
+            return Some((index, true));
+        }
+        if compatible.is_some() {
+            continue;
+        }
+        let provider = offered.first().and_then(|id| operation_owner(id));
+        let client = required.first().and_then(|id| operation_owner(id));
+        if let (Some(provider), Some(client)) = (provider, client) {
+            if provider != client {
+                continue;
+            }
+            if offered.len() > required.len()
+                && offered.iter().all(|id| operation_owner(id) == Some(client))
+                && required.iter().all(|id| offered.binary_search(id).is_ok())
+            {
+                compatible = Some(index);
+                continue;
+            }
+        }
+        // Legacy identities lack a service selector and schema evidence.
+        // Fail promptly unless another candidate matches.
+        mismatch.get_or_insert(index);
+    }
+    compatible
+        .map(|index| (index, true))
+        .or_else(|| mismatch.map(|index| (index, false)))
+}
+
 fn issuer_session(offer: &ServiceOfferPayload) -> NodeSessionIdentity {
     NodeSessionIdentity {
         node_id: offer.target.node(),
@@ -573,12 +618,16 @@ impl ServiceExports {
         state
             .waiters
             .retain(|waiter| waiter.pending.strong_count() != 0);
-        while let Some(index) = state
-            .waiters
-            .iter()
-            .position(|waiter| waiter.issuer == issuer)
-        {
-            let compatible = state.waiters[index].handlers == offer.handlers;
+        while let Some((index, compatible)) = select_contract(
+            state
+                .waiters
+                .iter()
+                .enumerate()
+                .filter(|(_, waiter)| waiter.issuer == issuer)
+                .map(|(index, waiter)| {
+                    (index, offer.handlers.as_slice(), waiter.handlers.as_slice())
+                }),
+        ) {
             let pending = state.waiters[index].pending.upgrade();
             if let Some(pending) = pending {
                 if compatible {
@@ -587,7 +636,7 @@ impl ServiceExports {
                         return Ok(());
                     }
                 } else {
-                    super::reply_table().fail(pending.request_id, AskError::Unauthorized);
+                    super::reply_table().fail(pending.request_id, AskError::Refused);
                 }
             }
             state.waiters.remove(index);
@@ -624,13 +673,18 @@ impl ServiceExports {
         if state.closed {
             return Err(AskError::LocalShutdown);
         }
-        if let Some(index) = state
-            .offers
-            .iter()
-            .position(|queued| issuer_session(&queued.offer) == issuer)
-        {
-            if state.offers[index].offer.handlers != handlers {
-                return Err(AskError::Unauthorized);
+        if let Some((index, compatible)) = select_contract(
+            state
+                .offers
+                .iter()
+                .enumerate()
+                .filter(|(_, queued)| issuer_session(&queued.offer) == issuer)
+                .map(|(index, queued)| {
+                    (index, queued.offer.handlers.as_slice(), handlers.as_slice())
+                }),
+        ) {
+            if !compatible {
+                return Err(AskError::Refused);
             }
             let offer = state.offers[index].offer.clone();
             let session_scoped = state.offers[index].session_scoped;

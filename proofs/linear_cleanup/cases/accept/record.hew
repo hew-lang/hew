@@ -1,0 +1,74 @@
+// A record with a linear field: consumed by its own method, destructured,
+// and live at a fault.
+// Rule: unmodelled: record field
+// Exit: 0
+//> new 1
+//> settle first
+//> commit 1
+//> new 2
+//> took second
+//> commit 2
+//> new 3
+//> rollback 3
+//> recovered
+//> faulted 1
+
+#[linear]
+type Txn {
+    id: i64;
+}
+
+impl Txn {
+    fn commit(consume self) {
+        println(f"commit {self.id}");
+    }
+
+    #[on(abandon)]
+    fn rollback(consume self) {
+        println(f"rollback {self.id}");
+    }
+}
+
+fn open(id: i64) -> Txn {
+    println(f"new {id}");
+    Txn { id: id }
+}
+
+type Pair {
+    label: string;
+    txn: Txn;
+}
+
+impl Pair {
+    fn settle(consume self) {
+        let Pair { label, txn } = self;
+        println(f"settle {label}");
+        txn.commit();
+    }
+}
+
+fn fail_now(n: i64) -> i64 {
+    if n > 0 {
+        panic("failed");
+    }
+    n
+}
+
+fn main() {
+    let p = Pair { label: "first", txn: open(1) };
+    p.settle();
+    let q = Pair { label: "second", txn: open(2) };
+    let Pair { label, txn } = q;
+    println(f"took {label}");
+    txn.commit();
+    let faulted = scope {
+        let r = Pair { label: "third", txn: open(3) };
+        fail_now(1);
+        r.settle();
+        0
+    } handle failure {
+        println("recovered");
+        1
+    };
+    println(f"faulted {faulted}");
+}

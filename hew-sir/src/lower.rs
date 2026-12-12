@@ -1561,6 +1561,8 @@ struct ActorBodySource {
 
 #[derive(Clone)]
 enum ActorWeave {
+    /// No local turn exists for an imported interface.
+    Interface,
     Entry {
         handler: usize,
         interceptor: CallableId,

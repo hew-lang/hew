@@ -12,6 +12,8 @@
 //! hew eval -f file.hew             # Evaluate a file with the native compiler
 //! hew wire check file.hew --against baseline.hew
 //!                                  # Validate wire compatibility
+//! hew wire emit file.hew --actor Name
+//!                                  # Print a public service interface
 //! hew fmt file.hew                 # Format source file in-place
 //! hew fmt .                        # Format a project recursively
 //! hew fmt --stdin < file.hew       # Format source from stdin to stdout

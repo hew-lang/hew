@@ -49,7 +49,16 @@ fn item_to_symbol(source: &str, item: &Item, item_span: OffsetSpan) -> SymbolInf
             item_span,
         ),
         Item::Actor(a) => {
-            let mut sym = named_symbol(source, a.name.name.as_str(), SymbolKind::Actor, item_span);
+            let mut sym = named_symbol(
+                source,
+                a.name.name.as_str(),
+                if a.is_interface {
+                    SymbolKind::Trait
+                } else {
+                    SymbolKind::Actor
+                },
+                item_span,
+            );
             let mut children = Vec::new();
             if a.init.is_some() {
                 children.push(keyword_symbol(

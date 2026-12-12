@@ -158,6 +158,7 @@ impl Builder<'_, '_> {
         header.seats = assumed.clone();
         let exit = self.loop_join(&carried)?;
         let scope = LoopScope {
+            walk: None,
             label: label.map(str::to_owned),
             header: header.block,
             exit: exit.block,
@@ -218,6 +219,20 @@ impl Builder<'_, '_> {
         Ok(())
     }
 
+    /// The private counter identifies the walk's synthetic index read. A
+    /// source index, even on the same collection, takes its own loan.
+    pub(super) fn walk_collection(&self, index: &HirExpr) -> Option<ValueId> {
+        let (counter, collection) = self.loops.last()?.as_ref()?.walk?;
+        let HirExprKind::BindingRef {
+            resolved: super::ResolvedRef::Binding(id),
+            ..
+        } = &index.kind
+        else {
+            return None;
+        };
+        (*id == counter).then_some(collection)
+    }
+
     pub(super) fn lower_for_range(
         &mut self,
         node: hew_hir::HirNodeId,
@@ -225,6 +240,7 @@ impl Builder<'_, '_> {
         loop_binding: &HirBinding,
         range: &HirExpr,
         body: &HirBlock,
+        walk: Option<ValueId>,
     ) -> Result<(), SirLoweringError> {
         use hew_parser::ast::BinaryOp;
         let ty = self.ty(&loop_binding.ty);
@@ -246,6 +262,7 @@ impl Builder<'_, '_> {
         let increment = self.loop_join(&carried)?;
         let exit = self.loop_join(&carried)?;
         let scope = LoopScope {
+            walk: walk.map(|collection| (loop_binding.id, collection)),
             label: label.map(str::to_owned),
             header: increment.block,
             exit: exit.block,

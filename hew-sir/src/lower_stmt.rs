@@ -753,14 +753,24 @@ impl Builder<'_, '_> {
                 body,
                 walks,
             } => {
-                if let Some(walks) = walks {
-                    // The walk holds its collection until the loop statement
-                    // ends, so the body cannot mutate or drain it.
+                // Hold the collection until the loop statement ends. Each element
+                // reborrows through this loan instead of borrowing its owner again.
+                let walk = if let Some(source) = walks {
                     let mut loans = Vec::new();
-                    self.lower_borrowed_read(walks, &mut loans)?;
+                    let collection = self.lower_borrowed_read(source, &mut loans)?;
                     self.scope_loans.extend(loans);
-                }
-                return self.lower_for_range(expr.node, label.as_deref(), binding, range, body);
+                    Some(collection.value)
+                } else {
+                    None
+                };
+                return self.lower_for_range(
+                    expr.node,
+                    label.as_deref(),
+                    binding,
+                    range,
+                    body,
+                    walk,
+                );
             }
             _ => {}
         }

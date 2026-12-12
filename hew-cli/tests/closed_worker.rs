@@ -1,0 +1,60 @@
+//! Launch the same isolated package builds and live worker demo as the guide.
+
+mod support;
+
+use std::process::Command;
+
+#[test]
+fn closed_worker_recovers_an_interrupted_job_and_checks_upgrades() {
+    let compiler = std::env::var_os("HEW_DIST_E2E_HEW_BIN").map_or_else(
+        || {
+            support::require_codegen();
+            support::hew_binary()
+        },
+        std::path::PathBuf::from,
+    );
+    let root = support::repo_root();
+    let mut command = Command::new(
+        std::env::var_os("PYTHON")
+            .unwrap_or_else(|| if cfg!(windows) { "python" } else { "python3" }.into()),
+    );
+    command
+        .arg(root.join("examples/distributed/closed_worker/run.py"))
+        .arg("--hew")
+        .arg(compiler)
+        .env(
+            "HEW_STD",
+            std::env::var_os("HEW_STD").unwrap_or_else(|| root.join("std").into_os_string()),
+        );
+    let output = support::try_run_bounded_command(
+        command,
+        "closed worker demo",
+        std::time::Duration::from_mins(5),
+    )
+    .expect("launch the closed worker example with Python 3");
+    assert!(
+        output.status.success(),
+        "{}",
+        support::describe_output(&output)
+    );
+    let transcript = String::from_utf8(output.stdout).unwrap();
+    for expected in [
+        "READY coordinator",
+        "DONE A 1 16",
+        "DONE B 2 25",
+        "IN_FLIGHT A 3",
+        "RETRY 3",
+        "DONE B 3 36",
+        "DONE B 4 49",
+        "DONE upgraded 5 64",
+        "REFUSED incompatible",
+        "DONE B 6 81",
+        "STOP incompatible calls=0",
+    ] {
+        assert_eq!(
+            transcript.lines().filter(|line| *line == expected).count(),
+            1,
+            "{transcript}"
+        );
+    }
+}

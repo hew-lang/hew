@@ -1,0 +1,22 @@
+#[wire]
+pub type Operand {
+    value: i64 @1;
+}
+
+#[wire]
+pub type Job {
+    id: i64 @1;
+    input: Operand @2;
+}
+
+#[wire]
+pub type Answer {
+    id: i64 @1;
+    square: i64 @2;
+}
+
+pub interface Worker {
+    receive fn name() -> string;
+
+    receive fn compute(job: Job) -> Answer;
+}

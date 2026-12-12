@@ -265,15 +265,19 @@ impl Driver {
         self.api.check(status, error)
     }
 
-    pub fn grant(&mut self, identity: &str) -> Result<()> {
+    pub fn grant(&mut self, identity: &str, service: super::Service) -> Result<()> {
         type Grant =
             unsafe extern "C" fn(*const c_void, *const c_void, *mut Pointer, *mut Pointer) -> i32;
         let identity = self.api.text(identity)?;
         let mut value = ptr::null_mut();
         let mut error = ptr::null_mut();
+        let symbol: &[u8] = match service {
+            super::Service::Control => b"network_grant",
+            super::Service::Processor => b"network_grant_processor",
+        };
         // SAFETY: the live Server and text remain borrowed until this synchronous call finishes.
         let status = unsafe {
-            self.symbol::<Grant>(b"network_grant")?(
+            self.symbol::<Grant>(symbol)?(
                 self.server,
                 identity.pointer,
                 &raw mut value,

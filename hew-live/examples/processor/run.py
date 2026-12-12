@@ -66,18 +66,23 @@ def build(root, check, actor):
     caller.mkdir()
     for source in HERE.glob("*.hew"):
         shutil.copy(source, caller)
-    contract = run(HEW, "wire", "emit", "--actor", "Control", transport / "node.hew")
-    (caller / "control.hew").write_text(contract + "\n")
+    for role in ("Control", "Processor"):
+        contract = run(HEW, "wire", "emit", "--actor", role, transport / "node.hew")
+        path = caller / f"{role.lower()}.hew"
+        path.write_text(contract + "\n")
+        if check:
+            run(HEW, "wire", "check", transport / "node.hew", "--against", path)
     if check:
-        run(
-            HEW,
-            "wire",
-            "check",
-            transport / "node.hew",
-            "--against",
-            caller / "control.hew",
-        )
         run(HEW, "test", caller / "queue_test.hew")
+        run(HEW, "build", caller / "jobs.hew", "-o", root / "jobs")
+        run(
+            NODE,
+            "build",
+            "--source",
+            LABELS / "actor_router.hew",
+            "--output",
+            "numbered.wasm",
+        )
     run(HEW, "build", caller / "main.hew", "-o", root / "coordinator")
     source = LABELS / ("actor_router.hew" if actor else "function_router.hew")
     if check:
@@ -162,6 +167,36 @@ def request(port, method, path, expected, body=None):
         return data
     finally:
         conn.close()
+
+
+def exercise_jobs(start, worker, ids):
+    # Simulate an interrupted write from a previous run. The actor is
+    # entirely absent. A digest-only call must recover either kind of miss.
+    root = Path("A-cache")
+    jobs = root / "jobs" / hashlib.sha256(ids["hub"].encode()).hexdigest()
+    jobs.mkdir(parents=True)
+    digest = hashlib.sha256(Path("labels.wasm").read_bytes()).hexdigest()
+    (jobs / f"{digest}.wasm").write_bytes(b"incomplete")
+    caller = start("hub", ["./jobs", ids["A"]])
+    caller.expect("waiting for processor")
+    node = worker("A", jobs=True)
+    caller.expect("deployment refused")
+    caller.expect("isolated results verified")
+    if caller.child.wait(timeout=30):
+        raise RuntimeError("job caller failed during shutdown")
+    node.stop()
+    for line in iter(node.lines.get, None):
+        if line.startswith("{"):
+            raise RuntimeError(f"isolated job reached production: {line}")
+    if node.child.returncode != 0:
+        raise RuntimeError("processor did not drain")
+    if (jobs / (hashlib.sha256(b"invalid").hexdigest() + ".wasm")).exists():
+        raise RuntimeError("invalid component reached the cache")
+    for module in ("numbered.wasm", "labels.wasm"):
+        contents = Path(module).read_bytes()
+        name = hashlib.sha256(contents).hexdigest() + ".wasm"
+        if (jobs / name).read_bytes() != contents or (root / name).exists():
+            raise RuntimeError("job cache is missing or shared with deployment")
 
 
 def exercise(hub, worker, port, ids):
@@ -263,7 +298,7 @@ def main():
     mode.add_argument(
         "--check",
         action="store_true",
-        help="exercise overload, rejoin and process death",
+        help="exercise isolated jobs, overload, rejoin and process death",
     )
     mode.add_argument(
         "--actor",
@@ -300,13 +335,13 @@ def main():
             env.setdefault("HEW_WORKERS", "3")
             return Process(cleanup, name, command, env, args.check)
 
-        def worker(name):
+        def worker(name, *, jobs=False):
             return start(
                 name,
                 [
                     NODE,
                     "serve",
-                    "--allow-peer",
+                    "--allow-jobs" if jobs else "--allow-peer",
                     ids["hub"],
                     "--cache",
                     f"{name}-cache",
@@ -315,6 +350,8 @@ def main():
                 ],
             )
 
+        if args.check:
+            exercise_jobs(start, worker, ids)
         hub = start("hub", [root / "coordinator", "labels.wasm", ids["A"], ids["B"]])
         port = int(hub.expect("listening ").split()[1])
         if args.check:

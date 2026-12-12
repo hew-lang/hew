@@ -754,6 +754,82 @@ impl hew_live::component::host::Observer for Observed {
 }
 
 #[tokio::test(flavor = "current_thread")]
+async fn isolated_job_expires_without_publishing_and_releases_its_only_slot() {
+    use hew_live::component::host::{Error, Host, HostPolicy, PolicyLimit, Stage};
+    use std::time::Duration;
+
+    let directory = tempfile::tempdir().unwrap();
+    let labels = Path::new(env!("CARGO_MANIFEST_DIR")).join("examples/labels");
+    for name in ["function.hew", "function_router.hew"] {
+        std::fs::copy(labels.join(name), directory.path().join(name)).unwrap();
+    }
+    let bytes = build_fixture(directory.path(), "interrupt.hew", "create");
+    let services = policy_services();
+    let observed = Arc::new(Observed::default());
+    let host = Host::with_policy(
+        services.clone(),
+        HostPolicy {
+            max_instances: 1,
+            max_routes: 1,
+            max_payload_bytes: 32,
+            ..HostPolicy::default()
+        },
+    )
+    .unwrap()
+    .with_observer(observed.clone());
+    let prepared = host.prepare(&bytes).unwrap();
+    let job = |body: &str, within| {
+        host.transform(
+            prepared.clone(),
+            Event {
+                source: "sensor".into(),
+                body: body.into(),
+            },
+            within,
+        )
+    };
+    let limit = Duration::from_secs(10);
+    assert!(matches!(
+        job(&"x".repeat(27), limit).await,
+        Err(Error::Refused(PolicyLimit::PayloadBytes))
+    ));
+    assert!(observed.0.lock().unwrap().is_empty());
+    assert!(matches!(
+        job("interrupt", Duration::from_secs(1)).await,
+        Err(Error::Expired(Stage::Transform))
+    ));
+    // Cancellation releases capacity when the owner of the Store exits.
+    // The submitting future cannot return those permits prematurely.
+    let result = tokio::time::timeout(limit, async {
+        loop {
+            match job("  CAFÉ  ", limit).await {
+                Err(Error::Refused(PolicyLimit::Instances | PolicyLimit::Routes)) => {
+                    tokio::task::yield_now().await;
+                }
+                result => break result,
+            }
+        }
+    })
+    .await
+    .expect("the interrupted job must release both permits")
+    .unwrap();
+    assert_eq!(result.as_deref(), Some("café"));
+    assert_eq!(job(" ", limit).await.unwrap(), None);
+    assert!(services.delivered.lock().unwrap().is_empty());
+    let records = observed.0.lock().unwrap();
+    assert!(records.iter().all(|event| event.mode == "transform"));
+    let ids: std::collections::HashSet<_> = records
+        .iter()
+        .filter(|event| event.phase == "admitted")
+        .map(|event| event.deployment_id)
+        .collect();
+    assert_eq!(ids.len(), 3, "each job needs its own deployment");
+    let recorded = serde_json::to_string(&*records).unwrap();
+    assert!(!recorded.contains("sensor"));
+    assert!(!recorded.contains("CAFÉ"));
+}
+
+#[tokio::test(flavor = "current_thread")]
 async fn controlled_preview_requires_matching_services_and_never_calls_production() {
     use hew_live::component::host::{Host, Preview, ServiceFixture};
     use std::time::Duration;

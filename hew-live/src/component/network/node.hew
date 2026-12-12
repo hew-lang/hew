@@ -1,5 +1,6 @@
 import std.net;
 import std.net.cluster;
+import std.net.service;
 import std.stream;
 import std.fs;
 import std.encoding.json;
@@ -47,13 +48,53 @@ pub type PreviewOutcome {
     cleanup_complete: bool @5;
 }
 
+#[wire]
+pub type TransformJob {
+    digest: string @1;
+    component: Option<bytes> @2;
+    input: network_records.Event @3;
+}
+
+#[wire]
+pub enum TransformResult {
+    NeedComponent @1;
+    Filtered @2;
+    Output(string) @3;
+}
+
 // The SDK owns these asynchronous carriers. Applications use the typed actor.
 extern "C" {
     fn live_control_prepare(artifact: bytes, consume status: Sink<i64>, consume digest: Sink<string>, consume error: Sink<string>);
     fn live_control_replace(digest: string, predecessor: u64, within_ms: u64, consume status: Sink<i64>, consume epoch: Sink<u64>, consume identity: Sink<string>, consume accepted: Sink<u64>, consume error: Sink<string>);
     fn live_control_status(consume status: Sink<i64>, consume epoch: Sink<u64>, consume digest: Sink<string>, consume error: Sink<string>);
     fn live_control_route(guarded: bool, epoch: u64, digest: string, source: string, body: string, consume status: Sink<i64>, consume accepted: Sink<u64>, consume error: Sink<string>);
+    fn live_control_transform(digest: string, supplied: bool, component: bytes, source: string, body: string, consume status: Sink<i64>, consume disposition: Sink<u64>, consume output: Sink<string>, consume error: Sink<string>);
     fn live_control_preview(digest: string, input: string, within_ms: u64, consume status: Sink<i64>, consume outcome: Sink<string>, consume error: Sink<string>);
+}
+
+// This service has no operations for deployment or production delivery.
+pub actor Processor {
+    #[wire]
+    receive fn transform(job: TransformJob) -> Result<TransformResult, string> {
+        let (status, statuses): (Sink<i64>, Stream<i64>) = stream.pipe(1).expect("transform status");
+        let (disposition, dispositions): (Sink<u64>, Stream<u64>) = stream.pipe(1).expect("transform disposition");
+        let (output, outputs): (Sink<string>, Stream<string>) = stream.pipe(1).expect("transform output");
+        let (error, errors): (Sink<string>, Stream<string>) = stream.pipe(1).expect("transform error");
+        let supplied = job.component.is_some();
+        let component = job.component ?? "".to_bytes();
+        unsafe {
+            live_control_transform(job.digest, supplied, component, job.input.source, job.input.body, status, disposition, output, error);
+        };
+        if statuses.recv().expect("transform completion") != 0 {
+            return .Err(errors.recv().expect("transform refusal"));
+        }
+        match dispositions.recv().expect("transform disposition") {
+            0 => .Ok(.NeedComponent),
+            1 => .Ok(.Filtered),
+            2 => .Ok(.Output(outputs.recv().expect("transform output"))),
+            _ => .Err("invalid transform disposition"),
+        }
+    }
 }
 
 pub actor Control {
@@ -63,7 +104,9 @@ pub actor Control {
         let (outcome, outcomes): (Sink<string>, Stream<string>) = stream.pipe(1).expect("preview outcome");
         let (error, errors): (Sink<string>, Stream<string>) = stream.pipe(1).expect("preview error");
         // Canonical data encoding marshals only this local SDK callback boundary.
-        unsafe { live_control_preview(digest, json.encode(input), within_ms, status, outcome, error); };
+        unsafe {
+            live_control_preview(digest, json.encode(input), within_ms, status, outcome, error);
+        };
         if statuses.recv().expect("preview completion") == 0 {
             .Ok(json.decode<PreviewOutcome>(outcomes.recv().expect("preview outcome")).expect("SDK preview outcome"))
         } else {
@@ -76,7 +119,9 @@ pub actor Control {
         let (status, statuses): (Sink<i64>, Stream<i64>) = stream.pipe(1).expect("prepare status");
         let (digest, digests): (Sink<string>, Stream<string>) = stream.pipe(1).expect("prepare identity");
         let (error, errors): (Sink<string>, Stream<string>) = stream.pipe(1).expect("prepare error");
-        unsafe { live_control_prepare(artifact, status, digest, error); };
+        unsafe {
+            live_control_prepare(artifact, status, digest, error);
+        };
         if statuses.recv().expect("prepare completion") == 0 {
             .Ok(digests.recv().expect("prepared identity"))
         } else {
@@ -91,7 +136,9 @@ pub actor Control {
         let (digest, digests): (Sink<string>, Stream<string>) = stream.pipe(1).expect("replace identity");
         let (accepted, snapshots): (Sink<u64>, Stream<u64>) = stream.pipe(1).expect("replace snapshot");
         let (error, errors): (Sink<string>, Stream<string>) = stream.pipe(1).expect("replace error");
-        unsafe { live_control_replace(request.digest, request.predecessor, request.within_ms, status, epoch, digest, accepted, error); };
+        unsafe {
+            live_control_replace(request.digest, request.predecessor, request.within_ms, status, epoch, digest, accepted, error);
+        };
         if statuses.recv().expect("replace completion") == 0 {
             .Ok(Receipt { epoch: epochs.recv().expect("committed epoch"), digest: digests.recv().expect("committed identity"), accepted: snapshots.recv().expect("retained snapshot") })
         } else {
@@ -105,7 +152,9 @@ pub actor Control {
         let (epoch, epochs): (Sink<u64>, Stream<u64>) = stream.pipe(1).expect("status epoch");
         let (digest, digests): (Sink<string>, Stream<string>) = stream.pipe(1).expect("status identity");
         let (error, errors): (Sink<string>, Stream<string>) = stream.pipe(1).expect("status error");
-        unsafe { live_control_status(status, epoch, digest, error); };
+        unsafe {
+            live_control_status(status, epoch, digest, error);
+        };
         if statuses.recv().expect("status completion") == 0 {
             .Ok(Status { epoch: epochs.recv().expect("active epoch"), digest: digests.recv().expect("active identity") })
         } else {
@@ -117,7 +166,7 @@ pub actor Control {
     receive fn route(event: network_records.Event) -> Result<bool, string> {
         match dispatch_route(.None, event) {
             .Ok(result) => .Ok(result.expect("unconditional route")),
-            .Err(reason) => .Err(reason)
+            .Err(reason) => .Err(reason),
         }
     }
 
@@ -134,8 +183,12 @@ fn dispatch_route(expected: Option<Status>, event: network_records.Event) -> Res
     let (accepted, results): (Sink<u64>, Stream<u64>) = stream.pipe(1).expect("route result");
     let (error, errors): (Sink<string>, Stream<string>) = stream.pipe(1).expect("route error");
     match expected {
-        .Some(active) => unsafe { live_control_route(true, active.epoch, active.digest, event.source, event.body, status, accepted, error); },
-        .None => unsafe { live_control_route(false, 0, "", event.source, event.body, status, accepted, error); }
+        .Some(active) => unsafe {
+            live_control_route(true, active.epoch, active.digest, event.source, event.body, status, accepted, error);
+        }
+        .None => unsafe {
+            live_control_route(false, 0, "", event.source, event.body, status, accepted, error);
+        }
     }
     if statuses.recv().expect("route completion") != 0 {
         return .Err(errors.recv().expect("route refusal"));
@@ -144,7 +197,7 @@ fn dispatch_route(expected: Option<Status>, event: network_records.Event) -> Res
         0 => .Ok(.Some(false)),
         1 => .Ok(.Some(true)),
         2 => .Ok(.None),
-        _ => .Err("invalid route disposition")
+        _ => .Err("invalid route disposition"),
     }
 }
 
@@ -182,6 +235,7 @@ fn open_node() -> NodeOwner {
 #[resource]
 pub type Server {
     control: Control;
+    processor: Processor;
     node: NodeOwner;
 }
 
@@ -189,16 +243,41 @@ impl Server {
     fn close(consume self) {
         stop(self.control);
         stopped(self.control);
+        stop(self.processor);
+        stopped(self.processor);
     }
 }
 
 pub fn start() -> Server {
     let node = open_node();
-    Server { control: spawn Control, node: node }
+    Server { control: spawn Control, processor: spawn Processor, node: node }
+}
+
+enum Offered {
+    Admin(Control);
+    Jobs(Processor);
+}
+
+fn offer_until_departure<A>(target: A, member: cluster.Member, peers: cluster.Subscription) -> bool {
+    let grant = service.offer(member.id, target) handle _ {
+        return false;
+    };
+    loop {
+        var alive = false;
+        for current in peers.snapshot().expect("granted peer snapshot").members {
+            if current.id == member.id && current.session == member.session && current.state == cluster.State.Alive {
+                alive = true;
+            }
+        }
+        if !alive {
+            return true;
+        }
+        peers.changes.recv().expect("granted peer observation");
+    }
 }
 
 actor GrantKeeper {
-    let control: Control;
+    let offered: Offered;
     let identity: string;
 
     #[every(10ms)]
@@ -208,27 +287,10 @@ actor GrantKeeper {
             var granted = false;
             for member in peers.snapshot().expect("authorized peer snapshot").members {
                 if member.id.display() == identity && member.state == cluster.State.Alive {
-                    match Node.peer(member.id) {
-                        .Ok(peer) => {
-                            match peer.export(control) {
-                                .Ok(grant) => {
-                                    granted = true;
-                                    loop {
-                                        var alive = false;
-                                        for current in peers.snapshot().expect("granted peer snapshot").members {
-                                            if current.id == member.id && current.session == member.session && current.state == cluster.State.Alive {
-                                                alive = true;
-                                            }
-                                        }
-                                        if !alive { break; }
-                                        peers.changes.recv().expect("granted peer observation");
-                                    }
-                                }
-                                .Err(_) => {}
-                            }
-                        }
-                        .Err(_) => {}
-                    }
+                    granted = match offered {
+                        .Admin(control) => offer_until_departure(control, member, peers),
+                        .Jobs(processor) => offer_until_departure(processor, member, peers),
+                    };
                 }
             }
             if !granted {
@@ -252,10 +314,15 @@ impl Grant {
 }
 
 pub fn grant(server: Server, identity: string) -> Grant {
-    Grant { keeper: spawn GrantKeeper { control: server.control, identity: identity } }
+    Grant { keeper: spawn GrantKeeper { offered: .Admin(server.control), identity } }
+}
+
+pub fn grant_processor(server: Server, identity: string) -> Grant {
+    Grant { keeper: spawn GrantKeeper { offered: .Jobs(server.processor), identity } }
 }
 
 pub fn revoke(consume grant: Grant) {}
+
 pub fn close_server(consume server: Server) {}
 
 #[resource]
@@ -298,8 +365,8 @@ pub fn client_route_at(client: Client, epoch: u64, digest: string, source: strin
     let expected = Status { epoch: epoch, digest: digest };
     let event = network_records.Event { source: source, body: body };
     match client.control.route_at(expected, event).expect("route call").expect("route event") {
-        .Some(accepted) => if accepted { 1 } else { 0 },
-        .None => 2
+        .Some(accepted) => if accepted { 1 } else { 0 }
+        .None => 2,
     }
 }
 
@@ -309,8 +376,22 @@ pub fn client_preview(client: Client, digest: string, input: string, within_ms: 
     json.encode(outcome)
 }
 
-pub fn status_epoch(status: Status) -> u64 { status.epoch }
-pub fn status_digest(status: Status) -> string { status.digest }
-pub fn receipt_epoch(receipt: Receipt) -> u64 { receipt.epoch }
-pub fn receipt_digest(receipt: Receipt) -> string { receipt.digest }
-pub fn receipt_accepted(receipt: Receipt) -> u64 { receipt.accepted }
+pub fn status_epoch(status: Status) -> u64 {
+    status.epoch
+}
+
+pub fn status_digest(status: Status) -> string {
+    status.digest
+}
+
+pub fn receipt_epoch(receipt: Receipt) -> u64 {
+    receipt.epoch
+}
+
+pub fn receipt_digest(receipt: Receipt) -> string {
+    receipt.digest
+}
+
+pub fn receipt_accepted(receipt: Receipt) -> u64 {
+    receipt.accepted
+}

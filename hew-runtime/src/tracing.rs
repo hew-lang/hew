@@ -1188,7 +1188,10 @@ pub unsafe extern "C" fn hew_trace_live_execution(json: *const u8, length: usize
             .code_id
             .bytes()
             .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
-        || !matches!(metadata.mode.as_str(), "production" | "preview")
+        || !matches!(
+            metadata.mode.as_str(),
+            "production" | "preview" | "transform"
+        )
         || metadata.phase.len() > 64
     {
         return -1;
@@ -2038,11 +2041,21 @@ mod tests {
             "input": "must never enter the trace", "service_response": "private"
         })
         .to_string();
-        // SAFETY: this immutable JSON allocation lives throughout each synchronous call.
+        let transform = metadata.replace("production", "transform");
+        let unknown = metadata.replace("production", "unknown");
+        // SAFETY: these immutable JSON allocations live throughout each synchronous call.
         unsafe {
             assert_eq!(
                 hew_trace_live_execution(metadata.as_ptr(), metadata.len()),
                 0
+            );
+            assert_eq!(
+                hew_trace_live_execution(transform.as_ptr(), transform.len()),
+                0
+            );
+            assert_eq!(
+                hew_trace_live_execution(unknown.as_ptr(), unknown.len()),
+                -1
             );
             assert_eq!(hew_trace_live_execution(b"{}".as_ptr(), 2), -1);
             assert_eq!(
@@ -2051,7 +2064,11 @@ mod tests {
             );
         }
         let snapshot = trace_snapshot(None, None, 4).unwrap();
-        assert_eq!(snapshot.events.len(), 1);
+        assert_eq!(snapshot.events.len(), 2);
+        assert_eq!(
+            snapshot.events[1].live_execution.as_ref().unwrap().mode,
+            "transform"
+        );
         let event = &snapshot.events[0];
         assert_eq!(
             event_type_name(event.event.event_type),

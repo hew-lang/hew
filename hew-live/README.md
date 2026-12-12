@@ -447,6 +447,35 @@ worker. The test damages the stopped worker's cache and verifies that a
 fresh upload restores the component before the next delivery. A caller
 must reconcile an unknown effect before retrying it.
 
+### Run an isolated job
+
+Use `hew-live-node serve --cache ./cache --allow-jobs NODE_ID` on an
+enrolled worker with the prepared transport. It offers only `Processor`
+to that identity. Use `--allow-peer` separately for an administrator who
+can replace the active component and send real deliveries. The two modes
+are mutually exclusive. The CLI keeps job artefacts in a separate cache
+for each submitting node.
+
+Emit the processor interface from the prepared transport with
+`hew wire emit --actor Processor transport/node.hew > processor.hew`.
+The [Hew client](examples/processor/portable.hew) accepts the resulting
+handle and a module. A call can supply the bytes directly. The convenience
+function sends them only when the worker replies `NeedComponent`.
+
+```hew
+let module = portable.transform(fs.read_bytes("labels.wasm").expect("load labels"));
+let input = processor.Event { source: "sensor", body: "  CAFÉ  " };
+let result = portable.apply(worker, module, input).expect("transform");
+assert(result == .Some("café"));
+```
+
+Each job starts with fresh state. Its single output returns to the
+caller after cleanup. A filtered input returns `.None`. The guest cannot
+use the deployment's destination service. A digest mismatch, guest failure
+or uncertain reply ends the call. The [job check](examples/processor/jobs.hew)
+in `make test-live-processor` requests a forbidden operation, alternates
+two components and verifies that cached actor code still starts at one.
+
 ### Bring a transform to a running processor
 
 Start one node without any application component. A second node joins,

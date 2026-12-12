@@ -24,24 +24,59 @@ pub(super) struct Control {
 }
 
 impl Control {
-    async fn prepare(self: &Arc<Self>, bytes: Vec<u8>) -> Result<String> {
+    async fn upload(
+        self: &Arc<Self>,
+        bytes: Vec<u8>,
+        expected: Option<[u8; 32]>,
+    ) -> Result<Prepared> {
         self.host.policy().component(bytes.len())?;
         let digest = super::super::cache::digest(&bytes);
-        let control = Arc::clone(self);
-        self.prepared
-            .get(digest, move || {
-                control.host.prepare_cached(&control.cache, &bytes)
-            })
-            .await?;
-        Ok(format_digest(digest))
-    }
-
-    async fn candidate(self: &Arc<Self>, digest: [u8; 32]) -> Result<Prepared> {
+        if expected.is_some_and(|id| id != digest) {
+            return Err("job component does not match its requested digest".into());
+        }
         let control = Arc::clone(self);
         Ok(self
             .prepared
-            .get(digest, move || control.host.restore(&control.cache, digest))
+            .get(digest, move || {
+                control.host.prepare_cached(&control.cache, &bytes)
+            })
             .await?)
+    }
+
+    async fn candidate(self: &Arc<Self>, digest: [u8; 32]) -> std::result::Result<Prepared, Error> {
+        let control = Arc::clone(self);
+        self.prepared
+            .get(digest, move || control.host.restore(&control.cache, digest))
+            .await
+    }
+
+    async fn transform(self: &Arc<Self>, job: TransformJob) -> Result<Vec<Value>> {
+        self.host
+            .policy()
+            .payload(&[job.event.source.len(), job.event.body.len()])?;
+        let prepared = if let Some(bytes) = job.component {
+            self.upload(bytes, Some(job.digest)).await?
+        } else {
+            match self.candidate(job.digest).await {
+                // Only a missing or damaged cache entry invites an upload.
+                // Never retry a guest fault or ambiguous transport failure.
+                Err(Error::Cache(error))
+                    if matches!(
+                        error.kind(),
+                        std::io::ErrorKind::NotFound | std::io::ErrorKind::InvalidData
+                    ) =>
+                {
+                    return Ok(vec![Value::Number(0), Value::Text(String::new())]);
+                }
+                result => result?,
+            }
+        };
+        let deadline = self.host.policy().host_operation_timeout;
+        let output = self.host.transform(prepared, job.event, deadline).await?;
+        Ok(match output {
+            None => vec![Value::Number(1), Value::Text(String::new())],
+            Some(value) => vec![Value::Number(2), Value::Text(value)],
+        })
     }
 
     async fn replace(
@@ -391,6 +426,18 @@ struct Callbacks {
         Pointer,
         Pointer,
     ),
+    transform: unsafe extern "C" fn(
+        *const Control,
+        *const c_void,
+        bool,
+        *const Bytes,
+        *const c_void,
+        *const c_void,
+        Pointer,
+        Pointer,
+        Pointer,
+        Pointer,
+    ),
     preview: unsafe extern "C" fn(
         *const Control,
         *const c_void,
@@ -421,22 +468,10 @@ unsafe fn context(pointer: *const Control) -> Arc<Control> {
     }
 }
 
-unsafe extern "C" fn prepare(
-    pointer: *const Control,
-    bytes: *const Bytes,
-    status: Pointer,
-    digest: Pointer,
-    error: Pointer,
-) {
-    // SAFETY: bridge borrows immutable inputs for this callback only.
-    let control = unsafe { context(pointer) };
-    let replies = Replies::new(&control, &[status, digest, error]);
+unsafe fn read_component(bytes: *const Bytes, host: &Host) -> Result<Vec<u8>> {
     // SAFETY: bridge borrows this complete Bytes carrier for the callback.
     let bytes = unsafe { &*bytes };
-    if let Err(error) = control.host.policy().component(bytes.length as usize) {
-        replies.finish(Err(error.into()));
-        return;
-    }
+    host.policy().component(bytes.length as usize)?;
     // SAFETY: the bridge borrows the immutable slice for this callback.
     let bytes = unsafe {
         if bytes.length == 0 {
@@ -449,11 +484,26 @@ unsafe extern "C" fn prepare(
             .to_vec()
         }
     };
+    Ok(bytes)
+}
+
+unsafe extern "C" fn prepare(
+    pointer: *const Control,
+    bytes: *const Bytes,
+    status: Pointer,
+    digest: Pointer,
+    error: Pointer,
+) {
+    // SAFETY: bridge borrows immutable inputs for this callback only.
+    let control = unsafe { context(pointer) };
+    let replies = Replies::new(&control, &[status, digest, error]);
+    // SAFETY: the component is borrowed only until this callback returns.
+    let bytes = unsafe { read_component(bytes, &control.host) };
     control.dispatch(replies, move |control| async move {
         control
-            .prepare(bytes)
+            .upload(bytes?, None)
             .await
-            .map(|digest| vec![Value::Text(digest)])
+            .map(|prepared| vec![Value::Text(format_digest(prepared.digest()))])
     });
 }
 
@@ -547,6 +597,50 @@ unsafe extern "C" fn route(
     });
 }
 
+struct TransformJob {
+    digest: [u8; 32],
+    component: Option<Vec<u8>>,
+    event: Event,
+}
+
+unsafe extern "C" fn transform(
+    pointer: *const Control,
+    digest: *const c_void,
+    supplied: bool,
+    bytes: *const Bytes,
+    source: *const c_void,
+    body: *const c_void,
+    status: Pointer,
+    disposition: Pointer,
+    output: Pointer,
+    error: Pointer,
+) {
+    // SAFETY: the driver retains its context and all input values for this callback.
+    let control = unsafe { context(pointer) };
+    let replies = Replies::new(&control, &[status, disposition, output, error]);
+    // SAFETY: copy the bounded inputs before dispatching the asynchronous work.
+    let job = unsafe {
+        (|| -> Result<TransformJob> {
+            let limit = control.host.policy().max_payload_bytes;
+            Ok(TransformJob {
+                digest: parse_digest(&read_text(digest, 64)?)?,
+                event: Event {
+                    source: read_text(source, limit)?,
+                    body: read_text(body, limit)?,
+                },
+                component: if supplied {
+                    Some(read_component(bytes, &control.host)?)
+                } else {
+                    None
+                },
+            })
+        })()
+    };
+    control.dispatch(replies, move |control| async move {
+        control.transform(job?).await
+    });
+}
+
 unsafe extern "C" fn preview(
     pointer: *const Control,
     digest: *const c_void,
@@ -583,11 +677,12 @@ pub(super) fn install(driver: &mut Driver, control: Arc<Control>) -> Result<()> 
         replace,
         status,
         route,
+        transform,
         preview,
     };
     // SAFETY: same-build SDK bridge copies this complete callback table.
     unsafe {
-        driver.symbol::<Install>(b"live_control_install_v2")?(&raw const callbacks);
+        driver.symbol::<Install>(b"live_control_install_v3")?(&raw const callbacks);
     }
     driver.context = Some(control);
     driver.start()

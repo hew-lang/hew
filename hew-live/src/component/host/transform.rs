@@ -1,0 +1,128 @@
+//! A fresh component instance with one request-local output and no production grants.
+
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use super::{
+    Delivery, Error, Event, Host, IsolatedInstance, Prepared, ServiceCall, Services, Snapshot,
+    Stage,
+};
+
+#[derive(Default)]
+enum Output {
+    #[default]
+    Empty,
+    Written(String),
+    Refused,
+}
+
+struct ReturnValue {
+    source: String,
+    output: Mutex<Output>,
+}
+
+impl Services for ReturnValue {
+    fn destination(&self, source: String) -> ServiceCall<Option<String>> {
+        let allowed = source == self.source;
+        Box::pin(async move { Ok(allowed.then_some(source)) })
+    }
+
+    fn emit(&self, message: Delivery) -> ServiceCall<()> {
+        let mut current = self
+            .output
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if message.destination != self.source || !matches!(*current, Output::Empty) {
+            // The guest may catch a refused service call. Never publish an
+            // earlier partial result after a second or misdirected write.
+            *current = Output::Refused;
+            return Box::pin(async { Err("expected one output for the submitted event".into()) });
+        }
+        *current = Output::Written(message.body);
+        Box::pin(async { Ok(()) })
+    }
+}
+
+impl Host {
+    /// Run one portable router from empty state. The guest can only return
+    /// its own event's output. A filtered input returns `None`. The result is
+    /// released to the caller only after the isolated instance has drained.
+    ///
+    /// # Errors
+    /// Returns admission, guest, protocol, deadline and disposal failures.
+    pub async fn transform(
+        &self,
+        prepared: Prepared,
+        event: Event,
+        within: Duration,
+    ) -> Result<Option<String>, Error> {
+        self.policy
+            .payload(&[event.source.len(), event.body.len()])?;
+        let result = Arc::new(ReturnValue {
+            source: event.source.clone(),
+            output: Mutex::default(),
+        });
+        let isolated = self.isolated(result.clone(), "transform");
+        let accepted = tokio::time::timeout(within, async {
+            let deployment = isolated
+                .activate(prepared, Snapshot { accepted: 0 })
+                .await?;
+            let _instance = IsolatedInstance(Arc::clone(&deployment.active.read().await.instance));
+            let reply = deployment.route(event).await;
+            let cleanup = deployment.dispose().await;
+            let accepted = reply?;
+            cleanup.map_err(|_| Error::Closed)??;
+            Ok::<_, Error>(accepted)
+        })
+        .await
+        .map_err(|_| Error::Expired(Stage::Transform))??;
+        let mut output = result
+            .output
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        match (accepted, std::mem::take(&mut *output)) {
+            (true, Output::Written(body)) => Ok(Some(body)),
+            (false, Output::Empty) => Ok(None),
+            _ => Err(Error::Guest(
+                "transform must emit exactly one result when it accepts an event".into(),
+            )),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn only_one_output_can_be_addressed_to_this_job() {
+        let make_output = || ReturnValue {
+            source: "one".into(),
+            output: Mutex::default(),
+        };
+        let misdirected = make_output();
+        let error = misdirected
+            .emit(Delivery {
+                destination: "other".into(),
+                body: "misdirected".into(),
+            })
+            .await;
+        assert!(error.is_err());
+        assert!(matches!(
+            *misdirected.output.lock().unwrap(),
+            Output::Refused
+        ));
+        let output = make_output();
+        assert!(output.destination("other".into()).await.unwrap().is_none());
+        let write = |destination: &str| {
+            output.emit(Delivery {
+                destination: destination.into(),
+                body: "ok".into(),
+            })
+        };
+        write("one").await.unwrap();
+        assert!(write("one").await.is_err());
+        assert!(matches!(*output.output.lock().unwrap(), Output::Refused));
+        assert!(write("one").await.is_err());
+    }
+}

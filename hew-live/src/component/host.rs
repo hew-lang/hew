@@ -24,6 +24,7 @@ pub use bindings::hew::live_router::events::{Delivery, Event, Snapshot};
 
 mod inspection;
 mod policy;
+mod transform;
 pub use inspection::{Observer, Preview, PreviewOutcome, ServiceFixture};
 pub use policy::{HostPolicy, PolicyLimit};
 
@@ -99,6 +100,7 @@ pub enum Stage {
     Snapshot,
     Initialization,
     Preview,
+    Transform,
 }
 
 impl fmt::Display for Error {
@@ -108,6 +110,9 @@ impl fmt::Display for Error {
             Self::Cache(error) => error.fmt(formatter),
             Self::Guest(error) => formatter.write_str(error),
             Self::Closed => formatter.write_str("component host closed"),
+            Self::Expired(Stage::Transform) => {
+                formatter.write_str("transform deadline expired before guest cleanup completed")
+            }
             Self::Expired(Stage::Preview) => {
                 formatter.write_str("preview deadline expired; guest cleanup is unconfirmed")
             }
@@ -218,7 +223,20 @@ impl Host {
         })
     }
 
-    /// The policy shared by this host and its isolated previews.
+    // An isolated call shares the engine and budgets, never the enclosing
+    // host's services. It owns the entire instance until disposal completes.
+    fn isolated(&self, services: Arc<dyn Services>, mode: &'static str) -> Arc<Self> {
+        Arc::new(Self {
+            engine: self.engine.clone(),
+            services: ServicesFor::Router(services),
+            observer: self.observer.clone(),
+            mode,
+            policy: Arc::clone(&self.policy),
+            budgets: Arc::clone(&self.budgets),
+        })
+    }
+
+    /// The policy shared by this host and its isolated instances.
     #[must_use]
     pub fn policy(&self) -> &HostPolicy {
         &self.policy
@@ -372,6 +390,16 @@ pub struct Deployment {
     host: Arc<Host>,
     active: Arc<RwLock<Arc<Activation>>>,
     id: u64,
+}
+
+// Isolated calls own their worker, including while route or dispose holds
+// a lease. Dropping the call must also interrupt any detached guest work.
+struct IsolatedInstance(Arc<Instance>);
+
+impl Drop for IsolatedInstance {
+    fn drop(&mut self) {
+        self.0.worker.abort();
+    }
 }
 
 /// One consistent observation of the active deployment authority.

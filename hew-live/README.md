@@ -389,9 +389,20 @@ nodes with different destination services. Select only that witness with
 ### Bring a transform to a running processor
 
 Start one node without any application component. A second node joins,
-supplies a [Hew sensor-label transform](examples/normalize.hew) as portable
-Wasm, and shares work with the first. Run the two processes on Linux with
-a WASI SDK and the normal Hew build dependencies installed.
+brings a portable Wasm component and shares work with the first. Try the
+two experimental forms side by side, first as ordinary native Hew.
+
+```sh
+hew run hew-live/examples/labels/local.hew
+```
+
+The [function](examples/labels/function.hew) trims and lowercases each label.
+The [actor](examples/labels/numbered.hew) uses that same function and numbers
+nonempty labels in the order it handles them. Each instance owns its own
+sequence. Start a second instance and see both counters advance independently.
+
+Run the network checks on Linux with a WASI SDK and the normal Hew build
+dependencies installed.
 
 ```sh
 HEW_WASI_SDK=/path/to/wasi-sdk make test-live-network LIVE_NETWORK_TEST_ARGS=joining_peer
@@ -404,11 +415,23 @@ the component. Both processes use the compiled Hew transport. The
 host and sends the portable bytes through the authenticated control actor.
 It checks the receiver's digest against its own instance before activation.
 
-Each pair of labels runs concurrently, one per node. Each node trims and
-lowercases its label in Hew, rejects a blank label and delivers accepted
-labels to its own service. The test checks both deliveries, tries to
+Each pair of labels runs concurrently, one per node. An odd final label
+goes to the receiver. Both nodes reject blank labels and deliver accepted
+labels to their own services. The test checks both deliveries, attempts to
 substitute a different component and rejoins with the original one.
-The joining application leaves a different active transform untouched. Rejoining with the same digest skips upload.
+A different active transform stays untouched. Rejoining with the same
+digest skips upload.
+
+| Transform | Receiver on first batch | Receiver after rejoin | Joining process each time |
+| --------- | ----------------------- | --------------------- | ------------------------- |
+| Function  | `north`, `south`        | `north`, `south`      | `north`                   |
+| Actor     | `1:north`, `2:south`    | `3:north`, `4:south`  | `1:north`                 |
+
+The [function adapter](examples/labels/function_router.hew) and
+[actor adapter](examples/labels/actor_router.hew) implement the existing
+router contract. Both are handwritten for the experiment. The actor's
+sequence shows why sending identical code does not move an existing state
+or establish a global order.
 
 This example processes one transform per batch with one authorized writer.
 It drains each pair before taking the next. It does not retry uncertain

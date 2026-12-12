@@ -1,7 +1,7 @@
 // A portable job for the event router. Drop empty sensor labels and
 // normalize the rest before handing them to this node's own destination.
 import router_services;
-import std.string;
+import function;
 
 actor Counter {
     var accepted: u64;
@@ -38,7 +38,7 @@ pub fn snapshot(router: Router) -> u64 {
 pub fn dispose(consume router: Router) {}
 
 pub fn route(router: Router, source: string, body: string) -> bool {
-    let label = body.trim().to_lower();
+    let label = function.normalize(body);
     if label == "" {
         return false;
     }

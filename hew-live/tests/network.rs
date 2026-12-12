@@ -526,7 +526,29 @@ fn one_portable_source_uses_two_nodes_destination_grants() {
 }
 
 #[test]
-fn joining_peer_supplies_a_transform_and_processes_a_batch_with_the_running_node() {
+fn joining_peer_shares_a_function_with_the_running_node() {
+    exercise_batch(
+        "function_router.hew",
+        "actor_router.hew",
+        "north",
+        ["north", "south"],
+        ["north", "south"],
+    );
+}
+
+#[test]
+fn joining_peer_starts_a_fresh_actor_while_the_running_node_keeps_its_actor() {
+    // Each process owns a sequence. Rejoining resets only the local one.
+    exercise_batch(
+        "actor_router.hew",
+        "function_router.hew",
+        "1:north",
+        ["1:north", "2:south"],
+        ["3:north", "4:south"],
+    );
+}
+
+fn exercise_batch(source: &str, conflict: &str, local: &str, first: [&str; 2], second: [&str; 2]) {
     let directory = tempfile::tempdir().unwrap();
     let root = directory.path();
     let compiler = environment("HEW_LIVE_COMPILER");
@@ -555,14 +577,14 @@ fn joining_peer_supplies_a_transform_and_processes_a_batch_with_the_running_node
             .arg("--source")
             .arg(
                 Path::new(env!("CARGO_MANIFEST_DIR"))
-                    .join("examples")
+                    .join("examples/labels")
                     .join(source),
             )
             .arg("--output")
             .arg(&file));
         file
     };
-    let component = build("normalize.hew");
+    let component = build(source);
     let digest = hew_live::component::network::format_digest(
         Sha256::digest(std::fs::read(&component).unwrap()).into(),
     );
@@ -579,7 +601,7 @@ fn joining_peer_supplies_a_transform_and_processes_a_batch_with_the_running_node
             .arg(file);
         command
     };
-    let check = |uploaded: bool| {
+    let check = |uploaded: bool, remote: [&str; 2]| {
         let output = run(join(&component).args(["  NORTH  ", "  NORTH  ", " ", " ", " South "]));
         let replies: Vec<Value> = output
             .lines()
@@ -589,17 +611,17 @@ fn joining_peer_supplies_a_transform_and_processes_a_batch_with_the_running_node
             replies,
             [
                 json!({"digest":digest, "uploaded":uploaded}),
-                json!({"local":"sample-1", "body":"north"}),
+                json!({"local":"sample-1", "body":local}),
                 json!({"remote_accepted":true, "local_accepted":true}),
                 json!({"remote_accepted":false, "local_accepted":false}),
                 json!({"remote_accepted":true}),
             ]
         );
-        expect_delivery(&deliveries, "sample-0", "north");
-        expect_delivery(&deliveries, "sample-4", "south");
+        expect_delivery(&deliveries, "sample-0", remote[0]);
+        expect_delivery(&deliveries, "sample-4", remote[1]);
     };
-    check(true);
-    let other = build("live_router.hew");
+    check(true, first);
+    let other = build(conflict);
     let refusal = join(&other).arg("must not run").output().unwrap();
     assert!(!refusal.status.success());
     let error = String::from_utf8_lossy(&refusal.stderr);
@@ -607,7 +629,7 @@ fn joining_peer_supplies_a_transform_and_processes_a_batch_with_the_running_node
         error.contains("peer already runs a different transform"),
         "{error}"
     );
-    check(false);
+    check(false, second);
     server.finish();
     for line in deliveries {
         if let Ok(event) = serde_json::from_str::<Value>(&line) {

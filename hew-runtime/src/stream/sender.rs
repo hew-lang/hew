@@ -24,6 +24,7 @@ pub(super) static BYTES: HewValueLayout = HewValueLayout {
 #[derive(Default)]
 struct WriteGate {
     busy: bool,
+    remaining: Option<usize>,
     writers: BTreeMap<u64, Weak<dyn WakeTarget>>,
 }
 
@@ -32,8 +33,27 @@ impl WriteGate {
         !std::mem::replace(&mut self.busy, true)
     }
 
-    fn poll<T: WakeTarget + 'static>(&mut self, ticket: &mut Option<u64>, waker: &Arc<T>) -> bool {
-        if self.writers.first_key_value().map(|(&key, _)| key) == *ticket && self.claim() {
+    fn poll<T: WakeTarget + 'static>(
+        &mut self,
+        ticket: &mut Option<u64>,
+        waker: &Arc<T>,
+        endpoints: &AtomicUsize,
+    ) -> bool {
+        // Let a wave of running writers use an idle gate while the notified
+        // writer waits for a worker. At the first bypass, take a snapshot
+        // of the competing endpoints. Even a continuous sender must yield
+        // once that many writes have passed the same waiter.
+        let head = self.writers.first_key_value().map(|(&key, _)| key);
+        if !self.busy && (head == *ticket || self.remaining != Some(0)) {
+            if head == *ticket {
+                self.remaining = None;
+            } else {
+                let left = self
+                    .remaining
+                    .get_or_insert_with(|| endpoints.load(Ordering::Relaxed).saturating_sub(1));
+                *left = left.saturating_sub(1);
+            }
+            self.busy = true;
             if let Some(key) = ticket.take() {
                 self.writers.remove(&key);
             }
@@ -116,13 +136,16 @@ impl SharedSender {
     fn withdraw(&self, key: u64) {
         let next = {
             let mut gate = self.gate.lock_or_recover();
-            let pass = !gate.busy
-                && gate
-                    .writers
-                    .first_key_value()
-                    .is_some_and(|(&head, _)| head == key);
+            let first = gate
+                .writers
+                .first_key_value()
+                .is_some_and(|(&head, _)| head == key);
             gate.writers.remove(&key);
-            if !pass {
+            if !first {
+                return;
+            }
+            gate.remaining = None;
+            if gate.busy {
                 return;
             }
             gate.next()
@@ -383,7 +406,7 @@ impl SharedWrite {
                             2
                         } else if self.park {
                             let mut gate = self.owner.gate.lock_or_recover();
-                            i32::from(gate.poll(&mut self.ticket, waker))
+                            i32::from(gate.poll(&mut self.ticket, waker, &self.owner.endpoints))
                         } else {
                             i32::from(self.owner.claim())
                         }
@@ -966,6 +989,34 @@ mod tests {
     use super::*;
     use crate::owned_value_budget::{with_value_owner, ValueOwner};
     use hew_cabi::managed::HewManagedValueDescriptor;
+
+    #[test]
+    fn a_continuous_sender_must_yield_to_a_notified_writer() {
+        let mut gate = WriteGate::default();
+        let (_, first) = crate::wake::blocking::Readiness::new();
+        let (_, hot) = crate::wake::blocking::Readiness::new();
+        let (first, hot) = (Arc::new(first), Arc::new(hot));
+        let endpoints = AtomicUsize::new(2);
+        let (mut waiting, mut sending) = (None, None);
+        assert!(gate.claim());
+        assert!(!gate.poll(&mut waiting, &first, &endpoints));
+        gate.busy = false;
+        // A new clone cannot extend the current burst.
+        assert!(gate.poll(&mut sending, &hot, &endpoints));
+        gate.busy = false;
+        endpoints.fetch_add(1, Ordering::Relaxed);
+        assert!(!gate.poll(&mut sending, &hot, &endpoints));
+        // A spurious poll cannot renew the burst. Non-parking sends
+        // still claim a free gate and do not reset the waiting turn.
+        assert!(!gate.poll(&mut sending, &hot, &endpoints));
+        assert!(gate.claim());
+        gate.busy = false;
+        assert!(!gate.poll(&mut sending, &hot, &endpoints));
+        assert!(gate.poll(&mut waiting, &first, &endpoints));
+        gate.busy = false;
+        assert!(gate.poll(&mut sending, &hot, &endpoints));
+        assert!(gate.writers.is_empty());
+    }
 
     unsafe extern "C-unwind" fn drop_sink(slot: *mut c_void) {
         // SAFETY: this descriptor receives an initialized owning Sink slot.

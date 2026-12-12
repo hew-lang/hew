@@ -1368,9 +1368,19 @@ mod tests {
                 }
                 assert!(notifications.try_recv().is_err());
                 owner.release();
+                assert_eq!(notifications.try_iter().count(), 1);
+                // An immediate writer can win the race with the notified
+                // writer. Its release must notify the same waiter again.
+                assert!(owner.claim());
+                assert_eq!(hew_stream_write_poll_native(writes[0].1), 0);
+                owner.release();
+                // A running parkable writer can also use an idle gate
+                // before the notified writer gets a worker. Let the last
+                // one proceed, then cancel the head after notification.
+                writes.rotate_right(1);
                 for (index, (endpoint, operation)) in writes.into_iter().enumerate() {
                     assert_eq!(notifications.try_iter().count(), 1);
-                    if index % 2 == 0 && count > 1 {
+                    if index % 2 == 1 {
                         // Cancellation races the notification before the next poll.
                         hew_stream_cancel_native(operation);
                     } else {

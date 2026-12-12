@@ -312,15 +312,8 @@ async fn main() -> Result<()> {
             runtime,
             output,
         } => {
-            let version = std::process::Command::new(&compiler)
-                .arg("--version")
-                .output()?;
-            if !version.status.success() {
-                return Err("could not read compiler identity".into());
-            }
-            let identity = String::from_utf8(version.stdout)?;
-            let target = format!("{}-{}", std::env::consts::ARCH, std::env::consts::OS);
-            let module = network::prepare(&output, &compiler, &runtime, identity.trim(), &target)?;
+            let (identity, target) = network::local_identity(&compiler)?;
+            let module = network::prepare(&output, &compiler, &runtime, &identity, &target)?;
             std::fs::write(
                 output.join("network.json"),
                 serde_json::to_vec_pretty(&module.manifest)?,

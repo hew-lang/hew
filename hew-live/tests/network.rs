@@ -362,6 +362,32 @@ fn verify_stale_jobs(client: &mut Editor, digest: &Value) {
 }
 
 #[test]
+fn a_matching_symbol_with_the_wrong_filter_parameters_is_refused_before_linking() {
+    let dir = tempfile::tempdir().unwrap();
+    let source = dir.path().join("wrong.hew");
+    std::fs::write(
+        &source,
+        "pub fn apply(_source: i64, body: string) -> string { body }\n",
+    )
+    .unwrap();
+    let output = dir.path().join("wrong.so");
+    let error = hew_live::component::network::prepare_filter(
+        &source,
+        &environment("HEW_LIVE_COMPILER"),
+        &runtime(),
+        &output,
+    )
+    .unwrap_err();
+    assert!(
+        error
+            .to_string()
+            .contains("expected apply(source: string, body: string) -> string"),
+        "{error}"
+    );
+    assert!(!output.exists());
+}
+
+#[test]
 fn authenticated_source_replacement_retains_state_and_recovers_connection() {
     let directory = tempfile::tempdir().unwrap();
     let root = directory.path();

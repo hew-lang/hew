@@ -76,24 +76,9 @@ def build(root, check, actor, jobs):
             run(HEW, "wire", "check", transport / "node.hew", "--against", path)
     if check:
         run(HEW, "test", caller / "queue_test.hew")
-        run(
-            HEW,
-            "build",
-            "--emit-obj",
-            "--export-c",
-            "apply=filter_event_v1",
-            LABELS / "local_filter.hew",
-            "-o",
-            root / "local.o",
-        )
-        run(
-            NODE,
-            "build",
-            "--source",
-            LABELS / "function_router.hew",
-            "--output",
-            root / "local.wasm",
-        )
+        # A leftover object in the launch directory must not participate
+        # in the operator's private native and portable build.
+        (root / "local.o").write_bytes(b"stale object")
         run(HEW, "build", caller / "jobs.hew", "-o", root / "jobs")
     if check or jobs == []:
         run(

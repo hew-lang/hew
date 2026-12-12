@@ -202,6 +202,7 @@ impl Worker {
     }
 }
 
+pub(super) const FILTER_EXPORT: &str = "filter_event_v1";
 type Apply = unsafe extern "C" fn(*const c_void, *const c_void, *mut Pointer, *mut Pointer) -> i32;
 
 // The driver owns selection, calls and retirement on one thread. The entry
@@ -278,7 +279,7 @@ impl Driver {
         // SAFETY: only the local application can supply trusted immutable code.
         let generation = unsafe { self.host.load(&module.path, &module.manifest)? };
         // SAFETY: the approved module promises exactly this generated signature.
-        let apply = unsafe { generation.symbol::<Apply>(b"filter_event_v1") };
+        let apply = unsafe { generation.symbol::<Apply>(FILTER_EXPORT.as_bytes()) };
         let apply = match apply {
             Ok(symbol) => *symbol,
             Err(error) => {

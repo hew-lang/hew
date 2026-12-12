@@ -42,9 +42,11 @@ Old spellings and layouts quoted below are history, not current guidance.
 
 - **Rebuild both ends of the experimental live transport.** The control
   actor gains generation-checked routing. The v3 native callbacks also
-  support isolated jobs on a separate processor service. Run `hew-live-node prepare-transport` with the
-  matching SDK on both peers. Existing `route` requests still use the
-  current activation.
+  support isolated jobs on a separate processor service. Run
+  `hew-live-node prepare-transport` with the matching SDK on both peers.
+  Pass the full compiler path when the platform omits a binary build
+  identity. Rebuild local filters with that same compiler. Existing
+  `route` requests still use the current activation.
 - **Handle isolated transform timeouts.** Rust embedders matching
   `hew_live::component::host::Stage` must handle `Stage::Transform`.
 

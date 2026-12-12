@@ -523,20 +523,21 @@ two components and verifies that cached actor code still starts at one.
 
 ### Use an approved local implementation
 
-The [local filter host](examples/local_filter.rs) pairs an operator-built
-native filter with one exact portable digest. Both adapters call
-[`normalize`](examples/labels/function.hew). The submitting program uses
-the same `Processor` handle throughout. A matching job can run without
-sending any component bytes. For a different digest the worker checks
-its portable cache as usual.
+The [local filter host](examples/local_filter.rs) builds both adapters
+from its own copy of [the normalization function](examples/labels/function.hew).
+It gives the caller the portable component and keeps the native code in
+its private build directory. The caller uses the same `Processor` handle
+throughout. A matching job can run without sending any component bytes.
+For a different digest the worker checks its portable cache as usual.
 
-Only the local application can make this pairing. It must trust the
-native code, check the build provenance and CPU requirements and ensure
-both implementations have the same behaviour. The loader checks the
-compiler, target, runtime, module and required symbol. A digest alone
-cannot establish equivalence. Keep native filters bounded and stateless.
-They run with the host's privileges and have no Wasm fuel limit. No path
-or native executable comes from the job.
+`network::prepare_filter` compiles the local Hew function and checks
+its generated C declaration before linking. The driver checks the compiler
+build, target, runtime, module and entry point at installation. The example
+uses the local compiler's generic CPU target. Only the operator can approve
+a pairing. The operator must trust the native code and verify equivalent
+behaviour. Keep native filters bounded and stateless. They run with host
+privileges and have no Wasm fuel limit. A job cannot supply a path or a
+native executable.
 
 `make test-live-processor` installs the local filter while the worker is
 running, refuses incompatible replacements and then retires it. The next

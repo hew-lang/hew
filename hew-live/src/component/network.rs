@@ -353,6 +353,82 @@ pub fn write_sources(directory: &Path) -> Result<()> {
     Ok(())
 }
 
+/// Match the compiler build and baseline platform used by a trusted
+/// local transport or filter. A version alone can name several binaries.
+///
+/// # Errors
+/// Returns an error if the compiler cannot identify its build.
+pub fn local_identity(compiler: &Path) -> Result<(String, String)> {
+    let output = Command::new(compiler)
+        .args(["version", "--verbose"])
+        .output()?;
+    if !output.status.success() {
+        return Err("could not read compiler identity".into());
+    }
+    let version = std::str::from_utf8(&output.stdout)?.trim();
+    let identity = match version.lines().nth(1) {
+        Some(id) if id.starts_with("build-id ") || id.starts_with("UUID ") => version.to_owned(),
+        // Some linkers omit the debug identity. For an explicit executable
+        // path we can still match the bytes of the compiler itself.
+        _ if compiler.components().count() == 1 => {
+            return Err("pass the compiler path to identify this build".into());
+        }
+        _ => {
+            let digest = super::cache::digest(&std::fs::read(compiler)?);
+            format!("{version}\nsha256:{}", format_digest(digest))
+        }
+    };
+    let target = format!("{}-{}", std::env::consts::ARCH, std::env::consts::OS);
+    Ok((identity, target))
+}
+
+/// Compile a trusted local `apply(source: string, body: string) -> string`
+/// filter. Check its generated declarations before linking. The operator
+/// still owns approval of the source and its portable equivalent.
+///
+/// # Errors
+/// Returns toolchain, declaration, linker or filesystem errors.
+pub fn prepare_filter(
+    source: &Path,
+    compiler: &Path,
+    runtime: &Path,
+    output: &Path,
+) -> Result<Module> {
+    let (identity, target) = local_identity(compiler)?;
+    let work = tempfile::tempdir()?;
+    let dir = work.path();
+    let object = dir.join("filter.o");
+    let symbol = native::FILTER_EXPORT;
+    run(Command::new(compiler)
+        .args(["build", "--emit-obj", "--export-c"])
+        .arg(format!("apply={symbol}"))
+        .arg(source)
+        .arg("-o")
+        .arg(&object))?;
+    // Dynamic loading checks only the name. Ask the C compiler to compare
+    // the actual export with the signature the driver calls through Apply.
+    super::write_host_headers(dir)?;
+    let check = dir.join("check.c");
+    std::fs::write(
+        &check,
+        format!(
+            r#"#include "filter.h"
+typedef int32_t (*Apply)(const HewText *, const HewText *, HewText **, HewError **);
+_Static_assert(_Generic(&{symbol}, Apply: 1, default: 0),
+    "expected apply(source: string, body: string) -> string");
+"#
+        ),
+    )?;
+    run(Command::new("cc")
+        .args(["-std=c11", "-fsyntax-only"])
+        .arg(check))?;
+    let manifest = crate::native::prepare(&object, runtime, output, &identity, &target)?;
+    Ok(Module {
+        path: output.canonicalize()?,
+        manifest,
+    })
+}
+
 /// Compile the transport module without executing its code or granting access.
 /// Uses the same native generation linker and runtime identity checks as other
 /// embedded Hew code. The caller retains the immutable output directory.

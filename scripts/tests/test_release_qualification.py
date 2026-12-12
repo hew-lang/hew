@@ -239,6 +239,14 @@ class CandidateGuards(unittest.TestCase):
         )
         self.assertNotEqual(result.returncode, 0)
 
+    def test_identity_reads_long_migration_guides(self) -> None:
+        history = "older migration details\n" * 65536
+        result = self.release_identity("## Hew 1.2.3\r\n" + history)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        result = self.release_identity("## [Unreleased]\r\n## Hew 1.2.3\r\n" + history)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("Unreleased", result.stderr)
+
     def test_identity_accepts_a_crlf_release_section(self) -> None:
         result = self.release_identity("# Breaking changes\r\n\r\n## Hew 1.2.3\r\n")
         self.assertEqual(result.returncode, 0, result.stderr)

@@ -1331,7 +1331,7 @@ mod tests {
 
     #[test]
     fn shared_sender_wakes_one_writer_and_passes_a_cancelled_turn() {
-        for count in [1, 128] {
+        for (count, immediate) in [(1, false), (128, false), (128, true)] {
             let (signal, notifications) = mpsc::channel();
             let signal = Arc::new(signal);
             let wake = waker(&signal);
@@ -1368,19 +1368,19 @@ mod tests {
                 }
                 assert!(notifications.try_recv().is_err());
                 owner.release();
-                assert_eq!(notifications.try_iter().count(), 1);
-                // An immediate writer can win the race with the notified
-                // writer. Its release must notify the same waiter again.
-                assert!(owner.claim());
-                assert_eq!(hew_stream_write_poll_native(writes[0].1), 0);
-                owner.release();
-                // A running parkable writer can also use an idle gate
-                // before the notified writer gets a worker. Let the last
-                // one proceed, then cancel the head after notification.
-                writes.rotate_right(1);
+                if immediate {
+                    assert_eq!(notifications.try_iter().count(), 1);
+                    // An immediate writer can win the race with the notified
+                    // writer. Its release selects the next waiter, whose
+                    // cancellation must pass the wake on even off the head.
+                    assert!(owner.claim());
+                    assert_eq!(hew_stream_write_poll_native(writes[0].1), 0);
+                    owner.release();
+                    writes.rotate_left(1);
+                }
                 for (index, (endpoint, operation)) in writes.into_iter().enumerate() {
                     assert_eq!(notifications.try_iter().count(), 1);
-                    if index % 2 == 1 {
+                    if index % 2 == 0 && count > 1 {
                         // Cancellation races the notification before the next poll.
                         hew_stream_cancel_native(operation);
                     } else {

@@ -24,8 +24,14 @@ pub(super) static BYTES: HewValueLayout = HewValueLayout {
 #[derive(Default)]
 struct WriteGate {
     busy: bool,
-    remaining: Option<usize>,
     writers: BTreeMap<u64, Weak<dyn WakeTarget>>,
+    turn: Option<WriteTurn>,
+}
+
+/// A queued head keeps the same allowance until it runs or cancels.
+struct WriteTurn {
+    notified: u64,
+    remaining: usize,
 }
 
 impl WriteGate {
@@ -33,29 +39,31 @@ impl WriteGate {
         !std::mem::replace(&mut self.busy, true)
     }
 
-    fn poll<T: WakeTarget + 'static>(
-        &mut self,
-        ticket: &mut Option<u64>,
-        waker: &Arc<T>,
-        endpoints: &AtomicUsize,
-    ) -> bool {
-        // Let a wave of running writers use an idle gate while the notified
-        // writer waits for a worker. At the first bypass, take a snapshot
-        // of the competing endpoints. Even a continuous sender must yield
-        // once that many writes have passed the same waiter.
-        let head = self.writers.first_key_value().map(|(&key, _)| key);
-        if !self.busy && (head == *ticket || self.remaining != Some(0)) {
-            if head == *ticket {
-                self.remaining = None;
-            } else {
-                let left = self
-                    .remaining
-                    .get_or_insert_with(|| endpoints.load(Ordering::Relaxed).saturating_sub(1));
-                *left = left.saturating_sub(1);
-            }
-            self.busy = true;
+    fn head(&self) -> Option<u64> {
+        self.writers.first_key_value().map(|(&key, _)| key)
+    }
+
+    // Return whether cancellation should pass the notification on.
+    fn remove(&mut self, key: u64) -> bool {
+        let first = self.head() == Some(key);
+        self.writers.remove(&key);
+        if first {
+            self.turn = None;
+            return true;
+        }
+        self.turn.as_ref().is_some_and(|turn| turn.notified == key)
+    }
+
+    fn poll<T: WakeTarget + 'static>(&mut self, ticket: &mut Option<u64>, waker: &Arc<T>) -> bool {
+        // A running writer can use an idle gate while the notified task
+        // waits for a worker. After one wave, only the head can enter.
+        let reserved = self.turn.as_ref().is_some_and(|turn| turn.remaining == 0);
+        if (!reserved || self.head() == *ticket) && self.claim() {
             if let Some(key) = ticket.take() {
-                self.writers.remove(&key);
+                self.remove(key);
+            }
+            if let Some(turn) = &mut self.turn {
+                turn.remaining -= 1;
             }
             return true;
         }
@@ -70,8 +78,26 @@ impl WriteGate {
         false
     }
 
-    fn next(&self) -> Option<Arc<dyn WakeTarget>> {
-        self.writers.first_key_value()?.1.upgrade()
+    fn next(&mut self, endpoints: &AtomicUsize) -> Option<Arc<dyn WakeTarget>> {
+        use std::ops::Bound::{Excluded, Unbounded};
+        // Several releases may precede the previous writer's next poll.
+        // Rotate the wake target until only the head can proceed.
+        let (&key, writer) = self
+            .turn
+            .as_ref()
+            .filter(|turn| turn.remaining != 0)
+            .and_then(|turn| {
+                self.writers
+                    .range((Excluded(turn.notified), Unbounded))
+                    .next()
+            })
+            .or_else(|| self.writers.first_key_value())?;
+        let turn = self.turn.get_or_insert_with(|| WriteTurn {
+            notified: key,
+            remaining: endpoints.load(Ordering::Relaxed).saturating_sub(1),
+        });
+        turn.notified = key;
+        writer.upgrade()
     }
 }
 
@@ -125,7 +151,7 @@ impl SharedSender {
         let next = {
             let mut gate = self.gate.lock_or_recover();
             gate.busy = false;
-            gate.next()
+            gate.next(&self.endpoints)
         };
         if let Some(writer) = next {
             writer.wake();
@@ -136,19 +162,10 @@ impl SharedSender {
     fn withdraw(&self, key: u64) {
         let next = {
             let mut gate = self.gate.lock_or_recover();
-            let first = gate
-                .writers
-                .first_key_value()
-                .is_some_and(|(&head, _)| head == key);
-            gate.writers.remove(&key);
-            if !first {
+            if !gate.remove(key) || gate.busy {
                 return;
             }
-            gate.remaining = None;
-            if gate.busy {
-                return;
-            }
-            gate.next()
+            gate.next(&self.endpoints)
         };
         // A writer can be cancelled after notification but before its poll.
         if let Some(writer) = next {
@@ -406,7 +423,7 @@ impl SharedWrite {
                             2
                         } else if self.park {
                             let mut gate = self.owner.gate.lock_or_recover();
-                            i32::from(gate.poll(&mut self.ticket, waker, &self.owner.endpoints))
+                            i32::from(gate.poll(&mut self.ticket, waker))
                         } else {
                             i32::from(self.owner.claim())
                         }
@@ -999,22 +1016,25 @@ mod tests {
         let endpoints = AtomicUsize::new(2);
         let (mut waiting, mut sending) = (None, None);
         assert!(gate.claim());
-        assert!(!gate.poll(&mut waiting, &first, &endpoints));
+        assert!(!gate.poll(&mut waiting, &first));
         gate.busy = false;
+        assert!(gate.next(&endpoints).is_some());
         // A new clone cannot extend the current burst.
-        assert!(gate.poll(&mut sending, &hot, &endpoints));
+        assert!(gate.poll(&mut sending, &hot));
         gate.busy = false;
         endpoints.fetch_add(1, Ordering::Relaxed);
-        assert!(!gate.poll(&mut sending, &hot, &endpoints));
+        assert!(!gate.poll(&mut sending, &hot));
         // A spurious poll cannot renew the burst. Non-parking sends
         // still claim a free gate and do not reset the waiting turn.
-        assert!(!gate.poll(&mut sending, &hot, &endpoints));
+        assert!(!gate.poll(&mut sending, &hot));
         assert!(gate.claim());
         gate.busy = false;
-        assert!(!gate.poll(&mut sending, &hot, &endpoints));
-        assert!(gate.poll(&mut waiting, &first, &endpoints));
+        assert!(!gate.poll(&mut sending, &hot));
+        assert!(gate.next(&endpoints).is_some());
+        assert_eq!(gate.turn.as_ref().unwrap().notified, waiting.unwrap());
+        assert!(gate.poll(&mut waiting, &first));
         gate.busy = false;
-        assert!(gate.poll(&mut sending, &hot, &endpoints));
+        assert!(gate.poll(&mut sending, &hot));
         assert!(gate.writers.is_empty());
     }
 

@@ -96,6 +96,18 @@
 - An `#[on(crash)]` hook that answers `Escalate` stops its supervisor, which
   escalates once, as when its restart budget runs out. Before, the supervisor
   kept running and escalated again on its next escalating crash.
+- `stop` of a top-level supervisor while it restarts children after a crash
+  waits for that restart to settle, so the crash counts as recovered and the
+  program exits 0. Before, the stop cut the restart and the run exited 1.
+- `terminate` of a supervisor, top-level or nested, while it restarts
+  children after a crash is never held: it cuts the restart and the crash
+  stays unrecovered.
+- When a shutdown is requested or a termination signal arrives while a crash
+  restart's replacement is still in its `init`, the replacement is cancelled
+  and a stop held behind it applies. Before, a replacement whose `init` never
+  finished kept the program running, and a termination signal did not end
+  it. A restart under way when `main` returns still finishes as ordinary
+  work.
 
 ### Security
 
@@ -215,17 +227,9 @@
   waits for that restart to settle, so the crash counts as recovered, and no
   longer escalates to the parent, which restarted the stopped subtree and
   charged its own budget.
-- `stop` of a top-level supervisor while it restarts children after a crash
-  waits for that restart to settle, so the crash counts as recovered and the
-  program exits 0. Before, the stop cut the restart and the run exited 1.
-- `terminate` of a supervisor, top-level or nested, while it restarts
-  children after a crash is never held: it cuts the restart and the crash
-  stays unrecovered.
-- When `main` returns or a shutdown is requested while a crash restart's
-  replacement is still in its `init`, the replacement is cancelled and a stop
-  held behind it applies. Before, a replacement whose `init` never finished
-  kept the program running, and neither a returning `main` nor a termination
-  signal ended it.
+- A restart whose replacement's `init` waits on work that cannot arrive is
+  reported as a stall and the run exits 1 on every engine. Before, native
+  runs counted the restart as a source of progress and hung.
 - A group restart whose sibling's stop hook or resource close waits on work
   that cannot arrive is reported as a stall, and the ladder cuts the hook.
   Before, the restart counted as a source of progress and the program hung.

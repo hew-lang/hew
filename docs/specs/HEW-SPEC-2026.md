@@ -7246,12 +7246,16 @@ the crash counts as recovered, and the stop then takes every child within its
 own bound (§5.5). A restart waiting out a backoff delay or an open circuit
 does not hold it. `terminate` is never held: it cuts the restart, the
 replacements that have not started never run, and the crash stays
-unrecovered. The program's end does not wait either. When `main` returns, or
-a shutdown is requested or a termination signal arrives (§5.9), a held stop
-applies at once and a replacement still in its `init` is cancelled; the
-siblings already stopping finish within their own bounds, the restart does
-not run, and the crash stays unrecovered. A restart that begins after that
-point runs as usual.
+unrecovered. A shutdown request or a termination signal (§5.9) does not
+wait either: a held stop applies at once and a replacement still in its
+`init` is cancelled; the siblings already stopping finish within their own
+bounds, the restart does not run, and the crash stays unrecovered. A restart
+that begins after that point runs as usual. `main` returning is not such an
+end: a restart under way then is ordinary work, so it finishes and a stop
+held behind it applies once it settles. A replacement whose `init` never
+finishes keeps the program running until a signal, like any actor that never
+finishes, and one whose `init` waits on work that cannot arrive is a stall
+(§5.9.5).
 
 ```hew,no_run
 actor Gate {
@@ -7284,7 +7288,8 @@ fn main() {
 }
 // With `terminate(app)` in place of `stop(app)`, the restart is cut,
 // `stopped(app)` returns and the run exits 1. Without `stopped(app)`, `main`
-// returns, its end applies the held stop, and the run exits 1.
+// returns and the restart keeps running; one termination signal cuts it,
+// applies the held stop and the run exits 1.
 ```
 
 ### 5.4 Restart Budget and Escalation
@@ -7720,9 +7725,8 @@ everything a `#[background]` actor does.
 `main` is work until it returns. The program is **done** when `main` has
 returned and no work remains. While work remains, everything keeps running as
 it did before `main` returned: periodic handlers tick, listeners accept and
-supervisors restart children within their budgets. A restart whose
-replacement is still in its `init` when `main` returns is the exception: it is
-cancelled, and a stop held behind it applies (§5.3).
+supervisors restart children within their budgets. A restart under way when
+`main` returns finishes, and a stop held behind it then applies (§5.3).
 
 - An actor parked in `accept`, `recv`, `io.read_line` or on
   `os.shutdown_signal()` holds the program open with no limit. That is a
@@ -7816,8 +7820,8 @@ failed stops instead of answering `Dead` to every request. The process exits
 1, since the crash went unrecovered. A stop the owner asks for while the tree
 restarts children to answer a crash waits for that restart to settle (§5.3),
 so the crash counts as recovered and the program's status follows it. A
-`terminate`, or a stop that the program's end applies before the restart
-settles, cuts the restart, as does a stop that cancels a restart waiting out
+`terminate`, or a stop that a shutdown request or a signal applies before the
+restart settles, cuts the restart, as does a stop that cancels a restart waiting out
 a backoff delay or an open circuit: the crash stays unrecovered, but the tree
 does not request shutdown, since the request ended it, not a failed
 recovery. To keep a part's failure local, give it
@@ -7996,7 +8000,10 @@ and in Stop alike. A cancelled turn unwinds as at a suspension and its caller
 is answered `Dead`; the actor is not stopped, serves later messages and stops
 in order with its hooks. A stop hook that waits is cut only when nothing more
 can be cancelled, and an actor whose cleanup still waits after that is left
-behind while the stop order goes on. A program reports one stall.
+behind while the stop order goes on. A restart whose replacement's `init`
+waits on work that cannot arrive is stalled the same way, whether or not
+`main` has returned: the report names its role as `restart pending` and the
+run exits 1. A program reports one stall.
 
 A stall is only visible when no timer of any kind is armed, so a program with a
 live `#[every]` handler, or with work that keeps re-sending to itself, is not

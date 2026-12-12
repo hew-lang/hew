@@ -7590,12 +7590,12 @@ class ExecutorV1 {
   private completeRoot(): void {
     this.rootComplete = true;
     this.rootReturnedAt = this.trace.virtualTimeMs;
-    this.endArrived();
   }
 
-  /// The program's end arrived: `main` returned, or a shutdown was requested.
-  /// It does not wait for a restart (spec 5.3): a stop held behind one
-  /// applies now, and a replacement still in its `init` is cancelled.
+  /// The program's end arrived: a shutdown was requested or a signal came.
+  /// `main` returning is not one. It does not wait for a restart (spec 5.3):
+  /// a stop held behind one applies now, and a replacement still in its
+  /// `init` is cancelled.
   private endArrived(): void {
     for (const owner of [...this.supervisors.values()])
       for (let child = 0; child < owner.book.length; child++)

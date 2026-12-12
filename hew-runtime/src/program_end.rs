@@ -86,9 +86,6 @@ pub(crate) enum Phase {
 pub(crate) enum Origin {
     /// The `shutdown` builtin.
     Program,
-    /// `main` returned and nothing is left to run but the observers it
-    /// leaves waiting: the end that `main` began closes them.
-    Root,
     /// A termination signal or console event with no subscriber.
     Signal,
 }
@@ -509,8 +506,8 @@ pub(crate) fn is_ending() -> bool {
     state.admission != Admission::Open || !matches!(state.stage, Stage::Running | Stage::Closed)
 }
 
-/// Counts each arrival of the program's end: `main` returning, and each
-/// shutdown request.
+/// Counts each arrival of the program's end: each shutdown request and each
+/// termination signal. `main` returning is not one (spec 5.3).
 static END_EPOCH: AtomicU64 = AtomicU64::new(0);
 
 /// How often the program's end has arrived. A restart construction or a held
@@ -520,8 +517,8 @@ pub(crate) fn end_epoch() -> u64 {
     END_EPOCH.load(Ordering::SeqCst)
 }
 
-/// The program's end arrived: the restarts it overtakes are cancelled and
-/// the stops held behind them apply now.
+/// The program's end arrived: a restart still in its replacement's `init` is
+/// cancelled and a stop held behind a restart applies now.
 fn end_arrived() {
     END_EPOCH.fetch_add(1, Ordering::SeqCst);
     crate::supervisor::cut_for_program_end();
@@ -805,10 +802,7 @@ pub(crate) fn request(origin: Origin, within: Option<Duration>) {
         // turn's call parks once more.
         crate::lifetime::live_actors::wake_capacity_waits();
     }
-    // `main`'s return already brought the end it closes.
-    if origin != Origin::Root {
-        end_arrived();
-    }
+    end_arrived();
     if origin == Origin::Signal {
         announce_signal_stop();
     }
@@ -1005,15 +999,13 @@ pub(crate) fn exit_without_cut(reason: &str) -> ! {
 /// a shutdown deadline, or until a stall leaves nothing more to cancel.
 ///
 /// Periodic handlers keep ticking, listeners keep accepting and supervisors
-/// keep restarting while work remains, exactly as before the root finished,
-/// except that a restart still in its replacement's `init` is cancelled and a
-/// stop held behind it applies (spec 5.3). A
-/// stall cancels what nothing can wake; the turns it cancelled then unwind and
-/// the work behind them goes on, so the stop order starts from a program that
-/// settled.
+/// keep restarting while work remains, exactly as before the root finished: a
+/// restart under way finishes, and a stop held behind it then applies (spec
+/// 5.3). A stall cancels what nothing can wake; the turns it cancelled then
+/// unwind and the work behind them goes on, so the stop order starts from a
+/// program that settled.
 pub(crate) fn finish_root() {
     lock().root_finished_ns = Some(now_ns());
-    end_arrived();
     loop {
         let edge = EdgeSample::take();
         if !crate::driver::active() {
@@ -1036,7 +1028,7 @@ pub(crate) fn finish_root() {
                 continue;
             }
             if admission == Admission::Open && observers().has_waiters() {
-                request(Origin::Root, None);
+                request(Origin::Program, None);
                 continue;
             }
             return;

@@ -436,8 +436,6 @@ pub unsafe extern "C" fn hew_supervisor_new(
         running: AtomicI32::new(0),
         token_owned: false,
         constructing: AtomicBool::new(false),
-        init_parked: AtomicBool::new(false),
-        end_cut: AtomicBool::new(false),
         cancelled: AtomicBool::new(false),
         restart_timers: Arc::new(RestartTimerControl::new()),
         self_actor: ptr::null_mut(),
@@ -5482,18 +5480,19 @@ fn supervisor_label(sup: *mut HewSupervisor) -> String {
     format!("{name}#{}", crate::pid::hew_pid_serial(id))
 }
 
-/// Whether the actor type declared for a child slot is `#[background]`.
-/// Whether `sup`'s pending group restart waits only for the siblings it stops.
-pub(crate) fn group_waits_on_stops(sup: *mut HewSupervisor) -> bool {
+/// Whether `sup`'s pending group restart waits only on the program's own
+/// work: the siblings it stops, or a replacement's `init`.
+pub(crate) fn group_waits_on_program(sup: *mut HewSupervisor) -> bool {
     // SAFETY: the caller's pin keeps the supervisor live; the roster is held
     // only to read the pending restart.
     let roster = unsafe { &(*sup).roster }.lock_or_recover();
     roster
         .pending_group_restart
         .as_ref()
-        .is_some_and(PendingGroupRestart::waits_on_stops)
+        .is_some_and(PendingGroupRestart::waits_on_program)
 }
 
+/// Whether the actor type declared for a child slot is `#[background]`.
 pub(crate) fn child_is_background(sup: *mut HewSupervisor, slot: u32) -> bool {
     let Ok(index) = usize::try_from(slot) else {
         return false;

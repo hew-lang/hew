@@ -1,22 +1,26 @@
-// `main` stops waiting for a held stop at its scope deadline and returns; the
-// program's end then applies the stop and cancels the replacement still in
-// `init` (spec 5.3), and the unrecovered crash exits 1.
+// `main` stops waiting for a held stop at its scope deadline and returns. Its
+// return does not cut the restart (spec 5.3): the replacement finishes
+// `init`, the held stop then applies, and the recovered crash exits 0.
 actor Gate {
     var attempts: i64 = 0;
     receive fn attempt() -> i64 { attempts = attempts + 1; attempts }
     receive fn count() -> i64 { attempts }
-    receive fn open() -> bool { false }
 }
 
-// The first construction returns at once; every restart waits in `init` on a
-// gate that never opens.
+// The first construction returns at once; the restart's `init` outlasts the
+// scope's deadline.
 actor Worker {
     init(gate: Gate) {
         if gate.attempt().expect("attempt") > 1 {
-            while !gate.open().expect("gate") { sleep(5ms); }
+            sleep(400ms);
+            println("restart init done");
         }
     }
+
     receive fn fail() { panic("worker failed"); }
+
+    #[on(stop)]
+    fn finish() { println("worker: stop hook"); }
 }
 
 supervisor App(gate: Gate) {

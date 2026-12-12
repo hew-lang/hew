@@ -1,22 +1,27 @@
-// A stop held behind a restart whose `init` never finishes does not hold the
-// program open (spec 5.3): when `main` returns, the program's end applies the
-// stop and cancels the replacement, and the unrecovered crash exits 1.
+// `main` returning does not cut a restart (spec 5.3): a stop held behind a
+// restart whose replacement is still in `init` waits while `main` returns,
+// the replacement finishes `init`, and the stop then applies to it. The
+// crash counts as recovered, so the run exits 0.
 actor Gate {
     var attempts: i64 = 0;
     receive fn attempt() -> i64 { attempts = attempts + 1; attempts }
     receive fn count() -> i64 { attempts }
-    receive fn open() -> bool { false }
 }
 
-// The first construction returns at once; every restart waits in `init` on a
-// gate that never opens.
+// The first construction returns at once; the restart's `init` outlasts
+// `main`.
 actor Worker {
     init(gate: Gate) {
         if gate.attempt().expect("attempt") > 1 {
-            while !gate.open().expect("gate") { sleep(5ms); }
+            sleep(100ms);
+            println("restart init done");
         }
     }
+
     receive fn fail() { panic("worker failed"); }
+
+    #[on(stop)]
+    fn finish() { println("worker: stop hook"); }
 }
 
 supervisor App(gate: Gate) {
@@ -30,7 +35,6 @@ fn main() {
     let app = spawn App { gate: gate };
     let _ = app.worker.fail();
     while gate.count().expect("count") < 2 { sleep(1ms); }
-    println("stopping during restart init");
     stop(app);
-    println("main returns");
+    println("main returns with the stop held");
 }

@@ -158,11 +158,12 @@ Old spellings and layouts quoted below are history, not current guidance.
   ends it at once, the restart does not run and the run exits 1. Before, it
   waited for the restart and the crash counted as recovered. Use `stop` to
   wait for the restart.
-- **The program's end does not wait for a restart's `init`.** When `main`
-  returns or a shutdown is requested while a crash restart's replacement is
-  still in its `init`, the replacement is cancelled, a stop held behind it
-  applies, and the crash stays unrecovered. Before, the program waited for
-  that `init` and kept running while it never finished.
+- **A shutdown or a signal does not wait for a restart's `init`.** When a
+  shutdown is requested or a termination signal arrives while a crash
+  restart's replacement is still in its `init`, the replacement is
+  cancelled, a stop held behind it applies, and the crash stays unrecovered.
+  Before, the program waited for that `init` and kept running while it never
+  finished. `main` returning still lets the restart finish.
 - **Remote links report what local links report.** A link to a remote actor
   now crashes the linked actor when that actor crashes, whatever partition
   behaviour the link was made with, and no longer crashes it when that actor

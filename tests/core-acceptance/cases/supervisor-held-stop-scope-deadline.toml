@@ -1,6 +1,6 @@
 [[case]]
 id = "supervisor-held-stop-scope-deadline"
-intent = "A scope deadline ends main's wait for a stop held behind a restart that never leaves init; the program's end then applies the stop and cancels the replacement, and the run exits 1."
+intent = "A scope deadline ends main's wait for a stop held behind a restart still in init; main's return does not cut it, so init finishes, the stop applies and the run exits 0."
 source = "cases/supervisor-held-stop-scope-deadline.hew"
 suites = ["acceptance", "safety"]
 timeout_seconds = 30
@@ -8,5 +8,5 @@ engines = ["threads", "driver", "vm"]
 workers = [4]
 
 [case.expected]
-stdout = "stopping during restart init\ndeadline\nafter scope\n"
-exit = 1
+stdout = "stopping during restart init\ndeadline\nafter scope\nrestart init done\nworker: stop hook\n"
+exit = 0

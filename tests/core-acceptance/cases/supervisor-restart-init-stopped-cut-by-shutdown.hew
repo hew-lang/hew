@@ -1,0 +1,40 @@
+// A shutdown request cuts a restart whose replacement waits in `init` on
+// work that cannot arrive (spec 5.3): here `stopped` of an idle actor that
+// nothing stops. The replacement is cancelled, `main` and the program finish,
+// and the unrecovered crash exits 1.
+actor Gate {
+    var attempts: i64 = 0;
+    receive fn attempt() -> i64 { attempts = attempts + 1; attempts }
+    receive fn count() -> i64 { attempts }
+}
+
+actor Idle {
+    receive fn ping() {}
+}
+
+actor Worker {
+    init(gate: Gate, idle: Idle) {
+        if gate.attempt().expect("attempt") > 1 {
+            stopped(idle);
+        }
+    }
+    receive fn fail() { panic("worker failed"); }
+}
+
+supervisor App(gate: Gate, idle: Idle) {
+    strategy: one_for_one;
+    intensity: 3 within 60s;
+    child worker: Worker { gate: gate, idle: idle };
+}
+
+fn main() {
+    let gate = spawn Gate;
+    let idle = spawn Idle;
+    let app = spawn App { gate: gate, idle: idle };
+    let _ = app.worker.fail();
+    while gate.count().expect("count") < 2 { sleep(1ms); }
+    sleep(20ms);
+    println("shutdown during restart init");
+    shutdown();
+    println("main returns");
+}

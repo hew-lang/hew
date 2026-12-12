@@ -267,10 +267,10 @@ unsafe fn advance_native_construction(
         unsafe { return_group_restart(sup, group) };
         return None;
     };
-    // SAFETY: This serialized supervisor dispatch retains the parent.
-    let overtaken = !complete
-        && group.construction.take().is_some()
-        && unsafe { native::NativeReconstruction::overtaken_by_program_end(sup) };
+    let overtaken = group
+        .construction
+        .take()
+        .is_some_and(|construction| !complete && construction.overtaken_by_program_end());
     // Release deferred notifications only after the complete construction wave.
     // SAFETY: This serialized supervisor dispatch retains the parent and exclusively owns its pending restart transaction.
     unsafe { flush_construction_events(sup, (*sup).self_actor) };

@@ -209,15 +209,15 @@ pub(crate) fn has_armed_restarts() -> bool {
 }
 
 /// Whether an armed restart can wake the program by itself. A group restart
-/// waiting for the siblings it stops cannot: their ends wake it, and they are
-/// the program's own work, so a stop hook stuck there is a stall the ladder
-/// cuts (HEW-SPEC-2026 §5.9.5).
+/// waiting for the siblings it stops, or for a replacement's `init`, cannot:
+/// what it waits on is the program's own work, so a stop hook or an `init`
+/// stuck there is a stall the ladder reports (HEW-SPEC-2026 §5.9.5).
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn has_waking_armed_restarts() -> bool {
     pending_restarts().into_iter().any(|record| {
         !fault_role(record).is_some_and(|role| {
             crate::lifetime::local_handles::pin_current_supervisor(role.owner)
-                .is_some_and(|pin| crate::supervisor::group_waits_on_stops(pin.supervisor()))
+                .is_some_and(|pin| crate::supervisor::group_waits_on_program(pin.supervisor()))
         })
     })
 }

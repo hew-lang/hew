@@ -679,9 +679,11 @@ impl PendingGroupRestart {
     /// bound has passed, and free each stopped actor that has finished.
     /// Whether none is still stopping. A stop no completion reports looks
     /// again at the program's next idle edge.
-    /// Whether it waits for the siblings it stops and builds nothing yet.
-    fn waits_on_stops(&self) -> bool {
-        self.construction.is_none() && !self.stopping.is_empty()
+    /// Whether it waits only on the program's own work: the siblings it
+    /// stops, or a replacement's `init` under way, which wakes it when the
+    /// work it waits on moves.
+    fn waits_on_program(&self) -> bool {
+        self.construction.is_some() || !self.stopping.is_empty()
     }
 
     fn advance_stops(&mut self) -> bool {
@@ -912,23 +914,21 @@ impl crate::program_end::EdgeWaiter for GroupEdge {
     }
 }
 
-/// The program's end arrived (spec 5.3, 5.9): a restart whose replacement
-/// is still in its `init` is cancelled, a stop held behind a restart below a
-/// nested role applies now, and each supervisor takes a turn, which applies
-/// a top-level stop held behind a restart. A dispatch may hold its restart
-/// out of the roster as the end arrives, so every supervisor is signalled,
-/// not only those found restarting.
+/// A shutdown request or a signal arrived (spec 5.3, 5.9): a restart whose
+/// replacement is still in its `init` is cancelled, a stop held behind a
+/// restart below a nested role applies now, and each supervisor takes a
+/// turn, which applies a top-level stop held behind a restart and finds the
+/// cancelled restart. A dispatch may hold its restart out of the roster as
+/// the end arrives; its next look at the end epoch cuts it, so every
+/// supervisor is signalled, not only those found restarting.
 pub(crate) fn cut_for_program_end() {
     for token in crate::lifetime::local_handles::current_supervisor_tokens() {
         if let Some(pin) = crate::lifetime::local_handles::pin_current_supervisor(token) {
             let sup = pin.supervisor();
-            // SAFETY: the pin keeps the supervisor live.
-            if unsafe { (*sup).init_parked.load(Ordering::SeqCst) } {
-                // SAFETY: the pin keeps the supervisor live.
-                unsafe { (*sup).end_cut.store(true, Ordering::SeqCst) };
-                pin.control()
-                    .cancel_construction(crate::fault::HEW_FAULT_CANCELLED);
-            }
+            // The replacement's `init` may hold the supervisor's turn or wait
+            // with the restart back in the roster; either way its invocation
+            // is registered with the control.
+            pin.control().cancel_reconstruction();
             // SAFETY: the pin keeps the supervisor and its book live.
             let book = unsafe { &(*sup).book };
             for index in 0..book.nested_roles() {
@@ -1228,11 +1228,7 @@ unsafe fn flush_construction_events(sup: *mut HewSupervisor, target: *mut HewAct
             let mut roster = unsafe { &(*sup).roster }.lock_or_recover();
             if roster.construction_events.is_empty() {
                 // SAFETY: release publishes self_actor to later direct senders.
-                unsafe {
-                    (*sup).init_parked.store(false, Ordering::SeqCst);
-                    (*sup).end_cut.store(false, Ordering::SeqCst);
-                    (*sup).constructing.store(false, Ordering::Release);
-                }
+                unsafe { (*sup).constructing.store(false, Ordering::Release) };
                 return;
             }
             std::mem::take(&mut roster.construction_events)
@@ -1451,11 +1447,6 @@ pub struct HewSupervisor {
     /// Private native construction permits calls through already started roles.
     /// This does not make the supervisor running for lifecycle observations.
     constructing: AtomicBool,
-    /// A restart's replacement is in its `init`, running or suspended: the
-    /// program's end that arrives now cancels the construction (spec 5.3).
-    init_parked: AtomicBool,
-    /// The program's end cancelled the construction under way.
-    end_cut: AtomicBool,
     /// Wait-free cancellation observation for public/hot read paths. The
     /// restart-timer control mirrors this state under its mutex only for timer
     /// wakeup and raw-borrow exclusion.

@@ -1,23 +1,26 @@
-// A stop of a nested supervisor role held behind that supervisor's restart
-// does not hold the program open (spec 5.3): when `main` returns, the
-// program's end applies the stop, the replacement still in `init` is
-// cancelled, and the unrecovered crash exits 1.
+// `main` returning does not cut a restart (spec 5.3): a stop of a nested
+// supervisor role held behind that supervisor's restart waits while `main`
+// returns, the replacement finishes `init`, and the stop then ends the
+// nested supervisor, which its `temporary` kind leaves down. The crash counts
+// as recovered, so the run exits 0.
 actor Gate {
     var attempts: i64 = 0;
-    var opened: bool = false;
     receive fn attempt() -> i64 { attempts = attempts + 1; attempts }
     receive fn count() -> i64 { attempts }
-    receive fn open() { opened = true; }
-    receive fn is_open() -> bool { opened }
 }
 
 actor Worker {
     init(gate: Gate) {
         if gate.attempt().expect("attempt") > 1 {
-            while !gate.is_open().expect("gate") { sleep(5ms); }
+            sleep(100ms);
+            println("restart init done");
         }
     }
+
     receive fn fail() { panic("worker failed"); }
+
+    #[on(stop)]
+    fn finish() { println("worker: stop hook"); }
 }
 
 supervisor Inner(gate: Gate) {
@@ -37,7 +40,6 @@ fn main() {
     let root = spawn Root { gate: gate };
     let _ = root.inner.worker.fail();
     while gate.count().expect("count") < 2 { sleep(1ms); }
-    println("stopping inner during restart init");
     stop(root.inner);
-    println("main returns");
+    println("main returns with the inner stop held");
 }

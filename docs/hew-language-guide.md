@@ -5833,10 +5833,22 @@ To distribute the API without the implementation, generate a Hew module.
 hew wire emit examples/distributed/kv_server.hew --actor KeyValue > store.hew
 ```
 
-The output contains public data declarations used by the service and an
-interface. Before deploying a new version, run
+The module contains the interface and the wire types its operations use.
+For example, if a request contains `events.Event`, the module includes the
+public `#[wire]` declaration of `Event` and the wire types its fields need.
+A client imports only the generated module. Imports used solely by the
+implementation stay private.
+
+The generated module has one namespace. If the service needs both
+`events.Event` and `audit.Event`, give the types distinct declaration names.
+Changing an import alias leaves the declaration name unchanged. The compiler
+also rejects private imported types and names hidden by a generic parameter
+before writing any output.
+
+Before deploying a new version, run
 `hew wire check examples/distributed/kv_server.hew --against store.hew`
-to compare its service operations and data declarations with the published module. The client can import the file with `import store;` and receive
+to compare its service operations and data declarations with the published
+module. The client can import the file with `import store;` and receive
 the handle with `peer.receive_service<store.KeyValue>()`. Its normal calls
 such as `kv.get("hello")` need no stub implementation.
 

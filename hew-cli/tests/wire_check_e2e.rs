@@ -576,3 +576,177 @@ fn wire_check_selects_a_directory_module_from_a_peer() {
         "{stderr}"
     );
 }
+
+#[test]
+fn wire_emit_packages_the_live_control_service_and_its_imported_records() {
+    let root = support::tempdir();
+    let dir = root.path();
+    let node = dir.join("node.hew");
+    let records = dir.join("network_records.hew");
+    std::fs::write(
+        &node,
+        include_str!("../../hew-live/src/component/network/node.hew"),
+    )
+    .unwrap();
+    let source = r"
+#[wire] pub type Event { source: string @1; body: string @2; }
+#[wire] pub type Delivery { destination: string @1; body: string @2; }
+#[wire] pub type Snapshot { accepted: u64 @1; }
+#[wire] pub type Unrelated { secret: i64 @1; }
+";
+    std::fs::write(&records, source).unwrap();
+    let output = Command::new(hew_binary())
+        .args([
+            "wire",
+            "emit",
+            "--actor",
+            "Control",
+            "node.hew",
+            "--package",
+            "control",
+        ])
+        .current_dir(dir)
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        support::describe_output(&output)
+    );
+    let contract = dir.join("control/control.hew");
+    let published = std::fs::read_to_string(&contract).unwrap();
+    for required in [
+        "pub interface Control",
+        "pub type Snapshot",
+        "message: Delivery",
+        "route(event: Event)",
+    ] {
+        assert!(published.contains(required), "{published}");
+    }
+    for private in [
+        "network_records",
+        "Unrelated",
+        "GrantKeeper",
+        "live_control_",
+    ] {
+        assert!(!published.contains(private), "{published}");
+    }
+    let output = check_paths(&node, &contract);
+    assert!(
+        output.status.success(),
+        "{}",
+        support::describe_output(&output)
+    );
+    std::fs::write(
+        &records,
+        source.replace("source: string @1", "source: string @9"),
+    )
+    .unwrap();
+    let output = check_paths(&node, &contract);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert_eq!(output.status.code(), Some(1), "{stderr}");
+    assert!(
+        stderr.contains("Control.route")
+            && stderr.contains("Event.source")
+            && stderr.contains("@9"),
+        "{stderr}"
+    );
+    std::fs::remove_file(node).unwrap();
+    std::fs::remove_file(records).unwrap();
+    std::fs::write(dir.join("client.hew"), "import control; fn send(c: control.Control, event: control.Event) { let _ = c.route(event); }").unwrap();
+    let client = Command::new(hew_binary())
+        .args(["check", "client.hew"])
+        .current_dir(dir)
+        .output()
+        .unwrap();
+    assert!(
+        client.status.success(),
+        "{}",
+        support::describe_output(&client)
+    );
+}
+
+#[test]
+fn wire_emit_follows_transitive_type_ids_and_refuses_reachable_name_collisions() {
+    let root = support::tempdir();
+    let dir = root.path();
+    std::fs::write(
+        dir.join("platform.hew"),
+        "#[wire] pub type Event { payload: bytes @8; }",
+    )
+    .unwrap();
+    std::fs::write(
+        dir.join("other.hew"),
+        "#[wire] pub type Event { private_data: i64 @3; }",
+    )
+    .unwrap();
+    std::fs::write(
+        dir.join("messages.hew"),
+        "import platform as p; #[wire] pub enum Action { Send(Vec<p.Event>) @3; Stop @2; }",
+    )
+    .unwrap();
+    let emit = |extra: &str| {
+        let source = format!("import messages as m; import other; actor Queue {{ #[wire] receive fn send(value: m.Action) {{}} {extra} }}");
+        std::fs::write(dir.join("queue.hew"), source).unwrap();
+        Command::new(hew_binary())
+            .args([
+                "wire",
+                "emit",
+                "queue.hew",
+                "--actor",
+                "Queue",
+                "--package",
+                "client_api",
+            ])
+            .current_dir(dir)
+            .output()
+            .unwrap()
+    };
+    let output = emit("#[wire] receive fn second(value: other.Event) {}");
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert_eq!(output.status.code(), Some(1), "{stderr}");
+    assert!(
+        stderr.contains("platform.Event") && stderr.contains("other.Event"),
+        "{stderr}"
+    );
+    assert!(output.stdout.is_empty() && !dir.join("client_api").exists());
+    let output = emit("receive fn local(value: other.Event) {}");
+    assert!(
+        output.status.success(),
+        "{}",
+        support::describe_output(&output)
+    );
+    let source = std::fs::read_to_string(dir.join("client_api/client_api.hew")).unwrap();
+    assert!(
+        source.contains("payload: bytes @8") && source.contains("Send(Vec<Event>)"),
+        "{source}"
+    );
+    assert!(!source.contains("private_data"), "{source}");
+}
+
+#[test]
+fn wire_emit_refuses_imported_private_data_and_generic_capture_before_writing() {
+    let root = support::tempdir();
+    let dir = root.path();
+    std::fs::write(
+        dir.join("events.hew"),
+        r"
+#[wire] pub type Event { value: i64 @1; }
+#[wire] type Hidden { secret: string @1; }
+#[wire] pub type Envelope { data: Hidden @1; }
+",
+    )
+    .unwrap();
+    for (provider, reason) in [
+        ("actor Queue { #[wire] receive fn put(e: events.Envelope) {} }","private wire declaration `events.Hidden`"),
+        ("actor Queue<Event> { #[wire] receive fn put(e: events.Event, other: Event) {} }","type parameter `Event`"),
+        ("#[wire] type Pair<Event> { x: Event @1; y: events.Event @2; } actor Queue { #[wire] receive fn put(value: Pair<string>) {} }","type parameter `Event`"),
+    ] {
+        std::fs::write(dir.join("queue.hew"), format!("import events; {provider}")).unwrap();
+        let output = Command::new(hew_binary()).args(["wire","emit","queue.hew","--actor","Queue","--package","client_api"]).current_dir(dir).output().unwrap();
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert_eq!(output.status.code(), Some(1), "{stderr}");
+        assert!(stderr.contains(reason), "{stderr}");
+        assert!(output.stdout.is_empty() && !dir.join("client_api").exists());
+    }
+}

@@ -271,10 +271,66 @@ pub fn function_at(pc: usize) -> Option<HewFunction> {
 
 /// Whether `pc` lies in code the compiler generated for the executable,
 /// authored or not.
+///
+/// A turn's park check asks this of every frame on its stack, and most of
+/// those frames are runtime code that no entry covers, so a linear scan
+/// would read the whole table per frame. Outside a fault handler sorting is
+/// allowed: each thread keeps the table's ranges sorted and merged, and
+/// answers by binary search.
 #[cfg(unix)]
 pub(crate) fn generated_at(pc: usize) -> bool {
-    // SAFETY: executable tables remain loaded for the process lifetime.
-    unsafe { entry_at_in(image::file_table(), image::symtab(), pc) }.is_some()
+    use std::cell::RefCell;
+
+    thread_local! {
+        /// The symtab these ranges came from, and its code ranges as sorted,
+        /// disjoint `start..end` pairs.
+        static RANGES: RefCell<(usize, Vec<(usize, usize)>)> =
+            const { RefCell::new((0, Vec::new())) };
+    }
+
+    let base = image::symtab();
+    if base.is_null() {
+        return false;
+    }
+    RANGES.with(|ranges| {
+        let mut ranges = ranges.borrow_mut();
+        let (built_for, ranges) = &mut *ranges;
+        if *built_for != base as usize {
+            *ranges = generated_ranges(base);
+            *built_for = base as usize;
+        }
+        let after = ranges.partition_point(|&(start, _)| start <= pc);
+        after > 0 && pc < ranges[after - 1].1
+    })
+}
+
+/// The code ranges of every entry in the symtab at `base`, sorted by start
+/// and merged where they touch or overlap.
+#[cfg(unix)]
+fn generated_ranges(base: *const u8) -> Vec<(usize, usize)> {
+    let Some(symtab) = table(base, TableKind::Symtab) else {
+        return Vec::new();
+    };
+    let origin = base as usize;
+    let mut ranges: Vec<(usize, usize)> = (0..symtab.len())
+        .filter_map(|index| symtab.symbol_range(index).ok().flatten())
+        .map(|(start, end)| {
+            (
+                origin.wrapping_add_signed(start as isize),
+                origin.wrapping_add_signed(end as isize),
+            )
+        })
+        .filter(|(start, end)| start < end)
+        .collect();
+    ranges.sort_unstable();
+    let mut merged: Vec<(usize, usize)> = Vec::with_capacity(ranges.len());
+    for (start, end) in ranges {
+        match merged.last_mut() {
+            Some(last) if start <= last.1 => last.1 = last.1.max(end),
+            _ => merged.push((start, end)),
+        }
+    }
+    merged
 }
 
 /// Fixed-size, zero-allocation, async-signal-safe direct-mapped cache from
@@ -575,5 +631,28 @@ mod tests {
             )
         }
         .is_some());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn generated_ranges_are_sorted_and_merged() {
+        let symbol = SymbolRecord {
+            name: "f",
+            file_id: 0,
+            decl_line: 1,
+        };
+        let (mut bytes, slots) = TableWriter::symtab(&[symbol; 5]);
+        // Out of order, one overlap, one touching pair, one empty entry.
+        let ranges: [(i32, i32); 5] = [(-40, -30), (-100, -80), (-90, -70), (-30, -20), (-10, -10)];
+        for (slot, (start, end)) in slots.iter().zip(ranges) {
+            bytes[slot.start..slot.start + 4].copy_from_slice(&start.to_le_bytes());
+            bytes[slot.end..slot.end + 4].copy_from_slice(&end.to_le_bytes());
+        }
+        let base = bytes.as_ptr() as usize;
+        let at = |offset: isize| base.wrapping_add_signed(offset);
+        assert_eq!(
+            generated_ranges(bytes.as_ptr()),
+            vec![(at(-100), at(-70)), (at(-40), at(-20))]
+        );
     }
 }

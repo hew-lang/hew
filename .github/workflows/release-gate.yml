@@ -938,6 +938,7 @@ jobs:
               mkdir -p "$GITHUB_WORKSPACE/ci-reports"
               for report in \
                 target/nextest/ci/junit.xml \
+                target/nextest/ci/distributed.xml \
                 target/nextest/ci-cabi/junit.xml \
                 target/hew-test-reports/hew-suite-ratchet.xml; do
                 if test -f "$report"; then
@@ -1013,14 +1014,18 @@ jobs:
             # cargo-nextest is not in FreeBSD pkg yet; install once via cargo
             cargo install cargo-nextest --locked --version 0.9.120
 
-            # Compile the shared node in isolation before other compiler
-            # tests compete for the guest's CPU and disk. The full suite
-            # below repeats the case using the input-keyed executable.
-            gmake test-strict NEXTEST_WORKSPACE_FILTER='binary(=distributed_two_process_e2e) & test(=authenticated_handshake_rejects_foreign_cluster_authority)'
-
-            # These goals run independent suites, including the separate C-ABI
-            # link boundary. Collect all failures without hiding a later suite.
-            gmake -k test-strict test-cabi core-acceptance test-hew-ratchet
+            # A second gmake can rebuild hew and invalidate a warmed
+            # fixture. Run the entire two-process binary in isolation,
+            # then its exact complement. Preserve both reports.
+            distributed='binary(=distributed_two_process_e2e)'
+            status=0
+            gmake test-strict NEXTEST_WORKSPACE_FILTER="$distributed" || status=$?
+            if test -f target/nextest/ci/junit.xml; then
+              mv target/nextest/ci/junit.xml target/nextest/ci/distributed.xml
+            fi
+            gmake -k test-strict test-cabi core-acceptance test-hew-ratchet \
+              NEXTEST_WORKSPACE_FILTER="!$distributed" || status=$?
+            exit "$status"
             HEW_FREEBSD_CI
 
       - name: Upload test reports

@@ -32,14 +32,9 @@ jobs:
           python-version: "3.12"
 
       - name: Install llvm-symbolizer (${{ env.LLVM_MAJOR }})
-        run: |
-          sudo mkdir -p /etc/apt/keyrings
-          wget -qO- https://apt.llvm.org/llvm-snapshot.gpg.key \
-            | sudo tee /etc/apt/keyrings/llvm.asc >/dev/null
-          echo "deb [signed-by=/etc/apt/keyrings/llvm.asc] http://apt.llvm.org/noble/ llvm-toolchain-noble-${{ env.LLVM_MAJOR }} main" \
-            | sudo tee /etc/apt/sources.list.d/llvm.list >/dev/null
-          sudo apt-get update -qq
-          sudo apt-get install -y -qq llvm-${{ env.LLVM_MAJOR }}
+        # Refreshes only apt.llvm.org: a third-party source on the image
+        # must not fail the install.
+        run: .github/scripts/install-llvm-apt.sh llvm-${{ env.LLVM_MAJOR }}
 
       - uses: dtolnay/rust-toolchain@3c5f7ea28cd621ae0bf5283f0e981fb97b8a7af9 # master 2026-03-27
         with:
@@ -85,19 +80,9 @@ jobs:
           python-version: "3.12"
 
       - name: Install llvm-${{ env.LLVM_MAJOR }} (symbolizer + clang for link step)
-        run: |
-          sudo mkdir -p /etc/apt/keyrings
-          wget -qO- https://apt.llvm.org/llvm-snapshot.gpg.key \
-            | sudo tee /etc/apt/keyrings/llvm.asc >/dev/null
-          echo "deb [signed-by=/etc/apt/keyrings/llvm.asc] http://apt.llvm.org/noble/ llvm-toolchain-noble-${{ env.LLVM_MAJOR }} main" \
-            | sudo tee /etc/apt/sources.list.d/llvm.list >/dev/null
-          sudo apt-get update -qq
-          # libpolly-N-dev supplies libLLVMPolly.a: llvm-config-N --link-static
-          # lists Polly, so llvm-sys requests it at link time.
-          sudo apt-get install -y -qq llvm-${{ env.LLVM_MAJOR }} clang-${{ env.LLVM_MAJOR }} libpolly-${{ env.LLVM_MAJOR }}-dev
-          # Make clang-N available as `clang` (hew's link step calls `clang`).
-          sudo update-alternatives --install /usr/bin/clang clang \
-            /usr/bin/clang-${{ env.LLVM_MAJOR }} 100
+        # Refreshes only apt.llvm.org: a third-party source on the image
+        # must not fail the install.
+        run: .github/scripts/install-llvm-apt.sh llvm-${{ env.LLVM_MAJOR }} clang-${{ env.LLVM_MAJOR }} libpolly-${{ env.LLVM_MAJOR }}-dev
 
       - uses: dtolnay/rust-toolchain@3c5f7ea28cd621ae0bf5283f0e981fb97b8a7af9 # master 2026-03-27
         with:
@@ -137,19 +122,9 @@ jobs:
           python-version: "3.12"
 
       - name: Install llvm-${{ env.LLVM_MAJOR }} (symbolizer + clang for link step)
-        run: |
-          sudo mkdir -p /etc/apt/keyrings
-          wget -qO- https://apt.llvm.org/llvm-snapshot.gpg.key \
-            | sudo tee /etc/apt/keyrings/llvm.asc >/dev/null
-          echo "deb [signed-by=/etc/apt/keyrings/llvm.asc] http://apt.llvm.org/noble/ llvm-toolchain-noble-${{ env.LLVM_MAJOR }} main" \
-            | sudo tee /etc/apt/sources.list.d/llvm.list >/dev/null
-          sudo apt-get update -qq
-          # libpolly-N-dev supplies libLLVMPolly.a: llvm-config-N --link-static
-          # lists Polly, so llvm-sys requests it at link time.
-          sudo apt-get install -y -qq llvm-${{ env.LLVM_MAJOR }} clang-${{ env.LLVM_MAJOR }} libpolly-${{ env.LLVM_MAJOR }}-dev
-          # Make clang-N available as `clang` (hew's link step calls `clang`).
-          sudo update-alternatives --install /usr/bin/clang clang \
-            /usr/bin/clang-${{ env.LLVM_MAJOR }} 100
+        # Refreshes only apt.llvm.org: a third-party source on the image
+        # must not fail the install.
+        run: .github/scripts/install-llvm-apt.sh llvm-${{ env.LLVM_MAJOR }} clang-${{ env.LLVM_MAJOR }} libpolly-${{ env.LLVM_MAJOR }}-dev
 
       - uses: dtolnay/rust-toolchain@3c5f7ea28cd621ae0bf5283f0e981fb97b8a7af9 # master 2026-03-27
         with:
@@ -192,17 +167,9 @@ jobs:
         with:
           python-version: "3.12"
       - name: Install LLVM and Clang ${{ env.LLVM_MAJOR }}
-        run: |
-          sudo mkdir -p /etc/apt/keyrings
-          wget -qO- https://apt.llvm.org/llvm-snapshot.gpg.key \
-            | sudo tee /etc/apt/keyrings/llvm.asc >/dev/null
-          echo "deb [signed-by=/etc/apt/keyrings/llvm.asc] http://apt.llvm.org/noble/ llvm-toolchain-noble-${{ env.LLVM_MAJOR }} main" \
-            | sudo tee /etc/apt/sources.list.d/llvm.list >/dev/null
-          sudo apt-get update -qq
-          sudo apt-get install -y -qq llvm-${{ env.LLVM_MAJOR }} clang-${{ env.LLVM_MAJOR }} \
-            libpolly-${{ env.LLVM_MAJOR }}-dev libssl-dev pkg-config
-          sudo update-alternatives --install /usr/bin/clang clang \
-            /usr/bin/clang-${{ env.LLVM_MAJOR }} 100
+        # Refreshes only apt.llvm.org: a third-party source on the image
+        # must not fail the install.
+        run: .github/scripts/install-llvm-apt.sh llvm-${{ env.LLVM_MAJOR }} clang-${{ env.LLVM_MAJOR }} libpolly-${{ env.LLVM_MAJOR }}-dev libssl-dev pkg-config
       - uses: dtolnay/rust-toolchain@3c5f7ea28cd621ae0bf5283f0e981fb97b8a7af9 # master 2026-03-27
         with:
           toolchain: nightly

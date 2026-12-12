@@ -784,3 +784,36 @@ fn independent_services_match_by_contract_in_both_directions() {
     drop((first, second, third));
     pair.stop();
 }
+
+#[test]
+fn additive_revisions_preserve_exact_matches_in_both_arrival_orders() {
+    let _guard = crate::runtime_test_guard();
+    let pair = Pair::start(423, 424);
+    let exports = &pair.recipient_manager().service_exports;
+    let issuer = pair.issuer_session();
+    let old = vec!["Store.read#1:one".to_owned()];
+    let new = vec![
+        "Store.read#1:one".to_owned(),
+        "Store.write#1:two".to_owned(),
+    ];
+    let (lease_a, mut a) = pair.export(131_001);
+    let (lease_b, mut b) = pair.export(131_002);
+    let (lease_c, mut c) = pair.export(131_003);
+    a.handlers.clone_from(&new);
+    b.handlers.clone_from(&old);
+    c.handlers.clone_from(&new);
+    exports.offer(a.clone(), true).unwrap();
+    exports.offer(b.clone(), true).unwrap();
+    let exact = pair.register_receive();
+    exports.receive(issuer, old.clone(), &exact).unwrap();
+    assert_eq!(imported(&exact), Some(b.grant_id));
+    let queued = pair.register_receive();
+    exports.receive(issuer, old.clone(), &queued).unwrap();
+    assert_eq!(imported(&queued), Some(a.grant_id));
+    let waiting = pair.register_receive();
+    exports.receive(issuer, old, &waiting).unwrap();
+    exports.offer(c.clone(), true).unwrap();
+    assert_eq!(imported(&waiting), Some(c.grant_id));
+    drop((lease_a, lease_b, lease_c));
+    pair.stop();
+}

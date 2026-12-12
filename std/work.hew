@@ -67,6 +67,7 @@
 import std.encoding.cbor;
 import std.net;
 import std.net.cluster;
+import std.net.service;
 import std.semaphore;
 import std.stream;
 
@@ -383,24 +384,7 @@ impl<J: Send + Clone + Serializable, R: Send + Serializable> Helper<J, R> {
 /// Whether the helper's member session is still in the cluster and still
 /// serving: a helper whose `serve` returned withdraws its registration.
 fn serving<J: Send + Clone + Serializable, R: Send + Serializable>(now: cluster.Snapshot, helper: Helper<J, R>) -> bool {
-    var registered = false;
-    for registration in now.registrations {
-        if registration.name == helper.registration {
-            registered = true;
-        }
-    }
-    if !registered {
-        return false;
-    }
-    for item in now.members {
-        if item.id == helper.member.id && item.session == helper.member.session {
-            return match item.state {
-                .Alive | .Suspect => true,
-                _ => false,
-            };
-        }
-    }
-    false
+    service.present(now, helper.member) && service.registered(now, helper.member, helper.registration)
 }
 
 /// A live member that registered as a helper for this pool and has no lane.
@@ -441,13 +425,9 @@ fn joiners<J: Send + Clone + Serializable, R: Send + Serializable>(now: cluster.
 
 /// Offer a joining helper a lane of its own.
 fn attach<J: Send + Clone + Serializable, R: Send + Serializable>(backlog: Backlog<J, R>, joiner: Joiner, id: i64) -> Option<Helper<J, R>> {
-    let peer = match Node.peer(joiner.member.id) {
-        .Ok(peer) => peer,
-        .Err(_) => return .None,
-    };
     let lane = spawn Lane<J, R> { backlog: backlog, id: id };
     let offered: Option<net.Export<Lane<J, R>>> = scope within OFFER_TIMEOUT {
-        match peer.export(lane) {
+        match service.offer(joiner.member.id, lane) {
             .Ok(export) => Option.Some(export),
             .Err(_) => Option.None,
         }
@@ -578,18 +558,18 @@ pub fn serve<J, R>(name: string, transform: fn[clone, suspends](consume J) -> R,
         .Ok(location) => location,
         .Err(_) => return .Err(.NotRunning),
     };
-    let peer = match Node.peer(hub.node_id()) {
-        .Ok(peer) => peer,
-        .Err(_) => return .Err(.HubLost),
-    };
     let marker = spawn Marker;
-    let _ = Node.register(f"{HELPER_PREFIX}{name}.{me}", marker);
-    let lane = match peer.receive_service<Lane<J, R>>() {
+    if Node.register(f"{HELPER_PREFIX}{name}.{me}", marker).is_err() {
+        stop(marker);
+        return .Err(.NotRunning);
+    }
+    let lane = match service.receive_from<Lane<J, R>>(hub.node_id()) {
         .Ok(lane) => lane,
         .Err(error) => {
             stop(marker);
             return .Err(match error {
-                .ConnectionDropped | .Partition | .NodeNotRunning => .HubLost,
+                .Discovery(_) => .NotRunning,
+                .Peer(_) | .Grant(.ConnectionDropped) | .Grant(.Partition) | .Grant(.NodeNotRunning) => .HubLost,
                 _ => .Refused,
             });
         }

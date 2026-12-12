@@ -370,7 +370,7 @@ fn scenario_service_grants(kx: string, port: string) -> i64 {
     let peer = authenticated_peer();
     let _ = wait_for_file(f"{kx}/service.admitted");
     match peer.receive_service<GenericEcho<string>>() {
-        .Err(ActorError.RoutingFailed) => {}
+        .Err(ActorError.Refused) => {}
         _ => panic("incompatible generic service admitted"),
     }
     let generic = peer.receive_service<GenericEcho<i64>>().expect("generic service");
@@ -2384,7 +2384,7 @@ fn scenario_remote_ask(kv: KeyValue) -> i64 {
     }
     let peer = fixture_peer();
     match peer.receive_service<GenericEcho<i64>>() {
-        .Err(ActorError.RoutingFailed) => {}
+        .Err(ActorError.Refused) => {}
         _ => panic("wrong generic grant admitted"),
     }
     let number = peer.receive_service<GenericEcho<u64>>().expect("generic number grant");

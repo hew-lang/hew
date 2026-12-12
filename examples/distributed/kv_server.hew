@@ -8,8 +8,7 @@
 // Then run `HEW_NODE_CLUSTER=server.enrollment kv_server [port]` and
 // `HEW_NODE_CLUSTER=client.enrollment kv_client [host] [port]`. Without
 // HEW_NODE_CLUSTER, each program prints its credential and exits.
-import std.net;
-import std.net.cluster;
+import std.net.service;
 
 import std.os;
 
@@ -31,23 +30,6 @@ actor KeyValue {
     }
 }
 
-// This two-node example offers its service to the other enrolled member.
-fn authenticated_peer() -> net.PeerSession {
-    let local = Node.id().expect("local identity");
-    let observation = cluster.watch().expect("watch peers");
-    loop {
-        for member in observation.snapshot().expect("peer snapshot").members {
-            if member.id != local && member.state == cluster.State.Alive {
-                match Node.peer(member.id) {
-                    .Ok(peer) => return peer,
-                    .Err(_) => {}
-                }
-            }
-        }
-        assert(observation.changes.recv().is_some());
-    }
-}
-
 fn main() {
     let args = os.args();
     let port = match args.get(1) {
@@ -66,13 +48,13 @@ fn main() {
     let store = spawn KeyValue { store: empty };
     Node.register("kv", store).expect("register");
     let peer = select {
-        peer from authenticated_peer() => peer,
+        peer from service.wait_peer() => peer.expect("authenticated client"),
         _ from os.wait_for_shutdown() => {
             Node.shutdown();
             return;
         }
     };
-    let export = peer.export(store).expect("client accepts KeyValue service");
+    let export = service.offer(peer, store).expect("client accepts KeyValue service");
     println("[kv-server] KeyValue service offered to authenticated client");
 
     // Keep the export alive while the client performs its round trips.

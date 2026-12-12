@@ -563,12 +563,18 @@ fn main() {
     let (status, stdout, stderr) = finish_fixture(fixture);
     assert_eq!(status.code(), Some(1), "{status} {stderr}");
     assert_eq!(stdout, ["READY", "HOLDER_STOP"]);
+    // READY comes from Holder. Only the stall report requires main to
+    // have parked on the stream by the time its state is sampled.
+    let stalled = stopping_census(
+        &stderr,
+        "hew: stopping; finishing 0 actors (no deadline). Signal again to end now.",
+    );
     assert_eq!(
-        stderr,
-        "hew: stopping; finishing 0 actors (no deadline). Signal again to end now.\n\
-         hew:   main: suspended\n\
-         hew: program cannot finish: main waits on work that cannot arrive\n\
-         hew:   main: suspended\n"
+        stalled.collect::<Vec<_>>(),
+        [
+            "hew: program cannot finish: main waits on work that cannot arrive",
+            "hew:   main: suspended",
+        ]
     );
 }
 

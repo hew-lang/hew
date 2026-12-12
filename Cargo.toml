@@ -106,6 +106,12 @@ panic = "unwind"
 debug = "line-tables-only"
 split-debuginfo = "unpacked"
 
+# The live host uses Cranelift for every cold component. Optimize that
+# compiler in development so preparation does not dominate job deadlines.
+# Keep debug checks in the host and the generated guest configuration intact.
+[profile.dev.package.cranelift-codegen]
+opt-level = 2
+
 # Keep debugger fixtures independent of cached split-DWARF files.
 [profile.debugger]
 inherits = "dev"

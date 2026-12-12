@@ -945,6 +945,7 @@ fn run(original: string) -> i64 fails string {
 fn twice(f: fn[once, clone, suspends]() -> i64) -> i64 { 1 }
 
 trait Step { fn[suspends] go(self); }
+interface Reader { receive fn read() -> i64; }
 
 fn pick(rx: Stream<i64>) -> i64 {
     let r = select {

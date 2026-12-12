@@ -29,7 +29,7 @@ impl Ticket {
 
 actor Latest {
     var total: i64 = 0;
-    mailbox 4 overflow coalesce(key) fallback drop_old;
+    mailbox 5 overflow coalesce(key) fallback drop_old;
     receive fn hold(ready: Sink<i64>, gate: Stream<i64>) {
         ready.send(1).expect("ready");
         gate.recv();
@@ -62,18 +62,18 @@ supervisor Group {
     child worker: Latest;
 }
 
-fn ask(worker: Latest, ready: Sink<i64>) {
-    ready.send(1).expect("ask ready");
-    assert(worker.answer().expect("answer") == 5);
-}
-
-fn stream_values(worker: Latest, ready: Sink<i64>) {
-    ready.send(1).expect("stream ready");
-    var sum = 0;
-    for value in worker.values() {
-        sum = sum + value;
-    }
-    assert(sum == 7);
+fn fill(worker: Latest, audit: Audit, release: Sink<i64>) {
+    let intake = mailbox(worker);
+    intake.update("sensor:b", Ticket { audit: audit, id: 10 }).expect("oldest");
+    intake.update("sensor:a", Ticket { audit: audit, id: 20 }).expect("original");
+    intake.update("sensor:c", Ticket { audit: audit, id: 30 }).expect("newest");
+    // Replacement keeps the middle slot. The other handler must evict
+    // the oldest submission, leaving 40, 30, 50 in that order.
+    let key = "sensor:" + "a";
+    assert(intake.update(key, Ticket { audit: audit, id: 40 }).expect("replace") == Delivery.Accepted);
+    assert(intake.other("sensor:a", Ticket { audit: audit, id: 50 }).expect("fallback") == Delivery.Accepted);
+    release.send(1).expect("release");
+    stopped(worker);
 }
 
 fn check_receiver_fault(audit: Audit) {
@@ -85,7 +85,7 @@ fn check_receiver_fault(audit: Audit) {
     intake.hold(started_tx, gate).expect("hold");
     started.recv();
     intake.update("bad", Ticket { audit: audit, id: -1 }).expect("bad queued");
-    for id in 1..4 {
+    for id in 1..5 {
         intake.update(f"key:{id}", Ticket { audit: audit, id: id }).expect("queued");
     }
     assert(intake.update("bad", Ticket { audit: audit, id: 5 }).expect("replace") == Delivery.Accepted);
@@ -105,21 +105,18 @@ fn main() {
     let (release, gate): (Sink<i64>, Stream<i64>) = stream.pipe(1).expect("gate");
     intake.hold(started_tx, gate).expect("hold");
     started.recv();
-    let (ask_tx, ask_ready): (Sink<i64>, Stream<i64>) = stream.pipe(1).expect("ask");
-    let (stream_tx, stream_ready): (Sink<i64>, Stream<i64>) = stream.pipe(1).expect("stream");
-    scope {
-        let _answering = fork ask(worker, ask_tx);
-        ask_ready.recv();
-        let _streaming = fork stream_values(worker, stream_tx);
-        stream_ready.recv();
-        sleep(1ms);
-        intake.update("sensor:a", Ticket { audit: audit, id: 10 }).expect("first");
-        intake.update("sensor:b", Ticket { audit: audit, id: 20 }).expect("second");
-        let key = "sensor:" + "a";
-        assert(intake.update(key, Ticket { audit: audit, id: 30 }).expect("replace") == Delivery.Accepted);
-        assert(intake.other("sensor:a", Ticket { audit: audit, id: 40 }).expect("fallback") == Delivery.Accepted);
-        release.send(1).expect("release");
+    // Start the stream and prepare the completion call before filling the
+    // remaining slots. The reply cancels fill's wait for the worker to stop.
+    let values = worker.values();
+    select {
+        reply from worker.answer() => assert(reply.expect("answer") == 5),
+        _ from fill(worker, audit, release) => panic("worker stopped before answering"),
     };
+    var sum = 0;
+    for value in values {
+        sum = sum + value;
+    }
+    assert(sum == 7);
     println(worker.sum().expect("sum"));
     stop(worker);
     stopped(worker);

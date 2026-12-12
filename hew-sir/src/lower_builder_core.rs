@@ -520,6 +520,13 @@ impl<'hir, 'service> Builder<'hir, 'service> {
     ) -> Result<Option<Operand>, SirLoweringError> {
         match source {
             BodySource::Actor {
+                weave: Some(super::ActorWeave::Interface),
+                ..
+            } => {
+                self.set_terminator(SemTerminator::Unreachable)?;
+                Ok(None)
+            }
+            BodySource::Actor {
                 actor,
                 weave:
                     Some(super::ActorWeave::Entry {

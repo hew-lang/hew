@@ -13,18 +13,10 @@ import std.net.cluster;
 
 import std.os;
 
-// This declaration mirrors the server's portable receive interface. The client
-// receives an ordinary KeyValue handle from the authenticated service offer.
-actor KeyValue {
-    #[wire]
-    receive fn put(key: string, value: string) -> string {
-        ""
-    }
-
-    #[wire]
-    receive fn get(key: string) -> string {
-        ""
-    }
+// The client needs only the service signatures.
+interface KeyValue {
+    receive fn put(key: string, value: string) -> string;
+    receive fn get(key: string) -> string;
 }
 
 fn main() -> i64 {

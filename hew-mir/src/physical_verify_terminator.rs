@@ -1331,8 +1331,7 @@ pub(crate) fn verify_terminator(
                 .collect::<Result<Vec<_>, PhysicalError>>()?;
             let result_ty = &slot(*result)?.ty;
             if module.actors.get(actor.0 as usize).is_none_or(|descriptor| {
-                descriptor.id != *actor || descriptor.handlers.is_empty()
-                    || descriptor.handlers.iter().any(|handler| handler.codec.is_none())
+                descriptor.id != *actor || !descriptor.admits_service(*export)
                     || (*export && arguments.get(1) != Some(&descriptor.handle_ty))
                     || !matches!(result_ty, ResolvedTy::Named { args, .. }
                         if if *export {

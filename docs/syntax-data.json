@@ -108,6 +108,7 @@
     "history": "Machine shallow-history destination modifier (contextual after the target state).",
     "initial": "Machine initial child declaration or constructor (contextual inside a compound or region).",
     "intensity": "Supervisor restart-budget field (intensity: N within <duration>)",
+    "interface": "Actor service interface declaration at item position.",
     "items": "Macro rule expansion category: (pattern) => items { template }; an ordinary identifier elsewhere.",
     "mailbox": "Actor mailbox configuration block",
     "method": "Macro attribute-fragment kind: $name: method; an ordinary identifier elsewhere.",
@@ -164,6 +165,7 @@
       "handle",
       "history",
       "initial",
+      "interface",
       "items",
       "method",
       "once",
@@ -435,5 +437,5 @@
       "Weak"
     ]
   },
-  "version": "0.12.1"
+  "version": "0.13.0"
 }

@@ -41,7 +41,8 @@ fn collect_params(ty: &Ty, parameters: &mut Vec<crate::ParamHead>) {
 
 impl Checker {
     pub(super) fn select_wire_actor_codecs(&mut self) {
-        self.reject_unwired_service_interfaces();
+        let services = self.service_sites();
+        self.reject_unwired_service_interfaces(&services);
         let mut instances = Vec::new();
         for (site, ty) in &self.expr_types {
             let mut actors = Vec::new();
@@ -53,7 +54,6 @@ impl Checker {
         // independently of the expression table's hash iteration order.
         instances.sort_by_key(|(_, site)| (site.module_idx, site.start, site.end));
         let indices = std::sync::Arc::clone(&self.file_span_indices);
-        let services = self.service_sites();
         let mut seen = std::collections::HashSet::new();
         for (instance, site) in instances {
             if instance.has_inference_var() {
@@ -62,7 +62,7 @@ impl Checker {
             // A generic instance is reported only where it is offered or
             // received; elsewhere it is ordinary local use of a generic actor.
             let generic = instance.has_type_parameters();
-            let report = !generic || services.contains(&site);
+            let report = !generic || services.contains_key(&site);
             if !seen.insert((instance.clone(), report)) {
                 continue;
             }
@@ -71,30 +71,32 @@ impl Checker {
     }
 
     /// The `peer.export` and `peer.receive_service` call sites.
-    fn service_sites(&self) -> std::collections::HashSet<crate::SpanKey> {
+    fn service_sites(
+        &self,
+    ) -> std::collections::HashMap<crate::SpanKey, crate::runtime_call::ServiceOp> {
+        use crate::runtime_call::ServiceOp;
         self.method_call_rewrites
             .iter()
-            .filter(|(_, rewrite)| {
-                matches!(
-                    rewrite,
-                    super::MethodCallRewrite::RewriteToFunction {
-                        target: super::CallTarget::Runtime(crate::RuntimeCallFamily::Service(
-                            crate::runtime_call::ServiceOp::Export
-                                | crate::runtime_call::ServiceOp::Receive
+            .filter_map(|(site, rewrite)| match rewrite {
+                super::MethodCallRewrite::RewriteToFunction {
+                    target:
+                        super::CallTarget::Runtime(crate::RuntimeCallFamily::Service(
+                            op @ (ServiceOp::Export | ServiceOp::Receive),
                         )),
-                        ..
-                    }
-                )
+                    ..
+                } => Some((site.clone(), *op)),
+                _ => None,
             })
-            .map(|(site, _)| site.clone())
             .collect()
     }
 
-    /// An exported or received actor crosses nodes through every one of its
-    /// receive handlers, so each must declare `#[wire]`. Refuse the offer or
-    /// import at its call rather than leaving the gap for lowering.
-    fn reject_unwired_service_interfaces(&mut self) {
-        let mut sites: Vec<crate::SpanKey> = self.service_sites().into_iter().collect();
+    /// An export exposes only the wire operations. An imported handle must
+    /// be callable through every receive member of its requested type.
+    fn reject_unwired_service_interfaces(
+        &mut self,
+        services: &std::collections::HashMap<crate::SpanKey, crate::runtime_call::ServiceOp>,
+    ) {
+        let mut sites: Vec<_> = services.keys().cloned().collect();
         sites.sort_by_key(|site| (site.module_idx, site.start, site.end));
         let indices = std::sync::Arc::clone(&self.file_span_indices);
         for site in sites {
@@ -114,6 +116,11 @@ impl Checker {
             let Some(protocol) = self.actor_protocol_descriptors.get(&actor_key) else {
                 continue;
             };
+            if services[&site] == crate::runtime_call::ServiceOp::Export
+                && protocol.handlers.iter().any(|handler| handler.wire)
+            {
+                continue;
+            }
             let unwired: Vec<String> = protocol
                 .handlers
                 .iter()
@@ -140,7 +147,7 @@ impl Checker {
                         unwired.join(", ")
                     ),
                     format!(
-                        "mark every receive handler of `{actor}` with `#[wire]`, or offer a smaller actor that forwards to it"
+                        "receive the published interface or mark each public handler of `{actor}` with `#[wire]`"
                     ),
                 )
             };
@@ -253,5 +260,157 @@ impl Checker {
                 handler.remote_receivers.push(receiver);
             }
         }
+    }
+}
+
+impl Checker {
+    /// An actor can publish a composed interface without forwarding its
+    /// messages. Keep the implementation's local indices and private members.
+    pub(super) fn bind_service_interface(
+        &mut self,
+        actor: &hew_parser::ast::ActorDecl,
+        identity: &str,
+    ) {
+        let Some(bounds) = &actor.super_traits else {
+            return;
+        };
+        for bound in bounds {
+            let Some((_, span)) = bound.path.segments.last() else {
+                continue;
+            };
+            // Trait bounds share the actor header but grant no wire access.
+            if self.resolve_trait_path(&bound.path).is_some() {
+                continue;
+            }
+            let Some((owner, contract, arguments)) = self.resolve_service_interface(bound, span)
+            else {
+                continue;
+            };
+            let parameters = &self.type_defs[&owner].type_params;
+            let Some(provider) = self.actor_protocol_descriptors.get_mut(identity) else {
+                continue;
+            };
+            if provider.service_interface.is_some() {
+                self.report_error(
+                    super::TypeErrorKind::InvalidOperation,
+                    span,
+                    "combine the service interfaces in a single interface declaration".to_owned(),
+                );
+                return;
+            }
+            let mut errors = Vec::new();
+            for handler in &mut provider.handlers {
+                handler.wire = false;
+            }
+            for required in &contract.handlers {
+                let Some(handler) = provider
+                    .handlers
+                    .iter_mut()
+                    .find(|h| h.name == required.name)
+                else {
+                    errors.push(format!(
+                        "actor `{identity}` lacks receive handler `{}` required by `{}`",
+                        required.name, bound.path
+                    ));
+                    continue;
+                };
+                let substitute =
+                    |ty: &ResolvedTy| ty.substitute_type_params(parameters, &arguments);
+                if !handler
+                    .param_tys
+                    .iter()
+                    .cloned()
+                    .eq(required.param_tys.iter().map(substitute))
+                    || handler.return_ty != substitute(&required.return_ty)
+                    || self.receive_fails_methods.contains(&handler.declaration)
+                        != self.receive_fails_methods.contains(&required.declaration)
+                {
+                    errors.push(format!(
+                        "receive handler `{identity}.{}` has a different signature from `{}`",
+                        handler.name, required.wire_identity
+                    ));
+                    continue;
+                }
+                handler.wire = true;
+                handler.wire_identity.clone_from(&required.wire_identity);
+            }
+            provider.service_interface = Some((owner, arguments));
+            for error in errors {
+                self.report_error(super::TypeErrorKind::InvalidOperation, span, error);
+            }
+        }
+    }
+
+    fn resolve_service_interface(
+        &mut self,
+        bound: &hew_parser::ast::TraitBound,
+        span: &hew_parser::ast::Span,
+    ) -> Option<(
+        crate::NominalId,
+        crate::ActorProtocolDescriptor,
+        Vec<ResolvedTy>,
+    )> {
+        if !bound.assoc_type_bindings.is_empty() {
+            self.report_error(
+                super::TypeErrorKind::InvalidOperation,
+                span,
+                "service interfaces have no associated type bindings".to_owned(),
+            );
+            return None;
+        }
+        let Some(super::scope::Resolution::Nominal(owner)) = self.resolve_type_path(&bound.path)
+        else {
+            self.report_error(
+                super::TypeErrorKind::InvalidOperation,
+                span,
+                format!("unknown service interface `{}`", bound.path),
+            );
+            return None;
+        };
+        if !self.check_declaration_visible(owner.declaration(), span) {
+            return None;
+        }
+        let key = self.defs.path(owner.declaration());
+        let Some(contract) = self
+            .actor_protocol_descriptors
+            .get(key)
+            .filter(|d| d.is_interface)
+            .cloned()
+        else {
+            self.report_error(
+                super::TypeErrorKind::InvalidOperation,
+                span,
+                format!("expected a service interface, found `{key}`"),
+            );
+            return None;
+        };
+        let parameters = self.type_defs.get(&owner)?.type_params.clone();
+        let arguments: Vec<_> = bound
+            .type_args
+            .iter()
+            .flatten()
+            .map(|arg| self.resolve_type_expr(arg))
+            .collect();
+        if arguments.len() != parameters.len() {
+            self.report_error(
+                super::TypeErrorKind::ArityMismatch,
+                span,
+                format!(
+                    "interface `{}` expects {} type arguments",
+                    bound.path,
+                    parameters.len()
+                ),
+            );
+            return None;
+        }
+        self.enforce_nominal_instantiation_bounds(owner, &arguments, span);
+        let Ok(arguments) = arguments
+            .iter()
+            .map(ResolvedTy::from_ty)
+            .collect::<Result<Vec<_>, _>>()
+        else {
+            return None;
+        };
+        Some((owner, contract, arguments))
     }
 }

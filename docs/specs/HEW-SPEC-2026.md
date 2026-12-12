@@ -129,6 +129,47 @@ role and re-resolves on every use (§5.6). Direct and imported references name a
 exact incarnation. `is` compares the carried identity, so a role differs from
 its occupant and remains equal to its aliases across replacement.
 
+**Service interfaces.** An `interface` declares the public receive operations of
+an actor handle. Each signature ends with a semicolon. A signature has no
+body, default argument or scheduling attribute. Interface operations use the
+wire data rules in §7. An interface cannot be spawned or used as a supervisor
+child. A received handle supports ordinary completion calls.
+
+```hew
+interface Reader {
+    receive fn get(key: string) -> string;
+}
+
+interface Store: Reader {
+    receive fn put(key: string, value: string);
+}
+
+actor Cache: Store {
+    var values: HashMap<string, string>;
+
+    receive fn get(key: string) -> string {
+        values.get(key) ?? ""
+    }
+
+    receive fn put(key: string, value: string) {
+        values.insert(key, value);
+    }
+
+    receive fn reset() {
+        values.clear();
+    }
+}
+```
+
+An interface may inherit operations from several interfaces separated by
+`+`. Shared inherited signatures occur once. Cycles, conflicting operations
+and missing implementations are errors. A provider names one interface
+after `:` and supplies all its operations with matching parameter types in
+order, return types and declared failure behaviour. The provider's other
+handlers (such as `reset`) stay local. Composition leaves dispatch, ordering
+and lifetime with one actor. A provider without a named interface exports
+its `#[wire]` handlers. HEW-DIST-SPEC §7.1 specifies admission.
+
 **Completion calls.** A call on a `receive fn` through an actor handle waits
 for the handler to finish, exactly as a call on a function does.
 `<pid>.<method>(<args>)` has type `Result<R, ActorError<E, Req>>`, where `R` is
@@ -8918,6 +8959,11 @@ Hew adopts Protobuf-style invariants:
 Hew tooling provides:
 
 - `hew wire check --against <schema>` to enforce these rules during builds or CI.
+  When the baseline publishes service operations, the check also compares
+  their parameters, replies and declared failure behaviour. Concrete services
+  require exact wire identities (§2.1.1).
+- `hew wire emit file.hew --actor Name` writes the selected public service
+  declaration and its wire types as a Hew module.
 
 ### 7.3 Encoding Formats
 
@@ -10036,6 +10082,7 @@ an ordinary name is legal everywhere else:
 | `emit` | a machine transition body's emit statement |
 | `pool`, `count`, `backoff`, `stop` | a supervisor body's pool clause and its child clauses (§5.1) |
 | `events`, `emits`, `reenter`, `initial`, `always`, `completion`, `final`, `parallel`, `region`, `history` | machine declaration headers, state modifiers, and transition triggers and modifiers (§3.11) |
+| `interface` | a service interface declaration (§2.1.1) |
 | `mailbox`, `overflow`, `intensity`, `within`, `shutdown`, `infinity` | actor and supervisor configuration clauses, and `within` a scope deadline (§4.11.3) |
 | `handle` | the error-recovery and scope-failure clause (§2.2.1, §4.11.3) |
 | `fails`, `error`, `err` | a function's failure clause, `return error`, and `defer err` (§2.2.1) |

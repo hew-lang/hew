@@ -2484,6 +2484,14 @@ impl Checker {
 
         if let Some(actor) = actor {
             let name = self.defs.path(actor.declaration()).to_string();
+            if self
+                .actor_protocol_descriptors
+                .get(&name)
+                .is_some_and(|d| d.is_interface)
+            {
+                self.report_error(TypeErrorKind::InvalidOperation, span, format!("cannot spawn interface `{name}`; receive it from a peer or spawn a concrete actor"));
+                return Ty::Error;
+            }
             let (kind, type_params) = match self.type_defs.get(&actor) {
                 Some(definition) => (definition.kind, definition.type_params.clone()),
                 None => return Ty::Error,

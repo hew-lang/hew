@@ -1,0 +1,87 @@
+import std.os;
+import std.fs;
+import std.net;
+import std.net.cluster;
+
+#[wire]
+type Value {
+    value: i64 @1;
+}
+
+#[wire]
+type Entry {
+    amount: Value @1;
+}
+
+#[wire]
+type Amount {
+    value: i64 @9;
+}
+
+#[wire]
+type Deposit {
+    amount: Amount @1;
+}
+
+#[wire]
+type Balance {
+    total: i64 @7;
+}
+
+#[wire]
+type Receipt {
+    balance: Balance @1;
+}
+
+// The client has no implementation. Its declaration order differs
+// from the private actor on the server.
+interface Ledger {
+    receive fn read() -> i64;
+    receive fn post(request: Entry) -> Entry;
+}
+
+interface RequestProbe {
+    receive fn post(request: Deposit) -> i64;
+    receive fn count() -> i64;
+}
+
+interface ReplyProbe {
+    receive fn read() -> Receipt;
+    receive fn count() -> i64;
+}
+
+actor Marker {
+}
+
+fn main() {
+    let kx = os.env("HEW_DIST_KX_DIR").expect("credentials");
+    let scenario = os.env("HEW_DIST_SCENARIO").expect("scenario");
+    Node.start(NodeConfig { bind: "127.0.0.1:0", transport: NodeTransport.Tcp, key: f"{kx}/client.key", cluster: f"{kx}/client.enrollment", seeds: [] }).expect("client start");
+    let local = spawn Marker;
+    Node.register("client", local).expect("register client");
+    let port = fs.read(f"{kx}/server.ready").expect("server port");
+    Node.connect(f"127.0.0.1:{port}").expect("connect");
+    let server = cluster.wait_registered("server").expect("discover server");
+    let peer: net.PeerSession = Node.peer(server.node_id()).expect("server session");
+    // The runtime reports an unauthorized import as RoutingFailed.
+    if scenario == "request" {
+        match peer.receive_service<RequestProbe>() {
+            .Err(ActorError.RoutingFailed) => {}
+            .Ok(_) => panic("admitted incompatible request"),
+            .Err(error) => panic(f"unexpected request refusal: {error}"),
+        }
+    } else if scenario == "reply" {
+        match peer.receive_service<ReplyProbe>() {
+            .Err(ActorError.RoutingFailed) => {}
+            .Ok(_) => panic("admitted incompatible reply"),
+            .Err(error) => panic(f"unexpected reply refusal: {error}"),
+        }
+    } else {
+        let ledger = peer.receive_service<Ledger>().expect("compatible ledger");
+        let receipt = ledger.post(Entry { amount: Value { value: 5 } }).expect("deposit");
+        assert(receipt.amount.value == 42);
+        assert(ledger.read().expect("live ledger") == 42);
+    }
+    Node.shutdown();
+    println(f"PASS client {scenario}");
+}

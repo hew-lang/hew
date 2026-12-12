@@ -2,10 +2,19 @@
 
 ## [Unreleased]
 
+## [0.13.0] - 2026-12-11
+
 ### Changed (breaking)
 
-[BREAKING.md](BREAKING.md#unreleased) has migration steps for each change.
+[BREAKING.md](BREAKING.md#hew-0130) has migration steps for each change.
 
+- Service grants check request and reply schemas at import. Rebuild both
+  ends. Offers for other services stay available for their own receivers.
+- Native registration moves from `hew_node_api_register_handle_string` to
+  `hew_node_name_register` with an actor type ID. Use unsigned 32-bit
+  restart and time limits with `hew_supervisor_new`.
+- Move `link` and `monitor` outside `defer` because they may wait. An
+  `#[opaque]` close must consume its receiver on every path.
 - `Node.register` returns `Result<(), RegisterError>` instead of an `i32`
   status, and works before `Node.start`. `LookupError` gains `TypeMismatch`.
 - `stopped` returns the `DownReason` the actor or tree ended with, instead
@@ -101,6 +110,9 @@
 
 ### Added
 
+- `hew wire emit file.hew --actor Name` writes an importable service
+  interface. Providers can also implement a hand-written interface composed
+  from several sets of receive signatures.
 - `whereis<A>(name)` returns the local actor registered under `name`, only
   when it was registered as `A`, and `Node.unregister(name)` withdraws a
   name. Names work without a node; a running node publishes them, including

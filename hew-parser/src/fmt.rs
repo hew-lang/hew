@@ -381,6 +381,23 @@ impl<'a> Formatter<'a> {
         layers
     }
 
+    /// The start of the `name:` clause whose value is at `value`, two tokens
+    /// before it: a comment after the `:` stays there.
+    fn clause_start(&self, value: &Span) -> usize {
+        self.token_at_or_after(value.start)
+            .checked_sub(2)
+            .and_then(|index| self.tokens.get(index))
+            .map_or(value.start, |(_, span)| span.start)
+    }
+
+    /// Where the source text of the expression at `span` starts: at the
+    /// outermost `(` written around it, or at the expression itself.
+    fn source_start(&self, span: &Span) -> usize {
+        self.source_parens(span)
+            .first()
+            .map_or(span.start, |&(_, open, _)| open)
+    }
+
     /// Whether the source already parenthesizes the expression at `span`,
     /// so the formatter must not add its own layer.
     fn source_parenthesizes(&self, span: &Span) -> bool {
@@ -467,13 +484,28 @@ impl<'a> Formatter<'a> {
         }
         let mut written = 0;
         for (_, span) in hew_lexer::Lexer::new(s) {
-            let index = self.token_at_or_after(self.prev_source_pos);
-            let Some(source_span) = self.tokens.get(index).map(|(_, span)| span.clone()) else {
+            let Some(mut at) = self.source_cursor() else {
                 break;
             };
-            if self.source[source_span.clone()] != s[span.start..span.end] {
+            let text = &s[span.start..span.end];
+            // The source may spell this token as the front of a longer one:
+            // a type list's `>` is half of a `>>`, a closure's `|` half of `||`.
+            // A `,` or `;` the formatter drops, as after a block arm, is
+            // stepped over.
+            while !self.source[at.clone()].starts_with(text)
+                && matches!(&self.source[at.clone()], "," | ";")
+                && !matches!(text, "," | ";")
+            {
+                let next = self.token_at_or_after(at.end);
+                let Some((_, span)) = self.tokens.get(next) else {
+                    break;
+                };
+                at = span.clone();
+            }
+            if !self.source[at.clone()].starts_with(text) {
                 continue;
             }
+            let source_span = at.start..at.start + text.len();
             let pending = self
                 .comments
                 .get(self.next_comment)
@@ -496,6 +528,19 @@ impl<'a> Formatter<'a> {
         self.output.push_str(&s[written..]);
     }
 
+    /// The rest of the source token the cursor is in, or the whole next
+    /// token when the cursor sits between tokens.
+    fn source_cursor(&self) -> Option<Span> {
+        let pos = self.prev_source_pos;
+        let index = self.token_at_or_after(pos);
+        if let Some((_, inside)) = index.checked_sub(1).and_then(|i| self.tokens.get(i)) {
+            if inside.start < pos && pos < inside.end {
+                return Some(pos..inside.end);
+            }
+        }
+        self.tokens.get(index).map(|(_, span)| span.clone())
+    }
+
     fn writeln(&mut self, s: &str) {
         self.write_indent();
         self.output.push_str(s);
@@ -504,6 +549,13 @@ impl<'a> Formatter<'a> {
 
     fn newline(&mut self) {
         self.output.push('\n');
+    }
+
+    /// Indent, unless a comment flushed just before already began the line.
+    fn write_indent_at_line_start(&mut self) {
+        if self.output.is_empty() || self.output.ends_with('\n') {
+            self.write_indent();
+        }
     }
 
     fn write_indent(&mut self) {
@@ -551,7 +603,20 @@ impl<'a> Formatter<'a> {
             let empty = items.is_empty();
             self.write(if empty { open.trim_end() } else { open });
             self.comma_sep(items, fmt_item);
+            let mut close = close;
             if let Some((_, close_token)) = bounds {
+                // A kept trailing comma goes before the comments after it.
+                if let (Some(rest), Some((hew_lexer::Token::Comma, comma))) = (
+                    close.trim_start().strip_prefix(','),
+                    close_token.checked_sub(1).and_then(|i| self.tokens.get(i)),
+                ) {
+                    let comma = comma.clone();
+                    self.flush_inline_comments(comma.start);
+                    self.trim_trailing_spaces();
+                    self.write(",");
+                    self.prev_source_pos = comma.end;
+                    close = rest;
+                }
                 // The cursor stops at the closer; writing it moves past.
                 let close_pos = self.tokens[close_token].1.start;
                 self.flush_inline_comments(close_pos);
@@ -764,23 +829,76 @@ impl<'a> Formatter<'a> {
             }
         }
         self.write(" {");
-        // Comments between the `{` and a leading base stay before its `..`.
-        if let Some((true, dots)) = dots {
-            self.flush_inline_comments(dots);
+        match dots {
+            // Comments between the `{` and a leading base stay before its `..`.
+            Some((true, dots)) => {
+                self.flush_inline_comments(dots);
+                self.write_base_space();
+                self.write("..");
+                self.format_expr(base);
+                self.flush_comments_before_token_after(base.1.end);
+            }
+            Some((false, dots)) => {
+                self.write_base_space();
+                self.format_hoisted_base(base, dots);
+            }
+            None => {
+                self.write_base_space();
+                self.write("..");
+                self.format_expr(base);
+                self.flush_comments_before_token_after(base.1.end);
+            }
         }
-        if !self.output.ends_with([' ', '\n']) {
-            self.write(" ");
-        }
-        self.write("..");
-        self.format_expr(base);
-        // Comments written after a trailing base belong with it.
-        self.flush_comments_before_token_after(base.1.end);
         if !fields.is_empty() {
             self.trim_trailing_spaces();
             self.write(", ");
         }
         self.comma_sep(&fields, write_field);
-        self.write(" }");
+        // Comments after the last field and before a hoisted base's `..`
+        // stay after the fields.
+        if let Some((false, dots)) = dots {
+            self.flush_inline_comments(dots);
+            self.trim_trailing_spaces();
+        }
+        // After a line comment the `}` starts its continuation line.
+        let line_start = self.output.trim_end_matches(' ').ends_with('\n');
+        self.write(if line_start { "}" } else { " }" });
+    }
+
+    fn write_base_space(&mut self) {
+        if !self.output.ends_with([' ', '\n']) {
+            self.write(" ");
+        }
+    }
+
+    /// Print a base the source wrote after the fields, `..` at `dots`, ahead
+    /// of them. Only the comments from its `..` to the token after it go
+    /// with it; those among the fields wait for the fields, and the source
+    /// cursor comes back to them.
+    fn format_hoisted_base(&mut self, base: &Spanned<Expr>, dots: usize) {
+        let end = self
+            .tokens
+            .get(self.token_at_or_after(base.1.end))
+            .map_or(self.source.len(), |(_, span)| span.start);
+        let low = self
+            .comments
+            .partition_point(|c| c.span.start < dots)
+            .max(self.next_comment);
+        let high = self
+            .comments
+            .partition_point(|c| c.span.start < end)
+            .max(low);
+        let own: Vec<Comment> = self.comments.drain(low..high).collect();
+        let rest = std::mem::replace(&mut self.comments, own);
+        let (next_comment, cursor) = (self.next_comment, self.prev_source_pos);
+        self.next_comment = 0;
+        self.prev_source_pos = dots;
+        self.write("..");
+        self.format_expr(base);
+        self.flush_inline_comments(end);
+        self.comments = rest;
+        self.next_comment = next_comment;
+        self.prev_source_pos = cursor;
     }
 
     /// Whether the source wrote the field at `field` as its own token after
@@ -1100,7 +1218,8 @@ impl<'a> Formatter<'a> {
     }
 
     /// Write ` else ` for the next `else`. A comment the author put between
-    /// the closing `}` and `else` keeps its line, so `else` starts its own.
+    /// the closing `}` and `else` keeps its line, so `else` starts its own,
+    /// unless the comment shares the line of both.
     fn write_else(&mut self) {
         let index = self.token_at_or_after(self.prev_source_pos);
         let Some((hew_lexer::Token::Else, span)) = self.tokens.get(index) else {
@@ -1108,11 +1227,18 @@ impl<'a> Formatter<'a> {
             return;
         };
         let (start, end) = (span.start, span.end);
-        if self
+        let pending = self
             .comments
             .get(self.next_comment)
-            .is_some_and(|c| c.span.start < start)
-        {
+            .is_some_and(|c| c.span.start < start);
+        let previous_end = index.checked_sub(1).map_or(0, |i| self.tokens[i].1.end);
+        if pending && !self.source[previous_end..start].contains('\n') {
+            // `} /* note */ else` stays on one line.
+            self.write(" ");
+            self.flush_inline_comments(start);
+            self.trim_trailing_spaces();
+            self.write(" else ");
+        } else if pending {
             self.newline();
             self.flush_comments_before(start);
             self.write_indent();
@@ -2102,7 +2228,11 @@ impl<'a> Formatter<'a> {
         }
         self.write_indent();
         self.write_visibility(decl.visibility);
-        self.write("actor ");
+        self.write(if decl.is_interface {
+            "interface "
+        } else {
+            "actor "
+        });
         self.write_ident(decl.name);
         if !decl.type_params.is_empty() {
             self.write("<");
@@ -2173,7 +2303,9 @@ impl<'a> Formatter<'a> {
                     }
                 }
                 ActorMember::Init(init) => self.format_actor_init(init, span_end),
-                ActorMember::Receive(recv) => self.format_receive_fn(recv, span_end),
+                ActorMember::Receive(recv) => {
+                    self.format_receive_fn(recv, span_end, decl.is_interface);
+                }
                 ActorMember::Method(method) => self.format_fn(method, span_end),
             }
         }
@@ -2836,6 +2968,30 @@ impl<'a> Formatter<'a> {
     fn format_attributes(&mut self, attrs: &[Attribute]) {
         for attr in attrs {
             self.flush_comments_before(attr.span.start);
+            // A macro's written arguments are raw tokens: the attribute prints
+            // as written, its whitespace and comments included.
+            let written_call = match attr.args.as_slice() {
+                [AttributeArg::Tokens(call)] => Some(call).filter(|call| {
+                    matches!(
+                        &call.input,
+                        crate::macro_syntax::TokenTree::Group { span, .. }
+                            if self.source.get(span.start..).is_some_and(|t| t.starts_with('('))
+                    )
+                }),
+                _ => None,
+            };
+            if written_call.is_some() {
+                // Comments inside are part of that text.
+                self.write_indent();
+                self.output.push_str(&self.source[attr.span.clone()]);
+                self.newline();
+                self.next_comment = self
+                    .comments
+                    .partition_point(|c| c.span.start < attr.span.end)
+                    .max(self.next_comment);
+                self.prev_source_pos = attr.span.end;
+                continue;
+            }
             if self
                 .source
                 .get(attr.span.clone())
@@ -2913,7 +3069,7 @@ impl<'a> Formatter<'a> {
         }
     }
 
-    fn format_receive_fn(&mut self, recv: &ReceiveFnDecl, scope_end: usize) {
+    fn format_receive_fn(&mut self, recv: &ReceiveFnDecl, scope_end: usize, is_interface: bool) {
         self.write_outer_doc(recv.doc_comment.as_ref());
         self.format_attributes(&recv.attributes);
         self.flush_after_attributes(&recv.attributes);
@@ -2932,8 +3088,13 @@ impl<'a> Formatter<'a> {
             recv.return_type.as_ref(),
             recv.where_clause.as_ref(),
         );
-        self.write(" ");
-        self.format_block(&recv.body, scope_end);
+        if is_interface {
+            self.write_token(";", |t| matches!(t, hew_lexer::Token::Semicolon));
+            self.end_member(recv.span.end);
+        } else {
+            self.write(" ");
+            self.format_block(&recv.body, scope_end);
+        }
         self.newline();
     }
 
@@ -2980,7 +3141,7 @@ impl<'a> Formatter<'a> {
             ));
         }
         if let Some(backoff) = &decl.backoff {
-            clauses.push((backoff.1.start, Member::Backoff));
+            clauses.push((self.clause_start(&backoff.1), Member::Backoff));
         }
         clauses.extend(
             decl.children
@@ -3272,10 +3433,17 @@ impl<'a> Formatter<'a> {
         self.comma_sep(params, format_parameter);
         self.write(")");
         // An omitted return type is unit; keep a unit the author wrote out.
-        let written_unit = self
-            .source
-            .get(return_type.1.clone())
-            .is_some_and(|t| t.split_whitespace().collect::<String>() == "()");
+        let written_unit = self.source.get(return_type.1.clone()).is_some_and(|t| {
+            let mut tokens = hew_lexer::Lexer::new(t).map(|(token, _)| token);
+            matches!(
+                (tokens.next(), tokens.next(), tokens.next()),
+                (
+                    Some(hew_lexer::Token::LeftParen),
+                    Some(hew_lexer::Token::RightParen),
+                    None
+                )
+            )
+        });
         if written_unit || !matches!(return_type.0, TypeExpr::Tuple(ref elems) if elems.is_empty())
         {
             self.format_return_clause(return_type);
@@ -3632,7 +3800,7 @@ impl<'a> Formatter<'a> {
             self.prev_source_pos = open + 1;
         }
         for (index, stmt) in block.stmts.iter().enumerate() {
-            self.flush_comments_before(stmt.1.start);
+            self.flush_comments_before(self.source_start(&stmt.1));
             self.format_stmt(&stmt.0);
             // A final `if`/`match` is the block's value unless a `;` ends it,
             // so the source's `;` stays to keep the value discarded.
@@ -3649,7 +3817,7 @@ impl<'a> Formatter<'a> {
             self.prev_source_pos = self.prev_source_pos.max(stmt.1.end);
         }
         if let Some(trailing) = &block.trailing_expr {
-            self.flush_comments_before(trailing.1.start);
+            self.flush_comments_before(self.source_start(&trailing.1));
             self.write_indent();
             self.format_expr(trailing);
             self.newline();
@@ -5110,21 +5278,16 @@ impl<'a> Formatter<'a> {
                 if let Some(t) = timeout {
                     self.format_timeout(t);
                 }
+                self.flush_block_end_comments(expr.1.end);
                 self.indent -= 1;
                 self.write_indent();
                 self.write("}");
             }
             Expr::Race(exprs) => {
-                self.write("race [\n");
-                self.indent += 1;
-                for e in exprs {
-                    self.write_indent();
-                    self.format_expr(e);
-                    self.write(",\n");
-                }
-                self.indent -= 1;
-                self.write_indent();
-                self.write("]");
+                // Laid out as the source laid it out, like an array literal.
+                self.write("race ");
+                let bounds = self.trailing_list(&expr.1, "]");
+                self.delimited_list("[", "]", exprs, bounds, false, true, Formatter::format_expr);
             }
             Expr::UnsafeBlock(block) => {
                 self.write("unsafe ");
@@ -5337,7 +5500,7 @@ impl<'a> Formatter<'a> {
 
     fn format_select_arm(&mut self, arm: &SelectArm) {
         self.flush_comments_before(arm.binding.1.start);
-        self.write_indent();
+        self.write_indent_at_line_start();
         self.format_pattern(&arm.binding);
         self.write(" from ");
         self.format_expr(&arm.source);
@@ -5350,14 +5513,16 @@ impl<'a> Formatter<'a> {
     }
 
     fn format_timeout(&mut self, tc: &TimeoutClause) {
-        if let Some((hew_lexer::Token::After, span)) = self
-            .tokens
-            .get(self.token_at_or_after(self.prev_source_pos))
-        {
+        // The arm before may end in a `,` the formatter dropped.
+        let mut index = self.token_at_or_after(self.prev_source_pos);
+        while matches!(self.tokens.get(index), Some((hew_lexer::Token::Comma, _))) {
+            index += 1;
+        }
+        if let Some((hew_lexer::Token::After, span)) = self.tokens.get(index) {
             let start = span.start;
             self.flush_comments_before(start);
         }
-        self.write_indent();
+        self.write_indent_at_line_start();
         self.write("after ");
         self.format_expr(&tc.duration);
         self.write_token(" => ", |t| matches!(t, hew_lexer::Token::FatArrow));

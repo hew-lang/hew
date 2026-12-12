@@ -1802,6 +1802,13 @@ hew-fmt-fidelity: ## Check: prove every .hew source reprints faithfully through 
 	HEW_FMT_FIDELITY_ROOTS="$(HEW_FMT_FIDELITY_ROOTS)" cargo test -p hew-parser \
 		--test fmt_roundtrip_corpus --test fmt_fidelity -- --nocapture
 
+# Every token gap of every workspace .hew file, with a comment or line break
+# written there, must still reprint faithfully. Release mode for millions of
+# formats.
+.PHONY: hew-fmt-sweep
+hew-fmt-sweep: ## Check: prove hew fmt keeps a comment or line break at every token gap
+	cargo test --release -p hew-parser --test fmt_roundtrip_corpus -- --ignored sweep::
+
 # Check that std/ and examples/ .hew sources are formatted.
 # Run `find std examples -type f -name "*.hew" -print0 | xargs -0 hew fmt` to fix.
 hew-fmt-check: hew-native hew-fmt-fidelity ## Check: std/ and examples/ .hew files are formatted

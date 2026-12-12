@@ -30,7 +30,7 @@ The [2026 specification](docs/specs/HEW-SPEC-2026.md) and the
 [language guide](docs/hew-language-guide.md) describe the current language.
 Old spellings and layouts quoted below are history, not current guidance.
 
-## Unreleased
+## Hew 0.13.0
 
 ### Source changes
 
@@ -210,24 +210,24 @@ json`, the language server and the terminal header now report one code per
   `InvalidOperation` is being split the same way. These errors now have their
   own codes:
 
-  | Error | Code |
-  | --- | --- |
-  | A unary operator on a type that lacks it (`-true`) | `E_INVALID_OPERATOR` |
-  | `==`, `<` and friends on a type with no `Eq` or `PartialOrd` | `E_NOT_COMPARABLE` |
-  | `[]` on a value that cannot be indexed | `E_NOT_INDEXABLE` |
-  | A literal index outside a fixed-size array | `E_INDEX_OUT_OF_RANGE` |
-  | `for` over a value that cannot be iterated | `E_NOT_ITERABLE` |
-  | `break` or `continue` outside a loop | `E_BREAK_OUTSIDE_LOOP` |
-  | `break @label` naming no enclosing loop | `E_UNKNOWN_LOOP_LABEL` |
-  | `return`, `break`, `continue` or `?` leaving a `defer` body | `E_DEFER_ESCAPE` |
-  | `?` or `handle` on a value that is not a `Result` or `Option` | `E_TRY_OPERAND` |
-  | A field named twice in a record literal or pattern | `E_DUPLICATE_FIELD` |
-  | A record pattern that leaves out fields without `..` | `E_PATTERN_MISSING_FIELDS` |
-  | A `for` pattern that can fail to match | `E_REFUTABLE_FOR` |
-  | A literal or range pattern the scrutinee type cannot match | `E_RANGE_PATTERN` |
-  | `main` with parameters or an unsupported return type | `E_MAIN_SIGNATURE` |
-  | `await` on something that is not a task | `E_INVALID_AWAIT` |
-  | A negative or non-integer array repeat count | `E_ARRAY_LENGTH` |
+  | Error                                                         | Code                       |
+  | ------------------------------------------------------------- | -------------------------- |
+  | A unary operator on a type that lacks it (`-true`)            | `E_INVALID_OPERATOR`       |
+  | `==`, `<` and friends on a type with no `Eq` or `PartialOrd`  | `E_NOT_COMPARABLE`         |
+  | `[]` on a value that cannot be indexed                        | `E_NOT_INDEXABLE`          |
+  | A literal index outside a fixed-size array                    | `E_INDEX_OUT_OF_RANGE`     |
+  | `for` over a value that cannot be iterated                    | `E_NOT_ITERABLE`           |
+  | `break` or `continue` outside a loop                          | `E_BREAK_OUTSIDE_LOOP`     |
+  | `break @label` naming no enclosing loop                       | `E_UNKNOWN_LOOP_LABEL`     |
+  | `return`, `break`, `continue` or `?` leaving a `defer` body   | `E_DEFER_ESCAPE`           |
+  | `?` or `handle` on a value that is not a `Result` or `Option` | `E_TRY_OPERAND`            |
+  | A field named twice in a record literal or pattern            | `E_DUPLICATE_FIELD`        |
+  | A record pattern that leaves out fields without `..`          | `E_PATTERN_MISSING_FIELDS` |
+  | A `for` pattern that can fail to match                        | `E_REFUTABLE_FOR`          |
+  | A literal or range pattern the scrutinee type cannot match    | `E_RANGE_PATTERN`          |
+  | `main` with parameters or an unsupported return type          | `E_MAIN_SIGNATURE`         |
+  | `await` on something that is not a task                       | `E_INVALID_AWAIT`          |
+  | A negative or non-integer array repeat count                  | `E_ARRAY_LENGTH`           |
 
   The remaining `InvalidOperation` errors keep that kind until they are split. Dereferencing a raw pointer inside `unsafe`
   (`E_RAW_POINTER_OP`) is now reported as a compiler limitation, with the
@@ -313,6 +313,21 @@ json`, the language server and the terminal header now report one code per
   `Quarantine` did before, and every other policy behaved as `FailFast`.
 
 ### Native, ABI and wire changes
+
+- **Native actor registration requires the actor type.** Replace
+  `hew_node_api_register_handle_string` with `hew_node_name_register`.
+  Pass the managed name, local handle and the same 64-bit actor type ID
+  used by `hew_node_name_whereis`. Hew callers can use `Node.register`
+  to supply the type automatically.
+- **Supervisor limits are unsigned.** In bindings for `hew_supervisor_new`,
+  declare both the restart limit and the window in seconds as `uint32_t`.
+  Check signed inputs before conversion. The strategy remains an `int`.
+- **Service identities include the payload contract.** Rebuild both ends of
+  each service. An older node can still join the mesh, but its name-only
+  grants cannot satisfy a checked import. A receive waits past offers of
+  unrelated services from the same peer. Use a scope deadline when a service
+  might be absent. A different signature for the requested service still
+  fails with `ActorError.RoutingFailed`.
 
 - **`hew_set_partition_policy` is removed, and a link request's `policy_tag`
   means its partition choice.** The runtime export is gone with the

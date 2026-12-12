@@ -202,6 +202,12 @@ pub const CONTEXTUAL_WORDS: &[ContextualWord] = &[
         description: "Supervisor restart-budget field (intensity: N within <duration>)",
     },
     ContextualWord {
+        word: "interface",
+        callable_qualifier: false,
+        position: ContextualPosition::Structural,
+        description: "Actor service interface declaration at item position.",
+    },
+    ContextualWord {
         word: "items",
         callable_qualifier: false,
         position: ContextualPosition::Structural,

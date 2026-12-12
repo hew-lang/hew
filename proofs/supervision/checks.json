@@ -20,6 +20,7 @@
         "MaxPark": 1,
         "Hooks": false,
         "RootStop": true,
+        "MainReturn": true,
         "Terminate": false,
         "StuckInit": false,
         "Mutation": "none"
@@ -44,6 +45,7 @@
         "MaxPark": 1,
         "Hooks": false,
         "RootStop": true,
+        "MainReturn": false,
         "Terminate": false,
         "StuckInit": false,
         "Mutation": "none"
@@ -68,6 +70,7 @@
         "MaxPark": 1,
         "Hooks": false,
         "RootStop": true,
+        "MainReturn": false,
         "Terminate": false,
         "StuckInit": false,
         "Mutation": "none"
@@ -92,6 +95,7 @@
         "MaxPark": 1,
         "Hooks": true,
         "RootStop": true,
+        "MainReturn": false,
         "Terminate": false,
         "StuckInit": false,
         "Mutation": "none"
@@ -116,6 +120,7 @@
         "MaxPark": 0,
         "Hooks": false,
         "RootStop": true,
+        "MainReturn": false,
         "Terminate": false,
         "StuckInit": false,
         "Mutation": "none"
@@ -140,6 +145,7 @@
         "MaxPark": 1,
         "Hooks": false,
         "RootStop": true,
+        "MainReturn": true,
         "Terminate": true,
         "StuckInit": false,
         "Mutation": "none"
@@ -164,6 +170,7 @@
         "MaxPark": 0,
         "Hooks": false,
         "RootStop": true,
+        "MainReturn": false,
         "Terminate": false,
         "StuckInit": false,
         "Mutation": "none"
@@ -188,6 +195,7 @@
         "MaxPark": 0,
         "Hooks": false,
         "RootStop": true,
+        "MainReturn": false,
         "Terminate": false,
         "StuckInit": false,
         "Mutation": "none"
@@ -212,6 +220,7 @@
         "MaxPark": 1,
         "Hooks": false,
         "RootStop": true,
+        "MainReturn": false,
         "Terminate": false,
         "StuckInit": false,
         "Mutation": "none"
@@ -256,6 +265,7 @@
         "MaxPark": 1,
         "Hooks": true,
         "RootStop": true,
+        "MainReturn": false,
         "Terminate": true,
         "StuckInit": false,
         "Mutation": "none"
@@ -280,6 +290,7 @@
         "MaxPark": 0,
         "Hooks": true,
         "RootStop": true,
+        "MainReturn": false,
         "Terminate": false,
         "StuckInit": false,
         "Mutation": "none"
@@ -304,6 +315,7 @@
         "MaxPark": 1,
         "Hooks": false,
         "RootStop": true,
+        "MainReturn": false,
         "Terminate": false,
         "StuckInit": false,
         "Mutation": "none"
@@ -328,6 +340,7 @@
         "MaxPark": 1,
         "Hooks": false,
         "RootStop": true,
+        "MainReturn": true,
         "Terminate": false,
         "StuckInit": true,
         "Mutation": "none"
@@ -352,6 +365,7 @@
         "MaxPark": 1,
         "Hooks": false,
         "RootStop": true,
+        "MainReturn": true,
         "Terminate": false,
         "StuckInit": true,
         "Mutation": "none"
@@ -1128,6 +1142,74 @@
       "property": "HeldRootStopApplies",
       "kind": "property",
       "mutation": "root_held_never_applies"
+    },
+    {
+      "model": "flat_one_for_one",
+      "property": "EndAppliesHeldStops",
+      "kind": "property"
+    },
+    {
+      "model": "flat_one_for_all",
+      "property": "EndAppliesHeldStops",
+      "kind": "property"
+    },
+    {
+      "model": "flat_rest_for_one",
+      "property": "EndAppliesHeldStops",
+      "kind": "property"
+    },
+    {
+      "model": "nested_stop",
+      "property": "EndAppliesHeldStops",
+      "kind": "property"
+    },
+    {
+      "model": "flat_one_for_one",
+      "property": "MainReturnCutsNothing",
+      "kind": "invariant"
+    },
+    {
+      "model": "nested_stop",
+      "property": "MainReturnCutsNothing",
+      "kind": "invariant"
+    },
+    {
+      "model": "live_end",
+      "property": "MainReturnCutsNothing",
+      "kind": "invariant"
+    },
+    {
+      "model": "live_nested_end",
+      "property": "MainReturnCutsNothing",
+      "kind": "invariant"
+    },
+    {
+      "model": "live_end",
+      "property": "EndAppliesHeldStops",
+      "kind": "property"
+    },
+    {
+      "model": "live_nested_end",
+      "property": "EndAppliesHeldStops",
+      "kind": "property"
+    },
+    {
+      "model": "flat_rest_for_one",
+      "property": "EndAppliesHeldStops",
+      "kind": "property",
+      "mutation": "end_skips_held_stops"
+    },
+    {
+      "model": "nested_stop",
+      "property": "EndAppliesHeldStops",
+      "kind": "property",
+      "mutation": "end_skips_held_stops"
+    },
+    {
+      "model": "live_end",
+      "property": "MainReturnCutsNothing",
+      "kind": "invariant",
+      "mutation": "main_return_cuts"
     }
   ]
 }

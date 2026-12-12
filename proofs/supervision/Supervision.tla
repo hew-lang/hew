@@ -26,6 +26,7 @@ CONSTANTS
     MaxPark,      \* bound on constructor suspensions
     Hooks,        \* BOOLEAN: children declare #[on(crash)] and may answer any CrashAction
     RootStop,     \* BOOLEAN: stop(root) and the program's end may happen
+    MainReturn,   \* BOOLEAN: main may return before the program's end
     Terminate,    \* BOOLEAN: terminate(root) and terminate(R.N) may be requested
     StuckInit,    \* BOOLEAN: a replacement's init may never finish before the program's end
     Mutation      \* "none" or the name of one deliberate defect (README)
@@ -40,7 +41,8 @@ ASSUME Mutation \in {"none", "budget_le", "window_exclusive", "no_running_check"
                      "stop_not_held", "root_stop_not_held",
                      "late_crash_unrecovered", "terminate_held",
                      "end_waits_for_init", "held_stop_never_applies",
-                     "nested_left_running", "root_held_never_applies"}
+                     "nested_left_running", "root_held_never_applies",
+                     "end_skips_held_stops", "main_return_cuts"}
 
 (* ---------------------------------------------------------------------- *)
 (* The tree                                                                *)
@@ -127,7 +129,8 @@ Init ==
           heldStop |-> FALSE,
           heldRecs |-> {},     \* records whose restart a held stop of N waits for
           rootHeld |-> FALSE,
-          ended    |-> FALSE,  \* the program's end arrived
+          returned |-> FALSE,  \* `main` returned
+          ended    |-> FALSE,  \* a shutdown request or a signal arrived
           termReq  |-> FALSE,  \* terminate(root) was requested
           termN    |-> 0,      \* the incarnation of N that terminate(R.N) ended
           rootHeldRecs |-> {}, \* records whose restart a held stop of R waits for
@@ -790,32 +793,50 @@ RoleTerminateN ==
        IN st' = IF Mutation = "terminate_held" THEN [w EXCEPT !.heldStop = TRUE]
                 ELSE ApplyStop([w EXCEPT !.heldStop = FALSE, !.heldRecs = {}], "N")
 
-\* The program's end arrives: `main` returns, or a shutdown is requested or
-\* a termination signal arrives (program_end.rs end_arrived, supervisor
-\* cut_for_program_end; spec 5.3, D652).  A stop held behind a restart
-\* applies at once, and a construction suspended in a replacement's `init`
-\* (parked, or stuck) is cancelled at its next poll; one running a step
-\* finishes it.  A restart that begins later runs.  The mutation waits for
-\* both.
+\* A shutdown request or a termination signal arrives (program_end.rs request,
+\* end_arrived, supervisor cut_for_program_end; spec 5.3, D653).  A stop held
+\* behind a restart applies at once, and a construction suspended in a
+\* replacement's `init` (parked, or stuck) is cancelled at its next poll; one
+\* running a step finishes it.  A restart that begins later runs.  The
+\* mutations wait for both, or cut the construction and leave the held stops
+\* to their restart.
+EndCuts(w) ==
+    LET w0 == [w EXCEPT !.ended = TRUE,
+                        !.grp = [s \in Sups |-> IF Building(w, s)
+                                                   /\ (w.grp[s].stuck \/ ~w.grp[s].held)
+                                                THEN [@[s] EXCEPT !.cut = TRUE]
+                                                ELSE @[s]]]
+        w1 == IF w0.heldStop /\ w0.occ["N"] /\ w0.rul["N"] = "Live"
+                 /\ ~w0.req["N"] /\ w0.sst["N"] = "run"
+              THEN ApplyStop([w0 EXCEPT !.heldStop = FALSE], "N")
+              ELSE w0
+    IN IF Mutation = "end_skips_held_stops" THEN w0
+       ELSE IF w1.rootHeld /\ w1.sst["R"] = "run" THEN StopRootNow(w1) ELSE w1
+
 EndArrives ==
     /\ RootStop /\ ~st.ended
-    /\ IF Mutation = "end_waits_for_init"
-       THEN st' = [st EXCEPT !.ended = TRUE]
-       ELSE LET w0 == [st EXCEPT !.ended = TRUE,
-                                 !.grp = [s \in Sups |-> IF Building(st, s)
-                                                            /\ (st.grp[s].stuck \/ ~st.grp[s].held)
-                                                         THEN [@[s] EXCEPT !.cut = TRUE]
-                                                         ELSE @[s]]]
-                w1 == IF w0.heldStop /\ w0.occ["N"] /\ w0.rul["N"] = "Live"
-                         /\ ~w0.req["N"] /\ w0.sst["N"] = "run"
-                      THEN ApplyStop([w0 EXCEPT !.heldStop = FALSE], "N")
-                      ELSE w0
-            IN st' = IF w1.rootHeld /\ w1.sst["R"] = "run" THEN StopRootNow(w1) ELSE w1
+    /\ st' = IF Mutation = "end_waits_for_init" THEN [st EXCEPT !.ended = TRUE]
+             ELSE EndCuts(st)
 
-\* Once no work remains, the program stops R (shutdown.rs stop_program),
-\* taking over a restart under way.
+\* `main` returns (program_end.rs finish_root).  It is not an end that cuts a
+\* restart (spec 5.3, D653): a restart under way is ordinary work, so it
+\* finishes and a held stop applies once it settles.  The mutation cuts as
+\* the program's end does.
+MainReturns ==
+    /\ RootStop /\ MainReturn /\ ~st.returned
+    /\ st' = IF Mutation = "main_return_cuts" /\ ~st.ended
+             THEN [EndCuts(st) EXCEPT !.returned = TRUE, !.ended = FALSE]
+             ELSE [st EXCEPT !.returned = TRUE]
+
+\* Once no work remains after `main` returned, or once the program's end
+\* arrived, the program stops R (shutdown.rs stop_program).  After an end it
+\* takes over a restart under way; after `main` returned alone, a restart is
+\* work that holds the program.
 EndProgram ==
-    /\ RootStop /\ st.ended /\ ~st.stopReq /\ st.sst["R"] = "run"
+    /\ RootStop /\ ~st.stopReq /\ st.sst["R"] = "run"
+    /\ \/ st.ended
+       \/ st.returned /\ ~RootRestarting(st) /\ ~st.rootHeld
+          /\ \A s \in Sups : ~st.grp[s].on
     /\ st' = StopRootNow(st)
 
 \* The held stop applies in the turn that settles the last restart.
@@ -898,6 +919,7 @@ Next ==
     \/ StopRoot
     \/ TerminateRoot
     \/ RoleTerminateN
+    \/ MainReturns
     \/ EndArrives
     \/ EndProgram
     \/ Tick
@@ -1027,13 +1049,28 @@ TerminateCuts ==
     /\ st.termReq => st.sst["R"] # "run"
     /\ (st.termN # 0 /\ st.inc["N"] = st.termN) => st.sst["N"] # "run"
 
-\* The program's end does not wait for a restart (spec 5.3, D652): a
+\* The program's end does not wait for a restart (spec 5.3, D653): a
 \* replacement whose init never finishes is cancelled and the stops held
 \* behind it apply, or the tree's stop takes N's over.
 EndDoesNotWait ==
     st.ended ~> (/\ \A s \in Sups : ~st.grp[s].stuck
                  /\ ~st.rootHeld
                  /\ ~st.heldStop \/ st.stopReq)
+
+\* The program's end applies the stops held before it at once (spec 5.3,
+\* D653): in the step it arrives, no stop is still held over a running
+\* supervisor, unless another stop, its own or the tree's, already ends it.
+\* A stop held over N's own construction applies when the cut construction
+\* ends (EndDoesNotWait).
+EndAppliesHeldStops ==
+    [][~st.ended /\ st'.ended =>
+         /\ st'.rootHeld => st'.sst["R"] # "run"
+         /\ st'.heldStop => \/ st'.req["N"] \/ st'.rul["N"] = "Gone" \/ st'.stopReq
+                            \/ ~(st'.occ["N"] /\ st'.rul["N"] = "Live" /\ st'.sst["N"] = "run")]_vars
+
+\* `main` returning cuts no restart (spec 5.3, D653): until a shutdown or a
+\* signal arrives, no construction is cut.
+MainReturnCutsNothing == ~st.ended => \A s \in Sups : ~st.grp[s].cut
 
 ShutdownCompletes ==
     st.stopReq ~> (/\ \A s \in Sups : st.sst[s] = "ended"

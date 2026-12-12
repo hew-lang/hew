@@ -47,6 +47,9 @@ def outcome(text):
     invariant = re.search(r"Error: Invariant (\S+) is violated", text)
     if invariant:
         return "violated", invariant.group(1), count
+    action = re.search(r"Error: Action property (\S+) is violated", text)
+    if action:
+        return "violated", action.group(1), count
     if "Error: Temporal properties were violated" in text:
         return "violated", None, count
     if "Model checking completed. No error has been found." in text:

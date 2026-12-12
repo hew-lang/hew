@@ -1,0 +1,25 @@
+import contract.{Answer, Job};
+
+interface Worker {
+    receive fn name() -> string;
+    receive fn compute(job: Job) -> Answer fails string;
+}
+
+pub actor Engine: Worker {
+    let role: string;
+    var calls: i64 = 0;
+
+    receive fn name() -> string {
+        calls += 1;
+        role
+    }
+
+    receive fn compute(job: Job) -> Answer fails string {
+        calls += 1;
+        return error f"job {job.id} declined";
+    }
+
+    receive fn count() -> i64 {
+        calls
+    }
+}

@@ -1,0 +1,41 @@
+import contract.{Answer, Job};
+
+interface Identity {
+    receive fn name() -> string;
+}
+
+interface Compute: Identity {
+    receive fn compute(job: Job) -> Answer;
+}
+
+interface Status: Identity {
+    receive fn capacity() -> i64;
+}
+
+interface Worker: Compute + Status {
+}
+
+pub actor Engine: Worker {
+    let role: string;
+    var calls: i64 = 0;
+
+    receive fn name() -> string {
+        calls += 1;
+        role
+    }
+
+    receive fn capacity() -> i64 {
+        calls += 1;
+        1
+    }
+
+    receive fn compute(job: Job) -> Answer {
+        calls += 1;
+        let n = job.input.value;
+        Answer { id: job.id, square: n * n }
+    }
+
+    receive fn count() -> i64 {
+        calls
+    }
+}

@@ -262,20 +262,6 @@ pub(crate) fn supervised_fault_is_open(record: FaultRecord) -> bool {
 
 // ── Role attribution ────────────────────────────────────────────────────────
 
-/// One declared supervisor role: a slot on a named supervisor.
-///
-/// `owner` is the supervisor's stable local-handle token, so a key outlives the
-/// incarnations that occupy the slot and no supervisor pointer is ever stored
-/// or dereferenced here. `nested` picks the slot space: `false` indexes the
-/// actor children (`hew_supervisor_child_get`), `true` the child supervisors
-/// (`hew_supervisor_nested_get`).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) struct RoleKey {
-    pub(crate) owner: crate::lifetime::local_handles::HewLocalPidId,
-    pub(crate) slot: u32,
-    pub(crate) nested: bool,
-}
-
 /// How a crashed role is named and counted while its record is open, read
 /// when it crashed: a supervisor that escalates ends before the restart above
 /// it brings the role back.
@@ -291,14 +277,6 @@ pub(crate) struct RoleLabel {
 /// crashed, and each book slot its crash marked.
 struct FaultMarks {
     record: u64,
-    #[cfg_attr(
-        not(test),
-        expect(
-            dead_code,
-            reason = "tests read it to check a record's marks are released"
-        )
-    )]
-    role: RoleKey,
     label: RoleLabel,
     /// The supervisor of the crashed role and each one above it, innermost
     /// first.
@@ -316,7 +294,6 @@ static FAULT_MARKS: std::sync::Mutex<Vec<FaultMarks>> = std::sync::Mutex::new(Ve
 /// Keep the slots `record`'s crash marked, to clear when it settles.
 pub(crate) fn mark_supervised_fault(
     record: FaultRecord,
-    role: RoleKey,
     label: RoleLabel,
     chain: Vec<crate::lifetime::local_handles::HewLocalPidId>,
     marks: Vec<(
@@ -333,7 +310,6 @@ pub(crate) fn mark_supervised_fault(
     if AUTHORITY.is_open(record) {
         open.push(FaultMarks {
             record: record.as_raw(),
-            role,
             label,
             chain,
             marks,
@@ -472,14 +448,13 @@ fn release_marks(record: FaultRecord) {
     }
 }
 
-/// The roles of every open record that is still marked.
+/// Whether `record` still holds its marks.
 #[cfg(test)]
-pub(crate) fn marked_roles() -> Vec<RoleKey> {
+pub(crate) fn fault_is_marked(record: FaultRecord) -> bool {
     FAULT_MARKS
         .lock_or_recover()
         .iter()
-        .map(|marks| marks.role)
-        .collect()
+        .any(|marks| marks.record == record.as_raw())
 }
 
 /// How the role `record`'s crash occupied is named and counted.

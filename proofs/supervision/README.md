@@ -71,7 +71,7 @@ holds unmutated.
 | `init_fault_group`           | flat `one_for_all`, all permanent; 1 crash; up to 3 replacements fault in `init`; intensity 2; 1 suspension                                                                       | 27,667          |
 | `init_fault_nested`          | R (intensity 2) over N (`one_for_all`, intensity 1) and c; 1 crash; up to 3 faults in `init`, of N's children or of N's own rebuild                                               | 9,366           |
 | `live_init_fault`            | as `init_fault_nested`, under weak fairness; no clock                                                                                                                             | 2,644           |
-| `live_nested_stop_permanent` | as `live_nested_stop` with N permanent, so a stopped N is restarted                                                                                                               | 27,815          |
+| `live_nested_stop_permanent` | as `live_nested_stop` with N permanent, so a stopped N is restarted; 1 fault in `init`                                                                                            | 47,536          |
 | `send_restart`               | one role below a nested supervisor, 2 callers, 2 crashes or subtree ends, budget 2 (`RoleSend.tla`)                                                                               | 449             |
 
 Properties per model: `IntensityBound`, `EscalateAtMostOnce`,

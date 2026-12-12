@@ -485,7 +485,7 @@
         "MainReturn": false,
         "Terminate": false,
         "StuckInit": false,
-        "MaxInitFault": 0,
+        "MaxInitFault": 1,
         "Mutation": "none"
       }
     }

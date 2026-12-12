@@ -354,6 +354,7 @@ unsafe fn advance_native_construction(
             .construction
             .as_ref()
             .is_some_and(|c| c.unbuilt().is_empty())
+        // SAFETY: as above.
         && !unsafe { (*sup).cancelled.load(Ordering::Acquire) }
         && crate::program_end::permits_restart()
     {

@@ -822,23 +822,11 @@ pub(crate) unsafe fn publish_crash_ruling(
         chain.push(unsafe { (*parent).local_pid_id });
         current = parent;
     }
-    // SAFETY: forwarded from this function's contract.
-    let owner = unsafe { (*sup).local_pid_id };
     let label = crate::exit_status::RoleLabel {
         path: super::role_path(sup, i32::try_from(index).unwrap_or(-1)),
         background: super::child_is_background(sup, index),
     };
-    crate::exit_status::mark_supervised_fault(
-        record,
-        RoleKey {
-            owner,
-            slot: index,
-            nested: false,
-        },
-        label,
-        chain,
-        marks,
-    );
+    crate::exit_status::mark_supervised_fault(record, label, chain, marks);
     record
 }
 

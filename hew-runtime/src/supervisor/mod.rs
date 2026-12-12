@@ -12,7 +12,7 @@ use std::time::Duration;
 
 use crate::actor::{self, HewActor, HewActorOpts};
 use crate::clock::hew_now_ms;
-use crate::exit_status::{FaultRecord, FaultRuling, RoleKey};
+use crate::exit_status::{FaultRecord, FaultRuling};
 use crate::internal::types::{HewActorState, HewDispatchFn, HewLifecycleFn, HewSysDispatchFn};
 use crate::mailbox;
 use crate::mailbox_header::HewSysMsg;

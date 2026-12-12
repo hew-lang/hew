@@ -1115,15 +1115,9 @@ pub(crate) mod tests {
             (*sup).running.store(1, Ordering::Release);
             let records =
                 std::array::from_fn::<_, 3, _>(|_| crate::exit_status::open_supervised_fault());
-            let role = crate::exit_status::RoleKey {
-                owner: (*sup).local_pid_id,
-                slot: 0,
-                nested: false,
-            };
             for record in records {
                 crate::exit_status::mark_supervised_fault(
                     record,
-                    role,
                     crate::exit_status::RoleLabel::default(),
                     Vec::new(),
                     Vec::new(),
@@ -1193,7 +1187,9 @@ pub(crate) mod tests {
                     .construction_events
                     .is_empty());
             }
-            assert!(!crate::exit_status::marked_roles().contains(&role));
+            assert!(!records
+                .iter()
+                .any(|record| crate::exit_status::fault_is_marked(*record)));
             hew_supervisor_stop(sup);
         }
     }
@@ -1244,16 +1240,10 @@ pub(crate) mod tests {
             for reclaim_before_free in [false, true] {
                 crate::exit_status::reset_process_exit_status();
                 let sup = hew_supervisor_new(STRATEGY_ONE_FOR_ONE, 3, 5);
-                let role = crate::exit_status::RoleKey {
-                    owner: (*sup).local_pid_id,
-                    slot: 0,
-                    nested: false,
-                };
                 let records = std::array::from_fn::<_, 3, _>(|_| {
                     let record = crate::exit_status::open_supervised_fault();
                     crate::exit_status::mark_supervised_fault(
                         record,
-                        role,
                         crate::exit_status::RoleLabel::default(),
                         Vec::new(),
                         Vec::new(),
@@ -1313,7 +1303,9 @@ pub(crate) mod tests {
                 assert!(records
                     .iter()
                     .all(|record| crate::exit_status::supervised_fault_is_open(*record)));
-                assert!(crate::exit_status::marked_roles().contains(&role));
+                assert!(records
+                    .iter()
+                    .all(|record| crate::exit_status::fault_is_marked(*record)));
                 mailbox::mailbox_close(mailbox);
                 if reclaim_before_free {
                     mailbox::mailbox_reclaim_queued_terminal(mailbox);
@@ -1325,7 +1317,9 @@ pub(crate) mod tests {
                 assert!(records
                     .iter()
                     .all(|record| !crate::exit_status::supervised_fault_is_open(*record)));
-                assert!(!crate::exit_status::marked_roles().contains(&role));
+                assert!(!records
+                    .iter()
+                    .any(|record| crate::exit_status::fault_is_marked(*record)));
                 assert_eq!(crate::exit_status::final_exit_code(0), 1);
                 hew_supervisor_stop(sup);
                 crate::exit_status::reset_process_exit_status();

@@ -349,12 +349,16 @@ pub(crate) unsafe fn try_terminalize_idle_actor(
 /// # Safety
 ///
 /// `actor` must be a live actor pointer returned by a spawn function.
-pub(crate) unsafe fn close_admission(actor: *mut HewActor) {
+pub(crate) unsafe fn close_admission(actor: *mut HewActor, cause: crate::actor_native::EndCause) {
     // SAFETY: Caller guarantees `actor` is live throughout this request.
     let mb = unsafe { (*actor).mailbox }.cast::<HewMailbox>();
-    if !mb.is_null() {
-        // SAFETY: the mailbox remains live with this actor.
-        unsafe { mailbox::mailbox_close(mb) };
+    // SAFETY: the mailbox remains live with this actor.
+    unsafe {
+        if cause.end() == crate::internal::types::ActorEndReason::Terminated {
+            mailbox::mailbox_close_for_termination(mb);
+        } else {
+            mailbox::mailbox_close(mb);
+        }
     }
     crate::timer_periodic::cancel_all_timers_for_actor(actor);
 }
@@ -401,7 +405,7 @@ pub(crate) unsafe fn close_for_end(actor: *mut HewActor, cause: crate::actor_nat
     // SAFETY: forwarded from this function's contract.
     unsafe {
         record_end_cause(&*actor, cause);
-        close_admission(actor);
+        close_admission(actor, cause);
     }
 }
 
@@ -432,7 +436,7 @@ fn record_end_cause(a: &HewActor, cause: crate::actor_native::EndCause) {
 /// `actor` must be a valid pointer returned by a spawn function.
 unsafe fn request_stop(actor: *mut HewActor) {
     // SAFETY: Caller guarantees `actor` is live throughout this request.
-    unsafe { close_admission(actor) };
+    unsafe { close_admission(actor, crate::actor_native::EndCause::Stop) };
     // SAFETY: as above.
     let a = unsafe { &*actor };
     if a.native
@@ -566,19 +570,12 @@ unsafe fn request_terminate(actor: *mut HewActor) {
     let a = unsafe { &*actor };
     let mb = a.mailbox.cast::<HewMailbox>();
     if !mb.is_null() {
-        // Record the cause before admission closes: a turn that ends on the
-        // closed mailbox ends the actor itself and reads the cause to decide
-        // whether its stop hooks run.
-        // SAFETY: termination is a distinct end reason from legacy stop.
-        unsafe { mailbox::mailbox_request_terminate(mb) };
         // SAFETY: the mailbox remains live with this actor.
-        unsafe { mailbox::mailbox_close(mb) };
+        unsafe { mailbox::mailbox_close_for_termination(mb) };
         #[cfg(all(test, not(target_arch = "wasm32")))]
         if let Some(hook) = TERMINATE_ADMISSION_CLOSED_HOOK.take() {
             hook();
         }
-        // SAFETY: the flag is a nonallocating out-of-band cancellation request.
-        unsafe { mailbox::mailbox_request_stop(mb) };
     }
     crate::timer_periodic::cancel_all_timers_for_actor(actor);
     if a.native

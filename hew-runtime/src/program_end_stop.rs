@@ -231,7 +231,7 @@ impl ProgramStop {
             for (_, pin, completion) in &pinned {
                 if !completion.is_settled() {
                     // SAFETY: the identity pin retains this exact allocation.
-                    unsafe { crate::actor::close_admission(pin.as_ptr()) };
+                    unsafe { crate::actor::close_admission(pin.as_ptr(), cause) };
                 }
             }
         }

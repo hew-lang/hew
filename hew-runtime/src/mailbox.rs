@@ -1609,20 +1609,14 @@ pub struct HewMailbox {
     /// Typed destructor copied into raw C ingress envelopes before
     /// dispatch can move their owned fields out.
     message_drop_fn: Mutex<Option<HewMessageDropFn>>,
-    /// Closed bit and number of producers inside admission. A single atomic
-    /// makes close and the last accepted publication one ordering decision.
+    /// Closure and cancellation flags and the active producer count. A
+    /// forceful close publishes rejection, cancellation and the end mode
+    /// together.
     admission: AtomicUsize,
     /// The token of the outermost supervisor whose end began above this
     /// mailbox's actor, or zero. Once set, only a sender inside that tree, or
     /// a timer, is admitted: the tree is closed to the outside (spec 5.10.3).
     closed_outside: AtomicUsize,
-    /// Whether a stop has been requested on this mailbox.
-    ///
-    /// This flag IS the stop signal — there is no queued node. See
-    /// [`mailbox_request_stop`].
-    stop_requested: std::sync::atomic::AtomicBool,
-    /// Forceful lifecycle request; unlike legacy stop, authored hooks are skipped.
-    terminate_requested: std::sync::atomic::AtomicBool,
     /// Where a stall's cancellation of the parked handler turn stands: none,
     /// requested or taken. The actor goes on. See
     /// [`mailbox_request_turn_cancel`].
@@ -1652,7 +1646,9 @@ const FIRST_TURN_FROM_MAIN: u8 = 1;
 const FIRST_TURN_SENT: u8 = 2;
 
 const ADMISSION_CLOSED: usize = 1 << (usize::BITS - 1);
-const ADMISSION_COUNT: usize = ADMISSION_CLOSED - 1;
+const ADMISSION_TERMINATED: usize = 1 << (usize::BITS - 2);
+const ADMISSION_STOP: usize = 1 << (usize::BITS - 3);
+const ADMISSION_COUNT: usize = ADMISSION_STOP - 1;
 
 /// Queued user messages retired at terminal stop, by the owning actor type's
 /// dispatch function. Each incarnation's own count goes with its allocation;
@@ -1780,7 +1776,8 @@ impl HewMailbox {
     }
 
     fn admissions_drained(&self) -> bool {
-        self.admission.load(Ordering::Acquire) == ADMISSION_CLOSED
+        self.admission.load(Ordering::Acquire) & (ADMISSION_CLOSED | ADMISSION_COUNT)
+            == ADMISSION_CLOSED
     }
 }
 
@@ -1944,8 +1941,6 @@ pub unsafe extern "C" fn hew_mailbox_new() -> *mut HewMailbox {
         message_drop_fn: Mutex::new(None),
         admission: AtomicUsize::new(0),
         closed_outside: AtomicUsize::new(0),
-        stop_requested: std::sync::atomic::AtomicBool::new(false),
-        terminate_requested: std::sync::atomic::AtomicBool::new(false),
         turn_cancel: AtomicU8::new(TURN_CANCEL_NONE),
         terminal_reclaiming: Mutex::new(()),
         block_wait: Mutex::new(()),
@@ -1995,8 +1990,6 @@ pub unsafe extern "C" fn hew_mailbox_new_bounded(capacity: i32) -> *mut HewMailb
         message_drop_fn: Mutex::new(None),
         admission: AtomicUsize::new(0),
         closed_outside: AtomicUsize::new(0),
-        stop_requested: std::sync::atomic::AtomicBool::new(false),
-        terminate_requested: std::sync::atomic::AtomicBool::new(false),
         turn_cancel: AtomicU8::new(TURN_CANCEL_NONE),
         terminal_reclaiming: Mutex::new(()),
         block_wait: Mutex::new(()),
@@ -2055,8 +2048,6 @@ pub unsafe extern "C" fn hew_mailbox_new_with_policy(
         message_drop_fn: Mutex::new(None),
         admission: AtomicUsize::new(0),
         closed_outside: AtomicUsize::new(0),
-        stop_requested: std::sync::atomic::AtomicBool::new(false),
-        terminate_requested: std::sync::atomic::AtomicBool::new(false),
         turn_cancel: AtomicU8::new(TURN_CANCEL_NONE),
         terminal_reclaiming: Mutex::new(()),
         block_wait: Mutex::new(()),
@@ -3489,20 +3480,8 @@ unsafe fn enqueue_sys_node_inner(
     MESSAGES_SENT.fetch_add(1, Ordering::Relaxed);
 }
 
-/// Latch a stop request on this mailbox, OUT OF BAND.
-///
-/// The stop signal is this atomic bool, not a queued node. `hew_actor_stop`
-/// calls this for a Running actor and the per-message loop in
-/// `scheduler::activate_actor` reads it at loop top via
-/// [`mailbox_stop_requested`].
-///
-/// This function CANNOT FAIL. That is its whole point. Its predecessor,
-/// `mailbox_send_stop_sys_once`, allocated a sentinel `HewMsgNode` *before*
-/// latching the flag, so on allocation failure it returned `false` having
-/// neither enqueued the node nor set the flag — and both callers discarded the
-/// result. Under memory pressure a Running actor therefore never observed its
-/// own stop and ran until something else tore it down. There is no allocation
-/// on this path, so there is no such window.
+/// Latch cancellation of active work without publishing a forceful end.
+/// The scheduler checks this flag before each receive and continuation resume.
 ///
 /// # Safety
 ///
@@ -3513,26 +3492,11 @@ pub(crate) unsafe fn mailbox_request_stop(mb: *mut HewMailbox) {
     }
     // SAFETY: Caller guarantees `mb` is valid when non-null.
     let mb = unsafe { &*mb };
-    mb.stop_requested.store(true, Ordering::Release);
+    mb.admission.fetch_or(ADMISSION_STOP, Ordering::Release);
     // Pairs with the fence in `park_suspended_activation`: either the stopper
     // reads the parked `Suspended` state and wakes it, or the parker reads
     // this latch.
     std::sync::atomic::fence(Ordering::SeqCst);
-}
-
-/// Record the forceful terminal cause before latching cancellation, and
-/// before closing admission: a turn that finds the mailbox closed acquires
-/// this store through the close and ends the actor without its stop hooks.
-///
-/// # Safety
-/// `mb` must be a valid mailbox pointer or null.
-pub(crate) unsafe fn mailbox_request_terminate(mb: *mut HewMailbox) {
-    if !mb.is_null() {
-        // SAFETY: caller keeps the mailbox live.
-        unsafe { &*mb }
-            .terminate_requested
-            .store(true, Ordering::Release);
-    }
 }
 
 /// Whether the terminal request was forceful.
@@ -3542,7 +3506,7 @@ pub(crate) unsafe fn mailbox_request_terminate(mb: *mut HewMailbox) {
 pub(crate) unsafe fn mailbox_terminate_requested(mb: *mut HewMailbox) -> bool {
     !mb.is_null()
         // SAFETY: caller keeps the mailbox live.
-        && unsafe { &*mb }.terminate_requested.load(Ordering::Acquire)
+        && unsafe { &*mb }.admission.load(Ordering::Acquire) & ADMISSION_TERMINATED != 0
 }
 
 /// Whether a stop has been requested on this mailbox.
@@ -3556,7 +3520,7 @@ pub(crate) unsafe fn mailbox_stop_requested(mb: *mut HewMailbox) -> bool {
         return false;
     }
     // SAFETY: Caller guarantees `mb` is valid when non-null.
-    unsafe { &*mb }.stop_requested.load(Ordering::Acquire)
+    unsafe { &*mb }.admission.load(Ordering::Acquire) & (ADMISSION_STOP | ADMISSION_TERMINATED) != 0
 }
 
 /// No stall has cancelled the current turn.
@@ -3686,12 +3650,29 @@ pub(crate) unsafe fn mailbox_discard_queued(mb: *mut HewMailbox) {
 ///
 /// `mb` must be a valid mailbox pointer.
 pub(crate) unsafe fn mailbox_close(mb: *mut HewMailbox) {
+    // SAFETY: the caller keeps the mailbox live.
+    unsafe { close_mailbox(mb, ADMISSION_CLOSED) };
+}
+
+/// Close admission and publish termination in one operation. A worker that
+/// sees the cut cancels active work, discards queued messages and skips hooks.
+/// # Safety
+/// `mb` must be a valid mailbox pointer or null.
+pub(crate) unsafe fn mailbox_close_for_termination(mb: *mut HewMailbox) {
+    // SAFETY: the caller keeps the mailbox live.
+    unsafe { close_mailbox(mb, ADMISSION_CLOSED | ADMISSION_TERMINATED) };
+    // Pairs with the fence in park_suspended_activation before the caller
+    // checks whether it needs to wake a parked turn.
+    std::sync::atomic::fence(Ordering::SeqCst);
+}
+
+unsafe fn close_mailbox(mb: *mut HewMailbox, flags: usize) {
     if mb.is_null() {
         return;
     }
     // SAFETY: Caller guarantees `mb` is valid.
     let mb = unsafe { &*mb };
-    if mb.admission.fetch_or(ADMISSION_CLOSED, Ordering::AcqRel) & ADMISSION_CLOSED == 0 {
+    if mb.admission.fetch_or(flags, Ordering::AcqRel) & ADMISSION_CLOSED == 0 {
         let blocked: Vec<_> = {
             let mut waiters = mb.blocked_senders.lock_or_recover();
             waiters.drain(..).collect()
@@ -6782,7 +6763,12 @@ mod tests {
     fn native_reservation_close_after_commit_consumes_instead_of_rejecting() {
         // SAFETY: the reservation retains its mailbox admission through close.
         unsafe {
-            for policy in [HewOverflowPolicy::Fail, HewOverflowPolicy::Block] {
+            for (policy, forceful) in [
+                (HewOverflowPolicy::Fail, false),
+                (HewOverflowPolicy::Block, false),
+                (HewOverflowPolicy::Fail, true),
+                (HewOverflowPolicy::Block, true),
+            ] {
                 let mailbox = hew_mailbox_new_with_policy(1, policy);
                 let envelope = hew_msg_envelope_new(ptr::null_mut(), 0, None);
                 let reservation = reserve_native_request(
@@ -6795,7 +6781,14 @@ mod tests {
                     crate::actor_caller::local_sender(),
                 )
                 .unwrap();
-                mailbox_close(mailbox);
+                if forceful {
+                    mailbox_close_for_termination(mailbox);
+                } else {
+                    mailbox_close(mailbox);
+                }
+                assert!(mailbox_is_closed(mailbox));
+                assert_eq!(mailbox_terminate_requested(mailbox), forceful);
+                assert_eq!(mailbox_stop_requested(mailbox), forceful);
                 assert!(!mailbox_admissions_drained(mailbox));
                 assert!(matches!(reservation.publish(), SendOutcome::Enqueued));
                 assert!(mailbox_admissions_drained(mailbox));

@@ -1,0 +1,64 @@
+// A fault while a stopping actor's state is closed ends that actor as a
+// crash, so the report names it, with no handler, and its supervised role.
+// The actor that asked for the stop is not charged.
+import std.failure.{CrashKind};
+import std.link_monitor.{DownReason};
+
+#[resource]
+type Held {
+    id: i64;
+}
+
+impl Held {
+    fn close(consume self) {
+        panic(f"close {self.id} failed");
+    }
+}
+
+actor Holder {
+    let held: Held;
+    init(id: i64) {
+        held = Held { id: id };
+    }
+    receive fn ready() {}
+}
+
+supervisor Tree {
+    strategy: one_for_one;
+    intensity: 3 within 60s;
+    child holder: Holder { id: 2 };
+}
+
+actor Owner {
+    receive fn plain() {
+        let holder = spawn Holder { id: 1 };
+        holder.ready().expect("ready");
+        stop(holder);
+        println(f"plain holder: {describe(stopped(holder))}");
+    }
+
+    receive fn tree() {
+        let tree = spawn Tree;
+        let holder = tree.holder;
+        holder.ready().expect("ready");
+        stop(tree);
+        println(f"supervised holder: {describe(stopped(holder))}");
+        stopped(tree);
+    }
+}
+
+fn describe(end: DownReason) -> string {
+    match end {
+        DownReason.Stopped => "stopped",
+        DownReason.Crashed(CrashKind.Fault) => "crashed",
+        _ => "another end",
+    }
+}
+
+fn main() {
+    let owner = spawn Owner;
+    owner.plain().expect("plain");
+    owner.tree().expect("tree");
+    stop(owner);
+    println(f"owner: {describe(stopped(owner))}");
+}

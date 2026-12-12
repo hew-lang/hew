@@ -1531,6 +1531,26 @@ mod tests {
     // -- Invalid URL (actual network) ---------------------------------
 
     #[test]
+    fn https_client_offers_hybrid_key_exchange_by_default() {
+        crate::net_error_slot_test_support::run_in_isolated_test_process(
+            "http::client::tests::https_client_offers_hybrid_key_exchange_by_default",
+            &[("NO_PROXY", "*"), ("no_proxy", "*")],
+            || {
+                let (port, server) = crate::tls::tests::serve_untrusted_peer();
+
+                let url = CString::new(format!("https://localhost:{port}/")).expect("URL");
+                // SAFETY: URL and response are valid through the call.
+                let (status, _) = unsafe { take_response(hew_http_get(url.as_ptr())) };
+                assert_eq!(status, -1, "HTTPS must reject the private test CA");
+                assert_eq!(
+                    server.join().expect("HTTPS peer"),
+                    rustls::NamedGroup::X25519MLKEM768,
+                );
+            },
+        );
+    }
+
+    #[test]
     fn get_invalid_url_returns_transport_error() {
         let url = CString::new("http://[::1]:0/this-will-fail").unwrap();
         // SAFETY: url is a valid C string.

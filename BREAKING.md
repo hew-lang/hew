@@ -359,11 +359,16 @@ json`, the language server and the terminal header now report one code per
 - **Supervisor limits are unsigned.** In bindings for `hew_supervisor_new`,
   declare both the restart limit and the window in seconds as `uint32_t`.
   Check signed inputs before conversion. The strategy remains an `int`.
+- **Node traffic requires hybrid post-quantum key establishment.** TCP uses
+  X25519 with ML-KEM-768 in Noise, and quic-mesh uses X25519MLKEM768 in TLS 1.3.
+  Upgrade each communicating cluster together, including relay nodes. Keep
+  existing identity keys and enrolments.
+
 - **Service identities include the payload contract.** Rebuild both ends of
-  each service. An older node can still join the mesh, but its name-only
-  grants cannot satisfy a checked import. A receive waits past offers of
-  unrelated services from the same peer. Use a scope deadline when a service
-  might be absent. A different signature for the requested service still
+  each service. Name-only grants from older builds cannot satisfy a checked
+  import. A receive waits past offers of unrelated services from the same
+  peer. Use a scope deadline when a service might be absent. A different
+  signature for the requested service still
   fails with `ActorError.Refused`. Match `service.ServiceError.Incompatible`
   when using the higher-level acquisition helpers.
 
@@ -371,10 +376,7 @@ json`, the language server and the terminal header now report one code per
   means its partition choice.** The runtime export is gone with the
   surface it served. A cross-node link request still carries `policy_tag`; 3
   (the old `CrashLinked`) now means `LinkPartition.Crash` and any other value
-  `LinkPartition.Unlink`. An older node's default link (tag 0) therefore
-  survives a partition when this node is its peer, as it did before, and an
-  older node treats this node's default link (tag 3) as `CrashLinked`. Upgrade
-  every node of a mesh together if links must behave the same on both ends.
+  means `LinkPartition.Unlink`. Rebuild all nodes that exchange links.
 
 ## Hew 0.12.0
 

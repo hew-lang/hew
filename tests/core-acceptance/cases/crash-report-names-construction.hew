@@ -1,0 +1,52 @@
+// A fault in a field initializer ends the turn that evaluates the spawn, so
+// the report names the spawning actor and its handler, whether the spawn is
+// of the actor itself or of a supervisor that has it as a child. No actor of
+// the failed spawn exists to be named.
+import std.failure.{CrashKind};
+import std.link_monitor.{DownReason};
+
+fn seed() -> i64 {
+    panic("construction failed");
+}
+
+actor Built {
+    let value: i64 = seed();
+    receive fn ready() {}
+}
+
+supervisor Tree {
+    strategy: one_for_one;
+    intensity: 3 within 60s;
+    child built: Built;
+}
+
+actor Plain {
+    receive fn make() {
+        let _built = spawn Built;
+        println("unreachable");
+    }
+}
+
+actor Rooted {
+    receive fn make() {
+        let _tree = spawn Tree;
+        println("unreachable");
+    }
+}
+
+fn describe(end: DownReason) -> string {
+    match end {
+        DownReason.Stopped => "stopped",
+        DownReason.Crashed(CrashKind.Fault) => "crashed",
+        _ => "another end",
+    }
+}
+
+fn main() {
+    let plain = spawn Plain;
+    let _ = plain.make();
+    println(f"plain spawner: {describe(stopped(plain))}");
+    let rooted = spawn Rooted;
+    let _ = rooted.make();
+    println(f"tree spawner: {describe(stopped(rooted))}");
+}

@@ -164,8 +164,8 @@ const _: () = {
 
 // ── Helpers ───────────────────────────────────────────────────────────────────
 
-fn ring_provider() -> Arc<rustls::crypto::CryptoProvider> {
-    Arc::new(rustls::crypto::ring::default_provider())
+pub(crate) fn tls_provider() -> Arc<rustls::crypto::CryptoProvider> {
+    Arc::new(rustls::crypto::aws_lc_rs::default_provider())
 }
 
 /// Which certificate authorities a client trusts.
@@ -240,7 +240,7 @@ std::thread_local! {
     };
 }
 
-/// Build the one client configuration every TLS client in `hew-std` uses.
+/// Build the verified client configuration for raw TLS and secure WebSocket.
 /// Verification is always on.
 pub(crate) fn client_config(trust: Trust<'_>) -> Result<Arc<rustls::ClientConfig>, ConnectFailure> {
     let mut roots = RootCertStore::empty();
@@ -261,7 +261,7 @@ pub(crate) fn client_config(trust: Trust<'_>) -> Result<Arc<rustls::ClientConfig
             }
         }
     }
-    let config = rustls::ClientConfig::builder_with_provider(ring_provider())
+    let config = rustls::ClientConfig::builder_with_provider(tls_provider())
         .with_protocol_versions(rustls::DEFAULT_VERSIONS)
         .map_err(|err| ConnectFailure::invalid(format!("tls configuration: {err}")))?
         .with_root_certificates(roots)
@@ -1568,6 +1568,12 @@ pub(crate) mod tests {
 
     /// A CA and a `localhost` leaf it signed, with the leaf's server config.
     pub(crate) fn ca_and_server() -> (String, Arc<rustls::ServerConfig>) {
+        ca_and_server_with_provider(tls_provider())
+    }
+
+    fn ca_and_server_with_provider(
+        provider: Arc<rustls::crypto::CryptoProvider>,
+    ) -> (String, Arc<rustls::ServerConfig>) {
         let ca_key = rcgen::KeyPair::generate().expect("CA key");
         let mut ca_params = rcgen::CertificateParams::new(Vec::<String>::new()).expect("CA params");
         ca_params.is_ca = rcgen::IsCa::Ca(rcgen::BasicConstraints::Unconstrained);
@@ -1578,7 +1584,7 @@ pub(crate) mod tests {
             .expect("leaf params")
             .signed_by(&leaf_key, &issuer)
             .expect("leaf cert");
-        let config = rustls::ServerConfig::builder_with_provider(ring_provider())
+        let config = rustls::ServerConfig::builder_with_provider(provider)
             .with_protocol_versions(rustls::DEFAULT_VERSIONS)
             .expect("server protocol versions")
             .with_no_client_auth()
@@ -1588,6 +1594,55 @@ pub(crate) mod tests {
             )
             .expect("server cert");
         (ca_cert.pem(), Arc::new(config))
+    }
+
+    /// Observe the group selected by a client using its built-in trust store.
+    /// The private test CA is outside that store and the client sends an alert.
+    pub(crate) fn serve_untrusted_peer() -> (u16, thread::JoinHandle<rustls::NamedGroup>) {
+        let (_, config) = ca_and_server();
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind untrusted TLS peer");
+        let port = listener.local_addr().expect("TLS peer address").port();
+        listener
+            .set_nonblocking(true)
+            .expect("non-blocking TLS listener");
+        let server = thread::spawn(move || {
+            let timeout = Duration::from_secs(5);
+            let deadline = Instant::now() + timeout;
+            let mut tcp = loop {
+                match listener.accept() {
+                    Ok((tcp, _)) => break tcp,
+                    Err(error)
+                        if error.kind() == ErrorKind::WouldBlock && Instant::now() < deadline =>
+                    {
+                        thread::sleep(Duration::from_millis(5));
+                    }
+                    Err(error) => panic!("accept TLS client within {timeout:?}: {error}"),
+                }
+            };
+            tcp.set_nonblocking(false)
+                .expect("blocking TLS peer socket");
+            tcp.set_read_timeout(Some(timeout))
+                .expect("handshake read timeout");
+            tcp.set_write_timeout(Some(timeout))
+                .expect("handshake write timeout");
+            let mut tls = rustls::ServerConnection::new(config).expect("TLS server connection");
+            let error = tls
+                .complete_io(&mut tcp)
+                .expect_err("client must reject the test CA");
+            assert!(
+                matches!(
+                    error
+                        .get_ref()
+                        .and_then(|source| source.downcast_ref::<rustls::Error>()),
+                    Some(rustls::Error::AlertReceived(_))
+                ),
+                "expected a client TLS alert: {error}"
+            );
+            tls.negotiated_key_exchange_group()
+                .expect("selected TLS key exchange group")
+                .name()
+        });
+        (port, server)
     }
 
     /// Serve one TLS connection that echoes one record back.
@@ -1609,6 +1664,33 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn pem_trust_connects_to_a_classical_only_peer() {
+        let mut provider = rustls::crypto::aws_lc_rs::default_provider();
+        provider
+            .kx_groups
+            .retain(|group| group.name() == rustls::NamedGroup::X25519);
+        let (ca_pem, config) = ca_and_server_with_provider(Arc::new(provider));
+        let (port, server) = serve_once(config);
+        let stream = connect_with("localhost", port, TLS_TRUST_PEM, ca_pem.as_bytes(), 3_000);
+        assert!(!stream.is_null(), "connect failed: {}", last_error_string());
+        // SAFETY: the successful connect lends a live stream until it closes below.
+        let shared = unsafe { &*stream };
+        {
+            let inner = shared.inner.stream.lock().unwrap();
+            let connection = &inner.as_ref().expect("TLS stream is open").conn;
+            assert_eq!(
+                connection
+                    .negotiated_key_exchange_group()
+                    .map(rustls::crypto::SupportedKxGroup::name),
+                Some(rustls::NamedGroup::X25519),
+            );
+        }
+        // SAFETY: releases the only owner.
+        unsafe { hew_tls_close(stream) };
+        server.join().expect("classical TLS server");
+    }
+
+    #[test]
     fn pem_trust_accepts_its_ca_and_completes_the_handshake() {
         let (ca_pem, config) = ca_and_server();
         let (port, server) = serve_once(config);
@@ -1616,16 +1698,20 @@ pub(crate) mod tests {
         assert!(!stream.is_null(), "connect failed: {}", last_error_string());
         // SAFETY: `stream` is live until the close below.
         let shared = unsafe { &*stream };
-        let handshaking = shared
-            .inner
-            .stream
-            .lock()
-            .unwrap()
-            .as_ref()
-            .unwrap()
-            .conn
-            .is_handshaking();
-        assert!(!handshaking, "connect returns after the handshake");
+        {
+            let stream = shared.inner.stream.lock().unwrap();
+            let connection = &stream.as_ref().expect("TLS stream is open").conn;
+            assert!(
+                !connection.is_handshaking(),
+                "connect returns after the handshake"
+            );
+            assert_eq!(
+                connection
+                    .negotiated_key_exchange_group()
+                    .map(rustls::crypto::SupportedKxGroup::name),
+                Some(rustls::NamedGroup::X25519MLKEM768),
+            );
+        }
         let mut status = -1;
         // SAFETY: `stream` is live and the buffer is valid.
         let written = unsafe { hew_tls_write(stream, b"ping".as_ptr(), 4, &raw mut status) };
@@ -1944,7 +2030,7 @@ pub(crate) mod tests {
         let cert_der = CertificateDer::from(cert.cert);
         let key_der =
             PrivateKeyDer::Pkcs8(PrivatePkcs8KeyDer::from(cert.signing_key.serialize_der()));
-        let config = rustls::ServerConfig::builder_with_provider(ring_provider())
+        let config = rustls::ServerConfig::builder_with_provider(tls_provider())
             .with_protocol_versions(rustls::DEFAULT_VERSIONS)
             .expect("server protocol versions")
             .with_no_client_auth()
@@ -1960,7 +2046,7 @@ pub(crate) mod tests {
     ) -> rustls::StreamOwned<rustls::ClientConnection, TcpStream> {
         let mut roots = RootCertStore::empty();
         roots.add(cert).expect("trust test cert");
-        let config = rustls::ClientConfig::builder_with_provider(ring_provider())
+        let config = rustls::ClientConfig::builder_with_provider(tls_provider())
             .with_protocol_versions(rustls::DEFAULT_VERSIONS)
             .expect("client protocol versions")
             .with_root_certificates(roots)

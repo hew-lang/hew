@@ -40,13 +40,13 @@ A node without an enrolment starts, but it admits no peers.
 
 ## What is protected
 
-| Asset | Protection |
-| ----- | ---------- |
-| Node identity | A stable key in an owner-only file. The `NodeId` is derived from the public key, so a peer cannot claim another node's identity. |
-| Cluster membership | An Ed25519 authority signs each member's transport credential. A peer must present an enrolment for the exact key it authenticated with. |
-| Traffic between nodes | TCP uses `Noise_XX_25519_ChaChaPoly_BLAKE2s`. quic-mesh uses mutually authenticated TLS 1.3. Both bind the handshake record (identity, session, enrolment) to the channel. |
-| Actor state | An enrolled peer can call an actor only after the owner offers it with `peer.export(actor)`, and only through that actor's `#[wire]` handlers. A registered name gives a location, not access. |
-| Restarts and replays | Each start increases a durable session number. A connection from an earlier session, and a location that names one, is refused (`StaleRef`). Requests are never replayed across connections. |
+| Asset                 | Protection                                                                                                                                                                                                                                                         |
+| --------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| Node identity         | A stable key in an owner-only file. The `NodeId` is derived from the public key, so a peer cannot claim another node's identity.                                                                                                                                   |
+| Cluster membership    | An Ed25519 authority signs each member's transport credential. A peer must present an enrolment for the exact key it authenticated with.                                                                                                                           |
+| Traffic between nodes | TCP uses Noise XX with X25519 and ML-KEM-768. QUIC mesh uses mutually authenticated TLS 1.3 with X25519MLKEM768. Direct and relayed node connections require hybrid key establishment and bind the handshake record (identity, session, enrolment) to the channel. |
+| Actor state           | An enrolled peer can call an actor only after the owner offers it with `peer.export(actor)`, and only through that actor's `#[wire]` handlers. A registered name gives a location, not access.                                                                     |
+| Restarts and replays  | Each start increases a durable session number. A connection from an earlier session, and a location that names one, is refused (`StaleRef`). Requests are never replayed across connections.                                                                       |
 
 ## Who is trusted
 
@@ -80,6 +80,19 @@ A node without an enrolment starts, but it admits no peers.
   nodes talk to each other.
 - **Discovery.** Seeds and `Node.connect` take addresses. DNS answers are
   trusted to find a peer, but not to authenticate it.
+
+## Post-quantum key establishment
+
+Node connections combine X25519 and ML-KEM-768 to protect traffic captured
+today against future decryption. Node identity proofs, cluster enrolment and
+TLS certificate authentication still use classical public-key cryptography.
+
+Native raw TLS, HTTPS, secure WebSocket, QUIC and encrypted SMTP prefer
+X25519MLKEM768 and can use classical key establishment with older peers. This
+HTTPS default also applies to the package client, profiler client and OTLP/HTTP
+exporter. Package index sync uses system Git's transport settings. Plain HTTP
+and WebSocket listeners can use a TLS terminator that negotiates the hybrid
+group.
 
 ## Other listeners
 

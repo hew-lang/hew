@@ -5954,10 +5954,12 @@ before calling `Node.start`: `NodeConfig.at` alone does not configure an
 identity. Keep an existing key private and retain it across upgrades rather
 than regenerating it.
 
-On TCP, the credential is a 32-byte Noise public key; on quic-mesh it is the
-certificate's canonical SPKI. Membership, key possession and the claimed identity
-are checked before a peer becomes routable. TCP runs Noise and quic-mesh runs
-TLS 1.3. Actor service grants authorize calls separately from cluster membership.
+The TCP credential is a 32-byte Noise public key. The quic-mesh credential is
+the certificate's canonical SPKI. Hew checks membership, key possession and the
+claimed identity before routing to a peer. Direct and relayed node traffic
+requires hybrid X25519 and ML-KEM-768 key establishment. TCP uses Noise XX with
+hybrid forward secrecy. QUIC mesh uses TLS 1.3. Actor service grants authorize
+calls separately from cluster membership.
 
 An enrolled client dials the server's address:
 

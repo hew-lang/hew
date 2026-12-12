@@ -957,7 +957,7 @@ fn actor_timer_eviction_before_sleep_preserves_the_pending_fault() {
     assert!(errors.iter().any(|line| line
         .as_str()
         .unwrap()
-        .contains("actor crash in Latest.run (actor 1): ActorTimerOverdue")));
+        .contains("in actor Latest#1 handler Latest.run")));
     assert!(!errors
         .iter()
         .any(|line| line.as_str().unwrap().contains("UserPanic")));
@@ -3617,7 +3617,8 @@ fn a_supervisor_recovers_a_crash_while_accepted_work_finishes() {
     // A crash after the request restarts within the budget, backoff included,
     // so the calls queued behind it can be answered.
     let crash = "hew: failure: UserPanic (212): boom\n\
-                 hew: actor crash in Flaky.boom (actor 1): UserPanic\n";
+                 hew:   in actor Flaky#1 handler Flaky.boom\n\
+                 hew:   supervised as Tree#2/flaky\n";
     let finish = |backoff: &str, main: &str| {
         execute(
             &FINISH_CRASH
@@ -3665,7 +3666,8 @@ fn a_restart_in_progress_is_work_that_a_deadline_cuts() {
         )
     };
     let crash = "hew: failure: UserPanic (212): boom\n\
-                 hew: actor crash in Flaky.boom (actor 1): UserPanic\n";
+                 hew:   in actor Flaky#1 handler Flaky.boom\n\
+                 hew:   supervised as Tree#2/flaky\n";
     // The program waits for the replacement to start.
     ends(
         &start(""),
@@ -3735,7 +3737,8 @@ fn main() {
         &trace,
         "other start\nboom start\nother stop\n",
         "hew: failure: UserPanic (212): boom\n\
-         hew: actor crash in Boom.boom (actor 2): UserPanic\n\
+         hew:   in actor Boom#2 handler Boom.boom\n\
+         hew:   supervised as Tree#3/b\n\
          hew: shutdown deadline (1s) reached; cancelled 2 actors\n\
          hew:   Other#1: sleeping, wakes in 59m\n\
          hew:   Tree#3/b: restart pending\n",

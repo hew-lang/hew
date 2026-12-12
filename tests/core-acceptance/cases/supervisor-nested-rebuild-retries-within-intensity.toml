@@ -1,0 +1,12 @@
+[[case]]
+id = "supervisor-nested-rebuild-retries-within-intensity"
+intent = "A parent whose rebuild of an escalated nested supervisor faults in a child's init rebuilds it again, once for each restart its intensity allows, and then gives up."
+source = "cases/supervisor-nested-rebuild-retries-within-intensity.hew"
+suites = ["acceptance", "safety"]
+timeout_seconds = 30
+engines = ["threads", "driver", "vm"]
+workers = [4]
+
+[case.expected]
+stdout = "init 1\ninit 2\ninit 3\ninit 4\ninit 5\n"
+exit = 1

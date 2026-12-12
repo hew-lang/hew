@@ -644,6 +644,9 @@ struct PendingGroupRestart {
     failures: Vec<(RestartChildRole, FaultRecord)>,
     stopping: Vec<child_stop::ChildStop>,
     construction: Option<native::NativeReconstruction>,
+    /// Roles whose replacement faulted in its `init` under a backoff, with
+    /// the delay each waits out once the construction is over.
+    delayed: Vec<(RestartChildRole, u64)>,
     readiness: Arc<ConstructionReadiness>,
     /// Registered with every completion in `stopping`, and woken by each
     /// stop's bound; the registrations are weak, so this is what keeps them
@@ -665,6 +668,7 @@ impl PendingGroupRestart {
             failures: Vec::new(),
             stopping: Vec::new(),
             construction: None,
+            delayed: Vec::new(),
             waker: group_restart_waker(supervisor, Arc::clone(&readiness)),
             readiness,
             shared: Arc::new(GroupStop {
@@ -934,7 +938,7 @@ pub(crate) fn cut_for_program_end() {
             for index in 0..book.nested_roles() {
                 let slot = role_book::Slot::nested(index);
                 let effects = book.write(slot, role_book::Event::EndArrived);
-                role::end_requested(&pin, slot, effects);
+                role::apply_effects(sup, slot, effects);
             }
         }
         signal_group_restart(token);

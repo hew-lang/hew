@@ -1121,7 +1121,13 @@ pub(crate) mod tests {
                 nested: false,
             };
             for record in records {
-                crate::exit_status::mark_supervised_fault(record, role, Vec::new(), Vec::new());
+                crate::exit_status::mark_supervised_fault(
+                    record,
+                    role,
+                    crate::exit_status::RoleLabel::default(),
+                    Vec::new(),
+                    Vec::new(),
+                );
             }
             let mut events = [
                 ConstructionEvent::Actor(ChildEvent {
@@ -1245,7 +1251,13 @@ pub(crate) mod tests {
                 };
                 let records = std::array::from_fn::<_, 3, _>(|_| {
                     let record = crate::exit_status::open_supervised_fault();
-                    crate::exit_status::mark_supervised_fault(record, role, Vec::new(), Vec::new());
+                    crate::exit_status::mark_supervised_fault(
+                        record,
+                        role,
+                        crate::exit_status::RoleLabel::default(),
+                        Vec::new(),
+                        Vec::new(),
+                    );
                     record
                 });
                 let mut events = [

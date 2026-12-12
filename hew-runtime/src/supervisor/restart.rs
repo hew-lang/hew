@@ -96,21 +96,55 @@ pub(super) unsafe fn restart_children_for_strategy(
     else {
         return FaultRuling::ArmedForRestart;
     };
-    // This failure's record is the last; the caller settles it with the ruling.
-    failures.pop();
+    // The caller settles this failure's record with the ruling. A record a
+    // delayed restart took out of the group is that restart's to settle.
+    let Some(own) = failures.iter().rposition(|&(_, held)| held == record) else {
+        // SAFETY: no roster reference crosses cancellation/escalation.
+        unsafe { settle_group_restart(sup, restarted, failures) };
+        return FaultRuling::ArmedForRestart;
+    };
+    failures.remove(own);
     // The ruling comes first: a group that escalates hands its subtree over,
     // and the records it joined go with it.
     // SAFETY: no roster reference crosses cancellation/escalation.
     let ruling = unsafe { group_restart_ruling(sup, restarted, record) };
+    settle_joined(restarted, failures);
+    ruling
+}
+
+/// Settle the records that joined a group restart with its outcome.
+fn settle_joined(
+    restarted: bool,
+    failures: impl IntoIterator<Item = (RestartChildRole, FaultRecord)>,
+) {
     let joined = if restarted {
         FaultRuling::Handled
     } else {
         FaultRuling::Unrecovered
     };
-    for (_, joined_record) in failures {
-        crate::exit_status::settle_supervised_fault(joined_record, joined);
+    for (_, record) in failures {
+        crate::exit_status::settle_supervised_fault(record, joined);
     }
-    ruling
+}
+
+/// Rule on a finished group restart and settle every record it still holds:
+/// the first takes the ruling, the rest join it.
+///
+/// # Safety
+/// `sup` is live; no roster reference is held.
+unsafe fn settle_group_restart(
+    sup: *mut HewSupervisor,
+    restarted: bool,
+    failures: Vec<(RestartChildRole, FaultRecord)>,
+) {
+    let mut failures = failures.into_iter();
+    let record = failures
+        .next()
+        .map_or(FaultRecord::NONE, |(_, record)| record);
+    // SAFETY: forwarded from this function's contract.
+    let ruling = unsafe { group_restart_ruling(sup, restarted, record) };
+    crate::exit_status::settle_supervised_fault(record, ruling);
+    settle_joined(restarted, failures);
 }
 
 /// Stop the occupied roles the pending group restarts, one at a time in
@@ -127,10 +161,41 @@ unsafe fn advance_group_restart(
     strategy: c_int,
     mut group: PendingGroupRestart,
 ) -> Option<(bool, Vec<(RestartChildRole, FaultRecord)>)> {
-    if group.construction.is_some() {
+    loop {
+        if group.construction.is_none() {
+            // SAFETY: forwarded from this function's contract.
+            match unsafe { stop_group_roles(sup, strategy, group) } {
+                GroupStep::Again(stopped) => group = stopped,
+                GroupStep::Done(outcome) => return outcome,
+            }
+        }
         // SAFETY: This serialized supervisor dispatch retains the parent and exclusively owns its pending restart transaction.
-        return unsafe { advance_native_construction(sup, group) };
+        match unsafe { advance_native_construction(sup, strategy, group) } {
+            // A replacement faulted in its `init`: the group stops and starts
+            // the roles that crash restarts.
+            GroupStep::Again(retried) => group = retried,
+            GroupStep::Done(outcome) => return outcome,
+        }
     }
+}
+
+/// One step of a group restart: it goes on with the group, or it is over.
+enum GroupStep {
+    Again(PendingGroupRestart),
+    /// As [`advance_group_restart`] returns.
+    Done(Option<(bool, Vec<(RestartChildRole, FaultRecord)>)>),
+}
+
+/// The stop phase of [`advance_group_restart`]: `Again` once every role the
+/// group takes has stopped and its construction is ready to start.
+///
+/// # Safety
+/// `sup` remains live throughout the stops and the spawns.
+unsafe fn stop_group_roles(
+    sup: *mut HewSupervisor,
+    strategy: c_int,
+    mut group: PendingGroupRestart,
+) -> GroupStep {
     let mut roles = Vec::new();
     let mut restartable = true;
     for &(failed, _) in &group.failures {
@@ -154,7 +219,7 @@ unsafe fn advance_group_restart(
                 .lock_or_recover()
                 .pending_group_restart = Some(group);
         }
-        return Some((false, failures));
+        return GroupStep::Done(Some((false, failures)));
     }
     roles.sort_unstable_by_key(|role| role.identity());
     let joined = {
@@ -201,18 +266,17 @@ unsafe fn advance_group_restart(
         {
             // SAFETY: This serialized supervisor dispatch retains the parent and exclusively owns its pending restart transaction.
             group.construction = Some(unsafe { native::NativeReconstruction::new(sup, &roles) });
-            // SAFETY: This serialized supervisor dispatch retains the parent and exclusively owns its pending restart transaction.
-            return unsafe { advance_native_construction(sup, group) };
+            return GroupStep::Again(group);
         }
         // SAFETY: the caller keeps `sup` live through the spawns.
         let restarted = unsafe { restart_group(sup, &roles) };
-        return Some((restarted, group.failures));
+        return GroupStep::Done(Some((restarted, group.failures)));
     }
     // Each completion still stopping was registered before its stop, so its
     // finish signals this supervisor after the group is back in the roster.
     // SAFETY: the caller keeps `sup` live for this roster update.
     unsafe { return_group_restart(sup, group) };
-    None
+    GroupStep::Done(None)
 }
 
 /// Put a pending group restart back in the roster to wait.
@@ -248,25 +312,60 @@ unsafe fn return_group_restart(sup: *mut HewSupervisor, mut group: PendingGroupR
 /// Resume the construction phase of the same pending group transaction.
 unsafe fn advance_native_construction(
     sup: *mut HewSupervisor,
+    strategy: c_int,
     mut group: PendingGroupRestart,
-) -> Option<(bool, Vec<(RestartChildRole, FaultRecord)>)> {
-    group.readiness.clear();
-    let restarting =
-        crate::exit_status::restarting(group.failures.iter().map(|(_, record)| *record).collect());
-    // SAFETY: This serialized supervisor dispatch retains the parent and exclusively owns its pending restart transaction.
-    let complete = unsafe {
-        group
-            .construction
-            .as_mut()
-            .expect("construction phase")
-            .poll(sup, &group.waker)
-    };
-    drop(restarting);
-    let Some(complete) = complete else {
+) -> GroupStep {
+    let complete = loop {
+        group.readiness.clear();
+        let restarting = crate::exit_status::restarting(
+            group.failures.iter().map(|(_, record)| *record).collect(),
+        );
         // SAFETY: This serialized supervisor dispatch retains the parent and exclusively owns its pending restart transaction.
-        unsafe { return_group_restart(sup, group) };
-        return None;
+        let built = unsafe {
+            group
+                .construction
+                .as_mut()
+                .expect("construction phase")
+                .poll(sup, &group.waker)
+        };
+        drop(restarting);
+        let Some(built) = built else {
+            // SAFETY: This serialized supervisor dispatch retains the parent and exclusively owns its pending restart transaction.
+            unsafe { return_group_restart(sup, group) };
+            return GroupStep::Done(None);
+        };
+        let native::Built::Faulted(role) = built else {
+            break built == native::Built::Complete && group.delayed.is_empty();
+        };
+        // SAFETY: as above.
+        match unsafe { answer_faulted_replacement(sup, strategy, &mut group, role) } {
+            FaultedReplacement::Delayed => {}
+            FaultedReplacement::Retry => {
+                group.construction.take();
+                // SAFETY: as above.
+                unsafe { flush_construction_events(sup, (*sup).self_actor) };
+                return GroupStep::Again(group);
+            }
+            FaultedReplacement::GiveUp => break false,
+        }
     };
+    if !group.delayed.is_empty()
+        && group
+            .construction
+            .as_ref()
+            .is_some_and(|c| c.unbuilt().is_empty())
+        && !unsafe { (*sup).cancelled.load(Ordering::Acquire) }
+        && crate::program_end::permits_restart()
+    {
+        group.construction.take();
+        // SAFETY: as above.
+        unsafe {
+            flush_construction_events(sup, (*sup).self_actor);
+            arm_delayed_replacements(sup, group);
+        }
+        wake_restart_waiters(sup);
+        return GroupStep::Done(None);
+    }
     let overtaken = group
         .construction
         .take()
@@ -306,9 +405,157 @@ unsafe fn advance_native_construction(
         }
         group.abandon();
         wake_restart_waiters(sup);
-        return None;
+        return GroupStep::Done(None);
     }
-    Some((complete, group.failures))
+    GroupStep::Done(Some((complete, group.failures)))
+}
+
+/// How a supervisor answers a replacement that faulted in its `init`.
+enum FaultedReplacement {
+    /// The role's backoff delays its return; the construction goes on with
+    /// the roles after it.
+    Delayed,
+    /// The budget took the crash: the group stops and starts its roles again.
+    Retry,
+    /// The budget is spent: the supervisor gives up.
+    GiveUp,
+}
+
+/// Answer the crash of `role`, whose replacement faulted in its `init`
+/// during `group`'s construction (spec 5.5): its backoff delays its return,
+/// and the restart counts against the supervisor's intensity like the one
+/// that answers any crash.
+///
+/// # Safety
+/// `sup` is live and this is its own turn.
+unsafe fn answer_faulted_replacement(
+    sup: *mut HewSupervisor,
+    strategy: c_int,
+    group: &mut PendingGroupRestart,
+    role: RestartChildRole,
+) -> FaultedReplacement {
+    // SAFETY: these policy scalars are immutable after construction.
+    let (max_restarts, window_secs) = unsafe { ((*sup).max_restarts, (*sup).window_secs) };
+    let sup_actor_id = supervisor_actor_id(sup);
+    let (child, delay_ns) = {
+        // SAFETY: the dispatch keeps `sup` live; the guard ends with this block.
+        let mut roster = unsafe { &(*sup).roster }.lock_or_recover();
+        match role {
+            RestartChildRole::Actor(identity) => {
+                let Some((index, spec)) = roster
+                    .child_specs
+                    .iter()
+                    .enumerate()
+                    .find(|(_, spec)| spec.identity == identity)
+                else {
+                    return FaultedReplacement::GiveUp;
+                };
+                // The failed publication already advanced the delay.
+                let delay = (!restart_delay_allows_restart(spec)).then(|| {
+                    spec.backoff
+                        .next_restart_time_ns
+                        .saturating_sub(monotonic_time_ns())
+                });
+                (super::lifecycle::GiveupChild::Actor(index), delay)
+            }
+            RestartChildRole::Supervisor { index, identity } => {
+                let Some(spec) = roster
+                    .child_supervisor_specs
+                    .get_mut(index)
+                    .and_then(Option::as_mut)
+                    .filter(|spec| spec.identity == identity)
+                else {
+                    return FaultedReplacement::GiveUp;
+                };
+                let delay = spec.backoff.selected().then(|| {
+                    let window = u64::from(window_secs) * 1_000_000_000;
+                    spec.backoff.advance(monotonic_time_ns(), window);
+                    spec.backoff.delay_ns
+                });
+                (super::lifecycle::GiveupChild::Supervisor(index), delay)
+            }
+        }
+    };
+    if let Some(delay_ns) = delay_ns {
+        // The delayed restart is charged when it fires, as any is.
+        group.delayed.push((role, delay_ns));
+        // SAFETY: the dispatch keeps `sup` live for this snapshot.
+        if unsafe { restart_roles_for_strategy(sup, strategy, role) } == [role] {
+            // The roles after it are not its to restart: they start now.
+            if let Some(construction) = group.construction.as_mut() {
+                construction.skip();
+            }
+        } else if let Some(construction) = group.construction.as_mut() {
+            // Its delayed restart brings the rest of the group back with it.
+            while !construction.unbuilt().is_empty() {
+                construction.skip();
+            }
+        }
+        return FaultedReplacement::Delayed;
+    }
+    let recent = {
+        // SAFETY: the dispatch keeps `sup` live; the guard ends with this block.
+        let mut roster = unsafe { &(*sup).roster }.lock_or_recover();
+        let recent = restart_within_window(window_secs, &roster.restart_times);
+        if recent < max_restarts {
+            record_restart(&mut roster.restart_times, max_restarts);
+        }
+        recent
+    };
+    if recent >= max_restarts {
+        crate::tracing::record_supervisor_event(
+            sup_actor_id,
+            crate::tracing::SPAN_SUPERVISOR_MAX_RESTARTS,
+            i32::try_from(recent).unwrap_or(i32::MAX),
+        );
+        super::lifecycle::report_giveup(sup, child, recent);
+        return FaultedReplacement::GiveUp;
+    }
+    crate::observe::record_actor_restart();
+    crate::tracing::record_supervisor_event(
+        sup_actor_id,
+        crate::tracing::SPAN_SUPERVISOR_RESTART,
+        strategy,
+    );
+    // The new crash takes over every failure whose role this construction
+    // already brought back; a role it had not started still starts.
+    let unbuilt = group
+        .construction
+        .as_ref()
+        .map(|construction| construction.unbuilt().to_vec())
+        .unwrap_or_default();
+    for (failed, _) in &mut group.failures {
+        if !unbuilt.contains(failed) {
+            *failed = role;
+        }
+    }
+    FaultedReplacement::Retry
+}
+
+/// End a group restart whose construction left roles waiting out their
+/// backoff: each returns through its own delayed restart, and the first
+/// carries every record the group still holds.
+///
+/// # Safety
+/// `sup` is live and this is its own turn.
+unsafe fn arm_delayed_replacements(sup: *mut HewSupervisor, mut group: PendingGroupRestart) {
+    let mut records = std::mem::take(&mut group.failures)
+        .into_iter()
+        .map(|(_, record)| record)
+        .filter(|record| record.is_some());
+    let first = records.next().unwrap_or(FaultRecord::NONE);
+    for record in records {
+        crate::exit_status::join_supervised_fault(record, first);
+    }
+    let sup_actor_id = supervisor_actor_id(sup);
+    let mut record = first;
+    for (role, delay_ns) in std::mem::take(&mut group.delayed) {
+        // SAFETY: forwarded from this function's contract.
+        let ruling =
+            unsafe { arm_backoff_restart(sup, role.identity(), delay_ns, record, sup_actor_id) };
+        crate::exit_status::settle_supervised_fault(record, ruling);
+        record = FaultRecord::NONE;
+    }
 }
 
 /// Stop the incarnation occupying one role of a group restart and hand it to
@@ -1279,20 +1526,8 @@ pub(crate) unsafe fn dispatch_group_restart(sup: *mut HewSupervisor) {
     else {
         return;
     };
-    let mut failures = failures.into_iter();
-    if let Some((_, record)) = failures.next() {
-        // SAFETY: no roster reference crosses cancellation/escalation.
-        let ruling = unsafe { group_restart_ruling(sup, restarted, record) };
-        crate::exit_status::settle_supervised_fault(record, ruling);
-    }
-    let joined = if restarted {
-        FaultRuling::Handled
-    } else {
-        FaultRuling::Unrecovered
-    };
-    for (_, record) in failures {
-        crate::exit_status::settle_supervised_fault(record, joined);
-    }
+    // SAFETY: no roster reference crosses cancellation/escalation.
+    unsafe { settle_group_restart(sup, restarted, failures) };
     wake_restart_waiters(sup);
 }
 

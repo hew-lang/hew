@@ -1,0 +1,42 @@
+// The first replacement faults in `init`. That is a crash of the role like
+// any other (spec 5.5): it counts against the intensity and the supervisor
+// starts a second replacement, which answers. `main` returns while the first
+// replacement is still in `init`; the restart is ordinary work, so the run
+// waits for it and exits 0.
+actor Gate {
+    var attempts: i64 = 0;
+    var open: bool = false;
+    receive fn attempt() -> i64 { attempts = attempts + 1; attempts }
+    receive fn count() -> i64 { attempts }
+    receive fn release() { open = true; }
+    receive fn released() -> bool { open }
+}
+
+actor Worker {
+    init(gate: Gate) {
+        let n = gate.attempt().expect("attempt");
+        if n == 2 {
+            while !gate.released().expect("released") { sleep(1ms); }
+            panic("init failed once");
+        }
+        if n == 3 {
+            println("third init ok");
+        }
+    }
+    receive fn fail() { panic("worker failed"); }
+}
+
+supervisor App(gate: Gate) {
+    strategy: one_for_one;
+    intensity: 5 within 60s;
+    child worker: Worker { gate: gate };
+}
+
+fn main() {
+    let gate = spawn Gate;
+    let app = spawn App { gate: gate };
+    let _ = app.worker.fail();
+    while gate.count().expect("count") < 2 { sleep(1ms); }
+    println("main returns");
+    gate.release().expect("release");
+}

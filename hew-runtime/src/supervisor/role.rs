@@ -511,27 +511,7 @@ pub(crate) fn role_request(
     let effects = view
         .book
         .write(slot, role_book::Event::Requested { cause, budget });
-    end_requested(&pin, slot, effects);
-}
-
-/// Run what a role request's write left to run, on the role of the
-/// supervisor `pin` holds.
-pub(crate) fn end_requested(
-    pin: &crate::lifetime::local_handles::SupervisorPin,
-    slot: Slot,
-    effects: role_book::Effects,
-) {
-    if slot.nested {
-        if let Some((Occupant::Nested { token, .. }, _)) = &effects.end {
-            if let Some(child) = crate::lifetime::local_handles::pin_current_supervisor(*token) {
-                // A role stop refills a permanent role: the parent hears of it.
-                child
-                    .control()
-                    .notify_parent_on_stop(pin.control().direct_id(), slot.index);
-            }
-        }
-    }
-    apply_effects(pin.supervisor(), slot, effects);
+    apply_effects(sup, slot, effects);
 }
 
 /// Request the end of `actor` for `cause` (spec 5.10.2): the funnel every
@@ -594,6 +574,24 @@ pub(crate) fn end_held(end: Option<(Occupant, crate::actor_native::EndCause)>) {
                 }
             }
             Occupant::Nested { token, .. } => {
+                // A role request refills a role whose kind brings it back, so
+                // the parent hears of the end whichever write applied the
+                // request: at once, when the restart it was held behind
+                // settled, or on the replacement it waited for.
+                if let Some(child) = crate::lifetime::local_handles::pin_current_supervisor(token) {
+                    // SAFETY: the pin keeps the child live, and a nested
+                    // supervisor's parent outlives it.
+                    let parent = unsafe {
+                        let sup = child.supervisor();
+                        (!(*sup).parent.is_null())
+                            .then(|| ((*(*sup).parent).local_pid_id, (*sup).index_in_parent))
+                    };
+                    if let Some((parent, Ok(slot))) =
+                        parent.map(|(parent, index)| (parent, u32::try_from(index)))
+                    {
+                        child.control().notify_parent_on_stop(parent, slot);
+                    }
+                }
                 if cause == crate::actor_native::EndCause::Terminate {
                     hew_supervisor_terminate_native(token);
                 } else {
@@ -826,6 +824,10 @@ pub(crate) unsafe fn publish_crash_ruling(
     }
     // SAFETY: forwarded from this function's contract.
     let owner = unsafe { (*sup).local_pid_id };
+    let label = crate::exit_status::RoleLabel {
+        path: super::role_path(sup, i32::try_from(index).unwrap_or(-1)),
+        background: super::child_is_background(sup, index),
+    };
     crate::exit_status::mark_supervised_fault(
         record,
         RoleKey {
@@ -833,6 +835,7 @@ pub(crate) unsafe fn publish_crash_ruling(
             slot: index,
             nested: false,
         },
+        label,
         chain,
         marks,
     );

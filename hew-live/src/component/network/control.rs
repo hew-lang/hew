@@ -23,17 +23,25 @@ pub(super) struct Control {
     pub prepared: Arc<Preparations>,
 }
 
+pub(super) enum Selection {
+    Portable(Event),
+    Native(Option<String>),
+}
+
+fn outcome(output: Option<String>) -> Vec<Value> {
+    match output {
+        None => vec![Value::Number(1), Value::Text(String::new())],
+        Some(value) => vec![Value::Number(2), Value::Text(value)],
+    }
+}
+
 impl Control {
-    async fn upload(
-        self: &Arc<Self>,
-        bytes: Vec<u8>,
-        expected: Option<[u8; 32]>,
-    ) -> Result<Prepared> {
+    fn identify(&self, bytes: &[u8]) -> Result<[u8; 32]> {
         self.host.policy().component(bytes.len())?;
-        let digest = super::super::cache::digest(&bytes);
-        if expected.is_some_and(|id| id != digest) {
-            return Err("job component does not match its requested digest".into());
-        }
+        Ok(super::super::cache::digest(bytes))
+    }
+
+    async fn upload(self: &Arc<Self>, bytes: Vec<u8>, digest: [u8; 32]) -> Result<Prepared> {
         let control = Arc::clone(self);
         Ok(self
             .prepared
@@ -54,8 +62,21 @@ impl Control {
         self.host
             .policy()
             .payload(&[job.event.source.len(), job.event.body.len()])?;
+        if let Some(bytes) = &job.component {
+            if self.identify(bytes)? != job.digest {
+                return Err("job component does not match its requested digest".into());
+            }
+        }
+        let event = match self
+            .worker
+            .execute(move |driver| driver.filter(job.digest, job.event))
+            .await?
+        {
+            Selection::Native(output) => return Ok(outcome(output)),
+            Selection::Portable(event) => event,
+        };
         let prepared = if let Some(bytes) = job.component {
-            self.upload(bytes, Some(job.digest)).await?
+            self.upload(bytes, job.digest).await?
         } else {
             match self.candidate(job.digest).await {
                 // Only a missing or damaged cache entry invites an upload.
@@ -72,11 +93,9 @@ impl Control {
             }
         };
         let deadline = self.host.policy().host_operation_timeout;
-        let output = self.host.transform(prepared, job.event, deadline).await?;
-        Ok(match output {
-            None => vec![Value::Number(1), Value::Text(String::new())],
-            Some(value) => vec![Value::Number(2), Value::Text(value)],
-        })
+        Ok(outcome(
+            self.host.transform(prepared, event, deadline).await?,
+        ))
     }
 
     async fn replace(
@@ -500,8 +519,10 @@ unsafe extern "C" fn prepare(
     // SAFETY: the component is borrowed only until this callback returns.
     let bytes = unsafe { read_component(bytes, &control.host) };
     control.dispatch(replies, move |control| async move {
+        let bytes = bytes?;
+        let id = control.identify(&bytes)?;
         control
-            .upload(bytes?, None)
+            .upload(bytes, id)
             .await
             .map(|prepared| vec![Value::Text(format_digest(prepared.digest()))])
     });

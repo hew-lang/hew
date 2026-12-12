@@ -641,11 +641,17 @@ bench-live-loop: require-host-cargo-target ## Measure: authoring and retained ru
 
 .PHONY: live-processor test-live-processor
 LIVE_PROCESSOR_ARGS ?=
+test-live-processor: live-processor-filter
+.PHONY: live-processor-filter
+live-processor-filter:
+	cargo build -p hew-live --features component --example local_filter
+
 live-processor test-live-processor: hew-native live-node wasm-runtime-debug
 	HEW_LIVE_COMPILER="$(abspath $(DEBUG_HEW))" \
 	HEW_LIVE_RUNTIME="$(abspath $(LIVE_SDK_RUNTIME))" \
 	HEW_LIVE_WASM_LIB_DIR="$(abspath $(WASM_DEBUG_DIR))" \
 	HEW_LIVE_NODE="$(abspath $(HEW_LIVE_NODE))" \
+	HEW_LIVE_FILTER="$(abspath $(DEBUG_DIR))/examples/local_filter$(EXE_SUFFIX)" \
 		python3 hew-live/examples/processor/run.py $(if $(filter test-live-processor,$@),--check,$(LIVE_PROCESSOR_ARGS))
 
 .PHONY: test-live-network

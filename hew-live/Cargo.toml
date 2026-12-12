@@ -72,5 +72,9 @@ required-features = ["component"]
 name = "hew-live-node"
 required-features = ["component"]
 
+[[example]]
+name = "local_filter"
+required-features = ["component"]
+
 [lints]
 workspace = true

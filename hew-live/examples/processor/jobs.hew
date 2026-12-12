@@ -2,6 +2,7 @@
 import portable;
 import processor.{self, Event, TransformJob};
 import std.fs;
+import std.io;
 import std.net;
 import std.net.cluster;
 import std.net.service;
@@ -69,13 +70,55 @@ fn exercise(worker: processor.Processor) {
     println("isolated results verified");
 }
 
+fn missing(worker: processor.Processor, id: string) {
+    let input = Event { source: "sensor", body: "  CAFÉ  " };
+    match portable.submit(worker, TransformJob { digest: id, component: .None, input }).expect("absent implementation") {
+        .NeedComponent => {}
+        _ => panic("unexpected implementation"),
+    }
+}
+
+fn compare(worker: processor.Processor, module: portable.Transform) {
+    let labels = ["  CAFÉ  ", " ", " East ", "  NORTH  "];
+    let expected: Vec<Option<string>> = [.Some("café"), .None, .Some("east"), .Some("north")];
+    for i in 0..labels.len() {
+        let input = Event { source: "sensor", body: labels[i] };
+        let value = portable.apply(worker, module, input).expect("normalize");
+        assert(value == expected[i]);
+    }
+}
+
+fn transition(worker: processor.Processor) {
+    let module = portable.transform(fs.read_bytes("local.wasm").expect("portable reference"));
+    missing(worker, module.digest);
+    println("awaiting installation");
+    io.read_line().expect("local signal").expect("installed");
+    // Without a component in the cache or bytes in these jobs, only the
+    // application-approved native implementation can return a result.
+    let id = portable.Transform { digest: module.digest, artifact: "".to_bytes() };
+    compare(worker, id);
+    missing(worker, portable.transform("other".to_bytes()).digest);
+    let input = Event { source: "sensor", body: "west" };
+    refuse_mismatch(worker, TransformJob { digest: module.digest, component: .Some("wrong".to_bytes()), input });
+    println("awaiting retirement");
+    io.read_line().expect("local signal").expect("retired");
+    missing(worker, module.digest);
+    compare(worker, module);
+    compare(worker, id);
+    println("portable fallback verified");
+}
+
 fn main() {
     let names = os.args_tail();
     Node.start(NodeConfig.load().expect("node configuration")).expect("start caller");
     println("waiting for processor");
     scope within 90s {
         let worker = acquire(names[0]);
-        exercise(worker);
+        if names.len() == 2 {
+            transition(worker);
+        } else {
+            exercise(worker);
+        }
     } handle reason {
         panic(f"processor test: {reason}");
     };

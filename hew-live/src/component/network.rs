@@ -138,6 +138,47 @@ impl Server {
             .await
     }
 
+    /// Pair an approved local text filter with the exact portable component
+    /// it implements. A different digest always takes the portable path.
+    /// Only the embedding application can install or retire native code.
+    ///
+    /// # Safety
+    /// The application must authorize this immutable same-build module for
+    /// all job submitters, including its CPU requirements and provenance.
+    /// A `filter_event_v1` export, if present, must implement the generated Hew C ABI
+    /// for `fn(source: string, body: string) -> string`. An empty result
+    /// filters the event. The function must be bounded, stateless, free of
+    /// external effects and equivalent to the named component. Native code
+    /// is trusted process code and does not run under guest fuel limits.
+    /// Never accept a native path, manifest or pairing from a remote job.
+    ///
+    /// # Errors
+    /// Failed preparation keeps the old choice. A failure collecting
+    /// unreachable code after activation reports that the switch occurred.
+    pub async unsafe fn install_native_filter(
+        &self,
+        portable: [u8; 32],
+        module: Module,
+    ) -> Result<()> {
+        self.control
+            .worker
+            .execute(move |driver| {
+                // SAFETY: the embedding application supplies the approved local code.
+                unsafe { driver.install_filter(portable, &module) }
+            })
+            .await
+    }
+
+    /// Complete preceding native calls and restore portable-only execution.
+    /// # Errors
+    /// Returns native worker or generation collection failures.
+    pub async fn retire_native_filter(&self) -> Result<()> {
+        self.control
+            .worker
+            .execute(native::Driver::retire_filter)
+            .await
+    }
+
     /// Revoke grants and drain native and portable resources.
     /// # Errors
     /// Returns cleanup failures.
@@ -270,7 +311,7 @@ impl Client {
 
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error + Send + Sync>>;
 
-/// Prepared native transport code importing the host's one native runtime.
+/// Prepared native code importing the host's one native runtime.
 #[derive(Clone, Debug)]
 pub struct Module {
     pub path: PathBuf,

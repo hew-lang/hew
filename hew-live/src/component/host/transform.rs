@@ -44,6 +44,44 @@ impl Services for ReturnValue {
 }
 
 impl Host {
+    // The native filter runs on the driver thread. Keep admission and
+    // observation there until the synchronous call returns, even if the
+    // requesting task has stopped waiting for the reply.
+    pub(in crate::component) fn native_filter<E: From<Error>>(
+        &self,
+        code_id: &str,
+        call: impl FnOnce() -> Result<Option<String>, E>,
+    ) -> Result<Option<String>, E> {
+        let _admission = super::policy::reserve(&self.budgets.routes, super::PolicyLimit::Routes)?;
+        let metadata = hew_observe_protocol::LiveExecution {
+            deployment_id: super::next_identity()?,
+            invocation_id: Some(super::next_identity()?),
+            activation_epoch: 1,
+            code_id: code_id.into(),
+            phase: "admitted".into(),
+            mode: "native_transform".into(),
+            semantic_profile: self.services.profile().into(),
+            coverage: "metadata_only".into(),
+        };
+        let mut observed =
+            super::inspection::InvocationObservation::new(self.observer.clone(), metadata);
+        let result = call().and_then(|output| {
+            if output
+                .as_ref()
+                .is_some_and(|text| text.len() > self.policy.max_output_bytes)
+            {
+                return Err(Error::Refused(super::PolicyLimit::OutputBytes).into());
+            }
+            Ok(output)
+        });
+        observed.finish(if result.is_ok() {
+            "completed"
+        } else {
+            "faulted"
+        });
+        result
+    }
+
     /// Run one portable router from empty state. The guest can only return
     /// its own event's output. A filtered input returns `None`. The result is
     /// released to the caller only after the isolated instance has drained.

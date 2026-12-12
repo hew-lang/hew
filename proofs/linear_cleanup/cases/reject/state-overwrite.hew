@@ -1,0 +1,38 @@
+// Assigning over an actor state field that may still hold a value would
+// release it. `Typed.stash` adds to state; nothing replaces what is there.
+// Refused: E_MUST_CONSUME
+
+#[linear]
+type Txn {
+    id: i64;
+}
+
+impl Txn {
+    fn commit(consume self) {
+        println(f"commit {self.id}");
+    }
+
+    #[on(abandon)]
+    fn rollback(consume self) {
+        println(f"rollback {self.id}");
+    }
+}
+
+fn open(id: i64) -> Txn {
+    println(f"new {id}");
+    Txn { id: id }
+}
+
+actor Holder {
+    var slot: Option<Txn>;
+
+    receive fn put(consume t: Txn) {
+        slot = .Some(t);
+    }
+}
+
+fn main() {
+    let holder = spawn Holder { slot: .None };
+    stop(holder);
+    stopped(holder);
+}

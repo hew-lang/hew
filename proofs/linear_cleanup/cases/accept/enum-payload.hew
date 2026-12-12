@@ -1,0 +1,65 @@
+// An enum payload holding a value: matched, and live at a fault.
+// Rule: unmodelled: enum payload
+// Exit: 0
+//> new 1
+//> commit 1
+//> empty
+//> new 2
+//> rollback 2
+//> recovered
+//> faulted 1
+
+#[linear]
+type Txn {
+    id: i64;
+}
+
+impl Txn {
+    fn commit(consume self) {
+        println(f"commit {self.id}");
+    }
+
+    #[on(abandon)]
+    fn rollback(consume self) {
+        println(f"rollback {self.id}");
+    }
+}
+
+fn open(id: i64) -> Txn {
+    println(f"new {id}");
+    Txn { id: id }
+}
+
+enum Slot {
+    Held(Txn);
+    Empty;
+}
+
+fn settle(consume s: Slot) {
+    match s {
+        Slot.Held(t) => t.commit(),
+        Slot.Empty => println("empty"),
+    }
+}
+
+fn fail_now(n: i64) -> i64 {
+    if n > 0 {
+        panic("failed");
+    }
+    n
+}
+
+fn main() {
+    settle(Slot.Held(open(1)));
+    settle(Slot.Empty);
+    let faulted = scope {
+        let s = Slot.Held(open(2));
+        fail_now(1);
+        settle(s);
+        0
+    } handle failure {
+        println("recovered");
+        1
+    };
+    println(f"faulted {faulted}");
+}

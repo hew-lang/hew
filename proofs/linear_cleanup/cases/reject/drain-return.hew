@@ -1,0 +1,39 @@
+// `return` out of a drain while the cursor may still hold elements.
+// `Typed.drain` only ends a drain at the cursor's end.
+// Refused: E_MUST_CONSUME
+
+#[linear]
+type Txn {
+    id: i64;
+}
+
+impl Txn {
+    fn commit(consume self) {
+        println(f"commit {self.id}");
+    }
+
+    #[on(abandon)]
+    fn rollback(consume self) {
+        println(f"rollback {self.id}");
+    }
+}
+
+fn open(id: i64) -> Txn {
+    println(f"new {id}");
+    Txn { id: id }
+}
+
+fn first(consume v: Vec<Txn>) -> i64 {
+    for t in v.into_iter() {
+        let id = t.id;
+        t.commit();
+        return id;
+    }
+    0
+}
+
+fn main() {
+    var v: Vec<Txn> = Vec.new();
+    v.push(open(1));
+    println(f"first {first(v)}");
+}

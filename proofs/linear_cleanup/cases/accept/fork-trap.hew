@@ -1,0 +1,48 @@
+// A task that traps abandons the value it owns, in the task.
+// Rule: Step.forkFault
+// Exit: 0
+//> new 1
+//> rollback 1
+//> trapped
+//> value -1
+
+#[linear]
+type Txn {
+    id: i64;
+}
+
+impl Txn {
+    fn commit(consume self) {
+        println(f"commit {self.id}");
+    }
+
+    #[on(abandon)]
+    fn rollback(consume self) {
+        println(f"rollback {self.id}");
+    }
+}
+
+fn open(id: i64) -> Txn {
+    println(f"new {id}");
+    Txn { id: id }
+}
+
+fn fail_with(consume t: Txn) -> i64 {
+    if t.id > 0 {
+        panic("task failed");
+    }
+    t.commit();
+    1
+}
+
+fn main() {
+    let value = scope {
+        let t = open(1);
+        let task = fork fail_with(t);
+        await task
+    } handle failure {
+        println("trapped");
+        0 - 1
+    };
+    println(f"value {value}");
+}

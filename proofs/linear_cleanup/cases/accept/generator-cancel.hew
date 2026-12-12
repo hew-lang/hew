@@ -1,0 +1,62 @@
+// A generator held by a task cancelled by its scope's deadline.
+// Rule: unmodelled: generator
+// Exit: 0
+//> new 1
+//> rollback 1
+//> deadline
+//> value -1
+
+#[linear]
+type Txn {
+    id: i64;
+}
+
+impl Txn {
+    fn commit(consume self) {
+        println(f"commit {self.id}");
+    }
+
+    #[on(abandon)]
+    fn rollback(consume self) {
+        println(f"rollback {self.id}");
+    }
+}
+
+fn open(id: i64) -> Txn {
+    println(f"new {id}");
+    Txn { id: id }
+}
+
+gen fn hold(consume t: Txn) -> i64 {
+    yield 1;
+    yield 2;
+    t.commit();
+}
+
+fn fail_now(n: i64) -> i64 {
+    if n > 0 {
+        panic("failed");
+    }
+    n
+}
+
+fn slow_read() -> i64 {
+    let g = hold(open(1));
+    var total = 0;
+    for x in g {
+        sleep(5s);
+        total = total + x;
+    }
+    total
+}
+
+fn main() {
+    let value = scope within 200ms {
+        let task = fork slow_read();
+        await task
+    } handle failure {
+        println("deadline");
+        0 - 1
+    };
+    println(f"value {value}");
+}

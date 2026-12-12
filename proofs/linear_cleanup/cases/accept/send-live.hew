@@ -1,0 +1,45 @@
+// A value sent to a live actor is delivered and its handler commits it.
+// Rule: Step.sendOk, Trans.deliver, Trans.stop
+// Exit: 0
+//> new 1
+//> commit 1
+//> applied 1
+//> end
+
+#[linear]
+type Txn {
+    id: i64;
+}
+
+impl Txn {
+    fn commit(consume self) {
+        println(f"commit {self.id}");
+    }
+
+    #[on(abandon)]
+    fn rollback(consume self) {
+        println(f"rollback {self.id}");
+    }
+}
+
+fn open(id: i64) -> Txn {
+    println(f"new {id}");
+    Txn { id: id }
+}
+
+actor Ledger {
+    receive fn apply(consume t: Txn) -> i64 {
+        let id = t.id;
+        t.commit();
+        id
+    }
+}
+
+fn main() {
+    let ledger = spawn Ledger;
+    let id = ledger.apply(open(1)).expect("apply");
+    println(f"applied {id}");
+    stop(ledger);
+    stopped(ledger);
+    println("end");
+}

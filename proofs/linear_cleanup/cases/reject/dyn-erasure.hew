@@ -1,0 +1,39 @@
+// Erasing a value into `dyn Named`, whose drop would release it; trait
+// objects are not in the model and `Typed` has no rule for them.
+// Refused: E_OWN_LINEAR_ERASURE
+
+#[linear]
+type Txn {
+    id: i64;
+}
+
+impl Txn {
+    fn commit(consume self) {
+        println(f"commit {self.id}");
+    }
+
+    #[on(abandon)]
+    fn rollback(consume self) {
+        println(f"rollback {self.id}");
+    }
+}
+
+fn open(id: i64) -> Txn {
+    println(f"new {id}");
+    Txn { id: id }
+}
+
+trait Named {
+    fn name(self) -> string;
+}
+
+impl Named for Txn {
+    fn name(self) -> string {
+        f"txn {self.id}"
+    }
+}
+
+fn main() {
+    let named: dyn Named = open(1);
+    println(named.name());
+}

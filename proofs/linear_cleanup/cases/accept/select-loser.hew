@@ -1,0 +1,64 @@
+// A `select` whose losing arm is work holding a value, and one whose losing
+// arm is a call that would deliver a value as its reply.
+// Rule: unmodelled: select
+// Exit: 0
+//> new 1
+//> rollback 1
+//> timeout
+//> timeout
+//> new 2
+//> rollback 2
+//> end
+
+#[linear]
+type Txn {
+    id: i64;
+}
+
+impl Txn {
+    fn commit(consume self) {
+        println(f"commit {self.id}");
+    }
+
+    #[on(abandon)]
+    fn rollback(consume self) {
+        println(f"rollback {self.id}");
+    }
+}
+
+fn open(id: i64) -> Txn {
+    println(f"new {id}");
+    Txn { id: id }
+}
+
+fn slow() -> i64 {
+    let t = open(1);
+    sleep(5s);
+    t.commit();
+    2
+}
+
+actor Bank {
+    receive fn open_slow(id: i64) -> Txn {
+        sleep(300ms);
+        open(id)
+    }
+}
+
+fn main() {
+    select {
+        value from slow() => println(f"got {value}"),
+        after 200ms => println("timeout"),
+    };
+    let bank = spawn Bank;
+    select {
+        r from bank.open_slow(2) => match r {
+            .Ok(t) => t.commit(),
+            .Err(e) => abandon(e),
+        },
+        after 50ms => println("timeout"),
+    };
+    stop(bank);
+    stopped(bank);
+    println("end");
+}

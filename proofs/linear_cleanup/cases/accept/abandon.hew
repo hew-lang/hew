@@ -1,0 +1,33 @@
+// `abandon(x)` runs the abandonment action now, on a normal path.
+// Rule: Step.abandon
+// Exit: 0
+//> new 1
+//> rollback 1
+//> end
+
+#[linear]
+type Txn {
+    id: i64;
+}
+
+impl Txn {
+    fn commit(consume self) {
+        println(f"commit {self.id}");
+    }
+
+    #[on(abandon)]
+    fn rollback(consume self) {
+        println(f"rollback {self.id}");
+    }
+}
+
+fn open(id: i64) -> Txn {
+    println(f"new {id}");
+    Txn { id: id }
+}
+
+fn main() {
+    let t = open(1);
+    abandon(t);
+    println("end");
+}

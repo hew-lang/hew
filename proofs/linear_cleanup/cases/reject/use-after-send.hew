@@ -1,0 +1,39 @@
+// A use after the value was moved into a message. `Typed.send` erases `x`
+// from `Γ`, so nothing may name it afterwards.
+// Refused: E_USE_AFTER_CONSUME
+
+#[linear]
+type Txn {
+    id: i64;
+}
+
+impl Txn {
+    fn commit(consume self) {
+        println(f"commit {self.id}");
+    }
+
+    #[on(abandon)]
+    fn rollback(consume self) {
+        println(f"rollback {self.id}");
+    }
+}
+
+fn open(id: i64) -> Txn {
+    println(f"new {id}");
+    Txn { id: id }
+}
+
+actor Ledger {
+    receive fn apply(consume t: Txn) {
+        t.commit();
+    }
+}
+
+fn main() {
+    let ledger = spawn Ledger;
+    let t = open(1);
+    ledger.apply(t).expect("apply");
+    println(f"sent {t.id}");
+    stop(ledger);
+    stopped(ledger);
+}

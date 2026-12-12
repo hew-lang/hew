@@ -1,0 +1,49 @@
+// An abandonment action that moves its receiver whole.
+// Rule: unmodelled: fault inside an abandonment action
+// Refused: E_ABANDON_MOVES_SELF
+
+#[linear]
+type Txn {
+    id: i64;
+}
+
+impl Txn {
+    fn commit(consume self) {
+        println(f"commit {self.id}");
+    }
+
+    #[on(abandon)]
+    fn rollback(consume self) {
+        println(f"rollback {self.id}");
+    }
+}
+
+fn open(id: i64) -> Txn {
+    println(f"new {id}");
+    Txn { id: id }
+}
+
+#[linear]
+type Shell {
+    id: i64;
+}
+
+impl Shell {
+    fn commit(consume self) {
+        println(f"commit {self.id}");
+    }
+
+    #[on(abandon)]
+    fn rollback(consume self) {
+        keep(self);
+    }
+}
+
+fn keep(consume s: Shell) {
+    s.commit();
+}
+
+fn main() {
+    let s = Shell { id: 1 };
+    s.commit();
+}

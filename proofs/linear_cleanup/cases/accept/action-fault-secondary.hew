@@ -1,0 +1,83 @@
+// An abandonment action faults while a primary fault unwinds: the action's
+// fault is secondary, the primary fault is reported, and every other live
+// value is abandoned once.
+// Rule: unmodelled: fault inside an abandonment action
+// Exit: 0
+//> new 1
+//> new 2
+//> new 3
+//> rollback 3
+//> rollback 2
+//> rollback 1
+//> recovered: primary; secondary failure: UserPanic: rollback failed
+//> result 1
+
+#[linear]
+type Txn {
+    id: i64;
+}
+
+impl Txn {
+    fn commit(consume self) {
+        println(f"commit {self.id}");
+    }
+
+    #[on(abandon)]
+    fn rollback(consume self) {
+        println(f"rollback {self.id}");
+    }
+}
+
+fn open(id: i64) -> Txn {
+    println(f"new {id}");
+    Txn { id: id }
+}
+
+#[linear]
+type Fragile {
+    id: i64;
+}
+
+impl Fragile {
+    fn commit(consume self) {
+        println(f"commit {self.id}");
+    }
+
+    #[on(abandon)]
+    fn rollback(consume self) {
+        println(f"rollback {self.id}");
+        panic("rollback failed");
+    }
+}
+
+fn fragile(id: i64) -> Fragile {
+    println(f"new {id}");
+    Fragile { id: id }
+}
+
+fn fail_now(n: i64) -> i64 {
+    if n > 0 {
+        panic("primary");
+    }
+    n
+}
+
+fn main() {
+    let result = scope {
+        let a = open(1);
+        let f = fragile(2);
+        let b = open(3);
+        fail_now(1);
+        b.commit();
+        f.commit();
+        a.commit();
+        0
+    } handle failure {
+        match failure {
+            .Fault { message } => println(f"recovered: {message}"),
+            .Deadline { .. } => println("deadline"),
+        }
+        1
+    };
+    println(f"result {result}");
+}

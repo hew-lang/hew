@@ -1,0 +1,70 @@
+// `scope ... handle failure` settles a fault: the values the scope's own
+// frame held are abandoned, while `outer`, live across the scope, survives
+// and is committed afterwards. A scope that completes leaves nothing behind.
+// Rule: Step.handleFault, Step.handleOk
+// Exit: 0
+//> new 1
+//> new 2
+//> new 3
+//> commit 3
+//> rollback 2
+//> recovered
+//> failed 1
+//> new 4
+//> commit 4
+//> completed 0
+//> commit 1
+
+#[linear]
+type Txn {
+    id: i64;
+}
+
+impl Txn {
+    fn commit(consume self) {
+        println(f"commit {self.id}");
+    }
+
+    #[on(abandon)]
+    fn rollback(consume self) {
+        println(f"rollback {self.id}");
+    }
+}
+
+fn open(id: i64) -> Txn {
+    println(f"new {id}");
+    Txn { id: id }
+}
+
+fn fail_now(n: i64) -> i64 {
+    if n > 0 {
+        panic("scope failed");
+    }
+    n
+}
+
+fn main() {
+    let outer = open(1);
+    let failed = scope {
+        let a = open(2);
+        let b = open(3);
+        b.commit();
+        fail_now(1);
+        a.commit();
+        0
+    } handle failure {
+        println("recovered");
+        1
+    };
+    println(f"failed {failed}");
+    let completed = scope {
+        let c = open(4);
+        c.commit();
+        0
+    } handle failure {
+        println("recovered");
+        1
+    };
+    println(f"completed {completed}");
+    outer.commit();
+}

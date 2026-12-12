@@ -1,0 +1,68 @@
+// `Vec<Option<Txn>>`: drained with each slot matched, and live at a fault.
+// Rule: unmodelled: Vec of Option
+// Exit: 0
+//> new 1
+//> new 2
+//> commit 1
+//> none
+//> commit 2
+//> new 3
+//> new 4
+//> rollback 3
+//> rollback 4
+//> recovered
+//> faulted 1
+
+#[linear]
+type Txn {
+    id: i64;
+}
+
+impl Txn {
+    fn commit(consume self) {
+        println(f"commit {self.id}");
+    }
+
+    #[on(abandon)]
+    fn rollback(consume self) {
+        println(f"rollback {self.id}");
+    }
+}
+
+fn open(id: i64) -> Txn {
+    println(f"new {id}");
+    Txn { id: id }
+}
+
+fn fail_now(n: i64) -> i64 {
+    if n > 0 {
+        panic("failed");
+    }
+    n
+}
+
+fn main() {
+    var v: Vec<Option<Txn>> = Vec.new();
+    v.push(.Some(open(1)));
+    v.push(.None);
+    v.push(.Some(open(2)));
+    for slot in v.into_iter() {
+        match slot {
+            .Some(t) => t.commit(),
+            .None => println("none"),
+        }
+    }
+    let faulted = scope {
+        var w: Vec<Option<Txn>> = Vec.new();
+        w.push(.Some(open(3)));
+        w.push(.None);
+        w.push(.Some(open(4)));
+        fail_now(1);
+        abandon(w);
+        0
+    } handle failure {
+        println("recovered");
+        1
+    };
+    println(f"faulted {faulted}");
+}

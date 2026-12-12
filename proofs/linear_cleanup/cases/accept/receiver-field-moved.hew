@@ -1,0 +1,69 @@
+// A consuming method faults after moving a field out of its receiver: the
+// field is abandoned once and the receiver, already being consumed, is not.
+// Rule: unmodelled: receiver protection
+// Exit: 0
+//> new 10
+//> new 1
+//> commit 10
+//> rollback 1
+//> recovered
+//> result 1
+
+#[linear]
+type Txn {
+    id: i64;
+}
+
+impl Txn {
+    fn commit(consume self) {
+        println(f"commit {self.id}");
+    }
+
+    #[on(abandon)]
+    fn rollback(consume self) {
+        println(f"rollback {self.id}");
+    }
+}
+
+fn open(id: i64) -> Txn {
+    println(f"new {id}");
+    Txn { id: id }
+}
+
+#[linear]
+type Outer {
+    id: i64;
+    inner: Txn;
+}
+
+impl Outer {
+    fn take(consume self) -> Txn {
+        println(f"commit {self.id}");
+        let Outer { id, inner } = self;
+        if id > 0 {
+            panic("take failed");
+        }
+        inner
+    }
+
+    #[on(abandon)]
+    fn give_up(consume self) {
+        let Outer { id, inner } = self;
+        println(f"rollback {id}");
+        inner.commit();
+    }
+}
+
+fn main() {
+    let result = scope {
+        println("new 10");
+        let o = Outer { id: 10, inner: open(1) };
+        let t = o.take();
+        t.commit();
+        0
+    } handle failure {
+        println("recovered");
+        1
+    };
+    println(f"result {result}");
+}

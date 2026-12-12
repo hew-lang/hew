@@ -1,0 +1,29 @@
+// A linear type as a `HashMap` key.
+// Rule: unmodelled: HashMap
+// Refused: InvalidOperation
+
+#[linear]
+type Txn {
+    id: i64;
+}
+
+impl Txn {
+    fn commit(consume self) {
+        println(f"commit {self.id}");
+    }
+
+    #[on(abandon)]
+    fn rollback(consume self) {
+        println(f"rollback {self.id}");
+    }
+}
+
+fn open(id: i64) -> Txn {
+    println(f"new {id}");
+    Txn { id: id }
+}
+
+fn main() {
+    let m: HashMap<Txn, i64> = HashMap.new();
+    abandon(m);
+}

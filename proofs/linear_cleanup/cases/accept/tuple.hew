@@ -1,0 +1,60 @@
+// A tuple of values: destructured and consumed, and live at a fault.
+// Rule: unmodelled: tuple
+// Exit: 0
+//> new 1
+//> new 2
+//> commit 2
+//> commit 1
+//> new 3
+//> new 4
+//> rollback 4
+//> rollback 3
+//> recovered
+//> faulted 1
+
+#[linear]
+type Txn {
+    id: i64;
+}
+
+impl Txn {
+    fn commit(consume self) {
+        println(f"commit {self.id}");
+    }
+
+    #[on(abandon)]
+    fn rollback(consume self) {
+        println(f"rollback {self.id}");
+    }
+}
+
+fn open(id: i64) -> Txn {
+    println(f"new {id}");
+    Txn { id: id }
+}
+
+fn fail_now(n: i64) -> i64 {
+    if n > 0 {
+        panic("failed");
+    }
+    n
+}
+
+fn main() {
+    let p = (open(1), open(2));
+    let (a, b) = p;
+    b.commit();
+    a.commit();
+    let faulted = scope {
+        let q = (open(3), open(4));
+        fail_now(1);
+        let (c, d) = q;
+        c.commit();
+        d.commit();
+        0
+    } handle failure {
+        println("recovered");
+        1
+    };
+    println(f"faulted {faulted}");
+}

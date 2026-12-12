@@ -1,0 +1,30 @@
+// A vector of values left live at a normal exit: a vector of linear values is
+// itself linear (`Typed` tracks it in `Κ`, which must end empty).
+// Refused: E_MUST_CONSUME
+
+#[linear]
+type Txn {
+    id: i64;
+}
+
+impl Txn {
+    fn commit(consume self) {
+        println(f"commit {self.id}");
+    }
+
+    #[on(abandon)]
+    fn rollback(consume self) {
+        println(f"rollback {self.id}");
+    }
+}
+
+fn open(id: i64) -> Txn {
+    println(f"new {id}");
+    Txn { id: id }
+}
+
+fn main() {
+    var v: Vec<Txn> = Vec.new();
+    v.push(open(1));
+    println(f"held {v.len()}");
+}

@@ -1,0 +1,35 @@
+// A task with a linear result, neither awaited nor abandoned.
+// Rule: unmodelled: task with a linear result
+// Refused: E_MUST_CONSUME
+
+#[linear]
+type Txn {
+    id: i64;
+}
+
+impl Txn {
+    fn commit(consume self) {
+        println(f"commit {self.id}");
+    }
+
+    #[on(abandon)]
+    fn rollback(consume self) {
+        println(f"rollback {self.id}");
+    }
+}
+
+fn open(id: i64) -> Txn {
+    println(f"new {id}");
+    Txn { id: id }
+}
+
+fn make(id: i64) -> Txn {
+    open(id)
+}
+
+fn main() {
+    scope {
+        let task = fork make(1);
+        println("forked");
+    }
+}

@@ -1,0 +1,41 @@
+// `break` out of a `for` loop over a `Stream<Txn>` that may still hold
+// values.
+// Rule: unmodelled: stream
+// Refused: E_MUST_CONSUME
+
+import std.stream;
+
+#[linear]
+type Txn {
+    id: i64;
+}
+
+impl Txn {
+    fn commit(consume self) {
+        println(f"commit {self.id}");
+    }
+
+    #[on(abandon)]
+    fn rollback(consume self) {
+        println(f"rollback {self.id}");
+    }
+}
+
+fn open(id: i64) -> Txn {
+    println(f"new {id}");
+    Txn { id: id }
+}
+
+fn main() {
+    match stream.pipe(4) {
+        .Ok((sink, source)) => {
+            sink.send(open(1)).expect("sent");
+            sink.close();
+            for t in source {
+                t.commit();
+                break;
+            }
+        },
+        .Err(e) => println(e),
+    }
+}

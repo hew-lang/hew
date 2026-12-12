@@ -1,0 +1,65 @@
+// A handler moves a value into actor state and later takes it back out to
+// commit it; an empty slot takes the other branch.
+// Rule: Step.stash, Step.unstashSome, Step.unstashNone, Trans.deliver
+// Exit: 0
+//> new 1
+//> slot empty
+//> new 2
+//> commit 1
+//> commit 2
+//> slot empty
+//> end
+
+#[linear]
+type Txn {
+    id: i64;
+}
+
+impl Txn {
+    fn commit(consume self) {
+        println(f"commit {self.id}");
+    }
+
+    #[on(abandon)]
+    fn rollback(consume self) {
+        println(f"rollback {self.id}");
+    }
+}
+
+fn open(id: i64) -> Txn {
+    println(f"new {id}");
+    Txn { id: id }
+}
+
+actor Holder {
+    var slot: Option<Txn>;
+
+    receive fn put(consume t: Txn) {
+        if let .Some(old) = slot {
+            old.commit();
+        } else {
+            println("slot empty");
+        }
+        slot = .Some(t);
+    }
+
+    receive fn finish() {
+        if let .Some(old) = slot {
+            old.commit();
+        } else {
+            println("slot empty");
+        }
+        slot = .None;
+    }
+}
+
+fn main() {
+    let holder = spawn Holder { slot: .None };
+    holder.put(open(1)).expect("put 1");
+    holder.put(open(2)).expect("put 2");
+    holder.finish().expect("finish");
+    holder.finish().expect("finish again");
+    stop(holder);
+    stopped(holder);
+    println("end");
+}

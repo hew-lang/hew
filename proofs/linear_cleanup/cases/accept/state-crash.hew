@@ -1,0 +1,61 @@
+// A handler crash: its frame releases the payload it held, then the crashed
+// actor's state is released.
+// Rule: Trans.crash
+// Exit: 1
+//> new 1
+//> new 2
+//> new 3
+//> rollback 3
+//> rollback 2
+//> rollback 1
+//> trapped true
+
+#[linear]
+type Txn {
+    id: i64;
+}
+
+impl Txn {
+    fn commit(consume self) {
+        println(f"commit {self.id}");
+    }
+
+    #[on(abandon)]
+    fn rollback(consume self) {
+        println(f"rollback {self.id}");
+    }
+}
+
+fn open(id: i64) -> Txn {
+    println(f"new {id}");
+    Txn { id: id }
+}
+
+actor Holder {
+    var held: Txn;
+    var batch: Vec<Txn>;
+
+    receive fn add(consume t: Txn) -> i64 {
+        batch.push(t);
+        batch.len()
+    }
+
+    receive fn apply(consume t: Txn) -> i64 {
+        if t.id > 0 {
+            panic("apply failed");
+        }
+        t.commit();
+        0
+    }
+}
+
+fn main() {
+    let holder = spawn Holder { held: open(1), batch: Vec.new() };
+    holder.add(open(2)).expect("add 2");
+    let trapped = match holder.apply(open(3)) {
+        .Ok(_) => false,
+        .Err(_) => true,
+    };
+    stopped(holder);
+    println(f"trapped {trapped}");
+}

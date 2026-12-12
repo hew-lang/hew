@@ -1,0 +1,13 @@
+[[case]]
+id = "supervisor-stop-during-crash-restart"
+intent = "A stop requested of a nested supervisor while it restarts a crashed child is held until that restart settles; the crash counts as recovered, the supervisor stops without escalating, and the run exits 0."
+source = "cases/supervisor-stop-during-crash-restart.hew"
+suites = ["acceptance", "safety"]
+timeout_seconds = 60
+engines = ["threads", "driver", "vm"]
+workers = [4]
+deterministic = "schedule=fifo"
+
+[case.expected]
+stdout = "a=dead b=dead c=ok\nc=ok\n"
+exit = 0

@@ -330,10 +330,7 @@ pub(crate) unsafe fn poll_request_admission(
         wait.channel = std::ptr::null_mut();
     }
     if matches!(outcome, super::SendOutcome::Closed)
-        && matches!(
-            crate::supervisor::actor_role_ruling(wait.token).0,
-            crate::supervisor::Ruling::Returning(_)
-        )
+        && crate::supervisor::actor_role_refusal_restarts(wait.token, resolved_target)
     {
         return Err(AskError::ActorRestarting);
     }

@@ -1,0 +1,12 @@
+[[case]]
+id = "supervisor-restart-init-finishes-after-main-return"
+intent = "A crash restart's replacement still in init when main returns finishes init, the role serves a later call, and the recovered crash exits 0."
+source = "cases/supervisor-restart-init-finishes-after-main-return.hew"
+suites = ["acceptance", "safety"]
+timeout_seconds = 30
+engines = ["threads", "driver", "vm"]
+workers = [4]
+
+[case.expected]
+stdout = "main returns during restart init\nrestart init done\nping ok 7\n"
+exit = 0

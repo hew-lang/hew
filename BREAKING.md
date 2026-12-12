@@ -131,6 +131,39 @@ Old spellings and layouts quoted below are history, not current guidance.
 
 ### Behaviour changes
 
+- **A group restart leaves temporary and stopped siblings down.** Under
+  `one_for_all` and `rest_for_one`, a restart stops a `temporary` sibling
+  with the rest and does not start it again; its role answers `Dead`. A
+  sibling stopped by `stop(sup.role)`, whose kind does not restart after a
+  stop, stays down even when its stop is still finishing. Before, the group
+  ran the sibling's `init` again. A program that relied on the group to
+  bring such a sibling back declares it `transient` or `permanent`.
+- **`CrashAction.Escalate` stops the supervisor.** A crash hook answering
+  `Escalate` under a nested supervisor now stops that supervisor and
+  escalates once, as an exhausted restart budget does; the parent restarts
+  the whole subtree. Before, the nested supervisor kept its other children
+  running. Answer `Restart` to keep the siblings running.
+- **A `GiveUp` answer wins over a group restart.** When a sibling's
+  `one_for_all` or `rest_for_one` restart takes a role whose crash hook is
+  still running and the hook answers `GiveUp`, the role stays down and the
+  group does not start it again. Before, the group ran its `init` again.
+- **A top-level stop waits for a crash restart.** `stop(sup)` of a
+  top-level supervisor that is restarting children after a crash takes
+  effect once that restart settles: the replacements run `init` before they
+  stop. Before, the stop cut the restart, the replacements never started, and
+  the run exited 1. `terminate(sup)` still cuts the restart; use it where a
+  replacement's `init` may never finish.
+- **`terminate` of a restarting nested supervisor is not held.**
+  `terminate(parent.role)` while that supervisor restarts a crashed child
+  ends it at once, the restart does not run and the run exits 1. Before, it
+  waited for the restart and the crash counted as recovered. Use `stop` to
+  wait for the restart.
+- **A shutdown or a signal does not wait for a restart's `init`.** When a
+  shutdown is requested or a termination signal arrives while a crash
+  restart's replacement is still in its `init`, the replacement is
+  cancelled, a stop held behind it applies, and the crash stays unrecovered.
+  Before, the program waited for that `init` and kept running while it never
+  finished. `main` returning still lets the restart finish.
 - **Remote links report what local links report.** A link to a remote actor
   now crashes the linked actor when that actor crashes, whatever partition
   behaviour the link was made with, and no longer crashes it when that actor

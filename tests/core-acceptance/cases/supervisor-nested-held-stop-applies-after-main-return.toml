@@ -1,0 +1,12 @@
+[[case]]
+id = "supervisor-nested-held-stop-applies-after-main-return"
+intent = "A stop of a nested supervisor role held behind its restart waits across main's return: the replacement finishes init, the stop then applies, and the recovered crash exits 0."
+source = "cases/supervisor-nested-held-stop-applies-after-main-return.hew"
+suites = ["acceptance", "safety"]
+timeout_seconds = 30
+engines = ["threads", "driver", "vm"]
+workers = [4]
+
+[case.expected]
+stdout = "main returns with the inner stop held\nrestart init done\nworker: stop hook\n"
+exit = 0

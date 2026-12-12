@@ -104,7 +104,18 @@ unsafe fn dispatch_child_supervisor_escalated(
         .get(idx)
         .copied()
         == Some(event.child_token);
-    if !current {
+    // A role whose stop was requested stays down (spec 5.2): its escalation
+    // is not restarted and is not charged to this supervisor's budget.
+    let declined = || {
+        let slot = super::role_book::Slot::nested(event.supervisor_index);
+        // SAFETY: dispatch retains the parent and its book.
+        unsafe { &(*sup).book }.read(|roles| {
+            roles
+                .get(slot)
+                .is_some_and(super::role_book::RoleState::stop_declined)
+        })
+    };
+    if !current || declined() {
         crate::exit_status::settle_supervised_fault(record, FaultRuling::Unrecovered);
         return;
     }
@@ -299,6 +310,92 @@ pub(crate) unsafe fn supervisor_sys_dispatch_impl(
         // A supervisor's own actor is never linked or monitored by the runtime.
         HewSysMsg::Exit | HewSysMsg::Down => {}
     }
+    // SAFETY: this dispatch keeps the supervisor live.
+    unsafe { apply_held_stop(sup) };
+}
+
+/// Whether `sup` is restarting children to answer a crash: a crash's mark
+/// is still pending on one of its roles, or a group restart is in flight.
+///
+/// # Safety
+/// `sup` is live and `roster` is its locked roster.
+unsafe fn restarting(sup: *mut HewSupervisor, roster: &SupervisorRoster) -> bool {
+    // SAFETY: forwarded from this function's contract.
+    roster.pending_group_restart.is_some()
+        || unsafe { &(*sup).book }.read(role_book::Roles::restarting)
+}
+
+/// Hold a stop of the top-level supervisor `token` that meets a restart
+/// answering a crash: it applies once that restart settles, so the crash
+/// counts as recovered (spec 5.3). The program's end does not wait: an end
+/// that arrives later applies it at once.
+fn hold_stop_for_restart(token: crate::lifetime::local_handles::HewLocalPidId) -> bool {
+    let Some(pin) = crate::lifetime::local_handles::pin_current_supervisor(token) else {
+        return false;
+    };
+    let sup = pin.supervisor();
+    if !crate::program_end::permits_restart() {
+        return false;
+    }
+    // SAFETY: the pin keeps the supervisor and its roster live.
+    unsafe {
+        // A nested supervisor's stop is held by its parent's role book.
+        if !(*sup).parent.is_null()
+            || (*sup).running.load(Ordering::Acquire) == 0
+            || (*sup).cancelled.load(Ordering::Acquire)
+        {
+            return false;
+        }
+        // The roster records the hold before the book can signal it applied.
+        let group = {
+            let mut roster = (*sup).roster.lock_or_recover();
+            roster.stop_held = Some(crate::program_end::end_epoch());
+            roster.pending_group_restart.is_some()
+        };
+        if (*sup).book.hold_stop(token) || group {
+            return true;
+        }
+        // Nothing settles: stop now, unless a turn of the owner already
+        // applied the hold.
+        (*sup).roster.lock_or_recover().stop_held.take().is_none()
+    }
+}
+
+/// Apply a held stop once no restart is settling, or once the program's end
+/// arrived after it was held. A group restart resumes as a turn of the
+/// supervisor, and the book write that settles a role's last crash mark
+/// signals one, so the turn that follows the last applies it.
+///
+/// # Safety
+/// `sup` is live and this is its own turn.
+unsafe fn apply_held_stop(sup: *mut HewSupervisor) {
+    // SAFETY: forwarded from this function's contract.
+    let token = unsafe {
+        let mut roster = (*sup).roster.lock_or_recover();
+        let Some(held) = roster.stop_held else {
+            return;
+        };
+        if held == crate::program_end::end_epoch() && restarting(sup, &roster) {
+            return;
+        }
+        roster.stop_held = None;
+        (*sup).local_pid_id
+    };
+    // SAFETY: as above.
+    unsafe { &(*sup).book }.release_stop();
+    let _ = stop_local_supervisor(token);
+}
+
+/// Forget a stop held behind a restart: a terminate cuts the restart instead.
+fn drop_held_stop(token: crate::lifetime::local_handles::HewLocalPidId) {
+    if let Some(pin) = crate::lifetime::local_handles::pin_current_supervisor(token) {
+        let sup = pin.supervisor();
+        // SAFETY: the pin keeps the supervisor, its roster and its book live.
+        unsafe {
+            (*sup).roster.lock_or_recover().stop_held = None;
+            (*sup).book.release_stop();
+        }
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -354,6 +451,8 @@ pub unsafe extern "C" fn hew_supervisor_new(
             child_supervisor_specs: Vec::new(),
             retiring_children: Vec::new(),
             pending_group_restart: None,
+            taken_answers: Vec::new(),
+            stop_held: None,
             restart_times: restart_history::RestartHistory::default(),
             pool_slots: Vec::new(),
             pool_specs: Vec::new(),
@@ -699,16 +798,23 @@ unsafe fn crash_is_declared(sup: *mut HewSupervisor, index: u32, child_id: u64) 
     let Some(spec) = roster.child_specs.get(index as usize) else {
         return false;
     };
-    let action = roster
-        .children
-        .get(index as usize)
-        .copied()
-        .filter(|child| !child.is_null())
-        // SAFETY: a non-null roster slot owns its actor while the roster is held.
-        .map(|child| unsafe { &*child })
-        .filter(|child| child.id == child_id)
-        .and_then(|child| child.native.as_ref())
-        .and_then(crate::actor_native::NativeActor::crash_action);
+    let taken = roster
+        .taken_answers
+        .iter()
+        .find(|(id, _)| *id == child_id)
+        .map(|&(_, action)| action);
+    let action = taken.or_else(|| {
+        roster
+            .children
+            .get(index as usize)
+            .copied()
+            .filter(|child| !child.is_null())
+            // SAFETY: a non-null roster slot owns its actor while the roster is held.
+            .map(|child| unsafe { &*child })
+            .filter(|child| child.id == child_id)
+            .and_then(|child| child.native.as_ref())
+            .and_then(crate::actor_native::NativeActor::crash_action)
+    });
     match action {
         Some(CRASH_ACTION_GIVE_UP) => true,
         Some(CRASH_ACTION_ESCALATE) => false,
@@ -906,6 +1012,9 @@ pub extern "C" fn hew_supervisor_stop_native(token: crate::lifetime::local_handl
         hew_supervisor_native_role_request(owner, slot, 0);
         return;
     }
+    if hold_stop_for_restart(token) {
+        return;
+    }
     let _ = stop_local_supervisor(token);
 }
 
@@ -920,6 +1029,8 @@ pub extern "C" fn hew_supervisor_terminate_native(
         hew_supervisor_native_role_request(owner, slot, 1);
         return;
     }
+    // A terminate is never held: it cuts the restart it meets (spec 5.3).
+    drop_held_stop(token);
     if let Some(control) =
         crate::lifetime::local_handles::pin_current_supervisor(token).map(|pin| pin.control())
     {
@@ -1010,7 +1121,7 @@ pub(crate) mod tests {
                 nested: false,
             };
             for record in records {
-                crate::exit_status::mark_supervised_fault(record, role, Vec::new());
+                crate::exit_status::mark_supervised_fault(record, role, Vec::new(), Vec::new());
             }
             let mut events = [
                 ConstructionEvent::Actor(ChildEvent {
@@ -1134,7 +1245,7 @@ pub(crate) mod tests {
                 };
                 let records = std::array::from_fn::<_, 3, _>(|_| {
                     let record = crate::exit_status::open_supervised_fault();
-                    crate::exit_status::mark_supervised_fault(record, role, Vec::new());
+                    crate::exit_status::mark_supervised_fault(record, role, Vec::new(), Vec::new());
                     record
                 });
                 let mut events = [
@@ -3447,6 +3558,87 @@ pub(crate) mod tests {
         }
     }
 
+    /// A requested stop that cancels a nested supervisor's restart is not a
+    /// failure of that supervisor: it neither gives up nor escalates, and its
+    /// parent's budget is untouched (spec 5.10.3).
+    #[test]
+    fn a_restart_cancelled_by_a_requested_stop_does_not_escalate() {
+        let _rt = crate::runtime_test_guard();
+        crate::exit_status::reset_process_exit_status();
+        // SAFETY: the test owns both trees; it publishes the cancellation
+        // flag as a stop would, while no worker runs this supervisor's turn.
+        unsafe {
+            let (root, _, _) = make_supervisor_with_child();
+            let (inner, _, _) = make_supervisor_with_child();
+            assert_eq!(hew_supervisor_add_child_supervisor(root, inner), 0);
+            let record = crate::exit_status::open_supervised_fault();
+
+            (*inner).cancelled.store(true, Ordering::Release);
+            let ruling = restart::group_restart_ruling(inner, false, record);
+            assert_eq!(ruling, FaultRuling::Unrecovered);
+            assert_eq!(
+                (*inner).running.load(Ordering::Acquire),
+                1,
+                "the stopping supervisor does not give up on its own"
+            );
+            assert!(
+                locked_roster!(root)
+                    .restart_times
+                    .recent(crate::clock::runtime_now_ns(), (*root).window_secs)
+                    == 0
+            );
+            crate::exit_status::settle_supervised_fault(record, ruling);
+
+            (*inner).cancelled.store(false, Ordering::Release);
+            hew_supervisor_stop(root);
+        }
+        crate::exit_status::reset_process_exit_status();
+    }
+
+    /// An escalation that reaches the parent after the nested role's stop
+    /// was requested is declined: the role stays down, and the parent neither
+    /// restarts it nor gives up over it (spec 5.2).
+    #[test]
+    fn an_escalation_from_a_stopped_nested_role_is_declined() {
+        let _rt = crate::runtime_test_guard();
+        crate::exit_status::reset_process_exit_status();
+        // SAFETY: the test owns both trees and delivers the escalation as
+        // the parent's dispatch would.
+        unsafe {
+            let (root, _, _) = make_supervisor_with_child();
+            let (inner, _, _) = make_supervisor_with_child();
+            assert_eq!(hew_supervisor_add_child_supervisor(root, inner), 0);
+            // The stop was requested; its effects are the test's to apply.
+            let _ = (*root).book.write(
+                super::super::role_book::Slot::nested(0),
+                super::super::role_book::Event::Requested {
+                    cause: crate::actor_native::EndCause::Stop,
+                    budget: true,
+                },
+            );
+            let record = crate::exit_status::open_supervised_fault();
+            let mut event = ChildSupervisorEscalation {
+                supervisor_index: 0,
+                child_token: (*inner).local_pid_id,
+                fault_record: record.as_raw(),
+                exit_state: HewActorState::Crashed as c_int,
+                crash_code: 0,
+            };
+            dispatch_child_supervisor_escalated(
+                root,
+                (&raw mut event).cast(),
+                std::mem::size_of::<ChildSupervisorEscalation>(),
+            );
+            assert!(!crate::exit_status::supervised_fault_is_open(record));
+            assert_eq!((*root).running.load(Ordering::Acquire), 1);
+            assert!(!(*root).cancelled.load(Ordering::Acquire));
+            assert_eq!(locked_roster!(root).child_supervisors[0], inner);
+
+            hew_supervisor_stop(root);
+        }
+        crate::exit_status::reset_process_exit_status();
+    }
+
     #[test]
     fn native_restart_wait_follows_replaced_nested_owner() {
         let _rt = crate::runtime_test_guard();
@@ -3592,7 +3784,14 @@ pub(crate) mod tests {
             // and the root may be freed before that stop writes anything.
             (*inner).parent = ptr::null_mut();
             assert_eq!(answer(), crashed, "read from the departed owner's roster");
+            let inner_end = crate::lifetime::local_handles::current_supervisor_completion(
+                (*inner).local_pid_id,
+            )
+            .expect("the nested owner has a completion");
             hew_supervisor_stop(inner);
+            // A parent outlives the nested supervisor it retires: root stops
+            // only once the detached owner's teardown has finished with it.
+            wait_until(|| inner_end.is_finished());
             assert_eq!(answer(), crashed, "read from the ends it recorded");
             hew_supervisor_stop(root);
             assert_eq!(answer(), crashed, "the named role keeps both owners' ends");
@@ -5279,6 +5478,18 @@ fn supervisor_label(sup: *mut HewSupervisor) -> String {
         .or_else(|| crate::actor_names::registered_type(dispatch))
         .unwrap_or_else(|| "supervisor".to_owned());
     format!("{name}#{}", crate::pid::hew_pid_serial(id))
+}
+
+/// Whether `sup`'s pending group restart waits only on the program's own
+/// work: the siblings it stops, or a replacement's `init`.
+pub(crate) fn group_waits_on_program(sup: *mut HewSupervisor) -> bool {
+    // SAFETY: the caller's pin keeps the supervisor live; the roster is held
+    // only to read the pending restart.
+    let roster = unsafe { &(*sup).roster }.lock_or_recover();
+    roster
+        .pending_group_restart
+        .as_ref()
+        .is_some_and(PendingGroupRestart::waits_on_program)
 }
 
 /// Whether the actor type declared for a child slot is `#[background]`.

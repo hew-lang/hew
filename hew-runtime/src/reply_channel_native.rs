@@ -431,7 +431,8 @@ pub unsafe extern "C-unwind" fn hew_actor_ask_submit_native(
             return AskError::SendFailed as i32;
         }
         hew_reply_channel_retain(channel);
-        let outcome = crate::actor::try_submit_native_request(
+        let mut refused = None;
+        let outcome = crate::actor::try_submit_native_request_capturing_target(
             token,
             message,
             envelope,
@@ -439,15 +440,13 @@ pub unsafe extern "C-unwind" fn hew_actor_ask_submit_native(
             true,
             crate::actor_caller::local_sender(),
             None,
+            &mut refused,
         );
         let error = match outcome {
             crate::mailbox::SendOutcome::Enqueued => return AskError::None as i32,
             crate::mailbox::SendOutcome::Failed => AskError::MailboxFull,
             crate::mailbox::SendOutcome::Closed => {
-                if matches!(
-                    crate::supervisor::actor_role_ruling(token).0,
-                    crate::supervisor::Ruling::Returning(_)
-                ) {
+                if crate::supervisor::actor_role_refusal_restarts(token, refused) {
                     AskError::ActorRestarting
                 } else {
                     AskError::ActorStopped

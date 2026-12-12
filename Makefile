@@ -42,12 +42,13 @@
 .PHONY: hew-check-all
 .PHONY: downstream-check
 .PHONY: prove prove-runtime prove-runtime-checks prove-ready-gate prove-request-deadline prove-runtime-protocols prove-linear-cleanup prove-linear-conformance prove-evidence prove-llvm-frames proof-status
+.PHONY: prove-tla prove-tla-checks prove-supervision prove-distributed-reconnect
 .PHONY: prove-pipeline prove-periodic prove-reactor prove-one-shot prove-machines prove-machine-codegen check-vector-widths
 
 check-vector-widths: ## Prove: execute actual vector runtime and compiled Hew on native and wasm32
 	@python3 proofs/runtime_protocols/check_vector_widths.py
 
-prove: prove-runtime prove-llvm-frames prove-machines ## Prove: verify runtime, emitted LLVM cleanup and machine selection
+prove: prove-runtime prove-llvm-frames prove-machines prove-tla ## Prove: verify runtime, emitted LLVM cleanup, machine selection and TLA+ protocols
 
 prove-runtime: ## Prove: verify runtime rules and record evidence for this source tree
 	@python3 proofs/coverage.py --run runtime
@@ -59,6 +60,20 @@ prove-evidence:
 
 prove-llvm-frames: ## Prove: kernel-check frame cleanup in current O0/O2 LLVM output
 	@python3 proofs/coverage.py --run llvm
+
+# TLC from the pinned tla2tools.jar; CI installs it with .github/actions/setup-tla.
+TLA2TOOLS ?= $(HOME)/.local/share/tlaplus/tla2tools.jar
+
+prove-tla: ## Prove: model-check the TLA+ protocols and record evidence for this source tree
+	@python3 proofs/coverage.py --run tla
+
+prove-tla-checks: prove-supervision prove-distributed-reconnect
+
+prove-supervision: ## Prove: model-check supervision, restart budgets, shutdown and role calls with TLC
+	@TLA2TOOLS="$(TLA2TOOLS)" python3 proofs/tla_check.py proofs/supervision/checks.json
+
+prove-distributed-reconnect: ## Prove: model-check remote calls across reconnects and node restarts with TLC
+	@TLA2TOOLS="$(TLA2TOOLS)" python3 proofs/tla_check.py proofs/distributed_reconnect/checks.json
 
 proof-status: ## Prove: explain rules, confidence, current evidence and remaining gaps
 	@python3 proofs/coverage.py

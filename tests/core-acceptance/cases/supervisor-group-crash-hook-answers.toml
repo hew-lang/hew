@@ -1,0 +1,13 @@
+[[case]]
+id = "supervisor-group-crash-hook-answers"
+intent = "A crash hook still deciding when a group restart takes its role rules that crash: Restart joins the group, GiveUp leaves the role down and the group does not rebuild it, and Escalate gives the supervisor up once; the run exits 0."
+source = "cases/supervisor-group-crash-hook-answers.hew"
+suites = ["acceptance", "safety"]
+timeout_seconds = 60
+engines = ["threads", "driver", "vm"]
+workers = [4]
+deterministic = "schedule=fifo"
+
+[case.expected]
+stdout = "Restart: a=ok b=ok\nGiveUp: a=dead b=ok\nEscalate: a=ok b=ok\n"
+exit = 0

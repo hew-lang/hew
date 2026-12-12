@@ -1,0 +1,46 @@
+// Both leaves of Inner crash, and each hook answers Escalate once both
+// crashes have happened. The first answer stops Inner and escalates once;
+// the second, under the stopping Inner, joins that escalation. Root restarts
+// Inner, both roles return, and the program ends successfully (spec 5.5,
+// 5.8).
+import std.failure;
+
+actor Leaf {
+    receive fn fail() {
+        panic("leaf failed");
+    }
+
+    receive fn ping() -> i64 {
+        1
+    }
+
+    #[on(crash)]
+    fn crashed(info: failure.CrashInfo) -> failure.CrashAction {
+        sleep(100ms);
+        failure.CrashAction.Escalate
+    }
+}
+
+supervisor Inner {
+    intensity: 10 within 60s;
+    child a: Leaf;
+    child b: Leaf;
+}
+
+supervisor Root {
+    intensity: 10 within 60s;
+    child inner: Inner;
+}
+
+fn main() {
+    let root = spawn Root;
+    let a = root.inner.a;
+    let b = root.inner.b;
+    let _ = a.fail();
+    let _ = b.fail();
+    restarted(a);
+    restarted(b);
+    println(f"a {a.ping().is_ok()} b {b.ping().is_ok()}");
+    stop(root);
+    stopped(root);
+}

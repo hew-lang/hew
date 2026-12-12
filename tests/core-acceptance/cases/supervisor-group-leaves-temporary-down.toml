@@ -1,0 +1,13 @@
+[[case]]
+id = "supervisor-group-leaves-temporary-down"
+intent = "A one_for_all restart stops a temporary sibling with the group and does not run its init again; its role answers Dead."
+source = "cases/supervisor-group-leaves-temporary-down.hew"
+suites = ["acceptance", "safety"]
+timeout_seconds = 30
+engines = ["threads", "driver", "vm"]
+workers = [4]
+deterministic = "schedule=fifo"
+
+[case.expected]
+stdout = "init p\ninit t\ninit p\ntemporary is gone\n"
+exit = 0

@@ -1,0 +1,113 @@
+// In each pair, `a` crashes and its hook is still deciding when `b` crashes
+// and the one_for_all restart takes both roles. The hook's answer rules the
+// crash of `a`: Restart joins the group, GiveUp spends the role so the group
+// does not start it again, and Escalate gives the pair up once, so Root
+// restarts it. Every crash is settled as recovered or accepted (spec 5.3).
+import std.failure;
+
+actor Slow {
+    var choice: i64;
+
+    init(pick: i64) {
+        choice = pick;
+    }
+
+    receive fn fail() {
+        panic("slow failed");
+    }
+
+    receive fn ping() -> i64 {
+        1
+    }
+
+    #[on(crash)]
+    fn crashed(info: failure.CrashInfo) -> failure.CrashAction {
+        sleep(300ms);
+        match choice {
+            0 => failure.CrashAction.Restart,
+            1 => failure.CrashAction.GiveUp,
+            _ => failure.CrashAction.Escalate,
+        }
+    }
+}
+
+actor Quick {
+    receive fn fail() {
+        panic("quick failed");
+    }
+
+    receive fn ping() -> i64 {
+        2
+    }
+}
+
+supervisor RestartPair {
+    strategy: one_for_all;
+    intensity: 10 within 60s;
+    child a: Slow { pick: 0 };
+    child b: Quick;
+}
+
+supervisor GiveUpPair {
+    strategy: one_for_all;
+    intensity: 10 within 60s;
+    child a: Slow { pick: 1 };
+    child b: Quick;
+}
+
+supervisor EscalatePair {
+    strategy: one_for_all;
+    intensity: 10 within 60s;
+    child a: Slow { pick: 2 };
+    child b: Quick;
+}
+
+supervisor Root {
+    intensity: 10 within 60s;
+    child restart: RestartPair;
+    child give_up: GiveUpPair;
+    child escalate: EscalatePair;
+}
+
+fn slow(w: Slow) -> string {
+    match w.ping() {
+        .Ok(_) => "ok",
+        .Err(ActorError.Dead) => "dead",
+        .Err(_) => "returning",
+    }
+}
+
+fn quick(w: Quick) -> string {
+    match w.ping() {
+        .Ok(_) => "ok",
+        .Err(ActorError.Dead) => "dead",
+        .Err(_) => "returning",
+    }
+}
+
+fn main() {
+    let root = spawn Root;
+    let _ = root.restart.a.fail();
+    sleep(50ms);
+    let _ = root.restart.b.fail();
+    restarted(root.restart.b);
+    restarted(root.restart.a);
+    sleep(500ms);
+    println(f"Restart: a={slow(root.restart.a)} b={quick(root.restart.b)}");
+    let _ = root.give_up.a.fail();
+    sleep(50ms);
+    let _ = root.give_up.b.fail();
+    restarted(root.give_up.b);
+    restarted(root.give_up.a);
+    sleep(500ms);
+    println(f"GiveUp: a={slow(root.give_up.a)} b={quick(root.give_up.b)}");
+    let _ = root.escalate.a.fail();
+    sleep(50ms);
+    let _ = root.escalate.b.fail();
+    restarted(root.escalate.b);
+    restarted(root.escalate.a);
+    sleep(500ms);
+    println(f"Escalate: a={slow(root.escalate.a)} b={quick(root.escalate.b)}");
+    stop(root);
+    stopped(root);
+}

@@ -1,0 +1,13 @@
+[[case]]
+id = "supervisor-top-level-stop-during-crash-restart"
+intent = "A stop of a top-level supervisor that meets a group restart answering a crash is held until the restart settles; the crash counts as recovered, the restarted children stop in reverse start order, and the run exits 0."
+source = "cases/supervisor-top-level-stop-during-crash-restart.hew"
+suites = ["acceptance", "safety"]
+timeout_seconds = 60
+engines = ["threads", "driver", "vm"]
+workers = [4]
+deterministic = "schedule=fifo"
+
+[case.expected]
+stdout = "stop q\nstop t\nstop q\nstop p\ndone\n"
+exit = 0

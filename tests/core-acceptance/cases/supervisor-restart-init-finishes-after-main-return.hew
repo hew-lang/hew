@@ -1,0 +1,50 @@
+// `main` returning does not cut a restart (spec 5.3): a replacement still in
+// `init` when `main` returns finishes it as ordinary work, and the role
+// serves calls afterwards. The crash counts as recovered, so the run exits 0.
+actor Gate {
+    var attempts: i64 = 0;
+    receive fn attempt() -> i64 { attempts = attempts + 1; attempts }
+    receive fn count() -> i64 { attempts }
+}
+
+// The first construction returns at once; the restart's `init` outlasts
+// `main`.
+actor Worker {
+    init(gate: Gate) {
+        if gate.attempt().expect("attempt") > 1 {
+            sleep(100ms);
+            println("restart init done");
+        }
+    }
+
+    receive fn fail() { panic("worker failed"); }
+
+    receive fn ping() -> i64 { 7 }
+}
+
+supervisor App(gate: Gate) {
+    strategy: one_for_one;
+    intensity: 3 within 60s;
+    child worker: Worker { gate: gate };
+}
+
+// Keeps working after `main` returns, then calls the restarted role.
+actor Caller {
+    receive fn later(app: App) {
+        sleep(300ms);
+        match app.worker.ping() {
+            .Ok(value) => println(f"ping ok {value}"),
+            .Err(error) => println(f"ping failed: {error}"),
+        }
+    }
+}
+
+fn main() {
+    let gate = spawn Gate;
+    let app = spawn App { gate: gate };
+    let caller = spawn Caller;
+    let _ = app.worker.fail();
+    while gate.count().expect("count") < 2 { sleep(1ms); }
+    let _ = mailbox(caller).later(app);
+    println("main returns during restart init");
+}

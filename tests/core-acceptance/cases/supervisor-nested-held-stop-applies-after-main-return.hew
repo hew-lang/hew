@@ -1,0 +1,45 @@
+// `main` returning does not cut a restart (spec 5.3): a stop of a nested
+// supervisor role held behind that supervisor's restart waits while `main`
+// returns, the replacement finishes `init`, and the stop then ends the
+// nested supervisor, which its `temporary` kind leaves down. The crash counts
+// as recovered, so the run exits 0.
+actor Gate {
+    var attempts: i64 = 0;
+    receive fn attempt() -> i64 { attempts = attempts + 1; attempts }
+    receive fn count() -> i64 { attempts }
+}
+
+actor Worker {
+    init(gate: Gate) {
+        if gate.attempt().expect("attempt") > 1 {
+            sleep(100ms);
+            println("restart init done");
+        }
+    }
+
+    receive fn fail() { panic("worker failed"); }
+
+    #[on(stop)]
+    fn finish() { println("worker: stop hook"); }
+}
+
+supervisor Inner(gate: Gate) {
+    strategy: one_for_one;
+    intensity: 3 within 60s;
+    child worker: Worker { gate: gate };
+}
+
+supervisor Root(gate: Gate) {
+    strategy: one_for_one;
+    intensity: 3 within 60s;
+    child inner: Inner { gate: gate } restart: temporary;
+}
+
+fn main() {
+    let gate = spawn Gate;
+    let root = spawn Root { gate: gate };
+    let _ = root.inner.worker.fail();
+    while gate.count().expect("count") < 2 { sleep(1ms); }
+    stop(root.inner);
+    println("main returns with the inner stop held");
+}

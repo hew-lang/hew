@@ -188,6 +188,12 @@ impl RoleState {
         })
     }
 
+    /// Whether a stop asked of the role, rather than its occupant giving up
+    /// with a crash, keeps it down.
+    pub(crate) fn stop_declined(&self) -> bool {
+        self.requested != Some(EndCause::Crash) && self.declined()
+    }
+
     fn gone(&self) -> Ruling {
         Ruling::Gone(if self.nested {
             ChildSlotReason::SupervisorShutdown
@@ -265,6 +271,9 @@ pub(crate) enum Event {
     },
     /// A teardown or group restart takes the occupant's stop over.
     StopTaken,
+    /// The program's end arrived: a stop held behind a restart below this
+    /// running nested role applies now (spec 5.3).
+    EndArrived,
 }
 
 /// The side effects a write leaves to run after the book lock is dropped.
@@ -354,6 +363,11 @@ pub(crate) fn rule(state: &mut RoleState, event: Event) -> Effects {
             }
         }
         Event::StopTaken => effects.stop = state.stop.take(),
+        Event::EndArrived => {
+            if state.nested && state.ruling == Ruling::Live {
+                apply_held(state, &mut effects);
+            }
+        }
     }
     effects
 }
@@ -387,9 +401,15 @@ fn installed(state: &mut RoleState, occupant: Occupant, gone: bool, effects: &mu
 /// Apply a role request: it ends a live occupant, settles at a restart delay
 /// (QL2), or is held while the role returns.
 fn requested(state: &mut RoleState, cause: EndCause, budget: bool, effects: &mut Effects) {
+    // A nested supervisor restarting children below it is still running: a
+    // terminate is never held behind that restart, and cuts it (spec 5.3).
+    let cuts = cause == EndCause::Terminate && state.nested && state.passes_down().is_none();
     match state.own() {
         Ruling::Gone(_) => {}
-        Ruling::Live if state.occupant.is_some() => {
+        Ruling::Live | Ruling::Returning(ChildSlotReason::Restarting)
+            if state.occupant.is_some() && (state.own() == Ruling::Live || cuts) =>
+        {
+            state.held = None;
             state.latest = state.occupant.as_ref().and_then(Occupant::target);
             state.requested = Some(cause);
             state.ruling = if budget {
@@ -415,8 +435,17 @@ fn requested(state: &mut RoleState, cause: EndCause, budget: bool, effects: &mut
 /// Record the occupant's fault: the role returns when the fault settles,
 /// unless a requested end already ruled it.
 fn faulted(state: &mut RoleState, target: ActorIncarnation, record: u64, returns: bool) {
+    if state.fault.is_some() {
+        return;
+    }
     let held = state.occupant.as_ref().and_then(Occupant::actor);
-    if held != Some(target) || state.fault.is_some() {
+    if held != Some(target) {
+        // A restart in flight took the slot before the crash reached its
+        // frame: the role is already ruled, and the record stays with the
+        // incarnation that left so its end carries it.
+        if held.is_none() && state.last.as_ref().and_then(Occupant::actor) == Some(target) {
+            state.fault = Some(record);
+        }
         return;
     }
     state.fault = Some(record);
@@ -442,18 +471,22 @@ fn faulted(state: &mut RoleState, target: ActorIncarnation, record: u64, returns
 /// Settle a pending mark: once none remain, a held request applies.
 fn settled(state: &mut RoleState, record: u64, effects: &mut Effects) {
     state.pending.retain(|&(pending, _)| pending != record);
-    if state.pending.is_empty()
-        && state.ruling == Ruling::Live
-        && state.occupant.is_some()
-        && state.requested.is_none()
-    {
-        if let Some(cause) = state.held.take() {
-            state.latest = state.occupant.as_ref().and_then(Occupant::target);
-            state.requested = Some(cause);
-            state.ruling = state.request_ruling(cause);
-            let cause = state.end_cause(cause);
-            effects.end = state.occupant.clone().map(|occupant| (occupant, cause));
-        }
+    if state.pending.is_empty() && state.ruling == Ruling::Live {
+        apply_held(state, effects);
+    }
+}
+
+/// Apply a request held while the running occupant's restarts settled.
+fn apply_held(state: &mut RoleState, effects: &mut Effects) {
+    if state.occupant.is_none() || state.requested.is_some() {
+        return;
+    }
+    if let Some(cause) = state.held.take() {
+        state.latest = state.occupant.as_ref().and_then(Occupant::target);
+        state.requested = Some(cause);
+        state.ruling = state.request_ruling(cause);
+        let cause = state.end_cause(cause);
+        effects.end = state.occupant.clone().map(|occupant| (occupant, cause));
     }
 }
 
@@ -495,6 +528,10 @@ impl Slot {
 pub(crate) struct Roles {
     actors: Vec<RoleState>,
     nested: Vec<RoleState>,
+    /// The owner, a top-level supervisor whose stop waits for a crash's
+    /// restart to settle (spec 5.3): the write that settles it signals the
+    /// owner to apply the stop.
+    held_stop: Option<HewLocalPidId>,
 }
 
 impl Roles {
@@ -505,6 +542,16 @@ impl Roles {
             &self.actors
         };
         roles.get(slot.index as usize)
+    }
+
+    /// Whether a crash's restart is still settling for any role: a role
+    /// holds a mark and returns now. One gone, or waiting out a backoff delay
+    /// or an open circuit, does not, as a role request finds it (`requested`).
+    pub(crate) fn restarting(&self) -> bool {
+        self.actors.iter().chain(&self.nested).any(|state| {
+            !state.pending.is_empty()
+                && state.own() == Ruling::Returning(ChildSlotReason::Restarting)
+        })
     }
 
     fn get_mut(&mut self, slot: Slot) -> Option<&mut RoleState> {
@@ -562,6 +609,10 @@ impl RoleBook {
             .get_mut(slot)
             .map(|state| rule(state, event))
             .unwrap_or_default();
+        let settled_stop = roles
+            .held_stop
+            .filter(|_| !roles.restarting())
+            .inspect(|_| roles.held_stop = None);
         // An incarnation a request applies to stops admitting before any
         // reader is woken to the ruling that follows the request.
         if let Some((Occupant::Actor { actor, .. }, cause)) = &effects.end {
@@ -572,7 +623,31 @@ impl RoleBook {
         }
         drop(roles);
         self.wakers.notify();
+        if let Some(owner) = settled_stop {
+            super::signal_group_restart(owner);
+        }
         effects
+    }
+
+    /// Hold a stop of the owner `token` while a crash's restart settles:
+    /// whether one does. The write that settles the last signals the owner.
+    pub(crate) fn hold_stop(&self, token: HewLocalPidId) -> bool {
+        let mut roles = self.roles.lock_or_recover();
+        let restarting = roles.restarting();
+        if restarting {
+            roles.held_stop = Some(token);
+        }
+        restarting
+    }
+
+    /// How many nested supervisor roles the book holds.
+    pub(crate) fn nested_roles(&self) -> u32 {
+        u32::try_from(self.roles.lock_or_recover().nested.len()).unwrap_or(u32::MAX)
+    }
+
+    /// Forget a held stop that its owner applied.
+    pub(crate) fn release_stop(&self) {
+        self.roles.lock_or_recover().held_stop = None;
     }
 
     /// The nested supervisor `token` that `slot` holds, as the book recorded
@@ -592,8 +667,8 @@ impl RoleBook {
         read(&self.roles.lock_or_recover())
     }
 
-    /// Mark the owner's end as begun with `ruling`, then wake. The first
-    /// ruling wins.
+    /// Mark the owner's end as begun with `ruling`; the first ruling wins.
+    /// The caller wakes the book once the tree below no longer admits calls.
     pub(crate) fn begin_ending(&self, ruling: Ruling) {
         let raw = match ruling {
             Ruling::Returning(_) => ENDING_RETURNING,
@@ -602,7 +677,6 @@ impl RoleBook {
         let _ = self
             .ending
             .compare_exchange(NOT_ENDING, raw, Ordering::AcqRel, Ordering::Acquire);
-        self.wakers.notify();
     }
 
     /// The ruling of the owner's own end, once it began.

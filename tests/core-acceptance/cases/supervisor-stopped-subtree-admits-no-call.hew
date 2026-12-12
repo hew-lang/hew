@@ -1,0 +1,54 @@
+// Inner is restarting its slow child when its role is stopped. Once
+// `stopped` returns, nothing in the subtree admits a call: every call to
+// `a` is Dead (spec 5.10.3).
+actor Slow {
+    init() {
+        sleep(200ms);
+    }
+
+    receive fn fail() {
+        panic("slow failed");
+    }
+
+    receive fn ping() -> i64 {
+        1
+    }
+}
+
+supervisor Inner {
+    intensity: 10 within 60s;
+    child a: Slow;
+}
+
+supervisor Root {
+    intensity: 1 within 60s;
+    child inner: Inner restart: transient;
+}
+
+fn main() {
+    let root = spawn Root;
+    let _ = root.inner.a.ping();
+    let _ = root.inner.a.fail();
+    sleep(50ms);
+    stop(root.inner);
+    stopped(root.inner);
+    var ok = 0;
+    var dead = 0;
+    var other = 0;
+    for _ in 0..200 {
+        match root.inner.a.ping() {
+            .Ok(_) => {
+                ok = ok + 1;
+            }
+            .Err(ActorError.Dead) => {
+                dead = dead + 1;
+            }
+            .Err(_) => {
+                other = other + 1;
+            }
+        }
+    }
+    println(f"after stopped: ok={ok} dead={dead} other={other}");
+    stop(root);
+    stopped(root);
+}

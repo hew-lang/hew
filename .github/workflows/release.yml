@@ -1482,53 +1482,7 @@ jobs:
               echo "::error::$page does not identify the documented Hew ${VERSION} release"
               exit 1
             fi
-          done < <(find dist/docs -maxdepth 1 -type f -name '*.html' ! -name '404.html' -print)
-          python3 - <<'PY'
-          from html.parser import HTMLParser
-          import pathlib
-          from urllib.parse import urldefrag
-
-          root = pathlib.Path("dist/docs")
-          pages = {page.name: page for page in root.glob("*.html")}
-          ids = set()
-          links = []
-          duplicates = []
-
-          class PageParser(HTMLParser):
-              def __init__(self, page):
-                  super().__init__()
-                  self.page = page
-
-              def handle_starttag(self, _tag, attrs):
-                  attrs = dict(attrs)
-                  if "id" in attrs:
-                      key = (self.page, attrs["id"])
-                      if key in ids:
-                          duplicates.append(f"{self.page}#{attrs['id']}")
-                      ids.add(key)
-                  if "href" in attrs:
-                      links.append((self.page, attrs["href"]))
-
-          for name, page in pages.items():
-              PageParser(name).feed(page.read_text())
-
-          missing = []
-          for source, href in links:
-              if "://" in href or href.startswith(("mailto:", "/")):
-                  continue
-              target, fragment = urldefrag(href)
-              target = target or source
-              if not target.endswith(".html"):
-                  continue
-              if target not in pages:
-                  missing.append(f"{source}: {target}")
-              elif fragment and (target, fragment) not in ids:
-                  missing.append(f"{source}: {target}#{fragment}")
-          if duplicates:
-              raise SystemExit("Duplicate HTML ids:\n" + "\n".join(duplicates))
-          if missing:
-              raise SystemExit("Missing internal links:\n" + "\n".join(missing))
-          PY
+          done < <(find dist/docs -type f -name '*.html' ! -path 'dist/docs/404.html' -print)
 
       - name: Package documentation reference
         run: tar -czf "dist/hew-v${VERSION}-reference-docs.tar.gz" -C dist/docs .

@@ -1263,6 +1263,7 @@ build-docs-reference: ## Release: generate the versioned language and API refere
 		--site-config docs/docs-site.toml \
 		--site-version "$$version" \
 		--output-dir "$(DOCS_OUTPUT_DIR)"
+	$(PYTHON) scripts/check-reference-links.py "$(DOCS_OUTPUT_DIR)"
 
 PACKAGED_SDK_ARCHIVE ?=
 PACKAGED_SDK_DEBUG_ARCHIVE ?=
@@ -1785,6 +1786,7 @@ test-build-harness:
 	$(PYTHON) scripts/tests/test_release_notes_body.py
 	$(PYTHON) scripts/tests/test_packaged_debug_sdk.py
 	$(PYTHON) scripts/tests/test_check_doc_links.py
+	$(PYTHON) scripts/tests/test_reference_links.py
 	$(MAKE) test-release-channels
 
 .PHONY: test-release-channels

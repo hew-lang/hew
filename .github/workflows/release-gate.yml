@@ -854,10 +854,8 @@ jobs:
     if: needs.gate-release-checks.outputs.platforms == 'all' || needs.gate-release-checks.outputs.platforms == 'freebsd-x86_64'
     name: Release Gate — FreeBSD x86_64
     runs-on: ubuntu-24.04
-    # This QEMU-backed job runs the full native corpus after its workspace
-    # tests. A 180-minute run reached the job deadline while the corpus was passing;
-    # allow it to finish without changing individual test limits.
-    timeout-minutes: 240
+    # The full workspace and native corpus took 237 minutes under QEMU.
+    timeout-minutes: 300
     steps:
       - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
         with:
@@ -893,12 +891,17 @@ jobs:
         uses: vmactions/freebsd-vm@c46abacb49f09938ca4e1702d15d836285d694cc # v1.5.9
         with:
           release: "15.1"
-          # Full-LTO compiler linking showed material pressure at 8 GiB in
-          # controlled SDK builds; retain the measured 12 GiB headroom here too.
-          mem: 12288
+          # The guest killed rustc during full LTO at 12 GiB even with
+          # a bounded ARC. Leave 2 GiB for the runner and QEMU.
+          mem: 14336
           # Return JUnit reports without copying the guest's build tree.
           copyback: true
           prepare: |
+            # Bound the ZFS cache before populating it with packages.
+            if sysctl -n vfs.zfs.arc.max >/dev/null 2>&1; then
+              sysctl vfs.zfs.arc.max=1073741824
+              sysctl kstat.zfs.misc.arcstats.c_max
+            fi
             mkdir -p /usr/local/etc/pkg/repos
             printf 'FreeBSD: { url: "pkg+https://pkg.FreeBSD.org/${ABI}/latest", mirror_type: "srv", enabled: yes }\n' \
               > /usr/local/etc/pkg/repos/FreeBSD.conf
@@ -1010,6 +1013,11 @@ jobs:
             # cargo-nextest is not in FreeBSD pkg yet; install once via cargo
             cargo install cargo-nextest --locked --version 0.9.120
 
+            # Compile the shared node in isolation before other compiler
+            # tests compete for the guest's CPU and disk. The full suite
+            # below repeats the case using the input-keyed executable.
+            gmake test-strict NEXTEST_WORKSPACE_FILTER='binary(=distributed_two_process_e2e) & test(=authenticated_handshake_rejects_foreign_cluster_authority)'
+
             # These goals run independent suites, including the separate C-ABI
             # link boundary. Collect all failures without hiding a later suite.
             gmake -k test-strict test-cabi core-acceptance test-hew-ratchet
@@ -1037,8 +1045,8 @@ jobs:
     if: needs.gate-release-checks.outputs.platforms == 'all' || needs.gate-release-checks.outputs.platforms == 'freebsd-aarch64'
     name: Release Gate — FreeBSD aarch64
     runs-on: ubuntu-24.04
-    # Leave time for the full-system emulated release build.
-    timeout-minutes: 300
+    # The emulated build was still compiling the standard library at five hours.
+    timeout-minutes: 355
     steps:
       - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
         with:

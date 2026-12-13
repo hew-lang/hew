@@ -4,7 +4,7 @@ intent = "A record or tuple actor state field holding a linear part is destructu
 source = "cases/linear-actor-state-record-take-assign.hew"
 suites = ["acceptance", "safety"]
 timeout_seconds = 60
-engines = ["threads", "vm"]
+engines = ["threads", "wasi", "vm"]
 
 [case.expected]
 stdout = "commit 1\ncommit 3\ncommit 2\ncommit 4\n2 2\nfinished\nend\n"

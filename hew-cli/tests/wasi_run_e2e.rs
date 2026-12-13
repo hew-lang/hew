@@ -788,12 +788,8 @@ fn supplied_directory_preopens_preserve_rooted_owners_under_wasi() {
             if target != "native" {
                 build.args(["--target", target]);
             }
-            let compiled = support::try_run_bounded_command(
-                build,
-                format!("directory {target} O{level}"),
-                hew_testutil::DEFAULT_COMPILE_TIMEOUT,
-            )
-            .unwrap_or_else(|error| panic!("{error}"));
+            let compiled =
+                support::run_bounded_command(build, format!("directory {target} O{level}"));
             support::assert_success(&compiled, "compile directory capability");
             let mut run = if target == "native" {
                 Command::new(&binary)
@@ -914,10 +910,29 @@ fn raw_errno_helpers_use_the_wasi_errno_space() {
     );
 }
 
+#[test]
+fn a_wasi_build_and_its_program_have_independent_deadlines() {
+    let mut compiler = support::hew_command();
+    compiler.args(["build", "--target", "wasm32-wasi"]);
+    assert_eq!(
+        support::command_timeout(&compiler),
+        hew_testutil::DEFAULT_COMPILE_TIMEOUT
+    );
+    assert_eq!(
+        support::command_timeout(support::hew_command().arg("run")),
+        hew_testutil::DEFAULT_EXEC_TIMEOUT
+    );
+    assert_eq!(
+        support::command_timeout(Command::new("guest").arg("build")),
+        hew_testutil::DEFAULT_EXEC_TIMEOUT
+    );
+}
+
 /// A core-acceptance case that names the `wasi` engine: its source, the
 /// environment and arguments it runs under, and what it must produce.
 struct WasiCase {
     id: String,
+    timeout: std::time::Duration,
     source: PathBuf,
     fixtures: Option<PathBuf>,
     env: Vec<(String, String)>,
@@ -976,6 +991,14 @@ fn wasi_cases() -> Vec<WasiCase> {
             }
         }
         cases.push(WasiCase {
+            timeout: std::time::Duration::from_secs(
+                u64::try_from(
+                    case["timeout_seconds"]
+                        .as_integer()
+                        .expect("execution timeout"),
+                )
+                .expect("nonnegative execution timeout"),
+            ),
             id: case["id"].as_str().expect("case id").to_owned(),
             source: root.join(case["source"].as_str().expect("source path")),
             fixtures: case
@@ -1059,7 +1082,9 @@ fn assert_wasi_shard(shard: u64, shards: u64) {
                 run.arg("--dir").arg(".");
             }
             run.arg(&binary).args(&case.argv).current_dir(inputs.path());
-            let output = support::run_bounded_command(run, format!("run {label}"));
+            let output =
+                support::try_run_bounded_command(run, format!("run {label}"), case.timeout)
+                    .unwrap_or_else(|error| panic!("{error}"));
             let stdout = String::from_utf8_lossy(&output.stdout);
             let stderr = String::from_utf8_lossy(&output.stderr);
             if output.status.code().map(i64::from) != Some(case.exit) {

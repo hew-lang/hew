@@ -4,7 +4,7 @@ intent = "A stream of linear elements read to its end by a for loop needs no fur
 source = "cases/linear-stream-read-to-end.hew"
 suites = ["acceptance", "safety"]
 timeout_seconds = 60
-engines = ["threads", "vm"]
+engines = ["threads", "wasi", "vm"]
 
 [case.expected]
 stdout = "commit 1\nend\n"

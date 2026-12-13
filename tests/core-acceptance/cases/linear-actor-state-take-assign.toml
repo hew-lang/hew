@@ -4,7 +4,7 @@ intent = "A linear actor state field taken on every path, by `match` or by movin
 source = "cases/linear-actor-state-take-assign.hew"
 suites = ["acceptance", "safety"]
 timeout_seconds = 60
-engines = ["threads", "vm"]
+engines = ["threads", "wasi", "vm"]
 
 [case.expected]
 stdout = "commit 1\ncommit 3\ncommit 4\ncommit 2\ncommit 5\nend\n"

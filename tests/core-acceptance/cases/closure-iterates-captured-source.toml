@@ -4,7 +4,7 @@ intent = "A fork or closure that runs a `for` over a captured generator or strea
 source = "cases/closure-iterates-captured-source.hew"
 suites = ["acceptance"]
 timeout_seconds = 60
-engines = ["threads", "vm"]
+engines = ["threads", "wasi", "vm"]
 
 [case.expected]
 stdout = "fork 6\nclosure 10\nstream 3\n"

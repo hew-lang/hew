@@ -4,7 +4,7 @@ intent = "A terminate of a nested supervisor role while that supervisor restarts
 source = "cases/supervisor-nested-terminate-cuts-restart.hew"
 suites = ["acceptance", "safety"]
 timeout_seconds = 30
-engines = ["threads", "driver", "vm"]
+engines = ["threads", "driver", "wasi", "vm"]
 workers = [4]
 
 [case.expected]

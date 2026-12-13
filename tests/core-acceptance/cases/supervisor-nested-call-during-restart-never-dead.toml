@@ -4,7 +4,7 @@ intent = "A call to a role below a nested supervisor that its parent restarts he
 source = "cases/supervisor-nested-call-during-restart-never-dead.hew"
 suites = ["acceptance", "safety"]
 timeout_seconds = 60
-engines = ["threads", "driver", "vm"]
+engines = ["threads", "driver", "wasi", "vm"]
 workers = [4]
 deterministic = "schedule=fifo"
 

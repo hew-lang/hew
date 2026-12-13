@@ -2186,7 +2186,7 @@ fn assert_exact_stdout(case: &ParityCase, native: &Output) {
         "float_classification" => Some(
             "nan=false finite=true infinite=false\nnan=false finite=false infinite=true\nnan=false finite=false infinite=true\nnan=true finite=false infinite=false\n4609434218613702656\n13835058055282163712\nfalse\nfalse\ntrue\ntrue\n1.5\n-0.25\nrefused infinity: NonFinite\n",
         ),
-        "pointer_width_native64" => Some("4294967296\n4294967296\n"),
+        "pointer_width_native64" => Some("4294967296\n4294967296\n9223372036854775807 18446744073709551615\n"),
         "signed_min_div_actor_rem_i8" => Some("handler failed\nafter\n"),
         "signed_min_div_defer_div_i64" => Some("quotient cleanup\nmain cleanup\n"),
         "signed_min_div_neighbours" => Some(

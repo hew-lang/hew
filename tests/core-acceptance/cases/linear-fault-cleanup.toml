@@ -4,7 +4,7 @@ intent = "A fault inside a consuming method releases that receiver's members wit
 source = "cases/linear-fault-cleanup.hew"
 suites = ["acceptance", "safety"]
 timeout_seconds = 30
-engines = ["threads", "vm"]
+engines = ["threads", "wasi", "vm"]
 
 [case.expected]
 stdout = "ACTIVE\nclose ACTIVE\nrollback REMAINING\nclose REMAINING\n"

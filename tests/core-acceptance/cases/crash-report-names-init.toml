@@ -4,7 +4,7 @@ intent = "A fault in `init` is reported in the spawning actor's turn, for a plai
 source = "cases/crash-report-names-init.hew"
 suites = ["acceptance"]
 timeout_seconds = 30
-engines = ["threads", "driver", "vm"]
+engines = ["threads", "driver", "wasi", "vm"]
 workers = [1, 2, 8]
 deterministic = "schedule=fifo"
 

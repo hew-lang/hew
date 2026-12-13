@@ -4,7 +4,7 @@ intent = "A trait-impl consuming method reached through generic dispatch protect
 source = "cases/linear-trait-receiver-generic.hew"
 suites = ["acceptance", "safety"]
 timeout_seconds = 60
-engines = ["threads", "vm"]
+engines = ["threads", "wasi", "vm"]
 
 [case.expected]
 stdout = "trait finish 1\ntrait finish 2\n"

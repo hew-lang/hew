@@ -4,7 +4,7 @@ intent = "A supervised child that crashes abandons its linear state field before
 source = "cases/linear-abandon-supervisor-restart.hew"
 suites = ["acceptance", "safety"]
 timeout_seconds = 30
-engines = ["threads", "vm"]
+engines = ["threads", "wasi", "vm"]
 
 [case.expected]
 stdout = "rollback 1\nrestarted\nid 1\nrollback 1\nstopped\n"

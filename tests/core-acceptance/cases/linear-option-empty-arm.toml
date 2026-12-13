@@ -4,7 +4,7 @@ intent = "A match that takes a linear Option's payload in one arm consumes the e
 source = "cases/linear-option-empty-arm.hew"
 suites = ["acceptance", "safety"]
 timeout_seconds = 60
-engines = ["threads", "vm"]
+engines = ["threads", "wasi", "vm"]
 
 [case.expected]
 stdout = "commit 1\nnone\n"

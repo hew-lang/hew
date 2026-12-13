@@ -4,7 +4,7 @@ intent = "An ordinary affine Codec handles split chunks, terminal typed errors, 
 source = "cases/user-codec-stream.hew"
 suites = ["acceptance", "safety"]
 timeout_seconds = 30
-engines = ["driver", "vm"]
+engines = ["driver", "wasi", "vm"]
 deterministic = ""
 
 [case.env]

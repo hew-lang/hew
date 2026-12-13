@@ -4,7 +4,7 @@ intent = "Stream receives and sends made in ordinary functions park the turn's s
 source = "cases/stackful-stream-ordinary.hew"
 suites = ["acceptance"]
 timeout_seconds = 30
-engines = ["threads", "driver"]
+engines = ["threads", "driver", "wasi", "vm"]
 workers = [1, 4]
 
 [case.expected]

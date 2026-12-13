@@ -4,7 +4,7 @@ intent = "A stop held behind a restart still in init waits across main's return:
 source = "cases/supervisor-held-stop-applies-after-main-return.hew"
 suites = ["acceptance", "safety"]
 timeout_seconds = 30
-engines = ["threads", "driver", "vm"]
+engines = ["threads", "driver", "wasi", "vm"]
 workers = [4]
 
 [case.expected]

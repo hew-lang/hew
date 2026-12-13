@@ -579,7 +579,7 @@ fn parse_options(args: &[String]) -> Result<Options> {
     let mut cases = Vec::new();
     let mut hew_bin = root.join("target/debug/hew");
     let mut timeout_seconds = None;
-    let mut compile_timeout_seconds = 120;
+    let mut compile_timeout_seconds = hew_testutil::DEFAULT_COMPILE_TIMEOUT.as_secs();
     let mut kinds = Vec::new();
     let mut jobs = None;
     let mut partition = None;
@@ -762,7 +762,7 @@ fn usage() -> String {
         "  --kind run,check,reject               run only cases of these kinds",
         "  --jobs N                              cases to run concurrently (default: min(cores, 16); min(cores, 8) for safety)",
         "  --timeout-seconds N                   override each runtime or check timeout",
-        "  --compile-timeout-seconds N           compiler process deadline (default: 120)",
+        &format!("  --compile-timeout-seconds N           compiler process deadline (default: {})", hew_testutil::DEFAULT_COMPILE_TIMEOUT.as_secs()),
         "  --partition K/N                       run only shard K of N (0-based, stable by id)",
         "  --list                                print the selected executions and their count, run nothing",
         "  --match TEXT                          keep only cases whose id contains TEXT (repeatable)",
@@ -1876,7 +1876,7 @@ mod tests {
             repeat: 1,
             hew_bin: directory.path().join("hew"),
             timeout_seconds: None,
-            compile_timeout_seconds: 120,
+            compile_timeout_seconds: hew_testutil::DEFAULT_COMPILE_TIMEOUT.as_secs(),
         };
         let runner = Runner {
             options: &options,
@@ -1949,7 +1949,7 @@ mod tests {
             repeat: 7,
             hew_bin: binary.clone(),
             timeout_seconds: None,
-            compile_timeout_seconds: 120,
+            compile_timeout_seconds: hew_testutil::DEFAULT_COMPILE_TIMEOUT.as_secs(),
         };
         let runner = Runner {
             options: &options,
@@ -1995,7 +1995,7 @@ mod tests {
             repeat: 1,
             hew_bin: binary.clone(),
             timeout_seconds: None,
-            compile_timeout_seconds: 120,
+            compile_timeout_seconds: hew_testutil::DEFAULT_COMPILE_TIMEOUT.as_secs(),
         };
         let runner = Runner {
             options: &options,
@@ -2709,7 +2709,7 @@ exit 1
             repeat: 1,
             hew_bin: fake_hew,
             timeout_seconds: None,
-            compile_timeout_seconds: 120,
+            compile_timeout_seconds: hew_testutil::DEFAULT_COMPILE_TIMEOUT.as_secs(),
         };
         let runner = Runner {
             options: &options,
@@ -2877,7 +2877,7 @@ exit 1
             repeat: 1,
             hew_bin: directory.path().join("hew"),
             timeout_seconds: None,
-            compile_timeout_seconds: 120,
+            compile_timeout_seconds: hew_testutil::DEFAULT_COMPILE_TIMEOUT.as_secs(),
         };
         let runner = Runner {
             options: &options,

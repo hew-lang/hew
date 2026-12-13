@@ -4,7 +4,7 @@ intent = "The fixture runs to completion and exits 0."
 source = "../vertical-slice/accept/link_monitor_discarded.hew"
 suites = ["acceptance"]
 timeout_seconds = 30
-engines = ["threads", "vm"]
+engines = ["threads", "wasi", "vm"]
 workers = [4]
 
 [case.expected]

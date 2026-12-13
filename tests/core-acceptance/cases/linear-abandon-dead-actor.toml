@@ -4,7 +4,7 @@ intent = "A completion call to a stopped actor never delivers its linear argumen
 source = "cases/linear-abandon-dead-actor.hew"
 suites = ["acceptance", "safety"]
 timeout_seconds = 30
-engines = ["threads", "vm"]
+engines = ["threads", "wasi", "vm"]
 
 [case.expected]
 stdout = "rollback 1\nrefused\n"

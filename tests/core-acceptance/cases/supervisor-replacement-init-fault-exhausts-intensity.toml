@@ -4,7 +4,7 @@ intent = "Replacements that keep faulting in init count against the supervisor's
 source = "cases/supervisor-replacement-init-fault-exhausts-intensity.hew"
 suites = ["acceptance", "safety"]
 timeout_seconds = 30
-engines = ["threads", "driver", "vm"]
+engines = ["threads", "driver", "wasi", "vm"]
 workers = [4]
 
 [case.expected]

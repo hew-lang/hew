@@ -95,9 +95,21 @@ pub fn run_hew(args: &[&str]) -> Output {
         .expect("failed to spawn hew binary")
 }
 
+/// Building an executable has a separate deadline from running it. A guest
+/// program whose first argument happens to be "build" is still a normal run.
+pub fn command_timeout(command: &Command) -> std::time::Duration {
+    if command.get_program() == hew_binary()
+        && command.get_args().next() == Some(OsStr::new("build"))
+    {
+        hew_testutil::DEFAULT_COMPILE_TIMEOUT
+    } else {
+        DEFAULT_EXEC_TIMEOUT
+    }
+}
+
 pub fn run_bounded_command(command: Command, label: impl Into<String>) -> Output {
-    try_run_bounded_command(command, label, DEFAULT_EXEC_TIMEOUT)
-        .unwrap_or_else(|error| panic!("{error}"))
+    let timeout = command_timeout(&command);
+    try_run_bounded_command(command, label, timeout).unwrap_or_else(|error| panic!("{error}"))
 }
 
 pub fn try_run_bounded_command(
@@ -113,7 +125,8 @@ pub fn run_bounded_command_with_stdin(
     label: impl Into<String>,
     stdin: &[u8],
 ) -> Output {
-    hew_testutil::run_command_bounded_with_stdin(&mut command, label, DEFAULT_EXEC_TIMEOUT, stdin)
+    let timeout = command_timeout(&command);
+    hew_testutil::run_command_bounded_with_stdin(&mut command, label, timeout, stdin)
         .unwrap_or_else(|error| panic!("{error}"))
 }
 

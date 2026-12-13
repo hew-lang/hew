@@ -1,6 +1,9 @@
 fn main() {
     let signed: i64 = 4294967296;
     let unsigned: u64 = 4294967296;
+    let isize_max: isize = 9223372036854775807;
+    let usize_max: usize = 18446744073709551615;
     println(signed as isize);
     println(unsigned as usize);
+    println(f"{isize_max} {usize_max}");
 }

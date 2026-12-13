@@ -45,24 +45,70 @@ identities without persistent key files. Keep a persistent signing key and
 its journal for nodes that need stable identities across restarts. A
 certificate renewal does not rotate the node signer.
 
+## Choose which processes can communicate
+
+A program that never starts a node needs no cluster configuration. The
+native linker can discard unused node startup code. The runtime creates
+peer tables on demand and opens listeners only when `Node.start` succeeds.
+
+| Build option                    | Node connections allowed                                     |
+| ------------------------------- | ------------------------------------------------------------ |
+| `--node-support auto` (default) | Keep the carriers available to reachable node startup code.  |
+| `--node-support none`           | Reject a reachable node start at build time.                 |
+| `--node-support local`          | Unix domain sockets only, including Windows AF_UNIX.         |
+| `--node-support network`        | TCP or QUIC mesh only.                                       |
+| `--node-support all`            | Local sockets, TCP and QUIC mesh, including mixed listeners. |
+
+Use the option with `hew build` or `hew run`. At startup, `HEW_NODE_SUPPORT`
+can restrict the build to `none`, `local`, `network` or `all`. Both settings
+must permit every requested listener. A denied start returns
+`NodeError.Config` before creating keys or contacting an agent. An invalid
+environment value denies startup. The setting applies to node communication.
+Ordinary sockets used directly by the application are independent.
+
+For two processes sharing a machine, give each process its own key, enrolment
+and socket pathname. Use a private directory and a short absolute path.
+For example, build with `hew build --node-support local worker.hew` and load
+this configuration using `NodeConfig.load()`.
+
+```toml
+[cluster]
+transport = "unix"
+bind = "/run/hew/worker.sock"
+key = "worker.key"
+cluster = "worker.enrollment"
+seeds = ["unix:/run/hew/supervisor.sock"]
+```
+
+On Windows use a local drive path such as `C:/Hew/worker.sock` and dial
+`unix:C:/Hew/worker.sock`. The socket directory must already exist. A node
+refuses an occupied path and removes its socket on orderly shutdown. After
+a crash, verify that the old process has exited before removing a stale socket.
+
+To serve both kinds of peers in one process, select `tcp` or `quic-mesh`,
+set `bind` to a network address and `local` to a socket path. Dial local
+peers with the `unix:` prefix. Other addresses use the selected network
+transport. Both listeners share one identity, admission policy and set of
+actor grants. If either bind fails, neither listener stays active.
+
 ## What is protected
 
-| Asset                 | Protection                                                                                                                                                                                                  |
-| --------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Node identity         | An Ed25519 node signer. The `NodeId` is derived from the public key, so a peer cannot claim another node's identity.                                                                                        |
-| Cluster membership    | The runtime verifies a signed native enrolment or an authorized X.509-SVID, then verifies the node signer on the current TLS session.                                                                       |
-| Traffic between nodes | TCP and QUIC mesh use mutual TLS 1.3 with X25519MLKEM768. Direct and relayed node connections require hybrid key establishment and bind the handshake record (identity, session, enrolment) to the channel. |
-| Actor state           | An enrolled peer can call an actor only after the owner offers it with `peer.export(actor)`, and only through that actor's `#[wire]` handlers. A registered name gives a location, not access.              |
-| Restarts and replays  | Persistent restarts advance a durable session number. A connection from an earlier session, and a location that names one, is refused (`StaleRef`). Requests are never replayed across connections.         |
+| Asset                 | Protection                                                                                                                                                                                                                |
+| --------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Node identity         | An Ed25519 node signer. The `NodeId` is derived from the public key, so a peer cannot claim another node's identity.                                                                                                      |
+| Cluster membership    | The runtime verifies a signed native enrolment or an authorized X.509-SVID, then verifies the node signer on the current TLS session.                                                                                     |
+| Traffic between nodes | Unix sockets, TCP and QUIC mesh use mutual TLS 1.3 with X25519MLKEM768. Direct and relayed node connections require hybrid key establishment and bind the handshake record (identity, session, enrolment) to the channel. |
+| Actor state           | An enrolled peer can call an actor only after the owner offers it with `peer.export(actor)`, and only through that actor's `#[wire]` handlers. A registered name gives a location, not access.                            |
+| Restarts and replays  | Persistent restarts advance a durable session number. A connection from an earlier session, and a location that names one, is refused (`StaleRef`). Requests are never replayed across connections.                       |
 
 ## Who is trusted
 
 - **The network is untrusted.** Anyone can reach a node's listener. Before
   admission they can only complete a handshake that fails without valid membership and node
   proof, and they cannot hold resources that enrolled peers need:
-  - A TCP connection has 2 seconds to authenticate.
+  - A TCP or Unix socket connection has 2 seconds to authenticate.
   - At most 16 connections authenticate at once, and at most 4 from one IPv4
-    address or IPv6 /64.
+    address or IPv6 /64. Local sockets share one source allowance.
   - A quic-mesh handshake has 5 seconds, and at most 64 run at once.
   - A handshake record is at most 8 KiB, and an application frame is at most 16 MiB.
 - **Enrolled peers are partly trusted.** They are cluster members: they take

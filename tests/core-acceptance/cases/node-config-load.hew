@@ -11,7 +11,7 @@ fn rejected(source: string, field: string) -> bool {
 }
 
 fn main() -> i64 {
-    for name in ["HEW_NODE_CONFIG", "HEW_NODE_BIND", "HEW_NODE_KEY", "HEW_NODE_TRANSPORT", "HEW_NODE_CLUSTER", "HEW_NODE_SEEDS"] {
+    for name in ["HEW_NODE_CONFIG", "HEW_NODE_LOCAL", "HEW_NODE_BIND", "HEW_NODE_KEY", "HEW_NODE_TRANSPORT", "HEW_NODE_CLUSTER", "HEW_NODE_SEEDS"] {
         os.remove_env(name).expect("clear override");
     }
     let directory = path.combine(os.temp_dir(), f"node-config-load-{os.pid()}");
@@ -21,9 +21,9 @@ fn main() -> i64 {
     if !rejected(file, "") {
         return 1;
     }
-    fs.write(file, "[cluster]\nbind = '127.0.0.1:0'\nkey = 'node.key'\ncluster = 'node.enrollment'\nseeds = ['127.0.0.1:1']\n").expect("write config");
+    fs.write(file, "[cluster]\nbind = '127.0.0.1:0'\nkey = 'node.key'\ncluster = 'node.enrollment'\nlocal = '/run/hew/test.sock'\nseeds = ['127.0.0.1:1']\n").expect("write config");
     let original = NodeConfig.load().expect("load file");
-    if original.bind != "127.0.0.1:0" || original.key != path.combine(directory, "node.key") || original.cluster != path.combine(directory, "node.enrollment") || original.seeds != ["127.0.0.1:1"] {
+    if original.local != "/run/hew/test.sock" || original.bind != "127.0.0.1:0" || original.key != path.combine(directory, "node.key") || original.cluster != path.combine(directory, "node.enrollment") || original.seeds != ["127.0.0.1:1"] {
         return 2;
     }
     match original.transport {
@@ -33,6 +33,17 @@ fn main() -> i64 {
     if path.exists(original.key) {
         return 4;
     }
+    os.set_env("HEW_NODE_LOCAL", "").expect("disable secondary listener");
+    os.set_env("HEW_NODE_TRANSPORT", "unix").expect("local carrier");
+    let single = NodeConfig.load().expect("Unix selection");
+    match single.transport {
+        .Unix => {}
+        _ => return 41,
+    }
+    if !single.local.is_empty() {
+        return 42;
+    }
+    os.remove_env("HEW_NODE_LOCAL").expect("remove local override");
     os.set_env("HEW_NODE_BIND", "localhost:8888").expect("bind");
     os.set_env("HEW_NODE_KEY", "environment.key").expect("key");
     os.set_env("HEW_NODE_TRANSPORT", "quic-mesh").expect("transport");

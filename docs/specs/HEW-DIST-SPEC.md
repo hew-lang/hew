@@ -34,7 +34,7 @@ A `NodeId` is an immutable 128-bit identity derived from the node's stable
 authenticated public credential. It is not configured independently and is not
 derived from an operating-system process identifier, address, or route slot.
 
-A node has its own Ed25519 signing key. Both transports derive its identifier
+A node has its own Ed25519 signing key. All node transports derive its identifier
 from the same public key, independent of the TLS certificate and workload name.
 
 ```text
@@ -116,7 +116,7 @@ Windows reparse points, non-regular files, unsafe ownership and non-private perm
 or ACLs. Public and private key material must agree. Private mesh keys share zeroizing
 storage and are omitted from diagnostic formatting.
 
-The node transports are TCP (`tcp`) and QUIC mesh (`quic-mesh`). Both
+The node transports are Unix sockets (`unix`), TCP (`tcp`) and QUIC mesh (`quic-mesh`). All
 authenticate with hybrid TLS 1.3. Ordinary `std.net.quic` endpoints implement
 a separate socket API.
 
@@ -131,10 +131,11 @@ message on stderr under a program that keeps running.
 ```text
 NodeConfig {
     bind: string,          // listen address
-    transport: NodeTransport, // Tcp | QuicMesh
+    transport: NodeTransport, // Tcp | QuicMesh | Unix
     key: string,           // persistent path or ":ephemeral:" with SPIFFE
     cluster: string,       // enrolment path, SPIFFE policy or empty for isolation
-    seeds: Vec<string>     // addresses discovered and rejoined while the node lives
+    seeds: Vec<string>,    // addresses discovered and rejoined while the node lives
+    local: string          // optional second listener for TCP or QUIC
 }
 ```
 
@@ -142,9 +143,9 @@ NodeConfig {
 Import `std.net` to use `NodeConfig.load() -> Result<NodeConfig, ConfigError>`.
 The loader reads `[cluster]` from `hew.toml` in the working directory, or the
 file selected by `HEW_NODE_CONFIG`, then applies `HEW_NODE_BIND`,
-`HEW_NODE_TRANSPORT`, `HEW_NODE_KEY`, `HEW_NODE_CLUSTER` and `HEW_NODE_SEEDS`.
+`HEW_NODE_TRANSPORT`, `HEW_NODE_LOCAL`, `HEW_NODE_KEY`, `HEW_NODE_CLUSTER` and `HEW_NODE_SEEDS`.
 `bind` and `key` are required non-empty strings; `transport` defaults to `tcp`
-and also accepts `quic-mesh`. The cluster path and seed list default to empty. Environment
+and also accepts `quic-mesh` and `unix`. The cluster path and seed list default to empty. Environment
 lists use TOML array syntax, so `HEW_NODE_SEEDS='[]'` clears the configured list.
 An absent default file permits environment-only configuration; an explicitly
 selected file must exist. Malformed TOML, unknown cluster fields and wrong
@@ -153,6 +154,14 @@ File identity and enrolment paths are relative to the configuration file's
 directory. Environment paths are relative to the process working directory.
 The `:ephemeral:` selector is preserved verbatim. A `spiffe:` policy path
 must be absolute regardless of its source.
+
+A Unix transport uses an absolute local socket pathname as `bind` and
+requires an empty `local`. For TCP or QUIC an optional absolute `local` path
+enables a second listener. A `unix:` target selects the local socket for an
+explicit connection or seed. A mixed node shares one signer, incarnation,
+membership and route table across both listeners. Both listeners MUST start
+together or fail together. Build and runtime permissions intersect as
+specified in [network security](../network-security.md#choose-which-processes-can-communicate).
 
 Configuration errors carry ordinary Hew values:
 
@@ -192,7 +201,7 @@ each configured seed while skipping its own `bind` address and duplicate targets
 Seed discovery retries initial absence, refused authentication and later
 connection loss with capped exponential backoff and jitter until shutdown.
 `Node.start` succeeds once the local node and seed supervision are running;
-seed availability is not a startup requirement. Both transports authenticate
+seed availability is not a startup requirement. All node transports authenticate
 enrolled peers before publishing routes. Rejoin preserves cluster authority and
 session fences and never replays an admitted actor request. Shutdown cancels
 retry waits and joins discovery workers. Dial and authenticated admission
@@ -229,7 +238,7 @@ Every node connection is authenticated and encrypted. No plaintext node
 transport exists, and the transport alone selects the protection; nothing a
 peer sends can select a weaker one.
 
-Both transports and end-to-end relays MUST negotiate TLS 1.3 with
+All node transports and end-to-end relays MUST negotiate TLS 1.3 with
 `X25519MLKEM768` and exchange certificates. A native node generates fresh
 TLS credentials at start. These prove possession of the connection keys.
 Only a valid signed record bound to this connection can authenticate a node.
@@ -238,10 +247,10 @@ partial frame write terminates the connection. Application frames carry
 at most 16 MiB. An ordinary socket cannot carry admitted node traffic.
 
 An inbound connection is untrusted until admission completes, and it cannot
-hold resources other peers need. A TCP connection has 2 seconds to dial and
+hold resources other peers need. A TCP or Unix socket connection has 2 seconds to dial and
 authenticate. A node authenticates at most 16 inbound connections at once and
 at most 4 from one IPv4 address or IPv6 /64; it closes a further connection
-from that source at accept. A quic-mesh node completes at most 64 inbound
+from that source at accept. Local sockets share one source allowance. A quic-mesh node completes at most 64 inbound
 handshakes at once, each within 5 seconds, and refuses further attempts.
 
 ## 4. Protocol-version 14 handshake

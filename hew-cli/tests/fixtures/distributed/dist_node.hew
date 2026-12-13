@@ -355,7 +355,7 @@ fn scenario_server_service_grants(kx: string) {
     stop(replacement);
     stopped(replacement);
     let port = wait_for_server_listening(kx);
-    Node.start(NodeConfig { bind: f"127.0.0.1:{port}", transport: NodeTransport.Tcp, key: f"{kx}/server.key", cluster: f"{kx}/server.enrollment", seeds: [] }).expect("restart node");
+    Node.start(NodeConfig { bind: f"127.0.0.1:{port}", transport: NodeTransport.Tcp, key: f"{kx}/server.key", cluster: f"{kx}/server.enrollment", seeds: [], local: "" }).expect("restart node");
     publish_atomic(kx, "service.node-restarted", "1");
     let restarted_peer = authenticated_peer();
     let restarted = new_service_facade(path);
@@ -1973,12 +1973,15 @@ fn start_admitted(kx: string, my_role: string, bind: string) {
     } else {
         Vec.new()
     };
-    let transport = if (os.env("HEW_DIST_TRANSPORT") ?? "tcp") == "quic-mesh" {
-        NodeTransport.QuicMesh
-    } else {
-        NodeTransport.Tcp
+    let carrier = os.env("HEW_DIST_TRANSPORT") ?? "tcp";
+    let transport = match carrier {
+        "quic-mesh" => NodeTransport.QuicMesh,
+        "unix" => NodeTransport.Unix,
+        _ => NodeTransport.Tcp,
     };
-    let config = NodeConfig { bind: bind, transport: transport, key: key, cluster: cluster, seeds: seeds };
+    let listener = if carrier == "unix" { f"unix:{kx}/{my_role}.sock" } else { bind };
+    let local = if os.env("HEW_DIST_LOCAL").is_some() { f"{kx}/{my_role}.sock" } else { "" };
+    let config = NodeConfig { bind: listener, transport: transport, key: key, cluster: cluster, seeds: seeds, local: local };
     match Node.start(config) {
         Result.Ok(_) => {}
         Result.Err(_) => {
@@ -3714,7 +3717,12 @@ fn run_client(scenario: string) -> i64 {
     if scenario == "service_grants" {
         connect_service_peer(port);
     } else if scenario != "persistent_seed" {
-        let _ = Node.connect(f"127.0.0.1:{port}");
+        let target = if (os.env("HEW_DIST_TRANSPORT") ?? "") == "unix" {
+            f"unix:{kx}/server.sock"
+        } else {
+            f"127.0.0.1:{port}"
+        };
+        let _ = Node.connect(target);
     }
     let status = if scenario == "handshake_reject" {
         scenario_handshake_reject()

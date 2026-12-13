@@ -21,7 +21,7 @@ interface Counter {
 }
 
 fn main() {
-    let config = NodeConfig { bind: "127.0.0.1:9001", transport: NodeTransport.QuicMesh, key: "quic-mesh-client.key", cluster: os.env("HEW_NODE_CLUSTER") ?? "", seeds: [] };
+    let config = NodeConfig { bind: "127.0.0.1:9001", transport: NodeTransport.QuicMesh, key: "quic-mesh-client.key", cluster: os.env("HEW_NODE_CLUSTER") ?? "", seeds: [], local: "" };
     Node.start(config).expect("QUIC mesh node starts");
     println(f"[client] public credential: {Node.identity_key()}");
     if (os.env("HEW_NODE_CLUSTER") ?? "").is_empty() {

@@ -10022,7 +10022,7 @@ in the type system:
 
 - `Node.start(config: NodeConfig) -> Result<(), NodeError>` is the only start.
   `NodeConfig { bind: string, transport: NodeTransport, key: string,
-  cluster: string, seeds: Vec<string> }` is a prelude record, and
+  cluster: string, seeds: Vec<string>, local: string }` is a prelude record, and
   `NodeConfig.at(addr)` fills the defaults around a bind address. Set `key`
   before starting. A file path loads or creates the node's stable Ed25519
   signing key. Its public key determines `Node.id()` across transport changes
@@ -10032,8 +10032,11 @@ in the type system:
   signing key to a cluster authority. A `spiffe:/absolute/path` selector
   instead names a [workload admission policy](../spiffe.md). Only this mode
   permits `key = ":ephemeral:"` for a new signing identity on every start.
-  Both `NodeTransport.Tcp` and `NodeTransport.QuicMesh` require TLS 1.3
+  `NodeTransport.Unix`, `NodeTransport.Tcp` and `NodeTransport.QuicMesh` require TLS 1.3
   with `X25519MLKEM768` and a node signature bound to the connection.
+- For `Unix`, set `bind` to an absolute socket path and leave `local` empty.
+  With TCP or QUIC, `local` can add a Unix socket to the network listener.
+  Use a `unix:` prefix for local dial targets on mixed nodes.
 - `Node.start` validates identity and admission before supervising configured
   `seeds`. It skips its own bind address and duplicate targets.
   For an absent seed, refused handshake or lost connection, the node retries

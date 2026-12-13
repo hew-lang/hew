@@ -156,7 +156,7 @@ fn setup_remote_ask(
                 connection::local_location_for_actor(manager, unsafe { (*actor).id })
             }
         };
-        let table = Arc::clone(&crate::runtime::rt_current().node.reply_table);
+        let table = Arc::clone(&crate::runtime::rt_current().node.tables().reply_table);
         let completion_table = Arc::clone(&table);
         let publication = send_claim.publication_token;
         let submitted = send_claim.submit(

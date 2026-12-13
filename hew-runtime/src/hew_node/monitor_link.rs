@@ -786,7 +786,7 @@ fn handle_inbound_original_link_req(
     let claim = unsafe {
         connection::claim_send_by_identity(&*conn_mgr, payload.linker.node(), Some(claim_token))
     };
-    let table = Arc::clone(&rt.node.reply_table);
+    let table = Arc::clone(&rt.node.tables().reply_table);
     let completion = Arc::clone(&table);
     let submitted = claim.ok_or(AskError::SendFailed).and_then(|claim| {
         claim.submit(
@@ -1256,7 +1256,7 @@ fn resume_observation(
     });
     // SAFETY: the publishing caller pins this manager.
     let claim = connection::claim_send(unsafe { &*conn_mgr }, conn_id, Some(publication));
-    let table = Arc::clone(&crate::runtime::rt_current().node.reply_table);
+    let table = Arc::clone(&crate::runtime::rt_current().node.tables().reply_table);
     let completion = Arc::clone(&table);
     let submitted = claim.ok_or(AskError::SendFailed).and_then(|claim| {
         claim.submit(
@@ -1630,7 +1630,7 @@ pub(crate) unsafe fn start_imported_observation(
         // SAFETY: the timer retains the descriptor; this operation owns its handle.
         operation.transport.timer =
             unsafe { crate::coro_sleep::hew_coro_sleep_new(5_000_000_000, waker) };
-        let table = Arc::clone(&rt.node.reply_table);
+        let table = Arc::clone(&rt.node.tables().reply_table);
         let completion_table = Arc::clone(&table);
         if let Err(reason) = claim.submit(
             move || {

@@ -12,8 +12,10 @@
 
 [BREAKING.md](BREAKING.md#unreleased) has migration steps for each change.
 
+- `NodeConfig` gains `local` and `NodeTransport` gains `Unix`. Use
+  `--node-support` and `HEW_NODE_SUPPORT` to restrict node connections.
 - Node wire version 14 uses hybrid TLS 1.3 and independent Ed25519 node
-  identities across TCP, QUIC and relays. Re-enrol nodes with fresh keys.
+  identities across Unix sockets, TCP, QUIC and relays. Re-enrol nodes with fresh keys.
   Managed deployments can use SPIFFE admission and ephemeral replicas.
   Start nodes with a complete `NodeConfig` and keep persistent keys and
   session journals private to the service account.

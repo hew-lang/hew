@@ -9,6 +9,17 @@ use hew_cabi::string::string_from_str;
 const BIND: &str = "127.0.0.1:0";
 
 fn start_config(bind: &str, transport: u8, key: &str, cluster: &str, seeds: &[&str]) -> i32 {
+    start_with_local(bind, transport, key, cluster, seeds, "")
+}
+
+fn start_with_local(
+    bind: &str,
+    transport: u8,
+    key: &str,
+    cluster: &str,
+    seeds: &[&str],
+    local: &str,
+) -> i32 {
     // SAFETY: this fresh string vector moves into the consumed configuration.
     let targets = unsafe { crate::vec::hew_vec_new_str() };
     for seed in seeds {
@@ -25,6 +36,7 @@ fn start_config(bind: &str, transport: u8, key: &str, cluster: &str, seeds: &[&s
         key: string_from_str(key),
         cluster: string_from_str(cluster),
         seeds: targets,
+        local: string_from_str(local),
     };
     // SAFETY: these moved managed fields are consumed even on failure.
     unsafe { hew_node_api_start_config(&raw const config) }
@@ -239,6 +251,98 @@ fn invalid_transport_or_seed_fails_before_key_creation() {
         );
         assert!(!key.exists());
         assert_no_public_node();
+    }
+}
+
+#[test]
+fn local_listener_failure_rolls_back_the_network_listener_and_preserves_the_file() {
+    let _guard = crate::runtime_test_guard();
+    let directory = tempfile::tempdir().unwrap();
+    let socket = directory.path().join("node.sock");
+    let local = socket.to_str().unwrap();
+    let key = directory.path().join("signer");
+    let key = key.to_str().unwrap();
+    let listener = std::net::TcpListener::bind(BIND).unwrap();
+    let bind = listener.local_addr().unwrap().to_string();
+    drop(listener);
+    for (addr, tag, second, seeds) in [
+        ("relative", 2, "", &[][..]),
+        (local, 2, local, &[][..]),
+        (local, 2, "", &[BIND][..]),
+        (BIND, 0, "relative", &[][..]),
+        (BIND, 0, "", &["unix:/run/node.sock"][..]),
+    ] {
+        assert_eq!(
+            start_with_local(addr, tag, key, "", seeds, second),
+            NodeFailure::Config as i32
+        );
+        assert!(!std::path::Path::new(key).exists());
+        assert_no_public_node();
+    }
+    std::fs::write(&socket, b"occupied").unwrap();
+    assert_ne!(start_with_local(&bind, 0, key, "", &[], local), 0);
+    assert_no_public_node();
+    assert_eq!(std::fs::read(&socket).unwrap(), b"occupied");
+    std::fs::remove_file(&socket).unwrap();
+    assert_eq!(start_with_local(&bind, 0, key, "", &[], local), 0);
+    assert!(socket.symlink_metadata().is_ok());
+    // SAFETY: this test owns the public node.
+    assert_eq!(unsafe { hew_node_api_shutdown() }, 0);
+    assert!(socket.symlink_metadata().is_err());
+    assert_eq!(start_config(local, 2, key, "", &[]), 0);
+    // SAFETY: this test owns the restarted node.
+    assert_eq!(unsafe { hew_node_api_shutdown() }, 0);
+}
+
+/// The first local and network dials both allocate slot zero on their own
+/// transport. They must stay independently routable in the shared manager.
+#[test]
+fn mixed_node_dials_distinct_peers_over_both_carriers() {
+    let _guard = crate::runtime_test_guard();
+    let dir = tempfile::tempdir().unwrap();
+    let local_addr = CString::new(format!("unix:{}", dir.path().join("p.sock").display())).unwrap();
+    let bind = CString::new(BIND).unwrap();
+    let key = |slot| {
+        let path = dir.path().join(format!("{slot}.key"));
+        (NodeSigner::load_or_create(&path).unwrap(), path)
+    };
+    let (local_key, local_path) = key(1);
+    let (network_key, network_path) = key(2);
+    let (mixed_key, mixed_path) = key(3);
+    let mixed_pin = mixed_key.public();
+    let mut mixed_config = signed_node_config(3, mixed_key, &mixed_path);
+    mixed_config
+        .pin_peer(1, PeerCredential::Signer(local_key.public()))
+        .unwrap();
+    mixed_config
+        .pin_peer(2, PeerCredential::Signer(network_key.public()))
+        .unwrap();
+    let mut local_config = signed_node_config(1, local_key, &local_path);
+    local_config.transport = Some(PeerTransport::Unix);
+    local_config
+        .pin_peer(3, PeerCredential::Signer(mixed_pin))
+        .unwrap();
+    let (network, port) = start_tcp_node_pinning(2, network_key, &network_path, &[(3, mixed_pin)]);
+    let network_addr = CString::new(format!("127.0.0.1:{port}")).unwrap();
+    // SAFETY: each node owns its allocation through all dials and publication
+    // checks. The two new nodes are exclusively owned during configuration.
+    unsafe {
+        let local = TestNode::new(1, &local_addr);
+        let mixed = TestNode::new(3, &bind);
+        (*mixed.as_ptr()).local_listener =
+            Some(CString::new(dir.path().join("m.sock").to_str().unwrap()).unwrap());
+        for (node, config) in [(&local, local_config), (&mixed, mixed_config)] {
+            assert_eq!(
+                hew_node_set_auth_snapshot(node.as_ptr(), config.snapshot_for_start().unwrap()),
+                0
+            );
+            assert_eq!(hew_node_start(node.as_ptr()), 0);
+        }
+        connect_with_retry(mixed.as_ptr(), &local_addr);
+        connect_with_retry(mixed.as_ptr(), &network_addr);
+        wait_for_handshake(mixed.as_ptr(), local.as_ptr());
+        wait_for_handshake(mixed.as_ptr(), network.as_ptr());
+        assert_eq!(connection::hew_connmgr_count((*mixed.as_ptr()).conn_mgr), 2);
     }
 }
 

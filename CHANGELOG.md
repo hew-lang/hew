@@ -4,6 +4,8 @@
 
 ### Added
 
+- On WASI and in the browser VM, `os.temp_dir()` reads the guest's
+  `TMPDIR`. It returns a path without opening a directory.
 - Browser programs can use `std.os` with their own environment. The VM
   copies the variables supplied to each run.
 - Build command arguments, spawn options and HTTP server limits on WASI

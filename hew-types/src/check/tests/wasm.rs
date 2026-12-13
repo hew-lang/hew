@@ -711,7 +711,7 @@ fn main() {
 
     #[test]
     fn wasm_rejects_only_os_calls_requiring_host_information() {
-        for name in ["hostname", "pid", "temp_dir"] {
+        for name in ["hostname", "pid"] {
             let source = format!("import std.os; fn main() {{ let _ = os.{name}(); }}");
             let output = check_wasm_with_registry(&source);
             assert!(

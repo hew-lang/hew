@@ -91,7 +91,7 @@ impl WasmUnsupportedFeature {
             Self::Tls => "std.net.tls operations",
             Self::Quic => "std.net.quic operations",
             Self::Dns => "std.net.dns resolver operations",
-            Self::OsEnv => "std.os host identity and temporary directory",
+            Self::OsEnv => "std.os host identity",
             Self::Distributed => "Distributed node and remote-actor operations",
         }
     }
@@ -111,7 +111,7 @@ impl WasmUnsupportedFeature {
             Self::Tls => "the std.net.tls transport is backed by rustls over native sockets and has no wasm32 TLS bridge",
             Self::Quic => "the std.net.quic transport is backed by quinn over native sockets and has no wasm32 QUIC bridge",
             Self::Dns => "the std.net.dns resolver uses the native OS resolver and has no wasm32 implementation",
-            Self::OsEnv => "WASI supplies no host name, process ID or system temporary directory",
+            Self::OsEnv => "WASI supplies no host name or process ID",
             Self::Distributed => "the Node cluster API and remote actor calls route through the native mesh transport (hew_node_api_* / hew_remote_call_*), which is not compiled for wasm32",
         }
     }
@@ -211,7 +211,6 @@ pub const NATIVE_ONLY_WASM_FUNCTION_REJECTIONS: &[WasmFunctionRejection] = &[
     WasmFunctionRejection { module: "std.net.tls", function: "connect", feature: WasmUnsupportedFeature::Tls },
     WasmFunctionRejection { module: "std.os", function: "hostname", feature: WasmUnsupportedFeature::OsEnv },
     WasmFunctionRejection { module: "std.os", function: "pid", feature: WasmUnsupportedFeature::OsEnv },
-    WasmFunctionRejection { module: "std.os", function: "temp_dir", feature: WasmUnsupportedFeature::OsEnv },
     WasmFunctionRejection { module: "std.net.cluster", function: "snapshot", feature: WasmUnsupportedFeature::Distributed },
     WasmFunctionRejection { module: "std.net.cluster", function: "watch", feature: WasmUnsupportedFeature::Distributed },
     WasmFunctionRejection { module: "std.net.cluster", function: "wait_registered", feature: WasmUnsupportedFeature::Distributed },
@@ -426,9 +425,9 @@ pub const GENERATE_FUNCTION_REJECTIONS: &[HostOperation] = &[
     HostOperation { identity: "std.os.remove_env", capability: WasmCapabilityId("process-context") },
     HostOperation { identity: "std.os.has_env", capability: WasmCapabilityId("process-context") },
     HostOperation { identity: "std.os.home_dir", capability: WasmCapabilityId("process-context") },
+    HostOperation { identity: "std.os.temp_dir", capability: WasmCapabilityId("process-context") },
     HostOperation { identity: "std.os.hostname", capability: WasmCapabilityId("std-os") },
     HostOperation { identity: "std.os.pid", capability: WasmCapabilityId("std-os") },
-    HostOperation { identity: "std.os.temp_dir", capability: WasmCapabilityId("std-os") },
     HostOperation { identity: "std.net.cluster.snapshot", capability: WasmCapabilityId("distributed") },
     HostOperation { identity: "std.net.cluster.watch", capability: WasmCapabilityId("distributed") },
     HostOperation { identity: "std.net.cluster.wait_registered", capability: WasmCapabilityId("distributed") },
@@ -521,9 +520,9 @@ pub const GENERATE_ENDPOINT_REJECTIONS: &[HostOperation] = &[
     HostOperation { identity: "hew_env_remove", capability: WasmCapabilityId("process-context") },
     HostOperation { identity: "hew_env_has", capability: WasmCapabilityId("process-context") },
     HostOperation { identity: "hew_home_dir", capability: WasmCapabilityId("process-context") },
+    HostOperation { identity: "hew_temp_dir", capability: WasmCapabilityId("process-context") },
     HostOperation { identity: "hew_hostname", capability: WasmCapabilityId("std-os") },
     HostOperation { identity: "hew_pid", capability: WasmCapabilityId("std-os") },
-    HostOperation { identity: "hew_temp_dir", capability: WasmCapabilityId("std-os") },
     HostOperation { identity: "hew_node_watch_open", capability: WasmCapabilityId("distributed") },
     HostOperation { identity: "hew_node_watch_status", capability: WasmCapabilityId("distributed") },
     HostOperation { identity: "hew_node_watch_changes", capability: WasmCapabilityId("distributed") },

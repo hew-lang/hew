@@ -6471,6 +6471,10 @@ returns an error at acquisition. Regular file streams support chunk reads, line
 decoding, EOF and `select`. As on native targets, construction restrictions and
 generator policy apply independently of the host's filesystem grants.
 
+On WASI and in the browser VM, `std.os.temp_dir()` reads the guest's
+`TMPDIR`, defaulting to `/tmp` when absent or empty. Naming a directory
+confers no permission to read or write it.
+
 A browser host can supply origin-private filesystem (OPFS) directory handles
 through its execution options. The browser grants no directory authority by
 default. Both hosts use the ordinary `ReadDir`, `WriteDir` and child file APIs.

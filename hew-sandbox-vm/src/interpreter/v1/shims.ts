@@ -1791,6 +1791,12 @@ const EXTERN_SHIMS: Record<string, RuntimeShim | Ordinary | undefined> = {
     return int(0n);
   },
   hew_cwd: () => str("/"),
+  hew_temp_dir: (host) => {
+    const path = host.env.get("TMPDIR") || "/tmp";
+    let end = path.length;
+    while (end > 1 && path[end - 1] === "/") end--;
+    return str(path.slice(0, end));
+  },
   hew_home_dir: (host) =>
     str(host.env.get("HOME") ?? host.env.get("USERPROFILE") ?? ""),
   hew_args_count: (host) => int(BigInt(host.argv.length)),

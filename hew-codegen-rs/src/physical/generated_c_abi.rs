@@ -1528,7 +1528,7 @@ pub(super) const FUNCTIONS: &[(&str, Option<Abi>, Option<Abi>)] = &[
     ("hew_tcp_shutdown_write", Some(Abi::Scalar("ii", "")), None),
     ("hew_tcp_stream_from_conn", Some(Abi::Scalar("ip", "")), None),
     ("hew_tcp_write", Some(Abi::Scalar("ipi", "")), None),
-    ("hew_temp_dir", Some(Abi::Scalar("p", "")), None),
+    ("hew_temp_dir", Some(Abi::Scalar("p", "")), Some(Abi::Scalar("p", ""))),
     ("hew_test_driver_active", Some(Abi::Scalar("b", "")), Some(Abi::Scalar("b", ""))),
     ("hew_test_property_fault", Some(Abi::Scalar("pp", "")), Some(Abi::Scalar("pp", ""))),
     ("hew_test_property_reader", Some(Abi::Scalar("lp", "")), Some(Abi::Scalar("lp", ""))),

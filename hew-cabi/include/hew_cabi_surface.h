@@ -8715,9 +8715,11 @@ static const struct hew_cabi_manifest_row hew_cabi_manifest_functions[1834] = {
      "c_int\"}",
      "native", "stable", "not-applicable", "no-in-signature-extent",
      HEW_CABI_OWNERSHIP_UNMEASURED},
-    {"hew_temp_dir", "{\"native\": \"fn hew_temp_dir() -> *mut HewString\"}",
-     "native", "stable", "not-applicable", "no-in-signature-extent",
-     HEW_CABI_OWNERSHIP_UNMEASURED},
+    {"hew_temp_dir",
+     "{\"native\": \"fn hew_temp_dir() -> *mut HewString\", \"wasm32-wasip1\": "
+     "\"fn hew_temp_dir() -> *mut HewString\"}",
+     "native,wasm32-wasip1", "stable", "not-applicable",
+     "no-in-signature-extent", HEW_CABI_OWNERSHIP_UNMEASURED},
     {"hew_test_driver_active",
      "{\"native\": \"fn hew_test_driver_active() -> bool\", \"wasm32-wasip1\": "
      "\"fn hew_test_driver_active() -> bool\"}",

@@ -659,7 +659,7 @@ native_only_modules = ["std.net.dns"]
 [[feature]]
 id = "process-context"
 label = "Program arguments, environment and guest paths"
-prose_label = "`std.os.args`, `args_tail`, `env`, `has_env`, `set_env`, `remove_env`, `cwd` and `home_dir`"
+prose_label = "`std.os.args`, `args_tail`, `env`, `has_env`, `set_env`, `remove_env`, `cwd`, `home_dir` and `temp_dir`"
 checker = "pass"
 runtime = "implemented"
 runtime_status = "Arguments and environment come from the WASI host. Changes stay in the guest. Directory names do not grant filesystem access."
@@ -671,6 +671,7 @@ generate_functions = [
   "std.os.remove_env",
   "std.os.has_env",
   "std.os.home_dir",
+  "std.os.temp_dir",
 ]
 generate_endpoints = [
   "hew_env_get",
@@ -678,22 +679,23 @@ generate_endpoints = [
   "hew_env_remove",
   "hew_env_has",
   "hew_home_dir",
+  "hew_temp_dir",
 ]
 
 [[feature]]
 id = "std-os"
 generate = "refuse"
-generate_functions = ["std.os.hostname", "std.os.pid", "std.os.temp_dir"]
-generate_endpoints = ["hew_hostname", "hew_pid", "hew_temp_dir"]
+generate_functions = ["std.os.hostname", "std.os.pid"]
+generate_endpoints = ["hew_hostname", "hew_pid"]
 enum_variant = "OsEnv"
-label = "std.os host identity and temporary directory"
-prose_label = "`std.os.hostname`, `pid` and `temp_dir`"
-reason = "WASI supplies no host name, process ID or system temporary directory"
+label = "std.os host identity"
+prose_label = "`std.os.hostname` and `pid`"
+reason = "WASI supplies no host name or process ID"
 checker = "reject"
 runtime = "native-only"
 runtime_status = "Requires host information outside the WASI process environment"
 categories = ["stdlib", "os"]
-native_only_functions = ["std.os.hostname", "std.os.pid", "std.os.temp_dir"]
+native_only_functions = ["std.os.hostname", "std.os.pid"]
 
 [[feature]]
 id = "distributed"

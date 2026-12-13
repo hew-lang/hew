@@ -579,6 +579,78 @@ fn signed_min_div_neg_one_traps_on_native_and_wasi() {
     }
 }
 
+/// The path comes from the guest's environment. Opening the directory
+/// remains a separate decision by the host.
+#[test]
+fn wasi_temporary_directory_needs_a_separate_grant() {
+    require_wasi_runner();
+    let dir = tempdir();
+    let scratch = dir.path().join("scratch");
+    fs::create_dir(&scratch).unwrap();
+    fs::write(
+        dir.path().join("temporary.hew"),
+        r#"import std.os;
+import std.fs;
+
+fn main() {
+    let tmp = os.temp_dir();
+    println(tmp);
+    if tmp == "/scratch" {
+        match fs.write(tmp + "/message", "written") {
+            .Ok(_) => println("granted"),
+            .Err(_) => println("denied"),
+        }
+    }
+    os.set_env("TMPDIR", "/").expect("guest root");
+    assert(os.temp_dir() == "/");
+}
+"#,
+    )
+    .unwrap();
+    for level in ["0", "2"] {
+        let build = support::bounded_hew_command(
+            [
+                "build",
+                "temporary.hew",
+                "--target",
+                "wasm32-wasi",
+                "--opt-level",
+                level,
+                "-o",
+                "temporary.wasm",
+            ],
+            dir.path(),
+            "build guest temporary directory probe",
+        );
+        support::assert_success(&build, "compile guest temporary directory probe");
+        for (configured, grant, expected) in [
+            (false, false, "/tmp\n"),
+            (true, false, "/scratch\ndenied\n"),
+            (true, true, "/scratch\ngranted\n"),
+        ] {
+            let mut run = Command::new(support::find_wasmtime().unwrap());
+            run.current_dir(dir.path()).arg("run");
+            if configured {
+                run.args(["--env", "TMPDIR=/scratch/"]);
+            }
+            if grant {
+                run.args(["--dir", "scratch::/scratch"]);
+            }
+            run.arg("temporary.wasm");
+            let output = support::run_bounded_command(run, "temporary path and directory access");
+            support::assert_success(&output, "temporary path and directory access");
+            assert_eq!(output.stdout, expected.as_bytes());
+            let message = scratch.join("message");
+            if grant {
+                assert_eq!(fs::read_to_string(&message).unwrap(), "written");
+                fs::remove_file(message).unwrap();
+            } else {
+                assert!(!message.exists());
+            }
+        }
+    }
+}
+
 /// An existing host file beside the program grants no access. Even a
 /// preopened directory cannot override a generator's filesystem restrictions.
 #[test]

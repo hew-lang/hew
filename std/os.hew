@@ -182,8 +182,9 @@ pub fn pid() -> i64 {
 
 /// Returns the system temporary directory path.
 ///
-/// Uses the platform-appropriate temp directory (e.g. `/tmp` on Unix,
-/// `%TEMP%` on Windows). Trailing separators are stripped.
+/// On WASI and in the browser VM, the path comes from the guest's
+/// `TMPDIR` and defaults to `/tmp`. The path grants no file access.
+/// Trailing separators are stripped except on a filesystem root.
 ///
 /// # Examples
 ///

@@ -1721,6 +1721,13 @@ fn main() {
     assert(os.env("HOME").is_none());
     assert(os.cwd() == "/");
     assert(os.home_dir().is_empty());
+    assert(os.temp_dir() == "/tmp");
+    os.set_env("TMPDIR", "/guest/scratch/").expect("set temporary directory");
+    assert(os.temp_dir() == "/guest/scratch");
+    os.set_env("TMPDIR", "/").expect("guest root");
+    assert(os.temp_dir() == "/");
+    os.remove_env("TMPDIR").expect("restore default");
+    assert(os.temp_dir() == "/tmp");
     os.set_env("HOME", "/guest").expect("guest home");
     assert(os.home_dir() == "/guest");
     os.set_env("__proto__", "value").expect("ordinary name");

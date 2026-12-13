@@ -118,7 +118,7 @@ impl<T> PoisonSafeRw<T> {
     /// Shared-read access. Blocks until a read lock is available.
     /// Recovers from poison transparently.
     #[inline]
-    #[cfg(not(target_arch = "wasm32"))]
+    #[cfg(any(not(target_arch = "wasm32"), target_os = "wasi"))]
     pub(crate) fn read_access<R>(&self, f: impl FnOnce(&T) -> R) -> R {
         let guard = self.inner.read().unwrap_or_else(PoisonError::into_inner);
         f(&*guard)

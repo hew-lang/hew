@@ -4,6 +4,7 @@ intent = "The published CLI example reads actual process arguments, preserves pa
 source = "../../examples/cli_argparse.hew"
 suites = ["acceptance"]
 timeout_seconds = 30
+engines = ["threads", "wasi"]
 argv = [
   "--verbose",
   "serve",

@@ -1995,27 +1995,31 @@
     },
     {
       "availability": [
-        "native"
+        "native",
+        "wasm32-wasip1"
       ],
       "classification": "stable",
       "extent": "not-applicable",
       "nul": "not-applicable",
       "ownership": "unmeasured",
       "signature": {
-        "native": "fn hew_args_count() -> i32"
+        "native": "fn hew_args_count() -> i32",
+        "wasm32-wasip1": "fn hew_args_count() -> i32"
       },
       "symbol": "hew_args_count"
     },
     {
       "availability": [
-        "native"
+        "native",
+        "wasm32-wasip1"
       ],
       "classification": "stable",
       "extent": "no-in-signature-extent",
       "nul": "not-applicable",
       "ownership": "unmeasured",
       "signature": {
-        "native": "fn hew_args_get( i32) -> *mut HewString"
+        "native": "fn hew_args_get( i32) -> *mut HewString",
+        "wasm32-wasip1": "fn hew_args_get( i32) -> *mut HewString"
       },
       "symbol": "hew_args_get"
     },
@@ -6401,14 +6405,16 @@
     },
     {
       "availability": [
-        "native"
+        "native",
+        "wasm32-wasip1"
       ],
       "classification": "stable",
       "extent": "no-in-signature-extent",
       "nul": "not-applicable",
       "ownership": "unmeasured",
       "signature": {
-        "native": "fn hew_cwd() -> *mut HewString"
+        "native": "fn hew_cwd() -> *mut HewString",
+        "wasm32-wasip1": "fn hew_cwd() -> *mut HewString"
       },
       "symbol": "hew_cwd"
     },
@@ -7933,53 +7939,61 @@
     },
     {
       "availability": [
-        "native"
+        "native",
+        "wasm32-wasip1"
       ],
       "classification": "stable",
       "extent": "no-in-signature-extent",
       "nul": "not-applicable",
       "ownership": "unmeasured",
       "signature": {
-        "native": "fn hew_env_get( *const HewString) -> *mut HewString"
+        "native": "fn hew_env_get( *const HewString) -> *mut HewString",
+        "wasm32-wasip1": "fn hew_env_get( *const HewString) -> *mut HewString"
       },
       "symbol": "hew_env_get"
     },
     {
       "availability": [
-        "native"
+        "native",
+        "wasm32-wasip1"
       ],
       "classification": "stable",
       "extent": "no-in-signature-extent",
       "nul": "not-applicable",
       "ownership": "unmeasured",
       "signature": {
-        "native": "fn hew_env_has( *const HewString) -> i32"
+        "native": "fn hew_env_has( *const HewString) -> i32",
+        "wasm32-wasip1": "fn hew_env_has( *const HewString) -> i32"
       },
       "symbol": "hew_env_has"
     },
     {
       "availability": [
-        "native"
+        "native",
+        "wasm32-wasip1"
       ],
       "classification": "stable",
       "extent": "no-in-signature-extent",
       "nul": "not-applicable",
       "ownership": "unmeasured",
       "signature": {
-        "native": "fn hew_env_remove( *const HewString) -> i32"
+        "native": "fn hew_env_remove( *const HewString) -> i32",
+        "wasm32-wasip1": "fn hew_env_remove( *const HewString) -> i32"
       },
       "symbol": "hew_env_remove"
     },
     {
       "availability": [
-        "native"
+        "native",
+        "wasm32-wasip1"
       ],
       "classification": "stable",
       "extent": "no-in-signature-extent",
       "nul": "not-applicable",
       "ownership": "unmeasured",
       "signature": {
-        "native": "fn hew_env_set( *const HewString, *const HewString) -> i32"
+        "native": "fn hew_env_set( *const HewString, *const HewString) -> i32",
+        "wasm32-wasip1": "fn hew_env_set( *const HewString, *const HewString) -> i32"
       },
       "symbol": "hew_env_set"
     },
@@ -10549,14 +10563,16 @@
     },
     {
       "availability": [
-        "native"
+        "native",
+        "wasm32-wasip1"
       ],
       "classification": "stable",
       "extent": "no-in-signature-extent",
       "nul": "not-applicable",
       "ownership": "unmeasured",
       "signature": {
-        "native": "fn hew_home_dir() -> *mut HewString"
+        "native": "fn hew_home_dir() -> *mut HewString",
+        "wasm32-wasip1": "fn hew_home_dir() -> *mut HewString"
       },
       "symbol": "hew_home_dir"
     },

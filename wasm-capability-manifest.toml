@@ -662,7 +662,13 @@ tracking_label = "WASM-TODO(dns):"
 native_only_modules = ["std.net.dns"]
 
 [[feature]]
-id = "std-os"
+id = "process-context"
+label = "Program arguments, environment and guest paths"
+prose_label = "`std.os.args`, `args_tail`, `env`, `has_env`, `set_env`, `remove_env`, `cwd` and `home_dir`"
+checker = "pass"
+runtime = "implemented"
+runtime_status = "Arguments and environment come from the WASI host. Changes stay in the guest. Directory names do not grant filesystem access."
+categories = ["stdlib", "os"]
 generate = "refuse"
 generate_functions = [
   "std.os.env",
@@ -670,9 +676,6 @@ generate_functions = [
   "std.os.remove_env",
   "std.os.has_env",
   "std.os.home_dir",
-  "std.os.hostname",
-  "std.os.pid",
-  "std.os.temp_dir",
 ]
 generate_endpoints = [
   "hew_env_get",
@@ -680,33 +683,24 @@ generate_endpoints = [
   "hew_env_remove",
   "hew_env_has",
   "hew_home_dir",
-  "hew_hostname",
-  "hew_pid",
-  "hew_temp_dir",
 ]
+
+[[feature]]
+id = "std-os"
+generate = "refuse"
+generate_functions = ["std.os.hostname", "std.os.pid", "std.os.temp_dir"]
+generate_endpoints = ["hew_hostname", "hew_pid", "hew_temp_dir"]
 enum_variant = "OsEnv"
-label = "std.os environment and path operations"
-prose_label = "`std.os` arguments, environment, directories and host information"
-reason = "these environment and host information functions require the native OS runtime"
+label = "std.os host identity and temporary directory"
+prose_label = "`std.os.hostname`, `pid` and `temp_dir`"
+reason = "WASI supplies no host name, process ID or system temporary directory"
 checker = "reject"
 runtime = "native-only"
-runtime_status = "Hew OS/env helpers are native-only today even where WASI may offer host data"
+runtime_status = "Requires host information outside the WASI process environment"
 categories = ["stdlib", "os"]
 tracking = "WASM-TODO"
 tracking_label = "WASM-TODO(os):"
-native_only_functions = [
-  "std.os.args",
-  "std.os.args_tail",
-  "std.os.env",
-  "std.os.set_env",
-  "std.os.remove_env",
-  "std.os.has_env",
-  "std.os.cwd",
-  "std.os.home_dir",
-  "std.os.hostname",
-  "std.os.pid",
-  "std.os.temp_dir",
-]
+native_only_functions = ["std.os.hostname", "std.os.pid", "std.os.temp_dir"]
 
 [[feature]]
 id = "distributed"
@@ -979,8 +973,8 @@ non_source_reason = "The capability is rejected by generated checker metadata; n
 
 [[backlog]]
 id = "os"
-gap = "`std.os` parity"
-blocker = "WASI-backed args/env/path/system shims for the current stdlib surface"
+gap = "Host name, process ID and system temporary directory"
+blocker = "WASI Preview 1 provides none of these host services"
 tracking_label = "WASM-TODO(os):"
 marker_disposition = "non-source"
 non_source_reason = "The capability is rejected by generated checker metadata; no deferred WASM source implementation site exists to mark."

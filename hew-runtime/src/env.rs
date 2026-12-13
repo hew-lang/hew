@@ -21,7 +21,6 @@ use std::sync::atomic::{AtomicBool, Ordering};
 ///
 /// Note: External C code calling `setenv`/`getenv`/`unsetenv` bypasses this lock
 /// (POSIX limitation). Hew programs should use the `hew_env_*` functions exclusively.
-// native-only: ENV_LOCK wraps std::env which has no WASI equivalent
 pub(crate) static ENV_LOCK: std::sync::LazyLock<PoisonSafeRw<()>> =
     // `()` is intentional; this lock only synchronizes environ access.
     std::sync::LazyLock::new(|| PoisonSafeRw::new(()));
@@ -153,8 +152,8 @@ fn read_process_args() -> Vec<String> {
     }
     #[cfg(not(target_os = "freebsd"))]
     {
-        // Linux reads /proc/self/cmdline; macOS uses _NSGetArgv — both work
-        // without Rust runtime init.
+        // WASI supplies arguments directly to the guest. Like Linux and
+        // macOS, it does not need a Rust entry point for this lookup.
         std::env::args().collect()
     }
 }
@@ -440,6 +439,7 @@ pub unsafe extern "C" fn hew_cwd() -> *mut HewString {
 /// # Safety
 ///
 /// No preconditions. The returned pointer must be freed with `hew_string_drop`.
+#[cfg(not(target_arch = "wasm32"))]
 #[no_mangle]
 pub unsafe extern "C" fn hew_temp_dir() -> *mut HewString {
     // SAFETY: ENV_LOCK synchronises access to the process-global environ
@@ -477,6 +477,7 @@ pub unsafe extern "C" fn hew_home_dir() -> *mut HewString {
 /// # Safety
 ///
 /// No preconditions. The returned pointer must be freed with `hew_string_drop`.
+#[cfg(not(target_arch = "wasm32"))]
 #[no_mangle]
 pub unsafe extern "C" fn hew_hostname() -> *mut HewString {
     #[cfg(unix)]
@@ -516,6 +517,7 @@ pub unsafe extern "C" fn hew_hostname() -> *mut HewString {
 /// # Safety
 ///
 /// No preconditions.
+#[cfg(not(target_arch = "wasm32"))]
 #[no_mangle]
 pub unsafe extern "C" fn hew_pid() -> i32 {
     std::process::id().cast_signed()

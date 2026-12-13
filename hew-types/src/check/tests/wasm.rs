@@ -844,19 +844,16 @@ fn main() {
     }
 
     #[test]
-    fn wasm_rejects_os_module_call() {
-        let source = concat!("import std.os;\n", "fn main() { os.env(\"HOME\"); }\n",);
-        let output = check_wasm_with_registry(source);
-        assert!(
-            has_platform_limitation_error(&output),
-            "os.* should be a compile-time error on WASM; got errors: {:?}",
-            output.errors
-        );
-        assert!(
-            platform_error_contains(&output, "std.os"),
-            "error message should mention OS feature; got: {:?}",
-            output.errors
-        );
+    fn wasm_rejects_only_os_calls_requiring_host_information() {
+        for name in ["hostname", "pid", "temp_dir"] {
+            let source = format!("import std.os; fn main() {{ let _ = os.{name}(); }}");
+            let output = check_wasm_with_registry(&source);
+            assert!(
+                platform_error_contains(&output, "std.os"),
+                "missing platform diagnostic for os.{name}: {:?}",
+                output.errors
+            );
+        }
     }
 
     #[test]

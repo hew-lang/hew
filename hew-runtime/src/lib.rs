@@ -744,9 +744,7 @@ pub mod cluster_admission;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod connection;
 pub mod deterministic;
-/// Distributed messaging is native-only; mailbox monitor delivery shares the
-/// process-local `monitor` authority.
-#[cfg(not(target_arch = "wasm32"))]
+#[cfg(any(not(target_arch = "wasm32"), target_os = "wasi"))]
 pub mod env;
 pub mod link;
 pub mod metrics;

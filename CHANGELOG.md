@@ -2,6 +2,12 @@
 
 ## [Unreleased]
 
+### Added
+
+- WASI programs can read command-line arguments, work with their own
+  environment and read the guest working and home directories through
+  `std.os`. The host chooses the arguments, variables and directory grants.
+
 ## [0.13.1] - 2026-12-12
 
 ### Added

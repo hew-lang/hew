@@ -30,6 +30,8 @@ mod formats;
 mod json;
 mod json_sink;
 pub mod managed_tree;
+#[cfg(feature = "markdown")]
+pub mod markdown;
 pub mod property;
 mod sink;
 mod source;

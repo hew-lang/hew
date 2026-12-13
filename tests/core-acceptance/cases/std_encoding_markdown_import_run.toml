@@ -1,7 +1,8 @@
 [[case]]
 id = "std_encoding_markdown_import_run"
-intent = "The fixture runs to completion and prints exactly what it printed here."
+intent = "Both Markdown modes render emphasis and Unicode. Only the plain renderer preserves authored HTML."
 source = "../vertical-slice/accept/std_encoding_markdown_import_run.hew"
+engines = ["threads", "wasi", "vm"]
 suites = ["acceptance"]
 timeout_seconds = 30
 

@@ -461,6 +461,27 @@ for (const [name, file, stdout, exit] of [
   });
 }
 
+test("Markdown needs the codec bridge before executing any instruction", async () => {
+  const source = `
+    import std.encoding.markdown;
+    fn main() { print(markdown.to_html_safe("a <i>word</i>")); }
+  `;
+  const { bytecode } = JSON.parse(
+    globalThis.__hewSandboxCompileToSandboxBytecode(source, "sandbox-vm-export"),
+  );
+  assert.equal(packageNeedsWasmBridges(bytecode), true);
+  const missing = await runBytecode(bytecode);
+  assert.equal(missing.result, "sandbox_rejected");
+  assert.equal(missing.final_state.step_count, 0);
+  assert.equal(missing.final_state.sandbox_rejections[0].capability, "codecBridge");
+  const rendered = await runBytecode(bytecode, wasmBridges);
+  assert.equal(rendered.result, "ok");
+  assert.equal(rendered.final_state.stdout.join(""), "<p>a word</p>\n");
+  // An incomplete request must never select the mode that keeps authored HTML.
+  const request = JSON.stringify({ markdown: { source: "<i>word</i>" } });
+  assert.ok(JSON.parse(wasmBridges.codecBridge(request)).failure);
+});
+
 test("heap-budgeted encoding messages discover the codec bridge automatically", async () => {
   const source = fs.readFileSync(
     path.join(

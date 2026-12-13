@@ -230,6 +230,22 @@ export type RuntimeRegistration =
 function ordinary(shim: RuntimeShim): Ordinary {
   return { kind: "ordinary", shim };
 }
+function markdownRenderer(safe: boolean): Ordinary {
+  return bridged("codecBridge", (host, args) => {
+    if (!host.codecBridge)
+      throw new Error("Markdown requires the hew-wasm executeCodec bridge");
+    const result: unknown = JSON.parse(
+      host.codecBridge(
+        JSON.stringify({ markdown: { source: text(args, 0), safe } }),
+      ),
+    );
+    if (typeof result !== "string") {
+      throw new Error("expected rendered Markdown from the codec bridge");
+    }
+    return str(result);
+  });
+}
+
 function bridged(bridge: BridgeRequirement, shim: RuntimeShim): Ordinary {
   return { kind: "ordinary", bridge, shim };
 }
@@ -1987,6 +2003,8 @@ const EXTERN_SHIMS: Record<string, RuntimeShim | Ordinary | undefined> = {
     const high = integer(args, 1);
     return int(high <= low ? low : low + host.prng.randbelow(high - low));
   },
+  hew_markdown_to_html: markdownRenderer(false),
+  hew_markdown_to_html_safe: markdownRenderer(true),
   hew_sha256_hew: bridged("cryptoBridge", (host, args) =>
     executeShaDigest(host.cryptoBridge, "sha256", args),
   ),

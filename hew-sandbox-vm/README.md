@@ -123,6 +123,10 @@ Their ordinary value operations execute in the VM, including independent copies,
 checked access, mutation and cleanup. The bridge preserves full-width JSON
 integers, YAML mapping keys and tags, and TOML datetimes using the native engines.
 
+`std.encoding.markdown` renders through the codec bridge. Both rendering
+modes return strings. The safe mode uses the same HTML and link policy as
+native Hew.
+
 Regex match arms and `std.text.regex` use the same Rust regex engine as native
 Hew. Pass the initialized compiler’s `compileSandboxRegex` export as
 `regexBridge` or use `bridgesFromWasmModule` to extract it.

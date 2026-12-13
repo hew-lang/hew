@@ -1,9 +1,40 @@
+import original;
+import reconnect;
 import view.{Stock};
+import std.net.cluster;
 import std.io;
 import std.net.service;
 
+// Use the smallest contract the order needs. Only the updated operation
+// asks the provider to expose the current balance.
+fn roll() {
+    let previous = cluster.wait_registered("warehouse").expect("discover original worker");
+    let first = service.receive_from<original.Stock>(previous.node_id()).expect("reservation grant");
+    assert(first.reserve(31, 1).expect("reserve before upgrade") == 2);
+    println("ORIGINAL 31 left=2");
+    let updated = service.acquire<Stock>("replacement").expect("updated grant");
+    assert(updated.available().expect("carried balance") == 2);
+    assert(updated.reserve(32, 1).expect("reserve after upgrade") == 1);
+    assert(updated.available().expect("remaining stock") == 1);
+    println("UPDATED 32 left=1");
+    let prior = service.receive_from<original.Stock>(reconnect.warehouse(previous)).expect("rollback grant");
+    // Reconnecting the same node cannot restore the old grant.
+    assert(!(first is prior));
+    match first.reserve(32, 1) {
+        .Err(ActorError.Dead) => println("DEAD previous warehouse"),
+        .Err(error) => panic(f"unexpected stale grant error: {error}"),
+        .Ok(_) => panic("old grant crossed worker incarnations"),
+    }
+    assert(prior.reserve(32, 1).expect("read updated receipt") == 1);
+    println("REPLAYED 32 left=1");
+}
+
 pub fn run() {
     let name = io.read_line().expect("read worker").expect("launcher");
+    if name == "roll" {
+        roll();
+        return;
+    }
     match service.acquire<Stock>(name) {
         .Err(.Incompatible) => {
             assert(name == "warehouse");

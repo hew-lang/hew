@@ -1,3 +1,4 @@
+import reconnect;
 import view.{Stock};
 import std.io;
 import std.net.cluster;
@@ -5,22 +6,6 @@ import std.net.service;
 
 fn proceed(command: string) {
     assert(io.read_line().expect("read command").expect("launcher") == command);
-}
-
-// A registration can outlive a lost connection. Wait for the same
-// worker's new session before accepting its new grant.
-fn restored(previous: Location) -> Stock {
-    let watch = cluster.watch().expect("watch warehouse");
-    loop {
-        let snapshot = watch.snapshot().expect("warehouse snapshot");
-        for entry in snapshot.registrations {
-            let here = entry.location;
-            if entry.name == "warehouse" && here.node_id() == previous.node_id() && here.incarnation() > previous.incarnation() {
-                return service.receive_from<Stock>(here.node_id()).expect("new warehouse grant");
-            }
-        }
-        assert(watch.changes.recv().is_some());
-    }
 }
 
 pub fn run() {
@@ -44,7 +29,7 @@ pub fn run() {
     assert(replacement.reserve(27, 2).expect("original receipt") == 8);
     println("RESUMED 29 left=4");
     proceed("rollback");
-    let original = restored(previous);
+    let original = service.receive_from<Stock>(reconnect.warehouse(previous)).expect("new warehouse grant");
     assert(original.reserve(28, 3).expect("read newer receipt") == 5);
     assert(original.reserve(30, 1).expect("reserve after rollback") == 3);
     println("RESTORED 30 left=3");

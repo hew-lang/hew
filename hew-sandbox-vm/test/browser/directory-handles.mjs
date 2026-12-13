@@ -61,6 +61,7 @@ export async function runDirectoryHandleCases(compiler, vm, source) {
     const output = await base.getDirectoryHandle("output", { create: true });
     await put(root, "item", "original");
     await put(output, "item", "replace a longer value");
+    await put(output, "binary", "must be truncated");
     const direct = compile(`import std.fs;
       fn main() {
         let handle = fs.open_read("item").expect("open item");
@@ -76,6 +77,9 @@ export async function runDirectoryHandleCases(compiler, vm, source) {
             .Err(fs.IoError.NotFound(code)) => assert(code == 0),
             _ => panic("missing browser file has no OS errno"),
         }
+        assert(fs.read_bytes("empty").expect("empty after missing").is_empty());
+        assert(fs.read("../outside/value").is_err());
+        assert(fs.write("../outside/value", "escape").is_err());
         fs.write("text", "雪\\0🍁").expect("write text");
         fs.write_bytes("binary", b"A\\xffB").expect("write bytes");
       }`);
@@ -256,19 +260,22 @@ export async function runDirectoryHandleCases(compiler, vm, source) {
       JSON.stringify(retried.final_state),
     );
     const cancellations = [];
-    for (const access of ["read", "write"]) {
+    await put(root, "replacement", "original");
+    for (const access of ["read", "write", "replacement"]) {
       const type = access === "read" ? "ReadDir" : "WriteDir";
       const operation =
         access === "read"
           ? 'let _ = root.directory.read("payload").expect("read");'
-          : 'root.directory.write("cancelled", "uncommitted".to_bytes()).expect("write");';
+          : access === "write"
+            ? 'root.directory.write("cancelled", "uncommitted".to_bytes()).expect("write");'
+            : 'fs.write("replacement", "uncommitted").expect("replace");';
       const bytecode = compile(`import std.fs;
         #[resource] type Root { directory: fs.${type}; }
         impl Root { fn close(consume self) {
           let Root { directory } = self; directory.close(); println("cancelled ${access} root closed");
         } }
         fn main() {
-          let root = Root { directory: fs.open_${access}_dir(".").expect("root") };
+          let root = Root { directory: fs.open_${access === "read" ? "read" : "write"}_dir(".").expect("root") };
           ${operation}
           println("unexpected host continuation");
         }`);
@@ -335,6 +342,10 @@ export async function runDirectoryHandleCases(compiler, vm, source) {
         await (await root.getFileHandle("cancelled")).getFile()
       ).text()) === "",
       "cancelled writer published uncommitted data",
+    );
+    assert(
+      (await (await read(root, "replacement")).text()) === "original",
+      "cancelled replacement changed the original file",
     );
     const budget = await checkBudgetRetirement(
       compile,

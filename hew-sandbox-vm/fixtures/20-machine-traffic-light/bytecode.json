@@ -14,7 +14,7 @@
   ],
   "bytes": [],
   "closures": [],
-  "compiler_version": "hew-wasm-0.13.2",
+  "compiler_version": "hew-wasm-0.13.1",
   "entry": {
     "exit": "unit",
     "function": 0
@@ -8569,7 +8569,7 @@
       "source_site": 20
     }
   ],
-  "hew_version": "0.13.2",
+  "hew_version": "0.13.1",
   "managed_types": [
     {
       "id": 0,

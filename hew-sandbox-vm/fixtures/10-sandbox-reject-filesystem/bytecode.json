@@ -20,7 +20,7 @@
   "externs": [
     {
       "id": 0,
-      "symbol": "hew_file_read_is_valid"
+      "symbol": "hew_file_read_bytes"
     }
   ],
   "functions": [
@@ -171,7 +171,7 @@
             },
             "op": "call",
             "result": {
-              "managed_type": 11,
+              "managed_type": 10,
               "own": "owned",
               "value": 2
             },
@@ -226,7 +226,7 @@
           "ops": [],
           "params": [
             {
-              "managed_type": 11,
+              "managed_type": 10,
               "own": "owned",
               "value": 3
             }
@@ -258,7 +258,7 @@
                 },
                 "fields": [
                   {
-                    "managed_type": 8,
+                    "managed_type": 7,
                     "own": "none",
                     "value": 6
                   }
@@ -413,7 +413,7 @@
           "ops": [],
           "params": [
             {
-              "managed_type": 8,
+              "managed_type": 7,
               "own": "none",
               "value": 7
             }
@@ -693,7 +693,7 @@
             },
             "op": "call",
             "result": {
-              "managed_type": 12,
+              "managed_type": 11,
               "own": "owned",
               "value": 1
             },
@@ -758,7 +758,7 @@
           "ops": [],
           "params": [
             {
-              "managed_type": 12,
+              "managed_type": 11,
               "own": "owned",
               "value": 2
             }
@@ -790,7 +790,7 @@
                 },
                 "fields": [
                   {
-                    "managed_type": 8,
+                    "managed_type": 7,
                     "own": "none",
                     "value": 5
                   }
@@ -876,7 +876,7 @@
             {
               "definitions": [
                 {
-                  "managed_type": 11,
+                  "managed_type": 10,
                   "own": "owned",
                   "value": 9
                 }
@@ -895,7 +895,7 @@
           ],
           "params": [
             {
-              "managed_type": 8,
+              "managed_type": 7,
               "own": "none",
               "value": 6
             }
@@ -1010,7 +1010,7 @@
             "op": "runtime.call",
             "releases_contents": false,
             "result": {
-              "managed_type": 10,
+              "managed_type": 9,
               "own": "owned",
               "value": 12
             },
@@ -1041,7 +1041,7 @@
           ],
           "params": [
             {
-              "managed_type": 10,
+              "managed_type": 9,
               "own": "owned",
               "value": 13
             }
@@ -1073,7 +1073,7 @@
                 },
                 "fields": [
                   {
-                    "managed_type": 7,
+                    "managed_type": 6,
                     "own": "none",
                     "value": 16
                   }
@@ -1228,7 +1228,7 @@
             {
               "definitions": [
                 {
-                  "managed_type": 8,
+                  "managed_type": 7,
                   "own": "none",
                   "value": 21
                 }
@@ -1247,7 +1247,7 @@
             {
               "definitions": [
                 {
-                  "managed_type": 11,
+                  "managed_type": 10,
                   "own": "owned",
                   "value": 22
                 }
@@ -1266,7 +1266,7 @@
           ],
           "params": [
             {
-              "managed_type": 7,
+              "managed_type": 6,
               "own": "none",
               "value": 17
             }
@@ -1337,7 +1337,7 @@
             {
               "definitions": [
                 {
-                  "managed_type": 11,
+                  "managed_type": 10,
                   "own": "owned",
                   "value": 24
                 }
@@ -1459,31 +1459,34 @@
           "ops": [],
           "params": [],
           "term": {
-            "args": [
-              {
-                "decision": "borrow",
-                "value": 0
-              }
-            ],
-            "callee": 3,
+            "failure": {
+              "args": [],
+              "to": 7
+            },
             "normal": {
               "args": [
                 1
               ],
               "to": 6
             },
-            "op": "call",
-            "result": {
-              "managed_type": 13,
+            "op": "materialize",
+            "operation": {
+              "definitions": [
+                {
+                  "managed_type": 3,
+                  "own": "owned",
+                  "value": 1
+                }
+              ],
+              "dst": 1,
+              "op": "copy_value",
               "own": "owned",
-              "value": 1
+              "source": 0,
+              "source_site": 17,
+              "span": null
             },
-            "source_site": 17,
-            "span": null,
-            "unwind": {
-              "args": [],
-              "to": 7
-            }
+            "source_site": 18,
+            "span": null
           }
         },
         {
@@ -1536,58 +1539,73 @@
         },
         {
           "id": 6,
-          "ops": [],
+          "ops": [
+            {
+              "definitions": [
+                {
+                  "managed_type": 3,
+                  "own": "owned",
+                  "value": 3
+                }
+              ],
+              "dst": 3,
+              "op": "move",
+              "own": "owned",
+              "source": 2,
+              "source_site": 17,
+              "span": null
+            }
+          ],
           "params": [
             {
-              "managed_type": 13,
+              "managed_type": 3,
               "own": "owned",
               "value": 2
             }
           ],
           "term": {
-            "arms": [
+            "args": [
               {
-                "edge": {
-                  "args": [
-                    3
-                  ],
-                  "to": 8
-                },
-                "fields": [
-                  {
-                    "managed_type": 6,
-                    "own": "owned",
-                    "value": 3
-                  }
-                ],
-                "variant": 0
-              },
-              {
-                "edge": {
-                  "args": [
-                    5
-                  ],
-                  "to": 9
-                },
-                "fields": [
-                  {
-                    "managed_type": 8,
-                    "own": "none",
-                    "value": 5
-                  }
-                ],
-                "variant": 1
+                "decision": "move",
+                "value": 3
               }
             ],
-            "op": "switch.variant",
-            "scrutinee": 2,
-            "shape": 5,
-            "source_site": 17,
-            "span": null
+            "extern": 0,
+            "normal": {
+              "args": [
+                4
+              ],
+              "to": 9
+            },
+            "op": "extern.call",
+            "result": {
+              "managed_type": 4,
+              "own": "owned",
+              "value": 4
+            },
+            "result_shape": null,
+            "source_site": 18,
+            "span": null,
+            "unwind": null
           }
         },
         {
           "id": 7,
+          "ops": [],
+          "params": [],
+          "term": {
+            "cleanup": {
+              "args": [],
+              "to": 8
+            },
+            "op": "checked_raise",
+            "source_site": 18,
+            "span": null,
+            "trap": "heap_exceeded"
+          }
+        },
+        {
+          "id": 8,
           "ops": [],
           "params": [],
           "term": {
@@ -1596,12 +1614,12 @@
               "to": 4
             },
             "op": "goto",
-            "source_site": 17,
+            "source_site": 18,
             "span": null
           }
         },
         {
-          "id": 8,
+          "id": 9,
           "ops": [
             {
               "dst": null,
@@ -1614,130 +1632,49 @@
               "op": "store.init",
               "place": 0,
               "span": null,
-              "value": 4
-            },
-            {
-              "definitions": [
-                {
-                  "managed_type": 6,
-                  "own": "guaranteed",
-                  "value": 7
-                }
-              ],
-              "dst": 7,
-              "op": "load.borrow",
-              "own": "guaranteed",
-              "place": 0,
-              "source_site": 18,
-              "span": null
+              "value": 5
             }
           ],
           "params": [
             {
-              "managed_type": 6,
+              "managed_type": 4,
               "own": "owned",
-              "value": 4
+              "value": 5
             }
           ],
           "term": {
-            "args": [
-              {
-                "decision": "borrow",
-                "value": 7
-              }
-            ],
-            "callee": 4,
+            "args": [],
+            "callbacks": [],
+            "family": 2,
             "normal": {
               "args": [
-                8
-              ],
-              "to": 10
-            },
-            "op": "call",
-            "result": {
-              "managed_type": 12,
-              "own": "owned",
-              "value": 8
-            },
-            "source_site": 18,
-            "span": null,
-            "unwind": {
-              "args": [],
-              "to": 11
-            }
-          }
-        },
-        {
-          "id": 9,
-          "ops": [
-            {
-              "definitions": [
-                {
-                  "managed_type": 12,
-                  "own": "owned",
-                  "value": 10
-                }
-              ],
-              "dst": 10,
-              "fields": [
                 6
               ],
-              "op": "variant.make",
-              "own": "owned",
-              "shape": 2,
-              "source_site": 19,
-              "span": null,
-              "variant": 1
-            }
-          ],
-          "params": [
-            {
-              "managed_type": 8,
+              "to": 12
+            },
+            "op": "runtime.call",
+            "releases_contents": false,
+            "result": {
+              "managed_type": 2,
               "own": "none",
               "value": 6
-            }
-          ],
-          "term": {
-            "edge": {
-              "args": [
-                10
-              ],
-              "to": 15
             },
-            "op": "goto",
+            "result_member_shapes": [],
+            "result_shape": null,
             "source_site": 19,
-            "span": null
+            "span": null,
+            "structural": null,
+            "unwind": null
           }
         },
         {
           "id": 10,
-          "ops": [
-            {
-              "borrow": 7,
-              "dst": null,
-              "op": "end_borrow",
-              "span": null
-            },
-            {
-              "dst": null,
-              "op": "end_lifetime",
-              "place": 0,
-              "span": null
-            }
-          ],
-          "params": [
-            {
-              "managed_type": 12,
-              "own": "owned",
-              "value": 9
-            }
-          ],
+          "ops": [],
+          "params": [],
           "term": {
             "edge": {
-              "args": [
-                9
-              ],
-              "to": 15
+              "args": [],
+              "to": 4
             },
             "op": "goto",
             "source_site": 18,
@@ -1746,19 +1683,12 @@
         },
         {
           "id": 11,
-          "ops": [
-            {
-              "borrow": 7,
-              "dst": null,
-              "op": "end_borrow",
-              "span": null
-            }
-          ],
+          "ops": [],
           "params": [],
           "term": {
             "edge": {
               "args": [],
-              "to": 13
+              "to": 4
             },
             "op": "goto",
             "source_site": 18,
@@ -1767,6 +1697,146 @@
         },
         {
           "id": 12,
+          "ops": [],
+          "params": [
+            {
+              "managed_type": 2,
+              "own": "none",
+              "value": 7
+            }
+          ],
+          "term": {
+            "condition": 7,
+            "else": {
+              "args": [],
+              "to": 14
+            },
+            "op": "branch",
+            "source_site": 19,
+            "span": null,
+            "then": {
+              "args": [],
+              "to": 13
+            }
+          }
+        },
+        {
+          "id": 13,
+          "ops": [],
+          "params": [],
+          "term": {
+            "args": [],
+            "callee": 3,
+            "normal": {
+              "args": [
+                8
+              ],
+              "to": 15
+            },
+            "op": "call",
+            "result": {
+              "managed_type": 7,
+              "own": "none",
+              "value": 8
+            },
+            "source_site": 20,
+            "span": null,
+            "unwind": {
+              "args": [],
+              "to": 16
+            }
+          }
+        },
+        {
+          "id": 14,
+          "ops": [
+            {
+              "definitions": [
+                {
+                  "managed_type": 4,
+                  "own": "owned",
+                  "value": 11
+                }
+              ],
+              "dst": 11,
+              "op": "load.take",
+              "own": "owned",
+              "place": 0,
+              "source_site": 21,
+              "span": null
+            }
+          ],
+          "params": [],
+          "term": {
+            "edge": {
+              "args": [
+                11
+              ],
+              "to": 20
+            },
+            "op": "goto",
+            "source_site": 22,
+            "span": null
+          }
+        },
+        {
+          "id": 15,
+          "ops": [
+            {
+              "definitions": [
+                {
+                  "managed_type": 11,
+                  "own": "owned",
+                  "value": 10
+                }
+              ],
+              "dst": 10,
+              "fields": [
+                9
+              ],
+              "op": "variant.make",
+              "own": "owned",
+              "shape": 2,
+              "source_site": 23,
+              "span": null,
+              "variant": 1
+            }
+          ],
+          "params": [
+            {
+              "managed_type": 7,
+              "own": "none",
+              "value": 9
+            }
+          ],
+          "term": {
+            "edge": {
+              "args": [
+                10
+              ],
+              "to": 21
+            },
+            "op": "goto",
+            "source_site": 23,
+            "span": null
+          }
+        },
+        {
+          "id": 16,
+          "ops": [],
+          "params": [],
+          "term": {
+            "edge": {
+              "args": [],
+              "to": 18
+            },
+            "op": "goto",
+            "source_site": 20,
+            "span": null
+          }
+        },
+        {
+          "id": 17,
           "ops": [
             {
               "dst": null,
@@ -1786,62 +1856,111 @@
           }
         },
         {
-          "id": 13,
+          "id": 18,
           "ops": [],
           "params": [],
           "term": {
             "edge": {
               "args": [],
-              "to": 14
+              "to": 19
             },
             "op": "goto",
             "span": null
           }
         },
         {
-          "id": 14,
+          "id": 19,
           "ops": [],
           "params": [],
           "term": {
             "edge": {
               "args": [],
-              "to": 12
+              "to": 17
             },
             "op": "goto",
             "span": null
           }
         },
         {
-          "id": 15,
-          "ops": [],
+          "id": 20,
+          "ops": [
+            {
+              "definitions": [
+                {
+                  "managed_type": 11,
+                  "own": "owned",
+                  "value": 13
+                }
+              ],
+              "dst": 13,
+              "fields": [
+                12
+              ],
+              "op": "variant.make",
+              "own": "owned",
+              "shape": 2,
+              "source_site": 22,
+              "span": null,
+              "variant": 0
+            }
+          ],
           "params": [
             {
-              "managed_type": 12,
+              "managed_type": 4,
               "own": "owned",
-              "value": 11
+              "value": 12
+            }
+          ],
+          "term": {
+            "edge": {
+              "args": [
+                13
+              ],
+              "to": 21
+            },
+            "op": "goto",
+            "source_site": 22,
+            "span": null
+          }
+        },
+        {
+          "id": 21,
+          "ops": [
+            {
+              "dst": null,
+              "op": "end_lifetime",
+              "place": 0,
+              "span": null
+            }
+          ],
+          "params": [
+            {
+              "managed_type": 11,
+              "own": "owned",
+              "value": 14
             }
           ],
           "term": {
             "edge": {
               "args": [],
-              "to": 16
+              "to": 22
             },
             "op": "goto",
-            "source_site": 20,
+            "source_site": 24,
             "span": null
           }
         },
         {
-          "id": 16,
+          "id": 22,
           "ops": [],
           "params": [],
           "term": {
             "op": "return",
-            "source_site": 20,
+            "source_site": 24,
             "span": null,
             "value": {
               "decision": "move",
-              "value": 11
+              "value": 14
             }
           }
         }
@@ -1859,997 +1978,11 @@
       "places": [
         {
           "id": 0,
-          "managed_type": 6,
-          "origin": "local"
-        }
-      ],
-      "source_site": 16
-    },
-    {
-      "blocks": [
-        {
-          "id": 0,
-          "ops": [],
-          "params": [],
-          "term": {
-            "cancel": {
-              "args": [],
-              "to": 2
-            },
-            "detail": {
-              "budget": 4000,
-              "stack_check_only": true
-            },
-            "error_shape": null,
-            "inputs": [],
-            "kind": "Safepoint",
-            "op": "suspend",
-            "request_shapes": null,
-            "result": null,
-            "result_shape": null,
-            "resumes": [
-              {
-                "args": [],
-                "to": 1
-              }
-            ],
-            "span": null,
-            "unwind": null
-          }
-        },
-        {
-          "id": 1,
-          "ops": [],
-          "params": [],
-          "term": {
-            "cancel": {
-              "args": [],
-              "to": 7
-            },
-            "detail": {
-              "operation": "FileOpenRead",
-              "result_resource": 0
-            },
-            "error_shape": null,
-            "inputs": [
-              {
-                "decision": "borrow",
-                "value": 0
-              }
-            ],
-            "kind": "NativeIo",
-            "op": "suspend",
-            "request_shapes": {
-              "failure": null,
-              "message": null,
-              "reason": null,
-              "request": null
-            },
-            "result": {
-              "managed_type": 6,
-              "own": "owned",
-              "value": 1
-            },
-            "result_shape": null,
-            "resumes": [
-              {
-                "args": [
-                  1
-                ],
-                "to": 6
-              }
-            ],
-            "source_site": 22,
-            "span": null,
-            "unwind": {
-              "args": [],
-              "to": 8
-            }
-          }
-        },
-        {
-          "id": 2,
-          "ops": [],
-          "params": [],
-          "term": {
-            "edge": {
-              "args": [],
-              "to": 4
-            },
-            "op": "goto",
-            "span": null
-          }
-        },
-        {
-          "id": 3,
-          "ops": [],
-          "params": [],
-          "term": {
-            "op": "resume_unwind",
-            "span": null
-          }
-        },
-        {
-          "id": 4,
-          "ops": [],
-          "params": [],
-          "term": {
-            "edge": {
-              "args": [],
-              "to": 5
-            },
-            "op": "goto",
-            "span": null
-          }
-        },
-        {
-          "id": 5,
-          "ops": [],
-          "params": [],
-          "term": {
-            "edge": {
-              "args": [],
-              "to": 3
-            },
-            "op": "goto",
-            "span": null
-          }
-        },
-        {
-          "id": 6,
-          "ops": [
-            {
-              "dst": null,
-              "op": "alloc_place",
-              "place": 0,
-              "span": null
-            },
-            {
-              "dst": null,
-              "op": "store.init",
-              "place": 0,
-              "span": null,
-              "value": 2
-            },
-            {
-              "definitions": [
-                {
-                  "managed_type": 6,
-                  "own": "guaranteed",
-                  "value": 3
-                }
-              ],
-              "dst": 3,
-              "op": "load.borrow",
-              "own": "guaranteed",
-              "place": 0,
-              "source_site": 23,
-              "span": null
-            }
-          ],
-          "params": [
-            {
-              "managed_type": 6,
-              "own": "owned",
-              "value": 2
-            }
-          ],
-          "term": {
-            "args": [
-              {
-                "decision": "borrow",
-                "value": 3
-              }
-            ],
-            "extern": 0,
-            "normal": {
-              "args": [
-                4
-              ],
-              "to": 9
-            },
-            "op": "extern.call",
-            "result": {
-              "managed_type": 2,
-              "own": "none",
-              "value": 4
-            },
-            "result_shape": null,
-            "source_site": 24,
-            "span": null,
-            "unwind": null
-          }
-        },
-        {
-          "id": 7,
-          "ops": [],
-          "params": [],
-          "term": {
-            "edge": {
-              "args": [],
-              "to": 4
-            },
-            "op": "goto",
-            "source_site": 22,
-            "span": null
-          }
-        },
-        {
-          "id": 8,
-          "ops": [],
-          "params": [],
-          "term": {
-            "edge": {
-              "args": [],
-              "to": 4
-            },
-            "op": "goto",
-            "source_site": 22,
-            "span": null
-          }
-        },
-        {
-          "id": 9,
-          "ops": [
-            {
-              "borrow": 3,
-              "dst": null,
-              "op": "end_borrow",
-              "span": null
-            }
-          ],
-          "params": [
-            {
-              "managed_type": 2,
-              "own": "none",
-              "value": 5
-            }
-          ],
-          "term": {
-            "condition": 5,
-            "else": {
-              "args": [],
-              "to": 11
-            },
-            "op": "branch",
-            "source_site": 24,
-            "span": null,
-            "then": {
-              "args": [],
-              "to": 10
-            }
-          }
-        },
-        {
-          "id": 10,
-          "ops": [
-            {
-              "definitions": [
-                {
-                  "managed_type": 6,
-                  "own": "owned",
-                  "value": 6
-                }
-              ],
-              "dst": 6,
-              "op": "load.take",
-              "own": "owned",
-              "place": 0,
-              "source_site": 25,
-              "span": null
-            },
-            {
-              "definitions": [
-                {
-                  "managed_type": 13,
-                  "own": "owned",
-                  "value": 7
-                }
-              ],
-              "dst": 7,
-              "fields": [
-                6
-              ],
-              "op": "variant.make",
-              "own": "owned",
-              "shape": 5,
-              "source_site": 26,
-              "span": null,
-              "variant": 0
-            }
-          ],
-          "params": [],
-          "term": {
-            "edge": {
-              "args": [
-                7
-              ],
-              "to": 17
-            },
-            "op": "goto",
-            "source_site": 26,
-            "span": null
-          }
-        },
-        {
-          "id": 11,
-          "ops": [],
-          "params": [],
-          "term": {
-            "args": [],
-            "callee": 5,
-            "normal": {
-              "args": [
-                8
-              ],
-              "to": 12
-            },
-            "op": "call",
-            "result": {
-              "managed_type": 8,
-              "own": "none",
-              "value": 8
-            },
-            "source_site": 27,
-            "span": null,
-            "unwind": {
-              "args": [],
-              "to": 13
-            }
-          }
-        },
-        {
-          "id": 12,
-          "ops": [
-            {
-              "definitions": [
-                {
-                  "managed_type": 13,
-                  "own": "owned",
-                  "value": 10
-                }
-              ],
-              "dst": 10,
-              "fields": [
-                9
-              ],
-              "op": "variant.make",
-              "own": "owned",
-              "shape": 5,
-              "source_site": 28,
-              "span": null,
-              "variant": 1
-            }
-          ],
-          "params": [
-            {
-              "managed_type": 8,
-              "own": "none",
-              "value": 9
-            }
-          ],
-          "term": {
-            "edge": {
-              "args": [
-                10
-              ],
-              "to": 17
-            },
-            "op": "goto",
-            "source_site": 28,
-            "span": null
-          }
-        },
-        {
-          "id": 13,
-          "ops": [],
-          "params": [],
-          "term": {
-            "edge": {
-              "args": [],
-              "to": 15
-            },
-            "op": "goto",
-            "source_site": 27,
-            "span": null
-          }
-        },
-        {
-          "id": 14,
-          "ops": [
-            {
-              "dst": null,
-              "op": "end_lifetime",
-              "place": 0,
-              "span": null
-            }
-          ],
-          "params": [],
-          "term": {
-            "edge": {
-              "args": [],
-              "to": 3
-            },
-            "op": "goto",
-            "span": null
-          }
-        },
-        {
-          "id": 15,
-          "ops": [],
-          "params": [],
-          "term": {
-            "edge": {
-              "args": [],
-              "to": 16
-            },
-            "op": "goto",
-            "span": null
-          }
-        },
-        {
-          "id": 16,
-          "ops": [],
-          "params": [],
-          "term": {
-            "edge": {
-              "args": [],
-              "to": 14
-            },
-            "op": "goto",
-            "span": null
-          }
-        },
-        {
-          "id": 17,
-          "ops": [
-            {
-              "dst": null,
-              "op": "end_lifetime",
-              "place": 0,
-              "span": null
-            }
-          ],
-          "params": [
-            {
-              "managed_type": 13,
-              "own": "owned",
-              "value": 11
-            }
-          ],
-          "term": {
-            "edge": {
-              "args": [],
-              "to": 18
-            },
-            "op": "goto",
-            "source_site": 29,
-            "span": null
-          }
-        },
-        {
-          "id": 18,
-          "ops": [],
-          "params": [],
-          "term": {
-            "op": "return",
-            "source_site": 29,
-            "span": null,
-            "value": {
-              "decision": "move",
-              "value": 11
-            }
-          }
-        }
-      ],
-      "entry": 0,
-      "id": 3,
-      "name": "__hew_fn_std$fs$open_read",
-      "params": [
-        {
-          "managed_type": 3,
-          "own": "guaranteed",
-          "value": 0
-        }
-      ],
-      "places": [
-        {
-          "id": 0,
-          "managed_type": 6,
-          "origin": "local"
-        }
-      ],
-      "source_site": 21
-    },
-    {
-      "blocks": [
-        {
-          "id": 0,
-          "ops": [],
-          "params": [],
-          "term": {
-            "cancel": {
-              "args": [],
-              "to": 2
-            },
-            "detail": {
-              "budget": 4000,
-              "stack_check_only": true
-            },
-            "error_shape": null,
-            "inputs": [],
-            "kind": "Safepoint",
-            "op": "suspend",
-            "request_shapes": null,
-            "result": null,
-            "result_shape": null,
-            "resumes": [
-              {
-                "args": [],
-                "to": 1
-              }
-            ],
-            "span": null,
-            "unwind": null
-          }
-        },
-        {
-          "id": 1,
-          "ops": [],
-          "params": [],
-          "term": {
-            "cancel": {
-              "args": [],
-              "to": 7
-            },
-            "detail": {
-              "operation": "FileRead"
-            },
-            "error_shape": null,
-            "inputs": [
-              {
-                "decision": "borrow",
-                "value": 0
-              }
-            ],
-            "kind": "NativeIo",
-            "op": "suspend",
-            "request_shapes": null,
-            "result": {
-              "managed_type": 4,
-              "own": "owned",
-              "value": 1
-            },
-            "result_shape": null,
-            "resumes": [
-              {
-                "args": [
-                  1
-                ],
-                "to": 6
-              }
-            ],
-            "source_site": 31,
-            "span": null,
-            "unwind": {
-              "args": [],
-              "to": 8
-            }
-          }
-        },
-        {
-          "id": 2,
-          "ops": [],
-          "params": [],
-          "term": {
-            "edge": {
-              "args": [],
-              "to": 4
-            },
-            "op": "goto",
-            "span": null
-          }
-        },
-        {
-          "id": 3,
-          "ops": [],
-          "params": [],
-          "term": {
-            "op": "resume_unwind",
-            "span": null
-          }
-        },
-        {
-          "id": 4,
-          "ops": [],
-          "params": [],
-          "term": {
-            "edge": {
-              "args": [],
-              "to": 5
-            },
-            "op": "goto",
-            "span": null
-          }
-        },
-        {
-          "id": 5,
-          "ops": [],
-          "params": [],
-          "term": {
-            "edge": {
-              "args": [],
-              "to": 3
-            },
-            "op": "goto",
-            "span": null
-          }
-        },
-        {
-          "id": 6,
-          "ops": [
-            {
-              "dst": null,
-              "op": "alloc_place",
-              "place": 0,
-              "span": null
-            },
-            {
-              "dst": null,
-              "op": "store.init",
-              "place": 0,
-              "span": null,
-              "value": 2
-            }
-          ],
-          "params": [
-            {
-              "managed_type": 4,
-              "own": "owned",
-              "value": 2
-            }
-          ],
-          "term": {
-            "args": [],
-            "callbacks": [],
-            "family": 2,
-            "normal": {
-              "args": [
-                3
-              ],
-              "to": 9
-            },
-            "op": "runtime.call",
-            "releases_contents": false,
-            "result": {
-              "managed_type": 2,
-              "own": "none",
-              "value": 3
-            },
-            "result_member_shapes": [],
-            "result_shape": null,
-            "source_site": 32,
-            "span": null,
-            "structural": null,
-            "unwind": null
-          }
-        },
-        {
-          "id": 7,
-          "ops": [],
-          "params": [],
-          "term": {
-            "edge": {
-              "args": [],
-              "to": 4
-            },
-            "op": "goto",
-            "source_site": 31,
-            "span": null
-          }
-        },
-        {
-          "id": 8,
-          "ops": [],
-          "params": [],
-          "term": {
-            "edge": {
-              "args": [],
-              "to": 4
-            },
-            "op": "goto",
-            "source_site": 31,
-            "span": null
-          }
-        },
-        {
-          "id": 9,
-          "ops": [],
-          "params": [
-            {
-              "managed_type": 2,
-              "own": "none",
-              "value": 4
-            }
-          ],
-          "term": {
-            "condition": 4,
-            "else": {
-              "args": [],
-              "to": 11
-            },
-            "op": "branch",
-            "source_site": 32,
-            "span": null,
-            "then": {
-              "args": [],
-              "to": 10
-            }
-          }
-        },
-        {
-          "id": 10,
-          "ops": [],
-          "params": [],
-          "term": {
-            "args": [],
-            "callee": 5,
-            "normal": {
-              "args": [
-                5
-              ],
-              "to": 12
-            },
-            "op": "call",
-            "result": {
-              "managed_type": 8,
-              "own": "none",
-              "value": 5
-            },
-            "source_site": 33,
-            "span": null,
-            "unwind": {
-              "args": [],
-              "to": 13
-            }
-          }
-        },
-        {
-          "id": 11,
-          "ops": [
-            {
-              "definitions": [
-                {
-                  "managed_type": 4,
-                  "own": "owned",
-                  "value": 8
-                }
-              ],
-              "dst": 8,
-              "op": "load.take",
-              "own": "owned",
-              "place": 0,
-              "source_site": 34,
-              "span": null
-            }
-          ],
-          "params": [],
-          "term": {
-            "edge": {
-              "args": [
-                8
-              ],
-              "to": 17
-            },
-            "op": "goto",
-            "source_site": 35,
-            "span": null
-          }
-        },
-        {
-          "id": 12,
-          "ops": [
-            {
-              "definitions": [
-                {
-                  "managed_type": 12,
-                  "own": "owned",
-                  "value": 7
-                }
-              ],
-              "dst": 7,
-              "fields": [
-                6
-              ],
-              "op": "variant.make",
-              "own": "owned",
-              "shape": 2,
-              "source_site": 36,
-              "span": null,
-              "variant": 1
-            }
-          ],
-          "params": [
-            {
-              "managed_type": 8,
-              "own": "none",
-              "value": 6
-            }
-          ],
-          "term": {
-            "edge": {
-              "args": [
-                7
-              ],
-              "to": 18
-            },
-            "op": "goto",
-            "source_site": 36,
-            "span": null
-          }
-        },
-        {
-          "id": 13,
-          "ops": [],
-          "params": [],
-          "term": {
-            "edge": {
-              "args": [],
-              "to": 15
-            },
-            "op": "goto",
-            "source_site": 33,
-            "span": null
-          }
-        },
-        {
-          "id": 14,
-          "ops": [
-            {
-              "dst": null,
-              "op": "end_lifetime",
-              "place": 0,
-              "span": null
-            }
-          ],
-          "params": [],
-          "term": {
-            "edge": {
-              "args": [],
-              "to": 3
-            },
-            "op": "goto",
-            "span": null
-          }
-        },
-        {
-          "id": 15,
-          "ops": [],
-          "params": [],
-          "term": {
-            "edge": {
-              "args": [],
-              "to": 16
-            },
-            "op": "goto",
-            "span": null
-          }
-        },
-        {
-          "id": 16,
-          "ops": [],
-          "params": [],
-          "term": {
-            "edge": {
-              "args": [],
-              "to": 14
-            },
-            "op": "goto",
-            "span": null
-          }
-        },
-        {
-          "id": 17,
-          "ops": [
-            {
-              "definitions": [
-                {
-                  "managed_type": 12,
-                  "own": "owned",
-                  "value": 10
-                }
-              ],
-              "dst": 10,
-              "fields": [
-                9
-              ],
-              "op": "variant.make",
-              "own": "owned",
-              "shape": 2,
-              "source_site": 35,
-              "span": null,
-              "variant": 0
-            }
-          ],
-          "params": [
-            {
-              "managed_type": 4,
-              "own": "owned",
-              "value": 9
-            }
-          ],
-          "term": {
-            "edge": {
-              "args": [
-                10
-              ],
-              "to": 18
-            },
-            "op": "goto",
-            "source_site": 35,
-            "span": null
-          }
-        },
-        {
-          "id": 18,
-          "ops": [
-            {
-              "dst": null,
-              "op": "end_lifetime",
-              "place": 0,
-              "span": null
-            }
-          ],
-          "params": [
-            {
-              "managed_type": 12,
-              "own": "owned",
-              "value": 11
-            }
-          ],
-          "term": {
-            "edge": {
-              "args": [],
-              "to": 19
-            },
-            "op": "goto",
-            "source_site": 37,
-            "span": null
-          }
-        },
-        {
-          "id": 19,
-          "ops": [],
-          "params": [],
-          "term": {
-            "op": "return",
-            "source_site": 37,
-            "span": null,
-            "value": {
-              "decision": "move",
-              "value": 11
-            }
-          }
-        }
-      ],
-      "entry": 0,
-      "id": 4,
-      "name": "__hew_fn_std.fs.ReadFile::read",
-      "params": [
-        {
-          "managed_type": 6,
-          "own": "guaranteed",
-          "value": 0
-        }
-      ],
-      "places": [
-        {
-          "id": 0,
           "managed_type": 4,
           "origin": "local"
         }
       ],
-      "source_site": 30
+      "source_site": 16
     },
     {
       "blocks": [
@@ -2906,7 +2039,7 @@
             },
             "result_member_shapes": [],
             "result_shape": null,
-            "source_site": 39,
+            "source_site": 26,
             "span": null,
             "structural": null,
             "unwind": null
@@ -2975,7 +2108,7 @@
               "from": "i32",
               "op": "cast",
               "own": "none",
-              "source_site": 39,
+              "source_site": 26,
               "span": null,
               "to": "i64",
               "value": 1
@@ -3007,7 +2140,7 @@
             },
             "result_member_shapes": [],
             "result_shape": null,
-            "source_site": 40,
+            "source_site": 27,
             "span": null,
             "structural": null,
             "unwind": null
@@ -3028,7 +2161,7 @@
               "from": "i32",
               "op": "cast",
               "own": "none",
-              "source_site": 40,
+              "source_site": 27,
               "span": null,
               "to": "i64",
               "value": 4
@@ -3060,7 +2193,7 @@
             },
             "result_member_shapes": [],
             "result_shape": null,
-            "source_site": 41,
+            "source_site": 28,
             "span": null,
             "structural": null,
             "unwind": {
@@ -3075,7 +2208,7 @@
             {
               "dst": null,
               "op": "destroy_value",
-              "source_site": 41,
+              "source_site": 28,
               "span": null,
               "value": 7
             }
@@ -3098,7 +2231,7 @@
                 "value": 5
               }
             ],
-            "callee": 6,
+            "callee": 4,
             "normal": {
               "args": [
                 8
@@ -3107,11 +2240,11 @@
             },
             "op": "call",
             "result": {
-              "managed_type": 8,
+              "managed_type": 7,
               "own": "none",
               "value": 8
             },
-            "source_site": 42,
+            "source_site": 29,
             "span": null,
             "unwind": {
               "args": [],
@@ -3129,7 +2262,7 @@
               "to": 4
             },
             "op": "goto",
-            "source_site": 41,
+            "source_site": 28,
             "span": null
           }
         },
@@ -3138,7 +2271,7 @@
           "ops": [],
           "params": [
             {
-              "managed_type": 8,
+              "managed_type": 7,
               "own": "none",
               "value": 9
             }
@@ -3149,7 +2282,7 @@
               "to": 12
             },
             "op": "goto",
-            "source_site": 43,
+            "source_site": 30,
             "span": null
           }
         },
@@ -3163,7 +2296,7 @@
               "to": 4
             },
             "op": "goto",
-            "source_site": 42,
+            "source_site": 29,
             "span": null
           }
         },
@@ -3173,7 +2306,7 @@
           "params": [],
           "term": {
             "op": "return",
-            "source_site": 43,
+            "source_site": 30,
             "span": null,
             "value": {
               "decision": "move",
@@ -3183,11 +2316,11 @@
         }
       ],
       "entry": 0,
-      "id": 5,
+      "id": 3,
       "name": "__hew_fn_std$fs$last_io_error",
       "params": [],
       "places": [],
-      "source_site": 38
+      "source_site": 25
     },
     {
       "blocks": [
@@ -3235,7 +2368,7 @@
               "dst": 2,
               "op": "const.int",
               "own": "none",
-              "source_site": 45,
+              "source_site": 32,
               "span": null,
               "ty": "i64",
               "value": "1"
@@ -3254,7 +2387,7 @@
               "op": "binary",
               "own": "none",
               "rhs": 2,
-              "source_site": 46,
+              "source_site": 33,
               "span": null,
               "ty": "i64"
             }
@@ -3267,7 +2400,7 @@
               "to": 6
             },
             "op": "branch",
-            "source_site": 46,
+            "source_site": 33,
             "span": null,
             "then": {
               "args": [],
@@ -3337,7 +2470,7 @@
               "dst": 4,
               "op": "const.int",
               "own": "none",
-              "source_site": 47,
+              "source_site": 34,
               "span": null,
               "ty": "i64",
               "value": "2"
@@ -3356,7 +2489,7 @@
               "op": "binary",
               "own": "none",
               "rhs": 4,
-              "source_site": 48,
+              "source_site": 35,
               "span": null,
               "ty": "i64"
             }
@@ -3370,7 +2503,7 @@
               "to": 8
             },
             "op": "goto",
-            "source_site": 48,
+            "source_site": 35,
             "span": null
           }
         },
@@ -3388,7 +2521,7 @@
               "dst": 6,
               "op": "const.bool",
               "own": "none",
-              "source_site": 46,
+              "source_site": 33,
               "span": null,
               "value": true
             }
@@ -3402,7 +2535,7 @@
               "to": 8
             },
             "op": "goto",
-            "source_site": 46,
+            "source_site": 33,
             "span": null
           }
         },
@@ -3423,7 +2556,7 @@
               "to": 9
             },
             "op": "branch",
-            "source_site": 46,
+            "source_site": 33,
             "span": null,
             "then": {
               "args": [],
@@ -3445,7 +2578,7 @@
               "dst": 8,
               "op": "const.int",
               "own": "none",
-              "source_site": 49,
+              "source_site": 36,
               "span": null,
               "ty": "i64",
               "value": "3"
@@ -3464,7 +2597,7 @@
               "op": "binary",
               "own": "none",
               "rhs": 8,
-              "source_site": 50,
+              "source_site": 37,
               "span": null,
               "ty": "i64"
             }
@@ -3478,7 +2611,7 @@
               "to": 11
             },
             "op": "goto",
-            "source_site": 50,
+            "source_site": 37,
             "span": null
           }
         },
@@ -3496,7 +2629,7 @@
               "dst": 10,
               "op": "const.bool",
               "own": "none",
-              "source_site": 46,
+              "source_site": 33,
               "span": null,
               "value": true
             }
@@ -3510,7 +2643,7 @@
               "to": 11
             },
             "op": "goto",
-            "source_site": 46,
+            "source_site": 33,
             "span": null
           }
         },
@@ -3531,7 +2664,7 @@
               "to": 12
             },
             "op": "branch",
-            "source_site": 46,
+            "source_site": 33,
             "span": null,
             "then": {
               "args": [],
@@ -3553,7 +2686,7 @@
               "dst": 12,
               "op": "const.int",
               "own": "none",
-              "source_site": 51,
+              "source_site": 38,
               "span": null,
               "ty": "i64",
               "value": "4"
@@ -3572,7 +2705,7 @@
               "op": "binary",
               "own": "none",
               "rhs": 12,
-              "source_site": 52,
+              "source_site": 39,
               "span": null,
               "ty": "i64"
             }
@@ -3586,7 +2719,7 @@
               "to": 14
             },
             "op": "goto",
-            "source_site": 52,
+            "source_site": 39,
             "span": null
           }
         },
@@ -3604,7 +2737,7 @@
               "dst": 14,
               "op": "const.bool",
               "own": "none",
-              "source_site": 46,
+              "source_site": 33,
               "span": null,
               "value": true
             }
@@ -3618,7 +2751,7 @@
               "to": 14
             },
             "op": "goto",
-            "source_site": 46,
+            "source_site": 33,
             "span": null
           }
         },
@@ -3639,7 +2772,7 @@
               "to": 15
             },
             "op": "branch",
-            "source_site": 46,
+            "source_site": 33,
             "span": null,
             "then": {
               "args": [],
@@ -3661,7 +2794,7 @@
               "dst": 16,
               "op": "const.int",
               "own": "none",
-              "source_site": 53,
+              "source_site": 40,
               "span": null,
               "ty": "i64",
               "value": "6"
@@ -3680,7 +2813,7 @@
               "op": "binary",
               "own": "none",
               "rhs": 16,
-              "source_site": 54,
+              "source_site": 41,
               "span": null,
               "ty": "i64"
             }
@@ -3694,7 +2827,7 @@
               "to": 17
             },
             "op": "goto",
-            "source_site": 54,
+            "source_site": 41,
             "span": null
           }
         },
@@ -3712,7 +2845,7 @@
               "dst": 18,
               "op": "const.bool",
               "own": "none",
-              "source_site": 46,
+              "source_site": 33,
               "span": null,
               "value": true
             }
@@ -3726,7 +2859,7 @@
               "to": 17
             },
             "op": "goto",
-            "source_site": 46,
+            "source_site": 33,
             "span": null
           }
         },
@@ -3747,7 +2880,7 @@
               "to": 18
             },
             "op": "branch",
-            "source_site": 46,
+            "source_site": 33,
             "span": null,
             "then": {
               "args": [],
@@ -3769,7 +2902,7 @@
               "dst": 20,
               "op": "const.int",
               "own": "none",
-              "source_site": 55,
+              "source_site": 42,
               "span": null,
               "ty": "i64",
               "value": "7"
@@ -3788,7 +2921,7 @@
               "op": "binary",
               "own": "none",
               "rhs": 20,
-              "source_site": 56,
+              "source_site": 43,
               "span": null,
               "ty": "i64"
             }
@@ -3802,7 +2935,7 @@
               "to": 20
             },
             "op": "goto",
-            "source_site": 56,
+            "source_site": 43,
             "span": null
           }
         },
@@ -3820,7 +2953,7 @@
               "dst": 22,
               "op": "const.bool",
               "own": "none",
-              "source_site": 46,
+              "source_site": 33,
               "span": null,
               "value": true
             }
@@ -3834,7 +2967,7 @@
               "to": 20
             },
             "op": "goto",
-            "source_site": 46,
+            "source_site": 33,
             "span": null
           }
         },
@@ -3855,7 +2988,7 @@
               "to": 22
             },
             "op": "branch",
-            "source_site": 46,
+            "source_site": 33,
             "span": null,
             "then": {
               "args": [],
@@ -3878,7 +3011,7 @@
                 "value": 1
               }
             ],
-            "callee": 7,
+            "callee": 5,
             "normal": {
               "args": [
                 24
@@ -3887,11 +3020,11 @@
             },
             "op": "call",
             "result": {
-              "managed_type": 8,
+              "managed_type": 7,
               "own": "none",
               "value": 24
             },
-            "source_site": 57,
+            "source_site": 44,
             "span": null,
             "unwind": {
               "args": [],
@@ -3910,7 +3043,7 @@
                 "value": 1
               }
             ],
-            "callee": 8,
+            "callee": 6,
             "normal": {
               "args": [
                 26
@@ -3919,11 +3052,11 @@
             },
             "op": "call",
             "result": {
-              "managed_type": 8,
+              "managed_type": 7,
               "own": "none",
               "value": 26
             },
-            "source_site": 58,
+            "source_site": 45,
             "span": null,
             "unwind": {
               "args": [],
@@ -3936,7 +3069,7 @@
           "ops": [],
           "params": [
             {
-              "managed_type": 8,
+              "managed_type": 7,
               "own": "none",
               "value": 25
             }
@@ -3949,7 +3082,7 @@
               "to": 27
             },
             "op": "goto",
-            "source_site": 57,
+            "source_site": 44,
             "span": null
           }
         },
@@ -3963,7 +3096,7 @@
               "to": 4
             },
             "op": "goto",
-            "source_site": 57,
+            "source_site": 44,
             "span": null
           }
         },
@@ -3972,7 +3105,7 @@
           "ops": [],
           "params": [
             {
-              "managed_type": 8,
+              "managed_type": 7,
               "own": "none",
               "value": 27
             }
@@ -3985,7 +3118,7 @@
               "to": 27
             },
             "op": "goto",
-            "source_site": 58,
+            "source_site": 45,
             "span": null
           }
         },
@@ -3999,7 +3132,7 @@
               "to": 4
             },
             "op": "goto",
-            "source_site": 58,
+            "source_site": 45,
             "span": null
           }
         },
@@ -4008,7 +3141,7 @@
           "ops": [],
           "params": [
             {
-              "managed_type": 8,
+              "managed_type": 7,
               "own": "none",
               "value": 28
             }
@@ -4019,7 +3152,7 @@
               "to": 28
             },
             "op": "goto",
-            "source_site": 59,
+            "source_site": 46,
             "span": null
           }
         },
@@ -4029,7 +3162,7 @@
           "params": [],
           "term": {
             "op": "return",
-            "source_site": 59,
+            "source_site": 46,
             "span": null,
             "value": {
               "decision": "move",
@@ -4039,7 +3172,7 @@
         }
       ],
       "entry": 0,
-      "id": 6,
+      "id": 4,
       "name": "__hew_fn_std$fs$io_error_from_kind",
       "params": [
         {
@@ -4054,7 +3187,7 @@
         }
       ],
       "places": [],
-      "source_site": 44
+      "source_site": 31
     },
     {
       "blocks": [
@@ -4102,7 +3235,7 @@
               "dst": 2,
               "op": "const.int",
               "own": "none",
-              "source_site": 61,
+              "source_site": 48,
               "span": null,
               "ty": "i64",
               "value": "1"
@@ -4121,7 +3254,7 @@
               "op": "binary",
               "own": "none",
               "rhs": 2,
-              "source_site": 62,
+              "source_site": 49,
               "span": null,
               "ty": "i64"
             }
@@ -4134,7 +3267,7 @@
               "to": 7
             },
             "op": "branch",
-            "source_site": 62,
+            "source_site": 49,
             "span": null,
             "then": {
               "args": [],
@@ -4196,7 +3329,7 @@
             {
               "definitions": [
                 {
-                  "managed_type": 8,
+                  "managed_type": 7,
                   "own": "none",
                   "value": 4
                 }
@@ -4208,7 +3341,7 @@
               "op": "variant.make",
               "own": "none",
               "shape": 1,
-              "source_site": 63,
+              "source_site": 50,
               "span": null,
               "variant": 0
             }
@@ -4222,7 +3355,7 @@
               "to": 23
             },
             "op": "goto",
-            "source_site": 63,
+            "source_site": 50,
             "span": null
           }
         },
@@ -4240,7 +3373,7 @@
               "dst": 5,
               "op": "const.int",
               "own": "none",
-              "source_site": 64,
+              "source_site": 51,
               "span": null,
               "ty": "i64",
               "value": "2"
@@ -4259,7 +3392,7 @@
               "op": "binary",
               "own": "none",
               "rhs": 5,
-              "source_site": 65,
+              "source_site": 52,
               "span": null,
               "ty": "i64"
             }
@@ -4272,7 +3405,7 @@
               "to": 9
             },
             "op": "branch",
-            "source_site": 65,
+            "source_site": 52,
             "span": null,
             "then": {
               "args": [],
@@ -4286,7 +3419,7 @@
             {
               "definitions": [
                 {
-                  "managed_type": 8,
+                  "managed_type": 7,
                   "own": "none",
                   "value": 7
                 }
@@ -4298,7 +3431,7 @@
               "op": "variant.make",
               "own": "none",
               "shape": 1,
-              "source_site": 66,
+              "source_site": 53,
               "span": null,
               "variant": 1
             }
@@ -4312,7 +3445,7 @@
               "to": 22
             },
             "op": "goto",
-            "source_site": 66,
+            "source_site": 53,
             "span": null
           }
         },
@@ -4330,7 +3463,7 @@
               "dst": 8,
               "op": "const.int",
               "own": "none",
-              "source_site": 67,
+              "source_site": 54,
               "span": null,
               "ty": "i64",
               "value": "3"
@@ -4349,7 +3482,7 @@
               "op": "binary",
               "own": "none",
               "rhs": 8,
-              "source_site": 68,
+              "source_site": 55,
               "span": null,
               "ty": "i64"
             }
@@ -4362,7 +3495,7 @@
               "to": 11
             },
             "op": "branch",
-            "source_site": 68,
+            "source_site": 55,
             "span": null,
             "then": {
               "args": [],
@@ -4376,7 +3509,7 @@
             {
               "definitions": [
                 {
-                  "managed_type": 8,
+                  "managed_type": 7,
                   "own": "none",
                   "value": 10
                 }
@@ -4388,7 +3521,7 @@
               "op": "variant.make",
               "own": "none",
               "shape": 1,
-              "source_site": 69,
+              "source_site": 56,
               "span": null,
               "variant": 2
             }
@@ -4402,7 +3535,7 @@
               "to": 21
             },
             "op": "goto",
-            "source_site": 69,
+            "source_site": 56,
             "span": null
           }
         },
@@ -4420,7 +3553,7 @@
               "dst": 11,
               "op": "const.int",
               "own": "none",
-              "source_site": 70,
+              "source_site": 57,
               "span": null,
               "ty": "i64",
               "value": "4"
@@ -4439,7 +3572,7 @@
               "op": "binary",
               "own": "none",
               "rhs": 11,
-              "source_site": 71,
+              "source_site": 58,
               "span": null,
               "ty": "i64"
             }
@@ -4452,7 +3585,7 @@
               "to": 13
             },
             "op": "branch",
-            "source_site": 71,
+            "source_site": 58,
             "span": null,
             "then": {
               "args": [],
@@ -4466,7 +3599,7 @@
             {
               "definitions": [
                 {
-                  "managed_type": 8,
+                  "managed_type": 7,
                   "own": "none",
                   "value": 13
                 }
@@ -4478,7 +3611,7 @@
               "op": "variant.make",
               "own": "none",
               "shape": 1,
-              "source_site": 72,
+              "source_site": 59,
               "span": null,
               "variant": 3
             }
@@ -4492,7 +3625,7 @@
               "to": 20
             },
             "op": "goto",
-            "source_site": 72,
+            "source_site": 59,
             "span": null
           }
         },
@@ -4510,7 +3643,7 @@
               "dst": 14,
               "op": "const.int",
               "own": "none",
-              "source_site": 73,
+              "source_site": 60,
               "span": null,
               "ty": "i64",
               "value": "6"
@@ -4529,7 +3662,7 @@
               "op": "binary",
               "own": "none",
               "rhs": 14,
-              "source_site": 74,
+              "source_site": 61,
               "span": null,
               "ty": "i64"
             }
@@ -4542,7 +3675,7 @@
               "to": 15
             },
             "op": "branch",
-            "source_site": 74,
+            "source_site": 61,
             "span": null,
             "then": {
               "args": [],
@@ -4556,7 +3689,7 @@
             {
               "definitions": [
                 {
-                  "managed_type": 8,
+                  "managed_type": 7,
                   "own": "none",
                   "value": 16
                 }
@@ -4568,7 +3701,7 @@
               "op": "variant.make",
               "own": "none",
               "shape": 1,
-              "source_site": 75,
+              "source_site": 62,
               "span": null,
               "variant": 5
             }
@@ -4582,7 +3715,7 @@
               "to": 19
             },
             "op": "goto",
-            "source_site": 75,
+            "source_site": 62,
             "span": null
           }
         },
@@ -4600,7 +3733,7 @@
               "dst": 17,
               "op": "const.int",
               "own": "none",
-              "source_site": 76,
+              "source_site": 63,
               "span": null,
               "ty": "i64",
               "value": "7"
@@ -4619,7 +3752,7 @@
               "op": "binary",
               "own": "none",
               "rhs": 17,
-              "source_site": 77,
+              "source_site": 64,
               "span": null,
               "ty": "i64"
             }
@@ -4632,7 +3765,7 @@
               "to": 17
             },
             "op": "branch",
-            "source_site": 77,
+            "source_site": 64,
             "span": null,
             "then": {
               "args": [],
@@ -4646,7 +3779,7 @@
             {
               "definitions": [
                 {
-                  "managed_type": 8,
+                  "managed_type": 7,
                   "own": "none",
                   "value": 19
                 }
@@ -4658,7 +3791,7 @@
               "op": "variant.make",
               "own": "none",
               "shape": 1,
-              "source_site": 78,
+              "source_site": 65,
               "span": null,
               "variant": 4
             }
@@ -4672,7 +3805,7 @@
               "to": 18
             },
             "op": "goto",
-            "source_site": 78,
+            "source_site": 65,
             "span": null
           }
         },
@@ -4682,7 +3815,7 @@
             {
               "definitions": [
                 {
-                  "managed_type": 8,
+                  "managed_type": 7,
                   "own": "none",
                   "value": 20
                 }
@@ -4694,7 +3827,7 @@
               "op": "variant.make",
               "own": "none",
               "shape": 1,
-              "source_site": 79,
+              "source_site": 66,
               "span": null,
               "variant": 6
             }
@@ -4708,7 +3841,7 @@
               "to": 18
             },
             "op": "goto",
-            "source_site": 79,
+            "source_site": 66,
             "span": null
           }
         },
@@ -4717,7 +3850,7 @@
           "ops": [],
           "params": [
             {
-              "managed_type": 8,
+              "managed_type": 7,
               "own": "none",
               "value": 21
             }
@@ -4730,7 +3863,7 @@
               "to": 19
             },
             "op": "goto",
-            "source_site": 80,
+            "source_site": 67,
             "span": null
           }
         },
@@ -4739,7 +3872,7 @@
           "ops": [],
           "params": [
             {
-              "managed_type": 8,
+              "managed_type": 7,
               "own": "none",
               "value": 22
             }
@@ -4752,7 +3885,7 @@
               "to": 20
             },
             "op": "goto",
-            "source_site": 81,
+            "source_site": 68,
             "span": null
           }
         },
@@ -4761,7 +3894,7 @@
           "ops": [],
           "params": [
             {
-              "managed_type": 8,
+              "managed_type": 7,
               "own": "none",
               "value": 23
             }
@@ -4774,7 +3907,7 @@
               "to": 21
             },
             "op": "goto",
-            "source_site": 82,
+            "source_site": 69,
             "span": null
           }
         },
@@ -4783,7 +3916,7 @@
           "ops": [],
           "params": [
             {
-              "managed_type": 8,
+              "managed_type": 7,
               "own": "none",
               "value": 24
             }
@@ -4796,7 +3929,7 @@
               "to": 22
             },
             "op": "goto",
-            "source_site": 83,
+            "source_site": 70,
             "span": null
           }
         },
@@ -4805,7 +3938,7 @@
           "ops": [],
           "params": [
             {
-              "managed_type": 8,
+              "managed_type": 7,
               "own": "none",
               "value": 25
             }
@@ -4818,7 +3951,7 @@
               "to": 23
             },
             "op": "goto",
-            "source_site": 84,
+            "source_site": 71,
             "span": null
           }
         },
@@ -4827,7 +3960,7 @@
           "ops": [],
           "params": [
             {
-              "managed_type": 8,
+              "managed_type": 7,
               "own": "none",
               "value": 26
             }
@@ -4838,7 +3971,7 @@
               "to": 24
             },
             "op": "goto",
-            "source_site": 85,
+            "source_site": 72,
             "span": null
           }
         },
@@ -4848,7 +3981,7 @@
           "params": [],
           "term": {
             "op": "return",
-            "source_site": 85,
+            "source_site": 72,
             "span": null,
             "value": {
               "decision": "move",
@@ -4858,7 +3991,7 @@
         }
       ],
       "entry": 0,
-      "id": 7,
+      "id": 5,
       "name": "__hew_fn_std$fs$io_error_from_tag",
       "params": [
         {
@@ -4873,7 +4006,7 @@
         }
       ],
       "places": [],
-      "source_site": 60
+      "source_site": 47
     },
     {
       "blocks": [
@@ -4918,7 +4051,7 @@
                 "value": 0
               }
             ],
-            "callee": 9,
+            "callee": 7,
             "normal": {
               "args": [
                 1
@@ -4931,7 +4064,7 @@
               "own": "none",
               "value": 1
             },
-            "source_site": 87,
+            "source_site": 74,
             "span": null,
             "unwind": {
               "args": [],
@@ -5008,7 +4141,7 @@
                 "value": 0
               }
             ],
-            "callee": 7,
+            "callee": 5,
             "normal": {
               "args": [
                 3
@@ -5017,11 +4150,11 @@
             },
             "op": "call",
             "result": {
-              "managed_type": 8,
+              "managed_type": 7,
               "own": "none",
               "value": 3
             },
-            "source_site": 88,
+            "source_site": 75,
             "span": null,
             "unwind": {
               "args": [],
@@ -5039,7 +4172,7 @@
               "to": 4
             },
             "op": "goto",
-            "source_site": 87,
+            "source_site": 74,
             "span": null
           }
         },
@@ -5048,7 +4181,7 @@
           "ops": [],
           "params": [
             {
-              "managed_type": 8,
+              "managed_type": 7,
               "own": "none",
               "value": 4
             }
@@ -5059,7 +4192,7 @@
               "to": 10
             },
             "op": "goto",
-            "source_site": 88,
+            "source_site": 75,
             "span": null
           }
         },
@@ -5073,7 +4206,7 @@
               "to": 4
             },
             "op": "goto",
-            "source_site": 88,
+            "source_site": 75,
             "span": null
           }
         },
@@ -5083,7 +4216,7 @@
           "params": [],
           "term": {
             "op": "return",
-            "source_site": 88,
+            "source_site": 75,
             "span": null,
             "value": {
               "decision": "move",
@@ -5093,7 +4226,7 @@
         }
       ],
       "entry": 0,
-      "id": 8,
+      "id": 6,
       "name": "__hew_fn_std$fs$io_error_from_errno",
       "params": [
         {
@@ -5103,7 +4236,7 @@
         }
       ],
       "places": [],
-      "source_site": 86
+      "source_site": 73
     },
     {
       "blocks": [
@@ -5151,7 +4284,7 @@
               "dst": 1,
               "op": "const.int",
               "own": "none",
-              "source_site": 90,
+              "source_site": 77,
               "span": null,
               "ty": "i64",
               "value": "0"
@@ -5170,7 +4303,7 @@
               "op": "binary",
               "own": "none",
               "rhs": 1,
-              "source_site": 91,
+              "source_site": 78,
               "span": null,
               "ty": "i64"
             }
@@ -5183,7 +4316,7 @@
               "to": 6
             },
             "op": "branch",
-            "source_site": 91,
+            "source_site": 78,
             "span": null,
             "then": {
               "args": [],
@@ -5253,7 +4386,7 @@
               "dst": 3,
               "op": "const.int",
               "own": "none",
-              "source_site": 92,
+              "source_site": 79,
               "span": null,
               "ty": "i64",
               "value": "2147483647"
@@ -5272,7 +4405,7 @@
               "op": "binary",
               "own": "none",
               "rhs": 3,
-              "source_site": 93,
+              "source_site": 80,
               "span": null,
               "ty": "i64"
             }
@@ -5286,7 +4419,7 @@
               "to": 8
             },
             "op": "goto",
-            "source_site": 93,
+            "source_site": 80,
             "span": null
           }
         },
@@ -5304,7 +4437,7 @@
               "dst": 5,
               "op": "const.bool",
               "own": "none",
-              "source_site": 91,
+              "source_site": 78,
               "span": null,
               "value": true
             }
@@ -5318,7 +4451,7 @@
               "to": 8
             },
             "op": "goto",
-            "source_site": 91,
+            "source_site": 78,
             "span": null
           }
         },
@@ -5339,7 +4472,7 @@
               "to": 10
             },
             "op": "branch",
-            "source_site": 91,
+            "source_site": 78,
             "span": null,
             "then": {
               "args": [],
@@ -5361,7 +4494,7 @@
               "dst": 7,
               "op": "const.int",
               "own": "none",
-              "source_site": 94,
+              "source_site": 81,
               "span": null,
               "ty": "i64",
               "value": "0"
@@ -5376,7 +4509,7 @@
               "to": 12
             },
             "op": "goto",
-            "source_site": 94,
+            "source_site": 81,
             "span": null
           }
         },
@@ -5395,7 +4528,7 @@
               "from": "i64",
               "op": "cast",
               "own": "none",
-              "source_site": 95,
+              "source_site": 82,
               "span": null,
               "to": "i32",
               "value": 0
@@ -5426,7 +4559,7 @@
             },
             "result_member_shapes": [],
             "result_shape": null,
-            "source_site": 96,
+            "source_site": 83,
             "span": null,
             "structural": null,
             "unwind": null
@@ -5447,7 +4580,7 @@
               "from": "i32",
               "op": "cast",
               "own": "none",
-              "source_site": 96,
+              "source_site": 83,
               "span": null,
               "to": "i64",
               "value": 10
@@ -5468,7 +4601,7 @@
               "to": 12
             },
             "op": "goto",
-            "source_site": 97,
+            "source_site": 84,
             "span": null
           }
         },
@@ -5488,7 +4621,7 @@
               "to": 13
             },
             "op": "goto",
-            "source_site": 98,
+            "source_site": 85,
             "span": null
           }
         },
@@ -5498,7 +4631,7 @@
           "params": [],
           "term": {
             "op": "return",
-            "source_site": 98,
+            "source_site": 85,
             "span": null,
             "value": {
               "decision": "move",
@@ -5508,7 +4641,7 @@
         }
       ],
       "entry": 0,
-      "id": 9,
+      "id": 7,
       "name": "__hew_fn_std$fs$errno_kind",
       "params": [
         {
@@ -5518,7 +4651,7 @@
         }
       ],
       "places": [],
-      "source_site": 89
+      "source_site": 76
     }
   ],
   "hew_version": "0.13.2",
@@ -5554,18 +4687,11 @@
       "slot_bytes": "0"
     },
     {
-      "children": [],
-      "id": 6,
-      "kind": "provider",
-      "provider": "opaque",
-      "slot_bytes": "8"
-    },
-    {
       "fields": [
         1,
-        9
+        8
       ],
-      "id": 7,
+      "id": 6,
       "kind": "aggregate",
       "release": [
         1,
@@ -5598,7 +4724,7 @@
           1
         ]
       ],
-      "id": 8,
+      "id": 7,
       "indirect": false,
       "kind": "variant",
       "payload_bytes": "12",
@@ -5635,7 +4761,7 @@
         ],
         []
       ],
-      "id": 9,
+      "id": 8,
       "indirect": false,
       "kind": "variant",
       "payload_bytes": "12",
@@ -5654,10 +4780,10 @@
           3
         ],
         [
-          7
+          6
         ]
       ],
-      "id": 10,
+      "id": 9,
       "indirect": false,
       "kind": "variant",
       "payload_bytes": "24",
@@ -5678,10 +4804,10 @@
           3
         ],
         [
-          8
+          7
         ]
       ],
-      "id": 11,
+      "id": 10,
       "indirect": false,
       "kind": "variant",
       "payload_bytes": "16",
@@ -5702,10 +4828,10 @@
           4
         ],
         [
-          8
+          7
         ]
       ],
-      "id": 12,
+      "id": 11,
       "indirect": false,
       "kind": "variant",
       "payload_bytes": "16",
@@ -5719,30 +4845,6 @@
       ],
       "shape": 2,
       "slot_bytes": "16"
-    },
-    {
-      "cases": [
-        [
-          6
-        ],
-        [
-          8
-        ]
-      ],
-      "id": 13,
-      "indirect": false,
-      "kind": "variant",
-      "payload_bytes": "16",
-      "release": [
-        [
-          0
-        ],
-        [
-          0
-        ]
-      ],
-      "shape": 5,
-      "slot_bytes": "16"
     }
   ],
   "profile": "sandbox.sandbox-vm-export.v0",
@@ -5751,13 +4853,7 @@
     "elements": "forward",
     "fields": "reverse"
   },
-  "resources": [
-    {
-      "kind": "nominal",
-      "release": "hew_file_read_close",
-      "ty": "std.fs.ReadFile"
-    }
-  ],
+  "resources": [],
   "runtime_families": [
     {
       "detail": {
@@ -5885,109 +4981,44 @@
       "line": 461
     },
     {
-      "column": 11,
+      "column": 40,
       "file": "std/fs.hew",
-      "line": 462
-    },
-    {
-      "column": 22,
-      "file": "std/fs.hew",
-      "line": 463
-    },
-    {
-      "column": 22,
-      "file": "std/fs.hew",
-      "line": 464
-    },
-    {
-      "column": 5,
-      "file": "std/fs.hew",
-      "line": 462
-    },
-    {
-      "column": 1,
-      "file": "std/fs.hew",
-      "line": 254
+      "line": 465
     },
     {
       "column": 20,
       "file": "std/fs.hew",
-      "line": 256
-    },
-    {
-      "column": 35,
-      "file": "std/fs.hew",
-      "line": 257
+      "line": 465
     },
     {
       "column": 12,
       "file": "std/fs.hew",
-      "line": 257
+      "line": 466
     },
     {
-      "column": 47,
+      "column": 42,
       "file": "std/fs.hew",
-      "line": 257
-    },
-    {
-      "column": 43,
-      "file": "std/fs.hew",
-      "line": 257
-    },
-    {
-      "column": 67,
-      "file": "std/fs.hew",
-      "line": 257
-    },
-    {
-      "column": 62,
-      "file": "std/fs.hew",
-      "line": 257
-    },
-    {
-      "column": 5,
-      "file": "std/fs.hew",
-      "line": 255
-    },
-    {
-      "column": 9,
-      "file": "std/fs.hew",
-      "line": 214
-    },
-    {
-      "column": 24,
-      "file": "std/fs.hew",
-      "line": 216
-    },
-    {
-      "column": 16,
-      "file": "std/fs.hew",
-      "line": 217
-    },
-    {
-      "column": 46,
-      "file": "std/fs.hew",
-      "line": 217
-    },
-    {
-      "column": 76,
-      "file": "std/fs.hew",
-      "line": 217
+      "line": 466
     },
     {
       "column": 72,
       "file": "std/fs.hew",
-      "line": 217
+      "line": 466
     },
     {
-      "column": 41,
+      "column": 68,
       "file": "std/fs.hew",
-      "line": 217
+      "line": 466
     },
     {
-      "column": 9,
+      "column": 37,
       "file": "std/fs.hew",
-      "line": 215
+      "line": 466
+    },
+    {
+      "column": 5,
+      "file": "std/fs.hew",
+      "line": 464
     },
     {
       "column": 1,
@@ -6302,8 +5333,7 @@
   "structural_render": [],
   "supervisors": [],
   "suspend_kinds": [
-    "Safepoint",
-    "NativeIo"
+    "Safepoint"
   ],
   "value_capabilities": [],
   "variants": [
@@ -6440,28 +5470,6 @@
       "runtime_tags": {
         "OptionNone": 1,
         "OptionSome": 0
-      }
-    },
-    {
-      "cases": [
-        {
-          "fields": [
-            "0"
-          ],
-          "name": "Ok"
-        },
-        {
-          "fields": [
-            "0"
-          ],
-          "name": "Err"
-        }
-      ],
-      "id": 5,
-      "name": "Result<std.fs.ReadFile, std.fs.IoError>",
-      "runtime_tags": {
-        "ResultErr": 1,
-        "ResultOk": 0
       }
     }
   ],

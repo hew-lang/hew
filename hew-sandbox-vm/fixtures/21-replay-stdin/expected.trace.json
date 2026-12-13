@@ -86,7 +86,7 @@
     }
   },
   "fixture_id": "replay-stdin",
-  "hew_version": "0.13.2",
+  "hew_version": "0.13.1",
   "profile": "sandbox.sandbox-vm-export.v0",
   "replay": {
     "inputs": [

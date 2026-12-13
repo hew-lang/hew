@@ -459,17 +459,21 @@ pub fn size(path: string) -> i64 fails IoError {
 /// }
 /// ```
 pub fn read_bytes(file_path: string) -> Result<bytes, IoError> {
-    match open_read(file_path) {
-        .Ok(file) => file.read(),
-        .Err(err) => .Err(err),
+    // Keep open and read in one offload. A cancelled caller can resume
+    // while the job still owns the path and any late result.
+    unsafe {
+        let data = hew_file_read_bytes(file_path);
+        if hew_stream_has_error() { .Err(last_io_error()) } else { .Ok(data) }
     }
 }
 
 /// Write a `bytes` value to a file, creating or overwriting it.
 pub fn write_bytes(file_path: string, data: bytes) -> Result<(), IoError> {
-    match open_write(file_path) {
-        .Ok(file) => file.write(data),
-        .Err(err) => .Err(err),
+    match unsafe {
+        hew_file_write_bytes(file_path, data)
+    } {
+        0 => .Ok(()),
+        _ => .Err(last_io_error()),
     }
 }
 
@@ -925,6 +929,10 @@ extern "C" {
     fn hew_dir_read_close(consume directory: ReadDir);
     #[runtime_capability(resource_operation)]
     fn hew_dir_write_close(consume directory: WriteDir);
+    #[offload]
+    fn hew_file_read_bytes(path: string) -> bytes;
+    #[offload]
+    fn hew_file_write_bytes(path: string, data: bytes) -> i32;
     #[offload]
     fn hew_file_append(path: string, content: string) -> i32;
     #[offload]

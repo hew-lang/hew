@@ -46,6 +46,7 @@ test.after(() => {
   delete globalThis.__hewSandboxExecuteUrl;
   delete globalThis.__hewSandboxParseXml;
   delete globalThis.__hewSandboxNewProtobuf;
+  delete globalThis.__hewSandboxCompileGlob;
 });
 
 // Keep current emitter behaviour checked independently of the recorded v1

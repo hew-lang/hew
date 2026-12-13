@@ -3575,7 +3575,12 @@ class ExecutorV1 {
     operation: DirectoryOperation,
   ): void {
     const args = term.args.map((operand) => this.boundary(act, operand));
-    const result = this.directories.call(operation, args, term.result_resource);
+    const result = this.directories.call(
+      operation,
+      args,
+      term.result_resource,
+      () => act.context.pendingCancellation != null || this.terminating,
+    );
     if (!(result instanceof Promise)) {
       this.completeShim(act, term, result);
       return;

@@ -38,6 +38,12 @@ export interface BrowserIoResult {
 }
 
 export const DIRECTORY_OPERATIONS = {
+  hew_file_read_bytes: { action: "wholeFile", access: "read", fromRoot: true },
+  hew_file_write_bytes: {
+    action: "wholeFile",
+    access: "write",
+    fromRoot: true,
+  },
   hew_path_exists: { action: "exists", access: "read", fromRoot: true },
   hew_file_exists: { action: "exists", access: "read", fromRoot: true },
   hew_path_is_file: { action: "isFile", access: "read", fromRoot: true },
@@ -128,6 +134,10 @@ export function fileAcquisition(operation: string) {
 
 export function requiresRoot(operation: DirectoryOperation): boolean {
   return operation.action === "root" || "fromRoot" in operation;
+}
+
+function transferFailure(access: "read" | "write"): VmValue {
+  return access === "read" ? bytesValue([]) : { kind: "i64", value: -1n };
 }
 
 function errorOf(error: unknown): BrowserIoError {
@@ -302,13 +312,17 @@ export class BrowserDirectories {
     operation: DirectoryOperation,
     args: VmValue[],
     resource?: number | null,
+    cancelled?: () => boolean,
   ): VmValue | Promise<BrowserIoResult>;
   call(
     operation: DirectoryOperation,
     args: VmValue[],
     resource?: number | null,
+    cancelled: () => boolean = () => false,
   ): VmValue | Promise<BrowserIoResult> {
     switch (operation.action) {
+      case "wholeFile":
+        return this.transfer(operation.access, args, cancelled);
       case "exists":
       case "isFile":
       case "isDirectory":
@@ -535,71 +549,89 @@ export class BrowserDirectories {
   ): Promise<BrowserIoResult> {
     const acquisition = fileAcquisition(operation);
     if (acquisition) return this.call(acquisition, args, resultResource);
-    const fallback: VmValue =
-      operation === "FileRead" ? bytesValue([]) : { kind: "i64", value: -1n };
+    const access = operation === "FileRead" ? "read" : "write";
     let owner: BrowserFileOwner;
     try {
-      const selected = ownerOf(
-        args[0],
-        operation === "FileRead" ? "read" : "write",
-      );
+      const selected = ownerOf(args[0], access);
       if (!("cursor" in selected))
         throw new Error("file operation requires a file owner");
       owner = selected;
     } catch (error) {
-      return Promise.resolve({ value: fallback, error: errorOf(error) });
+      return Promise.resolve({
+        value: transferFailure(access),
+        error: errorOf(error),
+      });
     }
-    const result = owner.tail.then(async (): Promise<BrowserIoResult> => {
-      try {
-        if (cancelled()) return { value: fallback, error: null };
-        const handle = owner.handle;
-        if (!handle || owner.closed) throw new Error("closed file owner");
-        if (operation === "FileRead") {
-          const file = await handle.getFile();
-          if (cancelled()) return { value: fallback, error: null };
-          const bytes = new Uint8Array(
-            await file.slice(owner.cursor).arrayBuffer(),
-          );
-          owner.cursor += bytes.length;
-          return {
-            value: bytesValue(bytes),
-            error: null,
-          };
-        }
-        const data = args[1];
-        if (data?.kind !== "vector")
-          throw new Error("file write requires bytes");
-        const bytes = Uint8Array.from(vectorItems(data), (value) => {
-          if (value.kind !== "i64")
-            throw new Error("file write requires byte elements");
-          return Number(value.value);
-        });
-        const writer = await handle.createWritable({ keepExistingData: true });
-        try {
-          if (cancelled()) {
-            await writer.abort();
-            return { value: fallback, error: null };
-          }
-          await writer.seek(owner.cursor);
-          await writer.write(bytes);
-          if (cancelled()) {
-            await writer.abort();
-            return { value: fallback, error: null };
-          }
-          await writer.close();
-        } catch (error) {
-          await writer.abort().catch(() => {});
-          throw error;
-        }
-        owner.cursor += bytes.length;
-        return { value: { kind: "i64", value: 0n }, error: null };
-      } catch (error) {
-        return { value: fallback, error: errorOf(error) };
-      }
-    });
+    const result = owner.tail.then(() =>
+      this.transfer(access, args, cancelled, owner),
+    );
     // Independent files progress independently; each cursor serializes its own
     // borrowed operations as the native file owner's lock does.
     owner.tail = result.then(() => {});
     return result;
+  }
+
+  // Whole-file offloads resolve the path once and have no persistent cursor.
+  // A replacement is published only when the writable stream closes.
+  private async transfer(
+    access: "read" | "write",
+    args: VmValue[],
+    cancelled: () => boolean,
+    owner?: BrowserFileOwner,
+  ): Promise<BrowserIoResult> {
+    const fallback = transferFailure(access);
+    try {
+      if (cancelled()) return { value: fallback, error: null };
+      const handle = owner
+        ? owner.handle
+        : await fileAt(
+            this.roots[access]!,
+            pathOf(args[0]).split("/"),
+            access === "write",
+          );
+      if (!handle || owner?.closed) throw new Error("closed file owner");
+      if (access === "read") {
+        const file = await handle.getFile();
+        if (cancelled()) return { value: fallback, error: null };
+        const bytes = new Uint8Array(
+          await file.slice(owner?.cursor ?? 0).arrayBuffer(),
+        );
+        if (owner) owner.cursor += bytes.length;
+        return {
+          value: bytesValue(bytes),
+          error: null,
+        };
+      }
+      const data = args[1];
+      if (data?.kind !== "vector") throw new Error("file write requires bytes");
+      const bytes = Uint8Array.from(vectorItems(data), (value) => {
+        if (value.kind !== "i64")
+          throw new Error("file write requires byte elements");
+        return Number(value.value);
+      });
+      const writer = await handle.createWritable({
+        keepExistingData: owner !== undefined,
+      });
+      try {
+        if (cancelled()) {
+          await writer.abort();
+          return { value: fallback, error: null };
+        }
+        if (owner) await writer.seek(owner.cursor);
+        await writer.write(bytes);
+        if (cancelled()) {
+          await writer.abort();
+          return { value: fallback, error: null };
+        }
+        await writer.close();
+      } catch (error) {
+        await writer.abort().catch(() => {});
+        throw error;
+      }
+      if (owner) owner.cursor += bytes.length;
+      return { value: { kind: "i64", value: 0n }, error: null };
+    } catch (error) {
+      return { value: fallback, error: errorOf(error) };
+    }
   }
 }

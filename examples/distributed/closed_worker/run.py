@@ -11,6 +11,7 @@ import socket
 import subprocess
 import tempfile
 from threading import Thread
+from time import monotonic_ns
 
 HERE = Path(__file__).resolve().parent
 BINARY = "demo.exe" if os.name == "nt" else "demo"
@@ -374,18 +375,38 @@ def recover(root, start):
     rolling.expect("ORIGINAL 31 left=2")
     restored.finish()
     restored.expect("STOP warehouse calls=3")
+
+    # Use acknowledgements as barriers. The new worker cannot accept
+    # an order until the coordinator has demonstrated its queue bound.
+    def offer(order, response="QUEUED"):
+        rolling.send(str(order))
+        rolling.expect(f"{response} {order}")
+
+    gap = monotonic_ns()
+    offer(32)
+    offer(31)
+    offer(33, "BUSY")
     upgraded = start("replacement")
     upgraded.send(address)
     rolling.expect("UPDATED 32 left=1")
+    upgrade_ns = monotonic_ns() - gap
+    rolling.expect("REPLAYED 31 left=2")
     upgraded.finish()
-    upgraded.expect("STOP replacement calls=3")
+    upgraded.expect("STOP replacement calls=4")
+
+    gap = monotonic_ns()
+    offer(33)
+    offer(32)
+    rolling.send("end")
     rollback = start("warehouse")
     rollback.send(address)
     rolling.expect("DEAD previous warehouse")
+    rolling.expect("RESTORED 33 left=0")
+    rollback_ns = monotonic_ns() - gap
     rolling.expect("REPLAYED 32 left=1")
     rolling.finish()
     rollback.finish()
-    rollback.expect("STOP warehouse calls=1")
+    rollback.expect("STOP warehouse calls=2")
     dispatcher.finish()
     state = json.loads(inventory.read_text(encoding="utf-8"))
     expected = [
@@ -395,10 +416,15 @@ def recover(root, start):
         (30, 1, 3),
         (31, 1, 2),
         (32, 1, 1),
+        (33, 1, 0),
     ]
     receipts = [(r["order"], r["units"], r["left"]) for r in state["receipts"]]
-    if state["available"] != 1 or receipts != expected:
+    if state["available"] != 0 or receipts != expected:
         raise RuntimeError(f"incorrect inventory after rollback: {state}")
+    print(
+        f"First reply after worker exit: upgrade {upgrade_ns / 1e6:.1f} ms, "
+        f"rollback {rollback_ns / 1e6:.1f} ms"
+    )
 
 
 def run(root, scenario=None):

@@ -113,8 +113,13 @@ fn a_committed_reservation_survives_a_lost_reply_and_rollback() {
             "RESUMED 29 left=4",
             "RESTORED 30 left=3",
             "ORIGINAL 31 left=2",
+            "QUEUED 31",
+            "BUSY 33",
             "UPDATED 32 left=1",
+            "REPLAYED 31 left=2",
+            "QUEUED 33",
             "DEAD previous warehouse",
+            "RESTORED 33 left=0",
             "REPLAYED 32 left=1",
         ],
     );

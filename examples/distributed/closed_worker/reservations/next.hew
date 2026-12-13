@@ -4,6 +4,25 @@ import view.{Stock};
 import std.net.cluster;
 import std.io;
 import std.net.service;
+import std.stream;
+
+// Keep accepting one-unit orders while the worker changes. Once the queue
+// fills, the caller retains the order and can submit it again.
+fn accept_orders(consume queue: Sink<i64>) {
+    loop {
+        let line = io.read_line().expect("read order").expect("launcher");
+        if line == "end" {
+            break;
+        }
+        let order = line.to_int().expect("order number");
+        match queue.try_send(order) {
+            .Ok(_) => println(f"QUEUED {order}"),
+            .Err(.Full) => println(f"BUSY {order}"),
+            .Err(_) => panic("order queue closed"),
+        }
+    }
+    queue.close();
+}
 
 // Use the smallest contract the order needs. Only the updated operation
 // asks the provider to expose the current balance.
@@ -12,11 +31,17 @@ fn roll() {
     let first = service.receive_from<original.Stock>(previous.node_id()).expect("reservation grant");
     assert(first.reserve(31, 1).expect("reserve before upgrade") == 2);
     println("ORIGINAL 31 left=2");
+    let (queue, orders): (Sink<i64>, Stream<i64>) = stream.pipe(2).expect("order queue");
+    let intake = fork accept_orders(queue);
     let updated = service.acquire<Stock>("replacement").expect("updated grant");
     assert(updated.available().expect("carried balance") == 2);
-    assert(updated.reserve(32, 1).expect("reserve after upgrade") == 1);
-    assert(updated.available().expect("remaining stock") == 1);
-    println("UPDATED 32 left=1");
+    let order = orders.recv().expect("queued order");
+    let left = updated.reserve(order, 1).expect("reserve after upgrade");
+    println(f"UPDATED {order} left={left}");
+    let repeat = orders.recv().expect("duplicate order");
+    let receipt = updated.reserve(repeat, 1).expect("original receipt");
+    assert(updated.available().expect("remaining stock") == left);
+    println(f"REPLAYED {repeat} left={receipt}");
     let prior = service.receive_from<original.Stock>(reconnect.warehouse(previous)).expect("rollback grant");
     // Reconnecting the same node cannot restore the old grant.
     assert(!(first is prior));
@@ -25,8 +50,14 @@ fn roll() {
         .Err(error) => panic(f"unexpected stale grant error: {error}"),
         .Ok(_) => panic("old grant crossed worker incarnations"),
     }
-    assert(prior.reserve(32, 1).expect("read updated receipt") == 1);
-    println("REPLAYED 32 left=1");
+    let retry = orders.recv().expect("resubmitted order");
+    let balance = prior.reserve(retry, 1).expect("reserve after rollback");
+    println(f"RESTORED {retry} left={balance}");
+    let last = orders.recv().expect("replay after rollback");
+    let original = prior.reserve(last, 1).expect("read updated receipt");
+    println(f"REPLAYED {last} left={original}");
+    await intake;
+    assert(orders.recv().is_none());
 }
 
 pub fn run() {

@@ -10,8 +10,13 @@ actor Cache {
     receive fn update(channel: i64, reading: i64) {}
 }
 
+actor Latest {
+    mailbox 1 overflow drop_old;
+    receive fn update(value: i64) {}
+}
+
 actor Driver {
-    receive fn run(cache: Cache) -> string {
+    receive fn run(cache: Cache, latest: Latest) -> string {
         let intake = mailbox(cache);
         let _ = intake.update(1, 10);
         let _ = intake.update(1, 11);
@@ -19,6 +24,14 @@ actor Driver {
             .Ok(Delivery.Discarded) => "dropped",
             _ => "not dropped",
         };
+        let _ = mailbox(latest).update(1);
+        let _ = mailbox(latest).update(2);
+        assert(observe.read("actors.live").expect("live") >= 3);
+        assert(observe.read("mailbox.depth").expect("depth") == 2);
+        assert(observe.read("mailbox.depth_max").expect("max") == 1);
+        assert(observe.read("mailbox.depth_p99").expect("p99") == 1);
+        assert(observe.read("absent.metric").is_none());
+        assert(observe.series().contains("mailbox.dropped_old_total"));
         var families = 0;
         var counts = "";
         for line in observe.scrape().split("\n") {
@@ -38,8 +51,9 @@ actor Driver {
 
 fn main() {
     let cache = spawn Cache;
+    let latest = spawn Latest;
     let driver = spawn Driver;
-    print(driver.run(cache).expect("driver answers"));
+    print(driver.run(cache, latest).expect("driver answers"));
     let hot = match observe.read("observe.hot_enabled") {
         .Some(v) => f"{v}",
         .None => "None",
@@ -47,6 +61,8 @@ fn main() {
     println(f"hot_enabled={hot}");
     stop(driver);
     stopped(driver);
+    stop(latest);
+    stopped(latest);
     stop(cache);
     stopped(cache);
 }

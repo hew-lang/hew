@@ -4,7 +4,7 @@ intent = "With the hot observe tier off, a coalesced and a discarded message lea
 source = "cases/observe-mailbox-loss-tier.hew"
 suites = ["acceptance"]
 timeout_seconds = 30
-engines = ["threads", "wasi"]
+engines = ["threads", "wasi", "vm"]
 workers = [1]
 
 [case.env]

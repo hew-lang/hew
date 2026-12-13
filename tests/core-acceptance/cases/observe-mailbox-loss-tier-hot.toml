@@ -4,12 +4,12 @@ intent = "With the hot observe tier on, the scrape reports every mailbox loss co
 source = "cases/observe-mailbox-loss-tier.hew"
 suites = ["acceptance"]
 timeout_seconds = 30
-engines = ["threads", "wasi"]
+engines = ["threads", "wasi", "vm"]
 workers = [1]
 
 [case.env]
 HEW_OBSERVE = "hot"
 
 [case.expected]
-stdout = "dropped\nloss families: 5\nmailbox_dropped_new_total 1\nmailbox_coalesced_total 1\nhot_enabled=1\n"
+stdout = "dropped\nloss families: 5\nmailbox_dropped_new_total 1\nmailbox_dropped_old_total 1\nmailbox_coalesced_total 1\nhot_enabled=1\n"
 exit = 0

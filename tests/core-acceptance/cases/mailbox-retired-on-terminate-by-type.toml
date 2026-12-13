@@ -4,7 +4,7 @@ intent = "Requests still queued when a mailbox-64 drop_new pool is terminated ar
 source = "cases/mailbox-retired-on-terminate-by-type.hew"
 suites = ["acceptance"]
 timeout_seconds = 30
-engines = ["threads", "wasi"]
+engines = ["threads", "wasi", "vm"]
 workers = [1]
 
 [case.env]

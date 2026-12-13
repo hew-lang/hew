@@ -1,3 +1,4 @@
+import { MailboxObservation } from "./observe.js";
 import {
   BrowserDirectories,
   isFileAcquisition,
@@ -868,6 +869,7 @@ class ExecutorV1 {
       argv: [...(options.argv ?? ["main.hew"])],
       env: new Map(Object.entries(options.env ?? {})),
       driverSeed: BigInt(trace.replay.seed),
+      observe: new MailboxObservation(options.env?.HEW_OBSERVE, this.actors),
       inActorTurn: () => this.current.context.actor !== null,
       arenaInstanceId: () =>
         this.arenaIdentity === 0x7fffffffffffffffn ? 0n : ++this.arenaIdentity,
@@ -7749,12 +7751,14 @@ class ExecutorV1 {
         if (!acquire()) return "trapped";
         const superseded = actor.mailbox[queued]!;
         actor.mailbox[queued] = message;
+        this.host.observe.record(actor, "mailbox.coalesced_total");
         discard(superseded);
         return "accepted";
       }
       declared = coalesce.fallback;
     }
     if (declared === "drop_new") {
+      this.host.observe.record(actor, "mailbox.dropped_new_total");
       discard(message);
       return "discarded";
     }
@@ -7766,6 +7770,7 @@ class ExecutorV1 {
       if (!acquire()) return "trapped";
       const [evicted] = actor.mailbox.splice(oldest, 1);
       actor.mailbox.push(message);
+      this.host.observe.record(actor, "mailbox.dropped_old_total");
       discard(evicted!);
       return "accepted";
     }
@@ -10149,6 +10154,11 @@ class ExecutorV1 {
     // pending timer releases first, then the last queued payload, with
     // each discarded call answered after its payload has drained.
     const messages = actor.mailbox.splice(0).reverse();
+    this.host.observe.record(
+      actor,
+      "mailbox.dropped_on_stop_total",
+      messages.length,
+    );
     const leases = [
       ...actor.disposalLeases.splice(0),
       ...messages.flatMap((message) =>

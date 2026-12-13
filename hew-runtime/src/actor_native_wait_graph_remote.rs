@@ -48,7 +48,9 @@ struct RemoteWait {
 /// A probe this node started, kept until it returns or its wait ends.
 struct Started {
     probe: u64,
-    set: ClosedSet,
+    // The reply must walk the live graph again. Retaining its original
+    // snapshot here would keep retired tasks alive behind another call.
+    origin: ActorIncarnation,
     escape: ActorIncarnation,
 }
 
@@ -59,15 +61,22 @@ const STARTED_LIMIT: usize = 256;
 pub(crate) const FORWARDED_LIMIT: usize = 1024;
 
 static NEXT_REMOTE: AtomicU64 = AtomicU64::new(1);
-static WAITS: LazyLock<Mutex<FxHashMap<u64, RemoteWait>>> = LazyLock::new(Mutex::default);
-static STARTED: Mutex<VecDeque<Started>> = Mutex::new(VecDeque::new());
+// Registering a probe and removing its wait must be serialized. No walk,
+// notification or transport call runs under this lock.
+#[derive(Default)]
+struct RemoteWaits {
+    requests: FxHashMap<u64, RemoteWait>,
+    started: VecDeque<Started>,
+}
+
+static WAITS: LazyLock<Mutex<RemoteWaits>> = LazyLock::new(Mutex::default);
 static FORWARDED: Mutex<VecDeque<(u64, ActorIncarnation)>> = Mutex::new(VecDeque::new());
 
 /// Name a wait on another node's actor. The returned target is an edge
 /// target until [`unregister`] releases it.
 pub(crate) fn register(escape: Arc<dyn Escape>) -> ActorIncarnation {
     let id = NEXT_REMOTE.fetch_add(1, Ordering::Relaxed);
-    WAITS.lock_or_recover().insert(
+    WAITS.lock_or_recover().requests.insert(
         id,
         RemoteWait {
             escape,
@@ -79,20 +88,24 @@ pub(crate) fn register(escape: Arc<dyn Escape>) -> ActorIncarnation {
 
 /// Release a remote target, with any probe it started.
 pub(crate) fn unregister(target: ActorIncarnation) {
-    if !is_remote(target) {
+    if target.token() != HewLocalPidId::INVALID || target.is_none() {
         return;
     }
-    WAITS.lock_or_recover().remove(&target.actor_id());
-    STARTED
-        .lock_or_recover()
-        .retain(|started| started.escape != target);
+    let mut waits = WAITS.lock_or_recover();
+    let removed = waits.requests.remove(&target.actor_id());
+    waits.started.retain(|started| started.escape != target);
+    drop(waits);
+    drop(removed);
 }
 
 /// Whether `target` names a wait on another node's actor.
 pub(crate) fn is_remote(target: ActorIncarnation) -> bool {
     target.token() == HewLocalPidId::INVALID
         && !target.is_none()
-        && WAITS.lock_or_recover().contains_key(&target.actor_id())
+        && WAITS
+            .lock_or_recover()
+            .requests
+            .contains_key(&target.actor_id())
 }
 
 /// The diagnostic of a remote wait a probe proved part of a cycle.
@@ -102,6 +115,7 @@ pub(crate) fn cycle(target: ActorIncarnation) -> Option<Box<str>> {
     }
     WAITS
         .lock_or_recover()
+        .requests
         .get(&target.actor_id())
         .and_then(|wait| wait.cycle.clone())
 }
@@ -109,6 +123,7 @@ pub(crate) fn cycle(target: ActorIncarnation) -> Option<Box<str>> {
 fn escape_of(target: ActorIncarnation) -> Option<Arc<dyn Escape>> {
     WAITS
         .lock_or_recover()
+        .requests
         .get(&target.actor_id())
         .map(|wait| Arc::clone(&wait.escape))
 }
@@ -116,10 +131,7 @@ fn escape_of(target: ActorIncarnation) -> Option<Arc<dyn Escape>> {
 /// `actor`'s turn just pended. Start a probe if its stuck set waits on one
 /// remote actor and this turn has not already probed that wait.
 pub(super) fn start(actor: ActorIncarnation) {
-    let Some((set, escape)) = ClosedSet::with_escape(actor, &LiveTurns, is_remote) else {
-        return;
-    };
-    let Some(forward) = escape_of(escape) else {
+    let Some((_, escape)) = ClosedSet::with_escape(actor, &LiveTurns, is_remote) else {
         return;
     };
     let probe = loop {
@@ -128,19 +140,29 @@ pub(super) fn start(actor: ActorIncarnation) {
             break probe;
         }
     };
-    {
-        let mut started = STARTED.lock_or_recover();
-        if started
+    let forward = {
+        let mut waits = WAITS.lock_or_recover();
+        let Some(wait) = waits.requests.get(&escape.actor_id()) else {
+            return;
+        };
+        if waits
+            .started
             .iter()
-            .any(|known| known.escape == escape && known.set.first() == actor)
+            .any(|known| known.escape == escape && known.origin == actor)
         {
             return;
         }
-        if started.len() == STARTED_LIMIT {
-            started.pop_front();
+        let forward = Arc::clone(&wait.escape);
+        if waits.started.len() == STARTED_LIMIT {
+            waits.started.pop_front();
         }
-        started.push_back(Started { probe, set, escape });
-    }
+        waits.started.push_back(Started {
+            probe,
+            origin: actor,
+            escape,
+        });
+        forward
+    };
     forward.forward(WaitProbe { probe, hops: 0 });
 }
 
@@ -153,9 +175,10 @@ pub(crate) fn on_probe(target: ActorIncarnation, probe: WaitProbe) {
         // before the callback. If we drop this probe too, neither end will
         // revisit the cycle. Let the target probe again on its next park.
         let retry = {
-            let mut started = STARTED.lock_or_recover();
+            let mut waits = WAITS.lock_or_recover();
+            let started = &mut waits.started;
             let previous = started.len();
-            started.retain(|known| known.set.first() != target);
+            started.retain(|known| known.origin != target);
             started.len() != previous
         };
         if retry {
@@ -199,10 +222,11 @@ fn first_forward(probe: u64, target: ActorIncarnation) -> bool {
 /// Of the probes that the turns of one cycle start, only the largest goes all
 /// the way round, so one wait of the cycle faults rather than one per turn.
 fn outranking(probe: WaitProbe, reached: &ClosedSet) -> Option<u64> {
-    STARTED
+    WAITS
         .lock_or_recover()
+        .started
         .iter()
-        .filter(|known| known.probe > probe.probe && reached.contains(known.set.first()))
+        .filter(|known| known.probe > probe.probe && reached.contains(known.origin))
         .map(|known| known.probe)
         .max()
 }
@@ -212,10 +236,11 @@ fn outranking(probe: WaitProbe, reached: &ClosedSet) -> Option<u64> {
 /// probe was this node's.
 fn close(probe: WaitProbe, reached: &ClosedSet) -> bool {
     let started = {
-        let mut started = STARTED.lock_or_recover();
+        let mut waits = WAITS.lock_or_recover();
+        let started = &mut waits.started;
         let Some(index) = started
             .iter()
-            .position(|known| known.probe == probe.probe && reached.contains(known.set.first()))
+            .position(|known| known.probe == probe.probe && reached.contains(known.origin))
         else {
             return false;
         };
@@ -228,15 +253,13 @@ fn close(probe: WaitProbe, reached: &ClosedSet) -> bool {
         // it afresh: still stuck behind the same remote wait, nothing but
         // that wait's reply can move it, and the probe just showed the reply
         // waits on this set.
-        let fresh = ClosedSet::with_escape(started.set.first(), &LiveTurns, is_remote)
+        let fresh = ClosedSet::with_escape(started.origin, &LiveTurns, is_remote)
             .filter(|(_, escape)| *escape == started.escape)
             .map(|(set, _)| set);
         let Some(set) = fresh.filter(|set| set.confirm(&LiveTurns, None)) else {
             return true;
         };
-        let started = Started { set, ..started };
-        let path = started
-            .set
+        let path = set
             .path(None)
             .iter()
             .map(|actor| {
@@ -248,14 +271,18 @@ fn close(probe: WaitProbe, reached: &ClosedSet) -> bool {
             })
             .collect::<Vec<_>>()
             .join(" -> ");
-        let first = crate::pid::hew_pid_serial(started.set.first().actor_id());
+        let first = crate::pid::hew_pid_serial(started.origin.actor_id());
         let diagnostic =
             format!("actor wait cycle across nodes at ask: {path}, which waits back on {first}");
-        match WAITS.lock_or_recover().get_mut(&started.escape.actor_id()) {
+        match WAITS
+            .lock_or_recover()
+            .requests
+            .get_mut(&started.escape.actor_id())
+        {
             Some(wait) => wait.cycle = Some(diagnostic.into_boxed_str()),
             None => return true,
         }
-        started.set.report_waiting_on(started.escape, &LiveTurns)
+        set.report_waiting_on(started.escape, &LiveTurns)
     };
     match report {
         Some(Report::Handler(actor)) => super::super::wake_turn(actor),

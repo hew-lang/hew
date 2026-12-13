@@ -774,6 +774,41 @@ fn a_set_waiting_on_two_remote_actors_starts_no_probe() {
 }
 
 #[test]
+fn a_remote_probe_does_not_retain_a_retired_local_task() {
+    let actors = Actors::install(2);
+    let relay = actors.incarnation(1);
+    let at_relay = actors.handler(1);
+    let outbox = Arc::new(Outbox::default());
+    let mut request = Edge::remote(&outbox);
+    assert!(!at_relay.pend(&mut request));
+    assert_eq!(outbox.take().len(), 1);
+
+    // A second actor's fork waits through the relay. Its probe can remain
+    // unanswered for as long as the relay's request is in flight.
+    let task = {
+        let handler = actors.handler(0);
+        let worker = actors.fork(0);
+        let mut call = Edge::ask(relay);
+        handler.await_tasks();
+        assert!(!worker.pend(&mut call));
+        assert_eq!(outbox.take().len(), 1);
+        let task = Arc::downgrade(worker.task.as_ref().unwrap());
+        actors.tracked[0].reincarnate_parked();
+        task
+    };
+    assert!(
+        task.upgrade().is_none(),
+        "probe kept the retired task alive"
+    );
+
+    // The relay's own probe still suppresses duplicate sends.
+    assert!(!at_relay.pend(&mut request));
+    assert!(outbox.take().is_empty());
+    drop(request);
+    assert_eq!(Arc::strong_count(&outbox), 1);
+}
+
+#[test]
 fn a_pending_task_can_outlive_its_turn_without_retaining_the_set() {
     let actors = Actors::install(1);
     let owner = actors.incarnation(0);

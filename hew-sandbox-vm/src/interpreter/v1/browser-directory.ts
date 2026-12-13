@@ -379,7 +379,7 @@ export class BrowserDirectories {
     path: VmValue | undefined,
   ): Promise<BrowserIoResult> {
     const root = this.roots.read!;
-    let value = 0n;
+    let value: bigint;
     if (action === "glob") {
       value = this.nextGlob++;
       try {

@@ -7788,20 +7788,32 @@ class ExecutorV1 {
     return detach;
   }
 
-  /// Whether the end of `value` has finished, or was left behind by a stall.
-  private endFinished(value: VmValue): boolean {
-    const subject =
-      value.kind === "actor" ? this.actorFor(value) : this.supervisorFor(value);
-    return subject.completed || !!subject.leftBehind;
+  /// Match a native role wait. Only a held request has no target yet.
+  /// Once selected, the wait and its answer belong to that incarnation.
+  private stoppedTarget(
+    asked: VmValue,
+  ): ActorInstance | SupervisorInstance | null | "held" {
+    if (asked.kind !== "actor" && asked.kind !== "supervisor")
+      throw new Error("stopped requires an actor or supervisor handle");
+    const role = this.roles.get(asked.id);
+    let target: VmValue = asked;
+    if (role) {
+      const state = this.roleOwner(role)?.book[role.child];
+      if (state?.held) return "held";
+      const current = state?.latest ?? state?.occupant;
+      if (!current) return null;
+      target = current;
+    }
+    return target.kind === "actor"
+      ? this.actorFor(target)
+      : this.supervisorFor(target);
   }
 
-  /// The `DownReason` `stopped` answers: how the incarnation it waited for
-  /// ended. A role answers for the incarnation it last held; one never
-  /// found, or one whose end was never recorded, reads as a clean stop.
+  /// Report how the selected incarnation ended. A missing end record
+  /// reads as a clean stop.
   private stoppedEnd(
     term: Extract<TermV1, { op: "actor.call" }>,
-    asked: VmValue,
-    role: RoleSlot | undefined,
+    subject: ActorInstance | SupervisorInstance | null,
   ): VmValue {
     const result = term.result;
     // A program without `std.link_monitor` has `stopped` return unit.
@@ -7814,19 +7826,10 @@ class ExecutorV1 {
       reason: "Stopped",
       crashKind: "CrashKindFault",
     };
-    const subject = role
-      ? (() => {
-          const state = this.roleOwner(role)?.book[role.child];
-          return state ? (state.latest ?? state.last ?? null) : null;
-        })()
-      : asked;
-    if (subject?.kind === "actor") {
-      const actor = this.actors.get(subject.id);
-      if (actor?.endOutcome) end = actor.endOutcome;
-    } else if (subject?.kind === "supervisor") {
-      const supervisor = this.supervisors.get(subject.id);
-      if (supervisor?.endReason)
-        end = { reason: supervisor.endReason, crashKind: "CrashKindFault" };
+    if (subject && "mailbox" in subject) {
+      if (subject.endOutcome) end = subject.endOutcome;
+    } else if (subject?.endReason) {
+      end = { reason: subject.endReason, crashKind: "CrashKindFault" };
     }
     const row = this.managed.row(result.managed_type);
     if (row.kind !== "variant") throw new Error("DownReason is not a variant");
@@ -7864,46 +7867,46 @@ class ExecutorV1 {
     term: Extract<TermV1, { op: "actor.call" }>,
     asked: VmValue,
   ): void {
-    if (asked.kind !== "actor" && asked.kind !== "supervisor")
-      throw new Error("stopped requires an actor or supervisor handle");
-    const role = "id" in asked ? this.roles.get(asked.id) : undefined;
-    const ready = () => {
-      if (!role) return this.endFinished(asked);
-      const state = this.roleOwner(role)?.book[role.child];
-      return (
-        !state ||
-        (!state.held && (!state.latest || this.endFinished(state.latest)))
-      );
-    };
-    const end = () => this.stoppedEnd(term, asked, role);
-    if (ready()) {
-      this.completeShim(act, term, end());
+    let target = this.stoppedTarget(asked);
+    const answer = (selected: ActorInstance | SupervisorInstance | null) =>
+      this.completeShim(act, term, this.stoppedEnd(term, selected));
+    if (
+      target !== "held" &&
+      (!target || target.completed || target.leftBehind)
+    ) {
+      answer(target);
       return;
     }
-    const finish = () => wake(() => this.completeShim(act, term, end()));
-    let unwatch: () => void;
-    if (role) unwatch = this.watchRoles(ready, finish);
-    else {
-      const subject =
-        asked.kind === "actor"
-          ? this.actorFor(asked)
-          : this.supervisorFor(asked);
-      unwatch = this.onCallReady(subject.closed, finish);
-    }
+    let unwatch = () => {};
     const wake = this.parkCall(act, term, (done) => {
       unwatch();
       done(null);
     });
-    if (role || !act.context.parked) return;
-    const actor = asked.kind === "actor" ? this.actorFor(asked) : null;
-    if (actor)
-      this.parkInTurn(
-        act,
-        "actor termination wait",
-        [actor],
-        [],
-        act.context.cancel,
-      );
+    if (!act.context.parked) return;
+    const attach = () => {
+      const selected = target;
+      if (selected === "held") return;
+      const finish = () => wake(() => answer(selected));
+      if (!selected || selected.completed || selected.leftBehind) {
+        finish();
+        return;
+      }
+      unwatch = this.onCallReady(selected.closed, finish);
+      if ("mailbox" in selected)
+        this.parkInTurn(
+          act,
+          "actor termination wait",
+          [selected],
+          [],
+          act.context.cancel,
+        );
+    };
+    if (target === "held") {
+      unwatch = this.watchRoles(() => {
+        target = this.stoppedTarget(asked);
+        return target !== "held";
+      }, attach);
+    } else attach();
   }
 
   /// A stop or terminate through a role is addressed to the role, not to the
@@ -8116,15 +8119,21 @@ class ExecutorV1 {
       message.managedLease?.release();
       message.managedLease = undefined;
       for (const admit of actor.admission.splice(0)) admit();
-      if (
+      // StreamStart appends the output sink. If its reader left while
+      // this message was queued, release the arguments without entering
+      // the producer. Cancellation at the first yield would run user code.
+      const sink = message.handler.streams ? message.payload.at(-1) : undefined;
+      if (message.handler.streams && sink?.kind !== "sink")
+        throw new Error("actor stream producer has no final sink");
+      const expired =
         message.requestDeadline !== undefined &&
-        message.requestDeadline <= this.trace.virtualTimeMs
-      ) {
+        message.requestDeadline <= this.trace.virtualTimeMs;
+      if (expired || (sink && this.pipes.peerClosed(sink))) {
         this.closeValueAsync(
           { kind: "record", typeId: "", fields: message.payload },
           null,
           (fault) => {
-            message.complete(null, "TimedOut");
+            message.complete(null, expired ? "TimedOut" : "Dead");
             actor.busy = false;
             if (fault) this.crashActor(actor, fault);
             else this.dispatchActor(actor);
@@ -8305,13 +8314,7 @@ class ExecutorV1 {
       );
       actor.active = frame.context;
       actor.turn = message.handler;
-      if (message.handler.streams) {
-        // StreamStart's checked producer protocol appends its output sink.
-        const sink = message.payload.at(-1);
-        if (sink?.kind !== "sink")
-          throw new Error("actor stream producer has no final sink");
-        unwatchStream = this.bindActorStream(frame.context, sink);
-      }
+      if (sink) unwatchStream = this.bindActorStream(frame.context, sink);
       this.runFrame(frame);
     });
   }

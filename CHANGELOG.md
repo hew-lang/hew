@@ -45,6 +45,9 @@
 
 ### Changed (breaking)
 
+- Closing a browser actor stream before dispatch releases the queued
+  arguments without starting the producer. A wait on a supervised role
+  now detects a cycle through the selected actor.
 - Report a single actor failure when a handler observes an external stop.
   Retain independent cleanup failures and omit child cancellation acknowledgements.
 - Record new replay schedules for pipe writes, browser collection callbacks

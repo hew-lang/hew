@@ -1,5 +1,16 @@
 import std.stream;
 
+#[resource]
+type Ticket {
+    number: i64;
+}
+
+impl Ticket {
+    fn close(consume self) {
+        println(f"released {self.number}");
+    }
+}
+
 actor Producer {
     var total: i64 = 0;
 
@@ -8,9 +19,9 @@ actor Producer {
         gate.recv().expect("release actor turn");
     }
 
-    receive gen fn never_started() -> i64 {
+    receive gen fn never_started(consume ticket: Ticket) -> i64 {
         total += 1;
-        yield total;
+        yield total + ticket.number;
     }
 
     receive fn total_now() -> i64 {
@@ -25,7 +36,7 @@ fn main() {
     mailbox(producer).hold(gate, ready).expect("queue holding turn");
     assert(entered.recv().expect("holding turn entered") == 1);
     entered.close();
-    let output = producer.never_started();
+    let output = producer.never_started(Ticket { number: 7 });
     output.close();
     release.send(1).expect("release holding turn");
     assert(producer.total_now().expect("query total") == 0);

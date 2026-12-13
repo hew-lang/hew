@@ -4,6 +4,8 @@ intent = "A child waiting for its own stored role detects the exact actor wait c
 source = "cases/actor-stopped-self-role-cycle.hew"
 suites = ["acceptance", "safety"]
 timeout_seconds = 15
+engines = ["threads", "driver", "wasi", "vm"]
+deterministic = "schedule=fifo,seed=0"
 
 [case.expected]
 stdout = "entered\n"

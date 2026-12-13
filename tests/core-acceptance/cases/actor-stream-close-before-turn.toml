@@ -1,10 +1,12 @@
 [[case]]
 id = "actor-stream-close-before-turn"
-intent = "Closing an actor stream while its accepted message waits behind a gated handler skips producer side effects before the first turn begins."
+intent = "Closing an actor stream while its accepted message waits behind a gated handler releases the queued argument exactly once without starting the producer."
 source = "cases/actor-stream-close-before-turn.hew"
 suites = ["acceptance", "safety"]
 timeout_seconds = 15
+engines = ["threads", "driver", "wasi", "vm"]
+deterministic = "schedule=fifo,seed=0"
 
 [case.expected]
-stdout = "closed before turn\n"
+stdout = "released 7\nclosed before turn\n"
 exit = 0

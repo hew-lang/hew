@@ -4,6 +4,8 @@ intent = "A stable actor role observes its selected incarnation through accepted
 source = "cases/actor-stopped-role.hew"
 suites = ["acceptance", "safety"]
 timeout_seconds = 20
+engines = ["threads", "driver", "wasi", "vm"]
+deterministic = "schedule=fifo,seed=0"
 
 [case.expected]
 stdout = "requested\njob\nhook\nobserved\n"

@@ -55,6 +55,12 @@ Old spellings and layouts quoted below are history, not current guidance.
 
 ### Behaviour changes
 
+- **Browser actor streams** skip the producer if the reader closes before
+  the turn starts. The queued arguments still close. Put required work in
+  a separate handler if it must run after the reader leaves.
+- **Waiting for a supervised role** in the browser now follows the selected
+  incarnation. If a handler waits for its own end through its role, the
+  handler faults with `ActorWaitCycle` and its supervisor decides recovery.
 - **Tools that read failure reports** should count an actor's heap or timer
   failure once. When the active handler observes the stop, its location and
   supervisor appear on the original failure. A child acknowledging scope

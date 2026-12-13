@@ -193,16 +193,33 @@ coordinator and the original one can still place order 29 through its own
 grant. Roll back the worker and it reads the newer receipts and reserves
 order 30. Three units remain.
 
-**Coordinator first.** The [new coordinator](reservations/next.hew) stays
-up through two worker changes. It uses the original contract to reserve
-order 31. After the upgrade, it uses the extended contract to check stock
-and reserve order 32. One unit remains.
+**Coordinator first.** The [new coordinator](reservations/next.hew) uses
+the original contract to reserve order 31. Two units remain. It keeps
+reading orders while it waits for the next worker. Watch the first three
+requests arrive while no worker owns the file.
 
-On rollback the warehouse has the same node identity and a new incarnation.
-The previous handle returns `Dead`. The coordinator waits for the
-[new session](reservations/reconnect.hew) and gets a fresh grant. Replaying
-order 32 returns the stored answer. The launcher checks the worker's call
-count and all six receipts, so an extra dispatch or debit fails the run.
+```text
+QUEUED 32
+QUEUED 31
+BUSY 33
+```
+
+The queue holds two orders. The caller keeps order 33 and can try again.
+The upgraded worker reserves one unit for order 32. Replaying order 31
+returns its original receipt for two units remaining. The new
+`available()` operation confirms the balance is still one.
+
+While the worker rolls back, the caller submits order 33 again and asks
+for the receipt for order 32. The warehouse has the same node identity
+and a new incarnation. The old handle returns `Dead`. With a grant for
+the [new session](reservations/reconnect.hew), order 33 takes the last
+unit and order 32 still returns one.
+
+The launcher checks all seven receipts, the final balance and the call
+counts. It measures the gap from each worker exit to the first reservation
+reply. The queue keeps admission open during that gap until it fills.
+Queued orders live in coordinator memory. Only the worker's committed
+receipts survive a coordinator restart.
 
 This example gives one actor exclusive access to the inventory file.
 The launcher waits for each worker to exit before handing the file to

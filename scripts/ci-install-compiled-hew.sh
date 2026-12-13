@@ -21,5 +21,6 @@ install -m 755 "$stage/compiled-hew/debug/libhew_native.so" target/debug/libhew_
 # Keep the versioned link beside the shared runtime.
 cp -P "$stage"/compiled-hew/debug/libhew.so.* target/debug/
 install -m 644 "$stage/compiled-hew/debug/libhew_runtime.a" target/debug/libhew_runtime.a
-install -m 644 "$stage/compiled-hew/wasm32-wasip1/debug/libhew_runtime.a" target/wasm32-wasip1/debug/libhew_runtime.a
-install -m 644 "$stage/compiled-hew/wasm32-wasip1/debug/libhew_std.a" target/wasm32-wasip1/debug/libhew_std.a
+while IFS= read -r file; do
+    install -m 644 "$stage/compiled-hew/wasm32-wasip1/debug/$file" target/wasm32-wasip1/debug/
+done <"$(dirname "$0")/wasi-sdk-files.txt"

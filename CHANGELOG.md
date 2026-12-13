@@ -4,6 +4,8 @@
 
 ### Added
 
+- Build WASI commands with the prebuilt SDK and `wasm-ld`. The SDK ships
+  the target C library, so you can link a guest without installing Rust.
 - Browser programs can split strings into lines and use `std.deque`.
   Deques support both ends and close on scope exit.
 - WASI programs can combine paths, inspect files and expand glob patterns

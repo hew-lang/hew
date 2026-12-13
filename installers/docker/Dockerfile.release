@@ -27,11 +27,12 @@ ARG REVISION=unknown
 # gcc + libc-dev: hew invokes the system C compiler to link compiled objects.
 # The runtime and standard library are in libhew.a; no Rust is needed.
 RUN apt-get update \
-    && apt-get install -y --no-install-recommends gcc libc-dev ca-certificates \
+    && apt-get install -y --no-install-recommends gcc libc-dev lld ca-certificates \
     && rm -rf /var/lib/apt/lists/*
 
 COPY --from=tarball bin/hew /usr/local/bin/
 COPY --from=tarball lib/libhew.a /usr/local/lib/libhew.a
+COPY --from=tarball lib/wasm32-wasip1/ /usr/local/lib/wasm32-wasip1/
 # The shared runtime for `hew build --link=dynamic` (libhew.so.<version>);
 # ldconfig adds it to the loader cache, so programs need no run path for it.
 COPY --from=tarball lib/libhew.so.* /usr/local/lib/

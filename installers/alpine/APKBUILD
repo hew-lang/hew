@@ -37,6 +37,9 @@ package() {
 
   install -Dm644 "$builddir/lib/libhew.a" \
     "$pkgdir/usr/lib/hew/libhew.a"
+  if [ -d "$builddir/lib/wasm32-wasip1" ]; then
+    cp -R "$builddir/lib/wasm32-wasip1" "$pkgdir/usr/lib/hew/"
+  fi
 
   if [ -d "$builddir/std" ]; then
     mkdir -p "$pkgdir/usr/share/hew/std"

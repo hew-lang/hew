@@ -57,6 +57,9 @@ override_dh_auto_install:
 	install -m755 hew-v$(HEW_VERSION)-linux-$(HEW_ARCH)/bin/hew          $(DESTDIR)/usr/bin/hew
 	install -m644 hew-v$(HEW_VERSION)-linux-$(HEW_ARCH)/lib/libhew.a \
 	              $(DESTDIR)/usr/lib/hew/libhew.a
+	if [ -d hew-v$(HEW_VERSION)-linux-$(HEW_ARCH)/lib/wasm32-wasip1 ]; then \
+		cp -R hew-v$(HEW_VERSION)-linux-$(HEW_ARCH)/lib/wasm32-wasip1 $(DESTDIR)/usr/lib/hew/; \
+	fi
 	# The shared runtime lives in the system libdir, where the loader finds it
 	# without a run path; the compiler finds it through /usr/lib/hew.
 	install -d $(RUNTIME_DIR)/usr/lib/$(DEB_HOST_MULTIARCH)
@@ -93,7 +96,7 @@ override_dh_auto_install:
 # hew-dbgsym is built from the release's debug archive, so debhelper must not
 # generate its own (empty) automatic dbgsym package for the stripped binary.
 override_dh_strip:
-	dh_strip --no-automatic-dbgsym
+	dh_strip --no-automatic-dbgsym -Xwasm32-wasip1
 
 # The debug file arrives finished from the release; dwz must not rewrite it.
 override_dh_dwz:

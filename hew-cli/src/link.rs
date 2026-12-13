@@ -1413,18 +1413,9 @@ fn link_wasm(object_path: &str, output_path: &str, target: &str) -> Result<(), S
     // `main`) are visible and libraries can satisfy its undefined references.
     cmd.arg(object_path);
 
-    // Link focused WASM support archives. Encoding archives come before the
-    // runtime so wasm-ld can resolve their runtime references in one pass.
-    for lib in find_wasm_link_libs(target)? {
-        cmd.arg(&lib);
-    }
-
-    // Link WASI libc from Rust's sysroot to provide malloc, free, etc.
-    if let Some(wasi_libc) = find_wasi_libc(target)
-        .map_err(|e| format!("Error: failed to locate WASI libc for target `{target}`: {e}"))?
-    {
-        cmd.arg(&wasi_libc);
-    }
+    let exe = std::env::current_exe().map_err(|e| format!("cannot find self: {e}"))?;
+    let exe_dir = exe.parent().expect("exe should have a parent directory");
+    cmd.args(find_wasm_link_libs(exe_dir, target)?);
 
     cmd.arg("-o")
         .arg(output_path)
@@ -1458,31 +1449,34 @@ fn link_wasm(object_path: &str, output_path: &str, target: &str) -> Result<(), S
     Ok(())
 }
 
-// The whole Rust-backed stdlib lives in one `libhew_std.a`; the linker's
-// per-function dead-strip pulls only the modules a program references.
-const WASM_OPTIONAL_LINK_ARCHIVES: [&str; 1] = ["libhew_std.a"];
 const WASM_RUNTIME_ARCHIVE: &str = "libhew_runtime.a";
 
-/// Resolves the WASM support archives for the link line.
-///
-/// These archives are `hew-runtime`'s and `hew-std`'s own staticlibs, built and
-/// cached independently of `libhew.a`, so they are resolved from the
-/// target-specific directory cargo writes them to rather than from beside the
-/// driver.
-fn find_wasm_link_libs(target: &str) -> Result<Vec<String>, String> {
-    let exe = std::env::current_exe().map_err(|e| format!("cannot find self: {e}"))?;
-    let exe_dir = exe.parent().expect("exe should have a parent directory");
-    let rust_target = wasm_runtime_target(target);
+/// Select one target directory for the entire link. An installed runtime
+/// must never pick up a different build's standard library or C library.
+fn find_wasm_link_libs(exe_dir: &Path, target: &str) -> Result<Vec<PathBuf>, String> {
+    let triple = wasm_runtime_target(target);
+    let candidates = hew_wasm_lib_candidates(exe_dir, WASM_RUNTIME_ARCHIVE, triple);
+    let runtime = candidates
+        .iter()
+        .find(|path| path.is_file())
+        .ok_or_else(|| format_missing_wasm_runtime_error(triple, &candidates))?;
 
-    let mut libs = Vec::new();
-    for name in WASM_OPTIONAL_LINK_ARCHIVES {
-        if let Some(path) = find_optional_wasm_hew_lib(exe_dir, name, rust_target) {
-            libs.push(path);
-        }
+    // Put the standard library before its runtime dependencies. A raw
+    // Cargo build can supply only the runtime and use Rust's WASI sysroot.
+    let mut archives = Vec::new();
+    let stdlib = runtime.with_file_name("libhew_std.a");
+    if stdlib.is_file() {
+        archives.push(stdlib);
     }
-    libs.push(find_required_wasm_runtime_lib(exe_dir, rust_target)?);
-
-    Ok(libs)
+    archives.push(runtime.clone());
+    let libc = runtime.with_file_name("libwasi_libc.a");
+    archives.push(if libc.is_file() {
+        libc
+    } else {
+        find_sysroot_wasi_libc(triple)
+            .map_err(|e| format!("Error: failed to locate WASI libc for target `{target}`: {e}"))?
+    });
+    Ok(archives)
 }
 
 fn wasm_runtime_target(target: &str) -> &str {
@@ -1491,39 +1485,6 @@ fn wasm_runtime_target(target: &str) -> &str {
     } else {
         target
     }
-}
-
-/// An archive that is absent is a link without it.
-fn find_optional_wasm_hew_lib(
-    exe_dir: &std::path::Path,
-    name: &str,
-    triple: &str,
-) -> Option<String> {
-    for candidate in hew_wasm_lib_candidates(exe_dir, name, triple) {
-        if candidate.exists() {
-            let resolved = candidate.canonicalize().unwrap_or(candidate);
-            return Some(resolved.display().to_string());
-        }
-    }
-
-    None
-}
-
-fn find_required_wasm_runtime_lib(
-    exe_dir: &std::path::Path,
-    triple: &str,
-) -> Result<String, String> {
-    let candidates = hew_wasm_lib_candidates(exe_dir, WASM_RUNTIME_ARCHIVE, triple);
-    for candidate in &candidates {
-        if candidate.exists() {
-            let resolved = candidate
-                .canonicalize()
-                .unwrap_or_else(|_| candidate.clone());
-            return Ok(resolved.display().to_string());
-        }
-    }
-
-    Err(format_missing_wasm_runtime_error(triple, &candidates))
 }
 
 fn format_missing_wasm_runtime_error(triple: &str, candidates: &[std::path::PathBuf]) -> String {
@@ -1539,37 +1500,20 @@ fn format_missing_wasm_runtime_error(triple: &str, candidates: &[std::path::Path
     )
 }
 
-/// Locate `libc.a` from Rust's WASI sysroot so `malloc`/`free`/etc. resolve.
-fn find_wasi_libc(target: &str) -> Result<Option<String>, LinkerProbeError> {
-    let rust_target = wasm_runtime_target(target);
-
+fn find_sysroot_wasi_libc(triple: &str) -> Result<PathBuf, LinkerProbeError> {
     let sysroot = probe_command_stdout("Rust sysroot probe", "rustc", &["--print", "sysroot"])?;
-    let libc_path = wasi_libc_candidates(&sysroot, rust_target);
-
-    for candidate in &libc_path {
-        if candidate.exists() {
-            return Ok(Some(
-                candidate
-                    .canonicalize()
-                    .unwrap_or_else(|_| candidate.clone())
-                    .display()
-                    .to_string(),
-            ));
-        }
+    let path = PathBuf::from(sysroot)
+        .join("lib/rustlib")
+        .join(triple)
+        .join("lib/self-contained/libc.a");
+    if path.is_file() {
+        return Ok(path);
     }
-
     Err(LinkerProbeError::MissingArtifact {
         probe: "Rust sysroot probe",
         artifact: "WASI libc archive (`libc.a`)",
-        tried: libc_path,
+        tried: vec![path],
     })
-}
-
-fn wasi_libc_candidates(sysroot: &str, rust_target: &str) -> Vec<std::path::PathBuf> {
-    vec![std::path::PathBuf::from(sysroot)
-        .join("lib/rustlib")
-        .join(rust_target)
-        .join("lib/self-contained/libc.a")]
 }
 
 fn hew_wasm_lib_candidates(
@@ -3713,12 +3657,6 @@ mod tests {
         );
     }
 
-    #[test]
-    fn wasm_link_archives_keep_stdlib_before_runtime() {
-        assert_eq!(WASM_OPTIONAL_LINK_ARCHIVES, ["libhew_std.a"]);
-        assert_eq!(WASM_RUNTIME_ARCHIVE, "libhew_runtime.a");
-    }
-
     // The fixture path is a POSIX absolute path; it does not exercise
     // Windows path semantics, so this test does not apply there.
     #[cfg(unix)]
@@ -3748,66 +3686,51 @@ mod tests {
         );
     }
 
-    /// Lays out `<root>/<triple>/debug/<name>` the way cargo does for a
-    /// cross-target build, with `<root>/debug` standing in for the driver's own
-    /// directory.
-    fn wasm_archive_fixture(
-        name: &str,
-        contents: &[u8],
-    ) -> (tempfile::TempDir, std::path::PathBuf) {
+    #[test]
+    fn wasm_link_uses_one_target_directory_in_dependency_order() {
         let root = tempfile::tempdir().expect("temp dir");
         let exe_dir = root.path().join("debug");
-        let archive_dir = root.path().join("wasm32-wasip1").join("debug");
-        std::fs::create_dir_all(&exe_dir).expect("exe dir");
-        std::fs::create_dir_all(&archive_dir).expect("archive dir");
-        std::fs::write(archive_dir.join(name), contents).expect("archive");
-        (root, exe_dir)
-    }
+        std::fs::create_dir(&exe_dir).unwrap();
+        let guest = root.path().join("wasm32-wasip1/debug");
+        let runtime = guest.join(WASM_RUNTIME_ARCHIVE);
+        let libc = guest.join("libwasi_libc.a");
+        let stdlib = guest.join("libhew_std.a");
+        std::fs::create_dir_all(&guest).unwrap();
+        std::fs::write(&runtime, b"guest").unwrap();
+        std::fs::write(&libc, b"guest libc").unwrap();
 
-    /// A wasm program links `hew-runtime`'s own staticlib, which cargo writes
-    /// under `<root>/<triple>/debug/` rather than beside the driver. Resolving
-    /// it from the target-specific directory is what makes the wasm link line
-    /// work at all.
-    #[test]
-    fn a_wasm_runtime_archive_resolves_from_the_target_directory() {
-        let (root, exe_dir) = wasm_archive_fixture(WASM_RUNTIME_ARCHIVE, b"archive bytes");
-
-        let resolved = find_required_wasm_runtime_lib(&exe_dir, "wasm32-wasip1")
-            .expect("the wasm runtime archive must resolve");
-        assert!(resolved.contains(WASM_RUNTIME_ARCHIVE), "{resolved}");
-        assert!(
-            std::path::Path::new(&resolved).starts_with(
-                root.path()
-                    .canonicalize()
-                    .expect("fixture root canonicalizes")
-            ),
-            "{resolved}"
-        );
-    }
-
-    /// "Optional" governs whether the archive has to exist. One that does exist
-    /// must reach the link line — skipping it would hand the program a link
-    /// line silently missing the stdlib.
-    #[test]
-    fn a_present_optional_wasm_archive_is_not_skipped() {
-        let (_root, exe_dir) = wasm_archive_fixture("libhew_std.a", b"archive bytes");
-
-        let resolved = find_optional_wasm_hew_lib(&exe_dir, "libhew_std.a", "wasm32-wasip1")
-            .expect("a present optional wasm archive must resolve");
-        assert!(resolved.contains("libhew_std.a"), "{resolved}");
-    }
-
-    /// An absent optional archive is still absent, not an error.
-    #[test]
-    fn a_missing_optional_wasm_archive_is_not_an_error() {
-        let root = tempfile::tempdir().expect("temp dir");
-        let exe_dir = root.path().join("debug");
-        std::fs::create_dir_all(&exe_dir).expect("exe dir");
-
+        // A runtime-only Cargo build must ignore unrelated installations.
+        let other = root.path().join("lib/wasm32-wasip1");
+        std::fs::create_dir_all(&other).unwrap();
+        std::fs::write(other.join("libhew_std.a"), b"unrelated").unwrap();
+        std::fs::write(other.join("libwasi_libc.a"), b"unrelated").unwrap();
         assert_eq!(
-            find_optional_wasm_hew_lib(&exe_dir, "libhew_std.a", "wasm32-wasip1"),
-            None
+            find_wasm_link_libs(&exe_dir, "wasm32-wasip1").unwrap(),
+            [runtime.clone(), libc.clone()]
         );
+
+        std::fs::write(&stdlib, b"guest stdlib").unwrap();
+        assert_eq!(
+            find_wasm_link_libs(&exe_dir, "wasm32-wasi").unwrap(),
+            [stdlib, runtime, libc]
+        );
+    }
+
+    #[test]
+    fn wasm_link_resolves_installed_target_directories() {
+        for layout in ["lib", "lib/hew", "lib64/hew"] {
+            let root = tempfile::tempdir().expect("temp dir");
+            let bin = root.path().join("bin");
+            std::fs::create_dir(&bin).unwrap();
+            let guest = bin.join("..").join(layout).join("wasm32-wasip1");
+            std::fs::create_dir_all(&guest).unwrap();
+            let paths = ["libhew_std.a", WASM_RUNTIME_ARCHIVE, "libwasi_libc.a"]
+                .map(|name| guest.join(name));
+            for path in &paths {
+                std::fs::write(path, b"archive").unwrap();
+            }
+            assert_eq!(find_wasm_link_libs(&bin, "wasm32-wasi").unwrap(), paths);
+        }
     }
 
     #[test]

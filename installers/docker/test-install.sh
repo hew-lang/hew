@@ -50,6 +50,11 @@ echo ""
 echo "--- Combined library"
 test -f /usr/local/lib/libhew.a && echo "  libhew.a: ok"
 
+# Link a guest in the published image without a Rust toolchain.
+echo 'fn main() { println("hello from WASI"); }' >/work/guest.hew
+/usr/local/bin/hew build --target wasm32-wasi /work/guest.hew -o /work/guest.wasm
+test -s /work/guest.wasm
+
 # 3. Stdlib sources
 echo ""
 echo "--- Stdlib sources"

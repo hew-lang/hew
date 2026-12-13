@@ -66,6 +66,18 @@ by `hew build --link=dynamic`. Each release's runtime has its own file name,
 and upgrading never removes an earlier one. See
 [Linking Hew programs](../docs/linking.md).
 
+## Build a WASI program
+
+Install `wasm-ld` from LLD to link a WASI command. The Hew compiler image
+already includes it. The target libraries come with the SDK.
+
+```sh
+hew build --target wasm32-wasi main.hew -o main.wasm
+wasmtime main.wasm
+```
+
+The second command uses Wasmtime to run the program.
+
 ## Quick Install (FreeBSD)
 
 Prebuilt tools require FreeBSD 15.1 or newer. FreeBSD base includes `fetch(1)`:
@@ -102,15 +114,15 @@ installed without installing it). `.\install.ps1 -Help` lists all of them.
 
 ## Package Managers
 
-| Platform                 | Command                                                                                             |
-| ------------------------ | --------------------------------------------------------------------------------------------------- |
+| Platform                 | Command                                                                                                                       |
+| ------------------------ | ----------------------------------------------------------------------------------------------------------------------------- |
 | macOS / Linux (Homebrew) | `brew install hew-lang/hew/hew` (newest release, rc included) or `brew install hew-lang/hew/hew-stable` (final releases only) |
-| FreeBSD (script)         | `fetch -o - https://hew.sh/install \| sh`                                                           |
-| Arch Linux (AUR)         | `yay -S hew-bin`                                                                                    |
-| Debian / Ubuntu          | `.deb` packages on the [releases page](https://github.com/hew-lang/hew/releases)                    |
-| Fedora / RHEL / openSUSE | See `rpm/hew.spec`                                                                                  |
-| Alpine Linux             | See `alpine/APKBUILD`                                                                               |
-| Docker                   | `docker run --rm -v $(pwd):/work ghcr.io/hew-lang/hew build /work/main.hew`                         |
+| FreeBSD (script)         | `fetch -o - https://hew.sh/install \| sh`                                                                                     |
+| Arch Linux (AUR)         | `yay -S hew-bin`                                                                                                              |
+| Debian / Ubuntu          | `.deb` packages on the [releases page](https://github.com/hew-lang/hew/releases)                                              |
+| Fedora / RHEL / openSUSE | See `rpm/hew.spec`                                                                                                            |
+| Alpine Linux             | See `alpine/APKBUILD`                                                                                                         |
+| Docker                   | `docker run --rm -v $(pwd):/work ghcr.io/hew-lang/hew build /work/main.hew`                                                   |
 
 ## Docker Usage
 

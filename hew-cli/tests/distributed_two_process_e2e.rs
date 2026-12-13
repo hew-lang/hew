@@ -1370,13 +1370,14 @@ pub interface Worker { receive fn compute(value: bool) -> bool; }"#,
     );
     fs::write(consumer.path().join("view.hew"), contract).unwrap();
     let build = |dir: &Path| {
-        let mut args = vec!["build", "main.hew", "-o", "node"];
+        let binary = hew_testutil::compiled_binary_path(dir, "node");
+        let mut args = vec!["build", "main.hew", "-o", binary.to_str().unwrap()];
         let level = std::env::var("HEW_DIST_E2E_OPT_LEVEL").ok();
         if let Some(level) = &level {
             args.extend(["--opt-level", level]);
         }
         run(dir, &args);
-        dir.join(format!("node{}", std::env::consts::EXE_SUFFIX))
+        binary
     };
     let server_bin = build(provider.path());
     let client_bin = build(consumer.path());

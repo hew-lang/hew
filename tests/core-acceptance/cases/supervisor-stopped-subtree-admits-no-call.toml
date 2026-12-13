@@ -4,7 +4,7 @@ intent = "Once stopped returns for a nested role that was restarting a child, no
 source = "cases/supervisor-stopped-subtree-admits-no-call.hew"
 suites = ["acceptance", "safety"]
 timeout_seconds = 60
-engines = ["threads", "driver", "vm"]
+engines = ["threads", "driver", "wasi", "vm"]
 workers = [4]
 deterministic = "schedule=fifo"
 

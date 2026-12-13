@@ -4,7 +4,7 @@ intent = "`replace` stores a linear value and hands back the one it displaces, s
 source = "cases/linear-map-replace.hew"
 suites = ["acceptance", "safety"]
 timeout_seconds = 60
-engines = ["threads", "vm"]
+engines = ["threads", "wasi", "vm"]
 
 [case.expected]
 stdout = "fresh\ncommit 1\ncommit 2\nend\n"

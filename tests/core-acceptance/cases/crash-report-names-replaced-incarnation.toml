@@ -4,7 +4,7 @@ intent = "A failure raised while a restarted actor's state is closed names that 
 source = "cases/crash-report-names-replaced-incarnation.hew"
 suites = ["acceptance"]
 timeout_seconds = 30
-engines = ["threads", "driver", "vm"]
+engines = ["threads", "driver", "wasi", "vm"]
 workers = [1, 2, 8]
 deterministic = "schedule=fifo"
 

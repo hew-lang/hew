@@ -52,7 +52,7 @@ export type VmValue =
   | { kind: "weak"; cell: RcCell; closed: boolean }
   | { kind: "unit" }
   | { kind: "bool"; value: boolean }
-  | { kind: "i64"; value: bigint }
+  | { readonly kind: "i64"; readonly value: bigint }
   | { kind: "f64"; value: number }
   | IndexedString
   | { kind: "actor"; id: string }
@@ -67,8 +67,15 @@ export type VmValue =
       owner: import("./v1/browser-directory.js").BrowserFsOwner;
     }
   | { kind: "timer"; resource: number; cancel(): void; closed: boolean }
+  | {
+      kind: "deque";
+      resource: number | null;
+      items: Map<number, bigint>;
+      front: number;
+      closed: boolean;
+    }
   | { kind: "generator"; id: string }
-  | { kind: "stream"; channelId: string }
+  | { kind: "stream"; channelId: string; remaining?: bigint }
   | { kind: "sink"; channelId: string }
   | { kind: "duplex"; channelId: string }
   | { kind: "regex"; source: string; handle: CompiledRegex }
@@ -155,6 +162,10 @@ export function cloneValue(value: VmValue): VmValue {
       return { kind: "weak", cell: value.cell, closed: false };
     case "host_resource":
       throw new Error("a filesystem owner cannot be copied");
+    case "deque":
+      if (value.resource != null)
+        throw new Error("an owning deque cannot be copied");
+      return value;
     case "semaphore":
       // The opaque ABI pointer is copied for calls borrowing the enclosing
       // affine Semaphore. Only its explicit clone operation creates an owner.
@@ -163,8 +174,9 @@ export function cloneValue(value: VmValue): VmValue {
       throw new Error("a timer cancellation handle cannot be copied");
     case "unit":
       return UNIT;
-    case "bool":
     case "i64":
+      return value;
+    case "bool":
     case "f64":
     case "actor":
     case "supervisor":
@@ -263,6 +275,22 @@ export function vectorStorage(value: VmVector): VectorStorage {
     bytes: false,
     shareOnCopy: false,
   });
+}
+
+// Byte vectors own their element slots. Their 256 possible integer values
+// are immutable, so a large read need not allocate one object per byte.
+const BYTE_VALUES = Array.from({ length: 256 }, (_, byte) =>
+  Object.freeze({ kind: "i64" as const, value: BigInt(byte) }),
+);
+
+export function bytesValue(bytes: ArrayLike<number>): VmVector {
+  return byteVectorValue(
+    Array.from(bytes, (byte) => {
+      if (!Number.isInteger(byte) || byte < 0 || byte > 255)
+        throw new Error("invalid byte value");
+      return BYTE_VALUES[byte]!;
+    }),
+  );
 }
 
 export function byteVectorValue(items: VmValue[]): VmVector {
@@ -537,6 +565,8 @@ function isExactDecimal(
 
 export function renderStdout(value: VmValue): string {
   switch (value.kind) {
+    case "deque":
+      return "Deque";
     case "semaphore":
       return "Semaphore";
     case "encoding":
@@ -601,6 +631,8 @@ export function renderStdout(value: VmValue): string {
 
 export function toJsonValue(value: VmValue): JsonValue {
   switch (value.kind) {
+    case "deque":
+      return "Deque";
     case "semaphore":
       return "Semaphore";
     case "encoding":

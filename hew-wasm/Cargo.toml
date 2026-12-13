@@ -29,7 +29,11 @@ wasm-opt = ["-O1", "--enable-bulk-memory", "--enable-nontrapping-float-to-int"]
 [dependencies]
 hew-calendar = { path = "../hew-calendar" }
 hew-analysis = { path = "../hew-analysis" }
-hew-codec = { path = "../hew-codec", features = ["sandbox-schema"] }
+hew-codec = { path = "../hew-codec", features = [
+  "markdown",
+  "sandbox-schema",
+  "xml",
+] }
 hew-compile = { path = "../hew-compile" }
 hew-hir = { path = "../hew-hir" }
 hew-lexer = { path = "../hew-lexer" }

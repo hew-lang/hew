@@ -4,9 +4,8 @@ intent = "The guard traps: the fixture reports DivideByZero and exits 1 under th
 source = "../vertical-slice/accept/wire_map_callback_fault.hew"
 suites = ["acceptance"]
 timeout_seconds = 30
-
-[case.env]
-HEW_WORKERS = "4"
+engines = ["threads", "wasi", "vm"]
+workers = [4]
 
 [case.expected]
 stdout = ""

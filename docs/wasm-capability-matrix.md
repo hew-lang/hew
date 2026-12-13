@@ -2,11 +2,8 @@
 
 Use this matrix to choose between browser analysis, browser sandbox execution,
 and WASI execution. The feature table is generated from
-`wasm-capability-manifest.toml`, the same data the type checker uses for WASI
-warnings and refusals.
-
-When a feature is listed as **Reject** or **Warn**, the type checker enforces
-that disposition at compile time before any code reaches LLVM/WASM codegen.
+`wasm-capability-manifest.toml`, which also supplies the type checker’s WASI
+diagnostics. The checker rejects unavailable calls before code generation.
 
 ---
 
@@ -54,13 +51,15 @@ is identified directly; its runtime-status cell states the current behavior.
 |----|-----------------|------------------|---------------------|-------------------|----------------|
 | `basic-actors` | Basic actors (`spawn`, `send`, `receive`, `ask/await`) | Basic actors (`spawn`, `send`, `receive`, `ask/await`) | Pass | — | Implemented on the wasm32 process driver: the same actor core the native target runs, with the parked root draining the run queue in place of worker threads |
 | `exit-status-range` | Process exit statuses above 125 | Process exit statuses above 125 | Pass | — | WASI `proc_exit` refuses a status above 125, so `exit(n)` for n greater than 125 reaches the host as 1 rather than n. Every other status matches native, including the exit-1 rule an unrecovered fault follows (HEW-SPEC-2026 5.8), whose trap code is a diagnostic tag and never the status |
-| `actor-crash-containment` | Actor-local panic/trap containment and restart | Actor-local panic/trap containment and restart | Pass | — | Checked handler, init and start faults release owned state and return through failure edges; supervised faults use the shared restart and settlement policy |
+| `actor-crash-containment` | Actor-local checked faults and restart | Actor-local checked faults and restart | Pass | — | Checked handler, init and start faults release owned state and return through failure edges; supervised faults use the shared restart and settlement policy |
+| `observe-counters` | Runtime counters and in-process scrapes (`std.observe`) | Runtime counters and in-process scrapes (`std.observe`) | Pass | — | WASI commands measure live heap storage, runnable actors, queued work and mailbox depth. Pass HEW_OBSERVE=hot to the guest to collect allocation, turn and mailbox loss counters. The profiler HTTP server requires native execution. |
+| `actor-heap-limits` | Actor and scope limits (`#[max_heap]`) | Actor and scope limits (`#[max_heap]`) | Pass | — | The shared budget accounts for retained payloads, queue entries, suspension and cleanup. A failed charge follows the checked failure path. |
+| `actor-drain` | Actor-set drain (`hew_actor_drain_set`) | Actor-set drain (`hew_actor_drain_set`) | Pass | — | The driver runs pending work up to the deadline. The embedder receives the remaining live and crashed actor IDs. |
 | `generators` | Generators (`gen fn`) | Generators (`gen fn`) | Pass | — | Scalar-parameter and `fn[clone]`-parameter `gen fn` forms execute through checked continuation frames on Tier 2; full consumption and early-break cleanup verified under wasmtime at O0 and O2 |
 | `patterns-adts-generics` | Pattern matching, ADTs, generics | Pattern matching, ADTs, generics | Pass | — | Implemented |
 | `collections-arithmetic` | Standard collections, arithmetic | Standard collections, arithmetic | Pass | — | Implemented |
 | `layout-hashmap-hashset` | Layout-backed `HashMap` / `HashSet` | Layout-backed `HashMap` / `HashSet` | Pass | — | Supported on Tier 2; descriptor ABI uses target-width layout fields and descriptor hook pointers are value-correct under wasmtime |
 | `actor-ask-reply` | Actor ask/reply | Actor ask/reply | Pass | — | Implemented |
-| `wasi-sockets` | Raw host-provided WASI socket capability | Raw host-provided WASI socket capability | Unsupported (no dedicated diagnostic) | — | Host- and runtime-dependent; Hew's stdlib has no cross-target socket layer |
 | `select` | `select {}` (any arm kind, any timeout expression) | `select {}` operations | Pass | — | Checked readiness waitsets for tasks, actor calls, streams and timers on the cooperative driver |
 | `supervision-trees` | Supervision trees (`supervisor`, `supervisor_child`, `supervisor_stop`) | Supervision tree operations | Pass | — | Checked child construction, restart strategies, stable roles and cooperative teardown use the shared actor runtime |
 | `link-monitor` | Actor `link` / `unlink` / `monitor` / `demonitor` | Link/monitor operations | Pass | — | Local actor and role observations share typed LINK/DOWN delivery and owned subscription cleanup |
@@ -68,42 +67,46 @@ is identified directly; its runtime-status cell states the current behavior.
 | `tasks` | Scope-spawned `Task` handles | Task handles spawned from scopes | Pass | — | Checked task continuations, ordered batches and races on the cooperative driver |
 | `semaphore-non-blocking` | `semaphore.new`, `Semaphore.clone/try_acquire/release/count/close` | `semaphore.new`, `Semaphore.clone/try_acquire/release/count/close` | Pass | — | Explicitly cloned affine handles share a permit count and close independently |
 | `semaphore-blocking-acquire` | `Semaphore.acquire`, `Semaphore.acquire_timeout` | `Semaphore.acquire`, `Semaphore.acquire_timeout` | Pass | — | Owned permit acquisition with cancellation and shared-wheel deadlines |
-| `timers-sleep` | `sleep_ms`, `sleep` | Timer operations | Warn (`Timers`) | timers are cooperative on wasm32: a sleep parks the coroutine and an #[every(duration)] handler fires when the process driver next ticks the shared timer wheel, so granularity follows the driver steps rather than a dedicated ticker | Cooperative coroutine suspension, including within actor handlers |
-| `timers-every` | `#[every(duration)]` periodic handlers | Timer operations | Warn (`PeriodicTimers`) | timers are cooperative on wasm32: a sleep parks the coroutine and an #[every(duration)] handler fires when the process driver next ticks the shared timer wheel, so granularity follows the driver steps rather than a dedicated ticker | Cooperative periodic dispatch on WASI and checked periodic handlers in the browser VM |
+| `utc-calendar` | `std.time.datetime` and `std.time.cron` | UTC dates and schedules | Pass | — | Native, WASI and browser programs share the UTC calendar implementation. |
+| `timers-sleep` | `sleep`, `sleep_until` | Timer operations | Pass | — | Cooperative coroutine suspension, including within actor handlers |
+| `timers-every` | `#[every(duration)]` periodic handlers | Timer operations | Pass | — | Cooperative periodic dispatch on WASI and checked periodic handlers in the browser VM |
 | `streams` | Pipe operations (`stream.pipe`, `Stream<T>.*`, `Sink<T>.*`) | Pipe operations (`stream.pipe`, `Stream<T>.*`, `Sink<T>.*`) | Pass | — | Implemented on the wasm32 process driver: the same suspending queue core the native target runs, with a parked producer or consumer resumed from the driver's run queue instead of a worker thread. The file and socket backings of the same handle types are separately classified |
-| `filesystem-streams` | `std.fs.read`, `std.stream.open`, `std.fs.open_read`, `std.fs.open_write` | Ambient files and file-backed streams | Reject (`FilesystemStreams`) | ambient file constructors and file-backed streams are unavailable on wasm32; WASI directory resources are separately classified | File-backed stream runtime is native-only; path-independent fs helpers remain separately classified |
+| `filesystem-streams` | `std.fs.read`, `std.stream.open`, `std.fs.open_read`, `std.fs.open_write` | Files and file-backed streams | Pass | the WASI host must preopen a directory containing the guest path. The CLI and browser supply no ambient filesystem access | WASI preview1 reads and writes regular files under explicit directory grants. Stream reads, line adapters, EOF and select use the same managed results as native execution. Atomic replacement reports uncertain durability when the host cannot sync the directory after a rename. Metadata and bounded reads without following the final symlink use the same grants. WASI preview1 lacks numeric owners, Unix modes, file locks and filesystem capacity queries. |
 | `directory-resources` | Host-supplied directory resources | Host-supplied directory resources | Pass | the host must explicitly supply directory authority; no ambient directory is granted by default; browser cancellation drains or aborts pending file operations, while synchronous WASI host syscalls cannot be interrupted after entry | WASI preview1 uses explicitly preopened directories; the browser VM uses explicitly supplied OPFS descendant handles with existing directional directory/file owners and asynchronous host completion; external picker handles are refused |
 | `shutdown-observation` | `std.os.wait_for_shutdown` | Shutdown observation | Pass | — | Waits for Close on the WASI driver and sandbox VM. A program can request shutdown on either engine. |
 | `termination-signals` | `std.os.shutdown_signal` | Termination signal subscriptions | Reject (`TerminationSignals`) | termination requests arrive through native signal handlers and a dispatcher thread; a wasm32 module receives no SIGTERM or console control events | Native-only signal dispatcher |
 | `descriptor-readiness` | `std.io.watch_readable`, `std.io.watch_writable` | Descriptor readiness watches | Reject (`DescriptorReadiness`) | a readiness watch waits on the native I/O reactor, which is not compiled for wasm32 | Native-only reactor watch |
 | `http-client` | `std.net.http.client.*`, `client.Response.*` | std.net.http.client operations | Reject (`HttpClient`) | the std.net.http.client wrappers are native-only and have no wasm32 networking bridge | Native-only wrapper module |
 | `smtp` | `std.net.smtp.*`, `smtp.Conn.*` | std.net.smtp operations | Reject (`Smtp`) | the std.net.smtp transport is native-only and has no wasm32 SMTP bridge | Native-only transport wrapper |
-| `websocket` | `std.net.websocket.*`, `websocket.Conn.*`, `websocket.Server.*` | std.net.websocket operations | Reject (`WebSocket`) | the std.net.websocket transport uses native sockets and OS threads and has no wasm32 WebSocket bridge | Native-only socket and reader-thread transport |
+| `websocket` | `websocket.connect`, `websocket.listen`, `websocket.Conn.*`, `websocket.Server.*` | std.net.websocket operations | Reject (`WebSocket`) | the std.net.websocket transport uses native sockets and OS threads and has no wasm32 WebSocket bridge | Native-only socket and reader-thread transport |
 | `http-server` | `http.listen`, `http.listen_with`, `http.Server.*`, `http.Request.*` | HTTP server operations | Reject (`HttpServer`) | the std.net.http server is backed by native sockets and an event loop and has no cooperative wasm32 implementation | Native-only runtime module |
-| `tcp-networking` | `net.listen`, `net.connect`, `net.*`, `net.Listener.*`, `net.Connection.*` | TCP networking operations | Reject (`TcpNetworking`) | hew_tcp_listen / hew_tcp_connect require the native OS socket layer; the transport runtime module is not compiled for wasm32 | Native-only runtime module |
-| `process-execution` | `process.run`, `process.start`, `process.*`, `process.Child.*` | Process execution operations | Reject (`ProcessExecution`) | hew_process_start_shell / hew_process_start require the native OS process model; the process runtime module is not compiled for wasm32 | Native-only runtime module |
-| `tls` | `std.net.tls.connect/read/write/close`, `tls.TlsStream.*` | std.net.tls operations | Reject (`Tls`) | the std.net.tls transport is backed by rustls over native sockets and has no wasm32 TLS bridge | Native TLS-over-TCP stack today; no documented wasm32 path |
+| `endpoint-parsing` | `net.parse_endpoint`, `net.port_arg`, `net.size_arg`, `net.duration_ms`, `tls.options`, `websocket.options` | Endpoint validation and connection settings | Pass | — | Validating an address and constructing options use ordinary values without opening a socket |
+| `tcp-networking` | `net.listen`, `net.connect`, `net.connect_timeout`, `net.broadcast_except`, `net.Listener.*`, `net.Connection.*` | TCP networking operations | Reject (`TcpNetworking`) | hew_tcp_listen / hew_tcp_connect require the native OS socket layer; the transport runtime module is not compiled for wasm32 | Native-only runtime module |
+| `process-settings` | `process.command`, `process.inherited_options` and `http.Limits` | Command and server configuration | Pass | — | Arguments, spawn options and HTTP limits are ordinary values. Launching a child or binding a socket requires a native host. |
+| `process-execution` | `process.run`, `process.run_argv`, `process.start`, `process.start_with_options`, `Command.output`, `Command.output_with_options`, `process.Child.*` | Process execution operations | Reject (`ProcessExecution`) | hew_process_start_shell / hew_process_start require the native OS process model; the process runtime module is not compiled for wasm32 | Native-only runtime module |
+| `tls` | `tls.connect`, `tls.TlsStream.*` | std.net.tls operations | Reject (`Tls`) | the std.net.tls transport is backed by rustls over native sockets and has no wasm32 TLS bridge | Native TLS-over-TCP stack today; no documented wasm32 path |
 | `quic` | `std.net.quic.*`, `quic.QUICEndpoint.*`, `quic.QUICConnection.*`, `quic.QUICStream.*`, `quic.QUICEvent.*` | std.net.quic operations | Reject (`Quic`) | the std.net.quic transport is backed by quinn over native sockets and has no wasm32 QUIC bridge | native QUIC is feature-gated and not compiled for wasm32 |
 | `dns` | `std.net.dns.resolve`, `dns.lookup_host` | std.net.dns resolver operations | Reject (`Dns`) | the std.net.dns resolver uses the native OS resolver and has no wasm32 implementation | Native OS resolver; not compiled for wasm32 |
-| `std-os` | `std.os` arguments, environment, directories and host information | std.os environment and path operations | Reject (`OsEnv`) | these environment and host information functions require the native OS runtime | Hew OS/env helpers are native-only today even where WASI may offer host data |
+| `process-context` | `std.os.args`, `args_tail`, `env`, `has_env`, `set_env`, `remove_env`, `cwd`, `home_dir` and `temp_dir` | Program arguments, environment and guest paths | Pass | — | Arguments and environment come from the WASI host. Changes stay in the guest. Directory names do not grant filesystem access. |
+| `std-os` | `std.os.hostname` and `pid` | std.os host identity | Reject (`OsEnv`) | WASI supplies no host name or process ID | Requires host information outside the WASI process environment |
 | `distributed` | `Node.*` (`start`, `shutdown`, `connect`, `identity_key`, `id`, `peer`, `register`, `unregister`, `lookup`), `std.net.cluster` observation operations, `std.net.service` acquisition and grants, `std.work`, remote actor calls, and remote monitor/link operations | Distributed node and remote-actor operations | Reject (`Distributed`) | the Node cluster API and remote actor calls route through the native mesh transport (hew_node_api_* / hew_remote_call_*), which is not compiled for wasm32 | Node signing identities, hybrid TLS connections, cluster admission, registry/SWIM and cross-node lifecycle are native-only |
 | `stdin-input` | Standard input reads | Standard input reads | Pass | — | Native and WASI standard input is host-provided |
 | `crypto-random` | `std.crypto.hash.random_bytes` | std.crypto.hash.random_bytes operations | Pass | — | Implemented via OS entropy on native targets and WASI `random_get` (`getrandom`) on `wasm32-wasip1`; fails closed when entropy is unavailable |
 | `crypto-encrypt` | `std.crypto.encrypt.*` | std.crypto.encrypt operations | Pass | — | Implemented in pure Rust (`aes-gcm` + `getrandom`) across native and `wasm32-wasip1` |
 | `crypto-sign` | `std.crypto.sign.*` | std.crypto.sign operations | Pass | — | Implemented in pure Rust (`ed25519-dalek` + `getrandom`) across native and `wasm32-wasip1` |
-| `unseeded-random` | Unseeded UUID and password-salt generation | Unseeded UUID and password-salt generation | Pass | — | Native UUID and password helpers use host entropy rather than the seeded program PRNG |
-| `filesystem-inspection` | Filesystem inspection outside std.fs | Filesystem inspection outside std.fs | Pass | — | Path metadata and glob expansion read the host filesystem directly |
+| `jwt` | `std.crypto.jwt` | JSON Web Tokens | Pass | — | Native and WASI programs share JWT claim validation and support HS256, HS384 and HS512. |
+| `unseeded-random` | Unseeded UUID and password-salt generation | Unseeded UUID and password-salt generation | Pass | — | Native and WASI programs use host entropy for UUIDs and Argon2id salts. The seeded program PRNG does not supply either. |
+| `filesystem-inspection` | Filesystem inspection outside std.fs | Filesystem inspection outside std.fs | Pass | — | Lexical path operations use the target separator. WASI path metadata and glob expansion require a preopened directory. |
 
 ---
 
 ## Disposition rationale
 
-### ⚠️ Warn (warning-level)
+### Cooperative execution
 
-Warnings identify supported operations whose timing differs on the
-single-threaded cooperative WASM scheduler. `sleep`, `sleep_until`, and
-`#[every(duration)]` use the shared timer wheel. The process driver ticks that
-wheel against the WASI clock while the root waits.
+`sleep` and `sleep_until` suspend the calling coroutine until its deadline.
+They share the timer wheel with `#[every(duration)]` handlers. The process
+driver advances the wheel against the WASI clock while the root waits.
 
 Local actors, supervision trees, links, monitors, structured task scopes,
 `select` and in-memory pipes share the cooperative runtime on Tier 2.
@@ -112,21 +115,28 @@ roles, and terminal hooks complete before child state is released. Semaphore
 acquisition, timed acquisition and cancellation also share their owned permit
 operation with native execution.
 
-### 🚫 Error (compile-time reject)
+### Host requirements
 
-An error means the compiler rejects the operation before code generation. The
-diagnostic reason in the table names the missing WASI runtime facility and,
-where available, a supported alternative. In particular:
+WASI programs can use ordinary files, file streams and directory resources
+within directories the host has opened for them. A missing grant is an I/O
+error at run time. The browser sandbox has no ambient filesystem.
 
-- File and socket streams depend on the native I/O reactor. Networking,
-  subprocess, and distributed-node APIs are native-only.
+Hew rejects operations that need native sockets, subprocesses, termination
+signals, descriptor readiness or a distributed node. The WASI Preview 1
+target has no portable way to bind and connect the sockets Hew needs.
+A host extension by itself does not provide a Hew transport.
 
-### ⚠️ Unclassified host capability
+The native profiler samples worker threads. A WASI instance drives its own
+queue without native workers or a blocking pool. Host profilers can observe
+the instance from outside it.
 
-Some unsupported rows have no dedicated checker diagnostic. Raw sockets are
-the current example: a WASI host may provide them, while Hew's stdlib
-networking surface remains native-only. Treat these rows as unsupported on
-Tier 2.
+### Faults and cleanup
+
+Checked actor faults follow the same failure and restart rules on native
+and WASI. The shared acceptance cases cover calls queued behind a failed
+turn, charged values held by a mailbox, failure during cleanup and the
+status of an unrecovered fault. A hardware fault or a WebAssembly engine
+trap outside a checked Hew operation can end the process or instance.
 
 ---
 
@@ -171,8 +181,8 @@ are compiled for wasm32. WASI execution at O0 and O2 verifies scalar parameters
 and a named function supplied to a `fn[clone]` parameter through full consumption
 and early break, including producer defer cleanup.
 
-Generators that depend on stream I/O are additionally covered by the Streams
-reject above at the point of the stream call.
+A generator reads a file stream under the same guest directory grant as
+any other caller. A socket operation still requires a native transport.
 
 ---
 
@@ -197,7 +207,7 @@ form consumed by browser/playground tooling and the WASI e2e test suite.
 |-------|-------|---------|
 | `browser` | `"analysis-only"` | The entry can be analysed (lex/parse/typecheck) in-browser via `hew-wasm`. This value tracks the `hew-wasm` analysis crate and is invariant for all curated entries in this manifest; the sandbox VM execution target is tracked separately in `hew-lang/playground`. |
 | `wasi` | `"runnable"` | The example compiles and executes correctly under `hew build --target=wasm32-wasi` (Tier 2). |
-| `wasi` | `"unsupported"` | The example uses a Warn / Reject surface or relies on a documented `WASM-TODO` capability that Hew does not currently treat as runnable on WASM32. |
+| `wasi` | `"unsupported"` | The example requires an operation the checker rejects. Its entry names the feature and gives the reason. |
 
 ### Current WASI capability summary
 

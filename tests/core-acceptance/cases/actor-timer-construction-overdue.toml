@@ -4,9 +4,8 @@ intent = "An overdue timer cancels a computing start, cancels pending timers, dr
 source = "cases/actor-timer-construction-overdue.hew"
 suites = ["acceptance", "safety"]
 timeout_seconds = 30
-
-[case.env]
-HEW_WORKERS = "1"
+engines = ["threads", "wasi", "vm"]
+workers = [1]
 
 [case.expected]
 stdout = "closed pending\nclosed overdue\nclosed queued\nclosed state\n"

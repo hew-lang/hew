@@ -2129,16 +2129,13 @@ mod tests {
     /// and produces correct output.  Skips WASI tests gracefully when either
     /// wasmtime is missing or the WASM runtime library is not built.
     ///
-    /// Uses `wasi_runner::find_wasmtime()` — the same lookup used at runtime —
-    /// so that tests skip iff the feature would also fail at runtime (not just
-    /// when `wasmtime` happens to be absent from `PATH` while still reachable
-    /// via the `~/.wasmtime/bin/` fallback).
+    /// Use the same Wasmtime lookup as ordinary execution.
     fn require_wasi_toolchain() -> bool {
         static OK: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
         *OK.get_or_init(|| {
             // Use the same wasmtime locator as production code so the test skip
             // decision is consistent with whether eval would actually succeed.
-            if crate::wasi_runner::find_wasmtime().is_none() {
+            if crate::wasmtime::run_command().is_none() {
                 eprintln!(
                     "WASI eval tests skipped: wasmtime not found \
                      (checked PATH and ~/.wasmtime/bin/)"

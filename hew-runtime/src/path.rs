@@ -6,7 +6,7 @@
 //! - `hew_path_is_dir`    — test whether a path is a directory
 //! - `hew_path_absolute`  — resolve a path to an absolute form
 //! - `hew_path_separator` — native separator for Hew lexical path helpers
-//! - `hew_glob`           — expand a glob pattern via POSIX `glob(3)`
+//! - `hew_glob`           — expand a glob pattern
 //! - `hew_glob_is_valid`  — whether the expansion completed without error
 //! - `hew_glob_error`     — the expansion failure detail, when there is one
 //! - `hew_glob_count`     — number of matched paths in a `HewGlobResult`
@@ -15,9 +15,8 @@
 //!
 //! The metadata helpers fail-closed (null / false / 0) rather than propagating
 //! I/O errors, consistent with the existing `hew_path_exists` contract in
-//! `file_io.rs`.  Glob expansion uses the platform's POSIX `glob(3)` via
-//! `libc` and copies the matched strings into a heap-owned `Vec<String>` so
-//! that the `libc::glob_t` can be freed immediately after the walk.  An
+//! `file_io.rs`. Unix uses POSIX `glob(3)`. Windows and WASI walk the
+//! filesystem through Rust, respecting the host’s directory grants. An
 //! expansion that aborts (an unreadable directory, an allocation failure, or a
 //! platform with no implementation) records the failure on the result instead
 //! of returning zero matches, so a caller can tell "nothing matched" apart from
@@ -46,15 +45,13 @@ pub extern "C" fn hew_path_separator() -> *mut HewString {
 /// `path` must be a live managed string (or null).
 #[no_mangle]
 pub unsafe extern "C" fn hew_path_is_file(path: *const HewString) -> i32 {
-    if path.is_null() {
+    // SAFETY: the caller lends the managed path for this call.
+    let Some(path) = (unsafe {
+        crate::file_io::file_path(path, "hew_path_is_file", crate::generator::Access::Read)
+    }) else {
         return 0;
-    }
-    // SAFETY: caller guarantees `path` is a live managed string.
-    let rust_path = unsafe { string_as_str(path) };
-    if rust_path.contains('\0') {
-        return 0;
-    }
-    i32::from(std::path::Path::new(rust_path).is_file())
+    };
+    i32::from(path.is_file())
 }
 
 /// Test whether `path` refers to a directory.
@@ -67,15 +64,13 @@ pub unsafe extern "C" fn hew_path_is_file(path: *const HewString) -> i32 {
 /// `path` must be a live managed string (or null).
 #[no_mangle]
 pub unsafe extern "C" fn hew_path_is_dir(path: *const HewString) -> i32 {
-    if path.is_null() {
+    // SAFETY: the caller lends the managed path for this call.
+    let Some(path) = (unsafe {
+        crate::file_io::file_path(path, "hew_path_is_dir", crate::generator::Access::Read)
+    }) else {
         return 0;
-    }
-    // SAFETY: caller guarantees `path` is a live managed string.
-    let rust_path = unsafe { string_as_str(path) };
-    if rust_path.contains('\0') {
-        return 0;
-    }
-    i32::from(std::path::Path::new(rust_path).is_dir())
+    };
+    i32::from(path.is_dir())
 }
 
 /// Return the absolute form of `path`.
@@ -149,17 +144,17 @@ type GlobExpansion = Result<Vec<String>, String>;
 /// The caller owns the returned pointer and must release it with `hew_glob_free`.
 #[no_mangle]
 pub unsafe extern "C" fn hew_glob(pattern: *const HewString) -> *mut HewGlobResult {
-    if pattern.is_null() {
-        crate::set_last_error("hew_glob: pattern is null");
-        return Box::into_raw(Box::new(HewGlobResult {
-            matches: vec![],
-            error: Some("hew_glob: pattern is null".to_owned()),
-        }));
-    }
-    // SAFETY: caller guarantees `pattern` is a live managed string.
-    let expansion = unsafe { hew_cabi::string::string_to_cstring(pattern) }
-        .map_err(|_| "hew_glob: pattern contains interior NUL".to_owned())
-        .and_then(|pattern| glob_expand(&pattern));
+    let expansion = if pattern.is_null() {
+        Err("hew_glob: pattern is null".to_owned())
+    } else if crate::generator::enabled() {
+        // A glob can enumerate names outside a generator's declared inputs.
+        Err("hew_glob: generators cannot expand path patterns".to_owned())
+    } else {
+        // SAFETY: the caller guarantees a live managed string.
+        unsafe { hew_cabi::string::string_to_cstring(pattern) }
+            .map_err(|_| "hew_glob: pattern contains interior NUL".to_owned())
+            .and_then(|pattern| glob_expand(&pattern))
+    };
 
     match expansion {
         Ok(matches) => {
@@ -181,10 +176,7 @@ pub unsafe extern "C" fn hew_glob(pattern: *const HewString) -> *mut HewGlobResu
 
 /// Perform the glob expansion and return the matched strings.
 ///
-/// Uses `libc::glob` on unix targets and the `glob` crate on Windows, which
-/// implements the same recursive (`**`) and single-level (`*`, `?`, `[...]`)
-/// pattern syntax `std/path.hew` documents without a hand-rolled
-/// FindFirstFileW/FindNextFileW walk.
+/// Unix uses `libc::glob`. Windows and WASI use the `glob` crate.
 fn glob_expand(pattern: &CStr) -> GlobExpansion {
     #[cfg(target_family = "unix")]
     {
@@ -192,7 +184,7 @@ fn glob_expand(pattern: &CStr) -> GlobExpansion {
     }
     #[cfg(not(target_family = "unix"))]
     {
-        glob_expand_windows(pattern)
+        glob_expand_portable(pattern)
     }
 }
 
@@ -200,7 +192,7 @@ fn glob_expand(pattern: &CStr) -> GlobExpansion {
 /// results are the matched paths in sorted order, and an entry that cannot be
 /// read (rather than simply not matching) aborts the whole expansion.
 #[cfg(not(target_family = "unix"))]
-fn glob_expand_windows(pattern: &CStr) -> GlobExpansion {
+fn glob_expand_portable(pattern: &CStr) -> GlobExpansion {
     let pattern_text = pattern.to_string_lossy();
 
     // A pattern with no glob metacharacters is a literal path. POSIX
@@ -233,7 +225,7 @@ fn glob_expand_windows(pattern: &CStr) -> GlobExpansion {
     for entry in paths {
         match entry {
             Ok(path) => match path.to_str() {
-                Some(s) => results.push(s.replace('\\', "/")),
+                Some(s) => results.push(s.replace(std::path::MAIN_SEPARATOR, "/")),
                 None => {
                     return Err(format!(
                         "hew_glob: expansion of '{pattern_text}' matched a non-UTF-8 path"
@@ -609,11 +601,11 @@ mod tests {
         text
     }
 
-    // Windows glob is implemented via the `glob` crate (glob_expand_windows)
+    // Windows glob is implemented via the `glob` crate (glob_expand_portable)
     // and normalizes matched paths to '/' separators, matching the POSIX walk.
     #[cfg(not(target_family = "unix"))]
     #[test]
-    fn glob_matches_files_on_windows_with_forward_slashes() {
+    fn glob_matches_files_with_forward_slashes() {
         let dir = test_dir("glob_match");
         std::fs::write(dir.join("a.txt"), "").unwrap();
         let pattern = format!("{}/*.txt", dir.to_str().unwrap().replace('\\', "/"));

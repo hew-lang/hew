@@ -221,7 +221,6 @@ pub(crate) fn current_context_can_unwind() -> bool {
 /// Whether this stack is inside an actor dispatch. A process root task that has
 /// suspended runs under a task context whose actor slot is null; that is not a
 /// dispatch.
-#[cfg(not(target_arch = "wasm32"))]
 #[must_use]
 pub(crate) fn current_context_is_actor_dispatch() -> bool {
     let ctx = current_context();

@@ -30,12 +30,17 @@ mod formats;
 mod json;
 mod json_sink;
 pub mod managed_tree;
+#[cfg(feature = "markdown")]
+pub mod markdown;
 pub mod property;
+pub mod protobuf;
 mod sink;
 mod source;
 mod table;
 pub mod typed;
 mod value;
+#[cfg(feature = "xml")]
+pub mod xml;
 pub mod yaml_value;
 
 pub use error::DecodeError;

@@ -5,6 +5,7 @@ source = "cases/defer-resources.hew"
 fixtures = "fixtures/file-resources"
 suites = ["acceptance", "safety"]
 timeout_seconds = 15
+engines = ["threads", "wasi"]
 
 [case.expected]
 stdout = "closed\n7\nclosed\n8\nRECORD\nreleased\n"

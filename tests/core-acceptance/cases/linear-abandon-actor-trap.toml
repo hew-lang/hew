@@ -4,7 +4,7 @@ intent = "A trap in a receive fn abandons its live linear argument, and the cras
 source = "cases/linear-abandon-actor-trap.hew"
 suites = ["acceptance", "safety"]
 timeout_seconds = 30
-engines = ["threads", "vm"]
+engines = ["threads", "wasi", "vm"]
 
 [case.expected]
 stdout = "rollback 2\nrollback 1\ntrapped true\n"

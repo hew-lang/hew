@@ -21,7 +21,6 @@ use std::sync::atomic::{AtomicBool, Ordering};
 ///
 /// Note: External C code calling `setenv`/`getenv`/`unsetenv` bypasses this lock
 /// (POSIX limitation). Hew programs should use the `hew_env_*` functions exclusively.
-// native-only: ENV_LOCK wraps std::env which has no WASI equivalent
 pub(crate) static ENV_LOCK: std::sync::LazyLock<PoisonSafeRw<()>> =
     // `()` is intentional; this lock only synchronizes environ access.
     std::sync::LazyLock::new(|| PoisonSafeRw::new(()));
@@ -153,8 +152,8 @@ fn read_process_args() -> Vec<String> {
     }
     #[cfg(not(target_os = "freebsd"))]
     {
-        // Linux reads /proc/self/cmdline; macOS uses _NSGetArgv — both work
-        // without Rust runtime init.
+        // WASI supplies arguments directly to the guest. Like Linux and
+        // macOS, it does not need a Rust entry point for this lookup.
         std::env::args().collect()
     }
 }
@@ -432,25 +431,32 @@ pub unsafe extern "C" fn hew_cwd() -> *mut HewString {
     string_from_str(s)
 }
 
-/// Return the system temporary directory as an owned managed string.
-///
-/// Uses `std::env::temp_dir()` which respects `TMPDIR`/`TMP`/`TEMP` env vars.
-/// Trailing path separators are stripped for cross-platform consistency.
+/// Return the temporary directory name as an owned managed string.
+/// On WASI a name alone confers no access to the host filesystem.
 ///
 /// # Safety
 ///
 /// No preconditions. The returned pointer must be freed with `hew_string_drop`.
 #[no_mangle]
 pub unsafe extern "C" fn hew_temp_dir() -> *mut HewString {
-    // SAFETY: ENV_LOCK synchronises access to the process-global environ
-    // array — std::env::temp_dir() reads TMPDIR/TMP/TEMP under the hood.
     ENV_LOCK.read_access(|()| {
-        let mut tmp = std::env::temp_dir().to_string_lossy().into_owned();
-        // Strip trailing separator for consistent path concatenation.
-        while tmp.ends_with('/') || tmp.ends_with('\\') {
-            tmp.pop();
-        }
-        string_from_str(&tmp)
+        // Rust's WASI temp_dir panics. Use the guest environment, just as
+        // hew_home_dir does, and the conventional guest name when unset.
+        #[cfg(target_arch = "wasm32")]
+        let tmp = std::env::var("TMPDIR")
+            .ok()
+            .filter(|value| !value.is_empty())
+            .unwrap_or_else(|| "/tmp".to_owned());
+        #[cfg(not(target_arch = "wasm32"))]
+        let tmp = std::env::temp_dir().to_string_lossy().into_owned();
+        // Keep the separator on a filesystem root, including a drive root.
+        let path = std::path::Path::new(&tmp);
+        let name = if path.has_root() && path.parent().is_none() {
+            &tmp
+        } else {
+            tmp.trim_end_matches(std::path::is_separator)
+        };
+        string_from_str(name)
     })
 }
 
@@ -477,6 +483,7 @@ pub unsafe extern "C" fn hew_home_dir() -> *mut HewString {
 /// # Safety
 ///
 /// No preconditions. The returned pointer must be freed with `hew_string_drop`.
+#[cfg(not(target_arch = "wasm32"))]
 #[no_mangle]
 pub unsafe extern "C" fn hew_hostname() -> *mut HewString {
     #[cfg(unix)]
@@ -516,6 +523,7 @@ pub unsafe extern "C" fn hew_hostname() -> *mut HewString {
 /// # Safety
 ///
 /// No preconditions.
+#[cfg(not(target_arch = "wasm32"))]
 #[no_mangle]
 pub unsafe extern "C" fn hew_pid() -> i32 {
     std::process::id().cast_signed()
@@ -855,8 +863,8 @@ mod tests {
         // SAFETY: ptr is a live managed string.
         let text = unsafe { read_and_free(ptr) };
         assert!(!text.is_empty());
-        // Should not end with a separator.
-        assert!(!text.ends_with('/') && !text.ends_with('\\'));
+        let path = std::path::Path::new(&text);
+        assert!(path.parent().is_none() || !text.ends_with(std::path::is_separator));
     }
 
     #[test]

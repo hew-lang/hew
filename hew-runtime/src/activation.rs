@@ -654,11 +654,7 @@ pub(crate) fn activate_queued_actor(actor: *mut HewActor) {
         background: a.is_background(),
     };
 
-    if a.checked_invocation.load(Ordering::Acquire).is_null()
-        || a.native
-            .as_ref()
-            .is_some_and(|native| native.cleanup.is_driving())
-    {
+    if !crate::actor_native::cleanup::handler_owns_turn(a) {
         // SAFETY: this worker owns the Running activation. Cleanup resumes
         // through the same incarnation wake protocol before another handler.
         if unsafe { crate::actor_native::cleanup::drive_actor_cleanup(a) } {

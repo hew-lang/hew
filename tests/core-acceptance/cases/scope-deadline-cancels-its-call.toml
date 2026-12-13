@@ -4,7 +4,7 @@ intent = "A call that waits past its enclosing scope deadline cancels the scope 
 source = "cases/scope-deadline-cancels-its-call.hew"
 suites = ["acceptance"]
 timeout_seconds = 30
-engines = ["threads"]
+engines = ["threads", "wasi", "vm"]
 workers = [1, 4]
 
 [case.expected]

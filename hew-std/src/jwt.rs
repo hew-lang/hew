@@ -10,6 +10,9 @@ use hew_cabi::string::{string_as_str, string_from_str, HewString};
 use jsonwebtoken::{errors::ErrorKind, Algorithm, DecodingKey, EncodingKey, Header, Validation};
 use std::os::raw::c_char;
 
+#[cfg(target_os = "wasi")]
+mod wasi;
+
 /// Map an algorithm integer to a [`jsonwebtoken::Algorithm`].
 ///
 /// 0 = HS256, 1 = HS384, 2 = HS512. Returns `None` for unknown values.
@@ -178,6 +181,8 @@ fn validate_hmac_secret(secret: &str, algorithm: Algorithm) -> Result<(), HewJwt
     if secret.len() < minimum {
         return Err(HewJwtError::InvalidKey);
     }
+    #[cfg(target_os = "wasi")]
+    wasi::install()?;
     Ok(())
 }
 

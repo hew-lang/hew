@@ -180,7 +180,8 @@ impl RaceGroup {
                 hew_checked_scope_wait_take_fault(&raw const *self.wait, &raw mut drained);
                 self.fault = hew_fault_combine(self.fault, drained);
                 if self.cancellation != 0 && self.fault.is_null() {
-                    self.fault = crate::fault::hew_fault_new(self.cancellation);
+                    self.fault =
+                        crate::fault::hew_fault_from_cancellation(state, self.cancellation);
                 }
                 if self.winner && !self.fault.is_null() {
                     let result = checked(self.task).lock_or_recover();

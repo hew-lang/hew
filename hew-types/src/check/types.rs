@@ -4665,10 +4665,7 @@ pub struct Checker {
     pub(super) has_checked_program: bool,
     /// Dependency-only finalization shared by roots forked from one checkpoint.
     pub(super) finalization_memo: super::dependency_analysis::FinalizationMemo,
-    /// Tracks (span, feature) pairs we've already warned about for WASM limits.
-    pub(super) wasm_warning_spans: HashSet<(SpanKey, WasmUnsupportedFeature)>,
     /// Tracks (span, feature) pairs we've already rejected as errors for WASM.
-    /// Separate from `wasm_warning_spans` to allow independent deduplication.
     pub(super) wasm_reject_spans: HashSet<(SpanKey, WasmUnsupportedFeature)>,
     /// Tracks slice annotation spans we've already rejected so repeated
     /// resolution passes don't emit duplicate diagnostics.
@@ -5162,7 +5159,6 @@ impl Checker {
             must_use_types: HashSet::new(),
             has_checked_program: false,
             finalization_memo: super::dependency_analysis::FinalizationMemo::default(),
-            wasm_warning_spans: HashSet::new(),
             wasm_reject_spans: HashSet::new(),
             open_rewrites: Vec::new(),
             literal_inference: super::literals::LiteralInference::default(),

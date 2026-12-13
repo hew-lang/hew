@@ -4,7 +4,7 @@ intent = "A shutdown request applies a stop held behind a restart whose replacem
 source = "cases/supervisor-held-stop-cut-by-shutdown.hew"
 suites = ["acceptance", "safety"]
 timeout_seconds = 30
-engines = ["threads", "driver", "vm"]
+engines = ["threads", "driver", "wasi", "vm"]
 workers = [4]
 
 [case.expected]

@@ -4,6 +4,7 @@ intent = "A compiler callable imported from std.builtins by name, alias or quali
 source = "cases/builtin-import-spellings.hew"
 suites = ["acceptance"]
 timeout_seconds = 30
+engines = ["threads", "wasi", "vm"]
 
 [case.expected]
 stdout = "aliased\nmodule 8\nno newline\n4!\nqualified\n5\npartial\n6\n"

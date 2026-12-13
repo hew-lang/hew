@@ -2,6 +2,7 @@
 id = "enum-resource-variant-xml-string-temp"
 intent = " Shape `xml_string_temp` (xml string return temporary is released) runs to its exact outcome with no leak, double free or use after free under ASan/LSan."
 source = "cases/enum-resource-variant-xml-string-temp.hew"
+engines = ["threads", "wasi", "vm"]
 suites = ["acceptance", "safety"]
 timeout_seconds = 60
 

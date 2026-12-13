@@ -1,0 +1,28 @@
+import std.stream;
+
+fn main() {
+    let (tx, rx): (Sink<i64>, Stream<i64>) = stream.pipe(2).expect("pipe");
+    let limited = rx.take(4294967296);
+    assert(limited.try_recv().is_none());
+    tx.send(12).expect("first");
+    assert(limited.recv().expect("wide limit") == 12);
+    let last = limited.take(1).take(3);
+    tx.send(34).expect("second");
+    tx.send(56).expect("remainder");
+    assert(last.try_recv().expect("one left") == 34);
+    let exhausted = select {
+        item from last.recv() => item.is_none(),
+        after 5s => false,
+    };
+    assert(exhausted);
+    assert(last.recv().is_none());
+    last.close();
+    tx.close();
+    let (writer, reader): (Sink<i64>, Stream<i64>) = stream.pipe(1).expect("pipe");
+    writer.send(78).expect("unused");
+    let none = reader.take(-1);
+    assert(none.recv().is_none());
+    none.close();
+    writer.close();
+    println("stream limits");
+}

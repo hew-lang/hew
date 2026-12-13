@@ -1,5 +1,6 @@
 // Exercise the actual browser export with the matching VM after `make wasm`.
 import assert from 'node:assert/strict';
+import {createHash} from 'node:crypto';
 import {mkdtempSync, readFileSync, rmSync, writeFileSync} from 'node:fs';
 import {dirname, join, resolve} from 'node:path';
 import {tmpdir} from 'node:os';
@@ -16,6 +17,27 @@ const wasmBridges = bridgesFromWasmModule(compiler);
 const compile = (entry, files) => JSON.parse(compiler.compileProjectToSandboxBytecode(JSON.stringify({entry, files}), 'sandbox-vm-export'));
 const source = (path, source) => ({path, source});
 const manifest = source('user/hew.toml', '[package]\nname = "user"\n');
+
+test('import diagnostics use the supplied module and its UTF-8 byte offsets', () => {
+  const entry = 'import stock.{balance};\nfn main() { println(balance()); }\n';
+  const stock = '// café 東京\npub fn balance() -> i64 { "incorrect" }\n';
+  const bytes = Buffer.from(stock);
+  const files = new Map([['stock.hew', stock]]);
+  const analysis = JSON.parse(compiler.analyze(entry, files));
+  const checked = JSON.parse(compiler.type_check(entry, files));
+  const compiled = JSON.parse(compiler.compileToSandboxBytecode(entry, 'sandbox-vm-export', files));
+  const project = compile('main.hew', [source('main.hew', entry), source('stock.hew', stock)]);
+  for (const output of [analysis, checked, compiled, project]) {
+    const error = output.diagnostics.find(d => d.kind === 'E_TYPE_MISMATCH');
+    assert.equal(error?.source_module, 'stock.hew');
+    assert.equal(bytes.subarray(error.start_offset, error.end_offset).toString(), '"incorrect"');
+    if (output === analysis || output === checked) {
+      assert.equal(error.source_hash, createHash('sha256').update(bytes).digest('hex'));
+    }
+  }
+  files.set('stock.hew', 'pub fn balance() -> i64 { 8 }');
+  assert.ok(JSON.parse(compiler.compileToSandboxBytecode(entry, 'sandbox-vm-export', files)).bytecode);
+});
 
 test('completion insertions compile and execute with the intended call context', async () => {
   const welcome = '\n// Welcome to Hew Playground!\n// Tap an example or write your own code.\n\nfn main() {\n    println("Hello from Hew!");\n}\n';

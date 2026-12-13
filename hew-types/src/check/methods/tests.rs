@@ -80,17 +80,17 @@ mod tests {
     }
 
     #[test]
-    fn wasm_file_stream_function_policy_uses_canonical_std_owner_not_spellings() {
+    fn wasm_host_function_policy_uses_canonical_std_owner_not_spellings() {
         let span = 0..0;
         let mut checker = Checker::new(ModuleRegistry::new(vec![]));
         checker.enable_wasm_target();
         checker
             .canonical_std_module_sources
-            .insert("std.fs".to_string());
+            .insert("std.os".to_string());
         checker
             .module_import_bindings
-            .insert((None, 0, "files".to_string()), "std.fs".to_string());
-        checker.reject_wasm_native_only_module_function("files", "read", &span);
+            .insert((None, 0, "system".to_string()), "std.os".to_string());
+        checker.reject_wasm_native_only_module_function("system", "pid", &span);
         assert_eq!(checker.errors.len(), 1, "module alias must reject");
 
         // Use a fresh checker: the production de-duplication key intentionally
@@ -99,20 +99,20 @@ mod tests {
         checker.enable_wasm_target();
         checker
             .canonical_std_module_sources
-            .insert("std.fs".to_string());
-        checker.reject_wasm_native_only_function_identity("std.fs.read", &span);
+            .insert("std.os".to_string());
+        checker.reject_wasm_native_only_function_identity("std.os.pid", &span);
         assert_eq!(checker.errors.len(), 1, "named-import identity must reject");
 
         let mut checker = Checker::new(ModuleRegistry::new(vec![]));
         checker.enable_wasm_target();
         checker
             .module_import_bindings
-            .insert((None, 0, "lookalike".to_string()), "app.fs".to_string());
-        checker.reject_wasm_native_only_module_function("lookalike", "read", &span);
-        checker.reject_wasm_native_only_function_identity("app.fs.read", &span);
+            .insert((None, 0, "lookalike".to_string()), "app.os".to_string());
+        checker.reject_wasm_native_only_module_function("lookalike", "pid", &span);
+        checker.reject_wasm_native_only_function_identity("app.os.pid", &span);
         assert!(
             checker.errors.is_empty(),
-            "a user package with the same leaf must not inherit std.fs policy"
+            "a user package with the same leaf must not inherit std.os policy"
         );
     }
 

@@ -4,9 +4,8 @@ intent = "On the deterministic driver, a selection over a stream whose codec ask
 source = "cases/wait-cycle-select-producer.hew"
 suites = ["acceptance", "safety"]
 timeout_seconds = 30
-
-[case.env]
-HEW_DETERMINISTIC = "schedule=fifo"
+engines = ["driver", "wasi", "vm"]
+deterministic = "schedule=fifo"
 
 [case.expected]
 stdout = "timer\nitem\n"

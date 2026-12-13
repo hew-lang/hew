@@ -4,7 +4,7 @@ intent = "A link reports a crash and nothing else, before or after the end: a ho
 source = "cases/link-end-matrix.hew"
 suites = ["acceptance", "safety"]
 timeout_seconds = 30
-engines = ["threads", "driver", "vm"]
+engines = ["threads", "driver", "wasi", "vm"]
 workers = [2]
 deterministic = "schedule=fifo"
 

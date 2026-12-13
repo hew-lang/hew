@@ -4,7 +4,7 @@ intent = "`fork f(value)` moves a linear value into the task; a completed task c
 source = "cases/linear-abandon-fork.hew"
 suites = ["acceptance", "safety"]
 timeout_seconds = 30
-engines = ["threads", "vm"]
+engines = ["threads", "wasi", "vm"]
 
 [case.expected]
 stdout = "commit 1\ndone 2\nrollback 2\ndeadline\nvalue -1\n"

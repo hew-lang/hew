@@ -34,6 +34,10 @@ or tarballs, install your platform's [native build prerequisites](installers/REA
 before running the examples below. The prebuilt SDK does not require a Rust or
 LLVM development installation.
 
+To build a WASI command, install `wasm-ld` (part of LLD) and run
+`hew build --target wasm32-wasi main.hew -o main.wasm`. The SDK supplies
+the target libraries. Run the result with `wasmtime main.wasm`.
+
 ## Quick Start
 
 ```bash

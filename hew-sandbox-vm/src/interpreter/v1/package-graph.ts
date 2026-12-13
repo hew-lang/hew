@@ -143,6 +143,13 @@ export function validatePackageGraph(pkg: PackageV1): void {
         exhaustive(row);
     }
   }
+  const sites = pkg.source_sites ?? [];
+  for (const site of sites) {
+    require(site.line > 0 && site.column > 0, "source locations are one-based");
+  }
+  function sourceSite(id: number | undefined): void {
+    if (id != null) at(sites, id, "source site");
+  }
   indexed(pkg.functions, "function");
   indexed(pkg.aggregates, "aggregate");
   indexed(pkg.variants, "variant");
@@ -175,7 +182,17 @@ export function validatePackageGraph(pkg: PackageV1): void {
     require(handler, `actor ${actor} message ${id} is absent`);
     return handler;
   };
-  const requestShapes = (shapes: RequestShapes | null | undefined) => {
+  const requestShapes = (
+    shapes: RequestShapes | null | undefined,
+    reject: boolean,
+  ) => {
+    if (reject) {
+      require(shapes?.failure != null &&
+        shapes.reason != null &&
+        shapes.message != null &&
+        shapes.request !=
+          null, "a rejecting call must be able to return the owned request");
+    }
     if (!shapes) return;
     aggregate(shapes.failure);
     variant(shapes.reason);
@@ -415,6 +432,7 @@ export function validatePackageGraph(pkg: PackageV1): void {
   for (const fn of pkg.functions) validateFunction(fn);
 
   function validateFunction(fn: FunctionV1): void {
+    sourceSite(fn.source_site);
     indexed(fn.blocks, `function ${fn.id} block`);
     indexed(fn.places, `function ${fn.id} place`);
     const entry = at(fn.blocks, fn.entry, "entry block");
@@ -516,6 +534,7 @@ export function validatePackageGraph(pkg: PackageV1): void {
     }
 
     function operation(op: OpV1): void {
+      sourceSite(op.source_site);
       switch (op.op) {
         case "coverage.hit":
         case "const.int":
@@ -693,11 +712,21 @@ export function validatePackageGraph(pkg: PackageV1): void {
     }
 
     function terminator(term: TermV1): void {
+      sourceSite(term.source_site);
       // These are common wire fields, not inferred source semantics.
       if ("args" in term) term.args.forEach(boundary);
       if ("normal" in term) edge(term.normal);
       if ("unwind" in term) edge(term.unwind);
-      if ("request_shapes" in term) requestShapes(term.request_shapes);
+      if ("request_shapes" in term) {
+        const reject =
+          (term.op === "actor.call" &&
+            term.operation.op === "call_start" &&
+            term.operation.protocol.policy === "reject") ||
+          (term.op === "suspend" &&
+            term.kind === "Ask" &&
+            term.detail.policy === "reject");
+        requestShapes(term.request_shapes, reject);
+      }
       switch (term.op) {
         case "materialize":
           operation(term.operation);

@@ -4,7 +4,7 @@ intent = "A consuming method finishes its receiver: a fault inside it, even with
 source = "cases/linear-abandon-receiver-finished.hew"
 suites = ["acceptance", "safety"]
 timeout_seconds = 30
-engines = ["threads", "vm"]
+engines = ["threads", "wasi", "vm"]
 
 [case.expected]
 stdout = "rollback 2\ngave up\nmoved 1\ntrapped\n"

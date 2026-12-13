@@ -4,7 +4,7 @@ intent = "A parent's rebuild of an escalated nested supervisor whose replacement
 source = "cases/supervisor-nested-rebuild-init-stalled-after-main-return.hew"
 suites = ["acceptance", "safety"]
 timeout_seconds = 30
-engines = ["threads", "driver", "vm"]
+engines = ["threads", "driver", "wasi", "vm"]
 workers = [4]
 
 [case.expected]

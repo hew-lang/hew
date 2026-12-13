@@ -6,8 +6,6 @@
 
 use crate::lifetime::live_actors;
 use std::cell::Cell;
-#[cfg(not(target_arch = "wasm32"))]
-use std::collections::HashSet;
 use std::ffi::{c_int, c_void};
 use std::ptr;
 use std::sync::atomic::{AtomicBool, AtomicI32, AtomicPtr, AtomicU32, AtomicU64, Ordering};

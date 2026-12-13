@@ -1,0 +1,11 @@
+[[case]]
+id = "collection-bulk-copy"
+intent = "Large byte appends, self-appends and vector slices preserve the source range without depending on the host's call argument limit."
+source = "cases/collection-bulk-copy.hew"
+suites = ["acceptance", "safety"]
+engines = ["threads", "wasi", "vm"]
+timeout_seconds = 30
+
+[case.expected]
+stdout = "bulk values preserved\n"
+exit = 0

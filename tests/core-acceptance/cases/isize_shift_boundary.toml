@@ -2,11 +2,11 @@
 id = "isize_shift_boundary"
 intent = "The fixture runs to completion and exits 0."
 source = "../vertical-slice/accept/isize_shift_boundary.hew"
+engines = ["threads", "wasi", "vm"]
 suites = ["acceptance"]
 timeout_seconds = 30
 
-[case.env]
-HEW_WORKERS = "4"
+workers = [4]
 
 [case.expected]
 stdout = ""

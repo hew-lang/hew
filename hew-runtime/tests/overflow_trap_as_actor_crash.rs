@@ -17,9 +17,8 @@
 //! This death test exercises whichever signal the platform delivers and proves
 //! the fatal boundary without terminating the Cargo test process.
 //!
-//! WASM: signal-based crash recovery is not available. The test is gated on
-//! `any(unix, windows)`. A full WASM-side overflow-trap path is tracked as
-//! WASM-TODO(runtime-traps): implement WASM actor-trap recovery without native signals.
+//! This exercises a native hardware trap. Checked Hew faults use the
+//! runtime failure path on both native and WASI.
 
 #![cfg(not(target_arch = "wasm32"))]
 #![allow(

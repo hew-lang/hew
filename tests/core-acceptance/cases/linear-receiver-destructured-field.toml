@@ -4,7 +4,7 @@ intent = "A field destructured from a consuming method's receiver is an ordinary
 source = "cases/linear-receiver-destructured-field.hew"
 suites = ["acceptance", "safety"]
 timeout_seconds = 60
-engines = ["threads", "vm"]
+engines = ["threads", "wasi", "vm"]
 
 [case.expected]
 stdout = "took 1\nrollback 5\n"

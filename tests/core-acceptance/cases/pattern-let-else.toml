@@ -5,6 +5,7 @@ source = "cases/pattern-let-else.hew"
 fixtures = "fixtures/file-resources"
 suites = ["acceptance", "safety"]
 timeout_seconds = 30
+engines = ["threads", "wasi"]
 
 [case.expected]
 stdout = "port 8080\nerror name is not a number\nerror absent missing\nscan 4\nskip 18\ncached 0\nfresh 1\nstale\nrole 1=worker 1\nanonymous\nzero:kept 0\nmissing\ntag:known file: héllo 🌲\nmissing\nconfirmed missing\npresent\n"

@@ -6381,14 +6381,14 @@ or component. Ordinary methods and helpers operate on those values; a separate
 permission key is not passed beside each call.
 
 `std.fs.open_read(path)` returns an owning `ReadFile`, and
-`std.fs.open_write(path)` returns an owning `WriteFile`. These native resources
+`std.fs.open_write(path)` returns an owning `WriteFile`. These resources
 retain the opened file, not its path. `ReadFile.read()` reads the remaining
 bytes; `WriteFile.write(bytes)` advances the write cursor. Neither resource can
 open another path or perform the other direction's operation. Moving or
 replacing the original path does not redirect an already supplied resource.
 Their ordinary consuming `close` methods also run through required cleanup.
 
-`std.fs.open_read_dir(path)` and `std.fs.open_write_dir(path)` acquire native
+`std.fs.open_read_dir(path)` and `std.fs.open_write_dir(path)` acquire
 `ReadDir` and `WriteDir` resources over existing directories. A root retains
 the opened directory object. Child operations accept relative paths beneath
 that object; traversal above the root, absolute paths and escaping symlinks are refused.
@@ -6462,15 +6462,27 @@ actor's construction and callbacks.
 Confinement is independent of suspension and deterministic execution. Existing
 `fn[suspends]` types retain their meaning; no public effect-row syntax is
 introduced. An in-memory implementation can satisfy the same ordinary domain
-trait as a native resource adapter. Ambient file constructors remain native-only.
-A WASI host can explicitly preopen real directories. A browser host can supply
-origin-private filesystem (OPFS) directory handles through its execution options;
-no directory authority is supplied by default. Both hosts use the ordinary
-`ReadDir`, `WriteDir` and child file APIs. Browser picker-backed directories are
-refused because their symlink confinement is not standardized. Browser file
-writes are visible before returning, and cancellation drains or aborts pending
-host operations before releasing their borrowed resources. WASI preview1 host
-syscalls are synchronous and cannot be interrupted after entry.
+trait as a native resource adapter.
+
+On WASI, `std.fs.read`, `std.fs.open_read`, `std.fs.open_write` and
+`std.stream.open` resolve guest paths under directories explicitly preopened by
+the host. The default CLI runner supplies no such grant. An inaccessible path
+returns an error at acquisition. Regular file streams support chunk reads, line
+decoding, EOF and `select`. As on native targets, construction restrictions and
+generator policy apply independently of the host's filesystem grants.
+
+On WASI and in the browser VM, `std.os.temp_dir()` reads the guest's
+`TMPDIR`, defaulting to `/tmp` when absent or empty. Naming a directory
+confers no permission to read or write it.
+
+A browser host can supply origin-private filesystem (OPFS) directory handles
+through its execution options. The browser grants no directory authority by
+default. Both hosts use the ordinary `ReadDir`, `WriteDir` and child file APIs.
+Browser picker-backed directories are refused because their symlink confinement
+is not standardized. Browser file writes are visible before returning, and
+cancellation drains or aborts pending host operations before releasing their
+borrowed resources. WASI preview1 host syscalls are synchronous and cannot be
+interrupted after entry.
 
 Application source roots and the configured standard library remain trusted.
 This is a checked source boundary, not an operating-system sandbox or a
@@ -7530,14 +7542,11 @@ The current sealed-request limitation remains as recorded in §2.1.1.
 
 ### 5.7 Crash Isolation
 
-On native unwind-capable targets, language-level actor panics unwind through the
-runtime's `C-unwind` boundary. Owned locals are destroyed by LLVM cleanup pads
-before the scheduler catches the panic, marks the actor `Crashed`, emits a crash
-report, and notifies the supervisor. The worker may then continue processing
-other actors. Production `wasm32-wasip1` remains `panic=abort`; actor-local panic
-containment there is explicitly `WASM-TODO(actor-crash-containment)` in the
-capability matrix and must reach parity before this target can claim this
-native recovery contract.
+A checked panic or trap in an actor ends its turn. The runtime releases
+owned state, records the failure and notifies the supervisor. Other actors
+can continue. Native execution and the WASI process driver use the same
+restart and failure-settlement rules. An unchecked host fault or a trap in
+the WebAssembly engine itself is outside this recovery contract.
 
 Synchronous hardware faults (SEGV, SIGBUS, SIGFPE, and SIGILL) are process-fatal.
 Signal handlers run on an alternate signal stack, record the terminal cause
@@ -9660,15 +9669,13 @@ specification tracks three target tiers:
   Its loader reports native-only capabilities and missing implementations
   before executing the package.
 - **Tier 2** (`wasm32-wasip1`): WASI execution runtime with a
-  single-threaded cooperative actor scheduler. Its production panic strategy is
-  currently `abort`, so native actor-panic isolation does not apply; see
-  `WASM-TODO(actor-crash-containment)` in the capability matrix.
+  single-threaded cooperative actor scheduler. Actor failures use §5.7.
 
-Tier 2 surfaces are classified per feature as **Pass** (works as
-implemented), **Warn** (works with documented semantic differences),
-**Error** (compile-time rejected for lack of a coherent runtime path),
-or **WASM-TODO** (backlog item not yet checker-gated). The capability
-matrix is the source of truth for which feature falls into which bucket.
+The Tier 2 checker admits supported operations and rejects those requiring
+native services. An admitted operation may require a host grant. For
+example, opening a file outside the guest's preopened directories returns an
+I/O error. The [capability matrix](../wasm-capability-matrix.md) lists the
+checker decision and runtime conditions for each feature.
 
 ### 8.3 Linking
 

@@ -4,7 +4,7 @@ intent = "A one-shot mailbox timer pending when main returns fires and its handl
 source = "cases/program-end-pending-timer-fires.hew"
 suites = ["acceptance"]
 timeout_seconds = 20
-engines = ["driver", "vm"]
+engines = ["driver", "wasi", "vm"]
 deterministic = ""
 
 [case.expected]

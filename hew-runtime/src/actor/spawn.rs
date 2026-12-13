@@ -319,10 +319,6 @@ unsafe fn finalize_spawned_actor(raw: *mut HewActor, identity: SpawnIdentity) ->
             (*raw).local_pid_id = token;
             #[cfg(all(test, not(target_arch = "wasm32")))]
             run_spawn_publication_hook();
-            // Shutdown can free the actor as soon as it is tracked and this
-            // publication ends, so the profiler learns of it first.
-            #[cfg(feature = "profiler")]
-            crate::profiler::actor_registry::register(raw);
             // The reserved slot belongs to this spawn, so tracking cannot collide.
             // SAFETY: caller guarantees raw is valid and fully initialised.
             let tracked = live_actors::track_actor(raw);
@@ -935,12 +931,13 @@ pub unsafe extern "C" fn hew_actor_publish_native(
             || mailbox::mailbox_is_closed(actor.mailbox.cast())
     };
     if cancelled {
-        // SAFETY: caller-provided optional fault slot was checked above.
-        unsafe {
-            write_publish_fault(
-                fault,
-                crate::coro_state::hew_coro_state_cancel_code(construction),
-            );
+        if !fault.is_null() {
+            // SAFETY: the constructor retains its live invocation and the
+            // caller supplies a writable fault slot.
+            unsafe {
+                let code = crate::coro_state::hew_coro_state_cancel_code(construction);
+                *fault = crate::fault::hew_fault_from_cancellation(construction, code);
+            }
         }
         return 1;
     }

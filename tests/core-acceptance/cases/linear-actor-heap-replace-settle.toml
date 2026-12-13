@@ -4,7 +4,7 @@ intent = "A heap-limited actor that replaces a linear map entry settles each val
 source = "cases/linear-actor-heap-replace-settle.hew"
 suites = ["acceptance", "safety"]
 timeout_seconds = 60
-engines = ["threads", "vm"]
+engines = ["threads", "wasi", "vm"]
 
 [case.expected]
 stdout = "commit 0\ncommit 1\nok 1\nrollback 2\nend\n"

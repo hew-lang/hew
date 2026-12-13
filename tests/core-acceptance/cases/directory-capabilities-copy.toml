@@ -2,6 +2,8 @@
 id = "directory-capabilities-copy"
 intent = "Directionally narrowed directory roots survive parent close and feed the imported confined actor and captured helper through ordinary file operations."
 source = "fixtures/construction-capabilities/directory.hew"
+fixtures = "fixtures/file-resources"
+engines = ["threads", "wasi"]
 suites = ["acceptance", "safety"]
 timeout_seconds = 20
 

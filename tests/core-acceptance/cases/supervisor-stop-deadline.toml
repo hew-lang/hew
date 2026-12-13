@@ -4,6 +4,7 @@ intent = "A child's stop deadline cancels a suspended stop hook, releases the ch
 source = "cases/supervisor-stop-deadline.hew"
 suites = ["acceptance", "safety"]
 timeout_seconds = 20
+engines = ["threads", "wasi", "vm"]
 
 [case.expected]
 stdout = "released\n"

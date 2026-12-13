@@ -4,7 +4,7 @@ intent = "An armed restart backoff is work: after main returns the program waits
 source = "cases/program-end-restart-backoff-completes.hew"
 suites = ["acceptance"]
 timeout_seconds = 20
-engines = ["driver", "vm"]
+engines = ["driver", "wasi", "vm"]
 deterministic = ""
 
 [case.expected]

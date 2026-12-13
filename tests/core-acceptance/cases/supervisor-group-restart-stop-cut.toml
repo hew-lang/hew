@@ -4,7 +4,7 @@ intent = "A shutdown(within:) cut that arrives while a group restart is still st
 source = "cases/supervisor-group-restart-stop-cut.hew"
 suites = ["acceptance", "safety"]
 timeout_seconds = 30
-engines = ["driver", "vm"]
+engines = ["driver", "wasi", "vm"]
 deterministic = ""
 
 [case.expected]

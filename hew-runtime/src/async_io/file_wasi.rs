@@ -6,14 +6,38 @@
 
 use std::sync::Arc;
 
-use super::{HewAsyncIo, IoFailure, IoValue};
+#[cfg(target_os = "wasi")]
+use super::IoFailure;
+use super::{HewAsyncIo, IoValue};
+#[cfg(target_os = "wasi")]
 use crate::bytes::BytesTriple;
 use crate::wake::HewWaker;
+
+/// Read one chunk through the same exclusive loan and managed result as a
+/// native producer. No producer remains active once the host call returns.
+///
+/// # Safety
+/// The stream loan and borrowed waker remain live until submission returns.
+pub(crate) unsafe fn start_stream_read(
+    stream: *mut crate::stream::HewStream,
+    waker: *const HewWaker,
+    owner: Option<crate::owned_value_budget::ValueOwner>,
+) -> *const HewAsyncIo {
+    // SAFETY: the caller lends the wake descriptor and exclusive stream.
+    let operation = Arc::new(unsafe {
+        HewAsyncIo::pending(waker, Some(super::content::ReadOwnership::new(owner)))
+    });
+    // SAFETY: no other reader can advance the stream during this host call.
+    let result = unsafe { crate::stream::native::read_content(stream) };
+    operation.complete(result.map(IoValue::StreamItem));
+    Arc::into_raw(operation)
+}
 
 /// Read the remaining bytes from a supplied regular-file owner.
 ///
 /// # Safety
 /// `file` is live through submission. `waker` lends a live descriptor or is null.
+#[cfg(target_os = "wasi")]
 #[no_mangle]
 pub unsafe extern "C" fn hew_async_file_read(
     file: *const crate::file_resources::HewReadFile,
@@ -38,6 +62,7 @@ pub unsafe extern "C" fn hew_async_file_read(
 /// # Safety
 /// `file`, `data` and its byte storage remain live through submission. `waker`
 /// lends a live descriptor or is null.
+#[cfg(target_os = "wasi")]
 #[no_mangle]
 pub unsafe extern "C" fn hew_async_file_write(
     file: *const crate::file_resources::HewWriteFile,

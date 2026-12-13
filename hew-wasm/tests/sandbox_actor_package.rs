@@ -4,7 +4,12 @@
 use hew_wasm::sandbox::sir_emit;
 use std::fmt::Write as _;
 
-fn semantics(source: &str) -> hew_compile::SessionOutput {
+fn semantics(
+    source: &str,
+) -> (
+    hew_compile::SessionOutput,
+    std::sync::Arc<hew_compile::SourceSnapshot>,
+) {
     let state = hew_compile::run_source_frontend(
         source,
         "actor_package.hew",
@@ -18,12 +23,13 @@ fn semantics(source: &str) -> hew_compile::SessionOutput {
         .as_ref()
         .and_then(|result| result.tco.as_ref())
         .expect("the program type-checks");
-    hew_compile::Session::new(
+    let session = hew_compile::Session::new(
         hew_compile::SessionTarget::browser(),
         hew_compile::DiagnosticPolicy::default(),
     )
     .lower_program(&state.program, tco)
-    .expect("the program lowers")
+    .expect("the program lowers");
+    (session, state.typecheck_result.unwrap().sources)
 }
 
 const COUNTER: &str = r"actor Counter {
@@ -45,8 +51,8 @@ fn main() {
 
 #[test]
 fn an_actor_declaration_reaches_the_package_with_its_handlers() {
-    let module = semantics(COUNTER);
-    let package = sir_emit::emit_package(&module, "sandbox-vm-export", "0", "test")
+    let (module, sources) = semantics(COUNTER);
+    let package = sir_emit::emit_package(&module, &sources, "sandbox-vm-export", "0", "test")
         .expect("an actor module projects into a package");
 
     let actor = package
@@ -783,10 +789,24 @@ fn a_crashed_actor_discloses_its_fault_after_buffered_pipe_values() {
         "panic",
     );
     assert_eq!(stdout(&trace), "handler crashed\nfirst=1\n");
-    assert_eq!(
-        trace["final_state"]["runtime_failures"][0]["message"],
-        "producer crash"
+    // The actor reports its own panic. After the buffered item, the
+    // reader fails for a different reason and names the lost producer.
+    let reports = stderr(&trace);
+    let (actor, reader) = reports.split_once("pipe faulted:").expect("failed read");
+    assert!(actor.contains("producer crash"), "{reports}");
+    assert!(
+        actor.contains("in actor Producer#1 handler Producer.go"),
+        "{reports}"
     );
+    assert!(!reports.contains("secondary failure"), "{reports}");
+    let failures = trace["final_state"]["runtime_failures"].as_array().unwrap();
+    assert_eq!(failures.len(), 2, "{failures:?}");
+    // The terminal reader failure precedes outstanding actor failures in
+    // the structured result. The emitted diagnostics retain execution order.
+    assert_eq!(failures[1]["message"], "producer crash");
+    let detail = "producer actor 1 crashed while holding a sink; no more items will arrive";
+    assert_eq!(reader.trim(), detail);
+    assert_eq!(failures[0]["message"], format!("pipe faulted: {detail}"));
 }
 
 #[test]
@@ -872,23 +892,16 @@ fn actor_one_shot_timers_preserve_ownership_and_overdue_faults() {
     ] {
         assert_native_manifest(name, hew_compile::SourceSet::in_memory());
     }
-    let failed = execute_options(
-        include_str!("../../tests/core-acceptance/cases/actor-timer-construction-overdue.hew"),
-        "panic",
-        "{}",
+    assert_native_manifest_options(
+        "actor-timer-construction-overdue",
         hew_compile::SourceSet::in_memory(),
-    );
-    let closed = stdout(&failed);
-    let mut closed: Vec<_> = closed.lines().collect();
-    assert_eq!(closed.pop(), Some("closed state"));
-    closed.sort_unstable();
-    assert_eq!(
-        closed,
-        ["closed overdue", "closed pending", "closed queued"]
+        "{}",
+        "panic",
     );
     let mut module = semantics(include_str!(
         "../../tests/core-acceptance/cases/actor-one-shot-lifetime.hew"
     ))
+    .0
     .into_semantics();
     let operation = module
         .module
@@ -1644,21 +1657,6 @@ fn assert_native_manifest_options(
     let case = &manifest["case"][0];
     let source_path = root.join(case["source"].as_str().unwrap());
     let source = std::fs::read_to_string(&source_path).expect("shared native source");
-    let mut options: serde_json::Value = serde_json::from_str(options).expect("VM options");
-    if let Some(arguments) = case.get("argv").and_then(toml::Value::as_array) {
-        let mut argv = vec![source_path
-            .file_name()
-            .unwrap()
-            .to_string_lossy()
-            .into_owned()];
-        argv.extend(arguments.iter().map(|value| {
-            value
-                .as_str()
-                .expect("manifest argument string")
-                .to_string()
-        }));
-        options["argv"] = serde_json::json!(argv);
-    }
     // A case states its stdout inline or shares an example's `.expected`
     // file, resolved like `source`.
     let expected_stdout = match case["expected"].get("stdout_file") {
@@ -1666,7 +1664,7 @@ fn assert_native_manifest_options(
             .expect("shared expected output"),
         None => case["expected"]["stdout"].as_str().unwrap().to_string(),
     };
-    let trace = execute_options(&source, status, &options.to_string(), inputs);
+    let trace = execute_options(&source, status, options, inputs);
     assert_eq!(
         stdout(&trace),
         expected_stdout,
@@ -1681,13 +1679,6 @@ fn assert_native_manifest_options(
         trace["final_state"]["stderr"]
     );
     trace
-}
-
-#[test]
-fn cli_parser_and_examples_share_native_source_arguments_and_output() {
-    for case in ["cli-commands", "example-cli-argparse"] {
-        assert_native_manifest(case, hew_compile::SourceSet::in_memory());
-    }
 }
 
 #[test]
@@ -1709,25 +1700,55 @@ fn main() {
 }
 
 #[test]
-fn cli_argument_admission_keeps_native_environment_operations_refused() {
+fn starting_a_child_reports_the_required_host_service_before_execution() {
     let trace = execute_expected(
         r#"
-import std.os;
+import std.process as child;
 fn main() {
     println("must not execute");
-    let _ = os.env("HOME");
+    let command = child.command("worker", ["order"]);
+    let limits = child.CaptureLimits { timeout: 1s, max_output_bytes: 32 };
+    let _ = command.output(limits);
 }
 "#,
         "sandbox_rejected",
     );
     assert!(stdout(&trace).is_empty());
-    assert!(trace["final_state"]["sandbox_rejections"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .any(|refusal| refusal["capability"]
+    let rejection = &trace["final_state"]["sandbox_rejections"][0];
+    assert_eq!(rejection["category"], "native_only", "{rejection}");
+    assert!(
+        rejection["message"]
             .as_str()
-            .is_some_and(|symbol| symbol.starts_with("hew_env_"))));
+            .unwrap()
+            .contains("Process execution"),
+        "{rejection}"
+    );
+}
+
+#[test]
+fn guest_environment_starts_empty_and_is_private_to_one_execution() {
+    let source = r#"
+import std.os;
+fn main() {
+    assert(!os.has_env("PATH"));
+    assert(os.env("HOME").is_none());
+    assert(os.cwd() == "/");
+    assert(os.home_dir().is_empty());
+    assert(os.temp_dir() == "/tmp");
+    os.set_env("TMPDIR", "/guest/scratch/").expect("set temporary directory");
+    assert(os.temp_dir() == "/guest/scratch");
+    os.set_env("TMPDIR", "/").expect("guest root");
+    assert(os.temp_dir() == "/");
+    os.remove_env("TMPDIR").expect("restore default");
+    assert(os.temp_dir() == "/tmp");
+    os.set_env("HOME", "/guest").expect("guest home");
+    assert(os.home_dir() == "/guest");
+    os.set_env("__proto__", "value").expect("ordinary name");
+    println(os.env("__proto__").expect("stored"));
+}
+"#;
+    let trace = execute(source);
+    assert_eq!(stdout(&trace), "value\n");
 }
 
 #[test]
@@ -2449,6 +2470,32 @@ fn main() {
     assert_eq!(stderr(&trace), "");
     assert_eq!(exit_code(&trace), 0);
     assert_eq!(virtual_ms(&trace), 20_000);
+}
+
+#[test]
+fn absolute_sleep_and_periodic_handlers_share_fractional_deadlines() {
+    let trace = execute(
+        r#"
+actor Ticker {
+    var tick_count: i64 = 0;
+    #[every(1500us)]
+    receive fn tick() { tick_count += 1; }
+    receive fn count() -> i64 { tick_count }
+}
+
+fn main() {
+    let start = instant.now();
+    let ticker = spawn Ticker;
+    sleep_until(start + 4250us);
+    sleep_until(start);
+    println(ticker.count().expect("tick count"));
+    stop(ticker);
+    stopped(ticker);
+}
+"#,
+    );
+    assert_eq!(stdout(&trace), "2\n");
+    assert_eq!(trace["final_state"]["virtual_clock"]["current_ms"], 4.25);
 }
 
 #[test]

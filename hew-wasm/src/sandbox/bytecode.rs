@@ -1078,6 +1078,9 @@ pub struct OpV1 {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[serde(deserialize_with = "present_nullable")]
     pub span: Option<Option<SpanV1>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub source_site: Option<u32>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema, TS)]
@@ -1087,6 +1090,9 @@ pub struct TermV1 {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[serde(deserialize_with = "present_nullable")]
     pub span: Option<Option<SpanV1>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub source_site: Option<u32>,
 }
 
 /// Generate the operation/terminator declarations from their Rust wire types.

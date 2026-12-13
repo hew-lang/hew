@@ -31,6 +31,18 @@ pub fn execute_codec(request: &str) -> String {
 
 fn execute(request: &str) -> Result<Json, String> {
     let envelope: Json = serde_json::from_str(request).map_err(|error| error.to_string())?;
+    if let Some(markdown) = envelope.get("markdown") {
+        let source = markdown["source"]
+            .as_str()
+            .ok_or("missing Markdown source")?;
+        let safe = markdown["safe"].as_bool().ok_or("missing Markdown mode")?;
+        let html = if safe {
+            hew_codec::markdown::to_html_safe(source)
+        } else {
+            hew_codec::markdown::to_html(source)
+        };
+        return Ok(Json::String(html));
+    }
     if let Some(request) = envelope.get("encoding_value") {
         return crate::encoding_values::execute(request);
     }

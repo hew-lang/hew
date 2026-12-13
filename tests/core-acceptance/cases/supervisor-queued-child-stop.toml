@@ -4,9 +4,7 @@ intent = "Stopping a supervisor handles a child message accepted before its firs
 source = "cases/supervisor-queued-child-stop.hew"
 suites = ["acceptance", "safety"]
 timeout_seconds = 20
-
-[case.env]
-HEW_DETERMINISTIC = ""
+engines = ["driver", "wasi", "vm"]
 
 [case.expected]
 stdout = "parked\nreleased\n"

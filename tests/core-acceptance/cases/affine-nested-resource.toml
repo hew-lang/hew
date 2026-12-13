@@ -5,6 +5,7 @@ source = "cases/affine-nested-resource.hew"
 fixtures = "fixtures/file-resources"
 suites = ["acceptance", "safety"]
 timeout_seconds = 15
+engines = ["threads", "wasi"]
 
 [case.expected]
 stdout = "READ:known file: héllo 🌲\nskipped\nclosed early\nmissing\nBROKEN\nreleased\n"

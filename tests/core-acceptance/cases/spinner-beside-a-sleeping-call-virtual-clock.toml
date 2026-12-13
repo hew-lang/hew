@@ -4,7 +4,7 @@ intent = "On the virtual clock time moves only when nothing is runnable: a foreg
 source = "cases/spinner-beside-a-sleeping-call.hew"
 suites = ["acceptance"]
 timeout_seconds = 30
-engines = ["driver", "wasi"]
+engines = ["driver", "wasi", "vm"]
 deterministic = "schedule=fifo,budget=20000"
 
 [case.expected]

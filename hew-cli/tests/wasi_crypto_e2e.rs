@@ -1,7 +1,6 @@
 mod support;
 
 use std::fs;
-use std::process::Command;
 
 use support::{describe_output, repo_root, require_codegen, require_wasi_runner, run_hew_in};
 
@@ -232,8 +231,8 @@ fn crypto_hash_encrypt_sign_run_on_native_and_wasi() {
             support::run_bounded_command(build_cmd, format!("build crypto wasm O{opt}"));
         support::assert_success(&build_output, &format!("build crypto wasm O{opt}"));
 
-        let mut run_cmd = Command::new(support::find_wasmtime().expect("wasmtime"));
-        run_cmd.arg("run").arg(&wasm_out);
+        let mut run_cmd = support::wasmtime::run_command().expect("WASI runner");
+        run_cmd.arg(&wasm_out);
         let ran = support::run_bounded_command(run_cmd, format!("wasmtime crypto O{opt}"));
         support::assert_success(&ran, &format!("wasmtime crypto O{opt}"));
         assert_eq!(ran.stdout, b"wasi crypto parity ok\n");

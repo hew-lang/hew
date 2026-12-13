@@ -1504,26 +1504,13 @@ impl Checker {
         }
     }
 
-    /// Report a callable whose operation wasm32 cannot run, or runs with
-    /// degraded semantics. The declaration decides, so every spelling of a
-    /// builtin reports alike and a source function that shares its name does
-    /// not.
+    /// Check the resolved declaration so aliases and first-class references
+    /// have the same platform support as direct calls.
     pub(super) fn report_wasm_callable_limit(&mut self, callable: crate::DefId, span: &Span) {
         if !self.wasm_target {
             return;
         }
         match self.call_target_for_callable(callable) {
-            // sleep / sleep_until: the wasm32 scheduler parks the calling actor
-            // at the message boundary and re-enqueues it once the deadline passes
-            // (see hew-runtime/src/scheduler_wasm.rs :: park_actor_sleep).
-            // Semantics are cooperative: code after sleep in the same handler
-            // runs before the park takes effect.  Warn rather than reject so
-            // WASM programs can use timers with the degraded-semantics caveat.
-            CallTarget::Builtin { endpoint }
-                if crate::stdlib_catalog_identity::is_timer_wait(&endpoint) =>
-            {
-                self.warn_wasm_limitation(span, WasmUnsupportedFeature::Timers);
-            }
             // The `Node::*` distributed cluster API (`Node::start`,
             // `Node::connect`, `Node::identity_key`, `Node::register`,
             // `Node::lookup`, …) lowers to the native mesh transport

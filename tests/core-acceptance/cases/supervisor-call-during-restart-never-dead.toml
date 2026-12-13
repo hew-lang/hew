@@ -4,7 +4,7 @@ intent = "A call that races a permanent role's restart hears Restarting, not Dea
 source = "cases/supervisor-call-during-restart-never-dead.hew"
 suites = ["acceptance", "safety"]
 timeout_seconds = 60
-engines = ["threads", "driver", "vm"]
+engines = ["threads", "driver", "wasi", "vm"]
 workers = [4]
 deterministic = "schedule=fifo"
 

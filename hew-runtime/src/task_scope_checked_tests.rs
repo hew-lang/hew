@@ -716,6 +716,16 @@ fn pending_scope_drain_preserves_completed_child_faults() {
 
 #[test]
 fn cancellation_does_not_release_captures_before_the_child_stops() {
+    check_pending_cancellation(false);
+}
+
+#[test]
+fn an_unwinding_body_does_not_report_its_child_cancellation_as_a_second_failure() {
+    check_pending_cancellation(true);
+}
+
+fn check_pending_cancellation(failing_body: bool) {
+    use crate::internal::types::HEW_TRAP_USER_PANIC;
     let _runtime = TaskRuntime::new();
     let (readiness, waker) = Readiness::new();
     let (started, receive) = mpsc::channel();
@@ -742,13 +752,24 @@ fn cancellation_does_not_release_captures_before_the_child_stops() {
             readiness.wait();
         }
         assert_eq!(drops.load(Ordering::SeqCst), 1);
-        let mut fault = ptr::null_mut();
-        assert_eq!(
-            hew_checked_scope_wait_take_fault(wait, &raw mut fault),
-            HEW_FAULT_CANCELLED
-        );
-        assert!(!fault.is_null());
-        hew_fault_drop(fault);
+        if failing_body {
+            let mut fault = crate::fault::hew_fault_new(HEW_TRAP_USER_PANIC);
+            assert_eq!(
+                hew_checked_scope_wait_join_fault(wait, &raw mut fault),
+                HEW_TRAP_USER_PANIC
+            );
+            assert!(!fault.is_null());
+            // Joining transfers the resulting owner to this slot.
+            assert!(Box::from_raw(fault).without_primary().is_none());
+        } else {
+            let mut fault = ptr::null_mut();
+            assert_eq!(
+                hew_checked_scope_wait_take_fault(wait, &raw mut fault),
+                HEW_FAULT_CANCELLED
+            );
+            assert!(!fault.is_null());
+            hew_fault_drop(fault);
+        }
         hew_checked_scope_wait_free(wait);
         hew_checked_scope_close(scope);
     }

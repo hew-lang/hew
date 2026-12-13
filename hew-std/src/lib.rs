@@ -13,16 +13,14 @@
 
 // Force-link hew-runtime so the linker can resolve the runtime `#[no_mangle]`
 // symbols (`hew_vec_*`, `hew_bytes_*`, …) that hew-cabi declares as `extern "C"`,
-// and so modules that use runtime Rust paths (e.g. the datetime/parse-error slot
-// and the DNS blocking pool) resolve at compile time.
+// and so modules that use runtime Rust paths such as the DNS blocking pool
+// resolve at compile time.
 extern crate hew_runtime;
 
 // ── WASM build surface ────────────────────────────────────────────────────
-// The wasm32-wasip1 target compiles the wire-codec, dependency-free, pure-Rust
-// codec, and host+WASI (`crypto`, `encrypt`, `sign`, `uuid`) modules. Every
-// remaining native-only module stays gated behind `cfg(not(wasm))` because its
-// crates (`ring` for TLS/QUIC, `quinn`/tokio's `socket2`, `argon2`, `aws-lc`,
-// …) do not target wasm32.
+// Portable codecs need no host services. WASI also supplies clocks and
+// entropy for the cryptographic and UUID modules. The network stack below
+// depends on native socket and TLS libraries.
 
 // encoding — wire codecs (wasm + native)
 pub mod json;
@@ -39,6 +37,7 @@ pub mod math;
 pub mod mem;
 pub mod mime;
 pub mod random;
+pub mod time;
 
 // Pure-Rust codecs (wasm + native)
 pub mod compress;
@@ -53,6 +52,10 @@ pub mod crypto;
 #[cfg(any(not(target_family = "wasm"), target_os = "wasi"))]
 pub mod encrypt;
 #[cfg(any(not(target_family = "wasm"), target_os = "wasi"))]
+pub mod jwt;
+#[cfg(any(not(target_family = "wasm"), target_os = "wasi"))]
+pub mod password;
+#[cfg(any(not(target_family = "wasm"), target_os = "wasi"))]
 pub mod sign;
 #[cfg(any(not(target_family = "wasm"), target_os = "wasi"))]
 pub mod uuid;
@@ -62,13 +65,6 @@ pub mod url;
 
 // ── Native-only modules ───────────────────────────────────────────────────
 
-// crypto (native-only)
-#[cfg(not(target_family = "wasm"))]
-pub mod jwt;
-#[cfg(not(target_family = "wasm"))]
-pub mod password;
-
-// misc
 // net
 #[cfg(not(target_family = "wasm"))]
 pub mod dns;
@@ -122,10 +118,6 @@ mod websocket_string_result_retention;
 
 // text
 pub mod regex;
-
-// time
-#[cfg(not(target_family = "wasm"))]
-pub mod time;
 
 #[cfg(test)]
 mod test_string;

@@ -5,5 +5,9 @@ fn main() {
     if html != "<p><strong>bold</strong></p>\n" {
         panic(f"unexpected markdown HTML: {html}");
     }
+    let label = "équipe <b>bleue</b> **ici**";
+    assert(markdown.to_html(label) == "<p>équipe <b>bleue</b> <strong>ici</strong></p>\n");
+    assert(markdown.to_html_safe(label) == "<p>équipe bleue <strong>ici</strong></p>\n");
+    assert(markdown.to_html_safe("") == "");
     println("markdown:<p><strong>bold</strong></p>");
 }

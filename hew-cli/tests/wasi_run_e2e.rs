@@ -128,20 +128,11 @@ fn semaphore_owned_waits_match_on_native_and_wasi() {
                 support::describe_output(&output)
             );
             assert_eq!(output.stdout, b"owned semaphore ok\n");
-            if target.is_none() {
-                assert!(
-                    output.stderr.is_empty(),
-                    "{}",
-                    support::describe_output(&output)
-                );
-            } else {
-                // The delayed release intentionally exercises WASI's cooperative timer.
-                let stderr = String::from_utf8_lossy(&output.stderr);
-                assert!(
-                    stderr.contains("timers are cooperative on wasm32"),
-                    "{stderr}"
-                );
-            }
+            assert!(
+                output.stderr.is_empty(),
+                "{}",
+                support::describe_output(&output)
+            );
         }
     }
 }
@@ -564,8 +555,8 @@ fn signed_min_div_neg_one_traps_on_native_and_wasi() {
                 let run = if target == "native" {
                     Command::new(&binary)
                 } else {
-                    let mut command = Command::new(support::find_wasmtime().expect("WASI runner"));
-                    command.arg("run").arg(&binary);
+                    let mut command = support::wasmtime::run_command().expect("WASI runner");
+                    command.arg(&binary);
                     command
                 };
                 let output = support::run_bounded_command(run, format!("run {label}"));
@@ -586,6 +577,169 @@ fn signed_min_div_neg_one_traps_on_native_and_wasi() {
             }
         }
     }
+}
+
+/// The path comes from the guest's environment. Opening the directory
+/// remains a separate decision by the host.
+#[test]
+fn wasi_temporary_directory_needs_a_separate_grant() {
+    require_wasi_runner();
+    let dir = tempdir();
+    let scratch = dir.path().join("scratch");
+    fs::create_dir(&scratch).unwrap();
+    fs::write(
+        dir.path().join("temporary.hew"),
+        r#"import std.os;
+import std.fs;
+
+fn main() {
+    let tmp = os.temp_dir();
+    println(tmp);
+    if tmp == "/scratch" {
+        match fs.write(tmp + "/message", "written") {
+            .Ok(_) => println("granted"),
+            .Err(_) => println("denied"),
+        }
+    }
+    os.set_env("TMPDIR", "/").expect("guest root");
+    assert(os.temp_dir() == "/");
+}
+"#,
+    )
+    .unwrap();
+    for level in ["0", "2"] {
+        let build = support::bounded_hew_command(
+            [
+                "build",
+                "temporary.hew",
+                "--target",
+                "wasm32-wasi",
+                "--opt-level",
+                level,
+                "-o",
+                "temporary.wasm",
+            ],
+            dir.path(),
+            "build guest temporary directory probe",
+        );
+        support::assert_success(&build, "compile guest temporary directory probe");
+        for (configured, grant, expected) in [
+            (false, false, "/tmp\n"),
+            (true, false, "/scratch\ndenied\n"),
+            (true, true, "/scratch\ngranted\n"),
+        ] {
+            let mut run = support::wasmtime::run_command().expect("WASI runner");
+            run.current_dir(dir.path());
+            if configured {
+                run.args(["--env", "TMPDIR=/scratch/"]);
+            }
+            if grant {
+                run.args(["--dir", "scratch::/scratch"]);
+            }
+            run.arg("temporary.wasm");
+            let output = support::run_bounded_command(run, "temporary path and directory access");
+            support::assert_success(&output, "temporary path and directory access");
+            assert_eq!(output.stdout, expected.as_bytes());
+            let message = scratch.join("message");
+            if grant {
+                assert_eq!(fs::read_to_string(&message).unwrap(), "written");
+                fs::remove_file(message).unwrap();
+            } else {
+                assert!(!message.exists());
+            }
+        }
+    }
+}
+
+/// An existing host file beside the program grants no access. Even a
+/// preopened directory cannot override a generator's filesystem restrictions.
+#[test]
+fn wasi_file_paths_need_a_grant_and_respect_generator_policy() {
+    require_wasi_runner();
+    let dir = tempdir();
+    fs::write(dir.path().join("input"), "héllo 🌲").unwrap();
+    let source = dir.path().join("files.hew");
+    fs::write(
+        &source,
+        r#"import std.fs;
+import std.stream;
+import std.path;
+
+fn denied(error: fs.IoError) {
+    match error {
+        .NotFound(_) => println("missing"),
+        .PermissionDenied(_) => println("denied"),
+        _ => panic(f"unexpected error {error}"),
+    }
+}
+
+fn main() {
+    assert(!path.exists("input") && !path.is_file("input") && !path.is_dir("."));
+    if let .Ok(matches) = path.glob("inp*") {
+        assert(matches.len() == 0);
+        matches.close();
+    }
+    match fs.read("input") {
+        .Err(error) => denied(error),
+        .Ok(_) => panic("unexpected file access"),
+    }
+    match fs.open_read("input") {
+        .Err(error) => denied(error),
+        .Ok(_) => panic("unexpected read handle"),
+    }
+    match fs.open_write("output") {
+        .Err(error) => denied(error),
+        .Ok(_) => panic("unexpected write handle"),
+    }
+    match stream.open("input") {
+        .Err(message) => println(message),
+        .Ok(_) => panic("unexpected stream"),
+    }
+}
+"#,
+    )
+    .unwrap();
+    let run = support::bounded_hew_command(
+        ["run", "files.hew", "--target", "wasm32-wasi"],
+        dir.path(),
+        "run with no WASI preopens",
+    );
+    support::assert_success(&run, "ungranted guest file operations");
+    let stdout = String::from_utf8_lossy(&run.stdout);
+    assert!(
+        stdout.starts_with("missing\nmissing\nmissing\nopen file stream: "),
+        "{stdout}"
+    );
+    assert!(!dir.path().join("output").exists());
+
+    let build = support::bounded_hew_command(
+        [
+            "build",
+            "files.hew",
+            "--target",
+            "wasm32-wasi",
+            "-o",
+            "files.wasm",
+        ],
+        dir.path(),
+        "build guest file policy probe",
+    );
+    support::assert_success(&build, "compile guest file policy probe");
+    let mut generator = support::wasmtime::run_command().expect("WASI runner");
+    generator.current_dir(dir.path()).args([
+        "--env",
+        "HEW_GENERATE_POLICY=1",
+        "--dir",
+        ".",
+        "files.wasm",
+    ]);
+    let run = support::run_bounded_command(generator, "run generator with a preopen");
+    support::assert_success(&run, "generator file policy");
+    assert_eq!(
+        String::from_utf8_lossy(&run.stdout),
+        "denied\ndenied\ndenied\nopen file stream: generator filesystem access is unavailable on WASI\n"
+    );
+    assert!(!dir.path().join("output").exists());
 }
 
 /// Actual host files are visible only through an explicit WASI preopen. Unix
@@ -634,27 +788,22 @@ fn supplied_directory_preopens_preserve_rooted_owners_under_wasi() {
             if target != "native" {
                 build.args(["--target", target]);
             }
-            let compiled = support::try_run_bounded_command(
-                build,
-                format!("directory {target} O{level}"),
-                hew_testutil::DEFAULT_COMPILE_TIMEOUT,
-            )
-            .unwrap_or_else(|error| panic!("{error}"));
+            let compiled =
+                support::run_bounded_command(build, format!("directory {target} O{level}"));
             support::assert_success(&compiled, "compile directory capability");
             let mut run = if target == "native" {
                 Command::new(&binary)
             } else {
-                let mut denied = Command::new(support::find_wasmtime().unwrap());
-                denied.arg("run").arg(&binary);
+                let mut denied = support::wasmtime::run_command().expect("WASI runner");
+                denied.arg(&binary);
                 let denied = support::run_bounded_command(denied, "directory without preopens");
                 assert!(
                     !denied.status.success(),
                     "missing grant must not acquire a directory"
                 );
                 assert!(denied.stdout.is_empty());
-                let mut run = Command::new(support::find_wasmtime().unwrap());
-                run.arg("run")
-                    .arg("--dir")
+                let mut run = support::wasmtime::run_command().expect("WASI runner");
+                run.arg("--dir")
                     .arg(format!("{}::root", root.display()))
                     .arg("--dir")
                     .arg(format!("{}::outside", outside.display()))
@@ -665,12 +814,74 @@ fn supplied_directory_preopens_preserve_rooted_owners_under_wasi() {
             let output =
                 support::run_bounded_command(run, format!("supplied directory {target} O{level}"));
             support::assert_success(&output, "execute supplied directory capability");
-            assert_eq!(
-                output.stdout,
-                b"closed cancelled root\nsupplied directory remains rooted\n"
-            );
+            let expected = if target == "native" {
+                "closed cancelled root\nsupplied directory remains rooted\n"
+            } else {
+                for name in ["new", "new-dir", "held"] {
+                    assert!(!root.join(name).try_exists().unwrap());
+                }
+                "no numeric owner\nclosed cancelled root\nsupplied directory remains rooted\n"
+            };
+            assert_eq!(output.stdout, expected.as_bytes());
             assert_eq!(fs::read(root.join("copied")).unwrap(), payload);
             assert_eq!(fs::read(outside.join("value")).unwrap(), b"outside");
+        }
+    }
+}
+
+/// Wasmtime Preview 1 accepts the file sync and rename but cannot sync
+/// a directory descriptor. Only the second run should make new bytes visible.
+#[test]
+fn atomic_write_distinguishes_a_missing_grant_from_an_unconfirmed_rename() {
+    require_wasi_runner();
+    let dir = tempdir();
+    fs::write(
+        dir.path().join("replace.hew"),
+        r#"import std.fs;
+fn main() {
+    match fs.write_atomic("state", "next\0receipt".to_bytes()) {
+        .Err(fs.CommitError.NotCommitted(_)) => println("unchanged"),
+        .Err(fs.CommitError.Uncertain(_)) => println("durability unknown"),
+        .Ok(()) => println("committed"),
+    }
+}
+"#,
+    )
+    .unwrap();
+    for level in ["0", "2"] {
+        let build = support::bounded_hew_command(
+            [
+                "build",
+                "replace.hew",
+                "--target",
+                "wasm32-wasi",
+                "--opt-level",
+                level,
+                "-o",
+                "replace.wasm",
+            ],
+            dir.path(),
+            "compile atomic file replacement",
+        );
+        support::assert_success(&build, "build atomic file replacement");
+        let root = tempdir();
+        let path = root.path().join("state");
+        fs::write(&path, b"before").unwrap();
+        for (grant, status, expected) in [
+            (false, "unchanged\n", b"before".as_slice()),
+            (true, "durability unknown\n", b"next\0receipt".as_slice()),
+        ] {
+            let mut run = support::wasmtime::run_command().expect("WASI runner");
+            run.current_dir(root.path());
+            if grant {
+                run.args(["--dir", "."]);
+            }
+            run.arg(dir.path().join("replace.wasm"));
+            let result = support::run_bounded_command(run, "replace a guest file");
+            support::assert_success(&result, "run atomic replacement");
+            assert_eq!(result.stdout, status.as_bytes());
+            assert_eq!(fs::read(&path).unwrap(), expected);
+            assert_eq!(fs::read_dir(root.path()).unwrap().count(), 1);
         }
     }
 }
@@ -724,9 +935,8 @@ fn filesystem_errors_classify_identically_on_native_and_wasi() {
         let mut run = if target == "native" {
             Command::new(&binary)
         } else {
-            let mut run = Command::new(support::find_wasmtime().unwrap());
-            run.arg("run")
-                .arg("--dir")
+            let mut run = support::wasmtime::run_command().expect("WASI runner");
+            run.arg("--dir")
                 .arg(format!("{}::root", root.display()))
                 .arg(&binary);
             run
@@ -762,11 +972,31 @@ fn raw_errno_helpers_use_the_wasi_errno_space() {
     );
 }
 
+#[test]
+fn a_wasi_build_and_its_program_have_independent_deadlines() {
+    let mut compiler = support::hew_command();
+    compiler.args(["build", "--target", "wasm32-wasi"]);
+    assert_eq!(
+        support::command_timeout(&compiler),
+        hew_testutil::DEFAULT_COMPILE_TIMEOUT
+    );
+    assert_eq!(
+        support::command_timeout(support::hew_command().arg("run")),
+        hew_testutil::DEFAULT_EXEC_TIMEOUT
+    );
+    assert_eq!(
+        support::command_timeout(Command::new("guest").arg("build")),
+        hew_testutil::DEFAULT_EXEC_TIMEOUT
+    );
+}
+
 /// A core-acceptance case that names the `wasi` engine: its source, the
 /// environment and arguments it runs under, and what it must produce.
 struct WasiCase {
     id: String,
+    timeout: std::time::Duration,
     source: PathBuf,
+    fixtures: Option<PathBuf>,
     env: Vec<(String, String)>,
     argv: Vec<String>,
     stdout: String,
@@ -823,8 +1053,19 @@ fn wasi_cases() -> Vec<WasiCase> {
             }
         }
         cases.push(WasiCase {
+            timeout: std::time::Duration::from_secs(
+                u64::try_from(
+                    case["timeout_seconds"]
+                        .as_integer()
+                        .expect("execution timeout"),
+                )
+                .expect("nonnegative execution timeout"),
+            ),
             id: case["id"].as_str().expect("case id").to_owned(),
             source: root.join(case["source"].as_str().expect("source path")),
+            fixtures: case
+                .get("fixtures")
+                .map(|dir| root.join(dir.as_str().expect("fixture directory"))),
             env,
             argv: case
                 .get("argv")
@@ -852,7 +1093,7 @@ fn wasi_cases() -> Vec<WasiCase> {
 /// Cases split into shards so each test keeps its own deadline and an
 /// aggregate run does not hide a slow case; every failure of a shard is
 /// reported together.
-fn assert_wasi_shard(shard: u64, shards: u64) {
+fn assert_wasi_shard(shard: usize, shards: usize) {
     require_codegen();
     require_wasi_runner();
     let output_dir = tempdir();
@@ -861,7 +1102,7 @@ fn assert_wasi_shard(shard: u64, shards: u64) {
     // Deal the cases out in manifest order so every shard holds the same
     // number, give or take one; a hash of the id left some shards twice the
     // size of others.
-    for (index, case) in (0_u64..).zip(wasi_cases()) {
+    for (index, case) in wasi_cases().into_iter().enumerate() {
         if index % shards != shard {
             continue;
         }
@@ -882,13 +1123,30 @@ fn assert_wasi_shard(shard: u64, shards: u64) {
             ]);
             let compiled = support::run_bounded_command(build, format!("build {label}"));
             support::assert_success(&compiled, &format!("build {label}"));
-            let mut run = Command::new(support::find_wasmtime().expect("WASI runner"));
-            run.arg("run");
+            let mut run = support::wasmtime::run_command().expect("WASI runner");
             for (key, value) in &case.env {
                 run.args(["--env", &format!("{key}={value}")]);
             }
-            run.arg(&binary).args(&case.argv).current_dir(repo_root());
-            let output = support::run_bounded_command(run, format!("run {label}"));
+            // Match the native runner's fresh working directory for every
+            // execution. Only fixture cases receive a guest filesystem grant.
+            let inputs = tempdir();
+            if let Some(source) = &case.fixtures {
+                for entry in fs::read_dir(source).expect("read fixture directory") {
+                    let entry = entry.expect("read fixture entry");
+                    assert!(
+                        entry.file_type().expect("inspect fixture").is_file(),
+                        "expected a regular fixture file at {}",
+                        entry.path().display()
+                    );
+                    fs::copy(entry.path(), inputs.path().join(entry.file_name()))
+                        .expect("copy fixture into private working directory");
+                }
+                run.arg("--dir").arg(".");
+            }
+            run.arg(&binary).args(&case.argv).current_dir(inputs.path());
+            let output =
+                support::try_run_bounded_command(run, format!("run {label}"), case.timeout)
+                    .unwrap_or_else(|error| panic!("{error}"));
             let stdout = String::from_utf8_lossy(&output.stdout);
             let stderr = String::from_utf8_lossy(&output.stderr);
             if output.status.code().map(i64::from) != Some(case.exit) {
@@ -914,48 +1172,90 @@ fn assert_wasi_shard(shard: u64, shards: u64) {
 }
 
 macro_rules! wasi_shards {
-    ($($name:ident = $index:literal),* $(,)?) => {
-        const WASI_SHARDS: u64 = [$($index),*].len() as u64;
+    ($($name:ident),* $(,)?) => {
+        const WASI_SHARDS: &[&str] = &[$(stringify!($name)),*];
         $(
             #[test]
             fn $name() {
-                assert_wasi_shard($index, WASI_SHARDS);
+                let index = WASI_SHARDS.iter().position(|name| *name == stringify!($name))
+                    .expect("registered WASI shard");
+                assert_wasi_shard(index, WASI_SHARDS.len());
             }
         )*
     };
 }
 
-// Every core-acceptance case that names the `wasi` engine runs in one of these.
-// A shard builds and runs each of its cases at two levels in series, which
-// takes about fourteen seconds a case on a hosted Windows runner. Eight
-// shards of up to 21 cases ran past the 300-second CI deadline there; 24
-// shards keep each to six cases.
+// Each case builds and runs at both optimization levels. At 28 cases per
+// shard even Linux ran past the 300-second limit. Leave room for slower
+// hosts and transient load without extending the deadline. The list order
+// assigns every case to one shard, independent of the test name.
 wasi_shards!(
-    wasi_manifest_shard_0 = 0,
-    wasi_manifest_shard_1 = 1,
-    wasi_manifest_shard_2 = 2,
-    wasi_manifest_shard_3 = 3,
-    wasi_manifest_shard_4 = 4,
-    wasi_manifest_shard_5 = 5,
-    wasi_manifest_shard_6 = 6,
-    wasi_manifest_shard_7 = 7,
-    wasi_manifest_shard_8 = 8,
-    wasi_manifest_shard_9 = 9,
-    wasi_manifest_shard_10 = 10,
-    wasi_manifest_shard_11 = 11,
-    wasi_manifest_shard_12 = 12,
-    wasi_manifest_shard_13 = 13,
-    wasi_manifest_shard_14 = 14,
-    wasi_manifest_shard_15 = 15,
-    wasi_manifest_shard_16 = 16,
-    wasi_manifest_shard_17 = 17,
-    wasi_manifest_shard_18 = 18,
-    wasi_manifest_shard_19 = 19,
-    wasi_manifest_shard_20 = 20,
-    wasi_manifest_shard_21 = 21,
-    wasi_manifest_shard_22 = 22,
-    wasi_manifest_shard_23 = 23,
+    wasi_manifest_shard_0,
+    wasi_manifest_shard_1,
+    wasi_manifest_shard_2,
+    wasi_manifest_shard_3,
+    wasi_manifest_shard_4,
+    wasi_manifest_shard_5,
+    wasi_manifest_shard_6,
+    wasi_manifest_shard_7,
+    wasi_manifest_shard_8,
+    wasi_manifest_shard_9,
+    wasi_manifest_shard_10,
+    wasi_manifest_shard_11,
+    wasi_manifest_shard_12,
+    wasi_manifest_shard_13,
+    wasi_manifest_shard_14,
+    wasi_manifest_shard_15,
+    wasi_manifest_shard_16,
+    wasi_manifest_shard_17,
+    wasi_manifest_shard_18,
+    wasi_manifest_shard_19,
+    wasi_manifest_shard_20,
+    wasi_manifest_shard_21,
+    wasi_manifest_shard_22,
+    wasi_manifest_shard_23,
+    wasi_manifest_shard_24,
+    wasi_manifest_shard_25,
+    wasi_manifest_shard_26,
+    wasi_manifest_shard_27,
+    wasi_manifest_shard_28,
+    wasi_manifest_shard_29,
+    wasi_manifest_shard_30,
+    wasi_manifest_shard_31,
+    wasi_manifest_shard_32,
+    wasi_manifest_shard_33,
+    wasi_manifest_shard_34,
+    wasi_manifest_shard_35,
+    wasi_manifest_shard_36,
+    wasi_manifest_shard_37,
+    wasi_manifest_shard_38,
+    wasi_manifest_shard_39,
+    wasi_manifest_shard_40,
+    wasi_manifest_shard_41,
+    wasi_manifest_shard_42,
+    wasi_manifest_shard_43,
+    wasi_manifest_shard_44,
+    wasi_manifest_shard_45,
+    wasi_manifest_shard_46,
+    wasi_manifest_shard_47,
+    wasi_manifest_shard_48,
+    wasi_manifest_shard_49,
+    wasi_manifest_shard_50,
+    wasi_manifest_shard_51,
+    wasi_manifest_shard_52,
+    wasi_manifest_shard_53,
+    wasi_manifest_shard_54,
+    wasi_manifest_shard_55,
+    wasi_manifest_shard_56,
+    wasi_manifest_shard_57,
+    wasi_manifest_shard_58,
+    wasi_manifest_shard_59,
+    wasi_manifest_shard_60,
+    wasi_manifest_shard_61,
+    wasi_manifest_shard_62,
+    wasi_manifest_shard_63,
 );
+
 #[test]
 fn toml_encoding_round_trips_under_wasi() {
     require_wasi_runner();
@@ -1276,41 +1576,15 @@ fn native_hashmap_hashset_ownership_matches_wasi_output() {
     );
 }
 
-// ─────────────────────────────────────────────────────────────────────────
-//  Cooperative-timer probes (#1964)
-//
-//  WASM timers are cooperative: sleep parks at the message boundary and time
-//  advances through the wasm32 process driver's timer wheel.
-//  Nothing in the suite exercised that path, so both a working case and a
-//  divergent one could change silently. These two probes pin the observed
-//  behaviour of the cooperative timer against the native runtime.
-//
-//  Probe (a) — top-level `sleep`: parks and resumes, and the wasm program
-//  terminates with byte-identical stdout to native. This is real parity.
-//
-//  Probe (b) — actor periodic timer (`#[every]`): the timer DOES fire under
-//  wasm, but the program never terminates, because with no host driving
-//  a timer tick the periodic queue keeps the scheduler permanently
-//  non-quiescent. Native runs the same program to completion. That is a real
-//  native↔wasm divergence, not a passing parity case, so probe (b) pins the
-//  divergence explicitly (bounded by `--timeout`) rather than asserting a
-//  parity that does not hold. If the runtime is fixed so the periodic actor
-//  reaches quiescence under wasm, this test fails and must be promoted to a
-//  stdout-parity case alongside the fix.
-// ─────────────────────────────────────────────────────────────────────────
-
-// A top-level `sleep` parks the main activation at the message boundary and is
-// resumed once the cooperative timer advances past the deadline. The prints
-// bracket the park, so a sleep that never resumed (or was skipped entirely and
-// reordered) changes stdout.
-const COOPERATIVE_SLEEP_SOURCE: &str = r#"fn main() {
-    println("before");
+// Check elapsed time so a no-op sleep cannot pass by printing in order.
+const COOPERATIVE_SLEEP_SOURCE: &str = r"fn main() {
+    let start = instant.now();
     sleep(50ms);
-    println("after");
+    println(start.elapsed().millis() >= 50);
 }
-"#;
+";
 
-const COOPERATIVE_SLEEP_EXPECTED: &str = "before\nafter\n";
+const COOPERATIVE_SLEEP_EXPECTED: &str = "true\n";
 
 #[test]
 fn wasm_cooperative_sleep_parks_and_resumes() {
@@ -1362,41 +1636,9 @@ fn native_cooperative_sleep_matches_wasi_output() {
     );
 }
 
-// An actor with an `#[every]` periodic handler. No `await` is used: awaiting
-// inside an actor is still gated on wasm (see backlog #1451), so an ask-based
-// variant would fail at codegen and prove nothing about the timer.
-const COOPERATIVE_PERIODIC_SOURCE: &str = r#"actor Pulse {
-    var count: i64 = 0;
-
-    #[every(20ms)]
-    receive fn tick() {
-        count += 1;
-        println(f"tick {count}");
-    }
-}
-
-fn main() {
-    let p = spawn Pulse { count: 0 };
-    println("spawned");
-    sleep(120ms);
-    println("done");
-}
-"#;
-
-// The native probe must synchronize with the first delivery instead of using a
-// wall-clock sleep: under scheduler pressure, main can wake and begin shutdown
-// before the periodic ticker thread runs, cancelling the still-pending first tick.
-//
-// The handshake fires on the first tick only. An unguarded `send` made the probe
-// race the host scheduler rather than test quiescence: the channel holds one
-// value, so once main's `recv` consumed the handshake, tick 2 refilled the slot
-// and tick 3 waited on a full channel with no remaining receiver: work that
-// holds the program open. Whether tick 3 ran at all depended on how much
-// wall-clock passed between main's `recv` and its return - under 40ms on an idle
-// host, longer on a loaded CI runner. Guarding the send keeps first delivery a
-// precondition for main returning while leaving the end dependent only on a
-// periodic handler not being work, which is the property under test.
-const NATIVE_PERIODIC_HANDSHAKE_SOURCE: &str = r#"import std.stream;
+// Wait for the first delivery on both targets. Later ticks must never
+// block on a full pipe after the receiver has returned.
+const PERIODIC_SOURCE: &str = r#"import std.stream;
 
 actor Pulse {
     let ready: stream.Sink<i64>;
@@ -1417,28 +1659,22 @@ fn main() {
         .Ok(pair) => pair,
         .Err(error) => panic(error),
     };
+    println("starting");
     let _p = spawn Pulse { ready: ready_tx, count: 0 };
-    println("spawned");
     let _ = ready_rx.recv();
     println("done");
 }
 "#;
 
-/// The shape a periodic run must have on either target: the spawn line first,
-/// a contiguous run of ticks from 1, and the main activation's own line.
-///
-/// How many ticks a 120ms sleep sees, and whether the last one lands before or
-/// after `done`, is wall-clock: a loaded runner delivers a different number.
-/// Byte equality between the two targets would pin that race, so this reads the
-/// properties that do hold.
+/// Ticks must start at one and remain contiguous. Shutdown may race a later tick.
 fn periodic_run_shape(stdout: &str) -> (usize, bool) {
     let mut ticks = 0usize;
     let mut saw_done = false;
     let mut lines = stdout.lines();
     assert_eq!(
         lines.next(),
-        Some("spawned"),
-        "the spawn line comes first\nstdout:\n{stdout}"
+        Some("starting"),
+        "the start line comes first\nstdout:\n{stdout}"
     );
     for line in lines {
         if let Some(number) = line.strip_prefix("tick ") {
@@ -1457,14 +1693,7 @@ fn periodic_run_shape(stdout: &str) -> (usize, bool) {
     (ticks, saw_done)
 }
 
-/// An `#[every]` handler fires and the program becomes quiescent on both
-/// targets.
-///
-/// The wasm32 process driver ticks the shared timer wheel between readiness
-/// steps and drains the run queue, so a periodic actor ends the run the same
-/// way it does natively. The oracle this replaces asserted that the wasm run
-/// had to be killed by `--timeout`, which was the runtime twin's host-driven
-/// timer queue, not the language.
+/// Recurring ticks must not keep the process alive after the root returns.
 #[test]
 fn actor_periodic_timer_reaches_quiescence_on_native_and_wasi() {
     require_wasi_runner();
@@ -1472,7 +1701,7 @@ fn actor_periodic_timer_reaches_quiescence_on_native_and_wasi() {
 
     let dir = support::tempdir();
     let source = dir.path().join("cooperative_periodic_parity.hew");
-    fs::write(&source, COOPERATIVE_PERIODIC_SOURCE).expect("write periodic parity source");
+    fs::write(&source, PERIODIC_SOURCE).expect("write periodic parity source");
 
     let native = support::run_bounded_hew_run(&source, dir.path());
     let wasi = run_wasi_example(&source);
@@ -1501,34 +1730,6 @@ fn actor_periodic_timer_reaches_quiescence_on_native_and_wasi() {
         wasi.status.code(),
         Some(0),
         "a periodic actor must not need a timeout to end\nWASI stderr:\n{wasi_stderr}"
-    );
-}
-
-#[test]
-fn native_actor_periodic_timer_reaches_quiescence() {
-    support::require_codegen();
-
-    let dir = support::tempdir();
-    let source = dir.path().join("cooperative_periodic_native.hew");
-    fs::write(&source, NATIVE_PERIODIC_HANDSHAKE_SOURCE)
-        .expect("write cooperative periodic native source");
-
-    let output = support::run_bounded_hew_run(&source, dir.path());
-    let stdout = String::from_utf8_lossy(&output.stdout);
-    let stderr = String::from_utf8_lossy(&output.stderr);
-
-    assert!(
-        output.status.success(),
-        "hew run (native) failed for the periodic timer source; native is expected to reach \
-         quiescence and exit 0\nstdout:\n{stdout}\nstderr:\n{stderr}",
-    );
-    assert!(
-        stdout.contains("tick 1"),
-        "the native periodic handler never fired\nstdout:\n{stdout}\nstderr:\n{stderr}",
-    );
-    assert!(
-        stdout.contains("done"),
-        "native run did not reach the end of main\nstdout:\n{stdout}\nstderr:\n{stderr}",
     );
 }
 

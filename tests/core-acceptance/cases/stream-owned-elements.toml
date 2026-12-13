@@ -4,6 +4,7 @@ intent = "Actor-produced records transfer strings, bytes and nested collection o
 source = "cases/stream-owned-elements.hew"
 suites = ["acceptance", "safety"]
 timeout_seconds = 30
+engines = ["threads", "wasi", "vm"]
 
 [case.expected]
 stdout = "owned stream elements and early close\n"

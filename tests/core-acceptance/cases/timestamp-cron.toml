@@ -2,6 +2,7 @@
 id = "timestamp-cron"
 intent = "Source cron values preserve grammar and advance fields over typed UTC timestamps beyond 2100."
 source = "cases/timestamp-cron.hew"
+engines = ["threads", "wasi", "vm"]
 suites = ["acceptance"]
 timeout_seconds = 15
 

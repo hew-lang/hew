@@ -4,7 +4,7 @@ intent = "Under the deterministic driver, stop hooks that keep spawning successo
 source = "cases/driver-endless-stop-chain-spends-step-budget.hew"
 suites = ["acceptance"]
 timeout_seconds = 30
-engines = ["driver", "wasi"]
+engines = ["driver", "wasi", "vm"]
 deterministic = "budget=2000"
 
 [case.expected]

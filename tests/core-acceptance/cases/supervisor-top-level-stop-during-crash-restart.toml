@@ -4,7 +4,7 @@ intent = "A stop of a top-level supervisor that meets a group restart answering 
 source = "cases/supervisor-top-level-stop-during-crash-restart.hew"
 suites = ["acceptance", "safety"]
 timeout_seconds = 60
-engines = ["threads", "driver", "vm"]
+engines = ["threads", "driver", "wasi", "vm"]
 workers = [4]
 deterministic = "schedule=fifo"
 

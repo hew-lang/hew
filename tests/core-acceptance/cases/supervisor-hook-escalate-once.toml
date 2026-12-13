@@ -4,7 +4,7 @@ intent = "A crash hook answering Escalate stops its supervisor and escalates onc
 source = "cases/supervisor-hook-escalate-once.hew"
 suites = ["acceptance", "safety"]
 timeout_seconds = 30
-engines = ["threads", "driver", "vm"]
+engines = ["threads", "driver", "wasi", "vm"]
 workers = [4]
 deterministic = "schedule=fifo"
 

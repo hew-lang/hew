@@ -4,6 +4,7 @@ intent = "A resource close that destructures `self` releases its raw handle fiel
 source = "cases/resource-close-destructure-self.hew"
 suites = ["acceptance", "safety"]
 timeout_seconds = 15
+engines = ["threads", "wasi", "vm"]
 
 [case.expected]
 stdout = "kept 0\nclosed 0\nclosed 1\nearly\nkept 2\nclosed 2\nclosed 9\n"

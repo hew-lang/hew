@@ -4,7 +4,7 @@ intent = "Printing and formatting a linear `Display` value borrows it, so the va
 source = "cases/linear-display-borrows.hew"
 suites = ["acceptance", "safety"]
 timeout_seconds = 60
-engines = ["threads", "vm"]
+engines = ["threads", "wasi", "vm"]
 
 [case.expected]
 stdout = "txn 1\nread txn 1\ncommit 1\nend\n"

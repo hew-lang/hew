@@ -4,6 +4,7 @@ intent = "A child that outruns its restart intensity is not restarted again, and
 source = "cases/supervisor-restart-budget.hew"
 suites = ["acceptance", "safety"]
 timeout_seconds = 20
+engines = ["threads", "wasi", "vm"]
 
 [case.expected]
 stdout = "start\nstart\nbudget spent\n"

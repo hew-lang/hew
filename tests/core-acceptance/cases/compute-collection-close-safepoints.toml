@@ -4,7 +4,8 @@ intent = "On the deterministic FIFO driver, an authored close the runtime releas
 source = "cases/compute-collection-close-safepoints.hew"
 suites = ["acceptance", "safety"]
 timeout_seconds = 30
-env = { HEW_DETERMINISTIC = "schedule=fifo,seed=0" }
+engines = ["driver", "wasi", "vm"]
+deterministic = "schedule=fifo,seed=0"
 
 [case.expected]
 stdout = "peer progressed\nfinished 40000\nclosed in a vector\n7\n"

@@ -3,30 +3,29 @@
 Typed generator for the repository-root
 `wasm-capability-manifest.toml` authority.
 
-The manifest is the sole editable source of checker Reject/Warn feature
-identity, native-only stdlib module classification, stable Reject/Warn and
-backlog capability IDs, and curated playground WASI exclusions. The generator emits:
+The manifest defines which operations need a native host. Name the exact
+function or method when a module or type also provides portable operations.
+Use a receiver declaration for an opaque host handle. Import aliases refer
+to the same declaration.
 
-- `hew-types/src/wasm_capabilities_generated.rs`, consumed by the checker,
-  sandbox module gate, and codegen exclusion diagnostics;
-- `examples/playground/wasm-capabilities.json`, consumed by
-  `scripts/gen-playground-manifest.py`;
-- the feature-policy and current WASI summary tables in
-  `docs/wasm-capability-matrix.md`. The latter combines typed unsupported rows
-  with runnable truth from `examples/playground/manifest.json`.
+The generator produces the following files and tables.
 
-Generate or verify the checked-in consumers with:
+- `hew-types/src/wasm_capabilities_generated.rs` supplies the checker and
+  sandbox with capability identifiers and rejection rules.
+- `examples/playground/wasm-capabilities.json` supplies WASI exclusions
+  to `scripts/gen-playground-manifest.py`.
+- `docs/wasm-capability-matrix.md` shows the feature policy and the
+  runnable cases in `examples/playground/manifest.json`.
+
+Use these targets to regenerate and verify the checked-in files.
 
 ```sh
-cargo run -p hew-capability-gen
-cargo run -p hew-capability-gen -- --check
+make wasm-capability
+make wasm-capability-check
 ```
 
-`--check` is byte-exact. The generator tests mutate every output plus omitted,
-unknown, duplicate, and disposition-mismatched checker variants to prove the
-green gate can fail.
+`make wasm-capability-check` compares every generated file byte for byte.
 
-Only non-runnable playground decisions are declarative. An example absent from
-`[[playground_wasi]]` is not accepted merely because the manifest says pass;
-`hew-cli/tests/wasi_run_e2e.rs` must compile it, execute it under WASI, and
-compare its real output.
+Use `[[playground_wasi]]` for an example that requires an unavailable host
+operation. For each runnable example, `hew-cli/tests/wasi_run_e2e.rs` compiles
+and executes it under WASI and compares the output.

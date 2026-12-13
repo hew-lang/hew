@@ -99,3 +99,33 @@ fn a_drained_view_stays_revoked_across_reconnect() {
         ],
     );
 }
+
+#[test]
+fn a_committed_reservation_survives_a_lost_reply_and_rollback() {
+    check_demo(
+        &["--recover"],
+        &[
+            "REFUSED warehouse missing available",
+            "QUEUED 27",
+            "BUSY 30",
+            "COMMITTED warehouse 27",
+            "UNKNOWN 27",
+            "RECOVERING depth=2",
+            "RECOVERED 27 left=8",
+            "RESERVED 28 left=5",
+            "RECOVERED 29 left=4",
+            "REPLAYED 27 left=8",
+            "RESTORED 30 left=3",
+            "ORIGINAL 31 left=2",
+            "QUEUED 31",
+            "BUSY 33",
+            "UPDATED 32 left=1",
+            "REPLAYED 31 left=2",
+            "QUEUED 33",
+            "DEAD previous warehouse",
+            "RESTORED 33 left=0",
+            "REPLAYED 32 left=1",
+            "Full inbox: 2 pending, 16 refused",
+        ],
+    );
+}

@@ -4,7 +4,7 @@ intent = "A call to the role of a crashed permanent or transient child reports R
 source = "cases/supervisor-crash-hook-answer.hew"
 suites = ["acceptance", "safety"]
 timeout_seconds = 30
-engines = ["driver", "vm"]
+engines = ["driver", "wasi", "vm"]
 deterministic = "schedule=fifo"
 
 [case.expected]

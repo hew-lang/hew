@@ -4,7 +4,7 @@ intent = "An interceptor's refusal and a fault holding a live `Call` both abando
 source = "cases/linear-abandon-interceptor.hew"
 suites = ["acceptance", "safety"]
 timeout_seconds = 30
-engines = ["threads", "vm"]
+engines = ["threads", "wasi", "vm"]
 
 [case.expected]
 stdout = "rollback 1\nshut failed\nrollback 2\nearly failed\ncommit 3\nlate failed\n"

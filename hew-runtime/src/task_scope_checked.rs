@@ -1245,6 +1245,12 @@ unsafe fn collect_scope_fault(
     if unsafe { hew_checked_scope_wait_status(wait) } == PENDING {
         return PENDING;
     }
+    let mut body = if join_body {
+        // SAFETY: the join entry transfers its body fault after readiness.
+        unsafe { fault.read() }
+    } else {
+        ptr::null_mut()
+    };
     // SAFETY: the scope is retained by its drain. A fork requested this
     // cancellation only if it won the token before another cause.
     let fork_failed = !wait.subset
@@ -1264,7 +1270,10 @@ unsafe fn collect_scope_fault(
                 // SAFETY: this completed child transfers its optional fault owner.
                 owner = unsafe { crate::fault::finish_race_loser(owner) };
             }
-            if fork_failed {
+            // When a failed body cancels its children, their acknowledgement
+            // is not a second failure. Keep faults from their cleanup. A drain
+            // without a body still owns its cancellation outcome.
+            if fork_failed || (!wait.subset && !body.is_null()) {
                 // SAFETY: the child just transferred this owner to its drain.
                 owner = unsafe { crate::fault::without_marker(owner, HEW_FAULT_CANCELLED) };
             }
@@ -1276,12 +1285,6 @@ unsafe fn collect_scope_fault(
         }
     }
     failures.sort_by_key(|failure| failure.0);
-    let mut body = if join_body {
-        // SAFETY: the join entry transfers its body fault after readiness.
-        unsafe { fault.read() }
-    } else {
-        ptr::null_mut()
-    };
     let mut primary = ptr::null_mut();
     if fork_failed
         && !failures.is_empty()

@@ -1,0 +1,16 @@
+import std.net.http.server as http;
+import std.process as child;
+
+fn main() {
+    let plan = child.command("worker", ["--input", "hello world"]);
+    let options = child.inherited_options();
+    assert(options.cwd.is_none());
+    println(f"{plan.program} {plan.args[0]} {plan.args[1]}");
+    let limits = http.Limits {
+        max_connections: 64,
+        request_timeout: 3s,
+        max_connection_age: .Some(15s),
+    };
+    assert(limits.max_connection_age == .Some(15s));
+    println(limits.max_connections);
+}

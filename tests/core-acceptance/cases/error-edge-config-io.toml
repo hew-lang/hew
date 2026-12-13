@@ -2,9 +2,11 @@
 id = "error-edge-config-io"
 intent = "`?` on `fs.read` applies `From<fs.IoError>` into the function's error enum, and `.context` erases it for `main`'s report."
 source = "cases/error-edge-config-io.hew"
+fixtures = "fixtures/file-resources"
+engines = ["threads", "wasi"]
 suites = ["acceptance", "safety"]
 timeout_seconds = 15
 
 [case.expected]
-stdout = "loading app.conf: Io: NotFound(2)\n"
+stdout = "loading app.conf: Io: NotFound\n"
 exit = 1

@@ -4,6 +4,7 @@ intent = "A completion call fails with `ActorError`: a `fails` handler's `Err` a
 source = "cases/actor-call-envelope.hew"
 suites = ["acceptance", "safety"]
 timeout_seconds = 30
+engines = ["threads", "wasi", "vm"]
 
 [case.expected]
 stdout = "70\ninsufficient funds\ndead\n"

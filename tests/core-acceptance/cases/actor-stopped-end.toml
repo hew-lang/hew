@@ -4,7 +4,7 @@ intent = "stopped returns the DownReason of the end it waited for: Stopped, Term
 source = "cases/actor-stopped-end.hew"
 suites = ["acceptance"]
 timeout_seconds = 30
-engines = ["threads", "vm"]
+engines = ["threads", "wasi", "vm"]
 
 [case.expected]
 stdout = "stop: stopped\nterminate: terminated\ncrash: crashed (fault)\nstopped tree: stopped\nterminated tree: terminated\ntree that gave up: crashed (fault)\n"

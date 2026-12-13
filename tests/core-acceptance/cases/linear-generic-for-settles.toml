@@ -4,7 +4,7 @@ intent = "A `for` that reads a type-parameter iterator to its end settles it in 
 source = "cases/linear-generic-for-settles.hew"
 suites = ["acceptance", "safety"]
 timeout_seconds = 60
-engines = ["threads", "vm"]
+engines = ["threads", "wasi", "vm"]
 
 [case.expected]
 stdout = "plain 7\ncommit 1\nheld 3\ncommit 2\ncommit 3\nvec 5\ncommit 4\ncount 2\ncommit 5\nfold 13\ncommit 6\ncollect 2\ncommit 7\nend\n"

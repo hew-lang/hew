@@ -56,6 +56,7 @@ export class TraceBuilder {
     private readonly traceId: string,
     readonly replay: ReplayConfig,
     private readonly sandboxVersion: string,
+    private readonly recordHistory = true,
   ) {
     this.virtualClock = { ...replay.virtual_clock };
     const sourceMap = bytecode.source_map ?? { sources: [], spans: [] };
@@ -98,6 +99,7 @@ export class TraceBuilder {
   }
 
   push(event: Omit<TraceEvent, "seq">): void {
+    if (!this.recordHistory) return;
     this.events.push({ seq: this.events.length, ...event });
   }
 
@@ -116,6 +118,7 @@ export class TraceBuilder {
     id: string,
     parentId: string | null,
   ): void {
+    if (!this.recordHistory) return;
     const bucket = this.ids[`${kind}s` as keyof typeof this.ids];
     if (!bucket.includes(id)) {
       bucket.push(id);
@@ -148,6 +151,7 @@ export class TraceBuilder {
     input: { kind: string; data: JsonValue },
     persist = true,
   ): void {
+    if (!this.recordHistory) return;
     if (persist) {
       this.replay.inputs.push(input);
     }

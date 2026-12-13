@@ -1,0 +1,12 @@
+[[case]]
+id = "driver-equal-deadlines"
+intent = "FIFO wakes tasks whose deadlines coincide in registration order, including a short timer bucket, a cascade and a jump beyond the wheel."
+source = "cases/driver-equal-deadlines.hew"
+suites = ["acceptance"]
+timeout_seconds = 10
+engines = ["driver", "wasi", "vm"]
+deterministic = "schedule=fifo"
+
+[case.expected]
+stdout = "1\n2\n3\n1\n2\n3\n1\n2\n3\n"
+exit = 0

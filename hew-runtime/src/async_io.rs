@@ -24,13 +24,12 @@ use crate::wake::{HewWaker, OwnedWaker};
 
 #[cfg(not(target_arch = "wasm32"))]
 mod connect;
-#[cfg(not(target_arch = "wasm32"))]
 pub(crate) mod content;
 #[cfg(not(target_arch = "wasm32"))]
 mod deadline;
 #[cfg(not(target_arch = "wasm32"))]
 mod file;
-#[cfg(target_os = "wasi")]
+#[cfg(target_arch = "wasm32")]
 mod file_wasi;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod library;
@@ -46,6 +45,8 @@ pub(crate) mod stdin;
 pub use connect::{hew_async_tcp_connect, hew_async_tcp_connect_timeout};
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) use file::{start_sink_write, start_stream_read};
+#[cfg(target_arch = "wasm32")]
+pub(crate) use file_wasi::start_stream_read;
 #[cfg(unix)]
 pub(crate) use net::start_watched_stream_read;
 #[cfg(not(target_arch = "wasm32"))]
@@ -103,10 +104,7 @@ impl IoFailure {
             trap: None,
         }
     }
-}
 
-#[cfg(not(target_arch = "wasm32"))]
-impl IoFailure {
     fn managed(status: i32) -> Self {
         Self {
             kind: crate::stream_error::IO_ERROR_KIND_UNCLASSIFIED,
@@ -134,6 +132,7 @@ impl IoFailure {
     }
 
     /// New root work that a shutdown request refused.
+    #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn shutting_down(operation: &str) -> Self {
         let message = crate::shutdown::refusal_message(operation);
         Self {
@@ -148,20 +147,12 @@ impl IoFailure {
 pub(crate) enum IoValue {
     #[cfg(any(not(target_arch = "wasm32"), target_os = "wasi"))]
     OpenedFile(std::fs::File),
-    #[cfg(not(target_arch = "wasm32"))]
     ManagedStreamItem(Option<Arc<content::Content>>),
     #[cfg_attr(
         all(target_arch = "wasm32", not(target_os = "wasi")),
         expect(dead_code, reason = "non-WASI wasm32 hosts have no file byte producer")
     )]
     Bytes(Vec<u8>),
-    #[cfg_attr(
-        target_arch = "wasm32",
-        expect(
-            dead_code,
-            reason = "wasm32 produces StdinLine and Count; native producers build this and the shared take entries name it"
-        )
-    )]
     StreamItem(Option<Vec<u8>>),
     Count(i64),
     #[cfg(not(target_arch = "wasm32"))]
@@ -177,7 +168,6 @@ pub(crate) enum IoValue {
 
 enum State {
     Pending(Option<Arc<OwnedWaker>>),
-    #[cfg(not(target_arch = "wasm32"))]
     Unpublished {
         result: Result<IoValue, IoFailure>,
         waker: Option<Arc<OwnedWaker>>,
@@ -190,9 +180,7 @@ enum State {
 impl State {
     fn status(&self) -> AsyncIoStatus {
         match self {
-            Self::Pending(_) => AsyncIoStatus::Pending,
-            #[cfg(not(target_arch = "wasm32"))]
-            Self::Unpublished { .. } => AsyncIoStatus::Pending,
+            Self::Pending(_) | Self::Unpublished { .. } => AsyncIoStatus::Pending,
             Self::Ready(Ok(_)) => AsyncIoStatus::Success,
             Self::Ready(Err(_)) => AsyncIoStatus::Error,
             Self::Cancelled => AsyncIoStatus::Cancelled,
@@ -204,6 +192,7 @@ impl State {
 /// Opaque resource held across a suspended I/O call.
 pub struct HewAsyncIo {
     state: Mutex<State>,
+    stream_content: Option<Mutex<content::ReadOwnership>>,
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) native: native::NativeFields,
     cleanup: Mutex<Cleanup>,
@@ -226,15 +215,35 @@ impl std::fmt::Debug for HewAsyncIo {
     }
 }
 
-#[cfg(not(target_arch = "wasm32"))]
 impl HewAsyncIo {
     /// # Safety
     /// A non-null descriptor obeys the shared `HewWaker` lifetime contract.
     unsafe fn new(waker: *const HewWaker) -> Arc<Self> {
         // SAFETY: the caller lends the descriptor through construction.
-        unsafe { Self::with_net(waker, None, None) }
+        Arc::new(unsafe { Self::pending(waker, None) })
     }
 
+    unsafe fn pending(waker: *const HewWaker, content: Option<content::ReadOwnership>) -> Self {
+        // SAFETY: the caller lends a live descriptor for this call, or null.
+        let owned = unsafe {
+            waker
+                .as_ref()
+                .map(|waker| Arc::new(OwnedWaker::retain(waker)))
+        };
+        Self {
+            state: Mutex::new(State::Pending(owned)),
+            stream_content: content.map(Mutex::new),
+            #[cfg(not(target_arch = "wasm32"))]
+            native: native::NativeFields::default(),
+            cleanup: Mutex::new(Cleanup::default()),
+            #[cfg(windows)]
+            file_cancel: file::FileCancellation::default(),
+        }
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+impl HewAsyncIo {
     #[allow(
         clippy::option_option,
         reason = "None is a non-stream operation; Some(None) is an unbounded stream read"
@@ -244,26 +253,11 @@ impl HewAsyncIo {
         net: Option<net::NetOp>,
         stream_owner: Option<Option<crate::owned_value_budget::ValueOwner>>,
     ) -> Arc<Self> {
-        // SAFETY: the caller lends a live descriptor for this call, or null.
-        let owned = unsafe {
-            waker
-                .as_ref()
-                .map(|waker| Arc::new(OwnedWaker::retain(waker)))
-        };
-        Arc::new(Self {
-            state: Mutex::new(State::Pending(owned)),
-            native: native::NativeFields {
-                stream_content: Mutex::new(stream_owner.map(content::ReadOwnership::new)),
-                net,
-                sink_finish: Mutex::new(None),
-                socket_cancel: None,
-                deadline: Mutex::new(None),
-                detach: Mutex::new(None),
-            },
-            cleanup: Mutex::new(Cleanup::default()),
-            #[cfg(windows)]
-            file_cancel: file::FileCancellation::default(),
-        })
+        // SAFETY: the caller lends the descriptor through construction.
+        let mut operation =
+            unsafe { Self::pending(waker, stream_owner.map(content::ReadOwnership::new)) };
+        operation.native.net = net;
+        Arc::new(operation)
     }
 
     /// Record the reactor's readiness report and wake the owning task, whose
@@ -353,19 +347,6 @@ impl HewAsyncIo {
     }
 
     #[inline]
-    fn prepare_publication(
-        &self,
-        result: Result<IoValue, IoFailure>,
-    ) -> (Option<Result<IoValue, IoFailure>>, bool) {
-        self.prepare_content_publication(result)
-    }
-
-    #[inline]
-    fn finish_publication(&self, managed: bool) {
-        self.finish_content_publication(managed);
-    }
-
-    #[inline]
     fn finish_completion_hooks(&self) {
         self.clear_deadline();
     }
@@ -417,32 +398,6 @@ impl HewAsyncIo {
 
 #[cfg(target_arch = "wasm32")]
 impl HewAsyncIo {
-    /// # Safety
-    /// A non-null descriptor obeys the shared `HewWaker` lifetime contract.
-    unsafe fn new(waker: *const HewWaker) -> Arc<Self> {
-        // SAFETY: the caller lends a live descriptor for this call, or null.
-        let owned = unsafe {
-            waker
-                .as_ref()
-                .map(|waker| Arc::new(OwnedWaker::retain(waker)))
-        };
-        Arc::new(Self {
-            state: Mutex::new(State::Pending(owned)),
-            cleanup: Mutex::new(Cleanup::default()),
-        })
-    }
-
-    #[inline]
-    fn prepare_publication(
-        &self,
-        result: Result<IoValue, IoFailure>,
-    ) -> (Option<Result<IoValue, IoFailure>>, bool) {
-        (Some(result), false)
-    }
-
-    #[inline]
-    fn finish_publication(&self, _managed: bool) {}
-
     #[inline]
     fn finish_completion_hooks(&self) {}
 
@@ -479,7 +434,7 @@ impl HewAsyncIo {
             }
             other => other,
         };
-        let (result, managed_publication) = self.prepare_publication(result);
+        let (result, managed_publication) = self.prepare_content_publication(result);
         let (waker, discarded) = {
             let mut state = self.state.lock_or_recover();
             match (matches!(*state, State::Pending(_)), result) {
@@ -498,7 +453,7 @@ impl HewAsyncIo {
             }
         };
         drop(discarded);
-        self.finish_publication(managed_publication);
+        self.finish_content_publication(managed_publication);
         self.finish_completion_hooks();
         if let Some(waker) = waker {
             waker.wake();
@@ -517,7 +472,6 @@ impl HewAsyncIo {
             let mut state = self.state.lock_or_recover();
             match std::mem::replace(&mut *state, State::Cancelled) {
                 State::Pending(waker) => (true, waker, None::<Result<IoValue, IoFailure>>),
-                #[cfg(not(target_arch = "wasm32"))]
                 State::Unpublished { result, waker } => (true, waker, Some(result)),
                 previous => {
                     *state = previous;
@@ -709,6 +663,58 @@ pub unsafe extern "C" fn hew_async_io_take_bytes(
     AsyncIoStatus::Success as i32
 }
 
+/// Move one already-accounted content result to its read operation.
+/// # Safety
+/// The operation is a retained typed stream read and the caller excludes concurrent takes.
+pub(crate) unsafe fn take_managed_stream_item(
+    operation: *const HewAsyncIo,
+) -> (i32, Option<Arc<content::Content>>) {
+    // SAFETY: the caller retains this live operation through readiness inspection and result transfer.
+    unsafe { HewAsyncIo::advance_if_ready(operation) };
+    // SAFETY: the caller retains this live operation through readiness inspection and result transfer.
+    let operation = unsafe { &*operation };
+    let mut state = operation.state.lock_or_recover();
+    match &mut *state {
+        State::Pending(_) | State::Unpublished { .. } => (0, None),
+        State::Ready(Ok(IoValue::ManagedStreamItem(item))) => {
+            let item = item.take();
+            *state = State::Taken;
+            (if item.is_some() { 1 } else { 2 }, item)
+        }
+        _ => (3, None),
+    }
+}
+
+/// Retain the authored fault category of a failed managed result publication.
+pub(crate) unsafe fn failure_trap(operation: *const HewAsyncIo) -> Option<i32> {
+    // SAFETY: the caller retains this live operation through readiness inspection and result transfer.
+    let operation = unsafe { &*operation };
+    match &*operation.state.lock_or_recover() {
+        State::Ready(Err(failure)) => failure.trap,
+        _ => None,
+    }
+}
+
+/// The diagnostic a failed operation carries, for the caller's trap report.
+///
+/// # Safety
+/// `operation` is null or a live operation reference.
+pub(crate) unsafe fn failure_message(operation: *const HewAsyncIo) -> Option<String> {
+    // SAFETY: the caller lends a live operation reference, or null.
+    let operation = unsafe { operation.as_ref() }?;
+    match &*operation.state.lock_or_recover() {
+        State::Ready(Err(failure)) => Some(failure.message.clone()),
+        State::Cancelled => {
+            #[cfg(not(target_arch = "wasm32"))]
+            if let Some(net) = &operation.native.net {
+                return Some(format!("wait on {} cancelled", net.slot.describe()));
+            }
+            Some("I/O wait cancelled".to_string())
+        }
+        _ => None,
+    }
+}
+
 /// Take the result of a stream's accept or readiness wait as a stream poll
 /// status: 1 with an item, 2 at end of stream, 3 on failure, 0 while pending.
 /// Closing listener admission ends an incoming connection stream.
@@ -716,11 +722,11 @@ pub unsafe extern "C" fn hew_async_io_take_bytes(
 mod native {
     use std::sync::{Arc, Mutex};
 
-    use super::{content, deadline, library, net, sink, HewAsyncIo, IoValue, State};
+    use super::{deadline, library, net, sink, HewAsyncIo, IoValue, State};
     use crate::util::MutexExt;
 
+    #[derive(Default)]
     pub(crate) struct NativeFields {
-        pub(super) stream_content: Mutex<Option<content::ReadOwnership>>,
         pub(crate) sink_finish: Mutex<Option<sink::Finish>>,
         /// The socket, action and readiness flag of a readiness operation.
         pub(super) net: Option<net::NetOp>,
@@ -894,59 +900,6 @@ mod native {
         (if item.is_some() { 1 } else { 2 }, item)
     }
 
-    /// Move one already-accounted content result to its native read operation.
-    /// # Safety
-    /// The operation is a retained typed stream read and the caller excludes concurrent takes.
-    pub(crate) unsafe fn take_managed_stream_item(
-        operation: *const HewAsyncIo,
-    ) -> (i32, Option<Arc<content::Content>>) {
-        // SAFETY: the caller retains this live operation through readiness inspection and result transfer.
-        unsafe { HewAsyncIo::advance_if_ready(operation) };
-        // SAFETY: the caller retains this live operation through readiness inspection and result transfer.
-        let operation = unsafe { &*operation };
-        let mut state = operation.state.lock_or_recover();
-        if matches!(*state, State::Pending(_) | State::Unpublished { .. }) {
-            return (0, None);
-        }
-        match &*state {
-            State::Ready(Ok(IoValue::ManagedStreamItem(_))) => {}
-            _ => return (3, None),
-        }
-        let State::Ready(Ok(IoValue::ManagedStreamItem(item))) =
-            std::mem::replace(&mut *state, State::Taken)
-        else {
-            unreachable!()
-        };
-        (if item.is_some() { 1 } else { 2 }, item)
-    }
-
-    /// Retain the authored fault category of a failed managed result publication.
-    pub(crate) unsafe fn failure_trap(operation: *const HewAsyncIo) -> Option<i32> {
-        // SAFETY: the caller retains this live operation through readiness inspection and result transfer.
-        let operation = unsafe { &*operation };
-        match &*operation.state.lock_or_recover() {
-            State::Ready(Err(failure)) => failure.trap,
-            _ => None,
-        }
-    }
-
-    /// The diagnostic a failed operation carries, for the caller's trap report.
-    ///
-    /// # Safety
-    /// `operation` is null or a live operation reference.
-    pub(crate) unsafe fn failure_message(operation: *const HewAsyncIo) -> Option<String> {
-        // SAFETY: the caller lends a live operation reference, or null.
-        let operation = unsafe { operation.as_ref() }?;
-        match &*operation.state.lock_or_recover() {
-            State::Ready(Err(failure)) => Some(failure.message.clone()),
-            State::Cancelled => Some(operation.native.net.as_ref().map_or_else(
-                || "I/O wait cancelled".to_string(),
-                |net| format!("wait on {} cancelled", net.slot.describe()),
-            )),
-            _ => None,
-        }
-    }
-
     /// How a failed socket write ended.
     #[derive(Debug, Clone, Copy, PartialEq, Eq)]
     pub(crate) enum WriteFailure {
@@ -994,9 +947,8 @@ mod native {
 use native::committed;
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) use native::{
-    connection_item, failure_message, failure_trap, take_accepted_item, take_managed_stream_item,
-    take_readiness_item, take_stream_item, write_failure, AcceptedConnection, IoProducer,
-    WriteFailure,
+    connection_item, take_accepted_item, take_readiness_item, take_stream_item, write_failure,
+    AcceptedConnection, IoProducer, WriteFailure,
 };
 
 /// Transfer a count from a completed write. The output is untouched on failure.
@@ -1139,9 +1091,7 @@ pub unsafe extern "C" fn hew_async_io_restore_error(operation: *const HewAsyncIo
         State::Ready(Ok(_)) | State::Taken => {
             let _ = crate::stream_error::take_last_error();
         }
-        State::Pending(_) | State::Cancelled => {}
-        #[cfg(not(target_arch = "wasm32"))]
-        State::Unpublished { .. } => {}
+        State::Pending(_) | State::Cancelled | State::Unpublished { .. } => {}
     }
     state.status() as i32
 }

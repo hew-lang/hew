@@ -4,7 +4,7 @@ intent = "A replacement that faults in init is a crash of its role: the supervis
 source = "cases/supervisor-replacement-init-fault-retries.hew"
 suites = ["acceptance", "safety"]
 timeout_seconds = 30
-engines = ["threads", "driver", "vm"]
+engines = ["threads", "driver", "wasi", "vm"]
 workers = [4]
 
 [case.expected]

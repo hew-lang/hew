@@ -740,8 +740,7 @@ extern "C" {
     // pair extractor functions below.  On clone failure the consumed
     // connection is fully closed and released and a null StreamPair is returned
     // (check with is_valid); the last-error errno is EBADF for an unknown
-    // handle, otherwise the real dup(2) errno.  Not available on wasm32;
-    // WASM-TODO(tcp-networking): add the TCP-to-stream bridge to the WASM transport.
+    // handle, otherwise the real dup(2) errno.
     fn hew_tcp_stream_from_conn(consume conn: Connection) -> stream.StreamPair;
     // Consumes the listener on every path: the stream owns it and closes it
     // when the stream closes. Not available on wasm32.

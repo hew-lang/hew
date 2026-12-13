@@ -4,6 +4,7 @@ intent = "A one_for_all restart waits for a nested supervisor sibling's subtree 
 source = "cases/supervisor-group-restart-stops-nested-subtree.hew"
 suites = ["acceptance", "safety"]
 timeout_seconds = 30
+engines = ["threads", "wasi", "vm"]
 
 [case.expected]
 stdout = "start left\nstart deep\ndeep stop begins\nstop deep\nstart left\nstart deep\nrestarted\ndeep stop begins\nstop deep\nstop left\nstopped\n"

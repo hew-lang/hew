@@ -1703,8 +1703,14 @@ impl HewMailbox {
         });
     }
 
-    #[cfg(all(feature = "profiler", not(target_arch = "wasm32")))]
+    pub(crate) fn loss_counts(&self) -> [u64; 4] {
+        self.losses
+            .each_ref()
+            .map(|value| value.load(Ordering::Relaxed))
+    }
+
     pub(crate) fn stats(&self) -> hew_observe_protocol::MailboxStats {
+        let [dropped_new, dropped_old, coalesced, dropped_on_stop] = self.loss_counts();
         hew_observe_protocol::MailboxStats {
             capacity: self.capacity,
             policy: match self.overflow {
@@ -1715,10 +1721,10 @@ impl HewMailbox {
                 HewOverflowPolicy::Fail => "fail",
             }
             .to_owned(),
-            dropped_new: self.losses[0].load(Ordering::Relaxed),
-            dropped_old: self.losses[1].load(Ordering::Relaxed),
-            coalesced: self.losses[2].load(Ordering::Relaxed),
-            dropped_on_stop: self.losses[3].load(Ordering::Relaxed),
+            dropped_new,
+            dropped_old,
+            coalesced,
+            dropped_on_stop,
         }
     }
 }

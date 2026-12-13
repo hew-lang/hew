@@ -4,7 +4,8 @@ intent = "A main that panics requests shutdown after its cleanup with no grace p
 source = "cases/main-panic-stops-the-program.hew"
 suites = ["acceptance"]
 timeout_seconds = 20
-engines = ["threads", "wasi"]
+engines = ["threads", "driver", "wasi", "vm"]
+deterministic = "schedule=fifo"
 workers = [1, 4]
 
 [case.expected]

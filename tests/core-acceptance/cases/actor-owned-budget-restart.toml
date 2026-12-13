@@ -4,9 +4,8 @@ intent = "Supervised restart starts a fresh incarnation account after terminal c
 source = "cases/actor-owned-budget-restart.hew"
 suites = ["acceptance", "safety"]
 timeout_seconds = 30
-
-[case.env]
-HEW_WORKERS = "2"
+engines = ["threads", "wasi", "vm"]
+workers = [2]
 
 [case.expected]
 stdout = "incarnation 0 kept its limit\nincarnation 1 kept its limit\nfresh account under the same limit after each restart\n"

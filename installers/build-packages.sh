@@ -486,6 +486,8 @@ build_alpine() {
         (cd "${REPO_DIR}" &&
             cargo build --profile release-lib --target "${musl_target}" -p hew-lib)
 
+        make -C "${REPO_DIR}" stage-portable-release-libs
+
         # Assemble Alpine tarball
         local staging_root="${DIST_DIR}/.alpine-staging-$$"
         local staging="${staging_root}/hew-v${VERSION}-${alpine_platform}"
@@ -512,6 +514,8 @@ build_alpine() {
         else
             warn "musl runtime archive not found: ${musl_release_lib}/libhew_native.a"
         fi
+
+        cp -R "${REPO_DIR}/build/portable-release-libs/wasm32-wasip1" "${staging}/lib/"
 
         # Standard library sources (all .hew files, including subdirectories)
         cp -r "${REPO_DIR}/std/." "${staging}/std/"

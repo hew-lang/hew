@@ -3,7 +3,7 @@
   "aggregates": [],
   "bytes": [],
   "closures": [],
-  "compiler_version": "hew-wasm-0.12.1",
+  "compiler_version": "hew-wasm-0.13.1",
   "entry": {
     "exit": "unit",
     "function": 0
@@ -65,6 +65,7 @@
             },
             "result_member_shapes": [],
             "result_shape": null,
+            "source_site": 1,
             "span": {
               "end": 29,
               "start": 29
@@ -148,6 +149,7 @@
               "dst": 2,
               "op": "const.int",
               "own": "none",
+              "source_site": 2,
               "span": {
                 "end": 61,
                 "start": 61
@@ -167,6 +169,7 @@
               "op": "load.take",
               "own": "owned",
               "place": 0,
+              "source_site": 3,
               "span": {
                 "end": 49,
                 "start": 49
@@ -184,6 +187,7 @@
               "op": "move",
               "own": "owned",
               "source": 3,
+              "source_site": 3,
               "span": {
                 "end": 49,
                 "start": 49
@@ -226,6 +230,7 @@
             },
             "result_member_shapes": [],
             "result_shape": null,
+            "source_site": 3,
             "span": {
               "end": 49,
               "start": 49
@@ -244,6 +249,7 @@
               "dst": null,
               "op": "store.init",
               "place": 0,
+              "source_site": 3,
               "span": {
                 "end": 49,
                 "start": 49
@@ -261,6 +267,7 @@
               "dst": 7,
               "op": "const.int",
               "own": "none",
+              "source_site": 4,
               "span": {
                 "end": 82,
                 "start": 82
@@ -280,6 +287,7 @@
               "op": "load.take",
               "own": "owned",
               "place": 0,
+              "source_site": 5,
               "span": {
                 "end": 70,
                 "start": 70
@@ -297,6 +305,7 @@
               "op": "move",
               "own": "owned",
               "source": 8,
+              "source_site": 5,
               "span": {
                 "end": 70,
                 "start": 70
@@ -339,6 +348,7 @@
             },
             "result_member_shapes": [],
             "result_shape": null,
+            "source_site": 5,
             "span": {
               "end": 70,
               "start": 70
@@ -357,6 +367,7 @@
               "dst": null,
               "op": "store.init",
               "place": 0,
+              "source_site": 3,
               "span": {
                 "end": 49,
                 "start": 49
@@ -371,6 +382,7 @@
               "to": 10
             },
             "op": "goto",
+            "source_site": 3,
             "span": {
               "end": 49,
               "start": 49
@@ -430,6 +442,7 @@
               "dst": null,
               "op": "store.init",
               "place": 0,
+              "source_site": 5,
               "span": {
                 "end": 70,
                 "start": 70
@@ -448,6 +461,7 @@
               "op": "load.borrow",
               "own": "guaranteed",
               "place": 0,
+              "source_site": 6,
               "span": {
                 "end": 99,
                 "start": 99
@@ -485,6 +499,7 @@
             },
             "result_member_shapes": [],
             "result_shape": null,
+            "source_site": 6,
             "span": {
               "end": 99,
               "start": 99
@@ -500,6 +515,7 @@
               "dst": null,
               "op": "store.init",
               "place": 0,
+              "source_site": 5,
               "span": {
                 "end": 70,
                 "start": 70
@@ -514,6 +530,7 @@
               "to": 10
             },
             "op": "goto",
+            "source_site": 5,
             "span": {
               "end": 70,
               "start": 70
@@ -555,6 +572,7 @@
             "result": null,
             "result_member_shapes": [],
             "result_shape": null,
+            "source_site": 7,
             "span": {
               "end": 91,
               "start": 91
@@ -578,6 +596,7 @@
               "op": "load.borrow",
               "own": "guaranteed",
               "place": 0,
+              "source_site": 8,
               "span": {
                 "end": 124,
                 "start": 124
@@ -594,6 +613,7 @@
               "dst": 16,
               "op": "const.int",
               "own": "none",
+              "source_site": 9,
               "span": {
                 "end": 135,
                 "start": 135
@@ -631,6 +651,7 @@
             },
             "result_member_shapes": [],
             "result_shape": 0,
+            "source_site": 8,
             "span": {
               "end": 124,
               "start": 124
@@ -689,6 +710,7 @@
             "op": "switch.variant",
             "scrutinee": 18,
             "shape": 0,
+            "source_site": 8,
             "span": {
               "end": 124,
               "start": 124
@@ -712,6 +734,7 @@
               "to": 10
             },
             "op": "goto",
+            "source_site": 8,
             "span": {
               "end": 124,
               "start": 124
@@ -746,6 +769,7 @@
             "result": null,
             "result_member_shapes": [],
             "result_shape": null,
+            "source_site": 10,
             "span": {
               "end": 160,
               "start": 160
@@ -768,6 +792,7 @@
               "dst": 21,
               "op": "const.int",
               "own": "none",
+              "source_site": 11,
               "span": {
                 "end": 197,
                 "start": 197
@@ -795,6 +820,7 @@
             "result": null,
             "result_member_shapes": [],
             "result_shape": null,
+            "source_site": 12,
             "span": {
               "end": 189,
               "start": 189
@@ -813,6 +839,7 @@
               "to": 22
             },
             "op": "goto",
+            "source_site": 10,
             "span": {
               "end": 160,
               "start": 160
@@ -829,6 +856,7 @@
               "to": 22
             },
             "op": "goto",
+            "source_site": 12,
             "span": {
               "end": 189,
               "start": 189
@@ -845,6 +873,7 @@
               "to": 23
             },
             "op": "goto",
+            "source_site": 10,
             "span": {
               "end": 160,
               "start": 160
@@ -864,6 +893,7 @@
           "params": [],
           "term": {
             "op": "return",
+            "source_site": 10,
             "span": {
               "end": 160,
               "start": 160
@@ -882,10 +912,11 @@
           "managed_type": 3,
           "origin": "local"
         }
-      ]
+      ],
+      "source_site": 0
     }
   ],
-  "hew_version": "0.12.1",
+  "hew_version": "0.13.1",
   "managed_types": [
     {
       "id": 0,
@@ -963,6 +994,73 @@
     }
   ],
   "schema_version": "hew.sandbox.bytecode.v1",
+  "source_sites": [
+    {
+      "column": 1,
+      "file": "playground.hew",
+      "line": 1
+    },
+    {
+      "column": 18,
+      "file": "playground.hew",
+      "line": 2
+    },
+    {
+      "column": 17,
+      "file": "playground.hew",
+      "line": 3
+    },
+    {
+      "column": 5,
+      "file": "playground.hew",
+      "line": 3
+    },
+    {
+      "column": 17,
+      "file": "playground.hew",
+      "line": 4
+    },
+    {
+      "column": 5,
+      "file": "playground.hew",
+      "line": 4
+    },
+    {
+      "column": 13,
+      "file": "playground.hew",
+      "line": 5
+    },
+    {
+      "column": 5,
+      "file": "playground.hew",
+      "line": 5
+    },
+    {
+      "column": 11,
+      "file": "playground.hew",
+      "line": 6
+    },
+    {
+      "column": 22,
+      "file": "playground.hew",
+      "line": 6
+    },
+    {
+      "column": 21,
+      "file": "playground.hew",
+      "line": 7
+    },
+    {
+      "column": 26,
+      "file": "playground.hew",
+      "line": 8
+    },
+    {
+      "column": 18,
+      "file": "playground.hew",
+      "line": 8
+    }
+  ],
   "strings": [],
   "structural_render": [],
   "supervisors": [],

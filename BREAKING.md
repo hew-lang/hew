@@ -30,6 +30,93 @@ The [2026 specification](docs/specs/HEW-SPEC-2026.md) and the
 [language guide](docs/hew-language-guide.md) describe the current language.
 Old spellings and layouts quoted below are history, not current guidance.
 
+## Unreleased
+
+### Source changes
+
+- **Rust profiler clients** can remove calls to
+  `profiler::actor_registry::register` and `unregister`. The profiler
+  reads the selected runtime's actor table directly. Without the profiler
+  server, `snapshot_all` now returns `Vec<ActorSnapshot>` just as it does
+  with the server enabled.
+- **Rust sandbox embedders** pass the checked `SourceSnapshot` after the
+  session in `sir_emit::emit_package`. For hand-built packages supply
+  `source_sites` and set `source_site` on functions, operations and
+  terminators. An empty table and absent indices represent unknown locations.
+- **Rust users of `BuiltinTypeRole`** should remove the
+  `WasmNativeOnlyHandle` match arm. Local actor pointers no longer claim
+  a TCP requirement. Use `native_only_receivers` in the capability manifest
+  for native handles and `native_only_functions` for individual methods.
+- **Rust frontends** can match `WasmUnsupportedFeature` directly. It now
+  contains only rejected operations. Remove checks for `WasmFeatureDisposition`,
+  `Timers`, `PeriodicTimers`, `FilesystemStreams` and `CheckerDisposition::Warn`.
+  Timer calls and periodic handlers compile without platform warnings. WASI
+  file operations now report missing directory grants at run time.
+- **Rust tools that read the capability manifest** should use the version 2
+  feature rows. The generator no longer accepts `[[backlog]]` entries,
+  `checker = "todo"` or custom checker labels. Use the feature id for each
+  operation, including `std-os` for native system queries. A playground
+  exclusion must identify an operation the checker rejects.
+
+### Behaviour changes
+
+- **Browser generator runs.** If the host supplies
+  `HEW_GENERATE_POLICY`, the guest clock stays at zero, argument zero
+  reads `hew generate` and directory handles are unavailable. Omit the
+  variable for ordinary programs that sleep or use a browser directory.
+- **Observe barriers inside WASI actors.** A turn that calls
+  `observe.barrier()` now receives `Err(ObserveError.ActorTurn)`, including
+  after it resumes. Wait in the caller after the actor replies. Native
+  Hew and the browser apply the same rule.
+- **Timer ordering** follows the exact deadline within a tick. Timers
+  due at the same instant wake in registration order. A deterministic
+  test that relied on a short timer bucket waking the last task first
+  can choose a different race winner. Use an explicit signal when the
+  order of two actions matters.
+- **Observe clients** should use the runtime that owns the actors when
+  reading snapshots. Retired actors leave the list even if their storage
+  is still retained. WASI commands and reduced native builds report live
+  heap and queue gauges. Pass `HEW_OBSERVE=hot` to the guest for detailed
+  allocation, turn and mailbox loss counters.
+- **Atomic file replacement on WASI** uses the guest's directory grant.
+  If the host cannot sync the directory after renaming, `fs.write_atomic`
+  returns `CommitError.Uncertain`. Check the saved content before retrying.
+- **Jobs pinned to one processor share the queue with other workers.**
+  In the two-worker example, a third outstanding job for the same
+  processor gets HTTP 429. Wait for a result and retry the unaccepted
+  sequence number. If a job can run anywhere, leave its target empty.
+  Queues with custom limits divide the slot and upload budgets among
+  destinations. A component larger than one destination's byte share
+  cannot be pinned and returns HTTP 400.
+- **Browser actor streams** skip the producer if the reader closes before
+  the turn starts. The queued arguments still close. Put required work in
+  a separate handler if it must run after the reader leaves.
+- **Waiting for a supervised role** in the browser now follows the selected
+  incarnation. If a handler waits for its own end through its role, the
+  handler faults with `ActorWaitCycle` and its supervisor decides recovery.
+- **Browser string replacement** leaves the text unchanged when the
+  search string is empty. To insert text between characters, iterate
+  over the characters explicitly.
+- **Tools that read failure reports** should count an actor's heap or timer
+  failure once. When the active handler observes the stop, its location and
+  supervisor appear on the original failure. A child acknowledging scope
+  cancellation no longer adds a secondary error. A failed cleanup still does.
+- **Resource cleanup in the browser VM** now releases discarded mailbox
+  payloads from last to first, after pending timers and before actor state.
+- **Replay tools** should record a fresh schedule for programs that send
+  through pipes, use custom hashing or equality in the browser, or run
+  browser stop hooks. A pipe write with room can finish in the same turn.
+  The runtime no longer wakes a sleeping handler to release its message.
+  Browser calls to `Hash` and `Eq` enter the callback in the caller’s turn.
+  A browser stop hook takes a scheduler turn.
+- **Recompile sandbox packages with selected rejecting calls.** The browser
+  VM checks for the request layout at call start. Older packages lacked the
+  data needed to redirect a refused request. When `main` fails, pending actor
+  work now ends immediately after cleanup, as it does under WASI.
+- **Embedders draining actors** should retry IDs reported as still live.
+  An actor held by another operation at the deadline now stays in that
+  list until the runtime can finish releasing it.
+
 ## Hew 0.13.1
 
 ### Source changes

@@ -151,7 +151,7 @@
     }
   },
   "fixture_id": "actor-ask-reply",
-  "hew_version": "0.12.1",
+  "hew_version": "0.13.1",
   "profile": "sandbox.sandbox-vm-export.v0",
   "replay": {
     "inputs": [

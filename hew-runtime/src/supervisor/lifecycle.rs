@@ -2554,6 +2554,8 @@ pub(crate) mod tests {
                 !actor::is_actor_live_with_id(child_id, child),
                 "the group frees the sibling once its stop finishes"
             );
+            drop(group);
+            hew_supervisor_stop(sup);
         }
     }
 
@@ -3202,9 +3204,9 @@ pub(crate) mod tests {
             assert!(crate::reply_channel::hew_reply_wait(ch).is_null());
             crate::reply_channel::hew_reply_channel_free(ch);
 
-            // Worker-less runtime: the enqueue left the child Runnable with no
-            // worker to drain it; restore Idle so the supervisor stop's
-            // quiescence wait can finalize it.
+            // We drained the mailbox in place of a worker. Release its wake
+            // entry as well before making the child idle for shutdown.
+            assert!(scheduler::discard_queued_actor_for_test(child));
             (*child)
                 .actor_state
                 .store(HewActorState::Idle as i32, Ordering::Release);
@@ -4583,6 +4585,19 @@ pub(crate) mod tests {
         }
     }
 
+    /// Model the retirement that precedes a restart in the supervisor.
+    /// The fixture must exclusively own an idle first child.
+    unsafe fn restart_idle_first_child(sup: *mut HewSupervisor) -> *mut HewActor {
+        let previous = take_child_slot(sup, 0);
+        assert!(!previous.is_null());
+        // SAFETY: the caller owns the idle child and its supervisor. The
+        // vacant role no longer publishes the child being reclaimed.
+        unsafe {
+            assert_eq!(actor::hew_actor_free(previous), 0);
+            restart_child_from_spec(sup, 0)
+        }
+    }
+
     #[test]
     fn state_clone_fn_basic_round_trip() {
         let _rt = crate::runtime_test_guard();
@@ -4619,7 +4634,7 @@ pub(crate) mod tests {
 
             // Drive a restart. The supervisor sees state_clone_fn=Some and
             // routes through hew_actor_spawn_opts_adopt.
-            let restarted = restart_child_from_spec(sup, 0);
+            let restarted = restart_idle_first_child(sup);
             assert!(!restarted.is_null(), "restart must succeed");
             assert_eq!(
                 CLONE_CALL_COUNT.load(Ordering::SeqCst),
@@ -4812,7 +4827,7 @@ pub(crate) mod tests {
             let baseline_clone_calls = CLONE_CALL_COUNT.load(Ordering::SeqCst);
 
             CLONE_FORCE_NULL.store(true, Ordering::SeqCst);
-            let restarted = restart_child_from_spec(sup, 0);
+            let restarted = restart_idle_first_child(sup);
             assert!(
                 restarted.is_null(),
                 "null-clone-return must propagate as a failed restart"
@@ -5031,7 +5046,7 @@ pub(crate) mod tests {
 
     #[test]
     fn state_drop_fn_without_state_clone_fn_refuses_restart() {
-        let _rt = crate::runtime_test_guard();
+        let runtime = crate::runtime_test_guard();
         // A `state_drop_fn` registered without a `state_clone_fn` means the
         // actor's state owns heap fields but has no sound way to clone the
         // spec template for a restart. Byte-copying it would alias those
@@ -5043,15 +5058,15 @@ pub(crate) mod tests {
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         reset_clone_counters();
         // SAFETY: test owns the supervisor tree.
-        unsafe {
-            let (sup, _template) = make_supervisor_with_heap_child(false);
+        let source = unsafe {
+            let (sup, source) = make_supervisor_with_heap_child(false);
             assert_eq!(
                 CLONE_CALL_COUNT.load(Ordering::SeqCst),
                 0,
                 "no clone fn registered => no clone calls"
             );
 
-            let restarted = restart_child_from_spec(sup, 0);
+            let restarted = restart_idle_first_child(sup);
             assert!(
                 restarted.is_null(),
                 "a state_drop_fn registered without state_clone_fn must refuse the restart"
@@ -5067,7 +5082,13 @@ pub(crate) mod tests {
             );
 
             hew_supervisor_stop(sup);
-        }
+            source
+        };
+        drop(runtime);
+        assert_eq!(DROP_CALL_COUNT.load(Ordering::SeqCst), 0);
+        // SAFETY: without a clone function both byte copies borrowed the
+        // source payload, and teardown has retired both aliases.
+        unsafe { crate::mem::buf_free(source.payload.cast()) };
     }
 
     /// Negative control for `state_drop_fn_without_state_clone_fn_refuses_restart`:
@@ -5081,7 +5102,7 @@ pub(crate) mod tests {
         // SAFETY: test owns the supervisor tree.
         unsafe {
             let (sup, _child, _self_actor) = make_supervisor_with_child();
-            let restarted = restart_child_from_spec(sup, 0);
+            let restarted = restart_idle_first_child(sup);
             assert!(
                 !restarted.is_null(),
                 "a BitCopy actor with neither state_drop_fn nor state_clone_fn \
@@ -5141,7 +5162,7 @@ pub(crate) mod tests {
             // Restart: clone_fn reads spec.init_state (clean), not
             // actor.state (mutated). Must not UAF.
             let baseline_clones = CLONE_CALL_COUNT.load(Ordering::SeqCst);
-            let restarted = restart_child_from_spec(sup, 0);
+            let restarted = restart_idle_first_child(sup);
             assert!(!restarted.is_null());
             assert_eq!(CLONE_CALL_COUNT.load(Ordering::SeqCst), baseline_clones + 1);
 

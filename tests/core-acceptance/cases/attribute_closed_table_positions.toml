@@ -4,9 +4,8 @@ intent = "Accept twin for the closed-table reject fixtures: every attribute HEW-
 source = "../vertical-slice/accept/attribute_closed_table_positions.hew"
 suites = ["acceptance"]
 timeout_seconds = 30
-
-[case.env]
-HEW_WORKERS = "4"
+engines = ["threads", "wasi", "vm"]
+workers = [4]
 
 [case.expected]
 stdout = "1\n"

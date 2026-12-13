@@ -12,13 +12,15 @@ import { executeEncoding, type EncodingFormat } from "./encoding-values.js";
 import { UrlHandleTable } from "./url.js";
 import { charProperty, charCase } from "../unicode.js";
 import type { Pipes } from "./pipes.js";
-import type { CompiledRegex } from "../types.js";
+import type { ProtoMessage, WasmOwners } from "./wasm-owners.js";
+import type { CompiledRegex, WasmBridgeOptions } from "../types.js";
 /// Runtime implementations and their host execution registration. Admission and
 /// execution consume the same ordinary, resumable or refused disposition.
 
 import {
   UNIT,
   byteVectorValue,
+  bytesValue,
   clearByteVector,
   mutableVector,
   vectorItems,
@@ -70,22 +72,21 @@ function checkedWrite(host: ShimHost, value: string, stderr: boolean): VmValue {
 
 /// What a shim may reach for. The executor owns faults and traces; a shim
 /// never touches the frame stack or the value environment.
-export interface ShimHost {
+export interface ShimHost extends WasmBridgeOptions {
   /// A snapshot of the supplied process arguments, including argv[0].
   readonly argv: readonly string[];
+  readonly env: Map<string, string>;
+  readonly driverSeed: bigint;
+  inActorTurn(): boolean;
   unixTimeMillis(): number;
   monotonicTimeNanos(): bigint;
   fileError(
     operation: "HasError" | "LastErrorKind" | "LastErrno" | "LastError",
   ): VmValue;
   setFileError(message: string | null): void;
-  calendarBridge?: (request: string) => string;
-  codecBridge?: (request: string) => string;
-  regexBridge?: import("../types.js").RunOptions["regexBridge"];
-  unicodeBridge?: import("../types.js").UnicodeBridge;
-  cryptoBridge?: (request: string) => string;
-  urlBridge?: (request: string) => string;
   urls?: UrlHandleTable;
+  messages: WasmOwners<ProtoMessage>;
+  xml: import("./xml.js").XmlHandles;
   encodingError?(format: EncodingFormat, message?: string): string;
   pipes?: Pipes;
   semaphores?: import("./semaphores.js").Semaphores;
@@ -126,23 +127,15 @@ export type RuntimeShim = (
   aggregate: AggregateShape | null,
 ) => VmValue;
 
+type BridgeRequirement = keyof WasmBridgeOptions;
 export type HostBridges = Pick<
   import("../types.js").RunOptions,
-  | "codecBridge"
-  | "calendarBridge"
-  | "regexBridge"
-  | "unicodeBridge"
-  | "cryptoBridge"
-  | "urlBridge"
-  | "directoryRoots"
+  BridgeRequirement | "directoryRoots"
 >;
-type BridgeRequirement =
-  | "codecBridge"
-  | "calendarBridge"
-  | "regexBridge"
-  | "unicodeBridge"
-  | "cryptoBridge"
-  | "urlBridge";
+type OpaqueConstructor = {
+  kind: "opaque";
+  create: (resource: number | null) => VmValue;
+};
 export type DirectoryRegistration = {
   kind: "directory";
   operation: DirectoryOperation;
@@ -221,9 +214,33 @@ export type RuntimeRegistration =
   | Refused
   | ({ kind: "resumable" } & RuntimeContinuation);
 
+type ExternRegistration =
+  | Ordinary
+  | Refused
+  | DirectoryRegistration
+  | OpaqueConstructor
+  | { kind: "envelope_release" }
+  | { kind: "driver_settle" };
+
 function ordinary(shim: RuntimeShim): Ordinary {
   return { kind: "ordinary", shim };
 }
+function markdownRenderer(safe: boolean): Ordinary {
+  return bridged("codecBridge", (host, args) => {
+    if (!host.codecBridge)
+      throw new Error("Markdown requires the hew-wasm executeCodec bridge");
+    const result: unknown = JSON.parse(
+      host.codecBridge(
+        JSON.stringify({ markdown: { source: text(args, 0), safe } }),
+      ),
+    );
+    if (typeof result !== "string") {
+      throw new Error("expected rendered Markdown from the codec bridge");
+    }
+    return str(result);
+  });
+}
+
 function bridged(bridge: BridgeRequirement, shim: RuntimeShim): Ordinary {
   return { kind: "ordinary", bridge, shim };
 }
@@ -252,8 +269,7 @@ function resumable(continuation: RuntimeContinuation): RuntimeRegistration {
 export function registrationRefusal(
   registration:
     | RuntimeRegistration
-    | DirectoryRegistration
-    | { kind: "envelope_release" }
+    | ExternRegistration
     | { kind: "resumable"; bridge: BridgeRequirement },
   bridges: HostBridges,
 ): Refused | null {
@@ -268,14 +284,16 @@ export function registrationRefusal(
       message: `This operation requires a host-supplied OPFS ${registration.operation.access} directory handle.`,
     };
   if (!("bridge" in registration) || !registration.bridge) return null;
-  if (registration.bridge === "unicodeBridge") {
-    return hasUnicodeBridge(bridges.unicodeBridge)
-      ? null
-      : refused("unicodeBridge");
-  }
-  return typeof bridges[registration.bridge] !== "function"
-    ? refused(registration.bridge)
-    : null;
+  const bridge = registration.bridge;
+  const available =
+    bridge === "unicodeBridge"
+      ? hasUnicodeBridge(bridges.unicodeBridge)
+      : typeof bridges[bridge] === "function";
+  if (available) return null;
+  return {
+    ...refused(bridge),
+    message: `This operation requires the ${bridge.replace(/Bridge$/, "")} Wasm bridge.`,
+  };
 }
 
 export const CODEC_REGISTRATION = {
@@ -407,7 +425,19 @@ export function resolveRuntime(
 export function resolveExtern(entry: {
   symbol: string;
   native_capability?: string | null;
-}): Ordinary | Refused | DirectoryRegistration | { kind: "envelope_release" } {
+}): ExternRegistration {
+  if (entry.symbol === "hew_test_settle") return { kind: "driver_settle" };
+  if (entry.symbol === "hew_deque_new")
+    return {
+      kind: "opaque",
+      create: (resource) => ({
+        kind: "deque",
+        resource,
+        items: new Map(),
+        front: 0,
+        closed: false,
+      }),
+    };
   if (entry.symbol === "hew_msg_envelope_release")
     return { kind: "envelope_release" };
   if (Object.hasOwn(DIRECTORY_OPERATIONS, entry.symbol))
@@ -433,6 +463,7 @@ const SUSPENSION_ROUTES = {
   GeneratorNext: "GeneratorNext",
   Yield: "Yield",
   Sleep: "Sleep",
+  SleepUntil: "SleepUntil",
   Safepoint: "Safepoint",
   Ask: "Ask",
   Await: "Await",
@@ -443,7 +474,6 @@ const SUSPENSION_ROUTES = {
   NativeIo: "NativeIo",
   Read: refused("Read", true),
   Accept: refused("Accept", true),
-  SleepUntil: refused("SleepUntil"),
   ServiceAcquire: refused("ServiceAcquire"),
   SemaphoreAcquire: "SemaphoreAcquire",
   ActorSend: refused("ActorSend"),
@@ -601,10 +631,7 @@ const UNIT_FAMILIES = {
     host.writeStderr(text(args, 0));
     return UNIT;
   },
-  StringToBytes: (_host, args) =>
-    byteVectorValue(
-      [...indexed(args, 0).encoded()].map((byte) => int(BigInt(byte))),
-    ),
+  StringToBytes: (_host, args) => bytesValue(indexed(args, 0).encoded()),
   StringToUppercase: (_host, args) => str(text(args, 0).toUpperCase()),
   StringToLowercase: (_host, args) => str(text(args, 0).toLowerCase()),
   StreamPipe: (host, args) => {
@@ -626,11 +653,17 @@ const UNIT_FAMILIES = {
   SinkClone: (host, args) => host.cloneSink!(arg(args, 0)),
   SinkClose: resumable({ handler: "close" }),
   StreamClose: resumable({ handler: "close" }),
+  StreamTake: (_host, args) => {
+    const stream = arg(args, 0);
+    if (stream.kind !== "stream") throw new TypeError("take requires a stream");
+    const count = bigMax(0n, integer(args, 1));
+    stream.remaining = bigMin(count, stream.remaining ?? count);
+    return stream;
+  },
   StringConcat: (_host, args) => str(`${text(args, 0)}${text(args, 1)}`),
   StringClone: (_host, args) => cloneValue(arg(args, 0)),
   StringEquals: (_host, args) => bool(text(args, 0) === text(args, 1)),
-  StringCompare: (_host, args) =>
-    int(BigInt(compareUtf8(text(args, 0), text(args, 1)))),
+  StringCompare: compareStrings,
   StringStartsWith: (_host, args) =>
     bool(text(args, 0).startsWith(text(args, 1))),
   StringEndsWith: (_host, args) => bool(text(args, 0).endsWith(text(args, 1))),
@@ -722,10 +755,24 @@ const UNIT_FAMILIES = {
     const value = indexed(args, 0).value;
     const separator = indexed(args, 1).value;
     const parts = separator === "" ? Array.from(value) : value.split(separator);
-    return { kind: "vector", elementType: "string", items: parts.map(str) };
+    return stringVector(parts);
   },
-  StringReplace: (_host, args) =>
-    str(text(args, 0).split(text(args, 1)).join(text(args, 2))),
+  StringLines: (_host, args) => {
+    // Like hew_string_lines, keep the final empty line and remove one
+    // trailing carriage return even on the last unterminated line.
+    const lines = indexed(args, 0).value.split("\n");
+    return stringVector(
+      lines.map((line) => (line.endsWith("\r") ? line.slice(0, -1) : line)),
+    );
+  },
+  StringReplace: (_host, args) => {
+    const source = text(args, 0);
+    const pattern = text(args, 1);
+    // An empty pattern leaves the original text intact, including non-BMP scalars.
+    return str(
+      pattern === "" ? source : source.split(pattern).join(text(args, 2)),
+    );
+  },
   StringRepeat: (_host, args) =>
     str(text(args, 0).repeat(Math.max(0, index(args, 1)))),
   StringGetRange: (host, args, shape) => {
@@ -915,9 +962,9 @@ const UNIT_FAMILIES = {
   // append, paired with the removed byte for a pop.
   BytesAppend: (_host, args) => {
     const target = vec(args, 0);
-    const added = vectorItems(vec(args, 1)).map(cloneValue);
+    const added = vectorItems(vec(args, 1));
     mutableVector(target, vectorLength(target) + added.length);
-    target.items.push(...added);
+    appendCopies(target.items, added);
     return target;
   },
   BytesPop: (host, args, shape) => {
@@ -962,8 +1009,8 @@ const UNIT_FAMILIES = {
   AutoMutexFree: refused("AutoMutexFree"),
   AutoMutexLock: refused("AutoMutexLock"),
   AutoMutexUnlock: refused("AutoMutexUnlock"),
-  DequePopFront: refused("DequePopFront"),
-  DequePopBack: refused("DequePopBack"),
+  DequePopFront: popFront,
+  DequePopBack: popBack,
   CancelTokenIsRequested: refused("CancelTokenIsRequested"),
   CancelTokenRelease: refused("CancelTokenRelease"),
   CancelTokenRetain: refused("CancelTokenRetain"),
@@ -1101,11 +1148,9 @@ const UNIT_FAMILIES = {
   SelectFirst: refused("SelectFirst"),
   StreamNextLayout: refused("StreamNextLayout"),
   StreamSendLayout: refused("StreamSendLayout"),
-  StreamTake: refused("StreamTake"),
   StreamTryNextLayout: refused("StreamTryNextLayout"),
   StreamTrySendLayout: refused("StreamTrySendLayout"),
   StructuralFormat: resumable({ handler: "structural_format" }),
-  StringLines: refused("StringLines"),
   ProcessExit: resumable({ handler: "process_exit" }),
   SupervisorDirectId: refused("SupervisorDirectId"),
   SupervisorChildGet: refused("SupervisorChildGet"),
@@ -1194,10 +1239,10 @@ const VECTOR_SHIMS = {
   },
   Append: (_host, args) => {
     const target = vec(args, 0);
-    const added = [...vectorItems(vec(args, 1))];
+    const added = vectorItems(vec(args, 1));
     if (added.length) {
       mutableVector(target, vectorLength(target) + added.length, added);
-      target.items.push(...added.map(cloneValue));
+      appendCopies(target.items, added);
     }
     return target;
   },
@@ -1253,6 +1298,13 @@ const VECTOR_SHIMS = {
   },
 } satisfies Record<string, RuntimeShim>;
 
+// Keep the original bound for self-append. Passing each item as a call
+// argument would tie the maximum collection size to the host stack.
+function appendCopies(target: VmValue[], items: readonly VmValue[]): void {
+  const length = items.length;
+  for (let i = 0; i < length; i++) target.push(cloneValue(items[i]!));
+}
+
 function vectorSlice(items: readonly VmValue[]): VmValue {
   const result: Extract<VmValue, { kind: "vector" }> = {
     kind: "vector",
@@ -1260,7 +1312,7 @@ function vectorSlice(items: readonly VmValue[]): VmValue {
     items: [],
   };
   mutableVector(result, items.length);
-  result.items.push(...items.map(cloneValue));
+  appendCopies(result.items, items);
   return result;
 }
 
@@ -1351,6 +1403,8 @@ const MATH_SHIMS = {
   FromBits: (_host, args) => num(fromBits(integer(args, 0))),
   AbsI64: (_host, args) => {
     const value = integer(args, 0);
+    if (value === -(1n << 63n))
+      throw new ShimFault("integer_overflow", "integer overflow");
     return int(value < 0n ? -value : value);
   },
   MinI64: (_host, args) => int(bigMin(integer(args, 0), integer(args, 1))),
@@ -1686,7 +1740,59 @@ function formatFloatFixed(value: number, decimals: bigint): string {
 
 // ── externs ─────────────────────────────────────────────────────────────────
 
+// Only the indices between front and front + size are occupied. A push or
+// pop at either end leaves the other entries in place.
+function deque(args: VmValue[]): Extract<VmValue, { kind: "deque" }> {
+  const handle = arg(args, 0);
+  if (handle.kind !== "deque" || handle.closed)
+    throw new TypeError("expected an open deque");
+  return handle;
+}
+
+function popDeque(args: VmValue[], front: boolean): VmValue {
+  const queue = deque(args);
+  if (queue.items.size === 0)
+    throw new ShimFault("vector_bounds", "pop from empty deque");
+  const at = front ? queue.front++ : queue.front + queue.items.size - 1;
+  const value = queue.items.get(at)!;
+  queue.items.delete(at);
+  return int(value);
+}
+
+function popFront(_host: ShimHost, args: VmValue[]): VmValue {
+  return popDeque(args, true);
+}
+
+function popBack(_host: ShimHost, args: VmValue[]): VmValue {
+  return popDeque(args, false);
+}
+
 const EXTERN_SHIMS: Record<string, RuntimeShim | Ordinary | undefined> = {
+  hew_deque_push_front: (_host, args) => {
+    const queue = deque(args);
+    queue.items.set(--queue.front, integer(args, 1));
+    return UNIT;
+  },
+  hew_deque_push_back: (_host, args) => {
+    const queue = deque(args);
+    queue.items.set(queue.front + queue.items.size, integer(args, 1));
+    return UNIT;
+  },
+  hew_deque_pop_front: popFront,
+  hew_deque_pop_back: popBack,
+  hew_deque_len: (_host, args) => int(BigInt(deque(args).items.size)),
+  hew_deque_is_empty: (_host, args) => bool(deque(args).items.size === 0),
+  hew_deque_free: (_host, args) => {
+    const queue = deque(args);
+    queue.items.clear();
+    queue.closed = true;
+    return UNIT;
+  },
+  hew_string_compare: compareStrings,
+  hew_string_drop: (_host, args) => {
+    indexed(args, 0).release();
+    return UNIT;
+  },
   hew_float_to_fixed: (_host, args) =>
     str(formatFloatFixed(real(args, 0), integer(args, 1))),
   hew_arena_instance_id_new: (host) => ({
@@ -1771,6 +1877,33 @@ const EXTERN_SHIMS: Record<string, RuntimeShim | Ordinary | undefined> = {
       ),
   },
 
+  hew_env_get: (host, args) => str(host.env.get(text(args, 0)) ?? ""),
+  hew_env_has: (host, args) => {
+    const name = text(args, 0);
+    return int(validEnvName(name) && host.env.has(name) ? 1n : 0n);
+  },
+  hew_env_set: (host, args) => {
+    const name = text(args, 0);
+    const value = text(args, 1);
+    if (!validEnvName(name) || value.includes("\0")) return int(-1n);
+    host.env.set(name, value);
+    return int(0n);
+  },
+  hew_env_remove: (host, args) => {
+    const name = text(args, 0);
+    if (!validEnvName(name)) return int(-1n);
+    host.env.delete(name);
+    return int(0n);
+  },
+  hew_cwd: () => str("/"),
+  hew_temp_dir: (host) => {
+    const path = host.env.get("TMPDIR") || "/tmp";
+    let end = path.length;
+    while (end > 1 && path[end - 1] === "/") end--;
+    return str(path.slice(0, end));
+  },
+  hew_home_dir: (host) =>
+    str(host.env.get("HOME") ?? host.env.get("USERPROFILE") ?? ""),
   hew_args_count: (host) => int(BigInt(host.argv.length)),
   // A native null managed string is canonical empty. Each result owns fresh
   // string storage; releasing it cannot change the host's supplied arguments.
@@ -1831,7 +1964,7 @@ const EXTERN_SHIMS: Record<string, RuntimeShim | Ordinary | undefined> = {
     str(regexHandle(args)?.find(text(args, 1)) ?? ""),
   ),
   hew_regex_find_all: bridged("regexBridge", (_host, args) =>
-    regexStrings(regexHandle(args)?.findAll(text(args, 1)) ?? []),
+    stringVector(regexHandle(args)?.findAll(text(args, 1)) ?? []),
   ),
   hew_regex_capture_index_one: bridged("regexBridge", (_host, args) =>
     regexCapture(regexHandle(args)?.capture(text(args, 1), integer(args, 2))),
@@ -1840,10 +1973,10 @@ const EXTERN_SHIMS: Record<string, RuntimeShim | Ordinary | undefined> = {
     regexCapture(regexHandle(args)?.captureNamed(text(args, 1), text(args, 2))),
   ),
   hew_regex_captures_flat: bridged("regexBridge", (_host, args) =>
-    regexStrings(regexHandle(args)?.captures(text(args, 1)) ?? []),
+    stringVector(regexHandle(args)?.captures(text(args, 1)) ?? []),
   ),
   hew_regex_find_all_submatch_flat: bridged("regexBridge", (_host, args) =>
-    regexStrings(regexHandle(args)?.findAllSubmatch(text(args, 1)) ?? []),
+    stringVector(regexHandle(args)?.findAllSubmatch(text(args, 1)) ?? []),
   ),
   hew_regex_capture_width: bridged("regexBridge", (_host, args) =>
     int(BigInt(regexHandle(args)?.captureWidth() ?? 0)),
@@ -1851,6 +1984,13 @@ const EXTERN_SHIMS: Record<string, RuntimeShim | Ordinary | undefined> = {
   hew_regex_replace: bridged("regexBridge", (_host, args) =>
     str(regexHandle(args)?.replace(text(args, 1), text(args, 2)) ?? ""),
   ),
+  // VM programs always run on the deterministic scheduler. Its replay
+  // seed is independent of the guest's mutable random generator.
+  // Attribution is synchronous on the single driver. A turn still
+  // cannot wait for its own completion.
+  hew_observe_barrier: (host) => int(host.inActorTurn() ? -1n : 0n),
+  hew_test_driver_active: () => bool(true),
+  hew_test_seed: (host) => int(host.driverSeed),
   hew_random_seed: (host, args) => {
     host.prng = seededMt(integer(args, 0));
     return UNIT;
@@ -1861,6 +2001,8 @@ const EXTERN_SHIMS: Record<string, RuntimeShim | Ordinary | undefined> = {
     const high = integer(args, 1);
     return int(high <= low ? low : low + host.prng.randbelow(high - low));
   },
+  hew_markdown_to_html: markdownRenderer(false),
+  hew_markdown_to_html_safe: markdownRenderer(true),
   hew_sha256_hew: bridged("cryptoBridge", (host, args) =>
     executeShaDigest(host.cryptoBridge, "sha256", args),
   ),
@@ -1876,6 +2018,76 @@ const EXTERN_SHIMS: Record<string, RuntimeShim | Ordinary | undefined> = {
   hew_constant_time_eq_hew: bridged("cryptoBridge", (host, args) =>
     executeConstantTimeEq(host.cryptoBridge, args),
   ),
+  hew_proto_msg_new: bridged("protobufBridge", (host) =>
+    int(host.messages.retain(host.protobufBridge!())),
+  ),
+  hew_proto_msg_set_string: bridged("protobufBridge", (host, args) => {
+    host.messages
+      .get(integer(args, 0))
+      ?.setString(Number(integer(args, 1)), text(args, 2));
+    return UNIT;
+  }),
+  hew_proto_msg_get_string: bridged("protobufBridge", (host, args) =>
+    str(
+      host.messages.get(integer(args, 0))?.string(Number(integer(args, 1))) ??
+        "",
+    ),
+  ),
+  hew_proto_msg_set_varint: bridged("protobufBridge", (host, args) => {
+    host.messages
+      .get(integer(args, 0))
+      ?.setVarint(Number(integer(args, 1)), integer(args, 2));
+    return UNIT;
+  }),
+  hew_proto_msg_get_varint: bridged("protobufBridge", (host, args) => {
+    const fallback = integer(args, 2);
+    return int(
+      host.messages
+        .get(integer(args, 0))
+        ?.varint(Number(integer(args, 1)), fallback) ?? fallback,
+    );
+  }),
+  hew_proto_msg_has_field: bridged("protobufBridge", (host, args) =>
+    int(
+      host.messages.get(integer(args, 0))?.has(Number(integer(args, 1)))
+        ? 1n
+        : 0n,
+    ),
+  ),
+  hew_proto_msg_free: bridged("protobufBridge", (host, args) => {
+    host.messages.close(integer(args, 0));
+    return UNIT;
+  }),
+  hew_xml_parse: bridged("xmlBridge", (host, args) =>
+    int(host.xml.parse(host.xmlBridge!, text(args, 0))),
+  ),
+  hew_xml_last_error: bridged("xmlBridge", (host) => str(host.xml.lastError)),
+  hew_xml_to_string: bridged("xmlBridge", (host, args) =>
+    str(host.xml.get(integer(args, 0))?.serialize() ?? ""),
+  ),
+  hew_xml_get_tag: bridged("xmlBridge", (host, args) =>
+    str(host.xml.get(integer(args, 0))?.tag() ?? ""),
+  ),
+  hew_xml_get_attribute: bridged("xmlBridge", (host, args) =>
+    str(host.xml.get(integer(args, 0))?.attribute(text(args, 1)) ?? ""),
+  ),
+  hew_xml_children_count: bridged("xmlBridge", (host, args) =>
+    int(BigInt(host.xml.get(integer(args, 0))?.childCount() ?? 0)),
+  ),
+  hew_xml_get_child: bridged("xmlBridge", (host, args) =>
+    int(host.xml.child(integer(args, 0), Number(integer(args, 1)))),
+  ),
+  hew_xml_get_text: bridged("xmlBridge", (host, args) =>
+    str(host.xml.get(integer(args, 0))?.text() ?? ""),
+  ),
+  hew_xml_is_element: bridged("xmlBridge", (host, args) => {
+    const node = host.xml.get(integer(args, 0));
+    return int(node ? BigInt(node.isElement()) : -1n);
+  }),
+  hew_xml_free: bridged("xmlBridge", (host, args) => {
+    host.xml.close(integer(args, 0));
+    return UNIT;
+  }),
   hew_url_parse: bridged("urlBridge", (host, args) =>
     host.urls!.parse(host.urlBridge, args),
   ),
@@ -1975,12 +2187,16 @@ function regexHandle(args: VmValue[]): CompiledRegex | undefined {
   return value.kind === "regex" ? value.handle : undefined;
 }
 
-function regexStrings(items: string[]): VmValue {
+function compareStrings(_host: ShimHost, args: VmValue[]): VmValue {
+  return int(BigInt(compareUtf8(text(args, 0), text(args, 1))));
+}
+
+function stringVector(items: string[]): VmValue {
   return { kind: "vector", elementType: "string", items: items.map(str) };
 }
 
 function regexCapture(capture: string | undefined): VmValue {
-  return regexStrings(capture === undefined ? [] : [capture]);
+  return stringVector(capture === undefined ? [] : [capture]);
 }
 
 function regexGroup(args: VmValue[]): [number, number] | undefined {
@@ -2020,6 +2236,10 @@ function appendRendered(args: VmValue[]): VmValue {
   } finally {
     rendered.release();
   }
+}
+
+function validEnvName(name: string): boolean {
+  return name !== "" && !name.includes("=") && !name.includes("\0");
 }
 
 function text(args: VmValue[], at: number): string {

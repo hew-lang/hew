@@ -4,6 +4,7 @@ intent = "A pure Hew command schema parses supplied arguments, preserves command
 source = "cases/cli-commands.hew"
 suites = ["acceptance", "safety"]
 timeout_seconds = 30
+engines = ["threads", "wasi", "vm"]
 
 [case.expected]
 stdout = "deploy: jobs=4 mode=safe includes=lib,generated\ntail: 雪|-report|empty\nnegative integers and Unicode values\ninvalid values, missing values and duplicate options refused\nsubcommand help\nambiguous schema refused\n"

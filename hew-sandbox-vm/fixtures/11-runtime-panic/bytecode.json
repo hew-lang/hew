@@ -3,7 +3,7 @@
   "aggregates": [],
   "bytes": [],
   "closures": [],
-  "compiler_version": "hew-wasm-0.12.1",
+  "compiler_version": "hew-wasm-0.13.1",
   "entry": {
     "exit": "unit",
     "function": 0
@@ -69,12 +69,14 @@
               "dst": 0,
               "op": "const.str",
               "own": "owned",
+              "source_site": 1,
               "span": {
                 "end": 22,
                 "start": 22
               },
               "str": 0
             },
+            "source_site": 1,
             "span": {
               "end": 22,
               "start": 22
@@ -150,6 +152,7 @@
               "value": 1
             },
             "op": "panic",
+            "source_site": 1,
             "span": {
               "end": 22,
               "start": 22
@@ -166,6 +169,7 @@
               "to": 8
             },
             "op": "checked_raise",
+            "source_site": 1,
             "span": {
               "end": 22,
               "start": 22
@@ -183,6 +187,7 @@
               "to": 4
             },
             "op": "goto",
+            "source_site": 1,
             "span": {
               "end": 22,
               "start": 22
@@ -199,6 +204,7 @@
               "to": 11
             },
             "op": "goto",
+            "source_site": 1,
             "span": {
               "end": 22,
               "start": 22
@@ -256,10 +262,11 @@
       "id": 0,
       "name": "__hew_fn_main",
       "params": [],
-      "places": []
+      "places": [],
+      "source_site": 0
     }
   ],
-  "hew_version": "0.12.1",
+  "hew_version": "0.13.1",
   "managed_types": [
     {
       "id": 0,
@@ -281,6 +288,18 @@
   "resources": [],
   "runtime_families": [],
   "schema_version": "hew.sandbox.bytecode.v1",
+  "source_sites": [
+    {
+      "column": 1,
+      "file": "playground.hew",
+      "line": 1
+    },
+    {
+      "column": 11,
+      "file": "playground.hew",
+      "line": 2
+    }
+  ],
   "strings": [
     "sandbox panic"
   ],

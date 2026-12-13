@@ -11,7 +11,8 @@ interface ReadyFrame {
 /// queues that same frame; no actor turn recursively runs another actor.
 export class FrameScheduler {
   private readonly ready: ReadyFrame[] = [];
-  private readonly timers: Array<{ at: number; wake(): void }> = [];
+  private readonly settling: Array<() => void> = [];
+  private timers: Array<{ at: number; wake(): void; cancelled: boolean }> = [];
   private deadline: { at: number; arrived(): void } | null = null;
   private readonly random: SeededPrng;
   private readonly replaySteps: Array<{ id: string; ticket: number }>;
@@ -49,6 +50,7 @@ export class FrameScheduler {
   async retireHost(): Promise<void> {
     await Promise.all(this.pendingHostOperations);
     this.ready.length = 0;
+    this.settling.length = 0;
     this.timers.length = 0;
   }
 
@@ -57,6 +59,8 @@ export class FrameScheduler {
     private readonly policy: "round_robin" | "chaos",
     /// Whether the frame queued under `id` is a `#[background]` actor's turn.
     private readonly isBackground: (id: string) => boolean = () => false,
+    private remainingPicks?: number,
+    private readonly frozenClock = false,
   ) {
     this.random = new SeededPrng(trace.replay.seed);
     this.replaySteps = trace.replay.inputs.flatMap((input) => {
@@ -77,17 +81,32 @@ export class FrameScheduler {
     this.ready.push({ id, ticket: ++this.nextTicket, resume });
   }
 
+  /// A synchronous testing.settle call resumes after ready work drains.
+  /// Nested calls resume innermost first without selecting another frame or
+  /// adding a replay ticket for the caller. Give background work one turn.
+  afterReady(resume: () => void): void {
+    this.settling.push(resume);
+    this.ranSinceClock = false;
+  }
+
+  deadlineAfter(nanos: bigint): number {
+    const now = this.trace.virtualTimeMs;
+    if (nanos <= 0n) return now;
+    const deadline = now + Number(nanos) / 1_000_000;
+    // A large replay clock can round a positive delay back to the current
+    // instant. A periodic callback must never rearm itself as already due.
+    return deadline > now ? deadline : now + Math.abs(now) * Number.EPSILON;
+  }
+
   after(nanos: bigint, wake: () => void): () => void {
-    return this.at(
-      this.trace.virtualTimeMs + Math.max(0, Number(nanos) / 1_000_000),
-      wake,
-    );
+    return this.at(this.deadlineAfter(nanos), wake);
   }
 
   at(instant: number, wake: () => void): () => void {
-    const timer = { at: instant, wake };
+    const timer = { at: instant, wake, cancelled: false };
     this.timers.push(timer);
     return () => {
+      timer.cancelled = true;
       const index = this.timers.indexOf(timer);
       if (index >= 0) this.timers.splice(index, 1);
     };
@@ -125,10 +144,12 @@ export class FrameScheduler {
   }
 
   advanceSlice(): void {
-    this.trace.advanceVirtualClock(
-      this.trace.replay.virtual_clock.tick_ms,
-      null,
-    );
+    if (!this.frozenClock) {
+      this.trace.advanceVirtualClock(
+        this.trace.replay.virtual_clock.tick_ms,
+        null,
+      );
+    }
     this.fireTimers();
   }
 
@@ -157,12 +178,14 @@ export class FrameScheduler {
   }
 
   private fireTimers(): void {
-    for (let index = 0; index < this.timers.length; ) {
-      if (this.timers[index]!.at <= this.trace.virtualTimeMs) {
-        this.timers.splice(index, 1)[0]!.wake();
-      } else {
-        index += 1;
-      }
+    const now = this.trace.virtualTimeMs;
+    while (this.timers.some((timer) => timer.at <= now)) {
+      // A compute slice can cross several deadlines. Stable sorting keeps
+      // the registration order of ties, as in the native timer wheel.
+      const due = this.timers.filter((timer) => timer.at <= now);
+      this.timers = this.timers.filter((timer) => timer.at > now);
+      due.sort((a, b) => a.at - b.at);
+      for (const timer of due) if (!timer.cancelled) timer.wake();
     }
   }
 
@@ -175,19 +198,29 @@ export class FrameScheduler {
   async run(
     pending: () => boolean,
     stepwise = false,
-  ): Promise<"done" | "stalled"> {
+  ): Promise<"done" | "stalled" | "budget"> {
     for (;;) {
       this.fireDeadline();
+      if (this.settling.length > 0 && this.idle()) {
+        // A due timer can make another frame ready. Never advance to a
+        // future timer or wait on a host operation to finish this call.
+        this.fireTimers();
+        if (this.idle()) this.settling.pop()!();
+        continue;
+      }
       // A `#[background]` actor's turns may never drain the ready queue, so a
       // program that declares one rechecks between steps.
       if (stepwise && !pending()) return "done";
       if (this.idle()) {
         if (!pending()) return "done";
-        const instants = this.timers.map((timer) => timer.at);
-        if (this.deadline) instants.push(this.deadline.at);
-        if (instants.length > 0) {
-          const next = Math.min(...instants);
-          this.trace.advanceVirtualClock(next - this.trace.virtualTimeMs, null);
+        // A generator can fire work due now, but a future timer cannot
+        // get it unstuck. Keep the normal stall and cancellation path.
+        let next = this.deadline?.at ?? Infinity;
+        for (const timer of this.timers) next = Math.min(next, timer.at);
+        const now = this.trace.virtualTimeMs;
+        if (next < Infinity && (!this.frozenClock || next <= now)) {
+          if (!this.frozenClock)
+            this.trace.advanceVirtualClock(Math.max(0, next - now), null);
           this.ranSinceClock = false;
           this.fireTimers();
           continue;
@@ -200,6 +233,12 @@ export class FrameScheduler {
           });
           continue;
         }
+      }
+      // Native driver budgets count picks. Leave the next frame queued so
+      // the held-open report describes it before any instruction executes.
+      if (this.remainingPicks !== undefined) {
+        if (this.remainingPicks === 0) return "budget";
+        this.remainingPicks--;
       }
       const replaying = this.replaySteps.length > 0;
       let index =

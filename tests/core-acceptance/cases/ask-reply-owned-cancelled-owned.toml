@@ -4,6 +4,7 @@ intent = "Owned ask-reply ownership leak oracle (#1739 / #1735). Shape `cancelle
 source = "cases/ask-reply-owned-cancelled-owned.hew"
 suites = ["acceptance", "safety"]
 timeout_seconds = 60
+engines = ["threads", "wasi", "vm"]
 
 [case.expected]
 stdout = "1000\n"

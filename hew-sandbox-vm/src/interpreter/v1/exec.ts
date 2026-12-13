@@ -15,6 +15,8 @@ import { encodingStorage, releaseEncoding } from "./encoding-storage.js";
 
 import { executeCodec } from "./codecs.js";
 import { UrlHandleTable } from "./url.js";
+import { WasmOwners } from "./wasm-owners.js";
+import { XmlHandles } from "./xml.js";
 import { actorIdentical } from "./actor-identity.js";
 import { ActorTurns, type TurnContext } from "./actor-waits.js";
 import { TraceBuilder, runtimeFailure } from "../trace.js";
@@ -33,7 +35,7 @@ import {
   cloneValue,
   compareUtf8,
   releaseVector,
-  byteVectorValue,
+  bytesValue,
   vectorStorage,
   vectorItems,
   vectorLength,
@@ -157,7 +159,9 @@ type Fault = (
   primary?: Fault;
   secondary?: Fault[];
   reported?: boolean;
-  frames?: Array<{ function: string; repeat: number }>;
+  taskOrigin?: boolean;
+  site?: number;
+  frames?: Array<{ function: string; repeat: number; site?: number }>;
 };
 
 type CallerStamp =
@@ -181,6 +185,8 @@ interface FrameContext {
   /** Set when the context's first frame is activated. */
   turn?: TurnContext<ActorInstance>;
   activeFrame?: Activation;
+  /** A forked task can charge an actor without executing its handler. */
+  task?: boolean;
   retainsTransferableFrame?: boolean;
   fileError?: BrowserIoError | null;
   parked?: boolean;
@@ -667,15 +673,27 @@ class StdinReader {
 export async function runPackageV1(
   pkg: CheckedPackage,
   options: RunOptions = {},
+  resultOnly?: { schedulerBudget?: number },
 ): Promise<SandboxTrace> {
   const fixtureId = options.fixtureId ?? "package";
+  // As on WASI, the initial environment selects generator mode. A guest
+  // cannot change this decision later with os.set_env or os.remove_env.
+  const generator = Object.hasOwn(options.env ?? {}, "HEW_GENERATE_POLICY");
+  if (generator) {
+    const argv = [...(options.argv ?? ["main.hew"])];
+    if (argv.length) argv[0] = "hew generate";
+    // Generator paths require a native policy. A browser directory grant
+    // cannot replace it.
+    options = { ...options, argv, directoryRoots: undefined };
+  }
   const replay: ReplayConfig = {
     seed: options.replay?.seed ?? 0,
     step_budget:
       options.stepBudget ?? options.replay?.step_budget ?? DEFAULT_STEP_BUDGET,
-    virtual_clock: options.replay?.virtual_clock
-      ? { ...options.replay.virtual_clock }
-      : { epoch_ms: 0, tick_ms: 1, current_ms: 0 },
+    virtual_clock:
+      !generator && options.replay?.virtual_clock
+        ? { ...options.replay.virtual_clock }
+        : { epoch_ms: 0, tick_ms: 1, current_ms: 0 },
     inputs: [...(options.replay?.inputs ?? [])],
   };
   const trace = new TraceBuilder(
@@ -684,6 +702,7 @@ export async function runPackageV1(
     options.traceId ?? `trace:${fixtureId}`,
     replay,
     options.sandboxVersion ?? "0.0.0-spec",
+    resultOnly === undefined,
   );
 
   // Admission is a load-time decision: nothing runs when the package names a
@@ -714,6 +733,8 @@ export async function runPackageV1(
     StdinReader.fromReplay(replay.inputs),
     options.schedulerPolicy ?? "round_robin",
     options,
+    generator,
+    resultOnly?.schedulerBudget,
   );
   try {
     await vm.run();
@@ -818,6 +839,8 @@ class ExecutorV1 {
     private readonly stdin: StdinReader,
     policy: "round_robin" | "chaos",
     private readonly options: RunOptions,
+    generator: boolean,
+    schedulerBudget?: number,
   ) {
     const pkg = admission.bytecode;
     this.pkg = pkg;
@@ -829,6 +852,8 @@ class ExecutorV1 {
       trace,
       policy,
       (id) => this.actors.get(id)?.layout.background === true,
+      schedulerBudget,
+      generator,
     );
     this.semaphores = new Semaphores((nanos, ready) =>
       this.scheduler.after(nanos, ready),
@@ -836,6 +861,9 @@ class ExecutorV1 {
     this.ids = new DeterministicIds(trace.replay.seed);
     this.host = {
       argv: [...(options.argv ?? ["main.hew"])],
+      env: new Map(Object.entries(options.env ?? {})),
+      driverSeed: BigInt(trace.replay.seed),
+      inActorTurn: () => this.current.context.actor !== null,
       arenaInstanceId: () =>
         this.arenaIdentity === 0x7fffffffffffffffn ? 0n : ++this.arenaIdentity,
       unixTimeMillis: () => this.trace.virtualTimeMs,
@@ -853,6 +881,10 @@ class ExecutorV1 {
       cryptoBridge: options.cryptoBridge,
       urlBridge: options.urlBridge,
       urls: new UrlHandleTable(),
+      protobufBridge: options.protobufBridge,
+      messages: new WasmOwners(),
+      xmlBridge: options.xmlBridge,
+      xml: new XmlHandles(),
       encodingError: (format, message) => {
         const actor = this.current.context.actor;
         const errors = actor
@@ -965,8 +997,10 @@ class ExecutorV1 {
         // A `main` the program's own ending cancelled is not a fault; the cut
         // or the stall fails the run on its own record. A fault its cleanup
         // raised is, and follows the cancellation.
-        if (!this.mainCancelled) this.rootFault = fault;
-        else if (fault.kind !== "panic" || !fault.cancelled) {
+        if (!this.mainCancelled) {
+          this.rootFault = fault;
+          this.reportFault(fault);
+        } else if (fault.kind !== "panic" || !fault.cancelled) {
           this.rootFault = fault;
           this.reportFault({
             ...CANCELLED_MAIN,
@@ -974,6 +1008,9 @@ class ExecutorV1 {
           });
         }
         this.completeRoot();
+        // A failed main has already unwound. Cut outstanding turns before
+        // advancing the clock to any pending wake, then stop idle actors.
+        if (!this.mainCancelled) this.requestShutdown(0n, 0n);
       },
     };
     this.current = this.activate(
@@ -1026,6 +1063,8 @@ class ExecutorV1 {
       }
       for (const compiled of this.regexes.values()) compiled.free();
       for (const handle of this.regexHandles) handle.free();
+      this.host.xml.retire();
+      this.host.messages.retire();
       this.regexHandles.clear();
       this.regexes.clear();
       await this.scheduler.retireHost();
@@ -1223,21 +1262,23 @@ class ExecutorV1 {
   }
 
   private commitStep(): void {
-    if (this.trace.budgetRemaining === 0) {
-      this.reportHeldOpen();
-      this.trace.fail(
-        "budget_exhausted",
-        "budget.exhausted",
-        runtimeFailure(
-          "budget_exhausted",
-          "step budget exhausted",
-          "budget_exhausted",
-          null,
-        ),
-      );
-      throw new Halt("budget_exhausted");
-    }
+    if (this.trace.budgetRemaining === 0) this.exhaustBudget("step");
     this.trace.stepCount += 1;
+  }
+
+  private exhaustBudget(kind: "step" | "scheduler"): never {
+    this.reportHeldOpen();
+    this.trace.fail(
+      "budget_exhausted",
+      "budget.exhausted",
+      runtimeFailure(
+        "budget_exhausted",
+        `${kind} budget exhausted`,
+        "budget_exhausted",
+        null,
+      ),
+    );
+    throw new Halt("budget_exhausted");
   }
 
   // ── values, refs and places ──────────────────────────────────────────────
@@ -1383,29 +1424,36 @@ class ExecutorV1 {
     }
   }
 
-  private frameManagedRoots(frame: Activation): ManagedRoot[] {
+  private frameManagedRoots(start: Activation): ManagedRoot[] {
     const roots: ManagedRoot[] = [];
-    for (const [id, ref] of frame.env) {
-      const type = frame.managedTypes.get(id);
-      if (type != null && frame.owned.has(id) && liveRef(ref))
-        roots.push({ value: readRef(ref), type });
+    const pending = [start];
+    while (pending.length) {
+      const frame = pending.pop()!;
+      for (const [id, ref] of frame.env) {
+        const type = frame.managedTypes.get(id);
+        if (type != null && frame.owned.has(id) && liveRef(ref))
+          roots.push({ value: readRef(ref), type });
+      }
+      for (const [id, cell] of frame.places) {
+        const type = frame.fn.places[id]?.managed_type;
+        if (type != null && cell.valid) roots.push({ value: cell.value, type });
+      }
+      for (const scope of frame.scopes.values())
+        for (const task of scope.tasks)
+          if (task.managedType != null)
+            roots.push({
+              value: { kind: "task", id: task.id },
+              type: task.managedType,
+            });
+      for (const lease of frame.managedInputs)
+        for (const root of lease.roots ?? []) roots.push(root);
+      for (const cleanup of frame.managedCleanup)
+        for (const root of cleanup.roots) roots.push(root);
+      // Visit invoked frames in order before returning to their caller.
+      if (frame.caller) pending.push(frame.caller);
+      for (const child of [...frame.managedChildren].reverse())
+        pending.push(child.context.activeFrame ?? child);
     }
-    for (const [id, cell] of frame.places) {
-      const type = frame.fn.places[id]?.managed_type;
-      if (type != null && cell.valid) roots.push({ value: cell.value, type });
-    }
-    for (const scope of frame.scopes.values())
-      for (const task of scope.tasks)
-        if (task.managedType != null)
-          roots.push({
-            value: { kind: "task", id: task.id },
-            type: task.managedType,
-          });
-    for (const lease of frame.managedInputs) roots.push(...(lease.roots ?? []));
-    for (const cleanup of frame.managedCleanup) roots.push(...cleanup.roots);
-    for (const child of frame.managedChildren)
-      roots.push(...this.frameManagedRoots(child.context.activeFrame ?? child));
-    if (frame.caller) roots.push(...this.frameManagedRoots(frame.caller));
     return roots;
   }
 
@@ -2597,6 +2645,7 @@ class ExecutorV1 {
         const context: FrameContext = {
           id: task.id,
           actor: act.context.actor,
+          task: true,
           turn: task.turn,
           retainsTransferableFrame:
             !!act.context.generator || act.context.retainsTransferableFrame,
@@ -3175,11 +3224,26 @@ class ExecutorV1 {
           throw new Error(
             `external operation ${registration.capability} was refused after admission`,
           );
-        if (registration.kind === "directory")
+        if (registration.kind === "opaque")
+          this.completeShim(
+            act,
+            term,
+            registration.create(term.result_resource ?? null),
+          );
+        else if (registration.kind === "directory")
           this.callDirectory(act, term, registration.operation);
         else if (registration.kind === "envelope_release")
           this.releaseCall(act, term);
-        else this.callShim(act, term, registration.shim);
+        else if (registration.kind === "driver_settle") {
+          this.running = false;
+          act.context.parked = true;
+          act.context.turn!.state = "outside";
+          this.scheduler.afterReady(() => {
+            act.context.parked = false;
+            this.completeShim(act, term, UNIT);
+            this.runFrame(act);
+          });
+        } else this.callShim(act, term, registration.shim);
         return;
       }
       case "wire.codec": {
@@ -3706,7 +3770,11 @@ class ExecutorV1 {
         act,
       );
     };
-    const next = (value: VmValue = UNIT) => {
+    // Calling an authored Hash or Eq method is part of evaluating the
+    // operation. Enter its frame in this turn. Cleanup may complete from
+    // outside the frame loop, so only the caller and a returning callback
+    // can hand their current turn to the next call.
+    const next = (value: VmValue = UNIT, inline = false) => {
       let step: IteratorResult<
         import("./value-operations.js").ValueRequest,
         VmValue
@@ -3771,16 +3839,16 @@ class ExecutorV1 {
           act.context.actor,
           request.callee,
           request.args,
-          next,
+          (result) => next(result, true),
           fail,
           act.rcOwner,
-          false,
+          inline,
           act,
         );
         act.context.cancel = (fault) => child.cancel?.(fault);
       }
     };
-    next();
+    next(UNIT, true);
     initial = false;
   }
 
@@ -4329,6 +4397,7 @@ class ExecutorV1 {
           return;
         }
         const cancel = act.context.cancel;
+        let submitting = true;
         const stop = this.sendStream(
           sink,
           value,
@@ -4337,10 +4406,14 @@ class ExecutorV1 {
           (status, fault) => {
             if (status === 0)
               for (const lease of act.managedInputs.splice(0)) lease.release();
-            wake(UNIT, fault, status);
+            // A write accepted on the first poll wakes the reader without
+            // yielding this turn. Only a blocked sender needs another turn.
+            wake(UNIT, fault, status, submitting && status === 0);
           },
           act.rcOwner,
         );
+        submitting = false;
+        if (this.running) return;
         act.context.cancel = (
           fault = { kind: "panic", message: "task cancelled", cancelled: true },
         ) => {
@@ -4350,12 +4423,27 @@ class ExecutorV1 {
       }
       case "StreamNext": {
         const stream = this.boundary(act, term.inputs[0]!);
-        const adapter =
-          stream.kind === "stream"
-            ? this.generatorStreams.get(stream.channelId)
-            : undefined;
+        if (stream.kind !== "stream") throw new TypeError("expected a stream");
+        // Only a delivered item consumes a slot. An empty try_recv or a
+        // losing select arm must leave the next read available.
+        const option = (item: VmValue | null) => {
+          if (item !== null && stream.remaining !== undefined)
+            stream.remaining--;
+          return this.variant(
+            term.result_shape,
+            item === null ? "OptionNone" : "OptionSome",
+            item === null ? [] : [item],
+          );
+        };
+        if (stream.remaining === 0n) {
+          if (term.result && term.result !== "never")
+            this.define(act, term.result.value, option(null));
+          this.takeEdge(act, term.resumes[0]!);
+          return;
+        }
+        const adapter = this.generatorStreams.get(stream.channelId);
         if (adapter) {
-          this.receiveGeneratorStream(act, term, adapter);
+          this.receiveGeneratorStream(act, term, adapter, option);
           return;
         }
         if (term.result && term.result !== "never") {
@@ -4363,12 +4451,7 @@ class ExecutorV1 {
           try {
             if (
               this.pipes.claimWatchState(stream, term.detail.park, (item) => {
-                const value = this.variant(
-                  term.result_shape,
-                  item === null ? "OptionNone" : "OptionSome",
-                  item === null ? [] : [item],
-                );
-                this.define(act, result.value, value);
+                this.define(act, result.value, option(item));
               })
             ) {
               this.takeEdge(act, term.resumes[0]!);
@@ -4396,14 +4479,7 @@ class ExecutorV1 {
           (value, fault, released) => {
             releaseEnvelope = released ?? (() => {});
             if (fault !== null) wake(UNIT, { kind: "panic", message: fault });
-            else
-              wake(
-                this.variant(
-                  term.result_shape,
-                  value === null ? "OptionNone" : "OptionSome",
-                  value === null ? [] : [value],
-                ),
-              );
+            else wake(option(value));
           },
         );
         return;
@@ -4517,7 +4593,9 @@ class ExecutorV1 {
         const choose = () => {
           const ready: Array<{ index: number; order: number }> = [];
           for (const [index, value] of sources.entries()) {
-            if (value.kind === "stream") {
+            if (value.kind === "stream" && value.remaining === 0n) {
+              ready.push({ index, order: 0 });
+            } else if (value.kind === "stream") {
               const adapter = this.generatorStreams.get(value.channelId);
               if (adapter) this.pollGeneratorStream(adapter);
               const readable = adapter
@@ -4714,7 +4792,7 @@ class ExecutorV1 {
           { kind: "stdin", data: new TextDecoder().decode(line) },
           false,
         );
-        this.park(act, term)(bytesValue([...line]));
+        this.park(act, term)(bytesValue(line));
         return;
       }
       case "Safepoint": {
@@ -4801,14 +4879,19 @@ class ExecutorV1 {
         };
         return;
       }
-      case "Sleep": {
-        const duration = term.inputs[0]
+      case "Sleep":
+      case "SleepUntil": {
+        const input = term.inputs[0]
           ? this.boundary(act, term.inputs[0])
           : UNIT;
-        const nanos = duration.kind === "i64" ? duration.value : 0n;
+        const at = this.sleepDeadline(term.kind, input);
+        if (term.kind === "SleepUntil" && at <= this.trace.virtualTimeMs) {
+          this.takeEdge(act, term.resumes[0]!);
+          return;
+        }
         let cancelTimer = () => {};
         const wake = this.park(act, term, () => cancelTimer());
-        cancelTimer = this.scheduler.after(nanos, () => wake(UNIT));
+        cancelTimer = this.scheduler.at(at, () => wake(UNIT));
         return;
       }
       default: {
@@ -4951,6 +5034,14 @@ class ExecutorV1 {
     });
   }
 
+  // The timer queue and wait report use the same monotonic instant.
+  private sleepDeadline(kind: "Sleep" | "SleepUntil", input: VmValue): number {
+    const nanos = input.kind === "i64" ? input.value : 0n;
+    return kind === "Sleep"
+      ? this.scheduler.deadlineAfter(nanos)
+      : Number(nanos) / 1_000_000;
+  }
+
   /// What a suspension waits on, as the native suspension names it:
   /// `undefined` for a yield, which leaves the last wait standing.
   private turnWait(
@@ -4962,12 +5053,10 @@ class ExecutorV1 {
       case "SleepUntil": {
         const operand = term.inputs[0];
         const value = operand ? this.read(act, operand.value) : UNIT;
-        const nanos = value.kind === "i64" ? value.value : 0n;
-        const at =
-          term.kind === "Sleep"
-            ? this.trace.virtualTimeMs + Number(nanos) / 1_000_000
-            : Number(nanos) / 1_000_000;
-        return { kind: "sleep", wakesAtMs: at };
+        return {
+          kind: "sleep",
+          wakesAtMs: this.sleepDeadline(term.kind, value),
+        };
       }
       case "Ask":
       case "ServiceAcquire":
@@ -5012,7 +5101,12 @@ class ExecutorV1 {
     cleanup: () => void = () => {},
     accepted: () => void = () => {},
     drained: () => void = () => {},
-  ): (value: VmValue, fault?: Fault | null, edgeIndex?: number) => boolean {
+  ): (
+    value: VmValue,
+    fault?: Fault | null,
+    edgeIndex?: number,
+    inline?: boolean,
+  ) => boolean {
     this.running = false;
     act.context.parked = true;
     act.context.turn!.state = "outside";
@@ -5020,7 +5114,12 @@ class ExecutorV1 {
     let pending: { value: VmValue; fault: Fault | null; edge: number } | null =
       null;
     let pendingLease: ManagedLease | undefined;
-    const resume = (value: VmValue, fault: Fault | null = null, edge = 0) => {
+    const resume = (
+      value: VmValue,
+      fault: Fault | null = null,
+      edge = 0,
+      inline = false,
+    ) => {
       if (pending) return false;
       if (
         !fault &&
@@ -5043,7 +5142,8 @@ class ExecutorV1 {
       act.context.parked = false;
       act.context.turn!.state = "running";
       cleanup();
-      this.scheduler.enqueue(act.context.id, () => {
+      const continueTurn = inline && !fault;
+      const deliver = () => {
         const outcome = pending!;
         act.context.cancel = undefined;
         const finish = (closeFault: Fault | null = null) => {
@@ -5068,7 +5168,8 @@ class ExecutorV1 {
           }
           pendingLease?.release();
           drained();
-          this.runFrame(act);
+          if (continueTurn) this.running = true;
+          else this.runFrame(act);
         };
         // A close can arrive after readiness but before this frame runs. Keep
         // the cancellation latch live through that window and retire a result
@@ -5082,7 +5183,9 @@ class ExecutorV1 {
             act.rcOwner,
           );
         else finish();
-      });
+      };
+      if (continueTurn) deliver();
+      else this.scheduler.enqueue(act.context.id, deliver);
       return true;
     };
     act.context.cancel = (
@@ -5282,18 +5385,12 @@ class ExecutorV1 {
     act: Activation,
     term: Extract<TermV1, { op: "suspend"; kind: "StreamNext" }>,
     adapter: GeneratorStream,
+    option: (item: VmValue | null) => VmValue,
   ): void {
     const wake = this.park(act, term);
     const receive = (value: VmValue | null, fault: Fault | null) => {
       if (fault) wake(UNIT, fault);
-      else
-        wake(
-          this.variant(
-            term.result_shape,
-            value === null ? "OptionNone" : "OptionSome",
-            value === null ? [] : [value],
-          ),
-        );
+      else wake(option(value));
     };
     if (adapter.pending !== null) {
       const value = adapter.pending;
@@ -5503,8 +5600,25 @@ class ExecutorV1 {
       }
     };
     let firstFault: Fault | null = null;
+    // A finished task or generator can close its result inline. Drain the
+    // remaining siblings on this loop instead of growing the JS stack for
+    // every result. A parked close resumes the same loop on completion.
+    let draining = false;
+    let resumed = false;
     const next = (failure: Fault | null = null) => {
       firstFault = combineFaults(firstFault, failure);
+      if (draining) {
+        resumed = true;
+        return;
+      }
+      draining = true;
+      do {
+        resumed = false;
+        drain();
+      } while (resumed);
+      draining = false;
+    };
+    const drain = () => {
       // Authored cleanup can fail after this drain began. Later owned sinks
       // must disclose that failure instead of publishing a clean end.
       const currentFault =
@@ -5587,8 +5701,9 @@ class ExecutorV1 {
             this.closeHostResource(value);
             break;
           }
+          case "deque":
           case "timer": {
-            if (value.closed) break;
+            if (value.closed || value.resource == null) break;
             const resource = this.pkg.resources?.[value.resource];
             if (resource?.kind !== "opaque")
               throw new Error("opaque owner lost its selected close");
@@ -5693,7 +5808,8 @@ class ExecutorV1 {
               this.closeGenerator(adapter.generator, next);
               return;
             }
-            pending.push(...this.pipes.close(value, currentFault).reverse());
+            for (const item of this.pipes.close(value, currentFault).reverse())
+              pending.push(item);
             break;
           }
           case "sink": {
@@ -5706,8 +5822,16 @@ class ExecutorV1 {
                 next();
               });
               return;
-            } else
-              pending.push(...this.pipes.close(value, currentFault).reverse());
+            } else {
+              // A pipe reports the failed producer to its reader. The
+              // producer's original diagnostic belongs to that actor.
+              const failure =
+                actor && currentFault !== null
+                  ? `pipe faulted: producer actor ${actor.identity} crashed while holding a sink; no more items will arrive`
+                  : currentFault;
+              for (const item of this.pipes.close(value, failure).reverse())
+                pending.push(item);
+            }
             break;
           }
         }
@@ -5911,6 +6035,7 @@ class ExecutorV1 {
     const context: FrameContext = {
       id: actor?.id ?? "actor:root",
       actor,
+      task: invoker?.context.task,
       retainsTransferableFrame:
         !!retainedBy?.context.generator ||
         retainedBy?.context.retainsTransferableFrame,
@@ -6011,6 +6136,8 @@ class ExecutorV1 {
     // A failure or a cancellation beginning to leave a frame opens its
     // account's cleanup window.
     act.context.actor?.budget?.claimCleanupReserve(origin);
+    origin.taskOrigin = act.context.task;
+    origin.site = act.instruction?.source_site;
     origin.frames = [];
     let previous: number | undefined;
     let previousInstruction: OpV1 | TermV1 | undefined;
@@ -6034,7 +6161,12 @@ class ExecutorV1 {
         previousIndex === frame.opIndex
       )
         origin.frames.at(-1)!.repeat++;
-      else origin.frames.push({ function: frame.fn.name, repeat: 1 });
+      else
+        origin.frames.push({
+          function: frame.fn.name,
+          repeat: 1,
+          site: frame.fn.source_site,
+        });
       previous = frame.fn.id;
       previousInstruction = frame.instruction;
       previousBlock = frame.block.id;
@@ -6140,13 +6272,25 @@ class ExecutorV1 {
     const frame = this.managed.row(vector.element);
     if (frame.kind !== "aggregate" || frame.fields.length !== 3)
       throw new Error("crash frame lacks its managed descriptor");
+    const location = (type: number, id: number | undefined): VmValue => {
+      if (id == null) return option(type);
+      const point = this.pkg.source_sites![id]!;
+      return option(
+        type,
+        record(someType(type), [
+          stringValue(point.file),
+          { kind: "i64", value: BigInt(point.line) },
+          { kind: "i64", value: BigInt(point.column) },
+        ]),
+      );
+    };
     const frames: VmValue = {
       kind: "vector",
       elementType: this.aggregateName(aggregateShape(vector.element)),
       items: (origin.frames ?? []).map((item) =>
         record(vector.element, [
           stringValue(item.function),
-          option(frame.fields[1]!),
+          location(frame.fields[1]!, item.site),
           { kind: "i64", value: BigInt(item.repeat) },
         ]),
       ),
@@ -6157,16 +6301,17 @@ class ExecutorV1 {
       stringValue(
         boundedFailureMessage(faultApplicationMessage(origin) ?? reason),
       ),
-      option(siteType),
+      location(siteType, origin.site),
       // A capture that names no Hew frame is no trace, as on native.
       option(traceType, origin.frames?.length ? frames : undefined),
     ]);
     if (value.kind !== "record")
       throw new Error("crash payload is not a record");
     // Diagnostics must not replace the original failure with an allocation
-    // failure. Drop trace storage first, then the message (site is unavailable).
-    for (const omit of [null, 4, 2] as const) {
+    // failure. As on native, shed the trace, then the site, then the message.
+    for (const omit of [null, 4, 3, 2] as const) {
       if (omit === 4) value.fields[4] = option(traceType);
+      if (omit === 3) value.fields[3] = option(siteType);
       if (omit === 2) value.fields[2] = stringValue("");
       try {
         this.managed.stampGraph({ value, type });
@@ -6751,7 +6896,7 @@ class ExecutorV1 {
             this.settleTask(task, value ?? UNIT, closeFault ?? null);
             return true;
           },
-          undefined,
+          term.request_shapes,
           (actor) => {
             task.actorTarget = actor;
             for (const changed of [...task.changed]) changed();
@@ -7617,8 +7762,8 @@ class ExecutorV1 {
     if (this.phase !== "running" || actor.closing) return;
     for (const handler of actor.layout.handlers) {
       if (handler.every_ns == null) continue;
-      const interval = Math.floor(handler.every_ns / 1_000_000);
-      let next = this.trace.virtualTimeMs + interval;
+      const interval = BigInt(handler.every_ns);
+      let next = this.host.monotonicTimeNanos() + interval;
       let disarm: (() => void) | null = null;
       const timer: ActorTimer = {
         cancel: () => {
@@ -7639,16 +7784,16 @@ class ExecutorV1 {
           complete: (_value, _error, drained) => drained?.(null),
         });
         if (!actor.timers.has(timer)) return;
+        // Skip missed ticks while preserving the original phase, including
+        // the fraction of a millisecond that each tick carries.
+        const now = this.host.monotonicTimeNanos();
         next += interval;
-        if (next <= this.trace.virtualTimeMs)
-          next +=
-            (Math.floor((this.trace.virtualTimeMs - next) / interval) + 1) *
-            interval;
+        if (next <= now) next += ((now - next) / interval + 1n) * interval;
         arm();
       };
       const arm = () => {
         disarm = this.scheduler.after(
-          BigInt(Math.round((next - this.trace.virtualTimeMs) * 1_000_000)),
+          next - this.host.monotonicTimeNanos(),
           fire,
         );
       };
@@ -7685,20 +7830,32 @@ class ExecutorV1 {
     return detach;
   }
 
-  /// Whether the end of `value` has finished, or was left behind by a stall.
-  private endFinished(value: VmValue): boolean {
-    const subject =
-      value.kind === "actor" ? this.actorFor(value) : this.supervisorFor(value);
-    return subject.completed || !!subject.leftBehind;
+  /// Match a native role wait. Only a held request has no target yet.
+  /// Once selected, the wait and its answer belong to that incarnation.
+  private stoppedTarget(
+    asked: VmValue,
+  ): ActorInstance | SupervisorInstance | null | "held" {
+    if (asked.kind !== "actor" && asked.kind !== "supervisor")
+      throw new Error("stopped requires an actor or supervisor handle");
+    const role = this.roles.get(asked.id);
+    let target: VmValue = asked;
+    if (role) {
+      const state = this.roleOwner(role)?.book[role.child];
+      if (state?.held) return "held";
+      const current = state?.latest ?? state?.occupant;
+      if (!current) return null;
+      target = current;
+    }
+    return target.kind === "actor"
+      ? this.actorFor(target)
+      : this.supervisorFor(target);
   }
 
-  /// The `DownReason` `stopped` answers: how the incarnation it waited for
-  /// ended. A role answers for the incarnation it last held; one never
-  /// found, or one whose end was never recorded, reads as a clean stop.
+  /// Report how the selected incarnation ended. A missing end record
+  /// reads as a clean stop.
   private stoppedEnd(
     term: Extract<TermV1, { op: "actor.call" }>,
-    asked: VmValue,
-    role: RoleSlot | undefined,
+    subject: ActorInstance | SupervisorInstance | null,
   ): VmValue {
     const result = term.result;
     // A program without `std.link_monitor` has `stopped` return unit.
@@ -7711,19 +7868,10 @@ class ExecutorV1 {
       reason: "Stopped",
       crashKind: "CrashKindFault",
     };
-    const subject = role
-      ? (() => {
-          const state = this.roleOwner(role)?.book[role.child];
-          return state ? (state.latest ?? state.last ?? null) : null;
-        })()
-      : asked;
-    if (subject?.kind === "actor") {
-      const actor = this.actors.get(subject.id);
-      if (actor?.endOutcome) end = actor.endOutcome;
-    } else if (subject?.kind === "supervisor") {
-      const supervisor = this.supervisors.get(subject.id);
-      if (supervisor?.endReason)
-        end = { reason: supervisor.endReason, crashKind: "CrashKindFault" };
+    if (subject && "mailbox" in subject) {
+      if (subject.endOutcome) end = subject.endOutcome;
+    } else if (subject?.endReason) {
+      end = { reason: subject.endReason, crashKind: "CrashKindFault" };
     }
     const row = this.managed.row(result.managed_type);
     if (row.kind !== "variant") throw new Error("DownReason is not a variant");
@@ -7761,46 +7909,46 @@ class ExecutorV1 {
     term: Extract<TermV1, { op: "actor.call" }>,
     asked: VmValue,
   ): void {
-    if (asked.kind !== "actor" && asked.kind !== "supervisor")
-      throw new Error("stopped requires an actor or supervisor handle");
-    const role = "id" in asked ? this.roles.get(asked.id) : undefined;
-    const ready = () => {
-      if (!role) return this.endFinished(asked);
-      const state = this.roleOwner(role)?.book[role.child];
-      return (
-        !state ||
-        (!state.held && (!state.latest || this.endFinished(state.latest)))
-      );
-    };
-    const end = () => this.stoppedEnd(term, asked, role);
-    if (ready()) {
-      this.completeShim(act, term, end());
+    let target = this.stoppedTarget(asked);
+    const answer = (selected: ActorInstance | SupervisorInstance | null) =>
+      this.completeShim(act, term, this.stoppedEnd(term, selected));
+    if (
+      target !== "held" &&
+      (!target || target.completed || target.leftBehind)
+    ) {
+      answer(target);
       return;
     }
-    const finish = () => wake(() => this.completeShim(act, term, end()));
-    let unwatch: () => void;
-    if (role) unwatch = this.watchRoles(ready, finish);
-    else {
-      const subject =
-        asked.kind === "actor"
-          ? this.actorFor(asked)
-          : this.supervisorFor(asked);
-      unwatch = this.onCallReady(subject.closed, finish);
-    }
+    let unwatch = () => {};
     const wake = this.parkCall(act, term, (done) => {
       unwatch();
       done(null);
     });
-    if (role || !act.context.parked) return;
-    const actor = asked.kind === "actor" ? this.actorFor(asked) : null;
-    if (actor)
-      this.parkInTurn(
-        act,
-        "actor termination wait",
-        [actor],
-        [],
-        act.context.cancel,
-      );
+    if (!act.context.parked) return;
+    const attach = () => {
+      const selected = target;
+      if (selected === "held") return;
+      const finish = () => wake(() => answer(selected));
+      if (!selected || selected.completed || selected.leftBehind) {
+        finish();
+        return;
+      }
+      unwatch = this.onCallReady(selected.closed, finish);
+      if ("mailbox" in selected)
+        this.parkInTurn(
+          act,
+          "actor termination wait",
+          [selected],
+          [],
+          act.context.cancel,
+        );
+    };
+    if (target === "held") {
+      unwatch = this.watchRoles(() => {
+        target = this.stoppedTarget(asked);
+        return target !== "held";
+      }, attach);
+    } else attach();
   }
 
   /// A stop or terminate through a role is addressed to the role, not to the
@@ -7980,7 +8128,12 @@ class ExecutorV1 {
     }
     if (actor.mailbox.length === 0) {
       if (actor.closing) {
-        this.stopActor(actor);
+        // The stop request makes the actor runnable. Its activation owns
+        // admission to the stop hooks, which can themselves suspend.
+        actor.busy = true;
+        if (!actor.terminating && actor.layout.stop.length > 0)
+          this.scheduler.enqueue(actor.id, () => this.stopActor(actor));
+        else this.stopActor(actor);
       }
       return;
     }
@@ -8008,15 +8161,21 @@ class ExecutorV1 {
       message.managedLease?.release();
       message.managedLease = undefined;
       for (const admit of actor.admission.splice(0)) admit();
-      if (
+      // StreamStart appends the output sink. If its reader left while
+      // this message was queued, release the arguments without entering
+      // the producer. Cancellation at the first yield would run user code.
+      const sink = message.handler.streams ? message.payload.at(-1) : undefined;
+      if (message.handler.streams && sink?.kind !== "sink")
+        throw new Error("actor stream producer has no final sink");
+      const expired =
         message.requestDeadline !== undefined &&
-        message.requestDeadline <= this.trace.virtualTimeMs
-      ) {
+        message.requestDeadline <= this.trace.virtualTimeMs;
+      if (expired || (sink && this.pipes.peerClosed(sink))) {
         this.closeValueAsync(
           { kind: "record", typeId: "", fields: message.payload },
           null,
           (fault) => {
-            message.complete(null, "TimedOut");
+            message.complete(null, expired ? "TimedOut" : "Dead");
             actor.busy = false;
             if (fault) this.crashActor(actor, fault);
             else this.dispatchActor(actor);
@@ -8197,13 +8356,7 @@ class ExecutorV1 {
       );
       actor.active = frame.context;
       actor.turn = message.handler;
-      if (message.handler.streams) {
-        // StreamStart's checked producer protocol appends its output sink.
-        const sink = message.payload.at(-1);
-        if (sink?.kind !== "sink")
-          throw new Error("actor stream producer has no final sink");
-        unwatchStream = this.bindActorStream(frame.context, sink);
-      }
+      if (sink) unwatchStream = this.bindActorStream(frame.context, sink);
       this.runFrame(frame);
     });
   }
@@ -9562,7 +9715,8 @@ class ExecutorV1 {
     owner.joinRestart = (joined, joinedDebts) => {
       include(joined);
       failures.push({ child: joined, debts: joinedDebts });
-      owner.restarting?.push(...joinedDebts);
+      if (owner.restarting)
+        for (const debt of joinedDebts) owner.restarting.push(debt);
       // A wait parked before this end added its role re-checks it.
       this.checkRestartWaits();
     };
@@ -9945,7 +10099,10 @@ class ExecutorV1 {
     done: (fault: Fault | null) => void,
   ): void {
     const roleAnswer = this.roleUnrunAnswer(actor);
-    const messages = actor.mailbox.splice(0);
+    // Native terminal detachment prepends each dequeued message. A
+    // pending timer releases first, then the last queued payload, with
+    // each discarded call answered after its payload has drained.
+    const messages = actor.mailbox.splice(0).reverse();
     const leases = [
       ...actor.disposalLeases.splice(0),
       ...messages.flatMap((message) =>
@@ -10032,7 +10189,6 @@ class ExecutorV1 {
   }
 
   private stopActor(actor: ActorInstance): void {
-    actor.busy = true;
     const hooks = actor.terminating ? [] : [...actor.layout.stop];
     const next = () => {
       const hook = actor.terminating ? undefined : hooks.shift();
@@ -10326,7 +10482,10 @@ class ExecutorV1 {
   /// reported once and cancelled so the program can still stop in order.
   private async settle(pending: () => boolean): Promise<void> {
     const stepwise = !!this.pkg.actors?.some((actor) => actor.background);
-    while ((await this.scheduler.run(pending, stepwise)) === "stalled") {
+    for (;;) {
+      const status = await this.scheduler.run(pending, stepwise);
+      if (status === "done") return;
+      if (status === "budget") this.exhaustBudget("scheduler");
       if (!this.stallReported) this.reportStall();
       if (!this.cancelStalledWork()) return;
     }
@@ -10623,9 +10782,10 @@ class ExecutorV1 {
       const origin = diagnostic.primary ?? diagnostic;
       if (!origin.reported) {
         this.trace.writeStderr(faultDiagnostic(origin, index !== 0), null);
+        if (index === 0 && context && !origin.taskOrigin)
+          this.trace.writeStderr(context, null);
         origin.reported = true;
       }
-      if (index === 0 && context) this.trace.writeStderr(context, null);
     });
   }
 
@@ -11049,12 +11209,6 @@ function truth(value: VmValue): boolean {
   return value.kind === "bool"
     ? value.value
     : value.kind === "i64" && value.value !== 0n;
-}
-
-function bytesValue(bytes: readonly number[]): VmValue {
-  return byteVectorValue(
-    bytes.map((byte) => ({ kind: "i64", value: BigInt(byte) })),
-  );
 }
 
 function renderMessage(value: VmValue): string {

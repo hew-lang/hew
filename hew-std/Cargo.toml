@@ -19,12 +19,12 @@ fuzzing = []
 
 # Wasm + native deps. The wasm32-wasip1 build compiles the wire codecs,
 # dependency-free modules, and pure-Rust cryptography (`sha2`, `hmac`,
-# `aes-gcm`, `ed25519-dalek`, `subtle`, `getrandom`, `zeroize`). Native-only
-# networking/TLS/Argon2 crates live in the cfg(not(wasm)) block below because
-# several of them (`ring`, `socket2`, `argon2`, …) do not target wasm32.
+# `aes-gcm`, `ed25519-dalek`, `subtle`, `getrandom`, `zeroize`). Native
+# networking and TLS crates live in the cfg(not(wasm)) block below because
+# several of them (`ring`, `socket2`, …) do not target wasm32.
 
 [dependencies]
-hew-codec = { path = "../hew-codec" }
+hew-codec = { path = "../hew-codec", features = ["markdown", "xml"] }
 hew-calendar = { path = "../hew-calendar" }
 regex = "1.12.4"
 # Shared ABI + runtime (path deps).
@@ -35,8 +35,6 @@ hew-runtime = { path = "../hew-runtime", default-features = false }
 base64.workspace = true
 flate2 = "1"
 libc.workspace = true
-pulldown-cmark = "0.13.5"
-quick-xml = "0.42.0"
 rmp-serde.workspace = true
 serde_json.workspace = true
 toml.workspace = true
@@ -50,6 +48,7 @@ aes-gcm = { version = "0.10.3", default-features = false, features = [
   "alloc",
   "zeroize",
 ] }
+argon2 = "0.6"
 ed25519-dalek = { version = "3", default-features = false, features = [
   "digest",
   "fast",
@@ -64,13 +63,15 @@ subtle.workspace = true
 uuid = { version = "1.23.3", features = ["v4", "v7"] }
 zeroize = { version = "1.9.0", features = ["zeroize_derive"] }
 
+# The WASI host supplies the clock and entropy. The JWT adapter uses the
+# HMAC implementation above without pulling in unrelated key algorithms.
+[target.'cfg(target_os = "wasi")'.dependencies]
+jsonwebtoken.workspace = true
+
 # Native-only module deps (union of the former per-module crates). Gated off the
 # wasm build, where their crates do not compile.
 [target.'cfg(not(target_family = "wasm"))'.dependencies]
-argon2 = "0.6"
-jsonwebtoken = { version = "11.1.0", default-features = false, features = [
-  "aws_lc_rs",
-] }
+jsonwebtoken = { workspace = true, features = ["aws_lc_rs"] }
 lettre = { version = "0.11.26", default-features = false, features = [
   "builder",
   "smtp-transport",

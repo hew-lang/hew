@@ -1388,15 +1388,34 @@ impl<'a, 'ctx> FunctionEmitter<'a, 'ctx> {
     }
 
     pub(super) fn initialize_cancellation_fault(&self) -> CodegenResult<()> {
-        let code = self.state_value("hew_coro_state_cancel_code", self.waiting_state()?)?;
-        self.initialize_active_fault_value(code)
+        let state = self.waiting_state()?;
+        let code = self.state_value("hew_coro_state_cancel_code", state)?;
+        self.initialize_cancellation_value(state, code)
+    }
+
+    pub(super) fn initialize_cancellation_value(
+        &self,
+        state: PointerValue<'ctx>,
+        code: IntValue<'ctx>,
+    ) -> CodegenResult<()> {
+        let constructor = runtime_abi::declare(self.ctx, self.llvm, "hew_fault_from_cancellation")?;
+        self.construct_active_fault(constructor, &[state.into(), code.into()], code)
     }
 
     pub(super) fn initialize_active_fault_value(&self, code: IntValue<'ctx>) -> CodegenResult<()> {
-        let function = external_fault_new(self.ctx, self.llvm)?;
+        let constructor = external_fault_new(self.ctx, self.llvm)?;
+        self.construct_active_fault(constructor, &[code.into()], code)
+    }
+
+    fn construct_active_fault(
+        &self,
+        function: FunctionValue<'ctx>,
+        args: &[BasicMetadataValueEnum<'ctx>],
+        code: IntValue<'ctx>,
+    ) -> CodegenResult<()> {
         let fault = self
             .builder
-            .build_call(function, &[code.into()], "trap.fault")
+            .build_call(function, args, "trap.fault")
             .llvm_ctx("create physical trap fault")?
             .try_as_basic_value()
             .basic()

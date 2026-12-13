@@ -4,9 +4,10 @@ intent = "HEW_SHUTDOWN_WITHIN does not bound a shutdown() the program requests i
 source = "cases/program-end-env-deadline-ignores-code-request.hew"
 suites = ["acceptance"]
 timeout_seconds = 20
+engines = ["driver", "wasi", "vm"]
+deterministic = ""
 
 [case.env]
-HEW_DETERMINISTIC = ""
 HEW_SHUTDOWN_WITHIN = "2s"
 
 [case.expected]

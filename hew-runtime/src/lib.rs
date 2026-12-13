@@ -406,84 +406,17 @@ pub(crate) fn runtime_test_guard() -> RuntimeTestGuard {
 #[cfg(all(feature = "profiler", not(target_arch = "wasm32")))]
 pub mod profiler;
 
-// WASM-TODO(profiler): pprof/sampler require OS threads and HTTP; design a WASM path before enabling them.
+// Sampling requires native threads and an HTTP server.
 // When the profiler feature is disabled (or on WASM), provide a minimal stub
 // so that scheduler.rs can still call profiler::maybe_start() etc.
 #[cfg(any(not(feature = "profiler"), target_arch = "wasm32"))]
 pub mod profiler {
     //! Profiler stubs when the `profiler` feature is disabled.
-    pub mod actor_registry {
-        /// Stub actor snapshots when profiler registry is unavailable.
-        #[must_use]
-        pub fn snapshot_all() -> Vec<()> {
-            Vec::new()
-        }
+    // Heap and actor measurements use the same runtime data with or
+    // without the native HTTP server.
+    pub mod actor_registry;
+    pub mod allocator;
 
-        /// Stub live-state count when profiler registry is unavailable.
-        #[must_use]
-        pub fn state_count(_state: i32) -> u64 {
-            0
-        }
-
-        /// Stub runnable-coroutine count when profiler registry is unavailable.
-        #[must_use]
-        pub fn runnable_coroutine_count() -> u64 {
-            0
-        }
-    }
-
-    pub mod allocator {
-        /// Zeroed allocator statistics when profiler counters are unavailable.
-        #[derive(Debug, Clone, Copy)]
-        pub struct AllocStats {
-            /// Total allocation calls.
-            pub alloc_count: u64,
-            /// Total deallocation calls.
-            pub dealloc_count: u64,
-            /// Cumulative bytes allocated.
-            pub bytes_allocated: u64,
-            /// Cumulative bytes freed.
-            pub bytes_freed: u64,
-            /// Approximate bytes currently live.
-            pub bytes_live: u64,
-            /// Peak bytes live.
-            pub peak_bytes_live: u64,
-        }
-
-        /// Capture zeroed allocator stats when profiler is disabled.
-        #[must_use]
-        pub fn snapshot() -> AllocStats {
-            AllocStats {
-                alloc_count: 0,
-                dealloc_count: 0,
-                bytes_allocated: 0,
-                bytes_freed: 0,
-                bytes_live: 0,
-                peak_bytes_live: 0,
-            }
-        }
-
-        /// No-op allocator pass-through when profiler is disabled.
-        #[derive(Debug)]
-        pub struct ProfilingAllocator;
-
-        // SAFETY: ProfilingAllocator delegates directly to the system allocator
-        // with no additional state or side effects.
-        unsafe impl std::alloc::GlobalAlloc for ProfilingAllocator {
-            unsafe fn alloc(&self, layout: std::alloc::Layout) -> *mut u8 {
-                // SAFETY: Caller guarantees layout is valid (non-zero size,
-                // power-of-two alignment). We forward directly to the system
-                // allocator which upholds the same contract.
-                unsafe { std::alloc::System.alloc(layout) }
-            }
-            unsafe fn dealloc(&self, ptr: *mut u8, layout: std::alloc::Layout) {
-                // SAFETY: Caller guarantees ptr was allocated by this allocator
-                // with the same layout. We forward to System which performed the
-                // original allocation.
-                unsafe { std::alloc::System.dealloc(ptr, layout) }
-            }
-        }
-    }
     /// No-op: profiler feature is disabled.
     pub fn maybe_start() {}
     /// No profile consumer exists without the profiler feature.
@@ -497,10 +430,13 @@ pub mod profiler {
     pub fn shutdown() {}
 }
 
-// Global allocator — only on native targets. On WASM, the default Rust
-// allocator is used (via wasi-libc's malloc). Fuzz targets install their own
-// counting allocator.
-#[cfg(all(not(target_arch = "wasm32"), not(test), not(feature = "fuzzing")))]
+// The native and WASI allocators delegate to System and record requested
+// storage. Unit tests and fuzz targets supply their own allocator.
+#[cfg(all(
+    not(test),
+    not(feature = "fuzzing"),
+    any(not(target_arch = "wasm32"), target_os = "wasi")
+))]
 #[global_allocator]
 static GLOBAL: profiler::allocator::ProfilingAllocator = profiler::allocator::ProfilingAllocator;
 
@@ -600,7 +536,7 @@ mod file_wait;
 #[cfg(any(not(target_arch = "wasm32"), target_os = "wasi"))]
 pub mod directory_resources;
 
-#[cfg(not(target_arch = "wasm32"))]
+#[cfg(any(not(target_arch = "wasm32"), target_os = "wasi"))]
 pub mod file_secure;
 /// Filesystem authority and deterministic mode for build-time generators.
 pub mod generator;
@@ -608,7 +544,7 @@ pub mod generator;
 pub mod io_time;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod iter;
-#[cfg(not(target_arch = "wasm32"))]
+#[cfg(any(not(target_arch = "wasm32"), target_os = "wasi"))]
 pub mod path;
 pub mod stdio;
 
@@ -693,8 +629,7 @@ pub(crate) mod request_state;
 pub(crate) mod resume;
 pub mod semaphore;
 
-/// Owned I/O operations behind waiting calls. wasm32 compiles only standard
-/// input; the module documents the split.
+/// Owned I/O operations behind waiting calls, including WASI guest files.
 pub mod async_io;
 pub mod await_cancel;
 #[cfg(not(target_arch = "wasm32"))]
@@ -744,9 +679,7 @@ pub mod cluster_admission;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod connection;
 pub mod deterministic;
-/// Distributed messaging is native-only; mailbox monitor delivery shares the
-/// process-local `monitor` authority.
-#[cfg(not(target_arch = "wasm32"))]
+#[cfg(any(not(target_arch = "wasm32"), target_os = "wasi"))]
 pub mod env;
 pub mod link;
 pub mod metrics;
@@ -780,10 +713,8 @@ pub mod routing;
 /// WASM cooperative scheduler and the native work-stealing scheduler share
 /// this module.  Hooks are registered per-platform at init time.
 pub mod session;
-/// `Stream<T>` and `Sink<T>`. Ungated: the in-memory pipe runs on every target.
-/// The file and socket backings of the same handle types need the I/O reactor,
-/// so their entries stay native and the manifest rejects the surface that
-/// reaches them.
+/// `Stream<T>` and `Sink<T>`. In-memory pipes run on every target. WASI
+/// file reads use host preopens. Socket backings require a native reactor.
 pub mod stream;
 /// Single-owner stream/sink error channel. Ungated: it owns the `hew_stream_*`
 /// C ABI for the whole linked image (see the module docs for why this must be

@@ -1,0 +1,31 @@
+import std.os;
+
+fn main() {
+    let all = os.args();
+    let tail = os.args_tail();
+    assert(all.len() == 4);
+    assert(!all[0].is_empty());
+    assert(tail.len() == 3);
+    assert(tail[0] == "café");
+    assert(tail[1] == "two words");
+    assert(tail[2] == "");
+    assert(all[1] == tail[0]);
+    assert(!os.cwd().is_empty());
+    assert(!os.temp_dir().is_empty());
+    assert(os.home_dir() == "/guest");
+    let name = "HEW_CONTEXT_TEST";
+    let old = os.env(name).expect("initial value");
+    assert(old == "entrée");
+    os.set_env(name, "更新").expect("replace");
+    assert(os.env(name).expect("updated") == "更新");
+    assert(old == "entrée");
+    os.set_env(name, "").expect("set empty");
+    assert(os.has_env(name));
+    assert(os.env(name).expect("empty value") == "");
+    os.remove_env(name).expect("remove");
+    assert(!os.has_env(name));
+    assert(os.env(name).is_none());
+    assert(os.set_env("bad=name", "value").is_err());
+    assert(os.remove_env("").is_err());
+    println(f"{tail[0]}: {old}");
+}

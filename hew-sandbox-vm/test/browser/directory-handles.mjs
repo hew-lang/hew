@@ -47,6 +47,15 @@ export async function runDirectoryHandleCases(compiler, vm, source) {
       refused.final_state.stdout.length === 0,
       "default-deny execution produced output",
     );
+    const generator = await vm.runBytecode(package_, {
+      ...options,
+      env: { HEW_GENERATE_POLICY: "" },
+    });
+    assert(
+      generator.result === "sandbox_rejected" &&
+        generator.final_state.step_count === 0,
+      "generator runs cannot inherit ordinary directory grants",
+    );
     const trace = await vm.runBytecode(package_, options);
     assert(trace.result === "ok", JSON.stringify(trace.final_state));
     assert(

@@ -63,7 +63,6 @@ def check_live_sdk(sdk, version, run):
     )
     for path in (
         sdk / "lib/wasm32-wasip1/libhew_runtime.a",
-        sdk / "lib/wasm32-wasip1/libhew_std.a",
         sdk / "share/hew/live/README.md",
         sdk / "share/hew/live/router.hew",
     ):
@@ -84,6 +83,45 @@ def check_live_sdk(sdk, version, run):
         stdout == b"41\n42\n" and not stderr, "relocated live session output changed"
     )
     return {"runtime_sha256": digest(runtime), "transport": manifest}
+
+
+def check_wasi_sdk(sdk, hew, source, output, run):
+    """Build a guest with only the packaged SDK and the system Wasm linker."""
+    guest = sdk / "lib/wasm32-wasip1"
+    if not guest.exists():
+        return None
+    members = (Path(__file__).parent / "wasi-sdk-files.txt").read_text().split()
+    for name in members:
+        path = guest / name
+        require(path.is_file() and path.stat().st_size, f"missing WASI input: {path}")
+    result = {name: digest(guest / name) for name in members}
+    linker = shutil.which("wasm-ld")
+    if sys.platform == "linux":
+        require(linker, "install wasm-ld to check the Linux WASI SDK")
+    if not linker:
+        return result
+    if os.name == "nt":
+        # Keep the linker's companion DLLs in reach.
+        only_linker = Path(linker).parent
+    else:
+        only_linker = output / "linker"
+        only_linker.mkdir()
+        (only_linker / "wasm-ld").symlink_to(linker)
+    require(not shutil.which("rustc", path=str(only_linker)), "rustc on WASI test PATH")
+    module = output / "pkg-smoke.wasm"
+    run(
+        "packaged-wasi-link",
+        [hew, "build", "--target", "wasm32-wasi", source, "-o", module],
+        extra_env={"PATH": str(only_linker)},
+    )
+    require(module.read_bytes().startswith(b"\0asm"), "invalid packaged Wasm output")
+    result["module_sha256"] = digest(module)
+    if runner := shutil.which("wasmtime"):
+        _, stdout, stderr = run("packaged-wasi-run", [runner, module])
+        require(
+            stdout == b"pkg-smoke-ok\n" and not stderr, "packaged WASI output changed"
+        )
+    return result
 
 
 def check_windows_debug_sdk(sdk, debug_archive, output, source, run):
@@ -541,6 +579,7 @@ def main():
         require(
             stdout == b"pkg-smoke-ok\n" and not stderr, "packaged hello output changed"
         )
+        receipt["wasi_sdk"] = check_wasi_sdk(sdk, hew, smoke, output, run)
         # The shared runtime ships under its release-versioned name on the
         # platforms that support --link=dynamic, and a relocated SDK links
         # against it in place.

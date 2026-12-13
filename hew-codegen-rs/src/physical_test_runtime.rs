@@ -298,6 +298,7 @@ pub(super) fn bind_runtime<'ctx>(llvm: &Module<'ctx>, engine: &ExecutionEngine<'
         hashset::hew_hashset_clear_release,
         mailbox::hew_msg_envelope_release,
         cow_envelope::hew_msg_envelope_release_begin,
+        fault::hew_fault_from_cancellation,
         fault::hew_fault_new,
         fault::hew_fault_new_bounds,
         fault::hew_fault_new_linked_exit,

@@ -1,0 +1,57 @@
+import inbox;
+import view.{Stock};
+import std.io;
+import std.net.service;
+
+fn proceed(command: string) {
+    assert(io.read_line().expect("read command").expect("launcher") == command);
+}
+
+pub fn run() {
+    let queue = inbox.open();
+    let pending = queue.entries().expect("inbox");
+    let command = io.read_line().expect("read command").expect("launcher");
+    if command == "reserve" {
+        assert(pending.is_empty());
+        let first = service.acquire<Stock>("warehouse").expect("original worker");
+        let orders: Vec<inbox.Order> = [
+            inbox.Order { number: 27, units: 2 },
+            inbox.Order { number: 29, units: 1 },
+            inbox.Order { number: 30, units: 1 },
+        ];
+        assert(inbox.submit(queue, orders) == 2);
+        let head = queue.entries().expect("inbox")[0];
+        match first.reserve(head.number, head.units) {
+            .Err(error) => assert(error.outcome() == CallOutcome.Unknown),
+            .Ok(_) => panic("the first reply should be lost"),
+        }
+        println(f"UNKNOWN {head.number}");
+        return;
+    }
+
+    // After a restart the head could already have taken effect. Send its
+    // original key and quantity before touching the next order.
+    assert(command == "recover");
+    println(f"RECOVERING depth={pending.len()}");
+    let replacement = service.acquire<Stock>("replacement").expect("replacement worker");
+    for order in pending {
+        let left = replacement.reserve(order.number, order.units).expect("recover receipt");
+        queue.complete(order.number).expect("confirm order");
+        println(f"RECOVERED {order.number} left={left}");
+        proceed("resume");
+    }
+    match replacement.reserve(27, 3) {
+        .Err(ActorError.Failed(reason)) => assert(reason == "order changed"),
+        _ => panic("reused order must reject different quantities"),
+    }
+    assert(replacement.reserve(27, 2).expect("original receipt") == 8);
+    println("REPLAYED 27 left=8");
+    proceed("rollback");
+    let original = service.acquire<Stock>("warehouse").expect("new warehouse grant");
+    assert(original.reserve(28, 3).expect("read newer receipt") == 5);
+    assert(inbox.submit(queue, [inbox.Order { number: 30, units: 1 }]) == 1);
+    let retry = queue.entries().expect("retry")[0];
+    let balance = original.reserve(retry.number, retry.units).expect("reserve after rollback");
+    queue.complete(retry.number).expect("confirm retry");
+    println(f"RESTORED {retry.number} left={balance}");
+}

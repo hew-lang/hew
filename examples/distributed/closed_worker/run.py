@@ -11,12 +11,13 @@ import socket
 import subprocess
 import tempfile
 from threading import Thread
+from time import monotonic_ns
 
 HERE = Path(__file__).resolve().parent
 BINARY = "demo.exe" if os.name == "nt" else "demo"
 
 
-def build(hew, root, *, retirement=False, provider_hew=None):
+def build(hew, root, *, scenario=None, provider_hew=None):
     home = root / "consumer"
 
     def command(directory, *args, hew_home=home, refusal=None, compiler=hew):
@@ -72,7 +73,40 @@ def build(hew, root, *, retirement=False, provider_hew=None):
             "node.enrollment",
         )
 
-    if retirement:
+    if scenario == "recover":
+        sources = HERE / "reservations"
+        for version, role, caller in [
+            ("original", "warehouse", "dispatch"),
+            ("updated", "replacement", "next"),
+        ]:
+            worker = create_package(role)
+            shutil.copyfile(HERE / "worker.hew", worker / "main.hew")
+            shutil.copyfile(sources / "engine.hew", worker / "engine.hew")
+            shutil.copyfile(sources / f"{version}.hew", worker / "view.hew")
+            compile_package(worker, provider_hew or hew)
+            client = create_package(caller)
+            contract = command(
+                worker,
+                "wire",
+                "emit",
+                "engine.hew",
+                "--actor",
+                "Engine",
+                compiler=provider_hew or hew,
+            )
+            (client / "view.hew").write_text(contract, encoding="utf-8")
+            shutil.copyfile(HERE / "retire/client.hew", client / "main.hew")
+            shutil.copyfile(sources / f"{caller}.hew", client / "operations.hew")
+            shutil.copyfile(sources / "inbox.hew", client / "inbox.hew")
+            (client / "inbox.json").write_text('{"orders":[]}', encoding="utf-8")
+            if caller == "next":
+                shutil.copyfile(sources / "reconnect.hew", client / "reconnect.hew")
+                # A rolling client can request either published contract.
+                shutil.copyfile(root / "dispatch/view.hew", client / "original.hew")
+            compile_package(client)
+        return
+
+    if scenario == "retire":
         provider = create_package("provider")
         compiler = provider_hew or hew
         shutil.copyfile(HERE / "contract.hew", provider / "contract.hew")
@@ -298,7 +332,156 @@ def retire(start):
     modern.finish()
 
 
-def run(root, retirement=False):
+def recover(root, start):
+    def client(role, address=None):
+        node = start(role) if address is None else start(role, address)
+        if not node.read("client ready").startswith(f"READY {role} "):
+            raise RuntimeError(f"{role} did not start")
+        return node
+
+    def try_upgrade(worker, expected):
+        address = local_address()
+        successor = client("next", address)
+        successor.send(worker.role)
+        worker.send(address)
+        successor.expect(expected)
+        successor.finish()
+
+    def check_inbox(role, expected):
+        data = json.loads((root / role / "inbox.json").read_text(encoding="utf-8"))
+        actual = [(entry["number"], entry["units"]) for entry in data["orders"]]
+        if actual != expected:
+            raise RuntimeError(f"expected {role} inbox {expected}, got {actual}")
+        return len(actual)
+
+    inventory = root / "inventory.json"
+    inventory.write_text('{"available":10,"receipts":[]}', encoding="utf-8")
+    dispatcher = client("dispatch")
+    first = start("warehouse")
+    try_upgrade(first, "REFUSED warehouse missing available")
+    dispatcher.send("reserve")
+    dispatcher.expect("QUEUED 27")
+    # The first acknowledgement covers a write of the entire accepted prefix.
+    check_inbox("dispatch", [(27, 2), (29, 1)])
+    dispatcher.expect("QUEUED 29")
+    dispatcher.expect("BUSY 30")
+    first.expect("COMMITTED warehouse 27")
+    first.kill()
+    dispatcher.expect("UNKNOWN 27")
+
+    dispatcher.kill()
+    check_inbox("dispatch", [(27, 2), (29, 1)])
+
+    # Give the restarted client only its own disk and a fresh connection.
+    # No order numbers or quantities come from the launcher on recovery.
+    hub = local_address()
+    restarted = monotonic_ns()
+    dispatcher = client("dispatch", hub)
+    dispatcher.send("recover")
+    dispatcher.expect("RECOVERING depth=2")
+    replacement = start("replacement", hub)
+    dispatcher.expect("RECOVERED 27 left=8")
+    recovery_ns = monotonic_ns() - restarted
+    check_inbox("dispatch", [(29, 1)])
+    try_upgrade(replacement, "RESERVED 28 left=5")
+    dispatcher.send("resume")
+    dispatcher.expect("RECOVERED 29 left=4")
+    check_inbox("dispatch", [])
+    dispatcher.send("resume")
+    dispatcher.expect("REPLAYED 27 left=8")
+    replacement.finish()
+    replacement.expect("STOP replacement calls=7")
+
+    restored = start("warehouse", hub)
+    dispatcher.send("rollback")
+    dispatcher.expect("QUEUED 30")
+    dispatcher.expect("RESTORED 30 left=3")
+
+    # Change the caller first. The same process stays up for the worker
+    # upgrade and rollback, with one inventory writer throughout.
+    address = local_address()
+    rolling = client("next", address)
+    rolling.send("roll")
+    restored.send(address)
+    rolling.expect("ORIGINAL 31 left=2")
+    restored.finish()
+    restored.expect("STOP warehouse calls=3")
+
+    # Use acknowledgements as barriers. The new worker cannot accept
+    # an order until the coordinator has demonstrated its queue bound.
+    def offer(order):
+        rolling.send(str(order))
+        rolling.expect(f"QUEUED {order}")
+
+    gap = monotonic_ns()
+    offer(32)
+    offer(31)
+    # Write the entire burst before consuming any acknowledgement.
+    burst = range(33, 49)
+    rolling.send("\n".join(map(str, burst)))
+    for order in burst:
+        rolling.expect(f"BUSY {order}")
+    depth = check_inbox("next", [(32, 1), (31, 1)])
+    upgraded = start("replacement", hub)
+    upgraded.send(address)
+    rolling.expect("UPDATED 32 left=1")
+    upgrade_ns = monotonic_ns() - gap
+    rolling.expect("REPLAYED 31 left=2")
+    upgraded.finish()
+    upgraded.expect("STOP replacement calls=4")
+
+    gap = monotonic_ns()
+    offer(33)
+    offer(32)
+    check_inbox("next", [(33, 1), (32, 1)])
+    rollback = start("warehouse", hub)
+    rollback.send(address)
+    rolling.expect("DEAD previous warehouse")
+    rolling.expect("RESTORED 33 left=0")
+    rollback_ns = monotonic_ns() - gap
+    rolling.expect("REPLAYED 32 left=1")
+    # A steady caller waits for a receipt before sending the next request.
+    # Historic replies should survive even though no stock remains.
+    steady = [(29, 4), (30, 3)] * 8
+    started = monotonic_ns()
+    replies = []
+    for order, balance in steady:
+        offer(order)
+        rolling.expect(f"REPLAYED {order} left={balance}")
+        replies.append(monotonic_ns() - started)
+    rolling.send("end")
+    rolling.finish()
+    rollback.finish()
+    rollback.expect(f"STOP warehouse calls={2 + len(steady)}")
+    dispatcher.finish()
+    check_inbox("next", [])
+    check_inbox("dispatch", [])
+    print(f"Full inbox: {depth} pending, {len(burst)} refused")
+    print(
+        f"Steady calls: first reply in {replies[0] / 1e6:.1f} ms, "
+        f"{len(replies)} receipts in {replies[-1] / 1e6:.1f} ms"
+    )
+    print(f"Coordinator restart to first receipt: {recovery_ns / 1e6:.1f} ms")
+    state = json.loads(inventory.read_text(encoding="utf-8"))
+    expected = [
+        (27, 2, 8),
+        (28, 3, 5),
+        (29, 1, 4),
+        (30, 1, 3),
+        (31, 1, 2),
+        (32, 1, 1),
+        (33, 1, 0),
+    ]
+    receipts = [(r["order"], r["units"], r["left"]) for r in state["receipts"]]
+    if state["available"] != 0 or receipts != expected:
+        raise RuntimeError(f"incorrect inventory after rollback: {state}")
+    print(
+        f"First reply after worker exit: upgrade {upgrade_ns / 1e6:.1f} ms, "
+        f"rollback {rollback_ns / 1e6:.1f} ms"
+    )
+
+
+def run(root, scenario=None):
     address = local_address()
 
     with ExitStack() as cleanup:
@@ -308,7 +491,9 @@ def run(root, retirement=False):
             cleanup.callback(node.kill)
             return node
 
-        if retirement:
+        if scenario == "recover":
+            return recover(root, start)
+        if scenario == "retire":
             return retire(start)
 
         hub = start("coordinator")
@@ -355,15 +540,27 @@ def run(root, retirement=False):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--hew", default="hew", help="Hew compiler executable")
-    parser.add_argument(
-        "--retire", action="store_true", help="drain and retire the first service view"
+    scenario = parser.add_mutually_exclusive_group()
+    scenario.add_argument(
+        "--recover",
+        action="store_const",
+        dest="scenario",
+        const="recover",
+        help="restart the coordinator with a lost receipt and a queued order",
+    )
+    scenario.add_argument(
+        "--retire",
+        action="store_const",
+        dest="scenario",
+        const="retire",
+        help="drain and retire the first service view",
     )
     parser.add_argument(
         "--provider-hew", type=Path, help="use a separate compiler for the provider"
     )
     args = parser.parse_args()
-    if args.provider_hew and not args.retire:
-        parser.error("--provider-hew requires --retire")
+    if args.provider_hew and not args.scenario:
+        parser.error("--provider-hew requires --retire or --recover")
     executable = shutil.which(args.hew)
     if not executable:
         parser.error(f"cannot find Hew compiler {args.hew!r}")
@@ -373,7 +570,7 @@ if __name__ == "__main__":
         build(
             Path(executable).resolve(),
             workspace,
-            retirement=args.retire,
+            scenario=args.scenario,
             provider_hew=provider,
         )
-        run(workspace, args.retire)
+        run(workspace, args.scenario)

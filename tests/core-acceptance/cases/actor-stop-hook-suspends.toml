@@ -4,6 +4,7 @@ intent = "A stop hook that sleeps and asks another actor runs to completion on l
 source = "cases/actor-stop-hook-suspends.hew"
 suites = ["acceptance", "safety"]
 timeout_seconds = 30
+engines = ["threads", "wasi", "vm"]
 
 [case.expected]
 stdout = "FLUSHED 2\nsecond hook\nledger closed\nworker closed\n"

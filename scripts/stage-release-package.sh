@@ -112,14 +112,15 @@ for header in hew.h hew_host.h; do
     [ -f "$source_dir/hew-cabi/include/$header" ] ||
         die "missing public C header: $source_dir/hew-cabi/include/$header"
 done
+wasi_files=$(cat "$(dirname "$0")/wasi-sdk-files.txt")
 include_wasi=true
 if [ ! -d "$wasi_lib_dir" ] && [ "$optional_wasi" = true ]; then
     include_wasi=false
     printf 'Standalone WASI libraries unavailable; staging the native toolchain.\n'
 else
     [ -d "$wasi_lib_dir" ] || die "missing portable WASI library directory: $wasi_lib_dir"
-    for wasi_lib in libhew_runtime.a libhew_std.a; do
-        [ -f "$wasi_lib_dir/$wasi_lib" ] ||
+    for wasi_lib in $wasi_files; do
+        [ -f "$wasi_lib_dir/$wasi_lib" ] && [ -s "$wasi_lib_dir/$wasi_lib" ] ||
             die "missing portable WASI library: $wasi_lib_dir/$wasi_lib"
     done
 fi
@@ -209,7 +210,7 @@ if [ -n "$shared_runtime" ]; then
 fi
 if [ "$include_wasi" = true ]; then
     mkdir -p "$package_root/lib/wasm32-wasip1"
-    for wasi_lib in libhew_runtime.a libhew_std.a; do
+    for wasi_lib in $wasi_files; do
         cp "$wasi_lib_dir/$wasi_lib" "$package_root/lib/wasm32-wasip1/$wasi_lib"
     done
 fi

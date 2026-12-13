@@ -4,9 +4,8 @@ intent = "Rc cells reserve typed payloads, retain aliases and refund only after 
 source = "cases/actor-owned-budget-rc.hew"
 suites = ["acceptance", "safety"]
 timeout_seconds = 30
-
-[case.env]
-HEW_WORKERS = "2"
+engines = ["threads", "wasi", "vm"]
+workers = [2]
 
 [case.expected]
 stdout = "6\n6\nrc limit\n9\nscalar limit\n"

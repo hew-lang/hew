@@ -1,0 +1,12 @@
+[[case]]
+id = "path-inspection"
+intent = "Path metadata and glob expansion see the supplied files. Matches survive closure of the result and an empty walk succeeds."
+source = "cases/path-inspection.hew"
+fixtures = "fixtures/file-resources"
+suites = ["acceptance", "safety"]
+timeout_seconds = 15
+engines = ["threads", "wasi"]
+
+[case.expected]
+stdout = "resource-capture-call.bin\nresource-capture-drop.bin\n"
+exit = 0

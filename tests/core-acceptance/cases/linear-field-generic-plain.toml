@@ -4,7 +4,7 @@ intent = "An action that ignores its type-parameter field is accepted when every
 source = "cases/linear-field-generic-plain.hew"
 suites = ["acceptance", "safety"]
 timeout_seconds = 60
-engines = ["threads", "vm"]
+engines = ["threads", "wasi", "vm"]
 
 [case.expected]
 stdout = "finish 1\ntext\ngive up 3\n"

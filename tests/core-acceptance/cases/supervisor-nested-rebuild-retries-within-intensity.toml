@@ -4,7 +4,7 @@ intent = "A parent whose rebuild of an escalated nested supervisor faults in a c
 source = "cases/supervisor-nested-rebuild-retries-within-intensity.hew"
 suites = ["acceptance", "safety"]
 timeout_seconds = 30
-engines = ["threads", "driver", "vm"]
+engines = ["threads", "driver", "wasi", "vm"]
 workers = [4]
 
 [case.expected]

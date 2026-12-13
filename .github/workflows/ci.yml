@@ -265,8 +265,9 @@ jobs:
             target/debug/libhew_native.so target/debug/libhew_runtime.a compiled-hew/debug/
           # The versioned name the shared runtime records (a link to libhew_native.so).
           cp -P target/debug/libhew.so.* compiled-hew/debug/
-          cp target/wasm32-wasip1/debug/libhew_runtime.a \
-            target/wasm32-wasip1/debug/libhew_std.a compiled-hew/wasm32-wasip1/debug/
+          while IFS= read -r file; do
+            cp "target/wasm32-wasip1/debug/$file" compiled-hew/wasm32-wasip1/debug/
+          done < scripts/wasi-sdk-files.txt
           # Relocated toolchain layout: the binary finds std at <exe_dir>/../std.
           cp -R std compiled-hew/std
           tar -czf compiled-hew-linux.tar.gz compiled-hew
@@ -731,6 +732,9 @@ jobs:
       - name: Run C ABI crate tests
         if: ${{ !cancelled() && steps.native_bundle.outcome == 'success' && matrix.shard == 4 }}
         run: make test-cabi
+      - name: Run WASI actor drain test
+        if: ${{ !cancelled() && steps.native_bundle.outcome == 'success' && matrix.shard == 4 }}
+        run: make wasi-actor-drain-check
       - name: Run functional observe harness
         if: ${{ !cancelled() && steps.native_bundle.outcome == 'success' && matrix.shard == 3 }}
         run: make -o hew-native observe-functional-test

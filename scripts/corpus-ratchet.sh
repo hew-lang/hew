@@ -780,10 +780,9 @@ is_separately_gated_or_reject_fixture() {
         # main_entry_exit.rs asserts the entry-bound diagnostic on this source.
         return 0
         ;;
-    examples/distributed/closed_worker/retire/*)
-        # The retirement launcher installs these templates into three separate
-        # packages and generates each client's view and operations modules.
-        # closed_worker.rs compiles and executes those assembled packages.
+    examples/distributed/closed_worker/retire/* | examples/distributed/closed_worker/reservations/*)
+        # These packages use a separate emitted view for each client.
+        # closed_worker.rs builds and executes every assembled application.
         return 0
         ;;
     hew-cli/tests/fixtures/distributed/qualified/client.hew | hew-cli/tests/fixtures/distributed/qualified/server.hew)

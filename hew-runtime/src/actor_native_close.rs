@@ -107,6 +107,13 @@ impl NativeActor {
         true
     }
 
+    /// Share the originating request only with a checked cancellation of
+    /// this incarnation. Release the lock before capturing the turn's stack.
+    pub(crate) fn cancellation_fault(&self, code: i32) -> crate::fault::HewFault {
+        let retained = self.fault.lock_or_recover().clone();
+        crate::fault::HewFault::cancellation(code, retained.as_ref())
+    }
+
     /// Retain the complete incarnation diagnostic for every close observer.
     pub(crate) fn record_fault(&self, fault: crate::fault::HewFault) -> i32 {
         let mut retained = self.fault.lock_or_recover();

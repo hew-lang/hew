@@ -4,9 +4,8 @@ intent = "Declared reply envelopes charge their actual Result payload rather tha
 source = "cases/actor-owned-budget-fallible-reply.hew"
 suites = ["acceptance", "safety"]
 timeout_seconds = 30
-
-[case.env]
-HEW_WORKERS = "2"
+engines = ["threads", "wasi", "vm"]
+workers = [2]
 
 [case.expected]
 stdout = "9\ndeclared reply limit\n9\n"

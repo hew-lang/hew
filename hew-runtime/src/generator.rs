@@ -266,6 +266,7 @@ mod tests {
             let output = ManagedString::new(root.join("output/result.hew").to_str().unwrap());
             let denied = ManagedString::new(root.join("input.json").to_str().unwrap());
             let content = ManagedString::new("generated");
+            let undeclared = ManagedString::new(root.join("other.txt").to_str().unwrap());
             // SAFETY: managed strings remain live; clock/random have no preconditions.
             unsafe {
                 assert_eq!(
@@ -284,6 +285,11 @@ mod tests {
                     crate::file_secure::hew_fs_mkdir_mode(denied.as_ptr(), 0o700),
                     -1
                 );
+                assert_eq!(
+                    crate::stream_error::take_last_error_kind(),
+                    crate::stream_error::IO_ERROR_KIND_PERMISSION_DENIED
+                );
+                assert!(crate::stream::hew_stream_from_file_read(undeclared.as_ptr()).is_null());
                 assert_eq!(
                     crate::stream_error::take_last_error_kind(),
                     crate::stream_error::IO_ERROR_KIND_PERMISSION_DENIED
@@ -311,6 +317,7 @@ mod tests {
             std::env::temp_dir().join(format!("hew-generator-startup-{}", std::process::id()));
         std::fs::create_dir_all(root.join("staging")).unwrap();
         std::fs::write(root.join("input.json"), "retained").unwrap();
+        std::fs::write(root.join("other.txt"), "undeclared").unwrap();
         let record = serde_json::json!({
             "read_files": [root.join("input.json")],
             "read_roots": [],

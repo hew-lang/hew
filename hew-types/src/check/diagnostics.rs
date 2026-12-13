@@ -330,48 +330,8 @@ impl Checker {
         }
     }
 
-    pub(super) fn warn_wasm_limitation(&mut self, span: &Span, feature: WasmUnsupportedFeature) {
-        assert_eq!(
-            feature.disposition(),
-            WasmFeatureDisposition::Warn,
-            "manifest disposition mismatch: reject feature {} reached the warning emitter",
-            feature.capability_id()
-        );
-        if !self.wasm_target {
-            return;
-        }
-        let key = (SpanKey::in_module(span, self.current_module_idx), feature);
-        if !self.wasm_warning_spans.insert(key) {
-            return;
-        }
-        self.warnings.push(TypeError {
-            fixes: Vec::new(),
-            severity: crate::error::Severity::Warning,
-            kind: TypeErrorKind::PlatformLimitation,
-            span: span.clone(),
-            message: format!("{} on WASM32: {}", feature.label(), feature.reason()),
-            notes: vec![],
-            suggestions: Vec::new(),
-            source_module: self.current_module.clone(),
-        });
-    }
-
-    /// Emit a compile-time **error** for a WASM-incompatible feature.
-    ///
-    /// Used for features whose runtime support is absent on wasm32, either
-    /// because the runtime stubs `unreachable!`-trap or because the native-only
-    /// modules are not compiled at all. Unlike [`warn_wasm_limitation`], this
-    /// makes the program fail at check time rather than silently compiling to an
-    /// unhelpful trap or linker failure.
-    ///
-    /// See `docs/wasm-capability-matrix.md` for the full disposition table.
+    /// Reject calls with no implementation on wasm32 before code generation.
     pub(super) fn reject_wasm_feature(&mut self, span: &Span, feature: WasmUnsupportedFeature) {
-        assert_eq!(
-            feature.disposition(),
-            WasmFeatureDisposition::Reject,
-            "manifest disposition mismatch: warning feature {} reached the reject emitter",
-            feature.capability_id()
-        );
         if !self.wasm_target {
             return;
         }
@@ -418,15 +378,22 @@ impl Checker {
         if !self.canonical_std_module_sources.contains(&source_module) {
             return None;
         }
-        if let Some(rejection) = crate::NATIVE_ONLY_WASM_FUNCTION_REJECTIONS
+        Self::wasm_native_member_feature(&source_module, function).or_else(|| {
+            crate::NATIVE_ONLY_WASM_MODULE_REJECTIONS
+                .iter()
+                .find(|rejection| rejection.module == source_module)
+                .map(|rejection| rejection.feature)
+        })
+    }
+
+    /// The owner is a canonical standard-library module or receiver path.
+    pub(super) fn wasm_native_member_feature(
+        owner: &str,
+        function: &str,
+    ) -> Option<WasmUnsupportedFeature> {
+        crate::NATIVE_ONLY_WASM_FUNCTION_REJECTIONS
             .iter()
-            .find(|rejection| rejection.module == source_module && rejection.function == function)
-        {
-            return Some(rejection.feature);
-        }
-        crate::NATIVE_ONLY_WASM_MODULE_REJECTIONS
-            .iter()
-            .find(|rejection| rejection.module == source_module)
+            .find(|rejection| rejection.module == owner && rejection.function == function)
             .map(|rejection| rejection.feature)
     }
 

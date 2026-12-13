@@ -38,6 +38,9 @@ natively, under `[case.env]` as written.
   case under `wasmtime` and in the sandbox VM and compare the manifest's stdout,
   exit and `reports`. The VM test also compares the sandbox with a native run
   under the driver row's schedule, or the first threads row's.
+  Each WASI run gets a fresh working directory. Only a case declaring
+  `fixtures` receives a preopen for that directory, populated with private
+  copies of the fixture files.
 
 A case that names `engines` must run on `threads` or `driver`, and the runner
 owns the scheduler: `HEW_WORKERS` and `HEW_DETERMINISTIC` are refused in
@@ -60,11 +63,11 @@ every existing case is unaffected.
 
 - `kind = "run"` (the default): the runner compiles the source with
   `hew tool compile` at O0 and at O2 and runs each binary with empty standard
-  input, from the repository root or, when the case names `fixtures`, from a
-  fresh copy of that directory. `[case.expected]` holds the exact `exit` and
-  the exact stdout, byte for byte: inline as `stdout`, or as `stdout_file`, a
-  path resolved like `source`. The `example-*` cases use `stdout_file` to
-  share a published example's `.expected` file rather than copy it. Runtime
+  input in a fresh directory. When the case names `fixtures`, the runner
+  copies those files into that directory before each run. `[case.expected]`
+  holds the exact `exit` and stdout, byte for byte, inline as `stdout` or as
+  `stdout_file`, a path resolved like `source`. The `example-*` cases use
+  `stdout_file` to share a published example's `.expected` file. Runtime
   stderr is captured for failure reports and sanitizer checks, rather than
   compared with a diagnostic transcript. Assert failure kinds through typed
   source results and cleanup or event order through authored output.

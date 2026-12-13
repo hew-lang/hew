@@ -1,10 +1,10 @@
 [[case]]
 id = "stackful-deep-park"
-intent = "A turn thousands of frames deep parks its stack at an ask like a shallow one, so with one worker the actor that answers still runs."
+intent = "An ask 10,000 calls deep in main or an actor handler suspends and resumes without exhausting the stack. With one worker, the actor that answers still runs."
 source = "cases/stackful-deep-park.hew"
 suites = ["acceptance"]
 timeout_seconds = 30
-engines = ["threads", "driver"]
+engines = ["threads", "driver", "wasi", "vm"]
 workers = [1, 4]
 
 [case.expected]

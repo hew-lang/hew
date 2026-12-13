@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import test from "node:test";
 import { runBytecode } from "../dist/interpreter/index.js";
+import { FrameScheduler } from "../dist/interpreter/v1/scheduler.js";
 import { admitPackage } from "../dist/interpreter/v1/validate.js";
 
 function call(operation, args, result, to) {
@@ -56,7 +57,7 @@ function outputBody(id, name, stringIndex) {
 function lifecyclePackage(request) {
   return {
     schema_version: "hew.sandbox.bytecode.v1",
-    hew_version: "0.13.1",
+    hew_version: "0.13.2",
     compiler_version: "lifecycle-test",
     profile: "sandbox-vm-export",
     entry: { function: 0, exit: "unit" },
@@ -228,6 +229,32 @@ test("only an authored close may omit a safepoint cancellation edge, past its en
   );
 });
 
+test("opaque constructors require the selected close only for owned results", () => {
+  const bytecode = lifecyclePackage("stop");
+  const construct = {
+    op: "extern.call",
+    extern: 0,
+    args: [],
+    result: { value: 2, own: "none" },
+    result_shape: null,
+    normal: { to: 2, args: [] },
+    unwind: null,
+    span: null,
+  };
+  bytecode.externs.push({ id: 0, symbol: "hew_deque_new" });
+  bytecode.functions[0].blocks[1].term = construct;
+  assert.equal(admitPackage(bytecode), null);
+  construct.result.own = "owned";
+  assert.equal(admitPackage(bytecode)?.code, "sandbox.package.owner_result");
+  construct.result_resource = 0; // The record's close takes a different value.
+  assert.equal(admitPackage(bytecode)?.code, "sandbox.package.owner_result");
+  bytecode.resources.push({ kind: "opaque", ty: "Queue", close: 2 });
+  construct.result_resource = 1;
+  assert.equal(admitPackage(bytecode), null);
+  construct.result.own = "none";
+  assert.equal(admitPackage(bytecode)?.code, "sandbox.package.owner_result");
+});
+
 test("a timer package cannot request waiting admission", () => {
   const bytecode = lifecyclePackage("stop");
   bytecode.actors[0].handlers = [
@@ -261,6 +288,74 @@ test("a timer package cannot request waiting admission", () => {
 });
 
 
+test("nested settle returns after due work without jumping to a later timer", async () => {
+  const picks = [];
+  const events = [];
+  const scheduler = new FrameScheduler(
+    {
+      replay: { seed: 42, inputs: [] },
+      virtualTimeMs: 7,
+      advanceVirtualClock() {
+        assert.fail("settle moved virtual time");
+      },
+      stepCommitted(_, id) {
+        picks.push(id);
+      },
+      recordReplayInput() {},
+    },
+    "round_robin",
+  );
+  scheduler.at(8, () => assert.fail("early timer"));
+  scheduler.at(7, () => scheduler.enqueue("due", () => events.push("due")));
+  scheduler.enqueue("worker", () => {
+    events.push("started");
+    scheduler.afterReady(() => events.push("worker returns"));
+  });
+  scheduler.afterReady(() => events.push("caller returns"));
+  assert.equal(await scheduler.run(() => false), "done");
+  assert.deepEqual(events, ["started", "due", "worker returns", "caller returns"]);
+  assert.deepEqual(picks, ["worker", "due"]);
+});
+
+test("a single slice delivers deadlines in time order and ties in registration order", () => {
+  const trace = {
+    replay: { seed: 0, inputs: [], virtual_clock: { tick_ms: 1 } },
+    virtualTimeMs: 0,
+    advanceVirtualClock(ms) {
+      this.virtualTimeMs += ms;
+    },
+  };
+  const scheduler = new FrameScheduler(trace, "round_robin");
+  const events = [];
+  scheduler.at(0.9, () => events.push("last"));
+  scheduler.at(0.2, () => {
+    events.push("first");
+    disarm();
+  });
+  const disarm = scheduler.at(0.5, () => assert.fail("cancelled timer ran"));
+  scheduler.at(0.2, () => events.push("second"));
+  scheduler.advanceSlice();
+  assert.deepEqual(events, ["first", "second", "last"]);
+});
+
+test("a nanosecond delay advances even a large replay clock", async () => {
+  const start = 1_700_000_000_000;
+  const trace = {
+    replay: { seed: 0, inputs: [] },
+    virtualTimeMs: start,
+    advanceVirtualClock(delta) {
+      this.virtualTimeMs += delta;
+    },
+  };
+  const scheduler = new FrameScheduler(trace, "round_robin");
+  let pending = true;
+  scheduler.after(1n, () => {
+    pending = false;
+  });
+  assert.equal(await scheduler.run(() => pending), "done");
+  assert.ok(trace.virtualTimeMs > start);
+});
+
 test("periodic descriptors require a positive interval and zero-argument body", () => {
   const bytecode = lifecyclePackage("stop");
   const handler = {
@@ -268,8 +363,11 @@ test("periodic descriptors require a positive interval and zero-argument body", 
     streams: false, fallible: false, result_shape: null, every_ns: 1_000_000,
   };
   bytecode.actors[0].handlers.push(handler);
-  assert.equal(admitPackage(bytecode), null);
-  for (const invalid of [0, -1, 999_999, 1_000_000.5]) {
+  for (const valid of [1, 250_000, 999_999, 1_000_000, 1_500_000]) {
+    handler.every_ns = valid;
+    assert.equal(admitPackage(bytecode), null);
+  }
+  for (const invalid of [0, -1, 1_000_000.5]) {
     handler.every_ns = invalid;
     assert.equal(admitPackage(bytecode)?.code, "sandbox.package.invalid_periodic");
   }

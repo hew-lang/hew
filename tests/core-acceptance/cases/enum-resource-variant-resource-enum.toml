@@ -4,6 +4,7 @@ intent = " Shape `resource_enum` (resource record enum payload closes exactly on
 source = "cases/enum-resource-variant-resource-enum.hew"
 suites = ["acceptance", "safety"]
 timeout_seconds = 60
+engines = ["threads", "wasi", "vm"]
 
 [case.expected]
 stdout = "7CBAD!C7CBAD!C7CBAD!C7CBAD!C7CBAD!C7CBAD!C7CBAD!C7CBAD!C"

@@ -14,18 +14,28 @@
 //! | Actors, completion calls, supervision, links and monitors | Supported on the cooperative scheduler |
 //! | `scope`, tasks, `fork`, `await`, `race`, `select` | Supported |
 //! | In-memory streams and semaphores | Supported |
-//! | `sleep` and `#[every(duration)]` | Supported with a warning: timing follows cooperative driver ticks |
-//! | Host-supplied directory resources | Supported when the host grants explicit directory authority |
-//! | Ambient files and file-backed streams | Rejected |
-//! | TCP, HTTP, WebSocket, SMTP, TLS, QUIC, and DNS modules | Rejected |
-//! | Process execution, OS environment helpers, signals, descriptor readiness | Rejected |
+//! | `sleep`, `sleep_until` and `#[every(duration)]` | Supported on the cooperative scheduler |
+//! | Files, file-backed streams, directory resources and path inspection | Supported under directories the host explicitly preopens |
+//! | `std.os` arguments, environment, working, home and temporary directories | Supported in the guest |
+//! | Parsing endpoints, building commands and setting connection limits | Supported |
+//! | Opening sockets, starting servers and querying DNS | Rejected |
+//! | Process execution, host name, process ID, signals and descriptor readiness | Rejected |
 //! | Distributed nodes and remote actors | Rejected |
 //! | Secure random bytes, AES-256-GCM encryption and Ed25519 signatures | Supported with host entropy |
 //!
-//! The compiler reports target-specific warnings and rejections before code
-//! generation. Treat an unclassified host capability as unsupported even if a
-//! particular WASI host happens to expose a similar primitive; Hew's standard
-//! library still needs an admitted cross-target implementation.
+//! A WASI host chooses the guest's arguments, environment and filesystem
+//! grants. Changing an environment variable affects only the guest. Knowing a
+//! directory name grants no access to it.
+//!
+//! For example, `wasmtime run --dir ./data::inputs app.wasm` lets
+//! `fs.read("inputs/example.txt")` read
+//! `./data/example.txt`. The same grant works for `fs.open_read`,
+//! `fs.open_write` and `stream.open`. The host controls write access.
+//! `hew run --target wasm32-wasi` preopens no directories by default.
+//!
+//! `os.temp_dir()` returns the path named by the guest's `TMPDIR`, or
+//! `/tmp` if it is empty or unset. Preopen that path if the program
+//! needs to read or write temporary files.
 //!
 //! ## Choosing a target
 //!

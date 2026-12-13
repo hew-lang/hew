@@ -1153,6 +1153,13 @@
             "$ref": "#/$defs/Place"
           },
           "type": "array"
+        },
+        "source_site": {
+          "description": "Declaration shown in captured frames.",
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": ["integer", "null"]
         }
       },
       "required": ["id", "name", "params", "entry", "places", "blocks"],
@@ -3514,6 +3521,12 @@
               "type": "null"
             }
           ]
+        },
+        "source_site": {
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": ["integer", "null"]
         },
         "span": {
           "anyOf": [
@@ -6768,6 +6781,27 @@
       ],
       "type": "string"
     },
+    "SourceSite": {
+      "properties": {
+        "column": {
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "file": {
+          "type": "string"
+        },
+        "line": {
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": ["file", "line", "column"],
+      "type": "object"
+    },
     "SpanV1": {
       "properties": {
         "end": {
@@ -8572,6 +8606,12 @@
         }
       ],
       "properties": {
+        "source_site": {
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": ["integer", "null"]
+        },
         "span": {
           "anyOf": [
             {
@@ -9417,6 +9457,13 @@
     },
     "schema_version": {
       "$ref": "#/$defs/SchemaVersion"
+    },
+    "source_sites": {
+      "description": "One-based locations from the same checked text as the program.",
+      "items": {
+        "$ref": "#/$defs/SourceSite"
+      },
+      "type": "array"
     },
     "strings": {
       "items": {

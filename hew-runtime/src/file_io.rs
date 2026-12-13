@@ -386,8 +386,8 @@ enum CommitFailure {
     Uncertain(std::io::Error),
 }
 
-/// A staging name beside the target: the process ID, then a random number
-/// so a file left by another writer is passed over rather than reused.
+/// Choose a candidate beside the target without requiring a host process
+/// ID. Exclusive creation decides ownership if two writers pick the same name.
 fn staging_path(target: &std::path::Path) -> std::io::Result<std::path::PathBuf> {
     use std::hash::{BuildHasher, RandomState};
     let name = target.file_name().ok_or_else(|| {
@@ -396,8 +396,7 @@ fn staging_path(target: &std::path::Path) -> std::io::Result<std::path::PathBuf>
     let mut staged = std::ffi::OsString::from(".");
     staged.push(name);
     staged.push(format!(
-        ".{}-{:016x}.hew-tmp",
-        std::process::id(),
+        ".{:016x}.hew-tmp",
         RandomState::new().hash_one(std::time::Instant::now())
     ));
     Ok(target.with_file_name(staged))
@@ -478,7 +477,7 @@ fn replace(staging: &std::path::Path, target: &std::path::Path) -> std::io::Resu
 
 /// Make the rename durable. Windows has no directory handle to sync;
 /// `MOVEFILE_WRITE_THROUGH` returns only once the move is on disk.
-#[cfg(unix)]
+#[cfg(any(unix, target_os = "wasi"))]
 fn sync_directory(target: &std::path::Path) -> std::io::Result<()> {
     #[cfg(test)]
     if FAIL_NEXT_DIRECTORY_SYNC.with(std::cell::Cell::take) {
@@ -491,10 +490,10 @@ fn sync_directory(target: &std::path::Path) -> std::io::Result<()> {
     std::fs::File::open(directory)?.sync_all()
 }
 
-#[cfg(not(unix))]
+#[cfg(not(any(unix, target_os = "wasi")))]
 #[allow(
     clippy::unnecessary_wraps,
-    reason = "shares the fallible Unix signature"
+    reason = "shares the fallible directory sync signature"
 )]
 fn sync_directory(_target: &std::path::Path) -> std::io::Result<()> {
     Ok(())
@@ -1843,7 +1842,7 @@ mod tests {
         // The target is a directory, so the rename fails after staging.
         let target = dir.join("state");
         std::fs::create_dir(&target).unwrap();
-        let foreign = dir.join(format!(".state.{}-0.hew-tmp", std::process::id()));
+        let foreign = dir.join(".state.0000000000000000.hew-tmp");
         std::fs::write(&foreign, b"another writer").unwrap();
         let path = cpath(&target);
         let bytes = triple(b"new");

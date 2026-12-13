@@ -277,6 +277,29 @@ function checkAdmission(
           term.op === "extern.call"
             ? resolveExtern(pkg.externs[term.extern]!)
             : undefined;
+        if (term.op === "extern.call" && external?.kind === "opaque") {
+          // A borrowed ABI handle is just a field of its owning record.
+          // An affine result must carry its own compiler-selected close.
+          const slot = term.result_resource;
+          if (
+            term.args.length !== 0 ||
+            term.result == null ||
+            term.result === "never" ||
+            (slot == null
+              ? term.result.own !== "none"
+              : term.result.own !== "owned" ||
+                pkg.resources?.[slot]?.kind !== "opaque")
+          )
+            return {
+              category: "invalid_package",
+              code: "sandbox.package.owner_result",
+              capability: null,
+              message:
+                "opaque constructor result does not match its close slot",
+              span: null,
+            };
+          if (slot != null) opaqueResources.add(slot);
+        }
         const acquisition =
           term.op === "suspend"
             ? fileAcquisition(term.detail.operation)
@@ -456,7 +479,7 @@ function checkAdmission(
         (handler) =>
           handler.every_ns != null &&
           (!Number.isInteger(handler.every_ns) ||
-            handler.every_ns < 1_000_000 ||
+            handler.every_ns <= 0 ||
             handler.params !== 0 ||
             handler.streams ||
             handler.fallible ||
@@ -552,10 +575,16 @@ function checkAdmission(
     if (refusal) return rejectRegistration(refusal);
   }
 
+  // A native call can bring in helpers for error handling. Report the
+  // required host service even if a missing helper appears first.
+  let firstMissingExtern: Refused | undefined;
   for (const entry of pkg.externs) {
     const refusal = registrationRefusal(resolveExtern(entry), bridges);
-    if (refusal) return rejectRegistration(refusal);
+    if (!refusal) continue;
+    if (refusal.category === "native_only") return rejectRegistration(refusal);
+    firstMissingExtern ??= refusal;
   }
+  if (firstMissingExtern) return rejectRegistration(firstMissingExtern);
 
   for (const kind of pkg.suspend_kinds) {
     const refusal = suspensionRefusal(kind);
@@ -572,19 +601,12 @@ function rejectRegistration(refusal: Refused): SandboxRejection {
     capability: refusal.capability,
     message:
       refusal.message ??
-      (refusal.capability === "codecBridge" ||
-      refusal.capability === "calendarBridge" ||
-      refusal.capability === "regexBridge" ||
-      refusal.capability === "unicodeBridge" ||
-      refusal.capability === "cryptoBridge" ||
-      refusal.capability === "urlBridge"
-        ? `This operation requires the ${refusal.capability.replace(/Bridge$/, "")} Wasm bridge.`
-        : refusal.description !== undefined
-          ? `${refusal.description} require native execution.`
-          : capabilityMessage(
-              refusal.capability.split("::")[0]!,
-              refusal.category === "native_only",
-            )),
+      (refusal.description !== undefined
+        ? `${refusal.description} require native execution.`
+        : capabilityMessage(
+            refusal.capability.split("::")[0]!,
+            refusal.category === "native_only",
+          )),
     span: null,
   };
 }

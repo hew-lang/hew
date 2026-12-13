@@ -4,6 +4,7 @@ intent = "A call on an actor handle returns only after the handler has finished,
 source = "cases/actor-call-completion.hew"
 suites = ["acceptance", "safety"]
 timeout_seconds = 20
+engines = ["threads", "wasi", "vm"]
 
 [case.expected]
 stdout = "handler FIRST\nreturned first\nhandler SECOND\nreturned second\n2\nclosed\n"

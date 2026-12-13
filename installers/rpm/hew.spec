@@ -22,6 +22,11 @@ Source1:        https://github.com/hew-lang/hew/releases/download/v%{version}/he
 # the explicit hew-debuginfo subpackage below installs.
 %global debug_package %{nil}
 
+# These prebuilt static libraries include Wasm objects. The host strip
+# program only understands native objects. Keep the SDK archives intact.
+%global __brp_strip_lto %{nil}
+%global __brp_strip_static_archive %{nil}
+
 # LLVM, libstdc++, zlib, and zstd are statically linked into hew.
 # Rust binaries link only glibc. Let RPM auto-detect the binary dependencies.
 # Native Hew builds also need a C driver and the system C development files.
@@ -69,6 +74,9 @@ crash by the binary's build-id.
 install -Dm755 bin/hew          %{buildroot}%{_bindir}/hew
 
 install -Dm644 lib/libhew.a %{buildroot}%{_libdir}/hew/libhew.a
+if [ -d lib/wasm32-wasip1 ]; then
+    cp -R lib/wasm32-wasip1 %{buildroot}%{_libdir}/hew/
+fi
 # The shared runtime goes in the system libdir, where the loader finds it
 # without a run path; the compiler finds it through %{_libdir}/hew.
 install -Dm755 lib/libhew.so.%{version} %{buildroot}%{_libdir}/libhew.so.%{version}

@@ -10,6 +10,7 @@ import {
 } from "../dist/interpreter/index.js";
 import { packageNeedsWasmBridges } from "../dist/interpreter/wasm-bridges.js";
 import { HEW_TRAP_CODES } from "../dist/interpreter/v1/failure-limits.generated.js";
+import { runForResult } from "../dist/interpreter/interpreter.js";
 import { assertFixtureTrace } from "./support/fixture-trace.mjs";
 import { loadTestWasm } from "./support/wasm-test-module.mjs";
 
@@ -31,6 +32,8 @@ globalThis.__hewSandboxExecuteCalendar = wasmBridges.calendarBridge;
 globalThis.__hewSandboxUnicode = wasmBridges.unicodeBridge;
 globalThis.__hewSandboxExecuteCrypto = wasmBridges.cryptoBridge;
 globalThis.__hewSandboxExecuteUrl = wasmBridges.urlBridge;
+globalThis.__hewSandboxParseXml = wasmBridges.xmlBridge;
+globalThis.__hewSandboxNewProtobuf = wasmBridges.protobufBridge;
 
 test.after(() => {
   delete globalThis.__hewSandboxCompileToSandboxBytecode;
@@ -40,6 +43,8 @@ test.after(() => {
   delete globalThis.__hewSandboxUnicode;
   delete globalThis.__hewSandboxExecuteCrypto;
   delete globalThis.__hewSandboxExecuteUrl;
+  delete globalThis.__hewSandboxParseXml;
+  delete globalThis.__hewSandboxNewProtobuf;
 });
 
 // Keep current emitter behaviour checked independently of the recorded v1
@@ -83,6 +88,104 @@ test("runProgram returns the shutdown deadline report on stderr", async () => {
   assert.match(
     result.stderr,
     /shutdown deadline \(10ms\) reached; cancelled 1 actor/,
+  );
+});
+
+test("output-only execution consumes replay choices without retaining a new history", async () => {
+  const bytecode = JSON.parse(
+    fs.readFileSync(
+      path.join(root, "fixtures/15-actor-counter/bytecode.json"),
+      "utf8",
+    ),
+  );
+  const traced = await runBytecode(bytecode, wasmBridges);
+  assert.ok(traced.events.length > 0);
+  assert.ok(traced.replay.inputs.length > 0);
+  const plain = await runForResult(bytecode, wasmBridges);
+  const replay = await runForResult(bytecode, {
+    ...wasmBridges,
+    replay: traced.replay,
+  });
+  assert.deepEqual(plain.replay.inputs, []);
+  for (const run of [plain, replay]) {
+    assert.deepEqual(run.events, []);
+    assert.equal(run.result, "ok");
+    for (const field of ["stdout", "stderr", "exit_code", "step_count"])
+      assert.deepEqual(
+        run.final_state[field],
+        traced.final_state[field],
+        field,
+      );
+  }
+});
+
+test("generator time and arguments are local to the run", async () => {
+  const source = `
+    import std.os;
+    fn main() {
+        println(os.args()[0]);
+        println(os.args()[1]);
+        var i = 0;
+        while i < 2000 { i += 1; }
+        println(timestamp.now() == timestamp.from_unix_secs(0));
+    }
+  `;
+  const argv = ["user.hew", "α"];
+  const replay = {
+    virtual_clock: { epoch_ms: 1000, tick_ms: 1, current_ms: 1200 },
+  };
+  const generated = await runProgram(source, "", undefined, {
+    argv,
+    replay,
+    env: { HEW_GENERATE_POLICY: "" },
+  });
+  assert.equal(generated.exit_code, 0, JSON.stringify(generated));
+  assert.equal(generated.stdout, "hew generate\nα\ntrue\n");
+  assert.equal(replay.virtual_clock.current_ms, 1200);
+  const ordinary = await runProgram(source, "", undefined, { argv, replay });
+  assert.equal(ordinary.exit_code, 0, JSON.stringify(ordinary));
+  assert.equal(ordinary.stdout, "user.hew\nα\nfalse\n");
+});
+
+test("testing.seed preserves the full replay seed under either policy", async () => {
+  const source = `
+    import std.testing;
+    fn main() { testing.settle(); println(testing.seed()); }
+  `;
+  const seed = "18446744073709551615";
+  for (const schedulerPolicy of ["round_robin", "chaos"]) {
+    const result = await runProgram(source, "", undefined, {
+      schedulerPolicy,
+      replay: { seed },
+    });
+    assert.equal(result.exit_code, 0, JSON.stringify(result));
+    assert.equal(result.stdout, seed + "\n");
+  }
+});
+
+test("a scheduler budget stops before dispatch without replacing the instruction limit", async () => {
+  const program = JSON.parse(
+    fs.readFileSync(
+      path.join(root, "fixtures/15-actor-counter/bytecode.json"),
+      "utf8",
+    ),
+  );
+  const before = await runForResult(program, wasmBridges, 0);
+  assert.equal(before.result, "budget_exhausted");
+  assert.match(before.final_state.stderr.join(""), /runnable/);
+  assert.equal(
+    before.final_state.runtime_failures[0].message,
+    "scheduler budget exhausted",
+  );
+  const inside = await runForResult(
+    program,
+    { ...wasmBridges, stepBudget: 1 },
+    100,
+  );
+  assert.equal(inside.result, "budget_exhausted");
+  assert.equal(
+    inside.final_state.runtime_failures[0].message,
+    "step budget exhausted",
   );
 });
 
@@ -194,14 +297,7 @@ for (const name of [
     const compiled = typeof output === "string" ? JSON.parse(output) : output;
     assert.deepEqual(compiled.diagnostics, []);
     assert.ok(compiled.bytecode);
-    const trace = await runBytecode(compiled.bytecode, {
-      codecBridge: globalThis.__hewSandboxExecuteCodec,
-      calendarBridge: globalThis.__hewSandboxExecuteCalendar,
-      regexBridge: globalThis.__hewSandboxCompileRegex,
-      unicodeBridge: globalThis.__hewSandboxUnicode,
-      cryptoBridge: globalThis.__hewSandboxExecuteCrypto,
-      urlBridge: globalThis.__hewSandboxExecuteUrl,
-    });
+    const trace = await runBytecode(compiled.bytecode, wasmBridges);
     assert.equal(trace.result, "ok", JSON.stringify(trace.final_state));
     assert.equal(trace.final_state.exit_code, 0);
     assert.deepEqual(trace.final_state.stdout, []);
@@ -405,6 +501,105 @@ for (const [name, file, stdout, exit] of [
     assert.equal(result.exit_code, exit, JSON.stringify(result));
   });
 }
+
+test("protobuf requires the message bridge and retires each owner once", async () => {
+  const source = fs.readFileSync(
+    path.join(repoRoot, "tests/core-acceptance/cases/protobuf-fields.hew"),
+    "utf8",
+  );
+  const { bytecode } = JSON.parse(
+    globalThis.__hewSandboxCompileToSandboxBytecode(source, "sandbox-vm-export"),
+  );
+  assert.equal(packageNeedsWasmBridges(bytecode), true);
+  const missing = await runBytecode(bytecode);
+  assert.equal(missing.result, "sandbox_rejected");
+  assert.equal(missing.final_state.step_count, 0);
+  assert.equal(
+    missing.final_state.sandbox_rejections[0].capability,
+    "protobufBridge",
+  );
+  const releases = [];
+  const result = await runProgram(source, "", undefined, {
+    protobufBridge() {
+      const message = wasmBridges.protobufBridge();
+      const index = releases.push(0) - 1;
+      const release = message.free.bind(message);
+      message.free = () => {
+        releases[index]++;
+        release();
+      };
+      return message;
+    },
+  });
+  assert.equal(result.exit_code, 0, JSON.stringify(result));
+  assert.deepEqual(releases, [1, 1]);
+});
+
+test("an XML child remains readable after closing its parent", async () => {
+  const source = fs.readFileSync(
+    path.join(repoRoot, "tests/core-acceptance/cases/xml-independent-child.hew"),
+    "utf8",
+  );
+  const result = await runProgram(source, "");
+  assert.equal(result.exit_code, 0, JSON.stringify(result));
+  assert.match(result.stdout, /Hew & café\n$/);
+});
+
+test("XML requires a parser before dispatch and releases live nodes on interruption", async () => {
+  const source = `
+    import std.encoding.xml;
+    fn main() {
+        let root = xml.parse("<root/>").expect("document");
+        while root.is_element() == 1 {}
+    }
+  `;
+  const { bytecode } = JSON.parse(
+    globalThis.__hewSandboxCompileToSandboxBytecode(source, "sandbox-vm-export"),
+  );
+  assert.equal(packageNeedsWasmBridges(bytecode), true);
+  const missing = await runBytecode(bytecode);
+  assert.equal(missing.result, "sandbox_rejected");
+  assert.equal(missing.final_state.step_count, 0);
+  assert.equal(missing.final_state.sandbox_rejections[0].capability, "xmlBridge");
+
+  let freed = 0;
+  const interrupted = await runBytecode(bytecode, {
+    ...wasmBridges,
+    stepBudget: 1000,
+    xmlBridge(source) {
+      const node = wasmBridges.xmlBridge(source);
+      const release = node.free.bind(node);
+      node.free = () => {
+        freed++;
+        release();
+      };
+      return node;
+    },
+  });
+  assert.equal(interrupted.result, "budget_exhausted");
+  assert.equal(freed, 1);
+});
+
+test("Markdown needs the codec bridge before executing any instruction", async () => {
+  const source = `
+    import std.encoding.markdown;
+    fn main() { print(markdown.to_html_safe("a <i>word</i>")); }
+  `;
+  const { bytecode } = JSON.parse(
+    globalThis.__hewSandboxCompileToSandboxBytecode(source, "sandbox-vm-export"),
+  );
+  assert.equal(packageNeedsWasmBridges(bytecode), true);
+  const missing = await runBytecode(bytecode);
+  assert.equal(missing.result, "sandbox_rejected");
+  assert.equal(missing.final_state.step_count, 0);
+  assert.equal(missing.final_state.sandbox_rejections[0].capability, "codecBridge");
+  const rendered = await runBytecode(bytecode, wasmBridges);
+  assert.equal(rendered.result, "ok");
+  assert.equal(rendered.final_state.stdout.join(""), "<p>a word</p>\n");
+  // An incomplete request must never select the mode that keeps authored HTML.
+  const request = JSON.stringify({ markdown: { source: "<i>word</i>" } });
+  assert.ok(JSON.parse(wasmBridges.codecBridge(request)).failure);
+});
 
 test("heap-budgeted encoding messages discover the codec bridge automatically", async () => {
   const source = fs.readFileSync(
@@ -1193,16 +1388,44 @@ test("calendar extern results require their checked record descriptor", async ()
     assert.ok(call);
     if (mismatch === "missing") delete call.aggregate_result_shape;
     else malformed.aggregates[call.aggregate_result_shape].fields.reverse();
-    const trace = await runBytecode(malformed, {
-      calendarBridge: globalThis.__hewSandboxExecuteCalendar,
-      regexBridge: globalThis.__hewSandboxCompileRegex,
-      unicodeBridge: globalThis.__hewSandboxUnicode,
-      cryptoBridge: globalThis.__hewSandboxExecuteCrypto,
-      urlBridge: globalThis.__hewSandboxExecuteUrl,
-    });
+    const trace = await runBytecode(malformed, wasmBridges);
     assert.equal(trace.result, "sandbox_rejected");
     assert.deepEqual(trace.final_state.stdout, []);
   }
+});
+
+test("a selected rejecting call needs the original request layout before execution", async () => {
+  const source = fs.readFileSync(
+    path.join(
+      repoRoot,
+      "tests/core-acceptance/cases/select-actor-lifecycle.hew",
+    ),
+    "utf8",
+  );
+  const compiled = JSON.parse(
+    globalThis.__hewSandboxCompileToSandboxBytecode(
+      source,
+      "sandbox-vm-export",
+    ),
+  );
+  assert.ok(compiled.bytecode, JSON.stringify(compiled.diagnostics));
+  const start = compiled.bytecode.functions
+    .flatMap((fn) => fn.blocks)
+    .map((block) => block.term)
+    .find(
+      (term) =>
+        term.operation?.op === "call_start" &&
+        term.operation.protocol.policy === "reject",
+    );
+  assert.ok(start.request_shapes.request != null);
+  start.request_shapes.request = null;
+  const trace = await runBytecode(compiled.bytecode, wasmBridges);
+  assert.equal(trace.result, "sandbox_rejected");
+  assert.equal(
+    trace.final_state.sandbox_rejections[0].category,
+    "invalid_package",
+  );
+  assert.equal(trace.final_state.step_count, 0);
 });
 
 test("owned CrashInfo retains actor origin through hooks and caller completion", async () => {
@@ -1218,13 +1441,16 @@ fn inspect(info: CrashInfo, label: string) {
     assert(match info.kind { .Fault => true, _ => false, });
     assert(match info.trap { .Some(.UserPanic) => true, _ => false, });
     assert(info.message == "ORIGIN-message");
-    assert(info.site.is_none());
+    let site = info.site.expect("original panic site");
+    assert(site.file == "playground.hew");
+    assert(site.line == 6 && site.column == 5);
     let frames = failure.backtrace(info).expect("origin trace");
     assert(frames.len() >= 2);
     assert(frames[0].function.contains("explode"));
     assert(frames[0].repeat == 1);
     for frame in frames {
-        assert(frame.site.is_none());
+        let declaration = frame.site.expect("declaration site");
+        assert(declaration.file == "playground.hew");
         assert(!frame.function.contains("__hew_fn_main"));
     }
     println(label + ":" + info.message);
@@ -1273,7 +1499,8 @@ fn main() {
             assert(match info.kind { .Fault => true, _ => false, });
             assert(match info.trap { .Some(.DivideByZero) => true, _ => false, });
             assert(info.message == "DivideByZero");
-            assert(info.site.is_none());
+            let origin = info.site.expect("divide by zero site");
+            assert(origin.line == 2);
             let frames = info.trace.expect("origin trace");
             assert(frames[0].function.contains("quotient"));
             println("checked trap retained");
@@ -1289,18 +1516,69 @@ fn main() {
   assert.equal(result.exit_code, 1);
 });
 
-test("actor diagnostic budgets omit trace before message without replacing the fault", async () => {
-  const result = await runProgram(
-    `
+test("a trap in an imported file keeps its Unicode column and declaration", async () => {
+  const compile =
+    wasmModule.compileProjectToSandboxBytecode ??
+    wasmModule.default?.compileProjectToSandboxBytecode;
+  const failing = '    let detail = "café 🌲"; panic(detail);';
+  const column =
+    Array.from(failing.slice(0, failing.indexOf("panic"))).length + 1;
+  const input = {
+    entry: "main.hew",
+    files: [
+      { path: "helper.hew", source: `pub fn fail() -> i64 {\n${failing}\n}\n` },
+      {
+        path: "main.hew",
+        source: `import helper;
+actor Worker { receive fn run() -> i64 { helper.fail() } }
+fn main() {
+    let worker = spawn Worker;
+    match worker.run() {
+        .Err(.Trapped(info)) => {
+            let site = info.site.expect("origin");
+            let frames = info.trace.expect("trace");
+            let decl = frames[0].site.expect("declaration");
+            println(f"{site.file} {site.line} {site.column}");
+            println(f"{decl.file} {decl.line}");
+        }
+        _ => panic("expected failed worker"),
+    }
+}`,
+      },
+    ],
+  };
+  const result = JSON.parse(
+    compile(JSON.stringify(input), "sandbox-vm-export"),
+  );
+  assert.ok(result.bytecode, JSON.stringify(result.diagnostics));
+  assert.ok(
+    !JSON.stringify(result.bytecode.source_sites).includes(
+      ".hew-browser-project",
+    ),
+  );
+  const execution = await runBytecode(result.bytecode, wasmBridges);
+  assert.equal(
+    execution.final_state.stdout.join(""),
+    `helper.hew 2 ${column}\nhelper.hew 1\n`,
+  );
+});
+
+test("actor diagnostic budgets shed trace, site and message in order", async () => {
+  for (const [budget, hasSite] of [
+    [64, true],
+    [24, false],
+  ]) {
+    const result = await runProgram(
+      `
 actor Worker { receive fn run() { panic("retained message"); } }
-#[max_heap(64)]
+#[max_heap(${budget})]
 actor Small {
     receive fn observe(worker: Worker) {
         match worker.run() {
             .Err(.Trapped(info)) => {
                 assert(match info.trap { .Some(.UserPanic) => true, _ => false, });
                 assert(info.trace.is_none());
-                assert(info.site.is_none());
+                assert(info.site.is_some() == ${hasSite});
                 assert(info.message == "retained message");
                 println("message retained");
             }
@@ -1356,14 +1634,15 @@ fn main() {
     println("hook survived");
 }
 `,
-    "",
-  );
-  assert.equal(result.status, "ok", JSON.stringify(result.diagnostics));
-  assert.equal(
-    result.stdout,
-    "message retained\nidentity retained\nhook survived\n",
-  );
-  assert.equal(result.exit_code, 1);
+      "",
+    );
+    assert.equal(result.status, "ok", JSON.stringify(result.diagnostics));
+    assert.equal(
+      result.stdout,
+      "message retained\nidentity retained\nhook survived\n",
+    );
+    assert.equal(result.exit_code, 1);
+  }
 });
 
 test("supervision preserves StackOverflow details through restart", async () => {

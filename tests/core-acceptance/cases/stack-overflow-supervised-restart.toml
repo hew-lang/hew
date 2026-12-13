@@ -4,7 +4,7 @@ intent = "Stack exhaustion fails only the recursing actor with StackOverflow; cl
 source = "cases/stack-overflow-supervised-restart.hew"
 suites = ["acceptance", "safety"]
 timeout_seconds = 60
-engines = ["threads", "vm"]
+engines = ["threads", "wasi", "vm"]
 workers = [2]
 
 [case.expected]

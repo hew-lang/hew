@@ -5,6 +5,7 @@ source = "cases/file-resource-read-errors.hew"
 fixtures = "fixtures/file-resources"
 suites = ["acceptance", "safety"]
 timeout_seconds = 15
+engines = ["threads", "wasi"]
 
 [case.expected]
 stdout = "read results\n"

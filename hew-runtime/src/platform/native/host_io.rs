@@ -5,6 +5,7 @@ use crate::internal::types::AskError;
 use crate::lifetime::local_handles::HewLocalPidId;
 use crate::monitor::TerminalMonitorReason;
 use crate::monitor::{MonitorState, RemoteWatcherTarget};
+use crate::platform::host_io::{content_layout, ReadYield, StreamAsyncIo, StreamIoFields};
 use crate::wake::HewWaker;
 use hew_cabi::vec::{HewTypeOwnershipKind, HewValueLayout};
 use std::ffi::c_void;
@@ -165,21 +166,6 @@ pub(crate) fn fan_out_remote_monitor_down(
     crate::hew_node::fan_out_remote_monitor_down(watchers, reason, close_fault);
 }
 
-#[cfg(feature = "profiler")]
-#[inline]
-pub(crate) fn capture_trace_actor_identity(actor_id: u64) -> (Option<u64>, usize) {
-    crate::profiler::actor_registry::capture_actor_identity(actor_id)
-        .map_or((None, 0), |(identity, dispatch)| {
-            (identity.spawn_serial, dispatch)
-        })
-}
-
-#[cfg(not(feature = "profiler"))]
-#[inline]
-pub(crate) fn capture_trace_actor_identity(_actor_id: u64) -> (Option<u64>, usize) {
-    (None, 0)
-}
-
 pub(crate) fn remote_crash_origin(
     link_target: Option<crate::monitor::HewNotificationTarget>,
 ) -> String {
@@ -195,50 +181,14 @@ pub(crate) fn observe_barrier() -> i64 {
     crate::observe::native_observe_barrier()
 }
 
-#[cfg(feature = "profiler")]
-#[inline]
-fn heap_live_bytes() -> u64 {
-    crate::profiler::allocator::hew_memory_bytes_live()
-}
-
-#[cfg(not(feature = "profiler"))]
-#[inline]
-fn heap_live_bytes() -> u64 {
-    0
-}
-
 pub(crate) fn read_host_observe_u64(name: &str) -> Option<u64> {
     match name {
-        "heap.live_bytes" => Some(heap_live_bytes()),
         "scheduler.workers" => Some(crate::scheduler::hew_sched_metrics_worker_count()),
-        "scheduler.runnable_actors" => Some(crate::scheduler::hew_sched_metrics_runnable_actors()),
-        "scheduler.runnable_coroutines" => {
-            Some(crate::scheduler::hew_sched_metrics_runnable_coroutines())
-        }
         "scheduler.queue_depth" => Some(crate::scheduler::hew_sched_metrics_queue_depth()),
         "scheduler.steals_total" => Some(crate::scheduler::hew_sched_metrics_steals()),
-        "actors.live" => Some(crate::profiler::actor_registry::snapshot_all().len() as u64),
-        #[cfg(feature = "profiler")]
-        "mailbox.depth" => Some(crate::profiler::actor_registry::mailbox_aggregate().sum_depth),
-        #[cfg(feature = "profiler")]
-        "mailbox.depth_max" => Some(crate::profiler::actor_registry::mailbox_aggregate().max_depth),
-        #[cfg(feature = "profiler")]
-        "mailbox.depth_p99" => Some(crate::profiler::actor_registry::mailbox_aggregate().p99_depth),
         "registry.conflicts_total" => Some(crate::registry::metrics_snapshot().1),
         _ => crate::hew_node::observe_metric(name),
     }
-}
-
-#[cfg(feature = "profiler")]
-#[inline]
-pub(crate) fn observe_handler_name(dispatch_ptr: usize, msg_type: i32) -> Option<String> {
-    crate::actor_names::handler_name(dispatch_ptr, msg_type)
-}
-
-#[cfg(not(feature = "profiler"))]
-#[inline]
-pub(crate) fn observe_handler_name(_dispatch_ptr: usize, _msg_type: i32) -> Option<String> {
-    None
 }
 
 #[cfg(feature = "profiler")]
@@ -252,38 +202,6 @@ pub(crate) fn supervisor_restarts_by_child_snapshot() -> Vec<(String, String, u6
 pub(crate) fn supervisor_restarts_by_child_snapshot() -> Vec<(String, String, u64)> {
     Vec::new()
 }
-
-#[cfg(feature = "profiler")]
-pub(crate) fn append_mailbox_loss_series(out: &mut String, series: &[&str; 4]) {
-    use std::fmt::Write as _;
-
-    let actors = crate::profiler::actor_registry::snapshot_all();
-    for (index, name) in series.iter().enumerate() {
-        let name = crate::observe::render_prometheus_name(name);
-        let _ = writeln!(out, "# TYPE {name} counter");
-        for actor in &actors {
-            let (Some(identity), Some(mailbox)) = (&actor.identity, &actor.mailbox) else {
-                continue;
-            };
-            let values = [
-                mailbox.dropped_new,
-                mailbox.dropped_old,
-                mailbox.coalesced,
-                mailbox.dropped_on_stop,
-            ];
-            let _ = writeln!(
-                out,
-                "{name}{{actor=\"{}\"}} {}",
-                crate::pid::hew_pid_serial(identity.actor_id),
-                values[index]
-            );
-        }
-    }
-}
-
-#[cfg(not(feature = "profiler"))]
-#[inline]
-pub(crate) fn append_mailbox_loss_series(_out: &mut String, _series: &[&str; 4]) {}
 
 pub(crate) struct RemoteActorObservation {
     pub(crate) pending: Option<(u64, Arc<crate::hew_node::PendingReply>)>,
@@ -657,57 +575,7 @@ pub(crate) unsafe fn unregister_actor_names(actor_id: u64) {
     unsafe { crate::hew_node::unregister_actor_names(actor_id) };
 }
 
-#[derive(Clone, Copy)]
-enum ReadYield {
-    Content,
-    Connection,
-    Readiness,
-}
-
-#[derive(Clone, Copy)]
-pub(crate) struct StreamAsyncIo(*const crate::async_io::HewAsyncIo);
-
-// SAFETY: only accessed under `HewNativeStream`'s exclusive poll/cleanup/drop contract.
-unsafe impl Send for StreamAsyncIo {}
-// SAFETY: concurrent observers only access `HewNativeStream`'s immutable wake header.
-unsafe impl Sync for StreamAsyncIo {}
-
 impl StreamAsyncIo {
-    /// # Safety
-    /// Operation retains a live creator-owned reference through this walk.
-    #[inline]
-    pub(crate) unsafe fn visit_stream_content(
-        &self,
-        visitor: *const hew_cabi::managed::HewManagedStorageVisitor,
-    ) -> i32 {
-        // SAFETY: forwarded from caller contract.
-        unsafe { (*self.0).visit_stream_content(visitor) }
-    }
-
-    /// # Safety
-    /// Caller owns the final creator reference returned by start.
-    #[inline]
-    pub(crate) unsafe fn free(self) {
-        // SAFETY: forwarded from caller contract.
-        unsafe { crate::async_io::hew_async_io_free(self.0) };
-    }
-
-    /// # Safety
-    /// Caller owns a live exclusive operation reference.
-    #[inline]
-    pub(crate) unsafe fn failure_trap(&self) -> Option<i32> {
-        // SAFETY: forwarded from caller contract.
-        unsafe { crate::async_io::failure_trap(self.0) }
-    }
-
-    /// # Safety
-    /// Caller owns a live exclusive operation reference.
-    #[inline]
-    pub(crate) unsafe fn failure_message(&self) -> Option<String> {
-        // SAFETY: forwarded from caller contract.
-        unsafe { crate::async_io::failure_message(self.0) }
-    }
-
     /// # Safety
     /// Caller owns a live exclusive write operation reference.
     #[inline]
@@ -736,22 +604,6 @@ impl StreamAsyncIo {
                 .max(0),
             _ => 0,
         }
-    }
-
-    /// # Safety
-    /// Caller owns a live exclusive operation reference.
-    #[inline]
-    pub(crate) unsafe fn cancel(&self) {
-        // SAFETY: forwarded from caller contract.
-        unsafe { crate::async_io::hew_async_io_cancel(self.0) };
-    }
-
-    /// # Safety
-    /// Caller owns a live exclusive operation reference and `waker` remains live.
-    #[inline]
-    pub(crate) unsafe fn cleanup_status(&self, waker: *const HewWaker) -> i32 {
-        // SAFETY: forwarded from caller contract.
-        unsafe { crate::async_io::hew_async_io_cleanup_status(self.0, waker) }
     }
 }
 
@@ -800,134 +652,6 @@ impl StreamImmediate {
     }
 }
 
-pub(crate) struct StreamIoFields {
-    yields: ReadYield,
-    write_prefix: usize,
-    content: Option<crate::async_io::content::ContentView>,
-    read_content: Option<Arc<crate::async_io::content::Content>>,
-}
-
-// SAFETY: only accessed under `HewNativeStream`'s exclusive poll/cleanup/drop contract.
-unsafe impl Send for StreamIoFields {}
-// SAFETY: concurrent observers only access `HewNativeStream`'s immutable wake header.
-unsafe impl Sync for StreamIoFields {}
-
-impl StreamIoFields {
-    pub(crate) const EMPTY: Self = Self {
-        yields: ReadYield::Content,
-        write_prefix: 0,
-        content: None,
-        read_content: None,
-    };
-
-    #[inline]
-    pub(crate) fn write_prefix(&self) -> usize {
-        self.write_prefix
-    }
-
-    #[inline]
-    pub(crate) fn has_write_content(&self) -> bool {
-        self.content.is_some()
-    }
-
-    /// # Safety
-    /// `visitor` must be a valid managed storage visitor and state access must be exclusive.
-    #[inline]
-    pub(crate) unsafe fn visit(
-        &mut self,
-        visitor: *const hew_cabi::managed::HewManagedStorageVisitor,
-    ) -> i32 {
-        if let Some(content) = &self.read_content {
-            // SAFETY: forwarded from caller contract.
-            let status = unsafe { content.visit(visitor) };
-            if status != 0 {
-                return status;
-            }
-        }
-        if let Some(content) = &mut self.content {
-            // SAFETY: forwarded from caller contract.
-            let status = unsafe { content.visit(visitor) };
-            if status != 0 {
-                return status;
-            }
-        }
-        0
-    }
-
-    /// # Safety
-    /// Operation retains this live `StreamAsyncIo` request and exclusive state access.
-    #[inline]
-    pub(crate) unsafe fn poll_io(
-        &mut self,
-        io: StreamAsyncIo,
-        layout_size: usize,
-    ) -> (i32, Option<Vec<u8>>) {
-        // SAFETY: the operation owns this live async request.
-        unsafe {
-            match self.yields {
-                ReadYield::Content => {
-                    let (status, content) = crate::async_io::take_managed_stream_item(io.0);
-                    self.read_content = content;
-                    (status, None)
-                }
-                ReadYield::Connection => crate::async_io::take_accepted_item(io.0, layout_size),
-                ReadYield::Readiness => crate::async_io::take_readiness_item(io.0),
-            }
-        }
-    }
-
-    /// # Safety
-    /// Caller holds exclusive operation access; `out` is a writable slot for `layout`.
-    #[inline]
-    pub(crate) unsafe fn take_read_content(
-        &mut self,
-        layout: &HewValueLayout,
-        out: *mut c_void,
-        fault: &mut *mut crate::fault::HewFault,
-    ) -> Option<i32> {
-        let content = self.read_content.as_ref()?;
-        let owner = content.owner();
-        let Ok(reservation) = owner
-            .as_ref()
-            .map(|owner| owner.reserve_new(content.len() as u64))
-            .transpose()
-        else {
-            *fault = crate::fault::hew_fault_new(crate::internal::types::HEW_TRAP_HEAP_EXCEEDED);
-            return Some(3);
-        };
-        // SAFETY: the temporary content image is decoded into the caller's unpublished slot.
-        let status = unsafe {
-            crate::channel_common::decode_elem_envelope(
-                Some(content.to_vec()),
-                out,
-                layout,
-                "native stream read",
-            )
-        };
-        if status == 1 {
-            if let Some(reservation) = reservation {
-                // SAFETY: decoding initialized `out` with the descriptor used for this reservation.
-                if let Err(failure) = unsafe { reservation.commit_value(layout, out) } {
-                    // SAFETY: typed source is initialized; its charge was released before destruction.
-                    crate::owned_value_budget::with_value_owner(&None, || unsafe {
-                        layout.drop_fn.expect("content destructor")(out);
-                    });
-                    *fault = crate::fault::hew_fault_new(
-                        if failure == hew_cabi::managed::HEAP_EXCEEDED {
-                            crate::internal::types::HEW_TRAP_HEAP_EXCEEDED
-                        } else {
-                            crate::internal::types::HEW_TRAP_USER_PANIC
-                        },
-                    );
-                    return Some(3);
-                }
-            }
-            self.read_content = None;
-        }
-        Some(status)
-    }
-}
-
 /// A connection item is its handle's slot image.
 fn connection_layout(layout: &HewValueLayout) {
     if !matches!(layout.size, 4 | 8) {
@@ -948,31 +672,15 @@ fn unit_layout(layout: &HewValueLayout) {
     }
 }
 
-fn content_layout(layout: &HewValueLayout) {
-    if !matches!(
-        layout.ownership_kind,
-        HewTypeOwnershipKind::String | HewTypeOwnershipKind::Bytes
-    ) {
-        crate::channel_common::abort_elem_witness(
-            "native content stream",
-            "content backing requires a string or bytes witness",
-        );
-    }
-}
-
 /// # Safety
 /// `stream` must be an exclusively borrowed [`crate::stream::HewStream`],
 /// `parent` null or live for construction, and `waker` a live borrowed descriptor.
-#[expect(
-    clippy::unnecessary_wraps,
-    reason = "cross-platform seam keeps Option so wasm32 can diverge without triggering unreachable_code"
-)]
-pub(crate) unsafe fn try_start_stream_reactor_read(
+pub(crate) unsafe fn start_stream_read(
     stream: *mut crate::stream::HewStream,
     layout: HewValueLayout,
     parent: *mut crate::coro_state::HewCoroState,
     waker: *const HewWaker,
-) -> Option<(StreamAsyncIo, StreamIoFields)> {
+) -> (StreamAsyncIo, StreamIoFields) {
     let mut yields = ReadYield::Content;
     // SAFETY: the exclusive stream loan remains live during inspection;
     // generated cleanup retains it through producer quiescence.
@@ -1016,13 +724,13 @@ pub(crate) unsafe fn try_start_stream_reactor_read(
             }
         }
     };
-    Some((
+    (
         StreamAsyncIo(io),
         StreamIoFields {
             yields,
             ..StreamIoFields::EMPTY
         },
-    ))
+    )
 }
 
 pub(crate) unsafe fn try_nonblocking_stream_write(

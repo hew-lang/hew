@@ -14,7 +14,7 @@
       "id": 0
     }
   ],
-  "compiler_version": "hew-wasm-0.12.1",
+  "compiler_version": "hew-wasm-0.13.1",
   "entry": {
     "exit": "unit",
     "function": 0
@@ -99,11 +99,13 @@
               "fields": [],
               "op": "closure.make",
               "own": "owned",
+              "source_site": 1,
               "span": {
                 "end": 75,
                 "start": 75
               }
             },
+            "source_site": 1,
             "span": {
               "end": 75,
               "start": 75
@@ -220,11 +222,13 @@
               "op": "task.spawn",
               "own": "owned",
               "scope": 2,
+              "source_site": 1,
               "span": {
                 "end": 75,
                 "start": 75
               }
             },
+            "source_site": 1,
             "span": {
               "end": 75,
               "start": 75
@@ -241,6 +245,7 @@
               "to": 8
             },
             "op": "checked_raise",
+            "source_site": 1,
             "span": {
               "end": 75,
               "start": 75
@@ -258,6 +263,7 @@
               "to": 9
             },
             "op": "goto",
+            "source_site": 1,
             "span": {
               "end": 75,
               "start": 75
@@ -345,6 +351,7 @@
               "op": "load.take",
               "own": "owned",
               "place": 0,
+              "source_site": 2,
               "span": {
                 "end": 108,
                 "start": 108
@@ -362,6 +369,7 @@
               "op": "move",
               "own": "owned",
               "source": 4,
+              "source_site": 2,
               "span": {
                 "end": 108,
                 "start": 108
@@ -405,6 +413,7 @@
                 "to": 19
               }
             ],
+            "source_site": 3,
             "span": {
               "end": 102,
               "start": 102
@@ -425,6 +434,7 @@
               "to": 13
             },
             "op": "checked_raise",
+            "source_site": 1,
             "span": {
               "end": 75,
               "start": 75
@@ -442,6 +452,7 @@
               "to": 16
             },
             "op": "goto",
+            "source_site": 1,
             "span": {
               "end": 75,
               "start": 75
@@ -602,6 +613,7 @@
             "result": null,
             "result_member_shapes": [],
             "result_shape": null,
+            "source_site": 4,
             "span": {
               "end": 94,
               "start": 94
@@ -620,6 +632,7 @@
               "to": 24
             },
             "op": "goto",
+            "source_site": 3,
             "span": {
               "end": 102,
               "start": 102
@@ -636,6 +649,7 @@
               "to": 24
             },
             "op": "goto",
+            "source_site": 3,
             "span": {
               "end": 102,
               "start": 102
@@ -794,6 +808,7 @@
                 "to": 28
               }
             ],
+            "source_site": 4,
             "span": {
               "end": 94,
               "start": 94
@@ -843,6 +858,7 @@
                 "to": 30
               }
             ],
+            "source_site": 4,
             "span": {
               "end": 94,
               "start": 94
@@ -870,6 +886,7 @@
               "to": 23
             },
             "op": "goto",
+            "source_site": 4,
             "span": {
               "end": 94,
               "start": 94
@@ -889,6 +906,7 @@
           "params": [],
           "term": {
             "op": "return",
+            "source_site": 4,
             "span": {
               "end": 94,
               "start": 94
@@ -913,6 +931,7 @@
               "to": 3
             },
             "op": "goto",
+            "source_site": 4,
             "span": {
               "end": 94,
               "start": 94
@@ -930,7 +949,8 @@
           "managed_type": 3,
           "origin": "local"
         }
-      ]
+      ],
+      "source_site": 0
     },
     {
       "blocks": [
@@ -982,6 +1002,7 @@
               "own": "none",
               "value": 1
             },
+            "source_site": 1,
             "span": {
               "end": 75,
               "start": 75
@@ -1076,6 +1097,7 @@
               "to": 9
             },
             "op": "goto",
+            "source_site": 1,
             "span": {
               "end": 75,
               "start": 75
@@ -1092,6 +1114,7 @@
               "to": 5
             },
             "op": "goto",
+            "source_site": 1,
             "span": {
               "end": 75,
               "start": 75
@@ -1104,6 +1127,7 @@
             {
               "dst": null,
               "op": "destroy_value",
+              "source_site": 1,
               "span": {
                 "end": 75,
                 "start": 75
@@ -1122,6 +1146,7 @@
               "to": 10
             },
             "op": "cleanup.dispatch",
+            "source_site": 1,
             "span": {
               "end": 75,
               "start": 75
@@ -1134,6 +1159,7 @@
           "params": [],
           "term": {
             "op": "return",
+            "source_site": 1,
             "span": {
               "end": 75,
               "start": 75
@@ -1154,6 +1180,7 @@
               "to": 3
             },
             "op": "goto",
+            "source_site": 1,
             "span": {
               "end": 75,
               "start": 75
@@ -1171,7 +1198,8 @@
           "value": 0
         }
       ],
-      "places": []
+      "places": [],
+      "source_site": 0
     },
     {
       "blocks": [
@@ -1219,6 +1247,7 @@
               "dst": 0,
               "op": "const.int",
               "own": "none",
+              "source_site": 6,
               "span": {
                 "end": 22,
                 "start": 22
@@ -1234,6 +1263,7 @@
               "to": 6
             },
             "op": "goto",
+            "source_site": 6,
             "span": {
               "end": 22,
               "start": 22
@@ -1294,6 +1324,7 @@
           "params": [],
           "term": {
             "op": "return",
+            "source_site": 6,
             "span": {
               "end": 22,
               "start": 22
@@ -1309,10 +1340,11 @@
       "id": 2,
       "name": "__hew_fn_compute",
       "params": [],
-      "places": []
+      "places": [],
+      "source_site": 5
     }
   ],
-  "hew_version": "0.12.1",
+  "hew_version": "0.13.1",
   "managed_types": [
     {
       "id": 0,
@@ -1363,6 +1395,43 @@
     }
   ],
   "schema_version": "hew.sandbox.bytecode.v1",
+  "source_sites": [
+    {
+      "column": 1,
+      "file": "playground.hew",
+      "line": 2
+    },
+    {
+      "column": 25,
+      "file": "playground.hew",
+      "line": 4
+    },
+    {
+      "column": 23,
+      "file": "playground.hew",
+      "line": 5
+    },
+    {
+      "column": 17,
+      "file": "playground.hew",
+      "line": 5
+    },
+    {
+      "column": 9,
+      "file": "playground.hew",
+      "line": 5
+    },
+    {
+      "column": 1,
+      "file": "playground.hew",
+      "line": 1
+    },
+    {
+      "column": 23,
+      "file": "playground.hew",
+      "line": 1
+    }
+  ],
   "strings": [],
   "structural_render": [],
   "supervisors": [],

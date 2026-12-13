@@ -4,9 +4,7 @@ intent = "Calling a supervised child while restarting fails fast with ActorError
 source = "cases/supervisor-restarting-error.hew"
 suites = ["acceptance", "safety"]
 timeout_seconds = 20
-
-[case.env]
-HEW_DETERMINISTIC = ""
+engines = ["driver", "wasi", "vm"]
 
 [case.expected]
 stdout = "bare:restarting\nwait:restarting\npolicy:rejected:restarting\nmailbox:rejected:restarting\nretried:ok\nstopped:dead\nbudget:dead\nbudget:policy:dead\nbudget:mailbox:dead\n"

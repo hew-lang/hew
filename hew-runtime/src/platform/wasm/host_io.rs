@@ -1,10 +1,11 @@
-//! `wasm32` host I/O stub backend.
+//! Cooperative WebAssembly host I/O, including synchronous WASI file reads.
 
 use crate::actor_native::NativeActorCompletion;
 use crate::internal::types::AskError;
 use crate::lifetime::local_handles::HewLocalPidId;
 use crate::monitor::MonitorState;
 use crate::monitor::TerminalMonitorReason;
+use crate::platform::host_io::{content_layout, StreamAsyncIo, StreamIoFields};
 use crate::wake::HewWaker;
 use hew_cabi::vec::HewValueLayout;
 use std::ffi::c_void;
@@ -103,11 +104,6 @@ pub(crate) fn fan_out_remote_monitor_down(
 }
 
 #[inline]
-pub(crate) fn capture_trace_actor_identity(_actor_id: u64) -> (Option<u64>, usize) {
-    (None, 0)
-}
-
-#[inline]
 pub(crate) fn remote_crash_origin(
     _link_target: Option<crate::monitor::HewNotificationTarget>,
 ) -> String {
@@ -116,6 +112,7 @@ pub(crate) fn remote_crash_origin(
 
 #[inline]
 pub(crate) fn observe_barrier() -> i64 {
+    // The single driver publishes attribution synchronously at turn exit.
     crate::observe::OBSERVE_BARRIER_OK
 }
 
@@ -123,28 +120,16 @@ pub(crate) fn observe_barrier() -> i64 {
 pub(crate) fn read_host_observe_u64(name: &str) -> Option<u64> {
     match name {
         "scheduler.workers" => Some(1),
-        "heap.live_bytes"
-        | "scheduler.runnable_actors"
-        | "scheduler.runnable_coroutines"
-        | "scheduler.queue_depth"
-        | "scheduler.steals_total"
-        | "actors.live" => Some(0),
+        "scheduler.queue_depth" => Some(crate::driver::queue_depth()),
+        "scheduler.steals_total" => Some(0),
         _ => None,
     }
-}
-
-#[inline]
-pub(crate) fn observe_handler_name(_dispatch_ptr: usize, _msg_type: i32) -> Option<String> {
-    None
 }
 
 #[inline]
 pub(crate) fn supervisor_restarts_by_child_snapshot() -> Vec<(String, String, u64)> {
     Vec::new()
 }
-
-#[inline]
-pub(crate) fn append_mailbox_loss_series(_out: &mut String, _series: &[&str; 4]) {}
 
 #[derive(Debug)]
 pub(crate) struct RemoteActorObservation;
@@ -306,67 +291,14 @@ impl HostRuntimeLease {
 #[inline]
 pub(crate) unsafe fn unregister_actor_names(_actor_id: u64) {}
 
-#[derive(Clone, Copy)]
-pub(crate) enum StreamAsyncIo {}
-
 impl StreamAsyncIo {
-    /// # Safety
-    /// Uninhabited on `wasm32`.
-    #[inline]
-    pub(crate) unsafe fn visit_stream_content(
-        &self,
-        _visitor: *const hew_cabi::managed::HewManagedStorageVisitor,
-    ) -> i32 {
-        match *self {}
-    }
-
-    /// # Safety
-    /// Uninhabited on `wasm32`.
-    #[inline]
-    pub(crate) unsafe fn free(self) {
-        match self {}
-    }
-
-    /// # Safety
-    /// Uninhabited on `wasm32`.
-    #[inline]
-    pub(crate) unsafe fn failure_trap(&self) -> Option<i32> {
-        match *self {}
-    }
-
-    /// # Safety
-    /// Uninhabited on `wasm32`.
-    #[inline]
-    pub(crate) unsafe fn failure_message(&self) -> Option<String> {
-        match *self {}
-    }
-
-    /// # Safety
-    /// Uninhabited on `wasm32`.
-    #[inline]
+    // WASI files supply readable streams. No write operation constructs this backing.
     pub(crate) unsafe fn poll_write(&self) -> i32 {
-        match *self {}
+        missing_stream_pipe_backing("write")
     }
 
-    /// # Safety
-    /// Uninhabited on `wasm32`.
-    #[inline]
     pub(crate) unsafe fn timed_out_committed(&self, _write_prefix: usize) -> i64 {
-        match *self {}
-    }
-
-    /// # Safety
-    /// Uninhabited on `wasm32`.
-    #[inline]
-    pub(crate) unsafe fn cancel(&self) {
-        match *self {}
-    }
-
-    /// # Safety
-    /// Uninhabited on `wasm32`.
-    #[inline]
-    pub(crate) unsafe fn cleanup_status(&self, _waker: *const HewWaker) -> i32 {
-        match *self {}
+        missing_stream_pipe_backing("write")
     }
 }
 
@@ -401,73 +333,25 @@ impl StreamImmediate {
     }
 }
 
-pub(crate) struct StreamIoFields;
-
-impl StreamIoFields {
-    pub(crate) const EMPTY: Self = Self;
-
-    #[inline]
-    pub(crate) fn write_prefix(&self) -> usize {
-        0
-    }
-
-    #[inline]
-    pub(crate) fn has_write_content(&self) -> bool {
-        false
-    }
-
-    /// # Safety
-    /// No-op on `wasm32`.
-    #[inline]
-    pub(crate) unsafe fn visit(
-        &mut self,
-        _visitor: *const hew_cabi::managed::HewManagedStorageVisitor,
-    ) -> i32 {
-        0
-    }
-
-    /// # Safety
-    /// `StreamAsyncIo` is uninhabited on `wasm32`.
-    #[inline]
-    pub(crate) unsafe fn poll_io(
-        &mut self,
-        io: StreamAsyncIo,
-        _layout_size: usize,
-    ) -> (i32, Option<Vec<u8>>) {
-        match io {}
-    }
-
-    /// # Safety
-    /// No-op on `wasm32`.
-    #[inline]
-    pub(crate) unsafe fn take_read_content(
-        &mut self,
-        _layout: &HewValueLayout,
-        _out: *mut c_void,
-        _fault: &mut *mut crate::fault::HewFault,
-    ) -> Option<i32> {
-        None
-    }
-}
-
-/// A stream with no queue core is a file or a socket, and both are manifest
-/// rejects on wasm32. Reaching here means a lowering defect rather than a
-/// program outcome, so the module fails closed.
-fn reactor_backing_unreachable(operation: &str) -> ! {
-    eprintln!("hew: fail-closed: wasm32 stream {operation} with no pipe backing");
-    std::process::abort();
-}
-
 /// # Safety
-/// `wasm32` targets do not compile reactor stream backings and fail closed.
-#[inline]
-pub(crate) unsafe fn try_start_stream_reactor_read(
-    _stream: *mut crate::stream::HewStream,
-    _layout: HewValueLayout,
-    _parent: *mut crate::coro_state::HewCoroState,
-    _waker: *const HewWaker,
-) -> Option<(StreamAsyncIo, StreamIoFields)> {
-    reactor_backing_unreachable("read")
+/// The caller exclusively lends the stream, the optional invocation and the
+/// wake descriptor through submission. Preview1 completes this read inline.
+pub(crate) unsafe fn start_stream_read(
+    stream: *mut crate::stream::HewStream,
+    layout: HewValueLayout,
+    parent: *mut crate::coro_state::HewCoroState,
+    waker: *const HewWaker,
+) -> (StreamAsyncIo, StreamIoFields) {
+    content_layout(&layout);
+    // SAFETY: the caller retains the source and its invocation during the read.
+    let io = unsafe {
+        crate::async_io::start_stream_read(
+            stream,
+            waker,
+            crate::owned_value_budget::materialize::invocation_owner(parent),
+        )
+    };
+    (StreamAsyncIo(io), StreamIoFields::EMPTY)
 }
 
 #[inline]
@@ -493,5 +377,6 @@ pub(crate) unsafe fn try_start_sink_reactor_write(
 
 #[inline]
 pub(crate) fn missing_stream_pipe_backing(operation: &str) -> ! {
-    reactor_backing_unreachable(operation)
+    eprintln!("hew: fail-closed: wasm32 stream {operation} with no pipe backing");
+    std::process::abort()
 }

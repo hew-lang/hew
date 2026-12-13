@@ -8,7 +8,9 @@ at your option. See LICENSE-MIT and LICENSE-APACHE in this archive for details.
 Third-Party Attributions
 ================================================================================
 
-Full license texts for all third-party packages are in THIRD-PARTY-LICENSES.
+THIRD-PARTY-LICENSES covers Hew's Cargo dependencies. Distributions that
+include libwasi_libc.a carry the WASI libc notices in WASI-LIBC-LICENSES
+beside that archive.
 The entries below call out components with complex licensing lineage or
 specific NOTICE obligations.
 

@@ -4,7 +4,7 @@ intent = "A shutdown(within:) cut cancels only the busy actor: an idle actor bes
 source = "cases/program-end-deadline-cut-stops-idle-gracefully.hew"
 suites = ["acceptance"]
 timeout_seconds = 20
-engines = ["driver", "vm"]
+engines = ["driver", "wasi", "vm"]
 deterministic = ""
 
 [case.expected]

@@ -156,7 +156,16 @@ pub(super) fn remove_entry_from_list(
     None
 }
 
-pub(super) fn fire_expired_entries(expired: Vec<ExpiredEntry>) -> c_int {
+pub(super) fn fire_expired_entries(mut expired: Vec<ExpiredEntry>) -> c_int {
+    // Cascading a bucket can reverse its list. Order the complete tick by
+    // exact deadline, then by the wheel's unique registration generation.
+    // Do this outside the lock for ordinary ticks and long gaps alike.
+    expired.sort_unstable_by_key(|entry| {
+        // SAFETY: each collected entry is unlinked and exclusively owned
+        // until this function invokes its callback and frees the allocation.
+        let timer = unsafe { &*entry.raw };
+        (timer.deadline(), timer.generation)
+    });
     let mut total_fired: c_int = 0;
     for e in expired {
         // SAFETY: entry was unlinked from the wheel under the lock and is

@@ -4,6 +4,7 @@ intent = "A bounded actor recovers with an empty diagnostic when its budget cann
 source = "cases/scope-failure-budget-exhaustion.hew"
 suites = ["acceptance", "safety"]
 timeout_seconds = 30
+engines = ["threads", "wasi", "vm"]
 
 [case.expected]
 stdout = ""

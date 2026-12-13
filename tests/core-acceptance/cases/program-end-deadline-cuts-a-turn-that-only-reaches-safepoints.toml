@@ -4,7 +4,7 @@ intent = "The turn is cut at a safepoint, `main` having returned; a single-threa
 source = "cases/program-end-deadline-cuts-a-turn-that-only-reaches-safepoints.hew"
 suites = ["acceptance"]
 timeout_seconds = 20
-engines = ["driver", "wasi"]
+engines = ["driver", "wasi", "vm"]
 
 [case.expected]
 stdout = ""

@@ -1,0 +1,12 @@
+[[case]]
+id = "file-resource-cursors"
+intent = "Directional file owners advance independent cursors and preserve UTF-8 across writes, line decoding and EOF. Missing files produce a typed error or a stream diagnostic."
+source = "cases/file-resource-cursors.hew"
+fixtures = "fixtures/file-resources"
+suites = ["acceptance", "safety"]
+timeout_seconds = 15
+engines = ["threads", "wasi"]
+
+[case.expected]
+stdout = "known file: héllo 🌲\nsecond\nmissing\n"
+exit = 0

@@ -4,7 +4,7 @@ intent = "Abandoning a destructured type-parameter field is valid for every inst
 source = "cases/linear-field-generic-abandoned.hew"
 suites = ["acceptance", "safety"]
 timeout_seconds = 60
-engines = ["threads", "vm"]
+engines = ["threads", "wasi", "vm"]
 
 [case.expected]
 stdout = "finish 1\ntext\ngive up 3\ngive up 2\nrollback 7\nend\n"

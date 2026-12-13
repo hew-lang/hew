@@ -4,9 +4,8 @@ intent = "Recipient mailbox budget refusal reports Trapped, preserves sender own
 source = "cases/actor-owned-budget-mailbox.hew"
 suites = ["acceptance", "safety"]
 timeout_seconds = 30
-
-[case.env]
-HEW_WORKERS = "2"
+engines = ["threads", "wasi", "vm"]
+workers = [2]
 
 [case.expected]
 stdout = "admission limit\n5\n"

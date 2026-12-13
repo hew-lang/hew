@@ -4,7 +4,7 @@ intent = "A periodic handler does not hold a program open by itself: with only i
 source = "cases/program-end-idle-periodic-exits-at-once.hew"
 suites = ["acceptance"]
 timeout_seconds = 20
-engines = ["driver", "vm"]
+engines = ["driver", "wasi", "vm"]
 deterministic = ""
 
 [case.expected]

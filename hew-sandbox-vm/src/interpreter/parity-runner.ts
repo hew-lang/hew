@@ -1,6 +1,6 @@
 import fs from "node:fs";
 import process from "node:process";
-import { runBytecode } from "./index.js";
+import { runForResult } from "./interpreter.js";
 import { loadNodeWasm } from "./node-wasm.js";
 import { processExitCode } from "./trace.js";
 import {
@@ -14,15 +14,22 @@ interface CliArgs {
   seed: number;
   /// A file whose contents are the program's standard input.
   stdinPath: string | undefined;
+  contextPath: string | undefined;
 }
 
 const DEFAULT_SEED = 42;
-const DEFAULT_STEP_BUDGET = 1_000_000;
+// Start the test clock one second after the Unix epoch. Clock reads must
+// be distinguishable from a stub returning zero, including at whole seconds.
+const START_MS = 1_000;
+// The acceptance corpus includes long-running CPU loops and actor churn.
+// This limit is local to the test runner. Published hosts set their own.
+const INSTRUCTION_LIMIT = 10_000_000;
 
 function parseArgs(argv: string[]): CliArgs {
   let bytecodePath: string | undefined;
   let seed = DEFAULT_SEED;
   let stdinPath: string | undefined;
+  let contextPath: string | undefined;
 
   for (let index = 0; index < argv.length; index += 1) {
     const arg = argv[index];
@@ -38,12 +45,11 @@ function parseArgs(argv: string[]): CliArgs {
       index += 1;
       continue;
     }
-    if (arg === "--stdin") {
-      stdinPath = argv[index + 1];
-      if (!stdinPath) {
-        throw new Error("--stdin requires a file path");
-      }
-      index += 1;
+    if (arg === "--stdin" || arg === "--context") {
+      const path = argv[++index];
+      if (!path) throw new Error(`${arg} requires a file path`);
+      if (arg === "--stdin") stdinPath = path;
+      else contextPath = path;
       continue;
     }
     if (arg.startsWith("-")) {
@@ -57,11 +63,11 @@ function parseArgs(argv: string[]): CliArgs {
 
   if (!bytecodePath) {
     throw new Error(
-      "usage: parity-runner <bytecode.json> [--seed <integer>] [--stdin <file>]",
+      "usage: parity-runner <bytecode.json> [--seed <integer>] [--stdin <file>] [--context <file>]",
     );
   }
 
-  return { bytecodePath, seed, stdinPath };
+  return { bytecodePath, seed, stdinPath, contextPath };
 }
 
 try {
@@ -73,18 +79,47 @@ try {
   if (packageNeedsWasmBridges(bytecode)) {
     wasmBridges = bridgesFromWasmModule(await loadNodeWasm());
   }
-  const trace = await runBytecode(bytecode, {
-    ...wasmBridges,
-    replay: {
-      seed: args.seed,
-      step_budget: DEFAULT_STEP_BUDGET,
-      virtual_clock: { epoch_ms: 0, tick_ms: 1, current_ms: 0 },
-      inputs:
-        args.stdinPath === undefined
-          ? []
-          : [{ kind: "stdin", data: fs.readFileSync(args.stdinPath, "utf8") }],
+  // Only the fixture's declared inputs cross into the guest. Never forward
+  // the test runner's environment or treat the fixture as VM host options.
+  const context = args.contextPath
+    ? JSON.parse(fs.readFileSync(args.contextPath, "utf8"))
+    : {};
+  // The driver counts scheduler picks separately from the instruction
+  // limit that stops a single frame from monopolizing the host.
+  const driver: string[] = context.env?.HEW_DETERMINISTIC?.split(",") ?? [];
+  const random = driver.includes("schedule=random");
+  const seed = driver.find((option) => option.startsWith("seed="));
+  const budget = driver.find((option) => option.startsWith("budget="));
+  const picks = budget === undefined ? undefined : Number(budget.slice(7));
+  if (picks !== undefined && (!Number.isSafeInteger(picks) || picks < 0)) {
+    throw new Error("invalid scheduler budget");
+  }
+  const trace = await runForResult(
+    bytecode,
+    {
+      ...wasmBridges,
+      argv: context.argv,
+      env: context.env,
+      schedulerPolicy: random ? "chaos" : "round_robin",
+      replay: {
+        seed: driver.length
+          ? BigInt(seed?.slice(5) ?? "0").toString()
+          : args.seed,
+        step_budget: INSTRUCTION_LIMIT,
+        virtual_clock: { epoch_ms: START_MS, tick_ms: 1, current_ms: START_MS },
+        inputs:
+          args.stdinPath === undefined
+            ? []
+            : [
+                {
+                  kind: "stdin",
+                  data: fs.readFileSync(args.stdinPath, "utf8"),
+                },
+              ],
+      },
     },
-  });
+    picks,
+  );
 
   process.stdout.write(trace.final_state.stdout.join(""));
   process.stderr.write(trace.final_state.stderr.join(""));

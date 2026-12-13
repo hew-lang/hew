@@ -4,6 +4,7 @@ intent = "An ask yields `Result<T, ActorError<..>>` in every position it is writ
 source = "cases/ask-result-shapes.hew"
 suites = ["acceptance"]
 timeout_seconds = 60
+engines = ["threads", "wasi", "vm"]
 
 [case.expected]
 stdout = "direct=7\ncaller=3\n"

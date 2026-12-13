@@ -444,7 +444,7 @@ pub unsafe extern "C" fn hew_supervisor_native_spawn_poll(
         };
         let cancelled = cancellation != 0;
         if cancelled && op.fault.is_null() {
-            op.fault = crate::fault::hew_fault_new(cancellation);
+            op.fault = crate::fault::hew_fault_from_cancellation(ptr::null(), cancellation);
         }
         loop {
             if op.invocation.is_none() {
@@ -1274,8 +1274,11 @@ mod tests {
             let status = if cancelled && !config.ignore_cancellation {
                 code
             } else {
-                // SAFETY: this fixture spawns an empty, independently owned actor.
+                // A compiled constructor returns a handle to a runtime-owned
+                // actor. The supervisor may discard that result on cancellation.
                 let actor = actor::hew_actor_spawn(ptr::null_mut(), 0, None);
+                assert!(!actor.is_null());
+                crate::lifetime::live_actors::mark_runtime_owned(&*actor);
                 *frame.result = local_handles::hew_actor_handle_retain((*actor).local_pid_id);
                 0
             };
@@ -1339,6 +1342,9 @@ mod tests {
     #[test]
     fn supervisor_resumable_initial_construction_destroys_frame_before_config() {
         let _runtime = crate::runtime_test_guard();
+        // A cancelled constructor may still return a child. A worker must
+        // reclaim it once discard_native_result releases the final pin.
+        let _scheduler = crate::scheduler::RealSchedulerForTest::install();
         for (cancellation, ignore_cancellation, cancel_on_resume) in [
             (0, false, false),
             (crate::fault::HEW_FAULT_CANCELLED, false, false),
@@ -1412,6 +1418,7 @@ mod tests {
                     let parent = pin.supervisor();
                     drop(pin);
                     hew_supervisor_stop(parent);
+                    crate::supervisor::lifecycle::tests::wait_for_published_stops();
                 }
                 assert_eq!(dropped.load(Ordering::Acquire), 1);
             }
@@ -1440,16 +1447,8 @@ mod tests {
 
     #[test]
     fn supervisor_pending_restart_cancellation_drains_frame_before_config() {
-        struct Scheduler;
-        impl Drop for Scheduler {
-            fn drop(&mut self) {
-                crate::scheduler::hew_sched_shutdown();
-                crate::scheduler::hew_runtime_cleanup();
-            }
-        }
         let _runtime = crate::runtime_test_guard();
-        crate::scheduler::init_real_scheduler_for_test();
-        let _scheduler = Scheduler;
+        let _scheduler = crate::scheduler::RealSchedulerForTest::install();
         for ignore_cancellation in [false, true] {
             let destroyed = Arc::new(AtomicUsize::new(0));
             let dropped = Arc::new(AtomicUsize::new(0));
@@ -1528,16 +1527,8 @@ mod tests {
     /// the winner freed.
     #[test]
     fn supervisor_stop_keeps_teardown_over_the_restart_its_cancellation_declines() {
-        struct Scheduler;
-        impl Drop for Scheduler {
-            fn drop(&mut self) {
-                crate::scheduler::hew_sched_shutdown();
-                crate::scheduler::hew_runtime_cleanup();
-            }
-        }
         let _runtime = crate::runtime_test_guard();
-        crate::scheduler::init_real_scheduler_for_test();
-        let _scheduler = Scheduler;
+        let _scheduler = crate::scheduler::RealSchedulerForTest::install();
         let destroyed = Arc::new(AtomicUsize::new(0));
         let dropped = Arc::new(AtomicUsize::new(0));
         let (_, waker) = crate::wake::blocking::Readiness::new();

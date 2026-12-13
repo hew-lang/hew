@@ -3,11 +3,11 @@
 // numeric type; an operator's operands of one family meet at the wider type.
 
 fn widths() {
-    let isize_max: isize = 9223372036854775807;
-    let usize_max: usize = 18446744073709551615;
+    let signed: isize = 2147483647;
+    let unsigned: usize = 4294967295;
     let i8_min: i8 = -128;
     let u16_max: u16 = 65535;
-    println(f"{isize_max} {usize_max} {i8_min} {u16_max}");
+    println(f"{signed} {unsigned} {i8_min} {u16_max}");
 }
 
 fn integer_casts() {

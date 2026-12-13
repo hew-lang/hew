@@ -93,16 +93,14 @@ impl HewWriteFile {
     }
 }
 
-/// Open a read-only resource, or return null with the existing I/O error set.
+/// Synchronous file and stream constructors share path validation, generator
+/// policy and error classification before transferring the descriptor.
 ///
 /// # Safety
-/// `path` must be a live borrowed managed string.
-#[no_mangle]
-pub unsafe extern "C" fn hew_file_open_read(path: *const HewString) -> *mut HewReadFile {
+/// `path` is borrowed for the call. A null handle spells an empty path.
+pub(crate) unsafe fn open_reader(path: *const HewString, operation: &str) -> Option<File> {
     // SAFETY: the caller lends the managed path for this invocation.
-    let Some(path) = (unsafe { file_path(path, "open read file", Access::Read) }) else {
-        return std::ptr::null_mut();
-    };
+    let path = unsafe { file_path(path, operation, Access::Read) }?;
     #[cfg(any(target_os = "linux", target_os = "freebsd"))]
     let opened = crate::file_wait::open(&path);
     #[cfg(not(any(target_os = "linux", target_os = "freebsd")))]
@@ -110,13 +108,25 @@ pub unsafe extern "C" fn hew_file_open_read(path: *const HewString) -> *mut HewR
     match opened {
         Ok(file) => {
             clear_file_io_error();
-            Box::into_raw(Box::new(HewReadFile::new(file)))
+            Some(file)
         }
         Err(error) => {
-            set_file_io_error("open read file", &error);
-            std::ptr::null_mut()
+            set_file_io_error(operation, &error);
+            None
         }
     }
+}
+
+/// Open a read-only resource, or return null with the existing I/O error set.
+///
+/// # Safety
+/// `path` must be a live borrowed managed string.
+#[no_mangle]
+pub unsafe extern "C" fn hew_file_open_read(path: *const HewString) -> *mut HewReadFile {
+    // SAFETY: the caller lends the managed path for this invocation.
+    unsafe { open_reader(path, "open read file") }.map_or(std::ptr::null_mut(), |file| {
+        Box::into_raw(Box::new(HewReadFile::new(file)))
+    })
 }
 
 /// Create or truncate a write-only resource, or return null with an I/O error.

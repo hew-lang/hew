@@ -8,7 +8,7 @@
 use hew_cabi::string::{string_as_str, string_from_str, HewString};
 use std::cell::RefCell;
 
-const MAX_XML_DEPTH: usize = 256;
+use hew_codec::xml::Node;
 
 std::thread_local! {
     static LAST_XML_ERROR: RefCell<Option<String>> = const { RefCell::new(None) };
@@ -26,409 +26,18 @@ fn clone_xml_last_error() -> Option<String> {
     LAST_XML_ERROR.with(|error| error.borrow().clone())
 }
 
-// ---------------------------------------------------------------------------
-// Internal tree representation
-// ---------------------------------------------------------------------------
-
-/// An XML node: either an element with tag, attributes, and children, or a
-/// text node containing character data.
-#[derive(Debug, Clone)]
-enum XmlNodeKind {
-    /// `<tag attr="val">children…</tag>`
-    Element {
-        tag: String,
-        attributes: Vec<(String, String)>,
-        children: Vec<XmlNodeKind>,
-    },
-    /// Character data between tags.
-    Text(String),
-}
-
 /// Opaque wrapper around an XML node tree.
 ///
 /// Returned by [`hew_xml_parse`] and navigation functions.
 /// Must be freed with [`hew_xml_free`].
 #[derive(Debug)]
 pub struct HewXmlNode {
-    inner: XmlNodeKind,
+    inner: Node,
 }
 
-/// Wrap an [`XmlNodeKind`] into a heap-allocated [`HewXmlNode`].
-fn boxed_node(kind: XmlNodeKind) -> *mut HewXmlNode {
+/// Wrap a [`Node`] into a heap-allocated [`HewXmlNode`].
+fn boxed_node(kind: Node) -> *mut HewXmlNode {
     Box::into_raw(Box::new(HewXmlNode { inner: kind }))
-}
-
-// ---------------------------------------------------------------------------
-// Parsing (quick-xml event reader → tree)
-// ---------------------------------------------------------------------------
-
-use quick_xml::events::BytesStart;
-
-/// Recursive frame used during tree construction.
-struct Frame {
-    tag: String,
-    attributes: Vec<(String, String)>,
-    children: Vec<XmlNodeKind>,
-}
-
-#[derive(Debug)]
-enum ParseXmlError {
-    Malformed,
-    Reader(String),
-    MaximumDepthExceeded,
-    NoRootElement,
-    MultipleRootElements,
-    TextOutsideRoot,
-    MismatchedClose { expected: String, found: String },
-    UnexpectedClose(String),
-    InvalidAttribute(String),
-    InvalidName(String),
-    UnknownEntity(String),
-}
-
-impl ParseXmlError {
-    fn message(&self) -> String {
-        match self {
-            Self::Malformed => "xml: parse error".to_owned(),
-            Self::Reader(detail) => format!("xml: {detail}"),
-            Self::MaximumDepthExceeded => "xml: maximum nesting depth (256) exceeded".to_owned(),
-            Self::NoRootElement => "xml: document has no root element".to_owned(),
-            Self::MultipleRootElements => "xml: document has more than one root element".to_owned(),
-            Self::TextOutsideRoot => {
-                "xml: non-whitespace text is not allowed outside the root element".to_owned()
-            }
-            Self::MismatchedClose { expected, found } => {
-                format!("xml: `</{found}>` does not close `<{expected}>`")
-            }
-            Self::UnexpectedClose(tag) => {
-                format!("xml: `</{tag}>` closes an element that was never opened")
-            }
-            Self::InvalidAttribute(tag) => {
-                format!("xml: element `{tag}` has a malformed attribute")
-            }
-            Self::InvalidName(name) => format!("xml: `{name}` is not a valid XML name"),
-            Self::UnknownEntity(name) => {
-                format!("xml: `&{name};` is not a known entity reference")
-            }
-        }
-    }
-}
-
-/// Decode an element or attribute name, refusing what XML 1.0 §2.3 does not
-/// call a `Name`. The reader splits names on whitespace and `/` alone, so it
-/// hands back an empty name for `<\t/>` and quotes or `=` inside others;
-/// keeping one would print a document no reader accepts.
-fn name(text: &str) -> Result<String, ParseXmlError> {
-    let mut chars = text.chars();
-    let valid = chars.next().is_some_and(is_name_start) && chars.all(is_name_char);
-    if valid {
-        Ok(text.to_owned())
-    } else {
-        Err(ParseXmlError::InvalidName(text.to_owned()))
-    }
-}
-
-fn is_name_start(ch: char) -> bool {
-    matches!(ch,
-        ':' | 'A'..='Z' | '_' | 'a'..='z'
-        | '\u{C0}'..='\u{D6}' | '\u{D8}'..='\u{F6}' | '\u{F8}'..='\u{2FF}'
-        | '\u{370}'..='\u{37D}' | '\u{37F}'..='\u{1FFF}' | '\u{200C}'..='\u{200D}'
-        | '\u{2070}'..='\u{218F}' | '\u{2C00}'..='\u{2FEF}' | '\u{3001}'..='\u{D7FF}'
-        | '\u{F900}'..='\u{FDCF}' | '\u{FDF0}'..='\u{FFFD}' | '\u{10000}'..='\u{EFFFF}')
-}
-
-fn is_name_char(ch: char) -> bool {
-    is_name_start(ch)
-        || matches!(ch,
-            '-' | '.' | '0'..='9' | '\u{B7}' | '\u{300}'..='\u{36F}' | '\u{203F}'..='\u{2040}')
-}
-
-/// Extract tag name and attributes from a [`BytesStart`] event.
-///
-/// A malformed attribute is a parse failure, not something to drop: silently
-/// discarding it would hand back an element that claims not to carry the
-/// attribute the document tried to give it.
-fn extract_tag_and_attrs(
-    e: &BytesStart<'_>,
-) -> Result<(String, Vec<(String, String)>), ParseXmlError> {
-    let tag = name(e.name().as_ref())?;
-    let mut attributes = Vec::new();
-    for attribute in e.attributes() {
-        let Ok(a) = attribute else {
-            return Err(ParseXmlError::InvalidAttribute(tag));
-        };
-        let key = name(a.key.as_ref())?;
-        let Ok(val) = a.normalized_value(quick_xml::XmlVersion::Implicit1_0) else {
-            return Err(ParseXmlError::InvalidAttribute(tag));
-        };
-        let val = val.into_owned();
-        attributes.push((key, val));
-    }
-    Ok((tag, attributes))
-}
-
-/// Push a node onto the parent frame or into the top-level list.
-fn push_node(stack: &mut [Frame], top_level: &mut Vec<XmlNodeKind>, node: XmlNodeKind) {
-    if let Some(parent) = stack.last_mut() {
-        parent.children.push(node);
-    } else {
-        top_level.push(node);
-    }
-}
-
-/// Flush the accumulated text buffer into the tree if it contains
-/// non-whitespace content.
-fn flush_text(buf: &mut String, stack: &mut [Frame], top_level: &mut Vec<XmlNodeKind>) {
-    if buf.trim().is_empty() {
-        buf.clear();
-    } else {
-        let text = std::mem::take(buf);
-        push_node(stack, top_level, XmlNodeKind::Text(text));
-    }
-}
-
-/// Validate the document-level shape and return its sole element root.
-fn sole_document_root(mut roots: Vec<XmlNodeKind>) -> Result<XmlNodeKind, ParseXmlError> {
-    if !roots
-        .iter()
-        .any(|node| matches!(node, XmlNodeKind::Element { .. }))
-    {
-        return Err(ParseXmlError::NoRootElement);
-    }
-    if roots.iter().any(|node| {
-        matches!(
-            node,
-            XmlNodeKind::Text(text)
-                if !text
-                    .chars()
-                    .all(|ch| matches!(ch, ' ' | '\t' | '\r' | '\n'))
-        )
-    }) {
-        return Err(ParseXmlError::TextOutsideRoot);
-    }
-    roots.retain(|node| !matches!(node, XmlNodeKind::Text(_)));
-    match roots.len() {
-        0 => Err(ParseXmlError::NoRootElement),
-        1 => Ok(roots.remove(0)),
-        _ => Err(ParseXmlError::MultipleRootElements),
-    }
-}
-
-/// Build a tree of [`XmlNodeKind`] from an XML string using quick-xml.
-fn parse_xml(xml: &str) -> Result<XmlNodeKind, ParseXmlError> {
-    use quick_xml::events::Event;
-    use quick_xml::reader::Reader;
-
-    let mut reader = Reader::from_str(xml);
-    reader.config_mut().expand_empty_elements = false;
-    // quick-xml 0.39 does not expose an external-entity-resolution toggle:
-    // general/entity references are surfaced as `Event::GeneralRef` and are not
-    // expanded against external resources by default. Preserve that fail-closed
-    // behavior here rather than attempting any custom resolution.
-    let mut stack: Vec<Frame> = Vec::new();
-    let mut top_level: Vec<XmlNodeKind> = Vec::new();
-
-    // quick-xml 0.38+ emits entity references (`&lt;`, `&amp;`, etc.) as
-    // separate `Event::GeneralRef` events rather than embedding them in
-    // `BytesText`.  We accumulate consecutive Text and GeneralRef events
-    // into a single buffer and flush it as one `XmlNodeKind::Text` when a
-    // non-text event arrives.
-    let mut text_buf = String::new();
-
-    loop {
-        match reader.read_event() {
-            Ok(Event::Start(ref e)) => {
-                flush_text(&mut text_buf, &mut stack, &mut top_level);
-                if stack.len() + 1 > MAX_XML_DEPTH {
-                    return Err(ParseXmlError::MaximumDepthExceeded);
-                }
-                let (tag, attributes) = extract_tag_and_attrs(e)?;
-                stack.push(Frame {
-                    tag,
-                    attributes,
-                    children: Vec::new(),
-                });
-            }
-            Ok(Event::End(ref e)) => {
-                flush_text(&mut text_buf, &mut stack, &mut top_level);
-                let closing = e.name().as_ref().to_string();
-                let Some(frame) = stack.pop() else {
-                    return Err(ParseXmlError::UnexpectedClose(closing));
-                };
-                if frame.tag != closing {
-                    return Err(ParseXmlError::MismatchedClose {
-                        expected: frame.tag,
-                        found: closing,
-                    });
-                }
-                let node = XmlNodeKind::Element {
-                    tag: frame.tag,
-                    attributes: frame.attributes,
-                    children: frame.children,
-                };
-                push_node(&mut stack, &mut top_level, node);
-            }
-            Ok(Event::Empty(ref e)) => {
-                flush_text(&mut text_buf, &mut stack, &mut top_level);
-                if stack.len() + 1 > MAX_XML_DEPTH {
-                    return Err(ParseXmlError::MaximumDepthExceeded);
-                }
-                let (tag, attributes) = extract_tag_and_attrs(e)?;
-                let node = XmlNodeKind::Element {
-                    tag,
-                    attributes,
-                    children: Vec::new(),
-                };
-                push_node(&mut stack, &mut top_level, node);
-            }
-            // Literal line breaks read as XML 1.0 defines them: CRLF and a
-            // lone CR become LF. A `&#13;` reference keeps its CR.
-            Ok(Event::Text(ref e)) => {
-                text_buf.push_str(&e.xml_content(quick_xml::XmlVersion::Implicit1_0));
-            }
-            Ok(Event::GeneralRef(ref e)) => match &**e {
-                "lt" => text_buf.push('<'),
-                "gt" => text_buf.push('>'),
-                "amp" => text_buf.push('&'),
-                "quot" => text_buf.push('"'),
-                "apos" => text_buf.push('\''),
-                _ => {
-                    // An unresolvable reference is malformed XML. Echoing it
-                    // back as literal text would silently turn a broken
-                    // document into one that parses.
-                    let Ok(Some(ch)) = e.resolve_char_ref() else {
-                        return Err(ParseXmlError::UnknownEntity(e.as_ref().to_string()));
-                    };
-                    text_buf.push(ch);
-                }
-            },
-            Ok(Event::CData(ref e)) => {
-                flush_text(&mut text_buf, &mut stack, &mut top_level);
-                let text = e
-                    .xml_content(quick_xml::XmlVersion::Implicit1_0)
-                    .into_owned();
-                if !text.is_empty() {
-                    push_node(&mut stack, &mut top_level, XmlNodeKind::Text(text));
-                }
-            }
-            Ok(Event::Eof) => {
-                flush_text(&mut text_buf, &mut stack, &mut top_level);
-                break;
-            }
-            Ok(_) => {}
-            Err(err) => return Err(ParseXmlError::Reader(err.to_string())),
-        }
-    }
-
-    if !stack.is_empty() {
-        return Err(ParseXmlError::Malformed);
-    }
-
-    // A well-formed XML document has exactly one root element. Wrapping
-    // several in a synthetic tagless element would invent structure the
-    // document never had, and serializing that tree back produces `<>`.
-    sole_document_root(top_level)
-}
-
-// ---------------------------------------------------------------------------
-// Serialization (tree → XML string)
-// ---------------------------------------------------------------------------
-
-/// Serialize an [`XmlNodeKind`] tree back to an XML string.
-fn serialize_xml(node: &XmlNodeKind) -> String {
-    let mut buf = String::new();
-    write_node(&mut buf, node);
-    buf
-}
-
-fn write_node(buf: &mut String, node: &XmlNodeKind) {
-    match node {
-        XmlNodeKind::Element {
-            tag,
-            attributes,
-            children,
-        } => {
-            buf.push('<');
-            buf.push_str(tag);
-            for (k, v) in attributes {
-                buf.push(' ');
-                buf.push_str(k);
-                buf.push_str("=\"");
-                buf.push_str(&escape_attr(v));
-                buf.push('"');
-            }
-            if children.is_empty() {
-                buf.push_str("/>");
-            } else {
-                buf.push('>');
-                for child in children {
-                    write_node(buf, child);
-                }
-                buf.push_str("</");
-                buf.push_str(tag);
-                buf.push('>');
-            }
-        }
-        XmlNodeKind::Text(text) => {
-            if !text.is_empty() && text.trim().is_empty() {
-                // The reader ignores whitespace-only ordinary text as
-                // indentation, but retains explicit CDATA. Keep that
-                // distinction when printing a whitespace-only text node.
-                // Such nodes originate in CDATA, whose CRs are already LF.
-                buf.push_str("<![CDATA[");
-                buf.push_str(text);
-                buf.push_str("]]>");
-            } else {
-                buf.push_str(&escape_text(text));
-            }
-        }
-    }
-}
-
-/// Escape special characters in text content.
-///
-/// A carriage return is written as a reference: a reader normalizes a
-/// literal one to a line feed, which would change the text.
-fn escape_text(s: &str) -> String {
-    escape(s, false)
-}
-
-/// Escape special characters in attribute values.
-///
-/// Tab, line feed and carriage return are written as references: a reader
-/// normalizes literal whitespace in an attribute value to spaces, so a value
-/// that holds them would not survive a round trip.
-fn escape_attr(s: &str) -> String {
-    escape(s, true)
-}
-
-fn escape(s: &str, attribute: bool) -> String {
-    let mut out = String::with_capacity(s.len());
-    for ch in s.chars() {
-        match ch {
-            '&' => out.push_str("&amp;"),
-            '<' => out.push_str("&lt;"),
-            '>' => out.push_str("&gt;"),
-            '\r' => out.push_str("&#13;"),
-            '"' if attribute => out.push_str("&quot;"),
-            '\t' if attribute => out.push_str("&#9;"),
-            '\n' if attribute => out.push_str("&#10;"),
-            _ => out.push(ch),
-        }
-    }
-    out
-}
-
-/// Recursively collect text content from a node tree.
-fn collect_text(node: &XmlNodeKind, buf: &mut String) {
-    match node {
-        XmlNodeKind::Text(t) => buf.push_str(t),
-        XmlNodeKind::Element { children, .. } => {
-            for child in children {
-                collect_text(child, buf);
-            }
-        }
-    }
 }
 
 // ---------------------------------------------------------------------------
@@ -446,13 +55,13 @@ fn collect_text(node: &XmlNodeKind, buf: &mut String) {
 pub unsafe extern "C" fn hew_xml_parse(xml_str: *const HewString) -> *mut HewXmlNode {
     // SAFETY: xml_str is a live managed string handle per caller contract.
     let s = unsafe { string_as_str(xml_str) };
-    match parse_xml(s) {
+    match Node::parse(s) {
         Ok(tree) => {
             clear_xml_last_error();
             boxed_node(tree)
         }
         Err(err) => {
-            set_xml_last_error(err.message());
+            set_xml_last_error(err);
             std::ptr::null_mut()
         }
     }
@@ -485,7 +94,7 @@ pub unsafe extern "C" fn hew_xml_to_string(node: *const HewXmlNode) -> *mut HewS
     }
     // SAFETY: node is a valid HewXmlNode pointer per caller contract.
     let n = unsafe { &*node };
-    string_from_str(&serialize_xml(&n.inner))
+    string_from_str(&n.inner.serialize())
 }
 
 /// Get the tag name of an XML element node.
@@ -503,10 +112,7 @@ pub unsafe extern "C" fn hew_xml_get_tag(node: *const HewXmlNode) -> *mut HewStr
     }
     // SAFETY: node is a valid HewXmlNode pointer per caller contract.
     let n = unsafe { &*node };
-    match &n.inner {
-        XmlNodeKind::Element { tag, .. } => string_from_str(tag),
-        XmlNodeKind::Text(_) => std::ptr::null_mut(),
-    }
+    string_from_str(n.inner.tag())
 }
 
 /// Get an attribute value by name from an XML element node.
@@ -532,14 +138,7 @@ pub unsafe extern "C" fn hew_xml_get_attribute(
     let attr_name = unsafe { string_as_str(name) };
     // SAFETY: node is a valid HewXmlNode pointer per caller contract.
     let n = unsafe { &*node };
-    if let XmlNodeKind::Element { attributes, .. } = &n.inner {
-        for (k, v) in attributes {
-            if k == attr_name {
-                return string_from_str(v);
-            }
-        }
-    }
-    std::ptr::null_mut()
+    string_from_str(n.inner.attribute(attr_name))
 }
 
 /// Get the number of child nodes of an XML element.
@@ -550,21 +149,13 @@ pub unsafe extern "C" fn hew_xml_get_attribute(
 ///
 /// `node` must be a valid pointer to a [`HewXmlNode`], or null.
 #[no_mangle]
-#[expect(
-    clippy::cast_possible_wrap,
-    clippy::cast_possible_truncation,
-    reason = "XML child counts won't exceed i32::MAX in practice"
-)]
 pub unsafe extern "C" fn hew_xml_children_count(node: *const HewXmlNode) -> i32 {
     if node.is_null() {
         return 0;
     }
     // SAFETY: node is a valid HewXmlNode pointer per caller contract.
     let n = unsafe { &*node };
-    match &n.inner {
-        XmlNodeKind::Element { children, .. } => children.len() as i32,
-        XmlNodeKind::Text(_) => 0,
-    }
+    n.inner.child_count()
 }
 
 /// Get a child node by index.
@@ -578,21 +169,14 @@ pub unsafe extern "C" fn hew_xml_children_count(node: *const HewXmlNode) -> i32 
 /// `node` must be a valid pointer to a [`HewXmlNode`], or null.
 #[no_mangle]
 pub unsafe extern "C" fn hew_xml_get_child(node: *const HewXmlNode, index: i32) -> *mut HewXmlNode {
-    if node.is_null() || index < 0 {
+    if node.is_null() {
         return std::ptr::null_mut();
     }
     // SAFETY: node is a valid HewXmlNode pointer per caller contract.
     let n = unsafe { &*node };
-    #[expect(
-        clippy::cast_sign_loss,
-        reason = "C ABI: negative values checked before cast"
-    )]
-    match &n.inner {
-        XmlNodeKind::Element { children, .. } => children
-            .get(index as usize)
-            .map_or(std::ptr::null_mut(), |c| boxed_node(c.clone())),
-        XmlNodeKind::Text(_) => std::ptr::null_mut(),
-    }
+    n.inner
+        .child(index)
+        .map_or(std::ptr::null_mut(), boxed_node)
 }
 
 /// Get the concatenated text content of a node and all its descendants.
@@ -612,9 +196,7 @@ pub unsafe extern "C" fn hew_xml_get_text(node: *const HewXmlNode) -> *mut HewSt
     }
     // SAFETY: node is a valid HewXmlNode pointer per caller contract.
     let n = unsafe { &*node };
-    let mut buf = String::new();
-    collect_text(&n.inner, &mut buf);
-    string_from_str(&buf)
+    string_from_str(&n.inner.text())
 }
 
 /// Return whether a node is an element (1) or text (0).
@@ -631,10 +213,7 @@ pub unsafe extern "C" fn hew_xml_is_element(node: *const HewXmlNode) -> i32 {
     }
     // SAFETY: node is a valid HewXmlNode pointer per caller contract.
     let n = unsafe { &*node };
-    match &n.inner {
-        XmlNodeKind::Element { .. } => 1,
-        XmlNodeKind::Text(_) => 0,
-    }
+    i32::from(n.inner.is_element())
 }
 
 /// Free a [`HewXmlNode`] previously returned by any of the `hew_xml_*`

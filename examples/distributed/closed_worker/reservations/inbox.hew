@@ -1,0 +1,67 @@
+import std.encoding.json;
+import std.fs;
+
+pub const LIMIT: i64 = 2;
+
+pub type Order {
+    number: i64;
+    units: i64;
+}
+
+type Backlog {
+    orders: Vec<Order>;
+}
+
+fn save(orders: Vec<Order>) {
+    fs.write_atomic("inbox.json", json.encode(Backlog { orders }).to_bytes()).expect("commit inbox");
+}
+
+// One writer owns admission and completion. The head still counts against
+// the limit until its worker has returned a receipt.
+pub actor Inbox {
+    var pending: Vec<Order>;
+
+    receive fn offer(orders: Vec<Order>) -> i64 {
+        let before = pending.len();
+        for order in orders {
+            if pending.len() >= LIMIT {
+                break;
+            }
+            pending.push(order);
+        }
+        let accepted = pending.len() - before;
+        if accepted > 0 {
+            save(pending);
+        }
+        accepted
+    }
+
+    receive fn entries() -> Vec<Order> {
+        pending
+    }
+
+    receive fn complete(number: i64) {
+        assert(pending[0].number == number);
+        pending.remove(0);
+        save(pending);
+    }
+}
+
+pub fn open() -> Inbox {
+    let text = fs.read("inbox.json").expect("read inbox");
+    let state = json.decode<Backlog>(text).expect("decode inbox");
+    assert(state.orders.len() <= LIMIT);
+    spawn Inbox { pending: state.orders }
+}
+
+// The caller already has these orders. Never wait for another order to
+// fill a batch. Report only the prefix that made it to stable storage.
+pub fn submit(queue: Inbox, orders: Vec<Order>) -> i64 {
+    let accepted = queue.offer(orders).expect("admission");
+    for index in 0..orders.len() {
+        let number = orders[index].number;
+        let status = if index < accepted { "QUEUED" } else { "BUSY" };
+        println(f"{status} {number}");
+    }
+    accepted
+}

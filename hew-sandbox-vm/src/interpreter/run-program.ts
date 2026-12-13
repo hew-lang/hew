@@ -1,8 +1,9 @@
-import { runBytecode } from "./interpreter.js";
+import { runForResult } from "./interpreter.js";
 import { processExitCode } from "./trace.js";
 import type { PackageV1 } from "./v1/package.js";
 import type {
   RunOptions,
+  WasmBridgeOptions,
   JsonValue,
   RuntimeFailure,
   RuntimeStatus,
@@ -50,8 +51,27 @@ declare global {
   var __hewSandboxExecuteCalendar: ((request: string) => string) | undefined;
   var __hewSandboxUnicode: import("./types.js").UnicodeBridge | undefined;
   var __hewSandboxExecuteCrypto: ((request: string) => string) | undefined;
+  var __hewSandboxNewProtobuf: RunOptions["protobufBridge"];
+  var __hewSandboxParseXml: RunOptions["xmlBridge"];
   var __hewSandboxExecuteUrl: ((request: string) => string) | undefined;
   var compileToSandboxBytecode: SandboxCompiler | undefined;
+}
+
+export function pageWasmBridges(
+  options: WasmBridgeOptions = {},
+): WasmBridgeOptions {
+  return {
+    codecBridge: options.codecBridge ?? globalThis.__hewSandboxExecuteCodec,
+    regexBridge: options.regexBridge ?? globalThis.__hewSandboxCompileRegex,
+    calendarBridge:
+      options.calendarBridge ?? globalThis.__hewSandboxExecuteCalendar,
+    unicodeBridge: options.unicodeBridge ?? globalThis.__hewSandboxUnicode,
+    cryptoBridge: options.cryptoBridge ?? globalThis.__hewSandboxExecuteCrypto,
+    urlBridge: options.urlBridge ?? globalThis.__hewSandboxExecuteUrl,
+    xmlBridge: options.xmlBridge ?? globalThis.__hewSandboxParseXml,
+    protobufBridge:
+      options.protobufBridge ?? globalThis.__hewSandboxNewProtobuf,
+  };
 }
 
 export async function runProgram(
@@ -80,17 +100,11 @@ export async function runProgram(
 
   const bytecode = compileOutput.bytecode;
   const fixtureId = options.fixtureId ?? "page-run";
-  const trace = await runBytecode(bytecode, {
+  const trace = await runForResult(bytecode, {
     ...options,
     fixtureId,
     traceId: options.traceId ?? `trace:${fixtureId}`,
-    codecBridge: options.codecBridge ?? globalThis.__hewSandboxExecuteCodec,
-    regexBridge: options.regexBridge ?? globalThis.__hewSandboxCompileRegex,
-    calendarBridge:
-      options.calendarBridge ?? globalThis.__hewSandboxExecuteCalendar,
-    unicodeBridge: options.unicodeBridge ?? globalThis.__hewSandboxUnicode,
-    cryptoBridge: options.cryptoBridge ?? globalThis.__hewSandboxExecuteCrypto,
-    urlBridge: options.urlBridge ?? globalThis.__hewSandboxExecuteUrl,
+    ...pageWasmBridges(options),
     replay: {
       ...options.replay,
       inputs: [

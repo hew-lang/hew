@@ -4,6 +4,8 @@ intent = "A receive gen fn feeds another actor's `for` from live state; a consum
 source = "cases/actor-stream-consumer.hew"
 suites = ["acceptance", "safety"]
 timeout_seconds = 15
+engines = ["threads", "driver", "wasi", "vm"]
+deterministic = "schedule=fifo,seed=0"
 
 [case.expected]
 stdout = "item:item\nitem:item\nitem:item\n3\nitem:item\nitem:item\n5\n12\nclosed\n"

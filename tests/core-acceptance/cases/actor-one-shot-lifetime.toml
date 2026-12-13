@@ -4,10 +4,7 @@ intent = "Init and start target the new actor and defer dispatch until construct
 source = "cases/actor-one-shot-lifetime.hew"
 suites = ["acceptance", "safety"]
 timeout_seconds = 30
-
-[case.env]
-HEW_WORKERS = "1"
-HEW_DETERMINISTIC = ""
+engines = ["driver", "wasi", "vm"]
 
 [case.expected]
 stdout = "one-shot ownership and cancellation\n"

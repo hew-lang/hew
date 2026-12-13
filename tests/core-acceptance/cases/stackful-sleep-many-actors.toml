@@ -4,7 +4,7 @@ intent = "Four thousand actors sleep at once in an ordinary function; each sleep
 source = "cases/stackful-sleep-many-actors.hew"
 suites = ["acceptance"]
 timeout_seconds = 60
-engines = ["threads", "driver", "vm"]
+engines = ["threads", "driver", "wasi", "vm"]
 
 [case.expected]
 stdout = "4000 sleepers rested\n"

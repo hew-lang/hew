@@ -10,6 +10,7 @@ use std::sync::Arc;
 use hew_cabi::vec::HewValueLayout;
 
 use super::{HewSink, HewStream};
+use crate::async_io::IoFailure;
 use crate::channel_common::{
     decode_elem_envelope, drop_elem_envelope, move_elem_envelope, move_elem_layout_witness,
 };
@@ -19,10 +20,8 @@ use crate::wake::{HewWaker, OwnedWaker, WakeTarget};
 
 /// What one stream operation waits on.
 ///
-/// A pipe waits on the shared queue core. A file or socket waits on the I/O
-/// reactor's request, which only the targets that compile the reactor have -
-/// `filesystem-streams` and `tcp-networking` are manifest rejects on wasm32, so
-/// an admitted wasm32 program never reaches that backing. A write that began on
+/// A pipe waits on the shared queue core. Files and sockets use an owned I/O
+/// request. WASI file reads complete at submission. A write that began on
 /// an already finished sink waits on nothing: the poll reports the closed
 /// status and `Drop` releases the element the operation took.
 enum Backing {
@@ -228,12 +227,11 @@ pub unsafe extern "C" fn hew_stream_read_start_native(
     );
     // SAFETY: compiler-provided live operands satisfy the start contract.
     let layout = unsafe { *move_elem_layout_witness(layout, "native stream read") };
-    // SAFETY: stream is a live exclusive loan.
-    let exhausted = unsafe { (*stream).exhausted() };
-    let (backing, io) = if exhausted {
+    // SAFETY: the caller lends the live stream exclusively through cleanup.
+    let source = unsafe { &mut *stream };
+    let (backing, io) = if source.exhausted() {
         (Backing::Finished, platform::host_io::StreamIoFields::EMPTY)
-    // SAFETY: the reader is lent for the full operation.
-    } else if let Some(core) = unsafe { (*stream).inner.watch_state() } {
+    } else if let Some(core) = source.inner.watch_state() {
         // SAFETY: submission borrows this live wake descriptor.
         let waker = Arc::new(unsafe { OwnedWaker::retain(&*waker) });
         (
@@ -244,44 +242,34 @@ pub unsafe extern "C" fn hew_stream_read_start_native(
             )),
             platform::host_io::StreamIoFields::EMPTY,
         )
+    } else if source.inner.generator().is_some() {
+        (
+            Backing::Generator {
+                stream,
+                parent,
+                closing: false,
+            },
+            platform::host_io::StreamIoFields::EMPTY,
+        )
     } else {
-        // SAFETY: stream is a live exclusive loan.
-        let is_generator = unsafe { (*stream).inner.generator().is_some() };
-        if is_generator {
-            (
-                Backing::Generator {
-                    stream,
-                    parent,
-                    closing: false,
-                },
+        match source.channel.clone() {
+            Some(core) if core.is_typed() => (
+                Backing::TypedRead(crate::channel_core::typed::TypedRead::new(
+                    core,
+                    // SAFETY: the caller lends a live descriptor during construction.
+                    Arc::new(unsafe { OwnedWaker::retain(&*waker) }),
+                )),
                 platform::host_io::StreamIoFields::EMPTY,
-            )
-        } else {
-            // SAFETY: the exclusive source loan is live until this request drains.
-            match unsafe { (*stream).channel.clone() } {
-                Some(core) if core.is_typed() => (
-                    Backing::TypedRead(crate::channel_core::typed::TypedRead::new(
-                        core,
-                        // SAFETY: the caller lends a live descriptor during construction.
-                        Arc::new(unsafe { OwnedWaker::retain(&*waker) }),
-                    )),
-                    platform::host_io::StreamIoFields::EMPTY,
-                ),
-                Some(core) => (
-                    Backing::Pipe(core),
-                    platform::host_io::StreamIoFields::EMPTY,
-                ),
-                None => {
-                    // SAFETY: caller's exclusive loan and live waker satisfy the reactor read start contract.
-                    match unsafe {
-                        platform::host_io::try_start_stream_reactor_read(
-                            stream, layout, parent, waker,
-                        )
-                    } {
-                        Some((io, fields)) => (Backing::Io(io), fields),
-                        None => platform::host_io::missing_stream_pipe_backing("read"),
-                    }
-                }
+            ),
+            Some(core) => (
+                Backing::Pipe(core),
+                platform::host_io::StreamIoFields::EMPTY,
+            ),
+            None => {
+                // SAFETY: the exclusive source loan and waker survive submission.
+                let (io, fields) =
+                    unsafe { platform::host_io::start_stream_read(stream, layout, parent, waker) };
+                (Backing::Io(io), fields)
             }
         }
     };
@@ -902,28 +890,26 @@ pub unsafe extern "C" fn hew_stream_operation_release_begin(
     unsafe { HewReleaseCursor::join([shared, envelope]) }
 }
 
+/// # Safety
+/// The exclusive source loan survives this operation and its producer drain.
+pub(crate) unsafe fn read_content(stream: *mut HewStream) -> Result<Option<Vec<u8>>, IoFailure> {
+    let _ = crate::stream::take_last_error();
+    // SAFETY: the producer owns the exclusive heap-handle loan.
+    let item = unsafe { (*stream).inner.next() };
+    match IoFailure::take_recorded() {
+        Some(failure) => Err(failure),
+        None => Ok(item),
+    }
+}
+
 #[cfg(not(target_arch = "wasm32"))]
 mod native_blocking {
     use std::ffi::c_void;
     use std::sync::Arc;
 
-    use super::{HewSink, HewStream};
+    use super::HewSink;
     use crate::async_io::{self, HewAsyncIo, IoFailure};
     use crate::wake::HewWaker;
-
-    /// # Safety
-    /// The exclusive source loan survives this operation and its producer drain.
-    pub(crate) unsafe fn read_content(
-        stream: *mut HewStream,
-    ) -> Result<Option<Vec<u8>>, IoFailure> {
-        let _ = crate::stream::take_last_error();
-        // SAFETY: the producer owns the exclusive heap-handle loan.
-        let item = unsafe { (*stream).inner.next() };
-        match IoFailure::take_recorded() {
-            Some(failure) => Err(failure),
-            None => Ok(item),
-        }
-    }
 
     /// # Safety
     /// The exclusive sink loan survives this operation and its producer drain.
@@ -1029,9 +1015,7 @@ mod native_blocking {
 #[cfg(all(test, not(target_arch = "wasm32")))]
 pub(super) use native_blocking::TestReactor;
 #[cfg(not(target_arch = "wasm32"))]
-pub(crate) use native_blocking::{
-    blocking_tcp_read, blocking_tcp_write, read_content, write_content,
-};
+pub(crate) use native_blocking::{blocking_tcp_read, blocking_tcp_write, write_content};
 
 #[cfg(all(test, not(target_arch = "wasm32")))]
 #[path = "delivery_tests.rs"]

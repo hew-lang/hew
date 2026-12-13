@@ -2,11 +2,93 @@
 
 ## [Unreleased]
 
+### Added
+
+- Browser tests can read the replay seed with `testing.seed()` and run
+  ready work with `testing.settle()` without jumping to a future timer.
+- Build WASI commands with the prebuilt SDK and `wasm-ld`. The SDK ships
+  the target C library, so you can link a guest without installing Rust.
+- Browser programs can split strings into lines and use `std.deque`.
+  Deques support both ends and close on scope exit.
+- WASI programs can combine paths, inspect files and expand glob patterns
+  under directories preopened by the host.
+- Browser programs can wait for an absolute deadline with `sleep_until`.
+  Periodic handlers keep their fractional millisecond intervals.
+- On WASI and in the browser VM, `os.temp_dir()` reads the guest's
+  `TMPDIR`. It returns a path without opening a directory.
+- Browser programs can use `std.os` with their own environment. The VM
+  copies the variables supplied to each run.
+- Build command arguments, spawn options and HTTP server limits on WASI
+  without starting a child process or listening on a socket.
+- Validate endpoints and build TLS and WebSocket options on WASI without
+  requiring a socket from the host.
+- WASI embedders can drain a set of actors with `hew_actor_drain_set`
+  and release the result with `hew_actor_drain_outcome_free`.
+- WASI programs can read and write files and consume file streams under
+  directories explicitly preopened by their host.
+- WASI programs can read command-line arguments, work with their own
+  environment and read the guest working and home directories through
+  `std.os`. The host chooses the arguments, variables and directory grants.
+
 ### Fixed
 
 - On Windows, cancelling a WebSocket write to a paused reader now lets the
   sending task stop. A partial frame closes that connection, and unrelated
   connections keep working.
+- In the browser, appending or slicing a large collection no longer passes
+  its elements as separate JavaScript arguments.
+- `Stream.take` honours the full count on WASI and in browser programs.
+  An unsuccessful non-blocking read leaves the count unchanged.
+- In the browser, `math.abs` on the minimum signed integer reports
+  `IntegerOverflow` and runs cleanup.
+- Optimized Wasm builds can suspend and resume an ask 10,000 calls deep
+  without reserving space for the reply on every caller’s stack.
+- When an actor stops before dispatch, the browser VM releases queued
+  payloads in the same order as the native runtime.
+- The browser VM drains completed child tasks without growing the JavaScript
+  stack and reports a task's cleanup failure at its origin.
+- In the browser VM, recover the original request when a selected actor
+  call is refused. A failed `main` now cuts outstanding work after cleanup.
+
+### Changed (breaking)
+
+- Browser runs with `HEW_GENERATE_POLICY` use the generator clock and
+  argument zero. Omit it when running with browser directory handles.
+- On WASI, calling `observe.barrier()` inside an actor now returns
+  `ObserveError.ActorTurn`. Call it from the requesting task instead.
+- Timers due in one tick wake by deadline, with ties in registration
+  order. Deterministic runs can select a different winner in a race.
+- Observe snapshots and traces follow the selected runtime. Remove
+  manual actor registration from Rust profiler clients. WASI commands
+  and reduced native builds now measure heap, actor and mailbox activity.
+- WASI commands can replace a file without a process ID. An unconfirmed
+  directory sync returns `CommitError.Uncertain` after replacement.
+- Limit jobs pinned to one processor to its share of the example queue.
+  Movable jobs can use all available slots and upload bytes.
+- Closing a browser actor stream before dispatch releases the queued
+  arguments without starting the producer. A wait on a supervised role
+  now detects a cycle through the selected actor.
+- Report a single actor failure when a handler observes an external stop.
+  Retain independent cleanup failures and omit child cancellation acknowledgements.
+- Record new replay schedules for pipe writes, browser collection callbacks
+  and browser stop hooks. A ready pipe write and a call to `Hash` or `Eq`
+  can continue in the current turn. Releasing a message no longer wakes
+  a sleeping actor. Browser stop hooks take a scheduler turn.
+- In the browser, replacing an empty string leaves the original text intact.
+- Recompile saved sandbox programs with rejecting `select` arms. The VM
+  requires the request layout at the point where a call can be refused.
+- The sandbox compiler takes the checked sources when emitting bytecode.
+  Actor failures and captured frames now include available source locations.
+- Remove `BuiltinTypeRole::WasmNativeOnlyHandle`. The checker identifies
+  native handles by their standard library declarations.
+- Actor-set drain reports a pinned actor as still live when the deadline
+  expires before it can be released.
+- Version 2 of the Wasm capability manifest generates Rust capability
+  identifiers from feature rows and removes separate backlog identifiers.
+- The Rust checker API drops `WasmUnsupportedFeature::FilesystemStreams`.
+  WASI file operations now check the guest's directory grants at run time.
+- The Rust checker API drops the WASI timer warning variants and
+  `WasmFeatureDisposition`. Timer calls and periodic handlers are supported.
 
 ## [0.13.1] - 2026-12-13
 

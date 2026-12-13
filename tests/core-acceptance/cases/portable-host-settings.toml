@@ -1,0 +1,11 @@
+[[case]]
+id = "portable-host-settings"
+intent = "Build a command, inherited spawn options and HTTP server limits without starting a child or opening a socket."
+source = "cases/portable-host-settings.hew"
+suites = ["acceptance", "safety"]
+timeout_seconds = 15
+engines = ["threads", "wasi", "vm"]
+
+[case.expected]
+stdout = "worker --input hello world\n64\n"
+exit = 0

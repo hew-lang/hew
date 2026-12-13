@@ -65,6 +65,7 @@ mod test_runner;
 mod toolchain_hint;
 mod util;
 mod wasi_runner;
+mod wasmtime;
 mod watch;
 mod wire;
 

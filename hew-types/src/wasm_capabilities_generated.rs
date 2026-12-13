@@ -19,16 +19,9 @@ f.write_str(self.0)
 }
 }
 
-/// Manifest-owned checker disposition.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum WasmFeatureDisposition { Warn, Reject }
-
-/// Exhaustive reject/warn feature carrier generated from the manifest.
+/// Exhaustive reject feature carrier generated from the manifest.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum WasmUnsupportedFeature {
-    Timers,
-    PeriodicTimers,
-    FilesystemStreams,
     TerminationSignals,
     DescriptorReadiness,
     HttpClient,
@@ -46,11 +39,8 @@ pub enum WasmUnsupportedFeature {
 
 #[allow(clippy::match_same_arms, reason = "one generated arm per manifest row keeps identity and mutation coverage explicit")]
 impl WasmUnsupportedFeature {
-    /// Every reject/warn variant, in manifest order.
+    /// Every reject variant, in manifest order.
     pub const ALL: &'static [Self] = &[
-        Self::Timers,
-        Self::PeriodicTimers,
-        Self::FilesystemStreams,
         Self::TerminationSignals,
         Self::DescriptorReadiness,
         Self::HttpClient,
@@ -70,9 +60,6 @@ impl WasmUnsupportedFeature {
     #[must_use]
     pub const fn capability_id(self) -> WasmCapabilityId {
         match self {
-            Self::Timers => WasmCapabilityId("timers-sleep"),
-            Self::PeriodicTimers => WasmCapabilityId("timers-every"),
-            Self::FilesystemStreams => WasmCapabilityId("filesystem-streams"),
             Self::TerminationSignals => WasmCapabilityId("termination-signals"),
             Self::DescriptorReadiness => WasmCapabilityId("descriptor-readiness"),
             Self::HttpClient => WasmCapabilityId("http-client"),
@@ -89,36 +76,10 @@ impl WasmUnsupportedFeature {
         }
     }
 
-    /// Checker disposition supplied by the manifest.
-    #[must_use]
-    pub const fn disposition(self) -> WasmFeatureDisposition {
-        match self {
-            Self::Timers => WasmFeatureDisposition::Warn,
-            Self::PeriodicTimers => WasmFeatureDisposition::Warn,
-            Self::FilesystemStreams => WasmFeatureDisposition::Reject,
-            Self::TerminationSignals => WasmFeatureDisposition::Reject,
-            Self::DescriptorReadiness => WasmFeatureDisposition::Reject,
-            Self::HttpClient => WasmFeatureDisposition::Reject,
-            Self::Smtp => WasmFeatureDisposition::Reject,
-            Self::WebSocket => WasmFeatureDisposition::Reject,
-            Self::HttpServer => WasmFeatureDisposition::Reject,
-            Self::TcpNetworking => WasmFeatureDisposition::Reject,
-            Self::ProcessExecution => WasmFeatureDisposition::Reject,
-            Self::Tls => WasmFeatureDisposition::Reject,
-            Self::Quic => WasmFeatureDisposition::Reject,
-            Self::Dns => WasmFeatureDisposition::Reject,
-            Self::OsEnv => WasmFeatureDisposition::Reject,
-            Self::Distributed => WasmFeatureDisposition::Reject,
-        }
-    }
-
     /// Stable diagnostic label.
     #[must_use]
     pub const fn label(self) -> &'static str {
         match self {
-            Self::Timers => "Timer operations",
-            Self::PeriodicTimers => "Timer operations",
-            Self::FilesystemStreams => "Ambient files and file-backed streams",
             Self::TerminationSignals => "Termination signal subscriptions",
             Self::DescriptorReadiness => "Descriptor readiness watches",
             Self::HttpClient => "std.net.http.client operations",
@@ -130,7 +91,7 @@ impl WasmUnsupportedFeature {
             Self::Tls => "std.net.tls operations",
             Self::Quic => "std.net.quic operations",
             Self::Dns => "std.net.dns resolver operations",
-            Self::OsEnv => "std.os environment and path operations",
+            Self::OsEnv => "std.os host identity",
             Self::Distributed => "Distributed node and remote-actor operations",
         }
     }
@@ -139,9 +100,6 @@ impl WasmUnsupportedFeature {
     #[must_use]
     pub const fn reason(self) -> &'static str {
         match self {
-            Self::Timers => "timers are cooperative on wasm32: a sleep parks the coroutine and an #[every(duration)] handler fires when the process driver next ticks the shared timer wheel, so granularity follows the driver steps rather than a dedicated ticker",
-            Self::PeriodicTimers => "timers are cooperative on wasm32: a sleep parks the coroutine and an #[every(duration)] handler fires when the process driver next ticks the shared timer wheel, so granularity follows the driver steps rather than a dedicated ticker",
-            Self::FilesystemStreams => "ambient file constructors and file-backed streams are unavailable on wasm32; WASI directory resources are separately classified",
             Self::TerminationSignals => "termination requests arrive through native signal handlers and a dispatcher thread; a wasm32 module receives no SIGTERM or console control events",
             Self::DescriptorReadiness => "a readiness watch waits on the native I/O reactor, which is not compiled for wasm32",
             Self::HttpClient => "the std.net.http.client wrappers are native-only and have no wasm32 networking bridge",
@@ -153,44 +111,62 @@ impl WasmUnsupportedFeature {
             Self::Tls => "the std.net.tls transport is backed by rustls over native sockets and has no wasm32 TLS bridge",
             Self::Quic => "the std.net.quic transport is backed by quinn over native sockets and has no wasm32 QUIC bridge",
             Self::Dns => "the std.net.dns resolver uses the native OS resolver and has no wasm32 implementation",
-            Self::OsEnv => "these environment and host information functions require the native OS runtime",
+            Self::OsEnv => "WASI supplies no host name or process ID",
             Self::Distributed => "the Node cluster API and remote actor calls route through the native mesh transport (hew_node_api_* / hew_remote_call_*), which is not compiled for wasm32",
         }
     }
 }
 
-/// Typed constants for every reject/warn feature and backlog identity.
+/// Typed constants for the declared feature identities.
 pub mod wasm_capability_ids {
     use super::WasmCapabilityId;
+    pub const ACTOR_ASK_REPLY: WasmCapabilityId = WasmCapabilityId("actor-ask-reply");
+    pub const ACTOR_CRASH_CONTAINMENT: WasmCapabilityId = WasmCapabilityId("actor-crash-containment");
     pub const ACTOR_DRAIN: WasmCapabilityId = WasmCapabilityId("actor-drain");
-    pub const ACTOR_EXIT_STATUS: WasmCapabilityId = WasmCapabilityId("actor-exit-status");
     pub const ACTOR_HEAP_LIMITS: WasmCapabilityId = WasmCapabilityId("actor-heap-limits");
-    pub const ALIAS_MESSAGING: WasmCapabilityId = WasmCapabilityId("alias-messaging");
-    pub const BLOCKING_POOL: WasmCapabilityId = WasmCapabilityId("blocking-pool");
-    pub const COOPERATIVE_YIELD: WasmCapabilityId = WasmCapabilityId("cooperative-yield");
+    pub const BASIC_ACTORS: WasmCapabilityId = WasmCapabilityId("basic-actors");
+    pub const COLLECTIONS_ARITHMETIC: WasmCapabilityId = WasmCapabilityId("collections-arithmetic");
+    pub const CRYPTO_ENCRYPT: WasmCapabilityId = WasmCapabilityId("crypto-encrypt");
+    pub const CRYPTO_RANDOM: WasmCapabilityId = WasmCapabilityId("crypto-random");
+    pub const CRYPTO_SIGN: WasmCapabilityId = WasmCapabilityId("crypto-sign");
     pub const DESCRIPTOR_READINESS: WasmCapabilityId = WasmCapabilityId("descriptor-readiness");
-    pub const DIAGNOSTIC_SOURCE_MAP: WasmCapabilityId = WasmCapabilityId("diagnostic-source-map");
+    pub const DIRECTORY_RESOURCES: WasmCapabilityId = WasmCapabilityId("directory-resources");
     pub const DISTRIBUTED: WasmCapabilityId = WasmCapabilityId("distributed");
     pub const DNS: WasmCapabilityId = WasmCapabilityId("dns");
+    pub const ENDPOINT_PARSING: WasmCapabilityId = WasmCapabilityId("endpoint-parsing");
+    pub const EXIT_STATUS_RANGE: WasmCapabilityId = WasmCapabilityId("exit-status-range");
+    pub const FILESYSTEM_INSPECTION: WasmCapabilityId = WasmCapabilityId("filesystem-inspection");
     pub const FILESYSTEM_STREAMS: WasmCapabilityId = WasmCapabilityId("filesystem-streams");
+    pub const GENERATORS: WasmCapabilityId = WasmCapabilityId("generators");
     pub const HTTP_CLIENT: WasmCapabilityId = WasmCapabilityId("http-client");
     pub const HTTP_SERVER: WasmCapabilityId = WasmCapabilityId("http-server");
-    pub const LAMBDA_ACTORS: WasmCapabilityId = WasmCapabilityId("lambda-actors");
-    pub const OS: WasmCapabilityId = WasmCapabilityId("os");
+    pub const JWT: WasmCapabilityId = WasmCapabilityId("jwt");
+    pub const LAYOUT_HASHMAP_HASHSET: WasmCapabilityId = WasmCapabilityId("layout-hashmap-hashset");
+    pub const LINK_MONITOR: WasmCapabilityId = WasmCapabilityId("link-monitor");
+    pub const OBSERVE_COUNTERS: WasmCapabilityId = WasmCapabilityId("observe-counters");
+    pub const PATTERNS_ADTS_GENERICS: WasmCapabilityId = WasmCapabilityId("patterns-adts-generics");
+    pub const PROCESS_CONTEXT: WasmCapabilityId = WasmCapabilityId("process-context");
     pub const PROCESS_EXECUTION: WasmCapabilityId = WasmCapabilityId("process-execution");
-    pub const PROFILER: WasmCapabilityId = WasmCapabilityId("profiler");
+    pub const PROCESS_SETTINGS: WasmCapabilityId = WasmCapabilityId("process-settings");
     pub const QUIC: WasmCapabilityId = WasmCapabilityId("quic");
-    pub const RUNTIME_SUBSTRATE_CLASSIFICATION: WasmCapabilityId = WasmCapabilityId("runtime-substrate-classification");
-    pub const RUNTIME_TRAPS: WasmCapabilityId = WasmCapabilityId("runtime-traps");
+    pub const SELECT: WasmCapabilityId = WasmCapabilityId("select");
+    pub const SEMAPHORE_BLOCKING_ACQUIRE: WasmCapabilityId = WasmCapabilityId("semaphore-blocking-acquire");
+    pub const SEMAPHORE_NON_BLOCKING: WasmCapabilityId = WasmCapabilityId("semaphore-non-blocking");
+    pub const SHUTDOWN_OBSERVATION: WasmCapabilityId = WasmCapabilityId("shutdown-observation");
     pub const SMTP: WasmCapabilityId = WasmCapabilityId("smtp");
+    pub const STDIN_INPUT: WasmCapabilityId = WasmCapabilityId("stdin-input");
     pub const STD_OS: WasmCapabilityId = WasmCapabilityId("std-os");
     pub const STREAMS: WasmCapabilityId = WasmCapabilityId("streams");
+    pub const STRUCTURED_CONCURRENCY: WasmCapabilityId = WasmCapabilityId("structured-concurrency");
+    pub const SUPERVISION_TREES: WasmCapabilityId = WasmCapabilityId("supervision-trees");
+    pub const TASKS: WasmCapabilityId = WasmCapabilityId("tasks");
     pub const TCP_NETWORKING: WasmCapabilityId = WasmCapabilityId("tcp-networking");
     pub const TERMINATION_SIGNALS: WasmCapabilityId = WasmCapabilityId("termination-signals");
     pub const TIMERS_EVERY: WasmCapabilityId = WasmCapabilityId("timers-every");
     pub const TIMERS_SLEEP: WasmCapabilityId = WasmCapabilityId("timers-sleep");
     pub const TLS: WasmCapabilityId = WasmCapabilityId("tls");
-    pub const WASI_SOCKETS: WasmCapabilityId = WasmCapabilityId("wasi-sockets");
+    pub const UNSEEDED_RANDOM: WasmCapabilityId = WasmCapabilityId("unseeded-random");
+    pub const UTC_CALENDAR: WasmCapabilityId = WasmCapabilityId("utc-calendar");
     pub const WEBSOCKET: WasmCapabilityId = WasmCapabilityId("websocket");
 }
 
@@ -213,35 +189,31 @@ pub struct WasmFunctionRejection {
 pub const NATIVE_ONLY_WASM_MODULE_REJECTIONS: &[WasmModuleRejection] = &[
     WasmModuleRejection { module: "std.net.http.client", feature: WasmUnsupportedFeature::HttpClient },
     WasmModuleRejection { module: "std.net.smtp", feature: WasmUnsupportedFeature::Smtp },
-    WasmModuleRejection { module: "std.net.websocket", feature: WasmUnsupportedFeature::WebSocket },
     WasmModuleRejection { module: "std.net.http.server", feature: WasmUnsupportedFeature::HttpServer },
-    WasmModuleRejection { module: "std.net", feature: WasmUnsupportedFeature::TcpNetworking },
-    WasmModuleRejection { module: "std.process", feature: WasmUnsupportedFeature::ProcessExecution },
-    WasmModuleRejection { module: "std.net.tls", feature: WasmUnsupportedFeature::Tls },
     WasmModuleRejection { module: "std.net.quic", feature: WasmUnsupportedFeature::Quic },
     WasmModuleRejection { module: "std.net.dns", feature: WasmUnsupportedFeature::Dns },
 ];
 
 /// Generated exact-function rejection classification.
 pub const NATIVE_ONLY_WASM_FUNCTION_REJECTIONS: &[WasmFunctionRejection] = &[
-    WasmFunctionRejection { module: "std.fs", function: "read", feature: WasmUnsupportedFeature::FilesystemStreams },
-    WasmFunctionRejection { module: "std.stream", function: "open", feature: WasmUnsupportedFeature::FilesystemStreams },
-    WasmFunctionRejection { module: "std.fs", function: "open_read", feature: WasmUnsupportedFeature::FilesystemStreams },
-    WasmFunctionRejection { module: "std.fs", function: "open_write", feature: WasmUnsupportedFeature::FilesystemStreams },
     WasmFunctionRejection { module: "std.os", function: "shutdown_signal", feature: WasmUnsupportedFeature::TerminationSignals },
     WasmFunctionRejection { module: "std.io", function: "watch_readable", feature: WasmUnsupportedFeature::DescriptorReadiness },
     WasmFunctionRejection { module: "std.io", function: "watch_writable", feature: WasmUnsupportedFeature::DescriptorReadiness },
-    WasmFunctionRejection { module: "std.os", function: "args", feature: WasmUnsupportedFeature::OsEnv },
-    WasmFunctionRejection { module: "std.os", function: "args_tail", feature: WasmUnsupportedFeature::OsEnv },
-    WasmFunctionRejection { module: "std.os", function: "env", feature: WasmUnsupportedFeature::OsEnv },
-    WasmFunctionRejection { module: "std.os", function: "set_env", feature: WasmUnsupportedFeature::OsEnv },
-    WasmFunctionRejection { module: "std.os", function: "remove_env", feature: WasmUnsupportedFeature::OsEnv },
-    WasmFunctionRejection { module: "std.os", function: "has_env", feature: WasmUnsupportedFeature::OsEnv },
-    WasmFunctionRejection { module: "std.os", function: "cwd", feature: WasmUnsupportedFeature::OsEnv },
-    WasmFunctionRejection { module: "std.os", function: "home_dir", feature: WasmUnsupportedFeature::OsEnv },
+    WasmFunctionRejection { module: "std.net.websocket", function: "connect", feature: WasmUnsupportedFeature::WebSocket },
+    WasmFunctionRejection { module: "std.net.websocket", function: "listen", feature: WasmUnsupportedFeature::WebSocket },
+    WasmFunctionRejection { module: "std.net", function: "listen", feature: WasmUnsupportedFeature::TcpNetworking },
+    WasmFunctionRejection { module: "std.net", function: "connect", feature: WasmUnsupportedFeature::TcpNetworking },
+    WasmFunctionRejection { module: "std.net", function: "connect_timeout", feature: WasmUnsupportedFeature::TcpNetworking },
+    WasmFunctionRejection { module: "std.net", function: "broadcast_except", feature: WasmUnsupportedFeature::TcpNetworking },
+    WasmFunctionRejection { module: "std.process", function: "run", feature: WasmUnsupportedFeature::ProcessExecution },
+    WasmFunctionRejection { module: "std.process", function: "run_argv", feature: WasmUnsupportedFeature::ProcessExecution },
+    WasmFunctionRejection { module: "std.process", function: "start", feature: WasmUnsupportedFeature::ProcessExecution },
+    WasmFunctionRejection { module: "std.process", function: "start_with_options", feature: WasmUnsupportedFeature::ProcessExecution },
+    WasmFunctionRejection { module: "std.process.Command", function: "output", feature: WasmUnsupportedFeature::ProcessExecution },
+    WasmFunctionRejection { module: "std.process.Command", function: "output_with_options", feature: WasmUnsupportedFeature::ProcessExecution },
+    WasmFunctionRejection { module: "std.net.tls", function: "connect", feature: WasmUnsupportedFeature::Tls },
     WasmFunctionRejection { module: "std.os", function: "hostname", feature: WasmUnsupportedFeature::OsEnv },
     WasmFunctionRejection { module: "std.os", function: "pid", feature: WasmUnsupportedFeature::OsEnv },
-    WasmFunctionRejection { module: "std.os", function: "temp_dir", feature: WasmUnsupportedFeature::OsEnv },
     WasmFunctionRejection { module: "std.net.cluster", function: "snapshot", feature: WasmUnsupportedFeature::Distributed },
     WasmFunctionRejection { module: "std.net.cluster", function: "watch", feature: WasmUnsupportedFeature::Distributed },
     WasmFunctionRejection { module: "std.net.cluster", function: "wait_registered", feature: WasmUnsupportedFeature::Distributed },
@@ -257,15 +229,29 @@ pub const NATIVE_ONLY_WASM_FUNCTION_REJECTIONS: &[WasmFunctionRejection] = &[
     WasmFunctionRejection { module: "std.work", function: "serve", feature: WasmUnsupportedFeature::Distributed },
 ];
 
+/// Canonical receiver declarations whose methods require a native handle.
+pub(crate) const NATIVE_ONLY_WASM_RECEIVERS: &[(&str, WasmUnsupportedFeature)] = &[
+    ("std.net.http.client.Response", WasmUnsupportedFeature::HttpClient),
+    ("std.net.smtp.Conn", WasmUnsupportedFeature::Smtp),
+    ("std.net.websocket.Conn", WasmUnsupportedFeature::WebSocket),
+    ("std.net.websocket.Server", WasmUnsupportedFeature::WebSocket),
+    ("std.net.http.server.Server", WasmUnsupportedFeature::HttpServer),
+    ("std.net.http.server.Request", WasmUnsupportedFeature::HttpServer),
+    ("std.net.Listener", WasmUnsupportedFeature::TcpNetworking),
+    ("std.net.Connection", WasmUnsupportedFeature::TcpNetworking),
+    ("std.process.Child", WasmUnsupportedFeature::ProcessExecution),
+    ("std.net.tls.TlsStream", WasmUnsupportedFeature::Tls),
+    ("std.net.quic.QUICEndpoint", WasmUnsupportedFeature::Quic),
+    ("std.net.quic.QUICConnection", WasmUnsupportedFeature::Quic),
+    ("std.net.quic.QUICStream", WasmUnsupportedFeature::Quic),
+    ("std.net.quic.QUICEvent", WasmUnsupportedFeature::Quic),
+];
+
 /// Generated canonical native-only module identities for sandbox and checker consumers.
 pub const NATIVE_ONLY_WASM_MODULES: &[&str] = &[
     "std.net.http.client",
     "std.net.smtp",
-    "std.net.websocket",
     "std.net.http.server",
-    "std.net",
-    "std.process",
-    "std.net.tls",
     "std.net.quic",
     "std.net.dns",
 ];
@@ -437,14 +423,14 @@ pub const GENERATE_FUNCTION_REJECTIONS: &[HostOperation] = &[
     HostOperation { identity: "std.net.dns.lookup_host", capability: WasmCapabilityId("dns") },
     HostOperation { identity: "std.net.dns.resolve_timed", capability: WasmCapabilityId("dns") },
     HostOperation { identity: "std.net.dns.lookup_host_timed", capability: WasmCapabilityId("dns") },
-    HostOperation { identity: "std.os.env", capability: WasmCapabilityId("std-os") },
-    HostOperation { identity: "std.os.set_env", capability: WasmCapabilityId("std-os") },
-    HostOperation { identity: "std.os.remove_env", capability: WasmCapabilityId("std-os") },
-    HostOperation { identity: "std.os.has_env", capability: WasmCapabilityId("std-os") },
-    HostOperation { identity: "std.os.home_dir", capability: WasmCapabilityId("std-os") },
+    HostOperation { identity: "std.os.env", capability: WasmCapabilityId("process-context") },
+    HostOperation { identity: "std.os.set_env", capability: WasmCapabilityId("process-context") },
+    HostOperation { identity: "std.os.remove_env", capability: WasmCapabilityId("process-context") },
+    HostOperation { identity: "std.os.has_env", capability: WasmCapabilityId("process-context") },
+    HostOperation { identity: "std.os.home_dir", capability: WasmCapabilityId("process-context") },
+    HostOperation { identity: "std.os.temp_dir", capability: WasmCapabilityId("process-context") },
     HostOperation { identity: "std.os.hostname", capability: WasmCapabilityId("std-os") },
     HostOperation { identity: "std.os.pid", capability: WasmCapabilityId("std-os") },
-    HostOperation { identity: "std.os.temp_dir", capability: WasmCapabilityId("std-os") },
     HostOperation { identity: "std.net.cluster.snapshot", capability: WasmCapabilityId("distributed") },
     HostOperation { identity: "std.net.cluster.watch", capability: WasmCapabilityId("distributed") },
     HostOperation { identity: "std.net.cluster.wait_registered", capability: WasmCapabilityId("distributed") },
@@ -532,14 +518,14 @@ pub const GENERATE_ENDPOINT_REJECTIONS: &[HostOperation] = &[
     HostOperation { identity: "hew_quic_stream_recv_timeout_hew", capability: WasmCapabilityId("quic") },
     HostOperation { identity: "hew_dns_resolve", capability: WasmCapabilityId("dns") },
     HostOperation { identity: "hew_dns_lookup_host", capability: WasmCapabilityId("dns") },
-    HostOperation { identity: "hew_env_get", capability: WasmCapabilityId("std-os") },
-    HostOperation { identity: "hew_env_set", capability: WasmCapabilityId("std-os") },
-    HostOperation { identity: "hew_env_remove", capability: WasmCapabilityId("std-os") },
-    HostOperation { identity: "hew_env_has", capability: WasmCapabilityId("std-os") },
-    HostOperation { identity: "hew_home_dir", capability: WasmCapabilityId("std-os") },
+    HostOperation { identity: "hew_env_get", capability: WasmCapabilityId("process-context") },
+    HostOperation { identity: "hew_env_set", capability: WasmCapabilityId("process-context") },
+    HostOperation { identity: "hew_env_remove", capability: WasmCapabilityId("process-context") },
+    HostOperation { identity: "hew_env_has", capability: WasmCapabilityId("process-context") },
+    HostOperation { identity: "hew_home_dir", capability: WasmCapabilityId("process-context") },
+    HostOperation { identity: "hew_temp_dir", capability: WasmCapabilityId("process-context") },
     HostOperation { identity: "hew_hostname", capability: WasmCapabilityId("std-os") },
     HostOperation { identity: "hew_pid", capability: WasmCapabilityId("std-os") },
-    HostOperation { identity: "hew_temp_dir", capability: WasmCapabilityId("std-os") },
     HostOperation { identity: "hew_node_watch_open", capability: WasmCapabilityId("distributed") },
     HostOperation { identity: "hew_node_watch_status", capability: WasmCapabilityId("distributed") },
     HostOperation { identity: "hew_node_watch_changes", capability: WasmCapabilityId("distributed") },

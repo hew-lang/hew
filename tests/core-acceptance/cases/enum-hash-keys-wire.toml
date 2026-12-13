@@ -4,7 +4,7 @@ intent = "A wire record holding a HashMap keyed by a wire enum and a HashSet of 
 source = "cases/enum-hash-keys-wire.hew"
 suites = ["acceptance", "safety"]
 timeout_seconds = 60
-engines = ["threads", "vm"]
+engines = ["threads", "wasi", "vm"]
 
 [case.expected]
 stdout = "2 2\n1\n2 2 true\n"

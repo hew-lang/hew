@@ -1017,9 +1017,10 @@ impl<'ctx> ModuleEmitter<'ctx, '_> {
         let entry = self.ctx.append_basic_block(wrapper, "entry");
         let builder = self.ctx.create_builder();
         builder.position_at_end(entry);
-        if !wasm {
-            self.emit_image_registration(&builder, node_support)?;
-        }
+        // Process settings apply before the first user instruction, even
+        // in a WASI command without a scheduler. Only native images set
+        // node transport support.
+        self.emit_image_registration(&builder, node_support.filter(|_| !wasm))?;
         self.emit_process_runtime_start(&builder, wrapper)?;
         self.emit_actor_observe_registration(&builder)?;
         self.emit_selected_entry_body(&builder, wrapper, entry_id, plan.action.clone())?;

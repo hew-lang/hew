@@ -4,7 +4,7 @@ intent = "An abandonment action that abandons a fresh value of its own type recu
 source = "cases/linear-abandon-recursion-root.hew"
 suites = ["acceptance", "safety"]
 timeout_seconds = 60
-engines = ["threads", "vm"]
+engines = ["threads", "wasi", "vm"]
 
 [case.expected]
 stdout = "start\n"

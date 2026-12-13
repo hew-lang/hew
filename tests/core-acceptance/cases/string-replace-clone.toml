@@ -4,6 +4,7 @@ intent = "Explicit clones survive their source scope and replacements preserve b
 source = "cases/string-replace-clone.hew"
 suites = ["acceptance", "safety"]
 timeout_seconds = 15
+engines = ["threads", "wasi", "vm"]
 
 [case.expected]
 stdout = "string clone and replace preserve owned Unicode text\n"

@@ -4,6 +4,7 @@ intent = "Indexing a copyable scalar and reading a generic field with an unused 
 source = "cases/resource-handle-projection-copies.hew"
 suites = ["acceptance", "safety"]
 timeout_seconds = 30
+engines = ["threads", "wasi", "vm"]
 
 [case.expected]
 stdout = "7\n3\n"

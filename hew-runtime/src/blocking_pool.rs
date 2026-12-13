@@ -582,10 +582,6 @@ pub(crate) fn stop_for_runtime(rt: &crate::runtime::RuntimeInner) {
 ///
 /// Idempotent within a runtime: subsequent calls under the same runtime return
 /// the same pointer.
-///
-/// WASM-TODO(blocking-pool): there is no blocking pool on WASM; transport callers
-/// on WASM keep their pre-existing unguarded blocking shape until a
-/// WASM-compatible deadline primitive exists.
 #[must_use]
 pub fn shared_blocking_pool() -> *mut HewBlockingPool {
     crate::runtime::rt_current().blocking_pool()

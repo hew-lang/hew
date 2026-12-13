@@ -1161,6 +1161,27 @@ fn lowers_scalar_return_to_private_result_out_contract() {
 }
 
 #[test]
+fn unopened_streams_and_sinks_retain_their_payload_descriptors() {
+    // Neither body produces an item. Both inventory entries have to come
+    // from the endpoint itself, including the nested vector element.
+    for endpoint in ["Stream", "Sink"] {
+        let module = lower_source_with_demand(
+            &format!("fn probe(consume owner: {endpoint}<Vec<bytes>>) {{ owner.close(); }}"),
+            hew_sir::SirLoweringDemand::EveryCallable,
+            "probe",
+        );
+        let inventory = physical_type_inventory(&module);
+        assert!(inventory.contains(&ResolvedTy::Bytes), "{endpoint}");
+        assert!(
+            inventory
+                .vectors()
+                .any(|vector| vector.element == ResolvedTy::Bytes),
+            "{endpoint} is missing the payload vector"
+        );
+    }
+}
+
+#[test]
 fn inventories_only_types_used_by_concrete_sir_bodies() {
     let module = lower_source(
         r"

@@ -279,6 +279,10 @@ export type FloatMethodOp =
   | "IsInfinite"
   | "IsSignNegative";
 export type FunctionV1 = {
+  /**
+   * Declaration shown in captured frames.
+   */
+  source_site?: number;
   actor_construction?: boolean;
   /**
    * A consuming method of a linear type: a release of its receiver
@@ -472,6 +476,7 @@ export type OpV1 = {
   definitions?: Array<ValueDef>;
   own?: Own | null;
   span?: SpanV1 | null | null;
+  source_site?: number;
 } & (
   | { op: "coverage.hit"; counter: number }
   | { op: "const.int"; dst: number; value: string; ty: string }
@@ -683,6 +688,10 @@ export type PackageV1 = {
    */
   suspend_kinds: Array<Extract<TermV1, { op: "suspend" }>["kind"]>;
   functions: Array<FunctionV1>;
+  /**
+   * One-based locations from the same checked text as the program.
+   */
+  source_sites?: Array<SourceSite>;
 };
 export type PlaceBase = { place: number } | { value: number };
 export type PlaceDecl =
@@ -1103,6 +1112,7 @@ export type SetValueOp =
   | "Remove"
   | "Clear"
   | "Elements";
+export type SourceSite = { file: string; line: number; column: number };
 export type SpanV1 = { start: number; end: number };
 export type StreamNextDetail = { park: boolean };
 export type StreamSendDetail = { park: boolean };
@@ -1177,7 +1187,7 @@ export type TcpOp =
   | "ReadTimeout"
   | "WriteTimeout"
   | "BroadcastExcept";
-export type TermV1 = { span?: SpanV1 | null | null } & (
+export type TermV1 = { span?: SpanV1 | null | null; source_site?: number } & (
   | { op: "materialize"; operation: OpV1; normal: Edge; failure: Edge }
   | { op: "return"; value: BoundaryOperand | null }
   | { op: "goto"; edge: Edge }

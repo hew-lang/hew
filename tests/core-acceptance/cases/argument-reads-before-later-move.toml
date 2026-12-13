@@ -4,7 +4,7 @@ intent = "An argument reading a part of a value that a later argument moves is e
 source = "cases/argument-reads-before-later-move.hew"
 suites = ["acceptance"]
 timeout_seconds = 30
-engines = ["threads", "vm"]
+engines = ["threads", "wasi", "vm"]
 
 [case.expected]
 stdout = """

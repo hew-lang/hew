@@ -4,7 +4,7 @@ intent = "A wait cycle through the earlier of two forked calls is reported by a 
 source = "cases/wait-cycle-fork-lost-edge.hew"
 suites = ["acceptance"]
 timeout_seconds = 20
-engines = ["threads", "driver"]
+engines = ["threads", "driver", "wasi", "vm"]
 workers = [1, 2]
 deterministic = "schedule=fifo"
 

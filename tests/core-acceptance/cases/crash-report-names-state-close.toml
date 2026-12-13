@@ -4,7 +4,7 @@ intent = "A fault while a stopping actor's state is closed is reported in that a
 source = "cases/crash-report-names-state-close.hew"
 suites = ["acceptance"]
 timeout_seconds = 30
-engines = ["threads", "driver", "vm"]
+engines = ["threads", "driver", "wasi", "vm"]
 workers = [1, 2, 8]
 deterministic = "schedule=fifo"
 

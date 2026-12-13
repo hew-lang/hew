@@ -665,6 +665,8 @@ struct ParityCase {
 struct CaseEnvironment {
     source: PathBuf,
     #[serde(default)]
+    argv: Vec<String>,
+    #[serde(default)]
     env: BTreeMap<String, String>,
     #[serde(default)]
     engines: Vec<String>,
@@ -787,7 +789,7 @@ fn main() {
     for name in ["configured", "unconfigured", "unregistered"] {
         let path = root.path().join(format!("{name}.hew"));
         let environment = environment_for_source(&cases, &path);
-        let output = run_native(&path, "", &environment);
+        let output = run_native(&path, "", &environment, &[]);
         let workers = if name == "configured" {
             "1".to_string()
         } else {
@@ -877,6 +879,7 @@ fn language_cohort_semaphore_waits_match_native() {
 struct VmCase {
     parity: ParityCase,
     environment: BTreeMap<String, String>,
+    argv: Vec<String>,
     stdout: String,
     exit: i32,
     reports: Option<String>,
@@ -1080,6 +1083,7 @@ fn vm_cases() -> Vec<VmCase> {
                 source_rel: leak(&format!("tests/core-acceptance/{source}")),
             },
             environment: native_environment(&environment),
+            argv: environment.argv,
             stdout: match expected.get("stdout_file") {
                 Some(file) => {
                     std::fs::read_to_string(root.join(file.as_str().expect("stdout_file path")))
@@ -1099,6 +1103,31 @@ fn vm_cases() -> Vec<VmCase> {
         });
     }
     cases
+}
+
+/// Fixture projects ship their sibling modules with the entry point.
+/// Single-file cases in the shared cases directory remain isolated.
+#[cfg(unix)]
+fn vm_case_inputs(case: &ParityCase) -> hew_compile::SourceSet {
+    let mut inputs = hew_compile::SourceSet::in_memory();
+    let source = Path::new(case.source_rel);
+    if source.starts_with("tests/core-acceptance/fixtures") {
+        let project = repo_root().join(source.parent().expect("fixture directory"));
+        for entry in std::fs::read_dir(project).expect("read fixture project") {
+            let entry = entry.expect("fixture module");
+            let path = entry.path();
+            if path.extension().is_some_and(|ext| ext == "hew")
+                && path.file_name() != source.file_name()
+                && entry.file_type().expect("fixture type").is_file()
+            {
+                inputs.insert(
+                    entry.file_name(),
+                    std::fs::read_to_string(path).expect("read module"),
+                );
+            }
+        }
+    }
+    inputs
 }
 
 /// Run every case of one shard natively and in the sandbox VM: the two agree
@@ -1127,8 +1156,9 @@ fn assert_vm_shard(shard: u64, shards: u64) {
             let (native, sandbox) = case_outputs_in(
                 &case.parity,
                 "",
-                hew_compile::SourceSet::in_memory(),
+                vm_case_inputs(&case.parity),
                 &case.environment,
+                &case.argv,
             );
             assert_exit_code_parity(&case.parity, &native, &sandbox);
             assert_stdout_parity(&case.parity, &native, &sandbox);
@@ -1666,52 +1696,6 @@ fn quoted_file_import_aliases_match_native() {
 
 #[cfg(unix)]
 #[test]
-fn imported_supervisor_stop_bounds_match_native() {
-    set_test_hewpath();
-    ensure_native_toolchain();
-    let mut inputs = hew_compile::SourceSet::in_memory();
-    inputs.insert(
-        "lib.hew",
-        include_str!("../../tests/core-acceptance/fixtures/imported-supervisor-stop-bound/lib.hew"),
-    );
-    assert_case_with_inputs(
-        &ParityCase {
-            test_name: "imported_supervisor_stop_bound",
-            source_rel: "tests/core-acceptance/fixtures/imported-supervisor-stop-bound/main.hew",
-        },
-        "",
-        inputs,
-    );
-}
-
-/// Each module reads `stop: none` in its own scope, including two clauses at
-/// the same byte offset in different files.
-#[cfg(unix)]
-#[test]
-fn stop_none_scopes_match_native() {
-    set_test_hewpath();
-    ensure_native_toolchain();
-    let mut inputs = hew_compile::SourceSet::in_memory();
-    inputs.insert(
-        "lib.hew",
-        include_str!("../../tests/core-acceptance/fixtures/stop-none-scopes/lib.hew"),
-    );
-    inputs.insert(
-        "clock.hew",
-        include_str!("../../tests/core-acceptance/fixtures/stop-none-scopes/clock.hew"),
-    );
-    assert_case_with_inputs(
-        &ParityCase {
-            test_name: "stop_none_scopes",
-            source_rel: "tests/core-acceptance/fixtures/stop-none-scopes/main.hew",
-        },
-        "",
-        inputs,
-    );
-}
-
-#[cfg(unix)]
-#[test]
 fn contextual_macros_native_and_vm() {
     let source = "macro add { ($x:expr) => expr { $x + 1 } } fn main() { println(add!(2)); }";
     let expanded = hew_wasm::expand_macro(source, Some(source.find("add!(2)").unwrap()))
@@ -1962,7 +1946,7 @@ fn case_outputs_with_inputs(
     inputs: hew_compile::SourceSet,
 ) -> (Output, Output) {
     let environment = fixture_environment(&repo_root().join(case.source_rel));
-    case_outputs_in(case, stdin, inputs, &environment)
+    case_outputs_in(case, stdin, inputs, &environment, &[])
 }
 
 #[cfg(unix)]
@@ -1971,10 +1955,11 @@ fn case_outputs_in(
     stdin: &str,
     inputs: hew_compile::SourceSet,
     environment: &BTreeMap<String, String>,
+    arguments: &[String],
 ) -> (Output, Output) {
     let repo_root = repo_root();
     let source_path = repo_root.join(case.source_rel);
-    let native = run_native(&source_path, stdin, environment);
+    let native = run_native(&source_path, stdin, environment, arguments);
     let source = std::fs::read_to_string(&source_path).unwrap_or_else(|err| {
         panic!(
             "failed to read parity source {} for {}: {err}",
@@ -2005,7 +1990,7 @@ fn case_outputs_in(
     let stdin_path = tempdir.path().join("stdin.txt");
     std::fs::write(&stdin_path, stdin)
         .unwrap_or_else(|err| panic!("failed to write stdin for {}: {err}", case.test_name));
-    let sandbox = run_sandbox(&bytecode_path, &stdin_path, environment);
+    let sandbox = run_sandbox(&bytecode_path, &stdin_path, environment, arguments);
     (native, sandbox)
 }
 
@@ -2031,9 +2016,9 @@ fn assert_stderr_parity(case: &ParityCase, native: &Output, sandbox: &Output) {
 }
 
 /// Compare stderr line for line, the actor and supervised role a failure
-/// names included. Three things only native writes are set aside: the source
-/// location of a failure, the worker thread of a turn, and the closing count
-/// of unrecovered crashes.
+/// names included. Source paths differ between disk and the in-memory
+/// project. Native threads also report the worker and a closing count of
+/// unrecovered crashes.
 #[cfg(unix)]
 fn comparable_stderr(stderr: &str) -> Vec<String> {
     stderr
@@ -2201,7 +2186,7 @@ fn assert_exact_stdout(case: &ParityCase, native: &Output) {
         "float_classification" => Some(
             "nan=false finite=true infinite=false\nnan=false finite=false infinite=true\nnan=false finite=false infinite=true\nnan=true finite=false infinite=false\n4609434218613702656\n13835058055282163712\nfalse\nfalse\ntrue\ntrue\n1.5\n-0.25\nrefused infinity: NonFinite\n",
         ),
-        "pointer_width_native64" => Some("4294967296\n4294967296\n"),
+        "pointer_width_native64" => Some("4294967296\n4294967296\n9223372036854775807 18446744073709551615\n"),
         "signed_min_div_actor_rem_i8" => Some("handler failed\nafter\n"),
         "signed_min_div_defer_div_i64" => Some("quotient cleanup\nmain cleanup\n"),
         "signed_min_div_neighbours" => Some(
@@ -2274,7 +2259,12 @@ fn assert_stdout_parity(case: &ParityCase, native: &Output, sandbox: &Output) {
 }
 
 #[cfg(unix)]
-fn run_native(source_path: &Path, stdin: &str, environment: &BTreeMap<String, String>) -> Output {
+fn run_native(
+    source_path: &Path,
+    stdin: &str,
+    environment: &BTreeMap<String, String>,
+    arguments: &[String],
+) -> Output {
     let output_dir = tempfile::tempdir().expect("native parity output directory");
     // Compare execution output on both paths. The sandbox API returns frontend
     // warnings as diagnostics, so native compiler warnings are separate too.
@@ -2298,6 +2288,7 @@ fn run_native(source_path: &Path, stdin: &str, environment: &BTreeMap<String, St
         describe_output(&compiled),
     );
     Command::new(binary)
+        .args(arguments)
         .current_dir(repo_root())
         .env("HEW_STD", repo_root().join("std"))
         .env("HEW_SEED", HEW_SEED)
@@ -2313,7 +2304,17 @@ fn run_sandbox(
     bytecode_path: &Path,
     stdin_path: &Path,
     environment: &BTreeMap<String, String>,
+    arguments: &[String],
 ) -> Output {
+    let context = bytecode_path.with_file_name("context.json");
+    let argv = std::iter::once("program")
+        .chain(arguments.iter().map(String::as_str))
+        .collect::<Vec<_>>();
+    std::fs::write(
+        &context,
+        serde_json::json!({ "argv": argv, "env": environment }).to_string(),
+    )
+    .expect("write guest inputs");
     parity_runner::command()
         .arg(bytecode_path)
         .arg("--seed")
@@ -2322,7 +2323,8 @@ fn run_sandbox(
         .arg(stdin_path)
         .current_dir(repo_root())
         .env("NO_COLOR", "1")
-        .envs(environment)
+        .arg("--context")
+        .arg(context)
         .output()
         .unwrap_or_else(|err| panic!("failed to spawn sandbox parity runner: {err}"))
 }
@@ -2543,7 +2545,7 @@ fn assert_inline_source_parity(test_name: &str, source: &str) {
     let source_path = tempdir.path().join("main.hew");
     std::fs::write(&source_path, source).expect("write inline parity source");
     let env = BTreeMap::new();
-    let native = run_native(&source_path, "", &env);
+    let native = run_native(&source_path, "", &env, &[]);
     let sandbox_compile = compile_to_sandbox_bytecode_with_inputs(
         source,
         Some(SANDBOX_PROFILE),
@@ -2571,7 +2573,7 @@ fn assert_inline_source_parity(test_name: &str, source: &str) {
     )
     .expect("write bytecode");
     std::fs::write(&stdin_path, "").expect("write stdin");
-    let sandbox = run_sandbox(&bytecode_path, &stdin_path, &env);
+    let sandbox = run_sandbox(&bytecode_path, &stdin_path, &env, &[]);
     assert_exit_code_parity(&case, &native, &sandbox);
     assert_stdout_parity(&case, &native, &sandbox);
     assert_stderr_parity(&case, &native, &sandbox);
@@ -2629,7 +2631,7 @@ fn restart_window_boundary_matches_native_deterministic_clock() {
         ("outside\n", 0, "1001\npending restart\nrestarted\n"),
     ] {
         let (native, sandbox) =
-            case_outputs_in(&case, input, hew_compile::SourceSet::in_memory(), &env);
+            case_outputs_in(&case, input, hew_compile::SourceSet::in_memory(), &env, &[]);
         assert_exit_code_parity(&case, &native, &sandbox);
         assert_stdout_parity(&case, &native, &sandbox);
         assert_stderr_parity(&case, &native, &sandbox);

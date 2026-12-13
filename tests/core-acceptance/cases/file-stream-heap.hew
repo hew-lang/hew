@@ -1,0 +1,27 @@
+import std.stream;
+
+#[max_heap(16)]
+actor Reader {
+    receive fn read(consume source: stream.Stream<bytes>) -> i64 {
+        match source.recv() {
+            .Some(chunk) => chunk.len(),
+            .None => 0,
+        }
+    }
+}
+
+fn main() {
+    let reader = spawn Reader;
+    let empty = stream.open("resource-empty.bin").expect("open empty");
+    assert(reader.read(empty).expect("empty stream fits") == 0);
+    let source = stream.open("resource-read.bin").expect("open nonempty");
+    match reader.read(source) {
+        .Err(.Trapped(info)) => assert(match info.kind {
+            .HeapExceeded => true,
+            _ => false,
+        }),
+        _ => panic("file read should exceed the actor budget"),
+    }
+    stopped(reader);
+    println("file stream budget");
+}

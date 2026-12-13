@@ -4,7 +4,7 @@ intent = "Terminating an actor abandons the linear argument of a message still q
 source = "cases/linear-abandon-terminate-queued.hew"
 suites = ["acceptance", "safety"]
 timeout_seconds = 30
-engines = ["threads", "vm"]
+engines = ["threads", "wasi", "vm"]
 
 [case.expected]
 stdout = "rollback 2\nrollback 1\nterminated\n"

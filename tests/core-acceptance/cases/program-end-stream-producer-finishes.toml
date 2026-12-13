@@ -4,7 +4,7 @@ intent = "A consumer whose producer sends finishes its wait; nothing remains and
 source = "cases/program-end-stream-producer-finishes.hew"
 suites = ["acceptance"]
 timeout_seconds = 20
-engines = ["driver", "vm"]
+engines = ["driver", "wasi", "vm"]
 deterministic = ""
 
 [case.expected]

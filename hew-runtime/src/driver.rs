@@ -23,6 +23,7 @@ use std::collections::VecDeque;
 use std::ptr;
 use std::sync::atomic::{AtomicPtr, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
+use std::time::Duration;
 
 use crate::activation::{activate_queued_actor, SchedulerQueueEntry};
 use crate::timer_wheel::{hew_timer_wheel_new, HewTimerWheel};
@@ -401,10 +402,15 @@ fn background_holds_clock() -> bool {
 
 /// Whether any participant is waiting to run.
 pub(crate) fn has_queued_work() -> bool {
+    queue_depth() != 0
+}
+
+/// The number of ready participants in the process driver.
+pub(crate) fn queue_depth() -> u64 {
     if !active() {
-        return false;
+        return 0;
     }
-    !READY.lock_or_recover().entries.is_empty()
+    READY.lock_or_recover().entries.len() as u64
 }
 
 /// Whether something would go ahead of a participant that yields: another one
@@ -581,9 +587,13 @@ fn next_timer() -> Option<crate::timer_deadline::Deadline> {
     unsafe { crate::timer_wheel::timer_wheel_next_deadline(global_wheel()) }
 }
 
-/// Move the clock to `deadline`: set the virtual clock, or wait for the host
-/// clock to reach it.
-fn move_clock_to(deadline: crate::timer_deadline::Deadline) {
+/// Move the clock to the earliest pending timer and fire what is due there.
+/// Return false if no timer can come due within the host wait budget.
+/// Moving a virtual clock consumes no host wait time.
+fn advance_to_next_timer(max_wait: Duration) -> bool {
+    let Some(deadline) = next_timer() else {
+        return false;
+    };
     if active_config().virtual_clock {
         // The simulation/guest clock protocol deliberately uses milliseconds.
         // Round only at that host boundary, never inside the timer wheel.
@@ -595,17 +605,12 @@ fn move_clock_to(deadline: crate::timer_deadline::Deadline) {
             );
         }
     } else {
-        std::thread::sleep(deadline.remaining(crate::timer_wheel::now_for_wheel()));
+        let delay = deadline.remaining(crate::timer_wheel::now_for_wheel());
+        if delay > max_wait {
+            return false;
+        }
+        std::thread::sleep(delay);
     }
-}
-
-/// Move the clock to the earliest pending timer and fire what is due there.
-/// Returns false when no timer can come due.
-fn advance_to_next_timer() -> bool {
-    let Some(deadline) = next_timer() else {
-        return false;
-    };
-    move_clock_to(deadline);
     fire_due_timers();
     true
 }
@@ -629,14 +634,14 @@ pub(crate) enum Advance {
 /// The caller found its wait unfinished, so `#[background]` turns that alone
 /// are ready do not hold the clock.
 pub(crate) fn advance_program(still_waiting: impl Fn() -> bool) -> Advance {
-    if background_holds_clock() && advance_to_next_timer() {
+    if background_holds_clock() && advance_to_next_timer(Duration::MAX) {
         return Advance::Recheck;
     }
     let ran = run_to_quiescence();
-    if ran || advance_to_next_timer() {
+    if ran || advance_to_next_timer(Duration::MAX) {
         return Advance::Recheck;
     }
-    if await_host() {
+    if await_host(Duration::MAX) {
         return Advance::Recheck;
     }
     // A host completion publishes its wake before retiring its registration.
@@ -663,9 +668,9 @@ fn idle() -> bool {
 /// Wait for the host operations in flight. Returns whether the driver may have
 /// something to run: an operation publishes its wake before it stops counting,
 /// so a wake that landed since the queue was found empty is in it now.
-fn await_host() -> bool {
+fn await_host(max_wait: Duration) -> bool {
     if host_work_in_flight() {
-        wait_for_host();
+        wait_for_host(max_wait);
         return true;
     }
     has_queued_work()
@@ -687,6 +692,17 @@ fn fail(reason: &str) -> ! {
     std::process::exit(DRIVER_FAILURE_EXIT);
 }
 
+/// Make one step of normal driver progress, bounding only the time spent
+/// waiting on the host. A bounded caller such as an actor drain must be able
+/// to return an incomplete result without invoking process stall recovery.
+pub(crate) fn advance_wait(max_wait: Duration) -> bool {
+    (background_holds_clock() && advance_to_next_timer(max_wait))
+        || run_next()
+        || fire_due_timers() > 0
+        || advance_to_next_timer(max_wait)
+        || await_host(max_wait)
+}
+
 /// Advance the process one step while a participant waits.
 ///
 /// Runs one ready participant; with none ready, fires the timers due now; with
@@ -698,16 +714,7 @@ fn fail(reason: &str) -> ! {
 /// ends: unfinished after a stall report, or as a deadlock of the runtime's
 /// own when there was nothing to report.
 pub(crate) fn step() {
-    if background_holds_clock() && advance_to_next_timer() {
-        return;
-    }
-    if run_next() {
-        return;
-    }
-    if fire_due_timers() > 0 || advance_to_next_timer() {
-        return;
-    }
-    if await_host() {
+    if advance_wait(Duration::MAX) {
         return;
     }
     if crate::program_end::wake_stale_parked() {
@@ -722,12 +729,15 @@ pub(crate) fn step() {
     fail("deadlock: nothing is runnable and no timer can come due");
 }
 
-fn wait_for_host() {
+fn wait_for_host(max_wait: Duration) {
     let ready = READY.lock_or_recover();
     if ready.entries.is_empty() {
         // Bounded so a reactor completion that publishes nothing is
         // re-examined promptly.
-        crate::platform::clock::wait_driver_for_host(ready, std::time::Duration::from_millis(10));
+        crate::platform::clock::wait_driver_for_host(
+            ready,
+            max_wait.min(Duration::from_millis(10)),
+        );
     }
 }
 

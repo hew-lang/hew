@@ -244,8 +244,8 @@ Decision criteria before claiming multi-runtime WASM support:
    state through `Runtime`, not module statics.
 2. No WASM exported `*_with_runtime` symbol ignores a non-null runtime handle.
 3. Timer and bridge metadata are per-runtime or explicitly proven immutable.
-4. Tests cover two WASM runtimes in one host process, or the gap is documented
-   with a tracked WASM-TODO and the native multi-runtime test is cfg-gated.
+4. Execution tests show two runtimes using independent queues and clocks in
+   one WASM instance.
 
 Until those criteria pass, WASM accepts the handle shape for ABI parity but only
 promises one live runtime. Native-only behaviour must be named in code and PR

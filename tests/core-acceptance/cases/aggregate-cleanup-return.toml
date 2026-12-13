@@ -4,6 +4,7 @@ intent = "Resource owners in records, tuples, variants, collections and opaque w
 source = "cases/aggregate-cleanup-return.hew"
 suites = ["acceptance", "safety"]
 timeout_seconds = 30
+engines = ["threads", "wasi", "vm"]
 
 [case.expected]
 stdout = "resource\nearly\nclose 1\n1\nlate\nclose 1\n2\nrecord\nearly\nclose 1\n1\nlate\nclose 1\n2\ntuple\nearly\nclose 1\n1\nlate\nclose 1\n2\noption\nearly\nclose 1\n1\nlate\nclose 1\n2\nresult\nearly\nclose 1\n1\nlate\nclose 1\n2\nenum_payload\nearly\nclose 1\n1\nlate\nclose 1\n2\nvec\nearly\nclose 1\n1\nlate\nclose 1\n2\nhashmap\nearly\nclose 1\n1\nlate\nclose 1\n2\nopaque\nearly\nclose 1\n1\nlate\nclose 1\n2\n"

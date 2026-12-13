@@ -7,6 +7,24 @@ export async function runBytecode(
   input: unknown,
   options: RunOptions = {},
 ): Promise<SandboxTrace> {
+  return execute(input, options);
+}
+
+// A caller requesting output alone never consumes the history of instructions,
+// scheduler choices or allocated identities. Preserve the same failure path.
+export function runForResult(
+  input: unknown,
+  options: RunOptions,
+  schedulerBudget?: number,
+): Promise<SandboxTrace> {
+  return execute(input, options, { schedulerBudget });
+}
+
+async function execute(
+  input: unknown,
+  options: RunOptions,
+  resultOnly?: { schedulerBudget?: number },
+): Promise<SandboxTrace> {
   let bytecode;
   try {
     bytecode = validateBytecodePackage(input);
@@ -37,5 +55,5 @@ export async function runBytecode(
     });
     return trace.finish();
   }
-  return runPackageV1(bytecode, options);
+  return runPackageV1(bytecode, options, resultOnly);
 }

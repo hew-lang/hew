@@ -2,8 +2,10 @@
 id = "stream-lines-chunks-take"
 intent = "The lazy stream adaptors consume their source, chain, and close the whole chain when the consumer stops early."
 source = "cases/stream-lines-chunks-take.hew"
+fixtures = "fixtures/file-resources"
 suites = ["acceptance", "safety"]
 timeout_seconds = 30
+engines = ["threads", "wasi"]
 
 [case.expected]
 stdout = "stream adaptors\n"

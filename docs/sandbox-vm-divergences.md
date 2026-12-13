@@ -13,8 +13,8 @@ returns `sandbox_rejected` for capabilities outside the browser runtime.
 
 The VM executes ordinary functions, closures, records, enums, machines,
 collections and checked arithmetic. Resumable frames support actors,
-supervisors, tasks, scopes, deadlines, select, race, generators and bounded
-in-memory pipes. Structural formatting follows the checked nested `Display`
+supervisors, periodic handlers, links, monitors, tasks, scopes, deadlines,
+select, race, generators and bounded in-memory pipes. Structural formatting follows the checked nested `Display`
 selections and can suspend or fail through those callbacks.
 
 Typed JSON, CBOR, YAML, TOML and MessagePack use the native Rust codec
@@ -42,7 +42,7 @@ developers; `capability` retains the operation identity for tooling.
 | Category | Meaning | Examples |
 | --- | --- | --- |
 | `native_only` | The operation requires a host capability. | Filesystem access, network sockets, remote actor calls. |
-| `not_implemented` | The browser executor has no implementation for the operation. | Periodic handlers, links and monitors, opaque resource close, missing library shims. |
+| `not_implemented` | The browser executor has no implementation for the operation. | A library call with no VM implementation. |
 | `invalid_package` | The package does not satisfy the supported bytecode contract. | Missing entry point, unknown schema or opcode. |
 
 Unimplemented features are refused before the program prints output.

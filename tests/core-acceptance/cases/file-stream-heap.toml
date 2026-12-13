@@ -1,0 +1,12 @@
+[[case]]
+id = "file-stream-heap"
+intent = "An actor can receive EOF under a small heap budget. A nonempty file chunk larger than the budget traps with HeapExceeded."
+source = "cases/file-stream-heap.hew"
+fixtures = "fixtures/file-resources"
+suites = ["acceptance", "safety"]
+timeout_seconds = 15
+engines = ["threads", "wasi"]
+
+[case.expected]
+stdout = "file stream budget\n"
+exit = 1

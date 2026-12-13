@@ -4,9 +4,8 @@ intent = "The test controls expose the selected seed and drain ready work withou
 source = "cases/driver-testing-controls.hew"
 suites = ["acceptance"]
 timeout_seconds = 10
-
-[case.env]
-HEW_DETERMINISTIC = "schedule=fifo,seed=42"
+engines = ["driver", "wasi", "vm"]
+deterministic = "schedule=fifo,seed=314159"
 
 [case.expected]
 stdout = "turn\nsettled\n"

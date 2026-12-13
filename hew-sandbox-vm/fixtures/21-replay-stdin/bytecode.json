@@ -3,7 +3,7 @@
   "aggregates": [],
   "bytes": [],
   "closures": [],
-  "compiler_version": "hew-wasm-0.12.1",
+  "compiler_version": "hew-wasm-0.13.1",
   "entry": {
     "exit": "unit",
     "function": 0
@@ -61,6 +61,7 @@
               "own": "owned",
               "value": 0
             },
+            "source_site": 1,
             "span": {
               "end": 43,
               "start": 43
@@ -134,6 +135,7 @@
               "op": "move",
               "own": "owned",
               "source": 1,
+              "source_site": 1,
               "span": {
                 "end": 43,
                 "start": 43
@@ -185,6 +187,7 @@
             "op": "switch.variant",
             "scrutinee": 2,
             "shape": 2,
+            "source_site": 1,
             "span": {
               "end": 43,
               "start": 43
@@ -201,6 +204,7 @@
               "to": 4
             },
             "op": "goto",
+            "source_site": 1,
             "span": {
               "end": 43,
               "start": 43
@@ -225,6 +229,7 @@
               "to": 21
             },
             "op": "goto",
+            "source_site": 1,
             "span": {
               "end": 43,
               "start": 43
@@ -283,12 +288,14 @@
               "dst": 8,
               "op": "const.str",
               "own": "owned",
+              "source_site": 2,
               "span": {
                 "end": 65,
                 "start": 65
               },
               "str": 0
             },
+            "source_site": 2,
             "span": {
               "end": 65,
               "start": 65
@@ -329,6 +336,7 @@
               "own": "owned",
               "value": 10
             },
+            "source_site": 1,
             "span": {
               "end": 43,
               "start": 43
@@ -349,6 +357,7 @@
               "to": 12
             },
             "op": "checked_raise",
+            "source_site": 2,
             "span": {
               "end": 65,
               "start": 65
@@ -366,6 +375,7 @@
               "to": 14
             },
             "op": "goto",
+            "source_site": 2,
             "span": {
               "end": 65,
               "start": 65
@@ -424,6 +434,7 @@
             {
               "dst": null,
               "op": "destroy_value",
+              "source_site": 1,
               "span": {
                 "end": 43,
                 "start": 43
@@ -446,6 +457,7 @@
               "to": 21
             },
             "op": "goto",
+            "source_site": 1,
             "span": {
               "end": 43,
               "start": 43
@@ -462,6 +474,7 @@
               "to": 19
             },
             "op": "goto",
+            "source_site": 1,
             "span": {
               "end": 43,
               "start": 43
@@ -554,6 +567,7 @@
             "op": "switch.variant",
             "scrutinee": 12,
             "shape": 0,
+            "source_site": 1,
             "span": {
               "end": 43,
               "start": 43
@@ -588,6 +602,7 @@
               "op": "load.take",
               "own": "owned",
               "place": 0,
+              "source_site": 1,
               "span": {
                 "end": 43,
                 "start": 43
@@ -609,6 +624,7 @@
               "to": 24
             },
             "op": "goto",
+            "source_site": 1,
             "span": {
               "end": 43,
               "start": 43
@@ -642,12 +658,14 @@
               "dst": 17,
               "op": "const.str",
               "own": "owned",
+              "source_site": 3,
               "span": {
                 "end": 84,
                 "start": 84
               },
               "str": 1
             },
+            "source_site": 3,
             "span": {
               "end": 84,
               "start": 84
@@ -679,6 +697,7 @@
               "to": 28
             },
             "op": "goto",
+            "source_site": 1,
             "span": {
               "end": 43,
               "start": 43
@@ -703,6 +722,7 @@
               "to": 28
             },
             "op": "goto",
+            "source_site": 3,
             "span": {
               "end": 84,
               "start": 84
@@ -719,6 +739,7 @@
               "to": 27
             },
             "op": "checked_raise",
+            "source_site": 3,
             "span": {
               "end": 84,
               "start": 84
@@ -736,6 +757,7 @@
               "to": 4
             },
             "op": "goto",
+            "source_site": 3,
             "span": {
               "end": 84,
               "start": 84
@@ -789,12 +811,14 @@
               "dst": 20,
               "op": "const.str",
               "own": "owned",
+              "source_site": 4,
               "span": {
                 "end": 108,
                 "start": 108
               },
               "str": 2
             },
+            "source_site": 4,
             "span": {
               "end": 108,
               "start": 108
@@ -816,6 +840,7 @@
               "op": "load.take",
               "own": "owned",
               "place": 1,
+              "source_site": 5,
               "span": {
                 "end": 117,
                 "start": 117
@@ -837,6 +862,7 @@
               "to": 35
             },
             "op": "goto",
+            "source_site": 4,
             "span": {
               "end": 108,
               "start": 108
@@ -853,6 +879,7 @@
               "to": 31
             },
             "op": "checked_raise",
+            "source_site": 4,
             "span": {
               "end": 108,
               "start": 108
@@ -870,6 +897,7 @@
               "to": 33
             },
             "op": "goto",
+            "source_site": 4,
             "span": {
               "end": 108,
               "start": 108
@@ -961,6 +989,7 @@
             },
             "result_member_shapes": [],
             "result_shape": null,
+            "source_site": 4,
             "span": {
               "end": 108,
               "start": 108
@@ -998,6 +1027,7 @@
             {
               "dst": null,
               "op": "destroy_value",
+              "source_site": 4,
               "span": {
                 "end": 108,
                 "start": 108
@@ -1030,6 +1060,7 @@
             "result": null,
             "result_member_shapes": [],
             "result_shape": null,
+            "source_site": 6,
             "span": {
               "end": 100,
               "start": 100
@@ -1048,6 +1079,7 @@
               "to": 40
             },
             "op": "goto",
+            "source_site": 4,
             "span": {
               "end": 108,
               "start": 108
@@ -1106,6 +1138,7 @@
             {
               "dst": null,
               "op": "destroy_value",
+              "source_site": 6,
               "span": {
                 "end": 100,
                 "start": 100
@@ -1120,6 +1153,7 @@
               "to": 43
             },
             "op": "goto",
+            "source_site": 6,
             "span": {
               "end": 100,
               "start": 100
@@ -1139,6 +1173,7 @@
           "params": [],
           "term": {
             "op": "return",
+            "source_site": 6,
             "span": {
               "end": 100,
               "start": 100
@@ -1162,7 +1197,8 @@
           "managed_type": 4,
           "origin": "local"
         }
-      ]
+      ],
+      "source_site": 0
     },
     {
       "blocks": [
@@ -1225,6 +1261,7 @@
               "op": "load.borrow",
               "own": "guaranteed",
               "place": 0,
+              "source_site": 8,
               "span": null
             }
           ],
@@ -1267,6 +1304,7 @@
             "op": "switch.variant",
             "scrutinee": 2,
             "shape": 2,
+            "source_site": 9,
             "span": null
           }
         },
@@ -1372,8 +1410,10 @@
               "op": "copy_value",
               "own": "owned",
               "source": 4,
+              "source_site": 8,
               "span": null
             },
+            "source_site": 9,
             "span": null
           }
         },
@@ -1411,8 +1451,10 @@
               "op": "copy_value",
               "own": "owned",
               "source": 6,
+              "source_site": 8,
               "span": null
             },
+            "source_site": 9,
             "span": null
           }
         },
@@ -1456,6 +1498,7 @@
               "op": "load.take",
               "own": "owned",
               "place": 1,
+              "source_site": 10,
               "span": null
             }
           ],
@@ -1474,6 +1517,7 @@
               "to": 16
             },
             "op": "goto",
+            "source_site": 9,
             "span": null
           }
         },
@@ -1487,6 +1531,7 @@
               "to": 11
             },
             "op": "checked_raise",
+            "source_site": 9,
             "span": null,
             "trap": "heap_exceeded"
           }
@@ -1501,6 +1546,7 @@
               "to": 14
             },
             "op": "goto",
+            "source_site": 9,
             "span": null
           }
         },
@@ -1595,6 +1641,7 @@
               "to": 48
             },
             "op": "goto",
+            "source_site": 9,
             "span": null
           }
         },
@@ -1658,8 +1705,10 @@
               "op": "copy_value",
               "own": "owned",
               "source": 1,
+              "source_site": 11,
               "span": null
             },
+            "source_site": 12,
             "span": null
           }
         },
@@ -1673,6 +1722,7 @@
               "to": 19
             },
             "op": "checked_raise",
+            "source_site": 9,
             "span": null,
             "trap": "heap_exceeded"
           }
@@ -1687,6 +1737,7 @@
               "to": 21
             },
             "op": "goto",
+            "source_site": 9,
             "span": null
           }
         },
@@ -1750,6 +1801,7 @@
               "dst": 15,
               "op": "const.str",
               "own": "none",
+              "source_site": 12,
               "span": null,
               "str": 3
             },
@@ -1764,6 +1816,7 @@
               "dst": 16,
               "op": "const.int",
               "own": "none",
+              "source_site": 12,
               "span": null,
               "ty": "u32",
               "value": "2"
@@ -1809,6 +1862,7 @@
             },
             "result_member_shapes": [],
             "result_shape": null,
+            "source_site": 12,
             "span": null,
             "structural": null,
             "unwind": {
@@ -1827,6 +1881,7 @@
               "to": 25
             },
             "op": "checked_raise",
+            "source_site": 12,
             "span": null,
             "trap": "heap_exceeded"
           }
@@ -1841,6 +1896,7 @@
               "to": 27
             },
             "op": "goto",
+            "source_site": 12,
             "span": null
           }
         },
@@ -1905,6 +1961,7 @@
               "op": "load.borrow",
               "own": "guaranteed",
               "place": 2,
+              "source_site": 13,
               "span": null
             }
           ],
@@ -1935,6 +1992,7 @@
               "own": "owned",
               "value": 20
             },
+            "source_site": 13,
             "span": null,
             "unwind": {
               "args": [],
@@ -1952,6 +2010,7 @@
               "to": 32
             },
             "op": "goto",
+            "source_site": 12,
             "span": null
           }
         },
@@ -2047,6 +2106,7 @@
             },
             "result_member_shapes": [],
             "result_shape": null,
+            "source_site": 12,
             "span": null,
             "structural": null,
             "unwind": {
@@ -2072,6 +2132,7 @@
               "to": 37
             },
             "op": "goto",
+            "source_site": 13,
             "span": null
           }
         },
@@ -2127,6 +2188,7 @@
             {
               "dst": null,
               "op": "destroy_value",
+              "source_site": 12,
               "span": null,
               "value": 21
             }
@@ -2149,6 +2211,7 @@
               "value": 23
             },
             "op": "panic",
+            "source_site": 12,
             "span": null
           }
         },
@@ -2162,6 +2225,7 @@
               "to": 42
             },
             "op": "goto",
+            "source_site": 12,
             "span": null
           }
         },
@@ -2221,6 +2285,7 @@
               "to": 46
             },
             "op": "goto",
+            "source_site": 12,
             "span": null
           }
         },
@@ -2286,6 +2351,7 @@
               "to": 49
             },
             "op": "goto",
+            "source_site": 9,
             "span": null
           }
         },
@@ -2302,6 +2368,7 @@
           "params": [],
           "term": {
             "op": "return",
+            "source_site": 9,
             "span": null,
             "value": {
               "decision": "move",
@@ -2341,7 +2408,8 @@
           "managed_type": 8,
           "origin": "local"
         }
-      ]
+      ],
+      "source_site": 7
     },
     {
       "blocks": [
@@ -2394,6 +2462,7 @@
               "own": "owned",
               "value": 0
             },
+            "source_site": 15,
             "span": null,
             "unwind": {
               "args": [],
@@ -2497,6 +2566,7 @@
             "op": "switch.variant",
             "scrutinee": 1,
             "shape": 3,
+            "source_site": 15,
             "span": null
           }
         },
@@ -2510,6 +2580,7 @@
               "to": 4
             },
             "op": "goto",
+            "source_site": 15,
             "span": null
           }
         },
@@ -2541,6 +2612,7 @@
               "op": "load.take",
               "own": "owned",
               "place": 0,
+              "source_site": 15,
               "span": null
             }
           ],
@@ -2559,6 +2631,7 @@
               "to": 10
             },
             "op": "goto",
+            "source_site": 15,
             "span": null
           }
         },
@@ -2590,6 +2663,7 @@
               "op": "load.take",
               "own": "owned",
               "place": 1,
+              "source_site": 15,
               "span": null
             }
           ],
@@ -2608,6 +2682,7 @@
               "to": 11
             },
             "op": "goto",
+            "source_site": 15,
             "span": null
           }
         },
@@ -2636,6 +2711,7 @@
               "to": 13
             },
             "op": "goto",
+            "source_site": 15,
             "span": null
           }
         },
@@ -2657,6 +2733,7 @@
               "op": "variant.make",
               "own": "owned",
               "shape": 2,
+              "source_site": 15,
               "span": null,
               "variant": 1
             }
@@ -2674,6 +2751,7 @@
               "to": 12
             },
             "op": "goto",
+            "source_site": 15,
             "span": null
           }
         },
@@ -2690,6 +2768,7 @@
           "params": [],
           "term": {
             "op": "return",
+            "source_site": 15,
             "span": null,
             "value": {
               "decision": "move",
@@ -2725,6 +2804,7 @@
               "op": "load.borrow",
               "own": "guaranteed",
               "place": 2,
+              "source_site": 16,
               "span": null
             }
           ],
@@ -2759,6 +2839,7 @@
             },
             "result_member_shapes": [],
             "result_shape": null,
+            "source_site": 16,
             "span": null,
             "structural": null,
             "unwind": null
@@ -2788,6 +2869,7 @@
               "to": 16
             },
             "op": "branch",
+            "source_site": 16,
             "span": null,
             "then": {
               "args": [],
@@ -2811,6 +2893,7 @@
               "op": "variant.make",
               "own": "owned",
               "shape": 0,
+              "source_site": 17,
               "span": null,
               "variant": 1
             },
@@ -2829,6 +2912,7 @@
               "op": "variant.make",
               "own": "owned",
               "shape": 2,
+              "source_site": 18,
               "span": null,
               "variant": 0
             }
@@ -2840,6 +2924,7 @@
               "to": 17
             },
             "op": "goto",
+            "source_site": 18,
             "span": null
           }
         },
@@ -2871,8 +2956,10 @@
               "op": "load.copy",
               "own": "owned",
               "place": 2,
+              "source_site": 19,
               "span": null
             },
+            "source_site": 19,
             "span": null
           }
         },
@@ -2889,6 +2976,7 @@
           "params": [],
           "term": {
             "op": "return",
+            "source_site": 18,
             "span": null,
             "value": {
               "decision": "move",
@@ -2931,6 +3019,7 @@
               "op": "load.borrow",
               "own": "guaranteed",
               "place": 2,
+              "source_site": 20,
               "span": null
             }
           ],
@@ -2965,6 +3054,7 @@
             },
             "result_member_shapes": [],
             "result_shape": null,
+            "source_site": 20,
             "span": null,
             "structural": null,
             "unwind": null
@@ -2980,6 +3070,7 @@
               "to": 21
             },
             "op": "checked_raise",
+            "source_site": 19,
             "span": null,
             "trap": "heap_exceeded"
           }
@@ -2994,6 +3085,7 @@
               "to": 22
             },
             "op": "goto",
+            "source_site": 19,
             "span": null
           }
         },
@@ -3043,6 +3135,7 @@
               "dst": 22,
               "op": "const.int",
               "own": "none",
+              "source_site": 21,
               "span": null,
               "ty": "i64",
               "value": "1"
@@ -3080,6 +3173,7 @@
               "value": 23
             },
             "rhs": 22,
+            "source_site": 21,
             "span": null,
             "ty": "i64"
           }
@@ -3122,6 +3216,7 @@
             },
             "result_member_shapes": [],
             "result_shape": 4,
+            "source_site": 19,
             "span": null,
             "structural": null,
             "unwind": null
@@ -3137,6 +3232,7 @@
               "to": 27
             },
             "op": "checked_raise",
+            "source_site": 21,
             "span": null,
             "trap": "integer_overflow"
           }
@@ -3151,6 +3247,7 @@
               "to": 29
             },
             "op": "goto",
+            "source_site": 21,
             "span": null
           }
         },
@@ -3240,6 +3337,7 @@
             "op": "switch.variant",
             "scrutinee": 26,
             "shape": 4,
+            "source_site": 19,
             "span": null
           }
         },
@@ -3293,6 +3391,7 @@
               "to": 35
             },
             "op": "branch",
+            "source_site": 19,
             "span": null,
             "then": {
               "args": [],
@@ -3310,6 +3409,7 @@
               "to": 56
             },
             "op": "goto",
+            "source_site": 22,
             "span": null
           }
         },
@@ -3328,6 +3428,7 @@
               "op": "load.take",
               "own": "owned",
               "place": 2,
+              "source_site": 23,
               "span": null
             },
             {
@@ -3342,6 +3443,7 @@
               "op": "move",
               "own": "owned",
               "source": 31,
+              "source_site": 23,
               "span": null
             }
           ],
@@ -3374,6 +3476,7 @@
               4
             ],
             "result_shape": null,
+            "source_site": 23,
             "span": null,
             "structural": null,
             "unwind": {
@@ -3392,6 +3495,7 @@
               "to": 56
             },
             "op": "goto",
+            "source_site": 22,
             "span": null
           }
         },
@@ -3419,12 +3523,14 @@
                 36
               ],
               "shape": null,
+              "source_site": 23,
               "span": null
             },
             {
               "dst": null,
               "op": "store.init",
               "place": 2,
+              "source_site": 23,
               "span": null,
               "value": 35
             }
@@ -3460,8 +3566,10 @@
               "op": "load.copy",
               "own": "owned",
               "place": 2,
+              "source_site": 24,
               "span": null
             },
+            "source_site": 24,
             "span": null
           }
         },
@@ -3472,6 +3580,7 @@
               "dst": null,
               "op": "store.init",
               "place": 2,
+              "source_site": 23,
               "span": null,
               "value": 32
             }
@@ -3483,6 +3592,7 @@
               "to": 29
             },
             "op": "goto",
+            "source_site": 23,
             "span": null
           }
         },
@@ -3501,6 +3611,7 @@
               "op": "load.borrow",
               "own": "guaranteed",
               "place": 2,
+              "source_site": 25,
               "span": null
             }
           ],
@@ -3535,6 +3646,7 @@
             },
             "result_member_shapes": [],
             "result_shape": null,
+            "source_site": 25,
             "span": null,
             "structural": null,
             "unwind": null
@@ -3550,6 +3662,7 @@
               "to": 40
             },
             "op": "checked_raise",
+            "source_site": 24,
             "span": null,
             "trap": "heap_exceeded"
           }
@@ -3564,6 +3677,7 @@
               "to": 29
             },
             "op": "goto",
+            "source_site": 24,
             "span": null
           }
         },
@@ -3587,6 +3701,7 @@
               "dst": 42,
               "op": "const.int",
               "own": "none",
+              "source_site": 26,
               "span": null,
               "ty": "i64",
               "value": "1"
@@ -3624,6 +3739,7 @@
               "value": 43
             },
             "rhs": 42,
+            "source_site": 26,
             "span": null,
             "ty": "i64"
           }
@@ -3666,6 +3782,7 @@
             },
             "result_member_shapes": [],
             "result_shape": 4,
+            "source_site": 24,
             "span": null,
             "structural": null,
             "unwind": null
@@ -3681,6 +3798,7 @@
               "to": 44
             },
             "op": "checked_raise",
+            "source_site": 26,
             "span": null,
             "trap": "integer_overflow"
           }
@@ -3695,6 +3813,7 @@
               "to": 46
             },
             "op": "goto",
+            "source_site": 26,
             "span": null
           }
         },
@@ -3784,6 +3903,7 @@
             "op": "switch.variant",
             "scrutinee": 46,
             "shape": 4,
+            "source_site": 24,
             "span": null
           }
         },
@@ -3837,6 +3957,7 @@
               "to": 52
             },
             "op": "branch",
+            "source_site": 24,
             "span": null,
             "then": {
               "args": [],
@@ -3854,6 +3975,7 @@
               "to": 55
             },
             "op": "goto",
+            "source_site": 27,
             "span": null
           }
         },
@@ -3872,6 +3994,7 @@
               "op": "load.take",
               "own": "owned",
               "place": 2,
+              "source_site": 28,
               "span": null
             },
             {
@@ -3886,6 +4009,7 @@
               "op": "move",
               "own": "owned",
               "source": 51,
+              "source_site": 28,
               "span": null
             }
           ],
@@ -3918,6 +4042,7 @@
               4
             ],
             "result_shape": null,
+            "source_site": 28,
             "span": null,
             "structural": null,
             "unwind": {
@@ -3936,6 +4061,7 @@
               "to": 55
             },
             "op": "goto",
+            "source_site": 27,
             "span": null
           }
         },
@@ -3963,12 +4089,14 @@
                 56
               ],
               "shape": null,
+              "source_site": 28,
               "span": null
             },
             {
               "dst": null,
               "op": "store.init",
               "place": 2,
+              "source_site": 28,
               "span": null,
               "value": 55
             }
@@ -3986,6 +4114,7 @@
               "to": 55
             },
             "op": "goto",
+            "source_site": 28,
             "span": null
           }
         },
@@ -3996,6 +4125,7 @@
               "dst": null,
               "op": "store.init",
               "place": 2,
+              "source_site": 28,
               "span": null,
               "value": 52
             }
@@ -4007,6 +4137,7 @@
               "to": 46
             },
             "op": "goto",
+            "source_site": 28,
             "span": null
           }
         },
@@ -4016,6 +4147,7 @@
             {
               "dst": null,
               "op": "destroy_value",
+              "source_site": 28,
               "span": null,
               "value": 38
             }
@@ -4027,6 +4159,7 @@
               "to": 56
             },
             "op": "goto",
+            "source_site": 28,
             "span": null
           }
         },
@@ -4036,6 +4169,7 @@
             {
               "dst": null,
               "op": "destroy_value",
+              "source_site": 28,
               "span": null,
               "value": 18
             },
@@ -4051,6 +4185,7 @@
               "op": "load.borrow",
               "own": "guaranteed",
               "place": 2,
+              "source_site": 29,
               "span": null
             }
           ],
@@ -4079,6 +4214,7 @@
             },
             "result_member_shapes": [],
             "result_shape": null,
+            "source_site": 30,
             "span": null,
             "structural": null,
             "unwind": {
@@ -4111,6 +4247,7 @@
               "op": "variant.make",
               "own": "owned",
               "shape": 0,
+              "source_site": 31,
               "span": null,
               "variant": 0
             },
@@ -4129,6 +4266,7 @@
               "op": "variant.make",
               "own": "owned",
               "shape": 2,
+              "source_site": 31,
               "span": null,
               "variant": 0
             }
@@ -4146,6 +4284,7 @@
               "to": 59
             },
             "op": "goto",
+            "source_site": 31,
             "span": null
           }
         },
@@ -4166,6 +4305,7 @@
               "to": 22
             },
             "op": "goto",
+            "source_site": 30,
             "span": null
           }
         },
@@ -4182,6 +4322,7 @@
           "params": [],
           "term": {
             "op": "return",
+            "source_site": 31,
             "span": null,
             "value": {
               "decision": "move",
@@ -4210,7 +4351,8 @@
           "managed_type": 5,
           "origin": "local"
         }
-      ]
+      ],
+      "source_site": 14
     },
     {
       "blocks": [
@@ -4286,6 +4428,7 @@
             "op": "switch.variant",
             "scrutinee": 0,
             "shape": 1,
+            "source_site": 33,
             "span": null
           }
         },
@@ -4370,9 +4513,11 @@
               "dst": 5,
               "op": "const.str",
               "own": "owned",
+              "source_site": 34,
               "span": null,
               "str": 4
             },
+            "source_site": 34,
             "span": null
           }
         },
@@ -4409,9 +4554,11 @@
               "dst": 11,
               "op": "const.str",
               "own": "owned",
+              "source_site": 35,
               "span": null,
               "str": 5
             },
+            "source_site": 35,
             "span": null
           }
         },
@@ -4449,8 +4596,10 @@
               "op": "copy_value",
               "own": "owned",
               "source": 2,
+              "source_site": 36,
               "span": null
             },
+            "source_site": 34,
             "span": null
           }
         },
@@ -4464,6 +4613,7 @@
               "to": 10
             },
             "op": "checked_raise",
+            "source_site": 34,
             "span": null,
             "trap": "heap_exceeded"
           }
@@ -4478,6 +4628,7 @@
               "to": 12
             },
             "op": "goto",
+            "source_site": 34,
             "span": null
           }
         },
@@ -4566,6 +4717,7 @@
             },
             "result_member_shapes": [],
             "result_shape": null,
+            "source_site": 34,
             "span": null,
             "structural": null,
             "unwind": {
@@ -4584,6 +4736,7 @@
               "to": 16
             },
             "op": "checked_raise",
+            "source_site": 34,
             "span": null,
             "trap": "heap_exceeded"
           }
@@ -4598,6 +4751,7 @@
               "to": 19
             },
             "op": "goto",
+            "source_site": 34,
             "span": null
           }
         },
@@ -4673,6 +4827,7 @@
             {
               "dst": null,
               "op": "destroy_value",
+              "source_site": 34,
               "span": null,
               "value": 8
             },
@@ -4698,6 +4853,7 @@
               "to": 46
             },
             "op": "goto",
+            "source_site": 34,
             "span": null
           }
         },
@@ -4711,6 +4867,7 @@
               "to": 25
             },
             "op": "goto",
+            "source_site": 34,
             "span": null
           }
         },
@@ -4814,8 +4971,10 @@
               "op": "copy_value",
               "own": "owned",
               "source": 4,
+              "source_site": 37,
               "span": null
             },
+            "source_site": 35,
             "span": null
           }
         },
@@ -4829,6 +4988,7 @@
               "to": 29
             },
             "op": "checked_raise",
+            "source_site": 35,
             "span": null,
             "trap": "heap_exceeded"
           }
@@ -4843,6 +5003,7 @@
               "to": 31
             },
             "op": "goto",
+            "source_site": 35,
             "span": null
           }
         },
@@ -4931,6 +5092,7 @@
             },
             "result_member_shapes": [],
             "result_shape": null,
+            "source_site": 35,
             "span": null,
             "structural": null,
             "unwind": {
@@ -4949,6 +5111,7 @@
               "to": 35
             },
             "op": "checked_raise",
+            "source_site": 35,
             "span": null,
             "trap": "heap_exceeded"
           }
@@ -4963,6 +5126,7 @@
               "to": 38
             },
             "op": "goto",
+            "source_site": 35,
             "span": null
           }
         },
@@ -5038,6 +5202,7 @@
             {
               "dst": null,
               "op": "destroy_value",
+              "source_site": 35,
               "span": null,
               "value": 14
             },
@@ -5063,6 +5228,7 @@
               "to": 46
             },
             "op": "goto",
+            "source_site": 35,
             "span": null
           }
         },
@@ -5076,6 +5242,7 @@
               "to": 44
             },
             "op": "goto",
+            "source_site": 35,
             "span": null
           }
         },
@@ -5161,6 +5328,7 @@
               "to": 47
             },
             "op": "goto",
+            "source_site": 33,
             "span": null
           }
         },
@@ -5170,6 +5338,7 @@
           "params": [],
           "term": {
             "op": "return",
+            "source_site": 33,
             "span": null,
             "value": {
               "decision": "move",
@@ -5188,7 +5357,8 @@
           "value": 0
         }
       ],
-      "places": []
+      "places": [],
+      "source_site": 32
     },
     {
       "blocks": [
@@ -5253,6 +5423,7 @@
                 "to": 6
               }
             ],
+            "source_site": 39,
             "span": null,
             "unwind": {
               "args": [],
@@ -5336,6 +5507,7 @@
               "op": "load.borrow",
               "own": "guaranteed",
               "place": 0,
+              "source_site": 40,
               "span": null
             }
           ],
@@ -5370,6 +5542,7 @@
             },
             "result_member_shapes": [],
             "result_shape": null,
+            "source_site": 40,
             "span": null,
             "structural": null,
             "unwind": null
@@ -5385,6 +5558,7 @@
               "to": 4
             },
             "op": "goto",
+            "source_site": 39,
             "span": null
           }
         },
@@ -5398,6 +5572,7 @@
               "to": 4
             },
             "op": "goto",
+            "source_site": 39,
             "span": null
           }
         },
@@ -5425,6 +5600,7 @@
               "to": 11
             },
             "op": "branch",
+            "source_site": 40,
             "span": null,
             "then": {
               "args": [],
@@ -5455,6 +5631,7 @@
             },
             "result_member_shapes": [],
             "result_shape": null,
+            "source_site": 41,
             "span": null,
             "structural": null,
             "unwind": {
@@ -5473,6 +5650,7 @@
               "to": 22
             },
             "op": "goto",
+            "source_site": 40,
             "span": null
           }
         },
@@ -5504,6 +5682,7 @@
               "op": "load.borrow",
               "own": "guaranteed",
               "place": 1,
+              "source_site": 42,
               "span": null
             },
             {
@@ -5517,6 +5696,7 @@
               "dst": 8,
               "op": "const.str",
               "own": "owned",
+              "source_site": 43,
               "span": null,
               "str": 6
             }
@@ -5556,6 +5736,7 @@
             },
             "result_member_shapes": [],
             "result_shape": null,
+            "source_site": 42,
             "span": null,
             "structural": null,
             "unwind": null
@@ -5571,6 +5752,7 @@
               "to": 15
             },
             "op": "goto",
+            "source_site": 41,
             "span": null
           }
         },
@@ -5640,6 +5822,7 @@
               "dst": 11,
               "op": "unary",
               "own": "none",
+              "source_site": 42,
               "span": null,
               "ty": "bool",
               "unary_op": "Not",
@@ -5648,6 +5831,7 @@
             {
               "dst": null,
               "op": "destroy_value",
+              "source_site": 42,
               "span": null,
               "value": 8
             }
@@ -5666,6 +5850,7 @@
               "to": 19
             },
             "op": "branch",
+            "source_site": 42,
             "span": null,
             "then": {
               "args": [],
@@ -5688,6 +5873,7 @@
               "op": "load.take",
               "own": "owned",
               "place": 1,
+              "source_site": 44,
               "span": null
             }
           ],
@@ -5700,6 +5886,7 @@
               "to": 20
             },
             "op": "goto",
+            "source_site": 45,
             "span": null
           }
         },
@@ -5720,6 +5907,7 @@
               "to": 22
             },
             "op": "goto",
+            "source_site": 42,
             "span": null
           }
         },
@@ -5741,6 +5929,7 @@
               "op": "variant.make",
               "own": "owned",
               "shape": 1,
+              "source_site": 45,
               "span": null,
               "variant": 0
             },
@@ -5759,6 +5948,7 @@
               "op": "variant.make",
               "own": "owned",
               "shape": 3,
+              "source_site": 46,
               "span": null,
               "variant": 1
             }
@@ -5776,6 +5966,7 @@
               "to": 21
             },
             "op": "goto",
+            "source_site": 46,
             "span": null
           }
         },
@@ -5798,6 +5989,7 @@
           "params": [],
           "term": {
             "op": "return",
+            "source_site": 46,
             "span": null,
             "value": {
               "decision": "move",
@@ -5820,6 +6012,7 @@
               "op": "load.take",
               "own": "owned",
               "place": 0,
+              "source_site": 47,
               "span": null
             }
           ],
@@ -5832,6 +6025,7 @@
               "to": 23
             },
             "op": "goto",
+            "source_site": 47,
             "span": null
           }
         },
@@ -5853,6 +6047,7 @@
               "op": "variant.make",
               "own": "owned",
               "shape": 3,
+              "source_site": 47,
               "span": null,
               "variant": 0
             }
@@ -5870,6 +6065,7 @@
               "to": 24
             },
             "op": "goto",
+            "source_site": 47,
             "span": null
           }
         },
@@ -5886,6 +6082,7 @@
           "params": [],
           "term": {
             "op": "return",
+            "source_site": 47,
             "span": null,
             "value": {
               "decision": "move",
@@ -5909,10 +6106,11 @@
           "managed_type": 4,
           "origin": "local"
         }
-      ]
+      ],
+      "source_site": 38
     }
   ],
-  "hew_version": "0.12.1",
+  "hew_version": "0.13.1",
   "managed_types": [
     {
       "id": 0,
@@ -6136,6 +6334,248 @@
     }
   ],
   "schema_version": "hew.sandbox.bytecode.v1",
+  "source_sites": [
+    {
+      "column": 1,
+      "file": "playground.hew",
+      "line": 3
+    },
+    {
+      "column": 16,
+      "file": "playground.hew",
+      "line": 4
+    },
+    {
+      "column": 38,
+      "file": "playground.hew",
+      "line": 4
+    },
+    {
+      "column": 57,
+      "file": "playground.hew",
+      "line": 4
+    },
+    {
+      "column": 13,
+      "file": "playground.hew",
+      "line": 5
+    },
+    {
+      "column": 22,
+      "file": "playground.hew",
+      "line": 5
+    },
+    {
+      "column": 5,
+      "file": "playground.hew",
+      "line": 5
+    },
+    {
+      "column": 9,
+      "file": "std/result.hew",
+      "line": 74
+    },
+    {
+      "column": 15,
+      "file": "std/result.hew",
+      "line": 75
+    },
+    {
+      "column": 9,
+      "file": "std/result.hew",
+      "line": 75
+    },
+    {
+      "column": 23,
+      "file": "std/result.hew",
+      "line": 76
+    },
+    {
+      "column": 33,
+      "file": "std/result.hew",
+      "line": 77
+    },
+    {
+      "column": 30,
+      "file": "std/result.hew",
+      "line": 77
+    },
+    {
+      "column": 43,
+      "file": "std/result.hew",
+      "line": 77
+    },
+    {
+      "column": 1,
+      "file": "std/io.hew",
+      "line": 50
+    },
+    {
+      "column": 16,
+      "file": "std/io.hew",
+      "line": 51
+    },
+    {
+      "column": 8,
+      "file": "std/io.hew",
+      "line": 52
+    },
+    {
+      "column": 16,
+      "file": "std/io.hew",
+      "line": 53
+    },
+    {
+      "column": 9,
+      "file": "std/io.hew",
+      "line": 53
+    },
+    {
+      "column": 11,
+      "file": "std/io.hew",
+      "line": 55
+    },
+    {
+      "column": 20,
+      "file": "std/io.hew",
+      "line": 55
+    },
+    {
+      "column": 33,
+      "file": "std/io.hew",
+      "line": 55
+    },
+    {
+      "column": 14,
+      "file": "std/io.hew",
+      "line": 65
+    },
+    {
+      "column": 21,
+      "file": "std/io.hew",
+      "line": 57
+    },
+    {
+      "column": 19,
+      "file": "std/io.hew",
+      "line": 58
+    },
+    {
+      "column": 28,
+      "file": "std/io.hew",
+      "line": 58
+    },
+    {
+      "column": 41,
+      "file": "std/io.hew",
+      "line": 58
+    },
+    {
+      "column": 22,
+      "file": "std/io.hew",
+      "line": 62
+    },
+    {
+      "column": 29,
+      "file": "std/io.hew",
+      "line": 60
+    },
+    {
+      "column": 29,
+      "file": "std/io.hew",
+      "line": 67
+    },
+    {
+      "column": 11,
+      "file": "std/io.hew",
+      "line": 67
+    },
+    {
+      "column": 5,
+      "file": "std/io.hew",
+      "line": 67
+    },
+    {
+      "column": 5,
+      "file": "std/io.hew",
+      "line": 30
+    },
+    {
+      "column": 9,
+      "file": "std/io.hew",
+      "line": 31
+    },
+    {
+      "column": 31,
+      "file": "std/io.hew",
+      "line": 32
+    },
+    {
+      "column": 32,
+      "file": "std/io.hew",
+      "line": 33
+    },
+    {
+      "column": 40,
+      "file": "std/io.hew",
+      "line": 32
+    },
+    {
+      "column": 42,
+      "file": "std/io.hew",
+      "line": 33
+    },
+    {
+      "column": 1,
+      "file": "std/io.hew",
+      "line": 111
+    },
+    {
+      "column": 9,
+      "file": "std/io.hew",
+      "line": 113
+    },
+    {
+      "column": 8,
+      "file": "std/io.hew",
+      "line": 115
+    },
+    {
+      "column": 13,
+      "file": "std/io.hew",
+      "line": 117
+    },
+    {
+      "column": 12,
+      "file": "std/io.hew",
+      "line": 119
+    },
+    {
+      "column": 23,
+      "file": "std/io.hew",
+      "line": 119
+    },
+    {
+      "column": 39,
+      "file": "std/io.hew",
+      "line": 120
+    },
+    {
+      "column": 26,
+      "file": "std/io.hew",
+      "line": 120
+    },
+    {
+      "column": 13,
+      "file": "std/io.hew",
+      "line": 120
+    },
+    {
+      "column": 5,
+      "file": "std/io.hew",
+      "line": 123
+    }
+  ],
   "strings": [
     "standard I/O",
     "stranger",

@@ -4,9 +4,8 @@ intent = "Small plain replies from an unbudgeted actor charge the asking actor e
 source = "cases/actor-owned-budget-inline-reply.hew"
 suites = ["acceptance", "safety"]
 timeout_seconds = 30
-
-[case.env]
-HEW_WORKERS = "2"
+engines = ["threads", "wasi", "vm"]
+workers = [2]
 
 [case.expected]
 stdout = "7\n7\n7\n"

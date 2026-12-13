@@ -1764,11 +1764,12 @@ impl<'ctx> ModuleEmitter<'ctx, '_> {
                 self.ctx.i32_type().fn_type(&[ptr.into()], false),
             )?;
             let code = call_value(&builder, cancel_code, &[child.into()], "stream.cancel.code")?;
-            let create_fault = external_fault_new(self.ctx, &self.llvm)?;
+            let create_fault =
+                runtime_abi::declare(self.ctx, &self.llvm, "hew_fault_from_cancellation")?;
             let cancellation = call_value(
                 &builder,
                 create_fault,
-                &[code.into()],
+                &[child.into(), code.into()],
                 "stream.cancel.fault",
             )?;
             builder

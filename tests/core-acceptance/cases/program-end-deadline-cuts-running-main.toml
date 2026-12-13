@@ -4,7 +4,7 @@ intent = "A deadline cancels a main that only computes at its next safepoint: it
 source = "cases/program-end-deadline-cuts-running-main.hew"
 suites = ["acceptance"]
 timeout_seconds = 20
-engines = ["driver", "vm"]
+engines = ["driver", "wasi", "vm"]
 deterministic = ""
 
 [case.expected]

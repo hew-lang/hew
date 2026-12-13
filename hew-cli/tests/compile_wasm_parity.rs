@@ -149,10 +149,7 @@ fn bare_compile_skips_wasm() {
 #[test]
 fn lambda_actor_runs_identically_on_native_and_wasi() {
     require_codegen();
-    if !wasi_runner_available() {
-        eprintln!("skip: wasmtime not available");
-        return;
-    }
+    support::require_wasi_runner();
 
     let fixture = repo_root().join("tests/vertical-slice/accept/lambda_method_send.hew");
     assert!(fixture.exists(), "fixture not found: {}", fixture.display());
@@ -191,17 +188,4 @@ fn lambda_actor_runs_identically_on_native_and_wasi() {
         "WASI exit status must match native:\n{}",
         describe_output(&wasi)
     );
-}
-
-/// Whether a WASI runner is on this host, using the same lookup `hew run` does.
-fn wasi_runner_available() -> bool {
-    Command::new("wasmtime")
-        .arg("--version")
-        .output()
-        .is_ok_and(|output| output.status.success())
-        || std::env::var_os("HOME").is_some_and(|home| {
-            std::path::Path::new(&home)
-                .join(".wasmtime/bin/wasmtime")
-                .exists()
-        })
 }

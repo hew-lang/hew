@@ -1,4 +1,4 @@
-//! Immutable write content carries its account until its final producer releases it.
+//! Immutable stream content retains its account until the final owner releases it.
 
 use std::sync::{Arc, Mutex};
 
@@ -30,10 +30,10 @@ impl super::HewAsyncIo {
     ) -> (Option<Result<super::IoValue, super::IoFailure>>, bool) {
         use super::{IoValue, State};
         let owner = {
-            let mut ownership = self.native.stream_content.lock_or_recover();
-            let Some(ownership) = ownership.as_mut() else {
+            let Some(ownership) = &self.stream_content else {
                 return (Some(result), false);
             };
+            let mut ownership = ownership.lock_or_recover();
             if ownership.frozen != 0 {
                 let mut state = self.state.lock_or_recover();
                 if matches!(*state, State::Pending(_)) {
@@ -75,8 +75,11 @@ impl super::HewAsyncIo {
             return;
         }
         let waiter = {
-            let mut ownership = self.native.stream_content.lock_or_recover();
-            let ownership = ownership.as_mut().expect("managed publication");
+            let mut ownership = self
+                .stream_content
+                .as_ref()
+                .expect("managed publication")
+                .lock_or_recover();
             ownership.publishing = false;
             ownership.waiter.take()
         };
@@ -108,10 +111,10 @@ impl super::HewAsyncIo {
             0
         };
         let deferred = {
-            let mut ownership = self.native.stream_content.lock_or_recover();
-            let Some(ownership) = ownership.as_mut() else {
+            let Some(ownership) = &self.stream_content else {
                 return 0;
             };
+            let mut ownership = ownership.lock_or_recover();
             if kind == HewManagedWalkKind::PrepareTransfer {
                 if ownership.publishing || (ownership.frozen != 0 && ownership.frozen != identity) {
                     ownership.waiter =
@@ -178,6 +181,7 @@ pub(crate) struct ContentView {
 }
 
 impl ContentView {
+    #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn new(content: &Arc<Content>) -> Self {
         Self {
             content: Arc::downgrade(content),
@@ -233,6 +237,7 @@ impl Content {
         }))
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn unbounded(bytes: Vec<u8>) -> Arc<Self> {
         Self::new(bytes, None).expect("unbounded content")
     }
@@ -337,8 +342,10 @@ mod tests {
             let destination = ValueOwner::new(Some(limit));
             // SAFETY: the test's strong reference retains the operation and its frozen payload.
             unsafe {
-                let operation =
-                    HewAsyncIo::with_net(core::ptr::null(), None, Some(Some(source.clone())));
+                let operation = Arc::new(HewAsyncIo::pending(
+                    core::ptr::null(),
+                    Some(ReadOwnership::new(Some(source.clone()))),
+                ));
                 let transfer = ValueTransfer::prepare(
                     Some(source.clone()),
                     Some(destination.clone()),

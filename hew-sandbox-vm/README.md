@@ -71,12 +71,13 @@ messages are bounded to 4096 UTF-8 bytes, including an explicit ` [truncated]`
 suffix when needed; oversized function names are omitted. Capture is always enabled; there is no VM trace-control
 option. Frames describe the failing execution rather than its observer.
 
-Current bytecode carries function names and byte-offset spans, but no source
-file and line table. `CrashInfo.site` and each frame's `site` are therefore
-`None`. A failure outside an executing Hew activation also has no trace.
-Diagnostic materialization respects the receiving actor's managed heap budget:
-it omits the trace first, then uses an empty message if necessary, preserving
-the original kind and trap when diagnostic storage cannot fit.
+When the compiler can identify the source, `CrashInfo.site` names the failing
+instruction and `StackFrame.site` names the function declaration. Both use
+one-based lines and Unicode scalar columns. A missing location is `None`.
+A failure outside an executing Hew activation has no trace.
+
+When an actor has limited space, it drops the trace first, then the source
+site and finally the message. The original kind and trap survive.
 
 ## Validation
 
@@ -105,16 +106,44 @@ index zero. It defaults to `["main.hew"]` and is copied for each run. For exampl
 `runBytecode(bytecode, { argv: ["greet", "--", "Zoë", ""] })` supplies those exact
 strings to `std.os.args()`. The VM never reads Node or browser process arguments.
 
+Give a program its own environment with
+`runBytecode(bytecode, { env: { HOME: "/guest", MODE: "preview" } })`.
+Each run copies the supplied variables and starts with an empty environment
+if you omit them. Changes are visible to tasks in that run only. The VM
+uses `/` as its working directory. Directory names confer no file access.
+
 Typed serialization executes the shared Rust codecs in `@hew-lang/wasm`.
 Pass its initialized `executeCodec` export as `runBytecode`'s `codecBridge`
 option. The Node test host loads that package automatically; in a source
 checkout, run `make wasm` to build `hew-wasm/pkg` first. An explicit
 `HEW_WASM_MODULE` module URL can select another build of the same package.
 
+The VM runs on a deterministic scheduler. `std.testing.seed()` returns the
+replay seed under either scheduling policy. `std.testing.settle()` runs
+ready work and timers due now, leaving later timers for the next wait.
+
+When the host supplies `HEW_GENERATE_POLICY` in the initial environment,
+the generator clock stays at zero. A future timer cannot wake a sleeping
+actor. Argument zero reads `hew generate` and browser directory grants
+are unavailable for that run, as on WASI without a native path policy.
+
 JSON, TOML and YAML values use this same bridge for parsing and formatting.
 Their ordinary value operations execute in the VM, including independent copies,
 checked access, mutation and cleanup. The bridge preserves full-width JSON
 integers, YAML mapping keys and tags, and TOML datetimes using the native engines.
+
+`std.encoding.markdown` renders through the codec bridge. Both rendering
+modes return strings. The safe mode uses the same HTML and link policy as
+native Hew.
+
+For `std.encoding.protobuf`, pass the compiler’s `newSandboxProtobuf`
+export as `protobufBridge` or use `bridgesFromWasmModule`. Messages preserve
+signed 64-bit values and distinguish an empty string from a missing field.
+
+For `std.encoding.xml`, pass the compiler’s `parseSandboxXml` export as
+`xmlBridge` or use `bridgesFromWasmModule`. Each child stays usable after
+its parent closes. The VM releases any remaining nodes when a run ends,
+even if it reaches its instruction limit.
 
 Regex match arms and `std.text.regex` use the same Rust regex engine as native
 Hew. Pass the initialized compiler’s `compileSandboxRegex` export as

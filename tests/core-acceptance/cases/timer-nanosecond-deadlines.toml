@@ -4,6 +4,7 @@ intent = "Sub-millisecond and fractional-millisecond periodic handlers survive c
 source = "cases/timer-nanosecond-deadlines.hew"
 suites = ["acceptance", "safety"]
 timeout_seconds = 15
+engines = ["threads", "wasi", "vm"]
 
 [case.expected]
 stdout = "nanosecond timer deadlines\n"

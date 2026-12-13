@@ -1,0 +1,89 @@
+import inbox;
+import original;
+import reconnect;
+import view.{Stock};
+import std.net.cluster;
+import std.io;
+import std.net.service;
+import std.stream;
+
+// The inbox owns admission. The pipe only wakes the dispatcher for a
+// saved order, including any it has yet to acknowledge after a restart.
+fn accept_orders(book: inbox.Inbox, consume queue: Sink<inbox.Order>) {
+    for order in book.entries().expect("pending orders") {
+        queue.send(order).expect("restore order");
+    }
+    loop {
+        let line = io.read_line().expect("read order").expect("launcher");
+        if line == "end" {
+            break;
+        }
+        let order = inbox.Order { number: line.to_int().expect("order number"), units: 1 };
+        if inbox.submit(book, [order]) == 1 {
+            queue.send(order).expect("notify dispatcher");
+        }
+    }
+    queue.close();
+}
+
+// Use the smallest contract the order needs. Only the updated operation
+// asks the provider to expose the current balance.
+fn roll() {
+    let previous = cluster.wait_registered("warehouse").expect("discover original worker");
+    let first = service.receive_from<original.Stock>(previous.node_id()).expect("reservation grant");
+    assert(first.reserve(31, 1).expect("reserve before upgrade") == 2);
+    println("ORIGINAL 31 left=2");
+    let book = inbox.open();
+    let (queue, orders): (Sink<inbox.Order>, Stream<inbox.Order>) = stream.pipe(inbox.LIMIT).expect("order queue");
+    let intake = fork accept_orders(book, queue);
+    let updated = service.acquire<Stock>("replacement").expect("updated grant");
+    assert(updated.available().expect("carried balance") == 2);
+    let order = orders.recv().expect("queued order");
+    let left = updated.reserve(order.number, order.units).expect("reserve after upgrade");
+    book.complete(order.number).expect("confirm receipt");
+    println(f"UPDATED {order.number} left={left}");
+    let repeat = orders.recv().expect("duplicate order");
+    let receipt = updated.reserve(repeat.number, repeat.units).expect("original receipt");
+    assert(updated.available().expect("remaining stock") == left);
+    book.complete(repeat.number).expect("confirm receipt");
+    println(f"REPLAYED {repeat.number} left={receipt}");
+    let prior = service.receive_from<original.Stock>(reconnect.warehouse(previous)).expect("rollback grant");
+    // Reconnecting the same node cannot restore the old grant.
+    assert(!(first is prior));
+    match first.reserve(32, 1) {
+        .Err(ActorError.Dead) => println("DEAD previous warehouse"),
+        .Err(error) => panic(f"unexpected stale grant error: {error}"),
+        .Ok(_) => panic("old grant crossed worker incarnations"),
+    }
+    let retry = orders.recv().expect("resubmitted order");
+    let balance = prior.reserve(retry.number, retry.units).expect("reserve after rollback");
+    book.complete(retry.number).expect("confirm receipt");
+    println(f"RESTORED {retry.number} left={balance}");
+    while let .Some(query) = orders.recv() {
+        let receipt = prior.reserve(query.number, query.units).expect("read receipt");
+        book.complete(query.number).expect("confirm receipt");
+        println(f"REPLAYED {query.number} left={receipt}");
+    }
+    await intake;
+}
+
+pub fn run() {
+    let name = io.read_line().expect("read worker").expect("launcher");
+    if name == "roll" {
+        roll();
+        return;
+    }
+    match service.acquire<Stock>(name) {
+        .Err(.Incompatible) => {
+            assert(name == "warehouse");
+            println("REFUSED warehouse missing available");
+        }
+        .Err(error) => panic(f"unexpected worker error: {error}"),
+        .Ok(stock) => {
+            assert(stock.available().expect("stock before order") == 8);
+            assert(stock.reserve(28, 3).expect("new client") == 5);
+            assert(stock.available().expect("stock after order") == 5);
+            println("RESERVED 28 left=5");
+        }
+    }
+}

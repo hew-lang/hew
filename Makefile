@@ -1738,7 +1738,9 @@ tsan: ## Test: the nightly Rust runtime TSan command
 MIRI_TOOLCHAIN ?= nightly
 MIRI_ALLOWLIST := send_ptr:: rc:: arc:: bytes:: vecdeque:: vec:: cont:: mailbox:: reply_channel:: await_cancel:: read_slot:: string:: hashmap:: blocking_pool:: link:: hashset:: iter:: random:: layout_intrinsics:: \
 	actor_native::wait_graph::tests:: runtime::tests::test_runtime_waits_for_scheduler_readers_before_drop \
-	actor_call_native::tests::unanswered_dispatch_releases_the_sender_and_request_once
+	actor_call_native::tests::unanswered_dispatch_releases_the_sender_and_request_once \
+	channel_core::typed::tests::receiver_close_aborts_unpublished_pending_provider_and_reserved_capacity \
+	owned_value_budget::transfer_histories::unchanged_or_unbounded_ownership_does_not_read_value_metadata
 miri: ## Test: the curated Rust runtime Miri allowlist
 	CARGO_TARGET_DIR=$(RUNTIME_MIRI_TARGET_DIR) \
 	MIRIFLAGS="-Zmiri-disable-isolation" \

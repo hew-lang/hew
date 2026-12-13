@@ -5,7 +5,7 @@ use super::{Acquisition, ValueOwner};
 use core::ffi::c_void;
 use hew_cabi::managed::{
     visit_value, HewManagedStorageVisitor, HewManagedWalkKind, DESCEND, SKIP_DESCENDANTS,
-    TRANSFER_PENDING,
+    TRANSFER_PENDING, UNDESCRIBED,
 };
 use hew_cabi::value::HewValueLayout;
 use std::collections::HashSet;
@@ -202,7 +202,9 @@ pub struct ValueTransfer {
     /// Same-account recipient held until a later destination bind re-arms the
     /// transfer and the walk must acquire it.
     deferred_destination: Option<ValueOwner>,
-    layout: *const HewValueLayout,
+    // A caller may keep its layout inside the operation it polls. Retaining
+    // a pointer into that operation would overlap its next exclusive borrow.
+    layout: Option<HewValueLayout>,
     slot: *const c_void,
     prepared: bool,
     frozen: bool,
@@ -231,21 +233,28 @@ impl ValueTransfer {
             storage: backing,
             kind,
         };
-        // SAFETY: transfer retains the same slot and defining layout to finish.
-        unsafe { visit_value(&*self.layout, self.slot, &raw const visitor) }
+        let Some(layout) = self.layout.as_ref() else {
+            return UNDESCRIBED;
+        };
+        // SAFETY: the caller pins the slot and the copied layout's callbacks.
+        unsafe { visit_value(layout, self.slot, &raw const visitor) }
     }
 
     /// Freeze nested providers and acquire the recipient before ownership moves.
     /// A full mailbox must drop this attempt so the sender remains its owner.
     ///
     /// # Safety
-    /// Slot/layout stay live and stable through this transfer's commit or drop.
+    /// A non-null layout is readable during this call. Its referenced
+    /// metadata, code and the value slot stay live and stable until commit
+    /// or drop. Only a transfer that never walks the value may omit its layout.
     pub unsafe fn begin(
         source: Option<ValueOwner>,
         destination: Option<ValueOwner>,
         layout: *const HewValueLayout,
         slot: *const c_void,
     ) -> Self {
+        // SAFETY: the caller lends the descriptor for this call.
+        let layout = unsafe { layout.as_ref() }.copied();
         let same = match (&source, &destination) {
             (None, None) => true,
             (Some(a), Some(b)) => a.same_account(b),
@@ -357,8 +366,9 @@ impl ValueTransfer {
             .as_ref()
             .and_then(|walk| walk.destination.as_ref())
         {
+            let layout = self.layout.as_ref().ok_or(UNDESCRIBED)?;
             // SAFETY: providers are now frozen; slots remain sender-owned.
-            self.destination = Some(unsafe { owner.acquire_value(&*self.layout, self.slot) }?);
+            self.destination = Some(unsafe { owner.acquire_value(layout, self.slot) }?);
         }
         self.ready = true;
         Ok(())
@@ -383,7 +393,9 @@ impl ValueTransfer {
     /// Prepare an immediately quiescent graph. Asynchronous providers retain
     /// the guard from `begin` and poll readiness instead.
     /// # Safety
-    /// Slot/layout stay live and stable through this transfer's commit or drop.
+    /// A non-null layout is readable during this call. Its referenced
+    /// metadata, code and the value slot stay live and stable until commit
+    /// or drop. Only a transfer that never walks the value may omit its layout.
     /// # Errors
     /// Returns pending, a provider refusal or a recipient acquisition refusal.
     pub unsafe fn prepare(
@@ -416,8 +428,9 @@ impl ValueTransfer {
             return Ok(());
         }
         if let Some(owner) = &self.source {
+            let layout = self.layout.as_ref().ok_or(UNDESCRIBED)?;
             // SAFETY: provider gates still freeze exactly the source graph.
-            unsafe { owner.release_value(&*self.layout, self.slot) }?;
+            unsafe { owner.release_value(layout, self.slot) }?;
         }
         // SAFETY: destination acquisition and source refund completed atomically
         // with respect to the frozen providers. Commit only rebinds; the whole graph stays frozen.

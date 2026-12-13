@@ -1,0 +1,11 @@
+[[case]]
+id = "network-settings-without-sockets"
+intent = "Parse IPv6 endpoints, refuse oversized ports and construct connection options without a host socket."
+source = "cases/network-settings-without-sockets.hew"
+suites = ["acceptance", "safety"]
+timeout_seconds = 15
+engines = ["threads", "wasi", "vm"]
+
+[case.expected]
+stdout = "::1 9000\ninvalid port\nsettings ready\n"
+exit = 0

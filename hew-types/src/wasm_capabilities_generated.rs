@@ -133,6 +133,7 @@ pub mod wasm_capability_ids {
     pub const DIRECTORY_RESOURCES: WasmCapabilityId = WasmCapabilityId("directory-resources");
     pub const DISTRIBUTED: WasmCapabilityId = WasmCapabilityId("distributed");
     pub const DNS: WasmCapabilityId = WasmCapabilityId("dns");
+    pub const ENDPOINT_PARSING: WasmCapabilityId = WasmCapabilityId("endpoint-parsing");
     pub const EXIT_STATUS_RANGE: WasmCapabilityId = WasmCapabilityId("exit-status-range");
     pub const FILESYSTEM_INSPECTION: WasmCapabilityId = WasmCapabilityId("filesystem-inspection");
     pub const FILESYSTEM_STREAMS: WasmCapabilityId = WasmCapabilityId("filesystem-streams");
@@ -184,11 +185,8 @@ pub struct WasmFunctionRejection {
 pub const NATIVE_ONLY_WASM_MODULE_REJECTIONS: &[WasmModuleRejection] = &[
     WasmModuleRejection { module: "std.net.http.client", feature: WasmUnsupportedFeature::HttpClient },
     WasmModuleRejection { module: "std.net.smtp", feature: WasmUnsupportedFeature::Smtp },
-    WasmModuleRejection { module: "std.net.websocket", feature: WasmUnsupportedFeature::WebSocket },
     WasmModuleRejection { module: "std.net.http.server", feature: WasmUnsupportedFeature::HttpServer },
-    WasmModuleRejection { module: "std.net", feature: WasmUnsupportedFeature::TcpNetworking },
     WasmModuleRejection { module: "std.process", feature: WasmUnsupportedFeature::ProcessExecution },
-    WasmModuleRejection { module: "std.net.tls", feature: WasmUnsupportedFeature::Tls },
     WasmModuleRejection { module: "std.net.quic", feature: WasmUnsupportedFeature::Quic },
     WasmModuleRejection { module: "std.net.dns", feature: WasmUnsupportedFeature::Dns },
 ];
@@ -198,6 +196,13 @@ pub const NATIVE_ONLY_WASM_FUNCTION_REJECTIONS: &[WasmFunctionRejection] = &[
     WasmFunctionRejection { module: "std.os", function: "shutdown_signal", feature: WasmUnsupportedFeature::TerminationSignals },
     WasmFunctionRejection { module: "std.io", function: "watch_readable", feature: WasmUnsupportedFeature::DescriptorReadiness },
     WasmFunctionRejection { module: "std.io", function: "watch_writable", feature: WasmUnsupportedFeature::DescriptorReadiness },
+    WasmFunctionRejection { module: "std.net.websocket", function: "connect", feature: WasmUnsupportedFeature::WebSocket },
+    WasmFunctionRejection { module: "std.net.websocket", function: "listen", feature: WasmUnsupportedFeature::WebSocket },
+    WasmFunctionRejection { module: "std.net", function: "listen", feature: WasmUnsupportedFeature::TcpNetworking },
+    WasmFunctionRejection { module: "std.net", function: "connect", feature: WasmUnsupportedFeature::TcpNetworking },
+    WasmFunctionRejection { module: "std.net", function: "connect_timeout", feature: WasmUnsupportedFeature::TcpNetworking },
+    WasmFunctionRejection { module: "std.net", function: "broadcast_except", feature: WasmUnsupportedFeature::TcpNetworking },
+    WasmFunctionRejection { module: "std.net.tls", function: "connect", feature: WasmUnsupportedFeature::Tls },
     WasmFunctionRejection { module: "std.os", function: "hostname", feature: WasmUnsupportedFeature::OsEnv },
     WasmFunctionRejection { module: "std.os", function: "pid", feature: WasmUnsupportedFeature::OsEnv },
     WasmFunctionRejection { module: "std.os", function: "temp_dir", feature: WasmUnsupportedFeature::OsEnv },
@@ -220,11 +225,8 @@ pub const NATIVE_ONLY_WASM_FUNCTION_REJECTIONS: &[WasmFunctionRejection] = &[
 pub const NATIVE_ONLY_WASM_MODULES: &[&str] = &[
     "std.net.http.client",
     "std.net.smtp",
-    "std.net.websocket",
     "std.net.http.server",
-    "std.net",
     "std.process",
-    "std.net.tls",
     "std.net.quic",
     "std.net.dns",
 ];

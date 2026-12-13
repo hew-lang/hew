@@ -1,0 +1,20 @@
+import std.net;
+import std.net.tls;
+import std.net.websocket as ws;
+
+fn main() {
+    let ep = net.parse_endpoint("input", "[::1]:9000").expect("valid endpoint");
+    println(f"{ep.host} {ep.port}");
+    match net.parse_endpoint("input", "server:65536") {
+        .Ok(_) => println("unexpected endpoint"),
+        .Err(_) => println("invalid port"),
+    }
+    assert(net.port_arg("input", 65535).expect("highest port") == 65535);
+    assert(net.size_arg("input", 4).expect("size") == 4);
+    assert(net.duration_ms("input", 1ns).expect("duration") == 1);
+    let secure = tls.options();
+    let socket = ws.options();
+    assert(secure.handshake_timeout == socket.tls.handshake_timeout);
+    assert(socket.subprotocols.is_empty());
+    println("settings ready");
+}

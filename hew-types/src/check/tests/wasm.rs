@@ -494,6 +494,37 @@ fn main() {
     }
 
     #[test]
+    fn wasm_separates_network_settings_from_transport_functions() {
+        for (module, allowed, denied) in [
+            ("std.net", "parse_endpoint", "listen"),
+            ("std.net.tls", "options", "connect"),
+            ("std.net.websocket", "options", "listen"),
+        ] {
+            for (imports, prefix) in [
+                (format!("import {module} as api;"), "api."),
+                (format!("import {module}.{{{allowed}, {denied}}};"), ""),
+            ] {
+                let source = format!(
+                    "{imports}\nfn main() {{ let _settings = {prefix}{allowed}; let _socket = {prefix}{denied}; }}\n"
+                );
+                let output = check_wasm_with_registry(&source);
+                let errors = output
+                    .errors
+                    .iter()
+                    .filter(|error| error.kind == TypeErrorKind::PlatformLimitation)
+                    .collect::<Vec<_>>();
+                assert_eq!(errors.len(), 1, "{source}: {:?}", output.errors);
+                let span = errors[0].span.clone();
+                assert!(
+                    source[span].contains(denied),
+                    "{source}: {:?}",
+                    output.errors
+                );
+            }
+        }
+    }
+
+    #[test]
     fn wasm_rejects_tls_module_call() {
         let source = concat!(
             "import std.net.tls;\n",

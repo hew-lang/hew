@@ -4,6 +4,8 @@
 
 ### Added
 
+- Validate endpoints and build TLS and WebSocket options on WASI without
+  requiring a socket from the host.
 - WASI embedders can drain a set of actors with `hew_actor_drain_set`
   and release the result with `hew_actor_drain_outcome_free`.
 - WASI programs can read and write files and consume file streams under

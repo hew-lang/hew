@@ -371,13 +371,16 @@ deterministic_endpoints = [
 ]
 enum_variant = "WebSocket"
 label = "std.net.websocket operations"
-prose_label = "`std.net.websocket.*`, `websocket.Conn.*`, `websocket.Server.*`"
+prose_label = "`websocket.connect`, `websocket.listen`, `websocket.Conn.*`, `websocket.Server.*`"
 reason = "the std.net.websocket transport uses native sockets and OS threads and has no wasm32 WebSocket bridge"
 checker = "reject"
 runtime = "native-only"
 runtime_status = "Native-only socket and reader-thread transport"
 categories = ["stdlib", "networking"]
-native_only_modules = ["std.net.websocket"]
+native_only_functions = [
+  "std.net.websocket.connect",
+  "std.net.websocket.listen",
+]
 
 [[feature]]
 id = "http-server"
@@ -410,6 +413,15 @@ runtime = "native-only"
 runtime_status = "Native-only runtime module"
 categories = ["stdlib", "networking"]
 native_only_modules = ["std.net.http.server"]
+
+[[feature]]
+id = "endpoint-parsing"
+label = "Endpoint validation and connection settings"
+prose_label = "`net.parse_endpoint`, `net.port_arg`, `net.size_arg`, `net.duration_ms`, `tls.options`, `websocket.options`"
+checker = "pass"
+runtime = "implemented"
+runtime_status = "Validating an address and constructing options use ordinary values without opening a socket"
+categories = ["stdlib", "networking"]
 
 [[feature]]
 id = "tcp-networking"
@@ -457,13 +469,18 @@ deterministic_endpoints = [
 ]
 enum_variant = "TcpNetworking"
 label = "TCP networking operations"
-prose_label = "`net.listen`, `net.connect`, `net.*`, `net.Listener.*`, `net.Connection.*`"
+prose_label = "`net.listen`, `net.connect`, `net.connect_timeout`, `net.broadcast_except`, `net.Listener.*`, `net.Connection.*`"
 reason = "hew_tcp_listen / hew_tcp_connect require the native OS socket layer; the transport runtime module is not compiled for wasm32"
 checker = "reject"
 runtime = "native-only"
 runtime_status = "Native-only runtime module"
 categories = ["stdlib", "networking"]
-native_only_modules = ["std.net"]
+native_only_functions = [
+  "std.net.listen",
+  "std.net.connect",
+  "std.net.connect_timeout",
+  "std.net.broadcast_except",
+]
 
 [[feature]]
 id = "process-execution"
@@ -533,13 +550,13 @@ deterministic_endpoints = [
 ]
 enum_variant = "Tls"
 label = "std.net.tls operations"
-prose_label = "`std.net.tls.connect/read/write/close`, `tls.TlsStream.*`"
+prose_label = "`tls.connect`, `tls.TlsStream.*`"
 reason = "the std.net.tls transport is backed by rustls over native sockets and has no wasm32 TLS bridge"
 checker = "reject"
 runtime = "native-only"
 runtime_status = "Native TLS-over-TCP stack today; no documented wasm32 path"
 categories = ["stdlib", "networking"]
-native_only_modules = ["std.net.tls"]
+native_only_functions = ["std.net.tls.connect"]
 
 [[feature]]
 id = "quic"

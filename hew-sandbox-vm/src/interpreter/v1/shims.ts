@@ -1,5 +1,6 @@
 import {
   DIRECTORY_OPERATIONS,
+  requiresRoot,
   type DirectoryOperation,
 } from "./browser-directory.js";
 import { executeCalendar } from "./calendar.js";
@@ -139,6 +140,7 @@ type OpaqueConstructor = {
 export type DirectoryRegistration = {
   kind: "directory";
   operation: DirectoryOperation;
+  bridge?: BridgeRequirement;
 };
 export type Refused = {
   kind: "refused";
@@ -276,7 +278,7 @@ export function registrationRefusal(
   if (registration.kind === "refused") return registration;
   if (
     registration.kind === "directory" &&
-    registration.operation.action === "root" &&
+    requiresRoot(registration.operation) &&
     !bridges.directoryRoots?.[registration.operation.access]
   )
     return {
@@ -326,6 +328,10 @@ export function resolveRuntime(
           const operation = entry.detail;
           return ordinary((host) => host.fileError(operation));
         }
+        case "StreamIsValid":
+          return ordinary((host, args) =>
+            bool(!host.pipes!.isClosed(arg(args, 0))),
+          );
         case "ErrnoKind":
           return ordinary((_host, args) => errnoKindShim(integer(args, 0)));
         default:
@@ -440,12 +446,15 @@ export function resolveExtern(entry: {
     };
   if (entry.symbol === "hew_msg_envelope_release")
     return { kind: "envelope_release" };
-  if (Object.hasOwn(DIRECTORY_OPERATIONS, entry.symbol))
+  if (Object.hasOwn(DIRECTORY_OPERATIONS, entry.symbol)) {
+    const operation =
+      DIRECTORY_OPERATIONS[entry.symbol as keyof typeof DIRECTORY_OPERATIONS];
     return {
       kind: "directory",
-      operation:
-        DIRECTORY_OPERATIONS[entry.symbol as keyof typeof DIRECTORY_OPERATIONS],
+      operation,
+      bridge: "bridge" in operation ? operation.bridge : undefined,
     };
+  }
   const registration = Object.hasOwn(EXTERN_SHIMS, entry.symbol)
     ? EXTERN_SHIMS[entry.symbol]
     : undefined;
@@ -541,9 +550,9 @@ const NATIVE_IO_ROUTES = {
   SmtpSendHtmlOnce: refused("NativeIo::SmtpSendHtmlOnce", true),
   DirectoryOpenReadFile: "DirectoryOpenReadFile",
   DirectoryOpenWriteFile: "DirectoryOpenWriteFile",
-  FileOpenRead: refused("NativeIo::FileOpenRead", true),
-  FileOpenWrite: refused("NativeIo::FileOpenWrite", true),
-  StreamOpenFile: refused("NativeIo::StreamOpenFile", true),
+  FileOpenRead: "FileOpenRead",
+  FileOpenWrite: "FileOpenWrite",
+  StreamOpenFile: "StreamOpenFile",
   FileRead: "FileRead",
   FileWrite: "FileWrite",
 } as const satisfies {
@@ -1896,6 +1905,16 @@ const EXTERN_SHIMS: Record<string, RuntimeShim | Ordinary | undefined> = {
     return int(0n);
   },
   hew_cwd: () => str("/"),
+  hew_path_absolute: (_, args) => {
+    const path = text(args, 0);
+    if (!path || path.includes("\0")) return str("");
+    // Resolve against the guest cwd. A lexical absolute path preserves ..
+    // and grants no permission to open the corresponding file.
+    const parts = path.split("/").filter((part) => part && part !== ".");
+    return str(
+      "/" + parts.join("/") + (parts.length && path.endsWith("/") ? "/" : ""),
+    );
+  },
   hew_temp_dir: (host) => {
     const path = host.env.get("TMPDIR") || "/tmp";
     let end = path.length;

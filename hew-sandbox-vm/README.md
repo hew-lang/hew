@@ -41,11 +41,20 @@ const trace = await runBytecode(bytecode, {
 
 Both roots are optional and default to no authority. The handles must belong to
 this origin's OPFS; external picker-backed handles are refused because their
-symlink confinement is not standardized. Existing Hew `fs.open_read_dir(".")`
-and `fs.open_write_dir(".")` acquire the supplied roots. Relative traversal stays
+symlink confinement is not standardized. Relative paths in `fs.open_read`,
+`fs.read` and `fs.read_bytes` start at the read root. `fs.open_write`, `fs.write`
+and `fs.write_bytes` use the write root. Opening the same name for input and
+output can refer to two different files. `fs.open_read_dir(".")` and
+`fs.open_write_dir(".")` acquire the supplied roots. Relative traversal stays
 beneath the current directory owner, including after narrowing with `subdir`.
-Children remain usable after closing a parent. Each `file.write` publishes its
-bytes before it returns, even while the file owner remains open.
+Children remain usable after closing a parent. `stream.open` reads up to
+4096 bytes at a time from the read root. A cancelled receive or losing
+selection leaves the next chunk available. `fs.mkdir_all` and `fs.delete`
+use the write root. File deletion requires a host with handle removal.
+Path metadata and `path.glob` use the read root. Supply the Wasm module's
+`compileSandboxGlob` as `globBridge` for matching directory entries.
+Each `file.write` publishes its bytes before it returns, even while the
+file owner remains open.
 
 `AbortSignal` requests cancellation through the source's authored cleanup edges.
 Filesystem acquisition publishes its owner before observing cancellation, as on
@@ -96,10 +105,11 @@ deterministic traces. Tests also compare executable sources with native Hew.
 
 With `hew-wasm/pkg` and `hew-sandbox-vm/dist` built, serve the repository on
 localhost and open `hew-sandbox-vm/test/browser/directory-handles.html` to run the
-real browser filesystem controls. They compile the ordinary Hew source fixture,
-use a temporary OPFS directory, verify disk contents, confinement and cancellation,
-then remove their entries. The page accepts a `compiler` module URL query parameter
-to reuse another built compiler package.
+real browser filesystem controls. They compile the shared acceptance programs,
+read expectations from their TOML manifests and exercise split read and write
+roots, streams, cancellation and cleanup in a temporary OPFS directory.
+The page accepts a `compiler` module URL query parameter to reuse another
+built compiler package.
 
 `RunOptions.argv` supplies process arguments, including the executable name at
 index zero. It defaults to `["main.hew"]` and is copied for each run. For example,

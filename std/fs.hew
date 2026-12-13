@@ -388,12 +388,7 @@ pub fn read(file_path: string) -> string fails IoError {
 ///
 /// Returns `Ok(())` on success.
 pub fn write(file_path: string, content: string) -> Result<(), IoError> {
-    match unsafe {
-        hew_file_write(file_path, content)
-    } {
-        0 => .Ok(()),
-        _ => .Err(last_io_error()),
-    }
+    write_bytes(file_path, content.to_bytes())
 }
 
 /// Append a string to the end of a file.
@@ -464,28 +459,14 @@ pub fn size(path: string) -> i64 fails IoError {
 /// }
 /// ```
 pub fn read_bytes(file_path: string) -> Result<bytes, IoError> {
+    // Keep open and read in one offload. A cancelled caller can resume
+    // while the job still owns the path and any late result.
     unsafe {
         let data = hew_file_read_bytes(file_path);
-        let kind = hew_stream_last_error_kind() as i64;
-        let errno = hew_stream_last_errno();
-        if errno != 0 {
-            // Drain the thread-local error message on the failure path,
-            // mirroring `read` above, so a stale
-            // `hew_file_read_bytes: ...` message can't leak into a later,
-            // unrelated `hew_last_error()` / `hew_stream_last_error()` read.
-            let _ = hew_stream_last_error();
-            .Err(io_error_from_kind(kind, errno as i64))
-        } else {
-            // `data` is the sole owner of the freshly-read buffer and is not
-            // used after this point, so move it straight into the result. A
-            // byte-by-byte copy would be pure overhead (bytes is a CoW value).
-            .Ok(data)
-        }
+        if hew_stream_has_error() { .Err(last_io_error()) } else { .Ok(data) }
     }
 }
 
-/// Write a `bytes` value to a file, creating or overwriting it.
-///
 /// Write a `bytes` value to a file, creating or overwriting it.
 pub fn write_bytes(file_path: string, data: bytes) -> Result<(), IoError> {
     match unsafe {
@@ -949,9 +930,9 @@ extern "C" {
     #[runtime_capability(resource_operation)]
     fn hew_dir_write_close(consume directory: WriteDir);
     #[offload]
-    fn hew_file_read(path: string) -> string;
+    fn hew_file_read_bytes(path: string) -> bytes;
     #[offload]
-    fn hew_file_write(path: string, content: string) -> i32;
+    fn hew_file_write_bytes(path: string, data: bytes) -> i32;
     #[offload]
     fn hew_file_append(path: string, content: string) -> i32;
     #[offload]
@@ -960,10 +941,6 @@ extern "C" {
     fn hew_file_delete(path: string) -> i32;
     #[offload]
     fn hew_file_size(path: string) -> i64;
-    #[offload]
-    fn hew_file_read_bytes(path: string) -> bytes;
-    #[offload]
-    fn hew_file_write_bytes(path: string, data: bytes) -> i32;
     #[offload]
     fn hew_file_write_atomic(path: string, data: bytes) -> i32;
     #[offload]

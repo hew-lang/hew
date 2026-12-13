@@ -12,11 +12,8 @@ enum ConfigError {
 impl Display for ConfigError {
     fn fmt(self) -> string {
         match self {
-            // The underlying error number belongs to the host ABI.
-            .Io(.NotFound(code)) => {
-                assert(code > 0);
-                "Io: NotFound"
-            }
+            // The variant crosses hosts. Only an OS-backed error carries errno.
+            .Io(.NotFound(_)) => "Io: NotFound",
             .Io(e) => f"Io: {e}",
             .Missing(key) => f"Missing: {key}",
         }

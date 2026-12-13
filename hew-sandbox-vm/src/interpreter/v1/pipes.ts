@@ -25,7 +25,12 @@ interface Receiver {
   refused(): void;
 }
 
+/** Regular files are always selectable. Only an accepted receive advances
+ * a cursor. A cancelled read can therefore discard its snapshot. */
+type Pull = () => Promise<{ value: VmValue; accept(): void } | null>;
+
 interface Pipe {
+  pull?: Pull;
   capacity: number;
   queue: Envelope[];
   receiver?: Receiver;
@@ -67,8 +72,8 @@ export class Pipes {
     return this.managedReceivers !== 0;
   }
 
-  create(id: string, capacity: number): VmValue {
-    this.pairs.set(id, {
+  private empty(capacity: number): Pipe {
+    return {
       capacity,
       queue: [],
       sinks: 0,
@@ -77,8 +82,23 @@ export class Pipes {
       sending: [],
       reading: [],
       observers: new Set(),
-    });
+    };
+  }
+
+  create(id: string, capacity: number): VmValue {
+    this.pairs.set(id, this.empty(capacity));
     return { kind: "channel", id };
+  }
+
+  // An on-demand source has a reader but no sending half or queued data.
+  fromSource(pull: Pull | null): VmValue {
+    const pipe = this.empty(0);
+    if (pull) pipe.pull = pull;
+    return this.half(pipe, "stream", pull !== null);
+  }
+
+  source(value: VmValue): Pull | undefined {
+    return this.get(value).pipe.pull;
   }
 
   freePair(pair: VmValue): void {
@@ -166,6 +186,7 @@ export class Pipes {
       half.pipe.fault ??= fault;
     } else {
       half.pipe.readerOpen = false;
+      half.pipe.pull = undefined;
       if (half.pipe.receiver) this.managedReceivers--;
       half.pipe.receiver = undefined;
       for (const item of half.pipe.queue.splice(0)) {
@@ -187,6 +208,7 @@ export class Pipes {
   bind(value: VmValue, receiver?: Receiver): void {
     const half = this.get(value);
     if (
+      !half.open ||
       half.watchView ||
       half.kind !== "stream" ||
       half.pipe.receiver?.owner === receiver?.owner

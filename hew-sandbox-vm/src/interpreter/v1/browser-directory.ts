@@ -1,4 +1,13 @@
-import { bytesValue, vectorItems, UNIT, type VmValue } from "../values.js";
+import type { RunOptions } from "../types.js";
+import { expandGlob } from "./browser-glob.js";
+import type { Pipes } from "./pipes.js";
+import {
+  stringValue,
+  bytesValue,
+  vectorItems,
+  UNIT,
+  type VmValue,
+} from "../values.js";
 
 /** Authority comes only from the embedding host, never from a path or cwd. */
 export interface DirectoryRoots {
@@ -29,6 +38,29 @@ export interface BrowserIoResult {
 }
 
 export const DIRECTORY_OPERATIONS = {
+  hew_file_read_bytes: { action: "wholeFile", access: "read", fromRoot: true },
+  hew_file_write_bytes: {
+    action: "wholeFile",
+    access: "write",
+    fromRoot: true,
+  },
+  hew_path_exists: { action: "exists", access: "read", fromRoot: true },
+  hew_file_exists: { action: "exists", access: "read", fromRoot: true },
+  hew_path_is_file: { action: "isFile", access: "read", fromRoot: true },
+  hew_path_is_dir: { action: "isDirectory", access: "read", fromRoot: true },
+  hew_glob: {
+    action: "glob",
+    access: "read",
+    fromRoot: true,
+    bridge: "globBridge",
+  },
+  hew_glob_is_valid: { action: "globValid", access: "read" },
+  hew_glob_error: { action: "globError", access: "read" },
+  hew_glob_count: { action: "globCount", access: "read" },
+  hew_glob_get: { action: "globGet", access: "read" },
+  hew_glob_free: { action: "globFree", access: "read" },
+  hew_fs_mkdir_all: { action: "mkdirAll", access: "write", fromRoot: true },
+  hew_file_delete: { action: "delete", access: "write", fromRoot: true },
   hew_dir_open_read: {
     release: "hew_dir_read_close",
     action: "root",
@@ -68,18 +100,44 @@ export const DIRECTORY_OPERATIONS = {
   hew_file_read_close: { action: "close", access: "read" },
   hew_file_write_close: { action: "close", access: "write" },
 } as const;
+// Each path open has the same owner and close operation as its
+// directory-relative counterpart. Only the source of the root differs.
+const FILE_ACQUISITIONS = {
+  StreamOpenFile: { action: "stream", access: "read", fromRoot: true },
+  DirectoryOpenReadFile: DIRECTORY_OPERATIONS.hew_dir_read_open_file,
+  DirectoryOpenWriteFile: DIRECTORY_OPERATIONS.hew_dir_write_open_file,
+  FileOpenRead: {
+    ...DIRECTORY_OPERATIONS.hew_dir_read_open_file,
+    fromRoot: true,
+  },
+  FileOpenWrite: {
+    ...DIRECTORY_OPERATIONS.hew_dir_write_open_file,
+    fromRoot: true,
+  },
+} as const;
+type FileAcquisition = keyof typeof FILE_ACQUISITIONS;
 export type DirectoryOperation =
-  (typeof DIRECTORY_OPERATIONS)[keyof typeof DIRECTORY_OPERATIONS];
+  | (typeof DIRECTORY_OPERATIONS)[keyof typeof DIRECTORY_OPERATIONS]
+  | (typeof FILE_ACQUISITIONS)[FileAcquisition];
+
+export function isFileAcquisition(
+  operation: string,
+): operation is FileAcquisition {
+  return Object.hasOwn(FILE_ACQUISITIONS, operation);
+}
 
 export function fileAcquisition(operation: string) {
-  switch (operation) {
-    case "DirectoryOpenReadFile":
-      return DIRECTORY_OPERATIONS.hew_dir_read_open_file;
-    case "DirectoryOpenWriteFile":
-      return DIRECTORY_OPERATIONS.hew_dir_write_open_file;
-    default:
-      return undefined;
-  }
+  return isFileAcquisition(operation)
+    ? FILE_ACQUISITIONS[operation]
+    : undefined;
+}
+
+export function requiresRoot(operation: DirectoryOperation): boolean {
+  return operation.action === "root" || "fromRoot" in operation;
+}
+
+function transferFailure(access: "read" | "write"): VmValue {
+  return access === "read" ? bytesValue([]) : { kind: "i64", value: -1n };
 }
 
 function errorOf(error: unknown): BrowserIoError {
@@ -90,7 +148,9 @@ function errorOf(error: unknown): BrowserIoError {
         ? 1
         : name === "NotAllowedError" || name === "SecurityError"
           ? 2
-          : 0,
+          : name === "NotSupportedError"
+            ? 6
+            : 0,
     message: error instanceof Error ? error.message : String(error),
   };
 }
@@ -131,6 +191,7 @@ function ownerOf(
 async function directory(
   root: FileSystemDirectoryHandle,
   parts: string[],
+  create = false,
 ): Promise<FileSystemDirectoryHandle> {
   const stack = [root];
   for (const part of parts) {
@@ -142,12 +203,61 @@ async function directory(
           "NotAllowedError",
         );
       stack.pop();
-    } else stack.push(await stack[stack.length - 1]!.getDirectoryHandle(part));
+    } else
+      stack.push(
+        await stack[stack.length - 1]!.getDirectoryHandle(part, { create }),
+      );
   }
   return stack[stack.length - 1]!;
 }
 
+async function entryKind(
+  root: FileSystemDirectoryHandle,
+  path: string,
+): Promise<"file" | "directory" | null> {
+  const parts = path.split("/");
+  const name = parts.pop();
+  try {
+    if (!name || name === "." || name === "..") {
+      if (name) parts.push(name);
+      await directory(root, parts);
+      return "directory";
+    }
+    const parent = await directory(root, parts);
+    try {
+      await parent.getFileHandle(name);
+      return "file";
+    } catch (error) {
+      if (
+        !(error instanceof DOMException) ||
+        error.name !== "TypeMismatchError"
+      )
+        throw error;
+      await parent.getDirectoryHandle(name);
+      return "directory";
+    }
+  } catch (error) {
+    if (error instanceof DOMException && error.name === "NotFoundError")
+      return null;
+    throw error;
+  }
+}
+
+async function fileAt(
+  parent: FileSystemDirectoryHandle,
+  parts: string[],
+  create: boolean,
+): Promise<FileSystemFileHandle> {
+  const name = parts.pop()!;
+  if (!name || name === "." || name === "..")
+    throw new Error("file path must name a regular file");
+  const target = await directory(parent, parts);
+  return target.getFileHandle(name, { create });
+}
+
 export class BrowserDirectories {
+  private nextGlob = 1n;
+  private readonly globs = new Map<bigint, string[] | string>();
   // The adapter retains its physical owner slots until selected release. This
   // also covers acquisition completed after a terminal VM failure, when its
   // source continuation must never run.
@@ -158,6 +268,7 @@ export class BrowserDirectories {
   retire(
     release: (value: Extract<VmValue, { kind: "host_resource" }>) => void,
   ): void {
+    this.globs.clear();
     for (const value of this.owners) release(value);
   }
 
@@ -186,10 +297,14 @@ export class BrowserDirectories {
     }
   }
 
-  constructor(private readonly roots: DirectoryRoots = {}) {}
+  constructor(
+    private readonly pipes: Pipes,
+    private readonly roots: DirectoryRoots = {},
+    private readonly compileGlob?: RunOptions["globBridge"],
+  ) {}
 
   call(
-    operation: Extract<DirectoryOperation, { action: "file" }>,
+    operation: Extract<DirectoryOperation, { action: "file" | "stream" }>,
     args: VmValue[],
     resource?: number | null,
   ): Promise<BrowserIoResult>;
@@ -197,12 +312,53 @@ export class BrowserDirectories {
     operation: DirectoryOperation,
     args: VmValue[],
     resource?: number | null,
+    cancelled?: () => boolean,
   ): VmValue | Promise<BrowserIoResult>;
   call(
     operation: DirectoryOperation,
     args: VmValue[],
     resource?: number | null,
+    cancelled: () => boolean = () => false,
   ): VmValue | Promise<BrowserIoResult> {
+    switch (operation.action) {
+      case "wholeFile":
+        return this.transfer(operation.access, args, cancelled);
+      case "exists":
+      case "isFile":
+      case "isDirectory":
+      case "glob":
+        return this.inspect(operation.action, args[0]);
+      case "globValid":
+      case "globError":
+      case "globGet":
+      case "globCount":
+      case "globFree": {
+        const id = args[0];
+        if (id?.kind !== "i64") throw new TypeError("expected a glob result");
+        const result = this.globs.get(id.value);
+        if (result == null) throw new Error("closed glob result");
+        switch (operation.action) {
+          case "globValid":
+            return { kind: "bool", value: Array.isArray(result) };
+          case "globError":
+            return stringValue(typeof result === "string" ? result : "");
+          case "globFree":
+            this.globs.delete(id.value);
+            return UNIT;
+          case "globCount":
+            return {
+              kind: "i64",
+              value: BigInt(Array.isArray(result) ? result.length : 0),
+            };
+          case "globGet": {
+            const at = args[1];
+            if (!Array.isArray(result) || at?.kind !== "i64")
+              throw new TypeError("expected a glob index");
+            return stringValue(result[Number(at.value)] ?? "");
+          }
+        }
+      }
+    }
     if (operation.action === "valid") {
       const value = args[0];
       return {
@@ -223,11 +379,76 @@ export class BrowserDirectories {
       this.owners.delete(value);
       return UNIT;
     }
+    if (operation.action === "mkdirAll" || operation.action === "delete")
+      return this.changePath(operation.action, args[0]);
     if (resource == null)
       throw new Error(
         "filesystem acquisition has no compiler-selected owner slot",
       );
     return this.acquire(operation, args, resource);
+  }
+
+  private async inspect(
+    action: "exists" | "isFile" | "isDirectory" | "glob",
+    path: VmValue | undefined,
+  ): Promise<BrowserIoResult> {
+    const root = this.roots.read!;
+    let value: bigint;
+    if (action === "glob") {
+      value = this.nextGlob++;
+      try {
+        const pattern = pathOf(path);
+        // Literal paths retain their original spelling on WASI and native.
+        const matches = ["*", "?", "["].some((mark) => pattern.includes(mark))
+          ? await expandGlob(root, pattern, this.compileGlob!)
+          : (await entryKind(root, pattern))
+            ? [pattern]
+            : [];
+        this.globs.set(value, matches);
+      } catch (error) {
+        this.globs.set(value, errorOf(error).message);
+      }
+    } else {
+      // Metadata predicates return false for absent or unreadable entries.
+      try {
+        const kind = await entryKind(root, pathOf(path));
+        const matches =
+          action === "exists"
+            ? kind !== null
+            : kind === (action === "isFile" ? "file" : "directory");
+        value = matches ? 1n : 0n;
+      } catch {
+        value = 0n;
+      }
+    }
+    return { value: { kind: "i64", value }, error: null };
+  }
+
+  private async changePath(
+    action: "mkdirAll" | "delete",
+    path: VmValue | undefined,
+  ): Promise<BrowserIoResult> {
+    try {
+      const root = this.roots.write;
+      if (!root)
+        throw new DOMException("no write directory", "NotAllowedError");
+      const parts = pathOf(path).split("/");
+      if (action === "mkdirAll") {
+        await directory(root, parts, true);
+      } else {
+        // fs.delete removes a file only. Retain the typed handle throughout.
+        const file = await fileAt(root, parts, false);
+        if (!("remove" in file) || typeof file.remove !== "function")
+          throw new DOMException(
+            "file removal unavailable",
+            "NotSupportedError",
+          );
+        await file.remove();
+      }
+      return { value: { kind: "i64", value: 0n }, error: null };
+    } catch (error) {
+      return { value: { kind: "i64", value: -1n }, error: errorOf(error) };
+    }
   }
 
   private async acquire(
@@ -246,25 +467,39 @@ export class BrowserDirectories {
           }
         : { access: operation.access, handle: null, closed: false };
     try {
-      const path = pathOf(args[operation.action === "root" ? 0 : 1]);
-      const parent =
-        operation.action === "root"
-          ? this.roots[operation.access]
-          : ownerOf(args[0], operation.access).handle;
+      const direct = requiresRoot(operation);
+      const path = pathOf(args[direct ? 0 : 1]);
+      const parent = direct
+        ? this.roots[operation.access]
+        : ownerOf(args[0], operation.access).handle;
       if (!parent || parent.kind !== "directory")
         throw new DOMException(
           "no supplied directory authority",
           "NotAllowedError",
         );
       const parts = path.split("/");
-      if (operation.action === "file") {
-        const name = parts.pop()!;
-        if (!name || name === "." || name === "..")
-          throw new Error("file path must name a regular file");
-        const target = await directory(parent, parts);
-        const file = await target.getFileHandle(name, {
-          create: operation.access === "write",
-        });
+      if (operation.action === "file" || operation.action === "stream") {
+        const file = await fileAt(parent, parts, operation.access === "write");
+        if (operation.action === "stream") {
+          let cursor = 0;
+          const value = this.pipes.fromSource(async () => {
+            // Match FileReadStream. Keep at most the requested chunk in
+            // memory and start no work for a losing select arm.
+            const start = cursor;
+            const snapshot = await file.getFile();
+            const bytes = await snapshot
+              .slice(start, start + 4096)
+              .arrayBuffer();
+            if (!bytes.byteLength) return null;
+            return {
+              value: bytesValue(new Uint8Array(bytes)),
+              accept() {
+                cursor = start + bytes.byteLength;
+              },
+            };
+          });
+          return { value, error: null };
+        }
         if (operation.access === "write") {
           // Native open_write truncates before publishing the owner. FSA only
           // publishes writes on close, so close this truncation before resuming.
@@ -286,6 +521,8 @@ export class BrowserDirectories {
       } else owner.handle = await directory(parent, parts);
       return this.owned(resource, owner, null);
     } catch (error) {
+      if (operation.action === "stream")
+        return { value: this.pipes.fromSource(null), error: errorOf(error) };
       return this.owned(resource, owner, errorOf(error));
     }
   }
@@ -305,82 +542,96 @@ export class BrowserDirectories {
   }
 
   io(
-    operation:
-      | "FileRead"
-      | "FileWrite"
-      | "DirectoryOpenReadFile"
-      | "DirectoryOpenWriteFile",
+    operation: "FileRead" | "FileWrite" | FileAcquisition,
     args: VmValue[],
     cancelled: () => boolean,
     resultResource?: number | null,
   ): Promise<BrowserIoResult> {
     const acquisition = fileAcquisition(operation);
     if (acquisition) return this.call(acquisition, args, resultResource);
-    const fallback: VmValue =
-      operation === "FileRead" ? bytesValue([]) : { kind: "i64", value: -1n };
+    const access = operation === "FileRead" ? "read" : "write";
     let owner: BrowserFileOwner;
     try {
-      const selected = ownerOf(
-        args[0],
-        operation === "FileRead" ? "read" : "write",
-      );
+      const selected = ownerOf(args[0], access);
       if (!("cursor" in selected))
         throw new Error("file operation requires a file owner");
       owner = selected;
     } catch (error) {
-      return Promise.resolve({ value: fallback, error: errorOf(error) });
+      return Promise.resolve({
+        value: transferFailure(access),
+        error: errorOf(error),
+      });
     }
-    const result = owner.tail.then(async (): Promise<BrowserIoResult> => {
-      try {
-        if (cancelled()) return { value: fallback, error: null };
-        const handle = owner.handle;
-        if (!handle || owner.closed) throw new Error("closed file owner");
-        if (operation === "FileRead") {
-          const file = await handle.getFile();
-          if (cancelled()) return { value: fallback, error: null };
-          const bytes = new Uint8Array(
-            await file.slice(owner.cursor).arrayBuffer(),
-          );
-          owner.cursor += bytes.length;
-          return {
-            value: bytesValue(bytes),
-            error: null,
-          };
-        }
-        const data = args[1];
-        if (data?.kind !== "vector")
-          throw new Error("file write requires bytes");
-        const bytes = Uint8Array.from(vectorItems(data), (value) => {
-          if (value.kind !== "i64")
-            throw new Error("file write requires byte elements");
-          return Number(value.value);
-        });
-        const writer = await handle.createWritable({ keepExistingData: true });
-        try {
-          if (cancelled()) {
-            await writer.abort();
-            return { value: fallback, error: null };
-          }
-          await writer.seek(owner.cursor);
-          await writer.write(bytes);
-          if (cancelled()) {
-            await writer.abort();
-            return { value: fallback, error: null };
-          }
-          await writer.close();
-        } catch (error) {
-          await writer.abort().catch(() => {});
-          throw error;
-        }
-        owner.cursor += bytes.length;
-        return { value: { kind: "i64", value: 0n }, error: null };
-      } catch (error) {
-        return { value: fallback, error: errorOf(error) };
-      }
-    });
+    const result = owner.tail.then(() =>
+      this.transfer(access, args, cancelled, owner),
+    );
     // Independent files progress independently; each cursor serializes its own
     // borrowed operations as the native file owner's lock does.
     owner.tail = result.then(() => {});
     return result;
+  }
+
+  // Whole-file offloads resolve the path once and have no persistent cursor.
+  // A replacement is published only when the writable stream closes.
+  private async transfer(
+    access: "read" | "write",
+    args: VmValue[],
+    cancelled: () => boolean,
+    owner?: BrowserFileOwner,
+  ): Promise<BrowserIoResult> {
+    const fallback = transferFailure(access);
+    try {
+      if (cancelled()) return { value: fallback, error: null };
+      const handle = owner
+        ? owner.handle
+        : await fileAt(
+            this.roots[access]!,
+            pathOf(args[0]).split("/"),
+            access === "write",
+          );
+      if (!handle || owner?.closed) throw new Error("closed file owner");
+      if (access === "read") {
+        const file = await handle.getFile();
+        if (cancelled()) return { value: fallback, error: null };
+        const bytes = new Uint8Array(
+          await file.slice(owner?.cursor ?? 0).arrayBuffer(),
+        );
+        if (owner) owner.cursor += bytes.length;
+        return {
+          value: bytesValue(bytes),
+          error: null,
+        };
+      }
+      const data = args[1];
+      if (data?.kind !== "vector") throw new Error("file write requires bytes");
+      const bytes = Uint8Array.from(vectorItems(data), (value) => {
+        if (value.kind !== "i64")
+          throw new Error("file write requires byte elements");
+        return Number(value.value);
+      });
+      const writer = await handle.createWritable({
+        keepExistingData: owner !== undefined,
+      });
+      try {
+        if (cancelled()) {
+          await writer.abort();
+          return { value: fallback, error: null };
+        }
+        if (owner) await writer.seek(owner.cursor);
+        await writer.write(bytes);
+        if (cancelled()) {
+          await writer.abort();
+          return { value: fallback, error: null };
+        }
+        await writer.close();
+      } catch (error) {
+        await writer.abort().catch(() => {});
+        throw error;
+      }
+      if (owner) owner.cursor += bytes.length;
+      return { value: { kind: "i64", value: 0n }, error: null };
+    } catch (error) {
+      return { value: fallback, error: errorOf(error) };
+    }
   }
 }

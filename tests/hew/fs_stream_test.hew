@@ -32,7 +32,7 @@ fn test_try_read_missing_returns_not_found() {
     match fs.read(file_path) {
         .Ok(_) => panic("expected missing file error"),
         .Err(err) => match err {
-            IoError.NotFound(_) => {}
+            IoError.NotFound(code) => assert(code > 0),
             _ => panic("expected IoError::NotFound"),
         }
     }
@@ -86,7 +86,7 @@ fn test_try_read_bytes_missing_returns_not_found() {
     match fs.read_bytes(file_path) {
         .Ok(_) => panic("expected missing file error"),
         .Err(err) => match err {
-            IoError.NotFound(_) => {}
+            IoError.NotFound(code) => assert(code > 0),
             _ => panic("expected IoError::NotFound"),
         }
     }
@@ -96,13 +96,8 @@ fn test_try_read_bytes_missing_returns_not_found() {
 #[serial]
 #[real_time]
 fn test_try_read_bytes_failure_drains_stale_error_message() {
-    // Regression pin: try_read_bytes must drain hew_stream_last_error() on
-    // its failure path, not just hew_stream_last_errno(). The two are
-    // documented as independent thread-local reads (hew-runtime's
-    // stream_error.rs) — reading errno alone does not clear the message.
-    // Without the drain, a failed try_read_bytes leaves the
-    // `hew_file_read_bytes: ...` message parked in the shared thread-local,
-    // where it can leak into a later, unrelated hew_stream_last_error() read.
+    // Converting the I/O failure consumes the error kind, errno and
+    // message. A later operation must see an empty error channel.
     let file_path = "tests/hew/_fs_stream_drain_missing.bin";
     cleanup_file(file_path);
     match fs.read_bytes(file_path) {
@@ -112,15 +107,7 @@ fn test_try_read_bytes_failure_drains_stale_error_message() {
             _ => panic("expected IoError::NotFound"),
         }
     }
-    // The failure path above must have already drained the message: a
-    // direct read of the shared channel right after must come back empty.
-    // Before the fix, this returns the stale `hew_file_read_bytes: ...`
-    // text instead, because try_read_bytes only ever consumed the errno
-    // side of the channel and left the message behind.
-    // (compared by length, not `== ""`: a drained/never-set channel comes
-    // back as a null C string, which converts to a length-0 `string` that
-    // is not `==` to the `""` literal — see hew_stream_last_error's None
-    // branch in hew-runtime/src/stream_error.rs.)
+    // A drained channel returns a null C string. Check its length.
     let leaked = unsafe {
         hew_stream_last_error()
     };

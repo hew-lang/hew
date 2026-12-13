@@ -45,3 +45,34 @@ for (const [fixture, result, status] of [
     }
   });
 }
+
+test("the parity runner keeps its instruction limit separate from guest inputs", () => {
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), "hew-test-budget-"));
+  try {
+    const context = path.join(directory, "context.json");
+    fs.writeFileSync(context, JSON.stringify({ stepBudget: 1, env: {} }));
+    const run = (...options) =>
+      spawnSync(
+        process.execPath,
+        [
+          path.join(root, "dist/interpreter/parity-runner.js"),
+          path.join(root, "fixtures/01-hello-world/bytecode.json"),
+          "--context",
+          context,
+          ...options,
+        ],
+        { encoding: "utf8" },
+      );
+    const ordinary = run();
+    assert.equal(ordinary.status, 0, ordinary.stderr);
+    assert.equal(ordinary.stdout, "Hello, sandbox!\n");
+    const stopped = run("--step-budget", "1");
+    assert.equal(stopped.status, 1, stopped.stderr);
+    assert.equal(stopped.stdout, "");
+    const invalid = run("--step-budget", "0");
+    assert.equal(invalid.status, 1);
+    assert.match(invalid.stderr, /--step-budget requires a positive integer/);
+  } finally {
+    fs.rmSync(directory, { recursive: true, force: true });
+  }
+});

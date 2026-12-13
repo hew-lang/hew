@@ -55,6 +55,8 @@ struct Case {
     /// `hew-wasm/tests/sandbox_parity.rs`) select the same case.
     #[serde(default)]
     engines: Vec<Engine>,
+    /// A test-only instruction ceiling, independent of driver scheduling.
+    vm_step_budget: Option<std::num::NonZeroU32>,
     /// Worker counts the `threads` engine runs; none means the default.
     #[serde(default)]
     workers: Vec<u32>,
@@ -931,6 +933,11 @@ fn validate_case(case: &Case, root: &Path) -> Result<()> {
 fn validate_engines(case: &Case) -> Result<()> {
     let id = &case.id;
     let reports_expected = case.expected.reports.is_some();
+    if case.vm_step_budget.is_some() && !case.engines.contains(&Engine::Vm) {
+        return Err(format!(
+            "{id} declares vm_step_budget without the vm engine"
+        ));
+    }
     if case.engines.is_empty() {
         if !case.workers.is_empty() || case.deterministic.is_some() || reports_expected {
             return Err(format!(
@@ -2308,6 +2315,7 @@ mod tests {
             env: BTreeMap::new(),
             argv: Vec::new(),
             engines: Vec::new(),
+            vm_step_budget: None,
             workers: Vec::new(),
             deterministic: None,
             expected: ExpectedOutcome {
@@ -2832,6 +2840,10 @@ exit 1
     #[test]
     fn engines_refuse_what_the_runner_owns_or_cannot_run() {
         for (extra, refusal) in [
+            (
+                "engines = [\"threads\"]\nvm_step_budget = 64\n",
+                "vm_step_budget without the vm engine",
+            ),
             (
                 "engines = [\"threads\"]\n[case.env]\nHEW_WORKERS = \"1\"\n",
                 "HEW_WORKERS",

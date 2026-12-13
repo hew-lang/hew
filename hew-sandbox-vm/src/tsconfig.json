@@ -1,6 +1,7 @@
 {
   "compilerOptions": {
     "declaration": true,
+    "noEmitOnError": true,
     "incremental": true,
     "tsBuildInfoFile": "../.tsbuildinfo",
     "lib": ["ES2022", "WebWorker", "WebWorker.AsyncIterable"],

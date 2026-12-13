@@ -12,6 +12,7 @@ import {
 interface CliArgs {
   bytecodePath: string;
   seed: number;
+  stepBudget: number;
   /// A file whose contents are the program's standard input.
   stdinPath: string | undefined;
   contextPath: string | undefined;
@@ -28,11 +29,19 @@ const INSTRUCTION_LIMIT = 10_000_000;
 function parseArgs(argv: string[]): CliArgs {
   let bytecodePath: string | undefined;
   let seed = DEFAULT_SEED;
+  let stepBudget = INSTRUCTION_LIMIT;
   let stdinPath: string | undefined;
   let contextPath: string | undefined;
 
   for (let index = 0; index < argv.length; index += 1) {
     const arg = argv[index];
+    if (arg === "--step-budget") {
+      stepBudget = Number(argv[++index]);
+      if (!Number.isSafeInteger(stepBudget) || stepBudget <= 0) {
+        throw new Error("--step-budget requires a positive integer");
+      }
+      continue;
+    }
     if (arg === "--seed") {
       const value = argv[index + 1];
       if (!value) {
@@ -63,11 +72,11 @@ function parseArgs(argv: string[]): CliArgs {
 
   if (!bytecodePath) {
     throw new Error(
-      "usage: parity-runner <bytecode.json> [--seed <integer>] [--stdin <file>] [--context <file>]",
+      "usage: parity-runner <bytecode.json> [--seed <integer>] [--step-budget <integer>] [--stdin <file>] [--context <file>]",
     );
   }
 
-  return { bytecodePath, seed, stdinPath, contextPath };
+  return { bytecodePath, seed, stepBudget, stdinPath, contextPath };
 }
 
 try {
@@ -105,7 +114,7 @@ try {
         seed: driver.length
           ? BigInt(seed?.slice(5) ?? "0").toString()
           : args.seed,
-        step_budget: INSTRUCTION_LIMIT,
+        step_budget: args.stepBudget,
         virtual_clock: { epoch_ms: START_MS, tick_ms: 1, current_ms: START_MS },
         inputs:
           args.stdinPath === undefined

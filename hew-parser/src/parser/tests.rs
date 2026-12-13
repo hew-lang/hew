@@ -735,8 +735,8 @@ pub interface Worker<T> {
 #[test]
 fn interface_wire_owner_refuses_malformed_or_misplaced_attributes() {
     for source in [
-        r#"#[wire] interface Worker {}"#,
-        r#"#[wire(owner = Worker)] interface Worker {}"#,
+        r"#[wire] interface Worker {}",
+        r"#[wire(owner = Worker)] interface Worker {}",
         r#"#[wire(owner = "")] interface Worker {}"#,
         r#"#[wire(owner = "foo..Worker")] interface Worker {}"#,
         r#"#[wire(owner = "3a.Worker")] interface Worker {}"#,

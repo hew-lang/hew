@@ -4,9 +4,8 @@ intent = "A graceful request returns before release, then handles accepted messa
 source = "cases/actor-stop-drains.hew"
 suites = ["acceptance", "safety"]
 timeout_seconds = 15
-
-[case.env]
-HEW_WORKERS = "1"
+engines = ["threads", "wasi"]
+workers = [1]
 
 [case.expected]
 stdout = "after stop\ndead\n1\n2\n3\nhook\nafter stopped\ncomputing hook drained\nterminal state released\nforced hook stopped\n"

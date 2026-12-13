@@ -4,6 +4,7 @@ intent = "Bare `self` in an actor body is the actor's own handle: registering it
 source = "cases/actor-self-pid.hew"
 suites = ["acceptance", "safety"]
 timeout_seconds = 20
+engines = ["threads", "wasi"]
 
 [case.expected]
 stdout = "callback reached real\n"

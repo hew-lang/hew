@@ -4,7 +4,7 @@ intent = "A shutdown deadline that cuts a replacement actor mid-start drains its
 source = "cases/program-end-deadline-cuts-replacement-start.hew"
 suites = ["acceptance", "safety"]
 timeout_seconds = 30
-engines = ["driver", "vm"]
+engines = ["driver", "wasi", "vm"]
 deterministic = ""
 
 [case.expected]

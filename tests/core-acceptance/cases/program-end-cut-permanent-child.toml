@@ -4,7 +4,7 @@ intent = "A permanent child cancelled at the shutdown deadline finishes without 
 source = "cases/program-end-cut-permanent-child.hew"
 suites = ["acceptance"]
 timeout_seconds = 20
-engines = ["driver", "vm"]
+engines = ["driver", "wasi", "vm"]
 deterministic = ""
 
 [case.expected]

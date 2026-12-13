@@ -4,7 +4,7 @@ intent = "shutdown(code:) from a handler closes root admission, so main's next c
 source = "cases/program-end-shutdown-code-status.hew"
 suites = ["acceptance"]
 timeout_seconds = 20
-engines = ["driver", "vm"]
+engines = ["driver", "wasi", "vm"]
 deterministic = ""
 
 [case.expected]

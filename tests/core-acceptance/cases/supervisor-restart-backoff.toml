@@ -4,9 +4,8 @@ intent = "Selected backoff delays the first crash, doubles and caps per role, pr
 source = "cases/supervisor-restart-backoff.hew"
 suites = ["acceptance", "safety"]
 timeout_seconds = 10
-
-[case.env]
-HEW_DETERMINISTIC = ""
+engines = ["driver", "wasi"]
+deterministic = ""
 
 [case.expected]
 stdout = "configured\n100\n200\n400\n500\n500\nconfigured\nbackoff recovered\n"

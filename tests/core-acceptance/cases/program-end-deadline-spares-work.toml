@@ -4,7 +4,7 @@ intent = "A shutdown(within:) deadline later than the remaining work cancels not
 source = "cases/program-end-deadline-spares-work.hew"
 suites = ["acceptance"]
 timeout_seconds = 20
-engines = ["driver", "vm"]
+engines = ["driver", "wasi", "vm"]
 deterministic = ""
 
 [case.expected]

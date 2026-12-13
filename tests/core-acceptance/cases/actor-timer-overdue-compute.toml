@@ -4,9 +4,8 @@ intent = "A queued timer interrupts a computing owner, drains active and queued 
 source = "cases/actor-timer-overdue-compute.hew"
 suites = ["acceptance", "safety"]
 timeout_seconds = 30
-
-[case.env]
-HEW_WORKERS = "1"
+engines = ["threads", "wasi"]
+workers = [1]
 
 [case.expected]
 stdout = "closed active\nclosed queued\nTimerOverdue\ncompute timer recovered\n"

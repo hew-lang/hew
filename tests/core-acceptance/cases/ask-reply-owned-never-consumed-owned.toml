@@ -4,6 +4,7 @@ intent = "Owned ask-reply ownership leak oracle (#1739 / #1735). Shape `never_co
 source = "cases/ask-reply-owned-never-consumed-owned.hew"
 suites = ["acceptance", "safety"]
 timeout_seconds = 60
+engines = ["threads", "wasi"]
 
 [case.expected]
 stdout = ""

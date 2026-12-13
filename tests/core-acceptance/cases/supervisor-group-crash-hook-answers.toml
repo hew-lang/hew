@@ -4,7 +4,7 @@ intent = "A crash hook still deciding when a group restart takes its role rules 
 source = "cases/supervisor-group-crash-hook-answers.hew"
 suites = ["acceptance", "safety"]
 timeout_seconds = 60
-engines = ["threads", "driver", "vm"]
+engines = ["threads", "driver", "wasi", "vm"]
 workers = [4]
 deterministic = "schedule=fifo"
 

@@ -4,7 +4,7 @@ intent = "A crash while a rest_for_one restart waits on a stopping sibling joins
 source = "cases/supervisor-group-restart-joins-second-crash.hew"
 suites = ["acceptance", "safety"]
 timeout_seconds = 30
-engines = ["driver", "vm"]
+engines = ["driver", "wasi", "vm"]
 deterministic = "schedule=fifo"
 
 [case.expected]

@@ -4,7 +4,7 @@ intent = "Work that nothing can wake (a consumer parked on a stream whose produc
 source = "cases/program-end-stream-stall-reported.hew"
 suites = ["acceptance"]
 timeout_seconds = 20
-engines = ["driver", "vm"]
+engines = ["driver", "wasi", "vm"]
 deterministic = ""
 
 [case.expected]

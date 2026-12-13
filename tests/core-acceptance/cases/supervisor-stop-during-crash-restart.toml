@@ -4,7 +4,7 @@ intent = "A stop requested of a nested supervisor while it restarts a crashed ch
 source = "cases/supervisor-stop-during-crash-restart.hew"
 suites = ["acceptance", "safety"]
 timeout_seconds = 60
-engines = ["threads", "driver", "vm"]
+engines = ["threads", "driver", "wasi", "vm"]
 workers = [4]
 deterministic = "schedule=fifo"
 

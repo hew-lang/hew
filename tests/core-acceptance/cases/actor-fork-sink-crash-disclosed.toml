@@ -4,6 +4,7 @@ intent = "A sink handle released by a task the crashed actor forked discloses th
 source = "cases/actor-fork-sink-crash-disclosed.hew"
 suites = ["acceptance", "safety"]
 timeout_seconds = 30
+engines = ["threads", "wasi"]
 
 [case.expected]
 stdout = "handler crashed\nfirst=1\n"

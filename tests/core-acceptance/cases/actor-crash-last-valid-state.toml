@@ -4,6 +4,7 @@ intent = "A crash hook observes successful prior mutation and valid mutation in 
 source = "cases/actor-crash-last-valid-state.hew"
 suites = ["acceptance", "safety"]
 timeout_seconds = 30
+engines = ["threads", "wasi"]
 
 [case.expected]
 stdout = "CHANGED!\nlast valid crash state, fresh restart\n"

@@ -4,9 +4,8 @@ intent = "On four workers, a call made right after a crash to the role of a temp
 source = "cases/supervisor-crash-answer-workers.hew"
 suites = ["acceptance", "safety"]
 timeout_seconds = 30
-
-[case.env]
-HEW_WORKERS = "4"
+engines = ["threads", "wasi"]
+workers = [4]
 
 [case.expected]
 stdout = "after the crash: Dead\nafter the crash: Dead\nafter the crash: Dead\nafter the crash: Dead\nafter the crash: Dead\nafter the crash: Dead\n"

@@ -4,7 +4,7 @@ intent = "ActorError.outcome() reports Ran for a declared error and a trap, NotR
 source = "cases/actor-error-outcome.hew"
 suites = ["acceptance"]
 timeout_seconds = 30
-engines = ["threads", "vm"]
+engines = ["threads", "wasi", "vm"]
 
 [case.expected]
 stdout = "declared error: ran\ntrap: ran\nended actor: unknown\nrestarting role: not run\n"

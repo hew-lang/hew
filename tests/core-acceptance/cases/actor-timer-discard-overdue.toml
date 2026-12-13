@@ -4,10 +4,8 @@ intent = "Reject, DropNewest and drop_old timer loss fault the owner immediately
 source = "cases/actor-timer-discard-overdue.hew"
 suites = ["acceptance", "safety"]
 timeout_seconds = 30
-
-[case.env]
-HEW_WORKERS = "1"
-HEW_DETERMINISTIC = ""
+engines = ["driver", "wasi"]
+deterministic = ""
 
 [case.expected]
 stdout = "Reject overdue\nDropNewest overdue\ndrop_old overdue\n"

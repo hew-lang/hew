@@ -4,7 +4,7 @@ intent = "A transient role stopped by request stays down when a sibling's one_fo
 source = "cases/supervisor-group-leaves-stopped-down.hew"
 suites = ["acceptance", "safety"]
 timeout_seconds = 30
-engines = ["driver", "vm"]
+engines = ["driver", "wasi", "vm"]
 deterministic = "schedule=fifo"
 
 [case.expected]

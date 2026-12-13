@@ -1838,7 +1838,7 @@ checksum = "2304e00983f87ffb38b55b444b5e3b60a884b5d30c0fca7d82fe33449bbe55ea"
 
 [[package]]
 name = "hew-analysis"
-version = "0.13.1"
+version = "0.13.2"
 dependencies = [
  "hew-lexer",
  "hew-parser",
@@ -1849,7 +1849,7 @@ dependencies = [
 
 [[package]]
 name = "hew-cabi"
-version = "0.13.1"
+version = "0.13.2"
 dependencies = [
  "libc",
  "proptest",
@@ -1857,14 +1857,14 @@ dependencies = [
 
 [[package]]
 name = "hew-calendar"
-version = "0.13.1"
+version = "0.13.2"
 dependencies = [
  "time",
 ]
 
 [[package]]
 name = "hew-capability-gen"
-version = "0.13.1"
+version = "0.13.2"
 dependencies = [
  "serde",
  "serde_json",
@@ -1874,7 +1874,7 @@ dependencies = [
 
 [[package]]
 name = "hew-cli"
-version = "0.13.1"
+version = "0.13.2"
 dependencies = [
  "cc",
  "clap",
@@ -1919,7 +1919,7 @@ dependencies = [
 
 [[package]]
 name = "hew-codec"
-version = "0.13.1"
+version = "0.13.2"
 dependencies = [
  "ayaml",
  "base64 0.22.1",
@@ -1935,7 +1935,7 @@ dependencies = [
 
 [[package]]
 name = "hew-codegen-rs"
-version = "0.13.1"
+version = "0.13.2"
 dependencies = [
  "cc",
  "gimli",
@@ -1961,7 +1961,7 @@ dependencies = [
 
 [[package]]
 name = "hew-compile"
-version = "0.13.1"
+version = "0.13.2"
 dependencies = [
  "hew-expand",
  "hew-hir",
@@ -1979,11 +1979,11 @@ dependencies = [
 
 [[package]]
 name = "hew-debug-abi"
-version = "0.13.1"
+version = "0.13.2"
 
 [[package]]
 name = "hew-expand"
-version = "0.13.1"
+version = "0.13.2"
 dependencies = [
  "hew-lexer",
  "hew-parser",
@@ -1991,7 +1991,7 @@ dependencies = [
 
 [[package]]
 name = "hew-hir"
-version = "0.13.1"
+version = "0.13.2"
 dependencies = [
  "hew-parser",
  "hew-types",
@@ -1999,7 +1999,7 @@ dependencies = [
 
 [[package]]
 name = "hew-lexer"
-version = "0.13.1"
+version = "0.13.2"
 dependencies = [
  "logos",
  "serde",
@@ -2008,7 +2008,7 @@ dependencies = [
 
 [[package]]
 name = "hew-lib"
-version = "0.13.1"
+version = "0.13.2"
 dependencies = [
  "hew-runtime",
  "hew-std",
@@ -2016,7 +2016,7 @@ dependencies = [
 
 [[package]]
 name = "hew-live"
-version = "0.13.1"
+version = "0.13.2"
 dependencies = [
  "clap",
  "hew-cabi",
@@ -2038,7 +2038,7 @@ dependencies = [
 
 [[package]]
 name = "hew-lsp"
-version = "0.13.1"
+version = "0.13.2"
 dependencies = [
  "clap",
  "dashmap",
@@ -2060,7 +2060,7 @@ dependencies = [
 
 [[package]]
 name = "hew-mir"
-version = "0.13.1"
+version = "0.13.2"
 dependencies = [
  "hew-debug-abi",
  "hew-hir",
@@ -2073,7 +2073,7 @@ dependencies = [
 
 [[package]]
 name = "hew-observe"
-version = "0.13.1"
+version = "0.13.2"
 dependencies = [
  "clap",
  "crossterm",
@@ -2090,7 +2090,7 @@ dependencies = [
 
 [[package]]
 name = "hew-observe-protocol"
-version = "0.13.1"
+version = "0.13.2"
 dependencies = [
  "serde",
  "serde_json",
@@ -2098,7 +2098,7 @@ dependencies = [
 
 [[package]]
 name = "hew-parity-gen"
-version = "0.13.1"
+version = "0.13.2"
 dependencies = [
  "arbitrary",
  "hew-parser",
@@ -2107,7 +2107,7 @@ dependencies = [
 
 [[package]]
 name = "hew-parser"
-version = "0.13.1"
+version = "0.13.2"
 dependencies = [
  "finl_unicode",
  "hew-lexer",
@@ -2121,7 +2121,7 @@ dependencies = [
 
 [[package]]
 name = "hew-pkg"
-version = "0.13.1"
+version = "0.13.2"
 dependencies = [
  "base64 0.22.1",
  "cargo-config2",
@@ -2150,7 +2150,7 @@ dependencies = [
 
 [[package]]
 name = "hew-runtime"
-version = "0.13.1"
+version = "0.13.2"
 dependencies = [
  "aws-lc-rs",
  "bytes",
@@ -2217,7 +2217,7 @@ dependencies = [
 
 [[package]]
 name = "hew-sir"
-version = "0.13.1"
+version = "0.13.2"
 dependencies = [
  "hew-codec",
  "hew-hir",
@@ -2228,7 +2228,7 @@ dependencies = [
 
 [[package]]
 name = "hew-std"
-version = "0.13.1"
+version = "0.13.2"
 dependencies = [
  "aes-gcm",
  "argon2",
@@ -2277,7 +2277,7 @@ dependencies = [
 
 [[package]]
 name = "hew-symbolize"
-version = "0.13.1"
+version = "0.13.2"
 dependencies = [
  "addr2line",
  "crc32fast",
@@ -2291,7 +2291,7 @@ dependencies = [
 
 [[package]]
 name = "hew-testutil"
-version = "0.13.1"
+version = "0.13.2"
 dependencies = [
  "libc",
  "tempfile",
@@ -2299,7 +2299,7 @@ dependencies = [
 
 [[package]]
 name = "hew-types"
-version = "0.13.1"
+version = "0.13.2"
 dependencies = [
  "heck 0.5.0",
  "hew-cabi",
@@ -2322,7 +2322,7 @@ dependencies = [
 
 [[package]]
 name = "hew-wasm"
-version = "0.13.1"
+version = "0.13.2"
 dependencies = [
  "assert_cmd",
  "finl_unicode",
@@ -6654,7 +6654,7 @@ dependencies = [
 
 [[package]]
 name = "xtask"
-version = "0.13.1"
+version = "0.13.2"
 dependencies = [
  "hew-compile",
  "hew-hir",

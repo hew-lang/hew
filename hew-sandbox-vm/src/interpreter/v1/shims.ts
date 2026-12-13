@@ -73,6 +73,7 @@ function checkedWrite(host: ShimHost, value: string, stderr: boolean): VmValue {
 export interface ShimHost {
   /// A snapshot of the supplied process arguments, including argv[0].
   readonly argv: readonly string[];
+  readonly env: Map<string, string>;
   unixTimeMillis(): number;
   monotonicTimeNanos(): bigint;
   fileError(
@@ -1771,6 +1772,27 @@ const EXTERN_SHIMS: Record<string, RuntimeShim | Ordinary | undefined> = {
       ),
   },
 
+  hew_env_get: (host, args) => str(host.env.get(text(args, 0)) ?? ""),
+  hew_env_has: (host, args) => {
+    const name = text(args, 0);
+    return int(validEnvName(name) && host.env.has(name) ? 1n : 0n);
+  },
+  hew_env_set: (host, args) => {
+    const name = text(args, 0);
+    const value = text(args, 1);
+    if (!validEnvName(name) || value.includes("\0")) return int(-1n);
+    host.env.set(name, value);
+    return int(0n);
+  },
+  hew_env_remove: (host, args) => {
+    const name = text(args, 0);
+    if (!validEnvName(name)) return int(-1n);
+    host.env.delete(name);
+    return int(0n);
+  },
+  hew_cwd: () => str("/"),
+  hew_home_dir: (host) =>
+    str(host.env.get("HOME") ?? host.env.get("USERPROFILE") ?? ""),
   hew_args_count: (host) => int(BigInt(host.argv.length)),
   // A native null managed string is canonical empty. Each result owns fresh
   // string storage; releasing it cannot change the host's supplied arguments.
@@ -2020,6 +2042,10 @@ function appendRendered(args: VmValue[]): VmValue {
   } finally {
     rendered.release();
   }
+}
+
+function validEnvName(name: string): boolean {
+  return name !== "" && !name.includes("=") && !name.includes("\0");
 }
 
 function text(args: VmValue[], at: number): string {

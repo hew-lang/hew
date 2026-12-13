@@ -196,6 +196,8 @@ export interface RunOptions {
   signal?: AbortSignal;
   /** Supplied process arguments including argv[0]. Defaults to ["main.hew"]. */
   argv?: readonly string[];
+  /** Initial guest variables. Each run starts with its own copy, empty by default. */
+  env?: Readonly<Record<string, string>>;
   codecBridge?: (request: string) => string;
   regexBridge?: (pattern: string, allowInvalid?: boolean) => CompiledRegex;
   calendarBridge?: (request: string) => string;

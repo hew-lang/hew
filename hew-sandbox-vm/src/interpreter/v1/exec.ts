@@ -836,6 +836,7 @@ class ExecutorV1 {
     this.ids = new DeterministicIds(trace.replay.seed);
     this.host = {
       argv: [...(options.argv ?? ["main.hew"])],
+      env: new Map(Object.entries(options.env ?? {})),
       arenaInstanceId: () =>
         this.arenaIdentity === 0x7fffffffffffffffn ? 0n : ++this.arenaIdentity,
       unixTimeMillis: () => this.trace.virtualTimeMs,

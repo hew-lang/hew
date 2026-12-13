@@ -14,6 +14,7 @@ interface CliArgs {
   seed: number;
   /// A file whose contents are the program's standard input.
   stdinPath: string | undefined;
+  contextPath: string | undefined;
 }
 
 const DEFAULT_SEED = 42;
@@ -23,6 +24,7 @@ function parseArgs(argv: string[]): CliArgs {
   let bytecodePath: string | undefined;
   let seed = DEFAULT_SEED;
   let stdinPath: string | undefined;
+  let contextPath: string | undefined;
 
   for (let index = 0; index < argv.length; index += 1) {
     const arg = argv[index];
@@ -38,12 +40,11 @@ function parseArgs(argv: string[]): CliArgs {
       index += 1;
       continue;
     }
-    if (arg === "--stdin") {
-      stdinPath = argv[index + 1];
-      if (!stdinPath) {
-        throw new Error("--stdin requires a file path");
-      }
-      index += 1;
+    if (arg === "--stdin" || arg === "--context") {
+      const path = argv[++index];
+      if (!path) throw new Error(`${arg} requires a file path`);
+      if (arg === "--stdin") stdinPath = path;
+      else contextPath = path;
       continue;
     }
     if (arg.startsWith("-")) {
@@ -57,11 +58,11 @@ function parseArgs(argv: string[]): CliArgs {
 
   if (!bytecodePath) {
     throw new Error(
-      "usage: parity-runner <bytecode.json> [--seed <integer>] [--stdin <file>]",
+      "usage: parity-runner <bytecode.json> [--seed <integer>] [--stdin <file>] [--context <file>]",
     );
   }
 
-  return { bytecodePath, seed, stdinPath };
+  return { bytecodePath, seed, stdinPath, contextPath };
 }
 
 try {
@@ -73,10 +74,24 @@ try {
   if (packageNeedsWasmBridges(bytecode)) {
     wasmBridges = bridgesFromWasmModule(await loadNodeWasm());
   }
+  // Only the fixture's declared inputs cross into the guest. Never forward
+  // the test runner's environment or treat the fixture as VM host options.
+  const context = args.contextPath
+    ? JSON.parse(fs.readFileSync(args.contextPath, "utf8"))
+    : {};
+  // HEW_DETERMINISTIC counts native scheduler picks. The VM keeps its
+  // separate instruction budget, but must use the same scheduling mode
+  // and full-width seed for a case that depends on an overtake.
+  const driver: string[] = context.env?.HEW_DETERMINISTIC?.split(",") ?? [];
+  const random = driver.includes("schedule=random");
+  const seed = driver.find((option) => option.startsWith("seed="));
   const trace = await runBytecode(bytecode, {
     ...wasmBridges,
+    argv: context.argv,
+    env: context.env,
+    schedulerPolicy: random ? "chaos" : "round_robin",
     replay: {
-      seed: args.seed,
+      seed: random ? BigInt(seed?.slice(5) ?? "0").toString() : args.seed,
       step_budget: DEFAULT_STEP_BUDGET,
       virtual_clock: { epoch_ms: 0, tick_ms: 1, current_ms: 0 },
       inputs:

@@ -105,6 +105,12 @@ index zero. It defaults to `["main.hew"]` and is copied for each run. For exampl
 `runBytecode(bytecode, { argv: ["greet", "--", "Zoë", ""] })` supplies those exact
 strings to `std.os.args()`. The VM never reads Node or browser process arguments.
 
+Give a program its own environment with
+`runBytecode(bytecode, { env: { HOME: "/guest", MODE: "preview" } })`.
+Each run copies the supplied variables and starts with an empty environment
+if you omit them. Changes are visible to tasks in that run only. The VM
+uses `/` as its working directory. Directory names confer no file access.
+
 Typed serialization executes the shared Rust codecs in `@hew-lang/wasm`.
 Pass its initialized `executeCodec` export as `runBytecode`'s `codecBridge`
 option. The Node test host loads that package automatically; in a source

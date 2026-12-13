@@ -4,6 +4,8 @@
 
 ### Added
 
+- Browser programs can use `std.os` with their own environment. The VM
+  copies the variables supplied to each run.
 - Build command arguments, spawn options and HTTP server limits on WASI
   without starting a child process or listening on a socket.
 - Validate endpoints and build TLS and WebSocket options on WASI without

@@ -1644,21 +1644,6 @@ fn assert_native_manifest_options(
     let case = &manifest["case"][0];
     let source_path = root.join(case["source"].as_str().unwrap());
     let source = std::fs::read_to_string(&source_path).expect("shared native source");
-    let mut options: serde_json::Value = serde_json::from_str(options).expect("VM options");
-    if let Some(arguments) = case.get("argv").and_then(toml::Value::as_array) {
-        let mut argv = vec![source_path
-            .file_name()
-            .unwrap()
-            .to_string_lossy()
-            .into_owned()];
-        argv.extend(arguments.iter().map(|value| {
-            value
-                .as_str()
-                .expect("manifest argument string")
-                .to_string()
-        }));
-        options["argv"] = serde_json::json!(argv);
-    }
     // A case states its stdout inline or shares an example's `.expected`
     // file, resolved like `source`.
     let expected_stdout = match case["expected"].get("stdout_file") {
@@ -1666,7 +1651,7 @@ fn assert_native_manifest_options(
             .expect("shared expected output"),
         None => case["expected"]["stdout"].as_str().unwrap().to_string(),
     };
-    let trace = execute_options(&source, status, &options.to_string(), inputs);
+    let trace = execute_options(&source, status, options, inputs);
     assert_eq!(
         stdout(&trace),
         expected_stdout,
@@ -1681,13 +1666,6 @@ fn assert_native_manifest_options(
         trace["final_state"]["stderr"]
     );
     trace
-}
-
-#[test]
-fn cli_parser_and_examples_share_native_source_arguments_and_output() {
-    for case in ["cli-commands", "example-cli-argparse"] {
-        assert_native_manifest(case, hew_compile::SourceSet::in_memory());
-    }
 }
 
 #[test]
@@ -1735,25 +1713,22 @@ fn main() {
 }
 
 #[test]
-fn cli_argument_admission_keeps_native_environment_operations_refused() {
-    let trace = execute_expected(
-        r#"
+fn guest_environment_starts_empty_and_is_private_to_one_execution() {
+    let source = r#"
 import std.os;
 fn main() {
-    println("must not execute");
-    let _ = os.env("HOME");
+    assert(!os.has_env("PATH"));
+    assert(os.env("HOME").is_none());
+    assert(os.cwd() == "/");
+    assert(os.home_dir().is_empty());
+    os.set_env("HOME", "/guest").expect("guest home");
+    assert(os.home_dir() == "/guest");
+    os.set_env("__proto__", "value").expect("ordinary name");
+    println(os.env("__proto__").expect("stored"));
 }
-"#,
-        "sandbox_rejected",
-    );
-    assert!(stdout(&trace).is_empty());
-    assert!(trace["final_state"]["sandbox_rejections"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .any(|refusal| refusal["capability"]
-            .as_str()
-            .is_some_and(|symbol| symbol.starts_with("hew_env_"))));
+"#;
+    let trace = execute(source);
+    assert_eq!(stdout(&trace), "value\n");
 }
 
 #[test]

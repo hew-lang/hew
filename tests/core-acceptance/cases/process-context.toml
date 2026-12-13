@@ -3,7 +3,7 @@ id = "process-context"
 intent = "Arguments preserve Unicode, spaces and an empty tail. Guest environment changes leave retained values intact and distinguish absent and empty bindings."
 source = "cases/process-context.hew"
 suites = ["acceptance", "safety"]
-engines = ["threads", "wasi"]
+engines = ["threads", "wasi", "vm"]
 timeout_seconds = 30
 argv = ["café", "two words", ""]
 

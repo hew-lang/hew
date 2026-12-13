@@ -2,6 +2,12 @@
 
 ## [Unreleased]
 
+### Fixed
+
+- On Windows, cancelling a WebSocket write to a paused reader now lets the
+  sending task stop. A partial frame closes that connection, and unrelated
+  connections keep working.
+
 ## [0.13.1] - 2026-12-13
 
 ### Added

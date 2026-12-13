@@ -71,12 +71,13 @@ messages are bounded to 4096 UTF-8 bytes, including an explicit ` [truncated]`
 suffix when needed; oversized function names are omitted. Capture is always enabled; there is no VM trace-control
 option. Frames describe the failing execution rather than its observer.
 
-Current bytecode carries function names and byte-offset spans, but no source
-file and line table. `CrashInfo.site` and each frame's `site` are therefore
-`None`. A failure outside an executing Hew activation also has no trace.
-Diagnostic materialization respects the receiving actor's managed heap budget:
-it omits the trace first, then uses an empty message if necessary, preserving
-the original kind and trap when diagnostic storage cannot fit.
+When the compiler can identify the source, `CrashInfo.site` names the failing
+instruction and `StackFrame.site` names the function declaration. Both use
+one-based lines and Unicode scalar columns. A missing location is `None`.
+A failure outside an executing Hew activation has no trace.
+
+When an actor has limited space, it drops the trace first, then the source
+site and finally the message. The original kind and trap survive.
 
 ## Validation
 

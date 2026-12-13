@@ -1218,13 +1218,16 @@ fn inspect(info: CrashInfo, label: string) {
     assert(match info.kind { .Fault => true, _ => false, });
     assert(match info.trap { .Some(.UserPanic) => true, _ => false, });
     assert(info.message == "ORIGIN-message");
-    assert(info.site.is_none());
+    let site = info.site.expect("original panic site");
+    assert(site.file == "playground.hew");
+    assert(site.line == 6 && site.column == 5);
     let frames = failure.backtrace(info).expect("origin trace");
     assert(frames.len() >= 2);
     assert(frames[0].function.contains("explode"));
     assert(frames[0].repeat == 1);
     for frame in frames {
-        assert(frame.site.is_none());
+        let declaration = frame.site.expect("declaration site");
+        assert(declaration.file == "playground.hew");
         assert(!frame.function.contains("__hew_fn_main"));
     }
     println(label + ":" + info.message);
@@ -1273,7 +1276,8 @@ fn main() {
             assert(match info.kind { .Fault => true, _ => false, });
             assert(match info.trap { .Some(.DivideByZero) => true, _ => false, });
             assert(info.message == "DivideByZero");
-            assert(info.site.is_none());
+            let origin = info.site.expect("divide by zero site");
+            assert(origin.line == 2);
             let frames = info.trace.expect("origin trace");
             assert(frames[0].function.contains("quotient"));
             println("checked trap retained");
@@ -1289,18 +1293,69 @@ fn main() {
   assert.equal(result.exit_code, 1);
 });
 
-test("actor diagnostic budgets omit trace before message without replacing the fault", async () => {
-  const result = await runProgram(
-    `
+test("a trap in an imported file keeps its Unicode column and declaration", async () => {
+  const compile =
+    wasmModule.compileProjectToSandboxBytecode ??
+    wasmModule.default?.compileProjectToSandboxBytecode;
+  const failing = '    let detail = "café 🌲"; panic(detail);';
+  const column =
+    Array.from(failing.slice(0, failing.indexOf("panic"))).length + 1;
+  const input = {
+    entry: "main.hew",
+    files: [
+      { path: "helper.hew", source: `pub fn fail() -> i64 {\n${failing}\n}\n` },
+      {
+        path: "main.hew",
+        source: `import helper;
+actor Worker { receive fn run() -> i64 { helper.fail() } }
+fn main() {
+    let worker = spawn Worker;
+    match worker.run() {
+        .Err(.Trapped(info)) => {
+            let site = info.site.expect("origin");
+            let frames = info.trace.expect("trace");
+            let decl = frames[0].site.expect("declaration");
+            println(f"{site.file} {site.line} {site.column}");
+            println(f"{decl.file} {decl.line}");
+        }
+        _ => panic("expected failed worker"),
+    }
+}`,
+      },
+    ],
+  };
+  const result = JSON.parse(
+    compile(JSON.stringify(input), "sandbox-vm-export"),
+  );
+  assert.ok(result.bytecode, JSON.stringify(result.diagnostics));
+  assert.ok(
+    !JSON.stringify(result.bytecode.source_sites).includes(
+      ".hew-browser-project",
+    ),
+  );
+  const execution = await runBytecode(result.bytecode, wasmBridges);
+  assert.equal(
+    execution.final_state.stdout.join(""),
+    `helper.hew 2 ${column}\nhelper.hew 1\n`,
+  );
+});
+
+test("actor diagnostic budgets shed trace, site and message in order", async () => {
+  for (const [budget, hasSite] of [
+    [64, true],
+    [24, false],
+  ]) {
+    const result = await runProgram(
+      `
 actor Worker { receive fn run() { panic("retained message"); } }
-#[max_heap(64)]
+#[max_heap(${budget})]
 actor Small {
     receive fn observe(worker: Worker) {
         match worker.run() {
             .Err(.Trapped(info)) => {
                 assert(match info.trap { .Some(.UserPanic) => true, _ => false, });
                 assert(info.trace.is_none());
-                assert(info.site.is_none());
+                assert(info.site.is_some() == ${hasSite});
                 assert(info.message == "retained message");
                 println("message retained");
             }
@@ -1356,14 +1411,15 @@ fn main() {
     println("hook survived");
 }
 `,
-    "",
-  );
-  assert.equal(result.status, "ok", JSON.stringify(result.diagnostics));
-  assert.equal(
-    result.stdout,
-    "message retained\nidentity retained\nhook survived\n",
-  );
-  assert.equal(result.exit_code, 1);
+      "",
+    );
+    assert.equal(result.status, "ok", JSON.stringify(result.diagnostics));
+    assert.equal(
+      result.stdout,
+      "message retained\nidentity retained\nhook survived\n",
+    );
+    assert.equal(result.exit_code, 1);
+  }
 });
 
 test("supervision preserves StackOverflow details through restart", async () => {

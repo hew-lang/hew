@@ -3,7 +3,7 @@
   "aggregates": [],
   "bytes": [],
   "closures": [],
-  "compiler_version": "hew-wasm-0.12.1",
+  "compiler_version": "hew-wasm-0.13.1",
   "entry": {
     "exit": "unit",
     "function": 0
@@ -55,6 +55,7 @@
               "dst": 0,
               "op": "const.int",
               "own": "none",
+              "source_site": 1,
               "span": {
                 "end": 24,
                 "start": 24
@@ -83,6 +84,7 @@
               "to": 6
             },
             "op": "goto",
+            "source_site": 2,
             "span": {
               "end": 31,
               "start": 31
@@ -162,6 +164,7 @@
                 "to": 8
               }
             ],
+            "source_site": 2,
             "span": {
               "end": 31,
               "start": 31
@@ -179,6 +182,7 @@
               "to": 17
             },
             "op": "goto",
+            "source_site": 2,
             "span": {
               "end": 31,
               "start": 31
@@ -199,6 +203,7 @@
               "dst": 1,
               "op": "const.bool",
               "own": "none",
+              "source_site": 3,
               "span": {
                 "end": 37,
                 "start": 37
@@ -214,6 +219,7 @@
               "to": 7
             },
             "op": "branch",
+            "source_site": 3,
             "span": {
               "end": 37,
               "start": 37
@@ -234,6 +240,7 @@
               "to": 11
             },
             "op": "goto",
+            "source_site": 2,
             "span": {
               "end": 31,
               "start": 31
@@ -301,6 +308,7 @@
               "op": "load.copy",
               "own": "none",
               "place": 0,
+              "source_site": 4,
               "span": {
                 "end": 56,
                 "start": 56
@@ -317,6 +325,7 @@
               "dst": 3,
               "op": "const.int",
               "own": "none",
+              "source_site": 5,
               "span": {
                 "end": 60,
                 "start": 60
@@ -351,6 +360,7 @@
               "value": 4
             },
             "rhs": 3,
+            "source_site": 5,
             "span": {
               "end": 60,
               "start": 60
@@ -365,6 +375,7 @@
               "dst": null,
               "op": "store.assign",
               "place": 0,
+              "source_site": 4,
               "span": {
                 "end": 56,
                 "start": 56
@@ -385,6 +396,7 @@
               "to": 6
             },
             "op": "goto",
+            "source_site": 4,
             "span": {
               "end": 56,
               "start": 56
@@ -401,6 +413,7 @@
               "to": 16
             },
             "op": "checked_raise",
+            "source_site": 5,
             "span": {
               "end": 60,
               "start": 60
@@ -418,6 +431,7 @@
               "to": 11
             },
             "op": "goto",
+            "source_site": 5,
             "span": {
               "end": 60,
               "start": 60
@@ -437,6 +451,7 @@
           "params": [],
           "term": {
             "op": "return",
+            "source_site": 2,
             "span": {
               "end": 31,
               "start": 31
@@ -455,10 +470,11 @@
           "managed_type": 0,
           "origin": "local"
         }
-      ]
+      ],
+      "source_site": 0
     }
   ],
-  "hew_version": "0.12.1",
+  "hew_version": "0.13.1",
   "managed_types": [
     {
       "id": 0,
@@ -485,6 +501,38 @@
   "resources": [],
   "runtime_families": [],
   "schema_version": "hew.sandbox.bytecode.v1",
+  "source_sites": [
+    {
+      "column": 1,
+      "file": "playground.hew",
+      "line": 1
+    },
+    {
+      "column": 13,
+      "file": "playground.hew",
+      "line": 2
+    },
+    {
+      "column": 5,
+      "file": "playground.hew",
+      "line": 3
+    },
+    {
+      "column": 11,
+      "file": "playground.hew",
+      "line": 3
+    },
+    {
+      "column": 13,
+      "file": "playground.hew",
+      "line": 4
+    },
+    {
+      "column": 17,
+      "file": "playground.hew",
+      "line": 4
+    }
+  ],
   "strings": [],
   "structural_render": [],
   "supervisors": [],

@@ -605,6 +605,11 @@ fn compile_from_semantics(
     let module = &semantics.semantics().module;
     let package = sir_emit::emit_package(
         &semantics,
+        &state
+            .typecheck_result
+            .as_ref()
+            .expect("checked frontend")
+            .sources,
         &canonical_profile,
         env!("CARGO_PKG_VERSION"),
         &format!("hew-wasm-{}", env!("CARGO_PKG_VERSION")),

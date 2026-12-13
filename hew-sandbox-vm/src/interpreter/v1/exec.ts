@@ -157,7 +157,8 @@ type Fault = (
   primary?: Fault;
   secondary?: Fault[];
   reported?: boolean;
-  frames?: Array<{ function: string; repeat: number }>;
+  site?: number;
+  frames?: Array<{ function: string; repeat: number; site?: number }>;
 };
 
 type CallerStamp =
@@ -6023,6 +6024,7 @@ class ExecutorV1 {
     // A failure or a cancellation beginning to leave a frame opens its
     // account's cleanup window.
     act.context.actor?.budget?.claimCleanupReserve(origin);
+    origin.site = act.instruction?.source_site;
     origin.frames = [];
     let previous: number | undefined;
     let previousInstruction: OpV1 | TermV1 | undefined;
@@ -6046,7 +6048,12 @@ class ExecutorV1 {
         previousIndex === frame.opIndex
       )
         origin.frames.at(-1)!.repeat++;
-      else origin.frames.push({ function: frame.fn.name, repeat: 1 });
+      else
+        origin.frames.push({
+          function: frame.fn.name,
+          repeat: 1,
+          site: frame.fn.source_site,
+        });
       previous = frame.fn.id;
       previousInstruction = frame.instruction;
       previousBlock = frame.block.id;
@@ -6152,13 +6159,25 @@ class ExecutorV1 {
     const frame = this.managed.row(vector.element);
     if (frame.kind !== "aggregate" || frame.fields.length !== 3)
       throw new Error("crash frame lacks its managed descriptor");
+    const location = (type: number, id: number | undefined): VmValue => {
+      if (id == null) return option(type);
+      const point = this.pkg.source_sites![id]!;
+      return option(
+        type,
+        record(someType(type), [
+          stringValue(point.file),
+          { kind: "i64", value: BigInt(point.line) },
+          { kind: "i64", value: BigInt(point.column) },
+        ]),
+      );
+    };
     const frames: VmValue = {
       kind: "vector",
       elementType: this.aggregateName(aggregateShape(vector.element)),
       items: (origin.frames ?? []).map((item) =>
         record(vector.element, [
           stringValue(item.function),
-          option(frame.fields[1]!),
+          location(frame.fields[1]!, item.site),
           { kind: "i64", value: BigInt(item.repeat) },
         ]),
       ),
@@ -6169,16 +6188,17 @@ class ExecutorV1 {
       stringValue(
         boundedFailureMessage(faultApplicationMessage(origin) ?? reason),
       ),
-      option(siteType),
+      location(siteType, origin.site),
       // A capture that names no Hew frame is no trace, as on native.
       option(traceType, origin.frames?.length ? frames : undefined),
     ]);
     if (value.kind !== "record")
       throw new Error("crash payload is not a record");
     // Diagnostics must not replace the original failure with an allocation
-    // failure. Drop trace storage first, then the message (site is unavailable).
-    for (const omit of [null, 4, 2] as const) {
+    // failure. As on native, shed the trace, then the site, then the message.
+    for (const omit of [null, 4, 3, 2] as const) {
       if (omit === 4) value.fields[4] = option(traceType);
+      if (omit === 3) value.fields[3] = option(siteType);
       if (omit === 2) value.fields[2] = stringValue("");
       try {
         this.managed.stampGraph({ value, type });

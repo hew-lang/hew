@@ -54,6 +54,17 @@ pub struct Package {
     #[ts(type = "Array<Extract<TermV1, { op: \"suspend\" }>[\"kind\"]>")]
     pub suspend_kinds: Vec<String>,
     pub functions: Vec<Function>,
+    /// One-based locations from the same checked text as the program.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[ts(optional, as = "Option<_>")]
+    pub source_sites: Vec<SourceSite>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema, TS)]
+pub struct SourceSite {
+    pub file: String,
+    pub line: u32,
+    pub column: u32,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema, TS)]
@@ -490,6 +501,10 @@ pub struct Extern {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema, TS)]
 #[ts(rename = "FunctionV1")]
 pub struct Function {
+    /// Declaration shown in captured frames.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub source_site: Option<u32>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub actor_construction: bool,
     /// A consuming method of a linear type: a release of its receiver

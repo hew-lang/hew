@@ -148,17 +148,21 @@ fn native_capability(symbol: &str) -> Option<String> {
 /// does not carry.
 pub fn emit_package(
     session: &hew_compile::SessionOutput,
+    sources: &hew_compile::SourceSnapshot,
     profile: &str,
     hew_version: &str,
     compiler_version: &str,
 ) -> Result<Package, EmitError> {
-    let mut walker = Walker::new(&session.semantics().module);
+    let mut walker = Walker::new(&session.semantics().module, sources);
     walker.polled_entries = session.physical_plan().polled_entries();
     walker.emit(profile, hew_version, compiler_version)
 }
 
 struct Walker<'m> {
     module: &'m SemModule,
+    files: BTreeMap<u32, hew_mir::physical::PhysicalSourceFile>,
+    site_ids: BTreeMap<hew_sir::SemSourceSite, u32>,
+    source_sites: Vec<SourceSite>,
     codecs: Vec<String>,
     strings: BTreeMap<hew_sir::StringLiteralId, u32>,
     bytes: BTreeMap<hew_sir::BytesLiteralId, u32>,
@@ -347,7 +351,24 @@ impl<'m> Walker<'m> {
             .collect()
     }
 
-    fn new(module: &'m SemModule) -> Self {
+    fn new(module: &'m SemModule, sources: &hew_compile::SourceSnapshot) -> Self {
+        // Index only admitted text. A browser document may share a path
+        // with a host file and must never be resolved through that file.
+        let mut files = BTreeMap::new();
+        for function in &module.functions {
+            let Some(file) = module.debug.item_file(function.id) else {
+                continue;
+            };
+            if let std::collections::btree_map::Entry::Vacant(entry) = files.entry(file) {
+                if let Some((text, name)) = sources.unit_source(&function.source_origin) {
+                    entry.insert(hew_mir::physical::PhysicalSourceFile::new(
+                        name.clone().into(),
+                        name,
+                        &text,
+                    ));
+                }
+            }
+        }
         let strings = module
             .string_literals
             .keys()
@@ -374,6 +395,9 @@ impl<'m> Walker<'m> {
             .collect();
         Self {
             module,
+            files,
+            site_ids: BTreeMap::new(),
+            source_sites: Vec::new(),
             codecs: Vec::new(),
             strings,
             bytes,
@@ -796,6 +820,7 @@ impl<'m> Walker<'m> {
             externs: self.externs,
             suspend_kinds: self.suspend_kinds,
             functions,
+            source_sites: self.source_sites,
         })
     }
 
@@ -1242,7 +1267,14 @@ impl<'m> Walker<'m> {
 
     fn function(&mut self, id: u32, function: &SemFunction) -> Result<Function, EmitError> {
         self.index_value_types(function);
+        let source_site = self.module.debug.item_file(function.id).and_then(|file| {
+            self.intern_site(hew_sir::SemSourceSite {
+                file,
+                offset: u32::try_from(function.span.start).ok()?,
+            })
+        });
         Ok(Function {
+            source_site,
             actor_construction: matches!(
                 self.module.callables[function.callable.0 as usize].instance,
                 hew_sir::CallableInstance::ActorConstruction { .. }
@@ -1290,6 +1322,7 @@ impl<'m> Walker<'m> {
                     },
                     own: None,
                     span: None,
+                    source_site: None,
                 },
             );
         }
@@ -1697,6 +1730,11 @@ impl<'m> Walker<'m> {
             },
         };
         Ok(wire::OpV1 {
+            source_site: self
+                .module
+                .debug
+                .site(&op.provenance)
+                .and_then(|site| self.intern_site(site)),
             definitions: op
                 .results
                 .iter()
@@ -2245,9 +2283,31 @@ impl<'m> Walker<'m> {
             }
         };
         Ok(wire::TermV1 {
+            source_site: self
+                .module
+                .debug
+                .site(provenance)
+                .and_then(|site| self.intern_site(site)),
             kind,
             span: Some(span),
         })
+    }
+
+    /// Keep a single location for repeated uses of a source point. Use
+    /// the native line and Unicode column calculation for every file.
+    fn intern_site(&mut self, site: hew_sir::SemSourceSite) -> Option<u32> {
+        if let Some(&id) = self.site_ids.get(&site) {
+            return Some(id);
+        }
+        let file = self.files.get(&site.file)?;
+        let id = table_index(self.source_sites.len());
+        self.source_sites.push(SourceSite {
+            file: file.display.clone(),
+            line: file.line(site.offset),
+            column: file.column(site.offset)?,
+        });
+        self.site_ids.insert(site, id);
+        Some(id)
     }
 
     /// The source byte a site names, as a caret.

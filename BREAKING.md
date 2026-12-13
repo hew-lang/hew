@@ -34,6 +34,10 @@ Old spellings and layouts quoted below are history, not current guidance.
 
 ### Source changes
 
+- **Rust sandbox embedders** pass the checked `SourceSnapshot` after the
+  session in `sir_emit::emit_package`. For hand-built packages supply
+  `source_sites` and set `source_site` on functions, operations and
+  terminators. An empty table and absent indices represent unknown locations.
 - **Rust users of `BuiltinTypeRole`** should remove the
   `WasmNativeOnlyHandle` match arm. Local actor pointers no longer claim
   a TCP requirement. Use `native_only_receivers` in the capability manifest

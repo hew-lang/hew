@@ -66,7 +66,7 @@
   ],
   "bytes": [],
   "closures": [],
-  "compiler_version": "hew-wasm-0.12.1",
+  "compiler_version": "hew-wasm-0.13.1",
   "entry": {
     "exit": "unit",
     "function": 0
@@ -134,6 +134,7 @@
               "value": 0
             },
             "result_shape": null,
+            "source_site": 1,
             "span": {
               "end": 300,
               "start": 300
@@ -245,11 +246,13 @@
               "op": "load.copy",
               "own": "owned",
               "place": 0,
+              "source_site": 2,
               "span": {
                 "end": 329,
                 "start": 329
               }
             },
+            "source_site": 2,
             "span": {
               "end": 329,
               "start": 329
@@ -266,6 +269,7 @@
               "to": 4
             },
             "op": "goto",
+            "source_site": 1,
             "span": {
               "end": 300,
               "start": 300
@@ -314,6 +318,7 @@
               "value": 4
             },
             "result_shape": null,
+            "source_site": 2,
             "span": {
               "end": 329,
               "start": 329
@@ -339,6 +344,7 @@
               "to": 10
             },
             "op": "checked_raise",
+            "source_site": 2,
             "span": {
               "end": 329,
               "start": 329
@@ -356,6 +362,7 @@
               "to": 12
             },
             "op": "goto",
+            "source_site": 2,
             "span": {
               "end": 329,
               "start": 329
@@ -436,6 +443,7 @@
               "op": "load.borrow",
               "own": "guaranteed",
               "place": 1,
+              "source_site": 3,
               "span": {
                 "end": 354,
                 "start": 354
@@ -489,6 +497,7 @@
                 "to": 16
               }
             ],
+            "source_site": 3,
             "span": {
               "end": 354,
               "start": 354
@@ -509,6 +518,7 @@
               "to": 12
             },
             "op": "goto",
+            "source_site": 2,
             "span": {
               "end": 329,
               "start": 329
@@ -542,6 +552,7 @@
               "to": 22
             },
             "op": "cleanup.dispatch",
+            "source_site": 3,
             "span": {
               "end": 354,
               "start": 354
@@ -565,6 +576,7 @@
               "to": 20
             },
             "op": "goto",
+            "source_site": 3,
             "span": {
               "end": 354,
               "start": 354
@@ -588,6 +600,7 @@
               "to": 20
             },
             "op": "goto",
+            "source_site": 3,
             "span": {
               "end": 354,
               "start": 354
@@ -646,6 +659,7 @@
             {
               "dst": null,
               "op": "destroy_value",
+              "source_site": 3,
               "span": {
                 "end": 354,
                 "start": 354
@@ -678,11 +692,13 @@
               "op": "load.copy",
               "own": "owned",
               "place": 1,
+              "source_site": 4,
               "span": {
                 "end": 383,
                 "start": 383
               }
             },
+            "source_site": 5,
             "span": {
               "end": 373,
               "start": 373
@@ -699,6 +715,7 @@
               "to": 25
             },
             "op": "goto",
+            "source_site": 3,
             "span": {
               "end": 354,
               "start": 354
@@ -781,6 +798,7 @@
             "request_shapes": null,
             "result": null,
             "result_shape": null,
+            "source_site": 5,
             "span": {
               "end": 373,
               "start": 373
@@ -802,6 +820,7 @@
               "to": 29
             },
             "op": "checked_raise",
+            "source_site": 5,
             "span": {
               "end": 373,
               "start": 373
@@ -819,6 +838,7 @@
               "to": 20
             },
             "op": "goto",
+            "source_site": 5,
             "span": {
               "end": 373,
               "start": 373
@@ -831,6 +851,7 @@
             {
               "dst": null,
               "op": "destroy_value",
+              "source_site": 5,
               "span": {
                 "end": 373,
                 "start": 373
@@ -849,6 +870,7 @@
               "op": "load.borrow",
               "own": "guaranteed",
               "place": 1,
+              "source_site": 6,
               "span": {
                 "end": 410,
                 "start": 410
@@ -896,6 +918,7 @@
                 "to": 35
               }
             ],
+            "source_site": 6,
             "span": {
               "end": 410,
               "start": 410
@@ -916,6 +939,7 @@
               "to": 33
             },
             "op": "goto",
+            "source_site": 5,
             "span": {
               "end": 373,
               "start": 373
@@ -995,6 +1019,7 @@
               "to": 38
             },
             "op": "cleanup.dispatch",
+            "source_site": 6,
             "span": {
               "end": 410,
               "start": 410
@@ -1018,6 +1043,7 @@
               "to": 20
             },
             "op": "goto",
+            "source_site": 6,
             "span": {
               "end": 410,
               "start": 410
@@ -1041,6 +1067,7 @@
               "to": 20
             },
             "op": "goto",
+            "source_site": 6,
             "span": {
               "end": 410,
               "start": 410
@@ -1089,6 +1116,7 @@
             "op": "switch.variant",
             "scrutinee": 13,
             "shape": 6,
+            "source_site": 6,
             "span": {
               "end": 410,
               "start": 410
@@ -1105,6 +1133,7 @@
               "to": 41
             },
             "op": "goto",
+            "source_site": 6,
             "span": {
               "end": 410,
               "start": 410
@@ -1190,12 +1219,14 @@
               "dst": 18,
               "op": "const.str",
               "own": "owned",
+              "source_site": 7,
               "span": {
                 "end": 472,
                 "start": 472
               },
               "str": 0
             },
+            "source_site": 7,
             "span": {
               "end": 472,
               "start": 472
@@ -1236,6 +1267,7 @@
               "to": 49
             },
             "op": "branch",
+            "source_site": 6,
             "span": {
               "end": 410,
               "start": 410
@@ -1264,6 +1296,7 @@
               "to": 59
             },
             "op": "goto",
+            "source_site": 7,
             "span": {
               "end": 472,
               "start": 472
@@ -1280,6 +1313,7 @@
               "to": 47
             },
             "op": "checked_raise",
+            "source_site": 7,
             "span": {
               "end": 472,
               "start": 472
@@ -1297,6 +1331,7 @@
               "to": 20
             },
             "op": "goto",
+            "source_site": 7,
             "span": {
               "end": 472,
               "start": 472
@@ -1340,12 +1375,14 @@
               "dst": 21,
               "op": "const.str",
               "own": "owned",
+              "source_site": 8,
               "span": {
                 "end": 449,
                 "start": 449
               },
               "str": 1
             },
+            "source_site": 8,
             "span": {
               "end": 449,
               "start": 449
@@ -1379,12 +1416,14 @@
               "dst": 23,
               "op": "const.str",
               "own": "owned",
+              "source_site": 7,
               "span": {
                 "end": 472,
                 "start": 472
               },
               "str": 0
             },
+            "source_site": 7,
             "span": {
               "end": 472,
               "start": 472
@@ -1409,6 +1448,7 @@
               "to": 59
             },
             "op": "goto",
+            "source_site": 8,
             "span": {
               "end": 449,
               "start": 449
@@ -1425,6 +1465,7 @@
               "to": 52
             },
             "op": "checked_raise",
+            "source_site": 8,
             "span": {
               "end": 449,
               "start": 449
@@ -1442,6 +1483,7 @@
               "to": 20
             },
             "op": "goto",
+            "source_site": 8,
             "span": {
               "end": 449,
               "start": 449
@@ -1454,6 +1496,7 @@
             {
               "dst": null,
               "op": "destroy_value",
+              "source_site": 7,
               "span": {
                 "end": 472,
                 "start": 472
@@ -1476,6 +1519,7 @@
               "to": 59
             },
             "op": "goto",
+            "source_site": 7,
             "span": {
               "end": 472,
               "start": 472
@@ -1492,6 +1536,7 @@
               "to": 55
             },
             "op": "checked_raise",
+            "source_site": 7,
             "span": {
               "end": 472,
               "start": 472
@@ -1509,6 +1554,7 @@
               "to": 57
             },
             "op": "goto",
+            "source_site": 7,
             "span": {
               "end": 472,
               "start": 472
@@ -1589,6 +1635,7 @@
             "result": null,
             "result_member_shapes": [],
             "result_shape": null,
+            "source_site": 9,
             "span": {
               "end": 396,
               "start": 396
@@ -1603,6 +1650,7 @@
             {
               "dst": null,
               "op": "destroy_value",
+              "source_site": 9,
               "span": {
                 "end": 396,
                 "start": 396
@@ -1635,11 +1683,13 @@
               "op": "load.copy",
               "own": "owned",
               "place": 0,
+              "source_site": 10,
               "span": {
                 "end": 503,
                 "start": 503
               }
             },
+            "source_site": 11,
             "span": {
               "end": 498,
               "start": 498
@@ -1676,6 +1726,7 @@
             "request_shapes": null,
             "result": null,
             "result_shape": null,
+            "source_site": 11,
             "span": {
               "end": 498,
               "start": 498
@@ -1697,6 +1748,7 @@
               "to": 63
             },
             "op": "checked_raise",
+            "source_site": 11,
             "span": {
               "end": 498,
               "start": 498
@@ -1714,6 +1766,7 @@
               "to": 20
             },
             "op": "goto",
+            "source_site": 11,
             "span": {
               "end": 498,
               "start": 498
@@ -1734,6 +1787,7 @@
               "dst": 28,
               "op": "const.unit",
               "own": "none",
+              "source_site": 11,
               "span": {
                 "end": 498,
                 "start": 498
@@ -1742,6 +1796,7 @@
             {
               "dst": null,
               "op": "destroy_value",
+              "source_site": 11,
               "span": {
                 "end": 498,
                 "start": 498
@@ -1774,11 +1829,13 @@
               "op": "load.copy",
               "own": "owned",
               "place": 0,
+              "source_site": 12,
               "span": {
                 "end": 522,
                 "start": 522
               }
             },
+            "source_site": 13,
             "span": {
               "end": 514,
               "start": 514
@@ -1795,6 +1852,7 @@
               "to": 67
             },
             "op": "goto",
+            "source_site": 11,
             "span": {
               "end": 498,
               "start": 498
@@ -1888,6 +1946,7 @@
               "value": 31
             },
             "result_shape": 10,
+            "source_site": 13,
             "span": {
               "end": 514,
               "start": 514
@@ -1913,6 +1972,7 @@
               "to": 71
             },
             "op": "checked_raise",
+            "source_site": 13,
             "span": {
               "end": 514,
               "start": 514
@@ -1930,6 +1990,7 @@
               "to": 20
             },
             "op": "goto",
+            "source_site": 13,
             "span": {
               "end": 514,
               "start": 514
@@ -1942,6 +2003,7 @@
             {
               "dst": null,
               "op": "destroy_value",
+              "source_site": 13,
               "span": {
                 "end": 514,
                 "start": 514
@@ -1962,6 +2024,7 @@
               "to": 77
             },
             "op": "goto",
+            "source_site": 13,
             "span": {
               "end": 514,
               "start": 514
@@ -1978,6 +2041,7 @@
               "to": 75
             },
             "op": "goto",
+            "source_site": 13,
             "span": {
               "end": 514,
               "start": 514
@@ -2049,6 +2113,7 @@
           "params": [],
           "term": {
             "op": "return",
+            "source_site": 13,
             "span": {
               "end": 514,
               "start": 514
@@ -2072,7 +2137,8 @@
           "managed_type": 11,
           "origin": "local"
         }
-      ]
+      ],
+      "source_site": 0
     },
     {
       "blocks": [
@@ -2136,6 +2202,7 @@
               "op": "variant.make",
               "own": "none",
               "shape": 5,
+              "source_site": 14,
               "span": {
                 "end": 142,
                 "start": 142
@@ -2150,6 +2217,7 @@
               "to": 7
             },
             "op": "goto",
+            "source_site": 14,
             "span": {
               "end": 142,
               "start": 142
@@ -2237,6 +2305,7 @@
           "params": [],
           "term": {
             "op": "return",
+            "source_site": 14,
             "span": {
               "end": 142,
               "start": 142
@@ -2269,7 +2338,8 @@
           "managed_type": 18,
           "origin": "local"
         }
-      ]
+      ],
+      "source_site": 14
     },
     {
       "blocks": [
@@ -2330,12 +2400,14 @@
               "dst": 1,
               "op": "const.str",
               "own": "owned",
+              "source_site": 16,
               "span": {
                 "end": 53,
                 "start": 53
               },
               "str": 2
             },
+            "source_site": 16,
             "span": {
               "end": 53,
               "start": 53
@@ -2411,6 +2483,7 @@
               "value": 2
             },
             "op": "panic",
+            "source_site": 16,
             "span": {
               "end": 53,
               "start": 53
@@ -2427,6 +2500,7 @@
               "to": 8
             },
             "op": "checked_raise",
+            "source_site": 16,
             "span": {
               "end": 53,
               "start": 53
@@ -2444,6 +2518,7 @@
               "to": 4
             },
             "op": "goto",
+            "source_site": 16,
             "span": {
               "end": 53,
               "start": 53
@@ -2460,6 +2535,7 @@
               "to": 11
             },
             "op": "goto",
+            "source_site": 16,
             "span": {
               "end": 53,
               "start": 53
@@ -2523,7 +2599,8 @@
           "value": 0
         }
       ],
-      "places": []
+      "places": [],
+      "source_site": 15
     },
     {
       "blocks": [
@@ -2589,6 +2666,7 @@
               "own": "owned",
               "value": 1
             },
+            "source_site": 17,
             "span": {
               "end": 248,
               "start": 248
@@ -2683,6 +2761,7 @@
               "to": 9
             },
             "op": "goto",
+            "source_site": 17,
             "span": {
               "end": 248,
               "start": 248
@@ -2699,6 +2778,7 @@
               "to": 5
             },
             "op": "goto",
+            "source_site": 17,
             "span": {
               "end": 248,
               "start": 248
@@ -2718,6 +2798,7 @@
           "params": [],
           "term": {
             "op": "return",
+            "source_site": 17,
             "span": {
               "end": 248,
               "start": 248
@@ -2745,7 +2826,8 @@
           "managed_type": 12,
           "origin": "local"
         }
-      ]
+      ],
+      "source_site": 17
     },
     {
       "actor_construction": true,
@@ -2809,6 +2891,7 @@
               "value": 0
             },
             "result_shape": null,
+            "source_site": 17,
             "span": {
               "end": 248,
               "start": 248
@@ -2888,6 +2971,7 @@
               "to": 8
             },
             "op": "goto",
+            "source_site": 17,
             "span": {
               "end": 248,
               "start": 248
@@ -2904,6 +2988,7 @@
               "to": 4
             },
             "op": "goto",
+            "source_site": 17,
             "span": {
               "end": 248,
               "start": 248
@@ -2916,6 +3001,7 @@
           "params": [],
           "term": {
             "op": "return",
+            "source_site": 17,
             "span": {
               "end": 248,
               "start": 248
@@ -2931,10 +3017,11 @@
       "id": 4,
       "name": "__hew_construction_4",
       "params": [],
-      "places": []
+      "places": [],
+      "source_site": 17
     }
   ],
-  "hew_version": "0.12.1",
+  "hew_version": "0.13.1",
   "managed_types": [
     {
       "id": 0,
@@ -3375,6 +3462,98 @@
     }
   ],
   "schema_version": "hew.sandbox.bytecode.v1",
+  "source_sites": [
+    {
+      "column": 1,
+      "file": "playground.hew",
+      "line": 17
+    },
+    {
+      "column": 16,
+      "file": "playground.hew",
+      "line": 18
+    },
+    {
+      "column": 18,
+      "file": "playground.hew",
+      "line": 19
+    },
+    {
+      "column": 13,
+      "file": "playground.hew",
+      "line": 20
+    },
+    {
+      "column": 15,
+      "file": "playground.hew",
+      "line": 21
+    },
+    {
+      "column": 5,
+      "file": "playground.hew",
+      "line": 21
+    },
+    {
+      "column": 19,
+      "file": "playground.hew",
+      "line": 22
+    },
+    {
+      "column": 14,
+      "file": "playground.hew",
+      "line": 24
+    },
+    {
+      "column": 24,
+      "file": "playground.hew",
+      "line": 23
+    },
+    {
+      "column": 5,
+      "file": "playground.hew",
+      "line": 22
+    },
+    {
+      "column": 10,
+      "file": "playground.hew",
+      "line": 26
+    },
+    {
+      "column": 5,
+      "file": "playground.hew",
+      "line": 26
+    },
+    {
+      "column": 13,
+      "file": "playground.hew",
+      "line": 27
+    },
+    {
+      "column": 5,
+      "file": "playground.hew",
+      "line": 27
+    },
+    {
+      "column": 9,
+      "file": "playground.hew",
+      "line": 7
+    },
+    {
+      "column": 9,
+      "file": "playground.hew",
+      "line": 3
+    },
+    {
+      "column": 15,
+      "file": "playground.hew",
+      "line": 3
+    },
+    {
+      "column": 5,
+      "file": "playground.hew",
+      "line": 14
+    }
+  ],
   "strings": [
     "unexpected",
     "killed",

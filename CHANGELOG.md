@@ -24,6 +24,8 @@
 
 ### Changed (breaking)
 
+- The sandbox compiler takes the checked sources when emitting bytecode.
+  Actor failures and captured frames now include available source locations.
 - Remove `BuiltinTypeRole::WasmNativeOnlyHandle`. The checker identifies
   native handles by their standard library declarations.
 - Actor-set drain reports a pinned actor as still live when the deadline

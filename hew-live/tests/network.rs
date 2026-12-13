@@ -9,6 +9,7 @@ use std::sync::mpsc;
 use std::time::Duration;
 
 use serde_json::{json, Value};
+use sha2::{Digest, Sha256};
 
 fn environment(name: &str) -> PathBuf {
     std::env::var_os(name).map_or_else(

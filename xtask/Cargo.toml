@@ -17,6 +17,7 @@ workspace = true
 hew-compile = { path = "../hew-compile" }
 hew-hir = { path = "../hew-hir" }
 hew-lexer = { path = "../hew-lexer" }
+hew-live = { path = "../hew-live", features = ["source-bindings"] }
 hew-parser = { path = "../hew-parser" }
 hew-sir = { path = "../hew-sir" }
 hew-testutil = { path = "../hew-testutil" }

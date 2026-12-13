@@ -90,6 +90,24 @@ impl Server {
         Self(server)
     }
 
+    fn limited(cap: i64, timeout: i64, age: i64) -> Self {
+        let addr = ManagedString::new("127.0.0.1:0");
+        // SAFETY: addr is a live managed string.
+        let server = unsafe { hew_http_server_new_with_limits(addr.as_ptr(), cap, timeout, age) };
+        assert!(!server.is_null(), "{}", http_last_error_text());
+        Self(server)
+    }
+
+    fn stop_accepting(&self) {
+        // SAFETY: the handle remains live until Drop.
+        unsafe { hew_http_server_stop_accepting(self.0) };
+    }
+
+    fn cancel_connections(&self) {
+        // SAFETY: the handle remains live until Drop.
+        unsafe { hew_http_server_cancel_connections(self.0) };
+    }
+
     fn port(&self) -> u16 {
         // SAFETY: the server is live.
         u16::try_from(unsafe { hew_http_server_port(self.0) }).unwrap()
@@ -598,6 +616,7 @@ fn a_stalled_body_times_out() {
     let mut status = [0; 12];
     client.read_exact(&mut status).unwrap();
     assert_eq!(&status, b"HTTP/1.1 408");
+    assert!(closed_within(&mut client, Duration::from_secs(5)));
 }
 
 #[test]
@@ -871,4 +890,171 @@ fn an_idle_keep_alive_connection_is_closed() {
         closed_within(&mut client, Duration::from_secs(5)),
         "an idle keep-alive connection is closed"
     );
+}
+
+#[test]
+fn configured_limits_fail_before_binding() {
+    let addr = ManagedString::new("not an endpoint");
+    for (cap, timeout, age) in [
+        (0, 1, 0),
+        (-1, 1, 0),
+        (1025, 1, 0),
+        (1, 0, 0),
+        (1, -1, 0),
+        (1, 1, -1),
+    ] {
+        // SAFETY: addr is a live managed string.
+        let server = unsafe { hew_http_server_new_with_limits(addr.as_ptr(), cap, timeout, age) };
+        assert!(server.is_null());
+        assert_eq!(hew_http_last_listen_errno(), -1);
+        assert!(http_last_error_text().contains("http.listen_with"));
+    }
+}
+
+#[test]
+fn a_configured_listener_times_out_the_first_incomplete_head() {
+    let server = Server::limited(1, 250, 0);
+    let mut client = server.connect();
+    client.write_all(b"GET / HTTP/1.1\r\nHost: x\r\n").unwrap();
+    assert!(closed_within(&mut client, Duration::from_secs(5)));
+    assert!(server.start_accept().is_pending());
+}
+
+#[test]
+fn a_full_listener_rejects_excess_connections_and_drains_the_first() {
+    let server = Server::limited(1, 30_000, 0);
+    let mut first = server.connect();
+    first
+        .write_all(b"GET / HTTP/1.1\r\nHost: test\r\n\r\n")
+        .unwrap();
+    let request = server.accept();
+    let mut excess = server.connect();
+    assert!(closed_within(&mut excess, Duration::from_secs(3)));
+
+    let pending = server.start_accept();
+    assert!(pending.is_pending());
+    server.stop_accepting();
+    server.stop_accepting();
+    for accept in [pending, server.start_accept()] {
+        // SAFETY: both operations are accepts.
+        let result = unsafe { accept.take(std::ptr::null_mut(), hew_async_http_take_request) };
+        assert!(result.is_null());
+        assert_eq!(
+            hew_http_last_listen_errno(),
+            i64::from(library::CANCELLED_ERRNO)
+        );
+    }
+    assert!(TcpStream::connect(("127.0.0.1", server.port())).is_err());
+    request.respond(200, "", "finished").unwrap();
+    first
+        .set_read_timeout(Some(Duration::from_secs(3)))
+        .unwrap();
+    let mut response = String::new();
+    first.read_to_string(&mut response).unwrap();
+    assert!(response.ends_with("finished"));
+}
+
+#[test]
+fn absolute_age_expires_a_keep_alive_and_a_request_waiting_for_accept() {
+    let server = Server::limited(2, 30_000, 1000);
+    let mut kept = server.connect();
+    kept.write_all(b"GET / HTTP/1.1\r\nHost: test\r\n\r\n")
+        .unwrap();
+    server.accept().respond(200, "", "ok").unwrap();
+    let mut queued = server.connect();
+    queued.write_all(GET).unwrap();
+    // Wait until the second request is definitely queued, then return it.
+    let accept = server.start_accept();
+    accept.wait();
+    drop(accept);
+    assert!(closed_within(&mut kept, Duration::from_secs(5)));
+    assert!(closed_within(&mut queued, Duration::from_secs(5)));
+    let next = server.start_accept();
+    assert!(
+        next.is_pending(),
+        "an expired request was still in the queue"
+    );
+    let mut fresh = server.connect();
+    fresh
+        .write_all(b"GET /fresh HTTP/1.1\r\nHost: test\r\n\r\n")
+        .unwrap();
+    assert_eq!(AcceptedRequest::take(&next).path(), "/fresh");
+}
+
+fn assert_settled(operation: &Pending) {
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while operation.is_pending() {
+        assert!(
+            Instant::now() < deadline,
+            "a connection wait did not settle"
+        );
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
+#[test]
+fn cancellation_interrupts_a_body_read_during_drain() {
+    let server = Server::limited(1, 30_000, 60_000);
+    let mut client = server.connect();
+    client
+        .write_all(
+            b"POST / HTTP/1.1\r\nHost: test\r\nExpect: 100-continue\r\nContent-Length: 5\r\n\r\n",
+        )
+        .unwrap();
+    let request = server.accept();
+    let body = request.start_body();
+    // Hyper emits the interim response only once the body read is active.
+    client
+        .set_read_timeout(Some(Duration::from_secs(5)))
+        .unwrap();
+    let mut status = [0; 12];
+    client.read_exact(&mut status).unwrap();
+    assert_eq!(&status, b"HTTP/1.1 100");
+    client.write_all(b"ab").unwrap();
+    server.stop_accepting();
+    assert!(body.is_pending());
+    server.cancel_connections();
+    server.cancel_connections();
+    assert_settled(&body);
+    assert!(
+        take_body(&body).is_err(),
+        "a partial body must not look complete"
+    );
+    assert!(closed_within(&mut client, Duration::from_secs(3)));
+}
+
+#[test]
+fn cancellation_and_age_both_settle_a_stream_held_by_a_slow_reader() {
+    let body = large_body();
+    for age in [0, 1500] {
+        let server = Server::limited(1, 30_000, age);
+        let mut client = server.connect();
+        client.write_all(GET).unwrap();
+        let sink = server.accept().respond_stream();
+        // Windows can buffer one entire large write in an empty socket.
+        for _ in 0..2 {
+            // SAFETY: the sink is live.
+            unsafe { (*sink).write_item(body.as_bytes()) };
+        }
+        let finish = start_finish(sink);
+        server.stop_accepting();
+        assert!(finish.is_pending());
+        if age == 0 {
+            server.cancel_connections();
+        }
+        assert_settled(&finish);
+        release_sink(sink);
+    }
+}
+
+#[test]
+fn a_response_to_an_expired_request_reports_the_deadline() {
+    let server = Server::limited(1, 30_000, 500);
+    let mut client = server.connect();
+    client.write_all(GET).unwrap();
+    let request = server.accept();
+    server.stop_accepting();
+    assert!(closed_within(&mut client, Duration::from_secs(5)));
+    let error = request.respond(200, "", "too late").unwrap_err();
+    assert!(error.contains("age limit"), "{error}");
 }

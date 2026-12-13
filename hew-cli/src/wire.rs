@@ -3,11 +3,13 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use hew_parser::ast::{
-    ActorDecl, Item, Program, Spanned, TypeBodyItem, TypeDecl, TypeDeclKind, Visibility,
+    ActorDecl, Item, Program, Spanned, TypeBodyItem, TypeDecl, TypeDeclKind, TypeExpr, VariantKind,
+    Visibility,
 };
+use hew_types::service_contract::Operation;
 use hew_types::{
-    DeclarationKind, DeclarationOccurrence, ModuleId, ParamHead, ResolvedTy, TypeFactService,
-    TypeHead,
+    ActorHandlerDescriptor, DeclarationKind, DeclarationOccurrence, ModuleId, ParamHead,
+    ResolvedTy, TypeFactService, TypeHead,
 };
 
 // Snapshots of checked schema facts for comparison across independent compilations.
@@ -157,17 +159,35 @@ fn run_wire_check(current_path: &str, baseline_path: &str) -> Result<Compatibili
         hew_compile::SourceAnalysisBatch::new(hew_compile::FrontendOptions::default());
     let current = load_source(current_path, &mut frontend)?;
     let baseline = load_source(baseline_path, &mut frontend)?;
-    let mut report = compare_wire_schemas(
-        &extract_wire_schemas(&current, current_path)?,
-        &extract_wire_schemas(&baseline, baseline_path)?,
-    );
-    let published = service_signatures(&baseline, baseline_path)?;
+    let mut current = WireModule::select(&current, current_path)?;
+    let mut baseline = WireModule::select(&baseline, baseline_path)?;
+    let published = service_signatures(&mut baseline, None)?;
+    let actual = if published.is_empty() {
+        BTreeMap::new()
+    } else {
+        service_signatures(&mut current, Some(&published))?
+    };
+    let mut current_schemas = extract_wire_schemas(&current, &baseline.payloads)?;
+    let baseline_schemas = extract_wire_schemas(&baseline, &current.payloads)?;
     if !published.is_empty() {
-        let actual = service_signatures(&current, current_path)?;
+        // An emitted interface projects just one service. A sibling service's
+        // records cannot add required fields to the published contract.
+        let required = build_wire_map(&baseline_schemas);
+        current_schemas.retain(|schema| required.contains_key(schema.schema.name.as_str()));
+    }
+    let mut report = compare_wire_schemas(&current_schemas, &baseline_schemas);
+    if !published.is_empty() {
         for (operation, signature) in &published {
             match actual.get(operation) {
-                None => report.errors.push(format!("missing service operation `{operation}`")),
-                Some(found) if found != signature => report.errors.push(format!("service operation `{operation}` changed its request, reply or failure contract")),
+                None => report
+                    .errors
+                    .push(format!("missing service operation `{operation}`")),
+                Some(found) if found.identity != signature.identity => {
+                    report.errors.push(format!(
+                        "service operation `{operation}` {}",
+                        found.explain(signature)
+                    ));
+                }
                 _ => {}
             }
         }
@@ -175,9 +195,117 @@ fn run_wire_check(current_path: &str, baseline_path: &str) -> Result<Compatibili
     Ok(report)
 }
 
+// Keep the checked facts beside the admission key. Only the key is published.
+struct ServiceSignature {
+    identity: String,
+    concrete: Option<Operation>,
+    parameters: usize,
+    request: Vec<String>,
+    reply: String,
+    failure: Option<String>,
+}
+
+impl ServiceSignature {
+    fn new(
+        handler: &ActorHandlerDescriptor,
+        concrete: Option<Operation>,
+        parameters: &[ParamHead],
+        module: &WireModule<'_>,
+    ) -> Result<Self, String> {
+        let ty = |t: &ResolvedTy| schema_type_identity(t, parameters, module);
+        let request = handler.param_tys.iter().map(ty).collect::<Vec<_>>();
+        let identity = match &concrete {
+            Some(operation) => operation.identity()?,
+            None => format!(
+                "{}({})->{} fails={}",
+                parameters.len(),
+                request.join(","),
+                ty(&handler.return_ty),
+                handler.declared_failure
+            ),
+        };
+        // A declared failure lowers to Result, which can also be an ordinary reply.
+        let (reply, failure) = if handler.declared_failure {
+            let ResolvedTy::Named {
+                head: TypeHead::Builtin(hew_types::BuiltinType::Result),
+                args,
+                ..
+            } = &handler.return_ty
+            else {
+                return Err("missing checked service failure type".into());
+            };
+            let [value, error] = args.as_slice() else {
+                return Err("missing checked service failure type".into());
+            };
+            (ty(value), Some(ty(error)))
+        } else {
+            (ty(&handler.return_ty), None)
+        };
+        Ok(Self {
+            identity,
+            concrete,
+            parameters: parameters.len(),
+            request,
+            reply,
+            failure,
+        })
+    }
+
+    fn explain(&self, old: &Self) -> String {
+        let mut changes = Vec::new();
+        if old.parameters != self.parameters {
+            changes.push(format!(
+                "changed type parameter count from {} to {}",
+                old.parameters, self.parameters
+            ));
+        }
+        if old.request != self.request {
+            changes.push(format!(
+                "changed request from `({})` to `({})`",
+                old.request.join(", "),
+                self.request.join(", ")
+            ));
+        }
+        if old.reply != self.reply {
+            changes.push(format!(
+                "changed reply from `{}` to `{}`",
+                old.reply, self.reply
+            ));
+        }
+        match (&old.failure, &self.failure) {
+            (Some(from), Some(to)) if from != to => {
+                changes.push(format!("changed failure from `{from}` to `{to}`"));
+            }
+            (None, Some(to)) => changes.push(format!("added `fails {to}`")),
+            (Some(from), None) => changes.push(format!("removed `fails {from}`")),
+            _ => {}
+        }
+        if let (Some(before), Some(after)) = (&old.concrete, &self.concrete) {
+            if before.arguments != after.arguments {
+                changes.push(format!(
+                    "changed type arguments from `<{}>` to `<{}>`",
+                    before.arguments.join(", "),
+                    after.arguments.join(", ")
+                ));
+            }
+            changes.extend(after.schema_changes(before));
+        }
+        if changes.is_empty() {
+            // Opaque generic data can change which plans are reachable
+            // without changing a member of a shared schema.
+            return "changed the set of payload schemas".into();
+        }
+        changes.join(", ")
+    }
+}
+
+// Each reachable declaration needs a unique name in the standalone module.
+type Payloads = BTreeMap<hew_parser::ast::Symbol, hew_types::NominalId>;
+
 // A package entry is checked through a synthetic importing root. Use the
 // selected file's module for both the items and their declaration identities.
 struct WireModule<'a> {
+    payloads: Payloads,
     checked: &'a hew_types::TypeCheckOutput,
     program: &'a Program,
     items: &'a [Spanned<Item>],
@@ -213,6 +341,7 @@ impl<'a> WireModule<'a> {
         let defs = &checked.defs;
         if module == defs.root_module() {
             return Some(Self {
+                payloads: Payloads::new(),
                 checked,
                 program,
                 items: &program.items,
@@ -241,12 +370,18 @@ impl<'a> WireModule<'a> {
             .map(|path| defs.module_for_source(path))
             .collect();
         Some(Self {
+            payloads: Payloads::new(),
             checked,
             program,
             items: &source.items,
             primary,
             owners,
         })
+    }
+
+    fn owns(&self, id: hew_types::NominalId) -> bool {
+        let owner = self.checked.defs.module(id.declaration());
+        owner == self.primary || self.owners.contains(&owner)
     }
 
     fn site(&self, ordinal: usize, kind: DeclarationKind) -> DeclarationOccurrence {
@@ -265,16 +400,15 @@ impl<'a> WireModule<'a> {
 // checks. Compare the same concrete identities that native imports use.
 // For open type families compare binder positions until specialization.
 fn service_signatures(
-    state: &hew_compile::DocumentFrontendState,
-    path: &str,
-) -> Result<BTreeMap<String, String>, String> {
-    let module = WireModule::select(state, path)?;
+    module: &mut WireModule<'_>,
+    published: Option<&BTreeMap<String, ServiceSignature>>,
+) -> Result<BTreeMap<String, ServiceSignature>, String> {
     let checked = module.checked;
     let facts = TypeFactService::new(
         checked.type_fact_context.clone(),
         checked.type_facts.clone(),
     );
-    let mut operations = BTreeMap::new();
+    let mut operations: BTreeMap<String, ServiceSignature> = BTreeMap::new();
     for (ordinal, (item, _)) in module.items.iter().enumerate() {
         let Item::Actor(actor) = item else { continue };
         let site = module.site(ordinal, DeclarationKind::Actor);
@@ -288,21 +422,27 @@ fn service_signatures(
             })
             .ok_or_else(|| format!("no checked protocol for actor `{}`", actor.name))?;
         for handler in protocol.handlers.iter().filter(|h| h.wire) {
+            if published.is_some_and(|operations| !operations.contains_key(&handler.wire_identity))
+            {
+                continue;
+            }
+            for ty in handler.param_tys.iter().chain([&handler.return_ty]) {
+                collect_data(ty, &facts, &mut module.payloads)?;
+            }
             let signature = if actor.type_params.is_empty() {
                 let args = protocol
                     .service_interface
                     .as_ref()
                     .map_or(&[][..], |(_, args)| args.as_slice());
-                facts
-                    .service_operation(
-                        &handler.wire_identity,
-                        args,
-                        &handler.param_tys,
-                        &handler.return_ty,
-                        handler.declared_failure,
-                        hew_types::PointerWidth::Bits64,
-                    )?
-                    .identity()?
+                let operation = facts.service_operation(
+                    &handler.wire_identity,
+                    args,
+                    &handler.param_tys,
+                    &handler.return_ty,
+                    handler.declared_failure,
+                    hew_types::PointerWidth::Bits64,
+                )?;
+                ServiceSignature::new(handler, Some(operation), &[], module)?
             } else {
                 let owner = checked
                     .defs
@@ -314,27 +454,16 @@ fn service_signatures(
                     .declarations()
                     .get(&nominal)
                     .ok_or("missing generic service declaration")?;
-                let ty = |t: &ResolvedTy| schema_type_identity(t, &decl.type_params, &module);
-                format!(
-                    "{}({})->{} fails={}",
-                    decl.type_params.len(),
-                    handler
-                        .param_tys
-                        .iter()
-                        .map(ty)
-                        .collect::<Vec<_>>()
-                        .join(","),
-                    ty(&handler.return_ty),
-                    handler.declared_failure
-                )
+                ServiceSignature::new(handler, None, &decl.type_params, module)?
             };
             let key = handler.wire_identity.clone();
             if operations
-                .insert(key.clone(), signature.clone())
-                .is_some_and(|old| old != signature)
+                .get(&key)
+                .is_some_and(|old| old.identity != signature.identity)
             {
                 return Err(format!("ambiguous service operation `{key}`"));
             }
+            operations.insert(key, signature);
         }
     }
     Ok(operations)
@@ -399,9 +528,9 @@ fn emit_interface(
         .ok_or_else(|| format!("cannot locate service declaration for `{actor}`"))?;
     let facts = TypeFactService::new(checked.type_fact_context.clone(), BTreeMap::new());
     validate_payloads(provider, &facts)?;
-    let mut needed = BTreeSet::new();
+    let mut needed = Payloads::new();
     let interface = public_interface(declaration, protocol, &facts, &mut needed)?;
-    let mut output = wire_data_program(&owner, needed)?;
+    let mut output = wire_data_program(&module, &facts, needed)?;
     output.items.push((Item::Actor(interface), 0..0));
     let source = hew_parser::fmt::format_program(&output);
     // A source alias or a bound may still depend on names outside this module.
@@ -433,7 +562,11 @@ fn write_contract_package(
         .ok_or("expected a new directory named for the contract package")?;
     manifest::check_importable(name)?;
     let module = manifest::package_root_source(name);
-    let operations = service_signatures(generated, "interface.hew")?;
+    let operations: BTreeMap<_, _> =
+        service_signatures(&mut WireModule::select(generated, "interface.hew")?, None)?
+            .into_iter()
+            .map(|(name, signature)| (name, signature.identity))
+            .collect();
     let metadata = serde_json::to_vec_pretty(&serde_json::json!({
         "package": name, "operations": operations,
     }))
@@ -441,29 +574,69 @@ fn write_contract_package(
     let readme = format!(
         "# {name}\n\nImport the public module with `import {name};`.\n\n```hew\n{source}\n```\n\nCheck a provider before deployment with `hew wire check provider.hew --against {module}`.\n"
     );
-    // Reserve a new directory. Never replace or merge with an existing package.
-    std::fs::create_dir(destination)
-        .map_err(|error| format!("cannot create {}: {error}", destination.display()))?;
-    manifest::write_manifest_with_template(
-        &destination.join("hew.toml"),
-        name,
-        ManifestTemplate::Lib,
-    )
-    .map_err(|error| error.to_string())?;
-    for (file, bytes) in [
+    let files = [
         (module.as_str(), source.as_bytes()),
         ("contract.json", metadata.as_slice()),
         ("README.md", readme.as_bytes()),
-    ] {
+    ];
+    let config = hew_pkg::config::load_config().map_err(|error| error.to_string())?;
+    let mut library = ManifestTemplate::Lib.manifest(name, config.defaults.as_ref());
+    library.package.readme = Some("README.md".into());
+    // Publish only the projection, even if a provider or a build artefact
+    // is later placed beside it.
+    let mut include = vec!["hew.toml".to_owned()];
+    include.extend(files.iter().map(|(file, _)| (*file).to_owned()));
+    library.package.include = Some(include);
+    // Reserve a new directory. Never replace or merge with an existing package.
+    std::fs::create_dir(destination)
+        .map_err(|error| format!("cannot create {}: {error}", destination.display()))?;
+    manifest::save_manifest(&destination.join("hew.toml"), &library)
+        .map_err(|error| error.to_string())?;
+    for (file, bytes) in files {
         std::fs::write(destination.join(file), bytes)
             .map_err(|error| format!("cannot write {file}: {error}"))?;
     }
     Ok(())
 }
 
+// The generated module has one namespace. Pick declarations by checked
+// identity before giving their references local spellings.
+fn wire_declaration<'a>(
+    module: &WireModule<'a>,
+    id: hew_types::NominalId,
+) -> Result<&'a TypeDecl, String> {
+    let defs = &module.checked.defs;
+    let site = defs
+        .site(id.declaration())
+        .ok_or("missing checked wire declaration site")?;
+    let owner = WireModule::for_module(module.checked, module.program, site.module())
+        .ok_or("missing checked wire module")?;
+    owner
+        .items
+        .iter()
+        .enumerate()
+        .find_map(|(ordinal, (item, _))| match item {
+            Item::TypeDecl(data)
+                if data.wire.is_some()
+                    && data.origin == hew_parser::ast::DeclarationOrigin::Authored
+                    && owner.site(ordinal, DeclarationKind::Type) == site =>
+            {
+                Some(data)
+            }
+            _ => None,
+        })
+        .ok_or_else(|| {
+            format!(
+                "cannot emit the interface: `{}` needs a wire declaration",
+                defs.path(id.declaration())
+            )
+        })
+}
+
 fn wire_data_program(
     module: &WireModule<'_>,
-    mut needed: BTreeSet<hew_types::NominalId>,
+    facts: &TypeFactService,
+    needed: Payloads,
 ) -> Result<Program, String> {
     let mut output = Program {
         items: Vec::new(),
@@ -471,37 +644,131 @@ fn wire_data_program(
         module_graph: None,
         expansions: hew_parser::macro_syntax::ExpansionMap::default(),
     };
-    let defs = &module.checked.defs;
-    for (ordinal, (item, span)) in module.items.iter().enumerate() {
-        let Item::TypeDecl(data) = item else { continue };
-        if data.wire.is_none() || data.origin != hew_parser::ast::DeclarationOrigin::Authored {
-            continue;
+    let defs = facts.defs();
+    for id in needed.into_values().collect::<BTreeSet<_>>() {
+        let name = defs.name(id.declaration());
+        let mut data = wire_declaration(module, id)?.clone();
+        if !module.owns(id) && data.visibility != Visibility::Pub {
+            return Err(format!(
+                "cannot emit private wire declaration `{}`",
+                defs.path(id.declaration())
+            ));
         }
-        let occurrence = module.site(ordinal, DeclarationKind::Type);
-        let Some(id) = defs.nominal(occurrence) else {
-            continue;
-        };
-        if !needed.remove(&id) {
-            continue;
-        }
-        let mut data = data.clone();
         data.visibility = Visibility::Pub;
         data.doc_comment = None;
-        for member in &mut data.body {
-            match member {
-                TypeBodyItem::Field { doc_comment, .. } => *doc_comment = None,
-                TypeBodyItem::Variant(variant) => variant.doc_comment = None,
+        let project = |ty: &ResolvedTy| {
+            projected_type(ty, defs, data.type_params.as_deref().unwrap_or_default())
+        };
+        let ty = declaration_type(id, facts)?;
+        match data.kind {
+            TypeDeclKind::Struct => {
+                let (_, fields) = facts.record_fields(&ty)?;
+                if fields.len() != data.body.len() {
+                    return Err(format!("missing checked fields of `{name}`"));
+                }
+                for (member, (field, resolved)) in data.body.iter_mut().zip(fields) {
+                    let TypeBodyItem::Field {
+                        name,
+                        ty,
+                        doc_comment,
+                        ..
+                    } = member
+                    else {
+                        return Err(format!("expected field `{field}` in `{name}`"));
+                    };
+                    if name.name.as_str() != field {
+                        return Err(format!("missing checked field `{field}`"));
+                    }
+                    *doc_comment = None;
+                    *ty = project(&resolved)?;
+                }
+            }
+            TypeDeclKind::Enum => {
+                let variants = facts.data_variants(&ty)?;
+                if variants.len() != data.body.len() {
+                    return Err(format!("missing checked variants of `{name}`"));
+                }
+                for (member, resolved) in data.body.iter_mut().zip(variants) {
+                    let TypeBodyItem::Variant(variant) = member else {
+                        return Err(format!("expected variant in `{name}`"));
+                    };
+                    if variant.name.name.as_str() != resolved.name {
+                        return Err(format!("missing checked variant `{}`", resolved.name));
+                    }
+                    variant.doc_comment = None;
+                    let fields = resolved.fields;
+                    variant.kind = if resolved.named {
+                        VariantKind::Struct(
+                            fields
+                                .into_iter()
+                                .map(|(name, ty)| {
+                                    Ok((hew_parser::ast::Ident::new(&name), project(&ty)?))
+                                })
+                                .collect::<Result<_, String>>()?,
+                        )
+                    } else if fields.is_empty() {
+                        VariantKind::Unit
+                    } else {
+                        VariantKind::Tuple(
+                            fields
+                                .iter()
+                                .map(|(_, ty)| project(ty))
+                                .collect::<Result<_, _>>()?,
+                        )
+                    };
+                }
             }
         }
-        output.items.push((Item::TypeDecl(data), span.clone()));
-    }
-    if let Some(id) = needed.first() {
-        return Err(format!(
-            "cannot emit the interface: `{}` needs a local wire declaration",
-            defs.path(id.declaration())
-        ));
+        output.items.push((Item::TypeDecl(data), 0..0));
     }
     Ok(output)
+}
+
+// Preserve generic binders and construct local references from the checked
+// types, without copying a provider's module aliases into the public API.
+fn projected_type(
+    ty: &ResolvedTy,
+    defs: &hew_types::DefTable,
+    binders: &[hew_parser::ast::TypeParam],
+) -> Result<Spanned<TypeExpr>, String> {
+    let project = |ty: &ResolvedTy| projected_type(ty, defs, binders);
+    let named = |name: &str, args: &[ResolvedTy]| -> Result<_, String> {
+        Ok(TypeExpr::Named {
+            path: hew_parser::ast::Path::from_spellings(&[name]),
+            type_args: if args.is_empty() {
+                None
+            } else {
+                Some(args.iter().map(project).collect::<Result<_, _>>()?)
+            },
+        })
+    };
+    let expr = match ty {
+        ResolvedTy::Named {
+            head: TypeHead::Nominal(nominal),
+            args,
+            ..
+        } => {
+            let name = defs.name(nominal.id.declaration());
+            if binders.iter().any(|parameter| parameter.name.name == name) {
+                return Err(format!(
+                    "cannot emit `{}`: type parameter `{name}` would hide it",
+                    defs.path(nominal.id.declaration())
+                ));
+            }
+            named(name.as_str(), args)?
+        }
+        ResolvedTy::Named { head, args, .. } => named(head.spelling(), args)?,
+        ResolvedTy::Unit => TypeExpr::Tuple(Vec::new()),
+        ResolvedTy::Tuple(items) => {
+            TypeExpr::Tuple(items.iter().map(project).collect::<Result<_, _>>()?)
+        }
+        ResolvedTy::Array(element, size) => TypeExpr::Array {
+            element: Box::new(project(element)?),
+            size: *size,
+        },
+        _ => named(&ty.user_facing().to_string(), &[])?,
+    };
+    Ok((expr, 0..0))
 }
 
 /// Check the concrete types the provider supplies. Generic actor binders
@@ -532,7 +799,7 @@ fn public_interface(
     actor: &ActorDecl,
     protocol: &hew_types::ActorProtocolDescriptor,
     facts: &TypeFactService,
-    needed: &mut BTreeSet<hew_types::NominalId>,
+    needed: &mut Payloads,
 ) -> Result<ActorDecl, String> {
     let mut interface = ActorDecl {
         is_interface: true,
@@ -568,14 +835,29 @@ fn public_interface(
         for ty in handler.param_tys.iter().chain([&handler.return_ty]) {
             collect_data(ty, facts, needed)?;
         }
+        let project = |ty: &ResolvedTy| projected_type(ty, facts.defs(), &actor.type_params);
         let mut signature = method.clone();
         signature.doc_comment = None;
         signature.attributes.clear();
         signature.body.stmts.clear();
         signature.body.trailing_expr = None;
-        for parameter in &mut signature.params {
+        for (parameter, ty) in signature.params.iter_mut().zip(&handler.param_tys) {
             parameter.default = None;
             parameter.default_provider = None;
+            parameter.ty = project(ty)?;
+        }
+        if let Some(reply) = &mut signature.return_type {
+            if let (TypeExpr::Fallible { success, error }, ResolvedTy::Named { args, .. }) =
+                (&mut reply.0, &handler.return_ty)
+            {
+                let [value, failure] = args.as_slice() else {
+                    return Err("missing checked service failure type".into());
+                };
+                **success = project(value)?;
+                **error = project(failure)?;
+            } else {
+                *reply = project(&handler.return_ty)?;
+            }
         }
         interface.receive_fns.push(signature);
     }
@@ -592,12 +874,22 @@ fn public_interface(
 fn collect_data(
     ty: &ResolvedTy,
     facts: &TypeFactService,
-    needed: &mut BTreeSet<hew_types::NominalId>,
+    needed: &mut Payloads,
 ) -> Result<(), String> {
     let children = match ty {
         ResolvedTy::Named { head, args, .. } => {
             if let TypeHead::Nominal(nominal) = head {
-                if needed.insert(nominal.id) {
+                let defs = facts.defs();
+                let name = defs.name(nominal.id.declaration());
+                if let Some(previous) = needed.insert(name, nominal.id) {
+                    if previous != nominal.id {
+                        return Err(format!(
+                            "ambiguous wire name `{name}`: `{}` and `{}`",
+                            defs.path(previous.declaration()),
+                            defs.path(nominal.id.declaration())
+                        ));
+                    }
+                } else {
                     let declaration =
                         facts
                             .context()
@@ -624,45 +916,86 @@ fn collect_data(
 }
 
 fn extract_wire_schemas(
-    state: &hew_compile::DocumentFrontendState,
-    label: &str,
+    module: &WireModule<'_>,
+    counterpart: &Payloads,
 ) -> Result<Vec<VersionedWireSchema>, String> {
-    let module = WireModule::select(state, label)?;
     let checked = module.checked;
     let facts = TypeFactService::new(
         checked.type_fact_context.clone(),
         checked.type_facts.clone(),
     );
-    module
-        .items
-        .iter()
-        .enumerate()
-        .filter_map(|(ordinal, (item, _))| {
-            let Item::TypeDecl(declaration) = item else {
-                return None;
-            };
-            declaration.wire.as_ref()?;
-            let kind = match declaration.origin {
-                hew_parser::ast::DeclarationOrigin::MachineState => DeclarationKind::Machine,
-                hew_parser::ast::DeclarationOrigin::MachineEventType { .. } => {
-                    DeclarationKind::MachineEventType
-                }
-                _ => DeclarationKind::Type,
-            };
-            let occurrence = module.site(ordinal, kind);
-            Some(
-                checked
-                    .defs
-                    .nominal(occurrence)
-                    .ok_or_else(|| {
-                        format!("wire `{}` has no checked declaration", declaration.name)
-                    })
-                    .and_then(|identity| {
-                        schema_from_declaration(declaration, identity, &facts, &module)
-                    }),
-            )
-        })
-        .collect()
+    let mut schemas = Vec::new();
+    for (ordinal, (item, _)) in module.items.iter().enumerate() {
+        let Item::TypeDecl(declaration) = item else {
+            continue;
+        };
+        if declaration.wire.is_none() {
+            continue;
+        }
+        let kind = match declaration.origin {
+            hew_parser::ast::DeclarationOrigin::MachineState => DeclarationKind::Machine,
+            hew_parser::ast::DeclarationOrigin::MachineEventType { .. } => {
+                DeclarationKind::MachineEventType
+            }
+            _ => DeclarationKind::Type,
+        };
+        let identity = checked
+            .defs
+            .nominal(module.site(ordinal, kind))
+            .ok_or_else(|| format!("wire `{}` has no checked declaration", declaration.name))?;
+        let name = declaration.name.name;
+        if counterpart.contains_key(&name)
+            && module
+                .payloads
+                .get(&name)
+                .is_some_and(|selected| *selected != identity)
+        {
+            continue;
+        }
+        schemas.push(schema_from_declaration(
+            declaration,
+            identity,
+            &facts,
+            module,
+        )?);
+    }
+    // Compare the service's own payload, even when one side imports it and
+    // the other side carries a standalone projection. Do not export imports.
+    for (name, &id) in &module.payloads {
+        if !module.owns(id) && counterpart.contains_key(name) {
+            schemas.push(schema_from_declaration(
+                wire_declaration(module, id)?,
+                id,
+                &facts,
+                module,
+            )?);
+        }
+    }
+    Ok(schemas)
+}
+
+fn declaration_type(
+    identity: hew_types::NominalId,
+    facts: &TypeFactService,
+) -> Result<ResolvedTy, String> {
+    let declaration = facts
+        .context()
+        .declarations()
+        .get(&identity)
+        .ok_or("wire declaration has no type facts")?;
+    let parameters = &declaration.type_params;
+    let ty = ResolvedTy::Named {
+        head: TypeHead::Nominal(hew_types::NominalHead::new(
+            identity,
+            facts.defs().name(identity.declaration()).as_str(),
+        )),
+        args: parameters
+            .iter()
+            .map(|name| ResolvedTy::TypeParam { name: *name })
+            .collect(),
+        is_opaque: declaration.is_opaque,
+    };
+    Ok(ty)
 }
 
 fn schema_from_declaration(
@@ -684,14 +1017,7 @@ fn schema_from_declaration(
         .serial_layout(identity)
         .ok_or("wire declaration has no checked serialization layout")?;
     let parameters = &declaration.type_params;
-    let ty = ResolvedTy::Named {
-        head: TypeHead::Nominal(hew_types::NominalHead::new(identity, td.name.name.as_str())),
-        args: parameters
-            .iter()
-            .map(|name| ResolvedTy::TypeParam { name: *name })
-            .collect(),
-        is_opaque: declaration.is_opaque,
-    };
+    let ty = declaration_type(identity, facts)?;
     let kind = match td.kind {
         TypeDeclKind::Struct => WireSchemaKind::Struct,
         TypeDeclKind::Enum => WireSchemaKind::Enum,
@@ -1128,13 +1454,14 @@ fn schema_type_identity(
             ),
         ResolvedTy::Named { head, args, .. } => {
             let name = match head {
-                // A package's local declarations carry a module prefix that
-                // standalone files lack. Keep imported identities qualified.
+                // Only service payloads and local types belong to the flat
+                // contract namespace. Other imports stay qualified.
                 TypeHead::Nominal(identity) => {
                     let id = identity.id.declaration();
                     let defs = &local.checked.defs;
-                    let owner = defs.module(id);
-                    if owner == local.primary || local.owners.contains(&owner) {
+                    if local.owns(identity.id)
+                        || local.payloads.get(&defs.name(id)) == Some(&identity.id)
+                    {
                         defs.name(id).to_string()
                     } else {
                         defs.path(id).to_string()
@@ -1206,7 +1533,7 @@ mod tests {
                     failure.message
                 ));
             }
-            extract_wire_schemas(&state, label)
+            extract_wire_schemas(&WireModule::select(&state, label)?, &Payloads::new())
         }
 
         let mut frontend =

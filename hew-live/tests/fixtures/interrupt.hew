@@ -1,0 +1,24 @@
+// Hold the reply after an observable delivery until the test kills this worker.
+import function_router as labels;
+
+pub fn create(accepted: u64) -> labels.Router {
+    labels.create(accepted)
+}
+
+pub fn dispose(consume router: labels.Router) {
+    labels.dispose(router);
+}
+
+pub fn snapshot(router: labels.Router) -> u64 {
+    labels.snapshot(router)
+}
+
+pub fn route(router: labels.Router, source: string, body: string) -> bool {
+    let accepted = labels.route(router, source, body);
+    if body == "interrupt" {
+        loop {
+            sleep(1s);
+        }
+    }
+    accepted
+}

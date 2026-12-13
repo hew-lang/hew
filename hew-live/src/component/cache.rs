@@ -64,18 +64,31 @@ impl ArtifactCache {
         let mut staged = tempfile::NamedTempFile::new_in(&self.directory)?;
         staged.write_all(bytes)?;
         staged.as_file().sync_all()?;
-        match staged.persist_noclobber(self.path(expected)) {
-            Ok(_) => {
-                #[cfg(unix)]
-                std::fs::File::open(&self.directory)?.sync_all()?;
-                Ok(())
-            }
+        let path = self.path(expected);
+        match staged.persist_noclobber(&path) {
+            Ok(_) => {}
             Err(error) if error.error.kind() == io::ErrorKind::AlreadyExists => {
-                self.load_limited(expected, bytes.len())?;
-                Ok(())
+                match self.load_limited(expected, bytes.len()) {
+                    Ok(_) => return Ok(()),
+                    Err(problem)
+                        if matches!(
+                            problem.kind(),
+                            io::ErrorKind::InvalidData | io::ErrorKind::FileTooLarge
+                        ) && digest(bytes) == expected =>
+                    {
+                        // An explicit, validated upload can replace a damaged
+                        // copy of these same bytes. A reader sees one complete
+                        // file and still verifies its digest before use.
+                        error.file.persist(&path).map_err(|e| e.error)?;
+                    }
+                    Err(problem) => return Err(problem),
+                }
             }
-            Err(error) => Err(error.error),
+            Err(error) => return Err(error.error),
         }
+        #[cfg(unix)]
+        std::fs::File::open(&self.directory)?.sync_all()?;
+        Ok(())
     }
 
     fn path(&self, digest: [u8; 32]) -> PathBuf {
@@ -119,22 +132,23 @@ mod tests {
     }
 
     #[test]
-    fn corruption_is_rejected_without_overwriting_the_entry() {
+    fn corruption_refuses_reads_until_the_matching_upload_repairs_it() {
         let directory = tempfile::tempdir().unwrap();
         let cache = ArtifactCache::open(directory.path()).unwrap();
         let bytes = b"original bytes";
         let identity = digest(bytes);
         cache.insert(bytes, identity).unwrap();
-        std::fs::write(cache.path(identity), b"truncated").unwrap();
-        assert_eq!(
-            cache.load(identity).unwrap_err().kind(),
-            io::ErrorKind::InvalidData
-        );
-        assert_eq!(
-            cache.insert(bytes, identity).unwrap_err().kind(),
-            io::ErrorKind::InvalidData
-        );
-        assert_eq!(std::fs::read(cache.path(identity)).unwrap(), b"truncated");
+        for damaged in [&b"truncated"[..], b"larger than the original file"] {
+            std::fs::write(cache.path(identity), damaged).unwrap();
+            assert_eq!(
+                cache.load(identity).unwrap_err().kind(),
+                io::ErrorKind::InvalidData
+            );
+            assert!(cache.insert(b"wrong upload", identity).is_err());
+            assert_eq!(std::fs::read(cache.path(identity)).unwrap(), damaged);
+            cache.insert(bytes, identity).unwrap();
+            assert_eq!(cache.load(identity).unwrap(), bytes);
+        }
     }
 
     #[test]

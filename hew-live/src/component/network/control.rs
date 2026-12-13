@@ -5,10 +5,10 @@ use std::ffi::c_void;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use tokio::sync::{Notify, RwLock};
+use tokio::sync::{Notify, OnceCell, RwLock};
 
 use super::super::cache::ArtifactCache;
-use super::super::host::{Deployment, Event, Host, Prepared, Snapshot, Status};
+use super::super::host::{Deployment, Error, Event, Host, PolicyLimit, Prepared, Snapshot, Status};
 use super::native::{Api, Driver, Pointer, Worker};
 use super::{format_digest, parse_digest, Receipt, Result};
 
@@ -20,55 +20,89 @@ pub(super) struct Control {
     pub lifecycle: Mutex<Lifecycle>,
     pub drained: Notify,
     pub deployment: RwLock<Option<Deployment>>,
-    pub prepared: Mutex<HashMap<[u8; 32], Prepared>>,
+    pub prepared: Arc<Preparations>,
+}
+
+pub(super) enum Selection {
+    Portable(Event),
+    Native(Option<String>),
+}
+
+fn outcome(output: Option<String>) -> Vec<Value> {
+    match output {
+        None => vec![Value::Number(1), Value::Text(String::new())],
+        Some(value) => vec![Value::Number(2), Value::Text(value)],
+    }
+}
+
+// Only a digest lookup can request an upload. An oversized file on
+// disk may be corrupt, so ask for the original without reading the file.
+// The upload still has to pass the host's size, digest and validation checks.
+fn needs_upload(error: &Error) -> bool {
+    match error {
+        Error::Cache(error) => matches!(
+            error.kind(),
+            std::io::ErrorKind::NotFound | std::io::ErrorKind::InvalidData
+        ),
+        Error::Refused(PolicyLimit::ComponentBytes) => true,
+        _ => false,
+    }
 }
 
 impl Control {
-    async fn prepare(self: &Arc<Self>, bytes: Vec<u8>) -> Result<String> {
+    fn identify(&self, bytes: &[u8]) -> Result<[u8; 32]> {
         self.host.policy().component(bytes.len())?;
-        let digest = super::super::cache::digest(&bytes);
-        if self
-            .prepared
-            .lock()
-            .expect("prepared cache poisoned")
-            .contains_key(&digest)
-        {
-            return Ok(format_digest(digest));
-        }
-        let control = Arc::clone(self);
-        let prepared = tokio::task::spawn_blocking(move || {
-            prepare_with_eviction(&control.host, &control.cache, &control.prepared, &bytes)
-        })
-        .await??;
-        let digest = prepared.digest();
-        self.prepared
-            .lock()
-            .expect("prepared cache poisoned")
-            .insert(digest, prepared);
-        Ok(format_digest(digest))
+        Ok(super::super::cache::digest(bytes))
     }
 
-    async fn candidate(self: &Arc<Self>, digest: [u8; 32]) -> Result<Prepared> {
-        if let Some(prepared) = self
-            .prepared
-            .lock()
-            .expect("prepared cache poisoned")
-            .get(&digest)
-            .cloned()
-        {
-            return Ok(prepared);
-        }
+    async fn upload(self: &Arc<Self>, bytes: Vec<u8>, digest: [u8; 32]) -> Result<Prepared> {
         let control = Arc::clone(self);
-        // Reclaim unused compiled entries before restoring a durable digest,
-        // just as for a new save. Active/inflight clones keep their own lease.
-        Ok(tokio::task::spawn_blocking(move || {
-            let bytes = control
-                .cache
-                .load_limited(digest, control.host.policy().max_component_bytes)
-                .map_err(super::super::host::Error::Cache)?;
-            prepare_with_eviction(&control.host, &control.cache, &control.prepared, &bytes)
-        })
-        .await??)
+        Ok(self
+            .prepared
+            .get(digest, move || {
+                control.host.prepare_cached(&control.cache, &bytes)
+            })
+            .await?)
+    }
+
+    async fn candidate(self: &Arc<Self>, digest: [u8; 32]) -> std::result::Result<Prepared, Error> {
+        let control = Arc::clone(self);
+        self.prepared
+            .get(digest, move || control.host.restore(&control.cache, digest))
+            .await
+    }
+
+    async fn transform(self: &Arc<Self>, job: TransformJob) -> Result<Vec<Value>> {
+        self.host
+            .policy()
+            .payload(&[job.event.source.len(), job.event.body.len()])?;
+        if let Some(bytes) = &job.component {
+            if self.identify(bytes)? != job.digest {
+                return Err("job component does not match its requested digest".into());
+            }
+        }
+        let event = match self
+            .worker
+            .execute(move |driver| driver.filter(job.digest, job.event))
+            .await?
+        {
+            Selection::Native(output) => return Ok(outcome(output)),
+            Selection::Portable(event) => event,
+        };
+        let prepared = if let Some(bytes) = job.component {
+            self.upload(bytes, job.digest).await?
+        } else {
+            match self.candidate(job.digest).await {
+                Err(error) if needs_upload(&error) => {
+                    return Ok(vec![Value::Number(0), Value::Text(String::new())]);
+                }
+                result => result?,
+            }
+        };
+        let deadline = self.host.policy().host_operation_timeout;
+        Ok(outcome(
+            self.host.transform(prepared, event, deadline).await?,
+        ))
     }
 
     async fn replace(
@@ -120,13 +154,17 @@ impl Control {
         }
     }
 
-    async fn route(&self, event: Event) -> Result<bool> {
+    async fn route(&self, expected: Option<Status>, event: Event) -> Result<Option<bool>> {
         let active = self.deployment.read().await;
-        Ok(active
-            .as_ref()
-            .ok_or("no active deployment")?
-            .route(event)
-            .await?)
+        let deployment = active.as_ref().ok_or("no active deployment")?;
+        let Some(expected) = expected else {
+            return Ok(Some(deployment.route(event).await?));
+        };
+        match deployment.route_at(expected, event).await {
+            Ok(accepted) => Ok(Some(accepted)),
+            Err(super::super::host::Error::PredecessorChanged) => Ok(None),
+            Err(error) => Err(error.into()),
+        }
     }
 
     async fn preview(
@@ -206,28 +244,73 @@ impl Control {
     }
 }
 
-fn prepare_with_eviction(
-    host: &Host,
-    cache: &ArtifactCache,
-    prepared: &Mutex<HashMap<[u8; 32], Prepared>>,
-    bytes: &[u8],
-) -> std::result::Result<Prepared, super::super::host::Error> {
-    use super::super::host::{Error, PolicyLimit};
-    let mut remaining = prepared.lock().expect("prepared cache poisoned").len();
-    loop {
-        match host.prepare_cached(cache, bytes) {
-            Err(error @ Error::Refused(PolicyLimit::PreparedComponents)) => {
-                let mut entries = prepared.lock().expect("prepared cache poisoned");
-                let unused = entries
-                    .iter()
-                    .find_map(|(digest, entry)| entry.cache_exclusive().then_some(*digest));
-                if remaining == 0 || unused.is_none() {
-                    return Err(error);
-                }
-                entries.remove(&unused.expect("unused entry identified"));
-                remaining -= 1;
+type Slot = Arc<OnceCell<Prepared>>;
+
+// Concurrent uploads and restores share one compilation per digest. Keep the
+// map lock out of validation, disk I/O and waits on the same component.
+#[derive(Default)]
+pub(super) struct Preparations {
+    entries: Mutex<HashMap<[u8; 32], Slot>>,
+}
+
+impl Preparations {
+    async fn get(
+        self: &Arc<Self>,
+        digest: [u8; 32],
+        prepare: impl Fn() -> std::result::Result<Prepared, Error> + Send + 'static,
+    ) -> std::result::Result<Prepared, Error> {
+        let slot = {
+            let mut entries = self.entries.lock().expect("prepared cache poisoned");
+            Arc::clone(entries.entry(digest).or_default())
+        };
+        let result = slot
+            .get_or_try_init(|| async {
+                let cache = Arc::clone(self);
+                tokio::task::spawn_blocking(move || cache.with_eviction(prepare))
+                    .await
+                    .map_err(|error| Error::Engine(error.into()))?
+            })
+            .await
+            .cloned();
+        if result.is_err() {
+            let mut entries = self.entries.lock().expect("prepared cache poisoned");
+            // Release this caller's reference before unlocking. The last
+            // failing waiter removes the slot unless a retry has filled it.
+            drop(slot);
+            if entries
+                .get(&digest)
+                .is_some_and(|entry| Arc::strong_count(entry) == 1 && entry.get().is_none())
+            {
+                entries.remove(&digest);
             }
-            result => return result,
+        }
+        result
+    }
+
+    fn with_eviction(
+        &self,
+        prepare: impl Fn() -> std::result::Result<Prepared, Error>,
+    ) -> std::result::Result<Prepared, Error> {
+        let mut remaining = self.entries.lock().expect("prepared cache poisoned").len();
+        loop {
+            match prepare() {
+                Err(error @ Error::Refused(PolicyLimit::PreparedComponents)) if remaining > 0 => {
+                    let mut entries = self.entries.lock().expect("prepared cache poisoned");
+                    // A caller may still be acquiring the prepared owner. Live
+                    // deployments and previews retain independent leases.
+                    let unused = entries.iter().find_map(|(digest, slot)| {
+                        (Arc::strong_count(slot) == 1
+                            && slot.get().is_some_and(Prepared::cache_exclusive))
+                        .then_some(*digest)
+                    });
+                    let Some(unused) = unused else {
+                        return Err(error);
+                    };
+                    entries.remove(&unused);
+                    remaining -= 1;
+                }
+                result => return result,
+            }
         }
     }
 }
@@ -259,7 +342,6 @@ struct Replies {
 
 enum Value {
     Number(u64),
-    Boolean(bool),
     Text(String),
 }
 
@@ -283,13 +365,6 @@ impl Replies {
                         match value {
                             Value::Number(value) => {
                                 (api.sink_write)(sink, (&raw const value).cast(), size_of::<u64>());
-                            }
-                            Value::Boolean(value) => {
-                                (api.sink_write)(
-                                    sink,
-                                    (&raw const value).cast(),
-                                    size_of::<bool>(),
-                                );
                             }
                             Value::Text(value) => {
                                 (api.sink_write)(sink, value.as_ptr().cast(), value.len());
@@ -368,8 +443,23 @@ struct Callbacks {
     status: unsafe extern "C" fn(*const Control, Pointer, Pointer, Pointer, Pointer),
     route: unsafe extern "C" fn(
         *const Control,
+        bool,
+        u64,
         *const c_void,
         *const c_void,
+        *const c_void,
+        Pointer,
+        Pointer,
+        Pointer,
+    ),
+    transform: unsafe extern "C" fn(
+        *const Control,
+        *const c_void,
+        bool,
+        *const Bytes,
+        *const c_void,
+        *const c_void,
+        Pointer,
         Pointer,
         Pointer,
         Pointer,
@@ -404,22 +494,10 @@ unsafe fn context(pointer: *const Control) -> Arc<Control> {
     }
 }
 
-unsafe extern "C" fn prepare(
-    pointer: *const Control,
-    bytes: *const Bytes,
-    status: Pointer,
-    digest: Pointer,
-    error: Pointer,
-) {
-    // SAFETY: bridge borrows immutable inputs for this callback only.
-    let control = unsafe { context(pointer) };
-    let replies = Replies::new(&control, &[status, digest, error]);
+unsafe fn read_component(bytes: *const Bytes, host: &Host) -> Result<Vec<u8>> {
     // SAFETY: bridge borrows this complete Bytes carrier for the callback.
     let bytes = unsafe { &*bytes };
-    if let Err(error) = control.host.policy().component(bytes.length as usize) {
-        replies.finish(Err(error.into()));
-        return;
-    }
+    host.policy().component(bytes.length as usize)?;
     // SAFETY: the bridge borrows the immutable slice for this callback.
     let bytes = unsafe {
         if bytes.length == 0 {
@@ -432,11 +510,28 @@ unsafe extern "C" fn prepare(
             .to_vec()
         }
     };
+    Ok(bytes)
+}
+
+unsafe extern "C" fn prepare(
+    pointer: *const Control,
+    bytes: *const Bytes,
+    status: Pointer,
+    digest: Pointer,
+    error: Pointer,
+) {
+    // SAFETY: bridge borrows immutable inputs for this callback only.
+    let control = unsafe { context(pointer) };
+    let replies = Replies::new(&control, &[status, digest, error]);
+    // SAFETY: the component is borrowed only until this callback returns.
+    let bytes = unsafe { read_component(bytes, &control.host) };
     control.dispatch(replies, move |control| async move {
+        let bytes = bytes?;
+        let id = control.identify(&bytes)?;
         control
-            .prepare(bytes)
+            .upload(bytes, id)
             .await
-            .map(|digest| vec![Value::Text(digest)])
+            .map(|prepared| vec![Value::Text(format_digest(prepared.digest()))])
     });
 }
 
@@ -492,6 +587,9 @@ unsafe extern "C" fn status(
 
 unsafe extern "C" fn route(
     pointer: *const Control,
+    guarded: bool,
+    epoch: u64,
+    digest: *const c_void,
     source: *const c_void,
     body: *const c_void,
     status: Pointer,
@@ -500,21 +598,74 @@ unsafe extern "C" fn route(
 ) {
     // SAFETY: Driver retains context; bridge borrows immutable input text.
     let control = unsafe { context(pointer) };
-    // SAFETY: bridge retains both immutable strings during the callback.
-    let event = unsafe {
-        (|| -> Result<Event> {
-            Ok(Event {
-                source: read_text(source, control.host.policy().max_payload_bytes)?,
-                body: read_text(body, control.host.policy().max_payload_bytes)?,
-            })
+    // SAFETY: bridge retains the immutable texts until this callback returns.
+    let inputs = unsafe {
+        (|| -> Result<(Option<Status>, Event)> {
+            let expected = if guarded {
+                Some(Status {
+                    epoch,
+                    digest: parse_digest(&read_text(digest, 64)?)?,
+                })
+            } else {
+                None
+            };
+            let limit = control.host.policy().max_payload_bytes;
+            let event = Event {
+                source: read_text(source, limit)?,
+                body: read_text(body, limit)?,
+            };
+            Ok((expected, event))
         })()
     };
     let replies = Replies::new(&control, &[status, accepted, error]);
     control.dispatch(replies, move |control| async move {
-        control
-            .route(event?)
-            .await
-            .map(|accepted| vec![Value::Boolean(accepted)])
+        let (expected, event) = inputs?;
+        let result = control.route(expected, event).await?;
+        Ok(vec![Value::Number(result.map_or(2, u64::from))])
+    });
+}
+
+struct TransformJob {
+    digest: [u8; 32],
+    component: Option<Vec<u8>>,
+    event: Event,
+}
+
+unsafe extern "C" fn transform(
+    pointer: *const Control,
+    digest: *const c_void,
+    supplied: bool,
+    bytes: *const Bytes,
+    source: *const c_void,
+    body: *const c_void,
+    status: Pointer,
+    disposition: Pointer,
+    output: Pointer,
+    error: Pointer,
+) {
+    // SAFETY: the driver retains its context and all input values for this callback.
+    let control = unsafe { context(pointer) };
+    let replies = Replies::new(&control, &[status, disposition, output, error]);
+    // SAFETY: copy the bounded inputs before dispatching the asynchronous work.
+    let job = unsafe {
+        (|| -> Result<TransformJob> {
+            let limit = control.host.policy().max_payload_bytes;
+            Ok(TransformJob {
+                digest: parse_digest(&read_text(digest, 64)?)?,
+                event: Event {
+                    source: read_text(source, limit)?,
+                    body: read_text(body, limit)?,
+                },
+                component: if supplied {
+                    Some(read_component(bytes, &control.host)?)
+                } else {
+                    None
+                },
+            })
+        })()
+    };
+    control.dispatch(replies, move |control| async move {
+        control.transform(job?).await
     });
 }
 
@@ -554,11 +705,12 @@ pub(super) fn install(driver: &mut Driver, control: Arc<Control>) -> Result<()> 
         replace,
         status,
         route,
+        transform,
         preview,
     };
     // SAFETY: same-build SDK bridge copies this complete callback table.
     unsafe {
-        driver.symbol::<Install>(b"live_control_install")?(&raw const callbacks);
+        driver.symbol::<Install>(b"live_control_install_v3")?(&raw const callbacks);
     }
     driver.context = Some(control);
     driver.start()
@@ -566,7 +718,7 @@ pub(super) fn install(driver: &mut Driver, control: Arc<Control>) -> Result<()> 
 
 #[cfg(test)]
 mod tests {
-    use super::super::super::host::{Error, HostPolicy, PolicyLimit, ServiceCall, Services};
+    use super::super::super::host::{HostPolicy, ServiceCall, Services};
     use super::*;
 
     struct NoServices;
@@ -576,6 +728,18 @@ mod tests {
         }
         fn emit(&self, _: super::super::super::host::Delivery) -> ServiceCall<()> {
             panic!("cache lifecycle must not emit")
+        }
+    }
+
+    #[tokio::test]
+    async fn failed_preparations_do_not_retain_slots_for_missing_digests() {
+        let entries = Arc::new(Preparations::default());
+        for digest in [[1; 32], [2; 32]] {
+            let missing = || Err(Error::Cache(std::io::ErrorKind::NotFound.into()));
+            let (a, b) = tokio::join!(entries.get(digest, missing), entries.get(digest, missing));
+            assert!(matches!(a, Err(Error::Cache(_))));
+            assert!(matches!(b, Err(Error::Cache(_))));
+            assert!(entries.entries.lock().unwrap().is_empty());
         }
     }
 
@@ -614,24 +778,30 @@ mod tests {
             .unwrap(),
         );
         let directory = tempfile::tempdir().unwrap();
-        let cache = ArtifactCache::open(directory.path()).unwrap();
-        let entries = Mutex::new(HashMap::new());
-        let save = |bytes: &[u8]| {
-            let value = prepare_with_eviction(&host, &cache, &entries, bytes)?;
-            entries
-                .lock()
-                .unwrap()
-                .insert(value.digest(), value.clone());
-            Ok::<_, Error>(value)
+        let cache = Arc::new(ArtifactCache::open(directory.path()).unwrap());
+        let entries = Arc::new(Preparations::default());
+        let save = |bytes: Vec<u8>| {
+            let host = host.clone();
+            let cache = cache.clone();
+            entries.get(super::super::super::cache::digest(&bytes), move || {
+                host.prepare_cached(&cache, &bytes)
+            })
         };
-        let first = save(&variant(0)).unwrap();
+        let (one, two) = tokio::join!(save(variant(0)), save(variant(0)));
+        let first = one.unwrap();
+        let other = two.unwrap();
+        assert_eq!(first.digest(), other.digest());
+        // There must still be one of the two compiled slots available
+        // while both callers hold their copy of the original.
+        drop(save(variant(1)).await.unwrap());
+        drop(other);
         let first_digest = first.digest();
         let deployment = host
             .activate(first, Snapshot { accepted: 7 })
             .await
             .unwrap();
         for revision in 1..5 {
-            let prepared = save(&variant(revision)).unwrap();
+            let prepared = save(variant(revision)).await.unwrap();
             let committed = deployment
                 .replace(prepared, u64::from(revision), Duration::from_secs(2))
                 .await
@@ -639,17 +809,25 @@ mod tests {
             assert_eq!(committed.snapshot.accepted, 7);
             committed.retirement.await.unwrap().unwrap();
             tokio::task::yield_now().await;
-            assert!(entries.lock().unwrap().len() <= 2);
+            assert!(entries.entries.lock().unwrap().len() <= 2);
         }
-        let held = save(&variant(10)).unwrap();
+        let held = save(variant(10)).await.unwrap();
         assert!(matches!(
-            save(&variant(11)),
+            save(variant(11)).await,
             Err(Error::Refused(PolicyLimit::PreparedComponents))
         ));
         drop(held);
-        drop(save(&variant(11)).unwrap());
-        assert!(!entries.lock().unwrap().contains_key(&first_digest));
-        let restored = save(&cache.load(first_digest).unwrap()).unwrap();
+        drop(save(variant(11)).await.unwrap());
+        assert!(!entries.entries.lock().unwrap().contains_key(&first_digest));
+        let restored = entries
+            .get(first_digest, move || host.restore(&cache, first_digest))
+            .await
+            .unwrap();
+        let hit = entries
+            .get(first_digest, || panic!("restored component was recompiled"))
+            .await
+            .unwrap();
+        assert_eq!(hit.digest(), first_digest);
         let committed = deployment
             .replace(restored, 5, Duration::from_secs(2))
             .await

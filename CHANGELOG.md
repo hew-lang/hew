@@ -2,6 +2,15 @@
 
 ## [Unreleased]
 
+### Changed (breaking)
+
+- Re-uploading a validated live component repairs a damaged cache entry
+  with the same digest.
+- Regenerate the experimental live node transport on both peers for the
+  generation-checked `route_at` operation and the separate processor service.
+  Local native filters must match the transport compiler build.
+  Rust embedders must handle the new `Stage::Transform` timeout.
+
 ## [0.13.0] - 2026-12-11
 
 ### Changed (breaking)

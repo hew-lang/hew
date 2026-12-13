@@ -10,7 +10,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 
 use hew_analysis::{OffsetSpan, RenameEdit, RenameError};
-use hew_parser::ast::{ImportDecl, ImportSpec, Item};
+use hew_parser::ast::{ImportDecl, Item};
 use hew_types::check::scope::Resolution;
 use hew_types::{DeclarationKind, TypeCheckOutput};
 use tower_lsp_server::ls_types::{
@@ -340,10 +340,10 @@ fn imported_function(checked: &Checked, import: &ImportDecl, name: &str) -> Opti
 
 fn selected_import_function(checked: &Checked, offset: usize) -> Option<Function> {
     for (import, span) in &checked.imports {
-        let Some(ImportSpec::Names(names)) = &import.spec else {
+        let Some(spec) = &import.spec else {
             continue;
         };
-        for name in names {
+        for name in spec.items() {
             let Some((imported_span, _)) = find_named_import_spans(&checked.doc.source, span, name)
             else {
                 continue;
@@ -454,10 +454,10 @@ fn alias_at(checked: &Checked, target: &Function, span: OffsetSpan) -> bool {
         return false;
     }
     checked.imports.iter().any(|(import, item_span)| {
-        let Some(ImportSpec::Names(names)) = &import.spec else {
+        let Some(spec) = &import.spec else {
             return false;
         };
-        names.iter().any(|name| {
+        spec.items().any(|name| {
             let Some(alias) = name.alias else {
                 return false;
             };
@@ -543,10 +543,10 @@ fn occurrences(checked: &Checked, target: &Function) -> Result<Occurrences, Rena
     found.references.sort_by_key(|span| (span.start, span.end));
     found.references.dedup();
     for (import, span) in &checked.imports {
-        let Some(ImportSpec::Names(names)) = &import.spec else {
+        let Some(spec) = &import.spec else {
             continue;
         };
-        for name in names {
+        for name in spec.items() {
             if imported_function(checked, import, name.name.name.as_str()).as_ref() != Some(target)
             {
                 continue;
@@ -655,10 +655,10 @@ fn potential_external_target(checked: &Checked, offset: usize) -> bool {
     // An explicit alias is its own local binding, including a self-alias whose
     // spelling happens to equal the imported function's name.
     if checked.imports.iter().any(|(import, item_span)| {
-        let Some(ImportSpec::Names(names)) = &import.spec else {
+        let Some(spec) = &import.spec else {
             return false;
         };
-        names.iter().any(|name| {
+        spec.items().any(|name| {
             name.alias.is_some()
                 && find_named_import_spans(&checked.doc.source, item_span, name)
                     .is_some_and(|(_, visible)| visible.start <= offset && offset <= visible.end)

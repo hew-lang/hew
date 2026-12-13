@@ -1,7 +1,7 @@
 //! Native node adapter for the portable component host.
 
 use std::io::{BufRead, Write};
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::sync::Arc;
 
 use clap::{Args, Parser, Subcommand};
@@ -147,8 +147,16 @@ enum Operation {
         native: Native,
         #[arg(long)]
         cache: PathBuf,
+        /// Authenticate this administrator for deployment and delivery.
+        #[arg(
+            long,
+            required_unless_present = "allow_jobs",
+            conflicts_with = "allow_jobs"
+        )]
+        allow_peer: Option<String>,
+        /// Offer only isolated portable jobs to this authenticated node.
         #[arg(long)]
-        allow_peer: String,
+        allow_jobs: Option<String>,
         /// Prefix destinations provided by this reference node's service grant.
         #[arg(long, default_value = "")]
         destination_prefix: String,
@@ -196,6 +204,12 @@ enum RequestOperation {
         preview: host::Preview,
         within_ms: u64,
     },
+    RouteAt {
+        epoch: u64,
+        digest: String,
+        source: String,
+        body: String,
+    },
     Route {
         source: String,
         body: String,
@@ -219,18 +233,6 @@ impl host::Services for Services {
             Ok(())
         })
     }
-}
-
-fn module(directory: &Path) -> Result<network::Module> {
-    let manifest = serde_json::from_slice(&std::fs::read(directory.join("network.json"))?)?;
-    Ok(network::Module {
-        path: directory.join(if cfg!(target_os = "macos") {
-            "network.dylib"
-        } else {
-            "network.so"
-        }),
-        manifest,
-    })
 }
 
 fn status(value: host::Status) -> Value {
@@ -281,6 +283,21 @@ async fn request(
             client.preview(digest, preview, within_ms).await?,
         )?),
         RequestOperation::Status => Ok(status(client.status().await?)),
+        RequestOperation::RouteAt {
+            epoch,
+            digest,
+            source,
+            body,
+        } => {
+            let expected = host::Status {
+                epoch,
+                digest: network::parse_digest(&digest)?,
+            };
+            let accepted = client
+                .route_at(expected, host::Event { source, body })
+                .await?;
+            Ok(json!({"accepted": accepted}))
+        }
         RequestOperation::Route { source, body } => {
             Ok(json!({"accepted":client.route(host::Event { source, body }).await?}))
         }
@@ -295,15 +312,8 @@ async fn main() -> Result<()> {
             runtime,
             output,
         } => {
-            let version = std::process::Command::new(&compiler)
-                .arg("--version")
-                .output()?;
-            if !version.status.success() {
-                return Err("could not read compiler identity".into());
-            }
-            let identity = String::from_utf8(version.stdout)?;
-            let target = format!("{}-{}", std::env::consts::ARCH, std::env::consts::OS);
-            let module = network::prepare(&output, &compiler, &runtime, identity.trim(), &target)?;
+            let (identity, target) = network::local_identity(&compiler)?;
+            let module = network::prepare(&output, &compiler, &runtime, &identity, &target)?;
             std::fs::write(
                 output.join("network.json"),
                 serde_json::to_vec_pretty(&module.manifest)?,
@@ -321,20 +331,38 @@ async fn main() -> Result<()> {
             native,
             cache,
             allow_peer,
+            allow_jobs,
             destination_prefix,
         } => {
+            // A job grant cannot populate or read the deployment cache. Hash
+            // the exact peer spelling so the path cannot contain separators.
+            let cache = if let Some(peer) = &allow_jobs {
+                use sha2::{Digest, Sha256};
+                cache.join("jobs").join(network::format_digest(
+                    Sha256::digest(peer.as_bytes()).into(),
+                ))
+            } else {
+                cache
+            };
             // SAFETY: explicitly selected local SDK artefacts are trusted native code.
             let server = unsafe {
                 network::Server::open(
                     native.runtime()?,
-                    module(&native.module()?)?,
+                    network::Module::read(&native.module()?)?,
                     ArtifactCache::open(cache)?,
                     Arc::new(Services { destination_prefix }),
                 )
                 .await?
             };
-            eprintln!("node started; waiting for authorized peer {allow_peer}");
-            server.grant(allow_peer).await?;
+            if let Some(peer) = allow_peer {
+                eprintln!("node started; waiting for authorized peer {peer}");
+                server.grant(peer).await?;
+            } else if let Some(peer) = allow_jobs {
+                eprintln!("node started; waiting for authorized job submitter {peer}");
+                server.grant_processor(peer).await?;
+            } else {
+                return Err("missing peer identity".into());
+            }
             eprintln!("authorized peer watcher active");
             // EOF is an orderly service shutdown, convenient for parent process ownership.
             tokio::task::spawn_blocking(|| {
@@ -357,7 +385,7 @@ async fn main() -> Result<()> {
             let client = unsafe {
                 network::Client::connect(
                     native.runtime()?,
-                    module(&native.module()?)?,
+                    network::Module::read(&native.module()?)?,
                     endpoint,
                     node,
                 )

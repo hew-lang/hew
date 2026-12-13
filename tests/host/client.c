@@ -11,9 +11,9 @@
 #include <dirent.h>
 #endif
 
-typedef HewOwned_std_24mfs_24mReadDir ReadDir;
-typedef HewOwned_std_24mfs_24mWriteDir WriteDir;
-typedef HewOwned_CopyInstance CopyInstance;
+typedef hew_result_orders_open_input ReadDir;
+typedef hew_result_orders_open_output WriteDir;
+typedef hew_result_orders_create CopyInstance;
 
 static int descriptor_count(void) {
 #ifdef __linux__
@@ -85,7 +85,7 @@ static void compiled_component(const char *source, const char *destination,
   open_directories(source, destination, &input, &output);
   assert(orders_create(&input, &output, &instance, &error) == HEW_OK &&
          !input && !output);
-  assert(HewOwned_CopyInstance_release(&instance, &error) == HEW_OK &&
+  assert(hew_release_result_orders_create(&instance, &error) == HEW_OK &&
          !instance && !error);
   assert(descriptor_count() == idle);
   open_directories(source, destination, &input, &output);
@@ -104,7 +104,7 @@ static void compiled_component(const char *source, const char *destination,
          count == -99 && error);
   HewError *retained = error;
   error = NULL;
-  assert(HewOwned_CopyInstance_release(&instance, &error) == HEW_OK &&
+  assert(hew_release_result_orders_create(&instance, &error) == HEW_OK &&
          !instance && !error);
   assert(orders_add(20, 22, &count, &error) == HEW_OK && count == 42 && !error);
   error_contains(retained, "read orders");

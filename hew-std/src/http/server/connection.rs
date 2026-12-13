@@ -17,6 +17,7 @@ use hyper_util::rt::{TokioIo, TokioTimer};
 use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
 use tokio::net::TcpStream;
 use tokio::sync::{oneshot, watch};
+use tokio::time::Instant;
 
 use super::{Arrival, HewHttpRequest, Queue, Responded};
 
@@ -60,9 +61,10 @@ impl Outgoing {
         }
     }
 
-    /// The response was written, or the client is gone.
-    fn settle(self) {
-        self.complete(Ok(()));
+    /// A forced close interrupts delivery. A flush or ordinary peer exit
+    /// settles the write as before.
+    fn settle(self, abort: Option<&str>) {
+        self.complete(abort.map_or(Ok(()), |error| Err(error.to_owned())));
     }
 }
 
@@ -75,6 +77,7 @@ struct WireState {
     /// The response whose body has ended, until it is flushed.
     ended: Option<Outgoing>,
     closed: bool,
+    abort: Option<&'static str>,
     /// How often everything written so far was flushed.
     flushes: u64,
     /// Waits for the next flush.
@@ -92,8 +95,9 @@ impl Wire {
             state.ended = Some(outgoing);
             return;
         }
+        let abort = state.abort;
         drop(state);
-        outgoing.settle();
+        outgoing.settle(abort);
     }
 
     fn flushed(&self) {
@@ -103,7 +107,7 @@ impl Wire {
             (state.ended.take(), state.flushing.take())
         };
         if let Some(outgoing) = ended {
-            outgoing.settle();
+            outgoing.settle(None);
         }
         if let Some(flushing) = flushing {
             flushing.wake();
@@ -120,14 +124,19 @@ impl Wire {
         Poll::Pending
     }
 
-    fn close(&self) {
+    pub(super) fn aborted(&self) -> bool {
+        self.state().abort.is_some()
+    }
+
+    fn close(&self, abort: Option<&'static str>) {
         let ended = {
             let mut state = self.state();
             state.closed = true;
+            state.abort = abort;
             state.ended.take()
         };
         if let Some(outgoing) = ended {
-            outgoing.settle();
+            outgoing.settle(abort);
         }
     }
 }
@@ -262,7 +271,13 @@ impl AsyncWrite for Socket {
 
 /// Serve one client until it leaves, or until the server closed and the
 /// response in progress is done.
-pub(super) async fn serve(stream: TcpStream, queue: Arc<Queue>, mut open: watch::Receiver<()>) {
+pub(super) async fn serve(
+    stream: TcpStream,
+    queue: Arc<Queue>,
+    mut open: watch::Receiver<()>,
+    mut cancelled: watch::Receiver<()>,
+    expires: Option<Instant>,
+) {
     let _ = stream.set_nodelay(true);
     let wire = Arc::new(Wire::default());
     // A client has the request deadline to send each request head, including
@@ -282,15 +297,34 @@ pub(super) async fn serve(stream: TcpStream, queue: Arc<Queue>, mut open: watch:
             }),
             service,
         ));
-    tokio::select! {
-        biased;
-        _ = open.changed() => {
-            connection.as_mut().graceful_shutdown();
-            let _ = connection.await;
+    // Keep the absolute deadline and forced cancellation active throughout
+    // graceful shutdown, including while a slow client holds up the last flush.
+    let lifetime = async {
+        match expires {
+            Some(deadline) => tokio::time::sleep_until(deadline).await,
+            None => std::future::pending().await,
         }
-        _ = connection.as_mut() => {}
+    };
+    let abort = tokio::select! {
+        biased;
+        _ = cancelled.changed() => Some("http.respond: connection cancelled"),
+        () = lifetime => Some("http.respond: connection age limit reached"),
+        () = async {
+            tokio::select! {
+                biased;
+                _ = open.changed() => {
+                    connection.as_mut().graceful_shutdown();
+                    let _ = connection.await;
+                }
+                _ = connection.as_mut() => {}
+            }
+        } => None,
+    };
+    wire.close(abort);
+    if abort.is_some() {
+        // A client can expire before a program is ready to accept its request.
+        queue.discard(&wire);
     }
-    wire.close();
 }
 
 /// Queue a request for the program and wait for its response.

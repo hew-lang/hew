@@ -325,8 +325,12 @@ fn direct_std_stream_provenance_is_exact_to_the_shipped_source() {
     let std_roots = [repo_root.to_path_buf()];
     let shipped = repo_root.join("std/stream.hew");
     assert_eq!(
-        canonical_direct_stdlib_module_for_source(&shipped, &std_roots)
-            .map(|module| module.dotted()),
+        canonical_direct_stdlib_module_for_source(
+            &shipped,
+            &std_roots,
+            &crate::SourceSet::default()
+        )
+        .map(|module| module.dotted()),
         Some("std.stream".to_string()),
         "direct compilation of the shipped stream module must retain std.stream identity"
     );
@@ -338,22 +342,35 @@ fn direct_std_stream_provenance_is_exact_to_the_shipped_source() {
         "type Sink<T> {\n    value: T;\n}\n\ntype Stream<T> {\n    value: T;\n}\n",
     );
     assert!(
-        canonical_direct_stdlib_module_for_source(Path::new(&user_stream), &std_roots).is_none(),
+        canonical_direct_stdlib_module_for_source(
+            Path::new(&user_stream),
+            &std_roots,
+            &crate::SourceSet::default()
+        )
+        .is_none(),
         "a same-named user file must not acquire compiler-owned std.stream provenance"
     );
 
     let shipped_net = repo_root.join("std/net/net.hew");
     assert_eq!(
-        canonical_direct_stdlib_module_for_source(&shipped_net, &std_roots)
-            .map(|module| module.dotted()),
+        canonical_direct_stdlib_module_for_source(
+            &shipped_net,
+            &std_roots,
+            &crate::SourceSet::default()
+        )
+        .map(|module| module.dotted()),
         Some("std.net".to_string()),
         "direct compilation of the shipped TCP module must retain std.net identity"
     );
 
     let shipped_lifecycle = repo_root.join("std/concurrency/lifecycle.hew");
     assert_eq!(
-        canonical_direct_stdlib_module_for_source(&shipped_lifecycle, &std_roots)
-            .map(|module| module.dotted()),
+        canonical_direct_stdlib_module_for_source(
+            &shipped_lifecycle,
+            &std_roots,
+            &crate::SourceSet::default()
+        )
+        .map(|module| module.dotted()),
         Some("std.concurrency.lifecycle".to_string()),
         "a direct check of a shipped nested std module must retain its identity"
     );
@@ -364,12 +381,22 @@ fn direct_std_stream_provenance_is_exact_to_the_shipped_source() {
         "pub type Marker {}\n",
     );
     assert!(
-        canonical_direct_stdlib_module_for_source(Path::new(&user_lifecycle), &std_roots).is_none(),
+        canonical_direct_stdlib_module_for_source(
+            Path::new(&user_lifecycle),
+            &std_roots,
+            &crate::SourceSet::default()
+        )
+        .is_none(),
         "a same-named user file must not acquire std.concurrency.lifecycle provenance"
     );
     let user_net = write_source(dir.path(), "net.hew", "fn main() {}\n");
     assert!(
-        canonical_direct_stdlib_module_for_source(Path::new(&user_net), &std_roots).is_none(),
+        canonical_direct_stdlib_module_for_source(
+            Path::new(&user_net),
+            &std_roots,
+            &crate::SourceSet::default()
+        )
+        .is_none(),
         "a same-named user file must not acquire compiler-owned std.net provenance"
     );
 

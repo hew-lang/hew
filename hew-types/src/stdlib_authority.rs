@@ -9,8 +9,7 @@ use std::fmt;
 use std::sync::LazyLock;
 
 use hew_parser::ast::{
-    Attribute, AttributeArg, FnDecl, ImportSpec, Item, TraitItem, TypeBodyItem, TypeDeclKind,
-    TypeExpr,
+    Attribute, AttributeArg, FnDecl, Item, TraitItem, TypeBodyItem, TypeDeclKind, TypeExpr,
 };
 use strum::{EnumIter, IntoEnumIterator};
 
@@ -907,8 +906,8 @@ fn collect_prelude_export(
     let module = import.path.to_string();
     match import.spec {
         None => Err(AuthorityErrorKind::PreludeModuleImport { module }),
-        Some(ImportSpec::Names(names)) => {
-            for name in names {
+        Some(spec) => {
+            for name in spec.items() {
                 exports.push(PreludeExport {
                     module: module.clone(),
                     name: name.name.to_string(),

@@ -2277,6 +2277,13 @@ Once you take a request, read its body and write the reply normally.
 The standard HTTP server does this for keep-alive connections. WebSocket
 servers finish a partly received message before starting the closing handshake.
 
+To drain one HTTP server while the rest of the program keeps running,
+call `server.stop_accepting()`. Finish the requests you already accepted.
+If your drain period runs out, call `server.cancel_connections()` to close
+the remaining client connections. Use [`http.listen_with`](../std/net/http/README.md)
+to set a connection cap, a request timeout and an optional lifetime for
+each connection. The lifetime still applies during the drain.
+
 A daemon can call `os.wait_for_shutdown()` in `main` to wait for a signal or
 a call to `shutdown()`. The call returns immediately once Close takes effect.
 It leaves default signal handling active. A task or actor waiting only to
@@ -4956,10 +4963,11 @@ fn main() {
 }
 ```
 
-Selective import (`import src.a.b.{Thing, other_fn};`) brings specific
-names into scope unqualified instead of binding the module name. Both forms
-resolve `pub` items only — a non-`pub` fn, type, `machine`, or `const` is
-invisible outside its defining file.
+A selective import such as `import src.a.b.{Thing, other_fn};` makes
+`Thing` and `other_fn` available by name. You can still use `b` to qualify
+other public items. Writing `import src.a.b.{self, Thing, other_fn};`
+makes that qualifier explicit. Each `self` refers to its own module.
+Both forms resolve only `pub` items.
 
 **Reserved-word module path segments.** A dotted path segment may be a
 keyword: `import src.workflow.machine.{Thing};`. Bare and selective imports
@@ -5833,10 +5841,22 @@ To distribute the API without the implementation, generate a Hew module.
 hew wire emit examples/distributed/kv_server.hew --actor KeyValue > store.hew
 ```
 
-The output contains public data declarations used by the service and an
-interface. Before deploying a new version, run
+The module contains the interface and the wire types its operations use.
+For example, if a request contains `events.Event`, the module includes the
+public `#[wire]` declaration of `Event` and the wire types its fields need.
+A client imports only the generated module. Imports used solely by the
+implementation stay private.
+
+The generated module has one namespace. If the service needs both
+`events.Event` and `audit.Event`, give the types distinct declaration names.
+Changing an import alias leaves the declaration name unchanged. The compiler
+also rejects private imported types and names hidden by a generic parameter
+before writing any output.
+
+Before deploying a new version, run
 `hew wire check examples/distributed/kv_server.hew --against store.hew`
-to compare its service operations and data declarations with the published module. The client can import the file with `import store;` and receive
+to compare its service operations and data declarations with the published
+module. The client can import the file with `import store;` and receive
 the handle with `peer.receive_service<store.KeyValue>()`. Its normal calls
 such as `kv.get("hello")` need no stub implementation.
 
@@ -5849,11 +5869,23 @@ hew wire emit examples/distributed/kv_server.hew --actor KeyValue --package stor
 hew wire check examples/distributed/kv_server.hew --against store/store.hew
 ```
 
-For local use, add `store = { path = "../store" }` under `[dependencies]`
-in the client's `hew.toml` and run `hew install`. Set the package version
-and licensing terms before publishing. The module is the source of truth
-for compatibility checks. A generic operation receives its wire identity
-when the compiler knows the concrete type arguments.
+Review `store/hew.toml` before publishing. Set the version, `authors` and
+`license` there. If you have configured `author` and `license` under
+`[defaults]` in your Hew home’s `config.toml`, emission uses those values
+just as `hew init` does. The generated `include` list limits the archive to
+the manifest, public module, README and operation identities.
+
+To try the handoff locally, run `hew publish --local` from `store/` with
+a local signing key. In a separate project using the same local registry,
+add `store = "0.1.0"` under `[dependencies]`, using your chosen version.
+Run `hew install --offline` to create the lock file. You can install the
+locked version again with `hew install --locked --offline` and build without
+the provider’s source. For development, you can also use
+`store = { path = "../store" }` and run `hew install`.
+
+The module is the source of truth for compatibility checks. A generic
+operation receives its wire identity when the compiler knows the concrete
+type arguments.
 
 Use `service.acquire<store.KeyValue>("kv")` from `std.net.service` for a
 registered service. The provider offers a grant to the chosen peer and
@@ -5944,8 +5976,10 @@ whose key you hold, `hew node admit --authority authority.key --key node.key
 For a node that keeps its key elsewhere, run `hew node identity --key node.key`
 there and enrol the printed credential with `--credential HEX` in place of
 `--key`. For mesh identities, add `--transport quic-mesh` to identity and admit.
-Install each enrolment alongside its matching key; keep the authority key with
-the operator.
+Add `--json` to `hew node identity` to get both the public `credential` for
+enrolment and the `node_id` to use for service grants. This reads the same
+key without starting a session. Install each enrolment alongside its
+matching key and keep the authority key with the operator.
 `std.net.quic` remains a separate socket API.
 
 `Node.set_transport`, `Node.load_keys`, and `Node.allow_peer` are gone: each

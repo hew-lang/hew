@@ -1,0 +1,38 @@
+import contract.{Job, Operand, Worker};
+import std.net.service;
+import std.os;
+
+actor Coordinator {
+}
+
+fn dispatch() {
+    // B implements capacity privately. Only a public offer can grant it.
+    match service.acquire<Worker>("B") {
+        .Err(.Incompatible) => println("REFUSED B missing capacity"),
+        .Err(error) => panic(f"failed before admission: {error}"),
+        .Ok(_) => panic("old worker admitted for a new operation"),
+    }
+    let worker = service.acquire<Worker>("upgraded").expect("upgraded worker");
+    let capacity = worker.capacity().expect("capacity");
+    assert(capacity == 1);
+    let result = worker.compute(Job { id: 7, input: Operand { value: 10 } }).expect("reply");
+    assert(result.id == 7 && result.square == 100);
+    println(f"DONE capacity={capacity} {result.id} {result.square}");
+}
+
+fn main() {
+    let address = os.env("COORDINATOR").expect("coordinator address");
+    Node.start(NodeConfig { bind: address, transport: NodeTransport.Tcp, key: "node.key", cluster: "node.enrollment", seeds: [] }).expect("coordinator start");
+    let coordinator = spawn Coordinator;
+    Node.register("next", coordinator).expect("register next coordinator");
+    println("READY next");
+    scope within 60s {
+        dispatch();
+    } handle failure {
+        match failure {
+            .Deadline { message } => panic("upgrade timed out"),
+            .Fault { message } => panic(message),
+        }
+    };
+    Node.shutdown();
+}

@@ -14,8 +14,15 @@ fn main() {
     let target = cluster.wait_registered("dispatch").expect("discover coordinator");
     let grant = service.offer(target.node_id(), worker).expect("offer worker");
 
-    // The launcher closes stdin after the coordinator completes.
-    let _ = io.read_line().expect("wait for shutdown");
+    // A new coordinator needs its own grant. Keep the original grant
+    // alive so the old coordinator can take back traffic.
+    if let .Some(next) = io.read_line().expect("wait for coordinator") {
+        Node.connect(next).expect("connect to next coordinator");
+        let peer = cluster.wait_registered("next").expect("discover next coordinator");
+        let second = service.offer(peer.node_id(), worker).expect("offer to next coordinator");
+        let _ = io.read_line().expect("wait for shutdown");
+        second.close();
+    }
     grant.close();
     let calls = worker.count().expect("local dispatch count");
     println(f"STOP {role} calls={calls}");

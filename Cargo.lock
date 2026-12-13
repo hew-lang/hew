@@ -6869,6 +6869,7 @@ dependencies = [
  "hew-compile",
  "hew-hir",
  "hew-lexer",
+ "hew-live",
  "hew-parser",
  "hew-sir",
  "hew-testutil",

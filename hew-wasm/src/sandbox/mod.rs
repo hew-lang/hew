@@ -818,6 +818,61 @@ mod source_authority_tests {
     }
 
     #[test]
+    fn embedded_standard_library_typechecks_without_a_host_installation() {
+        let mut options = hew_compile::FrontendOptions {
+            documents: hew_compile::SourceSet::in_memory(),
+            project_dir: Some(".".into()),
+            ..Default::default()
+        };
+        assert_eq!(options.std_roots(), [std::path::Path::new(".")]);
+        let root = tempfile::tempdir().expect("empty host directory");
+        let virtual_root = root.path().join("only-in-memory");
+        options.module_search_paths = Some(vec![virtual_root.clone()]);
+        let (output, inputs) = compile_from_semantics(
+            "import std.random; fn main() { random.seed(1); }",
+            None,
+            SANDBOX_BUFFER_LABEL,
+            options,
+            &mut Vec::new(),
+            None,
+        )
+        .expect("embedded frontend");
+        assert!(output.bytecode.is_some(), "{:?}", output.diagnostics);
+        assert!(inputs.iter().any(|input| input.path
+            == virtual_root.join("std/random/random.hew")
+            && input.sha256.is_some()));
+        assert!(!virtual_root.exists());
+    }
+
+    #[test]
+    fn embedded_sources_keep_their_identity_beside_a_real_standard_library() {
+        // Cargo runs the test in the crate directory. A filesystem lookup
+        // would turn a relative document into an absolute checkout path.
+        let root = std::path::Path::new("..");
+        assert!(root.join("std/builtins.hew").is_file());
+        let options = hew_compile::FrontendOptions {
+            documents: hew_compile::SourceSet::in_memory(),
+            project_dir: Some(".".into()),
+            module_search_paths: Some(vec![root.into()]),
+            ..Default::default()
+        };
+        let (output, inputs) = compile_from_semantics(
+            "fn main() { println(42); }",
+            None,
+            SANDBOX_BUFFER_LABEL,
+            options,
+            &mut Vec::new(),
+            None,
+        )
+        .expect("embedded frontend");
+        assert!(output.bytecode.is_some(), "{:?}", output.diagnostics);
+        assert!(
+            inputs.iter().all(|input| input.path.is_relative()),
+            "{inputs:?}"
+        );
+    }
+
+    #[test]
     fn in_memory_standard_library_preserves_supplied_sources_and_embedded_fallback() {
         let root = std::path::Path::new("virtual-sandbox-source-root");
         let module = root.join("std/random/random.hew");

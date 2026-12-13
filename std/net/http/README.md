@@ -7,6 +7,48 @@ HTTP client and server helpers. The package contains the inbound server at
 with typed route values and fallible named-parameter extraction. Pass either
 server API's method and raw target to the same table.
 
+## Bound a server and drain accepted requests
+
+`http.listen(addr)` serves up to 1024 connections and leaves extra clients in
+the TCP backlog. It allows 30 seconds for each request head and another 30
+seconds for its body. It sets no absolute connection age.
+
+Use `http.listen_with` to apply a policy from the first connection. A limited
+listener closes excess connections immediately. You can reuse the same
+`Limits` value for more than one listener.
+
+```hew,no_run
+import std.net;
+import std.net.http.server as http;
+
+fn serve_once(addr: string) fails net.NetError {
+    let limits = http.Limits {
+        max_connections: 64,
+        request_timeout: 3s,
+        max_connection_age: .Some(15s),
+    };
+    let server = http.listen_with(addr, limits)?;
+    let request = server.accept()?;
+    server.stop_accepting();
+    request.respond_text(200, "Finished")?;
+}
+
+fn main() {
+    serve_once("127.0.0.1:8080").expect("serve one request");
+}
+```
+
+Choose 1 to 1024 connections and positive durations. Each timeout rounds
+up to the next whole millisecond. `max_connection_age` starts at TCP
+acceptance and includes keep-alive requests, handler time and response
+writes. Use `.None` to omit this deadline. Expiry can interrupt a response.
+
+`stop_accepting()` releases the listening address and cancels pending and
+future accepts. Already accepted requests can finish. After your drain
+period, `cancel_connections()` also interrupts any remaining connections.
+Both methods leave the server handle valid. Scope exit or `close()` releases
+the handle and stops admission without forcing a cancellation.
+
 ## HTTP/1.1 codecs
 
 The pure Hew `std.net.http.codec` module operates on `std.net` connections:

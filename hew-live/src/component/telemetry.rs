@@ -73,7 +73,7 @@ impl Deployment {
     /// # Errors
     /// Returns calibration, guest or admission errors.
     pub async fn observe(&self, sample: Sample) -> Result<Observation, Error> {
-        match self.0.invoke(Invocation::Observe(sample)).await? {
+        match self.0.invoke(Invocation::Observe(sample), None).await? {
             Reply::Observed(value) => Ok(value),
             Reply::Routed(_) => Err(Error::Engine(wasmtime::Error::msg(
                 "unexpected router result",

@@ -389,6 +389,33 @@ impl Builder<'_, '_> {
         self.lower_stream_next_prepared(stream, output, park, &loans)
     }
 
+    // Advancing a cursor needs exclusive access. The loans through which
+    // we obtained it stay live, but an independent read of the same owner
+    // would alias it across the suspension.
+    fn require_unaliased_cursor(&self, receiver: ValueId) -> Result<(), SirLoweringError> {
+        let root = self.value_borrow_root(receiver)?;
+        for &loan in &self.live_loans {
+            if loan == receiver || self.value_borrow_root(loan)? != root {
+                continue;
+            }
+            let mut cursor = receiver;
+            while cursor != loan {
+                let Some(crate::PlaceBase::Value(parent)) = self.borrow_parents.get(&cursor) else {
+                    return Err(SirLoweringError::Ownership {
+                        kind: crate::SirOwnershipError::MutateBorrowed,
+                        message:
+                            "cannot advance this receiver while another borrow of its owner is live"
+                                .into(),
+                        span: None,
+                        detail: None,
+                    });
+                };
+                cursor = *parent;
+            }
+        }
+        Ok(())
+    }
+
     /// Receive from a stream already evaluated and borrowed by a selection.
     /// A `select` winner knows the `Option<T>` from the stream's own element,
     /// not from a call expression.
@@ -399,6 +426,7 @@ impl Builder<'_, '_> {
         park: bool,
         loans: &[ValueId],
     ) -> Result<ValueId, SirLoweringError> {
+        self.require_unaliased_cursor(stream.value)?;
         self.service.require_type_facts(&output)?;
         self.service.require_variant_shape(&output)?;
         let own = OwnKind::of_ty(&output, self.service.checked_facts.rows())?;
@@ -452,6 +480,7 @@ impl Builder<'_, '_> {
     ) -> Result<ValueId, SirLoweringError> {
         let mut loans = Vec::new();
         let generator = self.lower_borrowed_read(receiver, &mut loans)?;
+        self.require_unaliased_cursor(generator.value)?;
         let output = self.ty(&expression.ty);
         self.service.require_type_facts(&output)?;
         self.service.require_variant_shape(&output)?;

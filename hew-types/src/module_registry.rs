@@ -25,10 +25,29 @@ struct ModuleParseCache {
     modules: HashMap<PathBuf, Arc<ModuleInfo>>,
 }
 
-/// The cache identity of a parsed source: its canonical path where the
-/// filesystem resolves one, else the path as selected.
-fn parse_cache_key(source: &std::path::Path) -> PathBuf {
-    std::fs::canonicalize(source).unwrap_or_else(|_| source.to_path_buf())
+/// Keep the same source key from parse cache through declaration lookup.
+/// A document that happens to have a counterpart in the working directory
+/// still belongs to the virtual workspace.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum SourceNamespace {
+    Filesystem,
+    Documents,
+}
+
+impl SourceNamespace {
+    pub(crate) fn key(self, source: &std::path::Path) -> PathBuf {
+        if self == Self::Filesystem {
+            if let Ok(canonical) = source.canonicalize() {
+                return canonical;
+            }
+        }
+        // A leading dot never changes identity. Preserve parent steps
+        // since resolving them on disk could cross a symlink.
+        source
+            .components()
+            .filter(|part| !matches!(part, std::path::Component::CurDir))
+            .collect()
+    }
 }
 
 /// Module declarations and derived metadata visible to one checked program.
@@ -483,9 +502,26 @@ pub fn module_membership(
 /// `<root>/std/`.
 #[must_use]
 pub fn std_anchor_for(file: &std::path::Path, roots: &[PathBuf]) -> Option<ModuleAnchor> {
+    std_anchor(file, roots, |dir| dir.canonicalize().unwrap_or(dir))
+}
+
+/// Find an anchor in the document namespace without following host symlinks.
+#[must_use]
+pub fn virtual_std_anchor_for(file: &std::path::Path, roots: &[PathBuf]) -> Option<ModuleAnchor> {
+    std_anchor(file, roots, |dir| {
+        dir.components()
+            .filter(|part| !matches!(part, std::path::Component::CurDir))
+            .collect()
+    })
+}
+
+fn std_anchor(
+    file: &std::path::Path,
+    roots: &[PathBuf],
+    resolve: impl Fn(PathBuf) -> PathBuf,
+) -> Option<ModuleAnchor> {
     roots.iter().find_map(|root| {
-        let dir = root.join("std");
-        let dir = dir.canonicalize().unwrap_or(dir);
+        let dir = resolve(root.join("std"));
         let relative = file.strip_prefix(&dir).ok()?;
         is_hew_source(relative).then_some(ModuleAnchor::Std { dir })
     })
@@ -502,16 +538,6 @@ pub fn filesystem_dir_listing(dir: &std::path::Path) -> Vec<PathBuf> {
         .collect()
 }
 
-/// A path in the form the standard-library roots are compared in: canonical
-/// where the host has a filesystem, as spelled where it has none.
-fn stdlib_comparable_path(path: &std::path::Path) -> Option<PathBuf> {
-    match std::fs::canonicalize(path) {
-        Ok(canonical) => Some(canonical),
-        Err(error) if error.kind() == std::io::ErrorKind::Unsupported => Some(path.to_path_buf()),
-        Err(_) => None,
-    }
-}
-
 /// Return the canonical stdlib owner for an exact shipped source file below
 /// one of `std_roots`, the standard-library roots the compilation was given.
 ///
@@ -522,10 +548,10 @@ pub fn canonical_stdlib_module_for_source(
     source_file: &std::path::Path,
     std_roots: &[PathBuf],
 ) -> Option<ModulePath> {
-    let input = stdlib_comparable_path(source_file)?;
+    let input = source_file.canonicalize().ok()?;
     let roots = std_roots
         .iter()
-        .filter_map(|root| stdlib_comparable_path(root))
+        .filter_map(|root| root.canonicalize().ok())
         .collect::<Vec<_>>();
     let anchor = std_anchor_for(&input, &roots)?;
     let membership = module_membership(&anchor, &input, &filesystem_dir_listing);
@@ -546,45 +572,8 @@ pub fn is_canonical_stdlib_module_source(
     dotted_module: &str,
     std_roots: &[PathBuf],
 ) -> bool {
-    canonical_stdlib_module_source_in_roots(source_file, dotted_module, std_roots)
-}
-
-/// Does this path spell the shipped source of `dotted_module`?
-///
-/// A host with no filesystem serves the standard library from the sources
-/// compiled into it, at the shipped relative spelling. That is a stronger
-/// proof of provenance than a path, not a weaker one: a source compiled into
-/// the binary cannot be user-controlled at all, which is the property the
-/// canonical-path comparison approximates on a host that has one.
-fn shipped_module_spelling(source_file: &std::path::Path, dotted_module: &str) -> bool {
-    let segments = dotted_module.split('.').collect::<Vec<_>>();
-    let Some(last) = segments.last() else {
+    let Ok(input_canonical) = source_file.canonicalize() else {
         return false;
-    };
-    let rel = segments.iter().collect::<PathBuf>();
-    let spelled = source_file
-        .components()
-        .filter(|component| !matches!(component, std::path::Component::CurDir))
-        .collect::<PathBuf>();
-    spelled == rel.join(format!("{last}.hew")) || spelled == rel.with_extension("hew")
-}
-
-fn canonical_stdlib_module_source_in_roots(
-    source_file: &std::path::Path,
-    dotted_module: &str,
-    roots: &[PathBuf],
-) -> bool {
-    let input_canonical = match std::fs::canonicalize(source_file) {
-        Ok(canonical) => canonical,
-        // A host with no filesystem cannot canonicalize any path, so a
-        // shipped source has no canonical form to compare. Its provenance is
-        // that it was compiled in, which the shipped spelling names. A host
-        // that does have a filesystem never reaches this arm: an absent file
-        // reports `NotFound` and stays refused.
-        Err(error) if error.kind() == std::io::ErrorKind::Unsupported => {
-            return shipped_module_spelling(source_file, dotted_module);
-        }
-        Err(_) => return false,
     };
     let segments = dotted_module.split('.').collect::<Vec<_>>();
     let Some(last) = segments.last() else {
@@ -593,7 +582,7 @@ fn canonical_stdlib_module_source_in_roots(
     let rel = segments.iter().collect::<PathBuf>();
     let candidates = [rel.join(format!("{last}.hew")), rel.with_extension("hew")];
 
-    roots.iter().any(|root| {
+    std_roots.iter().any(|root| {
         candidates.iter().any(|candidate| {
             std::fs::canonicalize(root.join(candidate))
                 .is_ok_and(|canonical| canonical == input_canonical)
@@ -611,6 +600,17 @@ fn canonical_stdlib_module_source_in_roots(
                 })
         }
     })
+}
+
+pub(crate) fn stdlib_owner(
+    path: &std::path::Path,
+    roots: &[PathBuf],
+    inputs: Option<&dyn crate::compile_time::InputProvider>,
+) -> Option<ModulePath> {
+    match inputs.and_then(|p| p.virtual_stdlib()) {
+        Some(documents) => documents.module_for_source(path, roots),
+        None => canonical_stdlib_module_for_source(path, roots),
+    }
 }
 
 /// Return the declaration owner selected by an import's resolved source.
@@ -720,7 +720,7 @@ impl ModuleRegistry {
             }
             let source_paths = info.source_path.iter().cloned().collect::<Vec<_>>();
             return Some(
-                canonical_source_module_identity(&module_id, &source_paths, &self.search_paths)
+                self.source_module_identity(&module_id, &source_paths)
                     .dotted(),
             );
         }
@@ -738,7 +738,7 @@ impl ModuleRegistry {
             }
             let source_paths = info.source_path.iter().cloned().collect::<Vec<_>>();
             Some(
-                canonical_source_module_identity(&module_id, &source_paths, &self.search_paths)
+                self.source_module_identity(&module_id, &source_paths)
                     .dotted(),
             )
         })
@@ -882,10 +882,58 @@ impl ModuleRegistry {
         &self.search_paths
     }
 
+    pub(crate) fn source_namespace(&self) -> SourceNamespace {
+        if self
+            .input_provider
+            .as_deref()
+            .and_then(|p| p.virtual_stdlib())
+            .is_some()
+        {
+            SourceNamespace::Documents
+        } else {
+            SourceNamespace::Filesystem
+        }
+    }
+
+    pub(crate) fn stdlib_owner(&self, path: &std::path::Path) -> Option<ModulePath> {
+        stdlib_owner(path, &self.search_paths, self.input_provider.as_deref())
+    }
+
+    pub(crate) fn is_std_source(&self, path: &std::path::Path, owner: &str) -> bool {
+        if let Some(documents) = self
+            .input_provider
+            .as_deref()
+            .and_then(|p| p.virtual_stdlib())
+        {
+            return documents
+                .module_for_source(path, &self.search_paths)
+                .is_some_and(|id| id.dotted() == owner);
+        }
+        is_canonical_stdlib_module_source(path, owner, &self.search_paths)
+    }
+
+    pub(crate) fn source_module_identity(
+        &self,
+        requested: &ModulePath,
+        paths: &[PathBuf],
+    ) -> ModulePath {
+        if let Some(documents) = self
+            .input_provider
+            .as_deref()
+            .and_then(|p| p.virtual_stdlib())
+        {
+            return paths
+                .iter()
+                .find_map(|path| documents.module_for_source(path, &self.search_paths))
+                .unwrap_or_else(|| requested.clone());
+        }
+        canonical_source_module_identity(requested, paths, &self.search_paths)
+    }
+
     fn module_info_has_stdlib_authority(&self, id: &ModulePath, info: &ModuleInfo) -> bool {
-        info.source_path.as_deref().is_some_and(|source_path| {
-            is_canonical_stdlib_module_source(source_path, &id.dotted(), &self.search_paths)
-        })
+        info.source_path
+            .as_deref()
+            .is_some_and(|source_path| self.is_std_source(source_path, &id.dotted()))
     }
 
     /// Iterate the modules active for this checked program in canonical identity
@@ -949,7 +997,7 @@ impl ModuleRegistry {
             ) else {
                 continue;
             };
-            let cache_key = parse_cache_key(&source);
+            let cache_key = self.source_namespace().key(&source);
             let cached = self.cache.modules.get(&cache_key).cloned();
             let info = if let Some(info) = cached {
                 info
@@ -968,7 +1016,7 @@ impl ModuleRegistry {
                 info
             };
             let source_paths = info.source_path.iter().cloned().collect::<Vec<_>>();
-            let canonical_id = canonical_source_module_identity(&id, &source_paths, &search_paths);
+            let canonical_id = self.source_module_identity(&id, &source_paths);
             return Ok(self.activate_module(&canonical_id, info));
         }
 
@@ -989,7 +1037,7 @@ impl ModuleRegistry {
             )?;
             self.cache
                 .modules
-                .get(&parse_cache_key(&source))
+                .get(&self.source_namespace().key(&source))
                 .map(Arc::as_ref)
         })
     }
@@ -1595,52 +1643,8 @@ mod tests {
     }
 
     #[test]
-    fn a_compiled_in_source_is_the_shipped_module_it_spells() {
-        // A host with no filesystem serves the standard library from sources
-        // compiled into it, at the shipped relative spelling, in both the
-        // directory and flat layouts.
-        assert!(shipped_module_spelling(
-            std::path::Path::new("./std/math/math.hew"),
-            "std.math"
-        ));
-        assert!(shipped_module_spelling(
-            std::path::Path::new("std/math/math.hew"),
-            "std.math"
-        ));
-        assert!(shipped_module_spelling(
-            std::path::Path::new("./std/io.hew"),
-            "std.io"
-        ));
-        assert!(shipped_module_spelling(
-            std::path::Path::new("./std/text/regex/regex.hew"),
-            "std.text.regex"
-        ));
-    }
-
-    #[test]
-    fn a_compiled_in_spelling_names_only_its_own_module() {
-        // The spelling proves which module a compiled-in source is, so it must
-        // not vouch for a neighbour or for a source parked under another path.
-        assert!(!shipped_module_spelling(
-            std::path::Path::new("./std/math/math.hew"),
-            "std.mem"
-        ));
-        assert!(!shipped_module_spelling(
-            std::path::Path::new("./mine/std/math/math.hew"),
-            "std.math"
-        ));
-        assert!(!shipped_module_spelling(
-            std::path::Path::new("./std/math/helper.hew"),
-            "std.math"
-        ));
-    }
-
-    #[test]
     fn a_user_file_spelling_a_shipped_module_path_is_still_refused() {
         let roots = checkout_std_roots();
-        // On a host with a filesystem the compiled-in arm is never reached: an
-        // absent file reports `NotFound`, and a user file that spells the same
-        // module path canonicalizes to somewhere no search root owns.
         let user_dir = TestDir::new("module-registry-user-math-lookalike");
         let user_source = user_dir.root.join("std/math/math.hew");
         fs::create_dir_all(user_source.parent().expect("lookalike has a parent"))
@@ -2487,7 +2491,7 @@ mod tests {
         ));
         assert!(Arc::ptr_eq(
             &alpha,
-            &original.cache.modules[&parse_cache_key(&alpha_path)],
+            &original.cache.modules[&original.source_namespace().key(&alpha_path)],
         ));
 
         let mut fork = original.clone();
@@ -2534,7 +2538,7 @@ mod tests {
         assert!(parsed.handle_types.is_empty());
         assert!(Arc::ptr_eq(
             &parsed,
-            &original.cache.modules[&parse_cache_key(&alpha_path)],
+            &original.cache.modules[&original.source_namespace().key(&alpha_path)],
         ));
 
         let mut fork = original.clone();

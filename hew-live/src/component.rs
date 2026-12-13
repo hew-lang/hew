@@ -4,11 +4,16 @@ use std::path::Path;
 
 use wit_bindgen_core::{wit_parser::Resolve, Files};
 
+#[cfg(feature = "component")]
 pub mod build;
+#[cfg(feature = "component")]
 pub mod cache;
 mod hew_bindings;
+#[cfg(feature = "component")]
 pub mod host;
+#[cfg(feature = "component")]
 pub mod network;
+#[cfg(feature = "component")]
 pub mod telemetry;
 
 /// The portable reference service's source contract, shared by guest bindings.
@@ -44,6 +49,7 @@ impl GuestContract {
 }
 
 /// Host bindings retain component async calls instead of blocking the guest.
+#[cfg(feature = "component")]
 pub mod bindings {
     wasmtime::component::bindgen!({
         path: "wit",
@@ -70,6 +76,28 @@ fn service_module_for(
     let package = resolve.push_str("guest.wit", contract.wit())?;
     let world = resolve.select_world(&[package], Some(contract.world()))?;
     Ok(hew_bindings::generate(&resolve, world)?.0)
+}
+
+fn network_records() -> Result<String, Box<dyn std::error::Error + Send + Sync>> {
+    let mut resolve = Resolve::default();
+    let package = resolve.push_str("router.wit", ROUTER_WIT)?;
+    let world = resolve.select_world(&[package], Some("router"))?;
+    hew_bindings::wire_records(&resolve, world)
+}
+
+/// Write the Hew modules used to check guest and transport sources without
+/// building a component or loading a runtime.
+///
+/// # Errors
+/// Returns WIT, source generation or filesystem diagnostics.
+pub fn write_hew_sources(directory: &Path) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+    std::fs::create_dir_all(directory)?;
+    for contract in [GuestContract::Router, GuestContract::Telemetry] {
+        let path = directory.join(format!("{}_services.hew", contract.world()));
+        std::fs::write(path, service_module_for(contract)?)?;
+    }
+    std::fs::write(directory.join("network_records.hew"), network_records()?)?;
+    Ok(())
 }
 
 /// Generate canonical C bindings, ordinary Hew service functions and the SDK
@@ -125,4 +153,25 @@ fn write_host_headers(directory: &Path) -> Result<(), std::io::Error> {
         directory.join("hew_host.h"),
         include_bytes!("../../hew-cabi/include/hew_host.h"),
     )
+}
+
+#[cfg(test)]
+mod source_tests {
+    use super::{write_guest_bindings_for, write_hew_sources, GuestContract};
+
+    #[test]
+    fn source_checks_use_the_same_modules_as_portable_guests() {
+        let checked = tempfile::tempdir().unwrap();
+        write_hew_sources(checked.path()).unwrap();
+        for contract in [GuestContract::Router, GuestContract::Telemetry] {
+            let built = tempfile::tempdir().unwrap();
+            write_guest_bindings_for(built.path(), contract).unwrap();
+            let name = format!("{}_services.hew", contract.world());
+            assert_eq!(
+                std::fs::read_to_string(checked.path().join(&name)).unwrap(),
+                std::fs::read_to_string(built.path().join(&name)).unwrap(),
+                "{name}"
+            );
+        }
+    }
 }

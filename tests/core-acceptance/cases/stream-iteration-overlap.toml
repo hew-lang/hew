@@ -1,0 +1,13 @@
+[[case]]
+id = "stream-iteration-overlap"
+intent = "A separate indexed borrow of the same collection conflicts with advancing the loop receiver."
+source = "cases/stream-iteration-overlap.hew"
+suites = ["acceptance"]
+timeout_seconds = 20
+kind = "check"
+
+[[case.expected.diagnostics]]
+severity = "error"
+code = "E_OWN_MUTATE_BORROWED"
+line = 9
+column = 16

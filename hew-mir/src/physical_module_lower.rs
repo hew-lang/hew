@@ -971,24 +971,14 @@ pub fn physical_type_inventory(module: &SemModule) -> PhysicalTypeInventory {
         types.insert(vtable.dyn_ty.clone());
         types.insert(vtable.concrete_ty.clone());
     }
-    let mut inventory = PhysicalTypeInventory {
-        types,
-        resources: BTreeMap::new(),
-        aggregates: BTreeMap::new(),
-        variants: BTreeMap::new(),
-        vectors: BTreeMap::new(),
-        maps: BTreeMap::new(),
-        sets: BTreeMap::new(),
-        shared: BTreeMap::new(),
-    };
-    let demanded = inventory.types.iter().cloned().collect::<Vec<_>>();
-    for ty in demanded {
+    let mut inventory = PhysicalTypeInventory::default();
+    for ty in types {
         collect_inventory_type(module, &mut inventory, &ty);
     }
     inventory
 }
 
-pub(crate) fn collect_resource_type(
+fn collect_resource_type(
     module: &SemModule,
     inventory: &mut PhysicalTypeInventory,
     ty: &ResolvedTy,
@@ -1010,36 +1000,54 @@ pub(crate) fn collect_resource_type(
     clippy::too_many_lines,
     reason = "one recursive inventory walk keeps concrete type descriptors at the same boundary"
 )]
-pub(crate) fn collect_inventory_type(
+fn collect_inventory_type(
     module: &SemModule,
     inventory: &mut PhysicalTypeInventory,
     ty: &ResolvedTy,
 ) {
-    if inventory.resources.contains_key(ty)
-        || inventory.aggregates.contains_key(ty)
-        || inventory.variants.contains_key(ty)
-        || inventory.vectors.contains_key(ty)
-        || inventory.maps.contains_key(ty)
-        || inventory.sets.contains_key(ty)
-        || inventory.shared.contains_key(ty)
-    {
+    use hew_sir::ManagedStorageShape as Shape;
+
+    if !inventory.types.insert(ty.clone()) {
         return;
     }
-    inventory.types.insert(ty.clone());
-    if collect_resource_type(module, inventory, ty) {
-        if let Some((yielded, returned)) = hew_sir::generator_parts(ty) {
-            collect_inventory_type(module, inventory, yielded);
-            collect_inventory_type(module, inventory, returned);
-        }
-        // A record resource is released by its own `close`, and inside that
-        // body its members drop directly, so it needs the aggregate glue as
-        // well as the release. Every other resource is a bare handle.
-        if !matches!(
+    if collect_resource_type(module, inventory, ty)
+        && !matches!(
             module.resources.get(ty),
             Some(hew_sir::ResourceRelease::RecordClose { .. })
-        ) {
-            return;
+        )
+    {
+        // A handle needs no aggregate glue, but its provider can retain a
+        // payload even when no instruction reads it. Follow the same shape
+        // that managed lowering and the sandbox use for that payload.
+        match hew_sir::managed_storage_shape(module, ty) {
+            Ok(Shape::Provider { children, .. }) => {
+                for child in children {
+                    collect_inventory_type(module, inventory, &child);
+                }
+            }
+            Ok(Shape::Generator {
+                yielded, returned, ..
+            }) => {
+                collect_inventory_type(module, inventory, &yielded);
+                collect_inventory_type(module, inventory, &returned);
+            }
+            Ok(Shape::ActorCall {
+                completion, reply, ..
+            }) => {
+                collect_inventory_type(module, inventory, &completion);
+                collect_inventory_type(module, inventory, &reply);
+            }
+            // Plain handles have no children. Managed lowering reports
+            // invalid shapes against the inventoried handle itself.
+            _ => {}
         }
+        return;
+    }
+    // A record's close body drops its members directly, so it still needs
+    // the same aggregate glue as a record without a release.
+    if let ResolvedTy::Slice(element) = ty {
+        collect_inventory_type(module, inventory, element);
+        return;
     }
     if let ResolvedTy::Closure { captures, .. } = ty.callable_body() {
         for capture in captures {

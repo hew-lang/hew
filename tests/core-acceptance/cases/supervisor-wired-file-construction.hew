@@ -1,5 +1,4 @@
 import std.fs;
-import std.os;
 
 actor Ledger {
     let label: string;
@@ -41,7 +40,7 @@ supervisor Application(path: string) {
 }
 
 fn main() {
-    let path = f"{os.temp_dir()}/hew-supervisor-construction-{os.pid()}.bin";
+    let path = "supervisor-wired-file-construction.bin";
     fs.write(path, "file data").expect("write constructor input");
     let app = spawn Application { path: path };
     let checkout = app.backend.checkout;

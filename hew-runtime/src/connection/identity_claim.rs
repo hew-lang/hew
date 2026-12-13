@@ -1179,6 +1179,9 @@ fn close_superseded_connection_once(mgr: &HewConnMgr, conn_id: c_int, publicatio
     if let Some((true, transport_close, transport)) = claim {
         // SAFETY: mgr.transport is valid while the manager is alive.
         unsafe { close_transport_conn(transport.as_ptr(), conn_id) };
+        // A superseded reader may not own the close. Fail outstanding replies
+        // while this exact publication still pins the numeric transport slot.
+        crate::hew_node::fail_remote_replies_for_connection(mgr, conn_id);
         transport_close.finish();
     }
 }

@@ -3711,7 +3711,9 @@ fn run_client(scenario: string) -> i64 {
     }
     let bound_port = wait_for_server_listening(kx);
     let port = os.env("HEW_DIST_PROXY_PORT") ?? bound_port;
-    if scenario != "persistent_seed" {
+    if scenario == "service_grants" {
+        connect_service_peer(port);
+    } else if scenario != "persistent_seed" {
         let _ = Node.connect(f"127.0.0.1:{port}");
     }
     let status = if scenario == "handshake_reject" {

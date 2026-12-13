@@ -959,10 +959,70 @@ Next ==
     \/ Tick
 
 Spec == Init /\ [][Next]_vars
-FairSpec == Spec
-    /\ \A s \in Sups : WF_vars(Dispatch(s)) /\ WF_vars(BuildStep(s)) /\ WF_vars(TdStep(s))
-    /\ \A r \in ActorRoles : WF_vars(CrashEnd(r)) /\ WF_vars(StopFinish(r))
-    /\ WF_vars(HeldStopApplies) /\ WF_vars(RootHeldApplies)
+
+\* When each fair action can take a step that changes the state.  The
+\* fairness below is stated over these rather than over ENABLED, which TLC
+\* evaluates by running the action at every transition; FairGuardsExact
+\* checks that the two agree.
+DispatchOn(s) ==
+    /\ st.selfup[s]
+    /\ st.smb[s] # <<>>
+    /\ ~(Building(st, s) /\ st.grp[s].held)
+    /\ (Building(st, s) /\ st.srun[s]) => \E i \in DOMAIN st.smb[s] : st.smb[s][i].t = "group"
+BuildOn(s) ==
+    LET g == st.grp[s] IN
+    /\ Building(st, s) /\ g.held
+    /\ \/ g.cut
+       \/ Len(g.todo) = 0
+       \/ ~g.stuck
+       \/ st.scanc[s] /\ Mutation # "no_publish_cancel_check"
+       \/ st.spent[Head(g.todo)] /\ Head(g.todo) = "N"
+TdOn(s) ==
+    CASE st.sst[s] = "td_self" -> st.smb[s] = <<>> /\ ~(Building(st, s) /\ st.grp[s].held)
+      [] st.sst[s] = "td_group" -> Ended(st, st.grp[s].stopping)
+      [] st.sst[s] = "td_children" -> st.tdq[s] # <<>> \/ \A r \in KidSet(s) : Ended(st, r)
+      [] st.sst[s] = "td_stopping" -> Ended(st, st.tdcur[s])
+      [] OTHER -> FALSE
+CrashEndOn(r) ==
+    /\ st.ast[r] = "crashing"
+    /\ \/ st.occ[r] /\ st.flt[r] = st.crec[r]
+       \/ Mutation # "detached_new_record"
+       \/ st.nrec < MaxRec
+StopFinishOn(r) == st.ast[r] = "drain"
+HeldStopOn ==
+    /\ Mutation # "held_stop_never_applies"
+    /\ st.heldStop
+    /\ \/ st.occ["N"] /\ OwnRuling(st, "N") = "Live" /\ st.sst["N"] = "run"
+       \/ st.rul["N"] = "Gone"
+RootHeldOn == Mutation # "root_held_never_applies" /\ st.rootHeld /\ ~RootRestarting(st)
+
+FairGuardsExact ==
+    /\ \A s \in Sups : /\ DispatchOn(s) <=> ENABLED <<Dispatch(s)>>_vars
+                       /\ BuildOn(s) <=> ENABLED <<BuildStep(s)>>_vars
+                       /\ TdOn(s) <=> ENABLED <<TdStep(s)>>_vars
+    /\ \A r \in ActorRoles : /\ CrashEndOn(r) <=> ENABLED <<CrashEnd(r)>>_vars
+                             /\ StopFinishOn(r) <=> ENABLED <<StopFinish(r)>>_vars
+    /\ HeldStopOn <=> ENABLED <<HeldStopApplies>>_vars
+    /\ RootHeldOn <=> ENABLED <<RootHeldApplies>>_vars
+
+Quiet ==
+    /\ \A s \in Sups : ~DispatchOn(s) /\ ~BuildOn(s) /\ ~TdOn(s)
+    /\ \A r \in ActorRoles : ~CrashEndOn(r) /\ ~StopFinishOn(r)
+    /\ ~HeldStopOn /\ ~RootHeldOn
+
+\* Weak fairness of every action in Fair.  A behaviour either comes to rest
+\* with none of them able to step, or keeps changing state, and then weak
+\* fairness of A is that steps which are A's, or which leave a state where A
+\* cannot step, recur.
+FairSpec == Spec /\
+    \/ <>[]Quiet
+    \/ /\ \A s \in Sups : /\ []<><<~DispatchOn(s) \/ Dispatch(s)>>_vars
+                          /\ []<><<~BuildOn(s) \/ BuildStep(s)>>_vars
+                          /\ []<><<~TdOn(s) \/ TdStep(s)>>_vars
+       /\ \A r \in ActorRoles : /\ []<><<~CrashEndOn(r) \/ CrashEnd(r)>>_vars
+                                /\ []<><<~StopFinishOn(r) \/ StopFinish(r)>>_vars
+       /\ []<><<~HeldStopOn \/ HeldStopApplies>>_vars
+       /\ []<><<~RootHeldOn \/ RootHeldApplies>>_vars
 
 (* ---------------------------------------------------------------------- *)
 (* Properties                                                              *)

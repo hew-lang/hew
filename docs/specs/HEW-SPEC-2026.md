@@ -170,6 +170,17 @@ handlers (such as `reset`) stay local. Composition leaves dispatch, ordering
 and lifetime with one actor. A provider without a named interface exports
 its `#[wire]` handlers. HEW-DIST-SPEC §7.1 specifies admission.
 
+A service operation belongs to its interface name or, for an actor
+exporting its own handlers, its checked declaration path. An interface can
+declare that path explicitly with `#[wire(owner = "original.Worker")]`.
+The attribute takes one string literal. The final segment must match the
+interface name. Any preceding segments must be legal import path segments.
+A bare name identifies a root owner. A duplicate owner or an owner on any
+other declaration is an error. The owner applies to every operation,
+including inherited ones, and to providers that implement this interface.
+The owner is a wire identity. It does not import a module, change name
+resolution or authorize a call.
+
 **Completion calls.** A call on a `receive fn` through an actor handle waits
 for the handler to finish, exactly as a call on a function does.
 `<pid>.<method>(<args>)` has type `Result<R, ActorError<E, Req>>`, where `R` is
@@ -9184,7 +9195,13 @@ Hew tooling provides:
   their parameters, replies and declared failure behaviour. Concrete services
   require exact wire identities (§2.1.1).
 - `hew wire emit file.hew --actor Name` writes the selected public service
-  declaration and its wire types as a Hew module.
+  declaration and its wire types as a Hew module. A simple name selects
+  an actor in the entry module. A qualified name selects a public actor
+  by its checked declaration path in the entry's module graph. For example,
+  `hew wire emit main.hew --actor original.Worker` preserves the qualified
+  owner in the interface when the actor exports its own handlers. For an
+  actor implementing a named interface, the declared contract governs.
+  `hew wire check` can compare the provider entry with that qualified view.
 
 ### 7.3 Encoding Formats
 
@@ -11067,7 +11084,7 @@ refuses the name it does not know rather than dropping it.
 | `#[resource]` | type declaration | Affine handle: drop glue closes it at scope exit (§3.7.8). |
 | `#[linear]` | record type declaration | Linear value: must be consumed by a `consume self` method before every normal exit; implicit release runs its `#[on(abandon)]` method (§3.7.8.2). Not combinable with `#[resource]`. |
 | `#[opaque]` | type declaration | Opaque handle whose internal representation is not accessible (§3.10.7). |
-| `#[wire]`, `#[wire(...)]` | type declaration, enum, machine, field | Wire contract and per-field tag/naming metadata (§7.1, §7.3). |
+| `#[wire]`, `#[wire(...)]` | type declaration, enum, machine, field, actor receive handler, interface | Wire contract and per-field tag/naming metadata (§7.1, §7.3). An interface accepts only `#[wire(owner = "...")]` (§2.1.1). |
 | `#[serial(...)]` | type declaration, field | Text-key case (`case = ".."`) on a type; text key (`key = ".."`) or `skip` on a field (§7.3.2). On a `#[test]` fn, runs it alone. |
 | `#[deprecated]` | type declaration | Accepted; no phase consumes it today. Wire field deprecation is the `deprecated` field modifier of §7.2, not this attribute. |
 | `#[test]` | free function | Test entry point (the language guide's Testing chapter). Exempt from the dead-code lint. |

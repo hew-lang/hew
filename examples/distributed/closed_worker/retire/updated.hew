@@ -1,0 +1,50 @@
+import contract.{Job, Operand};
+import engine;
+
+fn square(worker: engine.Engine, value: i64) -> i64 {
+    worker.compute(Job { id: value, input: Operand { value } }).expect("compute").square
+}
+
+interface Worker {
+    receive fn compute(value: i64) -> i64 fails string;
+    receive fn capacity() -> i64;
+}
+
+// This actor stops admission and counts outstanding jobs in mailbox order.
+// Only the original view waits on the release signal.
+pub actor Updated: Worker {
+    let worker: engine.Engine;
+    var accepting: bool = true;
+    var outstanding: i64 = 0;
+
+    receive fn admit() -> bool {
+        if !accepting {
+            return false;
+        }
+        outstanding += 1;
+        true
+    }
+
+    receive fn stop_original() -> i64 {
+        accepting = false;
+        outstanding
+    }
+
+    receive fn pending() -> i64 {
+        outstanding
+    }
+
+    receive fn complete(value: i64) -> i64 {
+        let answer = square(worker, value);
+        outstanding -= 1;
+        answer
+    }
+
+    receive fn compute(value: i64) -> i64 fails string {
+        square(worker, value)
+    }
+
+    receive fn capacity() -> i64 {
+        worker.capacity().expect("capacity")
+    }
+}

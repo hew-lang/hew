@@ -1,0 +1,38 @@
+import std.os;
+import std.fs;
+import std.net.cluster;
+import std.net.service;
+import left as active;
+import right as sibling;
+
+extern "C" {
+    fn hew_dist_bound_port() -> i64;
+}
+
+fn main() {
+    let kx = os.env("HEW_DIST_KX_DIR").expect("credentials");
+    Node.start(NodeConfig { bind: "127.0.0.1:0", transport: NodeTransport.Tcp, key: f"{kx}/server.key", cluster: f"{kx}/server.enrollment", seeds: [] }).expect("server start");
+    let intended = spawn active.Worker;
+    let other = spawn sibling.Worker;
+    let root = spawn Worker;
+    Node.register("server", intended).expect("register server");
+    fs.write(f"{kx}/server.ready", f"{unsafe { hew_dist_bound_port() }}").expect("publish port");
+    println("READY server");
+    let peer = cluster.wait_registered("client").expect("client").node_id();
+    let root_grant = service.offer(peer, root).expect("root");
+    let sibling_grant = service.offer(peer, other).expect("sibling");
+    fs.write(f"{kx}/offered", "1").expect("wrong grants acknowledged");
+    while !fs.exists(f"{kx}/checked") {
+        sleep(10ms);
+    }
+    let generated = service.offer(peer, intended).expect("generated");
+    let handwritten = service.offer(peer, intended).expect("handwritten");
+    while !fs.exists(f"{kx}/done") {
+        sleep(10ms);
+    }
+    assert(root.count().expect("root") == 0);
+    assert(other.count().expect("sibling") == 0);
+    assert(intended.count().expect("left") == 2);
+    println("PASS qualified dispatch");
+    Node.shutdown();
+}

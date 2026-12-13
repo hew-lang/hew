@@ -1053,9 +1053,9 @@ pub enum WireSubcommand {
 
 #[derive(Debug, Args)]
 pub struct WireEmitArgs {
-    /// Hew file containing the actor.
+    /// Provider entry file.
     pub input: PathBuf,
-    /// Actor whose wire handlers form the interface.
+    /// Actor name or canonical module-qualified declaration, such as original.Worker.
     #[arg(long)]
     pub actor: String,
     /// Create a new public library directory named for its package instead of printing the module.

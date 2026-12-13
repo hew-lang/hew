@@ -2097,6 +2097,9 @@ pub struct ActorDecl {
     /// An interface declares receive signatures without actor state or bodies.
     #[serde(default)]
     pub is_interface: bool,
+    /// Declared wire owner of an interface, independent of its import location.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub wire_owner: Option<String>,
     #[serde(default)]
     pub visibility: Visibility,
     pub name: Ident,

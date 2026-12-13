@@ -1914,6 +1914,7 @@ fn typecheck_actor_receive_fn_registered() {
         is_isolated: false,
         is_confined: false,
         is_interface: false,
+        wire_owner: None,
         is_background: false,
         doc_comment: None,
         max_heap_bytes: None,

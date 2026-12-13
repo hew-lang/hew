@@ -5847,6 +5847,32 @@ public `#[wire]` declaration of `Event` and the wire types its fields need.
 A client imports only the generated module. Imports used solely by the
 implementation stay private.
 
+If `main.hew` imports `original as active` and starts `active.Worker`,
+generate its API from the same entry point. Use the actor's declaration
+path even when the program uses an import alias.
+
+```sh
+hew wire emit main.hew --actor original.Worker > view.hew
+hew wire check main.hew --against view.hew
+```
+
+For a public actor that exports a `compute` handler with `#[wire]`, the
+generated module looks like this. You can also write this view by hand.
+
+```hew
+#[wire(owner = "original.Worker")]
+pub interface Worker {
+    receive fn compute(value: i64) -> i64;
+}
+```
+
+The client can `import view as api;` and receive `api.Worker` without
+installing the provider. Keep the owner when copying the declaration.
+A grant for a root `Worker` or for `another.Worker` cannot satisfy this
+request, even with the same `compute` signature. If the provider already
+implements a named interface, the generated module preserves that
+interface's identity.
+
 The generated module has one namespace. If the service needs both
 `events.Event` and `audit.Event`, give the types distinct declaration names.
 Changing an import alias leaves the declaration name unchanged. The compiler

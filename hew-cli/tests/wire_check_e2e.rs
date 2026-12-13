@@ -877,3 +877,149 @@ fn wire_emit_refuses_imported_private_data_and_generic_capture_before_writing() 
         assert!(output.stdout.is_empty() && !dir.join("client_api").exists());
     }
 }
+
+#[test]
+fn wire_emit_selects_a_public_provider_by_checked_path() {
+    use std::fs;
+    let temp = support::tempdir();
+    let dir = temp.path();
+    let root = dir.join("main.hew");
+    let actor = "actor Worker { #[wire] receive fn compute(value: i64) -> i64 { value } }";
+    fs::write(
+        &root,
+        format!("import left as active; import right; {actor}"),
+    )
+    .unwrap();
+    fs::write(
+        dir.join("left.hew"),
+        format!("pub {actor} actor Hidden {{ #[wire] receive fn ping() {{}} }}"),
+    )
+    .unwrap();
+    fs::write(dir.join("right.hew"), format!("pub {actor}")).unwrap();
+    let emit =
+        |name: &str| contract_command(dir, dir, &["wire", "emit", "main.hew", "--actor", name]);
+    let bare = emit("Worker");
+    support::assert_success(&bare, "emit the root worker");
+    assert!(bare.stdout.starts_with(b"pub interface Worker"));
+    let explicit = dir.join("explicit.hew");
+    let unqualified = dir.join("unqualified.hew");
+    fs::write(&unqualified, &bare.stdout).unwrap();
+    fs::write(
+        &explicit,
+        format!(
+            "#[wire(owner = \"Worker\")]\n{}",
+            String::from_utf8_lossy(&bare.stdout)
+        ),
+    )
+    .unwrap();
+    support::assert_success(
+        &check_paths(&unqualified, &explicit),
+        "retain root identity",
+    );
+    for name in ["active.Worker", "left.Hidden", "missing.Worker"] {
+        let out = emit(name);
+        assert!(!out.status.success() && out.stdout.is_empty(), "{name}");
+        assert!(String::from_utf8_lossy(&out.stderr).contains(name));
+    }
+    let view = dir.join("view.hew");
+    let projected = emit("left.Worker");
+    support::assert_success(&projected, "emit the imported worker");
+    let expected = format!(
+        "#[wire(owner = \"left.Worker\")]\n{}",
+        String::from_utf8(bare.stdout).unwrap()
+    );
+    assert_eq!(projected.stdout, expected.as_bytes());
+    fs::write(&view, expected).unwrap();
+    support::assert_success(&check_paths(&root, &view), "check the provider entry");
+    let sibling = dir.join("sibling.hew");
+    fs::write(&sibling, emit("right.Worker").stdout).unwrap();
+    assert!(!check_paths(&sibling, &view).status.success());
+    fs::write(&root, format!("import view; import right; {actor}")).unwrap();
+    assert!(!check_paths(&root, &view).status.success());
+}
+
+#[test]
+fn qualified_wire_owner_survives_offline_package_install_and_reexport() {
+    use std::fs;
+    let temp = support::tempdir();
+    let dir = temp.path();
+    let registry = support::tempdir();
+    let home = registry.path();
+    let run = |directory: &Path, args: &[&str]| {
+        support::assert_success(
+            &contract_command(home, directory, args),
+            "qualified package",
+        );
+    };
+    fs::write(
+        home.join("config.toml"),
+        "[defaults]\nauthor = 'Queue team'\nlicense = 'MIT'\n",
+    )
+    .unwrap();
+    let source = dir.join("source");
+    fs::create_dir(&source).unwrap();
+    fs::write(
+        source.join("hew.toml"),
+        "[package]\nname = 'acme.queue'\nversion = '1.0.0'\n",
+    )
+    .unwrap();
+    fs::write(
+        source.join("queue.hew"),
+        "pub actor Worker { #[wire] receive fn compute(value: i64) -> i64 { value } }",
+    )
+    .unwrap();
+    fs::write(dir.join("hew.toml"), "[package]\nname = 'provider'\nversion = '1.0.0'\n[dependencies]\n'acme.queue' = { path = 'source' }\n").unwrap();
+    fs::write(
+        dir.join("main.hew"),
+        "import acme.queue as active; fn main() { let _ = spawn active.Worker; }",
+    )
+    .unwrap();
+    run(dir, &["install", "--offline"]);
+    run(
+        dir,
+        &[
+            "wire",
+            "emit",
+            "main.hew",
+            "--actor",
+            "acme.queue.Worker",
+            "--package",
+            "workers",
+        ],
+    );
+    let package = dir.join("workers");
+    let api = fs::read(package.join("workers.hew")).unwrap();
+    let metadata: serde_json::Value =
+        serde_json::from_slice(&fs::read(package.join("contract.json")).unwrap()).unwrap();
+    assert!(metadata["operations"]["acme.queue.Worker.compute"]
+        .as_str()
+        .unwrap()
+        .starts_with("acme.queue.Worker.compute#1:"));
+    run(&package, &["key", "generate"]);
+    run(&package, &["publish", "--local"]);
+    let copy = support::tempdir();
+    let client = copy.path();
+    fs::write(
+        client.join("hew.toml"),
+        "[package]\nname = 'consumer'\nversion = '1.0.0'\n[dependencies]\nworkers = '0.1.0'\n",
+    )
+    .unwrap();
+    run(client, &["install", "--offline"]);
+    fs::write(
+        client.join("main.hew"),
+        "import workers as api;
+        actor Local: api.Worker { receive fn compute(n: i64) -> i64 { n } }",
+    )
+    .unwrap();
+    let out = contract_command(
+        home,
+        client,
+        &["wire", "emit", "main.hew", "--actor", "Local"],
+    );
+    support::assert_success(&out, "re-export the installed interface");
+    assert_eq!(out.stdout, api);
+    support::assert_success(
+        &check_paths(&client.join("main.hew"), &package.join("workers.hew")),
+        "compare the installed provider",
+    );
+}

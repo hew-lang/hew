@@ -560,6 +560,13 @@ services under ordinary scope cancellation and deadlines. An exact match
 takes priority among queued offers and among pending receives. Unmatched
 offers stay queued and can be received in a different order from publication.
 
+An operation's declaration combines its service owner and handler name.
+For example, a client importing an interface annotated with
+`#[wire(owner = "original.Worker")]` as `api.Worker` requests
+`original.Worker.compute`. The import alias and the client's package name
+do not participate. The owner identifies candidate grants within an
+authenticated session. The client still needs a compatible grant.
+
 Each operation carries its dotted declaration followed by `#1:` and the
 lowercase hexadecimal SHA-256 digest of the compact JSON encoding of
 `hew_types::service_contract::Operation`. Revision 1 compares each required operation exactly.

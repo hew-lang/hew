@@ -59,7 +59,9 @@ Old spellings and layouts quoted below are history, not current guidance.
   account running Hew. On Unix use mode `0600`. On Windows use a protected
   owner-only access list. Preserve the journal when moving a persistent node
   so that a restart advances the incarnation.
-
+- **Rust integrations that construct actor declarations or descriptors**
+  must supply the new `wire_owner` field on `ActorDecl` and
+  `ActorProtocolDescriptor`. Use `None` for an unannotated interface.
 - **Rebuild both ends of the experimental live transport.** The control
   actor gains generation-checked routing. The v3 native callbacks also
   support isolated jobs on a separate processor service. Run

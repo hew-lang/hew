@@ -716,6 +716,45 @@ fn type_tuple_declaration_preserves_positional_constructor_surface() {
 }
 
 #[test]
+fn interface_wire_owner_survives_source_free_formatting() {
+    let source = r#"#[wire(owner = "acme.type.queue.Worker")]
+pub interface Worker<T> {
+    receive fn compute(value: T) -> T;
+}
+"#;
+    let parsed = parse(source);
+    assert!(parsed.errors.is_empty(), "{:?}", parsed.errors);
+    let Item::Actor(view) = &parsed.program.items[0].0 else {
+        panic!("expected an interface");
+    };
+    assert_eq!(view.wire_owner.as_deref(), Some("acme.type.queue.Worker"));
+    assert_eq!(crate::fmt::format_program(&parsed.program), source);
+    assert_eq!(crate::fmt::format_source(source, &parsed.program), source);
+}
+
+#[test]
+fn interface_wire_owner_refuses_malformed_or_misplaced_attributes() {
+    for source in [
+        r"#[wire] interface Worker {}",
+        r"#[wire(owner = Worker)] interface Worker {}",
+        r#"#[wire(owner = "")] interface Worker {}"#,
+        r#"#[wire(owner = "foo..Worker")] interface Worker {}"#,
+        r#"#[wire(owner = "3a.Worker")] interface Worker {}"#,
+        r#"#[wire(owner = "team/queue.Worker")] interface Worker {}"#,
+        r#"#[wire(owner = "x.Other")] interface Worker {}"#,
+        r#"#[wire(owner = "x.Worker", owner = "x.Worker")] interface Worker {}"#,
+        r#"#[wire(owner = "x.Worker", version = 2)] interface Worker {}"#,
+        r#"#[wire(owner = "x.Worker")] #[wire(owner = "y.Worker")] interface Worker {}"#,
+        r#"#[wire(owner = "x.Worker")] actor Worker {}"#,
+        r#"#[wire(owner = "x.Worker")] type Worker { id: i64 @1; }"#,
+        r#"actor Worker { #[wire(owner = "x.Worker")] receive fn work() {} }"#,
+        r#"interface Worker { #[wire(owner = "x.Worker")] receive fn work(); }"#,
+    ] {
+        assert!(!parse(source).errors.is_empty(), "accepted {source}");
+    }
+}
+
+#[test]
 fn interface_signatures_keep_parameters_and_parents() {
     let result = parse(
         "pub interface Analyzer<T>: Reader<T> + Writer { receive fn analyze(doc: T) -> Analysis; }

@@ -1,6 +1,11 @@
 # Changelog
 
-## [Unreleased]
+## [0.13.1] - 2026-12-12
+
+### Fixed
+
+- Windows programs could exit during their first encrypted connection.
+  Rebuild Windows executables with Hew 0.13.1 to pick up the runtime fix.
 
 ## [0.13.0] - 2026-12-11
 

@@ -30,6 +30,10 @@ The [2026 specification](docs/specs/HEW-SPEC-2026.md) and the
 [language guide](docs/hew-language-guide.md) describe the current language.
 Old spellings and layouts quoted below are history, not current guidance.
 
+## Hew 0.13.1
+
+No breaking changes.
+
 ## Hew 0.13.0
 
 ### Source changes

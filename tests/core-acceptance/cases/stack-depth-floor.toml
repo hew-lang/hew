@@ -4,6 +4,7 @@ intent = "The 10,000-call depth floor holds for an ordinary function with locals
 source = "cases/stack-depth-floor.hew"
 suites = ["acceptance", "safety"]
 timeout_seconds = 60
+engines = ["threads", "wasi", "vm"]
 
 [case.env]
 HEW_WORKERS = "2"

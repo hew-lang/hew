@@ -27,6 +27,6 @@ fn main() {
     let leaf = spawn Leaf;
     let diver = spawn Diver { leaf: leaf };
     println(diver.dive(10).expect("shallow dive"));
-    println(diver.dive(5000).expect("deep dive"));
-    println(descend(leaf, 3000));
+    println(diver.dive(10000).expect("deep dive"));
+    println(descend(leaf, 10000));
 }

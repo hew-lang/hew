@@ -96,6 +96,11 @@ pub(crate) fn run_module_pipeline(
     machine: &TargetMachine,
     level: OptLevel,
 ) -> CodegenResult<()> {
+    let wasm = machine
+        .get_triple()
+        .as_str()
+        .to_bytes()
+        .starts_with(b"wasm");
     let pipeline = match level {
         // Without debug info nothing observes where an O0 body keeps its
         // temporaries, so scalar storage is promoted, redundant loads and
@@ -113,7 +118,7 @@ pub(crate) fn run_module_pipeline(
         // load and can make ordinary generated machine evaluators unloadable.
         // Promote nonescaping scalar storage after coroutine splitting; keep
         // the requested O0 IR and target-codegen profiles otherwise intact.
-        OptLevel::O0 if machine.get_triple().as_str().to_bytes().starts_with(b"wasm") =>
+        OptLevel::O0 if wasm =>
             "default<O0>,function(mem2reg,instsimplify),globaldce",
         // A debuggable body keeps every local in its own memory home.
         // Coroutine splitting leaves constant cleanup selectors behind at O0.
@@ -127,6 +132,19 @@ pub(crate) fn run_module_pipeline(
         // a fixpoint and aborts compilation otherwise; the default pipelines
         // do not, and this cleanup tail must not either.
         OptLevel::O2 => "default<O2>,function(loop-simplify,lcssa,loop-mssa(simple-loop-unswitch<nontrivial>),instcombine<no-verify-fixpoint>,simplifycfg,loop(loop-rotate),instcombine<no-verify-fixpoint>,simplifycfg)",
+    };
+    // Split Wasm coroutines before the optimizer sinks aggregate temporaries
+    // into the resume function's linear stack. An ask in the base case would
+    // otherwise reserve its entire result in every recursive caller.
+    let split;
+    let pipeline = if wasm && level == OptLevel::O2 {
+        split = format!(
+            "coro-cond(function(sroa,early-cse,instcombine<no-verify-fixpoint>,simplifycfg),\
+             coro-early,cgscc(coro-split),coro-cleanup,globaldce),{pipeline}"
+        );
+        split.as_str()
+    } else {
+        pipeline
     };
     module
         .run_passes(

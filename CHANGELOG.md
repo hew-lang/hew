@@ -26,6 +26,8 @@
 
 ### Fixed
 
+- Optimized Wasm builds can suspend and resume an ask 10,000 calls deep
+  without reserving space for the reply on every caller’s stack.
 - When an actor stops before dispatch, the browser VM releases queued
   payloads in the same order as the native runtime.
 - The browser VM drains completed child tasks without growing the JavaScript

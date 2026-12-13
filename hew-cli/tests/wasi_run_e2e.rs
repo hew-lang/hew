@@ -1093,7 +1093,7 @@ fn wasi_cases() -> Vec<WasiCase> {
 /// Cases split into shards so each test keeps its own deadline and an
 /// aggregate run does not hide a slow case; every failure of a shard is
 /// reported together.
-fn assert_wasi_shard(shard: u64, shards: u64) {
+fn assert_wasi_shard(shard: usize, shards: usize) {
     require_codegen();
     require_wasi_runner();
     let output_dir = tempdir();
@@ -1102,7 +1102,7 @@ fn assert_wasi_shard(shard: u64, shards: u64) {
     // Deal the cases out in manifest order so every shard holds the same
     // number, give or take one; a hash of the id left some shards twice the
     // size of others.
-    for (index, case) in (0_u64..).zip(wasi_cases()) {
+    for (index, case) in wasi_cases().into_iter().enumerate() {
         if index % shards != shard {
             continue;
         }
@@ -1172,48 +1172,90 @@ fn assert_wasi_shard(shard: u64, shards: u64) {
 }
 
 macro_rules! wasi_shards {
-    ($($name:ident = $index:literal),* $(,)?) => {
-        const WASI_SHARDS: u64 = [$($index),*].len() as u64;
+    ($($name:ident),* $(,)?) => {
+        const WASI_SHARDS: &[&str] = &[$(stringify!($name)),*];
         $(
             #[test]
             fn $name() {
-                assert_wasi_shard($index, WASI_SHARDS);
+                let index = WASI_SHARDS.iter().position(|name| *name == stringify!($name))
+                    .expect("registered WASI shard");
+                assert_wasi_shard(index, WASI_SHARDS.len());
             }
         )*
     };
 }
 
-// Every core-acceptance case that names the `wasi` engine runs in one of these.
-// A shard builds and runs each of its cases at two levels in series, which
-// takes about fourteen seconds a case on a hosted Windows runner. Eight
-// shards of up to 21 cases ran past the 300-second CI deadline there; 24
-// shards keep each to six or seven cases.
+// Each case builds and runs at both optimization levels. At 28 cases per
+// shard even Linux ran past the 300-second limit. Leave room for slower
+// hosts and transient load without extending the deadline. The list order
+// assigns every case to one shard, independent of the test name.
 wasi_shards!(
-    wasi_manifest_shard_0 = 0,
-    wasi_manifest_shard_1 = 1,
-    wasi_manifest_shard_2 = 2,
-    wasi_manifest_shard_3 = 3,
-    wasi_manifest_shard_4 = 4,
-    wasi_manifest_shard_5 = 5,
-    wasi_manifest_shard_6 = 6,
-    wasi_manifest_shard_7 = 7,
-    wasi_manifest_shard_8 = 8,
-    wasi_manifest_shard_9 = 9,
-    wasi_manifest_shard_10 = 10,
-    wasi_manifest_shard_11 = 11,
-    wasi_manifest_shard_12 = 12,
-    wasi_manifest_shard_13 = 13,
-    wasi_manifest_shard_14 = 14,
-    wasi_manifest_shard_15 = 15,
-    wasi_manifest_shard_16 = 16,
-    wasi_manifest_shard_17 = 17,
-    wasi_manifest_shard_18 = 18,
-    wasi_manifest_shard_19 = 19,
-    wasi_manifest_shard_20 = 20,
-    wasi_manifest_shard_21 = 21,
-    wasi_manifest_shard_22 = 22,
-    wasi_manifest_shard_23 = 23,
+    wasi_manifest_shard_0,
+    wasi_manifest_shard_1,
+    wasi_manifest_shard_2,
+    wasi_manifest_shard_3,
+    wasi_manifest_shard_4,
+    wasi_manifest_shard_5,
+    wasi_manifest_shard_6,
+    wasi_manifest_shard_7,
+    wasi_manifest_shard_8,
+    wasi_manifest_shard_9,
+    wasi_manifest_shard_10,
+    wasi_manifest_shard_11,
+    wasi_manifest_shard_12,
+    wasi_manifest_shard_13,
+    wasi_manifest_shard_14,
+    wasi_manifest_shard_15,
+    wasi_manifest_shard_16,
+    wasi_manifest_shard_17,
+    wasi_manifest_shard_18,
+    wasi_manifest_shard_19,
+    wasi_manifest_shard_20,
+    wasi_manifest_shard_21,
+    wasi_manifest_shard_22,
+    wasi_manifest_shard_23,
+    wasi_manifest_shard_24,
+    wasi_manifest_shard_25,
+    wasi_manifest_shard_26,
+    wasi_manifest_shard_27,
+    wasi_manifest_shard_28,
+    wasi_manifest_shard_29,
+    wasi_manifest_shard_30,
+    wasi_manifest_shard_31,
+    wasi_manifest_shard_32,
+    wasi_manifest_shard_33,
+    wasi_manifest_shard_34,
+    wasi_manifest_shard_35,
+    wasi_manifest_shard_36,
+    wasi_manifest_shard_37,
+    wasi_manifest_shard_38,
+    wasi_manifest_shard_39,
+    wasi_manifest_shard_40,
+    wasi_manifest_shard_41,
+    wasi_manifest_shard_42,
+    wasi_manifest_shard_43,
+    wasi_manifest_shard_44,
+    wasi_manifest_shard_45,
+    wasi_manifest_shard_46,
+    wasi_manifest_shard_47,
+    wasi_manifest_shard_48,
+    wasi_manifest_shard_49,
+    wasi_manifest_shard_50,
+    wasi_manifest_shard_51,
+    wasi_manifest_shard_52,
+    wasi_manifest_shard_53,
+    wasi_manifest_shard_54,
+    wasi_manifest_shard_55,
+    wasi_manifest_shard_56,
+    wasi_manifest_shard_57,
+    wasi_manifest_shard_58,
+    wasi_manifest_shard_59,
+    wasi_manifest_shard_60,
+    wasi_manifest_shard_61,
+    wasi_manifest_shard_62,
+    wasi_manifest_shard_63,
 );
+
 #[test]
 fn toml_encoding_round_trips_under_wasi() {
     require_wasi_runner();

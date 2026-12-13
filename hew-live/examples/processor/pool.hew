@@ -26,6 +26,7 @@ pub type Work {
 type Claim {
     seq: i64;
     charge: i64;
+    pinned: bool;
 }
 
 fn charge(module: Option<Transform>) -> i64 {
@@ -104,6 +105,27 @@ pub actor Queue {
         signals.insert(name, signal);
     }
 
+    // A stopped peer must not hold every slot or every upload byte.
+    // Count its claims here so finish and cancellation need no second ledger.
+    fn target_full(target: string, size: i64, share: i64) -> bool {
+        let peers = workers.len();
+        var slots = if capacity < peers { 1 } else { capacity / peers };
+        var available = share;
+        if let .Some(active) = running.get(target) {
+            if active.pinned {
+                slots -= 1;
+                available -= active.charge;
+            }
+        }
+        for work in waiting {
+            if work.job.target == target {
+                slots -= 1;
+                available -= charge(work.module);
+            }
+        }
+        slots <= 0 || size > available
+    }
+
     receive fn submit(job: Job, module: Option<Transform>) -> Admission {
         if closed {
             return .Closed;
@@ -119,10 +141,15 @@ pub actor Queue {
             return .Invalid;
         }
         let size = charge(module);
-        if size > byte_capacity {
+        let pinned = !job.target.is_empty();
+        let share = if pinned { byte_capacity / workers.len() } else { byte_capacity };
+        if size > share {
             return .Invalid;
         }
         if waiting.len() + running.len() >= capacity || size > byte_capacity - reserved {
+            return .Full;
+        }
+        if pinned && target_full(job.target, size, share) {
             return .Full;
         }
         reserved += size;
@@ -175,7 +202,11 @@ pub actor Queue {
             if waiting[index].job.target.is_empty() || waiting[index].job.target == name {
                 let selected = choose(index, recent);
                 let work = waiting.remove(selected);
-                running.insert(name, Claim { seq: work.job.seq, charge: charge(work.module) });
+                running.insert(name, Claim {
+                    seq: work.job.seq,
+                    charge: charge(work.module),
+                    pinned: !work.job.target.is_empty(),
+                });
                 return .Some(work);
             }
         }

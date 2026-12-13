@@ -438,6 +438,12 @@ and running work. Its direct caller and HTTP endpoint submit the same
 taking the sequence number. A repeat returns 409. Requests are limited to
 4 KiB and labels to 1 KiB. The sequence and queue are local to this run.
 
+With two processors, jobs pinned to one can hold two slots and 32 MiB
+of component bytes, including the job being processed. If B goes offline
+with two jobs, a third job targeting B gets 429. A can still take new
+work. Leave the target empty for jobs that can run anywhere. These can
+use all four slots and the full 64 MiB.
+
 The launcher creates temporary credentials and runs three processes on
 loopback. The AOT Hew coordinator compiles against an emitted interface.
 It gives each worker the component only on a cache miss and sends jobs

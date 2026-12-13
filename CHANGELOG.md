@@ -2,6 +2,11 @@
 
 ## [Unreleased]
 
+### Changed (breaking)
+
+- Limit jobs pinned to one processor to its share of the example queue.
+  Movable jobs can use all available slots and upload bytes.
+
 ## [0.13.1] - 2026-12-13
 
 ### Added

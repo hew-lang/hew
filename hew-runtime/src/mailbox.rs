@@ -1613,10 +1613,9 @@ pub struct HewMailbox {
     /// forceful close publishes rejection, cancellation and the end mode
     /// together.
     admission: AtomicUsize,
-    /// The token of the outermost supervisor whose end began above this
-    /// mailbox's actor, or zero. Once set, only a sender inside that tree, or
-    /// a timer, is admitted: the tree is closed to the outside (spec 5.10.3).
-    closed_outside: AtomicUsize,
+    /// Shared with the supervisor's role book before the child is published.
+    /// No actor or supervisor allocation is retained by this link.
+    supervision: std::sync::OnceLock<std::sync::Arc<crate::supervisor::TreeEnd>>,
     /// Where a stall's cancellation of the parked handler turn stands: none,
     /// requested or taken. The actor goes on. See
     /// [`mailbox_request_turn_cancel`].
@@ -1733,7 +1732,10 @@ impl Drop for AdmissionGuard<'_> {
 }
 
 impl HewMailbox {
-    fn enter_admission(&self) -> Option<AdmissionGuard<'_>> {
+    fn enter_admission(
+        &self,
+        caller: crate::actor_caller::HewCallerStamp,
+    ) -> Option<AdmissionGuard<'_>> {
         let mut state = self.admission.load(Ordering::Acquire);
         loop {
             if state & ADMISSION_CLOSED != 0 {
@@ -1746,29 +1748,34 @@ impl HewMailbox {
                 Ordering::AcqRel,
                 Ordering::Acquire,
             ) {
-                Ok(_) => return Some(AdmissionGuard(self)),
+                Ok(_) => {
+                    // Already counted. Refusing the caller drops the guard
+                    // and releases this admission exactly once.
+                    let guard = AdmissionGuard(self);
+                    return self.admits(caller).then_some(guard);
+                }
                 Err(current) => state = current,
             }
         }
     }
 
-    /// Close this mailbox to every sender outside the tree of the ending
-    /// supervisor `owner`.
-    pub(crate) fn close_outside(&self, owner: crate::lifetime::local_handles::HewLocalPidId) {
-        self.closed_outside
-            .store(owner.as_usize(), Ordering::Release);
+    pub(crate) fn attach_supervisor(&self, tree: &std::sync::Arc<crate::supervisor::TreeEnd>) {
+        let current = self.supervision.get_or_init(|| std::sync::Arc::clone(tree));
+        debug_assert!(std::sync::Arc::ptr_eq(current, tree));
     }
 
-    /// Whether `caller` may send here: always, unless the tree is closed to
-    /// the outside, and then only a timer or an actor inside that tree.
+    pub(crate) fn belongs_to(&self, tree: &crate::supervisor::TreeEnd) -> bool {
+        self.supervision.get().is_some_and(|own| own.inside(tree))
+    }
+
+    /// A timer and members of the outermost stopping tree can still send.
     fn admits(&self, caller: crate::actor_caller::HewCallerStamp) -> bool {
-        let owner = self.closed_outside.load(Ordering::Acquire);
-        owner == 0
-            || caller.is_timer()
-            || crate::supervisor::sender_inside(
-                caller,
-                crate::lifetime::local_handles::HewLocalPidId::from_usize(owner),
-            )
+        self.supervision
+            .get()
+            .and_then(|tree| tree.outermost())
+            .is_none_or(|owner| {
+                caller.is_timer() || crate::supervisor::sender_inside(caller, owner)
+            })
     }
 
     fn is_closed(&self) -> bool {
@@ -1940,7 +1947,7 @@ pub unsafe extern "C" fn hew_mailbox_new() -> *mut HewMailbox {
         has_message_drop_fn: std::sync::atomic::AtomicBool::new(false),
         message_drop_fn: Mutex::new(None),
         admission: AtomicUsize::new(0),
-        closed_outside: AtomicUsize::new(0),
+        supervision: std::sync::OnceLock::new(),
         turn_cancel: AtomicU8::new(TURN_CANCEL_NONE),
         terminal_reclaiming: Mutex::new(()),
         block_wait: Mutex::new(()),
@@ -1989,7 +1996,7 @@ pub unsafe extern "C" fn hew_mailbox_new_bounded(capacity: i32) -> *mut HewMailb
         has_message_drop_fn: std::sync::atomic::AtomicBool::new(false),
         message_drop_fn: Mutex::new(None),
         admission: AtomicUsize::new(0),
-        closed_outside: AtomicUsize::new(0),
+        supervision: std::sync::OnceLock::new(),
         turn_cancel: AtomicU8::new(TURN_CANCEL_NONE),
         terminal_reclaiming: Mutex::new(()),
         block_wait: Mutex::new(()),
@@ -2047,7 +2054,7 @@ pub unsafe extern "C" fn hew_mailbox_new_with_policy(
         has_message_drop_fn: std::sync::atomic::AtomicBool::new(false),
         message_drop_fn: Mutex::new(None),
         admission: AtomicUsize::new(0),
-        closed_outside: AtomicUsize::new(0),
+        supervision: std::sync::OnceLock::new(),
         turn_cancel: AtomicU8::new(TURN_CANCEL_NONE),
         terminal_reclaiming: Mutex::new(()),
         block_wait: Mutex::new(()),
@@ -2197,12 +2204,9 @@ unsafe fn send_with_overflow(
         set_last_error("send_with_overflow: null payload with non-zero size");
         return SendOutcome::Failed;
     }
-    let Some(_admission) = mb.enter_admission() else {
+    let Some(_admission) = mb.enter_admission(caller) else {
         return SendOutcome::Closed;
     };
-    if !mb.admits(caller) {
-        return SendOutcome::Closed;
-    }
 
     // Lock-free bounded mailboxes must claim capacity before allocating or
     // publishing a node so concurrent producers cannot all pass the same
@@ -2734,10 +2738,7 @@ pub(crate) unsafe fn reserve_native_request(
     terminal: bool,
     caller: crate::actor_caller::HewCallerStamp,
 ) -> Result<NativeReservation<'_>, SendOutcome> {
-    let admission = mb.enter_admission().ok_or(SendOutcome::Closed)?;
-    if !mb.admits(caller) {
-        return Err(SendOutcome::Closed);
-    }
+    let admission = mb.enter_admission(caller).ok_or(SendOutcome::Closed)?;
     // SAFETY: the producer exclusively owns this unpublished envelope.
     unsafe {
         (*envelope).admission_pending = false;
@@ -3023,7 +3024,8 @@ pub(crate) unsafe fn mailbox_await_send(
     }
     // SAFETY: caller guarantees a live mailbox.
     let mailbox = unsafe { &*mb };
-    let Some(_admission) = mailbox.enter_admission() else {
+    let caller = crate::actor_caller::local_sender();
+    let Some(_admission) = mailbox.enter_admission(caller) else {
         return (HewError::ErrActorStopped as i32, 0);
     };
     if mailbox.capacity <= 0 || mailbox.overflow != HewOverflowPolicy::Block {
@@ -3041,7 +3043,7 @@ pub(crate) unsafe fn mailbox_await_send(
             data,
             size,
             ptr::null_mut(),
-            crate::actor_caller::local_sender(),
+            caller,
             mailbox.load_message_drop_fn(),
         )
     };
@@ -3119,13 +3121,13 @@ pub(crate) unsafe fn mailbox_send_with_reply_cooperative(
     }
     // SAFETY: caller guarantees a live mailbox.
     let mailbox = unsafe { &*mb };
-    let Some(_admission) = mailbox.enter_admission() else {
-        return HewError::ErrActorStopped as i32;
-    };
     if mailbox.capacity <= 0 || mailbox.overflow != HewOverflowPolicy::Block {
         // SAFETY: caller guarantees the ordinary send preconditions.
         return unsafe { mailbox_send_with_reply(mb, msg_type, data, size, reply_channel, caller) };
     }
+    let Some(_admission) = mailbox.enter_admission(caller) else {
+        return HewError::ErrActorStopped as i32;
+    };
 
     let mut queue = mailbox.slow_path.lock_or_recover();
     if mailbox.is_closed() {

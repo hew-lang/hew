@@ -255,6 +255,9 @@
 - `for item in v.into_iter()` over a `Vec` of linear elements compiles when
   the loop reads every element; it was refused with `E_MUST_CONSUME` on the
   loop's hidden cursor.
+- Once a supervisor gives up, callers outside its tree can no longer
+  reach a child that has yet to stop. A child's stop hook and the tasks
+  it forks can still call a live sibling.
 - A call that races a permanent or transient role's restart answers
   `Restarting`, not `Dead`, when the incarnation that refused it was already
   replaced, also when the role sits below a nested supervisor its parent

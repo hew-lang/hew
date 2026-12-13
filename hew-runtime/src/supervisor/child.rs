@@ -5,6 +5,21 @@
 )]
 use super::*;
 
+/// The parent path is immutable once published. Refuse sharing and
+/// cycles before changing either roster or linking the two role books.
+///
+/// # Safety
+///
+/// Both non-null arguments must be live for the registration.
+unsafe fn can_register(parent: *mut HewSupervisor, child: *mut HewSupervisor) -> bool {
+    if parent.is_null() || child.is_null() || parent == child {
+        return false;
+    }
+    // SAFETY: the caller keeps both allocations live.
+    let (parent, child) = unsafe { (&(*parent).book, &(*child).book) };
+    parent.end.can_adopt(&child.end)
+}
+
 /// Register a child supervisor under a parent supervisor.
 ///
 /// The parent will recursively stop the child supervisor when the parent is
@@ -22,7 +37,8 @@ pub unsafe extern "C" fn hew_supervisor_add_child_supervisor(
     parent: *mut HewSupervisor,
     child: *mut HewSupervisor,
 ) -> c_int {
-    if parent.is_null() || child.is_null() || parent == child {
+    // SAFETY: the caller retains both non-null arguments during registration.
+    if !unsafe { can_register(parent, child) } {
         return -1;
     }
     // SAFETY: caller guarantees `child` is live through this construction edge.
@@ -63,7 +79,8 @@ pub unsafe extern "C" fn hew_supervisor_add_child_supervisor_with_init(
     child: *mut HewSupervisor,
     init_fn: SupervisorInitFn,
 ) -> c_int {
-    if parent.is_null() || child.is_null() || parent == child {
+    // SAFETY: the caller retains both non-null arguments during registration.
+    if !unsafe { can_register(parent, child) } {
         return -1;
     }
     // SAFETY: caller guarantees `child` is live through this construction edge.
@@ -310,7 +327,9 @@ fn child_get_from_supervisor(
     // The role's ruling classifies the slot (spec 5.10.1), read under one
     // `roster` critical section with the occupant it names.
     // SAFETY: caller keeps `sup` live through the classified roster lookup.
-    let (ruling, slot) = unsafe { role::actor_slot_lookup(sup, key) };
+    let roster = unsafe { &(*sup).roster }.lock_or_recover();
+    // SAFETY: the same guard retains the child until its token is copied.
+    let (ruling, slot) = unsafe { role::actor_slot_lookup(sup, &roster, key) };
     if ruling != role::Ruling::Live {
         return ruling.lookup();
     }

@@ -59,24 +59,6 @@ pub(crate) fn begin_supervisor_end(sup: *mut HewSupervisor, cause: crate::actor_
     if let Some(completion) = &completion {
         completion.begin(cause);
     }
-    // The tree closes to the outside once its ruling is written and before
-    // anything is woken to that ruling: every incarnation below takes calls
-    // only from inside the outermost tree whose end has begun (spec 5.10.3).
-    // A sender refused by the close reads the ruling the end wrote, so a role
-    // that returns answers Restarting, never Dead; a reader woken to the end
-    // finds no incarnation below still admitting a call.
-    let mut outermost = sup;
-    loop {
-        // SAFETY: each parent outlives its children; the links are immutable.
-        let parent = unsafe { (*outermost).parent };
-        // SAFETY: as above.
-        if parent.is_null() || unsafe { &(*parent).book }.ending().is_none() {
-            break;
-        }
-        outermost = parent;
-    }
-    // SAFETY: as above.
-    let outermost = unsafe { (*outermost).local_pid_id };
     let gone = role::Ruling::Gone(ChildSlotReason::SupervisorShutdown);
     let ruling = match u32::try_from(index) {
         Ok(index) if !parent.is_null() => {
@@ -113,73 +95,7 @@ pub(crate) fn begin_supervisor_end(sup: *mut HewSupervisor, cause: crate::actor_
     // SAFETY: callers keep `sup` live.
     let book = unsafe { &(*sup).book };
     book.begin_ending(ruling);
-    close_to_outside(sup, outermost);
     book.wake();
-}
-
-/// Close the mailbox of every incarnation below `sup`, depth first, to every
-/// sender outside the tree of `owner`.
-fn close_to_outside(sup: *mut HewSupervisor, owner: crate::lifetime::local_handles::HewLocalPidId) {
-    let nested = {
-        // SAFETY: callers keep `sup` live.
-        let roster = unsafe { &(*sup).roster }.lock_or_recover();
-        for &child in &roster.children {
-            if !child.is_null() {
-                // SAFETY: the roster lock keeps its children and their
-                // mailboxes live.
-                if let Some(mailbox) = unsafe {
-                    (*child)
-                        .mailbox
-                        .cast::<crate::mailbox::HewMailbox>()
-                        .as_ref()
-                } {
-                    mailbox.close_outside(owner);
-                }
-            }
-        }
-        roster
-            .child_supervisor_tokens
-            .iter()
-            .copied()
-            .filter(|token| *token != crate::lifetime::local_handles::HewLocalPidId::INVALID)
-            .collect::<Vec<_>>()
-    };
-    for token in nested {
-        if let Some(pin) = crate::lifetime::local_handles::pin_current_supervisor(token) {
-            close_to_outside(pin.supervisor(), owner);
-        }
-    }
-}
-
-/// Close a child published below `sup` after its end began, as the mark pass
-/// closed the children it found.
-///
-/// # Safety
-///
-/// `sup` and `child` are live.
-pub(super) unsafe fn close_child_if_ending(sup: *mut HewSupervisor, child: *mut HewActor) {
-    let mut outermost = None;
-    let mut hop = sup;
-    while !hop.is_null() {
-        // SAFETY: forwarded; each parent outlives its children.
-        if unsafe { &(*hop).book }.ending().is_some() {
-            // SAFETY: as above.
-            outermost = Some(unsafe { (*hop).local_pid_id });
-        }
-        // SAFETY: as above.
-        hop = unsafe { (*hop).parent };
-    }
-    if let Some(owner) = outermost {
-        // SAFETY: forwarded from this function's contract.
-        if let Some(mailbox) = unsafe {
-            (*child)
-                .mailbox
-                .cast::<crate::mailbox::HewMailbox>()
-                .as_ref()
-        } {
-            mailbox.close_outside(owner);
-        }
-    }
 }
 
 pub(crate) fn publish_supervisor_cancellation(sup: *mut HewSupervisor) {
@@ -1265,12 +1181,7 @@ pub(super) fn publish_restart_snapshot(
     }
     let slot = role_book::Slot::actor(u32::try_from(index).unwrap_or(u32::MAX));
     // SAFETY: the caller keeps `sup` and `child` live through this publish.
-    unsafe { close_child_if_ending(sup, child) };
-    // SAFETY: as above.
-    let effects = unsafe { &(*sup).book }.write(
-        slot,
-        role_book::Event::Installed(unsafe { actor_occupant(child) }),
-    );
+    let effects = unsafe { publish_actor(&(*sup).book, slot, child) };
     drop(roster);
     apply_effects(sup, slot, effects);
     true

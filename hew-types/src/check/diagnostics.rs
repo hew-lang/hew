@@ -378,15 +378,22 @@ impl Checker {
         if !self.canonical_std_module_sources.contains(&source_module) {
             return None;
         }
-        if let Some(rejection) = crate::NATIVE_ONLY_WASM_FUNCTION_REJECTIONS
+        Self::wasm_native_member_feature(&source_module, function).or_else(|| {
+            crate::NATIVE_ONLY_WASM_MODULE_REJECTIONS
+                .iter()
+                .find(|rejection| rejection.module == source_module)
+                .map(|rejection| rejection.feature)
+        })
+    }
+
+    /// The owner is a canonical standard-library module or receiver path.
+    pub(super) fn wasm_native_member_feature(
+        owner: &str,
+        function: &str,
+    ) -> Option<WasmUnsupportedFeature> {
+        crate::NATIVE_ONLY_WASM_FUNCTION_REJECTIONS
             .iter()
-            .find(|rejection| rejection.module == source_module && rejection.function == function)
-        {
-            return Some(rejection.feature);
-        }
-        crate::NATIVE_ONLY_WASM_MODULE_REJECTIONS
-            .iter()
-            .find(|rejection| rejection.module == source_module)
+            .find(|rejection| rejection.module == owner && rejection.function == function)
             .map(|rejection| rejection.feature)
     }
 

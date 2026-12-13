@@ -34,6 +34,10 @@ Old spellings and layouts quoted below are history, not current guidance.
 
 ### Source changes
 
+- **Rust users of `BuiltinTypeRole`** should remove the
+  `WasmNativeOnlyHandle` match arm. Local actor pointers no longer claim
+  a TCP requirement. Use `native_only_receivers` in the capability manifest
+  for native handles and `native_only_functions` for individual methods.
 - **Rust frontends** can match `WasmUnsupportedFeature` directly. It now
   contains only rejected operations. Remove checks for `WasmFeatureDisposition`,
   `Timers`, `PeriodicTimers`, `FilesystemStreams` and `CheckerDisposition::Warn`.

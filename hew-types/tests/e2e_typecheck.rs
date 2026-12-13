@@ -2212,26 +2212,29 @@ fn net_connection_send_arg_type_checked() {
 
 #[test]
 fn wasm_process_execution_surface_rejected_before_codegen() {
-    let output = typecheck_inline_wasm(
-        r#"
-        import std.process;
+    let source = r#"
+        import std.process as child;
 
-        fn await_child(child: process.Child) -> Result<process.ExitStatus, process.ProcessError> {
-            child.wait()
+        fn await_child(proc: child.Child) -> Result<child.ExitStatus, child.ProcessError> {
+            proc.wait()
         }
 
         fn main() {
-            let _ = process.run("echo hi");
-            let _ = process.start(process.command("sleep", ["1"]));
+            let _ = child.run("echo hi");
+            let command = child.command("worker", ["work"]);
+            let options = child.inherited_options();
+            let limits = child.CaptureLimits { timeout: 1s, max_output_bytes: 64 };
+            let _ = command.output(limits);
+            let _ = command.output_with_options(limits, options);
+            let _ = child.start(command);
         }
-        "#,
-    );
+        "#;
+    let native = typecheck_inline(source);
+    assert!(native.errors.is_empty(), "{:#?}", native.errors);
+    let output = typecheck_inline_wasm(source);
     let count = platform_limitation_error_count(&output, "Process execution operations");
-    assert!(
-        count >= 3,
-        "expected process module and child surfaces to be rejected on WASM, got: {:#?}",
-        output.errors
-    );
+    assert_eq!(count, 5, "{:#?}", output.errors);
+    assert_eq!(output.errors.len(), count, "{:#?}", output.errors);
 }
 
 #[test]

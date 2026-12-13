@@ -500,7 +500,7 @@ mod tests {
                 BuiltinTypeShape::Opaque,
                 Some(BuiltinHandleFamily::ActorRuntime),
                 0,
-                &[BuiltinRegistrationRole::WasmNativeOnlyHandle][..],
+                &[][..],
             ),
             (
                 BuiltinType::BoxedActor,
@@ -509,7 +509,7 @@ mod tests {
                 BuiltinTypeShape::Opaque,
                 Some(BuiltinHandleFamily::ActorRuntime),
                 0,
-                &[BuiltinRegistrationRole::WasmNativeOnlyHandle][..],
+                &[][..],
             ),
             (
                 BuiltinType::ActorState,

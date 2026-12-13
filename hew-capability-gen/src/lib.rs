@@ -121,8 +121,10 @@ pub struct Feature {
     /// Exact canonical standard-library module identities.
     #[serde(default)]
     pub native_only_modules: Vec<String>,
-    /// Exact `module.function` entries whose runtime substrate is absent on
-    /// wasm32, taking precedence over any containing module policy.
+    /// Calls on opaque handles owned by a native-only host service.
+    #[serde(default)]
+    pub native_only_receivers: Vec<String>,
+    /// Exact functions or methods, including methods on portable values.
     #[serde(default)]
     pub native_only_functions: Vec<String>,
 }
@@ -212,6 +214,7 @@ impl Manifest {
 
         let mut variants = BTreeSet::new();
         let mut modules = BTreeSet::new();
+        let mut receivers = BTreeSet::new();
         let mut functions = BTreeSet::new();
         let mut deterministic_functions = BTreeSet::new();
         let mut deterministic_endpoints = BTreeSet::new();
@@ -322,6 +325,7 @@ impl Manifest {
                 ));
             }
             let names_source = !feature.native_only_modules.is_empty()
+                || !feature.native_only_receivers.is_empty()
                 || !feature.native_only_functions.is_empty();
             if rejected != names_source {
                 return Err(format!(
@@ -338,6 +342,17 @@ impl Manifest {
                 }
                 if !modules.insert(module) {
                     return Err(format!("duplicate native-only module `{module}`"));
+                }
+            }
+            for receiver in &feature.native_only_receivers {
+                if !receiver.starts_with("std.")
+                    || receiver.split('.').count() < 3
+                    || !receiver.split('.').all(valid_source_segment)
+                {
+                    return Err(format!("invalid native-only receiver `{receiver}`"));
+                }
+                if !receivers.insert(receiver) {
+                    return Err(format!("duplicate native-only receiver `{receiver}`"));
                 }
             }
             for function in &feature.native_only_functions {
@@ -644,6 +659,23 @@ pub const NATIVE_ONLY_WASM_FUNCTION_REJECTIONS: &[WasmFunctionRejection] = &[
                 writeln!(
                     out,
                     "    WasmFunctionRejection {{ module: {module:?}, function: {method:?}, feature: WasmUnsupportedFeature::{} }},",
+                    feature.enum_variant.as_deref().expect("validated variant")
+                )
+                .expect("String write");
+            }
+        }
+        out.push_str(
+            "];
+
+/// Canonical receiver declarations whose methods require a native handle.
+pub(crate) const NATIVE_ONLY_WASM_RECEIVERS: &[(&str, WasmUnsupportedFeature)] = &[
+",
+        );
+        for feature in &checker_features {
+            for receiver in &feature.native_only_receivers {
+                writeln!(
+                    out,
+                    "    ({receiver:?}, WasmUnsupportedFeature::{}),",
                     feature.enum_variant.as_deref().expect("validated variant")
                 )
                 .expect("String write");
@@ -998,6 +1030,29 @@ mod tests {
     }
 
     #[test]
+    fn native_handle_receivers_are_qualified_and_unique() {
+        for (receiver, reason) in [
+            ("Child", "invalid"),
+            ("other.process.Child", "invalid"),
+            ("std..Child", "invalid"),
+            ("std.process.Child", "duplicate"),
+        ] {
+            let mut policy = Manifest::parse(POLICY).expect("current policy");
+            let feature = policy
+                .features
+                .iter_mut()
+                .find(|f| f.id == "tcp-networking")
+                .unwrap();
+            feature.native_only_receivers.push(receiver.to_string());
+            let error = policy.validate().expect_err("incorrect receiver policy");
+            assert!(
+                error.contains(&format!("{reason} native-only receiver")),
+                "{error}"
+            );
+        }
+    }
+
+    #[test]
     fn a_rejection_must_name_source_operations() {
         let policy = Manifest::parse(POLICY).expect("current policy");
         let mut missing = policy.clone();
@@ -1008,6 +1063,7 @@ mod tests {
             .expect("a host operation");
         feature.native_only_modules.clear();
         feature.native_only_functions.clear();
+        feature.native_only_receivers.clear();
         let error = missing.validate().expect_err("unreachable rejection");
         assert!(error.contains("must name native-only source"), "{error}");
     }

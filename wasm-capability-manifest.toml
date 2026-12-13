@@ -8,9 +8,9 @@
 #   - checker = "pass" admits implemented, cooperative or host-dependent code.
 #   - checker = "reject" names a native-only operation, enum_variant and reason.
 #   - enum_variant values are unique and stable.
-#   - native_only_modules/native_only_functions are unique and belong only to
-#     reject rows. Function entries use canonical qualified `module.function`
-#     identity (for example `std.os.pid`).
+#   - Native-only entries use unique, canonical declarations on reject rows.
+#     List a receiver for a native handle or name individual operations on
+#     a portable value (for example `std.process.Command.output`).
 #   - deterministic = "admit" (default) | "refuse" is independent of WASM.
 #     Refuse rows name exact checker declaration paths and/or trusted endpoint
 #     symbols. They never classify a user declaration by its leaf spelling.
@@ -317,6 +317,7 @@ checker = "reject"
 runtime = "native-only"
 runtime_status = "Native-only wrapper module"
 categories = ["stdlib", "networking"]
+native_only_receivers = ["std.net.http.client.Response"]
 native_only_modules = ["std.net.http.client"]
 
 [[feature]]
@@ -347,6 +348,7 @@ checker = "reject"
 runtime = "native-only"
 runtime_status = "Native-only transport wrapper"
 categories = ["stdlib", "networking"]
+native_only_receivers = ["std.net.smtp.Conn"]
 native_only_modules = ["std.net.smtp"]
 
 [[feature]]
@@ -377,6 +379,7 @@ checker = "reject"
 runtime = "native-only"
 runtime_status = "Native-only socket and reader-thread transport"
 categories = ["stdlib", "networking"]
+native_only_receivers = ["std.net.websocket.Conn", "std.net.websocket.Server"]
 native_only_functions = [
   "std.net.websocket.connect",
   "std.net.websocket.listen",
@@ -412,6 +415,10 @@ checker = "reject"
 runtime = "native-only"
 runtime_status = "Native-only runtime module"
 categories = ["stdlib", "networking"]
+native_only_receivers = [
+  "std.net.http.server.Server",
+  "std.net.http.server.Request",
+]
 native_only_modules = ["std.net.http.server"]
 
 [[feature]]
@@ -475,12 +482,22 @@ checker = "reject"
 runtime = "native-only"
 runtime_status = "Native-only runtime module"
 categories = ["stdlib", "networking"]
+native_only_receivers = ["std.net.Listener", "std.net.Connection"]
 native_only_functions = [
   "std.net.listen",
   "std.net.connect",
   "std.net.connect_timeout",
   "std.net.broadcast_except",
 ]
+
+[[feature]]
+id = "process-settings"
+label = "Command and server configuration"
+prose_label = "`process.command`, `process.inherited_options` and `http.Limits`"
+checker = "pass"
+runtime = "implemented"
+runtime_status = "Arguments, spawn options and HTTP limits are ordinary values. Launching a child or binding a socket requires a native host."
+categories = ["stdlib", "process", "networking"]
 
 [[feature]]
 id = "process-execution"
@@ -526,13 +543,21 @@ deterministic_endpoints = [
 ]
 enum_variant = "ProcessExecution"
 label = "Process execution operations"
-prose_label = "`process.run`, `process.start`, `process.*`, `process.Child.*`"
+prose_label = "`process.run`, `process.run_argv`, `process.start`, `process.start_with_options`, `Command.output`, `Command.output_with_options`, `process.Child.*`"
 reason = "hew_process_start_shell / hew_process_start require the native OS process model; the process runtime module is not compiled for wasm32"
 checker = "reject"
 runtime = "native-only"
 runtime_status = "Native-only runtime module"
 categories = ["stdlib", "process"]
-native_only_modules = ["std.process"]
+native_only_receivers = ["std.process.Child"]
+native_only_functions = [
+  "std.process.run",
+  "std.process.run_argv",
+  "std.process.start",
+  "std.process.start_with_options",
+  "std.process.Command.output",
+  "std.process.Command.output_with_options",
+]
 
 [[feature]]
 id = "tls"
@@ -556,6 +581,7 @@ checker = "reject"
 runtime = "native-only"
 runtime_status = "Native TLS-over-TCP stack today; no documented wasm32 path"
 categories = ["stdlib", "networking"]
+native_only_receivers = ["std.net.tls.TlsStream"]
 native_only_functions = ["std.net.tls.connect"]
 
 [[feature]]
@@ -594,6 +620,12 @@ checker = "reject"
 runtime = "native-only"
 runtime_status = "native QUIC is feature-gated and not compiled for wasm32"
 categories = ["stdlib", "networking"]
+native_only_receivers = [
+  "std.net.quic.QUICEndpoint",
+  "std.net.quic.QUICConnection",
+  "std.net.quic.QUICStream",
+  "std.net.quic.QUICEvent",
+]
 native_only_modules = ["std.net.quic"]
 
 [[feature]]

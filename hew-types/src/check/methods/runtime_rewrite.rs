@@ -22,7 +22,6 @@ use crate::method_resolution::{
     lookup_named_method_sig as shared_lookup_named_method_sig,
 };
 use crate::runtime_call::{FloatMethodOp, IntArithKind, IntBitOp, IntMethodWidth};
-use crate::stdlib::{STD_NET_CONNECTION, STD_NET_LISTENER};
 use crate::BuiltinType;
 
 impl Checker {
@@ -907,67 +906,37 @@ impl Checker {
         }
     }
 
-    pub(super) fn reject_if_wasm_native_only_handle(&mut self, receiver_ty: &Ty, span: &Span) {
+    /// Check the declaration a receiver names, independent of its import alias.
+    /// A library may implement its own native operations in terms of each
+    /// other. Diagnose the caller crossing that boundary so an unrelated
+    /// value in the same module can still be used on WASI.
+    pub(super) fn reject_wasm_native_method(
+        &mut self,
+        receiver_ty: &Ty,
+        method: &str,
+        span: &Span,
+    ) {
+        if !self.wasm_target {
+            return;
+        }
         let Ty::Named { head, .. } = receiver_ty else {
             return;
         };
-        let name = head.registry_key();
-        let builtin = head.builtin();
-        if builtin.is_some_and(|builtin| {
-            builtin.has_role(crate::builtin_type::BuiltinTypeRole::WasmNativeOnlyHandle)
-        }) {
-            self.reject_wasm_feature(span, WasmUnsupportedFeature::TcpNetworking);
-            return;
-        }
-        let Some(module_name) = name.split('.').next() else {
+        let receiver = head.receiver_path(&self.defs);
+        let Some((owner, _)) = receiver.rsplit_once('.') else {
             return;
         };
-        if self.user_modules.contains(module_name) {
+        if !self.canonical_std_module_sources.contains(owner)
+            || self.current_module.as_deref() == Some(owner)
+        {
             return;
         }
-        match name {
-            "std.net.http.client.Response"
-                if self
-                    .canonical_std_module_sources
-                    .contains("std.net.http.client") =>
-            {
-                self.reject_wasm_feature(span, WasmUnsupportedFeature::HttpClient);
-            }
-            "smtp.Conn" | "std.net.smtp.Conn" => {
-                self.reject_wasm_feature(span, WasmUnsupportedFeature::Smtp);
-            }
-            "websocket.Conn"
-            | "websocket.Server"
-            | "std.net.websocket.Conn"
-            | "std.net.websocket.Server" => {
-                self.reject_wasm_feature(span, WasmUnsupportedFeature::WebSocket);
-            }
-            "process.Child" | "std.process.Child" => {
-                self.reject_wasm_feature(span, WasmUnsupportedFeature::ProcessExecution);
-            }
-            "http.Server"
-            | "http.Request"
-            | "std.net.http.server.Server"
-            | "std.net.http.server.Request" => {
-                self.reject_wasm_feature(span, WasmUnsupportedFeature::HttpServer);
-            }
-            STD_NET_LISTENER | STD_NET_CONNECTION => {
-                self.reject_wasm_feature(span, WasmUnsupportedFeature::TcpNetworking);
-            }
-            "tls.TlsStream" | "std.net.tls.TlsStream" => {
-                self.reject_wasm_feature(span, WasmUnsupportedFeature::Tls);
-            }
-            "quic.QUICEndpoint"
-            | "quic.QUICConnection"
-            | "quic.QUICStream"
-            | "quic.QUICEvent"
-            | "std.net.quic.QUICEndpoint"
-            | "std.net.quic.QUICConnection"
-            | "std.net.quic.QUICStream"
-            | "std.net.quic.QUICEvent" => {
-                self.reject_wasm_feature(span, WasmUnsupportedFeature::Quic);
-            }
-            _ => {}
+        let feature = crate::wasm_capabilities_generated::NATIVE_ONLY_WASM_RECEIVERS
+            .iter()
+            .find_map(|&(name, feature)| (name == receiver).then_some(feature))
+            .or_else(|| Self::wasm_native_member_feature(receiver, method));
+        if let Some(feature) = feature {
+            self.reject_wasm_feature(span, feature);
         }
     }
 }

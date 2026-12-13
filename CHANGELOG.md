@@ -4,6 +4,8 @@
 
 ### Added
 
+- Build command arguments, spawn options and HTTP server limits on WASI
+  without starting a child process or listening on a socket.
 - Validate endpoints and build TLS and WebSocket options on WASI without
   requiring a socket from the host.
 - WASI embedders can drain a set of actors with `hew_actor_drain_set`
@@ -16,6 +18,8 @@
 
 ### Changed (breaking)
 
+- Remove `BuiltinTypeRole::WasmNativeOnlyHandle`. The checker identifies
+  native handles by their standard library declarations.
 - Actor-set drain reports a pinned actor as still live when the deadline
   expires before it can be released.
 - Version 2 of the Wasm capability manifest generates Rust capability

@@ -175,7 +175,6 @@ pub enum BuiltinHandleFamily {
 pub enum BuiltinTypeRole {
     ActorDispatchLocal,
     SupervisorHandle,
-    WasmNativeOnlyHandle,
     ActorStatePayload,
     MachineStatePayload,
     CrashInfoPayload,
@@ -624,7 +623,6 @@ impl BuiltinType {
                 BuiltinTypeRole::ActorDispatchLocal,
                 BuiltinTypeRole::SupervisorHandle,
             ],
-            Self::HewActor | Self::BoxedActor => &[BuiltinTypeRole::WasmNativeOnlyHandle],
             Self::ActorState => &[BuiltinTypeRole::ActorStatePayload],
             Self::MachineState => &[BuiltinTypeRole::MachineStatePayload],
             Self::CrashInfo => &[BuiltinTypeRole::CrashInfoPayload],
@@ -1102,7 +1100,7 @@ mod tests {
                 Some("close"),
                 Some(BuiltinHandleFamily::ActorRuntime),
                 0,
-                &[BuiltinTypeRole::WasmNativeOnlyHandle][..],
+                &[][..],
             ),
             (
                 BuiltinType::BoxedActor,
@@ -1110,7 +1108,7 @@ mod tests {
                 Some("close"),
                 Some(BuiltinHandleFamily::ActorRuntime),
                 0,
-                &[BuiltinTypeRole::WasmNativeOnlyHandle][..],
+                &[][..],
             ),
             (
                 BuiltinType::ActorState,

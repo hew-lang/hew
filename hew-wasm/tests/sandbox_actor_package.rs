@@ -1709,6 +1709,32 @@ fn main() {
 }
 
 #[test]
+fn starting_a_child_reports_the_required_host_service_before_execution() {
+    let trace = execute_expected(
+        r#"
+import std.process as child;
+fn main() {
+    println("must not execute");
+    let command = child.command("worker", ["order"]);
+    let limits = child.CaptureLimits { timeout: 1s, max_output_bytes: 32 };
+    let _ = command.output(limits);
+}
+"#,
+        "sandbox_rejected",
+    );
+    assert!(stdout(&trace).is_empty());
+    let rejection = &trace["final_state"]["sandbox_rejections"][0];
+    assert_eq!(rejection["category"], "native_only", "{rejection}");
+    assert!(
+        rejection["message"]
+            .as_str()
+            .unwrap()
+            .contains("Process execution"),
+        "{rejection}"
+    );
+}
+
+#[test]
 fn cli_argument_admission_keeps_native_environment_operations_refused() {
     let trace = execute_expected(
         r#"

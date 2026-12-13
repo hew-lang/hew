@@ -552,10 +552,16 @@ function checkAdmission(
     if (refusal) return rejectRegistration(refusal);
   }
 
+  // A native call can bring in helpers for error handling. Report the
+  // required host service even if a missing helper appears first.
+  let firstMissingExtern: Refused | undefined;
   for (const entry of pkg.externs) {
     const refusal = registrationRefusal(resolveExtern(entry), bridges);
-    if (refusal) return rejectRegistration(refusal);
+    if (!refusal) continue;
+    if (refusal.category === "native_only") return rejectRegistration(refusal);
+    firstMissingExtern ??= refusal;
   }
+  if (firstMissingExtern) return rejectRegistration(firstMissingExtern);
 
   for (const kind of pkg.suspend_kinds) {
     const refusal = suspensionRefusal(kind);

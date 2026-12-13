@@ -494,8 +494,21 @@ fn main() {
     }
 
     #[test]
-    fn wasm_separates_network_settings_from_transport_functions() {
+    fn invalid_actor_methods_do_not_request_a_tcp_socket() {
+        for name in ["HewActor", "BoxedActor"] {
+            let source = format!("fn inspect(value: {name}) {{ value.missing(); }}");
+            for output in [check_native(&source), check_wasm(&source)] {
+                assert_eq!(output.errors.len(), 1, "{:#?}", output.errors);
+                assert_eq!(output.errors[0].kind, TypeErrorKind::UndefinedMethod);
+            }
+        }
+    }
+
+    #[test]
+    fn wasm_separates_portable_settings_from_host_functions() {
         for (module, allowed, denied) in [
+            ("std.process", "command", "start"),
+            ("std.process", "inherited_options", "run_argv"),
             ("std.net", "parse_endpoint", "listen"),
             ("std.net.tls", "options", "connect"),
             ("std.net.websocket", "options", "listen"),
@@ -505,7 +518,7 @@ fn main() {
                 (format!("import {module}.{{{allowed}, {denied}}};"), ""),
             ] {
                 let source = format!(
-                    "{imports}\nfn main() {{ let _settings = {prefix}{allowed}; let _socket = {prefix}{denied}; }}\n"
+                    "{imports}\nfn main() {{ let _settings = {prefix}{allowed}; let _operation = {prefix}{denied}; }}\n"
                 );
                 let output = check_wasm_with_registry(&source);
                 let errors = output

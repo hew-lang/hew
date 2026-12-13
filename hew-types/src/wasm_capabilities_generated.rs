@@ -145,6 +145,7 @@ pub mod wasm_capability_ids {
     pub const PATTERNS_ADTS_GENERICS: WasmCapabilityId = WasmCapabilityId("patterns-adts-generics");
     pub const PROCESS_CONTEXT: WasmCapabilityId = WasmCapabilityId("process-context");
     pub const PROCESS_EXECUTION: WasmCapabilityId = WasmCapabilityId("process-execution");
+    pub const PROCESS_SETTINGS: WasmCapabilityId = WasmCapabilityId("process-settings");
     pub const QUIC: WasmCapabilityId = WasmCapabilityId("quic");
     pub const SELECT: WasmCapabilityId = WasmCapabilityId("select");
     pub const SEMAPHORE_BLOCKING_ACQUIRE: WasmCapabilityId = WasmCapabilityId("semaphore-blocking-acquire");
@@ -186,7 +187,6 @@ pub const NATIVE_ONLY_WASM_MODULE_REJECTIONS: &[WasmModuleRejection] = &[
     WasmModuleRejection { module: "std.net.http.client", feature: WasmUnsupportedFeature::HttpClient },
     WasmModuleRejection { module: "std.net.smtp", feature: WasmUnsupportedFeature::Smtp },
     WasmModuleRejection { module: "std.net.http.server", feature: WasmUnsupportedFeature::HttpServer },
-    WasmModuleRejection { module: "std.process", feature: WasmUnsupportedFeature::ProcessExecution },
     WasmModuleRejection { module: "std.net.quic", feature: WasmUnsupportedFeature::Quic },
     WasmModuleRejection { module: "std.net.dns", feature: WasmUnsupportedFeature::Dns },
 ];
@@ -202,6 +202,12 @@ pub const NATIVE_ONLY_WASM_FUNCTION_REJECTIONS: &[WasmFunctionRejection] = &[
     WasmFunctionRejection { module: "std.net", function: "connect", feature: WasmUnsupportedFeature::TcpNetworking },
     WasmFunctionRejection { module: "std.net", function: "connect_timeout", feature: WasmUnsupportedFeature::TcpNetworking },
     WasmFunctionRejection { module: "std.net", function: "broadcast_except", feature: WasmUnsupportedFeature::TcpNetworking },
+    WasmFunctionRejection { module: "std.process", function: "run", feature: WasmUnsupportedFeature::ProcessExecution },
+    WasmFunctionRejection { module: "std.process", function: "run_argv", feature: WasmUnsupportedFeature::ProcessExecution },
+    WasmFunctionRejection { module: "std.process", function: "start", feature: WasmUnsupportedFeature::ProcessExecution },
+    WasmFunctionRejection { module: "std.process", function: "start_with_options", feature: WasmUnsupportedFeature::ProcessExecution },
+    WasmFunctionRejection { module: "std.process.Command", function: "output", feature: WasmUnsupportedFeature::ProcessExecution },
+    WasmFunctionRejection { module: "std.process.Command", function: "output_with_options", feature: WasmUnsupportedFeature::ProcessExecution },
     WasmFunctionRejection { module: "std.net.tls", function: "connect", feature: WasmUnsupportedFeature::Tls },
     WasmFunctionRejection { module: "std.os", function: "hostname", feature: WasmUnsupportedFeature::OsEnv },
     WasmFunctionRejection { module: "std.os", function: "pid", feature: WasmUnsupportedFeature::OsEnv },
@@ -221,12 +227,29 @@ pub const NATIVE_ONLY_WASM_FUNCTION_REJECTIONS: &[WasmFunctionRejection] = &[
     WasmFunctionRejection { module: "std.work", function: "serve", feature: WasmUnsupportedFeature::Distributed },
 ];
 
+/// Canonical receiver declarations whose methods require a native handle.
+pub(crate) const NATIVE_ONLY_WASM_RECEIVERS: &[(&str, WasmUnsupportedFeature)] = &[
+    ("std.net.http.client.Response", WasmUnsupportedFeature::HttpClient),
+    ("std.net.smtp.Conn", WasmUnsupportedFeature::Smtp),
+    ("std.net.websocket.Conn", WasmUnsupportedFeature::WebSocket),
+    ("std.net.websocket.Server", WasmUnsupportedFeature::WebSocket),
+    ("std.net.http.server.Server", WasmUnsupportedFeature::HttpServer),
+    ("std.net.http.server.Request", WasmUnsupportedFeature::HttpServer),
+    ("std.net.Listener", WasmUnsupportedFeature::TcpNetworking),
+    ("std.net.Connection", WasmUnsupportedFeature::TcpNetworking),
+    ("std.process.Child", WasmUnsupportedFeature::ProcessExecution),
+    ("std.net.tls.TlsStream", WasmUnsupportedFeature::Tls),
+    ("std.net.quic.QUICEndpoint", WasmUnsupportedFeature::Quic),
+    ("std.net.quic.QUICConnection", WasmUnsupportedFeature::Quic),
+    ("std.net.quic.QUICStream", WasmUnsupportedFeature::Quic),
+    ("std.net.quic.QUICEvent", WasmUnsupportedFeature::Quic),
+];
+
 /// Generated canonical native-only module identities for sandbox and checker consumers.
 pub const NATIVE_ONLY_WASM_MODULES: &[&str] = &[
     "std.net.http.client",
     "std.net.smtp",
     "std.net.http.server",
-    "std.process",
     "std.net.quic",
     "std.net.dns",
 ];

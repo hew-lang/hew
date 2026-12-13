@@ -789,10 +789,24 @@ fn a_crashed_actor_discloses_its_fault_after_buffered_pipe_values() {
         "panic",
     );
     assert_eq!(stdout(&trace), "handler crashed\nfirst=1\n");
-    assert_eq!(
-        trace["final_state"]["runtime_failures"][0]["message"],
-        "producer crash"
+    // The actor reports its own panic. After the buffered item, the
+    // reader fails for a different reason and names the lost producer.
+    let reports = stderr(&trace);
+    let (actor, reader) = reports.split_once("pipe faulted:").expect("failed read");
+    assert!(actor.contains("producer crash"), "{reports}");
+    assert!(
+        actor.contains("in actor Producer#1 handler Producer.go"),
+        "{reports}"
     );
+    assert!(!reports.contains("secondary failure"), "{reports}");
+    let failures = trace["final_state"]["runtime_failures"].as_array().unwrap();
+    assert_eq!(failures.len(), 2, "{failures:?}");
+    // The terminal reader failure precedes outstanding actor failures in
+    // the structured result. The emitted diagnostics retain execution order.
+    assert_eq!(failures[1]["message"], "producer crash");
+    let detail = "producer actor 1 crashed while holding a sink; no more items will arrive";
+    assert_eq!(reader.trim(), detail);
+    assert_eq!(failures[0]["message"], format!("pipe faulted: {detail}"));
 }
 
 #[test]

@@ -14,9 +14,12 @@ pub fn run() {
     if command == "reserve" {
         assert(pending.is_empty());
         let first = service.acquire<Stock>("warehouse").expect("original worker");
-        assert(inbox.submit(queue, inbox.Order { number: 27, units: 2 }));
-        assert(inbox.submit(queue, inbox.Order { number: 29, units: 1 }));
-        assert(!inbox.submit(queue, inbox.Order { number: 30, units: 1 }));
+        let orders: Vec<inbox.Order> = [
+            inbox.Order { number: 27, units: 2 },
+            inbox.Order { number: 29, units: 1 },
+            inbox.Order { number: 30, units: 1 },
+        ];
+        assert(inbox.submit(queue, orders) == 2);
         let head = queue.entries().expect("inbox")[0];
         match first.reserve(head.number, head.units) {
             .Err(error) => assert(error.outcome() == CallOutcome.Unknown),
@@ -46,7 +49,7 @@ pub fn run() {
     proceed("rollback");
     let original = service.acquire<Stock>("warehouse").expect("new warehouse grant");
     assert(original.reserve(28, 3).expect("read newer receipt") == 5);
-    assert(inbox.submit(queue, inbox.Order { number: 30, units: 1 }));
+    assert(inbox.submit(queue, [inbox.Order { number: 30, units: 1 }]) == 1);
     let retry = queue.entries().expect("retry")[0];
     let balance = original.reserve(retry.number, retry.units).expect("reserve after rollback");
     queue.complete(retry.number).expect("confirm retry");

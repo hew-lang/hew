@@ -19,7 +19,7 @@ fn accept_orders(book: inbox.Inbox, consume queue: Sink<inbox.Order>) {
             break;
         }
         let order = inbox.Order { number: line.to_int().expect("order number"), units: 1 };
-        if inbox.submit(book, order) {
+        if inbox.submit(book, [order]) == 1 {
             queue.send(order).expect("notify dispatcher");
         }
     }

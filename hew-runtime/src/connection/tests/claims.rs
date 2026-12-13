@@ -97,7 +97,7 @@ fn claim_reserve_publish_retire_exact_owner_lifecycle() {
     let (mgr_ptr, transport) = claim_test_mgr();
     // SAFETY: mgr_ptr is live until free below.
     let mgr = unsafe { &*mgr_ptr };
-    let cred = Some(PeerCredential::NoiseKey([7u8; 32]));
+    let cred = Some(PeerCredential::Signer([7u8; 32]));
 
     match reserve_claim(mgr, 42, cred.as_ref(), 100, 1) {
         ClaimReservation::Reserved { superseded, .. } => assert!(superseded.is_none()),
@@ -227,8 +227,8 @@ fn claim_reserve_rejects_different_credential_over_published() {
     let (mgr_ptr, transport) = claim_test_mgr();
     // SAFETY: mgr_ptr live until free.
     let mgr = unsafe { &*mgr_ptr };
-    let cred_a = Some(PeerCredential::NoiseKey([0xAA; 32]));
-    let cred_b = Some(PeerCredential::NoiseKey([0xBB; 32]));
+    let cred_a = Some(PeerCredential::Signer([0xAA; 32]));
+    let cred_b = Some(PeerCredential::Signer([0xBB; 32]));
 
     // A owns 42, Published.
     assert!(matches!(
@@ -261,7 +261,7 @@ fn claim_reserve_supersedes_same_credential_and_abort_restores_it() {
     let (mgr_ptr, transport) = claim_test_mgr();
     // SAFETY: mgr_ptr live until free.
     let mgr = unsafe { &*mgr_ptr };
-    let cred = Some(PeerCredential::NoiseKey([0xCC; 32]));
+    let cred = Some(PeerCredential::Signer([0xCC; 32]));
 
     assert!(matches!(
         reserve_claim(mgr, 42, cred.as_ref(), 100, 1),
@@ -342,7 +342,7 @@ fn claim_publish_aborts_when_superseded_in_reserve_window() {
     let (mgr_ptr, transport) = claim_test_mgr();
     // SAFETY: mgr_ptr live until free.
     let mgr = unsafe { &*mgr_ptr };
-    let cred = Some(PeerCredential::NoiseKey([0xDD; 32]));
+    let cred = Some(PeerCredential::Signer([0xDD; 32]));
 
     // A reserves + publishes.
     assert!(matches!(
@@ -458,7 +458,7 @@ fn claim_concurrent_reserve_publish_yields_exactly_one_owner() {
             let mgr = unsafe { &*(mgr_addr as *mut HewConnMgr) };
             let conn_id = 1000 + c_int::from(i);
             let token = 1000 + u64::from(i);
-            let cred = Some(PeerCredential::NoiseKey([i; 32]));
+            let cred = Some(PeerCredential::Signer([i; 32]));
             match reserve_claim(mgr, 42, cred.as_ref(), conn_id, token) {
                 ClaimReservation::Reserved { .. } => {
                     if publish_claim(mgr, 42, conn_id, token) {
@@ -489,6 +489,79 @@ fn claim_concurrent_reserve_publish_yields_exactly_one_owner() {
         }
     }
     drop(winners);
+    free_claim_test_mgr(mgr_ptr, transport);
+}
+
+/// A waiter cannot reuse the original reservation's alias if a third
+/// admission obtained it after abort and before the waiter reacquired the lock.
+#[test]
+fn waiting_admission_reselects_an_alias_after_an_abort() {
+    use crate::cluster_admission::{authority_identity, issue, write_bundle, Admission};
+    use crate::connection::admission_script::{install, Point};
+    use crate::peer_binding::PeerAuthConfig;
+
+    let directory = tempfile::tempdir().unwrap();
+    let authority = directory.path().join("root");
+    let bundle = directory.path().join("bundle");
+    authority_identity(&authority).unwrap();
+    let signer = crate::node_signer::NodeSigner::ephemeral().unwrap();
+    write_bundle(&bundle, &issue(&authority, &signer.public()).unwrap()).unwrap();
+    let mut config = PeerAuthConfig::default();
+    config.admission = Some(Arc::new(Admission::load(&bundle).unwrap()));
+    let (mgr_ptr, transport) = claim_test_mgr();
+    // SAFETY: the newly allocated manager is exclusively owned until the
+    // scoped waiter starts, and is freed only after that thread exits.
+    let mgr = unsafe {
+        (*mgr_ptr).auth = config.snapshot();
+        &*mgr_ptr
+    };
+    assert!(matches!(
+        reserve_claim(mgr, 2, None, 90, 90),
+        ClaimReservation::Reserved { .. }
+    ));
+    let (reached, waiting) = std::sync::mpsc::channel();
+    let script = install(&[(
+        mgr_ptr,
+        Arc::new(move |point, _| {
+            if point == Point::WaitingForClaim {
+                reached.send(()).unwrap();
+            }
+        }),
+    )]);
+    std::thread::scope(|scope| {
+        let waiter = scope.spawn(|| {
+            reserve_identity_claim(
+                mgr,
+                test_node_identity(2),
+                0,
+                1,
+                None,
+                100,
+                100,
+                None,
+                TEST_ADMISSION,
+                Commit::Initiator(0),
+            )
+        });
+        waiting.recv_timeout(Duration::from_secs(2)).unwrap();
+        // Model abort and reassignment in one lock interval so the test
+        // always exercises the ordering that formerly duplicated slot 2.
+        {
+            let mut claims = mgr.claims.0.lock_or_recover();
+            let mut replacement = claims.remove(&test_node_identity(2)).unwrap();
+            replacement.conn_id = 101;
+            replacement.publication_token = 101;
+            claims.insert(test_node_identity(9), replacement);
+        }
+        mgr.claims.1.notify_all();
+        assert!(matches!(
+            waiter.join().unwrap(),
+            ClaimReservation::Reserved { .. }
+        ));
+    });
+    drop(script);
+    assert_eq!(claim_snapshot(mgr, 9).unwrap().route_slot, 2);
+    assert_eq!(claim_snapshot(mgr, 2).unwrap().route_slot, 3);
     free_claim_test_mgr(mgr_ptr, transport);
 }
 

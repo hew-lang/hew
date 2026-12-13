@@ -471,9 +471,9 @@ fn run_node_peer_auth_surface_persists_keys_and_runs() {
     let authority = dir.path().join("authority.key");
     hew_runtime::cluster_admission::authority_identity(&authority).expect("create authority");
     let identity =
-        hew_runtime::quic_mesh::mesh_identity_load_or_create(&dir.path().join("node.key"))
-            .expect("create mesh identity");
-    let credential = hew_runtime::peer_binding::PeerCredential::Spki(identity.spki().to_vec());
+        hew_runtime::node_signer::NodeSigner::load_or_create(&dir.path().join("node.key"))
+            .expect("create signing identity");
+    let credential = identity.public();
     let bundle =
         hew_runtime::cluster_admission::issue(&authority, &credential).expect("issue enrolment");
     hew_runtime::cluster_admission::write_bundle(&dir.path().join("node.enrollment"), &bundle)
@@ -512,31 +512,30 @@ fn main() {
         String::from_utf8_lossy(&output.stdout),
         String::from_utf8_lossy(&output.stderr),
     );
-    // `Node::identity_key()` must export this node's stable mesh credential
-    // (the loaded cert SPKI as lowercase hex) *before* start froze the snapshot;
-    // it is non-empty and pure lowercase hex.
+    // The public key is identical across transports and TLS certificate renewals.
     let stdout = strip_ansi(&String::from_utf8_lossy(&output.stdout));
     let id_hex = stdout
         .trim()
         .strip_prefix("peer-auth ok id=")
         .expect("identity_key round-trip line");
-    assert!(
-        !id_hex.is_empty()
-            && id_hex
-                .chars()
-                .all(|c| c.is_ascii_hexdigit() && !c.is_ascii_uppercase()),
-        "identity_key must export non-empty lowercase hex; got {id_hex:?}"
-    );
-
+    assert_eq!(id_hex, hew_runtime::peer_binding::hex_lower(&credential));
     let keyfile = dir.path().join("node.key");
     let first = std::fs::read(&keyfile).expect("load_keys must persist a keyfile");
     assert!(
-        first.starts_with(b"HEWMESHKEY1\0"),
-        "keyfile must carry the mesh magic"
+        first.starts_with(b"HEW-ND01\0"),
+        "keyfile must carry the signer magic"
     );
 
     // Stable identity: a second run loads the existing key, never overwrites.
+    let tcp = std::fs::read_to_string(&path)
+        .unwrap()
+        .replace("NodeTransport.QuicMesh", "NodeTransport.Tcp");
+    std::fs::write(&path, tcp).unwrap();
     let output2 = run_bounded_hew_run(&path, dir.path());
+    assert_eq!(
+        output.stdout, output2.stdout,
+        "node identity changed across transports"
+    );
     assert!(
         output2.status.success(),
         "second run should reuse the persisted key"
@@ -622,7 +621,7 @@ fn run_node_load_keys_corrupt_keyfile_is_surfaced_and_start_fails_closed() {
     require_codegen();
 
     let dir = support::tempdir();
-    // A keyfile that exists but is not a valid mesh keyfile frame.
+    // A keyfile that exists but is not a valid node signing key.
     std::fs::write(dir.path().join("node.key"), b"not-a-keyfile-frame")
         .expect("write corrupt keyfile");
     let path = dir.path().join("load_keys_corrupt.hew");

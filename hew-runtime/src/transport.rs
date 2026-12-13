@@ -797,6 +797,54 @@ pub(crate) unsafe fn hew_transport_is_tcp(transport: *const HewTransport) -> boo
     std::ptr::eq(unsafe { &*transport }.ops, &raw const TCP_OPS)
 }
 
+/// A duplicate of the live socket for node TLS. Closing the transport slot
+/// still wakes all outstanding reads and writes on this session.
+pub(crate) struct NodeSocket(Socket);
+
+impl NodeSocket {
+    pub(crate) fn read_exact(&self, mut output: &mut [u8]) -> bool {
+        while !output.is_empty() {
+            if attempt_socket_timeout(&self.0, true).is_err() {
+                return false;
+            }
+            match (&self.0).read(output) {
+                Ok(0) => return false,
+                Ok(n) => output = &mut output[n..],
+                Err(error) if error.kind() == ErrorKind::Interrupted => {}
+                Err(_) => return false,
+            }
+        }
+        true
+    }
+
+    pub(crate) fn write_all(&self, mut bytes: &[u8]) -> bool {
+        while !bytes.is_empty() {
+            if attempt_socket_timeout(&self.0, false).is_err() {
+                return false;
+            }
+            match self.0.send_with_flags(bytes, FRAMED_SEND_FLAGS) {
+                Ok(0) => return false,
+                Ok(n) => bytes = &bytes[n..],
+                Err(error) if error.kind() == ErrorKind::Interrupted => {}
+                Err(_) => return false,
+            }
+        }
+        true
+    }
+}
+
+/// # Safety
+/// The caller pins a valid transport and its connection slot for the lookup.
+pub(crate) unsafe fn node_socket(transport: *mut HewTransport, conn: c_int) -> Option<NodeSocket> {
+    // SAFETY: caller pins the transport and the ops check establishes its type.
+    if !unsafe { hew_transport_is_tcp(transport) } {
+        return None;
+    }
+    // SAFETY: TCP ops identify this private type. Null drivers are refused.
+    let tcp = unsafe { (*transport).r#impl.cast::<TcpTransport>().as_ref() }?;
+    Some(NodeSocket(tcp.slots.get_conn(conn).ok()??))
+}
+
 /// The port a TCP transport's listener is bound to, or `None` for another
 /// transport or before it listens.
 ///

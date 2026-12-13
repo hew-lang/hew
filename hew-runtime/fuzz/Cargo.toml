@@ -11,8 +11,7 @@ cargo-fuzz = true
 
 [dependencies]
 libfuzzer-sys = "0.4.13"
-# The default `full` feature pulls tokio, quinn, rustls and hyper; the
-# targets need none of them.
+# The fuzz targets can run without the profiler or QUIC carrier.
 hew-runtime = { path = "..", default-features = false, features = ["fuzzing"] }
 
 [[bin]]

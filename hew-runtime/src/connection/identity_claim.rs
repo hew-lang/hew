@@ -80,7 +80,7 @@ pub(super) enum Commit {
 
 impl Commit {
     /// The role this end takes once the records are exchanged. The node with
-    /// the lower `NodeId` initiates, as it does the Noise handshake.
+    /// the lower `NodeId` initiates the commit.
     pub(super) fn negotiate(local: NodeId, peer: NodeId) -> Self {
         if local_dials_first(local, peer) {
             // The order arrives with the responder's commit.
@@ -205,16 +205,13 @@ pub(super) fn reserve_identity_claim(
     admission: AdmissionStart,
     commit: Commit,
 ) -> ClaimReservation {
-    if (route_slot == 0 && mgr.auth.admission().is_none()) || session_incarnation == 0 {
+    if (route_slot == 0 && !mgr.auth.has_authority()) || session_incarnation == 0 {
         return ClaimReservation::Rejected(format!(
             "invalid route slot/session for NodeId {node_id} (route_slot={route_slot}, session={session_incarnation})"
         ));
     }
     let (lock, condvar) = &mgr.claims;
     let mut map = lock.lock_or_recover();
-    let Some(route_slot) = select_route_alias(&map, mgr.local_node_id, node_id, route_slot) else {
-        return ClaimReservation::Rejected("peer route alias space is exhausted".into());
-    };
     loop {
         if mgr.reconnect_shutdown.load(Ordering::Acquire)
             || crate::transport::connection_attempt_remaining()
@@ -230,6 +227,12 @@ pub(super) fn reserve_identity_claim(
             // publish or abort, then re-evaluate. Bounded to avoid wedging. A
             // provisional admission may also abort and restore the exact
             // retired predecessor a reconnect is waiting to replace.
+            #[cfg(test)]
+            super::admission_script::reach(
+                mgr,
+                super::admission_script::Point::WaitingForClaim,
+                admission.origin,
+            );
             let (guard, timeout) = condvar.wait_timeout_or_recover(
                 map,
                 crate::transport::connection_attempt_remaining().map_or(
@@ -247,6 +250,12 @@ pub(super) fn reserve_identity_claim(
             }
             continue;
         }
+        // Waiting releases the claims lock. If the previous admission
+        // aborted, another node may now own its provisional alias.
+        let Some(route_slot) = select_route_alias(&map, mgr.local_node_id, node_id, route_slot)
+        else {
+            return ClaimReservation::Rejected("peer route alias space is exhausted".into());
+        };
         let claim = LiveClaim {
             credential: credential.cloned(),
             route_slot,

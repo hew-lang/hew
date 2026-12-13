@@ -173,7 +173,11 @@ impl NodeConfig {
                 if file_key.is_empty() {
                     return error problem(file, "cluster.key", "required non-empty path");
                 }
-                path.combine(path.dirname(path.absolute(file)), file_key)
+                if file_key == ":ephemeral:" {
+                    file_key
+                } else {
+                    path.combine(path.dirname(path.absolute(file)), file_key)
+                }
             }
         };
         // Validate the file's schema even when an environment override is set.
@@ -186,6 +190,8 @@ impl NodeConfig {
             .Some(path) => path,
             .None => if file_cluster.is_empty() {
                 ""
+            } else if file_cluster.starts_with("spiffe:") {
+                file_cluster
             } else {
                 path.combine(path.dirname(path.absolute(file)), file_cluster)
             }

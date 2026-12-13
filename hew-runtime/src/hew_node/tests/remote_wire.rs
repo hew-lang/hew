@@ -993,7 +993,7 @@ fn unconfigured_peer_pair_rejected_during_connection_admission() {
     crate::registry::hew_registry_clear();
 
     // Each TestNode has a real local identity, but neither snapshot binds the
-    // other peer's Noise key to its claimed route slot.
+    // other peer's signer to its claimed route slot.
     let node1_bind = CString::new("127.0.0.1:0").unwrap();
     // SAFETY: bind address is a valid C string for the duration of this test.
     let node1 = unsafe { TestNode::new(342, &node1_bind) };

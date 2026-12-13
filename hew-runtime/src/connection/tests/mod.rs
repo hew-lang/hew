@@ -43,37 +43,9 @@ mod retention;
 mod route_refusal;
 mod teardown;
 
-/// A connection actor with a real Noise channel whose peer half is dropped;
-/// for tests that never read what the actor sends.
+/// A scripted transport substitutes for an established encrypted channel.
 fn test_actor(conn_id: c_int) -> ConnectionActor {
-    ConnectionActor::new(conn_id, Arc::new(ChannelProtection::test_noise_pair().0))
-}
-
-/// A connection actor with a real Noise channel, plus the peer's half to open
-/// the frames it sends.
-fn test_actor_with_peer(conn_id: c_int) -> (ConnectionActor, snow::TransportState) {
-    let (channel, peer) = ChannelProtection::test_noise_pair();
-    (ConnectionActor::new(conn_id, Arc::new(channel)), peer)
-}
-
-/// A connection actor on a quic-mesh channel, whose frames pass through
-/// unchanged because the transport's TLS protects them.
-#[cfg(feature = "quic")]
-fn test_mesh_actor(conn_id: c_int) -> ConnectionActor {
-    ConnectionActor::new(
-        conn_id,
-        Arc::new(ChannelProtection::QuicMeshTls(Mutex::new(false))),
-    )
-}
-
-/// Open one recorded sealed frame with the peer's half of the channel.
-fn open_sent_frame(peer: &mut snow::TransportState, sealed: &[u8]) -> Vec<u8> {
-    let mut frame = vec![0u8; sealed.len()];
-    let n = peer
-        .read_message(sealed, &mut frame)
-        .expect("recorded frame opens with the peer's channel half");
-    frame.truncate(n);
-    frame
+    ConnectionActor::new(conn_id, Arc::new(ChannelProtection::test_transport()))
 }
 
 fn last_error_string() -> String {

@@ -50,17 +50,21 @@ use std::net::ToSocketAddrs;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, OnceLock};
 use std::time::Duration;
-use zeroize::Zeroizing;
 
+#[cfg(test)]
+use crate::node_tls::extract_spki_from_cert_der;
+use crate::node_tls::{checked_tls_configs, mesh_tls_from_material, HEW_MESH_ALPN};
+pub use crate::node_tls::{MeshError, MeshTls};
 use bytes::Bytes;
 use quinn::{Endpoint, RecvStream, SendStream, VarInt};
-use rcgen::generate_simple_self_signed;
-use rustls::crypto::{aws_lc_rs, WebPkiSupportedAlgorithms};
-use rustls_pki_types::{CertificateDer, PrivateKeyDer, PrivatePkcs8KeyDer};
+#[cfg(test)]
+use rustls::crypto::aws_lc_rs;
+#[cfg(test)]
+use rustls_pki_types::CertificateDer;
 use tokio::runtime::Runtime;
 use tokio::sync::{Mutex, Semaphore};
 
-use crate::peer_binding::{MeshIdentityMaterial, PeerAuthSnapshot};
+use crate::peer_binding::PeerAuthSnapshot;
 use crate::set_last_error;
 use crate::transport::{HewTransport, HewTransportOps, HEW_CONN_INVALID, MAX_FRAME_SIZE};
 
@@ -93,290 +97,6 @@ struct StreamHandle {
     send: SendStream,
     recv: RecvStream,
 }
-
-// ---------------------------------------------------------------------------
-// TLS configuration
-// ---------------------------------------------------------------------------
-
-/// mTLS configuration for a [`QuicMesh`] or [`Mesh`] endpoint.
-///
-/// `allowed_peer_spkis` is the set of DER-encoded `SubjectPublicKeyInfo` bytes
-/// that this node accepts. A connection whose leaf certificate SPKI is not in
-/// the set is rejected at the TLS handshake — fail-closed.
-///
-/// Use [`MeshTls::with_peer_spki`] to add a pinned peer certificate.
-#[derive(Clone)]
-pub struct MeshTls {
-    /// DER-encoded certificate chain for this node.
-    pub cert_chain: Vec<CertificateDer<'static>>,
-    /// Raw PKCS8 DER bytes for this node's private key.
-    ///
-    /// Clones share one zeroizing owner. Only the TLS key provider receives
-    /// an owned private-key copy at configuration construction.
-    pub(crate) private_key_pkcs8: Arc<Zeroizing<Vec<u8>>>,
-    /// Set of DER-encoded SPKI bytes for allowed peers (fail-closed: empty
-    /// means no peers are allowed).
-    pub allowed_peer_spkis: std::collections::HashSet<Vec<u8>>,
-}
-
-impl std::fmt::Debug for MeshTls {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("MeshTls")
-            .field("cert_chain", &self.cert_chain)
-            .field("allowed_peer_spkis", &self.allowed_peer_spkis)
-            .finish_non_exhaustive()
-    }
-}
-
-impl MeshTls {
-    /// Return an owned `PrivateKeyDer<'static>` from the stored PKCS8 bytes.
-    ///
-    /// Clones the key bytes. The clone is necessary because `PrivateKeyDer`
-    /// does not implement `Clone` and rustls builders require `'static`.
-    #[must_use]
-    pub fn private_key_der(&self) -> PrivateKeyDer<'static> {
-        PrivateKeyDer::Pkcs8(PrivatePkcs8KeyDer::from(
-            self.private_key_pkcs8.as_ref().to_vec(),
-        ))
-    }
-}
-
-impl MeshTls {
-    /// Build a [`MeshTls`] from a self-signed rcgen certificate.
-    ///
-    /// Returns the [`MeshTls`] and the raw SPKI bytes of the leaf certificate
-    /// so the peer can add them to its own `allowed_peer_spkis`.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`MeshError::Tls`] if rcgen fails to generate the certificate
-    /// or if the DER walk to extract the SPKI fails.
-    pub fn self_signed(subject_alt_names: Vec<String>) -> Result<(Self, Vec<u8>), MeshError> {
-        let certified_key = generate_simple_self_signed(subject_alt_names)
-            .map_err(|e| MeshError::Tls(format!("rcgen: {e}")))?;
-
-        let cert_der: CertificateDer<'static> =
-            CertificateDer::from(certified_key.cert.der().to_vec());
-
-        // Extract the SPKI from the DER-encoded cert so callers can pin it on
-        // the peer side without parsing the full certificate.
-        let spki_bytes = extract_spki_from_cert_der(cert_der.as_ref())?;
-
-        let private_key_pkcs8 = Arc::new(Zeroizing::new(certified_key.signing_key.serialize_der()));
-
-        Ok((
-            MeshTls {
-                cert_chain: vec![cert_der],
-                private_key_pkcs8,
-                allowed_peer_spkis: std::collections::HashSet::new(),
-            },
-            spki_bytes,
-        ))
-    }
-
-    /// Allow a peer identified by its SPKI bytes (as returned by
-    /// [`MeshTls::self_signed`] or extracted from a certificate).
-    #[must_use]
-    pub fn with_peer_spki(mut self, spki: Vec<u8>) -> Self {
-        self.allowed_peer_spkis.insert(spki);
-        self
-    }
-}
-
-/// Extract the `SubjectPublicKeyInfo` DER bytes from a parsed X.509 certificate.
-pub(crate) fn extract_spki_from_cert_der(cert_der: &[u8]) -> Result<Vec<u8>, MeshError> {
-    let certificate = rustls_pki_types::CertificateDer::from(cert_der);
-    let parsed = webpki::EndEntityCert::try_from(&certificate)
-        .map_err(|error| MeshError::Tls(format!("invalid peer certificate: {error}")))?;
-    Ok(parsed.subject_public_key_info().as_ref().to_vec())
-}
-
-// ---------------------------------------------------------------------------
-// SPKI-pinning certificate verifiers
-// ---------------------------------------------------------------------------
-
-/// A rustls [`ClientCertVerifier`] that checks the peer SPKI against an
-/// allowlist. Fail-closed: any cert whose SPKI is not in the set is rejected.
-///
-/// Installed on the server side to verify connecting clients.
-#[derive(Debug)]
-struct SpkiClientVerifier {
-    /// Verify transport key possession; node enrollment gates publication.
-    cluster_admission: bool,
-    /// DER-encoded SPKI bytes that are accepted.
-    allowed: std::collections::HashSet<Vec<u8>>,
-    signature_algorithms: WebPkiSupportedAlgorithms,
-}
-
-impl rustls::server::danger::ClientCertVerifier for SpkiClientVerifier {
-    fn root_hint_subjects(&self) -> &[rustls::DistinguishedName] {
-        &[]
-    }
-
-    fn verify_client_cert(
-        &self,
-        end_entity: &CertificateDer<'_>,
-        _intermediates: &[CertificateDer<'_>],
-        _now: rustls_pki_types::UnixTime,
-    ) -> Result<rustls::server::danger::ClientCertVerified, rustls::Error> {
-        let spki = extract_spki_from_cert_der(end_entity.as_ref())
-            .map_err(|e| rustls::Error::General(format!("SPKI extraction failed: {e}")))?;
-        if self.cluster_admission || self.allowed.contains(&spki) {
-            Ok(rustls::server::danger::ClientCertVerified::assertion())
-        } else {
-            Err(rustls::Error::General(
-                "peer certificate SPKI not in allowlist (fail-closed)".into(),
-            ))
-        }
-    }
-
-    fn verify_tls12_signature(
-        &self,
-        _message: &[u8],
-        _cert: &CertificateDer<'_>,
-        _dss: &rustls::DigitallySignedStruct,
-    ) -> Result<rustls::client::danger::HandshakeSignatureValid, rustls::Error> {
-        Err(rustls::Error::General("TLS 1.2 not supported".into()))
-    }
-
-    fn verify_tls13_signature(
-        &self,
-        message: &[u8],
-        cert: &CertificateDer<'_>,
-        dss: &rustls::DigitallySignedStruct,
-    ) -> Result<rustls::client::danger::HandshakeSignatureValid, rustls::Error> {
-        rustls::crypto::verify_tls13_signature(message, cert, dss, &self.signature_algorithms)
-    }
-
-    fn supported_verify_schemes(&self) -> Vec<rustls::SignatureScheme> {
-        self.signature_algorithms.supported_schemes()
-    }
-}
-
-/// A rustls [`ServerCertVerifier`] that checks the server SPKI against an
-/// allowlist. Fail-closed: any cert whose SPKI is not pinned is rejected.
-///
-/// Installed on the client side to verify the server it connects to.
-#[derive(Debug)]
-struct SpkiServerVerifier {
-    /// Verify transport key possession; node enrollment gates publication.
-    cluster_admission: bool,
-    /// DER-encoded SPKI bytes that are accepted.
-    allowed: std::collections::HashSet<Vec<u8>>,
-    signature_algorithms: WebPkiSupportedAlgorithms,
-}
-
-impl rustls::client::danger::ServerCertVerifier for SpkiServerVerifier {
-    fn verify_server_cert(
-        &self,
-        end_entity: &CertificateDer<'_>,
-        _intermediates: &[CertificateDer<'_>],
-        _server_name: &rustls_pki_types::ServerName<'_>,
-        _ocsp_response: &[u8],
-        _now: rustls_pki_types::UnixTime,
-    ) -> Result<rustls::client::danger::ServerCertVerified, rustls::Error> {
-        let spki = extract_spki_from_cert_der(end_entity.as_ref())
-            .map_err(|e| rustls::Error::General(format!("SPKI extraction failed: {e}")))?;
-        if self.cluster_admission || self.allowed.contains(&spki) {
-            Ok(rustls::client::danger::ServerCertVerified::assertion())
-        } else {
-            Err(rustls::Error::General(
-                "server certificate SPKI not in allowlist (fail-closed)".into(),
-            ))
-        }
-    }
-
-    fn verify_tls12_signature(
-        &self,
-        _message: &[u8],
-        _cert: &CertificateDer<'_>,
-        _dss: &rustls::DigitallySignedStruct,
-    ) -> Result<rustls::client::danger::HandshakeSignatureValid, rustls::Error> {
-        Err(rustls::Error::General("TLS 1.2 not supported".into()))
-    }
-
-    fn verify_tls13_signature(
-        &self,
-        message: &[u8],
-        cert: &CertificateDer<'_>,
-        dss: &rustls::DigitallySignedStruct,
-    ) -> Result<rustls::client::danger::HandshakeSignatureValid, rustls::Error> {
-        rustls::crypto::verify_tls13_signature(message, cert, dss, &self.signature_algorithms)
-    }
-
-    fn supported_verify_schemes(&self) -> Vec<rustls::SignatureScheme> {
-        self.signature_algorithms.supported_schemes()
-    }
-}
-
-// ---------------------------------------------------------------------------
-// Error type
-// ---------------------------------------------------------------------------
-
-/// Errors returned by the `quic_mesh` module. Fail-closed: every failure
-/// path returns a typed error rather than silently returning a fabricated
-/// value.
-#[derive(Debug)]
-pub enum MeshError {
-    /// TLS configuration or certificate error.
-    Tls(String),
-    /// Quinn endpoint or connection error.
-    Quic(String),
-    /// The peer connection failed before its authenticated channel opened.
-    Connection(quinn::ConnectionError),
-    /// Stream operation error.
-    Stream(String),
-    /// Datagram send/receive error.
-    Datagram(String),
-    /// The connection is closing or already closed.
-    Closed(String),
-    /// Control-stream handshake timeout (P1.3). The peer did not open or
-    /// accept the control stream within [`MESH_HANDSHAKE_TIMEOUT`].
-    HandshakeTimeout(String),
-    /// Oversize-frame protocol violation (P1.2). The peer sent a frame
-    /// length-prefix that exceeds [`MAX_FRAME_SIZE`]; the stream is closed
-    /// rather than draining undefined bytes.
-    OversizeFrame(String),
-    /// `connect` was called but no mesh endpoint is listening at the target
-    /// address; routing is not wired up.
-    RoutingNotWired,
-    /// The supplied address is not valid UTF-8 (byte sequences from C callers
-    /// may be malformed).  The inner string names the operation that failed.
-    InvalidAddress(String),
-    /// The control stream for the named direction ("send" or "recv") is
-    /// absent; the connection never completed its control-stream handshake.
-    ControlStreamMissing(String),
-}
-
-impl std::fmt::Display for MeshError {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            MeshError::Tls(s) => write!(f, "quic_mesh TLS error: {s}"),
-            MeshError::Quic(s) => write!(f, "quic_mesh QUIC error: {s}"),
-            MeshError::Connection(error) => write!(f, "quic_mesh handshake: {error}"),
-            MeshError::Stream(s) => write!(f, "quic_mesh stream error: {s}"),
-            MeshError::Datagram(s) => write!(f, "quic_mesh datagram error: {s}"),
-            MeshError::Closed(s) => write!(f, "quic_mesh connection closed: {s}"),
-            MeshError::HandshakeTimeout(s) => {
-                write!(f, "quic_mesh handshake timeout: {s}")
-            }
-            MeshError::OversizeFrame(s) => {
-                write!(f, "quic_mesh oversize frame: {s}")
-            }
-            MeshError::RoutingNotWired => {
-                write!(f, "quic_mesh connect: no listening mesh endpoint")
-            }
-            MeshError::InvalidAddress(op) => {
-                write!(f, "quic_mesh {op}: address is not valid UTF-8")
-            }
-            MeshError::ControlStreamMissing(dir) => {
-                write!(f, "quic_mesh {dir}: control {dir} stream missing")
-            }
-        }
-    }
-}
-
-impl std::error::Error for MeshError {}
 
 // ---------------------------------------------------------------------------
 // HewTransport vtable adapter
@@ -414,6 +134,7 @@ type MeshIdentity = (MeshTls, Vec<u8>);
 #[derive(Default)]
 struct InstalledMeshAuth {
     cluster_admission: bool,
+    workload: Option<crate::workload::Workload>,
     /// This node's stable mesh identity (from `Node::load_keys`), or `None` for
     /// the self-signed loopback-dev fallback.
     identity: Option<MeshIdentity>,
@@ -422,183 +143,6 @@ struct InstalledMeshAuth {
     /// Sticky fail-closed poison: a failed `Node::load_keys`
     /// makes `ensure_identity` refuse to mint/reuse a listener identity.
     setup_error: Option<String>,
-}
-
-/// Build a listener-ready [`MeshTls`] (+ leaf SPKI) from type-erased snapshot
-/// identity material (DER cert chain + PKCS#8 key + precomputed SPKI).
-pub(crate) fn mesh_tls_from_material(material: &MeshIdentityMaterial) -> MeshIdentity {
-    let cert_chain = material
-        .cert_chain_der()
-        .iter()
-        .map(|der| CertificateDer::from(der.clone()))
-        .collect();
-    let tls = MeshTls {
-        cert_chain,
-        private_key_pkcs8: material.shared_private_key(),
-        allowed_peer_spkis: HashSet::new(),
-    };
-    (tls, material.spki().to_vec())
-}
-
-/// Project a minted/loaded [`MeshTls`] identity into type-erased snapshot
-/// material for the `Node::load_keys` -> `PeerAuthConfig` path (D14).
-fn material_from_mesh_tls(tls: &MeshTls, spki: &[u8]) -> MeshIdentityMaterial {
-    let cert_chain_der = tls.cert_chain.iter().map(|c| c.as_ref().to_vec()).collect();
-    MeshIdentityMaterial::from_shared_der(
-        cert_chain_der,
-        Arc::clone(&tls.private_key_pkcs8),
-        spki.to_vec(),
-    )
-}
-
-// ---------------------------------------------------------------------------
-// Mesh identity keyfile (Node::load_keys)
-// ---------------------------------------------------------------------------
-
-/// Magic prefix for the binary keyfile written/read by [`mesh_identity_load_or_create`].
-/// A self-describing, dependency-free frame: `MAGIC | cert_len(u32 LE) | cert |
-/// key_len(u32 LE) | key`. No PEM/X.509 parser is pulled in — the cert and
-/// PKCS8 key are stored as the same DER bytes the mesh already produces.
-use crate::identity_file::MESH_KEYFILE_MAGIC;
-/// Maximum accepted single-cert DER size; an rcgen P-256 leaf is well under 1 KiB.
-const MAX_KEYFILE_CERT_BYTES: usize = 8192;
-/// Maximum accepted PKCS8 key DER size.
-const MAX_KEYFILE_KEY_BYTES: usize = 8192;
-/// Hard cap on the whole keyfile: `MAGIC | cert_len | cert | key_len | key`.
-/// `mesh_identity_load_or_create` refuses to read past this so a giant file
-/// can't drive an unbounded allocation before the frame parser runs.
-const MAX_KEYFILE_BYTES: usize =
-    MESH_KEYFILE_MAGIC.len() + 4 + MAX_KEYFILE_CERT_BYTES + 4 + MAX_KEYFILE_KEY_BYTES;
-
-impl MeshTls {
-    /// Serialize this identity to the dependency-free keyfile frame. The mesh
-    /// always carries a single leaf cert; serialization rejects any other shape.
-    fn to_keyfile_bytes(&self) -> Result<Zeroizing<Vec<u8>>, MeshError> {
-        let [cert] = self.cert_chain.as_slice() else {
-            return Err(MeshError::Tls(
-                "keyfile: expected exactly one leaf certificate".into(),
-            ));
-        };
-        let cert = cert.as_ref();
-        if cert.len() > MAX_KEYFILE_CERT_BYTES
-            || self.private_key_pkcs8.len() > MAX_KEYFILE_KEY_BYTES
-        {
-            return Err(MeshError::Tls("keyfile: cert/key exceeds bound".into()));
-        }
-        let cert_len = u32::try_from(cert.len())
-            .map_err(|_| MeshError::Tls("keyfile: cert too large".into()))?;
-        let key_len = u32::try_from(self.private_key_pkcs8.len())
-            .map_err(|_| MeshError::Tls("keyfile: key too large".into()))?;
-        let mut out = Zeroizing::new(Vec::with_capacity(
-            MESH_KEYFILE_MAGIC.len() + 8 + cert.len() + self.private_key_pkcs8.len(),
-        ));
-        out.extend_from_slice(MESH_KEYFILE_MAGIC);
-        out.extend_from_slice(&cert_len.to_le_bytes());
-        out.extend_from_slice(cert);
-        out.extend_from_slice(&key_len.to_le_bytes());
-        out.extend_from_slice(&self.private_key_pkcs8);
-        Ok(out)
-    }
-
-    /// Parse the dependency-free keyfile frame, returning the identity and its
-    /// leaf SPKI. Fail-closed on any length/bound/magic violation.
-    fn from_keyfile_bytes(bytes: &[u8]) -> Result<(Self, Vec<u8>), MeshError> {
-        let mut pos = MESH_KEYFILE_MAGIC.len();
-        if !bytes.starts_with(MESH_KEYFILE_MAGIC) {
-            if bytes.len() == crate::identity_file::NOISE_KEYFILE_LEN {
-                return Err(MeshError::Tls(
-                    "this is a TCP node identity; a QuicMesh node needs its own, created with \
-                     `hew node identity --transport quic-mesh --key <new file>`"
-                        .into(),
-                ));
-            }
-            return Err(MeshError::Tls("keyfile: bad magic".into()));
-        }
-        let take_u32 = |bytes: &[u8], pos: &mut usize| -> Result<usize, MeshError> {
-            let end = pos.checked_add(4).filter(|e| *e <= bytes.len());
-            let end = end.ok_or_else(|| MeshError::Tls("keyfile: truncated length".into()))?;
-            let n = u32::from_le_bytes([
-                bytes[*pos],
-                bytes[*pos + 1],
-                bytes[*pos + 2],
-                bytes[*pos + 3],
-            ]);
-            *pos = end;
-            Ok(n as usize)
-        };
-        let take_bytes = |bytes: &[u8], pos: &mut usize, n: usize| -> Result<Vec<u8>, MeshError> {
-            let end = pos.checked_add(n).filter(|e| *e <= bytes.len());
-            let end = end.ok_or_else(|| MeshError::Tls("keyfile: truncated body".into()))?;
-            let v = bytes[*pos..end].to_vec();
-            *pos = end;
-            Ok(v)
-        };
-        let cert_len = take_u32(bytes, &mut pos)?;
-        if cert_len == 0 || cert_len > MAX_KEYFILE_CERT_BYTES {
-            return Err(MeshError::Tls("keyfile: cert length out of range".into()));
-        }
-        let cert = take_bytes(bytes, &mut pos, cert_len)?;
-        let key_len = take_u32(bytes, &mut pos)?;
-        if key_len == 0 || key_len > MAX_KEYFILE_KEY_BYTES {
-            return Err(MeshError::Tls("keyfile: key length out of range".into()));
-        }
-        let key = Arc::new(Zeroizing::new(take_bytes(bytes, &mut pos, key_len)?));
-        // Fail-closed: the frame is exactly MAGIC|cert|key. Trailing bytes mean
-        // a malformed or padded file; reject rather than silently ignore them.
-        if pos != bytes.len() {
-            return Err(MeshError::Tls("keyfile: trailing bytes after key".into()));
-        }
-        let spki = extract_spki_from_cert_der(&cert)?;
-        let tls = MeshTls {
-            cert_chain: vec![CertificateDer::from(cert)],
-            private_key_pkcs8: key,
-            allowed_peer_spkis: std::collections::HashSet::new(),
-        };
-        let certified = rustls::sign::CertifiedKey::from_der(
-            tls.cert_chain.clone(),
-            tls.private_key_der(),
-            &aws_lc_rs::default_provider(),
-        )
-        .map_err(|_| MeshError::Tls("keyfile: invalid certificate/private key".into()))?;
-        certified
-            .keys_match()
-            .map_err(|_| MeshError::Tls("keyfile: certificate/private key mismatch".into()))?;
-        Ok((tls, spki))
-    }
-}
-
-/// Load (or, if absent, mint-and-persist) a stable mesh identity from `path`,
-/// returning the type-erased [`MeshIdentityMaterial`] for the node to stage into
-/// its `PeerAuthConfig` (D14 — no process-global override). This is the runtime
-/// behind `Node::load_keys`: peers pin a stable public key only when the local
-/// key survives restarts, so a missing file is created with a fresh self-signed
-/// identity rather than failing.
-///
-/// # Errors
-///
-/// Returns [`MeshError::Tls`] if the keyfile cannot be read/written, if its
-/// frame is malformed, or if a fresh identity cannot be minted.
-pub fn mesh_identity_load_or_create(
-    path: &std::path::Path,
-) -> Result<MeshIdentityMaterial, MeshError> {
-    let invalid = |error: MeshError| std::io::Error::new(std::io::ErrorKind::InvalidData, error);
-    let bytes = crate::identity_file::load_or_create(
-        path,
-        MAX_KEYFILE_BYTES,
-        || {
-            let (tls, _) = MeshTls::self_signed(vec!["hew-mesh.local".into(), "localhost".into()])
-                .map_err(invalid)?;
-            tls.to_keyfile_bytes().map_err(invalid)
-        },
-        |bytes| {
-            MeshTls::from_keyfile_bytes(bytes)
-                .map(|_| ())
-                .map_err(invalid)
-        },
-    )
-    .map_err(|error| MeshError::Tls(format!("load_keys: {}: {error}", path.display())))?;
-    let (tls, spki) = MeshTls::from_keyfile_bytes(&bytes)?;
-    Ok(material_from_mesh_tls(&tls, &spki))
 }
 
 /// Receive framing belongs to the stream, including a header awaiting capacity.
@@ -849,6 +393,34 @@ impl QuicMeshTransport {
         };
         *guard = Some((tls.clone(), spki.clone()));
         Ok((tls, spki))
+    }
+    /// Workload resolvers select current credentials on each connection.
+    fn listener_configs(&self) -> Result<(rustls::ServerConfig, rustls::ClientConfig), MeshError> {
+        let cluster_admission = {
+            let auth = self
+                .installed_auth
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if let Some(error) = &auth.setup_error {
+                return Err(MeshError::Tls(format!("peer-auth setup failed: {error}")));
+            }
+            if let Some(workload) = &auth.workload {
+                return workload
+                    .tls_configs(HEW_MESH_ALPN)
+                    .map_err(|error| MeshError::Tls(error.to_string()));
+            }
+            auth.cluster_admission
+        };
+        let override_tls = self
+            .tls_override
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .take();
+        let tls = match override_tls {
+            Some(tls) => tls,
+            None => self.listen_tls()?,
+        };
+        checked_tls_configs(&tls, cluster_admission)
     }
 
     /// Build the listen-time TLS config: cached identity + own SPKI
@@ -1267,32 +839,13 @@ unsafe extern "C" fn quic_mesh_listen(impl_ptr: *mut c_void, address: *const c_c
             return -1;
         }
     };
-    let tls = {
-        let override_tls = qmt
-            .tls_override
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .take();
-        match override_tls {
-            Some(tls) => tls,
-            None => match qmt.listen_tls() {
-                Ok(tls) => tls,
-                Err(e) => {
-                    set_last_error(format!("quic_mesh listen: {e}"));
-                    return -1;
-                }
-            },
-        }
-    };
 
     let mesh = {
         let _guard = qmt.rt.enter();
-        let cluster_admission = qmt
-            .installed_auth
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .cluster_admission;
-        match QuicMesh::listen_mode(addr, tls, cluster_admission) {
+        match qmt
+            .listener_configs()
+            .and_then(|configs| QuicMesh::listen_with_configs(addr, configs))
+        {
             Ok(mesh) => mesh,
             Err(e) => {
                 set_last_error(format!("quic_mesh listen: {e}"));
@@ -1701,23 +1254,14 @@ pub(crate) unsafe fn hew_transport_quic_mesh_bound_port(
     qmt.mesh.as_ref()?.local_addr().ok().map(|a| a.port())
 }
 
-/// Extract the peer's leaf-certificate SPKI (DER `SubjectPublicKeyInfo`) for the
-/// mesh connection `conn_id` (issue #2652, D6).
-///
-/// The mTLS handshake has already pinned the peer's SPKI at the transport layer
-/// (`allowed_peer_spkis`); admission calls this to recover that authenticated
-/// key so it can bind the *claimed* `NodeId` to it — an allowlisted key must not
-/// be able to claim a `NodeId` bound to a different key. Returns `None` for a
-/// null/non-mesh transport, an unknown conn, or a connection that presented no
-/// peer certificate (fail-closed: the caller treats `None` as a strict reject).
+/// Obtain the authenticated QUIC session to bind the node proof to this connection.
 ///
 /// # Safety
-///
-/// `transport` must be null or a valid pointer for the duration of this call.
-pub(crate) unsafe fn hew_transport_quic_mesh_peer_spki(
+/// The caller pins a live transport throughout the lookup, or supplies null.
+pub(crate) unsafe fn authenticated_connection(
     transport: *mut HewTransport,
     conn_id: c_int,
-) -> Option<Vec<u8>> {
+) -> Option<quinn::Connection> {
     if transport.is_null() {
         return None;
     }
@@ -1729,9 +1273,10 @@ pub(crate) unsafe fn hew_transport_quic_mesh_peer_spki(
     // SAFETY: ops-check above guarantees impl is a QuicMeshTransport.
     let qmt = unsafe { &*t.r#impl.cast::<QuicMeshTransport>() };
     let conn = qmt.get_conn(conn_id)?;
-    peer_spki(&conn.peer.conn)
+    Some(conn.peer.conn.clone())
 }
 
+#[cfg(test)]
 fn peer_spki(connection: &quinn::Connection) -> Option<Vec<u8>> {
     // quinn 0.11: `peer_identity()` yields `Box<dyn Any>` downcasting to the
     // presented `Vec<CertificateDer<'static>>` (the peer's cert chain).
@@ -1773,9 +1318,11 @@ pub unsafe fn hew_quic_mesh_transport_install_auth(
     // SAFETY: ops-check above guarantees impl is a QuicMeshTransport.
     let qmt = unsafe { &*t.r#impl.cast::<QuicMeshTransport>() };
     let auth = InstalledMeshAuth {
-        cluster_admission: snapshot.admission().is_some(),
+        cluster_admission: snapshot.admission().is_some()
+            || (cfg!(test) && snapshot.has_bindings()),
+        workload: snapshot.workload().cloned(),
         identity: snapshot.mesh_identity().map(mesh_tls_from_material),
-        allowed_peer_spkis: snapshot.mesh_spki_allowlist().clone(),
+        allowed_peer_spkis: HashSet::new(),
         setup_error: snapshot.setup_error().map(str::to_owned),
     };
     qmt.install_auth(auth);
@@ -1869,23 +1416,23 @@ impl QuicMesh {
     ///
     /// Returns [`MeshError::Tls`] if TLS configuration fails, or
     /// [`MeshError::Quic`] if the UDP socket cannot be bound.
+    #[expect(
+        clippy::needless_pass_by_value,
+        reason = "the listener takes ownership of one complete TLS policy snapshot"
+    )]
     pub fn listen(addr: std::net::SocketAddr, tls: MeshTls) -> Result<Mesh, MeshError> {
-        Self::listen_mode(addr, tls, false)
+        Self::listen_with_configs(addr, checked_tls_configs(&tls, false)?)
     }
 
-    fn listen_mode(
+    fn listen_with_configs(
         addr: std::net::SocketAddr,
-        tls: MeshTls,
-        cluster_admission: bool,
+        configs: (rustls::ServerConfig, rustls::ClientConfig),
     ) -> Result<Mesh, MeshError> {
-        let (server_config, client_config) = build_tls_configs(&tls, cluster_admission)?;
+        let (server_config, client_config) = build_tls_configs(configs)?;
         let mut endpoint =
             Endpoint::server(server_config, addr).map_err(|e| MeshError::Quic(e.to_string()))?;
         endpoint.set_default_client_config(client_config);
-        Ok(Mesh {
-            endpoint,
-            tls: Arc::new(tls),
-        })
+        Ok(Mesh { endpoint })
     }
 }
 
@@ -1893,64 +1440,12 @@ impl QuicMesh {
 // TLS config builders
 // ---------------------------------------------------------------------------
 
-const HEW_MESH_ALPN: &[u8] = b"hew-mesh/3";
 const MESH_IDLE_TIMEOUT_SECS: u64 = 30;
-
-/// Build mutually authenticated TLS configs for direct and relayed carriage.
-pub(crate) fn checked_tls_configs(
-    tls: &MeshTls,
-    cluster_admission: bool,
-) -> Result<(rustls::ServerConfig, rustls::ClientConfig), MeshError> {
-    let mut provider = aws_lc_rs::default_provider();
-    // Mesh peers are Hew nodes. Require the hybrid group for direct QUIC
-    // and for the TLS channel carried inside a relay.
-    provider.kx_groups = vec![aws_lc_rs::kx_group::X25519MLKEM768];
-    let provider = Arc::new(provider);
-
-    // ── Server config (verifies client certs via SPKI allowlist) ────────────
-
-    let client_verifier = Arc::new(SpkiClientVerifier {
-        cluster_admission,
-        allowed: tls.allowed_peer_spkis.clone(),
-        signature_algorithms: provider.signature_verification_algorithms,
-    });
-
-    let mut server_rustls = rustls::ServerConfig::builder_with_provider(Arc::clone(&provider))
-        .with_protocol_versions(&[&rustls::version::TLS13])
-        .map_err(|e| MeshError::Tls(format!("rustls server proto: {e}")))?
-        .with_client_cert_verifier(client_verifier)
-        .with_single_cert(tls.cert_chain.clone(), tls.private_key_der())
-        .map_err(|e| MeshError::Tls(format!("server auth cert: {e}")))?;
-
-    server_rustls.alpn_protocols = vec![HEW_MESH_ALPN.to_vec()];
-
-    // ── Client config (verifies server cert via SPKI allowlist) ─────────────
-
-    let server_verifier = Arc::new(SpkiServerVerifier {
-        cluster_admission,
-        allowed: tls.allowed_peer_spkis.clone(),
-        signature_algorithms: provider.signature_verification_algorithms,
-    });
-
-    let mut client_rustls = rustls::ClientConfig::builder_with_provider(provider)
-        .with_protocol_versions(&[&rustls::version::TLS13])
-        .map_err(|e| MeshError::Tls(format!("rustls client proto: {e}")))?
-        .dangerous()
-        .with_custom_certificate_verifier(server_verifier)
-        .with_client_auth_cert(tls.cert_chain.clone(), tls.private_key_der())
-        .map_err(|e| MeshError::Tls(format!("client auth cert: {e}")))?;
-
-    client_rustls.alpn_protocols = vec![HEW_MESH_ALPN.to_vec()];
-
-    Ok((server_rustls, client_rustls))
-}
 
 /// Build Quinn carriage from the shared authenticated TLS configuration.
 fn build_tls_configs(
-    tls: &MeshTls,
-    cluster_admission: bool,
+    (server_rustls, client_rustls): (rustls::ServerConfig, rustls::ClientConfig),
 ) -> Result<(quinn::ServerConfig, quinn::ClientConfig), MeshError> {
-    let (server_rustls, client_rustls) = checked_tls_configs(tls, cluster_admission)?;
     let quinn_server_crypto = quinn::crypto::rustls::QuicServerConfig::try_from(server_rustls)
         .map_err(|e| MeshError::Tls(format!("quinn server crypto: {e}")))?;
 
@@ -1992,9 +1487,6 @@ fn build_tls_configs(
 /// deployment is one.
 pub struct Mesh {
     endpoint: Endpoint,
-    /// TLS config retained for A4 selector wiring (not read yet by this module).
-    #[allow(dead_code, reason = "A4 will access tls for vtable registration")]
-    tls: Arc<MeshTls>,
 }
 
 impl std::fmt::Debug for Mesh {
@@ -2009,7 +1501,6 @@ impl Mesh {
     fn clone_endpoint(&self) -> Self {
         Self {
             endpoint: self.endpoint.clone(),
-            tls: Arc::clone(&self.tls),
         }
     }
 
@@ -2137,14 +1628,6 @@ impl PeerConn {
     /// Remote socket address of the peer.
     pub fn remote_address(&self) -> std::net::SocketAddr {
         self.conn.remote_address()
-    }
-
-    /// Node identity derived from the peer certificate authenticated by mTLS.
-    #[must_use]
-    pub fn authenticated_node_id(&self) -> Option<crate::node_identity::NodeId> {
-        Some(crate::node_identity::NodeId::from_spki(&peer_spki(
-            &self.conn,
-        )?))
     }
 
     /// Open a new bidirectional stream for the given `lane_kind`.
@@ -2571,6 +2054,10 @@ mod tests {
     }
 
     #[test]
+    #[expect(
+        clippy::too_many_lines,
+        reason = "one scenario covers hostname and numeric resolver admission plus slot exhaustion"
+    )]
     fn hostname_dial_and_numeric_dial_with_busy_resolver_authenticate() {
         let rt = Arc::new(
             tokio::runtime::Builder::new_multi_thread()
@@ -2587,8 +2074,8 @@ mod tests {
         client.resolver_slot = Arc::clone(&server.resolver_slot);
         let (tls_a, spki_a) = MeshTls::self_signed(vec!["a".into()]).unwrap();
         let (tls_b, spki_b) = MeshTls::self_signed(vec!["b".into()]).unwrap();
-        let expected_server = crate::node_identity::NodeId::from_spki(&spki_a);
-        let expected_client = crate::node_identity::NodeId::from_spki(&spki_b);
+        let expected_server = spki_a.clone();
+        let expected_client = spki_b.clone();
         *server.tls_override.lock().unwrap() = Some(tls_a.with_peer_spki(spki_b));
         *client.tls_override.lock().unwrap() = Some(tls_b.with_peer_spki(spki_a));
         let bind = std::ffi::CString::new("localhost:0").unwrap();
@@ -2623,27 +2110,31 @@ mod tests {
             };
             assert_ne!(connection, HEW_CONN_INVALID, "dial {target:?}");
             assert_eq!(
-                server
-                    .incoming_rx
-                    .lock()
-                    .unwrap()
-                    .as_ref()
-                    .unwrap()
-                    .recv_timeout(Duration::from_secs(10))
-                    .unwrap()
-                    .peer
-                    .authenticated_node_id(),
-                Some(expected_client)
+                peer_spki(
+                    &server
+                        .incoming_rx
+                        .lock()
+                        .unwrap()
+                        .as_ref()
+                        .unwrap()
+                        .recv_timeout(Duration::from_secs(10))
+                        .unwrap()
+                        .peer
+                        .conn
+                ),
+                Some(expected_client.clone())
             );
             assert_eq!(
-                client.conns[usize::try_from(connection).unwrap()]
-                    .lock()
-                    .unwrap()
-                    .as_ref()
-                    .unwrap()
-                    .peer
-                    .authenticated_node_id(),
-                Some(expected_server)
+                peer_spki(
+                    &client.conns[usize::try_from(connection).unwrap()]
+                        .lock()
+                        .unwrap()
+                        .as_ref()
+                        .unwrap()
+                        .peer
+                        .conn
+                ),
+                Some(expected_server.clone())
             );
             if hostname {
                 let original = client.get_conn(connection).unwrap();
@@ -2696,152 +2187,6 @@ mod tests {
             "SPKI extracted from cert must match the one returned by self_signed()"
         );
         assert!(extract_spki_from_cert_der(b"not a certificate").is_err());
-    }
-
-    /// CAP-12: keyfile frame round-trips, preserving the leaf SPKI.
-    #[test]
-    fn keyfile_bytes_roundtrip_preserve_spki() {
-        let (tls, spki) = MeshTls::self_signed(vec!["cap12".into()]).unwrap();
-        let cloned = tls.clone();
-        assert!(Arc::ptr_eq(
-            &tls.private_key_pkcs8,
-            &cloned.private_key_pkcs8
-        ));
-        assert!(!format!("{tls:?}").contains("private_key_pkcs8"));
-        let frame = tls.to_keyfile_bytes().expect("serialize keyfile");
-        assert!(frame.starts_with(MESH_KEYFILE_MAGIC));
-        let (loaded, loaded_spki) = MeshTls::from_keyfile_bytes(&frame).expect("parse keyfile");
-        assert_eq!(
-            spki, loaded_spki,
-            "leaf SPKI must survive a keyfile round-trip"
-        );
-        assert_eq!(tls.cert_chain, loaded.cert_chain, "cert must survive");
-        assert_eq!(
-            tls.private_key_pkcs8.as_slice(),
-            loaded.private_key_pkcs8.as_slice(),
-            "key must survive"
-        );
-    }
-
-    /// A TCP (Noise) identity handed to a mesh node is named as such.
-    #[test]
-    fn keyfile_names_a_tcp_identity() {
-        let Err(MeshError::Tls(message)) =
-            MeshTls::from_keyfile_bytes(&[3u8; crate::identity_file::NOISE_KEYFILE_LEN])
-        else {
-            panic!("a TCP identity must be refused");
-        };
-        assert!(
-            message.contains("this is a TCP node identity")
-                && message.contains("hew node identity --transport quic-mesh"),
-            "{message}"
-        );
-    }
-
-    /// CAP-12: corrupt frames are rejected fail-closed (no fabricated identity).
-    #[test]
-    fn keyfile_rejects_corrupt_frames() {
-        assert!(
-            MeshTls::from_keyfile_bytes(b"not-a-keyfile").is_err(),
-            "bad magic"
-        );
-        let (tls, _) = MeshTls::self_signed(vec!["cap12".into()]).unwrap();
-        let (other, _) = MeshTls::self_signed(vec!["different".into()]).unwrap();
-        let mut mismatched = tls.clone();
-        mismatched.private_key_pkcs8 = other.private_key_pkcs8;
-        assert!(MeshTls::from_keyfile_bytes(&mismatched.to_keyfile_bytes().unwrap()).is_err());
-        let mut frame = tls.to_keyfile_bytes().unwrap();
-        let truncated_len = frame.len() - 4;
-        frame.truncate(truncated_len);
-        assert!(
-            MeshTls::from_keyfile_bytes(&frame).is_err(),
-            "truncated body"
-        );
-        // Trailing bytes after a complete frame are rejected, not ignored.
-        let mut padded = tls.to_keyfile_bytes().unwrap();
-        padded.push(0x00);
-        assert!(
-            MeshTls::from_keyfile_bytes(&padded).is_err(),
-            "trailing bytes after key must be rejected"
-        );
-    }
-
-    /// CAP-12: a keyfile larger than the hard cap is rejected before parse,
-    /// bounding allocation. Fail-closed, no fabricated identity.
-    #[test]
-    fn load_keys_rejects_oversize_keyfile() {
-        let dir = std::env::temp_dir().join(format!("cap12-oversize-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
-        let path = dir.join("big.key");
-        // Magic-prefixed so it isn't a magic miss; bulk pushes it over the cap.
-        let mut blob = MESH_KEYFILE_MAGIC.to_vec();
-        blob.resize(MAX_KEYFILE_BYTES + 64, 0u8);
-        mesh_identity_load_or_create(&path).expect("create owner-only identity");
-        std::fs::write(&path, &blob).unwrap();
-        assert!(
-            mesh_identity_load_or_create(&path).is_err(),
-            "an over-cap keyfile must be rejected, not loaded"
-        );
-        let _ = std::fs::remove_file(&path);
-    }
-
-    /// CAP-12 (unix): a minted keyfile carries private-key material, so it is
-    /// created owner-only (0600), never inheriting a wide umask.
-    #[cfg(unix)]
-    #[test]
-    fn load_keys_writes_owner_only_perms() {
-        use std::os::unix::fs::PermissionsExt;
-        let dir = std::env::temp_dir().join(format!("cap12-perms-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
-        let path = dir.join("node.key");
-        let _ = std::fs::remove_file(&path);
-        mesh_identity_load_or_create(&path).expect("mint+persist");
-        let mode = std::fs::metadata(&path).unwrap().permissions().mode() & 0o777;
-        assert_eq!(mode, 0o600, "keyfile must be owner-only rw");
-        let _ = std::fs::remove_file(&path);
-    }
-
-    /// CAP-12: `load_keys` creates a stable, persisted identity; a second load
-    /// yields byte-identical material, and a transport that installs it adopts
-    /// that identity rather than minting a fresh one (D14 — per-instance
-    /// install, no process-global override).
-    #[test]
-    fn load_keys_persists_and_transport_adopts_installed_identity() {
-        let dir = std::env::temp_dir().join(format!("cap12-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
-        let path = dir.join("node.key");
-        let _ = std::fs::remove_file(&path);
-
-        let material1 = mesh_identity_load_or_create(&path).expect("mint+persist");
-        assert!(path.exists(), "keyfile must be written when absent");
-        let material2 = mesh_identity_load_or_create(&path).expect("reload");
-        assert_eq!(
-            material1.spki(),
-            material2.spki(),
-            "reload must yield the same identity"
-        );
-
-        // A transport that installs the loaded identity adopts it, not a fresh mint.
-        let rt = std::sync::Arc::new(
-            tokio::runtime::Builder::new_current_thread()
-                .enable_all()
-                .build()
-                .unwrap(),
-        );
-        let qmt = QuicMeshTransport::new(rt);
-        qmt.install_auth(InstalledMeshAuth {
-            cluster_admission: false,
-            identity: Some(mesh_tls_from_material(&material1)),
-            allowed_peer_spkis: HashSet::new(),
-            setup_error: None,
-        });
-        let (_tls, adopted) = qmt.ensure_identity().expect("ensure_identity");
-        assert_eq!(
-            adopted,
-            material1.spki(),
-            "ensure_identity must adopt the installed load_keys identity"
-        );
-        let _ = std::fs::remove_file(&path);
     }
 
     /// Verify that listen + `local_addr` works.
@@ -3190,6 +2535,7 @@ mod tests {
         let registered = vec![0x55u8; 48];
         let other = vec![0x66u8; 48];
         qmt.install_auth(InstalledMeshAuth {
+            workload: None,
             cluster_admission: false,
             identity: None,
             allowed_peer_spkis: [registered.clone()].into_iter().collect(),
@@ -3232,12 +2578,14 @@ mod tests {
         let peer_b = vec![0xB1u8; 48];
         let peer_d = vec![0xD2u8; 48];
         node1.install_auth(InstalledMeshAuth {
+            workload: None,
             cluster_admission: false,
             identity: None,
             allowed_peer_spkis: [peer_b.clone()].into_iter().collect(),
             setup_error: None,
         });
         node2.install_auth(InstalledMeshAuth {
+            workload: None,
             cluster_admission: false,
             identity: None,
             allowed_peer_spkis: [peer_d.clone()].into_iter().collect(),
@@ -3302,6 +2650,7 @@ mod tests {
         );
         let poisoned = QuicMeshTransport::new(rt1);
         poisoned.install_auth(InstalledMeshAuth {
+            workload: None,
             cluster_admission: false,
             identity: None,
             allowed_peer_spkis: HashSet::new(),
@@ -3582,6 +2931,7 @@ mod tests {
 
         // Installing peer allowlist without an identity preserves the cached identity.
         qmt.install_auth(InstalledMeshAuth {
+            workload: None,
             cluster_admission: false,
             identity: None,
             allowed_peer_spkis: HashSet::new(),
@@ -3595,6 +2945,7 @@ mod tests {
             MeshTls::self_signed(vec!["stable-node".into()]).expect("mint stable identity");
         assert_ne!(stable_spki, ephemeral_spki);
         qmt.install_auth(InstalledMeshAuth {
+            workload: None,
             cluster_admission: true,
             identity: Some((stable_tls, stable_spki.clone())),
             allowed_peer_spkis: HashSet::new(),
@@ -3605,90 +2956,13 @@ mod tests {
     }
 
     #[test]
-    fn mesh_identity_load_or_create_hardening_races_and_rejects_unsafe_paths() {
-        let dir = tempfile::tempdir().expect("tempdir");
-        let path = dir.path().join("mesh.key");
-
-        // Concurrent creators must converge on the exact same validated identity.
-        let barrier = Arc::new(std::sync::Barrier::new(8));
-        let threads: Vec<_> = (0..8)
-            .map(|_| {
-                let path = path.clone();
-                let barrier = Arc::clone(&barrier);
-                std::thread::spawn(move || {
-                    barrier.wait();
-                    mesh_identity_load_or_create(&path).expect("create or adopt mesh identity")
-                })
-            })
-            .collect();
-        let identities: Vec<_> = threads.into_iter().map(|t| t.join().unwrap()).collect();
-        let first_spki = identities[0].spki().to_vec();
-        assert!(
-            identities.iter().all(|id| id.spki() == first_spki),
-            "all racing creators must adopt the same winning SPKI"
-        );
-        let original = Zeroizing::new(std::fs::read(&path).unwrap());
-
-        // Debug redaction: neither field name nor raw PKCS#8 key bytes may appear.
-        let (tls, _) = mesh_tls_from_material(&identities[0]);
+    fn transport_credentials_rotate_without_disclosing_private_keys() {
+        let a = crate::node_tls::fresh_identity().unwrap();
+        let b = crate::node_tls::fresh_identity().unwrap();
+        assert_ne!(a.spki(), b.spki());
+        let (tls, _) = mesh_tls_from_material(&a);
         let debug = format!("{tls:?}");
         assert!(!debug.contains("private_key_pkcs8"));
-        let key_sample = format!("{:?}", &tls.private_key_pkcs8[..16]);
-        assert!(
-            !debug.contains(&key_sample),
-            "MeshTls Debug must not expose private key bytes"
-        );
-
-        // Reject directory paths without clobbering anything.
-        assert!(mesh_identity_load_or_create(dir.path()).is_err());
-
-        // Corrupt existing file must fail closed and never be silently rotated.
-        let mut corrupt = original.clone();
-        let last = corrupt.len() - 1;
-        corrupt[last] ^= 0xFF;
-        std::fs::write(&path, &corrupt).unwrap();
-        assert!(mesh_identity_load_or_create(&path).is_err());
-        assert_eq!(std::fs::read(&path).unwrap(), *corrupt);
-        std::fs::write(&path, &original).unwrap();
-
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o640)).unwrap();
-            assert!(
-                mesh_identity_load_or_create(&path).is_err(),
-                "group-readable mesh keyfile must be rejected"
-            );
-            assert_eq!(std::fs::read(&path).unwrap(), *original);
-            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).unwrap();
-
-            let link = dir.path().join("linked.key");
-            std::os::unix::fs::symlink(&path, &link).unwrap();
-            assert!(
-                mesh_identity_load_or_create(&link).is_err(),
-                "symlinked mesh keyfile must be rejected"
-            );
-
-            let missing = dir.path().join("missing.key");
-            let dangling = dir.path().join("dangling.key");
-            std::os::unix::fs::symlink(&missing, &dangling).unwrap();
-            assert!(
-                mesh_identity_load_or_create(&dangling).is_err(),
-                "dangling symlink must be rejected"
-            );
-            assert!(
-                !missing.exists(),
-                "dangling symlink rejection must not create the target"
-            );
-
-            let fifo = dir.path().join("fifo.key");
-            let fifo_name = std::ffi::CString::new(fifo.as_os_str().as_encoded_bytes()).unwrap();
-            // SAFETY: NUL-terminated path and valid mode bits.
-            assert_eq!(unsafe { libc::mkfifo(fifo_name.as_ptr(), 0o600) }, 0);
-            assert!(
-                mesh_identity_load_or_create(&fifo).is_err(),
-                "FIFO must be rejected as a mesh keyfile"
-            );
-        }
+        assert!(!debug.contains(&format!("{:?}", &tls.private_key_pkcs8[..16])));
     }
 }

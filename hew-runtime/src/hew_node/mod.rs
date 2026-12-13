@@ -1958,8 +1958,8 @@ pub unsafe extern "C" fn hew_node_start(node: *mut HewNode) -> c_int {
     // SAFETY: checked non-null above.
     let ops = unsafe { &*t.ops };
 
-    // Install the frozen per-node mesh peer-auth material (stable identity + peer
-    // SPKI allowlist + setup-error poison, derived from `Node::load_keys` /
+    // Install the frozen per-node mesh peer-auth material (TLS configuration and
+    // membership policy + setup-error poison, derived from `Node::load_keys` /
     // cluster enrolment and transport identity) onto this transport before
     // it binds. The mTLS handshake then admits exactly the bound peers and no
     // other, and a poisoned setup refuses to bind (fail-closed). Per-instance —

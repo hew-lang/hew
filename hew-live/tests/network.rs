@@ -123,10 +123,10 @@ impl Editor {
 
 fn peer(compiler: &Path, directory: &Path, name: &str) -> String {
     let credential = run(Command::new(compiler)
-        .args(["node", "identity", "--transport", "quic-mesh", "--key"])
+        .args(["node", "identity", "--key"])
         .arg(directory.join(format!("{name}.key"))));
     run(Command::new(compiler)
-        .args(["node", "admit", "--transport", "quic-mesh", "--authority"])
+        .args(["node", "admit", "--authority"])
         .arg(directory.join("authority.key"))
         .arg("--credential")
         .arg(&credential)

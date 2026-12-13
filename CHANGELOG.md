@@ -2,6 +2,14 @@
 
 ## [Unreleased]
 
+### Changed (breaking)
+
+[BREAKING.md](BREAKING.md#unreleased) has migration steps for each change.
+
+- Node wire version 14 uses hybrid TLS 1.3 and independent Ed25519 node
+  identities across TCP, QUIC and relays. Re-enrol nodes with fresh keys.
+  Managed deployments can use SPIFFE admission and ephemeral replicas.
+
 ## [0.13.0] - 2026-12-11
 
 ### Changed (breaking)

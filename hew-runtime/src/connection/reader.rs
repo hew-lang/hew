@@ -113,26 +113,10 @@ pub(super) fn reader_loop(
     while stop_flag.load(Ordering::Acquire) == 0 {
         // SAFETY: transport is valid for the manager's lifetime; conn_id
         // is valid for this connection's lifetime.
-        let bytes_read = unsafe {
-            let t = &*transport_ptr;
-            if let Some(ops) = t.ops.as_ref() {
-                if let Some(recv_fn) = ops.recv {
-                    recv_fn(t.r#impl, conn_id, buf.as_mut_ptr().cast(), buf.len())
-                } else {
-                    -1
-                }
-            } else {
-                -1
-            }
-        };
-
-        if bytes_read <= 0 {
+        let Some(read_len) = (unsafe { channel.recv(transport_ptr, conn_id, &mut buf) }) else {
             reader_cleanup(mgr, conn_id, &stop_flag);
             break;
-        }
-
-        #[expect(clippy::cast_sign_loss, reason = "bytes_read > 0 checked above")]
-        let read_len = bytes_read as usize;
+        };
         if read_len > buf.len() {
             if refuting.is_some() {
                 set_last_error(format!(
@@ -153,16 +137,7 @@ pub(super) fn reader_loop(
             continue;
         }
 
-        // Every frame passes through the connection's channel; a message that
-        // fails authentication ends the connection, never a plaintext retry.
-        let payload_len = match channel.open(&mut buf[..read_len]) {
-            Ok(len) => len,
-            Err(err) => {
-                set_last_error(format!("connection reader: {err}"));
-                reader_cleanup(mgr, conn_id, &stop_flag);
-                break;
-            }
-        };
+        let payload_len = read_len;
         let payload_ptr = buf.as_mut_ptr();
 
         if let Some(frames) = refuting.as_mut() {

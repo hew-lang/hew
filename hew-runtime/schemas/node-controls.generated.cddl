@@ -70,8 +70,7 @@ swim-control = {
 }
 
 cluster-member = {
-    1 => 0..255, ; transport
-    2 => bstr, ; credential
+    1 => bstr, ; signer
 }
 
 cluster-enrollment = {
@@ -86,8 +85,9 @@ node-handshake = {
     3 => 0..4294967295, ; feature_flags
     4 => bstr, ; node
     5 => 0..4294967295, ; incarnation
-    6 => bstr, ; noise_key
+    6 => bstr, ; signer
     7 => bstr, ; enrollment
+    8 => bstr, ; proof
 }
 
 relay-open = {

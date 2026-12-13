@@ -14937,58 +14937,6 @@
     },
     {
       "availability": [
-        "native"
-      ],
-      "classification": "stable",
-      "extent": "no-in-signature-extent",
-      "nul": "nul-terminated",
-      "ownership": "unmeasured",
-      "signature": {
-        "native": "fn hew_noise_key_load( *const c_char, *mut u8, *mut u8, ) -> c_int"
-      },
-      "symbol": "hew_noise_key_load"
-    },
-    {
-      "availability": [
-        "native"
-      ],
-      "classification": "stable",
-      "extent": "no-in-signature-extent",
-      "nul": "nul-terminated",
-      "ownership": "unmeasured",
-      "signature": {
-        "native": "fn hew_noise_key_save( *const c_char, *const u8, *const u8, ) -> c_int"
-      },
-      "symbol": "hew_noise_key_save"
-    },
-    {
-      "availability": [
-        "native"
-      ],
-      "classification": "stable",
-      "extent": "no-in-signature-extent",
-      "nul": "not-applicable",
-      "ownership": "unmeasured",
-      "signature": {
-        "native": "fn hew_noise_keygen( *mut u8, *mut u8, ) -> c_int"
-      },
-      "symbol": "hew_noise_keygen"
-    },
-    {
-      "availability": [
-        "native"
-      ],
-      "classification": "stable",
-      "extent": "no-in-signature-extent",
-      "nul": "not-applicable",
-      "ownership": "unmeasured",
-      "signature": {
-        "native": "fn hew_noise_keypair_generate() -> *mut u8"
-      },
-      "symbol": "hew_noise_keypair_generate"
-    },
-    {
-      "availability": [
         "native",
         "wasm32-wasip1"
       ],

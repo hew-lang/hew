@@ -160,12 +160,12 @@ fn enrol_observe_nodes(directory: &Path, nodes: &[(&str, &Path, &str)]) {
         .expect("create cluster authority");
     for &(name, key, expected) in nodes {
         let identity =
-            hew_runtime::encryption::noise_identity_load_or_create(key).expect("load identity");
+            hew_runtime::node_signer::NodeSigner::load_or_create(key).expect("load identity");
         assert_eq!(
             &hew_runtime::peer_binding::hex_lower(&identity.public()),
             expected
         );
-        let credential = hew_runtime::peer_binding::PeerCredential::NoiseKey(identity.public());
+        let credential = identity.public();
         let bundle = hew_runtime::cluster_admission::issue(&authority, &credential)
             .expect("issue enrolment");
         hew_runtime::cluster_admission::write_bundle(

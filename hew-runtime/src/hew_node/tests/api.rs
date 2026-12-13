@@ -10,12 +10,11 @@ fn decode_hex_accepts_even_hex_and_rejects_malformed() {
     assert_eq!(decode_hex(""), None);
     assert_eq!(decode_hex("abc"), None);
     assert_eq!(decode_hex("zz"), None);
-    // Oversize: a hex string decoding past the SPKI cap is rejected before
-    // any allocation. 4096 bytes is the bound; (4097)*2 hex chars overflows.
-    let oversize = "00".repeat(MAX_SPKI_DECODE_BYTES + 1);
+    // Reject inputs larger than one Ed25519 public key before allocation.
+    let oversize = "00".repeat(MAX_SIGNER_DECODE_BYTES + 1);
     assert_eq!(decode_hex(&oversize), None, "oversize hex must be rejected");
     assert!(
-        decode_hex(&"ab".repeat(MAX_SPKI_DECODE_BYTES)).is_some(),
+        decode_hex(&"ab".repeat(MAX_SIGNER_DECODE_BYTES)).is_some(),
         "exactly the cap still decodes"
     );
 }
@@ -44,10 +43,10 @@ fn next_local_route_slot_never_yields_zero_sentinel() {
 fn legacy_route_slot_selection_skips_peer_pins() {
     let mut config = crate::peer_binding::PeerAuthConfig::default();
     config
-        .pin_peer(100, PeerCredential::NoiseKey([0x10; 32]))
+        .pin_peer(100, PeerCredential::Signer([0x10; 32]))
         .unwrap();
     config
-        .pin_peer(101, PeerCredential::NoiseKey([0x11; 32]))
+        .pin_peer(101, PeerCredential::Signer([0x11; 32]))
         .unwrap();
 
     assert_eq!(
@@ -273,7 +272,7 @@ fn start_refuses_after_failed_peer_auth_setup_fail_closed() {
     );
     assert_eq!(
         rc_allow, -1,
-        "a bad-hex SPKI must be rejected by allow_peer"
+        "a malformed signing key must be rejected by allow_peer"
     );
     assert_eq!(
         rc_start_after_allow, -1,
@@ -338,7 +337,7 @@ fn concurrent_api_shutdown_claims_current_node_once() {
 /// here is a fabricated non-pointer value the read must not touch).
 #[test]
 fn node_identity_key_reads_three_state_config_without_owner_deref() {
-    use crate::peer_binding::{PeerAuthConfig, StableNoiseIdentity, TransportSelection};
+    use crate::peer_binding::{PeerAuthConfig, TransportSelection};
     let _guard = crate::runtime_test_guard();
 
     let set_state = |state| {
@@ -368,12 +367,11 @@ fn node_identity_key_reads_three_state_config_without_owner_deref() {
         "no stable identity must read as the empty string"
     );
 
-    // Building with a pinned TCP Noise identity ⇒ its public key hex.
-    let noise = StableNoiseIdentity::from_raw([0x11; 32], [0x22; 32]);
-    let expect_hex = "11".repeat(32);
+    let signer = crate::node_signer::NodeSigner::ephemeral().unwrap();
+    let expect_hex = crate::peer_binding::hex_lower(&signer.public());
     let mut cfg = PeerAuthConfig::default();
     cfg.transport = Some(TransportSelection::Tcp);
-    cfg.noise_identity = Some(noise);
+    cfg.signer = Some(Arc::new(signer));
     set_state(ConfigState::Building(cfg.clone()));
     assert_eq!(read(), expect_hex, "Building must read the staged identity");
 
@@ -407,14 +405,7 @@ fn node_identity_key_reads_three_state_config_without_owner_deref() {
     set_state(ConfigState::default());
 }
 
-/// Issue #2652 (item 2): `Node::set_transport` must pin the selection BEFORE
-/// any transport-sensitive credential is staged. A `set_transport` that would
-/// change the transport after synthetic peer bindings / `Node::load_keys` staged
-/// material is refused fail-closed (returns `-1`) and leaves both the pinned
-/// config transport and the process-global `HEW_TRANSPORT` unchanged, so the
-/// already-staged Noise pubkeys / mesh SPKIs are never reinterpreted under a
-/// different transport. Re-selecting the SAME transport stays allowed
-/// (idempotent).
+/// A staged configuration keeps its selected transport and signer pins.
 #[cfg(feature = "quic")]
 #[test]
 fn set_transport_rejected_after_credential_staging() {
@@ -451,9 +442,10 @@ fn set_transport_rejected_after_credential_staging() {
     assert_eq!(unsafe { hew_node_api_set_transport(tcp.as_ptr()) }, 0);
     assert_eq!(pinned_transport(), Some(PT::Tcp));
 
-    let noise_hex = CString::new("11".repeat(32)).unwrap();
-    // SAFETY: noise_hex is a valid 32-byte (64-hex) C string.
-    assert_eq!(unsafe { test_stage_peer_pin(2, noise_hex.as_ptr()) }, 0);
+    let peer = crate::node_signer::NodeSigner::ephemeral().unwrap();
+    let signer_hex = CString::new(crate::peer_binding::hex_lower(&peer.public())).unwrap();
+    // SAFETY: signer_hex is a valid 32-byte (64-hex) C string.
+    assert_eq!(unsafe { test_stage_peer_pin(2, signer_hex.as_ptr()) }, 0);
     assert_eq!(
         pinned_transport(),
         Some(PT::Tcp),
@@ -496,25 +488,11 @@ fn set_transport_rejected_after_credential_staging() {
     });
 }
 
-/// Issue #2666 (concurrency): `Node::set_transport` folds its staged-credential
-/// check, the `HEW_TRANSPORT` write, and the config pin into ONE
-/// `PEER_AUTH_STATE` critical section, and synthetic peer bindings / `Node::load_keys`
-/// re-verify the pinned selection under that same lock. Together these close
-/// the check-then-pin race: a credential is only ever staged when its type
-/// agrees with the pinned transport, so a concurrent `set_transport` can never
-/// leave a `NoiseKey` bound while the config is pinned to quic-mesh (or an SPKI
-/// bound under tcp-noise) — the credential confusion issue #2652 guards.
-///
-/// This drives all four concurrency edge classes for the race: two racing
-/// writers (`set_transport` vs `allow_peer`), both establish orderings
-/// (set-wins-then-stage and stage-wins-then-set), and the stale-typing case
-/// (a credential typed under the old transport meeting a freshly pinned new
-/// one). The terminal invariant — never a torn pin — must hold on every
-/// interleaving, so the test hammers the window and asserts consistency after
-/// each round rather than depending on a fixed sleep.
+/// Concurrent transport selection and peer staging must commit a single
+/// consistent selection with the exact signer originally supplied.
 #[cfg(feature = "quic")]
 #[test]
-fn set_transport_credential_typing_atomic_under_concurrent_allow_peer() {
+fn set_transport_atomic_under_concurrent_peer_pin() {
     let _guard = crate::runtime_test_guard();
 
     let reset_clean = || {
@@ -530,10 +508,10 @@ fn set_transport_credential_typing_atomic_under_concurrent_allow_peer() {
         });
     };
 
-    // 32-byte credential: a valid Noise pubkey under tcp AND a valid SPKI
-    // under quic-mesh, so the SAME argument types differently by transport —
-    // exactly the confusion a torn pin would create.
-    let cred_hex = "11".repeat(32);
+    let signer = crate::node_signer::NodeSigner::ephemeral()
+        .unwrap()
+        .public();
+    let cred_hex = crate::peer_binding::hex_lower(&signer);
 
     for _ in 0..300 {
         reset_clean();
@@ -555,52 +533,38 @@ fn set_transport_credential_typing_atomic_under_concurrent_allow_peer() {
             unsafe { test_stage_peer_pin(2, hex.as_ptr()) }
         });
 
-        let _ = set_thread.join().expect("set_transport thread panicked");
-        let _ = allow_thread.join().expect("allow_peer thread panicked");
+        let selection = set_thread.join().expect("set_transport thread panicked");
+        let pinned = allow_thread.join().expect("allow_peer thread panicked");
+        assert!(matches!(selection, -1 | 0));
+        assert!(matches!(pinned, -1 | 0));
+        assert!(selection == 0 || pinned == 0);
 
-        // Terminal invariant: every staged credential's type must agree with
-        // the pinned transport. A torn pin (pre-fix) leaves a NoiseKey bound
-        // while the config is pinned to quic-mesh, or an SPKI under tcp.
         let g = PEER_AUTH_STATE
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let ConfigState::Building(cfg) = &g.state else {
             panic!("staging must remain Building; no node was started");
         };
-        for credential in cfg.bindings().values() {
-            match credential {
-                PeerCredential::NoiseKey(_) => assert_eq!(
-                    cfg.transport,
-                    Some(PeerTransport::Tcp),
-                    "a staged NoiseKey requires the config to be pinned to tcp \
-                     (torn pin: credential typed under tcp but transport re-pinned)"
-                ),
-                PeerCredential::Spki(_) => assert_eq!(
-                    cfg.transport,
-                    Some(PeerTransport::QuicMesh),
-                    "a staged SPKI requires the config to be pinned to quic-mesh \
-                     (torn pin: credential typed under quic-mesh but transport re-pinned)"
-                ),
-            }
-        }
-        // Whenever a credential is staged, the transport must be pinned (never
-        // left None): the stage and the pin are one atomic step under the lock.
-        if !cfg.bindings().is_empty() {
-            assert!(
-                cfg.transport.is_some(),
-                "a staged credential must leave the transport pinned"
+        let expected_transport = if selection == 0 {
+            PeerTransport::QuicMesh
+        } else {
+            PeerTransport::Tcp
+        };
+        assert_eq!(cfg.transport, Some(expected_transport));
+        if pinned == 0 {
+            assert_eq!(
+                cfg.bindings().get(&2),
+                Some(&PeerCredential::Signer(signer))
             );
+        } else {
+            assert!(cfg.bindings().is_empty());
         }
     }
 
     reset_clean();
 }
 
-/// Issue #2652 (item 2): a node's exported stable identity (`identity_key()`)
-/// is stable across an attempted transport flip after staging. Once
-/// `Node::load_keys` pins the transport and stages the Noise identity, a
-/// rejected `Node::set_transport` cannot change which credential is exported,
-/// and the pinned selection `Node::start` will use stays put.
+/// Rejected transport selection leaves the staged signing key untouched.
 #[cfg(feature = "quic")]
 #[test]
 fn identity_key_stable_across_attempted_transport_flip() {
@@ -641,7 +605,7 @@ fn identity_key_stable_across_attempted_transport_flip() {
         unsafe { std::env::set_var("HEW_TRANSPORT", "tcp") };
     });
 
-    // Load (mint) a stable Noise identity under TCP — pins TCP, stages the id.
+    // Load (mint) a stable signing identity under TCP — pins TCP, stages the id.
     let dir = tempfile::tempdir().expect("identity keydir");
     let keyfile = dir.path().join("node.key");
     let keyfile_c = CString::new(keyfile.to_str().unwrap()).unwrap();
@@ -652,7 +616,7 @@ fn identity_key_stable_across_attempted_transport_flip() {
     let key_before = read_identity();
     assert!(
         !key_before.is_empty(),
-        "a loaded Noise identity must export a nonempty credential"
+        "a loaded signing identity must export a nonempty credential"
     );
 
     // Attempt to flip to quic-mesh — rejected; identity and pin are stable.
@@ -677,4 +641,30 @@ fn identity_key_stable_across_attempted_transport_flip() {
         // SAFETY: exclusive process-global env access via ENV_LOCK.
         unsafe { std::env::remove_var("HEW_TRANSPORT") };
     });
+}
+
+/// A fresh process may switch transport while keeping its enrolled signer.
+/// New TLS key material does not change routing identity or reset the journal.
+#[cfg(feature = "quic")]
+#[test]
+fn transport_change_keeps_node_identity_and_advances_session() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("node.key");
+    let start = |transport| {
+        let signer = crate::node_signer::NodeSigner::load_or_create(&path).unwrap();
+        let mut config = signed_node_config(7, signer, &path);
+        config.transport = Some(transport);
+        config.validate_public().unwrap();
+        config.snapshot_for_start().unwrap()
+    };
+    let tcp = start(PeerTransport::Tcp);
+    let node = tcp.node_identity().unwrap();
+    let key = tcp.mesh_identity().unwrap().spki().to_vec();
+    let incarnation = tcp.session_incarnation().unwrap();
+    drop(tcp);
+
+    let mesh = start(PeerTransport::QuicMesh);
+    assert_eq!(mesh.node_identity(), Some(node));
+    assert_ne!(mesh.mesh_identity().unwrap().spki(), key.as_slice());
+    assert_eq!(mesh.session_incarnation(), Some(incarnation + 1));
 }

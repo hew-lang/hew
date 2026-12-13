@@ -1,44 +1,16 @@
-//! D14 — per-transport mesh SPKI allowlist + per-transport cached identity.
-//!
-//! Verifies the bridging that lets peers connect via the C ABI vtable once
-//! their SPKIs are bound into each transport's installed peer-auth material:
-//!
-//! 1. `hew_quic_mesh_local_spki` mints a stable identity that subsequent
-//!    `listen` reuses.
-//! 2. SPKIs installed via `hew_quic_mesh_transport_install_auth` (from a frozen
-//!    `PeerAuthSnapshot`) are unioned into the listener's TLS verifier.
-//! 3. A peer with an allowlisted SPKI completes the mTLS handshake; a peer
-//!    whose SPKI was never installed is rejected (fail-closed).
+//! QUIC transport snapshots isolate local TLS identities. Standalone mesh
+//! users explicitly pin peer public keys before exchanging payloads.
 
 #![cfg(all(feature = "quic", not(target_family = "wasm")))]
 
-use std::collections::HashSet;
 use std::ffi::CString;
 
-use hew_runtime::node_identity::NodeId;
-use hew_runtime::peer_binding::{
-    PeerAuthConfig, PeerAuthSnapshot, PeerCredential, TransportSelection,
-};
+use hew_runtime::peer_binding::{PeerAuthConfig, TransportSelection};
 use hew_runtime::quic_mesh::{
     hew_quic_mesh_local_spki, hew_quic_mesh_transport_install_auth, hew_transport_is_quic_mesh,
     hew_transport_quic_mesh_free, hew_transport_quic_mesh_new,
 };
 use hew_runtime::transport::HewTransport;
-
-/// Build a frozen snapshot that binds `peer_spkis` for the quic-mesh transport,
-/// mirroring what `Node::allow_peer` stages before `Node::start`.
-fn snapshot_allowing(peer_spkis: &[Vec<u8>]) -> PeerAuthSnapshot {
-    let mut cfg = PeerAuthConfig::default();
-    cfg.transport = Some(TransportSelection::QuicMesh);
-    // Bind each SPKI under a distinct synthetic route slot (values are irrelevant to
-    // the mesh allowlist, which is derived from the union of Spki credentials).
-    for (i, spki) in peer_spkis.iter().enumerate() {
-        let route_slot = u16::try_from(i + 2).expect("small index");
-        cfg.pin_peer(route_slot, PeerCredential::Spki(spki.clone()))
-            .expect("distinct synthetic peer pin");
-    }
-    cfg.snapshot()
-}
 
 struct OwnedTransport(*mut HewTransport);
 
@@ -98,76 +70,47 @@ fn local_spki_is_stable_across_calls() {
     assert!(!spki_a.is_empty(), "SPKI must not be empty");
 }
 
-/// Two transports install each other's SPKIs via the per-transport seam
-/// (D14 — no process-global allowlist), then listen via the C ABI. Independent
-/// transports carry independent allowlists with no cross-contamination.
+/// Replacing a transport's cached identity with its snapshot must never
+/// change a neighbour's cached identity, including when both start listening.
 #[test]
-fn two_transports_with_installed_spkis_can_listen() {
-    // Phase 1: mint identities BEFORE listen so each side can publish its
-    // SPKI to the other.
-    let t_a = OwnedTransport::new();
-    let t_b = OwnedTransport::new();
-    let spki_a = local_spki(&t_a);
-    let spki_b = local_spki(&t_b);
-    assert_ne!(spki_a, spki_b, "transports must mint distinct identities");
+fn installed_identity_replaces_only_its_own_transport_cache() {
+    let a = OwnedTransport::new();
+    let b = OwnedTransport::new();
+    let initial_a = local_spki(&a);
+    let initial_b = local_spki(&b);
+    let install = |transport: &OwnedTransport| {
+        let identity = hew_runtime::node_tls::fresh_identity().expect("mint TLS identity");
+        let expected = identity.spki().to_vec();
+        let mut cfg = PeerAuthConfig::default();
+        cfg.transport = Some(TransportSelection::QuicMesh);
+        cfg.mesh_identity = Some(identity);
+        // SAFETY: the live transport owns its installed snapshot material.
+        let rc =
+            unsafe { hew_quic_mesh_transport_install_auth(transport.as_ptr(), &cfg.snapshot()) };
+        assert_eq!(rc, 0);
+        assert_eq!(local_spki(transport), expected);
+        expected
+    };
+    let expected_a = install(&a);
+    assert_ne!(expected_a, initial_a);
+    assert_eq!(local_spki(&b), initial_b);
+    let expected_b = install(&b);
+    assert_ne!(expected_b, initial_b);
+    assert_ne!(expected_a, expected_b);
 
-    // Phase 2: install each peer's SPKI onto the *other* transport via the
-    // per-instance seam. The listener unions this set into its TLS verifier.
-    let snap_a = snapshot_allowing(std::slice::from_ref(&spki_b));
-    let snap_b = snapshot_allowing(std::slice::from_ref(&spki_a));
-    // SAFETY: both transports are live, quic-mesh, and owned here.
-    let rc_a = unsafe { hew_quic_mesh_transport_install_auth(t_a.as_ptr(), &snap_a) };
-    assert_eq!(rc_a, 0, "install onto t_a must succeed");
-    // SAFETY: both transports are live, quic-mesh, and owned here.
-    let rc_b = unsafe { hew_quic_mesh_transport_install_auth(t_b.as_ptr(), &snap_b) };
-    assert_eq!(rc_b, 0, "install onto t_b must succeed");
-
-    // Phase 3: listen via the C ABI on both sides.
     let bind = CString::new("127.0.0.1:0").unwrap();
-    let listen_a = {
-        // SAFETY: t_a owns a valid transport, bind is a valid C string.
-        let ops = unsafe { (*(*t_a.as_ptr()).ops).listen.expect("listen op") };
-        // SAFETY: same as above.
-        unsafe { ops((*t_a.as_ptr()).r#impl, bind.as_ptr()) }
-    };
-    assert_eq!(listen_a, 0, "t_a listen failed");
-
-    let listen_b = {
-        // SAFETY: t_b owns a valid transport.
-        let ops = unsafe { (*(*t_b.as_ptr()).ops).listen.expect("listen op") };
-        // SAFETY: same as above.
-        unsafe { ops((*t_b.as_ptr()).r#impl, bind.as_ptr()) }
-    };
-    assert_eq!(listen_b, 0, "t_b listen failed");
-
-    // The C ABI does not expose the local socket addr directly; the typed
-    // `Mesh` test below drives an actual cross-pinned handshake in-process. For
-    // the D14 install-seam acceptance criterion we prove that identity minting +
-    // per-transport allowlist install + listen all succeed.
-    drop(t_a);
-    drop(t_b);
-}
-
-/// A no-op sanity check that an empty installed allowlist plus distinct
-/// identities is honoured independently on two transports (isolation).
-#[test]
-fn install_auth_is_isolated_per_transport() {
-    let t_a = OwnedTransport::new();
-    let t_b = OwnedTransport::new();
-    let spki_a = local_spki(&t_a);
-    let spki_b = local_spki(&t_b);
-
-    // Install B's SPKI on A only; B gets an empty allowlist.
-    let snap_a = snapshot_allowing(std::slice::from_ref(&spki_b));
-    let snap_b = snapshot_allowing(&[]);
-    // SAFETY: live owned quic-mesh transport.
-    let rc_a = unsafe { hew_quic_mesh_transport_install_auth(t_a.as_ptr(), &snap_a) };
-    assert_eq!(rc_a, 0);
-    // SAFETY: live owned quic-mesh transport.
-    let rc_b = unsafe { hew_quic_mesh_transport_install_auth(t_b.as_ptr(), &snap_b) };
-    assert_eq!(rc_b, 0);
-    // The snapshots are independent objects; A's install cannot leak into B.
-    let _ = (spki_a, HashSet::<Vec<u8>>::new());
+    for transport in [&a, &b] {
+        // SAFETY: each owned transport is a live QUIC instance with a valid
+        // operation table. The bind address remains valid for both calls.
+        let result = unsafe {
+            let inner = &*transport.as_ptr();
+            let listen = (*inner.ops).listen.expect("listen op");
+            listen(inner.r#impl, bind.as_ptr())
+        };
+        assert_eq!(result, 0);
+    }
+    assert_eq!(local_spki(&a), expected_a);
+    assert_eq!(local_spki(&b), expected_b);
 }
 
 /// Drive the SPKI-allowlist path via the typed `Mesh` surface so we can
@@ -189,8 +132,8 @@ async fn two_mesh_listeners_with_cross_pinned_spkis_exchange_a_payload() {
         "distinct identities must have distinct SPKIs"
     );
 
-    let tls_a = tls_alpha.with_peer_spki(spki_beta.clone());
-    let tls_b = tls_beta.with_peer_spki(spki_alpha.clone());
+    let tls_a = tls_alpha.with_peer_spki(spki_beta);
+    let tls_b = tls_beta.with_peer_spki(spki_alpha);
 
     let mesh_a = QuicMesh::listen("127.0.0.1:0".parse().unwrap(), tls_a).expect("mesh_a listen");
     let addr_a = mesh_a.local_addr().expect("mesh_a local_addr");
@@ -203,17 +146,6 @@ async fn two_mesh_listeners_with_cross_pinned_spkis_exchange_a_payload() {
     let peer_from_a = a_inbound_res
         .expect("accept returned None")
         .expect("accept handshake");
-    assert_eq!(
-        peer_from_b.authenticated_node_id(),
-        Some(NodeId::from_spki(&spki_alpha)),
-        "dialer must derive node A's locally computed NodeId from the authenticated certificate",
-    );
-    assert_eq!(
-        peer_from_a.authenticated_node_id(),
-        Some(NodeId::from_spki(&spki_beta)),
-        "listener must derive node B's locally computed NodeId from the authenticated certificate",
-    );
-
     // Exchange a payload over a fresh lane to prove send/recv work end-to-end
     // (not just the handshake).
     let lane = LaneKind(7);

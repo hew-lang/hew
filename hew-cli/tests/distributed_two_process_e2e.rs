@@ -681,7 +681,7 @@ fn run_watcher_drop_scenario(scenario: &str) -> String {
     let scene = SecureScenario::new();
 
     // Concurrent launch for the mutual credential exchange (see
-    // `run_two_process_scenario`): the server needs the client's Noise
+    // `run_two_process_scenario`): the server needs the client's node signing
     // credential to reach READY, so both must be live before we read READY.
     let mut server = scene.spawn_server(scenario);
     let mut client = scene.spawn_client(scenario, &[]);
@@ -1457,7 +1457,7 @@ fn local_actor_operations_compose_with_imported_peer() {
     );
 }
 
-/// A valid v2 Noise handshake admits the key-derived peer identity and carries a
+/// A channel-bound signing proof admits the key-derived peer identity and carries a
 /// typed request/reply round trip; a credential enrolled under another root
 /// remains unroutable.
 #[test]

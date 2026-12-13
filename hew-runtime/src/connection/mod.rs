@@ -54,7 +54,6 @@ pub(crate) mod fuzz_fixture;
 mod gossip;
 mod handshake;
 mod identity_claim;
-mod noise;
 pub(crate) use identity_claim::expire_refuting_claims;
 mod manager;
 mod peer;
@@ -99,9 +98,6 @@ pub const CONN_STATE_DRAINING: i32 = 2;
 pub const CONN_STATE_CLOSED: i32 = 3;
 
 const MAX_HANDSHAKE_BYTES: usize = 8192;
-// Every node advertises Noise; a TCP peer whose record lacks this bit is a
-// plaintext peer and is refused (`ChannelRefusal::PlaintextPeer`).
-const HEW_FEATURE_SUPPORTS_ENCRYPTION: u32 = 1 << 0;
 const HEW_FEATURE_SUPPORTS_GOSSIP: u32 = 1 << 1;
 // Bit 2 (HEW_FEATURE_SUPPORTS_REMOTE_SPAWN) is reserved; not advertised until a
 // bootstrap-based remote-spawn path is implemented.
@@ -118,8 +114,6 @@ const HEW_FEATURE_SUPPORTS_SERVICE_SESSIONS: u32 = 1 << 5;
 const HEW_FEATURE_SUPPORTS_TERMINAL_FAULT: u32 = 1 << 6;
 // The peer follows wait-cycle probes (`wait-probe` envelopes) after requests.
 const HEW_FEATURE_SUPPORTS_WAIT_PROBES: u32 = 1 << 7;
-// TCP node peers must use the hybrid Noise handshake.
-const HEW_FEATURE_HYBRID_NOISE: u32 = 1 << 8;
 const MAX_REGISTRY_GOSSIP_FLUSH_EVENTS: usize = 64;
 
 /// Ceiling on retry ATTEMPTS for a parked registry-gossip flush (finding:
@@ -130,9 +124,6 @@ const MAX_REGISTRY_GOSSIP_FLUSH_EVENTS: usize = 64;
 const MAX_REGISTRY_FLUSH_RETRY_ATTEMPTS: u32 = 8;
 const FNV1A32_OFFSET_BASIS: u32 = 2_166_136_261;
 const FNV1A32_PRIME: u32 = 16_777_619;
-
-const NOISE_STATIC_PUBKEY_LEN: usize = 32;
-const NOISE_MAX_MSG_SIZE: usize = 65_535;
 
 const RECONNECT_DEFAULT_MAX_RETRIES: u32 = 5;
 const RECONNECT_INITIAL_BACKOFF_MS: u64 = 1_000;
@@ -151,11 +142,37 @@ struct HewHandshake {
     feature_flags: u32,
     node_id: NodeId,
     session_incarnation: u32,
-    static_noise_pubkey: [u8; NOISE_STATIC_PUBKEY_LEN],
+    signer: [u8; 32],
+    proof: Vec<u8>,
     enrollment: Vec<u8>,
 }
 
 impl HewHandshake {
+    /// Sign the canonical public record and this connection's TLS exporter.
+    /// The signature field is empty when computing the signed transcript.
+    fn signing_input(&self, exporter: &[u8; 32]) -> Vec<u8> {
+        let mut unsigned = self.clone();
+        unsigned.proof.clear();
+        let mut message = b"hew-node-admission-v1\0".to_vec();
+        message.extend_from_slice(exporter);
+        message.extend_from_slice(&unsigned.serialize());
+        message
+    }
+
+    fn sign(&mut self, signer: &crate::node_signer::NodeSigner, exporter: &[u8; 32]) {
+        self.signer = signer.public();
+        self.proof = signer.sign(&self.signing_input(exporter)).to_vec();
+    }
+
+    fn authenticates(&self, exporter: &[u8; 32]) -> bool {
+        self.node_id == NodeId::from_signer(&self.signer)
+            && crate::node_signer::NodeSigner::verify(
+                &self.signer,
+                &self.signing_input(exporter),
+                &self.proof,
+            )
+    }
+
     fn serialize(&self) -> Vec<u8> {
         crate::node_protocol_generated::NodeHandshake {
             protocol_version: self.protocol_version,
@@ -163,7 +180,8 @@ impl HewHandshake {
             feature_flags: self.feature_flags,
             node: self.node_id.to_bytes().to_vec(),
             incarnation: self.session_incarnation,
-            noise_key: self.static_noise_pubkey.to_vec(),
+            signer: self.signer.to_vec(),
+            proof: self.proof.clone(),
             enrollment: self.enrollment.clone(),
         }
         .encode(hew_codec::Format::Cbor)
@@ -186,7 +204,8 @@ impl HewHandshake {
             feature_flags: wire.feature_flags,
             node_id: NodeId::from_bytes(node),
             session_incarnation: wire.incarnation,
-            static_noise_pubkey: wire.noise_key.try_into().ok()?,
+            signer: wire.signer.try_into().ok()?,
+            proof: wire.proof,
             enrollment: wire.enrollment,
         })
     }
@@ -783,3 +802,35 @@ pub fn snapshot_connections_json(mgr: &HewConnMgr) -> String {
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod admission_proof_tests {
+    use super::handshake::local_handshake;
+    use crate::node_signer::NodeSigner;
+
+    #[test]
+    fn signer_proves_the_exact_record_on_one_connection() {
+        let signer = NodeSigner::ephemeral().unwrap();
+        let mut record = local_handshake(signer.node_id(), 1);
+        record.enrollment = vec![1, 2, 3];
+        record.sign(&signer, &[11; 32]);
+        assert!(record.authenticates(&[11; 32]));
+        assert!(!record.authenticates(&[12; 32]));
+        let alterations: [fn(&mut super::HewHandshake); 7] = [
+            |r| r.feature_flags ^= 1,
+            |r| r.schema_hash ^= 1,
+            |r| r.protocol_version ^= 1,
+            |r| r.session_incarnation += 1,
+            |r| r.enrollment.push(0),
+            |r| r.proof.clear(),
+            |r| r.signer[0] ^= 1,
+        ];
+        for alter in alterations {
+            let mut altered = record.clone();
+            alter(&mut altered);
+            assert!(!altered.authenticates(&[11; 32]));
+        }
+        record.sign(&NodeSigner::ephemeral().unwrap(), &[11; 32]);
+        assert!(!record.authenticates(&[11; 32]));
+    }
+}

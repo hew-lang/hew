@@ -34,24 +34,12 @@ A `NodeId` is an immutable 128-bit identity derived from the node's stable
 authenticated public credential. It is not configured independently and is not
 derived from an operating-system process identifier, address, or route slot.
 
-The canonical derivation is:
+A node has its own Ed25519 signing key. Both transports derive its identifier
+from the same public key, independent of the TLS certificate and workload name.
 
 ```text
-digest = SHA-256(
-    "hew-node-id-v1\0"
-    || credential_kind:u8
-    || credential_length:u32-big-endian
-    || canonical_credential_bytes
-)
-NodeId = digest[0..16]
+NodeId = SHA-256("hew-node-id-ed25519-v1\0" || public_signing_key[32])[0..16]
 ```
-
-Credential kinds are:
-
-| Value | Credential |
-|---:|---|
-| `1` | Noise-XX X25519 static public key, exactly 32 bytes |
-| `2` | Canonical DER TLS leaf SubjectPublicKeyInfo |
 
 The text representation is exactly 32 lowercase hexadecimal digits. Parsers MAY
 accept uppercase hexadecimal input but MUST render lowercase.
@@ -72,7 +60,7 @@ identity or cluster membership and are absent from programmer configuration.
 
 ### 2.3 Session incarnation
 
-Each stable node identity owns a durable, non-zero `u32` session incarnation.
+Each persistent node identity owns a durable, non-zero `u32` session incarnation.
 Starting a node burns and persists the next incarnation before the node becomes
 routable. The journal is locked for exclusive use, recovers from a torn latest
 record, rejects a key-derived identity mismatch, and refuses overflow.
@@ -110,11 +98,16 @@ for calls and observations.
 
 ### Identity files
 
-A node loads an existing identity file or creates one when absent.
-`NodeConfig.key` must be non-empty; `NodeConfig.at(address)` leaves it empty.
-Preserve that file across upgrades and keep it private. Replacing the key
-changes the node's identity and requires a new cluster enrolment. For TCP,
-unreadable files and files with the wrong length are refused rather than regenerated.
+By default a node loads or creates its signing key at `NodeConfig.key`.
+Keep this key and its session journal together. Concurrent copies of the same
+signer and journal on different machines cannot coordinate through a local
+file lock. Deployment MUST fence the previous owner before moving the files.
+Replacing the signer creates a new identity and requires new native enrolment.
+
+With [SPIFFE workload admission](../spiffe.md), `key = ":ephemeral:"`
+creates a unique signer at startup, with incarnation 1 and no journal.
+Each replica and restart gets a new `NodeId`. The runtime MUST reject this
+option with an ordinary enrolment or an empty cluster path.
 
 Native node identities are created exclusively and published only after their complete
 contents are validated and synced. Concurrent creators adopt the same validated winner;
@@ -123,10 +116,9 @@ Windows reparse points, non-regular files, unsafe ownership and non-private perm
 or ACLs. Public and private key material must agree. Private mesh keys share zeroizing
 storage and are omitted from diagnostic formatting.
 
-The supported node transports are TCP with Noise (`tcp`) and mutually
-authenticated QUIC mesh (`quic-mesh`). There is no unbound QUIC transport and
-no insecure opt-in; any other transport name is rejected. Ordinary
-`std.net.quic` endpoints remain a separate socket API.
+The node transports are TCP (`tcp`) and QUIC mesh (`quic-mesh`). Both
+authenticate with hybrid TLS 1.3. Ordinary `std.net.quic` endpoints implement
+a separate socket API.
 
 ## 3. Stable credentials and peer configuration
 
@@ -184,10 +176,9 @@ cluster = "node.enrollment"
 seeds = ["127.0.0.1:9001"]
 ```
 
-Use `hew node identity --key node.key --transport tcp` to load or create a
-persistent identity and print its public credential alone. `tcp` is the default;
-`quic-mesh` prints the TLS SPKI credential. The command reuses the node's secure
-identity storage without starting a node or changing session state. Paste this
+Use `hew node identity --key node.key` to load or create a persistent
+Ed25519 signing key and print the 32-byte public key in hexadecimal.
+This operation leaves the session journal untouched. Paste the printed
 credential into `hew node admit --credential` to obtain its cluster enrolment,
 or pass the key file itself with `hew node admit --key node.key` when the
 authority and the key are on the same machine. Admission allocates internal
@@ -216,14 +207,16 @@ hexadecimal for out-of-band exchange. There is no separate `Node.load_keys`,
 a `NodeConfig` field, and a setup sequence whose steps can be reordered or
 skipped is a second configuration authority.
 
-For TCP, the credential is the peer's 32-byte Noise static public key. For
-quic-mesh, it is the peer certificate's canonical SPKI.
+For native enrolment, the operator signs the node's public signing key.
+The runtime authenticates possession on every connection. A locally installed
+enrolment determines the trusted root. With `cluster = "spiffe:/absolute/path"`,
+the local Workload API and policy supply membership instead. The peer MUST
+present a valid X.509-SVID with an allowed SPIFFE ID and a valid node proof.
+Workload mode requires an empty enrolment field. Peers in different admission
+modes cannot connect. Neither membership mode confers actor grants.
 
-The runtime derives the local `NodeId` from the loaded local credential and
-derives the peer `NodeId` from the credential authenticated by the transport.
-Admission MUST compare the authenticated credential, derived `NodeId`, current
-session, configured route slot, and publication state before exposing the peer
-to routing, registry gossip, SWIM, asks, monitors, or links.
+Before publishing a peer the runtime MUST check the proof, derived `NodeId`,
+membership, current incarnation, route slot and publication ownership.
 
 An unbound credential, mismatched credential, duplicate identity owner,
 retired-identity replay, malformed key, or identity collision MUST fail closed.
@@ -234,20 +227,13 @@ Every node connection is authenticated and encrypted. No plaintext node
 transport exists, and the transport alone selects the protection; nothing a
 peer sends can select a weaker one.
 
-- **TCP** runs `Noise_XXhfs_25519+MLKEM768_ChaChaPoly_BLAKE2s` with the node's
-  stable X25519 static key directly after the record of §4. A TCP peer MUST
-  advertise feature bits `0` (Noise) and `8` (hybrid Noise) and complete the
-  hybrid handshake before any actor traffic.
-- **quic-mesh** relies on a mutually authenticated TLS 1.3 session that MUST
-  negotiate `X25519MLKEM768`. Its record carries a zero Noise key.
-- **Any other transport**, including plain QUIC and Unix sockets, carries no
-  node traffic.
-
-Every frame is sealed when sent and opened when received. A frame that fails
-authentication, or a TCP send that fails after spending its nonce, ends the
-connection; there is no plaintext retry and no nonce reuse. One sealed TCP frame
-carries at most 65 519 bytes. A dial that is refused returns
-`Err(NodeError.Config)` from `Node.connect`.
+Both transports and end-to-end relays MUST negotiate TLS 1.3 with
+`X25519MLKEM768` and exchange certificates. A native node generates fresh
+TLS credentials at start. These prove possession of the connection keys.
+Only a valid signed record bound to this connection can authenticate a node.
+TLS resumption and early data are disabled. A failed authenticated read or
+partial frame write terminates the connection. Application frames carry
+at most 16 MiB. An ordinary socket cannot carry admitted node traffic.
 
 An inbound connection is untrusted until admission completes, and it cannot
 hold resources other peers need. A TCP connection has 2 seconds to dial and
@@ -256,16 +242,15 @@ at most 4 from one IPv4 address or IPv6 /64; it closes a further connection
 from that source at accept. A quic-mesh node completes at most 64 inbound
 handshakes at once, each within 5 seconds, and refuses further attempts.
 
-## 4. Protocol-version 12 handshake
+## 4. Protocol-version 14 handshake
 
-Version 12 adds checked relay-open, byte-chunk and close controls. An admitted
+An admitted
 carrier may introduce another enrolled node's identity and session as a hint.
 The recipient establishes a separate end-to-end authenticated logical session
 through the carrier before accepting that origin's names, grants or calls.
-Noise uses the same transcript and credential verification as direct TCP. TLS
-uses the direct mesh certificate verifier and identity material. Each requires
-the same hybrid key establishment as its direct counterpart. Both feed the
-same checked enrolment, session, publication and grant authorities.
+Both endpoints verify the TLS channel and signing proof independently of the
+carrier. Direct and relayed sessions share the same membership, publication,
+incarnation and grant checks.
 The carrier forwards opaque protected bytes; its own credential cannot attest
 to another node's identity. Circuit identifiers, ordered byte offsets and the
 carrier's exact publication fence replay and endpoint reuse. Carrier loss
@@ -278,31 +263,25 @@ outbound name intents read the canonical local map under the connection send
 gate. Relay carriage preserves the selected channel's frame capacity and actor
 request semantics.
 
-Version 11 introduced checked handshake metadata, including cluster enrolment,
-through the same generated node schema and codec as other internal controls.
-It retains direct-actor and stable-role destinations and typed route-size
-failures. Upgrade communicating nodes together: earlier peers fail before route
-publication.
-
-Each connection exchanges one bounded CBOR `NodeHandshake` record from
-`node_controls.hew`: protocol version, schema hash, feature flags, key-derived
-`NodeId`, durable session incarnation, Noise public key (zero for mesh), and
-cluster enrolment bytes. Generated bindings own the field tags and integer
-widths. Fixed-offset handshake records are retired. Noise binds the ordered canonical
-initiator and responder records into its handshake transcript before key proof;
-changing a node/session identity, negotiated contract or enrolment invalidates
-the handshake. TLS carries the same checked metadata inside its protected session.
+The peers exchange a bounded CBOR `NodeHandshake` record after TLS. The
+generated schema in `node_controls.hew` fixes the tags and widths of the version,
+schema hash, feature flags, `NodeId`, incarnation, signer, enrolment and proof.
+The 64-byte Ed25519 proof signs the concatenation of the domain
+`hew-node-admission-v1\0`, the 32-byte TLS exporter for this connection
+(label `EXPORTER-Hew-node-admission-v1`, empty context), and the canonical
+record with its proof field set to empty bytes. A proof from another
+connection cannot be reused, including after TLS key rotation.
 
 The receiver MUST reject:
 
 - oversized, malformed, duplicate, unknown, missing or trailing fields;
-- protocol version other than `12`;
+- protocol version other than `14`;
 - an all-zero `NodeId`;
 - session incarnation `0`;
 - schema incompatibility;
 - a `NodeId` that differs from the authenticated credential derivation;
-- a missing, forged or foreign-authority enrolment, or one for a different
-  proved transport credential;
+- an invalid proof, a mismatched or forged native enrolment, or an unauthorized
+  workload identity;
 - a lower-session replay;
 - an equal-session attempt to revive a member that left.
 
@@ -326,8 +305,8 @@ does not change the schema hash, and a peer without it never receives one.
 
 Two nodes can dial each other at once. Both ends MUST keep the same connection
 and close the other, and neither may lose the other's member while they switch.
-The node whose `NodeId` sorts lower (bytewise) is the pair's *initiator*, as it
-is for Noise; the other is the *responder*. In a crossing, the connection the
+The node whose `NodeId` sorts lower (bytewise) is the pair's *initiator*.
+The other is the *responder*. In a crossing, the connection the
 initiator dialled is kept.
 
 The responder settles a same-session admission against the peer's published
@@ -452,10 +431,8 @@ restrict a local value to a network frame's capacity.
 
 A remote route checks the complete encoded frame, including the body, handler
 identity, locations and envelope metadata, before consuming a cipher nonce or
-writing bytes. Encoded expansion counts. TCP Noise currently admits one
-plaintext frame of at most 65,519 bytes; QUIC mesh admits a framed payload of
-at most 16 MiB. These are transport capacities, not a public body-size API.
-Transparent segmentation of large Noise messages remains future transport work.
+writing bytes. Encoded expansion counts toward the same 16 MiB limit on TCP
+and QUIC, including through a relay.
 
 An oversized request reports `ActorError.MessageTooLarge`. A reject-policy
 call or mailbox submission instead returns its sealed unaccepted request as
@@ -1023,8 +1000,7 @@ loads each public credential with `hew node identity --key node.key`, and issues
 an enrolment with `hew node admit --authority authority.key --credential HEX
 --output node.enrollment`. Where the operator holds the node's key, one command
 creates the key and its enrolment: `hew node admit --authority authority.key
---key node.key --output node.enrollment`. Add `--transport quic-mesh` to both
-identity and admit for mesh nodes. The authority key remains with the operator.
+--key node.key --output node.enrollment`. The authority key remains with the operator.
 Each node installs its own identity and enrolment; peers authenticate under that
 same root.
 

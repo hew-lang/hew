@@ -4,43 +4,34 @@ use std::process::Command;
 
 #[test]
 fn identity_is_stable_and_does_not_create_session_state() {
-    for transport in ["tcp", "quic-mesh"] {
-        let directory = tempfile::tempdir().expect("identity directory");
-        let key = directory.path().join("node.key");
-        let invoke = || {
-            Command::new(env!("CARGO_BIN_EXE_hew"))
-                .args(["node", "identity", "--transport", transport, "--key"])
-                .arg(&key)
-                .output()
-                .expect("run identity command")
-        };
-        let first = invoke();
-        assert!(first.status.success(), "{first:?}");
-        assert!(first.stderr.is_empty(), "{first:?}");
-        let bytes = std::fs::read(&key).expect("stored key");
-        let second = invoke();
-        assert!(second.status.success(), "{second:?}");
-        assert_eq!(first.stdout, second.stdout);
-        assert_eq!(bytes, std::fs::read(&key).expect("unchanged key"));
-        let expected = if transport == "tcp" {
-            let identity = hew_runtime::encryption::noise_identity_load_or_create(&key)
-                .expect("node TCP identity");
-            hew_runtime::peer_binding::hex_lower(&identity.public())
-        } else {
-            let identity = hew_runtime::quic_mesh::mesh_identity_load_or_create(&key)
-                .expect("node QUIC identity");
-            hew_runtime::peer_binding::hex_lower(identity.spki())
-        };
-        assert_eq!(first.stdout, format!("{expected}\n").as_bytes());
-        assert_eq!(std::fs::read_dir(directory.path()).unwrap().count(), 1);
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            assert_eq!(
-                std::fs::metadata(&key).unwrap().permissions().mode() & 0o777,
-                0o600
-            );
-        }
+    let directory = tempfile::tempdir().expect("identity directory");
+    let key = directory.path().join("node.key");
+    let invoke = || {
+        Command::new(env!("CARGO_BIN_EXE_hew"))
+            .args(["node", "identity", "--key"])
+            .arg(&key)
+            .output()
+            .expect("run identity command")
+    };
+    let first = invoke();
+    assert!(first.status.success(), "{first:?}");
+    assert!(first.stderr.is_empty(), "{first:?}");
+    let bytes = std::fs::read(&key).expect("stored key");
+    let second = invoke();
+    assert!(second.status.success(), "{second:?}");
+    assert_eq!(first.stdout, second.stdout);
+    assert_eq!(bytes, std::fs::read(&key).expect("unchanged key"));
+    let signer = hew_runtime::node_signer::NodeSigner::load_or_create(&key).expect("node identity");
+    let expected = hew_runtime::peer_binding::hex_lower(&signer.public());
+    assert_eq!(first.stdout, format!("{expected}\n").as_bytes());
+    assert_eq!(std::fs::read_dir(directory.path()).unwrap().count(), 1);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        assert_eq!(
+            std::fs::metadata(&key).unwrap().permissions().mode() & 0o777,
+            0o600
+        );
     }
 }
 
@@ -66,8 +57,8 @@ fn invalid_existing_identity_is_reported_without_replacement() {
 }
 
 #[test]
-fn authority_enrolls_both_transport_credentials_without_node_sessions() {
-    let directory = tempfile::tempdir().expect("enrollment directory");
+fn authority_enrols_the_same_signer_by_public_key_or_key_file() {
+    let directory = tempfile::tempdir().expect("enrolment directory");
     let authority = directory.path().join("authority.key");
     let first = Command::new(env!("CARGO_BIN_EXE_hew"))
         .args(["node", "authority", "--key"])
@@ -76,62 +67,63 @@ fn authority_enrolls_both_transport_credentials_without_node_sessions() {
         .expect("authority");
     assert!(first.status.success(), "{first:?}");
     assert_eq!(first.stdout.len(), 65);
-    for transport in ["tcp", "quic-mesh"] {
-        let key = directory.path().join(format!("{transport}.key"));
-        let identity = Command::new(env!("CARGO_BIN_EXE_hew"))
-            .args(["node", "identity", "--transport", transport, "--key"])
-            .arg(&key)
-            .output()
-            .expect("identity");
-        assert!(identity.status.success(), "{identity:?}");
-        let credential = String::from_utf8(identity.stdout).expect("public credential");
-        let bundle = directory.path().join(format!("{transport}.enrollment"));
-        let enrolled = Command::new(env!("CARGO_BIN_EXE_hew"))
-            .args(["node", "admit", "--authority"])
-            .arg(&authority)
-            .args([
-                "--credential",
-                credential.trim(),
-                "--transport",
-                transport,
-                "--output",
-            ])
-            .arg(&bundle)
-            .output()
-            .expect("enroll");
-        assert!(enrolled.status.success(), "{enrolled:?}");
-        assert!(enrolled.stdout.is_empty());
-        let loaded = hew_runtime::cluster_admission::Admission::load(&bundle).expect("bundle");
-        assert_eq!(
-            hew_runtime::peer_binding::hex_lower(match loaded.credential() {
-                hew_runtime::peer_binding::PeerCredential::NoiseKey(key) => key,
-                hew_runtime::peer_binding::PeerCredential::Spki(key) => key,
-            }),
-            credential.trim()
-        );
-    }
+    let key = directory.path().join("node.key");
+    let bundle = directory.path().join("node.enrollment");
+    let local = Command::new(env!("CARGO_BIN_EXE_hew"))
+        .args(["node", "admit", "--authority"])
+        .arg(&authority)
+        .arg("--key")
+        .arg(&key)
+        .arg("--output")
+        .arg(&bundle)
+        .output()
+        .expect("enrol local key");
+    assert!(local.status.success(), "{local:?}");
+    let loaded = hew_runtime::cluster_admission::Admission::load(&bundle).expect("bundle");
+    let identity = Command::new(env!("CARGO_BIN_EXE_hew"))
+        .args(["node", "identity", "--key"])
+        .arg(&key)
+        .output()
+        .expect("identity");
+    assert!(identity.status.success(), "{identity:?}");
+    let credential = String::from_utf8(identity.stdout).expect("public key");
     assert_eq!(
-        std::fs::read_dir(directory.path())
-            .expect("entries")
-            .count(),
-        5
+        hew_runtime::peer_binding::hex_lower(loaded.signer()),
+        credential.trim()
     );
+    let remote_bundle = directory.path().join("remote.enrollment");
+    let remote = Command::new(env!("CARGO_BIN_EXE_hew"))
+        .args(["node", "admit", "--authority"])
+        .arg(&authority)
+        .args(["--credential", credential.trim(), "--output"])
+        .arg(&remote_bundle)
+        .output()
+        .expect("enrol public key");
+    assert!(remote.status.success(), "{remote:?}");
+    assert!(remote.stdout.is_empty());
+    assert_eq!(
+        std::fs::read(bundle).unwrap(),
+        std::fs::read(remote_bundle).unwrap()
+    );
+    assert_eq!(std::fs::read_dir(directory.path()).unwrap().count(), 4);
 }
 
 #[test]
-fn admission_refuses_non_hex_credentials_without_creating_files() {
+fn admission_refuses_malformed_keys_without_creating_files() {
     let directory = tempfile::tempdir().expect("enrollment directory");
     let authority = directory.path().join("authority.key");
     let output = directory.path().join("enrollment");
-    let result = Command::new(env!("CARGO_BIN_EXE_hew"))
-        .args(["node", "admit", "--authority"])
-        .arg(&authority)
-        .args(["--credential", &"+1".repeat(32), "--output"])
-        .arg(&output)
-        .output()
-        .expect("admit");
-    assert!(!result.status.success());
-    assert!(String::from_utf8_lossy(&result.stderr).contains("invalid transport credential"));
+    for key in ["+1".repeat(32), "ab".repeat(31), "00".repeat(33)] {
+        let result = Command::new(env!("CARGO_BIN_EXE_hew"))
+            .args(["node", "admit", "--authority"])
+            .arg(&authority)
+            .args(["--credential", &key, "--output"])
+            .arg(&output)
+            .output()
+            .expect("admit");
+        assert!(!result.status.success());
+        assert!(String::from_utf8_lossy(&result.stderr).contains("64 hexadecimal digits"));
+    }
     assert_eq!(
         std::fs::read_dir(directory.path())
             .expect("directory")
@@ -141,46 +133,16 @@ fn admission_refuses_non_hex_credentials_without_creating_files() {
 }
 
 #[test]
-fn admission_from_a_local_key_enrolls_its_credential() {
-    let directory = tempfile::tempdir().expect("enrollment directory");
-    let authority = directory.path().join("authority.key");
-    let created = Command::new(env!("CARGO_BIN_EXE_hew"))
-        .args(["node", "authority", "--key"])
-        .arg(&authority)
+fn identity_rejects_transport_selection_before_creating_a_key() {
+    let directory = tempfile::tempdir().expect("identity directory");
+    let key = directory.path().join("node.key");
+    let result = Command::new(env!("CARGO_BIN_EXE_hew"))
+        .args(["node", "identity", "--transport", "tcp", "--key"])
+        .arg(&key)
         .output()
-        .expect("authority");
-    assert!(created.status.success(), "{created:?}");
-    for transport in ["tcp", "quic-mesh"] {
-        let key = directory.path().join(format!("{transport}.key"));
-        let bundle = directory.path().join(format!("{transport}.enrollment"));
-        let enrolled = Command::new(env!("CARGO_BIN_EXE_hew"))
-            .args(["node", "admit", "--authority"])
-            .arg(&authority)
-            .arg("--key")
-            .arg(&key)
-            .args(["--transport", transport, "--output"])
-            .arg(&bundle)
-            .output()
-            .expect("enroll");
-        assert!(enrolled.status.success(), "{enrolled:?}");
-        let identity = Command::new(env!("CARGO_BIN_EXE_hew"))
-            .args(["node", "identity", "--key"])
-            .arg(&key)
-            .args(["--transport", transport])
-            .output()
-            .expect("identity");
-        assert!(identity.status.success(), "{identity:?}");
-        let loaded = hew_runtime::cluster_admission::Admission::load(&bundle).expect("bundle");
-        assert_eq!(
-            hew_runtime::peer_binding::hex_lower(match loaded.credential() {
-                hew_runtime::peer_binding::PeerCredential::NoiseKey(key) => key,
-                hew_runtime::peer_binding::PeerCredential::Spki(key) => key,
-            }),
-            String::from_utf8(identity.stdout)
-                .expect("credential")
-                .trim()
-        );
-    }
+        .expect("identity");
+    assert!(!result.status.success());
+    assert!(!key.exists());
 }
 
 #[test]

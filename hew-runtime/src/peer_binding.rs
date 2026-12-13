@@ -1,6 +1,6 @@
 //! Per-node frozen transport identity and cluster admission facts.
 //!
-//! Enrolment authenticates a transport credential under the installed root.
+//! Enrolment authenticates a signing key under the installed root.
 //! Canonical connection claims assign receiver-local aliases and bind the
 //! proved credential to its key-derived [`NodeId`] and durable session.
 //!
@@ -19,10 +19,8 @@
 //! This module is native-only (the distributed runtime requires OS threads) and
 //! feature-agnostic: it stores identity material as opaque bytes so it compiles
 //! under every native feature combination, including `--no-default-features`.
-//! The `encryption` / `quic` transport layers convert these byte containers to
-//! and from their `snow` / `rustls` types at the transport boundary.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::num::NonZeroU16;
 use std::os::raw::c_int;
 use std::path::PathBuf;
@@ -32,9 +30,6 @@ use zeroize::Zeroizing;
 
 use crate::node_identity::{NodeId, NodeSessionLease};
 
-/// Length in bytes of a Noise static public/private key (X25519).
-pub const NOISE_KEY_LEN: usize = 32;
-
 /// Which transport a node's credentials are interpreted for.
 ///
 /// Self-contained (mirrors the private `hew_node::TransportSelection`) so this
@@ -42,33 +37,27 @@ pub const NOISE_KEY_LEN: usize = 32;
 /// unsupported selection at start.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Hash)]
 pub enum TransportSelection {
-    /// TCP with authenticated Noise-XX encryption.
+    /// TCP with mutually authenticated hybrid TLS.
     Tcp,
     /// QUIC mesh with mutual SPKI-pinned TLS.
     QuicMesh,
 }
 
-/// An authenticated peer credential, keyed to the `NodeId` it may claim.
-///
-/// `NoiseKey` is a 32-byte X25519 static public key recovered from the Noise-XX
-/// handshake (`get_remote_static`); `Spki` is the DER `SubjectPublicKeyInfo`
-/// extracted from a quic-mesh peer's leaf certificate.
+/// The exact authenticated node principal held by a route claim.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub enum PeerCredential {
-    /// Noise static public key (TCP transport).
-    NoiseKey([u8; NOISE_KEY_LEN]),
-    /// Certificate `SubjectPublicKeyInfo` (quic-mesh transport).
-    Spki(Vec<u8>),
+    /// A node signer admitted by the local cluster root.
+    Signer([u8; 32]),
+    /// A signer presented by an authenticated, allowed workload.
+    Workload { signer: [u8; 32], id: String },
 }
 
 impl PeerCredential {
-    /// Key-derived identity for this canonical credential.
+    /// The stable node identifier survives TLS key rotation.
     #[must_use]
     pub fn node_id(&self) -> NodeId {
-        match self {
-            Self::NoiseKey(key) => NodeId::from_noise_static_key(key),
-            Self::Spki(spki) => NodeId::from_spki(spki),
-        }
+        let (Self::Signer(key) | Self::Workload { signer: key, .. }) = self;
+        NodeId::from_signer(key)
     }
 }
 
@@ -250,50 +239,7 @@ pub enum ConnectionOrigin {
     Relayed,
 }
 
-/// A node's stable Noise static keypair (TCP transport identity).
-///
-/// Stored as opaque bytes behind an [`Arc`] so cloning a snapshot never
-/// duplicates the private key. The `encryption` layer converts the raw bytes to
-/// a `snow` keypair at handshake time.
-#[derive(Clone)]
-pub struct StableNoiseIdentity {
-    public: [u8; NOISE_KEY_LEN],
-    private: Arc<Zeroizing<[u8; NOISE_KEY_LEN]>>,
-}
-
-impl StableNoiseIdentity {
-    /// Construct from raw 32-byte public/private key material.
-    #[must_use]
-    pub fn from_raw(public: [u8; NOISE_KEY_LEN], private: [u8; NOISE_KEY_LEN]) -> Self {
-        Self {
-            public,
-            private: Arc::new(Zeroizing::new(private)),
-        }
-    }
-
-    /// The stable Noise static public key (the bindable peer identity).
-    #[must_use]
-    pub fn public(&self) -> [u8; NOISE_KEY_LEN] {
-        self.public
-    }
-
-    /// The stable Noise static private key.
-    #[must_use]
-    pub fn private(&self) -> [u8; NOISE_KEY_LEN] {
-        **self.private
-    }
-}
-
-impl std::fmt::Debug for StableNoiseIdentity {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        // Never print private key material.
-        f.debug_struct("StableNoiseIdentity")
-            .field("public", &hex_lower(&self.public))
-            .finish_non_exhaustive()
-    }
-}
-
-/// A node's stable mesh (quic-mesh) TLS identity material.
+/// A node’s transient TLS identity material.
 ///
 /// Stored as opaque DER bytes behind an [`Arc`]; the `quic_mesh` layer converts
 /// them to a rustls certificate/key pair at listener construction.
@@ -348,7 +294,6 @@ impl MeshIdentityMaterial {
         &self.inner.private_key_der
     }
 
-    #[cfg(feature = "quic")]
     pub(crate) fn shared_private_key(&self) -> Arc<Zeroizing<Vec<u8>>> {
         Arc::clone(&self.inner.private_key_der)
     }
@@ -393,9 +338,11 @@ pub struct PeerAuthConfig {
     pub transport: Option<TransportSelection>,
     /// Exact receiver-local route-slot/credential bindings.
     bindings: PeerBindings,
-    /// Stable Noise identity (TCP), populated by `load_keys`.
-    pub noise_identity: Option<StableNoiseIdentity>,
-    /// Stable mesh identity (quic-mesh), populated by `load_keys`.
+    /// Stable node signer or a fresh signer for an ephemeral replica.
+    pub signer: Option<Arc<crate::node_signer::NodeSigner>>,
+    /// Workload identity and peer policy, mutually exclusive with signed enrolment.
+    pub workload: Option<Arc<crate::workload::Workload>>,
+    /// Short-lived TLS material for locally enrolled nodes.
     pub mesh_identity: Option<MeshIdentityMaterial>,
     /// Key-derived identity for the staged stable credential.
     pub node_identity: Option<NodeId>,
@@ -469,36 +416,19 @@ impl PeerAuthConfig {
         Ok(PinOutcome::Inserted)
     }
 
-    /// The identity string `Node::identity_key` returns for this config: the
-    /// lowercase-hex of the stable credential for the pinned transport, or the
-    /// empty string when no stable identity has been loaded.
+    /// Public signing key independent of transport.
     #[must_use]
     pub fn identity_export_string(&self) -> String {
-        match self.transport {
-            Some(TransportSelection::QuicMesh) => self
-                .mesh_identity
-                .as_ref()
-                .map(|m| hex_lower(m.spki()))
-                .unwrap_or_default(),
-            // TCP (or unpinned) exports the Noise pubkey when present.
-            _ => self
-                .noise_identity
-                .as_ref()
-                .map(|n| hex_lower(&n.public()))
-                .unwrap_or_default(),
-        }
+        self.signer
+            .as_ref()
+            .map(|s| hex_lower(&s.public()))
+            .unwrap_or_default()
     }
 
-    /// Whether any transport-sensitive credential or stable identity has been
-    /// staged (issue #2652). Peer bindings (`allow_peer`) and stable identities
-    /// (`load_keys`) are interpreted under the pinned [`Self::transport`] — a
-    /// Noise pubkey vs a mesh SPKI — so once any is staged the transport MUST NOT
-    /// change: a later flip would silently reinterpret already-staged material.
-    /// `Node::set_transport` consults this to reject a post-staging transport
-    /// change (fail-closed) rather than corrupt the credential interpretation.
+    /// Whether the staged credentials already belong to a start transaction.
     #[must_use]
     pub fn has_staged_credentials(&self) -> bool {
-        !self.bindings.is_empty() || self.noise_identity.is_some() || self.mesh_identity.is_some()
+        !self.bindings.is_empty() || self.signer.is_some() || self.mesh_identity.is_some()
     }
 
     /// Validate the *public* config before listen/allocation (D109 pre-listen).
@@ -509,30 +439,31 @@ impl PeerAuthConfig {
     ///
     /// Returns a typed message on an invalid posture combination.
     pub fn validate_public(&self) -> Result<(), String> {
-        if self.node_identity.is_none() || self.identity_path.is_none() {
-            return Err(
-                "Node::start: protocol v2 requires a key file in `NodeConfig.key` \
-                 (authenticated identity and durable session are mandatory)"
-                    .to_string(),
-            );
+        let signer = self
+            .signer
+            .as_ref()
+            .ok_or("Node::start: missing node signer")?;
+        if Some(signer.node_id()) != self.node_identity {
+            return Err("Node::start: signing identity mismatch".into());
         }
-        let has_transport_identity = match self.transport.unwrap_or(TransportSelection::Tcp) {
-            TransportSelection::Tcp => self.noise_identity.is_some(),
-            TransportSelection::QuicMesh => self.mesh_identity.is_some(),
-        };
-        if !has_transport_identity {
-            return Err(
-                "Node::start: protocol v2 requires an authenticated tcp-noise or quic-mesh identity"
-                    .to_string(),
-            );
-        }
-        if let Some(admission) = &self.admission {
-            if Some(admission.credential().node_id()) != self.node_identity
-                || admission.transport() != self.transport.unwrap_or(TransportSelection::Tcp)
+        if self.workload.is_some() {
+            if self.admission.is_some() {
+                return Err("Node::start: conflicting membership authorities".into());
+            }
+        } else {
+            if self.identity_path.is_none() || self.mesh_identity.is_none() {
+                return Err(
+                    "Node::start: native admission requires a persistent key and TLS identity"
+                        .into(),
+                );
+            }
+            if self
+                .admission
+                .as_ref()
+                .is_some_and(|a| a.signer() != &signer.public())
             {
                 return Err(
-                    "Node::start: cluster enrollment does not bind the loaded transport identity"
-                        .into(),
+                    "Node::start: cluster enrollment does not bind the loaded node signer".into(),
                 );
             }
         }
@@ -558,6 +489,17 @@ impl PeerAuthConfig {
     /// Returns an error for inconsistent identity staging or journal failure.
     pub fn snapshot_for_start(&self) -> Result<PeerAuthSnapshot, String> {
         let session = match (self.node_identity, self.identity_path.as_deref()) {
+            (Some(node_id), None) if self.workload.is_some() && self.signer.is_some() => {
+                let signer = self.signer.as_ref().ok_or_else(|| {
+                    "Node::start: ephemeral workload identity is missing its signer".to_string()
+                })?;
+                debug_assert_eq!(signer.node_id(), node_id);
+                Some(Arc::new(
+                    signer
+                        .claim_ephemeral_session()
+                        .map_err(|error| format!("Node::start: {error}"))?,
+                ))
+            }
             (None, None) => None,
             (Some(node_id), Some(path)) => Some(Arc::new(
                 NodeSessionLease::acquire(path, node_id)
@@ -577,25 +519,19 @@ impl PeerAuthConfig {
         &self,
         session_lease: Option<Arc<NodeSessionLease>>,
     ) -> PeerAuthSnapshot {
-        let mut mesh_spki_allowlist: HashSet<Vec<u8>> = HashSet::new();
-        for credential in self.bindings.values() {
-            if let PeerCredential::Spki(spki) = credential {
-                mesh_spki_allowlist.insert(spki.clone());
-            }
-        }
         PeerAuthSnapshot {
             inner: Arc::new(SnapshotInner {
                 admission: self.admission.clone(),
                 local_route_slot: self.local_route_slot,
                 transport: self.transport.unwrap_or(TransportSelection::Tcp),
                 bindings: self.bindings.clone(),
-                noise_identity: self.noise_identity.clone(),
+                signer: self.signer.clone(),
+                workload: self.workload.clone(),
                 mesh_identity: self.mesh_identity.clone(),
                 node_identity: self.node_identity,
                 session_lease,
                 #[cfg(test)]
                 _test_dir: None,
-                mesh_spki_allowlist,
                 setup_error: self.setup_error.clone(),
             }),
         }
@@ -616,7 +552,8 @@ struct SnapshotInner {
     local_route_slot: Option<NonZeroU16>,
     transport: TransportSelection,
     bindings: PeerBindings,
-    noise_identity: Option<StableNoiseIdentity>,
+    signer: Option<Arc<crate::node_signer::NodeSigner>>,
+    workload: Option<Arc<crate::workload::Workload>>,
     mesh_identity: Option<MeshIdentityMaterial>,
     node_identity: Option<NodeId>,
     session_lease: Option<Arc<NodeSessionLease>>,
@@ -624,7 +561,6 @@ struct SnapshotInner {
     /// is removed once the lease's file lock is released.
     #[cfg(test)]
     _test_dir: Option<tempfile::TempDir>,
-    mesh_spki_allowlist: HashSet<Vec<u8>>,
     setup_error: Option<String>,
 }
 
@@ -652,13 +588,13 @@ impl PeerAuthSnapshot {
                 local_route_slot: None,
                 transport: TransportSelection::Tcp,
                 bindings: peer_bindings.into_iter().collect(),
-                noise_identity: None,
+                signer: None,
+                workload: None,
                 mesh_identity: None,
                 node_identity: Some(node_identity),
                 session_lease: Some(Arc::new(session_lease)),
                 #[cfg(test)]
                 _test_dir: Some(test_dir),
-                mesh_spki_allowlist: HashSet::new(),
                 setup_error: None,
             }),
         }
@@ -675,13 +611,13 @@ impl PeerAuthSnapshot {
                 local_route_slot: None,
                 transport: TransportSelection::Tcp,
                 bindings: PeerBindings::new(),
-                noise_identity: None,
+                signer: None,
+                workload: None,
                 mesh_identity: None,
                 node_identity: None,
                 session_lease: None,
                 #[cfg(test)]
                 _test_dir: None,
-                mesh_spki_allowlist: HashSet::new(),
                 setup_error: None,
             }),
         }
@@ -699,10 +635,16 @@ impl PeerAuthSnapshot {
         self.inner.transport
     }
 
-    /// The stable Noise identity, if loaded.
-    #[must_use]
-    pub fn noise_identity(&self) -> Option<&StableNoiseIdentity> {
-        self.inner.noise_identity.as_ref()
+    pub(crate) fn signer(&self) -> Option<&crate::node_signer::NodeSigner> {
+        self.inner.signer.as_deref()
+    }
+
+    pub(crate) fn workload(&self) -> Option<&crate::workload::Workload> {
+        self.inner.workload.as_deref()
+    }
+
+    pub(crate) fn has_authority(&self) -> bool {
+        self.admission().is_some() || self.workload().is_some()
     }
 
     /// The stable mesh identity, if loaded.
@@ -726,12 +668,6 @@ impl PeerAuthSnapshot {
             .map(|lease| lease.incarnation())
     }
 
-    /// The per-node mesh SPKI allowlist (the transport pre-gate for quic-mesh).
-    #[must_use]
-    pub fn mesh_spki_allowlist(&self) -> &HashSet<Vec<u8>> {
-        &self.inner.mesh_spki_allowlist
-    }
-
     /// The sticky fail-closed setup poison, if any.
     #[must_use]
     pub fn setup_error(&self) -> Option<&str> {
@@ -742,14 +678,6 @@ impl PeerAuthSnapshot {
     #[must_use]
     pub fn has_bindings(&self) -> bool {
         !self.inner.bindings.is_empty()
-    }
-
-    /// True if the given Noise static public key is in this node's Noise
-    /// allowlist (the per-node pre-gate replacing the global allowlist check).
-    #[must_use]
-    pub fn noise_pubkey_allowlisted(&self, pubkey: &[u8; NOISE_KEY_LEN]) -> bool {
-        let cred = PeerCredential::NoiseKey(*pubkey);
-        self.route_slot_for_credential(&cred).is_some()
     }
 
     /// Resolve an authenticated credential to its receiver-local route slot.
@@ -875,11 +803,7 @@ impl std::fmt::Debug for PeerAuthSnapshot {
             .field("local_route_slot", &self.inner.local_route_slot)
             .field("transport", &self.inner.transport)
             .field("binding_node_count", &self.inner.bindings.len())
-            .field(
-                "mesh_spki_allowlist_len",
-                &self.inner.mesh_spki_allowlist.len(),
-            )
-            .field("has_noise_identity", &self.inner.noise_identity.is_some())
+            .field("has_signer", &self.inner.signer.is_some())
             .field("has_mesh_identity", &self.inner.mesh_identity.is_some())
             .field("node_identity", &self.inner.node_identity)
             .field("session_incarnation", &self.session_incarnation())
@@ -958,8 +882,8 @@ impl PeerAuthStateCell {
 mod tests {
     use super::*;
 
-    fn noise(byte: u8) -> PeerCredential {
-        PeerCredential::NoiseKey([byte; NOISE_KEY_LEN])
+    fn signer(byte: u8) -> PeerCredential {
+        PeerCredential::Signer([byte; 32])
     }
 
     fn nz(v: u16) -> Option<NonZeroU16> {
@@ -982,20 +906,20 @@ mod tests {
 
     #[test]
     fn authorize_binds_credential_to_route_slot() {
-        let snap = bound_config(&[(42, noise(0xBB))]).snapshot();
+        let snap = bound_config(&[(42, signer(0xBB))]).snapshot();
         assert_eq!(
-            snap.authorize(42, Some(&noise(0xBB))),
+            snap.authorize(42, Some(&signer(0xBB))),
             PeerAuthz::Authorized(42)
         );
         assert_eq!(
-            snap.authorize(42, Some(&noise(0xCC))),
+            snap.authorize(42, Some(&signer(0xCC))),
             PeerAuthz::CredentialMismatch
         );
     }
 
     #[test]
     fn credential_lookup_resolves_route_slot_and_derived_node_id() {
-        let credential = noise(0xBB);
+        let credential = signer(0xBB);
         let snap = bound_config(&[(42, credential.clone())]).snapshot();
         let node_id = credential.node_id();
 
@@ -1006,23 +930,23 @@ mod tests {
 
     #[test]
     fn authorize_reports_credential_bound_elsewhere() {
-        let snap = bound_config(&[(42, noise(0xBB)), (43, noise(0xCC))]).snapshot();
+        let snap = bound_config(&[(42, signer(0xBB)), (43, signer(0xCC))]).snapshot();
         assert_eq!(
-            snap.authorize(42, Some(&noise(0xCC))),
+            snap.authorize(42, Some(&signer(0xCC))),
             PeerAuthz::CredentialBoundElsewhere { route_slot: 43 }
         );
     }
 
     #[test]
     fn authorize_rejects_missing_credential_and_no_binding_and_zero() {
-        let snap = bound_config(&[(42, noise(0xBB))]).snapshot();
+        let snap = bound_config(&[(42, signer(0xBB))]).snapshot();
         assert_eq!(snap.authorize(42, None), PeerAuthz::MissingCredential);
         assert_eq!(
-            snap.authorize(99, Some(&noise(0xDD))),
+            snap.authorize(99, Some(&signer(0xDD))),
             PeerAuthz::NoBindingForRoute
         );
         assert_eq!(
-            snap.authorize(0, Some(&noise(0xBB))),
+            snap.authorize(0, Some(&signer(0xBB))),
             PeerAuthz::InvalidRouteSlot
         );
     }
@@ -1031,7 +955,7 @@ mod tests {
     fn route_slot_zero_is_rejected() {
         let mut cfg = PeerAuthConfig::default();
         assert_eq!(
-            cfg.pin_peer(0, noise(0x01)),
+            cfg.pin_peer(0, signer(0x01)),
             Err(PeerBindingError::ReservedRouteSlot)
         );
         assert!(cfg.bindings.is_empty());
@@ -1040,9 +964,9 @@ mod tests {
     #[test]
     fn same_slot_different_key_is_rejected() {
         let mut cfg = PeerAuthConfig::default();
-        assert_eq!(cfg.pin_peer(42, noise(0x01)), Ok(PinOutcome::Inserted));
+        assert_eq!(cfg.pin_peer(42, signer(0x01)), Ok(PinOutcome::Inserted));
         assert_eq!(
-            cfg.pin_peer(42, noise(0x02)),
+            cfg.pin_peer(42, signer(0x02)),
             Err(PeerBindingError::RouteSlotAlreadyBound { route_slot: 42 })
         );
         assert_eq!(cfg.bindings.len(), 1);
@@ -1051,9 +975,9 @@ mod tests {
     #[test]
     fn same_key_different_slot_is_rejected() {
         let mut cfg = PeerAuthConfig::default();
-        assert_eq!(cfg.pin_peer(42, noise(0x01)), Ok(PinOutcome::Inserted));
+        assert_eq!(cfg.pin_peer(42, signer(0x01)), Ok(PinOutcome::Inserted));
         assert_eq!(
-            cfg.pin_peer(43, noise(0x01)),
+            cfg.pin_peer(43, signer(0x01)),
             Err(PeerBindingError::CredentialAlreadyBound { route_slot: 42 })
         );
         assert_eq!(cfg.bindings.len(), 1);
@@ -1062,8 +986,8 @@ mod tests {
     #[test]
     fn repeated_identical_pin_is_idempotent() {
         let mut cfg = PeerAuthConfig::default();
-        assert_eq!(cfg.pin_peer(42, noise(0x01)), Ok(PinOutcome::Inserted));
-        assert_eq!(cfg.pin_peer(42, noise(0x01)), Ok(PinOutcome::Unchanged));
+        assert_eq!(cfg.pin_peer(42, signer(0x01)), Ok(PinOutcome::Inserted));
+        assert_eq!(cfg.pin_peer(42, signer(0x01)), Ok(PinOutcome::Unchanged));
         assert_eq!(cfg.bindings.len(), 1);
     }
 
@@ -1072,11 +996,11 @@ mod tests {
         let collision = NodeId::from_bytes([0xCC; 16]);
         let mut cfg = PeerAuthConfig::default();
         assert_eq!(
-            cfg.pin_peer_with_deriver(42, noise(0x01), |_| collision),
+            cfg.pin_peer_with_deriver(42, signer(0x01), |_| collision),
             Ok(PinOutcome::Inserted)
         );
         assert_eq!(
-            cfg.pin_peer_with_deriver(43, noise(0x02), |_| collision),
+            cfg.pin_peer_with_deriver(43, signer(0x02), |_| collision),
             Err(PeerBindingError::NodeIdCollision {
                 node_id: collision,
                 route_slot: 42,
@@ -1086,28 +1010,8 @@ mod tests {
     }
 
     #[test]
-    fn snapshot_derives_mesh_spki_allowlist_from_bindings() {
-        let mut cfg = bound_config(&[
-            (42, PeerCredential::Spki(vec![1, 2, 3])),
-            (43, PeerCredential::Spki(vec![4, 5, 6])),
-        ]);
-        cfg.transport = Some(TransportSelection::QuicMesh);
-        let snap = cfg.snapshot();
-        assert!(snap.mesh_spki_allowlist().contains(&vec![1, 2, 3]));
-        assert!(snap.mesh_spki_allowlist().contains(&vec![4, 5, 6]));
-        assert_eq!(snap.mesh_spki_allowlist().len(), 2);
-    }
-
-    #[test]
-    fn noise_pubkey_allowlisted_reflects_bindings() {
-        let snap = bound_config(&[(42, noise(0xEE))]).snapshot();
-        assert!(snap.noise_pubkey_allowlisted(&[0xEE; NOISE_KEY_LEN]));
-        assert!(!snap.noise_pubkey_allowlisted(&[0x00; NOISE_KEY_LEN]));
-    }
-
-    #[test]
     fn validate_public_rejects_bindings_without_loaded_identity() {
-        let cfg = bound_config(&[(42, noise(0xBB))]);
+        let cfg = bound_config(&[(42, signer(0xBB))]);
         assert!(cfg.validate_public().is_err());
     }
 
@@ -1121,7 +1025,7 @@ mod tests {
     /// `pid::hew_pid_is_local` as local. The node refuses to start instead.
     #[test]
     fn validate_snapshot_rejects_peer_on_the_local_route_slot() {
-        let mut cfg = bound_config(&[(42, noise(0xBB))]);
+        let mut cfg = bound_config(&[(42, signer(0xBB))]);
         cfg.local_route_slot = nz(42);
         let err = cfg
             .snapshot()
@@ -1137,7 +1041,7 @@ mod tests {
     /// stays valid, so the rule cannot degrade into "strict configs never start".
     #[test]
     fn validate_snapshot_accepts_local_route_slot_beside_a_peer_slot() {
-        let mut cfg = bound_config(&[(42, noise(0xBB))]);
+        let mut cfg = bound_config(&[(42, signer(0xBB))]);
         cfg.local_route_slot = nz(43);
         assert!(cfg.snapshot().validate().is_ok());
     }
@@ -1148,16 +1052,16 @@ mod tests {
     }
 
     #[test]
-    fn identity_export_string_noise_pubkey_on_tcp() {
-        let cfg = PeerAuthConfig {
-            transport: Some(TransportSelection::Tcp),
-            noise_identity: Some(StableNoiseIdentity::from_raw(
-                [0xAB; NOISE_KEY_LEN],
-                [0x01; NOISE_KEY_LEN],
-            )),
-            ..PeerAuthConfig::default()
-        };
-        assert_eq!(cfg.identity_export_string(), "ab".repeat(NOISE_KEY_LEN));
+    fn signing_identity_survives_transport_selection() {
+        let signer = Arc::new(crate::node_signer::NodeSigner::ephemeral().unwrap());
+        for transport in [TransportSelection::Tcp, TransportSelection::QuicMesh] {
+            let cfg = PeerAuthConfig {
+                transport: Some(transport),
+                signer: Some(signer.clone()),
+                ..PeerAuthConfig::default()
+            };
+            assert_eq!(cfg.identity_export_string(), hex_lower(&signer.public()));
+        }
     }
 
     #[test]

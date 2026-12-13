@@ -292,7 +292,7 @@ pub(super) fn observe_hint(
         return;
     };
     if manager_ref.reconnect_shutdown.load(Ordering::Acquire)
-        || manager_ref.auth.admission().is_none()
+        || !manager_ref.auth.has_authority()
         || local.node_id.to_bytes() >= expected.node_id.to_bytes()
     {
         return;

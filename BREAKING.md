@@ -30,6 +30,20 @@ The [2026 specification](docs/specs/HEW-SPEC-2026.md) and the
 [language guide](docs/hew-language-guide.md) describe the current language.
 Old spellings and layouts quoted below are history, not current guidance.
 
+## Unreleased
+
+### Native, ABI and wire changes
+
+- **Re-enrol nodes for wire version 14.** Rebuild all peers and relays together.
+  TCP and QUIC require hybrid TLS 1.3 and a channel-bound Ed25519 proof.
+  Choose a fresh key path and enrolment path for each node. Run
+  `hew node admit --authority authority.key --key new.key --output new.enrollment`
+  and update the node configuration. Existing authority keys work. The new
+  node identities invalidate old locations and grants. Remove `--transport`
+  from `hew node identity` and `hew node admit`. The four `hew_noise_key*`
+  C exports and Noise key files have been retired. Both transports accept
+  encoded frames up to 16 MiB.
+
 ## Hew 0.13.0
 
 ### Source changes

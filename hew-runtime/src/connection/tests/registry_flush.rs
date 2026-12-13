@@ -76,7 +76,7 @@ fn failed_gossip_flush_does_not_retry_a_faulted_stream() {
         let mgr = hew_connmgr_new(transport_ptr, None, std::ptr::null_mut(), cluster, 1);
         assert!(!mgr.is_null());
 
-        let mut peer = test_mesh_actor(10);
+        let mut peer = test_actor(10);
         peer.peer_node_id = 2;
         peer.peer_feature_flags = HEW_FEATURE_SUPPORTS_GOSSIP;
         peer.state.store(CONN_STATE_ACTIVE, Ordering::Release);
@@ -161,7 +161,7 @@ fn broadcast_parks_behind_pending_flush_preserving_order() {
         let mgr = hew_connmgr_new(transport_ptr, None, std::ptr::null_mut(), cluster, 1);
         assert!(!mgr.is_null());
 
-        let mut peer = test_mesh_actor(10);
+        let mut peer = test_actor(10);
         peer.peer_node_id = 2;
         peer.peer_feature_flags = HEW_FEATURE_SUPPORTS_GOSSIP;
         peer.state.store(CONN_STATE_ACTIVE, Ordering::Release);
@@ -272,7 +272,7 @@ fn registry_retry_uses_current_local_name() {
             1,
         );
         (*mgr).registry = &raw const registry;
-        let mut peer = test_mesh_actor(10);
+        let mut peer = test_actor(10);
         peer.peer_node_id = 2;
         peer.peer_feature_flags = HEW_FEATURE_SUPPORTS_GOSSIP;
         peer.state.store(CONN_STATE_ACTIVE, Ordering::Release);
@@ -443,7 +443,7 @@ extern "C" fn record_registry_apply(
 }
 
 /// Real admission ordering through the production pieces (the full
-/// `hew_connmgr_add` path additionally requires a live Noise handshake to
+/// `hew_connmgr_add` path additionally requires a live TLS handshake to
 /// reach `Strict` posture, which only the two-process e2e suite drives;
 /// this test pins the same ordering seam with the real reserve / install /
 /// publish / gate / decode functions):

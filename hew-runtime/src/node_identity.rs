@@ -7,19 +7,8 @@ use std::str::FromStr;
 use hew_cabi::string::{string_from_str, HewString};
 use sha2::{Digest, Sha256};
 
-const NODE_ID_DOMAIN: &[u8] = b"hew-node-id-v1\0";
 const NODE_ID_BYTES: usize = 16;
 const NODE_ID_HEX_LEN: usize = NODE_ID_BYTES * 2;
-
-/// Credential namespace used when deriving a [`NodeId`].
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-#[repr(u8)]
-pub enum CredentialKind {
-    /// Noise-XX X25519 static public key.
-    NoiseStaticKey = 1,
-    /// DER-encoded TLS leaf `SubjectPublicKeyInfo`.
-    Spki = 2,
-}
 
 /// C-compatible two-word node identifier.
 #[derive(Clone, Copy, Debug, Default, Eq, Hash, PartialEq)]
@@ -37,34 +26,14 @@ pub struct HewNodeId {
 pub struct NodeId(HewNodeId);
 
 impl NodeId {
-    /// Derive an identity from a Noise static public key.
+    /// Derive a node identity from the stable Ed25519 signing public key.
+    /// Rotating a TLS certificate or changing transport leaves this value intact.
     #[must_use]
-    pub fn from_noise_static_key(public_key: &[u8; 32]) -> Self {
-        Self::derive(CredentialKind::NoiseStaticKey, public_key)
-    }
-
-    /// Derive an identity from a canonical DER-encoded TLS leaf SPKI.
-    #[must_use]
-    pub fn from_spki(spki: &[u8]) -> Self {
-        Self::derive(CredentialKind::Spki, spki)
-    }
-
-    /// Derive an identity from canonical credential bytes.
-    ///
-    /// # Panics
-    ///
-    /// Panics when `credential` is larger than the protocol's `u32` length
-    /// field. Production Noise and SPKI credentials are bounded far below it.
-    #[must_use]
-    pub fn derive(kind: CredentialKind, credential: &[u8]) -> Self {
-        let length = u32::try_from(credential.len())
-            .expect("canonical node credentials are bounded to u32 length");
-        let mut hasher = Sha256::new();
-        hasher.update(NODE_ID_DOMAIN);
-        hasher.update([kind as u8]);
-        hasher.update(length.to_be_bytes());
-        hasher.update(credential);
-        let digest = hasher.finalize();
+    pub fn from_signer(public_key: &[u8; 32]) -> Self {
+        let digest = Sha256::new()
+            .chain_update(b"hew-node-id-ed25519-v1\0")
+            .chain_update(public_key)
+            .finalize();
         let mut bytes = [0_u8; NODE_ID_BYTES];
         bytes.copy_from_slice(&digest[..NODE_ID_BYTES]);
         Self::from_bytes(bytes)
@@ -432,17 +401,25 @@ mod session_journal {
     const RECORD_SIZE: usize = 64;
     const JOURNAL_SIZE: usize = RECORD_SIZE * 2;
 
-    /// Exclusive lease on one identity path's durable session journal.
-    ///
-    /// Dropping the final owner unlocks the journal, so the lease must live in
-    /// the same frozen node snapshot that owns the session incarnation.
+    /// Ownership of one process incarnation. A persistent node holds its
+    /// journal lock for the lifetime of the frozen node snapshot.
     pub struct NodeSessionLease {
+        node_id: NodeId,
         incarnation: u32,
-        journal_path: PathBuf,
-        _file_lock: SessionFileLock,
+        journal: Option<(PathBuf, SessionFileLock)>,
     }
 
     impl NodeSessionLease {
+        /// A fresh ephemeral signer has exactly one process incarnation.
+        #[must_use]
+        pub(crate) const fn ephemeral(node_id: NodeId) -> Self {
+            Self {
+                node_id,
+                incarnation: 1,
+                journal: None,
+            }
+        }
+
         /// Lock `identity_path.hew-state`, durably advance its session, and keep
         /// the lock until this lease is dropped.
         ///
@@ -460,22 +437,28 @@ mod session_journal {
             let mut file_lock = SessionFileLock::try_acquire(file, &journal_path)?;
             let incarnation = advance_journal(file_lock.file_mut(), &journal_path, node_id)?;
             Ok(Self {
+                node_id,
                 incarnation,
-                journal_path,
-                _file_lock: file_lock,
+                journal: Some((journal_path, file_lock)),
             })
         }
 
-        /// Durable session incarnation reserved by this lease.
+        /// Stable node identity bound to this session.
+        #[must_use]
+        pub const fn node_id(&self) -> NodeId {
+            self.node_id
+        }
+
+        /// Session incarnation reserved by this lease.
         #[must_use]
         pub const fn incarnation(&self) -> u32 {
             self.incarnation
         }
 
-        /// Journal path held by this lease.
+        /// The journal path for a persistent identity.
         #[must_use]
-        pub fn journal_path(&self) -> &Path {
-            &self.journal_path
+        pub fn journal_path(&self) -> Option<&Path> {
+            self.journal.as_ref().map(|(path, _)| path.as_path())
         }
     }
 
@@ -484,7 +467,8 @@ mod session_journal {
             formatter
                 .debug_struct("NodeSessionLease")
                 .field("incarnation", &self.incarnation)
-                .field("journal_path", &self.journal_path)
+                .field("node_id", &self.node_id)
+                .field("journal_path", &self.journal_path())
                 .finish_non_exhaustive()
         }
     }
@@ -969,7 +953,10 @@ mod session_journal {
             let key_path = temp.path().join("node.key");
             let first = NodeSessionLease::acquire(&key_path, identity(1)).unwrap();
             assert_eq!(first.incarnation(), 1);
-            assert_eq!(first.journal_path(), journal_path(&key_path));
+            assert_eq!(
+                first.journal_path(),
+                Some(journal_path(&key_path).as_path())
+            );
             drop(first);
 
             let second = NodeSessionLease::acquire(&key_path, identity(1)).unwrap();
@@ -1071,7 +1058,7 @@ mod session_journal {
 
                 let key_path = temp.path().join("owner_only.key");
                 let lease = NodeSessionLease::acquire(&key_path, identity(10)).unwrap();
-                let mode = fs::metadata(lease.journal_path())
+                let mode = fs::metadata(lease.journal_path().unwrap())
                     .unwrap()
                     .permissions()
                     .mode()
@@ -1119,7 +1106,7 @@ mod session_journal {
             {
                 let key_path = temp.path().join("owner_only.key");
                 let lease = NodeSessionLease::acquire(&key_path, identity(10)).unwrap();
-                let journal = File::open(lease.journal_path()).unwrap();
+                let journal = File::open(lease.journal_path().unwrap()).unwrap();
                 assert!(
                     crate::identity_file::is_owned_by_current_user(&journal).unwrap(),
                     "newly created journal must be owned by the current user"
@@ -1145,30 +1132,10 @@ mod tests {
     use super::*;
 
     #[test]
-    fn fixed_noise_derivation_vector() {
-        let id = NodeId::from_noise_static_key(&[0_u8; 32]);
-        assert_eq!(id.to_string(), "8a1fb99bf51fb5f5db7c18af66971a4e");
-        assert_eq!(id.hi(), 0x8a1f_b99b_f51f_b5f5);
-        assert_eq!(id.lo(), 0xdb7c_18af_6697_1a4e);
-    }
-
-    #[test]
-    fn fixed_spki_derivation_vector() {
-        let id = NodeId::from_spki(&[0x30, 0x03, 0x01, 0x02, 0x03]);
-        assert_eq!(id.to_string(), "a853e3f85b7d5090c4d374f55e9cffc9");
-    }
-
-    #[test]
-    fn credential_kinds_are_domain_separated() {
-        let bytes = b"credential";
-        assert_eq!(
-            NodeId::derive(CredentialKind::NoiseStaticKey, bytes).to_string(),
-            "65633aea619b679c2d4ffb24533083e8"
-        );
-        assert_eq!(
-            NodeId::derive(CredentialKind::Spki, bytes).to_string(),
-            "b0d49c7f06bd2a9cea07dd3a0173cb24"
-        );
+    fn fixed_signer_derivation_vector() {
+        let key = std::array::from_fn(|index| u8::try_from(index).unwrap());
+        let id = NodeId::from_signer(&key);
+        assert_eq!(id.to_string(), "58c0f9c8df2d44dcb6cd0cc21c7490c1");
     }
 
     #[test]

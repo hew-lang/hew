@@ -122,11 +122,11 @@ fn run_reconnect_attempt_replay_case(
         buf: *mut std::ffi::c_void,
         len: usize,
     ) -> c_int {
-        let peer_hs = local_handshake(test_node_identity(20), 1, [0u8; NOISE_STATIC_PUBKEY_LEN]);
+        let peer_hs = local_handshake(test_node_identity(20), 1);
         let encoded = peer_hs.serialize();
         if len != encoded.len() {
             // A read past the initial handshake (e.g. a post-identity-gate
-            // Noise handshake message under the `encryption` feature) is
+            // TLS handshake message) is
             // not modeled by this stub: fail it explicitly so the caller
             // sees a transport/upgrade failure, never a length mismatch
             // on a buffer this stub does not own.
@@ -237,7 +237,7 @@ fn reconnect_attempt_requires_authenticated_credential_before_pin_check() {
     // A v2 reconnect cannot reach the route-slot pin check without a
     // transport-authenticated credential; over a transport with no channel
     // protection it is refused before any record is exchanged.
-    let channel_gate = ChannelRefusal::UnprotectedTransport.to_string();
+    let channel_gate = "missing node signer";
     let (outcome, closed_ids, count, error_message) = run_reconnect_attempt_replay_case(Some(7));
     assert_eq!(
         outcome,
@@ -254,14 +254,14 @@ fn reconnect_attempt_requires_authenticated_credential_before_pin_check() {
         "the rejected reconnect's transport connection must be closed"
     );
     assert!(
-        error_message.contains(&channel_gate),
+        error_message.contains(channel_gate),
         "rejection must surface the channel gate, got: {error_message}"
     );
 
     // A bare-address reconnect is rejected at the same credential gate.
     let (_, _, _, error_message) = run_reconnect_attempt_replay_case(None);
     assert!(
-        error_message.contains(&channel_gate),
+        error_message.contains(channel_gate),
         "an unpinned reconnect must still require a protected channel, got: {error_message}"
     );
 }

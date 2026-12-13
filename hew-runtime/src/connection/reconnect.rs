@@ -416,7 +416,7 @@ pub(crate) unsafe fn add_dialled_connection(
 /// a closed connection's id would.
 #[cfg(test)]
 pub(crate) fn install_stand_in_for_test(mgr: &HewConnMgr, conn_id: c_int) {
-    let channel = Arc::new(super::channel::ChannelProtection::test_noise_pair().0);
+    let channel = Arc::new(super::channel::ChannelProtection::test_transport());
     let mut actor = super::ConnectionActor::new(conn_id, channel);
     actor.transport = super::ConnectionTransport::borrowed(std::ptr::null_mut());
     mgr.connections

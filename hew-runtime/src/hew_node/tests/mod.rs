@@ -432,15 +432,9 @@ impl TestNode {
         if !node.is_null() {
             let dir = tempfile::tempdir().expect("test node identity directory");
             let path = dir.path().join("node.key");
-            let identity = crate::encryption::noise_identity_load_or_create(&path)
+            let signer = crate::node_signer::NodeSigner::load_or_create(&path)
                 .expect("mint test node identity");
-            let mut config = crate::peer_binding::PeerAuthConfig::default();
-            config.local_route_slot = std::num::NonZeroU16::new(node_id);
-            config.node_identity = Some(crate::node_identity::NodeId::from_noise_static_key(
-                &identity.public(),
-            ));
-            config.identity_path = Some(path);
-            config.noise_identity = Some(identity);
+            let config = signed_node_config(node_id, signer, &path);
             let snapshot = config
                 .snapshot_for_start()
                 .expect("acquire test node session");
@@ -526,24 +520,52 @@ fn start_tcp_test_listener_node(node_id: u16) -> (TestNode, u16) {
     (node, port)
 }
 
-/// Start one TCP-Noise node with a stable identity that pins each
-/// `(route slot, Noise static key)` in `pins`.
-fn start_tcp_node_pinning(
+/// Receive the complete server flight but withhold the client's Finished.
+/// This leaves a real accepted TLS session blocked on the peer with no
+/// pending server bytes to confuse the close observation.
+fn stall_before_client_finished(stream: &mut std::net::TcpStream) {
+    let (tls, _) = crate::node_tls::MeshTls::self_signed(vec!["localhost".into()]).unwrap();
+    let (_, config) = crate::node_tls::checked_tls_configs(&tls, true).unwrap();
+    let mut client =
+        rustls::ClientConnection::new(Arc::new(config), "hew-mesh.local".try_into().unwrap())
+            .unwrap();
+    while client.wants_write() {
+        assert_ne!(client.write_tls(stream).expect("send ClientHello"), 0);
+    }
+    while client.is_handshaking() {
+        assert_ne!(client.read_tls(stream).expect("read server flight"), 0);
+        client.process_new_packets().expect("server TLS handshake");
+    }
+    assert!(client.wants_write(), "client Finished must still be queued");
+}
+
+/// Test nodes prove their signing key on a fresh TLS session.
+fn signed_node_config(
     node_id: u16,
-    identity: crate::peer_binding::StableNoiseIdentity,
-    identity_path: &std::path::Path,
-    pins: &[(u16, [u8; crate::peer_binding::NOISE_KEY_LEN])],
-) -> (TestNode, u16) {
+    signer: crate::node_signer::NodeSigner,
+    path: &std::path::Path,
+) -> crate::peer_binding::PeerAuthConfig {
     let mut config = crate::peer_binding::PeerAuthConfig::default();
     config.local_route_slot = std::num::NonZeroU16::new(node_id);
-    config.node_identity = Some(crate::node_identity::NodeId::from_noise_static_key(
-        &identity.public(),
-    ));
-    config.identity_path = Some(identity_path.to_path_buf());
-    config.noise_identity = Some(identity);
+    config.node_identity = Some(signer.node_id());
+    config.identity_path = Some(path.to_path_buf());
+    config.signer = Some(Arc::new(signer));
+    config.mesh_identity = Some(crate::node_tls::fresh_identity().expect("mint TLS identity"));
+    config
+}
+
+/// Start a TCP node with an exact signing key pinned to each peer route.
+fn start_tcp_node_pinning(
+    node_id: u16,
+    identity: crate::node_signer::NodeSigner,
+    identity_path: &std::path::Path,
+    pins: &[(u16, [u8; 32])],
+) -> (TestNode, u16) {
+    let mut config = signed_node_config(node_id, identity, identity_path);
+    config.transport = Some(PeerTransport::Tcp);
     for &(peer_id, peer_pub) in pins {
         config
-            .pin_peer(peer_id, PeerCredential::NoiseKey(peer_pub))
+            .pin_peer(peer_id, PeerCredential::Signer(peer_pub))
             .expect("distinct authorized TCP peer pin");
     }
     let snapshot = config
@@ -559,7 +581,7 @@ fn start_tcp_node_pinning(
     // SAFETY: node is freshly created (STOPPED); install before start.
     let set_rc = unsafe { hew_node_set_auth_snapshot(node.as_ptr(), snapshot) };
     assert_eq!(set_rc, 0, "install auth snapshot on node {node_id}");
-    // SAFETY: node pointer is valid; start selects TCP + Noise from the
+    // SAFETY: node pointer is valid; start selects TCP + TLS from the
     // snapshot and reads the installed strict bindings.
     let rc = unsafe { hew_node_start(node.as_ptr()) };
     assert_eq!(
@@ -575,23 +597,15 @@ fn start_tcp_node_pinning(
     (node, port)
 }
 
-/// Start two mutually-authenticated in-process nodes on the native TCP
-/// (Noise) transport. Each mints a stable Noise identity and pins the
-/// other's real static public key to the peer's `NodeId`, so the loopback
-/// handshake admits `Strict` with a published claim (issue #2652 —
-/// `posture_for` returns `Strict` whenever bindings exist, regardless of
-/// loopback). This is a genuine credentialed harness, never a test-only
-/// posture promotion; it mirrors [`start_authorized_quic_mesh_pair`] for the
-/// cases that must exercise TCP-specific pending-ask / connection behaviour
-/// now that an unverified outbound ask fails closed before it is ever sent.
+/// Start a mutually authenticated TCP pair using each peer's signing key.
 fn start_authorized_tcp_pair(id_a: u16, id_b: u16) -> (TestNode, u16, TestNode, u16) {
     let dir = tempfile::tempdir().expect("authorized tcp pair keydir");
     let path_a = dir.path().join("node-a.key");
     let path_b = dir.path().join("node-b.key");
-    let identity_a = crate::encryption::noise_identity_load_or_create(&path_a)
-        .expect("mint node-a noise identity");
-    let identity_b = crate::encryption::noise_identity_load_or_create(&path_b)
-        .expect("mint node-b noise identity");
+    let identity_a =
+        crate::node_signer::NodeSigner::load_or_create(&path_a).expect("mint node-a signer");
+    let identity_b =
+        crate::node_signer::NodeSigner::load_or_create(&path_b).expect("mint node-b signer");
     let pub_a = identity_a.public();
     let pub_b = identity_b.public();
 
@@ -653,55 +667,24 @@ fn start_quic_mesh_test_listener_node(
     (node, port)
 }
 
-/// Start a **credentialed, Strict-authorized** quic-mesh listener node
-/// (issue #2652, D110).
-///
-/// Unlike [`start_quic_mesh_test_listener_node`] (which leaves `node.auth`
-/// unconfigured → `Unverified` posture, delivery-only), this installs a real
-/// per-node [`PeerAuthSnapshot`] before start:
-///  - `node_id = Some(node_id)` — the operator-pinned identity;
-///  - `bindings = {peer_id → Spki(peer_spki)}` — the peer's *actual* leaf
-///    SPKI (from [`make_mutually_pinned_mesh_tls`]), so the claim machine
-///    binds the claimed `NodeId` to the authenticated key.
-///
-/// The mutually-pinned `tls` (which already carries `with_peer_spki`) drives
-/// the mTLS handshake; admission extracts the *presented* leaf SPKI and
-/// matches it against the binding. This is a genuine authorized connection —
-/// there is no test-only posture promotion (D110): a peer presenting a
-/// different cert fails both the TLS pin and the claim-machine binding.
+/// Start a QUIC node that admits only the expected peer signer.
 #[cfg(feature = "quic")]
 fn start_authorized_quic_mesh_node(
     node_id: u16,
-    tls: crate::quic_mesh::MeshTls,
-    local_spki: Vec<u8>,
+    signer: crate::node_signer::NodeSigner,
+    path: &std::path::Path,
     peer_id: u16,
-    peer_spki: Vec<u8>,
+    peer_signer: [u8; 32],
 ) -> (TestNode, u16) {
-    use crate::peer_binding::PeerAuthConfig;
-
     let bind_addr = CString::new("127.0.0.1:0").expect("valid bind addr");
     // SAFETY: bind_addr is a valid C string for the duration of this helper.
     let node = unsafe { TestNode::new(node_id, &bind_addr) };
     assert!(!node.as_ptr().is_null(), "test node allocation failed");
 
-    // Install the credentialed snapshot: local route slot plus the peer's
-    // real SPKI pinned to its receiver-local route slot.
-    let mut config = PeerAuthConfig::default();
-    config.local_route_slot = std::num::NonZeroU16::new(node_id);
-    config.transport = Some(crate::peer_binding::TransportSelection::QuicMesh);
-    config.node_identity = Some(crate::node_identity::NodeId::from_spki(&local_spki));
-    let identity_dir = tempfile::tempdir().expect("authorized mesh identity dir");
-    config.identity_path = Some(identity_dir.path().join("node.pem"));
-    config.mesh_identity = Some(crate::peer_binding::MeshIdentityMaterial::from_shared_der(
-        tls.cert_chain
-            .iter()
-            .map(|certificate| certificate.as_ref().to_vec())
-            .collect(),
-        Arc::clone(&tls.private_key_pkcs8),
-        local_spki,
-    ));
+    let mut config = signed_node_config(node_id, signer, path);
+    config.transport = Some(PeerTransport::QuicMesh);
     config
-        .pin_peer(peer_id, PeerCredential::Spki(peer_spki))
+        .pin_peer(peer_id, PeerCredential::Signer(peer_signer))
         .expect("distinct authorized mesh peer pin");
     let snapshot = config
         .snapshot_for_start()
@@ -717,10 +700,6 @@ fn start_authorized_quic_mesh_node(
         "quic_mesh transport allocation failed: {:?}",
         crate::stream_error::take_last_error()
     );
-    // SAFETY: transport pointer was just allocated by the constructor.
-    let rc = unsafe { crate::quic_mesh::hew_transport_quic_mesh_set_tls_override(transport, tls) };
-    assert_eq!(rc, 0, "set TLS override on quic_mesh transport");
-
     // SAFETY: node owns the previously null transport slot; replace it with
     // the pre-allocated quic_mesh transport before start.
     unsafe {
@@ -743,18 +722,18 @@ fn start_authorized_quic_mesh_node(
     (node, port)
 }
 
-/// Start a mutually-authorized quic-mesh node **pair** (issue #2652, D110).
-///
-/// Returns `(node_a, port_a, node_b, port_b)`. `node_a` is started first (so
-/// it becomes `CURRENT_NODE` / initiator); both nodes carry cross-bound
-/// `Spki → NodeId` credentials so a connection between them admits Strict.
+/// Start a mutually authenticated QUIC pair using each peer's signing key.
 #[cfg(feature = "quic")]
 fn start_authorized_quic_mesh_pair(id_a: u16, id_b: u16) -> (TestNode, u16, TestNode, u16) {
-    let (tls_a, tls_b, spki_a, spki_b) =
-        make_mutually_pinned_mesh_tls(&format!("node-{id_a}"), &format!("node-{id_b}"));
-    let (node_a, port_a) =
-        start_authorized_quic_mesh_node(id_a, tls_a, spki_a.clone(), id_b, spki_b.clone());
-    let (node_b, port_b) = start_authorized_quic_mesh_node(id_b, tls_b, spki_b, id_a, spki_a);
+    let dir = tempfile::tempdir().expect("authorized mesh pair keydir");
+    let path_a = dir.path().join("node-a.key");
+    let path_b = dir.path().join("node-b.key");
+    let signer_a = crate::node_signer::NodeSigner::load_or_create(&path_a).unwrap();
+    let signer_b = crate::node_signer::NodeSigner::load_or_create(&path_b).unwrap();
+    let pub_a = signer_a.public();
+    let pub_b = signer_b.public();
+    let (node_a, port_a) = start_authorized_quic_mesh_node(id_a, signer_a, &path_a, id_b, pub_b);
+    let (node_b, port_b) = start_authorized_quic_mesh_node(id_b, signer_b, &path_b, id_a, pub_a);
     (node_a, port_a, node_b, port_b)
 }
 
@@ -901,37 +880,6 @@ unsafe fn wait_for_member_state_at_least(observer: *mut HewNode, subject: u16, m
         thread::sleep(Duration::from_millis(ms));
         false
     });
-}
-
-// ── Test: fire-and-forget remote message delivery ─────────────────────
-
-// ── Test: fire-and-forget remote message delivery (quic_mesh) ─────────
-//
-// Mirrors `two_node_remote_send_delivery` but routes the payload over the
-// native `quic_mesh` transport (mTLS-pinned per-actor-pair streams) rather
-// than TCP. Two in-process nodes mutually pin each other's SPKIs in their
-// per-node auth snapshots and inject the matching TLS identities.
-
-/// Build a mutually-pinned `(MeshTls, MeshTls)` pair so two in-process
-/// `quic_mesh` nodes can complete the handshake. Returns
-/// `(tls_a, tls_b, spki_a, spki_b)`. The two SPKIs are returned so
-/// fail-closed tests can construct asymmetric trust configurations.
-#[cfg(feature = "quic")]
-fn make_mutually_pinned_mesh_tls(
-    sni_a: &str,
-    sni_b: &str,
-) -> (
-    crate::quic_mesh::MeshTls,
-    crate::quic_mesh::MeshTls,
-    Vec<u8>,
-    Vec<u8>,
-) {
-    use crate::quic_mesh::MeshTls;
-    let (tls_a, spki_a) = MeshTls::self_signed(vec![sni_a.into()]).expect("tls_a self_signed");
-    let (tls_b, spki_b) = MeshTls::self_signed(vec![sni_b.into()]).expect("tls_b self_signed");
-    let tls_a = tls_a.with_peer_spki(spki_b.clone());
-    let tls_b = tls_b.with_peer_spki(spki_a.clone());
-    (tls_a, tls_b, spki_a, spki_b)
 }
 
 // ── Test: remote ask / reply round-trip ───────────────────────────────

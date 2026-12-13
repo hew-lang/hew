@@ -3,8 +3,7 @@
 //! once its refutation readmits it, and closed when it breaks its bounds.
 //!
 //! Each test runs the real reservation, publication and reader against a
-//! scripted transport whose peer end seals frames with the connection's
-//! channel.
+//! scripted transport delivering authenticated frames.
 
 use super::*;
 use crate::cluster::{MEMBER_ALIVE, MEMBER_DEAD, SWIM_MSG_ACK, SWIM_MSG_PING};
@@ -24,7 +23,7 @@ const BURIED_AT: u64 = 5;
 
 /// A frame the peer end delivers to the reader.
 enum Inbound {
-    Sealed(Vec<u8>),
+    Frame(Vec<u8>),
     /// A frame announced at this length and never delivered.
     Oversized(usize),
 }
@@ -105,8 +104,8 @@ unsafe extern "C" fn script_recv(
         }
         let length = match wire.inbound.front()? {
             Inbound::Oversized(length) => *length,
-            Inbound::Sealed(frame) if frame.len() > capacity => frame.len(),
-            Inbound::Sealed(frame) => {
+            Inbound::Frame(frame) if frame.len() > capacity => frame.len(),
+            Inbound::Frame(frame) => {
                 // SAFETY: the reader's buffer holds `capacity` writable bytes.
                 unsafe {
                     std::ptr::copy_nonoverlapping(frame.as_ptr(), buffer.cast::<u8>(), frame.len());
@@ -163,8 +162,6 @@ struct BuriedPeer {
     cluster: *mut crate::cluster::HewCluster,
     registry: Box<crate::hew_node::HewRegistry>,
     mgr: *mut HewConnMgr,
-    /// The peer's half of the connection's channel.
-    peer: snow::TransportState,
     /// How many of the node's sent frames the test has read.
     read: usize,
     token: u64,
@@ -242,7 +239,7 @@ impl BuriedPeer {
             panic!("a buried peer's same-session reconnect reserves to refute");
         };
 
-        let (channel, peer) = ChannelProtection::test_noise_pair();
+        let channel = ChannelProtection::test_transport();
         let actor = reading_actor(mgr, transport, token, channel);
         let sync = Arc::clone(&actor.publication_sync);
         let removed = Arc::clone(&actor.publication_removed);
@@ -270,7 +267,6 @@ impl BuriedPeer {
             cluster,
             registry,
             mgr,
-            peer,
             read: 0,
             token,
         }
@@ -304,15 +300,8 @@ impl BuriedPeer {
         })
     }
 
-    /// Seal `frame` with the peer's half of the channel and deliver it.
     fn deliver(&mut self, frame: &[u8]) {
-        let mut sealed = vec![0_u8; frame.len() + 64];
-        let length = self
-            .peer
-            .write_message(frame, &mut sealed)
-            .expect("the peer seals its frame");
-        sealed.truncate(length);
-        self.script.push(Inbound::Sealed(sealed));
+        self.script.push(Inbound::Frame(frame.to_vec()));
     }
 
     fn deliver_swim(&mut self, msg_type: i32, incarnation: u64) {
@@ -358,9 +347,9 @@ impl BuriedPeer {
     /// The next frame this node sent the peer, opened and decoded.
     fn next_frame(&mut self) -> WireFrame {
         let index = self.read;
-        let sealed = self.script.wait_until(|wire| wire.sent.get(index).cloned());
+        let frame = self.script.wait_until(|wire| wire.sent.get(index).cloned());
         self.read += 1;
-        decode_wire_frame(&open_sent_frame(&mut self.peer, &sealed)).expect("frame")
+        decode_wire_frame(&frame).expect("frame")
     }
 
     /// The next control frame this node sent the peer.

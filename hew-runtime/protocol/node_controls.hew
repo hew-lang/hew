@@ -81,11 +81,10 @@ pub type SwimControl {
     gossip: Vec<SwimGossip> @5;
 }
 
-// Admission binds an existing transport credential to the installed cluster root.
+// Admission binds a node signing identity to the installed cluster root.
 #[wire]
 pub type ClusterMember {
-    transport: u8 @1;
-    credential: bytes @2;
+    signer: bytes @1;
 }
 
 #[wire]
@@ -102,8 +101,9 @@ pub type NodeHandshake {
     feature_flags: u32 @3;
     node: bytes @4;
     incarnation: u32 @5;
-    noise_key: bytes @6;
+    signer: bytes @6;
     enrollment: bytes @7;
+    proof: bytes @8;
 }
 
 // Relay carriage is transport: only the inner authenticated session publishes authority.

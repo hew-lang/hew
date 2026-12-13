@@ -5,7 +5,6 @@ use super::{
     hew_node_set_auth_snapshot, hew_node_start, hew_node_stop, hew_node_unregister,
     normalize_transport_name, peer_transport_env_name, peer_transport_from_normalized,
     transport_selection_from_env, with_current_node, with_current_node_read, HewNode,
-    TransportSelection,
 };
 use crate::connection;
 use crate::node_identity::{HewLocation, HewNodeId, Location};
@@ -451,17 +450,25 @@ pub unsafe extern "C" fn hew_node_api_start_config(config: *const HewNodeConfig)
         };
         path
     };
-    let admission = if cluster.is_empty() {
-        None
-    } else {
+    let mut admission = None;
+    let mut workload = None;
+    if let Some(policy) = cluster.strip_prefix("spiffe:") {
+        match crate::workload::Workload::load(std::path::Path::new(policy)) {
+            Ok(source) => workload = Some(Arc::new(source)),
+            Err(error) => {
+                set_last_error(format!("Node::start: workload identity: {error}"));
+                return NodeFailure::Key as c_int;
+            }
+        }
+    } else if !cluster.is_empty() {
         match crate::cluster_admission::Admission::load(std::path::Path::new(&cluster)) {
-            Ok(admission) => Some(Arc::new(admission)),
+            Ok(bundle) => admission = Some(Arc::new(bundle)),
             Err(error) => {
                 set_last_error(format!("Node::start: cluster enrollment: {error}"));
                 return NodeFailure::Key as c_int;
             }
         }
-    };
+    }
     // SAFETY: the helper validates and balances every borrowed vector string.
     let Ok(seeds) = (unsafe { config_strings(owned.seeds, "seeds") }) else {
         return -1;
@@ -546,6 +553,10 @@ pub unsafe extern "C" fn hew_node_api_start_config(config: *const HewNodeConfig)
                 return Err(NodeFailure::Refused as c_int);
             };
             config.admission = admission;
+            config.workload = workload;
+            if config.workload.is_some() {
+                config.mesh_identity = None;
+            }
             if let Err(message) = config.validate_public() {
                 set_last_error(message);
                 return Err(NodeFailure::Key as c_int);
@@ -984,14 +995,7 @@ pub unsafe extern "C" fn hew_node_api_lookup_location_string(
 /// `Node::set_transport(name)` — Set the transport type before starting.
 ///
 /// Supported values: `"tcp"` (default) and `"quic-mesh"`.
-/// Must be called before `Node::start` — and, per issue #2652, before any
-/// transport-sensitive credential is staged (test peer bindings /
-/// `Node::load_keys`). Peer credentials and stable identities are interpreted
-/// under the pinned transport (a 32-byte Noise pubkey on TCP vs a cert SPKI on
-/// quic-mesh), so once any is staged a transport change is refused fail-closed
-/// rather than silently reinterpreting the already-staged material. The
-/// selection is pinned into the pre-start `Building` config so `Node::start`
-/// uses the stored selection.
+/// Pin the transport before staging credentials for a start transaction.
 ///
 /// # Safety
 ///
@@ -1011,27 +1015,8 @@ pub unsafe extern "C" fn hew_node_api_set_transport(name: *const c_char) -> c_in
     };
     let requested = peer_transport_from_normalized(normalized);
 
-    // Transport must be pinned BEFORE identity credential staging (issue #2652):
-    // `Node::load_keys` interpret their credential under the
-    // pinned transport. A `set_transport` after staging would reinterpret the
-    // already-staged Noise pubkeys / mesh SPKIs under a different transport —
-    // credential confusion. Refuse fail-closed (no env mutation) when the
-    // Building config already carries staged credentials and the request would
-    // change the pinned selection; an idempotent re-selection of the same
-    // transport is allowed. While the public node lifecycle owns the state
-    // (Starting/Running) the started node already froze its snapshot, so leave
-    // the env write to preserve legacy behaviour for any low-level node.
-    //
-    // Hold PEER_AUTH_STATE across the staged-credential check, the HEW_TRANSPORT
-    // env write, AND the Building-config pin as ONE critical section. The check
-    // and the pin must be atomic: if the guard were released between them, a
-    // concurrent `Node::load_keys` could stage a credential
-    // under the old transport in the gap and have it silently reinterpreted
-    // under the newly-pinned transport — the exact credential confusion the
-    // check exists to prevent. ENV_LOCK is acquired *inside* the PEER_AUTH_STATE
-    // guard, matching the PEER_AUTH_STATE → ENV_LOCK order that
-    // `merge_start_env_into_config` already establishes (so the two paths cannot
-    // deadlock against each other).
+    // Keep transport selection and identity staging atomic. Take the
+    // environment lock only under the peer state lock, as at startup.
     {
         let mut guard = PEER_AUTH_STATE
             .lock()
@@ -1095,13 +1080,8 @@ fn node_peer_auth_setup_failed(msg: impl Into<String>) {
     set_last_error(msg);
 }
 
-/// `Node::load_keys(path)` — Load (or, if absent, mint-and-persist) this node's
-/// stable transport identity from `path`, selected by the pinned transport: a
-/// mesh TLS identity (SPKI) on quic-mesh, a stable Noise static keypair on
-/// tcp-noise. Must be called **before** `Node::start` so the listener/handshake
-/// presents the loaded key. Peers pin the resulting public credential via
-/// test peer bindings; persisting the key keeps that credential stable across
-/// restarts. Native only (plain quic has no pinnable peer identity).
+/// Stage a node signing identity and fresh TLS material. The reserved
+/// :ephemeral: value requests a fresh process identity for workload admission.
 ///
 /// Returns `0` on success, `-1` on a null/invalid path or key I/O failure
 /// (error string available via `hew_last_error`). Never fabricates an identity.
@@ -1119,11 +1099,6 @@ pub unsafe extern "C" fn hew_node_api_load_keys(path: *const c_char) -> c_int {
         node_peer_auth_setup_failed("Node::load_keys: invalid path argument");
         return -1;
     };
-    // Transport-selected identity (issue #2652, D1): load the identity whose
-    // credential the pinned transport interprets — a mesh TLS identity on
-    // quic-mesh, a stable Noise static keypair on tcp-noise. Reading the
-    // selection here also pins it early into the Building config so
-    // `Node::identity_key()` can export the pinned credential before start.
     let selection = match transport_selection_from_env() {
         Ok(s) => s,
         Err(err) => {
@@ -1131,55 +1106,38 @@ pub unsafe extern "C" fn hew_node_api_load_keys(path: *const c_char) -> c_int {
             return -1;
         }
     };
-    match selection {
-        TransportSelection::Tcp => {
-            match crate::encryption::noise_identity_load_or_create(std::path::Path::new(p)) {
-                Ok(identity) => {
-                    let node_id =
-                        crate::node_identity::NodeId::from_noise_static_key(&identity.public());
-                    stage_loaded_identity(
-                        std::path::Path::new(p),
-                        node_id,
-                        |cfg| cfg.noise_identity = Some(identity),
-                        PeerTransport::Tcp,
-                    )
-                }
-                Err(err) => {
-                    node_peer_auth_setup_failed(format!("Node::load_keys: {err}"));
-                    -1
-                }
-            }
+    let path = (p != ":ephemeral:").then(|| std::path::Path::new(p));
+    let signer = match path.map_or_else(
+        crate::node_signer::NodeSigner::ephemeral,
+        crate::node_signer::NodeSigner::load_or_create,
+    ) {
+        Ok(signer) => Arc::new(signer),
+        Err(error) => {
+            node_peer_auth_setup_failed(format!("Node::load_keys: {error}"));
+            return -1;
         }
-        #[cfg(feature = "quic")]
-        TransportSelection::QuicMesh => {
-            match crate::quic_mesh::mesh_identity_load_or_create(std::path::Path::new(p)) {
-                Ok(material) => {
-                    let node_id = crate::node_identity::NodeId::from_spki(material.spki());
-                    stage_loaded_identity(
-                        std::path::Path::new(p),
-                        node_id,
-                        |cfg| cfg.mesh_identity = Some(material),
-                        PeerTransport::QuicMesh,
-                    )
-                }
-                Err(err) => {
-                    node_peer_auth_setup_failed(format!("Node::load_keys: {err}"));
-                    -1
-                }
-            }
+    };
+    let material = match crate::node_tls::fresh_identity() {
+        Ok(material) => material,
+        Err(error) => {
+            node_peer_auth_setup_failed(format!("Node::load_keys: {error}"));
+            return -1;
         }
-    }
+    };
+    stage_loaded_identity(
+        path,
+        signer.node_id(),
+        |cfg| {
+            cfg.signer = Some(signer);
+            cfg.mesh_identity = Some(material);
+        },
+        selection.as_peer_transport(),
+    )
 }
 
-/// Stage a freshly loaded stable identity into the pre-start `Building` config
-/// and pin the transport selection (issue #2652, D1/D14). The identity is
-/// frozen into the per-node snapshot at `Node::start` and presented by the
-/// listener (mesh via `install_auth`) / handshake (Noise). Rejected once the
-/// public node lifecycle owns the state (`Starting`/`Running`) so a load never
-/// races a running node. Returns `0` on success, `-1` after marking the
-/// peer-auth setup failed when the config is locked.
+/// Freeze transport selection and node identity in the same staging transaction.
 fn stage_loaded_identity(
-    identity_path: &std::path::Path,
+    identity_path: Option<&std::path::Path>,
     node_identity: crate::node_identity::NodeId,
     apply: impl FnOnce(&mut crate::peer_binding::PeerAuthConfig),
     selection: PeerTransport,
@@ -1195,13 +1153,7 @@ fn stage_loaded_identity(
         );
         return -1;
     };
-    // Fail closed if a concurrent `Node::set_transport` re-pinned the selection
-    // between the env read that chose which identity file to load (Noise vs
-    // mesh) and this stage under the lock. The loaded identity is for
-    // `selection`; staging it while the config is pinned to a different
-    // transport would present the wrong stable identity at start (issue #2652).
-    // The pinned config selection is authoritative — refuse rather than stage a
-    // mismatched identity.
+    // Refuse a concurrent change of transport during key loading.
     if let Some(pinned) = cfg.transport {
         if pinned != selection {
             drop(guard);
@@ -1215,7 +1167,7 @@ fn stage_loaded_identity(
     }
     apply(cfg);
     cfg.node_identity = Some(node_identity);
-    cfg.identity_path = Some(identity_path.to_path_buf());
+    cfg.identity_path = identity_path.map(std::path::Path::to_path_buf);
     // Early transport pin: loading a stable identity commits this node to the
     // operator's selected transport, so `identity_key()` can export the pinned
     // credential before `Node::start` freezes the snapshot. Idempotent with the
@@ -1226,16 +1178,7 @@ fn stage_loaded_identity(
     0
 }
 
-/// Synthetic test setup: pin a peer's authenticated
-/// credential to a receiver-local route slot. The
-/// credential is interpreted by the node's pinned transport (TCP ⇒ 32-byte
-/// Noise pubkey; quic-mesh ⇒ cert SPKI). The exact one-to-one pin is staged
-/// into the pre-start `Building` `PeerAuthConfig` and frozen at `Node::start`.
-///
-/// Returns `0` on success, `-1` on route slot zero, a null/odd/
-/// non-hex string, a credential of the wrong length for the transport, a
-/// route-slot or credential collision, or while the public node lifecycle owns
-/// the config. Adds nothing on error.
+/// Pin a test peer's signing key to one receiver-local slot.
 ///
 /// # Safety
 ///
@@ -1248,7 +1191,9 @@ pub(super) unsafe fn test_stage_peer_pin(route_slot: u16, credential_hex: *const
         return -1;
     };
     let Some(bytes) = decode_hex(s) else {
-        node_peer_auth_setup_failed("test peer binding: peer key must be hex-encoded SPKI bytes");
+        node_peer_auth_setup_failed(
+            "test peer binding: peer key must be a hex-encoded signing key",
+        );
         return -1;
     };
     // Interpret the credential per the node's pinned transport (env-resolved;
@@ -1261,24 +1206,11 @@ pub(super) unsafe fn test_stage_peer_pin(route_slot: u16, credential_hex: *const
             return -1;
         }
     };
-    let credential = match transport {
-        TransportSelection::Tcp => {
-            let Ok(key) = <[u8; crate::peer_binding::NOISE_KEY_LEN]>::try_from(bytes.as_slice())
-            else {
-                node_peer_auth_setup_failed("test peer binding: Noise pubkey must be 32 bytes");
-                return -1;
-            };
-            PeerCredential::NoiseKey(key)
-        }
-        #[cfg(feature = "quic")]
-        TransportSelection::QuicMesh => {
-            if bytes.is_empty() || bytes.len() > MAX_SPKI_DECODE_BYTES {
-                node_peer_auth_setup_failed("test peer binding: mesh SPKI is empty or oversize");
-                return -1;
-            }
-            PeerCredential::Spki(bytes)
-        }
+    let Ok(key) = bytes.try_into() else {
+        node_peer_auth_setup_failed("test peer binding: signer must be 32 bytes");
+        return -1;
     };
+    let credential = PeerCredential::Signer(key);
     // Stage into the pre-start Building config. Rejected while the public node
     // lifecycle owns the state (Starting/Running).
     let mut guard = PEER_AUTH_STATE
@@ -1292,13 +1224,7 @@ pub(super) unsafe fn test_stage_peer_pin(route_slot: u16, credential_hex: *const
         );
         return -1;
     };
-    // Fail closed if a concurrent `Node::set_transport` re-pinned the selection
-    // between the env read above (which typed `credential`) and this staging
-    // under the lock. `credential` was interpreted as the type of `transport`;
-    // staging it while the config is pinned to a different transport is exactly
-    // the credential confusion issue #2652 guards against (a NoiseKey bound
-    // while the node is pinned to quic-mesh, or vice versa). The pinned config
-    // selection is authoritative — refuse rather than reinterpret.
+    // Refuse a concurrent change of transport during pinning.
     if let Some(pinned) = cfg.transport {
         if pinned != transport.as_peer_transport() {
             drop(guard);
@@ -1327,10 +1253,7 @@ pub(super) unsafe fn test_stage_peer_pin(route_slot: u16, credential_hex: *const
     0
 }
 
-/// `Node::identity_key()` — Return this node's stable public credential for the
-/// pinned transport as lowercase hex (issue #2652, D8): the Noise static public
-/// key on TCP, the certificate SPKI on quic-mesh. Operators hand the returned
-/// value to the cluster operator for enrolment.
+/// Return the public node signing key in lowercase hex for enrolment.
 ///
 /// Reads the three-state public staging config (BLOCK-7 point 3 — never
 /// dereferences the owning node pointer):
@@ -1432,9 +1355,9 @@ pub unsafe extern "C" fn hew_location_format(location: *const HewLocation) -> *m
 
 /// (4 KiB). The mesh allowlist re-enforces this, but `decode_hex` checks it
 /// *before* allocating so an oversize hex argument can't force a large up-front
-/// `Vec`. A well-formed RSA-4096 SPKI is under 1 KiB; anything larger is junk.
+/// `Vec`. An Ed25519 public key occupies 32 bytes.
 #[cfg(test)]
-pub(super) const MAX_SPKI_DECODE_BYTES: usize = 4096;
+pub(super) const MAX_SIGNER_DECODE_BYTES: usize = 32;
 
 /// Decode a lowercase/uppercase hex string to bytes. Returns `None` on an odd
 /// length, oversize input, or any non-hex digit — fail-closed, no partial decode.
@@ -1444,9 +1367,9 @@ pub(super) fn decode_hex(s: &str) -> Option<Vec<u8>> {
     if s.is_empty() || !s.len().is_multiple_of(2) {
         return None;
     }
-    // Bound before allocating: reject anything that would decode past the SPKI
+    // Bound before allocating: reject anything that would decode past the signer
     // cap so a huge argument can't drive a large `with_capacity`.
-    if s.len() / 2 > MAX_SPKI_DECODE_BYTES {
+    if s.len() / 2 > MAX_SIGNER_DECODE_BYTES {
         return None;
     }
     let nibble = |b: u8| -> Option<u8> {

@@ -1,0 +1,138 @@
+//! Test the same workload identity on distinct runtime instances. Only the
+//! local agent's revision feed is injected. Both endpoints use the production
+//! TLS, node-signature, incarnation and route publication paths.
+
+use super::{authority, fixture, issue, Workload, LOCAL, PEER};
+use crate::connection;
+use crate::hew_node::{
+    hew_node_connect, hew_node_free, hew_node_new, hew_node_set_auth_snapshot, hew_node_start,
+    HewNode,
+};
+use crate::node_identity::NodeId;
+use crate::node_signer::NodeSigner;
+use crate::peer_binding::{ClaimState, PeerAuthConfig, TransportSelection};
+use std::ffi::CString;
+use std::num::NonZeroU16;
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+struct Node {
+    ptr: *mut HewNode,
+    identity: NodeId,
+}
+
+impl Node {
+    fn start(slot: u16, workload: Workload, transport: TransportSelection) -> Self {
+        let signer = Arc::new(NodeSigner::ephemeral().unwrap());
+        let identity = signer.node_id();
+        let mut config = PeerAuthConfig::default();
+        config.local_route_slot = NonZeroU16::new(slot);
+        config.node_identity = Some(identity);
+        config.transport = Some(transport);
+        config.signer = Some(signer);
+        config.workload = Some(Arc::new(workload));
+        config.validate_public().unwrap();
+        let snapshot = config.snapshot_for_start().unwrap();
+        // SAFETY: the bind string is static and NUL-terminated.
+        let ptr = unsafe { hew_node_new(slot, c"127.0.0.1:0".as_ptr()) };
+        assert!(!ptr.is_null());
+        let node = Self { ptr, identity };
+        // SAFETY: this node is freshly allocated, stopped, and exclusively owned.
+        unsafe {
+            assert_eq!(hew_node_set_auth_snapshot(ptr, snapshot), 0);
+            (*ptr).transport = match transport {
+                TransportSelection::Tcp => crate::transport::hew_transport_tcp_new(),
+                #[cfg(feature = "quic")]
+                TransportSelection::QuicMesh => crate::quic_mesh::hew_transport_quic_mesh_new(),
+                #[cfg(not(feature = "quic"))]
+                TransportSelection::QuicMesh => unreachable!("test requires QUIC"),
+            };
+            assert!(!(*ptr).transport.is_null());
+            assert_eq!(
+                hew_node_start(ptr),
+                0,
+                "{:?}",
+                crate::stream_error::take_last_error()
+            );
+        }
+        node
+    }
+
+    fn dial(&self, peer: &Self, transport: TransportSelection) -> i32 {
+        // SAFETY: both nodes remain started through the dial and the address
+        // is a live NUL-terminated string for its duration.
+        unsafe {
+            let handle = (*peer.ptr).transport;
+            let port = match transport {
+                TransportSelection::Tcp => crate::transport::hew_transport_tcp_bound_port(handle),
+                #[cfg(feature = "quic")]
+                TransportSelection::QuicMesh => {
+                    crate::quic_mesh::hew_transport_quic_mesh_bound_port(handle)
+                }
+                #[cfg(not(feature = "quic"))]
+                TransportSelection::QuicMesh => unreachable!("test requires QUIC"),
+            }
+            .unwrap();
+            let address = CString::new(format!("127.0.0.1:{port}")).unwrap();
+            hew_node_connect(self.ptr, address.as_ptr())
+        }
+    }
+
+    fn published(&self, peer: &Self) -> bool {
+        // SAFETY: the running node owns the manager until this wrapper drops.
+        let manager = unsafe { &*(*self.ptr).conn_mgr };
+        let view = connection::peer_connection_view(manager, peer.identity);
+        view.installed == 1 && matches!(view.owner, Some((ClaimState::Published, _)))
+    }
+}
+
+impl Drop for Node {
+    fn drop(&mut self) {
+        // SAFETY: the wrapper owns this allocation exclusively.
+        unsafe { hew_node_free(self.ptr) };
+    }
+}
+
+fn exercise(transport: TransportSelection) {
+    let _guard = crate::runtime_test_guard();
+    let ca = authority();
+    let (a, _source_a) = fixture(LOCAL, LOCAL, &issue(&ca, LOCAL, 1));
+    let (b, _source_b) = fixture(LOCAL, LOCAL, &issue(&ca, LOCAL, 2));
+    let (c, _source_c) = fixture(PEER, LOCAL, &issue(&ca, PEER, 3));
+    let first = Node::start(51, a, transport);
+    let second = Node::start(52, b, transport);
+    let denied = Node::start(53, c, transport);
+    assert_ne!(first.identity, second.identity);
+    assert_eq!(
+        first.dial(&second, transport),
+        0,
+        "{:?}",
+        crate::stream_error::take_last_error()
+    );
+    let until = Instant::now() + Duration::from_secs(5);
+    while !first.published(&second) || !second.published(&first) {
+        assert!(
+            Instant::now() < until,
+            "both node identities must be routable"
+        );
+        std::thread::sleep(Duration::from_millis(10));
+    }
+
+    // The signer and chain are valid. Only the workload ID is excluded.
+    assert_ne!(first.dial(&denied, transport), 0);
+    assert_ne!(denied.dial(&second, transport), 0);
+    assert!(!first.published(&denied));
+    assert!(!second.published(&denied));
+    assert!(first.published(&second) && second.published(&first));
+}
+
+#[test]
+fn tcp_admits_distinct_instances_of_one_workload() {
+    exercise(TransportSelection::Tcp);
+}
+
+#[cfg(feature = "quic")]
+#[test]
+fn quic_admits_distinct_instances_of_one_workload() {
+    exercise(TransportSelection::QuicMesh);
+}

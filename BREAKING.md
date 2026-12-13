@@ -34,6 +34,11 @@ Old spellings and layouts quoted below are history, not current guidance.
 
 ### Source changes
 
+- **Rust profiler clients** can remove calls to
+  `profiler::actor_registry::register` and `unregister`. The profiler
+  reads the selected runtime's actor table directly. Without the profiler
+  server, `snapshot_all` now returns `Vec<ActorSnapshot>` just as it does
+  with the server enabled.
 - **Rust sandbox embedders** pass the checked `SourceSnapshot` after the
   session in `sir_emit::emit_package`. For hand-built packages supply
   `source_sites` and set `source_site` on functions, operations and
@@ -55,6 +60,11 @@ Old spellings and layouts quoted below are history, not current guidance.
 
 ### Behaviour changes
 
+- **Observe clients** should use the runtime that owns the actors when
+  reading snapshots. Retired actors leave the list even if their storage
+  is still retained. WASI commands and reduced native builds report live
+  heap and queue gauges. Pass `HEW_OBSERVE=hot` to the guest for detailed
+  allocation, turn and mailbox loss counters.
 - **Tools that read failure reports** should count an actor's heap or timer
   failure once. When the active handler observes the stop, its location and
   supervisor appear on the original failure. A child acknowledging scope

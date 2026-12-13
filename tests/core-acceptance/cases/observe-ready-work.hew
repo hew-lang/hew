@@ -1,0 +1,40 @@
+// On one worker the listener stays ready until this turn ends. Inspect
+// the actual queue before the listener can consume its message.
+import std.observe;
+
+fn measured(name: string) -> i64 {
+    observe.read(name).expect(name)
+}
+
+actor Listener {
+    receive fn notify() {}
+}
+
+actor Driver {
+    receive fn sample(listener: Listener) {
+        let _ = mailbox(listener).notify();
+        assert(measured("actors.live") >= 2);
+        assert(measured("scheduler.runnable_actors") >= 1);
+        assert(measured("scheduler.queue_depth") >= 1);
+        assert(measured("mailbox.depth") >= 1);
+        assert(measured("mailbox.depth_max") >= 1);
+        assert(measured("mailbox.depth_p99") >= 1);
+    }
+}
+
+fn main() {
+    assert(measured("observe.hot_enabled") == 0);
+    assert(observe.read("heap.allocated_total").is_none());
+    let before = measured("heap.live_bytes");
+    let text = "x".repeat(65536);
+    assert(measured("heap.live_bytes") > before);
+    assert(text.len() == 65536);
+    let listener = spawn Listener;
+    let driver = spawn Driver;
+    driver.sample(listener).expect("read the ready queue");
+    stop(driver);
+    stopped(driver);
+    stop(listener);
+    stopped(listener);
+    println("observed queued work");
+}

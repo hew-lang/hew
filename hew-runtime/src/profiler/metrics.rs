@@ -92,7 +92,7 @@ impl MetricsSnapshot {
                 crate::profiler::actor_registry::runnable_coroutine_count(),
             scheduler_parks_total: crate::observe::scheduler_parks_total(),
             scheduler_unparks_total: crate::observe::scheduler_unparks_total(),
-            actors_live: crate::profiler::actor_registry::snapshot_all().len() as u64,
+            actors_live: crate::lifetime::live_actors::actor_count() as u64,
             actors_turns_total: hot.actor_turns_total,
             actors_turn_duration_ns_total: hot.actor_turn_duration_ns_total,
             actors_mailbox_depth_sum: mailbox.sum_depth,

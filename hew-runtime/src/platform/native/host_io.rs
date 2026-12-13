@@ -166,21 +166,6 @@ pub(crate) fn fan_out_remote_monitor_down(
     crate::hew_node::fan_out_remote_monitor_down(watchers, reason, close_fault);
 }
 
-#[cfg(feature = "profiler")]
-#[inline]
-pub(crate) fn capture_trace_actor_identity(actor_id: u64) -> (Option<u64>, usize) {
-    crate::profiler::actor_registry::capture_actor_identity(actor_id)
-        .map_or((None, 0), |(identity, dispatch)| {
-            (identity.spawn_serial, dispatch)
-        })
-}
-
-#[cfg(not(feature = "profiler"))]
-#[inline]
-pub(crate) fn capture_trace_actor_identity(_actor_id: u64) -> (Option<u64>, usize) {
-    (None, 0)
-}
-
 pub(crate) fn remote_crash_origin(
     link_target: Option<crate::monitor::HewNotificationTarget>,
 ) -> String {
@@ -196,50 +181,14 @@ pub(crate) fn observe_barrier() -> i64 {
     crate::observe::native_observe_barrier()
 }
 
-#[cfg(feature = "profiler")]
-#[inline]
-fn heap_live_bytes() -> u64 {
-    crate::profiler::allocator::hew_memory_bytes_live()
-}
-
-#[cfg(not(feature = "profiler"))]
-#[inline]
-fn heap_live_bytes() -> u64 {
-    0
-}
-
 pub(crate) fn read_host_observe_u64(name: &str) -> Option<u64> {
     match name {
-        "heap.live_bytes" => Some(heap_live_bytes()),
         "scheduler.workers" => Some(crate::scheduler::hew_sched_metrics_worker_count()),
-        "scheduler.runnable_actors" => Some(crate::scheduler::hew_sched_metrics_runnable_actors()),
-        "scheduler.runnable_coroutines" => {
-            Some(crate::scheduler::hew_sched_metrics_runnable_coroutines())
-        }
         "scheduler.queue_depth" => Some(crate::scheduler::hew_sched_metrics_queue_depth()),
         "scheduler.steals_total" => Some(crate::scheduler::hew_sched_metrics_steals()),
-        "actors.live" => Some(crate::profiler::actor_registry::snapshot_all().len() as u64),
-        #[cfg(feature = "profiler")]
-        "mailbox.depth" => Some(crate::profiler::actor_registry::mailbox_aggregate().sum_depth),
-        #[cfg(feature = "profiler")]
-        "mailbox.depth_max" => Some(crate::profiler::actor_registry::mailbox_aggregate().max_depth),
-        #[cfg(feature = "profiler")]
-        "mailbox.depth_p99" => Some(crate::profiler::actor_registry::mailbox_aggregate().p99_depth),
         "registry.conflicts_total" => Some(crate::registry::metrics_snapshot().1),
         _ => crate::hew_node::observe_metric(name),
     }
-}
-
-#[cfg(feature = "profiler")]
-#[inline]
-pub(crate) fn observe_handler_name(dispatch_ptr: usize, msg_type: i32) -> Option<String> {
-    crate::actor_names::handler_name(dispatch_ptr, msg_type)
-}
-
-#[cfg(not(feature = "profiler"))]
-#[inline]
-pub(crate) fn observe_handler_name(_dispatch_ptr: usize, _msg_type: i32) -> Option<String> {
-    None
 }
 
 #[cfg(feature = "profiler")]
@@ -253,38 +202,6 @@ pub(crate) fn supervisor_restarts_by_child_snapshot() -> Vec<(String, String, u6
 pub(crate) fn supervisor_restarts_by_child_snapshot() -> Vec<(String, String, u64)> {
     Vec::new()
 }
-
-#[cfg(feature = "profiler")]
-pub(crate) fn append_mailbox_loss_series(out: &mut String, series: &[&str; 4]) {
-    use std::fmt::Write as _;
-
-    let actors = crate::profiler::actor_registry::snapshot_all();
-    for (index, name) in series.iter().enumerate() {
-        let name = crate::observe::render_prometheus_name(name);
-        let _ = writeln!(out, "# TYPE {name} counter");
-        for actor in &actors {
-            let (Some(identity), Some(mailbox)) = (&actor.identity, &actor.mailbox) else {
-                continue;
-            };
-            let values = [
-                mailbox.dropped_new,
-                mailbox.dropped_old,
-                mailbox.coalesced,
-                mailbox.dropped_on_stop,
-            ];
-            let _ = writeln!(
-                out,
-                "{name}{{actor=\"{}\"}} {}",
-                crate::pid::hew_pid_serial(identity.actor_id),
-                values[index]
-            );
-        }
-    }
-}
-
-#[cfg(not(feature = "profiler"))]
-#[inline]
-pub(crate) fn append_mailbox_loss_series(_out: &mut String, _series: &[&str; 4]) {}
 
 pub(crate) struct RemoteActorObservation {
     pub(crate) pending: Option<(u64, Arc<crate::hew_node::PendingReply>)>,

@@ -402,10 +402,15 @@ fn background_holds_clock() -> bool {
 
 /// Whether any participant is waiting to run.
 pub(crate) fn has_queued_work() -> bool {
+    queue_depth() != 0
+}
+
+/// The number of ready participants in the process driver.
+pub(crate) fn queue_depth() -> u64 {
     if !active() {
-        return false;
+        return 0;
     }
-    !READY.lock_or_recover().entries.is_empty()
+    READY.lock_or_recover().entries.len() as u64
 }
 
 /// Whether something would go ahead of a participant that yields: another one

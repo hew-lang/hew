@@ -533,7 +533,7 @@ fn identity_exhaustion_rolls_back_spawn_ownership_and_publication() {
         )
     };
     assert!(actor.is_null());
-    assert_eq!(live_actors::actor_count_for_test(), 0);
+    assert_eq!(live_actors::actor_count(), 0);
     assert_eq!(live_actors::identity_counts_for_test(), (0, 0));
 }
 
@@ -552,7 +552,7 @@ fn cleanup_waits_for_atomic_actor_publication() {
         unsafe { hew_actor_spawn(ptr::null_mut(), 0, Some(noop_dispatch)) as usize }
     });
     entered.wait();
-    assert_eq!(live_actors::actor_count_for_test(), 0);
+    assert_eq!(live_actors::actor_count(), 0);
     assert_eq!(
         live_actors::identity_counts_for_test(),
         (1, 0),
@@ -573,7 +573,7 @@ fn cleanup_waits_for_atomic_actor_publication() {
     release.wait();
     assert_ne!(spawn.join().expect("spawn thread"), 0);
     cleanup.join().expect("cleanup thread");
-    assert_eq!(live_actors::actor_count_for_test(), 0);
+    assert_eq!(live_actors::actor_count(), 0);
     assert_eq!(live_actors::identity_counts_for_test(), (0, 0));
 }
 
@@ -7382,7 +7382,7 @@ fn stopped_unreferenced_native_actors_are_freed_and_their_slots_recycled() {
         assert!(completion.is_finished());
 
         // The handle value keeps only the identity, never the allocation.
-        assert_eq!(live_actors::actor_count_for_test(), 0);
+        assert_eq!(live_actors::actor_count(), 0);
         assert_eq!(live_actors::identity_counts_for_test(), (1, 0));
         assert_eq!(
             std::sync::Arc::strong_count(&completion),
@@ -7411,11 +7411,7 @@ fn a_held_handle_keeps_the_result_but_not_the_cleanup_owners() {
     };
     crate::actor_native::hew_actor_stop_native(token);
     run_queued(&sched);
-    assert_eq!(
-        live_actors::actor_count_for_test(),
-        0,
-        "the allocation is freed"
-    );
+    assert_eq!(live_actors::actor_count(), 0, "the allocation is freed");
     assert!(
         rc.upgrade().is_none(),
         "the freed allocation took its Rc owner with it"
@@ -7448,11 +7444,7 @@ fn a_held_handle_does_not_keep_its_actors_crash() {
         std::sync::Arc::downgrade(&native.fault_snapshot().expect("the crash's snapshot"))
     };
     run_queued(&sched);
-    assert_eq!(
-        live_actors::actor_count_for_test(),
-        0,
-        "the allocation is freed"
-    );
+    assert_eq!(live_actors::actor_count(), 0, "the allocation is freed");
     assert!(
         crash.upgrade().is_none(),
         "the freed allocation took its crash with it"
@@ -7516,7 +7508,7 @@ fn a_terminated_pool_keeps_its_retired_count_after_the_free() {
         crate::actor_native::hew_actor_terminate_native(worker);
     }
     run_queued(&sched);
-    assert_eq!(live_actors::actor_count_for_test(), 0, "the pool is freed");
+    assert_eq!(live_actors::actor_count(), 0, "the pool is freed");
     assert_eq!(retired(), Some(15), "every queued request is counted once");
     let line = format!(
         "mailbox_dropped_on_stop_by_type_total{{dispatch=\"0x{pool_type:x}\",actor_type=\"RetiringPool\"}} 15\n"
@@ -7585,11 +7577,7 @@ fn stopped_after_reclamation_returns_over_a_close_fault() {
     ));
     crate::actor_native::hew_actor_stop_native(token);
     run_queued(&sched);
-    assert_eq!(
-        live_actors::actor_count_for_test(),
-        0,
-        "the allocation is freed"
-    );
+    assert_eq!(live_actors::actor_count(), 0, "the allocation is freed");
     drop(completion);
 
     let (_ready, waker) = crate::wake::blocking::Readiness::new();
@@ -7621,11 +7609,7 @@ fn a_late_remote_watcher_reads_a_freed_actors_retained_result() {
     drop(completion);
     crate::actor_native::hew_actor_stop_native(token);
     run_queued(&sched);
-    assert_eq!(
-        live_actors::actor_count_for_test(),
-        0,
-        "the allocation is freed"
-    );
+    assert_eq!(live_actors::actor_count(), 0, "the allocation is freed");
 
     let serial = crate::pid::hew_pid_serial(incarnation.actor_id());
     let destination = Location::direct(NodeId::from_bytes([94; 16]), serial, 1).unwrap();
@@ -7668,11 +7652,7 @@ fn a_pin_held_across_retirement_hands_the_free_to_a_worker() {
     crate::actor_native::hew_actor_stop_native(token);
     run_queued(&sched);
     assert!(completion.is_finished());
-    assert_eq!(
-        live_actors::actor_count_for_test(),
-        0,
-        "retirement untracked it"
-    );
+    assert_eq!(live_actors::actor_count(), 0, "retirement untracked it");
     assert!(
         live_actors::pin_incarnation(incarnation).is_none(),
         "no new pin after retirement"

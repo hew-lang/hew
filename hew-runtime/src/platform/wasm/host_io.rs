@@ -104,11 +104,6 @@ pub(crate) fn fan_out_remote_monitor_down(
 }
 
 #[inline]
-pub(crate) fn capture_trace_actor_identity(_actor_id: u64) -> (Option<u64>, usize) {
-    (None, 0)
-}
-
-#[inline]
 pub(crate) fn remote_crash_origin(
     _link_target: Option<crate::monitor::HewNotificationTarget>,
 ) -> String {
@@ -124,28 +119,16 @@ pub(crate) fn observe_barrier() -> i64 {
 pub(crate) fn read_host_observe_u64(name: &str) -> Option<u64> {
     match name {
         "scheduler.workers" => Some(1),
-        "heap.live_bytes"
-        | "scheduler.runnable_actors"
-        | "scheduler.runnable_coroutines"
-        | "scheduler.queue_depth"
-        | "scheduler.steals_total"
-        | "actors.live" => Some(0),
+        "scheduler.queue_depth" => Some(crate::driver::queue_depth()),
+        "scheduler.steals_total" => Some(0),
         _ => None,
     }
-}
-
-#[inline]
-pub(crate) fn observe_handler_name(_dispatch_ptr: usize, _msg_type: i32) -> Option<String> {
-    None
 }
 
 #[inline]
 pub(crate) fn supervisor_restarts_by_child_snapshot() -> Vec<(String, String, u64)> {
     Vec::new()
 }
-
-#[inline]
-pub(crate) fn append_mailbox_loss_series(_out: &mut String, _series: &[&str; 4]) {}
 
 #[derive(Debug)]
 pub(crate) struct RemoteActorObservation;

@@ -45,6 +45,9 @@
 
 ### Changed (breaking)
 
+- Observe snapshots and traces follow the selected runtime. Remove
+  manual actor registration from Rust profiler clients. WASI commands
+  and reduced native builds now measure heap, actor and mailbox activity.
 - Report a single actor failure when a handler observes an external stop.
   Retain independent cleanup failures and omit child cancellation acknowledgements.
 - Record new replay schedules for pipe writes and browser stop hooks.

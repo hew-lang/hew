@@ -133,11 +133,9 @@ pub unsafe extern "C" fn hew_image_register(
         let _ = std::io::stderr().write_all(message.as_bytes());
         std::process::exit(RUNTIME_MISMATCH_STATUS);
     }
+    crate::observe::configure_from_env();
     #[cfg(not(target_arch = "wasm32"))]
-    {
-        crate::observe::configure_from_env();
-        crate::shutdown_signal::process_start();
-    }
+    crate::shutdown_signal::process_start();
 }
 
 /// [`hew_image_register`] without the exit: the diagnostic for a runtime from

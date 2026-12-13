@@ -3233,6 +3233,9 @@ pub extern "C" fn hew_sched_metrics_unparks_total() -> u64 {
 
 #[must_use]
 pub(crate) fn scheduler_queue_depth() -> u64 {
+    if crate::driver::active() {
+        return crate::driver::queue_depth();
+    }
     get_scheduler().map_or(0, |s| {
         let local_depth: usize = s.stealers.iter().map(crate::deque::WorkStealer::len).sum();
         let slot_depth = s

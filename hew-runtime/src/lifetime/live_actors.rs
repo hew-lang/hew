@@ -910,8 +910,8 @@ pub(crate) fn shares_identity_slot_for_test(left: HewLocalPidId, right: HewLocal
     position(left).is_some() && position(left) == position(right)
 }
 
-#[cfg(test)]
-pub(crate) fn actor_count_for_test() -> usize {
+/// Number of currently tracked actors, including ones without mailboxes.
+pub(crate) fn actor_count() -> usize {
     current().map_or(0, |a| a.live_count())
 }
 
@@ -1361,6 +1361,18 @@ fn visit_live<R>(mut visit: impl FnMut(u64, *mut HewActor) -> Option<R>) -> Opti
             let (id, actor, _guard) = slot.lease_any()?;
             visit(id, actor)
         })
+}
+
+/// Read each live actor while the slot lease retains its allocation.
+/// The callback must only sample fields. It cannot wait for a turn or
+/// retire an actor, as retirement waits for these leases.
+pub(crate) fn for_each_live(mut sample: impl FnMut(&HewActor)) {
+    let _ = visit_live::<()>(|_, actor| {
+        // SAFETY: the slot lease covers the borrow and the callback cannot
+        // retain it after this visit.
+        sample(unsafe { &*actor });
+        None
+    });
 }
 
 /// Copy the tracked incarnations. Pin each before accessing its allocation; an
@@ -1976,7 +1988,7 @@ mod tests {
         const ACTORS_PER_THREAD: usize = 32;
 
         let _rt = crate::scheduler::NoWorkerSchedulerForTest::install();
-        assert_eq!(actor_count_for_test(), 0);
+        assert_eq!(actor_count(), 0);
 
         let owned: Arc<Vec<usize>> = Arc::new(
             (0..THREADS * ACTORS_PER_THREAD)
@@ -2032,11 +2044,11 @@ mod tests {
         }
 
         let expected_remaining = (THREADS * ACTORS_PER_THREAD) / 2;
-        assert_eq!(actor_count_for_test(), expected_remaining);
+        assert_eq!(actor_count(), expected_remaining);
         assert_eq!(snapshot_live_actor_ptrs().len(), expected_remaining);
         let drained = drain_all_for_cleanup();
         assert_eq!(drained.len(), expected_remaining);
-        assert_eq!(actor_count_for_test(), 0);
+        assert_eq!(actor_count(), 0);
         assert!(snapshot_live_incarnations().is_empty());
         assert_eq!(identity_counts_for_test(), (0, 0));
         for raw in owned.iter() {

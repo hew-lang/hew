@@ -25,6 +25,7 @@
 //! Runtime object pools sit above this allocator: a block a pool retains stays
 //! live until the pool returns it, and reusing that block is not an event.
 
+use crate::observe::SHARD_COUNT;
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -38,7 +39,6 @@ const PEAK_SAMPLE_BYTES: u64 = 64 * 1024;
 
 // Fixed storage survives thread exit and never allocates on the allocator path.
 // Workers use the observe shard identity; non-worker threads share shard 0.
-const SHARD_COUNT: usize = crate::actor::HEW_MAX_WORKERS + 1;
 const SHARED_SHARD: usize = 0;
 
 #[repr(align(128))]
@@ -327,6 +327,7 @@ mod tests {
         }
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
     #[test]
     fn worker_shards_balance_cross_shard_frees_and_sample_bursts_into_peak() {
         let _guard = crate::runtime_test_guard();
@@ -421,6 +422,7 @@ mod tests {
         assert_eq!(hew_memory_bytes_live(), baseline);
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
     #[test]
     fn counts_survive_thread_exit_and_cross_thread_deallocation() {
         let _guard = crate::runtime_test_guard();

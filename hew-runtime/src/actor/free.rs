@@ -627,12 +627,6 @@ pub(crate) unsafe fn cleanup_all_actors() {
 /// `actor` must be a valid pointer to a live `HewActor` that is not
 /// currently being dispatched.
 pub(crate) unsafe fn free_actor_resources(actor: *mut HewActor) {
-    #[cfg(feature = "profiler")]
-    // SAFETY: `actor` is valid.
-    unsafe {
-        crate::profiler::actor_registry::unregister(actor);
-    };
-
     // SAFETY: Caller guarantees `actor` is valid.
     let a = unsafe { &*actor };
 

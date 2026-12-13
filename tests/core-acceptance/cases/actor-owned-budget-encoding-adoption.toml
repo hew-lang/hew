@@ -4,9 +4,8 @@ intent = "JSON, YAML and TOML recipient adoption checks typed payloads and prese
 source = "cases/actor-owned-budget-encoding-adoption.hew"
 suites = ["acceptance", "safety"]
 timeout_seconds = 30
-
-[case.env]
-HEW_WORKERS = "2"
+engines = ["threads", "wasi"]
+workers = [2]
 
 [case.expected]
 stdout = "7\njson limit\nyaml limit\ntoml limit\n64\n"

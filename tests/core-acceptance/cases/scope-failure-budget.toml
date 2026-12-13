@@ -4,6 +4,7 @@ intent = "A bounded actor can repeatedly recover and release owned scope-failure
 source = "cases/scope-failure-budget.hew"
 suites = ["acceptance", "safety"]
 timeout_seconds = 30
+engines = ["threads", "wasi"]
 
 [case.expected]
 stdout = ""

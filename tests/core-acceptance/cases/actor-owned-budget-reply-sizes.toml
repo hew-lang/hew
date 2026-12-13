@@ -4,7 +4,7 @@ intent = "Replies of 8, 16 and 24 bytes, from a budgeted or an unbudgeted replie
 source = "cases/actor-owned-budget-reply-sizes.hew"
 suites = ["acceptance", "safety"]
 timeout_seconds = 60
-engines = ["threads", "driver"]
+engines = ["threads", "driver", "wasi"]
 workers = [2]
 deterministic = "schedule=fifo"
 

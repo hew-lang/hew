@@ -4,9 +4,8 @@ intent = "Ordinary vector growth charges capacity and refuses before changing re
 source = "cases/actor-owned-budget-capacity.hew"
 suites = ["acceptance", "safety"]
 timeout_seconds = 30
-
-[case.env]
-HEW_WORKERS = "2"
+engines = ["threads", "wasi"]
+workers = [2]
 
 [case.expected]
 stdout = "4\n4\nlimit\n"

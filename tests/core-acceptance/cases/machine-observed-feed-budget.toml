@@ -4,6 +4,7 @@ intent = "A subscriber that exceeds its heap budget leaves the retained machine 
 source = "cases/machine-observed-feed-budget.hew"
 suites = ["acceptance", "safety"]
 timeout_seconds = 30
+engines = ["threads", "wasi"]
 
 [case.expected]
 stdout = "history intact and subscription released\n"

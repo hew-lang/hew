@@ -4,9 +4,8 @@ intent = "A suspended authored close transfers its live child invocation and cle
 source = "cases/actor-owned-budget-cleanup-transfer.hew"
 suites = ["acceptance", "safety"]
 timeout_seconds = 30
-
-[case.env]
-HEW_WORKERS = "2"
+engines = ["threads", "wasi"]
+workers = [2]
 
 [case.expected]
 stdout = "cleanup transfer limit\n"

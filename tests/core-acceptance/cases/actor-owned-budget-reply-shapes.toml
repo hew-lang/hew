@@ -4,9 +4,8 @@ intent = "A budgeted actor receives a unit, a present and an absent Option and a
 source = "cases/actor-owned-budget-reply-shapes.hew"
 suites = ["acceptance", "safety"]
 timeout_seconds = 30
-
-[case.env]
-HEW_WORKERS = "2"
+engines = ["threads", "wasi"]
+workers = [2]
 
 [case.expected]
 stdout = "12\n"

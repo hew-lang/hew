@@ -94,7 +94,8 @@ is identified directly; its runtime-status cell states the current behavior.
 | `crypto-random` | `std.crypto.hash.random_bytes` | std.crypto.hash.random_bytes operations | Pass | — | Implemented via OS entropy on native targets and WASI `random_get` (`getrandom`) on `wasm32-wasip1`; fails closed when entropy is unavailable |
 | `crypto-encrypt` | `std.crypto.encrypt.*` | std.crypto.encrypt operations | Pass | — | Implemented in pure Rust (`aes-gcm` + `getrandom`) across native and `wasm32-wasip1` |
 | `crypto-sign` | `std.crypto.sign.*` | std.crypto.sign operations | Pass | — | Implemented in pure Rust (`ed25519-dalek` + `getrandom`) across native and `wasm32-wasip1` |
-| `unseeded-random` | Unseeded UUID and password-salt generation | Unseeded UUID and password-salt generation | Pass | — | Native UUID and password helpers use host entropy rather than the seeded program PRNG |
+| `jwt` | `std.crypto.jwt` | JSON Web Tokens | Pass | — | Native and WASI programs share JWT claim validation and support HS256, HS384 and HS512. |
+| `unseeded-random` | Unseeded UUID and password-salt generation | Unseeded UUID and password-salt generation | Pass | — | Native and WASI programs use host entropy for UUIDs and Argon2id salts. The seeded program PRNG does not supply either. |
 | `filesystem-inspection` | Filesystem inspection outside std.fs | Filesystem inspection outside std.fs | Pass | — | Lexical path operations use the target separator. WASI path metadata and glob expansion require a preopened directory. |
 
 ---

@@ -74,6 +74,7 @@ stacker = "0.1"
 finl_unicode = "1"
 sha2 = "0.11"
 hmac = { version = "0.13", features = ["zeroize"] }
+jsonwebtoken = { version = "11.1.0", default-features = false }
 subtle = "2.6"
 indexmap = "2"
 

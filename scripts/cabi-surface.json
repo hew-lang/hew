@@ -12583,131 +12583,151 @@
     },
     {
       "availability": [
-        "native"
+        "native",
+        "wasm32-wasip1"
       ],
       "classification": "unclassified-stdlib",
       "extent": "no-in-signature-extent",
       "nul": "nul-terminated",
       "ownership": "unmeasured",
       "signature": {
-        "native": "fn hew_jwt_decode( *const c_char, *const c_char, i32, *mut HewJwtError, ) -> *mut c_char"
+        "native": "fn hew_jwt_decode( *const c_char, *const c_char, i32, *mut HewJwtError, ) -> *mut c_char",
+        "wasm32-wasip1": "fn hew_jwt_decode( *const c_char, *const c_char, i32, *mut HewJwtError, ) -> *mut c_char"
       },
       "symbol": "hew_jwt_decode"
     },
     {
       "availability": [
-        "native"
+        "native",
+        "wasm32-wasip1"
       ],
       "classification": "stable-stdlib",
       "extent": "no-in-signature-extent",
       "nul": "not-applicable",
       "ownership": "unmeasured",
       "signature": {
-        "native": "fn hew_jwt_decode_hew( *const HewString, *const HewString, i32, ) -> *mut HewString"
+        "native": "fn hew_jwt_decode_hew( *const HewString, *const HewString, i32, ) -> *mut HewString",
+        "wasm32-wasip1": "fn hew_jwt_decode_hew( *const HewString, *const HewString, i32, ) -> *mut HewString"
       },
       "symbol": "hew_jwt_decode_hew"
     },
     {
       "availability": [
-        "native"
+        "native",
+        "wasm32-wasip1"
       ],
       "classification": "stable-stdlib",
       "extent": "no-in-signature-extent",
       "nul": "not-applicable",
       "ownership": "unmeasured",
       "signature": {
-        "native": "fn hew_jwt_decode_insecure( *const HewString) -> *mut HewString"
+        "native": "fn hew_jwt_decode_insecure( *const HewString) -> *mut HewString",
+        "wasm32-wasip1": "fn hew_jwt_decode_insecure( *const HewString) -> *mut HewString"
       },
       "symbol": "hew_jwt_decode_insecure"
     },
     {
       "availability": [
-        "native"
+        "native",
+        "wasm32-wasip1"
       ],
       "classification": "stable-stdlib",
       "extent": "no-in-signature-extent",
       "nul": "not-applicable",
       "ownership": "unmeasured",
       "signature": {
-        "native": "fn hew_jwt_decode_with_policy_hew( *const HewString, *const HewString, i32, *const HewString, *const HewString, ) -> *mut HewString"
+        "native": "fn hew_jwt_decode_with_policy_hew( *const HewString, *const HewString, i32, *const HewString, *const HewString, ) -> *mut HewString",
+        "wasm32-wasip1": "fn hew_jwt_decode_with_policy_hew( *const HewString, *const HewString, i32, *const HewString, *const HewString, ) -> *mut HewString"
       },
       "symbol": "hew_jwt_decode_with_policy_hew"
     },
     {
       "availability": [
-        "native"
+        "native",
+        "wasm32-wasip1"
       ],
       "classification": "unclassified-stdlib",
       "extent": "no-in-signature-extent",
       "nul": "nul-terminated",
       "ownership": "unmeasured",
       "signature": {
-        "native": "fn hew_jwt_encode( *const c_char, *const c_char, i32, *mut HewJwtError, ) -> *mut c_char"
+        "native": "fn hew_jwt_encode( *const c_char, *const c_char, i32, *mut HewJwtError, ) -> *mut c_char",
+        "wasm32-wasip1": "fn hew_jwt_encode( *const c_char, *const c_char, i32, *mut HewJwtError, ) -> *mut c_char"
       },
       "symbol": "hew_jwt_encode"
     },
     {
       "availability": [
-        "native"
+        "native",
+        "wasm32-wasip1"
       ],
       "classification": "stable-stdlib",
       "extent": "no-in-signature-extent",
       "nul": "not-applicable",
       "ownership": "unmeasured",
       "signature": {
-        "native": "fn hew_jwt_encode_hew( *const HewString, *const HewString, i32, ) -> *mut HewString"
+        "native": "fn hew_jwt_encode_hew( *const HewString, *const HewString, i32, ) -> *mut HewString",
+        "wasm32-wasip1": "fn hew_jwt_encode_hew( *const HewString, *const HewString, i32, ) -> *mut HewString"
       },
       "symbol": "hew_jwt_encode_hew"
     },
     {
       "availability": [
-        "native"
+        "native",
+        "wasm32-wasip1"
       ],
       "classification": "unclassified-stdlib",
       "extent": "no-in-signature-extent",
       "nul": "nul-terminated",
       "ownership": "unmeasured",
       "signature": {
-        "native": "fn hew_jwt_free( *mut c_char)"
+        "native": "fn hew_jwt_free( *mut c_char)",
+        "wasm32-wasip1": "fn hew_jwt_free( *mut c_char)"
       },
       "symbol": "hew_jwt_free"
     },
     {
       "availability": [
-        "native"
+        "native",
+        "wasm32-wasip1"
       ],
       "classification": "stable-stdlib",
       "extent": "not-applicable",
       "nul": "not-applicable",
       "ownership": "unmeasured",
       "signature": {
-        "native": "fn hew_jwt_last_error_code() -> i32"
+        "native": "fn hew_jwt_last_error_code() -> i32",
+        "wasm32-wasip1": "fn hew_jwt_last_error_code() -> i32"
       },
       "symbol": "hew_jwt_last_error_code"
     },
     {
       "availability": [
-        "native"
+        "native",
+        "wasm32-wasip1"
       ],
       "classification": "stable-stdlib",
       "extent": "no-in-signature-extent",
       "nul": "not-applicable",
       "ownership": "unmeasured",
       "signature": {
-        "native": "fn hew_jwt_validate( *const HewString, *const HewString, i32, ) -> i32"
+        "native": "fn hew_jwt_validate( *const HewString, *const HewString, i32, ) -> i32",
+        "wasm32-wasip1": "fn hew_jwt_validate( *const HewString, *const HewString, i32, ) -> i32"
       },
       "symbol": "hew_jwt_validate"
     },
     {
       "availability": [
-        "native"
+        "native",
+        "wasm32-wasip1"
       ],
       "classification": "stable-stdlib",
       "extent": "no-in-signature-extent",
       "nul": "not-applicable",
       "ownership": "unmeasured",
       "signature": {
-        "native": "fn hew_jwt_validate_with_policy( *const HewString, *const HewString, i32, *const HewString, *const HewString, ) -> i32"
+        "native": "fn hew_jwt_validate_with_policy( *const HewString, *const HewString, i32, *const HewString, *const HewString, ) -> i32",
+        "wasm32-wasip1": "fn hew_jwt_validate_with_policy( *const HewString, *const HewString, i32, *const HewString, *const HewString, ) -> i32"
       },
       "symbol": "hew_jwt_validate_with_policy"
     },
@@ -15179,40 +15199,46 @@
     },
     {
       "availability": [
-        "native"
+        "native",
+        "wasm32-wasip1"
       ],
       "classification": "stable-stdlib",
       "extent": "no-in-signature-extent",
       "nul": "not-applicable",
       "ownership": "unmeasured",
       "signature": {
-        "native": "fn hew_password_hash( *const HewString) -> *mut HewString"
+        "native": "fn hew_password_hash( *const HewString) -> *mut HewString",
+        "wasm32-wasip1": "fn hew_password_hash( *const HewString) -> *mut HewString"
       },
       "symbol": "hew_password_hash"
     },
     {
       "availability": [
-        "native"
+        "native",
+        "wasm32-wasip1"
       ],
       "classification": "stable-stdlib",
       "extent": "no-in-signature-extent",
       "nul": "not-applicable",
       "ownership": "unmeasured",
       "signature": {
-        "native": "fn hew_password_hash_custom( *const HewString, i32, ) -> *mut HewString"
+        "native": "fn hew_password_hash_custom( *const HewString, i32, ) -> *mut HewString",
+        "wasm32-wasip1": "fn hew_password_hash_custom( *const HewString, i32, ) -> *mut HewString"
       },
       "symbol": "hew_password_hash_custom"
     },
     {
       "availability": [
-        "native"
+        "native",
+        "wasm32-wasip1"
       ],
       "classification": "stable-stdlib",
       "extent": "no-in-signature-extent",
       "nul": "not-applicable",
       "ownership": "unmeasured",
       "signature": {
-        "native": "fn hew_password_verify( *const HewString, *const HewString, ) -> i32"
+        "native": "fn hew_password_verify( *const HewString, *const HewString, ) -> i32",
+        "wasm32-wasip1": "fn hew_password_verify( *const HewString, *const HewString, ) -> i32"
       },
       "symbol": "hew_password_verify"
     },

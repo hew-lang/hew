@@ -888,11 +888,20 @@ runtime_status = "Implemented in pure Rust (`ed25519-dalek` + `getrandom`) acros
 categories = ["stdlib", "crypto"]
 
 [[feature]]
+id = "jwt"
+label = "JSON Web Tokens"
+prose_label = "`std.crypto.jwt`"
+checker = "pass"
+runtime = "implemented"
+runtime_status = "Native and WASI programs share JWT claim validation and support HS256, HS384 and HS512."
+categories = ["stdlib", "crypto"]
+
+[[feature]]
 id = "unseeded-random"
 label = "Unseeded UUID and password-salt generation"
 checker = "pass"
 runtime = "implemented"
-runtime_status = "Native UUID and password helpers use host entropy rather than the seeded program PRNG"
+runtime_status = "Native and WASI programs use host entropy for UUIDs and Argon2id salts. The seeded program PRNG does not supply either."
 categories = ["stdlib", "random"]
 generate = "refuse"
 generate_functions = [

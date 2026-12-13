@@ -1,0 +1,11 @@
+[[case]]
+id = "wasi-authentication"
+intent = "JWT signing agrees byte for byte across hosts. The same issuer, audience and signature checks apply. Password hashes use independent salts and distinguish mismatches from invalid data."
+source = "cases/wasi-authentication.hew"
+engines = ["threads", "wasi"]
+suites = ["acceptance", "safety"]
+timeout_seconds = 90
+
+[case.expected]
+stdout = "e5eaceacc40614fc04fc868a8297374afd93a72a4d526cf9336baa737571202e\na0046c332d110b61220f7211c209992403bc93ef9da544dc688f9b36eced7444\n3c96663c4a1d6783949b1e1cae9838c666060832bca1537eb7a88d16aaa6f931\npassword checks passed\n"
+exit = 0

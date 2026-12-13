@@ -412,12 +412,7 @@ pub(super) fn external_fault_new<'ctx>(
     ctx: &'ctx Context,
     module: &Module<'ctx>,
 ) -> CodegenResult<FunctionValue<'ctx>> {
-    get_or_declare_external(
-        module,
-        "hew_fault_new",
-        ctx.ptr_type(AddressSpace::default())
-            .fn_type(&[ctx.i32_type().into()], false),
-    )
+    runtime_abi::declare(ctx, module, "hew_fault_new")
 }
 
 pub(super) fn external_fault_drop<'ctx>(

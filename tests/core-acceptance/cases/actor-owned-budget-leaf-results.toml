@@ -4,7 +4,7 @@ intent = "String formatting, ranges and UTF-8 decoding publish actual managed pa
 source = "cases/actor-owned-budget-leaf-results.hew"
 suites = ["acceptance", "safety"]
 timeout_seconds = 30
-engines = ["threads", "wasi"]
+engines = ["threads", "wasi", "vm"]
 workers = [2]
 
 [case.expected]

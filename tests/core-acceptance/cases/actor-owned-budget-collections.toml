@@ -4,7 +4,7 @@ intent = "Typed vector and map iteration and arena values share the canonical ma
 source = "cases/actor-owned-budget-collections.hew"
 suites = ["acceptance", "safety"]
 timeout_seconds = 30
-engines = ["threads", "wasi"]
+engines = ["threads", "wasi", "vm"]
 workers = [2]
 
 [case.expected]

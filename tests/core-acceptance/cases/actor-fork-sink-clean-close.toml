@@ -4,7 +4,7 @@ intent = "The same forked-sink shape without a crash delivers every item and end
 source = "cases/actor-fork-sink-clean-close.hew"
 suites = ["acceptance", "safety"]
 timeout_seconds = 30
-engines = ["threads", "wasi"]
+engines = ["threads", "wasi", "vm"]
 
 [case.expected]
 stdout = "handler returned\nfirst=1\nsecond=2\nclean-none-3\n"

@@ -57,6 +57,7 @@ export class FrameScheduler {
     private readonly policy: "round_robin" | "chaos",
     /// Whether the frame queued under `id` is a `#[background]` actor's turn.
     private readonly isBackground: (id: string) => boolean = () => false,
+    private remainingPicks?: number,
   ) {
     this.random = new SeededPrng(trace.replay.seed);
     this.replaySteps = trace.replay.inputs.flatMap((input) => {
@@ -181,7 +182,7 @@ export class FrameScheduler {
   async run(
     pending: () => boolean,
     stepwise = false,
-  ): Promise<"done" | "stalled"> {
+  ): Promise<"done" | "stalled" | "budget"> {
     for (;;) {
       this.fireDeadline();
       // A `#[background]` actor's turns may never drain the ready queue, so a
@@ -206,6 +207,12 @@ export class FrameScheduler {
           });
           continue;
         }
+      }
+      // Native driver budgets count picks. Leave the next frame queued so
+      // the held-open report describes it before any instruction executes.
+      if (this.remainingPicks !== undefined) {
+        if (this.remainingPicks === 0) return "budget";
+        this.remainingPicks--;
       }
       const replaying = this.replaySteps.length > 0;
       let index =

@@ -51,7 +51,17 @@ impl Clone for HewFault {
 }
 
 #[derive(Debug)]
+enum FaultOrigin {
+    Checked,
+    External,
+    /// A checked turn observed the external request at a cancellation edge.
+    /// Keep its identity even when the turn can supply a better location.
+    Drain(Arc<FaultDiagnostic>),
+}
+
+#[derive(Debug)]
 struct FaultDiagnostic {
+    origin: FaultOrigin,
     code: i32,
     message: Option<Box<str>>,
     assertion: Option<AssertionOperands>,
@@ -94,6 +104,13 @@ unsafe fn copy_image_text(text: *const std::ffi::c_char) -> Option<std::ffi::CSt
 }
 
 impl FaultDiagnostic {
+    fn identity(&self) -> &Self {
+        match &self.origin {
+            FaultOrigin::Drain(request) => request,
+            _ => self,
+        }
+    }
+
     /// Raise this failure once: name its frames and hand it to
     /// [`hew_fault_raise`], the one point a debugger breaks on.
     ///
@@ -109,7 +126,7 @@ impl FaultDiagnostic {
         let Some(record) = &self.record else {
             return;
         };
-        if self.raised.swap(true, Ordering::AcqRel) {
+        if self.identity().raised.swap(true, Ordering::AcqRel) {
             return;
         }
         let record: *const FailureRecord = {
@@ -182,7 +199,7 @@ impl HewFault {
     /// `dispatch` is the actor's registered dispatch address, which names its
     /// type in the report.
     pub(crate) fn external(code: i32, actor_id: u64, spawn_serial: u64, dispatch: usize) -> Self {
-        let fault = Self::build(code, None, None, false);
+        let fault = Self::build(code, None, None, FaultOrigin::External);
         if let Some(record) = &fault.primary.record {
             let mut record = record.lock_or_recover();
             record.actor.id = actor_id;
@@ -202,15 +219,16 @@ impl HewFault {
         message: Option<Box<str>>,
         assertion: Option<AssertionOperands>,
     ) -> Self {
-        Self::build(code, message, assertion, true)
+        Self::build(code, message, assertion, FaultOrigin::Checked)
     }
 
     fn build(
         code: i32,
         message: Option<Box<str>>,
         assertion: Option<AssertionOperands>,
-        capture: bool,
+        origin: FaultOrigin,
     ) -> Self {
+        let capture = !matches!(origin, FaultOrigin::External);
         let record = is_failure(code).then(|| {
             let mut record = if capture {
                 origin_record(code)
@@ -224,6 +242,7 @@ impl HewFault {
         });
         Self {
             primary: Arc::new(FaultDiagnostic {
+                origin,
                 code,
                 message,
                 assertion,
@@ -378,8 +397,30 @@ impl HewFault {
         Some(self)
     }
 
+    /// A cancellation edge may observe a trap the runtime already raised.
+    /// An ordinary failure with the same number is a distinct diagnostic.
+    pub(crate) fn cancellation(code: i32, retained: Option<&Self>) -> Self {
+        let origin = match retained {
+            Some(request) if request.code() == code => match &request.primary.origin {
+                FaultOrigin::External => FaultOrigin::Drain(Arc::clone(&request.primary)),
+                FaultOrigin::Drain(first) => FaultOrigin::Drain(Arc::clone(first)),
+                FaultOrigin::Checked => FaultOrigin::Checked,
+            },
+            _ => FaultOrigin::Checked,
+        };
+        Self::build(code, None, None, origin)
+    }
+
     pub(crate) fn append(&mut self, secondary: Self) {
-        self.secondary.push(secondary.primary);
+        if std::ptr::eq(self.primary.identity(), secondary.primary.identity()) {
+            // Prefer the source, handler and supervisor from the draining
+            // turn. Older snapshots stay valid for observers that hold one.
+            if matches!(self.primary.origin, FaultOrigin::External) {
+                self.primary = secondary.primary;
+            }
+        } else {
+            self.secondary.push(secondary.primary);
+        }
         self.secondary.extend(secondary.secondary);
         // A primary that opened no window, such as a refusal, keeps its
         // cleanup failure's open.
@@ -505,6 +546,40 @@ pub(crate) fn crashing_owner() -> Option<u64> {
 #[must_use]
 pub extern "C" fn hew_fault_new(code: i32) -> *mut HewFault {
     Box::into_raw(Box::new(HewFault::new(code, None)))
+}
+
+/// Create one owned fault for an observed cancellation. A positive code
+/// identifies an external request on the invocation's actor turn, including
+/// during construction when the dispatch actor can still be the parent.
+///
+/// # Safety
+/// `state` is the live invocation that supplied `code`, or null for an
+/// ordinary stackful call using its enclosing published invocation.
+#[cold]
+#[no_mangle]
+#[must_use]
+pub unsafe extern "C" fn hew_fault_from_cancellation(
+    state: *const crate::coro_state::HewCoroState,
+    code: i32,
+) -> *mut HewFault {
+    if is_failure(code) {
+        let state = if state.is_null() {
+            crate::turn_poll::published_invocation().cast_const()
+        } else {
+            state
+        };
+        // SAFETY: the caller retains the explicit invocation. A published
+        // invocation stays live until the ordinary call returns.
+        if let Some(state) = unsafe { state.as_ref() } {
+            let target = state.execution().actor_turn;
+            if let Some(pin) = crate::lifetime::live_actors::pin_incarnation(target) {
+                if let Some(native) = &pin.actor().native {
+                    return Box::into_raw(Box::new(native.cancellation_fault(code)));
+                }
+            }
+        }
+    }
+    hew_fault_new(code)
 }
 
 /// Ordinary vector indexing diagnostic.
@@ -1391,7 +1466,7 @@ fn write_report(fault: &HewFault, output: &mut impl Write) -> io::Result<()> {
 
 fn write_unreported(fault: &HewFault, output: &mut impl Write) -> io::Result<()> {
     for (index, diagnostic) in fault.diagnostics().enumerate() {
-        let mut reported = diagnostic.reported.lock_or_recover();
+        let mut reported = diagnostic.identity().reported.lock_or_recover();
         if !*reported {
             write_diagnostic(diagnostic, index != 0, output)?;
             *reported = true;
@@ -1469,6 +1544,31 @@ mod tests {
         write_unreported(&unnamed, &mut report).unwrap();
         let report = String::from_utf8(report).unwrap();
         assert!(report.contains("hew:   in actor Actor#"), "{report}");
+    }
+
+    #[test]
+    fn external_drain_keeps_the_checked_site_and_independent_cleanup_faults() {
+        let mut request = HewFault::external(200, 1, 1, 0);
+        let observer = request.clone();
+        let mut drain = HewFault::cancellation(200, Some(&request));
+        // SAFETY: the unique checked owner is live and has no image pointers.
+        unsafe { hew_fault_set_site(&raw mut drain, 77) };
+        drain.append(HewFault::with_message(200, "close failed".into()));
+        request.append(drain);
+        assert_eq!(request.primary.report_record().site.offset, 77);
+        assert_eq!(request.diagnostics().count(), 2);
+        assert!(request.recovery_message().contains("close failed"));
+        let mut output = Vec::new();
+        write_unreported(&request, &mut output).unwrap();
+        let printed = output.clone();
+        write_unreported(&observer, &mut output).unwrap();
+        assert_eq!(output, printed);
+
+        let other_request = HewFault::external(200, 2, 2, 0);
+        request.append(HewFault::cancellation(200, Some(&other_request)));
+        request.append(HewFault::cancellation(214, Some(&observer)));
+        request.append(HewFault::new(200, None));
+        assert_eq!(request.diagnostics().count(), 5);
     }
 
     #[test]

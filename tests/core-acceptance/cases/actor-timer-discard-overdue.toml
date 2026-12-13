@@ -4,7 +4,7 @@ intent = "Reject, DropNewest and drop_old timer loss fault the owner immediately
 source = "cases/actor-timer-discard-overdue.hew"
 suites = ["acceptance", "safety"]
 timeout_seconds = 30
-engines = ["driver", "wasi"]
+engines = ["driver", "wasi", "vm"]
 deterministic = ""
 
 [case.expected]

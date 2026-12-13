@@ -4,7 +4,7 @@ intent = "The fixture runs to completion and exits 42."
 source = "../vertical-slice/accept/supervisor_max_heap.hew"
 suites = ["acceptance"]
 timeout_seconds = 30
-engines = ["threads", "wasi"]
+engines = ["threads", "wasi", "vm"]
 workers = [4]
 
 [case.expected]

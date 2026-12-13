@@ -157,6 +157,7 @@ type Fault = (
   primary?: Fault;
   secondary?: Fault[];
   reported?: boolean;
+  taskOrigin?: boolean;
   site?: number;
   frames?: Array<{ function: string; repeat: number; site?: number }>;
 };
@@ -182,6 +183,8 @@ interface FrameContext {
   /** Set when the context's first frame is activated. */
   turn?: TurnContext<ActorInstance>;
   activeFrame?: Activation;
+  /** A forked task can charge an actor without executing its handler. */
+  task?: boolean;
   retainsTransferableFrame?: boolean;
   fileError?: BrowserIoError | null;
   parked?: boolean;
@@ -668,6 +671,7 @@ class StdinReader {
 export async function runPackageV1(
   pkg: CheckedPackage,
   options: RunOptions = {},
+  resultOnly?: { schedulerBudget?: number },
 ): Promise<SandboxTrace> {
   const fixtureId = options.fixtureId ?? "package";
   const replay: ReplayConfig = {
@@ -685,6 +689,7 @@ export async function runPackageV1(
     options.traceId ?? `trace:${fixtureId}`,
     replay,
     options.sandboxVersion ?? "0.0.0-spec",
+    resultOnly === undefined,
   );
 
   // Admission is a load-time decision: nothing runs when the package names a
@@ -715,6 +720,7 @@ export async function runPackageV1(
     StdinReader.fromReplay(replay.inputs),
     options.schedulerPolicy ?? "round_robin",
     options,
+    resultOnly?.schedulerBudget,
   );
   try {
     await vm.run();
@@ -819,6 +825,7 @@ class ExecutorV1 {
     private readonly stdin: StdinReader,
     policy: "round_robin" | "chaos",
     private readonly options: RunOptions,
+    schedulerBudget?: number,
   ) {
     const pkg = admission.bytecode;
     this.pkg = pkg;
@@ -830,6 +837,7 @@ class ExecutorV1 {
       trace,
       policy,
       (id) => this.actors.get(id)?.layout.background === true,
+      schedulerBudget,
     );
     this.semaphores = new Semaphores((nanos, ready) =>
       this.scheduler.after(nanos, ready),
@@ -1230,21 +1238,23 @@ class ExecutorV1 {
   }
 
   private commitStep(): void {
-    if (this.trace.budgetRemaining === 0) {
-      this.reportHeldOpen();
-      this.trace.fail(
-        "budget_exhausted",
-        "budget.exhausted",
-        runtimeFailure(
-          "budget_exhausted",
-          "step budget exhausted",
-          "budget_exhausted",
-          null,
-        ),
-      );
-      throw new Halt("budget_exhausted");
-    }
+    if (this.trace.budgetRemaining === 0) this.exhaustBudget("step");
     this.trace.stepCount += 1;
+  }
+
+  private exhaustBudget(kind: "step" | "scheduler"): never {
+    this.reportHeldOpen();
+    this.trace.fail(
+      "budget_exhausted",
+      "budget.exhausted",
+      runtimeFailure(
+        "budget_exhausted",
+        `${kind} budget exhausted`,
+        "budget_exhausted",
+        null,
+      ),
+    );
+    throw new Halt("budget_exhausted");
   }
 
   // ── values, refs and places ──────────────────────────────────────────────
@@ -2604,6 +2614,7 @@ class ExecutorV1 {
         const context: FrameContext = {
           id: task.id,
           actor: act.context.actor,
+          task: true,
           turn: task.turn,
           retainsTransferableFrame:
             !!act.context.generator || act.context.retainsTransferableFrame,
@@ -5521,8 +5532,25 @@ class ExecutorV1 {
       }
     };
     let firstFault: Fault | null = null;
+    // A finished task or generator can close its result inline. Drain the
+    // remaining siblings on this loop instead of growing the JS stack for
+    // every result. A parked close resumes the same loop on completion.
+    let draining = false;
+    let resumed = false;
     const next = (failure: Fault | null = null) => {
       firstFault = combineFaults(firstFault, failure);
+      if (draining) {
+        resumed = true;
+        return;
+      }
+      draining = true;
+      do {
+        resumed = false;
+        drain();
+      } while (resumed);
+      draining = false;
+    };
+    const drain = () => {
       // Authored cleanup can fail after this drain began. Later owned sinks
       // must disclose that failure instead of publishing a clean end.
       const currentFault =
@@ -5724,8 +5752,15 @@ class ExecutorV1 {
                 next();
               });
               return;
-            } else
-              pending.push(...this.pipes.close(value, currentFault).reverse());
+            } else {
+              // A pipe reports the failed producer to its reader. The
+              // producer's original diagnostic belongs to that actor.
+              const failure =
+                actor && currentFault !== null
+                  ? `pipe faulted: producer actor ${actor.identity} crashed while holding a sink; no more items will arrive`
+                  : currentFault;
+              pending.push(...this.pipes.close(value, failure).reverse());
+            }
             break;
           }
         }
@@ -5929,6 +5964,7 @@ class ExecutorV1 {
     const context: FrameContext = {
       id: actor?.id ?? "actor:root",
       actor,
+      task: invoker?.context.task,
       retainsTransferableFrame:
         !!retainedBy?.context.generator ||
         retainedBy?.context.retainsTransferableFrame,
@@ -6029,6 +6065,7 @@ class ExecutorV1 {
     // A failure or a cancellation beginning to leave a frame opens its
     // account's cleanup window.
     act.context.actor?.budget?.claimCleanupReserve(origin);
+    origin.taskOrigin = act.context.task;
     origin.site = act.instruction?.source_site;
     origin.frames = [];
     let previous: number | undefined;
@@ -8017,7 +8054,12 @@ class ExecutorV1 {
     }
     if (actor.mailbox.length === 0) {
       if (actor.closing) {
-        this.stopActor(actor);
+        // The stop request makes the actor runnable. Its activation owns
+        // admission to the stop hooks, which can themselves suspend.
+        actor.busy = true;
+        if (!actor.terminating && actor.layout.stop.length > 0)
+          this.scheduler.enqueue(actor.id, () => this.stopActor(actor));
+        else this.stopActor(actor);
       }
       return;
     }
@@ -9982,7 +10024,10 @@ class ExecutorV1 {
     done: (fault: Fault | null) => void,
   ): void {
     const roleAnswer = this.roleUnrunAnswer(actor);
-    const messages = actor.mailbox.splice(0);
+    // Native terminal detachment prepends each dequeued message. A
+    // pending timer releases first, then the last queued payload, with
+    // each discarded call answered after its payload has drained.
+    const messages = actor.mailbox.splice(0).reverse();
     const leases = [
       ...actor.disposalLeases.splice(0),
       ...messages.flatMap((message) =>
@@ -10069,7 +10114,6 @@ class ExecutorV1 {
   }
 
   private stopActor(actor: ActorInstance): void {
-    actor.busy = true;
     const hooks = actor.terminating ? [] : [...actor.layout.stop];
     const next = () => {
       const hook = actor.terminating ? undefined : hooks.shift();
@@ -10363,7 +10407,10 @@ class ExecutorV1 {
   /// reported once and cancelled so the program can still stop in order.
   private async settle(pending: () => boolean): Promise<void> {
     const stepwise = !!this.pkg.actors?.some((actor) => actor.background);
-    while ((await this.scheduler.run(pending, stepwise)) === "stalled") {
+    for (;;) {
+      const status = await this.scheduler.run(pending, stepwise);
+      if (status === "done") return;
+      if (status === "budget") this.exhaustBudget("scheduler");
       if (!this.stallReported) this.reportStall();
       if (!this.cancelStalledWork()) return;
     }
@@ -10660,9 +10707,10 @@ class ExecutorV1 {
       const origin = diagnostic.primary ?? diagnostic;
       if (!origin.reported) {
         this.trace.writeStderr(faultDiagnostic(origin, index !== 0), null);
+        if (index === 0 && context && !origin.taskOrigin)
+          this.trace.writeStderr(context, null);
         origin.reported = true;
       }
-      if (index === 0 && context) this.trace.writeStderr(context, null);
     });
   }
 

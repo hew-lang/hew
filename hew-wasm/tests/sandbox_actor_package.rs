@@ -878,19 +878,11 @@ fn actor_one_shot_timers_preserve_ownership_and_overdue_faults() {
     ] {
         assert_native_manifest(name, hew_compile::SourceSet::in_memory());
     }
-    let failed = execute_options(
-        include_str!("../../tests/core-acceptance/cases/actor-timer-construction-overdue.hew"),
-        "panic",
-        "{}",
+    assert_native_manifest_options(
+        "actor-timer-construction-overdue",
         hew_compile::SourceSet::in_memory(),
-    );
-    let closed = stdout(&failed);
-    let mut closed: Vec<_> = closed.lines().collect();
-    assert_eq!(closed.pop(), Some("closed state"));
-    closed.sort_unstable();
-    assert_eq!(
-        closed,
-        ["closed overdue", "closed pending", "closed queued"]
+        "{}",
+        "panic",
     );
     let mut module = semantics(include_str!(
         "../../tests/core-acceptance/cases/actor-one-shot-lifetime.hew"

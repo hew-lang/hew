@@ -4,7 +4,7 @@ intent = "On the virtual clock time stays frozen while a foreground self-sender 
 source = "cases/spinner-beside-sleeping-main.hew"
 suites = ["acceptance"]
 timeout_seconds = 30
-engines = ["driver", "wasi"]
+engines = ["driver", "wasi", "vm"]
 deterministic = "schedule=fifo,budget=20000"
 
 [case.expected]

@@ -444,7 +444,7 @@ pub unsafe extern "C" fn hew_supervisor_native_spawn_poll(
         };
         let cancelled = cancellation != 0;
         if cancelled && op.fault.is_null() {
-            op.fault = crate::fault::hew_fault_new(cancellation);
+            op.fault = crate::fault::hew_fault_from_cancellation(ptr::null(), cancellation);
         }
         loop {
             if op.invocation.is_none() {

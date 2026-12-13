@@ -4,7 +4,7 @@ intent = "A direct ask charges the asker for the replying handler's whole envelo
 source = "cases/actor-owned-budget-direct-reply.hew"
 suites = ["acceptance", "safety"]
 timeout_seconds = 30
-engines = ["threads", "wasi"]
+engines = ["threads", "wasi", "vm"]
 workers = [2]
 
 [case.expected]

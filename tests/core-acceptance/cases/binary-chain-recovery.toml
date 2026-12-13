@@ -4,7 +4,7 @@ intent = "Binary prefixes retain numeric widening, aliases and guarded suspensio
 source = "cases/binary-chain-recovery.hew"
 suites = ["acceptance", "safety"]
 timeout_seconds = 30
-engines = ["threads", "wasi"]
+engines = ["threads", "wasi", "vm"]
 
 [case.expected]
 stdout = "a1\na2\no1\no2\n"

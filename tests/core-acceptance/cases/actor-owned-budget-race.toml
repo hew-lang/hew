@@ -4,7 +4,7 @@ intent = "Task Race reserves pending member carrier capacity before execution an
 source = "cases/actor-owned-budget-race.hew"
 suites = ["acceptance", "safety"]
 timeout_seconds = 30
-engines = ["threads", "wasi"]
+engines = ["threads", "wasi", "vm"]
 workers = [1]
 
 [case.env]

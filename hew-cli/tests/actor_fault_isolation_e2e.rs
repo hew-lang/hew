@@ -741,6 +741,36 @@ fn assert_fixture_counts_under_every_worker_pool(
 }
 
 #[test]
+fn overdue_start_raises_one_failure_even_before_the_actor_is_published() {
+    require_codegen();
+    let dir = tempdir();
+    let binary = compile_fixture(
+        include_str!("../../tests/core-acceptance/cases/actor-timer-construction-overdue.hew"),
+        dir.path(),
+        "overdue_start",
+    );
+    for workers in WORKER_POOLS {
+        let log = dir.path().join(format!("failure-{workers}.ndjson"));
+        let mut command = Command::new(&binary);
+        command
+            .env("HEW_WORKERS", workers)
+            .env("HEW_FAILURE_LOG", &log);
+        let output = run_bounded_command(command, format!("overdue start on {workers} workers"));
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert_eq!(output.status.code(), Some(1), "{stderr}");
+        assert!(stderr.contains("ActorTimerOverdue (214) at "), "{stderr}");
+        assert!(!stderr.contains("secondary failure"), "{stderr}");
+        // Parsing the entire log as one value rejects a duplicate raise at
+        // the cancellation site even if only one report reaches stderr.
+        let record: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(log).expect("failure log"))
+                .expect("exactly one failure");
+        assert_eq!(record["kind"], "ActorTimerOverdue");
+        assert_eq!(record["actor"]["type"], "Worker");
+    }
+}
+
+#[test]
 fn actor_crash_fails_process_without_cascading_to_chat_room() {
     require_codegen();
 

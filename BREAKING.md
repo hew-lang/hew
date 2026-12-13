@@ -55,6 +55,14 @@ Old spellings and layouts quoted below are history, not current guidance.
 
 ### Behaviour changes
 
+- **Tools that read failure reports** should count an actor's heap or timer
+  failure once. When the active handler observes the stop, its location and
+  supervisor appear on the original failure. A child acknowledging scope
+  cancellation no longer adds a secondary error. A failed cleanup still does.
+- **Resource cleanup in the browser VM** now releases discarded mailbox
+  payloads from last to first, after pending timers and before actor state.
+- **Browser replay tools** should record a fresh schedule for actors with
+  stop hooks. Running the hook takes a scheduler turn.
 - **Recompile sandbox packages with selected rejecting calls.** The browser
   VM checks for the request layout at call start. Older packages lacked the
   data needed to redirect a refused request. When `main` fails, pending actor

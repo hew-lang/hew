@@ -578,6 +578,7 @@ pub(super) const FUNCTIONS: &[(&str, Option<Abi>, Option<Abi>)] = &[
     ("hew_fault_count", Some(Abi::Scalar("i", "")), Some(Abi::Scalar("i", ""))),
     ("hew_fault_drop", Some(Abi::Scalar("pv", "")), Some(Abi::Scalar("pv", ""))),
     ("hew_fault_finish_cleanup", Some(Abi::Scalar("pp", "")), Some(Abi::Scalar("pp", ""))),
+    ("hew_fault_from_cancellation", Some(Abi::Scalar("pip", "c")), Some(Abi::Scalar("pip", "c"))),
     ("hew_fault_inject_crash", Some(Abi::Scalar("liv", "")), Some(Abi::Scalar("liv", ""))),
     ("hew_fault_inject_delay", Some(Abi::Scalar("liv", "")), Some(Abi::Scalar("liv", ""))),
     ("hew_fault_inject_drop", Some(Abi::Scalar("liv", "")), Some(Abi::Scalar("liv", ""))),

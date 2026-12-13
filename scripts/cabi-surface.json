@@ -8380,6 +8380,21 @@
         "wasm32-wasip1"
       ],
       "classification": "non-declarable",
+      "extent": "no-in-signature-extent",
+      "nul": "not-applicable",
+      "ownership": "unmeasured",
+      "signature": {
+        "native": "fn hew_fault_from_cancellation( *const HewCoroState, i32, ) -> *mut HewFault",
+        "wasm32-wasip1": "fn hew_fault_from_cancellation( *const HewCoroState, i32, ) -> *mut HewFault"
+      },
+      "symbol": "hew_fault_from_cancellation"
+    },
+    {
+      "availability": [
+        "native",
+        "wasm32-wasip1"
+      ],
+      "classification": "non-declarable",
       "extent": "not-applicable",
       "nul": "not-applicable",
       "ownership": "unmeasured",

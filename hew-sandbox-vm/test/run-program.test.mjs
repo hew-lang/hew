@@ -10,6 +10,7 @@ import {
 } from "../dist/interpreter/index.js";
 import { packageNeedsWasmBridges } from "../dist/interpreter/wasm-bridges.js";
 import { HEW_TRAP_CODES } from "../dist/interpreter/v1/failure-limits.generated.js";
+import { runForResult } from "../dist/interpreter/interpreter.js";
 import { assertFixtureTrace } from "./support/fixture-trace.mjs";
 import { loadTestWasm } from "./support/wasm-test-module.mjs";
 
@@ -83,6 +84,60 @@ test("runProgram returns the shutdown deadline report on stderr", async () => {
   assert.match(
     result.stderr,
     /shutdown deadline \(10ms\) reached; cancelled 1 actor/,
+  );
+});
+
+test("output-only execution consumes replay choices without retaining a new history", async () => {
+  const bytecode = JSON.parse(
+    fs.readFileSync(
+      path.join(root, "fixtures/15-actor-counter/bytecode.json"),
+      "utf8",
+    ),
+  );
+  const traced = await runBytecode(bytecode, wasmBridges);
+  assert.ok(traced.events.length > 0);
+  assert.ok(traced.replay.inputs.length > 0);
+  const plain = await runForResult(bytecode, wasmBridges);
+  const replay = await runForResult(bytecode, {
+    ...wasmBridges,
+    replay: traced.replay,
+  });
+  assert.deepEqual(plain.replay.inputs, []);
+  for (const run of [plain, replay]) {
+    assert.deepEqual(run.events, []);
+    assert.equal(run.result, "ok");
+    for (const field of ["stdout", "stderr", "exit_code", "step_count"])
+      assert.deepEqual(
+        run.final_state[field],
+        traced.final_state[field],
+        field,
+      );
+  }
+});
+
+test("a scheduler budget stops before dispatch without replacing the instruction limit", async () => {
+  const program = JSON.parse(
+    fs.readFileSync(
+      path.join(root, "fixtures/15-actor-counter/bytecode.json"),
+      "utf8",
+    ),
+  );
+  const before = await runForResult(program, wasmBridges, 0);
+  assert.equal(before.result, "budget_exhausted");
+  assert.match(before.final_state.stderr.join(""), /runnable/);
+  assert.equal(
+    before.final_state.runtime_failures[0].message,
+    "scheduler budget exhausted",
+  );
+  const inside = await runForResult(
+    program,
+    { ...wasmBridges, stepBudget: 1 },
+    100,
+  );
+  assert.equal(inside.result, "budget_exhausted");
+  assert.equal(
+    inside.final_state.runtime_failures[0].message,
+    "step budget exhausted",
   );
 });
 

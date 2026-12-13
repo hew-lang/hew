@@ -4,7 +4,7 @@ intent = "A supervisor without a declared backoff restarts a crashed child immed
 source = "cases/supervisor-restart-immediate.hew"
 suites = ["acceptance", "safety"]
 timeout_seconds = 10
-engines = ["driver", "wasi"]
+engines = ["driver", "wasi", "vm"]
 deterministic = ""
 
 [case.expected]

@@ -1,4 +1,4 @@
-import { runBytecode } from "./interpreter.js";
+import { runForResult } from "./interpreter.js";
 import { processExitCode } from "./trace.js";
 import type { PackageV1 } from "./v1/package.js";
 import type {
@@ -80,7 +80,7 @@ export async function runProgram(
 
   const bytecode = compileOutput.bytecode;
   const fixtureId = options.fixtureId ?? "page-run";
-  const trace = await runBytecode(bytecode, {
+  const trace = await runForResult(bytecode, {
     ...options,
     fixtureId,
     traceId: options.traceId ?? `trace:${fixtureId}`,

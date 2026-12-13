@@ -1105,6 +1105,31 @@ fn vm_cases() -> Vec<VmCase> {
     cases
 }
 
+/// Fixture projects ship their sibling modules with the entry point.
+/// Single-file cases in the shared cases directory remain isolated.
+#[cfg(unix)]
+fn vm_case_inputs(case: &ParityCase) -> hew_compile::SourceSet {
+    let mut inputs = hew_compile::SourceSet::in_memory();
+    let source = Path::new(case.source_rel);
+    if source.starts_with("tests/core-acceptance/fixtures") {
+        let project = repo_root().join(source.parent().expect("fixture directory"));
+        for entry in std::fs::read_dir(project).expect("read fixture project") {
+            let entry = entry.expect("fixture module");
+            let path = entry.path();
+            if path.extension().is_some_and(|ext| ext == "hew")
+                && path.file_name() != source.file_name()
+                && entry.file_type().expect("fixture type").is_file()
+            {
+                inputs.insert(
+                    entry.file_name(),
+                    std::fs::read_to_string(path).expect("read module"),
+                );
+            }
+        }
+    }
+    inputs
+}
+
 /// Run every case of one shard natively and in the sandbox VM: the two agree
 /// on exit, stdout and stderr, and the native run is what the manifest says.
 /// Cases split into shards by id so each test keeps its own deadline; every
@@ -1131,7 +1156,7 @@ fn assert_vm_shard(shard: u64, shards: u64) {
             let (native, sandbox) = case_outputs_in(
                 &case.parity,
                 "",
-                hew_compile::SourceSet::in_memory(),
+                vm_case_inputs(&case.parity),
                 &case.environment,
                 &case.argv,
             );
@@ -1671,52 +1696,6 @@ fn quoted_file_import_aliases_match_native() {
 
 #[cfg(unix)]
 #[test]
-fn imported_supervisor_stop_bounds_match_native() {
-    set_test_hewpath();
-    ensure_native_toolchain();
-    let mut inputs = hew_compile::SourceSet::in_memory();
-    inputs.insert(
-        "lib.hew",
-        include_str!("../../tests/core-acceptance/fixtures/imported-supervisor-stop-bound/lib.hew"),
-    );
-    assert_case_with_inputs(
-        &ParityCase {
-            test_name: "imported_supervisor_stop_bound",
-            source_rel: "tests/core-acceptance/fixtures/imported-supervisor-stop-bound/main.hew",
-        },
-        "",
-        inputs,
-    );
-}
-
-/// Each module reads `stop: none` in its own scope, including two clauses at
-/// the same byte offset in different files.
-#[cfg(unix)]
-#[test]
-fn stop_none_scopes_match_native() {
-    set_test_hewpath();
-    ensure_native_toolchain();
-    let mut inputs = hew_compile::SourceSet::in_memory();
-    inputs.insert(
-        "lib.hew",
-        include_str!("../../tests/core-acceptance/fixtures/stop-none-scopes/lib.hew"),
-    );
-    inputs.insert(
-        "clock.hew",
-        include_str!("../../tests/core-acceptance/fixtures/stop-none-scopes/clock.hew"),
-    );
-    assert_case_with_inputs(
-        &ParityCase {
-            test_name: "stop_none_scopes",
-            source_rel: "tests/core-acceptance/fixtures/stop-none-scopes/main.hew",
-        },
-        "",
-        inputs,
-    );
-}
-
-#[cfg(unix)]
-#[test]
 fn contextual_macros_native_and_vm() {
     let source = "macro add { ($x:expr) => expr { $x + 1 } } fn main() { println(add!(2)); }";
     let expanded = hew_wasm::expand_macro(source, Some(source.find("add!(2)").unwrap()))
@@ -2037,9 +2016,9 @@ fn assert_stderr_parity(case: &ParityCase, native: &Output, sandbox: &Output) {
 }
 
 /// Compare stderr line for line, the actor and supervised role a failure
-/// names included. Three things only native writes are set aside: the source
-/// location of a failure, the worker thread of a turn, and the closing count
-/// of unrecovered crashes.
+/// names included. Source paths differ between disk and the in-memory
+/// project. Native threads also report the worker and a closing count of
+/// unrecovered crashes.
 #[cfg(unix)]
 fn comparable_stderr(stderr: &str) -> Vec<String> {
     stderr

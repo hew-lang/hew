@@ -4,7 +4,7 @@ intent = "Same-owner aliases retain one backing and checked detach preserves the
 source = "cases/actor-owned-budget-alias.hew"
 suites = ["acceptance", "safety"]
 timeout_seconds = 30
-engines = ["threads", "wasi"]
+engines = ["threads", "wasi", "vm"]
 workers = [2]
 
 [case.expected]

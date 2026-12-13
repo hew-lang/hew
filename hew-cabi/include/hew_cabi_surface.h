@@ -16,10 +16,10 @@ struct hew_cabi_manifest_row {
   enum hew_cabi_manifest_ownership ownership;
 };
 
-#define HEW_CABI_MANIFEST_FUNCTION_COUNT 1835u
+#define HEW_CABI_MANIFEST_FUNCTION_COUNT 1836u
 #define HEW_CABI_MANIFEST_STATIC_COUNT 25u
 
-static const struct hew_cabi_manifest_row hew_cabi_manifest_functions[1835] = {
+static const struct hew_cabi_manifest_row hew_cabi_manifest_functions[1836] = {
     {"hew_actor_abort_construction",
      "{\"native\": \"fn hew_actor_abort_construction( HewLocalPidId, *mut "
      "HewCoroState, )\", \"wasm32-wasip1\": \"fn hew_actor_abort_construction( "
@@ -3382,6 +3382,13 @@ static const struct hew_cabi_manifest_row hew_cabi_manifest_functions[1835] = {
      "{\"native\": \"fn hew_fault_finish_cleanup( *mut HewFault) -> *mut "
      "HewFault\", \"wasm32-wasip1\": \"fn hew_fault_finish_cleanup( *mut "
      "HewFault) -> *mut HewFault\"}",
+     "native,wasm32-wasip1", "non-declarable", "not-applicable",
+     "no-in-signature-extent", HEW_CABI_OWNERSHIP_UNMEASURED},
+    {"hew_fault_from_cancellation",
+     "{\"native\": \"fn hew_fault_from_cancellation( *const HewCoroState, i32, "
+     ") -> *mut HewFault\", \"wasm32-wasip1\": \"fn "
+     "hew_fault_from_cancellation( *const HewCoroState, i32, ) -> *mut "
+     "HewFault\"}",
      "native,wasm32-wasip1", "non-declarable", "not-applicable",
      "no-in-signature-extent", HEW_CABI_OWNERSHIP_UNMEASURED},
     {"hew_fault_inject_crash",

@@ -4,7 +4,7 @@ intent = "Every wait for an actor's end returns in each of twenty thousand spawn
 source = "cases/actor-churn-stopped.hew"
 suites = ["acceptance"]
 timeout_seconds = 60
-engines = ["threads", "driver", "wasi"]
+engines = ["threads", "driver", "wasi", "vm"]
 workers = [1, 2]
 deterministic = "schedule=fifo"
 

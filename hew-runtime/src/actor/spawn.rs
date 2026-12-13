@@ -935,12 +935,13 @@ pub unsafe extern "C" fn hew_actor_publish_native(
             || mailbox::mailbox_is_closed(actor.mailbox.cast())
     };
     if cancelled {
-        // SAFETY: caller-provided optional fault slot was checked above.
-        unsafe {
-            write_publish_fault(
-                fault,
-                crate::coro_state::hew_coro_state_cancel_code(construction),
-            );
+        if !fault.is_null() {
+            // SAFETY: the constructor retains its live invocation and the
+            // caller supplies a writable fault slot.
+            unsafe {
+                let code = crate::coro_state::hew_coro_state_cancel_code(construction);
+                *fault = crate::fault::hew_fault_from_cancellation(construction, code);
+            }
         }
         return 1;
     }

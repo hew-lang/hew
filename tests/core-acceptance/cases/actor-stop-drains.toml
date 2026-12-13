@@ -4,7 +4,7 @@ intent = "A graceful request returns before release, then handles accepted messa
 source = "cases/actor-stop-drains.hew"
 suites = ["acceptance", "safety"]
 timeout_seconds = 15
-engines = ["threads", "wasi"]
+engines = ["threads", "wasi", "vm"]
 workers = [1]
 
 [case.expected]

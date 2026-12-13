@@ -520,7 +520,8 @@ impl<'ctx> FunctionEmitter<'_, 'ctx> {
                     .build_conditional_branch(cancelled, cancelled_block, continuing)
                     .llvm_ctx("select poll outcome")?;
                 self.builder.position_at_end(cancelled_block);
-                self.initialize_active_fault_value(code)?;
+                let enclosing = self.ctx.ptr_type(AddressSpace::default()).const_null();
+                self.initialize_cancellation_value(enclosing, code)?;
                 self.emit_edge(cancel)?;
             }
             // An authored close runs to completion.
@@ -752,8 +753,8 @@ impl<'ctx> FunctionEmitter<'_, 'ctx> {
             Wait::Frame(_) => self.initialize_cancellation_fault()?,
             Wait::Stack(state) => {
                 let code = self.state_value("hew_coro_state_cancel_code", state)?;
+                self.initialize_cancellation_value(state, code)?;
                 wait.end(self)?;
-                self.initialize_active_fault_value(code)?;
             }
         }
         self.emit_edge(cancel)?;

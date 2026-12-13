@@ -4,7 +4,7 @@ intent = "A crash raised in a generator names the handler that drives it, and on
 source = "cases/actor-crash-names-running-handler.hew"
 suites = ["acceptance"]
 timeout_seconds = 20
-engines = ["driver", "wasi"]
+engines = ["driver", "wasi", "vm"]
 deterministic = ""
 
 [case.expected]

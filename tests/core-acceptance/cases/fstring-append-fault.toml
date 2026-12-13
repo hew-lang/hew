@@ -4,7 +4,7 @@ intent = "An interpolation retains the first shared value until later Display, r
 source = "cases/fstring-append-fault.hew"
 suites = ["acceptance", "safety"]
 timeout_seconds = 30
-engines = ["threads", "wasi"]
+engines = ["threads", "wasi", "vm"]
 
 [case.expected]
 stdout = "interpolation cancelled\ninterpolation recovered\n"

@@ -4,7 +4,7 @@ intent = "A stopped supervisor releases its children in reverse declaration orde
 source = "cases/supervisor-stop-reverse.hew"
 suites = ["acceptance", "safety"]
 timeout_seconds = 15
-engines = ["threads", "wasi"]
+engines = ["threads", "wasi", "vm"]
 
 [case.expected]
 stdout = "second\nfirst\nafter stopped\n"

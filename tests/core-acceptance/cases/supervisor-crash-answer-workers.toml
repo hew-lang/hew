@@ -4,7 +4,7 @@ intent = "On four workers, a call made right after a crash to the role of a temp
 source = "cases/supervisor-crash-answer-workers.hew"
 suites = ["acceptance", "safety"]
 timeout_seconds = 30
-engines = ["threads", "wasi"]
+engines = ["threads", "wasi", "vm"]
 workers = [4]
 
 [case.expected]

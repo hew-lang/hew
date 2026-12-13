@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import test from "node:test";
 import { runBytecode } from "../dist/interpreter/index.js";
+import { FrameScheduler } from "../dist/interpreter/v1/scheduler.js";
 import { admitPackage } from "../dist/interpreter/v1/validate.js";
 
 function call(operation, args, result, to) {
@@ -261,6 +262,24 @@ test("a timer package cannot request waiting admission", () => {
 });
 
 
+test("a nanosecond delay advances even a large replay clock", async () => {
+  const start = 1_700_000_000_000;
+  const trace = {
+    replay: { seed: 0, inputs: [] },
+    virtualTimeMs: start,
+    advanceVirtualClock(delta) {
+      this.virtualTimeMs += delta;
+    },
+  };
+  const scheduler = new FrameScheduler(trace, "round_robin");
+  let pending = true;
+  scheduler.after(1n, () => {
+    pending = false;
+  });
+  assert.equal(await scheduler.run(() => pending), "done");
+  assert.ok(trace.virtualTimeMs > start);
+});
+
 test("periodic descriptors require a positive interval and zero-argument body", () => {
   const bytecode = lifecyclePackage("stop");
   const handler = {
@@ -268,8 +287,11 @@ test("periodic descriptors require a positive interval and zero-argument body", 
     streams: false, fallible: false, result_shape: null, every_ns: 1_000_000,
   };
   bytecode.actors[0].handlers.push(handler);
-  assert.equal(admitPackage(bytecode), null);
-  for (const invalid of [0, -1, 999_999, 1_000_000.5]) {
+  for (const valid of [1, 250_000, 999_999, 1_000_000, 1_500_000]) {
+    handler.every_ns = valid;
+    assert.equal(admitPackage(bytecode), null);
+  }
+  for (const invalid of [0, -1, 1_000_000.5]) {
     handler.every_ns = invalid;
     assert.equal(admitPackage(bytecode)?.code, "sandbox.package.invalid_periodic");
   }

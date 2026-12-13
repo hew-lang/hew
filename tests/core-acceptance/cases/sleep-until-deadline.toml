@@ -4,9 +4,8 @@ intent = "`sleep_until` lowers to its own deadline suspension: it returns after 
 source = "cases/sleep-until-deadline.hew"
 suites = ["acceptance", "safety"]
 timeout_seconds = 30
-
-[case.env]
-HEW_DETERMINISTIC = ""
+engines = ["driver", "wasi", "vm"]
+deterministic = ""
 
 [case.expected]
 stdout = "true\npast deadline returned\n1\n1\ntrue\ntrue\nclosed\n"

@@ -77,11 +77,17 @@ export class FrameScheduler {
     this.ready.push({ id, ticket: ++this.nextTicket, resume });
   }
 
+  deadlineAfter(nanos: bigint): number {
+    const now = this.trace.virtualTimeMs;
+    if (nanos <= 0n) return now;
+    const deadline = now + Number(nanos) / 1_000_000;
+    // A large replay clock can round a positive delay back to the current
+    // instant. A periodic callback must never rearm itself as already due.
+    return deadline > now ? deadline : now + Math.abs(now) * Number.EPSILON;
+  }
+
   after(nanos: bigint, wake: () => void): () => void {
-    return this.at(
-      this.trace.virtualTimeMs + Math.max(0, Number(nanos) / 1_000_000),
-      wake,
-    );
+    return this.at(this.deadlineAfter(nanos), wake);
   }
 
   at(instant: number, wake: () => void): () => void {

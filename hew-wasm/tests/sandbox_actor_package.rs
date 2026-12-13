@@ -2460,6 +2460,32 @@ fn main() {
 }
 
 #[test]
+fn absolute_sleep_and_periodic_handlers_share_fractional_deadlines() {
+    let trace = execute(
+        r#"
+actor Ticker {
+    var tick_count: i64 = 0;
+    #[every(1500us)]
+    receive fn tick() { tick_count += 1; }
+    receive fn count() -> i64 { tick_count }
+}
+
+fn main() {
+    let start = instant.now();
+    let ticker = spawn Ticker;
+    sleep_until(start + 4250us);
+    sleep_until(start);
+    println(ticker.count().expect("tick count"));
+    stop(ticker);
+    stopped(ticker);
+}
+"#,
+    );
+    assert_eq!(stdout(&trace), "2\n");
+    assert_eq!(trace["final_state"]["virtual_clock"]["current_ms"], 4.25);
+}
+
+#[test]
 fn sleeping_handlers_and_pending_one_shot_timers_hold_the_program_open() {
     // A handler sleeping an hour after `main` returns still wakes.
     let trace = execute(

@@ -4,6 +4,8 @@
 
 ### Added
 
+- Browser programs can wait for an absolute deadline with `sleep_until`.
+  Periodic handlers keep their fractional millisecond intervals.
 - On WASI and in the browser VM, `os.temp_dir()` reads the guest's
   `TMPDIR`. It returns a path without opening a directory.
 - Browser programs can use `std.os` with their own environment. The VM

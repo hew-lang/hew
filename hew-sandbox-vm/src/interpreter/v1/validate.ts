@@ -456,7 +456,7 @@ function checkAdmission(
         (handler) =>
           handler.every_ns != null &&
           (!Number.isInteger(handler.every_ns) ||
-            handler.every_ns < 1_000_000 ||
+            handler.every_ns <= 0 ||
             handler.params !== 0 ||
             handler.streams ||
             handler.fallible ||

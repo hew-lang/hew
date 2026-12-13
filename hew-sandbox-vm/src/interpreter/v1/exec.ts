@@ -4802,14 +4802,19 @@ class ExecutorV1 {
         };
         return;
       }
-      case "Sleep": {
-        const duration = term.inputs[0]
+      case "Sleep":
+      case "SleepUntil": {
+        const input = term.inputs[0]
           ? this.boundary(act, term.inputs[0])
           : UNIT;
-        const nanos = duration.kind === "i64" ? duration.value : 0n;
+        const at = this.sleepDeadline(term.kind, input);
+        if (term.kind === "SleepUntil" && at <= this.trace.virtualTimeMs) {
+          this.takeEdge(act, term.resumes[0]!);
+          return;
+        }
         let cancelTimer = () => {};
         const wake = this.park(act, term, () => cancelTimer());
-        cancelTimer = this.scheduler.after(nanos, () => wake(UNIT));
+        cancelTimer = this.scheduler.at(at, () => wake(UNIT));
         return;
       }
       default: {
@@ -4952,6 +4957,14 @@ class ExecutorV1 {
     });
   }
 
+  // The timer queue and wait report use the same monotonic instant.
+  private sleepDeadline(kind: "Sleep" | "SleepUntil", input: VmValue): number {
+    const nanos = input.kind === "i64" ? input.value : 0n;
+    return kind === "Sleep"
+      ? this.scheduler.deadlineAfter(nanos)
+      : Number(nanos) / 1_000_000;
+  }
+
   /// What a suspension waits on, as the native suspension names it:
   /// `undefined` for a yield, which leaves the last wait standing.
   private turnWait(
@@ -4963,12 +4976,10 @@ class ExecutorV1 {
       case "SleepUntil": {
         const operand = term.inputs[0];
         const value = operand ? this.read(act, operand.value) : UNIT;
-        const nanos = value.kind === "i64" ? value.value : 0n;
-        const at =
-          term.kind === "Sleep"
-            ? this.trace.virtualTimeMs + Number(nanos) / 1_000_000
-            : Number(nanos) / 1_000_000;
-        return { kind: "sleep", wakesAtMs: at };
+        return {
+          kind: "sleep",
+          wakesAtMs: this.sleepDeadline(term.kind, value),
+        };
       }
       case "Ask":
       case "ServiceAcquire":
@@ -7618,8 +7629,8 @@ class ExecutorV1 {
     if (this.phase !== "running" || actor.closing) return;
     for (const handler of actor.layout.handlers) {
       if (handler.every_ns == null) continue;
-      const interval = Math.floor(handler.every_ns / 1_000_000);
-      let next = this.trace.virtualTimeMs + interval;
+      const interval = BigInt(handler.every_ns);
+      let next = this.host.monotonicTimeNanos() + interval;
       let disarm: (() => void) | null = null;
       const timer: ActorTimer = {
         cancel: () => {
@@ -7640,16 +7651,16 @@ class ExecutorV1 {
           complete: (_value, _error, drained) => drained?.(null),
         });
         if (!actor.timers.has(timer)) return;
+        // Skip missed ticks while preserving the original phase, including
+        // the fraction of a millisecond that each tick carries.
+        const now = this.host.monotonicTimeNanos();
         next += interval;
-        if (next <= this.trace.virtualTimeMs)
-          next +=
-            (Math.floor((this.trace.virtualTimeMs - next) / interval) + 1) *
-            interval;
+        if (next <= now) next += ((now - next) / interval + 1n) * interval;
         arm();
       };
       const arm = () => {
         disarm = this.scheduler.after(
-          BigInt(Math.round((next - this.trace.virtualTimeMs) * 1_000_000)),
+          next - this.host.monotonicTimeNanos(),
           fire,
         );
       };

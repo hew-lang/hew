@@ -895,6 +895,10 @@ pub fn name_frames(record: &mut FailureRecord) {
 #[inline(never)]
 pub fn capture_frames(record: &mut FailureRecord) {
     record.clear_frames();
+    // Interpreted frames have no native instruction addresses.
+    if cfg!(miri) {
+        return;
+    }
     #[cfg(unix)]
     {
         let mut addresses = [0usize; MAX_FRAMES];
@@ -1005,7 +1009,10 @@ pub fn prime_build_info() -> FailureBuild {
     *BUILD.get_or_init(|| {
         let mut build = FailureRecord::EMPTY.build;
         build.has_debug_info = u8::from(crate::symtab_abi::has_debug_info());
-        image::fill(&mut build);
+        // Miri has no executable image for the OS loader to describe.
+        if !cfg!(miri) {
+            image::fill(&mut build);
+        }
         build
     })
 }
@@ -1559,9 +1566,14 @@ mod tests {
     #[test]
     fn the_running_image_has_a_build_id_and_base() {
         let build = prime_build_info();
-        assert_ne!(build.image_base, 0);
-        // Rust test binaries are linked with a GNU build id on Linux.
-        assert!(build.build_id_len > 0);
+        if cfg!(miri) {
+            assert_eq!(build.image_base, 0);
+            assert_eq!(build.build_id_len, 0);
+        } else {
+            // Rust test binaries are linked with a GNU build id on Linux.
+            assert_ne!(build.image_base, 0);
+            assert!(build.build_id_len > 0);
+        }
     }
 
     #[cfg(any(target_os = "linux", target_os = "freebsd"))]

@@ -429,31 +429,14 @@ fn reconnect_after_retirement_is_admitted_end_to_end() {
     crate::registry::hew_registry_clear();
 }
 
-/// Freeing a runtime joins the SWIM ticker of a node it started, even when the
-/// program never stopped the node, as `hew_runtime_cleanup` does. The ticker
-/// runs with that runtime entered, so it must not outlive it. Counterfactual:
-/// the ticker keeps running and its next retirement reads the freed runtime
-/// (an invalid read under valgrind in `retire_member_quarantine`).
+/// A program can end without an explicit node stop. The membership ticker
+/// must have joined as soon as cleanup regains exclusive runtime ownership.
 #[test]
-fn freeing_a_runtime_joins_its_running_nodes_ticker() {
-    // The node is leaked running, so isolate it from other cases.
-    crate::run_in_isolated_test_process(
-        "hew_node::tests::swim::freeing_a_runtime_joins_its_running_nodes_ticker",
-        "HEW_SWIM_RUNTIME_FREED_CHILD",
-        free_a_runtime_under_its_running_node,
-    );
-}
-
-fn free_a_runtime_under_its_running_node() {
+fn detaching_a_runtime_joins_its_running_nodes_ticker() {
     const NODE: u16 = 380;
     const RETIRED: u16 = 381;
     let _guard = crate::runtime_test_guard();
     let _swim_env = SwimTimingEnv::fast();
-    let runtime = Box::new(crate::runtime::RuntimeInner::new(
-        crate::scheduler::worker_less_scheduler(),
-    ));
-    // SAFETY: the entered scope ends before the runtime is dropped.
-    let entered = unsafe { crate::runtime::enter(&runtime) };
     let bind = CString::new("127.0.0.1:0").expect("bind address");
     // SAFETY: the test owns this freshly allocated node.
     let node = unsafe { hew_node_new(NODE, bind.as_ptr()) };
@@ -465,22 +448,27 @@ fn free_a_runtime_under_its_running_node() {
     // SAFETY: the running node owns its cluster.
     let cluster = unsafe { &*(*node).cluster };
     cluster.apply_swim_gossip(&[(RETIRED, 2, crate::cluster::MEMBER_DEAD, 3)]);
-    drop(entered);
     assert!(crate::swim_driver::driver_running_for_test(node));
 
-    drop(runtime);
+    let runtime = crate::runtime::take_default().expect("detach the node's runtime");
     assert!(!crate::swim_driver::driver_running_for_test(node));
     for _ in 0..100 {
         crate::deterministic::hew_simtime_advance_ms(SWIM_TEST_PERIOD_MS.cast_signed());
     }
-    // Runtime drop joins the driver before it returns.
     assert_eq!(
         cluster.member_state(RETIRED),
         crate::cluster::MEMBER_DEAD,
-        "no ticker runs against the freed runtime"
+        "detaching the runtime must also end the ticker's access to its cluster"
     );
-    // Stopping the node would consult a runtime's node slot; it is leaked.
-    std::process::exit(crate::ISOLATED_TEST_PASSED);
+
+    // Restore the node's own runtime so its normal close path can release
+    // the registration, transport and session journal.
+    assert!(crate::runtime::install_default(runtime));
+    // SAFETY: this test owns the node and its original runtime is installed.
+    unsafe {
+        assert_eq!(hew_node_stop(node), 0);
+        hew_node_free(node);
+    }
 }
 
 /// A peer this node buried while it was still alive reconnects at the same

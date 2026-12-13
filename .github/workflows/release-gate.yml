@@ -1074,14 +1074,12 @@ jobs:
         with:
           release: "15.1"
           arch: aarch64
-          # Stream the fresh checkout without negotiating rsync with the guest.
-          sync: tar
+          # The streamed workspace can contain damaged tar records. Fetch the
+          # selected commit in the guest so Git verifies every received object.
+          sync: "no"
           # Leave memory for QEMU on the 16 GB hosted runner.
           mem: 12288
           cpu: 4
-          # This smoke leg consumes no guest files on the host. Avoid a
-          # multi-gigabyte transfer after the build and smoke have passed.
-          copyback: false
           prepare: |
             mkdir -p /usr/local/etc/pkg/repos
             printf 'FreeBSD: { url: "pkg+https://pkg.FreeBSD.org/${ABI}/latest", mirror_type: "srv", enabled: yes }\n' \
@@ -1097,7 +1095,15 @@ jobs:
             set -eux
             command -v bash && bash --version
 
-            git config --global --add safe.directory "$(pwd)"
+            source_sha="${{ needs.gate-release-checks.outputs.source_sha }}"
+            repository="${{ github.server_url }}/${{ github.repository }}.git"
+            export GIT_TERMINAL_PROMPT=0
+            git init -q source
+            cd source
+            git -c fetch.fsckObjects=true fetch -q --depth=1 --no-tags "$repository" "$source_sha"
+            git checkout -q --detach FETCH_HEAD
+            test "$(git rev-parse HEAD)" = "$source_sha"
+            git diff --exit-code HEAD --
 
             export ${{ env.LLVM_SYS_PREFIX_VAR }}=/usr/local/llvm${{ env.LLVM_MAJOR }}
             # Match the x86_64 guest's explicit child-build environment so a

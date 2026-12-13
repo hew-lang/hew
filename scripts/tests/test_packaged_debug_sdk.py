@@ -21,6 +21,31 @@ packaged_sdk = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(packaged_sdk)
 
 
+class LiveCompilerIdentity(unittest.TestCase):
+    def test_transport_matches_the_relocated_compiler_build(self):
+        for version in ("hew 0.13.1-dev.1+abc1234", "hew 0.13.1"):
+            identity = f"{version}\nbuild-id 1234abcd"
+            manifest = {"compiler": identity, "target": "x86_64-linux"}
+            verbose = (identity + "\n").encode()
+            packaged_sdk.check_live_compiler(manifest, version, verbose)
+            for other in (version, f"{version}\nbuild-id 1234abce"):
+                with (
+                    self.subTest(other=other),
+                    self.assertRaisesRegex(RuntimeError, "compiler identity differs"),
+                ):
+                    packaged_sdk.check_live_compiler(
+                        dict(manifest, compiler=other), version, verbose
+                    )
+            with self.assertRaisesRegex(RuntimeError, "target differs"):
+                packaged_sdk.check_live_compiler(
+                    dict(manifest, target="aarch64-linux"), version, verbose
+                )
+            with self.assertRaisesRegex(RuntimeError, "GNU build ID"):
+                packaged_sdk.check_live_compiler(
+                    dict(manifest, compiler=version), version, version.encode()
+                )
+
+
 class RegisterRecurrence(unittest.TestCase):
     loops = """Loop info for function 'run':
 Loop at depth 1 containing: %head<header>,%slow<exiting>,%join<latch><exiting>

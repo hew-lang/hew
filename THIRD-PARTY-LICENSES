@@ -6,7 +6,7 @@ with the Hew compiler, runtime, and tools. Hew itself is dual-licensed under
 MIT OR Apache-2.0 (see LICENSE-MIT and LICENSE-APACHE in this archive).
 
 License summary by SPDX identifier:
-  Apache License 2.0 (397 packages)
+  Apache License 2.0 (404 packages)
   MIT License (110 packages)
   Unicode License v3 (19 packages)
   ISC License (9 packages)
@@ -6429,6 +6429,7 @@ Apache License 2.0
   * httparse 1.10.1 — https://github.com/seanmonstar/httparse
   * hyper-rustls 0.27.10 — https://github.com/rustls/hyper-rustls
   * hyper-timeout 0.5.2 — https://github.com/hjr3/hyper-timeout
+  * id-arena 2.3.0 — https://github.com/fitzgen/id-arena
   * idna 1.1.0 — https://github.com/servo/rust-url/
   * idna_adapter 1.2.2 — https://github.com/hsivonen/idna_adapter
   * indexmap 2.14.2 — https://github.com/indexmap-rs/indexmap
@@ -6512,9 +6513,15 @@ Apache License 2.0
   * wasm-bindgen-macro 0.2.129 — https://github.com/wasm-bindgen/wasm-bindgen/tree/master/crates/macro
   * wasm-bindgen-shared 0.2.129 — https://github.com/wasm-bindgen/wasm-bindgen/tree/master/crates/shared
   * wasm-bindgen 0.2.129 — https://github.com/wasm-bindgen/wasm-bindgen
+  * wasm-encoder 0.262.0 — https://github.com/bytecodealliance/wasm-tools/tree/main/crates/wasm-encoder
+  * wasm-metadata 0.262.0 — https://github.com/bytecodealliance/wasm-tools/tree/main/crates/wasm-metadata
   * wasmparser 0.262.0 — https://github.com/bytecodealliance/wasm-tools/tree/main/crates/wasmparser
   * web-sys 0.3.106 — https://github.com/wasm-bindgen/wasm-bindgen/tree/master/crates/web-sys
+  * wit-bindgen-c 0.63.0 — https://github.com/bytecodealliance/wit-bindgen
+  * wit-bindgen-core 0.63.0 — https://github.com/bytecodealliance/wit-bindgen
   * wit-bindgen 0.57.1 — https://github.com/bytecodealliance/wit-bindgen
+  * wit-component 0.262.0 — https://github.com/bytecodealliance/wasm-tools/tree/main/crates/wit-component
+  * wit-parser 0.262.0 — https://github.com/bytecodealliance/wasm-tools/tree/main/crates/wit-parser
   * x509-parser 0.18.1 — https://github.com/rusticata/x509-parser.git
   * xattr 1.6.1 — https://github.com/Stebalien/xattr
   * yasna 0.6.0 — https://github.com/qnighy/yasna.rs

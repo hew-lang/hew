@@ -56,7 +56,7 @@ struct Started {
 const STARTED_LIMIT: usize = 256;
 /// Probes forwarded from here, by probe and actor; each actor forwards a
 /// probe once, so a cycle that does not hold the starting turn ends.
-const FORWARDED_LIMIT: usize = 1024;
+pub(crate) const FORWARDED_LIMIT: usize = 1024;
 
 static NEXT_REMOTE: AtomicU64 = AtomicU64::new(1);
 static WAITS: LazyLock<Mutex<FxHashMap<u64, RemoteWait>>> = LazyLock::new(Mutex::default);

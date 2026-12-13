@@ -28,7 +28,21 @@ def require(condition, message):
         raise RuntimeError(message)
 
 
-def check_live_sdk(sdk, compiler_identity, run):
+def check_live_compiler(manifest, version, verbose):
+    """A packaged Linux compiler retains its GNU build ID after stripping."""
+    identity = verbose.decode().strip()
+    require(
+        re.fullmatch(re.escape(version) + r"\nbuild-id [0-9a-f]+", identity),
+        "packaged compiler lacks a matching version and GNU build ID",
+    )
+    require(
+        manifest["compiler"] == identity,
+        "live transport compiler identity differs",
+    )
+    require(manifest["target"] == "x86_64-linux", "live transport target differs")
+
+
+def check_live_sdk(sdk, version, run):
     """Exercise the relocated Linux experimental SDK's same-build boundary."""
     require(
         sys.platform == "linux" and platform.machine() == "x86_64",
@@ -37,10 +51,10 @@ def check_live_sdk(sdk, compiler_identity, run):
     runtime = sdk / "lib/hew/libhew.so"
     transport = sdk / "lib/hew/live-node/network.so"
     manifest = json.loads((transport.parent / "network.json").read_text())
-    require(
-        manifest["compiler"] == compiler_identity,
-        "live transport compiler identity differs",
+    _, verbose, _ = run(
+        "live-compiler-identity", [sdk / "bin/hew", "version", "--verbose"]
     )
+    check_live_compiler(manifest, version, verbose)
     require(
         manifest["runtime_sha256"] == digest(runtime), "live transport runtime differs"
     )

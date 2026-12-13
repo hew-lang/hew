@@ -6002,7 +6002,7 @@ key without starting a session.
 Set `config.key` before calling `Node.start`. For a persistent node, keep
 the private signing key and its `.hew-state` journal together. Restarting
 with those files retains the `NodeId` and advances the session incarnation.
-When moving from the previous wire version, [re-enrol each node](../BREAKING.md#unreleased).
+When moving from the previous wire version, [re-enrol each node](../BREAKING.md#hew-0131).
 
 With a local SPIRE agent, set `config.cluster` to a
 [SPIFFE workload policy](spiffe.md) such as `"spiffe:/etc/hew/processor.json"`.

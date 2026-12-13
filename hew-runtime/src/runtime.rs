@@ -196,19 +196,12 @@ pub(crate) fn install_drop_probe_for_test(
     probe
 }
 
-/// Join what still runs inside this runtime before any field frees.
-///
-/// A distributed node's SWIM ticker runs with its node's runtime entered, and
-/// cleanup frees the runtime without stopping a node the program never shut
-/// down; the ticker is joined here so it cannot resolve a freed runtime. Under
-/// test the drop is also recorded into an optional per-instance probe.
+/// Stop any pool still attached to a worker-less runtime before its
+/// scheduler is freed. Node tickers have already joined at detachment.
 impl Drop for RuntimeInner {
     fn drop(&mut self) {
         #[cfg(not(target_arch = "wasm32"))]
-        {
-            crate::swim_driver::stop_drivers_for_runtime(self);
-            crate::blocking_pool::stop_for_runtime(self);
-        }
+        crate::blocking_pool::stop_for_runtime(self);
         #[cfg(test)]
         if let Ok(mut guard) = self.drop_probe.lock() {
             if let Some(probe) = guard.take() {
@@ -229,7 +222,7 @@ impl Drop for RuntimeInner {
 pub(crate) static DEFAULT_RUNTIME: AtomicPtr<RuntimeInner> = AtomicPtr::new(std::ptr::null_mut());
 
 /// Count of off-dispatch threads currently borrowing [`DEFAULT_RUNTIME`] via
-/// [`DefaultRuntimeGuard`]. `take_default` and `test_swap_default` swap
+/// [`DefaultRuntimeGuard`]. `take_default` and `swap_default` swap
 /// `DEFAULT_RUNTIME` and wait until this count reaches zero before returning
 /// the detached `RuntimeInner` for freeing, preventing detached threads (such
 /// as abandonable `blocking_pool` workers completing late) from reading a freed
@@ -594,6 +587,34 @@ pub(crate) fn install_default(inner: Box<RuntimeInner>) -> bool {
     true
 }
 
+/// Stop lending the old runtime and wait for off-dispatch readers. Only
+/// tests replace a live default with a temporary one and restore it later.
+pub(crate) fn swap_default(replacement: *mut RuntimeInner) -> *mut RuntimeInner {
+    let previous = DEFAULT_RUNTIME.swap(replacement, Ordering::SeqCst);
+    if !previous.is_null() {
+        drain_default_borrows();
+    }
+    previous
+}
+
+/// Recover exclusive ownership only after the last shared access. A node
+/// ticker enters the runtime directly, outside the default borrow counter.
+/// Joining it in `Drop` alone would be too late for `Box::from_raw`.
+///
+/// # Safety
+///
+/// `ptr` is null or a detached runtime allocated with `Box::into_raw`. The
+/// caller has drained slot borrows and joined the scheduler workers.
+unsafe fn reclaim_detached(ptr: *mut RuntimeInner) -> Option<Box<RuntimeInner>> {
+    if ptr.is_null() {
+        return None;
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    crate::swim_driver::stop_drivers_for_runtime(ptr);
+    // SAFETY: the caller detached the box and the last ticker has joined.
+    Some(unsafe { Box::from_raw(ptr) })
+}
+
 /// Detach and reclaim the default runtime, if one is installed.
 ///
 /// The caller owns the returned box and decides when it drops — letting
@@ -605,16 +626,11 @@ pub(crate) fn take_default() -> Option<Box<RuntimeInner>> {
         crate::set_last_error("runtime cleanup: shutdown work remains active");
         return None;
     }
-    let _initiation = crate::shutdown::initiation_guard();
-    let ptr = DEFAULT_RUNTIME.swap(std::ptr::null_mut(), Ordering::SeqCst);
-    if ptr.is_null() {
-        None
-    } else {
-        drain_default_borrows();
-        // SAFETY: the pointer was installed by `install_default`, and all
-        // active `DefaultRuntimeGuard` borrows have drained after the swap.
-        Some(unsafe { Box::from_raw(ptr) })
-    }
+    let initiation = crate::shutdown::initiation_guard();
+    let ptr = swap_default(std::ptr::null_mut());
+    drop(initiation);
+    // SAFETY: the scheduler is stopped and the slot no longer lends this runtime.
+    unsafe { reclaim_detached(ptr) }
 }
 
 /// Raw default-runtime pointer for the worker-loop swap-detection handshake.
@@ -666,27 +682,6 @@ pub(crate) unsafe fn runtime_ptr_is_worker_backed(ptr: *mut RuntimeInner) -> boo
     inner.scheduler.is_worker_backed()
 }
 
-/// Install `inner` as the default runtime, returning the previously-installed
-/// pointer (null if none). Test-only unconditional swap (no compare-exchange):
-/// the caller restores `previous` on teardown.
-#[cfg(test)]
-pub(crate) fn test_swap_default(inner: *mut RuntimeInner) -> *mut RuntimeInner {
-    let prev = DEFAULT_RUNTIME.swap(inner, Ordering::SeqCst);
-    if !prev.is_null() {
-        drain_default_borrows();
-    }
-    prev
-}
-
-/// Store `inner` as the default runtime with release ordering (test-only).
-#[cfg(test)]
-pub(crate) fn test_store_default(inner: *mut RuntimeInner) {
-    DEFAULT_RUNTIME.store(inner, Ordering::Release);
-    if !inner.is_null() {
-        crate::program_end::reset();
-    }
-}
-
 /// Free a `RuntimeInner` raw pointer previously boxed for a test guard
 /// (test-only). No-op on null.
 ///
@@ -698,11 +693,8 @@ pub(crate) fn test_store_default(inner: *mut RuntimeInner) {
 /// teardown, after any spawned worker has been joined).
 #[cfg(test)]
 pub(crate) unsafe fn free_runtime_for_test(inner: *mut RuntimeInner) {
-    if !inner.is_null() {
-        // SAFETY: see fn docs — the caller guarantees `inner` came from
-        // `Box::into_raw` and is now unreferenced.
-        drop(unsafe { Box::from_raw(inner) });
-    }
+    // SAFETY: the caller has detached and drained the test runtime.
+    drop(unsafe { reclaim_detached(inner) });
 }
 
 #[cfg(test)]
@@ -801,6 +793,30 @@ mod tests {
 
         drop(guard_a);
         assert!(current_slot().is_null(), "dropping A restores null");
+    }
+
+    #[test]
+    fn test_runtime_waits_for_scheduler_readers_before_drop() {
+        let runtime = crate::runtime_test_guard();
+        let ptr = default_runtime_ptr(Ordering::SeqCst);
+        let drops = install_drop_probe_for_test(ptr);
+        let observed = std::sync::Arc::clone(&drops);
+        let (ready, acquired) = std::sync::mpsc::channel();
+        let reader = std::thread::spawn(move || {
+            let guard = rt_default().expect("installed runtime");
+            ready.send(()).unwrap();
+            // The slot must close to new readers while this one can still
+            // finish its idle check. No delay can guarantee this ordering.
+            while !default_runtime_ptr(Ordering::SeqCst).is_null() {
+                std::thread::yield_now();
+            }
+            assert_eq!(observed.load(Ordering::SeqCst), 0);
+            drop(guard);
+        });
+        acquired.recv().unwrap();
+        drop(runtime);
+        reader.join().unwrap();
+        assert_eq!(drops.load(Ordering::SeqCst), 1);
     }
 
     #[test]

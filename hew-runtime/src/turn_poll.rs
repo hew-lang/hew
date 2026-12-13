@@ -30,19 +30,21 @@ pub use wait::{
 };
 pub(crate) use wait::{next_ticket, take_wait_park, wake_waiting_turn, WaitSignal, WorkerInbox};
 
-#[cfg(not(target_arch = "wasm32"))]
+#[cfg(not(any(target_arch = "wasm32", miri)))]
 unsafe extern "C" {
     fn hew_poll_slots() -> *mut HewPoll;
 }
 
 /// This thread's poll state.
-#[cfg(not(target_arch = "wasm32"))]
+#[cfg(not(any(target_arch = "wasm32", miri)))]
 fn slots() -> *mut HewPoll {
     // SAFETY: the C accessor returns the calling thread's live slot.
     unsafe { hew_poll_slots() }
 }
 
-#[cfg(target_arch = "wasm32")]
+// Neither Miri nor wasm32 can call the C TLS accessor. Use the Rust
+// thread-local slot for the same invocation and wait bookkeeping.
+#[cfg(any(target_arch = "wasm32", miri))]
 fn slots() -> *mut HewPoll {
     thread_local! {
         static SLOTS: std::cell::UnsafeCell<HewPoll> = const {

@@ -73,6 +73,10 @@ linker = "lld-link"
 # entry is safe on all platforms.
 [env]
 MACOSX_DEPLOYMENT_TARGET = { value = "13.0", force = false }
+# Windows can abort in AWS-LC's CPU jitter collector during the first
+# handshake. Use its system-seeded generator for the Windows SDK, including
+# cross builds. This leaves the negotiated key exchange unchanged.
+AWS_LC_SYS_NO_JITTER_ENTROPY_x86_64_pc_windows_msvc = "1"
 
 # ── Registry network ──────────────────────────────────────────────────────────
 # Hosted runners see transient crates.io and index failures that are not build

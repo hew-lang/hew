@@ -240,14 +240,16 @@ unsafe fn stop_group_roles(
             role.identity()
         });
     }
-    for role in sequence {
+    // A stop that finishes just after a pending poll wakes the next pass.
+    // Polling it again here could skip every role the first pass missed.
+    let visited_all = sequence.into_iter().all(|role| {
         if !group.advance_stops() {
-            break;
+            return false;
         }
         // SAFETY: the caller keeps `sup` live through each stop.
-        unsafe { stop_group_role(sup, role, &mut group) };
-    }
-    if group.advance_stops() {
+        unsafe { stop_group_role(sup, role, &mut group) }
+    });
+    if visited_all && group.advance_stops() {
         // A role the stops spent stays down: the group starts the rest.
         let spent: Vec<_> = {
             // SAFETY: the caller keeps `sup` live; the guard ends with this block.
@@ -563,7 +565,7 @@ unsafe fn arm_delayed_replacements(sup: *mut HewSupervisor, mut group: PendingGr
 /// the group, so no replacement starts beside it. The stop is the one a
 /// supervisor's own stop makes: graceful, so the active turn and the queued
 /// requests finish first, within the child's `stop:` bound, and `stop: 0s`
-/// terminates at once.
+/// terminates at once. Returns false when a queued crash must run first.
 ///
 /// # Safety
 /// `sup` remains live throughout the stop.
@@ -571,14 +573,20 @@ unsafe fn stop_group_role(
     sup: *mut HewSupervisor,
     role: RestartChildRole,
     group: &mut PendingGroupRestart,
-) {
+) -> bool {
     match role {
         RestartChildRole::Actor(identity) => {
             // SAFETY: the caller keeps `sup` live.
             unsafe { &(*sup).restart_timers }.absorb_role(identity);
-            let (child, stop_ns, taken_over) = take_child_slot_by_identity(sup, identity);
+            let Some((child, stop_ns, taken_over)) = take_child_slot_by_identity(sup, identity)
+            else {
+                // Resume behind the crash even when its ruling leaves the
+                // role down or delays its restart.
+                group.waker.wake();
+                return false;
+            };
             if child.is_null() {
-                return;
+                return true;
             }
             // SAFETY: the extracted slot transfers this live incarnation here.
             let completion = unsafe { (*child).native_completion().cloned() };
@@ -653,7 +661,7 @@ unsafe fn stop_group_role(
                 }
             };
             let Some((child, token, stop_ns, stays_down)) = entry else {
-                return;
+                return true;
             };
             // A crash below that the stopping subtree can no longer rule on
             // joins the record this group answers first, when the group
@@ -681,6 +689,7 @@ unsafe fn stop_group_role(
             group.shared.wake_waits();
         }
     }
+    true
 }
 
 /// Stop a nested supervisor that a group restart detached from its parent's

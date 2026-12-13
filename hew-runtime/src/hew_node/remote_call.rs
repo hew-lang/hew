@@ -5,19 +5,23 @@ use super::{
     with_current_node_read, AskError, ConnectionKey, HewNode, PendingReply, PendingReplyKind,
     ReplyOutcome, ReplyStatus, NODE_STATE_RUNNING,
 };
+use crate::actor_native::wait_graph::remote::{Escape, FORWARDED_LIMIT};
 use crate::connection;
 use crate::envelope::encode_envelope_frame_from_raw_parts;
+use crate::envelope::{EnvelopeMessage, WaitProbe};
 use crate::node_identity::Location;
 use crate::request_deadline::RequestDeadline;
 use crate::routing;
 use crate::set_last_error;
+use crate::util::MutexExt;
+use std::collections::VecDeque;
 use std::ffi::c_void;
 use std::ptr;
 use std::sync::atomic::Ordering;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 enum RemoteAskSetupResult {
-    Ok((Arc<PendingReply>, Location, u64)),
+    Ok((Arc<PendingReply>, Arc<WireEscape>)),
     Error(AskError),
 }
 
@@ -158,8 +162,9 @@ fn setup_remote_ask(
         };
         let table = Arc::clone(&crate::runtime::rt_current().node.tables().reply_table);
         let completion_table = Arc::clone(&table);
-        let publication = send_claim.publication_token;
-        let submitted = send_claim.submit(
+        let route = WireEscape::new(&pending, target, send_claim.publication_token);
+        let outbound = Arc::clone(&route);
+        let submitted = send_claim.submit_with_claim(
             move || {
                 // A cancelled or expired call must not start after waiting for
                 // the pool or another sender to release the channel.
@@ -200,13 +205,17 @@ fn setup_remote_ask(
                     }
                 }
             },
-            move |result| {
+            move |claim, result| {
                 match result {
                     Err(connection::ChannelError::FrameTooLarge { .. }) => {
                         // The channel proved nonpublication before writes or nonce use.
                         completion_table.refuse(request_id, AskError::MessageTooLarge);
                     }
-                    Ok(()) | Err(connection::ChannelError::Preparation) => {}
+                    Ok(()) => {
+                        outbound
+                            .request_sent(|bytes| claim.wait_probes() && claim.send(bytes) == 0);
+                    }
+                    Err(connection::ChannelError::Preparation) => {}
                     Err(_) => completion_table.fail_connection(connection),
                 }
             },
@@ -214,7 +223,7 @@ fn setup_remote_ask(
         if let Err(reason) = submitted {
             reply_table().refuse(request_id, reason);
         }
-        RemoteAskSetupResult::Ok((pending, target, publication))
+        RemoteAskSetupResult::Ok((pending, route))
     })
 }
 
@@ -264,8 +273,7 @@ pub(super) enum RemoteCallRoute {
     /// A peer owns the target: the pending registration of the encoded ask.
     Wire(
         Arc<PendingReply>,
-        Location,
-        u64,
+        Arc<WireEscape>,
         crate::request_state::RequestKind,
     ),
     Offer(Arc<PendingReply>, Option<super::service::ExportLease>),
@@ -296,7 +304,7 @@ pub struct HewRemoteCall {
 impl HewRemoteCall {
     fn ready(&mut self) -> bool {
         let pending = match &self.route {
-            RemoteCallRoute::Wire(pending, _, _, _)
+            RemoteCallRoute::Wire(pending, _, _)
             | RemoteCallRoute::Offer(pending, _)
             | RemoteCallRoute::Import(pending, _) => pending,
             RemoteCallRoute::Failed(_) => return true,
@@ -368,9 +376,7 @@ pub(super) unsafe fn start_granted_call(
         Err(error) => RemoteAskSetupResult::Error(error),
     };
     let route = match setup {
-        RemoteAskSetupResult::Ok((pending, target, publication)) => {
-            RemoteCallRoute::Wire(pending, target, publication, kind)
-        }
+        RemoteAskSetupResult::Ok((pending, route)) => RemoteCallRoute::Wire(pending, route, kind),
         RemoteAskSetupResult::Error(error) => RemoteCallRoute::Failed(error),
     };
     Box::into_raw(Box::new(HewRemoteCall {
@@ -394,7 +400,7 @@ impl Drop for HewRemoteCall {
     fn drop(&mut self) {
         match &self.route {
             // A late reply finds no registration and is dropped.
-            RemoteCallRoute::Wire(pending, _, _, _)
+            RemoteCallRoute::Wire(pending, _, _)
             | RemoteCallRoute::Offer(pending, _)
             | RemoteCallRoute::Import(pending, _) => {
                 if reply_table().remove(pending.request_id).is_some() {
@@ -410,15 +416,58 @@ impl Drop for HewRemoteCall {
 
 /// The request of a call that went over the wire, which a wait-cycle probe
 /// follows on the same authenticated connection publication.
-struct WireEscape {
-    connection: super::ConnectionKey,
+pub(super) struct WireEscape {
+    connection: ConnectionKey,
     request_id: u64,
     target: Location,
     publication: u64,
+    // Pool workers can take the channel lock out of submission order. The
+    // receiver can only follow a probe after it has admitted the request.
+    // Some holds early probes. None means the request is on the wire.
+    before_send: Mutex<Option<VecDeque<WaitProbe>>>,
 }
 
-impl crate::actor_native::wait_graph::remote::Escape for WireEscape {
-    fn forward(&self, probe: crate::envelope::WaitProbe) {
+impl WireEscape {
+    pub(super) fn new(pending: &PendingReply, target: Location, publication: u64) -> Arc<Self> {
+        Arc::new(Self {
+            connection: pending.connection,
+            request_id: pending.request_id,
+            target,
+            publication,
+            before_send: Mutex::new(Some(VecDeque::new())),
+        })
+    }
+
+    fn frame(&self, message: EnvelopeMessage) -> Option<Vec<u8>> {
+        // SAFETY: probes and withdrawals carry no payload.
+        unsafe {
+            encode_envelope_frame_from_raw_parts(
+                Some(self.target),
+                None,
+                message,
+                ptr::null(),
+                0,
+                self.request_id,
+                None,
+            )
+        }
+        .ok()
+    }
+
+    /// Hand early probes to the worker that wrote the request. Later probes
+    /// can go straight to the pool. Never hold the queue lock during I/O.
+    pub(super) fn request_sent(&self, mut send: impl FnMut(&[u8]) -> bool) {
+        let deferred = self.before_send.lock_or_recover().take();
+        for probe in deferred.into_iter().flatten() {
+            if let Some(bytes) = self.frame(EnvelopeMessage::WaitProbe(probe)) {
+                if !send(&bytes) {
+                    break;
+                }
+            }
+        }
+    }
+
+    fn submit(&self, message: EnvelopeMessage) {
         with_current_node_read(|guard| {
             // SAFETY: the read guard pins the optional current node for this closure.
             let Some(node) = (unsafe { (*guard as *const HewNode).as_ref() }) else {
@@ -437,80 +486,48 @@ impl crate::actor_native::wait_graph::remote::Escape for WireEscape {
             ) else {
                 return;
             };
-            if !claim.wait_probes() {
+            if matches!(message, EnvelopeMessage::WaitProbe(_)) && !claim.wait_probes() {
                 return;
             }
-            // SAFETY: the probe has no payload.
-            if let Ok(bytes) = unsafe {
-                encode_envelope_frame_from_raw_parts(
-                    Some(self.target),
-                    None,
-                    crate::envelope::EnvelopeMessage::WaitProbe(probe),
-                    ptr::null(),
-                    0,
-                    self.request_id,
-                    None,
-                )
-            } {
+            if let Some(bytes) = self.frame(message) {
                 let _ = claim.submit(move || Some(bytes), |_| {});
             }
         });
     }
 }
 
-/// Where `call`'s request went, when it went over the wire.
-pub(crate) fn escape(
-    call: &HewRemoteCall,
-) -> Option<Arc<dyn crate::actor_native::wait_graph::remote::Escape>> {
-    let RemoteCallRoute::Wire(pending, target, publication, _) = &call.route else {
-        return None;
-    };
-    Some(Arc::new(WireEscape {
-        connection: pending.connection,
-        request_id: pending.request_id,
-        target: *target,
-        publication: *publication,
-    }))
+impl Escape for WireEscape {
+    fn forward(&self, probe: WaitProbe) {
+        if let Some(queued) = self.before_send.lock_or_recover().as_mut() {
+            // Bound a stalled send by the same window as probe forwarding.
+            // A larger local probe can displace several smaller probes.
+            if !queued.contains(&probe) {
+                if queued.len() == FORWARDED_LIMIT {
+                    queued.pop_front();
+                }
+                queued.push_back(probe);
+            }
+            return;
+        }
+        self.submit(EnvelopeMessage::WaitProbe(probe));
+    }
 }
 
-/// Best-effort withdrawal is bound to the same authenticated connection publication.
-fn withdraw_remote(route: &RemoteCallRoute) {
-    let RemoteCallRoute::Wire(pending, target, publication, _) = route else {
-        return;
+/// Where `call`'s request went, when it went over the wire.
+pub(crate) fn escape(call: &HewRemoteCall) -> Option<Arc<dyn Escape>> {
+    let RemoteCallRoute::Wire(_, route, _) = &call.route else {
+        return None;
     };
-    with_current_node_read(|guard| {
-        // SAFETY: the read guard pins the optional current node for this closure.
-        let Some(node) = (unsafe { (*guard as *const HewNode).as_ref() }) else {
-            return;
-        };
-        if node.conn_mgr as usize != pending.connection.conn_mgr
-            || node.state.load(Ordering::Acquire) != NODE_STATE_RUNNING
-        {
-            return;
-        }
-        // SAFETY: CURRENT_NODE pins the manager until its owned claim is acquired.
-        let Some(claim) = connection::claim_send(
-            unsafe { &*node.conn_mgr },
-            pending.connection.conn_id,
-            Some(*publication),
-        ) else {
-            return;
-        };
-        // SAFETY: the withdrawal has no payload.
-        if let Ok(bytes) = unsafe {
-            encode_envelope_frame_from_raw_parts(
-                Some(*target),
-                None,
-                crate::envelope::EnvelopeMessage::Withdraw,
-                ptr::null(),
-                0,
-                pending.request_id,
-                None,
-            )
-        } {
-            let _ = claim.submit(move || Some(bytes), |_| {});
-        }
-    });
+    Some(route.clone())
+}
+
+/// Cancellation removes the reply slot first. A request still awaiting the
+/// channel lock then skips preparation. An in-flight write already owns that
+/// lock, so the withdrawal follows it on the same publication.
+fn withdraw_remote(route: &RemoteCallRoute) {
+    if let RemoteCallRoute::Wire(_, route, _) = route {
+        route.submit(EnvelopeMessage::Withdraw);
+    }
 }
 
 /// Observe a remote call without taking its outcome: `-1` while the reply is
@@ -554,7 +571,7 @@ pub unsafe extern "C" fn hew_remote_call_take(
     }
     let pending = match &operation.route {
         RemoteCallRoute::Wire(..) if operation.timed_out => return AskError::Timeout as i32,
-        RemoteCallRoute::Wire(pending, _, _, _) => pending,
+        RemoteCallRoute::Wire(pending, _, _) => pending,
         RemoteCallRoute::Failed(error) => return *error as i32,
         RemoteCallRoute::Offer(..) | RemoteCallRoute::Import(..) => unreachable!(),
     };
@@ -624,7 +641,7 @@ pub(crate) unsafe fn take_imported_request(
         RemoteCallRoute::Wire(..) if operation.timed_out => {
             return RequestOutcome::Completed(AskError::Timeout as i32)
         }
-        RemoteCallRoute::Wire(pending, _, _, kind) => (pending, *kind),
+        RemoteCallRoute::Wire(pending, _, kind) => (pending, *kind),
         _ => return RequestOutcome::Completed(AskError::DecodeFailure as i32),
     };
     let Some(reply) = pending

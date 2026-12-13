@@ -579,6 +579,92 @@ fn signed_min_div_neg_one_traps_on_native_and_wasi() {
     }
 }
 
+/// An existing host file beside the program grants no access. Even a
+/// preopened directory cannot override a generator's filesystem restrictions.
+#[test]
+fn wasi_file_paths_need_a_grant_and_respect_generator_policy() {
+    require_wasi_runner();
+    let dir = tempdir();
+    fs::write(dir.path().join("input"), "héllo 🌲").unwrap();
+    let source = dir.path().join("files.hew");
+    fs::write(
+        &source,
+        r#"import std.fs;
+import std.stream;
+
+fn denied(error: fs.IoError) {
+    match error {
+        .NotFound(_) => println("missing"),
+        .PermissionDenied(_) => println("denied"),
+        _ => panic(f"unexpected error {error}"),
+    }
+}
+
+fn main() {
+    match fs.read("input") {
+        .Err(error) => denied(error),
+        .Ok(_) => panic("unexpected file access"),
+    }
+    match fs.open_read("input") {
+        .Err(error) => denied(error),
+        .Ok(_) => panic("unexpected read handle"),
+    }
+    match fs.open_write("output") {
+        .Err(error) => denied(error),
+        .Ok(_) => panic("unexpected write handle"),
+    }
+    match stream.open("input") {
+        .Err(message) => println(message),
+        .Ok(_) => panic("unexpected stream"),
+    }
+}
+"#,
+    )
+    .unwrap();
+    let run = support::bounded_hew_command(
+        ["run", "files.hew", "--target", "wasm32-wasi"],
+        dir.path(),
+        "run with no WASI preopens",
+    );
+    support::assert_success(&run, "ungranted guest file operations");
+    let stdout = String::from_utf8_lossy(&run.stdout);
+    assert!(
+        stdout.starts_with("missing\nmissing\nmissing\nopen file stream: "),
+        "{stdout}"
+    );
+    assert!(!dir.path().join("output").exists());
+
+    let build = support::bounded_hew_command(
+        [
+            "build",
+            "files.hew",
+            "--target",
+            "wasm32-wasi",
+            "-o",
+            "files.wasm",
+        ],
+        dir.path(),
+        "build guest file policy probe",
+    );
+    support::assert_success(&build, "compile guest file policy probe");
+    let mut generator = Command::new(support::find_wasmtime().unwrap());
+    generator.current_dir(dir.path()).args([
+        "run",
+        "--env",
+        "HEW_GENERATE_POLICY=1",
+        "--dir",
+        ".",
+        "files.wasm",
+    ]);
+    let run = support::run_bounded_command(generator, "run generator with a preopen");
+    support::assert_success(&run, "generator file policy");
+    assert_eq!(
+        String::from_utf8_lossy(&run.stdout),
+        "denied\ndenied\ndenied\nopen file stream: generator filesystem access is unavailable on WASI\n"
+    );
+    assert!(!dir.path().join("output").exists());
+}
+
 /// Actual host files are visible only through an explicit WASI preopen. Unix
 /// supplies the escape symlinks; the same WASI module also runs without grants.
 #[test]
@@ -758,6 +844,7 @@ fn raw_errno_helpers_use_the_wasi_errno_space() {
 struct WasiCase {
     id: String,
     source: PathBuf,
+    fixtures: Option<PathBuf>,
     env: Vec<(String, String)>,
     argv: Vec<String>,
     stdout: String,
@@ -816,6 +903,9 @@ fn wasi_cases() -> Vec<WasiCase> {
         cases.push(WasiCase {
             id: case["id"].as_str().expect("case id").to_owned(),
             source: root.join(case["source"].as_str().expect("source path")),
+            fixtures: case
+                .get("fixtures")
+                .map(|dir| root.join(dir.as_str().expect("fixture directory"))),
             env,
             argv: case
                 .get("argv")
@@ -878,7 +968,23 @@ fn assert_wasi_shard(shard: u64, shards: u64) {
             for (key, value) in &case.env {
                 run.args(["--env", &format!("{key}={value}")]);
             }
-            run.arg(&binary).args(&case.argv).current_dir(repo_root());
+            // Match the native runner's fresh working directory for every
+            // execution. Only fixture cases receive a guest filesystem grant.
+            let inputs = tempdir();
+            if let Some(source) = &case.fixtures {
+                for entry in fs::read_dir(source).expect("read fixture directory") {
+                    let entry = entry.expect("read fixture entry");
+                    assert!(
+                        entry.file_type().expect("inspect fixture").is_file(),
+                        "expected a regular fixture file at {}",
+                        entry.path().display()
+                    );
+                    fs::copy(entry.path(), inputs.path().join(entry.file_name()))
+                        .expect("copy fixture into private working directory");
+                }
+                run.arg("--dir").arg(".");
+            }
+            run.arg(&binary).args(&case.argv).current_dir(inputs.path());
             let output = support::run_bounded_command(run, format!("run {label}"));
             let stdout = String::from_utf8_lossy(&output.stdout);
             let stderr = String::from_utf8_lossy(&output.stderr);
@@ -920,7 +1026,7 @@ macro_rules! wasi_shards {
 // A shard builds and runs each of its cases at two levels in series, which
 // takes about fourteen seconds a case on a hosted Windows runner. Eight
 // shards of up to 21 cases ran past the 300-second CI deadline there; 24
-// shards keep each to six cases.
+// shards keep each to six or seven cases.
 wasi_shards!(
     wasi_manifest_shard_0 = 0,
     wasi_manifest_shard_1 = 1,
@@ -1268,12 +1374,12 @@ fn native_hashmap_hashset_ownership_matches_wasi_output() {
 }
 
 // Check elapsed time so a no-op sleep cannot pass by printing in order.
-const COOPERATIVE_SLEEP_SOURCE: &str = r#"fn main() {
+const COOPERATIVE_SLEEP_SOURCE: &str = r"fn main() {
     let start = instant.now();
     sleep(50ms);
     println(start.elapsed().millis() >= 50);
 }
-"#;
+";
 
 const COOPERATIVE_SLEEP_EXPECTED: &str = "true\n";
 

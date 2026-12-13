@@ -41,9 +41,7 @@
 //! A channel's Sink and Stream may live in different actors / threads. All
 //! other stream types are single-owner and may not be shared across threads.
 
-use hew_cabi::string::{
-    string_as_bytes, string_as_str, string_from_utf8, string_release, HewString,
-};
+use hew_cabi::string::{string_as_bytes, string_from_utf8, string_release, HewString};
 use std::collections::VecDeque;
 use std::ffi::c_void;
 use std::fs;
@@ -1823,27 +1821,17 @@ pub unsafe extern "C" fn hew_stream_pair_free(pair: *mut HewStreamPair) {
 /// `path` must be a live managed string, or null for an empty path.
 #[no_mangle]
 pub unsafe extern "C" fn hew_stream_from_file_read(path: *const HewString) -> *mut HewStream {
-    let _ = take_last_error();
-    // SAFETY: Caller guarantees path is a live managed string.
-    let path_str = unsafe { string_as_str(path) };
-    if path_str.contains('\0') {
-        set_last_error("path contains interior NUL".into());
-        return ptr::null_mut();
+    #[cfg(any(not(target_arch = "wasm32"), target_os = "wasi"))]
+    {
+        // SAFETY: the caller lends the managed path through this open.
+        unsafe { crate::file_resources::open_reader(path, "open file stream") }
+            .map_or(ptr::null_mut(), opened_file_stream)
     }
-    #[cfg(any(target_os = "linux", target_os = "freebsd"))]
-    let opened = crate::file_wait::open(std::path::Path::new(path_str));
-    #[cfg(not(any(target_os = "linux", target_os = "freebsd")))]
-    let opened = fs::File::open(path_str);
-    match opened {
-        Ok(file) => opened_file_stream(file),
-        Err(e) => {
-            set_last_error_with_errno_and_kind(
-                format!("{e}"),
-                e.raw_os_error().unwrap_or(0),
-                io_error_kind_tag(e.kind()),
-            );
-            ptr::null_mut()
-        }
+    #[cfg(all(target_arch = "wasm32", not(target_os = "wasi")))]
+    {
+        let _ = path;
+        set_last_error("file streams require a WASI host".into());
+        ptr::null_mut()
     }
 }
 
@@ -2998,6 +2986,7 @@ pub(crate) unsafe fn expand_stream_release(
 mod tests {
     use super::*;
     use crate::test_string::ManagedString;
+    use hew_cabi::string::string_as_str;
     use std::ffi::CString;
     use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
     use std::sync::Mutex;

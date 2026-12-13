@@ -4,12 +4,16 @@
 
 ### Added
 
+- WASI programs can read and write files and consume file streams under
+  directories explicitly preopened by their host.
 - WASI programs can read command-line arguments, work with their own
   environment and read the guest working and home directories through
   `std.os`. The host chooses the arguments, variables and directory grants.
 
 ### Changed (breaking)
 
+- The Rust checker API drops `WasmUnsupportedFeature::FilesystemStreams`.
+  WASI file operations now check the guest's directory grants at run time.
 - The Rust checker API drops the WASI timer warning variants and
   `WasmFeatureDisposition`. Timer calls and periodic handlers are supported.
 

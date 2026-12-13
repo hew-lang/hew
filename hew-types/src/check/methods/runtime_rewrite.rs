@@ -668,7 +668,7 @@ impl Checker {
 
     /// Apply exact function policy after a named import has resolved its
     /// declaration owner.  Unlike a bare surface spelling this carries the
-    /// source identity (`std.fs.read`) and cannot be captured by a user
+    /// source identity (`std.os.pid`) and cannot be captured by a user
     /// function or a same-leaf module.
     pub(in crate::check) fn reject_wasm_native_only_function_identity(
         &mut self,

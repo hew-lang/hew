@@ -693,8 +693,7 @@ pub(crate) mod request_state;
 pub(crate) mod resume;
 pub mod semaphore;
 
-/// Owned I/O operations behind waiting calls. wasm32 compiles only standard
-/// input; the module documents the split.
+/// Owned I/O operations behind waiting calls, including WASI guest files.
 pub mod async_io;
 pub mod await_cancel;
 #[cfg(not(target_arch = "wasm32"))]
@@ -778,10 +777,8 @@ pub mod routing;
 /// WASM cooperative scheduler and the native work-stealing scheduler share
 /// this module.  Hooks are registered per-platform at init time.
 pub mod session;
-/// `Stream<T>` and `Sink<T>`. Ungated: the in-memory pipe runs on every target.
-/// The file and socket backings of the same handle types need the I/O reactor,
-/// so their entries stay native and the manifest rejects the surface that
-/// reaches them.
+/// `Stream<T>` and `Sink<T>`. In-memory pipes run on every target. WASI
+/// file reads use host preopens. Socket backings require a native reactor.
 pub mod stream;
 /// Single-owner stream/sink error channel. Ungated: it owns the `hew_stream_*`
 /// C ABI for the whole linked image (see the module docs for why this must be

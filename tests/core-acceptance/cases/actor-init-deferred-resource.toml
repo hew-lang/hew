@@ -5,6 +5,7 @@ source = "cases/actor-init-deferred-resource.hew"
 fixtures = "fixtures/file-resources"
 suites = ["acceptance", "safety"]
 timeout_seconds = 15
+engines = ["threads", "wasi"]
 
 [case.expected]
 stdout = "RESOURCE-READ.BIN\nreleased\n"

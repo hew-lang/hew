@@ -6,7 +6,7 @@ use crate::lifetime::local_handles::HewLocalPidId;
 use crate::monitor::MonitorState;
 use crate::monitor::TerminalMonitorReason;
 use crate::wake::HewWaker;
-use hew_cabi::vec::HewValueLayout;
+use hew_cabi::vec::{HewTypeOwnershipKind, HewValueLayout};
 use std::ffi::c_void;
 use std::sync::Arc;
 
@@ -303,31 +303,231 @@ pub(crate) unsafe fn try_start_imported_actor_call(
     }
 }
 
-/// Target-specific handle to a reactor-backed stream I/O operation.
-pub(crate) type StreamAsyncIo = imp::host_io::StreamAsyncIo;
+#[derive(Clone, Copy)]
+pub(super) enum ReadYield {
+    Content,
+    #[cfg(not(target_arch = "wasm32"))]
+    Connection,
+    #[cfg(not(target_arch = "wasm32"))]
+    Readiness,
+}
+
+#[derive(Clone, Copy)]
+pub(crate) struct StreamAsyncIo(pub(super) *const crate::async_io::HewAsyncIo);
+
+// SAFETY: only accessed under `HewNativeStream`'s exclusive poll/cleanup/drop contract.
+unsafe impl Send for StreamAsyncIo {}
+// SAFETY: concurrent observers only access `HewNativeStream`'s immutable wake header.
+unsafe impl Sync for StreamAsyncIo {}
+
+impl StreamAsyncIo {
+    /// # Safety
+    /// Operation retains a live creator-owned reference through this walk.
+    #[inline]
+    pub(crate) unsafe fn visit_stream_content(
+        &self,
+        visitor: *const hew_cabi::managed::HewManagedStorageVisitor,
+    ) -> i32 {
+        // SAFETY: forwarded from caller contract.
+        unsafe { (*self.0).visit_stream_content(visitor) }
+    }
+
+    /// # Safety
+    /// Caller owns the final creator reference returned by start.
+    #[inline]
+    pub(crate) unsafe fn free(self) {
+        // SAFETY: forwarded from caller contract.
+        unsafe { crate::async_io::hew_async_io_free(self.0) };
+    }
+
+    /// # Safety
+    /// Caller owns a live exclusive operation reference.
+    #[inline]
+    pub(crate) unsafe fn failure_trap(&self) -> Option<i32> {
+        // SAFETY: forwarded from caller contract.
+        unsafe { crate::async_io::failure_trap(self.0) }
+    }
+
+    /// # Safety
+    /// Caller owns a live exclusive operation reference.
+    #[inline]
+    pub(crate) unsafe fn failure_message(&self) -> Option<String> {
+        // SAFETY: forwarded from caller contract.
+        unsafe { crate::async_io::failure_message(self.0) }
+    }
+
+    /// # Safety
+    /// Caller owns a live exclusive operation reference.
+    #[inline]
+    pub(crate) unsafe fn cancel(&self) {
+        // SAFETY: forwarded from caller contract.
+        unsafe { crate::async_io::hew_async_io_cancel(self.0) };
+    }
+
+    /// # Safety
+    /// Caller owns a live exclusive operation reference and `waker` remains live.
+    #[inline]
+    pub(crate) unsafe fn cleanup_status(&self, waker: *const HewWaker) -> i32 {
+        // SAFETY: forwarded from caller contract.
+        unsafe { crate::async_io::hew_async_io_cleanup_status(self.0, waker) }
+    }
+}
+
+pub(crate) struct StreamIoFields {
+    pub(super) yields: ReadYield,
+    pub(super) write_prefix: usize,
+    pub(super) content: Option<crate::async_io::content::ContentView>,
+    pub(super) read_content: Option<Arc<crate::async_io::content::Content>>,
+}
+
+impl StreamIoFields {
+    pub(crate) const EMPTY: Self = Self {
+        yields: ReadYield::Content,
+        write_prefix: 0,
+        content: None,
+        read_content: None,
+    };
+
+    #[inline]
+    pub(crate) fn write_prefix(&self) -> usize {
+        self.write_prefix
+    }
+
+    #[inline]
+    pub(crate) fn has_write_content(&self) -> bool {
+        self.content.is_some()
+    }
+
+    /// # Safety
+    /// `visitor` must be a valid managed storage visitor and state access must be exclusive.
+    #[inline]
+    pub(crate) unsafe fn visit(
+        &mut self,
+        visitor: *const hew_cabi::managed::HewManagedStorageVisitor,
+    ) -> i32 {
+        if let Some(content) = &self.read_content {
+            // SAFETY: forwarded from caller contract.
+            let status = unsafe { content.visit(visitor) };
+            if status != 0 {
+                return status;
+            }
+        }
+        if let Some(content) = &mut self.content {
+            // SAFETY: forwarded from caller contract.
+            let status = unsafe { content.visit(visitor) };
+            if status != 0 {
+                return status;
+            }
+        }
+        0
+    }
+
+    /// # Safety
+    /// Operation retains this live `StreamAsyncIo` request and exclusive state access.
+    #[inline]
+    pub(crate) unsafe fn poll_io(
+        &mut self,
+        io: StreamAsyncIo,
+        layout_size: usize,
+    ) -> (i32, Option<Vec<u8>>) {
+        #[cfg(target_arch = "wasm32")]
+        let _ = layout_size;
+        // SAFETY: the operation owns this live async request.
+        unsafe {
+            match self.yields {
+                ReadYield::Content => {
+                    let (status, content) = crate::async_io::take_managed_stream_item(io.0);
+                    self.read_content = content;
+                    (status, None)
+                }
+                #[cfg(not(target_arch = "wasm32"))]
+                ReadYield::Connection => crate::async_io::take_accepted_item(io.0, layout_size),
+                #[cfg(not(target_arch = "wasm32"))]
+                ReadYield::Readiness => crate::async_io::take_readiness_item(io.0),
+            }
+        }
+    }
+
+    /// # Safety
+    /// Caller holds exclusive operation access; `out` is a writable slot for `layout`.
+    #[inline]
+    pub(crate) unsafe fn take_read_content(
+        &mut self,
+        layout: &HewValueLayout,
+        out: *mut c_void,
+        fault: &mut *mut crate::fault::HewFault,
+    ) -> Option<i32> {
+        let content = self.read_content.as_ref()?;
+        let owner = content.owner();
+        let Ok(reservation) = owner
+            .as_ref()
+            .map(|owner| owner.reserve_new(content.len() as u64))
+            .transpose()
+        else {
+            *fault = crate::fault::hew_fault_new(crate::internal::types::HEW_TRAP_HEAP_EXCEEDED);
+            return Some(3);
+        };
+        // SAFETY: the temporary content image is decoded into the caller's unpublished slot.
+        let status = unsafe {
+            crate::channel_common::decode_elem_envelope(
+                Some(content.to_vec()),
+                out,
+                layout,
+                "native stream read",
+            )
+        };
+        if status == 1 {
+            if let Some(reservation) = reservation {
+                // SAFETY: decoding initialized `out` with the descriptor used for this reservation.
+                if let Err(failure) = unsafe { reservation.commit_value(layout, out) } {
+                    // SAFETY: typed source is initialized; its charge was released before destruction.
+                    crate::owned_value_budget::with_value_owner(&None, || unsafe {
+                        layout.drop_fn.expect("content destructor")(out);
+                    });
+                    *fault = crate::fault::hew_fault_new(
+                        if failure == hew_cabi::managed::HEAP_EXCEEDED {
+                            crate::internal::types::HEW_TRAP_HEAP_EXCEEDED
+                        } else {
+                            crate::internal::types::HEW_TRAP_USER_PANIC
+                        },
+                    );
+                    return Some(3);
+                }
+            }
+            self.read_content = None;
+        }
+        Some(status)
+    }
+}
+
+pub(super) fn content_layout(layout: &HewValueLayout) {
+    if !matches!(
+        layout.ownership_kind,
+        HewTypeOwnershipKind::String | HewTypeOwnershipKind::Bytes
+    ) {
+        crate::channel_common::abort_elem_witness(
+            "native content stream",
+            "content backing requires a string or bytes witness",
+        );
+    }
+}
 
 /// Target-specific result of a non-blocking stream write attempt.
 pub(crate) type StreamImmediate = imp::host_io::StreamImmediate;
 
-/// Target-specific reactor and managed-content fields held by `HewNativeStream`.
-pub(crate) type StreamIoFields = imp::host_io::StreamIoFields;
-
-/// Begin a reactor-backed stream read on targets that support reactor I/O.
-///
-/// Aborts fail-closed on `wasm32` where reactor stream backings cannot exist.
-///
+/// Begin a stream read on a native I/O producer or the synchronous WASI host.
 /// # Safety
 /// `stream` must be an exclusively borrowed [`crate::stream::HewStream`],
 /// `parent` null or live for construction, and `waker` a live borrowed descriptor.
 #[inline]
-pub(crate) unsafe fn try_start_stream_reactor_read(
+pub(crate) unsafe fn start_stream_read(
     stream: *mut crate::stream::HewStream,
     layout: HewValueLayout,
     parent: *mut crate::coro_state::HewCoroState,
     waker: *const HewWaker,
-) -> Option<(StreamAsyncIo, StreamIoFields)> {
+) -> (StreamAsyncIo, StreamIoFields) {
     // SAFETY: forwarded from caller contract.
-    unsafe { imp::host_io::try_start_stream_reactor_read(stream, layout, parent, waker) }
+    unsafe { imp::host_io::start_stream_read(stream, layout, parent, waker) }
 }
 
 /// Perform one non-parking capacity attempt for a legacy content sink.

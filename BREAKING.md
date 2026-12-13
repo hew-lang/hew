@@ -36,8 +36,9 @@ Old spellings and layouts quoted below are history, not current guidance.
 
 - **Rust frontends** can match `WasmUnsupportedFeature` directly. It now
   contains only rejected operations. Remove checks for `WasmFeatureDisposition`,
-  `Timers`, `PeriodicTimers` and `CheckerDisposition::Warn`. Timer calls and
-  periodic handlers compile without platform warnings.
+  `Timers`, `PeriodicTimers`, `FilesystemStreams` and `CheckerDisposition::Warn`.
+  Timer calls and periodic handlers compile without platform warnings. WASI
+  file operations now report missing directory grants at run time.
 
 ## Hew 0.13.1
 

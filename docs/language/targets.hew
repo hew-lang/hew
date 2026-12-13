@@ -14,13 +14,23 @@
 //! | Actors, completion calls, supervision, links and monitors | Supported on the cooperative scheduler |
 //! | `scope`, tasks, `fork`, `await`, `race`, `select` | Supported |
 //! | In-memory streams and semaphores | Supported |
-//! | `sleep` and `#[every(duration)]` | Supported with a warning: timing follows cooperative driver ticks |
-//! | Host-supplied directory resources | Supported when the host grants explicit directory authority |
-//! | Ambient files and file-backed streams | Rejected |
+//! | `sleep`, `sleep_until` and `#[every(duration)]` | Supported on the cooperative scheduler |
+//! | Files, file-backed streams and directory resources | Supported under directories the host explicitly preopens |
+//! | `std.os` arguments, environment, working and home directories | Supported in the guest |
 //! | TCP, HTTP, WebSocket, SMTP, TLS, QUIC, and DNS modules | Rejected |
-//! | Process execution, OS environment helpers, signals, descriptor readiness | Rejected |
+//! | Process execution, host name, process ID, temporary directory, signals and descriptor readiness | Rejected |
 //! | Distributed nodes and remote actors | Rejected |
 //! | Secure random bytes, AES-256-GCM encryption and Ed25519 signatures | Supported with host entropy |
+//!
+//! A WASI host chooses the guest's arguments, environment and filesystem
+//! grants. Changing an environment variable affects only the guest. Knowing a
+//! directory name grants no access to it.
+//!
+//! For example, `wasmtime run --dir ./data::inputs app.wasm` lets
+//! `fs.read("inputs/example.txt")` read
+//! `./data/example.txt`. The same grant works for `fs.open_read`,
+//! `fs.open_write` and `stream.open`. The host controls write access.
+//! `hew run --target wasm32-wasi` preopens no directories by default.
 //!
 //! The compiler reports target-specific warnings and rejections before code
 //! generation. Treat an unclassified host capability as unsupported even if a

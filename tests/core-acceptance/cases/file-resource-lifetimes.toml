@@ -5,6 +5,7 @@ source = "cases/file-resource-lifetimes.hew"
 fixtures = "fixtures/file-resources"
 suites = ["acceptance", "safety"]
 timeout_seconds = 15
+engines = ["threads", "wasi"]
 
 [case.expected]
 stdout = "known file: héllo 🌲\nknown file: héllo 🌲\n7\nknown file: héllo 🌲\nreleased\n"

@@ -29,7 +29,7 @@
 #   - enum_variant values are unique and stable.
 #   - native_only_modules/native_only_functions are unique and belong only to
 #     reject rows. Function entries use canonical qualified `module.function`
-#     identity (for example `std.fs.read`).
+#     identity (for example `std.os.pid`).
 #   - deterministic = "admit" (default) | "refuse" is independent of WASM.
 #     Refuse rows name exact checker declaration paths and/or trusted endpoint
 #     symbols. They never classify a user declaration by its leaf spelling.
@@ -261,22 +261,13 @@ generate_endpoints = [
   "hew_file_open_read",
   "hew_file_open_write",
 ]
-enum_variant = "FilesystemStreams"
-label = "Ambient files and file-backed streams"
+label = "Files and file-backed streams"
 prose_label = "`std.fs.read`, `std.stream.open`, `std.fs.open_read`, `std.fs.open_write`"
-reason = "ambient file constructors and file-backed streams are unavailable on wasm32; WASI directory resources are separately classified"
-checker = "reject"
-runtime = "unavailable"
-runtime_status = "File-backed stream runtime is native-only; path-independent fs helpers remain separately classified"
+reason = "the WASI host must preopen a directory containing the guest path. The CLI and browser supply no ambient filesystem access"
+checker = "pass"
+runtime = "host-dependent"
+runtime_status = "WASI preview1 reads and writes regular files under explicit directory grants. Stream reads, line adapters, EOF and select use the same managed results as native execution."
 categories = ["stdlib", "filesystem"]
-tracking = "WASM-TODO"
-tracking_label = "WASM-TODO(filesystem-streams):"
-native_only_functions = [
-  "std.fs.read",
-  "std.stream.open",
-  "std.fs.open_read",
-  "std.fs.open_write",
-]
 
 [[feature]]
 id = "directory-resources"

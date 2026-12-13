@@ -22,7 +22,6 @@ f.write_str(self.0)
 /// Exhaustive reject feature carrier generated from the manifest.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum WasmUnsupportedFeature {
-    FilesystemStreams,
     TerminationSignals,
     DescriptorReadiness,
     HttpClient,
@@ -42,7 +41,6 @@ pub enum WasmUnsupportedFeature {
 impl WasmUnsupportedFeature {
     /// Every reject variant, in manifest order.
     pub const ALL: &'static [Self] = &[
-        Self::FilesystemStreams,
         Self::TerminationSignals,
         Self::DescriptorReadiness,
         Self::HttpClient,
@@ -62,7 +60,6 @@ impl WasmUnsupportedFeature {
     #[must_use]
     pub const fn capability_id(self) -> WasmCapabilityId {
         match self {
-            Self::FilesystemStreams => WasmCapabilityId("filesystem-streams"),
             Self::TerminationSignals => WasmCapabilityId("termination-signals"),
             Self::DescriptorReadiness => WasmCapabilityId("descriptor-readiness"),
             Self::HttpClient => WasmCapabilityId("http-client"),
@@ -83,7 +80,6 @@ impl WasmUnsupportedFeature {
     #[must_use]
     pub const fn label(self) -> &'static str {
         match self {
-            Self::FilesystemStreams => "Ambient files and file-backed streams",
             Self::TerminationSignals => "Termination signal subscriptions",
             Self::DescriptorReadiness => "Descriptor readiness watches",
             Self::HttpClient => "std.net.http.client operations",
@@ -104,7 +100,6 @@ impl WasmUnsupportedFeature {
     #[must_use]
     pub const fn reason(self) -> &'static str {
         match self {
-            Self::FilesystemStreams => "ambient file constructors and file-backed streams are unavailable on wasm32; WASI directory resources are separately classified",
             Self::TerminationSignals => "termination requests arrive through native signal handlers and a dispatcher thread; a wasm32 module receives no SIGTERM or console control events",
             Self::DescriptorReadiness => "a readiness watch waits on the native I/O reactor, which is not compiled for wasm32",
             Self::HttpClient => "the std.net.http.client wrappers are native-only and have no wasm32 networking bridge",
@@ -135,7 +130,6 @@ pub mod wasm_capability_ids {
     pub const DIAGNOSTIC_SOURCE_MAP: WasmCapabilityId = WasmCapabilityId("diagnostic-source-map");
     pub const DISTRIBUTED: WasmCapabilityId = WasmCapabilityId("distributed");
     pub const DNS: WasmCapabilityId = WasmCapabilityId("dns");
-    pub const FILESYSTEM_STREAMS: WasmCapabilityId = WasmCapabilityId("filesystem-streams");
     pub const HTTP_CLIENT: WasmCapabilityId = WasmCapabilityId("http-client");
     pub const HTTP_SERVER: WasmCapabilityId = WasmCapabilityId("http-server");
     pub const LAMBDA_ACTORS: WasmCapabilityId = WasmCapabilityId("lambda-actors");
@@ -185,10 +179,6 @@ pub const NATIVE_ONLY_WASM_MODULE_REJECTIONS: &[WasmModuleRejection] = &[
 
 /// Generated exact-function rejection classification.
 pub const NATIVE_ONLY_WASM_FUNCTION_REJECTIONS: &[WasmFunctionRejection] = &[
-    WasmFunctionRejection { module: "std.fs", function: "read", feature: WasmUnsupportedFeature::FilesystemStreams },
-    WasmFunctionRejection { module: "std.stream", function: "open", feature: WasmUnsupportedFeature::FilesystemStreams },
-    WasmFunctionRejection { module: "std.fs", function: "open_read", feature: WasmUnsupportedFeature::FilesystemStreams },
-    WasmFunctionRejection { module: "std.fs", function: "open_write", feature: WasmUnsupportedFeature::FilesystemStreams },
     WasmFunctionRejection { module: "std.os", function: "shutdown_signal", feature: WasmUnsupportedFeature::TerminationSignals },
     WasmFunctionRejection { module: "std.io", function: "watch_readable", feature: WasmUnsupportedFeature::DescriptorReadiness },
     WasmFunctionRejection { module: "std.io", function: "watch_writable", feature: WasmUnsupportedFeature::DescriptorReadiness },

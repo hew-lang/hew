@@ -93,7 +93,13 @@ test("v1: a suspending envelope release surfaces the child's panic", async () =>
           block(
             0,
             [
-              { op: "aggregate.make", dst: 0, shape: 0, fields: [], span: null },
+              {
+                op: "aggregate.make",
+                dst: 0,
+                shape: 0,
+                fields: [],
+                span: null,
+              },
               {
                 op: "aggregate.make",
                 dst: 1,
@@ -141,16 +147,12 @@ test("v1: a suspending envelope release surfaces the child's panic", async () =>
                 span: null,
               },
             ),
-            block(
-              1,
-              [{ op: "const.str", dst: 2, str: 0, span: null }],
-              {
-                op: "panic",
-                message: { value: 2, decision: "move" },
-                cleanup: { to: 2, args: [] },
-                span: null,
-              },
-            ),
+            block(1, [{ op: "const.str", dst: 2, str: 0, span: null }], {
+              op: "panic",
+              message: { value: 2, decision: "move" },
+              cleanup: { to: 2, args: [] },
+              span: null,
+            }),
             block(2, [], { op: "resume_unwind", span: null }),
           ],
           { params: [{ value: 0, own: "owned" }] },
@@ -827,22 +829,31 @@ test("v1: a stdin line read resumes with the raw line bytes, then empty bytes at
   assert.equal(stdout(trace), "first\r\n\nsecond\n\n");
 });
 
-test("v1: a native I/O suspension other than a stdin line read is refused at load", async () => {
-  const tcpRead = pkg({
-    runtime_families: [PRINT_LN],
-    suspend_kinds: ["NativeIo"],
-    functions: [
-      fn(0, "main", [
-        block(0, [], {
-          ...readLineTerm(0, 1),
-          detail: { operation: "TcpRead" },
-        }),
-        block(1, [], RETURN_UNIT),
-      ]),
-    ],
+// WASI preopens do not grant the browser VM access to guest paths. The VM
+// accepts file operations only through a host-supplied directory handle.
+for (const operation of [
+  "TcpRead",
+  "FileOpenRead",
+  "FileOpenWrite",
+  "StreamOpenFile",
+]) {
+  test(`v1: native I/O ${operation} is refused at load`, async () => {
+    const program = pkg({
+      runtime_families: [PRINT_LN],
+      suspend_kinds: ["NativeIo"],
+      functions: [
+        fn(0, "main", [
+          block(0, [], {
+            ...readLineTerm(0, 1),
+            detail: { operation },
+          }),
+          block(1, [], RETURN_UNIT),
+        ]),
+      ],
+    });
+    assertRejected(await run(program), `NativeIo::${operation}`);
   });
-  assertRejected(await run(tcpRead), "NativeIo::TcpRead");
-});
+}
 
 function decodeTerm(source, dst, to) {
   return {
@@ -942,7 +953,10 @@ test("v1: a seeded program prints the same numbers whatever the chaos seed is", 
   // A seeded integer draw followed by a float shares the native MT19937 stream,
   // independently of the scheduler's seed.
   assert.equal(stdout(await run(randomPackage, { seed: 1 })), "17\n0.569204\n");
-  assert.equal(stdout(await run(randomPackage, { seed: 9999 })), "17\n0.569204\n");
+  assert.equal(
+    stdout(await run(randomPackage, { seed: 9999 })),
+    "17\n0.569204\n",
+  );
 });
 
 // ── admission ───────────────────────────────────────────────────────────────

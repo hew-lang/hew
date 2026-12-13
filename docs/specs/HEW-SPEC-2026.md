@@ -6381,14 +6381,14 @@ or component. Ordinary methods and helpers operate on those values; a separate
 permission key is not passed beside each call.
 
 `std.fs.open_read(path)` returns an owning `ReadFile`, and
-`std.fs.open_write(path)` returns an owning `WriteFile`. These native resources
+`std.fs.open_write(path)` returns an owning `WriteFile`. These resources
 retain the opened file, not its path. `ReadFile.read()` reads the remaining
 bytes; `WriteFile.write(bytes)` advances the write cursor. Neither resource can
 open another path or perform the other direction's operation. Moving or
 replacing the original path does not redirect an already supplied resource.
 Their ordinary consuming `close` methods also run through required cleanup.
 
-`std.fs.open_read_dir(path)` and `std.fs.open_write_dir(path)` acquire native
+`std.fs.open_read_dir(path)` and `std.fs.open_write_dir(path)` acquire
 `ReadDir` and `WriteDir` resources over existing directories. A root retains
 the opened directory object. Child operations accept relative paths beneath
 that object; traversal above the root, absolute paths and escaping symlinks are refused.
@@ -6462,15 +6462,23 @@ actor's construction and callbacks.
 Confinement is independent of suspension and deterministic execution. Existing
 `fn[suspends]` types retain their meaning; no public effect-row syntax is
 introduced. An in-memory implementation can satisfy the same ordinary domain
-trait as a native resource adapter. Ambient file constructors remain native-only.
-A WASI host can explicitly preopen real directories. A browser host can supply
-origin-private filesystem (OPFS) directory handles through its execution options;
-no directory authority is supplied by default. Both hosts use the ordinary
-`ReadDir`, `WriteDir` and child file APIs. Browser picker-backed directories are
-refused because their symlink confinement is not standardized. Browser file
-writes are visible before returning, and cancellation drains or aborts pending
-host operations before releasing their borrowed resources. WASI preview1 host
-syscalls are synchronous and cannot be interrupted after entry.
+trait as a native resource adapter.
+
+On WASI, `std.fs.read`, `std.fs.open_read`, `std.fs.open_write` and
+`std.stream.open` resolve guest paths under directories explicitly preopened by
+the host. The default CLI runner supplies no such grant. An inaccessible path
+returns an error at acquisition. Regular file streams support chunk reads, line
+decoding, EOF and `select`. As on native targets, construction restrictions and
+generator policy apply independently of the host's filesystem grants.
+
+A browser host can supply origin-private filesystem (OPFS) directory handles
+through its execution options. The browser grants no directory authority by
+default. Both hosts use the ordinary `ReadDir`, `WriteDir` and child file APIs.
+Browser picker-backed directories are refused because their symlink confinement
+is not standardized. Browser file writes are visible before returning, and
+cancellation drains or aborts pending host operations before releasing their
+borrowed resources. WASI preview1 host syscalls are synchronous and cannot be
+interrupted after entry.
 
 Application source roots and the configured standard library remain trusted.
 This is a checked source boundary, not an operating-system sandbox or a

@@ -1,0 +1,33 @@
+import std.fs;
+
+import std.stream;
+
+fn main() {
+    let reader = fs.open_read("resource-read.bin").expect("open reader");
+    let content = reader.read().expect("read fixture");
+    assert(content == "known file: héllo 🌲".to_bytes());
+    assert(reader.read().expect("read EOF").is_empty());
+    reader.close();
+    let writer = fs.open_write("written.bin").expect("open writer");
+    // Split a UTF-8 code point across the stream's 4096-byte reads.
+    let long_line = "x".repeat(4095) + "🌲";
+    writer.write((long_line + "\r\n").to_bytes()).expect("write long line");
+    writer.write(content).expect("write fixture");
+    writer.write("\r\nsecond\n".to_bytes()).expect("append final line");
+    writer.close();
+    assert(fs.read("written.bin").expect("read written text") == long_line + "\r\nknown file: héllo 🌲\r\nsecond\n");
+    let lines = stream.open("written.bin").expect("open lines").lines();
+    assert(lines.recv().expect("long line") == long_line);
+    println(lines.recv().expect("fixture line"));
+    println(lines.recv().expect("second line"));
+    assert(lines.recv().is_none());
+    lines.close();
+    match fs.open_read("missing.bin") {
+        .Err(fs.IoError.NotFound(_)) => println("missing"),
+        _ => panic("missing file must return NotFound"),
+    }
+    match stream.open("missing.bin") {
+        .Err(message) => assert(!message.is_empty()),
+        .Ok(_) => panic("unexpected stream"),
+    }
+}

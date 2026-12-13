@@ -137,9 +137,8 @@ fn main() {
     }
 
     // The pipe runs on wasm32, so the `for` loop and the `Stream<T>` methods
-    // are admitted on both targets; the pair below is the parity oracle. The
-    // backings that still need the native I/O reactor are rejected by their own
-    // rows (`filesystem-streams`, `tcp-networking`).
+    // are admitted on both targets. The TCP backing still requires a native
+    // reactor and is rejected by its own capability row.
 
     #[test]
     fn wasm_admits_for_await_pipe_stream() {
@@ -308,27 +307,21 @@ fn main() {
     }
 
     #[test]
-    fn wasm_rejects_file_backed_stream_open() {
-        let source = concat!(
-            "import std.stream;\n",
-            "fn main() {\n",
-            "    let _ = stream.open(\"data.txt\");\n",
-            "}\n",
+    fn wasm_accepts_guest_paths_and_file_streams() {
+        let output = check_wasm_with_registry(
+            r#"
+            import std.fs as files;
+            import std.fs.{open_read as reader, open_write as writer};
+            import std.stream;
+            fn main() {
+                let _text = files.read("input");
+                let _reader = reader("input");
+                let _writer = writer("output");
+                let _stream = stream.open("input");
+            }
+            "#,
         );
-        let result = hew_parser::parse(source);
-        assert!(
-            result.errors.is_empty(),
-            "parse errors: {:?}",
-            result.errors
-        );
-        let mut checker = Checker::new(test_registry());
-        checker.enable_wasm_target();
-        let output = checker.check_program(&result.program);
-        assert!(
-            platform_error_contains(&output, "Ambient files and file-backed streams"),
-            "stream.open reads through the native I/O reactor and must stay rejected; got: {:?}",
-            output.errors
-        );
+        assert!(output.errors.is_empty(), "{:#?}", output.errors);
     }
 
     #[test]
@@ -410,12 +403,12 @@ fn main() {
     }
 
     #[test]
-    fn wasm_rejects_file_stream_owner_through_alias_call_and_function_value() {
+    fn wasm_rejects_host_identity_through_alias_call_and_function_value() {
         let source = concat!(
-            "import std.fs as files;\n",
+            "import std.os as system;\n",
             "fn main() {\n",
-            "    let _result = files.read(\"/dev/null\");\n",
-            "    let _producer = files.read;\n",
+            "    let _result = system.pid();\n",
+            "    let _producer = system.pid;\n",
             "}\n",
         );
         let output = check_wasm_with_registry(source);
@@ -424,9 +417,7 @@ fn main() {
             .iter()
             .filter(|error| {
                 error.kind == TypeErrorKind::PlatformLimitation
-                    && error
-                        .message
-                        .contains("Ambient files and file-backed streams")
+                    && error.message.contains("std.os host identity")
             })
             .count();
         assert_eq!(
@@ -439,11 +430,11 @@ fn main() {
     #[test]
     fn wasm_named_std_function_imports_preserve_exact_owner_for_calls_and_values() {
         for (binding, import) in [
-            ("read", "import std.fs.{ read };"),
-            ("read_handle", "import std.fs.{ read as read_handle };"),
+            ("pid", "import std.os.{ pid };"),
+            ("process_id", "import std.os.{ pid as process_id };"),
         ] {
             let source = format!(
-                "{import}\nfn main() {{ let _result = {binding}(\"/dev/null\"); let _producer = {binding}; }}\n"
+                "{import}\nfn main() {{ let _result = {binding}(); let _producer = {binding}; }}\n"
             );
             let parsed = hew_parser::parse(&source);
             assert!(
@@ -458,7 +449,7 @@ fn main() {
                 output
                     .import_fn_name_aliases
                     .get(&(None, 0, binding.to_string())),
-                Some(&"std.fs.read".to_string()),
+                Some(&"std.os.pid".to_string()),
                 "named binding `{binding}` must retain exact source identity; all bindings: {:#?}",
                 output.import_fn_name_aliases,
             );
@@ -467,14 +458,12 @@ fn main() {
                 .iter()
                 .filter(|error| {
                     error.kind == TypeErrorKind::PlatformLimitation
-                        && error
-                            .message
-                            .contains("Ambient files and file-backed streams")
+                        && error.message.contains("std.os host identity")
                 })
                 .count();
             assert_eq!(
                 rejections, 2,
-                "named binding `{binding}` must preserve the std.fs.read policy for call and value positions: {:#?}",
+                "named binding `{binding}` must preserve the std.os.pid policy for call and value positions: {:#?}",
                 output.errors
             );
             assert!(
@@ -495,9 +484,9 @@ fn main() {
                 "using named binding `{binding}` must credit its import: {:#?}",
                 output.warnings
             );
-            if binding == "read_handle" {
+            if binding == "process_id" {
                 assert!(
-                    !output.sigs().contains("try_read"),
+                    !output.sigs().contains("pid"),
                     "a renamed import must not publish the original bare name"
                 );
             }

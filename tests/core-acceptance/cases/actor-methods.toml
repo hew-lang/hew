@@ -5,6 +5,7 @@ source = "cases/actor-methods.hew"
 fixtures = "fixtures/file-resources"
 suites = ["acceptance", "safety"]
 timeout_seconds = 15
+engines = ["threads", "wasi"]
 
 [case.expected]
 stdout = "total count\ncount\n2\ntotal count\ncount\n5\nclosed\n"

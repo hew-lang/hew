@@ -5,6 +5,7 @@ source = "cases/select-file-stream.hew"
 fixtures = "fixtures/file-resources"
 suites = ["acceptance", "safety"]
 timeout_seconds = 30
+engines = ["threads", "wasi"]
 
 [case.expected]
 stdout = "main: file won: 23 bytes\nfile won: 23 bytes\nfile won: end of stream\n"

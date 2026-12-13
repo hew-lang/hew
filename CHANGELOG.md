@@ -45,6 +45,8 @@
 
 ### Changed (breaking)
 
+- WASI commands can replace a file without a process ID. An unconfirmed
+  directory sync returns `CommitError.Uncertain` after replacement.
 - Report a single actor failure when a handler observes an external stop.
   Retain independent cleanup failures and omit child cancellation acknowledgements.
 - Record new replay schedules for pipe writes and browser stop hooks.

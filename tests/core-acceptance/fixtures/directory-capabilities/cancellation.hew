@@ -1,5 +1,4 @@
 import std.fs;
-import std.os;
 import std.stream;
 
 #[confined]
@@ -28,7 +27,7 @@ fn started(consume entered: stream.Stream<i64>) -> duration {
 }
 
 fn main() {
-    let base = os.temp_dir() + f"/hew-directory-cancellation-{os.pid()}";
+    let base = "directory-cancellation";
     fs.mkdir_all(base + "/input").expect("input directory");
     fs.mkdir_all(base + "/output").expect("output directory");
     fs.write(base + "/input/order", "retained").expect("order fixture");

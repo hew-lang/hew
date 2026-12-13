@@ -55,6 +55,9 @@ Old spellings and layouts quoted below are history, not current guidance.
 
 ### Behaviour changes
 
+- **Atomic file replacement on WASI** uses the guest's directory grant.
+  If the host cannot sync the directory after renaming, `fs.write_atomic`
+  returns `CommitError.Uncertain`. Check the saved content before retrying.
 - **Browser string replacement** leaves the text unchanged when the
   search string is empty. To insert text between characters, iterate
   over the characters explicitly.

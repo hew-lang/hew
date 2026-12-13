@@ -2,8 +2,6 @@
 // into `dyn Error` for the report `main` prints.
 import std.fs;
 
-import std.os;
-
 import std.string;
 
 enum ConfigError {
@@ -14,6 +12,11 @@ enum ConfigError {
 impl Display for ConfigError {
     fn fmt(self) -> string {
         match self {
+            // The underlying error number belongs to the host ABI.
+            .Io(.NotFound(code)) => {
+                assert(code > 0);
+                "Io: NotFound"
+            }
             .Io(e) => f"Io: {e}",
             .Missing(key) => f"Missing: {key}",
         }
@@ -38,7 +41,7 @@ fn read_port(path: string) -> i64 fails ConfigError {
 }
 
 fn main() fails dyn Error {
-    let port = match read_port(f"{os.temp_dir()}/hew-missing-config-{os.pid()}.conf").context("loading app.conf") {
+    let port = match read_port("missing.conf").context("loading app.conf") {
         .Ok(value) => value,
         .Err(problem) => {
             println(problem.fmt());

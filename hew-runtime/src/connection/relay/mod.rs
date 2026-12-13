@@ -95,7 +95,7 @@ impl RelayHub {
             return None;
         }
         let circuit = Arc::new(Circuit {
-            conn_id: c_int::try_from(crate::transport::MAX_CONNS + slot).ok()?,
+            conn_id: c_int::try_from(crate::hew_node::listeners::DIRECT_SLOTS + slot).ok()?,
             left,
             right,
             endpoint: right.is_none().then(Arc::default),

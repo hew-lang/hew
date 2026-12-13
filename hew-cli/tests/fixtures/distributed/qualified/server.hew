@@ -11,7 +11,7 @@ extern "C" {
 
 fn main() {
     let kx = os.env("HEW_DIST_KX_DIR").expect("credentials");
-    Node.start(NodeConfig { bind: "127.0.0.1:0", transport: NodeTransport.Tcp, key: f"{kx}/server.key", cluster: f"{kx}/server.enrollment", seeds: [] }).expect("server start");
+    Node.start(NodeConfig { bind: "127.0.0.1:0", transport: NodeTransport.Tcp, key: f"{kx}/server.key", cluster: f"{kx}/server.enrollment", seeds: [], local: "" }).expect("server start");
     let intended = spawn active.Worker;
     let other = spawn sibling.Worker;
     let root = spawn Worker;

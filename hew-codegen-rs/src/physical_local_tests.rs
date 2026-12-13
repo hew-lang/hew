@@ -470,7 +470,15 @@ fn whole_program_images_keep_only_the_entry_body_external() {
     let linkage = |closed: bool| {
         let ctx = Context::create();
         let module = if closed {
-            build_module_with_host(&ctx, &physical, "whole", &machine, None, None)
+            build_module_with_host(
+                &ctx,
+                &physical,
+                "whole",
+                &machine,
+                None,
+                None,
+                ExecutableOptions::default(),
+            )
         } else {
             build_module(&ctx, &physical, "open", &machine)
         }
@@ -503,7 +511,15 @@ fn whole_program_bodies_declare_their_out_params_private() {
     let declaration = |closed: bool| {
         let ctx = Context::create();
         let module = if closed {
-            build_module_with_host(&ctx, &physical, "whole", &machine, None, None)
+            build_module_with_host(
+                &ctx,
+                &physical,
+                "whole",
+                &machine,
+                None,
+                None,
+                ExecutableOptions::default(),
+            )
         } else {
             build_module(&ctx, &physical, "open", &machine)
         }

@@ -22,6 +22,11 @@ use socket2::{Domain, Protocol, SockAddr, Socket, Type};
 use crate::reactor::{IoObject, Slot};
 use crate::set_last_error;
 
+mod local;
+#[cfg(test)]
+mod local_tests;
+pub(crate) use local::unix_socket_path;
+
 /// One budget covers a synchronous dial and its authenticated admission. The
 /// scoped context crosses the C transport vtable without changing its ABI;
 /// newly spawned connection readers do not inherit it.
@@ -384,22 +389,40 @@ fn wake_blocked_io(sock: &Socket) {
     }
 }
 
-/// Internal state for the TCP transport.
-struct TcpTransport {
+/// Native stream transports share the socket table, framing, cancellation,
+/// and authenticated TLS I/O. Only dial and bind depend on address family.
+struct StreamTransport {
     listen_sock: Option<Socket>,
+    unix_path: Option<local::SocketPath>,
     slots: SocketSlots,
 }
 
-impl TcpTransport {
-    fn new() -> Self {
+impl StreamTransport {
+    fn connect(&self, address: &SockAddr) -> c_int {
+        let protocol = (!address.is_unix()).then_some(Protocol::TCP);
+        let Ok(socket) = Socket::new(address.domain(), Type::STREAM, protocol) else {
+            return HEW_CONN_INVALID;
+        };
+        let timeout = connection_attempt_remaining().unwrap_or(CONNECTION_ATTEMPT_TIMEOUT);
+        if timeout.is_zero() || socket.connect_timeout(address, timeout).is_err() {
+            return HEW_CONN_INVALID;
+        }
+        if !address.is_unix() {
+            let _ = socket.set_tcp_nodelay(true);
+        }
+        self.slots.store_conn(socket)
+    }
+
+    fn new(name: &'static str) -> Self {
         Self {
             listen_sock: None,
-            slots: SocketSlots::new("tcp"),
+            unix_path: None,
+            slots: SocketSlots::new(name),
         }
     }
 }
 
-impl Drop for TcpTransport {
+impl Drop for StreamTransport {
     fn drop(&mut self) {
         if let Some(listener) = &self.listen_sock {
             crate::reactor::stop_listening(listener);
@@ -579,7 +602,7 @@ fn framed_recv(sock: &Socket, buf: &mut [u8]) -> c_int {
 
 fn accept_with_optional_timeout(listen_sock: &Socket, timeout_ms: c_int) -> Option<(Socket, bool)> {
     if timeout_ms >= 0 {
-        let _ = listen_sock.set_nonblocking(true);
+        listen_sock.set_nonblocking(true).ok()?;
         #[expect(clippy::cast_sign_loss, reason = "guarded by >= 0")]
         let dur = std::time::Duration::from_millis(timeout_ms as u64);
         let start = std::time::Instant::now();
@@ -617,23 +640,41 @@ unsafe extern "C" fn tcp_connect(impl_ptr: *mut c_void, address: *const c_char) 
     let Some(sock_addr) = parse_host_port(addr_str) else {
         return HEW_CONN_INVALID;
     };
+    // SAFETY: impl_ptr points to a valid StreamTransport.
+    unsafe { &*impl_ptr.cast::<StreamTransport>() }.connect(&SockAddr::from(sock_addr))
+}
 
-    let Ok(socket) = Socket::new(Domain::IPV4, Type::STREAM, Some(Protocol::TCP)) else {
+unsafe extern "C" fn unix_connect(impl_ptr: *mut c_void, address: *const c_char) -> c_int {
+    cabi_guard!(impl_ptr.is_null() || address.is_null(), HEW_CONN_INVALID);
+    // SAFETY: the caller supplies a live C string.
+    let address = unsafe { CStr::from_ptr(address) };
+    let Some(addr) = address
+        .to_str()
+        .ok()
+        .and_then(unix_socket_path)
+        .and_then(|p| SockAddr::unix(p).ok())
+    else {
         return HEW_CONN_INVALID;
     };
-    let connected = match connection_attempt_remaining() {
-        Some(remaining) if remaining.is_zero() => return HEW_CONN_INVALID,
-        Some(remaining) => socket.connect_timeout(&SockAddr::from(sock_addr), remaining),
-        None => socket.connect(&SockAddr::from(sock_addr)),
-    };
-    if connected.is_err() {
-        return HEW_CONN_INVALID;
-    }
-    let _ = socket.set_tcp_nodelay(true);
+    // SAFETY: impl_ptr points to a valid StreamTransport.
+    unsafe { &*impl_ptr.cast::<StreamTransport>() }.connect(&addr)
+}
 
-    // SAFETY: impl_ptr points to a valid TcpTransport.
-    let tcp = unsafe { &*impl_ptr.cast::<TcpTransport>() };
-    tcp.slots.store_conn(socket)
+unsafe extern "C" fn unix_listen(impl_ptr: *mut c_void, address: *const c_char) -> c_int {
+    cabi_guard!(impl_ptr.is_null() || address.is_null(), -1);
+    // SAFETY: the caller supplies a live C string.
+    let address = unsafe { CStr::from_ptr(address) };
+    let Some(path) = address.to_str().ok().and_then(unix_socket_path) else {
+        return -1;
+    };
+    let Ok((listener, guard)) = local::bind(path) else {
+        return -1;
+    };
+    // SAFETY: the caller exclusively owns this transport during listen.
+    let stream = unsafe { &mut *impl_ptr.cast::<StreamTransport>() };
+    stream.listen_sock = Some(listener);
+    stream.unix_path = Some(guard);
+    0
 }
 
 unsafe extern "C" fn tcp_listen(impl_ptr: *mut c_void, address: *const c_char) -> c_int {
@@ -646,7 +687,11 @@ unsafe extern "C" fn tcp_listen(impl_ptr: *mut c_void, address: *const c_char) -
         return -1;
     };
 
-    let Ok(socket) = Socket::new(Domain::IPV4, Type::STREAM, Some(Protocol::TCP)) else {
+    let Ok(socket) = Socket::new(
+        Domain::for_address(sock_addr),
+        Type::STREAM,
+        Some(Protocol::TCP),
+    ) else {
         return -1;
     };
     let _ = socket.set_reuse_address(true);
@@ -657,31 +702,33 @@ unsafe extern "C" fn tcp_listen(impl_ptr: *mut c_void, address: *const c_char) -
         return -1;
     }
 
-    // SAFETY: impl_ptr points to a valid TcpTransport.
-    let tcp = unsafe { &mut *impl_ptr.cast::<TcpTransport>() };
+    // SAFETY: impl_ptr points to a valid StreamTransport.
+    let tcp = unsafe { &mut *impl_ptr.cast::<StreamTransport>() };
     tcp.listen_sock = Some(socket);
     0
 }
 
-unsafe extern "C" fn tcp_accept(impl_ptr: *mut c_void, timeout_ms: c_int) -> c_int {
+unsafe extern "C" fn stream_accept(impl_ptr: *mut c_void, timeout_ms: c_int) -> c_int {
     cabi_guard!(impl_ptr.is_null(), HEW_CONN_INVALID);
-    // SAFETY: impl_ptr points to a valid TcpTransport.
-    let tcp = unsafe { &*impl_ptr.cast::<TcpTransport>() };
-    let Some(listen_sock) = &tcp.listen_sock else {
+    // SAFETY: impl_ptr points to a valid StreamTransport.
+    let stream = unsafe { &*impl_ptr.cast::<StreamTransport>() };
+    let Some(listen_sock) = &stream.listen_sock else {
         return HEW_CONN_INVALID;
     };
 
     let Some((conn, used_timeout)) = accept_with_optional_timeout(listen_sock, timeout_ms) else {
         return HEW_CONN_INVALID;
     };
-    let _ = conn.set_tcp_nodelay(true);
-    if used_timeout {
-        let _ = conn.set_nonblocking(false);
+    if stream.unix_path.is_none() {
+        let _ = conn.set_tcp_nodelay(true);
     }
-    tcp.slots.store_conn(conn)
+    if used_timeout && conn.set_nonblocking(false).is_err() {
+        return HEW_CONN_INVALID;
+    }
+    stream.slots.store_conn(conn)
 }
 
-unsafe extern "C" fn tcp_send(
+unsafe extern "C" fn stream_send(
     impl_ptr: *mut c_void,
     conn: c_int,
     data: *const c_void,
@@ -691,9 +738,9 @@ unsafe extern "C" fn tcp_send(
         impl_ptr.is_null() || data.is_null() || len > isize::MAX as usize,
         -1
     );
-    // SAFETY: impl_ptr points to a valid TcpTransport.
-    let tcp = unsafe { &*impl_ptr.cast::<TcpTransport>() };
-    let sock = match tcp.slots.get_conn(conn) {
+    // SAFETY: impl_ptr points to a valid StreamTransport.
+    let stream = unsafe { &*impl_ptr.cast::<StreamTransport>() };
+    let sock = match stream.slots.get_conn(conn) {
         Ok(Some(sock)) => sock,
         Ok(None) | Err(ConnLookupError::Poisoned { .. }) => return -1,
     };
@@ -711,7 +758,7 @@ unsafe extern "C" fn tcp_send(
     result
 }
 
-unsafe extern "C" fn tcp_recv(
+unsafe extern "C" fn stream_recv(
     impl_ptr: *mut c_void,
     conn: c_int,
     buf: *mut c_void,
@@ -721,9 +768,9 @@ unsafe extern "C" fn tcp_recv(
         impl_ptr.is_null() || buf.is_null() || buf_size > isize::MAX as usize,
         -1
     );
-    // SAFETY: impl_ptr points to a valid TcpTransport.
-    let tcp = unsafe { &*impl_ptr.cast::<TcpTransport>() };
-    let sock = match tcp.slots.get_conn(conn) {
+    // SAFETY: impl_ptr points to a valid StreamTransport.
+    let stream = unsafe { &*impl_ptr.cast::<StreamTransport>() };
+    let sock = match stream.slots.get_conn(conn) {
         Ok(Some(sock)) => sock,
         Ok(None) | Err(ConnLookupError::Poisoned { .. }) => return -1,
     };
@@ -741,28 +788,47 @@ unsafe extern "C" fn tcp_recv(
     result
 }
 
-unsafe extern "C" fn tcp_close_conn(impl_ptr: *mut c_void, conn: c_int) {
+unsafe extern "C" fn stream_close_conn(impl_ptr: *mut c_void, conn: c_int) {
     cabi_guard!(impl_ptr.is_null());
-    // SAFETY: impl_ptr points to a valid TcpTransport.
-    let tcp = unsafe { &*impl_ptr.cast::<TcpTransport>() };
-    tcp.slots.remove_conn(conn);
+    // SAFETY: impl_ptr points to a valid StreamTransport.
+    let stream = unsafe { &*impl_ptr.cast::<StreamTransport>() };
+    stream.slots.remove_conn(conn);
 }
 
-unsafe extern "C" fn tcp_destroy(impl_ptr: *mut c_void) {
+unsafe extern "C" fn stream_destroy(impl_ptr: *mut c_void) {
     cabi_guard!(impl_ptr.is_null());
-    // SAFETY: impl_ptr was created by Box::into_raw in hew_transport_tcp_new.
-    let _ = unsafe { Box::from_raw(impl_ptr.cast::<TcpTransport>()) }; // ALLOCATOR-PAIRING: GlobalAlloc
+    // SAFETY: the stream constructor created impl_ptr with Box::into_raw.
+    let _ = unsafe { Box::from_raw(impl_ptr.cast::<StreamTransport>()) }; // ALLOCATOR-PAIRING: GlobalAlloc
 }
 
 static TCP_OPS: HewTransportOps = HewTransportOps {
     connect: Some(tcp_connect),
     listen: Some(tcp_listen),
-    accept: Some(tcp_accept),
-    send: Some(tcp_send),
-    recv: Some(tcp_recv),
-    close_conn: Some(tcp_close_conn),
-    destroy: Some(tcp_destroy),
+    accept: Some(stream_accept),
+    send: Some(stream_send),
+    recv: Some(stream_recv),
+    close_conn: Some(stream_close_conn),
+    destroy: Some(stream_destroy),
 };
+
+static UNIX_OPS: HewTransportOps = HewTransportOps {
+    connect: Some(unix_connect),
+    listen: Some(unix_listen),
+    accept: Some(stream_accept),
+    send: Some(stream_send),
+    recv: Some(stream_recv),
+    close_conn: Some(stream_close_conn),
+    destroy: Some(stream_destroy),
+};
+
+/// Whether this is the native Unix socket transport.
+///
+/// # Safety
+/// The transport pointer is null or valid for this call.
+pub(crate) unsafe fn hew_transport_is_unix(transport: *const HewTransport) -> bool {
+    // SAFETY: the caller supplies a live transport or null.
+    unsafe { transport.as_ref() }.is_some_and(|t| std::ptr::eq(t.ops, &raw const UNIX_OPS))
+}
 
 /// Whether `transport` is the native TCP transport, by ops identity.
 ///
@@ -821,12 +887,12 @@ impl NodeSocket {
 /// The caller pins a valid transport and its connection slot for the lookup.
 pub(crate) unsafe fn node_socket(transport: *mut HewTransport, conn: c_int) -> Option<NodeSocket> {
     // SAFETY: caller pins the transport and the ops check establishes its type.
-    if !unsafe { hew_transport_is_tcp(transport) } {
+    if !unsafe { hew_transport_is_tcp(transport) || hew_transport_is_unix(transport) } {
         return None;
     }
-    // SAFETY: TCP ops identify this private type. Null drivers are refused.
-    let tcp = unsafe { (*transport).r#impl.cast::<TcpTransport>().as_ref() }?;
-    Some(NodeSocket(tcp.slots.get_conn(conn).ok()??))
+    // SAFETY: both stream vtables identify this private type.
+    let stream = unsafe { (*transport).r#impl.cast::<StreamTransport>().as_ref() }?;
+    Some(NodeSocket(stream.slots.get_conn(conn).ok()??))
 }
 
 /// The port a TCP transport's listener is bound to, or `None` for another
@@ -843,8 +909,8 @@ pub(crate) unsafe fn hew_transport_tcp_bound_port(transport: *mut HewTransport) 
     if !std::ptr::eq(transport.ops, &raw const TCP_OPS) || transport.r#impl.is_null() {
         return None;
     }
-    // SAFETY: the TCP ops check above guarantees the impl pointer is a TcpTransport.
-    let tcp = unsafe { &*transport.r#impl.cast::<TcpTransport>() };
+    // SAFETY: the TCP ops check above guarantees the impl pointer is a StreamTransport.
+    let tcp = unsafe { &*transport.r#impl.cast::<StreamTransport>() };
     tcp.listen_sock
         .as_ref()?
         .local_addr()
@@ -869,16 +935,14 @@ pub(crate) unsafe fn hew_transport_cancel_io(transport: *mut HewTransport) {
     if transport.r#impl.is_null() {
         return;
     }
-    if std::ptr::eq(transport.ops, &raw const TCP_OPS) {
-        // SAFETY: the TCP ops check guarantees the impl pointer is a TcpTransport.
-        unsafe { &*transport.r#impl.cast::<TcpTransport>() }
+    if std::ptr::eq(transport.ops, &raw const TCP_OPS)
+        || std::ptr::eq(transport.ops, &raw const UNIX_OPS)
+    {
+        // SAFETY: both vtables use StreamTransport.
+        unsafe { &*transport.r#impl.cast::<StreamTransport>() }
             .slots
             .cancel_all();
     } else {
-        // Whichever of these is compiled in recognises its own transport; on
-        // a build with neither, only TCP transports exist.
-        #[cfg(unix)]
-        unix_transport::cancel_io(transport);
         #[cfg(feature = "quic")]
         crate::quic_mesh::cancel_io(transport);
     }
@@ -904,8 +968,8 @@ pub(crate) unsafe fn hew_transport_conn_remote_addr(
     // SAFETY: caller guarantees `transport` is valid for this call.
     let t = unsafe { &*transport };
     if std::ptr::eq(t.ops, &raw const TCP_OPS) && !t.r#impl.is_null() {
-        // SAFETY: the TCP ops check guarantees the impl pointer is a TcpTransport.
-        let tcp = unsafe { &*t.r#impl.cast::<TcpTransport>() };
+        // SAFETY: the TCP ops check guarantees the impl pointer is a StreamTransport.
+        let tcp = unsafe { &*t.r#impl.cast::<StreamTransport>() };
         return tcp.slots.peer_addr(conn_id);
     }
     #[cfg(feature = "quic")]
@@ -928,10 +992,23 @@ pub(crate) unsafe fn hew_transport_conn_remote_addr(
 /// The returned pointer must be freed by calling the transport's `destroy` op.
 #[no_mangle]
 pub unsafe extern "C" fn hew_transport_tcp_new() -> *mut HewTransport {
-    let tcp = Box::new(TcpTransport::new());
+    new_stream("tcp", &TCP_OPS)
+}
+
+/// Create a native pathname Unix domain socket transport.
+///
+/// # Safety
+/// The caller must destroy the driver and release the returned transport.
+#[no_mangle]
+pub unsafe extern "C" fn hew_transport_unix_new() -> *mut HewTransport {
+    new_stream("unix", &UNIX_OPS)
+}
+
+fn new_stream(name: &'static str, ops: &'static HewTransportOps) -> *mut HewTransport {
+    let stream = Box::new(StreamTransport::new(name));
     let transport = Box::new(HewTransport {
-        ops: &raw const TCP_OPS,
-        r#impl: Box::into_raw(tcp).cast::<c_void>(), // ALLOCATOR-PAIRING: GlobalAlloc
+        ops,
+        r#impl: Box::into_raw(stream).cast::<c_void>(), // ALLOCATOR-PAIRING: GlobalAlloc
     });
     Box::into_raw(transport) // ALLOCATOR-PAIRING: GlobalAlloc
 }
@@ -2301,7 +2378,7 @@ mod tests {
     fn tcp_get_conn_reports_poison_instead_of_missing_conn() {
         let _guard = crate::runtime_test_guard();
         crate::hew_clear_error();
-        let tcp = TcpTransport::new();
+        let tcp = StreamTransport::new("tcp");
         assert!(matches!(tcp.slots.get_conn(0), Ok(None)));
 
         let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
@@ -3282,227 +3359,6 @@ pub extern "C" fn hew_connection_is_valid(handle: c_int) -> bool {
     handle > 0
 }
 
-// ===========================================================================
-// Unix domain socket transport
-// ===========================================================================
-
-#[cfg(unix)]
-mod unix_transport {
-    use super::{
-        accept_with_optional_timeout, c_char, c_int, c_void, framed_recv, framed_send, CStr,
-        ConnLookupError, Domain, HewTransport, HewTransportOps, SockAddr, Socket, SocketSlots,
-        Type, HEW_CONN_INVALID,
-    };
-
-    /// Internal state for the Unix domain socket transport.
-    struct UnixTransport {
-        listen_sock: Option<Socket>,
-        path: Option<String>,
-        slots: SocketSlots,
-    }
-
-    impl UnixTransport {
-        fn new() -> Self {
-            Self {
-                listen_sock: None,
-                path: None,
-                slots: SocketSlots::new("unix"),
-            }
-        }
-    }
-
-    impl Drop for UnixTransport {
-        fn drop(&mut self) {
-            drop(self.listen_sock.take());
-            if let Some(ref path) = self.path {
-                let _ = std::fs::remove_file(path);
-            }
-        }
-    }
-
-    // ---- Unix vtable callbacks -------------------------------------------------
-
-    unsafe extern "C" fn unix_connect(impl_ptr: *mut c_void, address: *const c_char) -> c_int {
-        cabi_guard!(impl_ptr.is_null() || address.is_null(), HEW_CONN_INVALID);
-        // SAFETY: caller guarantees address is a valid C string.
-        let Ok(addr_str) = unsafe { CStr::from_ptr(address) }.to_str() else {
-            return HEW_CONN_INVALID;
-        };
-
-        let Ok(socket) = Socket::new(Domain::UNIX, Type::STREAM, None) else {
-            return HEW_CONN_INVALID;
-        };
-        let Ok(sock_addr) = SockAddr::unix(addr_str) else {
-            return HEW_CONN_INVALID;
-        };
-        if socket.connect(&sock_addr).is_err() {
-            return HEW_CONN_INVALID;
-        }
-
-        // SAFETY: impl_ptr points to a valid UnixTransport.
-        let ut = unsafe { &*impl_ptr.cast::<UnixTransport>() };
-        ut.slots.store_conn(socket)
-    }
-
-    unsafe extern "C" fn unix_listen(impl_ptr: *mut c_void, address: *const c_char) -> c_int {
-        cabi_guard!(impl_ptr.is_null() || address.is_null(), -1);
-        // SAFETY: caller guarantees address is a valid C string.
-        let Ok(addr_str) = unsafe { CStr::from_ptr(address) }.to_str() else {
-            return -1;
-        };
-
-        // Remove existing socket file.
-        let _ = std::fs::remove_file(addr_str);
-
-        let Ok(socket) = Socket::new(Domain::UNIX, Type::STREAM, None) else {
-            return -1;
-        };
-        let Ok(sock_addr) = SockAddr::unix(addr_str) else {
-            return -1;
-        };
-        if socket.bind(&sock_addr).is_err() {
-            return -1;
-        }
-        if socket.listen(128).is_err() {
-            return -1;
-        }
-
-        // SAFETY: impl_ptr points to a valid UnixTransport.
-        let ut = unsafe { &mut *impl_ptr.cast::<UnixTransport>() };
-        ut.listen_sock = Some(socket);
-        ut.path = Some(addr_str.to_owned());
-        0
-    }
-
-    unsafe extern "C" fn unix_accept(impl_ptr: *mut c_void, timeout_ms: c_int) -> c_int {
-        cabi_guard!(impl_ptr.is_null(), HEW_CONN_INVALID);
-        // SAFETY: impl_ptr points to a valid UnixTransport.
-        let ut = unsafe { &*impl_ptr.cast::<UnixTransport>() };
-        let Some(listen_sock) = &ut.listen_sock else {
-            return HEW_CONN_INVALID;
-        };
-
-        match accept_with_optional_timeout(listen_sock, timeout_ms) {
-            Some((conn, true)) => {
-                let _ = conn.set_nonblocking(false);
-                ut.slots.store_conn(conn)
-            }
-            Some((conn, false)) => ut.slots.store_conn(conn),
-            None => HEW_CONN_INVALID,
-        }
-    }
-
-    unsafe extern "C" fn unix_send(
-        impl_ptr: *mut c_void,
-        conn: c_int,
-        data: *const c_void,
-        len: usize,
-    ) -> c_int {
-        cabi_guard!(
-            impl_ptr.is_null() || data.is_null() || len > isize::MAX as usize,
-            -1
-        );
-        // SAFETY: impl_ptr points to a valid UnixTransport.
-        let ut = unsafe { &*impl_ptr.cast::<UnixTransport>() };
-        let sock = match ut.slots.get_conn(conn) {
-            Ok(Some(sock)) => sock,
-            Ok(None) | Err(ConnLookupError::Poisoned { .. }) => return -1,
-        };
-        let slice = if len == 0 {
-            &[]
-        } else {
-            // SAFETY: data is valid for `len` bytes per caller contract.
-            unsafe { std::slice::from_raw_parts(data.cast::<u8>(), len) }
-        };
-        framed_send(&sock, slice)
-    }
-
-    unsafe extern "C" fn unix_recv(
-        impl_ptr: *mut c_void,
-        conn: c_int,
-        buf: *mut c_void,
-        buf_size: usize,
-    ) -> c_int {
-        cabi_guard!(
-            impl_ptr.is_null() || buf.is_null() || buf_size > isize::MAX as usize,
-            -1
-        );
-        // SAFETY: impl_ptr points to a valid UnixTransport.
-        let ut = unsafe { &*impl_ptr.cast::<UnixTransport>() };
-        let sock = match ut.slots.get_conn(conn) {
-            Ok(Some(sock)) => sock,
-            Ok(None) | Err(ConnLookupError::Poisoned { .. }) => return -1,
-        };
-        let slice = if buf_size == 0 {
-            &mut []
-        } else {
-            // SAFETY: buf is valid for buf_size bytes per caller contract.
-            unsafe { std::slice::from_raw_parts_mut(buf.cast::<u8>(), buf_size) }
-        };
-        framed_recv(&sock, slice)
-    }
-
-    unsafe extern "C" fn unix_close_conn(impl_ptr: *mut c_void, conn: c_int) {
-        cabi_guard!(impl_ptr.is_null());
-        // SAFETY: impl_ptr points to a valid UnixTransport.
-        let ut = unsafe { &*impl_ptr.cast::<UnixTransport>() };
-        ut.slots.remove_conn(conn);
-    }
-
-    unsafe extern "C" fn unix_destroy(impl_ptr: *mut c_void) {
-        cabi_guard!(impl_ptr.is_null());
-        // SAFETY: impl_ptr was created by Box::into_raw in hew_transport_unix_new.
-        let _ = unsafe { Box::from_raw(impl_ptr.cast::<UnixTransport>()) }; // ALLOCATOR-PAIRING: GlobalAlloc
-    }
-
-    /// The Unix-socket arm of [`super::hew_transport_cancel_io`].
-    pub(super) fn cancel_io(transport: &HewTransport) {
-        if std::ptr::eq(transport.ops, &raw const UNIX_OPS) {
-            // SAFETY: the Unix ops check guarantees the impl pointer is a
-            // UnixTransport, and the caller checked it non-null.
-            unsafe { &*transport.r#impl.cast::<UnixTransport>() }
-                .slots
-                .cancel_all();
-        }
-    }
-
-    static UNIX_OPS: HewTransportOps = HewTransportOps {
-        connect: Some(unix_connect),
-        listen: Some(unix_listen),
-        accept: Some(unix_accept),
-        send: Some(unix_send),
-        recv: Some(unix_recv),
-        close_conn: Some(unix_close_conn),
-        destroy: Some(unix_destroy),
-    };
-
-    /// Create a new Unix domain socket transport.
-    ///
-    /// # Safety
-    ///
-    /// The returned pointer must be freed by calling the transport's `destroy` op.
-    #[no_mangle]
-    pub unsafe extern "C" fn hew_transport_unix_new() -> *mut HewTransport {
-        let ut = Box::new(UnixTransport::new());
-        let transport = Box::new(HewTransport {
-            ops: &raw const UNIX_OPS,
-            r#impl: Box::into_raw(ut).cast::<c_void>(), // ALLOCATOR-PAIRING: GlobalAlloc
-        });
-        Box::into_raw(transport) // ALLOCATOR-PAIRING: GlobalAlloc
-    }
-}
-
-#[cfg(not(unix))]
-mod unix_transport {
-    use super::HewTransport;
-
-    /// Stub for non-Unix platforms.
-    #[no_mangle]
-    pub unsafe extern "C" fn hew_transport_unix_new() -> *mut HewTransport {
-        std::ptr::null_mut()
-    }
-}
-
 #[cfg(test)]
 mod attempt_deadline_tests {
     use super::*;
@@ -3531,9 +3387,9 @@ mod attempt_deadline_tests {
             let impl_ptr = (*t).r#impl;
             let byte = 0_u8;
             let mut slot = 0_u8;
-            assert_eq!(tcp_send(impl_ptr, -1, (&raw const byte).cast(), 0), -1);
+            assert_eq!(stream_send(impl_ptr, -1, (&raw const byte).cast(), 0), -1);
             assert_eq!(
-                tcp_send(
+                stream_send(
                     impl_ptr,
                     -1,
                     (&raw const byte).cast(),
@@ -3541,9 +3397,9 @@ mod attempt_deadline_tests {
                 ),
                 -1
             );
-            assert_eq!(tcp_recv(impl_ptr, -1, (&raw mut slot).cast(), 0), -1);
+            assert_eq!(stream_recv(impl_ptr, -1, (&raw mut slot).cast(), 0), -1);
             assert_eq!(
-                tcp_recv(
+                stream_recv(
                     impl_ptr,
                     -1,
                     (&raw mut slot).cast(),

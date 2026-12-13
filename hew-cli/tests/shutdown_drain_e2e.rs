@@ -2143,7 +2143,7 @@ actor Consumer {{
 }}
 
 fn main() {{
-    let config = NodeConfig {{ bind: "127.0.0.1:0", transport: NodeTransport.QuicMesh, key: "{key}", cluster: "", seeds: [] }};
+    let config = NodeConfig {{ bind: "127.0.0.1:0", transport: NodeTransport.QuicMesh, key: "{key}", cluster: "", seeds: [], local: "" }};
     match Node.start(config) {{
         .Ok(_) => {{}}
         .Err(_) => panic("node start failed"),

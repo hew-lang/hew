@@ -129,6 +129,7 @@ const MAX_INBOUND_ADMISSIONS_PER_SOURCE: usize = 4;
 /// /64, since one host can hold a whole /64.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(super) enum SourceKey {
+    Local,
     V4(std::net::Ipv4Addr),
     V6(u64),
 }
@@ -216,9 +217,15 @@ pub(crate) unsafe fn spawn_inbound_admission(mgr: *mut HewConnMgr, conn_id: c_in
     // node still sees a dial that crossed its own as overlapping it.
     let start = AdmissionStart::now(manager, ConnectionOrigin::Accepted);
     // SAFETY: the manager pins its transport; `conn_id` is a live accepted handle.
-    let source =
-        unsafe { crate::transport::hew_transport_conn_remote_addr(manager.transport, conn_id) }
-            .map(|addr| SourceKey::of(addr.ip()));
+    let source = unsafe {
+        let (child, slot) = crate::hew_node::listeners::carrier(manager.transport, conn_id);
+        if crate::transport::hew_transport_is_unix(child) {
+            Some(SourceKey::Local)
+        } else {
+            crate::transport::hew_transport_conn_remote_addr(child, slot)
+                .map(|addr| SourceKey::of(addr.ip()))
+        }
+    };
     let source_slot = match source {
         Some(key) => {
             let Some(slot) = SourceSlot::claim(manager, key) else {

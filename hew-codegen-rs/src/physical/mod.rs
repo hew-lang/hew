@@ -283,6 +283,16 @@ pub fn physical_target_for_inventory(
         .map_err(|error| CodegenError::FailClosed(error.to_string()))
 }
 
+/// Choices for a program that owns its process entry.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct ExecutableOptions {
+    /// Allow parallel emission of a large statically linked program.
+    pub allow_parallel_object: bool,
+    /// Native transport mask (bit 0 local, bit 1 network). An automatic
+    /// build leaves the runtime default alone and needs no extra entry call.
+    pub node_support: Option<u8>,
+}
+
 /// Emit one native object and, when requested, diagnostic LLVM IR from
 /// verified physical MIR.
 ///
@@ -294,7 +304,7 @@ pub fn emit_physical_object(
     verified: &VerifiedPhysicalModule,
     options: &PhysicalEmitOptions<'_>,
 ) -> Result<EmitArtefacts, CodegenError> {
-    emit_physical_object_with_host(verified, options, None, false)
+    emit_executable_object(verified, options, ExecutableOptions::default())
 }
 
 /// Emit the native object of a statically linked executable. Large Linux
@@ -306,7 +316,42 @@ pub fn emit_static_executable_object(
     verified: &VerifiedPhysicalModule,
     options: &PhysicalEmitOptions<'_>,
 ) -> Result<EmitArtefacts, CodegenError> {
-    emit_physical_object_with_host(verified, options, None, true)
+    emit_executable_object(
+        verified,
+        options,
+        ExecutableOptions {
+            allow_parallel_object: true,
+            ..ExecutableOptions::default()
+        },
+    )
+}
+
+/// Emit a program object with its process-wide transport policy.
+///
+/// # Errors
+/// Returns target, policy, LLVM or output errors.
+pub fn emit_executable_object(
+    verified: &VerifiedPhysicalModule,
+    options: &PhysicalEmitOptions<'_>,
+    executable: ExecutableOptions,
+) -> Result<EmitArtefacts, CodegenError> {
+    if let Some(mask) = executable.node_support {
+        let module = verified.module();
+        if mask & !hew_cabi::node::ALL != 0 {
+            return Err(CodegenError::Link("invalid node support mask".into()));
+        }
+        if mask != 0 && module.target.triple.starts_with("wasm32") {
+            return Err(CodegenError::Link(
+                "node transports require a native program".into(),
+            ));
+        }
+        if module.entry_callable.is_none() && module.test_entries.is_empty() {
+            return Err(CodegenError::Link(
+                "--node-support requires a process entry".into(),
+            ));
+        }
+    }
+    emit_physical_object_with_host(verified, options, None, executable)
 }
 
 /// Emit an experimental C wrapper and its verified library body.
@@ -322,14 +367,19 @@ pub fn emit_host_object(
             "portable exports retain code through their instance, not native loader leases".into(),
         ));
     }
-    emit_physical_object_with_host(export.verified, options, Some(export), false)
+    emit_physical_object_with_host(
+        export.verified,
+        options,
+        Some(export),
+        ExecutableOptions::default(),
+    )
 }
 
 fn emit_physical_object_with_host(
     verified: &VerifiedPhysicalModule,
     options: &PhysicalEmitOptions<'_>,
     host: Option<&HostExport<'_>>,
-    allow_parallel_object: bool,
+    executable: ExecutableOptions,
 ) -> Result<EmitArtefacts, CodegenError> {
     let triple = options
         .target_triple
@@ -362,7 +412,7 @@ fn emit_physical_object_with_host(
         options.debug_source,
         options.build_info,
         options.debug_script_dir.as_deref(),
-        allow_parallel_object,
+        executable,
     )?;
     if !wasm {
         return Ok(EmitArtefacts {
@@ -413,7 +463,7 @@ pub fn validate_physical_codegen(
         None,
         None,
         None,
-        false,
+        ExecutableOptions::default(),
     )
 }
 
@@ -433,7 +483,7 @@ fn emit_physical_to_paths(
     debug_source: Option<DebugSource<'_>>,
     build_info: Option<&str>,
     debug_script_dir: Option<&Path>,
-    allow_parallel_object: bool,
+    executable: ExecutableOptions,
 ) -> CodegenResult<()> {
     let machine = crate::llvm::target_machine_for_triple_with_opt_level(triple, opt_level)?;
     if debug_source.is_some()
@@ -462,6 +512,7 @@ fn emit_physical_to_paths(
         &machine,
         host,
         debug_source,
+        executable,
     )?;
     if let Some(version) = build_info.filter(|_| !triple.starts_with("wasm32")) {
         build_info::emit_build_info(&llvm_module, version, triple);
@@ -470,6 +521,25 @@ fn emit_physical_to_paths(
         symtab::emit_gdb_script_section(&llvm_module, dir, triple);
     }
     crate::llvm::run_module_pipeline(&llvm_module, &machine, opt_level)?;
+    // Check the final references, including imports and calls through a
+    // helper. An unused helper removed by global DCE needs no node runtime.
+    if executable.node_support == Some(0)
+        && ["hew_node_api_start_config", "hew_node_start"]
+            .iter()
+            .any(|symbol| {
+                use inkwell::values::BasicValue;
+                llvm_module.get_function(symbol).is_some_and(|f| {
+                    f.as_global_value()
+                        .as_pointer_value()
+                        .get_first_use()
+                        .is_some()
+                })
+            })
+    {
+        return Err(CodegenError::Link(
+            "Node.start requires node support. Remove --node-support=none or select local, network or all.".into(),
+        ));
+    }
     // The optimized callable order is complete here, including coroutine
     // parts. Capture it before instrumentation adds discardable helper bodies.
     let symbols = if triple.starts_with("wasm") {
@@ -491,7 +561,7 @@ fn emit_physical_to_paths(
             .llvm_ctx_with(|| format!("write physical LLVM IR to {}", path.display()))?;
     }
     #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
-    if allow_parallel_object
+    if executable.allow_parallel_object
         && triple == "x86_64-unknown-linux-gnu"
         && opt_level == OptLevel::O2
         && host.is_none()
@@ -509,7 +579,7 @@ fn emit_physical_to_paths(
         }
     }
     #[cfg(not(all(target_os = "linux", target_arch = "x86_64")))]
-    let _ = (allow_parallel_object, symbol_slots);
+    let _ = symbol_slots;
     if let Some(path) = object_path {
         machine
             .write_to_file(&llvm_module, FileType::Object, path)

@@ -6009,7 +6009,14 @@ With a local SPIRE agent, set `config.cluster` to a
 Each replica can keep a persistent key or set `config.key = ":ephemeral:"`
 to get a new `NodeId` on every start. Replicas can share the same workload ID.
 
-Both TCP and QUIC mesh use TLS 1.3 with hybrid X25519 and ML-KEM-768.
+To run local workers, use `NodeTransport.Unix` with an absolute socket path
+in `config.bind`. For a node that also serves the network, keep TCP or QUIC
+and set `config.local = "/run/hew/worker.sock";`. A local peer can then call
+`Node.connect("unix:/run/hew/worker.sock")`. Use
+[build and runtime permissions](network-security.md#choose-which-processes-can-communicate)
+to restrict deployment to the necessary carriers.
+
+Unix sockets, TCP and QUIC mesh use TLS 1.3 with hybrid X25519 and ML-KEM-768.
 Each endpoint signs its node handshake and a value derived from this
 specific TLS session. Direct and relayed connections require membership
 and proof of signing key possession before routing. An actor export grants

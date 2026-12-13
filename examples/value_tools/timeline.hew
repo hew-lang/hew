@@ -1,0 +1,8 @@
+import std.timeline;
+
+fn main() {
+    var history = timeline.start("draft", 3).expect("capacity");
+    _ = history.record("published").expect("record");
+    assert(history.undo());
+    println(history.current());
+}

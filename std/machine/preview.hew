@@ -1,0 +1,28 @@
+//! Evaluate events on independent machine values. Outputs are data only.
+
+pub type Preview<M, R> {
+    next: M;
+    report: R;
+}
+
+/// Return the candidate and report without touching the input.
+pub fn run<M: Machine>(current: M, event: M.Event, limit: i64 = 1024) -> Result<Preview<M, M.Step>, MachineStepError> {
+    var candidate = current;
+    match candidate.step(event, limit) {
+        .Ok(report) => .Ok(Preview { next: candidate, report: report }),
+        .Err(error) => .Err(error),
+    }
+}
+
+/// Apply events in order. The limit is per event. Failure discards the whole trial.
+pub fn sequence<M: Machine>(initial: M, events: Vec<M.Event>, limit: i64 = 1024) -> Result<Preview<M, Vec<M.Step>>, MachineStepError> {
+    var candidate = initial;
+    var reports: Vec<M.Step> = [];
+    for event in events {
+        match candidate.step(event, limit) {
+            .Ok(report) => reports.push(report),
+            .Err(error) => return .Err(error),
+        }
+    }
+    .Ok(Preview { next: candidate, report: reports })
+}

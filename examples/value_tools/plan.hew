@@ -1,0 +1,33 @@
+import std.machine.plan;
+
+machine Seat {
+    events {
+        Reserve;
+        Release;
+    }
+    emits {
+        Confirm;
+    }
+    state Free;
+    state Held {
+        entry {
+            emit Confirm;
+        }
+    }
+    on Reserve: Free => Held;
+    on Release: Held => Free;
+    default { state }
+}
+
+fn allowed(s: Seat) -> bool {
+    true
+}
+
+fn main() {
+    let seat: Seat = .Free;
+    var owner = plan.track(seat, allowed);
+    let proposal = owner.propose(.Reserve).expect("reserve");
+    assert(owner.version() == 0);
+    let report = owner.commit(proposal).expect("commit");
+    println(report.outputs.len());
+}

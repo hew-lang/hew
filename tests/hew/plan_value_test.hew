@@ -1,0 +1,64 @@
+import std.machine.plan;
+
+machine Seat {
+    events {
+        Reserve;
+        Release;
+    }
+    emits {
+        Confirm;
+    }
+    state Free;
+    state Held {
+        entry {
+            emit Confirm;
+        }
+    }
+    on Reserve: Free => Held;
+    on Release: Held => Free;
+    default { state }
+}
+
+fn allowed(s: Seat) -> bool {
+    true
+}
+
+#[test]
+fn reject_stale_after_round_trip() {
+    let seat: Seat = .Free;
+    var owner = plan.track(seat, allowed);
+    let offer = owner.propose(.Reserve).expect("reserve");
+    assert(owner.state().state_name() == "Free");
+    assert(owner.commit(offer).expect("commit").outputs.len() == 1);
+    let cancel = owner.propose(.Release).expect("release");
+    assert(owner.commit(cancel).is_ok());
+    match owner.commit(offer) {
+        .Err(.Stale) => assert(owner.version() == 2),
+        _ => panic("accepted stale offer"),
+    }
+    assert(owner.state().state_name() == "Free");
+}
+
+#[test]
+fn revalidate_on_commit() {
+    let seat: Seat = .Free;
+    let offer = plan.track(seat, allowed).propose(.Reserve).expect("offer");
+    var strict = plan.track(seat, |s: Seat| s.state_name() == "Free");
+    match strict.commit(offer) {
+        .Err(.Invalid) => assert(strict.version() == 0),
+        _ => panic("expected rejection"),
+    }
+    assert(plan.track(seat, allowed, 0).propose(.Reserve).is_err());
+}
+
+#[test]
+fn commit_ignores_caller_supplied_state() {
+    let seat: Seat = .Free;
+    var owner = plan.track(seat, allowed);
+    var offer = owner.propose(.Reserve).expect("reserve");
+    offer.after = seat;
+    offer.report.outputs.clear();
+    let committed = owner.commit(offer).expect("commit");
+    assert(committed.outputs.len() == 1);
+    assert(owner.state().state_name() == "Held");
+}

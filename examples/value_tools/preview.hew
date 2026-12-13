@@ -1,0 +1,27 @@
+import std.machine.preview;
+
+machine Seat {
+    events {
+        Reserve;
+        Release;
+    }
+    emits {
+        Confirm;
+    }
+    state Free;
+    state Held {
+        entry {
+            emit Confirm;
+        }
+    }
+    on Reserve: Free => Held;
+    on Release: Held => Free;
+    default { state }
+}
+
+fn main() {
+    let seat: Seat = .Free;
+    let trial = preview.run(seat, Seat.Event.Reserve).expect("reserve");
+    assert(seat.state_name() == "Free");
+    println(trial.next.state_name());
+}

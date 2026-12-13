@@ -1,0 +1,66 @@
+//! Breadth-first search of event traces, including repeated states.
+//! Supply a finite list of outgoing events for each state.
+
+pub enum Search<E> {
+    Complete;
+    DepthLimit;
+    StateLimit;
+    Violation(Vec<E>);
+    StepFailed(Vec<E>, MachineStepError);
+}
+
+type Node<M: Machine> {
+    value: M;
+    trace: Vec<M.Event>;
+}
+
+/// Count the root against max_states. A failed step is never a passing test.
+/// A nonempty frontier at the depth boundary means the search is incomplete.
+pub fn run<M: Machine>(initial: M, events: fn(M) -> Vec<M.Event>, valid: fn(M) -> bool, depth: i64, max_states: i64, limit: i64 = 1024) -> Search<M.Event> {
+    if max_states < 1 {
+        return .StateLimit;
+    }
+    if depth < 0 {
+        return .DepthLimit;
+    }
+    if !valid(initial) {
+        return .Violation([]);
+    }
+    var frontier: Vec<Node<M>> = [Node { value: initial, trace: [] }];
+    var seen = 1;
+    var truncated = false;
+    while !frontier.is_empty() {
+        var next: Vec<Node<M>> = [];
+        for node in frontier {
+            let outgoing = events(node.value);
+            if node.trace.len() == depth {
+                if !outgoing.is_empty() {
+                    truncated = true;
+                }
+                continue;
+            }
+            for event in outgoing {
+                if seen >= max_states {
+                    return .StateLimit;
+                }
+                var trace = node.trace;
+                trace.push(event);
+                var candidate = node.value;
+                match candidate.step(event, limit) {
+                    .Err(error) => return .StepFailed(trace, error),
+                    .Ok(_) => {}
+                }
+                if !valid(candidate) {
+                    return .Violation(trace);
+                }
+                next.push(Node { value: candidate, trace: trace });
+                seen += 1;
+            }
+        }
+        frontier = next;
+    }
+    if truncated {
+        return .DepthLimit;
+    }
+    .Complete
+}

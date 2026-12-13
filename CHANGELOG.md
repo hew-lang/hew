@@ -4,6 +4,11 @@
 
 ### Added
 
+- Preview machine events with `std.machine.preview`, commit reviewed events
+  with `std.machine.plan` and search for counterexamples with
+  `std.machine.explore`. Keep bounded undo and redo history with
+  `std.timeline`. See the [value tools guide](docs/guides/value-tools.md).
+
 - Browser tests can read the replay seed with `testing.seed()` and run
   ready work with `testing.settle()` without jumping to a future timer.
 - Build WASI commands with the prebuilt SDK and `wasm-ld`. The SDK ships

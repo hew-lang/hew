@@ -177,6 +177,13 @@ impl RoleState {
         self.fault
     }
 
+    /// Whether the occupant's own crash still awaits a ruling, independently
+    /// of any sibling crashes that also marked this role.
+    pub(super) fn fault_pending(&self) -> bool {
+        self.fault
+            .is_some_and(|record| self.pending.iter().any(|&(id, _)| id == record))
+    }
+
     /// Whether the occupant's requested end is one its restart kind does not
     /// bring back, so the supervisor declines the restart whatever ended it.
     /// A request ruled gone only by a spent budget is not: the supervisor's

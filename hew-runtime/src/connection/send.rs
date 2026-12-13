@@ -99,6 +99,16 @@ impl SendClaim {
         prepare: impl FnOnce() -> Option<Vec<u8>> + Send + 'static,
         complete: impl FnOnce(Result<(), ChannelError>) + Send + 'static,
     ) -> Result<(), AskError> {
+        self.submit_with_claim(prepare, move |_, result| complete(result))
+    }
+
+    /// Run the completion on the same worker with the original publication
+    /// still pinned and the channel's send lock released.
+    pub(crate) fn submit_with_claim(
+        self,
+        prepare: impl FnOnce() -> Option<Vec<u8>> + Send + 'static,
+        complete: impl FnOnce(&Self, Result<(), ChannelError>) + Send + 'static,
+    ) -> Result<(), AskError> {
         fn enqueue<F: FnOnce() + Send + 'static>(work: F) -> Result<(), AskError> {
             unsafe extern "C" fn run<F: FnOnce()>(context: *mut std::ffi::c_void) {
                 // SAFETY: successful submission transfers this box to one callback.
@@ -122,7 +132,10 @@ impl SendClaim {
                 },
             )
         }
-        enqueue(move || complete(self.send_prepared_result(prepare)))
+        enqueue(move || {
+            let result = self.send_prepared_result(prepare);
+            complete(&self, result);
+        })
     }
 
     pub(crate) fn send(&self, frame: &[u8]) -> c_int {

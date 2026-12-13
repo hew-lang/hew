@@ -2,7 +2,13 @@
 
 ## [Unreleased]
 
+## [0.13.1] - 2026-12-13
+
 ### Added
+
+- Give an independently built worker a portable job through a processor
+  grant. The worker can fetch a missing component from its caller without
+  granting the caller permission to deploy a service.
 
 - `hew wire emit main.hew --actor original.Worker` preserves the
   provider's qualified owner in a standalone interface. Handwritten
@@ -10,13 +16,14 @@
 
 ### Changed (breaking)
 
-[BREAKING.md](BREAKING.md#unreleased) has migration steps for each change.
+[BREAKING.md](BREAKING.md#hew-0131) has migration steps for each change.
 
 - `NodeConfig` gains `local` and `NodeTransport` gains `Unix`. Use
   `--node-support` and `HEW_NODE_SUPPORT` to restrict node connections.
 - Node wire version 14 uses hybrid TLS 1.3 and independent Ed25519 node
-  identities across Unix sockets, TCP, QUIC and relays. Re-enrol nodes with fresh keys.
-  Managed deployments can use SPIFFE admission and ephemeral replicas.
+  identities across Unix sockets, TCP, QUIC and relays. Re-enrol nodes with
+  fresh keys. Managed deployments can use SPIFFE admission and ephemeral
+  replicas.
   Start nodes with a complete `NodeConfig` and keep persistent keys and
   session journals private to the service account.
 - Rust frontends constructing actor declarations or protocol descriptors
@@ -29,6 +36,18 @@
   generation-checked `route_at` operation and the separate processor service.
   Local native filters must match the transport compiler build.
   Rust embedders must handle the new `Stage::Transform` timeout.
+
+### Fixed
+
+- Windows programs could exit during their first encrypted connection.
+  Rebuild Windows executables with Hew 0.13.1 to pick up the runtime fix.
+- A native actor callback that returns without replying or suspending now
+  releases its reply sender. Cancelling the unanswered call releases the
+  request and any associated service grant.
+- A cycle through a callback on another node could hang if a probe
+  reached the peer before the request. The request now goes first.
+- A group restart accounts for simultaneous child failures before
+  starting replacements. Exceeding the restart limit ends the tree.
 
 ## [0.13.0] - 2026-12-11
 

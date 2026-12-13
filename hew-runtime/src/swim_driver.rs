@@ -245,10 +245,8 @@ pub(crate) unsafe fn start_swim_driver(node: *mut HewNode) -> bool {
             .name("hew-swim-driver".into())
             .spawn(move || {
                 let runtime = runtime;
-                // SAFETY: the runtime's drop joins this thread
-                // (`stop_drivers_for_runtime`) before any of its fields free,
-                // and a node stop joins it earlier, so the runtime outlives
-                // every use on this thread.
+                // SAFETY: node stop or runtime detachment joins this thread
+                // before the owner reclaims the runtime exclusively.
                 let _entered = runtime.0.map(|rt| unsafe { crate::runtime::enter(&*rt) });
                 run_driver_loop(node_ptr, &thread_stop, clock);
             });
@@ -279,10 +277,9 @@ pub(crate) unsafe fn start_swim_driver(node: *mut HewNode) -> bool {
 
 /// Stop and join every SWIM ticker that entered `runtime`.
 ///
-/// Runtime cleanup frees a runtime without stopping a node the program never
-/// shut down. Its ticker would then resolve the freed runtime, so the
-/// runtime's drop calls this before any of its fields free. The node itself
-/// is left as it is: only the thread borrowing the runtime ends.
+/// A node may still be running when the runtime is detached. Join its
+/// ticker before restoring exclusive ownership of the runtime. This leaves
+/// the node itself alone.
 pub(crate) fn stop_drivers_for_runtime(runtime: *const crate::runtime::RuntimeInner) {
     let key = runtime as usize;
     let handles = SWIM_DRIVERS.access(|slot| {

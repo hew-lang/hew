@@ -20,7 +20,7 @@
 //! | TCP, HTTP, WebSocket, SMTP, TLS, QUIC, and DNS modules | Rejected |
 //! | Process execution, OS environment helpers, signals, descriptor readiness | Rejected |
 //! | Distributed nodes and remote actors | Rejected |
-//! | Secure random bytes, encryption, and signing modules | Rejected |
+//! | Secure random bytes, AES-256-GCM encryption and Ed25519 signatures | Supported with host entropy |
 //!
 //! The compiler reports target-specific warnings and rejections before code
 //! generation. Treat an unclassified host capability as unsupported even if a
@@ -30,7 +30,7 @@
 //! ## Choosing a target
 //!
 //! Use native builds for operating-system networking, subprocesses, ambient
-//! filesystem access, distributed actors, and the native cryptography modules.
+//! filesystem access or distributed actors.
 //! Use WASI for portable computation and cooperative concurrency when the host
 //! can provide the required standard input or explicit directory resources.
 //! Use the browser analysis package for editor and compiler services. Use the

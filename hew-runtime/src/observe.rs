@@ -148,7 +148,7 @@ fn turn_duration_ns_total() -> u64 {
         .sum()
 }
 
-#[cfg(test)]
+#[cfg(all(test, not(hew_sanitized)))]
 pub(crate) fn coroutine_frame_bytes_live_for_test() -> u64 {
     COROUTINES_FRAME_BYTES_LIVE.load(Ordering::Relaxed)
 }

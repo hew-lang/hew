@@ -6059,10 +6059,6 @@ mod vec_owned_tests {
     }
 
     #[cfg(not(target_arch = "wasm32"))]
-    #[cfg_attr(
-        miri,
-        ignore = "OOB trap inspects C symtab shims (hew_debug_has_debug_info), which Miri cannot call"
-    )]
     #[test]
     fn oob_set_move_release_with_resumable_destructor_unwinds_and_releases_fallback() {
         let _guard = reset_counters();
@@ -6113,10 +6109,6 @@ mod vec_owned_tests {
     }
 
     #[cfg(not(target_arch = "wasm32"))]
-    #[cfg_attr(
-        miri,
-        ignore = "OOB trap inspects C symtab shims (hew_debug_has_debug_info), which Miri cannot call"
-    )]
     #[test]
     fn supervised_actor_oob_set_move_release_with_resumable_destructor_cleans_up_and_restarts() {
         unsafe extern "C-unwind" fn oob_child_dispatch(
@@ -6137,8 +6129,12 @@ mod vec_owned_tests {
             ptr::null_mut()
         }
 
-        let _rt = crate::runtime_test_guard();
-        let _sched = crate::scheduler::NoWorkerSchedulerForTest::install();
+        let scheduler = crate::scheduler::NoWorkerSchedulerForTest::install();
+        let run_next = |expected| {
+            let next = scheduler.take_global_with_queue_ref().expect("queued wake");
+            assert_eq!(next, expected);
+            crate::activation::activate_queued_actor(next);
+        };
         let _guard = reset_counters();
         RESUMABLE_TEST_POLLS.store(0, Ordering::SeqCst);
 
@@ -6195,8 +6191,8 @@ mod vec_owned_tests {
             assert_eq!(live_allocations(), 1);
             // Activation 2 & 3: `drive_actor_cleanup` starts the resumable release frame,
             // resumes it after its self-wake, frees the replacement, and notifies `sup`.
-            crate::scheduler::activate_actor_for_test(child);
-            crate::scheduler::activate_actor_for_test(child);
+            run_next(child);
+            run_next(child);
             assert_eq!(RESUMABLE_TEST_POLLS.load(Ordering::SeqCst), 1);
             assert_eq!(DROP_CALLS.load(Ordering::SeqCst), 1);
             assert_eq!(live_allocations(), 0);
@@ -6204,11 +6200,12 @@ mod vec_owned_tests {
             // Drive supervisor's system message so it restarts the crashed child.
             let sup_actor = (*sup).self_actor();
             assert!(!sup_actor.is_null());
-            crate::scheduler::activate_actor_for_test(sup_actor);
+            run_next(sup_actor);
             let restarted = crate::supervisor::hew_supervisor_get_child(sup, 0);
             assert!(!restarted.is_null());
             assert_ne!((*restarted).id, initial_child_id);
             crate::supervisor::hew_supervisor_stop(sup);
         }
+        assert!(scheduler.pop_global().is_none());
     }
 }

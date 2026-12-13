@@ -4,6 +4,8 @@ intent = "A nested supervisor role waits for its child's stop hook and complete 
 source = "cases/supervisor-stopped-role.hew"
 suites = ["acceptance", "safety"]
 timeout_seconds = 20
+engines = ["threads", "driver", "wasi", "vm"]
+deterministic = "schedule=fifo,seed=0"
 
 [case.expected]
 stdout = "requested\nnested hook\nobserved\n"

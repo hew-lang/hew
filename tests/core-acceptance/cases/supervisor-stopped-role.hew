@@ -1,39 +1,45 @@
 // The nested worker's stop hook waits for main to open a gate, so main
 // observes the stop request returning before the hook and the terminal wait.
-import std.net;
+import std.stream;
+
+actor Gate {
+    let input: Stream<i64>;
+    receive fn wait_for_release() {
+        input.recv().expect("release stop hook");
+    }
+}
 
 actor Worker {
-    let port: i64;
+    let gate: Gate;
 
     #[on(stop)]
     fn done() {
-        let gate = net.connect(f"127.0.0.1:{port}").expect("connect to main");
-        let _ = gate.recv();
-        gate.close();
+        gate.wait_for_release().expect("wait for main");
         println("nested hook");
     }
 }
 
-supervisor Branch(port: i64) {
-    child worker: Worker { port: port };
+supervisor Branch(gate: Gate) {
+    child worker: Worker { gate: gate };
 }
 
-supervisor Root(port: i64) {
-    child branch: Branch { port: port } restart: temporary;
+supervisor Root(gate: Gate) {
+    child branch: Branch { gate: gate } restart: temporary;
 }
 
 fn main() {
-    let listener = net.listen("127.0.0.1:0").expect("listen");
-    let root = spawn Root { port: listener.local_port() };
+    let (release, input): (Sink<i64>, Stream<i64>) = stream.pipe(1).expect("gate");
+    let gate = spawn Gate { input };
+    let root = spawn Root { gate };
     let role = root.branch;
     stop(role);
     println("requested");
-    let gate = listener.accept().expect("accept");
-    gate.send("go".to_bytes()).expect("open the gate");
-    gate.close();
+    release.send(1).expect("open the gate");
+    release.close();
     stopped(role);
     println("observed");
     stop(root);
     stopped(root);
-    listener.close();
+    stop(gate);
+    stopped(gate);
 }

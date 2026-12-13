@@ -3,9 +3,7 @@
 // the magnitude alone (e.g. 2147483648 for i32) doesn't fit the
 // target width, so a runtime checked-negate on it traps
 // IntegerOverflow even though `-2147483648` is a perfectly valid i32
-// value. Covers every signed width native to this harness
-// (isize here is the native 64-bit width -- see run.sh's
-// isize_shift_boundary.hew for the same native-width scoping note).
+// value. The final literal requires a 64-bit isize.
 fn main() -> i64 {
     let a: i8 = -128;
     assert((a as i64) == -128);

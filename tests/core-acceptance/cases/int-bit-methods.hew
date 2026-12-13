@@ -137,18 +137,21 @@ fn main() {
     assert(maxu16.count_ones() == 16);
     assert(maxu16.rotate_left(4) == 65535);
 
-    // isize/usize: same 64-bit physical width as i64/u64 on every supported
-    // native target, carried as a distinct semantic width.
-    let maxisize: isize = 9223372036854775807;
-    assert(maxisize.count_ones() == 63);
+    // Select the expected counts independently of the bit methods.
+    let usize_zero: usize = 0;
+    let maxusize = usize_zero.wrapping_sub(1);
+    let word = maxusize as u64;
+    assert(word == 4294967295 || word == 18446744073709551615);
+    let width = if word == 4294967295 { 32 } else { 64 };
+    let maxisize = (word >> 1) as isize;
+    assert(maxisize.count_ones() == width - 1);
     assert(maxisize.leading_zeros() == 1);
     assert(maxisize.trailing_zeros() == 0);
-    let minisize: isize = -9223372036854775808;
+    let minisize = -maxisize - 1;
     assert(minisize.count_ones() == 1);
     assert(minisize.leading_zeros() == 0);
-    let maxusize: usize = 18446744073709551615;
-    assert(maxusize.count_ones() == 64);
-    assert(maxusize.rotate_left(8) == 18446744073709551615);
-    assert(maxusize.rotate_right(8) == 18446744073709551615);
+    assert(maxusize.count_ones() == width);
+    assert(maxusize.rotate_left(8) == maxusize);
+    assert(maxusize.rotate_right(8) == maxusize);
     println("integer bit methods hold at every integer width's boundaries");
 }

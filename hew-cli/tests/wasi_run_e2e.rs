@@ -814,10 +814,15 @@ fn supplied_directory_preopens_preserve_rooted_owners_under_wasi() {
             let output =
                 support::run_bounded_command(run, format!("supplied directory {target} O{level}"));
             support::assert_success(&output, "execute supplied directory capability");
-            assert_eq!(
-                output.stdout,
-                b"closed cancelled root\nsupplied directory remains rooted\n"
-            );
+            let expected = if target == "native" {
+                "closed cancelled root\nsupplied directory remains rooted\n"
+            } else {
+                for name in ["new", "new-dir", "held"] {
+                    assert!(!root.join(name).try_exists().unwrap());
+                }
+                "no numeric owner\nclosed cancelled root\nsupplied directory remains rooted\n"
+            };
+            assert_eq!(output.stdout, expected.as_bytes());
             assert_eq!(fs::read(root.join("copied")).unwrap(), payload);
             assert_eq!(fs::read(outside.join("value")).unwrap(), b"outside");
         }

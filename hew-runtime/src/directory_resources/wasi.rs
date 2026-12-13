@@ -27,13 +27,21 @@ fn owned_file(descriptor: libc::c_int) -> io::Result<File> {
     Ok(unsafe { File::from_raw_fd(descriptor) })
 }
 
+fn open_read_only(path: &Path, flags: libc::c_int) -> io::Result<File> {
+    let path = path_string(path)?;
+    // SAFETY: the path lives through the call. Both callers use read-only
+    // flags without O_CREAT, so open needs no mode argument. WASI libc
+    // resolves the path through host-supplied preopens.
+    owned_file(unsafe { libc::open(path.as_ptr(), libc::O_RDONLY | flags) })
+}
+
+pub(crate) fn open_nofollow(path: &Path) -> io::Result<File> {
+    open_read_only(path, libc::O_NOFOLLOW | libc::O_NONBLOCK)
+}
+
 impl Dir {
     pub(super) fn open_root(path: impl AsRef<Path>) -> io::Result<Self> {
-        let path = path_string(path.as_ref())?;
-        // SAFETY: path is NUL-terminated and lives through the call. WASI libc
-        // resolves this acquisition only through host-supplied preopens.
-        owned_file(unsafe { libc::open(path.as_ptr(), libc::O_RDONLY | libc::O_DIRECTORY) })
-            .map(Self)
+        open_read_only(path.as_ref(), libc::O_DIRECTORY).map(Self)
     }
 
     fn open_with(&self, path: &Path, flags: libc::c_int) -> io::Result<File> {

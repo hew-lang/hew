@@ -14,7 +14,7 @@ pub(crate) use cap_std::fs::Dir;
 mod wasi;
 use hew_cabi::string::HewString;
 #[cfg(target_os = "wasi")]
-pub(crate) use wasi::Dir;
+pub(crate) use wasi::{open_nofollow, Dir};
 
 use crate::file_io::{clear_file_io_error, file_path, managed_path, set_file_io_error};
 use crate::file_resources::{HewReadFile, HewWriteFile};

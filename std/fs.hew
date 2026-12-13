@@ -555,9 +555,9 @@ pub fn write_atomic(path: string, data: bytes) -> Result<(), CommitError> {
 // These read and create files the way a service guarding secrets needs:
 // exact Unix permission modes, no following of a final symbolic link, owner
 // checks on the file that was actually opened, and a file lock released
-// when its owner goes out of scope. Windows has no Unix mode or numeric
-// owner, so every operation that sets or checks one returns
-// `IoError.Unsupported` there; the others work on every platform.
+// when its owner goes out of scope. Windows and WASI have no Unix mode or
+// numeric owner. Operations that set or check one return
+// `IoError.Unsupported` on those hosts.
 
 /// What a path names.
 pub enum FileKind {
@@ -572,15 +572,15 @@ pub type Metadata {
     kind: FileKind;
     /// Length in bytes.
     size: i64;
-    /// The permission bits, at most `0o7777`. `None` on Windows.
+    /// The permission bits, at most `0o7777`. `None` on Windows and WASI.
     mode: Option<i64>;
-    /// The owning user ID. `None` on Windows.
+    /// The owning user ID. `None` on Windows and WASI.
     owner: Option<i64>;
 }
 
 impl Metadata {
     /// Whether the path is owned by this process's user and grants nothing
-    /// to group or other. Always false on Windows.
+    /// to group or other. Always false on Windows and WASI.
     pub fn is_private(self) -> bool {
         match (self.mode, self.owner, current_owner()) {
             (.Some(mode), .Some(owner), .Some(me)) => owner == me && mode & 0o077 == 0,
@@ -647,7 +647,7 @@ pub fn symlink_metadata(path: string) -> Metadata fails IoError {
 }
 
 /// The user ID that owns files this process creates, the effective user on
-/// Unix. `None` on Windows.
+/// Unix. `None` on Windows and WASI.
 pub fn current_owner() -> Option<i64> {
     present(unsafe {
         hew_fs_current_owner()
@@ -660,7 +660,7 @@ pub fn current_owner() -> Option<i64> {
 /// refused, and a failure after creation removes the file. An existing path
 /// is `IoError.AlreadyExists`; a mode bit the system declines (set-group-ID
 /// for a group the user is not in) is `IoError.PermissionDenied`.
-/// `IoError.Unsupported` on Windows.
+/// `IoError.Unsupported` on Windows and WASI.
 pub fn create_new(path: string, data: bytes, mode: i64) fails IoError {
     if unsafe {
         hew_fs_create_new(path, data, mode)
@@ -689,7 +689,7 @@ pub fn create_private(path: string, data: bytes) fails IoError {
 
 /// Create the directory `path`, whose parent must exist, with exactly the
 /// permission bits `mode` whatever the umask. `IoError.Unsupported` on
-/// Windows.
+/// Windows and WASI.
 pub fn mkdir_mode(path: string, mode: i64) fails IoError {
     if unsafe {
         hew_fs_mkdir_mode(path, mode)
@@ -726,7 +726,7 @@ pub fn read_nofollow(path: string, limit: i64) -> bytes fails IoError {
 /// user with no group or other permission bits, or the read fails with
 /// `IoError.PermissionDenied`. The checks read the file that was opened, so a
 /// file swapped in after them is never read. `IoError.Unsupported` on
-/// Windows.
+/// Windows and WASI.
 pub fn read_private(path: string, limit: i64) -> bytes fails IoError {
     read_checked(unsafe {
         hew_fs_read_private(path, limit)
@@ -753,7 +753,8 @@ impl FileLock {
 
 /// Take the exclusive lock on `path` without waiting, creating the file if
 /// absent (mode `0o600` on Unix, never through a final symbolic link).
-/// `None` means another holder has it.
+/// `None` means another holder has it. WASI preview1 returns
+/// `IoError.Unsupported` without creating a file.
 ///
 /// ```hew,no_run
 /// import std.fs;
@@ -803,6 +804,7 @@ type RawSpace {
 }
 
 /// The capacity of the file system holding `path`.
+/// WASI preview1 returns `IoError.Unsupported`.
 pub fn space(path: string) -> Space fails IoError {
     let raw = unsafe {
         hew_fs_space(path)

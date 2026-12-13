@@ -600,7 +600,7 @@ mod file_wait;
 #[cfg(any(not(target_arch = "wasm32"), target_os = "wasi"))]
 pub mod directory_resources;
 
-#[cfg(not(target_arch = "wasm32"))]
+#[cfg(any(not(target_arch = "wasm32"), target_os = "wasi"))]
 pub mod file_secure;
 /// Filesystem authority and deterministic mode for build-time generators.
 pub mod generator;

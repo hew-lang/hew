@@ -235,9 +235,7 @@ impl SocketSlots {
     }
 
     fn store_conn(&self, sock: Socket) -> c_int {
-        // macOS parity: mark the socket SO_NOSIGPIPE so a broken-pipe write
-        // fails closed with EPIPE instead of raising SIGPIPE (no-op elsewhere;
-        // Linux uses MSG_NOSIGNAL in framed_send).
+        // Duplicates used for node TLS inherit this socket option.
         suppress_sigpipe(&sock);
         if let Ok(conn) = self.conns.write(|conns| {
             for (i, slot) in conns.iter_mut().enumerate() {
@@ -414,28 +412,14 @@ fn parse_host_port(addr: &str) -> Option<SocketAddr> {
     addr.parse::<SocketAddr>().ok()
 }
 
-/// Extra `send(2)` flags for [`framed_send`].
-///
-/// On Linux/Android, `MSG_NOSIGNAL` suppresses `SIGPIPE` for THIS send even if
-/// the process-wide disposition were ever reset — a belt-and-suspenders partner
-/// to the `hew_sched_init` process-wide SIGPIPE ignore, so a broken-pipe write
-/// returns `EPIPE` (surfacing as a typed fail-closed error) instead of killing
-/// the process. macOS/iOS have no `MSG_NOSIGNAL`; they get the equivalent via
-/// the `SO_NOSIGPIPE` socket option set in [`suppress_sigpipe`]. Windows has no
-/// `SIGPIPE`.
-#[cfg(any(target_os = "linux", target_os = "android"))]
-const FRAMED_SEND_FLAGS: c_int = libc::MSG_NOSIGNAL;
-#[cfg(not(any(target_os = "linux", target_os = "android")))]
-const FRAMED_SEND_FLAGS: c_int = 0;
+/// Suppress `SIGPIPE` on both framed and node TLS writes, even when the
+/// host process has the default signal disposition. Apple sockets use
+/// `SO_NOSIGPIPE` at connection storage time instead.
+#[cfg(any(target_os = "linux", target_os = "android", target_os = "freebsd"))]
+const SOCKET_SEND_FLAGS: c_int = libc::MSG_NOSIGNAL;
+#[cfg(not(any(target_os = "linux", target_os = "android", target_os = "freebsd")))]
+const SOCKET_SEND_FLAGS: c_int = 0;
 
-/// Suppress `SIGPIPE` for writes on a stored connection socket (macOS parity).
-///
-/// macOS/iOS/tvOS/watchOS have no `MSG_NOSIGNAL` send flag, so the Linux
-/// [`FRAMED_SEND_FLAGS`] path has no analogue there; instead the `SO_NOSIGPIPE`
-/// socket option is set once, at connection-store time, so a broken-pipe write
-/// on this socket returns `EPIPE` rather than raising `SIGPIPE`. This is
-/// defense-in-depth behind the process-wide SIGPIPE ignore installed in
-/// `hew_sched_init`. No-op on platforms without `SO_NOSIGPIPE`.
 #[cfg(any(
     target_os = "macos",
     target_os = "ios",
@@ -466,8 +450,6 @@ fn suppress_sigpipe(sock: &Socket) {
     }
 }
 
-/// No-op on platforms without `SO_NOSIGPIPE` (Linux/Android use
-/// [`FRAMED_SEND_FLAGS`] `MSG_NOSIGNAL`; Windows has no `SIGPIPE`).
 #[cfg(not(any(
     target_os = "macos",
     target_os = "ios",
@@ -489,17 +471,14 @@ fn framed_send(sock: &Socket, data: &[u8]) -> c_int {
         .unwrap_or_else(|_| unreachable!("frame size is bounded by MAX_FRAME_SIZE"));
     let header = frame_len.to_le_bytes();
 
-    // Write header. `send_with_flags` (not `write`) so `MSG_NOSIGNAL` can
-    // suppress SIGPIPE on Linux; on macOS the socket carries `SO_NOSIGPIPE`
-    // (see `suppress_sigpipe`). Either way a broken pipe returns `EPIPE` here
-    // instead of killing the process, and we fail closed with `-1`.
+    // Send both parts with the same broken-pipe protection.
     let mut written = 0usize;
     while written < 4 {
         if let Err(error) = attempt_socket_timeout(sock, false) {
             set_last_error(format!("transport authentication: {error}"));
             return -1;
         }
-        match sock.send_with_flags(&header[written..], FRAMED_SEND_FLAGS) {
+        match sock.send_with_flags(&header[written..], SOCKET_SEND_FLAGS) {
             Ok(0) => {
                 set_last_error("transport framed_send: peer closed while writing header");
                 return -1;
@@ -518,7 +497,7 @@ fn framed_send(sock: &Socket, data: &[u8]) -> c_int {
             set_last_error(format!("transport authentication: {error}"));
             return -1;
         }
-        match sock.send_with_flags(&data[written..], FRAMED_SEND_FLAGS) {
+        match sock.send_with_flags(&data[written..], SOCKET_SEND_FLAGS) {
             Ok(0) => {
                 set_last_error("transport framed_send: peer closed while writing payload");
                 return -1;
@@ -827,7 +806,7 @@ impl NodeSocket {
             if attempt_socket_timeout(&self.0, false).is_err() {
                 return false;
             }
-            match self.0.send_with_flags(bytes, FRAMED_SEND_FLAGS) {
+            match self.0.send_with_flags(bytes, SOCKET_SEND_FLAGS) {
                 Ok(0) => return false,
                 Ok(n) => bytes = &bytes[n..],
                 Err(error) if error.kind() == ErrorKind::Interrupted => {}
@@ -1963,46 +1942,35 @@ mod tests {
         );
     }
 
-    /// A broken-pipe outbound `framed_send` must fail closed with `-1` instead
-    /// of killing the process with SIGPIPE. This exercises the send-path
-    /// defense-in-depth in isolation — `MSG_NOSIGNAL` on Linux/Android
-    /// ([`FRAMED_SEND_FLAGS`]) and `SO_NOSIGPIPE` on macOS ([`suppress_sigpipe`])
-    /// — WITHOUT installing the process-wide SIGPIPE ignore, so a regression in
-    /// either per-socket defense would terminate the test process (a loud
-    /// failure) rather than pass silently.
     #[cfg(unix)]
     #[test]
     fn framed_send_to_broken_pipe_fails_closed_without_signal() {
-        use std::os::fd::OwnedFd;
-        use std::os::unix::net::UnixStream;
+        run_in_isolated_test_process(
+            "transport::tests::framed_send_to_broken_pipe_fails_closed_without_signal",
+            "HEW_RUNTIME_BROKEN_PIPE",
+            || {
+                use std::os::fd::OwnedFd;
+                use std::os::unix::net::UnixStream;
 
-        let (near, far) = UnixStream::pair().expect("socketpair");
-        // Wrap the near end as the transport's socket type and apply the same
-        // macOS SIGPIPE suppression the connection-store path applies.
-        let sock: Socket = OwnedFd::from(near).into();
-        suppress_sigpipe(&sock);
-        // Tear the peer down at the SOCKET level before releasing its fd.
-        //
-        // `drop(far)` alone returns that fd NUMBER to the process while this
-        // suite is running many threads that open sockets and files. If another
-        // thread is handed the just-freed number before the send below, the
-        // near end is once again connected to something live, `framed_send`
-        // writes the whole payload and returns 4096 instead of -1 — a spurious
-        // failure of a test whose subject is the SIGPIPE defenses, not fd
-        // allocation (see hew-lang/hew#2877). `shutdown` breaks the connection
-        // itself, so the precondition no longer depends on the fd slot
-        // staying free.
-        far.shutdown(Shutdown::Both).expect("shutdown peer");
-        drop(far); // release the now-disconnected peer
+                // Rust normally ignores SIGPIPE, which would hide a missing
+                // send flag. Restore the default only in this child process.
+                // SAFETY: SIG_DFL installs no user handler or shared state.
+                let previous = unsafe { libc::signal(libc::SIGPIPE, libc::SIG_DFL) };
+                assert_ne!(previous, libc::SIG_ERR);
 
-        // The peer is gone, so the header write inside framed_send hits EPIPE
-        // and the function fails closed. Reaching the assertion proves the
-        // process was not killed by SIGPIPE.
-        let payload = [0xABu8; 4096];
-        let rc = framed_send(&sock, &payload);
-        assert_eq!(
-            rc, -1,
-            "framed_send to a broken pipe must fail closed with -1, not raise SIGPIPE"
+                let (near, far) = UnixStream::pair().expect("socketpair");
+                let slots = SocketSlots::new("test");
+                let conn = slots.store_conn(OwnedFd::from(near).into());
+                let socket = slots.get_conn(conn).unwrap().unwrap();
+                // Shut down the socket itself even if another process inherited
+                // a copy of the peer descriptor before it was closed.
+                far.shutdown(Shutdown::Both).expect("shutdown peer");
+                drop(far);
+
+                let payload = [0xAB; 4096];
+                assert_eq!(framed_send(&socket, &payload), -1);
+                assert!(!NodeSocket(socket).write_all(&payload));
+            },
         );
     }
 

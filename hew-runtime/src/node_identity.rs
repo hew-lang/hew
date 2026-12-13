@@ -386,8 +386,6 @@ impl std::error::Error for InvalidLocation {}
 #[cfg(not(target_arch = "wasm32"))]
 mod session_journal {
     use std::fmt;
-    #[cfg(any(not(windows), test))]
-    use std::fs::OpenOptions;
     use std::fs::{File, TryLockError};
     use std::io::{self, Read, Seek, SeekFrom, Write};
     use std::path::{Path, PathBuf};
@@ -395,6 +393,7 @@ mod session_journal {
     use sha2::{Digest, Sha256};
 
     use super::NodeId;
+    use crate::identity_file::open_journal;
 
     const JOURNAL_MAGIC: [u8; 8] = *b"HEWID\x02\0\0";
     const JOURNAL_CHECKSUM_DOMAIN: &[u8] = b"hew-node-state-v1\0";
@@ -606,150 +605,6 @@ mod session_journal {
                 _ => None,
             }
         }
-    }
-
-    #[cfg(unix)]
-    fn open_journal(path: &Path) -> io::Result<File> {
-        use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};
-
-        fn open_one(path: &Path, create: bool) -> io::Result<File> {
-            let file = OpenOptions::new()
-                .read(true)
-                .write(true)
-                .create_new(create)
-                .mode(0o600)
-                // O_NOFOLLOW rejects symlinks; O_NONBLOCK prevents a hostile FIFO
-                // from blocking before metadata validation.
-                .custom_flags(libc::O_NOFOLLOW | libc::O_CLOEXEC | libc::O_NONBLOCK)
-                .open(path)?;
-            if create {
-                file.set_permissions(std::fs::Permissions::from_mode(0o600))?;
-            }
-            let metadata = file.metadata()?;
-            // SAFETY: geteuid has no preconditions.
-            let current_user = unsafe { libc::geteuid() };
-            if !metadata.is_file() || metadata.uid() != current_user {
-                return Err(io::Error::new(
-                    io::ErrorKind::InvalidData,
-                    "node session journal must be a regular file owned by the current user",
-                ));
-            }
-            Ok(file)
-        }
-
-        match open_one(path, false) {
-            Ok(file) => Ok(file),
-            Err(error) if error.kind() == io::ErrorKind::NotFound => match open_one(path, true) {
-                Ok(file) => Ok(file),
-                Err(error) if error.kind() == io::ErrorKind::AlreadyExists => open_one(path, false),
-                Err(error) => Err(error),
-            },
-            Err(error) => Err(error),
-        }
-    }
-
-    #[cfg(windows)]
-    fn open_journal(path: &Path) -> io::Result<File> {
-        use std::os::windows::ffi::OsStrExt;
-        use std::os::windows::fs::MetadataExt;
-        use std::os::windows::io::{AsRawHandle, FromRawHandle};
-        use std::ptr;
-        use windows_sys::Win32::Foundation::INVALID_HANDLE_VALUE;
-        use windows_sys::Win32::Storage::FileSystem::{
-            CreateFileW, GetFileType, CREATE_NEW, FILE_ATTRIBUTE_NORMAL,
-            FILE_ATTRIBUTE_REPARSE_POINT, FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT,
-            FILE_GENERIC_READ, FILE_GENERIC_WRITE, FILE_SHARE_DELETE, FILE_SHARE_READ,
-            FILE_SHARE_WRITE, FILE_TYPE_DISK, OPEN_EXISTING,
-        };
-
-        fn open_one(path: &Path, create: bool) -> io::Result<File> {
-            let mut path_wide: Vec<u16> = path.as_os_str().encode_wide().collect();
-            if path_wide.contains(&0) {
-                return Err(io::Error::new(
-                    io::ErrorKind::InvalidInput,
-                    "node session journal path contains NUL",
-                ));
-            }
-            path_wide.push(0);
-            let security = if create {
-                Some(crate::identity_file::CurrentUserSecurityDescriptor::new()?)
-            } else {
-                None
-            };
-            let attributes = security
-                .as_ref()
-                .map(crate::identity_file::CurrentUserSecurityDescriptor::as_security_attributes);
-            let attributes_ptr = attributes.as_ref().map_or(ptr::null(), std::ptr::from_ref);
-            // SAFETY: path_wide is NUL-terminated and any security descriptor
-            // remains live through this CreateFileW call.
-            let handle = unsafe {
-                CreateFileW(
-                    path_wide.as_ptr(),
-                    FILE_GENERIC_READ | FILE_GENERIC_WRITE,
-                    FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
-                    attributes_ptr,
-                    if create { CREATE_NEW } else { OPEN_EXISTING },
-                    FILE_ATTRIBUTE_NORMAL
-                        | FILE_FLAG_OPEN_REPARSE_POINT
-                        | FILE_FLAG_BACKUP_SEMANTICS,
-                    ptr::null_mut(),
-                )
-            };
-            if handle == INVALID_HANDLE_VALUE {
-                return Err(io::Error::last_os_error());
-            }
-            // SAFETY: this newly opened handle is uniquely owned by `File`.
-            let file = unsafe { File::from_raw_handle(handle) };
-            // SAFETY: `file` owns this live handle.
-            if unsafe { GetFileType(file.as_raw_handle()) } != FILE_TYPE_DISK {
-                return Err(io::Error::new(
-                    io::ErrorKind::InvalidData,
-                    "node session journal must be a disk file",
-                ));
-            }
-            let metadata = file.metadata()?;
-            if !metadata.is_file() || metadata.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0
-            {
-                return Err(io::Error::new(
-                    io::ErrorKind::InvalidData,
-                    "node session journal must be a regular file, never a reparse point",
-                ));
-            }
-            if !crate::identity_file::is_owned_by_current_user(&file)? {
-                return Err(io::Error::new(
-                    io::ErrorKind::InvalidData,
-                    "node session journal must be a regular file owned by the current user",
-                ));
-            }
-            Ok(file)
-        }
-
-        match open_one(path, false) {
-            Ok(file) => Ok(file),
-            Err(error) if error.kind() == io::ErrorKind::NotFound => match open_one(path, true) {
-                Ok(file) => Ok(file),
-                Err(error) if error.kind() == io::ErrorKind::AlreadyExists => open_one(path, false),
-                Err(error) => Err(error),
-            },
-            Err(error) => Err(error),
-        }
-    }
-
-    #[cfg(not(any(unix, windows)))]
-    fn open_journal(path: &Path) -> io::Result<File> {
-        let file = OpenOptions::new()
-            .create(true)
-            .read(true)
-            .write(true)
-            .truncate(false)
-            .open(path)?;
-        if !file.metadata()?.is_file() {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidData,
-                "node session journal must be a regular file",
-            ));
-        }
-        Ok(file)
     }
 
     /// Return the journal path paired with an identity/key path.
@@ -970,7 +825,7 @@ mod session_journal {
             drop(NodeSessionLease::acquire(&key_path, identity(2)).unwrap());
 
             let path = journal_path(&key_path);
-            let mut file = OpenOptions::new().write(true).open(&path).unwrap();
+            let mut file = open_journal(&path).unwrap();
             file.seek(SeekFrom::Start(RECORD_SIZE as u64)).unwrap();
             file.write_all(&[0xAA; 20]).unwrap();
             file.sync_all().unwrap();
@@ -1017,15 +872,14 @@ mod session_journal {
             let temp = tempdir().unwrap();
             let key_path = temp.path().join("node.key");
             let path = journal_path(&key_path);
-            fs::write(
-                &path,
-                encode_record(JournalRecord {
+            open_journal(&path)
+                .unwrap()
+                .write_all(&encode_record(JournalRecord {
                     node_id: identity(7),
                     incarnation: u32::MAX,
                     sequence: 9,
-                }),
-            )
-            .unwrap();
+                }))
+                .unwrap();
 
             let error = NodeSessionLease::acquire(&key_path, identity(7)).unwrap_err();
             assert!(matches!(error, SessionJournalError::SessionExhausted(_)));
@@ -1035,10 +889,65 @@ mod session_journal {
         fn two_invalid_records_are_rejected() {
             let temp = tempdir().unwrap();
             let key_path = temp.path().join("node.key");
-            fs::write(journal_path(&key_path), [0xAA; JOURNAL_SIZE]).unwrap();
+            let path = journal_path(&key_path);
+            let corrupt = [0xAA; JOURNAL_SIZE];
+            open_journal(&path).unwrap().write_all(&corrupt).unwrap();
 
             let error = NodeSessionLease::acquire(&key_path, identity(8)).unwrap_err();
             assert!(matches!(error, SessionJournalError::InvalidRecords(_)));
+            assert_eq!(fs::read(&path).unwrap(), corrupt);
+        }
+
+        #[cfg(any(unix, windows))]
+        #[test]
+        fn refuses_shared_journal_without_advancing_or_replacing_it() {
+            let temp = tempdir().unwrap();
+            let key_path = temp.path().join("node.key");
+            drop(NodeSessionLease::acquire(&key_path, identity(15)).unwrap());
+            let path = journal_path(&key_path);
+            let original = fs::read(&path).unwrap();
+
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                fs::set_permissions(&path, fs::Permissions::from_mode(0o640)).unwrap();
+            }
+            #[cfg(windows)]
+            {
+                use std::os::windows::ffi::OsStrExt;
+                use std::ptr;
+                use windows_sys::Win32::Foundation::ERROR_SUCCESS;
+                use windows_sys::Win32::Security::Authorization::{
+                    SetNamedSecurityInfoW, SE_FILE_OBJECT,
+                };
+                use windows_sys::Win32::Security::{
+                    DACL_SECURITY_INFORMATION, PROTECTED_DACL_SECURITY_INFORMATION,
+                };
+
+                let wide: Vec<u16> = path.as_os_str().encode_wide().chain([0]).collect();
+                // SAFETY: wide is terminated. The null DACL grants everyone
+                // access while preserving the journal's owner and contents.
+                let status = unsafe {
+                    SetNamedSecurityInfoW(
+                        wide.as_ptr(),
+                        SE_FILE_OBJECT,
+                        DACL_SECURITY_INFORMATION | PROTECTED_DACL_SECURITY_INFORMATION,
+                        ptr::null_mut(),
+                        ptr::null_mut(),
+                        ptr::null_mut(),
+                        ptr::null_mut(),
+                    )
+                };
+                assert_eq!(status, ERROR_SUCCESS);
+            }
+
+            let error = NodeSessionLease::acquire(&key_path, identity(15)).unwrap_err();
+            assert!(matches!(
+                error,
+                SessionJournalError::Io { operation: "open", source, .. }
+                    if source.kind() == io::ErrorKind::InvalidData
+            ));
+            assert_eq!(fs::read(&path).unwrap(), original);
         }
 
         #[test]
@@ -1104,16 +1013,6 @@ mod session_journal {
 
             #[cfg(windows)]
             {
-                let key_path = temp.path().join("owner_only.key");
-                let lease = NodeSessionLease::acquire(&key_path, identity(10)).unwrap();
-                let journal = File::open(lease.journal_path().unwrap()).unwrap();
-                assert!(
-                    crate::identity_file::is_owned_by_current_user(&journal).unwrap(),
-                    "newly created journal must be owned by the current user"
-                );
-                drop(journal);
-                drop(lease);
-
                 let nul_key = temp.path().join("bad\0name.key");
                 assert!(
                     NodeSessionLease::acquire(&nul_key, identity(14)).is_err(),

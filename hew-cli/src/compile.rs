@@ -61,6 +61,8 @@ pub struct CompileOptions {
     pub lint_levels: hew_types::LintLevels,
     /// How a native build links the Hew runtime (`--link`, `--rpath`).
     pub link: crate::link::LinkOptions,
+    /// Native node transports the process may enable.
+    pub node_support: crate::args::NodeSupport,
 }
 
 /// The source path a program's debug info names: absolute, so the compile

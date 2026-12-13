@@ -11,7 +11,7 @@ use crate::peer_binding::{PeerAuthConfig, PeerAuthSnapshot, TransportSelection a
 use crate::set_last_error;
 use crate::transport::HEW_CONN_INVALID;
 use crate::vec::HewVec;
-use hew_cabi::node::NodeFailure;
+use hew_cabi::node::{NodeFailure, ALL, LOCAL, NETWORK};
 use hew_cabi::string::{string_as_str, string_to_cstring, HewString};
 use std::ffi::{c_char, c_int, CStr, CString};
 use std::ptr;
@@ -23,7 +23,7 @@ unsafe fn parse_connect_target(addr: *const c_char) -> Option<CString> {
     let c_addr = unsafe { CStr::from_ptr(addr) };
     // A reconnect re-dials this text, so it must be UTF-8.
     let addr_text = c_addr.to_str().ok()?;
-    if addr_text.contains('@') {
+    if addr_text.contains('@') && crate::transport::unix_socket_path(addr_text).is_none() {
         return None;
     }
     if c_addr.to_bytes().is_empty() {
@@ -35,7 +35,11 @@ unsafe fn parse_connect_target(addr: *const c_char) -> Option<CString> {
 /// Validate seed syntax without resolving a hostname or requiring its peer
 /// to be present. TCP's transport accepts numeric socket addresses; QUIC also
 /// accepts a host and port through its existing platform resolver.
-fn valid_seed_address(address: &str, transport: PeerTransport) -> bool {
+fn valid_seed_address(address: &str, transport: PeerTransport, local: bool) -> bool {
+    if address.starts_with("unix:") || transport == PeerTransport::Unix {
+        return (local || transport == PeerTransport::Unix)
+            && crate::transport::unix_socket_path(address).is_some();
+    }
     if address.parse::<std::net::SocketAddr>().is_ok() {
         return true;
     }
@@ -223,6 +227,37 @@ pub(super) fn select_local_route_slot(
     None
 }
 
+// Bits 0 and 1 allow local and network node carriers respectively. Native
+// embedders have both by default. Compiled entry points can only narrow this.
+static BUILD_SUPPORT: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(ALL);
+
+/// Set the process ceiling before starting any actors or nodes.
+#[no_mangle]
+pub extern "C" fn hew_node_set_build_support(mask: u8) {
+    BUILD_SUPPORT.fetch_and(mask, Ordering::AcqRel);
+}
+
+/// An explicit runtime restriction intersects the executable's build policy.
+/// A misspelling or a non-Unicode value must never enable a listener.
+pub(super) fn permitted(transport: PeerTransport, local: bool) -> bool {
+    let allowed = match crate::env::ENV_LOCK
+        .read_access(|()| std::env::var("HEW_NODE_SUPPORT"))
+        .as_deref()
+    {
+        Err(std::env::VarError::NotPresent) | Ok("all") => ALL,
+        Ok("local") => LOCAL,
+        Ok("network") => NETWORK,
+        _ => 0,
+    } & BUILD_SUPPORT.load(Ordering::Acquire);
+    let requested = match (transport, local) {
+        (PeerTransport::Unix, true) => return false,
+        (PeerTransport::Unix, false) => LOCAL,
+        (_, false) => NETWORK,
+        (_, true) => ALL,
+    };
+    allowed & requested == requested
+}
+
 /// ABI view of the source-owned `NodeConfig` record. `Node.start` consumes the
 /// record, so this boundary copies the configuration into Rust values and
 /// releases every managed field on all return paths.
@@ -234,6 +269,7 @@ pub struct HewNodeConfig {
     pub(super) key: *const HewString,
     pub(super) cluster: *const HewString,
     pub(super) seeds: *mut HewVec,
+    pub(super) local: *const HewString,
 }
 
 /// Keep public start, seed registration, rollback and shutdown mutually
@@ -241,11 +277,12 @@ pub struct HewNodeConfig {
 static NODE_CONFIG_TRANSACTION: Mutex<()> = Mutex::new(());
 
 const _: () = {
-    assert!(std::mem::size_of::<HewNodeConfig>() == 5 * std::mem::size_of::<usize>());
+    assert!(std::mem::size_of::<HewNodeConfig>() == 6 * std::mem::size_of::<usize>());
     assert!(std::mem::offset_of!(HewNodeConfig, bind) == 0);
     assert!(std::mem::offset_of!(HewNodeConfig, transport) == std::mem::size_of::<usize>());
     assert!(std::mem::offset_of!(HewNodeConfig, key) == 2 * std::mem::size_of::<usize>());
     assert!(std::mem::offset_of!(HewNodeConfig, cluster) == 3 * std::mem::size_of::<usize>());
+    assert!(std::mem::offset_of!(HewNodeConfig, local) == 5 * std::mem::size_of::<usize>());
     assert!(std::mem::offset_of!(HewNodeConfig, seeds) == 4 * std::mem::size_of::<usize>());
 };
 
@@ -253,7 +290,7 @@ struct ConsumedNodeConfig(HewNodeConfig);
 
 impl Drop for ConsumedNodeConfig {
     fn drop(&mut self) {
-        for field in [self.0.bind, self.0.key, self.0.cluster] {
+        for field in [self.0.bind, self.0.key, self.0.cluster, self.0.local] {
             if !field.is_null() {
                 // SAFETY: this owner is created only from the moved managed fields
                 // of one NodeConfig and drops each managed string once.
@@ -283,6 +320,7 @@ fn seed_targets(
     config: &ConsumedNodeConfig,
     bind: &str,
     transport: PeerTransport,
+    local: Option<&str>,
 ) -> Result<Vec<String>, c_int> {
     let seeds = config.0.seeds;
     if seeds.is_null() {
@@ -296,6 +334,12 @@ fn seed_targets(
             "NodeConfig.seeds has an invalid length",
         ));
     }
+    let own_socket = if transport == PeerTransport::Unix {
+        Some(bind)
+    } else {
+        local
+    }
+    .and_then(crate::transport::unix_socket_path);
     let mut targets = Vec::new();
     for index in 0..len {
         // SAFETY: index is within the checked string-vector range.
@@ -304,13 +348,19 @@ fn seed_targets(
         let target_addr = unsafe { string_as_str(seed) }.to_owned();
         // SAFETY: balance the owned getter result, including on validation errors.
         unsafe { crate::string::hew_string_drop(seed.cast_mut()) };
-        if target_addr.contains('\0') || !valid_seed_address(&target_addr, transport) {
+        if target_addr.contains('\0')
+            || !valid_seed_address(&target_addr, transport, local.is_some())
+        {
             return Err(start_error(
                 NodeFailure::Config,
                 "Node::start: invalid seed address",
             ));
         }
-        if target_addr != bind && !targets.contains(&target_addr) {
+        if target_addr != bind
+            && own_socket
+                .is_none_or(|own| crate::transport::unix_socket_path(&target_addr) != Some(own))
+            && !targets.contains(&target_addr)
+        {
             targets.push(target_addr);
         }
     }
@@ -384,6 +434,22 @@ fn start_snapshot(
         .map_err(|message| start_error(NodeFailure::Key, message))
 }
 
+fn requested_transport(tag: u8) -> Result<PeerTransport, c_int> {
+    match tag {
+        0 => Ok(PeerTransport::Tcp),
+        1 if cfg!(feature = "quic") => Ok(PeerTransport::QuicMesh),
+        1 => Err(start_error(
+            NodeFailure::Config,
+            "Node::start: selected transport requires the hew-runtime quic feature",
+        )),
+        2 => Ok(PeerTransport::Unix),
+        _ => Err(start_error(
+            NodeFailure::Config,
+            "Node::start: invalid NodeTransport tag",
+        )),
+    }
+}
+
 /// Start a node from one complete source-owned configuration record.
 ///
 /// # Safety
@@ -406,40 +472,47 @@ pub unsafe extern "C" fn hew_node_api_start_config(config: *const HewNodeConfig)
             "Node::start: a node is already active",
         );
     }
-    let transport = match config.0.transport {
-        0 => PeerTransport::Tcp,
-        1 if cfg!(feature = "quic") => PeerTransport::QuicMesh,
-        1 => {
-            return start_error(
-                NodeFailure::Config,
-                "Node::start: selected transport requires the hew-runtime quic feature",
-            )
-        }
-        _ => {
-            return start_error(
-                NodeFailure::Config,
-                "Node::start: invalid NodeTransport tag",
-            )
-        }
+    let transport = match requested_transport(config.0.transport) {
+        Ok(selected) => selected,
+        Err(status) => return status,
     };
     // SAFETY: the config owner keeps each managed string live, including
     // null handles representing empty strings, until the transaction ends.
-    let (bind, key, cluster) = unsafe {
+    let (bind, key, cluster, local) = unsafe {
         (
             string_as_str(config.0.bind),
             string_as_str(config.0.key),
             string_as_str(config.0.cluster),
+            string_as_str(config.0.local),
         )
     };
+    let local = (!local.is_empty()).then_some(local);
+    if !permitted(transport, local.is_some()) {
+        return start_error(
+            NodeFailure::Config,
+            "Node::start: node support disabled for requested transport",
+        );
+    }
+    if (transport == PeerTransport::Unix && crate::transport::unix_socket_path(bind).is_none())
+        || local.is_some_and(|path| crate::transport::unix_socket_path(path).is_none())
+    {
+        return start_error(
+            NodeFailure::Config,
+            "Node::start: expected an absolute local socket path",
+        );
+    }
     if bind.is_empty() {
         return start_error(NodeFailure::Config, "Node::start: bind is empty");
     }
     let Ok(bind_c) = CString::new(bind) else {
         return start_error(NodeFailure::Config, "Node::start: bind contains NUL");
     };
-    let seeds = match seed_targets(&config, bind, transport) {
+    let seeds = match seed_targets(&config, bind, transport, local) {
         Ok(seeds) => seeds,
         Err(status) => return status,
+    };
+    let Ok(local_listener) = local.map(CString::new).transpose() else {
+        return start_error(NodeFailure::Config, "Node::start: local path contains NUL");
     };
     let snapshot = match start_snapshot(transport, key, cluster) {
         Ok(snapshot) => snapshot,
@@ -452,7 +525,10 @@ pub unsafe extern "C" fn hew_node_api_start_config(config: *const HewNodeConfig)
         return NodeFailure::Refused as c_int;
     }
     // SAFETY: this transaction exclusively owns the fresh, stopped node.
-    unsafe { (*node).api_owned = true };
+    unsafe {
+        (*node).api_owned = true;
+        (*node).local_listener = local_listener;
+    }
     // SAFETY: the stopped node accepts its snapshot before publication.
     let mut status = unsafe { hew_node_set_auth_snapshot(node, snapshot) };
     if status == 0 {

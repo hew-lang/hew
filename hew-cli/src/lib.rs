@@ -73,6 +73,7 @@ use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 
 use args::Cli;
+use hew_codegen_rs::physical::ExecutableOptions;
 use hew_types::error::DiagChannel;
 
 pub(crate) use hew_compile::COMPILER_STACK_SIZE;
@@ -422,12 +423,6 @@ fn run_check_deep_gates(
     .map(Some)
 }
 
-#[derive(Clone, Copy)]
-enum ObjectEmission {
-    Monolithic,
-    AllowParallel,
-}
-
 fn emit_module(
     pipeline: &hew_mir::VerifiedPhysicalModule,
     module_name: &str,
@@ -448,7 +443,7 @@ fn emit_module(
         emit_llvm,
         None,
         source,
-        ObjectEmission::Monolithic,
+        ExecutableOptions::default(),
     )
 }
 
@@ -473,7 +468,7 @@ fn emit_module_with_triple(
     emit_llvm: bool,
     source_path: Option<&Path>,
     source: Option<(&str, &str)>,
-    emission: ObjectEmission,
+    emission: ExecutableOptions,
 ) -> Result<hew_codegen_rs::EmitArtefacts, DiagChannel> {
     let display_source = source_path.map(compile::debug_source_path);
     let options = hew_codegen_rs::PhysicalEmitOptions {
@@ -501,17 +496,13 @@ fn emit_module_with_triple(
                     .map(Path::to_path_buf)
             }),
     };
-    match emission {
-        ObjectEmission::Monolithic => hew_codegen_rs::emit_physical_object(pipeline, &options),
-        ObjectEmission::AllowParallel => {
-            hew_codegen_rs::physical::emit_static_executable_object(pipeline, &options)
-        }
-    }
-    .map_err(|error| {
-        let channel = diagnostic::codegen_channel(&error);
-        diagnostic::render_codegen_emit_error(&error, source);
-        channel
-    })
+    hew_codegen_rs::physical::emit_executable_object(pipeline, &options, emission).map_err(
+        |error| {
+            let channel = diagnostic::codegen_channel(&error);
+            diagnostic::render_codegen_emit_error(&error, source);
+            channel
+        },
+    )
 }
 
 /// Emit artefacts for an explicit target, threading the target triple into
@@ -536,7 +527,7 @@ fn emit_module_for_target(
     emit_llvm: bool,
     source_path: Option<&Path>,
     source: Option<(&str, &str)>,
-    emission: ObjectEmission,
+    emission: ExecutableOptions,
 ) -> Result<hew_codegen_rs::EmitArtefacts, DiagChannel> {
     emit_module_with_triple(
         pipeline,
@@ -1000,13 +991,11 @@ fn compile_build_binary_with_hew_lib(
         .file_stem()
         .and_then(|name| name.to_str())
         .unwrap_or("module");
-    let emission = if options.link.runtime == link::RuntimeLink::Static
-        && !debug
-        && std::env::var_os("HEW_COVERAGE").is_none()
-    {
-        ObjectEmission::AllowParallel
-    } else {
-        ObjectEmission::Monolithic
+    let emission = ExecutableOptions {
+        allow_parallel_object: options.link.runtime == link::RuntimeLink::Static
+            && !debug
+            && std::env::var_os("HEW_COVERAGE").is_none(),
+        node_support: options.node_support.mask(),
     };
     let artefacts = emit_module_for_target(
         &physical,
@@ -1138,7 +1127,10 @@ fn emit_obj_only(
         emit_llvm,
         if debug { Some(input) } else { None },
         Some(sources.root()),
-        ObjectEmission::Monolithic,
+        ExecutableOptions {
+            node_support: options.node_support.mask(),
+            ..ExecutableOptions::default()
+        },
     )?;
     let produced = match emit_target {
         CompileEmitTarget::Native => artefacts.native_obj_path,
@@ -1178,6 +1170,12 @@ fn validate_build_link(
     target: &target::TargetSpec,
     link: &link::LinkOptions,
 ) -> Result<(), String> {
+    a.linking.node_support.validate(target)?;
+    if a.linking.node_support != args::NodeSupport::Auto
+        && (!a.export_c.is_empty() || !a.export_c_async.is_empty())
+    {
+        return Err("Error: --node-support requires a process entry. C exports use their host's node support.".into());
+    }
     if a.emit_obj && (link.runtime != link::RuntimeLink::Static || link.rpath.is_some()) {
         return Err("Error: --link and --rpath apply to linked programs, not --emit-obj".into());
     }
@@ -1617,7 +1615,7 @@ fn compile_temp_wasi_module(
             false,
             None,
             Some(sources.root()),
-            ObjectEmission::Monolithic,
+            ExecutableOptions::default(),
         )?;
         let obj = artefacts.wasm_obj_path.as_deref().ok_or_else(|| {
             emit_semantic_error(
@@ -1792,7 +1790,11 @@ fn cmd_run(a: &args::RunArgs) {
         );
         std::process::exit(2);
     }
-    if let Err(error) = link::validate_link_options(target.spec(), &options.link) {
+    if let Err(error) = options
+        .node_support
+        .validate(target.spec())
+        .and_then(|()| link::validate_link_options(target.spec(), &options.link))
+    {
         eprintln!("{error}");
         std::process::exit(2);
     }

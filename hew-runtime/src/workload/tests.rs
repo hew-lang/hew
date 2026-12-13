@@ -173,11 +173,40 @@ fn reject_untrusted_update_expiry_and_revocation() {
     assert!(client.current().is_err());
 }
 
-#[cfg(not(unix))]
 #[test]
-fn workload_policy_requires_local_socket_support() {
-    let error = Workload::connect("unix:///agent.sock", LOCAL, &[PEER.into()]).unwrap_err();
-    assert_eq!(error.kind(), io::ErrorKind::Unsupported);
+fn agent_requires_an_absolute_local_socket_uri() {
+    for uri in [
+        "unix:relative.sock",
+        "unix://host/agent.sock",
+        "unix:////host/share/agent.sock",
+        "unix:///agent.sock?target=remote",
+        "unix:///agent.sock#remote",
+        "tcp://127.0.0.1:9000",
+    ] {
+        assert!(agent::socket_path(uri).is_err(), "{uri}");
+    }
+    #[cfg(windows)]
+    {
+        for uri in [
+            "unix:///agent.sock",
+            "unix:///C:agent.sock",
+            r"unix:///\\server\share\agent.sock",
+            r"unix:///\\?\C:\agent.sock",
+        ] {
+            assert!(agent::socket_path(uri).is_err(), "{uri}");
+        }
+        assert_eq!(
+            agent::socket_path("unix:///C:/Hew/agent.sock").unwrap(),
+            Path::new(r"C:\Hew\agent.sock")
+        );
+    }
+    #[cfg(unix)]
+    for uri in ["unix:///run/agent.sock", "unix:/run/agent.sock"] {
+        assert_eq!(
+            agent::socket_path(uri).unwrap(),
+            Path::new("/run/agent.sock")
+        );
+    }
 }
 
 #[test]
@@ -218,7 +247,6 @@ fn refuse_remote_agents_ambiguous_policy_and_wrong_domains() {
     assert!(Workload::connect(endpoint, "spiffe://prod.test", &[PEER.into()]).is_err());
 }
 
-#[cfg(unix)]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn workload_api_unix_stream_replaces_and_withdraws_credentials() {
     use prost::Message;
@@ -226,13 +254,37 @@ async fn workload_api_unix_stream_replaces_and_withdraws_credentials() {
 
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("agent.sock");
-    let socket = tokio::net::UnixListener::bind(&path).unwrap();
+    let socket = socket2::Socket::new(socket2::Domain::UNIX, socket2::Type::STREAM, None).unwrap();
+    socket
+        .bind(&socket2::SockAddr::unix(&path).unwrap())
+        .unwrap();
+    socket.listen(1).unwrap();
+    socket.set_nonblocking(true).unwrap();
     let policy_path = dir.path().join("workload.json");
-    let policy = serde_json::json!({"endpoint": format!("unix://{}", path.display()), "local_id": LOCAL, "peers": [PEER]});
+    #[cfg(unix)]
+    let endpoint = format!("unix://{}", path.display());
+    #[cfg(windows)]
+    let endpoint = format!("unix:///{}", path.to_string_lossy().replace('\\', "/"));
+    let policy = serde_json::json!({"endpoint": endpoint, "local_id": LOCAL, "peers": [PEER]});
     std::fs::write(&policy_path, policy.to_string()).unwrap();
     let (send, mut receive) = tokio::sync::mpsc::channel::<Update>(4);
     let agent = tokio::spawn(async move {
-        let (connection, _) = socket.accept().await.unwrap();
+        let (connection, _) = loop {
+            match socket.accept() {
+                Ok(connection) => break connection,
+                Err(e) if e.kind() == io::ErrorKind::WouldBlock => {
+                    tokio::time::sleep(Duration::from_millis(5)).await;
+                }
+                Err(e) => panic!("agent accept failed: {e}"),
+            }
+        };
+        #[cfg(windows)]
+        let connection = agent::register(connection).unwrap();
+        #[cfg(unix)]
+        let connection = {
+            connection.set_nonblocking(true).unwrap();
+            tokio::net::UnixStream::from_std(connection.into()).unwrap()
+        };
         let mut http2 = h2::server::handshake(connection).await.unwrap();
         let (request, mut response) = http2.accept().await.unwrap().unwrap();
         assert_eq!(request.uri().path(), "/SpiffeWorkloadAPI/FetchX509SVID");

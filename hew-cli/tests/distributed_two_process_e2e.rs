@@ -1552,7 +1552,44 @@ fn authenticated_handshake_rejects_foreign_cluster_authority() {
     );
 }
 
-/// Both node transports enforce the same installed cluster root before calls.
+/// The local and network paths share the same grant and membership boundaries.
+#[test]
+fn unix_node_calls_and_mixed_listeners_verify_enrolment() {
+    for (transport, mixed, dial, scenario) in [
+        ("unix", false, "unix", "remote_ask"),
+        ("unix", false, "unix", "handshake_reject"),
+        ("tcp", true, "unix", "remote_ask"),
+        ("tcp", true, "tcp", "remote_ask"),
+        ("quic-mesh", true, "unix", "remote_ask"),
+        ("quic-mesh", true, "quic-mesh", "remote_ask"),
+    ] {
+        let scene = SecureScenario::new();
+        let mut options = vec![("HEW_DIST_TRANSPORT", transport)];
+        if mixed {
+            options.push(("HEW_DIST_LOCAL", "1"));
+        } else {
+            options.push(("HEW_NODE_SUPPORT", "local"));
+        }
+        if scenario == "handshake_reject" {
+            options.push(("HEW_DIST_FOREIGN_CLUSTER", "1"));
+        }
+        let mut server = scene.spawn_server_with_env(scenario, &options);
+        let _stdout = wait_for_server_ready(&mut server);
+        let client = scene.spawn_client(scenario, &[("HEW_DIST_TRANSPORT", dial)]);
+        let stdout = run_client_to_completion(client, 0, StderrExpectation::Ignore);
+        let expected = if scenario == "remote_ask" {
+            "PASS remote_ask get-hello=world"
+        } else {
+            "PASS handshake_reject unroutable"
+        };
+        assert!(
+            stdout.contains(expected) && !stdout.contains("FAIL "),
+            "{transport} via {dial}: {stdout}"
+        );
+    }
+}
+
+/// QUIC enforces the same installed cluster root before calls.
 #[test]
 fn enrolled_mesh_peers_call_and_refuse_a_foreign_authority() {
     for scenario in ["remote_ask", "handshake_reject"] {

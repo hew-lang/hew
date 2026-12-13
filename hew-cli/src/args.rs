@@ -307,9 +307,49 @@ fn parse_source_overlay(value: &str) -> Result<SourceOverlay, String> {
     Ok(SourceOverlay { path, source })
 }
 
+/// Which node transports a process may enable, regardless of its configuration.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, ValueEnum)]
+pub enum NodeSupport {
+    /// Let the linker discard unused node code. `Node.start` may select any transport.
+    #[default]
+    Auto,
+    /// Build a single process. Reject calls that start a node.
+    None,
+    /// Allow only Unix domain sockets.
+    Local,
+    /// Allow only TCP and QUIC.
+    Network,
+    /// Allow both local and network connections.
+    All,
+}
+
+impl NodeSupport {
+    pub fn validate(self, target: &crate::target::TargetSpec) -> Result<(), String> {
+        if target.is_wasm() && !matches!(self, Self::Auto | Self::None) {
+            return Err("Error: wasm targets support only --node-support=auto or none".into());
+        }
+        Ok(())
+    }
+
+    /// The bit mask accepted by the native node runtime. Automatic builds
+    /// need no startup call and let whole-program elimination drop unused code.
+    pub fn mask(self) -> Option<u8> {
+        match self {
+            Self::Auto => None,
+            Self::None => Some(0),
+            Self::Local => Some(hew_cabi::node::LOCAL),
+            Self::Network => Some(hew_cabi::node::NETWORK),
+            Self::All => Some(hew_cabi::node::ALL),
+        }
+    }
+}
+
 /// How a native program links the Hew runtime.
 #[derive(Debug, Args, Clone, Default)]
 pub struct LinkArgs {
+    /// Limit the node transports this program can enable at run time.
+    #[arg(long, value_enum, default_value = "auto", value_name = "MODE")]
+    pub node_support: NodeSupport,
     /// How to link the Hew runtime and standard library: `static` (default)
     /// copies them into the program, which then runs without Hew installed and
     /// is unaffected by upgrading or removing Hew. `dynamic` loads this
@@ -477,6 +517,7 @@ impl RunArgs {
                 hew_compile::HostAdmission::Off
             },
             link: self.linking.options(),
+            node_support: self.linking.node_support,
             ..self.common.base_compile_options()
         }
     }
@@ -716,6 +757,7 @@ impl BuildArgs {
                 relocatable: self.trims_paths(),
                 ..self.linking.options()
             },
+            node_support: self.linking.node_support,
             ..self.common.base_compile_options()
         }
     }

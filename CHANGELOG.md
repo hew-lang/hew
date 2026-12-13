@@ -37,7 +37,7 @@
 - The Rust checker API drops the WASI timer warning variants and
   `WasmFeatureDisposition`. Timer calls and periodic handlers are supported.
 
-## [0.13.1] - 2026-12-12
+## [0.13.1] - 2026-12-13
 
 ### Added
 
@@ -53,9 +53,12 @@
 
 [BREAKING.md](BREAKING.md#hew-0131) has migration steps for each change.
 
+- `NodeConfig` gains `local` and `NodeTransport` gains `Unix`. Use
+  `--node-support` and `HEW_NODE_SUPPORT` to restrict node connections.
 - Node wire version 14 uses hybrid TLS 1.3 and independent Ed25519 node
-  identities across TCP, QUIC and relays. Re-enrol nodes with fresh keys.
-  Managed deployments can use SPIFFE admission and ephemeral replicas.
+  identities across Unix sockets, TCP, QUIC and relays. Re-enrol nodes with
+  fresh keys. Managed deployments can use SPIFFE admission and ephemeral
+  replicas.
   Start nodes with a complete `NodeConfig` and keep persistent keys and
   session journals private to the service account.
 - Rust frontends constructing actor declarations or protocol descriptors

@@ -47,7 +47,7 @@ fn authenticated_peer() -> net.PeerSession {
 }
 
 fn main() {
-    let config = NodeConfig { bind: "127.0.0.1:9000", transport: NodeTransport.QuicMesh, key: "quic-mesh-server.key", cluster: os.env("HEW_NODE_CLUSTER") ?? "", seeds: [] };
+    let config = NodeConfig { bind: "127.0.0.1:9000", transport: NodeTransport.QuicMesh, key: "quic-mesh-server.key", cluster: os.env("HEW_NODE_CLUSTER") ?? "", seeds: [], local: "" };
     Node.start(config).expect("QUIC mesh node starts");
     println(f"[server] public credential: {Node.identity_key()}");
     if (os.env("HEW_NODE_CLUSTER") ?? "").is_empty() {

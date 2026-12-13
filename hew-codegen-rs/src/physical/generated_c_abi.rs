@@ -1020,6 +1020,7 @@ pub(super) const FUNCTIONS: &[(&str, Option<Abi>, Option<Abi>)] = &[
     ("hew_node_new", Some(Abi::Scalar("Spp", "")), None),
     ("hew_node_peer_new", Some(Abi::Scalar("ppi", "")), None),
     ("hew_node_register", Some(Abi::Scalar("ppli", "")), None),
+    ("hew_node_set_build_support", Some(Abi::Scalar("Cv", "")), None),
     ("hew_node_snapshot_count", Some(Abi::Scalar("pbl", "")), None),
     ("hew_node_snapshot_current", Some(Abi::Scalar("p", "")), None),
     ("hew_node_snapshot_free", Some(Abi::Scalar("pv", "")), None),

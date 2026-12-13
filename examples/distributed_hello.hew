@@ -25,7 +25,7 @@ fn main() {
     // transports and TLS certificate renewals. An empty cluster path keeps
     // the demo isolated. To connect nodes, enrol each public signing key
     // under one authority and supply each node's own enrolment file.
-    let config = NodeConfig { bind: "127.0.0.1:0", transport: NodeTransport.QuicMesh, key: "node.key", cluster: "", seeds: [] };
+    let config = NodeConfig { bind: "127.0.0.1:0", transport: NodeTransport.QuicMesh, key: "node.key", cluster: "", seeds: [], local: "" };
     match Node.start(config) {
         .Ok(_) => {}
         .Err(_) => panic("node start failed"),

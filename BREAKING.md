@@ -57,6 +57,14 @@ Old spellings and layouts quoted below are history, not current guidance.
 
 ## Hew 0.13.1
 
+### Source changes
+
+- **Choose local node support.** Add `local: ""` to existing `NodeConfig`
+  literals or use `NodeConfig.at`. Handle `NodeTransport.Unix` in exhaustive
+  matches, including `TransportSelection::Unix` in Rust. C embedders must
+  append the managed `local` string after `seeds` in `HewNodeConfig`.
+  See [node configuration](docs/network-security.md#choose-which-processes-can-communicate).
+
 ### Behaviour changes
 
 - **A validated upload repairs damaged portable cache entries.** Reads
@@ -66,13 +74,13 @@ Old spellings and layouts quoted below are history, not current guidance.
 ### Native, ABI and wire changes
 
 - **Re-enrol nodes for wire version 14.** Rebuild all peers and relays together.
-  TCP and QUIC require hybrid TLS 1.3 and a channel-bound Ed25519 proof.
+  Unix sockets, TCP and QUIC require hybrid TLS 1.3 and a channel-bound Ed25519 proof.
   Choose a fresh key path and enrolment path for each node. Run
   `hew node admit --authority authority.key --key new.key --output new.enrollment`
   and update the node configuration. Existing authority keys work. The new
   node identities invalidate old locations and grants. Remove `--transport`
   from `hew node identity` and `hew node admit`. The four `hew_noise_key*`
-  C exports and Noise key files have been retired. Both transports accept
+  C exports and Noise key files have been retired. All node transports accept
   encoded frames up to 16 MiB.
 - **Start a node with one configuration.** C embedders must pass the complete
   `HewNodeConfig` to `hew_node_api_start_config`. This replaces

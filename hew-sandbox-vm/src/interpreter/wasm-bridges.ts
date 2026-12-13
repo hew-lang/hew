@@ -1,18 +1,9 @@
-import type { RunOptions, UnicodeBridge } from "./types.js";
+import type { RunOptions, UnicodeBridge, WasmBridgeOptions } from "./types.js";
 import type { PackageV1 } from "./v1/package.js";
 import { validPackage } from "./v1/package-validator.generated.js";
 import { resolveExtern, resolveRuntime } from "./v1/shims.js";
 
-export type WasmBridgeOptions = Pick<
-  RunOptions,
-  | "codecBridge"
-  | "calendarBridge"
-  | "regexBridge"
-  | "unicodeBridge"
-  | "cryptoBridge"
-  | "urlBridge"
-  | "xmlBridge"
->;
+export type { WasmBridgeOptions } from "./types.js";
 
 interface WasmExports {
   executeCodec?: (request: string) => string;
@@ -24,6 +15,7 @@ interface WasmExports {
   charToTitle?: (codepoint: number) => number;
   executeCrypto?: (request: string) => string;
   executeUrl?: (request: string) => string;
+  newSandboxProtobuf?: RunOptions["protobufBridge"];
   parseSandboxXml?: RunOptions["xmlBridge"];
   default?: WasmExports;
 }
@@ -94,6 +86,7 @@ export function bridgesFromWasmModule(wasmModule: unknown): WasmBridgeOptions {
     unicodeBridge,
     cryptoBridge,
     urlBridge,
+    protobufBridge: mod?.newSandboxProtobuf ?? mod?.default?.newSandboxProtobuf,
     xmlBridge: mod?.parseSandboxXml ?? mod?.default?.parseSandboxXml,
   };
 }

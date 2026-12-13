@@ -1,0 +1,15 @@
+[[case]]
+id = "protobuf-fields"
+intent = "Field replacement preserves previously returned strings. A missing or differently typed field uses its fallback, and independent messages retain integer precision and presence."
+source = "cases/protobuf-fields.hew"
+suites = ["acceptance", "safety"]
+timeout_seconds = 30
+engines = ["threads", "wasi", "vm"]
+
+[case.expected]
+stdout = """
+-9007199254740993
+café 雪
+9223372036854775807
+"""
+exit = 0

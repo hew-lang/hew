@@ -33,6 +33,7 @@ pub mod managed_tree;
 #[cfg(feature = "markdown")]
 pub mod markdown;
 pub mod property;
+pub mod protobuf;
 mod sink;
 mod source;
 mod table;

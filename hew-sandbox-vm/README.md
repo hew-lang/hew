@@ -127,6 +127,10 @@ integers, YAML mapping keys and tags, and TOML datetimes using the native engine
 modes return strings. The safe mode uses the same HTML and link policy as
 native Hew.
 
+For `std.encoding.protobuf`, pass the compiler’s `newSandboxProtobuf`
+export as `protobufBridge` or use `bridgesFromWasmModule`. Messages preserve
+signed 64-bit values and distinguish an empty string from a missing field.
+
 For `std.encoding.xml`, pass the compiler’s `parseSandboxXml` export as
 `xmlBridge` or use `bridgesFromWasmModule`. Each child stays usable after
 its parent closes. The VM releases any remaining nodes when a run ends,

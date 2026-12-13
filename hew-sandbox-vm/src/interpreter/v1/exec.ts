@@ -15,6 +15,7 @@ import { encodingStorage, releaseEncoding } from "./encoding-storage.js";
 
 import { executeCodec } from "./codecs.js";
 import { UrlHandleTable } from "./url.js";
+import { WasmOwners } from "./wasm-owners.js";
 import { XmlHandles } from "./xml.js";
 import { actorIdentical } from "./actor-identity.js";
 import { ActorTurns, type TurnContext } from "./actor-waits.js";
@@ -864,6 +865,8 @@ class ExecutorV1 {
       cryptoBridge: options.cryptoBridge,
       urlBridge: options.urlBridge,
       urls: new UrlHandleTable(),
+      protobufBridge: options.protobufBridge,
+      messages: new WasmOwners(),
       xmlBridge: options.xmlBridge,
       xml: new XmlHandles(),
       encodingError: (format, message) => {
@@ -1045,6 +1048,7 @@ class ExecutorV1 {
       for (const compiled of this.regexes.values()) compiled.free();
       for (const handle of this.regexHandles) handle.free();
       this.host.xml.retire();
+      this.host.messages.retire();
       this.regexHandles.clear();
       this.regexes.clear();
       await this.scheduler.retireHost();

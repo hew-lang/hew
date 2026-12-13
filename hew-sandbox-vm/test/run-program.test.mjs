@@ -33,6 +33,7 @@ globalThis.__hewSandboxUnicode = wasmBridges.unicodeBridge;
 globalThis.__hewSandboxExecuteCrypto = wasmBridges.cryptoBridge;
 globalThis.__hewSandboxExecuteUrl = wasmBridges.urlBridge;
 globalThis.__hewSandboxParseXml = wasmBridges.xmlBridge;
+globalThis.__hewSandboxNewProtobuf = wasmBridges.protobufBridge;
 
 test.after(() => {
   delete globalThis.__hewSandboxCompileToSandboxBytecode;
@@ -43,6 +44,7 @@ test.after(() => {
   delete globalThis.__hewSandboxExecuteCrypto;
   delete globalThis.__hewSandboxExecuteUrl;
   delete globalThis.__hewSandboxParseXml;
+  delete globalThis.__hewSandboxNewProtobuf;
 });
 
 // Keep current emitter behaviour checked independently of the recorded v1
@@ -455,6 +457,39 @@ for (const [name, file, stdout, exit] of [
     assert.equal(result.exit_code, exit, JSON.stringify(result));
   });
 }
+
+test("protobuf requires the message bridge and retires each owner once", async () => {
+  const source = fs.readFileSync(
+    path.join(repoRoot, "tests/core-acceptance/cases/protobuf-fields.hew"),
+    "utf8",
+  );
+  const { bytecode } = JSON.parse(
+    globalThis.__hewSandboxCompileToSandboxBytecode(source, "sandbox-vm-export"),
+  );
+  assert.equal(packageNeedsWasmBridges(bytecode), true);
+  const missing = await runBytecode(bytecode);
+  assert.equal(missing.result, "sandbox_rejected");
+  assert.equal(missing.final_state.step_count, 0);
+  assert.equal(
+    missing.final_state.sandbox_rejections[0].capability,
+    "protobufBridge",
+  );
+  const releases = [];
+  const result = await runProgram(source, "", undefined, {
+    protobufBridge() {
+      const message = wasmBridges.protobufBridge();
+      const index = releases.push(0) - 1;
+      const release = message.free.bind(message);
+      message.free = () => {
+        releases[index]++;
+        release();
+      };
+      return message;
+    },
+  });
+  assert.equal(result.exit_code, 0, JSON.stringify(result));
+  assert.deepEqual(releases, [1, 1]);
+});
 
 test("an XML child remains readable after closing its parent", async () => {
   const source = fs.readFileSync(

@@ -190,14 +190,7 @@ export interface UnicodeBridge {
   charToTitle(codepoint: number): number;
 }
 
-export interface RunOptions {
-  /** Explicit browser filesystem authority; absent roots grant no access. */
-  directoryRoots?: import("./v1/browser-directory.js").DirectoryRoots;
-  signal?: AbortSignal;
-  /** Supplied process arguments including argv[0]. Defaults to ["main.hew"]. */
-  argv?: readonly string[];
-  /** Initial guest variables. Each run starts with its own copy, empty by default. */
-  env?: Readonly<Record<string, string>>;
+export interface WasmBridgeOptions {
   codecBridge?: (request: string) => string;
   regexBridge?: (pattern: string, allowInvalid?: boolean) => CompiledRegex;
   calendarBridge?: (request: string) => string;
@@ -205,6 +198,17 @@ export interface RunOptions {
   cryptoBridge?: (request: string) => string;
   urlBridge?: (request: string) => string;
   xmlBridge?: (source: string) => import("./v1/xml.js").XmlNode;
+  protobufBridge?: () => import("./v1/wasm-owners.js").ProtoMessage;
+}
+
+export interface RunOptions extends WasmBridgeOptions {
+  /** Explicit browser filesystem authority; absent roots grant no access. */
+  directoryRoots?: import("./v1/browser-directory.js").DirectoryRoots;
+  signal?: AbortSignal;
+  /** Supplied process arguments including argv[0]. Defaults to ["main.hew"]. */
+  argv?: readonly string[];
+  /** Initial guest variables. Each run starts with its own copy, empty by default. */
+  env?: Readonly<Record<string, string>>;
   propertyInput?: number[];
   fixtureId?: string;
   traceId?: string;

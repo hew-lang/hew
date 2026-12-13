@@ -1,0 +1,23 @@
+import std.encoding.protobuf;
+
+fn main() {
+    let first = protobuf.new();
+    let second = protobuf.new();
+    assert(!first.has_field(1));
+    assert(first.get_string(1) == "");
+    assert(first.get_varint(1, -17) == -17);
+    first.set_string(1, "café 雪");
+    let saved = first.get_string(1);
+    assert(first.has_field(1));
+    assert(!second.has_field(1));
+    first.set_varint(1, -9007199254740993);
+    assert(first.get_string(1) == "");
+    println(first.get_varint(1, 0));
+    second.set_string(536870911, "");
+    assert(second.has_field(536870911));
+    assert(second.get_varint(536870911, 23) == 23);
+    first.close();
+    println(saved);
+    second.set_varint(536870911, 9223372036854775807);
+    println(second.get_varint(536870911, 0));
+}

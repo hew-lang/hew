@@ -1,12 +1,11 @@
 [[case]]
 id = "protobuf_message_resource_close"
-intent = "The fixture runs to completion and exits 0."
+intent = "An empty Protocol Buffers message can be closed explicitly."
 source = "../vertical-slice/accept/protobuf_message_resource_close.hew"
 suites = ["acceptance"]
 timeout_seconds = 30
-
-[case.env]
-HEW_WORKERS = "4"
+engines = ["threads", "wasi", "vm"]
+workers = [4]
 
 [case.expected]
 stdout = ""

@@ -12,7 +12,8 @@ import { executeEncoding, type EncodingFormat } from "./encoding-values.js";
 import { UrlHandleTable } from "./url.js";
 import { charProperty, charCase } from "../unicode.js";
 import type { Pipes } from "./pipes.js";
-import type { CompiledRegex } from "../types.js";
+import type { ProtoMessage, WasmOwners } from "./wasm-owners.js";
+import type { CompiledRegex, WasmBridgeOptions } from "../types.js";
 /// Runtime implementations and their host execution registration. Admission and
 /// execution consume the same ordinary, resumable or refused disposition.
 
@@ -71,7 +72,7 @@ function checkedWrite(host: ShimHost, value: string, stderr: boolean): VmValue {
 
 /// What a shim may reach for. The executor owns faults and traces; a shim
 /// never touches the frame stack or the value environment.
-export interface ShimHost {
+export interface ShimHost extends WasmBridgeOptions {
   /// A snapshot of the supplied process arguments, including argv[0].
   readonly argv: readonly string[];
   readonly env: Map<string, string>;
@@ -81,14 +82,8 @@ export interface ShimHost {
     operation: "HasError" | "LastErrorKind" | "LastErrno" | "LastError",
   ): VmValue;
   setFileError(message: string | null): void;
-  calendarBridge?: (request: string) => string;
-  codecBridge?: (request: string) => string;
-  regexBridge?: import("../types.js").RunOptions["regexBridge"];
-  unicodeBridge?: import("../types.js").UnicodeBridge;
-  cryptoBridge?: (request: string) => string;
-  urlBridge?: (request: string) => string;
   urls?: UrlHandleTable;
-  xmlBridge?: import("../types.js").RunOptions["xmlBridge"];
+  messages: WasmOwners<ProtoMessage>;
   xml: import("./xml.js").XmlHandles;
   encodingError?(format: EncodingFormat, message?: string): string;
   pipes?: Pipes;
@@ -130,7 +125,7 @@ export type RuntimeShim = (
   aggregate: AggregateShape | null,
 ) => VmValue;
 
-type BridgeRequirement = keyof import("../wasm-bridges.js").WasmBridgeOptions;
+type BridgeRequirement = keyof WasmBridgeOptions;
 export type HostBridges = Pick<
   import("../types.js").RunOptions,
   BridgeRequirement | "directoryRoots"
@@ -2012,30 +2007,70 @@ const EXTERN_SHIMS: Record<string, RuntimeShim | Ordinary | undefined> = {
   hew_constant_time_eq_hew: bridged("cryptoBridge", (host, args) =>
     executeConstantTimeEq(host.cryptoBridge, args),
   ),
+  hew_proto_msg_new: bridged("protobufBridge", (host) =>
+    int(host.messages.retain(host.protobufBridge!())),
+  ),
+  hew_proto_msg_set_string: bridged("protobufBridge", (host, args) => {
+    host.messages
+      .get(integer(args, 0))
+      ?.setString(Number(integer(args, 1)), text(args, 2));
+    return UNIT;
+  }),
+  hew_proto_msg_get_string: bridged("protobufBridge", (host, args) =>
+    str(
+      host.messages.get(integer(args, 0))?.string(Number(integer(args, 1))) ??
+        "",
+    ),
+  ),
+  hew_proto_msg_set_varint: bridged("protobufBridge", (host, args) => {
+    host.messages
+      .get(integer(args, 0))
+      ?.setVarint(Number(integer(args, 1)), integer(args, 2));
+    return UNIT;
+  }),
+  hew_proto_msg_get_varint: bridged("protobufBridge", (host, args) => {
+    const fallback = integer(args, 2);
+    return int(
+      host.messages
+        .get(integer(args, 0))
+        ?.varint(Number(integer(args, 1)), fallback) ?? fallback,
+    );
+  }),
+  hew_proto_msg_has_field: bridged("protobufBridge", (host, args) =>
+    int(
+      host.messages.get(integer(args, 0))?.has(Number(integer(args, 1)))
+        ? 1n
+        : 0n,
+    ),
+  ),
+  hew_proto_msg_free: bridged("protobufBridge", (host, args) => {
+    host.messages.close(integer(args, 0));
+    return UNIT;
+  }),
   hew_xml_parse: bridged("xmlBridge", (host, args) =>
     int(host.xml.parse(host.xmlBridge!, text(args, 0))),
   ),
   hew_xml_last_error: bridged("xmlBridge", (host) => str(host.xml.lastError)),
   hew_xml_to_string: bridged("xmlBridge", (host, args) =>
-    str(host.xml.node(integer(args, 0))?.serialize() ?? ""),
+    str(host.xml.get(integer(args, 0))?.serialize() ?? ""),
   ),
   hew_xml_get_tag: bridged("xmlBridge", (host, args) =>
-    str(host.xml.node(integer(args, 0))?.tag() ?? ""),
+    str(host.xml.get(integer(args, 0))?.tag() ?? ""),
   ),
   hew_xml_get_attribute: bridged("xmlBridge", (host, args) =>
-    str(host.xml.node(integer(args, 0))?.attribute(text(args, 1)) ?? ""),
+    str(host.xml.get(integer(args, 0))?.attribute(text(args, 1)) ?? ""),
   ),
   hew_xml_children_count: bridged("xmlBridge", (host, args) =>
-    int(BigInt(host.xml.node(integer(args, 0))?.childCount() ?? 0)),
+    int(BigInt(host.xml.get(integer(args, 0))?.childCount() ?? 0)),
   ),
   hew_xml_get_child: bridged("xmlBridge", (host, args) =>
     int(host.xml.child(integer(args, 0), Number(integer(args, 1)))),
   ),
   hew_xml_get_text: bridged("xmlBridge", (host, args) =>
-    str(host.xml.node(integer(args, 0))?.text() ?? ""),
+    str(host.xml.get(integer(args, 0))?.text() ?? ""),
   ),
   hew_xml_is_element: bridged("xmlBridge", (host, args) => {
-    const node = host.xml.node(integer(args, 0));
+    const node = host.xml.get(integer(args, 0));
     return int(node ? BigInt(node.isElement()) : -1n);
   }),
   hew_xml_free: bridged("xmlBridge", (host, args) => {

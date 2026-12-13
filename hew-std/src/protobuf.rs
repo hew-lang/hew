@@ -10,299 +10,8 @@
 use hew_cabi::cabi::malloc_bytes;
 use hew_cabi::string::{string_as_str, string_from_str, HewString};
 
-// ---------------------------------------------------------------------------
-// Wire-format constants
-// ---------------------------------------------------------------------------
-
-/// Protobuf wire type: variable-length integer.
-const WIRE_VARINT: u32 = 0;
-/// Protobuf wire type: 64-bit fixed.
-const WIRE_FIXED64: u32 = 1;
-/// Protobuf wire type: length-delimited (bytes, strings, nested messages).
-const WIRE_LEN: u32 = 2;
-/// Protobuf wire type: 32-bit fixed.
-const WIRE_FIXED32: u32 = 5;
-/// Maximum frame size accepted by the decoder.
-const MAX_FRAME_SIZE: usize = 1 << 30;
-/// Maximum field number allowed by the protobuf wire format.
-const MAX_FIELD_NUMBER: u64 = (1 << 29) - 1;
-
-// ---------------------------------------------------------------------------
-// Types
-// ---------------------------------------------------------------------------
-
-/// A decoded protobuf message — a collection of fields.
-#[derive(Debug)]
-pub struct HewProtoMsg {
-    fields: Vec<ProtoField>,
-}
-
-#[derive(Debug, Clone)]
-struct ProtoField {
-    field_number: u32,
-    value: ProtoValue,
-}
-
-#[derive(Debug, Clone)]
-enum ProtoValue {
-    Varint(u64),
-    Fixed64(u64),
-    Fixed32(u32),
-    Bytes(Vec<u8>),
-}
-
-#[derive(Debug, PartialEq, Eq)]
-enum DecodeError {
-    TruncatedVarint { offset: usize },
-    VarintOverflow { offset: usize },
-    LengthTooLargeForPlatform { length: u64, max: usize },
-    LengthExceedsRemaining { length: usize, remaining: usize },
-    FixedWidthExceedsRemaining { width: usize, remaining: usize },
-    FrameTooLarge { value: u64, max: usize },
-    OffsetOverflow { offset: usize, addition: usize },
-    InvalidFieldNumber { field_number: u64 },
-    InvalidWireType { field_number: u32, wire_type: u32 },
-}
-
-impl std::fmt::Display for DecodeError {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            Self::TruncatedVarint { offset } => {
-                write!(f, "truncated varint at byte offset {offset}")
-            }
-            Self::VarintOverflow { offset } => {
-                write!(f, "varint at byte offset {offset} exceeds u64 range")
-            }
-            Self::LengthTooLargeForPlatform { length, max } => write!(
-                f,
-                "length field {length} exceeds platform usize capacity {max}"
-            ),
-            Self::LengthExceedsRemaining { length, remaining } => write!(
-                f,
-                "length field {length} exceeds remaining buffer {remaining}"
-            ),
-            Self::FixedWidthExceedsRemaining { width, remaining } => write!(
-                f,
-                "{width}-byte fixed-width field exceeds remaining buffer {remaining}"
-            ),
-            Self::FrameTooLarge { value, max } => {
-                write!(f, "varint length {value} exceeds MAX_FRAME_SIZE {max}")
-            }
-            Self::OffsetOverflow { offset, addition } => {
-                write!(f, "offset {offset} + length {addition} overflows usize")
-            }
-            Self::InvalidFieldNumber { field_number } => {
-                write!(
-                    f,
-                    "tag field number {field_number} exceeds protobuf maximum {MAX_FIELD_NUMBER}"
-                )
-            }
-            Self::InvalidWireType {
-                field_number,
-                wire_type,
-            } => write!(
-                f,
-                "field {field_number} uses unsupported wire type {wire_type}"
-            ),
-        }
-    }
-}
-
-// ---------------------------------------------------------------------------
-// Varint helpers
-// ---------------------------------------------------------------------------
-
-/// Encode a `u64` as a protobuf base-128 varint, appending to `buf`.
-fn encode_varint(mut val: u64, buf: &mut Vec<u8>) {
-    loop {
-        let byte = (val & 0x7F) as u8;
-        val >>= 7;
-        if val == 0 {
-            buf.push(byte);
-            return;
-        }
-        buf.push(byte | 0x80);
-    }
-}
-
-/// Decode a base-128 varint from `data` starting at `pos`.
-/// Returns `(value, new_pos)` or a typed decode error on truncation / overflow.
-fn decode_varint(data: &[u8], mut pos: usize) -> Result<(u64, usize), DecodeError> {
-    let mut result: u64 = 0;
-    let mut shift: u32 = 0;
-    let start = pos;
-    loop {
-        let Some(&byte) = data.get(pos) else {
-            return Err(DecodeError::TruncatedVarint { offset: start });
-        };
-        pos += 1;
-        if shift == 63 && byte & 0x7E != 0 {
-            return Err(DecodeError::VarintOverflow { offset: start });
-        }
-        result |= u64::from(byte & 0x7F) << shift;
-        if byte & 0x80 == 0 {
-            return Ok((result, pos));
-        }
-        shift += 7;
-        if shift >= 64 {
-            return Err(DecodeError::VarintOverflow { offset: start });
-        }
-    }
-}
-
-fn checked_end(pos: usize, len: usize, data_len: usize) -> Result<usize, DecodeError> {
-    let end = pos.checked_add(len).ok_or(DecodeError::OffsetOverflow {
-        offset: pos,
-        addition: len,
-    })?;
-    if end > data_len {
-        return Err(DecodeError::LengthExceedsRemaining {
-            length: len,
-            remaining: data_len.saturating_sub(pos),
-        });
-    }
-    Ok(end)
-}
-
-fn checked_fixed_end(pos: usize, width: usize, data_len: usize) -> Result<usize, DecodeError> {
-    let end = pos.checked_add(width).ok_or(DecodeError::OffsetOverflow {
-        offset: pos,
-        addition: width,
-    })?;
-    if end > data_len {
-        return Err(DecodeError::FixedWidthExceedsRemaining {
-            width,
-            remaining: data_len.saturating_sub(pos),
-        });
-    }
-    Ok(end)
-}
-
-// ---------------------------------------------------------------------------
-// Encoding / decoding
-// ---------------------------------------------------------------------------
-
-impl HewProtoMsg {
-    /// Encode all fields into protobuf wire format.
-    fn encode(&self) -> Vec<u8> {
-        let mut buf = Vec::new();
-        for f in &self.fields {
-            let wire_type = match &f.value {
-                ProtoValue::Varint(_) => WIRE_VARINT,
-                ProtoValue::Fixed64(_) => WIRE_FIXED64,
-                ProtoValue::Fixed32(_) => WIRE_FIXED32,
-                ProtoValue::Bytes(_) => WIRE_LEN,
-            };
-            let tag = (u64::from(f.field_number) << 3) | u64::from(wire_type);
-            encode_varint(tag, &mut buf);
-            match &f.value {
-                ProtoValue::Varint(v) => encode_varint(*v, &mut buf),
-                ProtoValue::Fixed64(v) => buf.extend_from_slice(&v.to_le_bytes()),
-                ProtoValue::Fixed32(v) => buf.extend_from_slice(&v.to_le_bytes()),
-                ProtoValue::Bytes(b) => {
-                    encode_varint(b.len() as u64, &mut buf);
-                    buf.extend_from_slice(b);
-                }
-            }
-        }
-        buf
-    }
-
-    /// Decode a protobuf wire-format buffer into a message.
-    fn decode(data: &[u8]) -> Result<Self, DecodeError> {
-        let mut fields = Vec::new();
-        let mut pos = 0;
-        while pos < data.len() {
-            let (tag, new_pos) = decode_varint(data, pos)?;
-            pos = new_pos;
-            let field_number = tag >> 3;
-            if field_number == 0 || field_number > MAX_FIELD_NUMBER {
-                return Err(DecodeError::InvalidFieldNumber { field_number });
-            }
-            #[expect(
-                clippy::cast_possible_truncation,
-                reason = "validated against protobuf field-number bound above"
-            )]
-            let field_number = field_number as u32;
-            let wire_type = (tag & 0x07) as u32;
-            let value = match wire_type {
-                WIRE_VARINT => {
-                    let (v, new_pos) = decode_varint(data, pos)?;
-                    pos = new_pos;
-                    ProtoValue::Varint(v)
-                }
-                WIRE_FIXED64 => {
-                    let end = checked_fixed_end(pos, 8, data.len())?;
-                    let bytes = &data[pos..end];
-                    let v = u64::from_le_bytes(
-                        <[u8; 8]>::try_from(bytes)
-                            .expect("checked_fixed_end guarantees an 8-byte slice"),
-                    );
-                    pos = end;
-                    ProtoValue::Fixed64(v)
-                }
-                WIRE_LEN => {
-                    let (len, new_pos) = decode_varint(data, pos)?;
-                    pos = new_pos;
-                    if len > MAX_FRAME_SIZE as u64 {
-                        return Err(DecodeError::FrameTooLarge {
-                            value: len,
-                            max: MAX_FRAME_SIZE,
-                        });
-                    }
-                    let len = usize::try_from(len).map_err(|_| {
-                        DecodeError::LengthTooLargeForPlatform {
-                            length: len,
-                            max: usize::MAX,
-                        }
-                    })?;
-                    let end = checked_end(pos, len, data.len())?;
-                    let v = data[pos..end].to_vec();
-                    pos = end;
-                    ProtoValue::Bytes(v)
-                }
-                WIRE_FIXED32 => {
-                    let end = checked_fixed_end(pos, 4, data.len())?;
-                    let bytes = &data[pos..end];
-                    let v = u32::from_le_bytes(
-                        <[u8; 4]>::try_from(bytes)
-                            .expect("checked_fixed_end guarantees a 4-byte slice"),
-                    );
-                    pos = end;
-                    ProtoValue::Fixed32(v)
-                }
-                _ => {
-                    return Err(DecodeError::InvalidWireType {
-                        field_number,
-                        wire_type,
-                    });
-                }
-            };
-            fields.push(ProtoField {
-                field_number,
-                value,
-            });
-        }
-        Ok(Self { fields })
-    }
-
-    /// Find the last field with the given number (protobuf "last wins" semantics).
-    fn find_field(&self, field_number: u32) -> Option<&ProtoField> {
-        self.fields
-            .iter()
-            .rev()
-            .find(|f| f.field_number == field_number)
-    }
-
-    /// Set a field, replacing any existing field with the same number.
-    fn set_field(&mut self, field_number: u32, value: ProtoValue) {
-        self.fields.retain(|f| f.field_number != field_number);
-        self.fields.push(ProtoField {
-            field_number,
-            value,
-        });
-    }
-}
+pub use hew_codec::protobuf::Message as HewProtoMsg;
+use hew_codec::protobuf::Value as ProtoValue;
 
 // ---------------------------------------------------------------------------
 // C ABI exports
@@ -311,7 +20,7 @@ impl HewProtoMsg {
 /// Create a new, empty protobuf message.
 #[no_mangle]
 pub extern "C" fn hew_proto_msg_new() -> *mut HewProtoMsg {
-    Box::into_raw(Box::new(HewProtoMsg { fields: Vec::new() }))
+    Box::into_raw(Box::<HewProtoMsg>::default())
 }
 
 /// Set a varint field (int32/int64/uint32/uint64/bool/enum).
@@ -493,13 +202,7 @@ pub unsafe extern "C" fn hew_proto_msg_get_varint(
     }
     // SAFETY: msg is a valid HewProtoMsg pointer per caller contract.
     let m = unsafe { &*msg };
-    match m.find_field(field_number) {
-        Some(ProtoField {
-            value: ProtoValue::Varint(v),
-            ..
-        }) => *v,
-        _ => default,
-    }
+    m.varint(field_number, default)
 }
 
 /// Get a fixed64 field value. Returns `default` if the field is missing or
@@ -519,11 +222,8 @@ pub unsafe extern "C" fn hew_proto_msg_get_fixed64(
     }
     // SAFETY: msg is a valid HewProtoMsg pointer per caller contract.
     let m = unsafe { &*msg };
-    match m.find_field(field_number) {
-        Some(ProtoField {
-            value: ProtoValue::Fixed64(v),
-            ..
-        }) => *v,
+    match m.field(field_number) {
+        Some(ProtoValue::Fixed64(v)) => *v,
         _ => default,
     }
 }
@@ -545,11 +245,8 @@ pub unsafe extern "C" fn hew_proto_msg_get_fixed32(
     }
     // SAFETY: msg is a valid HewProtoMsg pointer per caller contract.
     let m = unsafe { &*msg };
-    match m.find_field(field_number) {
-        Some(ProtoField {
-            value: ProtoValue::Fixed32(v),
-            ..
-        }) => *v,
+    match m.field(field_number) {
+        Some(ProtoValue::Fixed32(v)) => *v,
         _ => default,
     }
 }
@@ -573,11 +270,7 @@ pub unsafe extern "C" fn hew_proto_msg_get_bytes(
     }
     // SAFETY: msg is a valid HewProtoMsg pointer per caller contract.
     let m = unsafe { &*msg };
-    if let Some(ProtoField {
-        value: ProtoValue::Bytes(b),
-        ..
-    }) = m.find_field(field_number)
-    {
+    if let Some(ProtoValue::Bytes(b)) = m.field(field_number) {
         // SAFETY: out_len is a valid pointer per caller contract.
         unsafe { *out_len = b.len() };
         b.as_ptr()
@@ -606,16 +299,8 @@ pub unsafe extern "C" fn hew_proto_msg_get_string(
     }
     // SAFETY: msg is a valid HewProtoMsg pointer per caller contract.
     let m = unsafe { &*msg };
-    match m.find_field(field_number) {
-        Some(ProtoField {
-            value: ProtoValue::Bytes(b),
-            ..
-        }) => match std::str::from_utf8(b) {
-            Ok(s) => string_from_str(s),
-            Err(_) => std::ptr::null_mut(),
-        },
-        _ => std::ptr::null_mut(),
-    }
+    m.string(field_number)
+        .map_or(std::ptr::null_mut(), string_from_str)
 }
 
 /// Check whether a field with the given number exists in the message.
@@ -634,7 +319,7 @@ pub unsafe extern "C" fn hew_proto_msg_has_field(
     }
     // SAFETY: msg is a valid HewProtoMsg pointer per caller contract.
     let m = unsafe { &*msg };
-    i32::from(m.find_field(field_number).is_some())
+    i32::from(m.field(field_number).is_some())
 }
 
 /// Free a [`HewProtoMsg`] previously returned by [`hew_proto_msg_new`] or
@@ -662,6 +347,7 @@ mod tests {
     use super::*;
     use crate::test_string::ManagedString;
     use hew_cabi::string::string_release;
+    use hew_codec::protobuf::{DecodeError, MAX_FIELD_NUMBER, MAX_FRAME_SIZE};
 
     /// Helper: read a managed string result and release it.
     unsafe fn read_and_free_string(ptr: *mut HewString) -> String {
@@ -1117,12 +803,8 @@ mod tests {
 
     #[test]
     fn decode_field_number_out_of_range_returns_typed_error() {
-        let mut data = Vec::new();
-        encode_varint(
-            ((MAX_FIELD_NUMBER + 1) << 3) | u64::from(WIRE_VARINT),
-            &mut data,
-        );
-        data.push(0x00);
+        // The first unrepresentable field number has tag 2^32.
+        let data = [0x80, 0x80, 0x80, 0x80, 0x10, 0x00];
 
         // SAFETY: testing with known malformed data.
         unsafe {
@@ -1233,40 +915,6 @@ mod tests {
             hew_proto_msg_free(decoded);
             hew_proto_msg_free(msg);
         }
-    }
-
-    // ----- Internal varint helpers -----
-
-    #[test]
-    fn varint_encode_decode_boundary_values() {
-        for &val in &[0u64, 1, 127, 128, 16383, 16384, u64::MAX] {
-            let mut buf = Vec::new();
-            encode_varint(val, &mut buf);
-            let (decoded, end) = decode_varint(&buf, 0).expect("roundtrip varint should decode");
-            assert_eq!(decoded, val, "roundtrip failed for {val}");
-            assert_eq!(end, buf.len(), "consumed wrong number of bytes for {val}");
-        }
-    }
-
-    #[test]
-    fn decode_varint_empty_returns_typed_error() {
-        assert_eq!(
-            decode_varint(&[], 0),
-            Err(DecodeError::TruncatedVarint { offset: 0 })
-        );
-    }
-
-    #[test]
-    fn decode_varint_truncated_returns_typed_error() {
-        // High bit set but no continuation byte.
-        assert_eq!(
-            decode_varint(&[0x80], 0),
-            Err(DecodeError::TruncatedVarint { offset: 0 })
-        );
-        assert_eq!(
-            decode_varint(&[0x80, 0x80], 0),
-            Err(DecodeError::TruncatedVarint { offset: 0 })
-        );
     }
 
     #[cfg(not(target_arch = "wasm32"))]

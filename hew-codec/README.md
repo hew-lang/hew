@@ -21,3 +21,7 @@ renderer removes authored HTML and checks link and image destinations.
 The optional `xml` feature provides `xml::Node` for parsing, navigating and
 serializing XML. Each child owns its subtree and remains usable after its
 parent is dropped.
+
+`protobuf::Message` stores schema-less Protocol Buffers fields. Setting a
+field replaces its previous value. Reading a decoded message selects the
+last occurrence of a repeated field number.

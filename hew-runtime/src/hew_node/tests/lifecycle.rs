@@ -1102,55 +1102,75 @@ fn node_stop_is_bounded_by_a_peer_frozen_during_a_dial() {
     }
 }
 
-/// Forward bytes between a dialler and `target` until `freeze` is set; after
-/// that, read nothing more, keeping both sockets open as a suspended process
-/// does. Dropping the returned sender releases the sockets.
+/// Forward each dial attempt until its handshake fails or the test freezes
+/// the published pair. A frozen pair stays open until the sender is dropped.
 fn freezable_proxy(
     target: u16,
 ) -> (
     u16,
     Arc<AtomicBool>,
     std::sync::mpsc::Sender<()>,
-    Vec<thread::JoinHandle<()>>,
+    thread::JoinHandle<()>,
 ) {
-    use std::io::{Read, Write};
+    use std::io::{ErrorKind, Read, Write};
+    use std::net::{Shutdown, TcpListener, TcpStream};
+    use std::sync::mpsc::RecvTimeoutError;
 
-    let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).expect("bind proxy");
+    let listener = TcpListener::bind(("127.0.0.1", 0)).expect("bind proxy");
+    listener.set_nonblocking(true).expect("non-blocking accept");
     let port = listener.local_addr().expect("proxy address").port();
     let freeze = Arc::new(AtomicBool::new(false));
     let (release_tx, release_rx) = std::sync::mpsc::channel::<()>();
-    let release = Arc::new(Mutex::new(release_rx));
+    let release = Mutex::new(release_rx);
     let flag = Arc::clone(&freeze);
-    let acceptor = thread::spawn(move || {
-        let (client, _) = listener.accept().expect("proxy accept");
-        let server = std::net::TcpStream::connect(("127.0.0.1", target)).expect("proxy dial");
-        let pumps = [
-            (client.try_clone().unwrap(), server.try_clone().unwrap()),
-            (server, client),
-        ]
-        .map(|(mut from, mut to)| {
-            let flag = Arc::clone(&flag);
-            let release = Arc::clone(&release);
-            thread::spawn(move || {
-                let mut buffer = [0u8; 4096];
-                while let Ok(read) = from.read(&mut buffer) {
-                    if read == 0 || flag.load(Ordering::Acquire) {
-                        break;
-                    }
-                    if to.write_all(&buffer[..read]).is_err() {
-                        break;
-                    }
+    let acceptor = thread::spawn(move || loop {
+        let client = match listener.accept() {
+            Ok((client, _)) => client,
+            Err(error) if error.kind() == ErrorKind::WouldBlock => {
+                // The test can also end before a successful handshake.
+                match release
+                    .lock_or_recover()
+                    .recv_timeout(Duration::from_millis(1))
+                {
+                    Err(RecvTimeoutError::Timeout) => continue,
+                    _ => break,
                 }
-                // Frozen: keep both sockets open until the test releases them.
-                let _ = release.lock_or_recover().recv();
-                drop((from, to));
-            })
+            }
+            Err(error) => panic!("proxy accept failed: {error}"),
+        };
+        client
+            .set_nonblocking(false)
+            .expect("blocking proxy client");
+        let server = TcpStream::connect(("127.0.0.1", target)).expect("proxy dial");
+        thread::scope(|scope| {
+            for (mut from, mut to) in [(&client, &server), (&server, &client)] {
+                let flag = &flag;
+                let release = &release;
+                scope.spawn(move || {
+                    let mut buffer = [0u8; 4096];
+                    while let Ok(read) = from.read(&mut buffer) {
+                        if read == 0
+                            || flag.load(Ordering::Acquire)
+                            || to.write_all(&buffer[..read]).is_err()
+                        {
+                            break;
+                        }
+                    }
+                    if flag.load(Ordering::Acquire) {
+                        let _ = release.lock_or_recover().recv();
+                    }
+                    // End both directions together so a failed attempt cannot
+                    // strand its other pump or block the next dial.
+                    let _ = from.shutdown(Shutdown::Both);
+                    let _ = to.shutdown(Shutdown::Both);
+                });
+            }
         });
-        for pump in pumps {
-            pump.join().expect("proxy pump");
+        if flag.load(Ordering::Acquire) {
+            break;
         }
     });
-    (port, freeze, release_tx, vec![acceptor])
+    (port, freeze, release_tx, acceptor)
 }
 
 /// A connected, published peer that freezes cannot hold node stop: the LEFT
@@ -1161,6 +1181,9 @@ fn node_stop_is_bounded_by_a_published_peer_that_froze() {
     crate::registry::hew_registry_clear();
     let (node_a, _, node_b, node_b_port) = start_authorized_tcp_pair(133, 134);
     let (proxy_port, freeze, release, proxy) = freezable_proxy(node_b_port);
+    // Abandon the first attempt before authentication. The next dial must
+    // reach the responder through the same proxy before we test shutdown.
+    drop(std::net::TcpStream::connect(("127.0.0.1", proxy_port)).expect("first proxy dial"));
     let connect_addr = CString::new(format!("127.0.0.1:{proxy_port}")).expect("proxy addr");
     // SAFETY: node_a and the connect addr are valid for this call.
     unsafe { connect_with_retry(node_a.as_ptr(), &connect_addr) };
@@ -1181,9 +1204,7 @@ fn node_stop_is_bounded_by_a_published_peer_that_froze() {
     assert_eq!(rc, 0);
     stopper.join().expect("stop thread");
     drop(release);
-    for thread in proxy {
-        thread.join().expect("proxy thread");
-    }
+    proxy.join().expect("proxy thread");
     // SAFETY: node_b is valid.
     unsafe { assert_eq!(hew_node_stop(node_b.as_ptr()), 0) };
     crate::registry::hew_registry_clear();

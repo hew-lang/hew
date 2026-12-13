@@ -18,6 +18,9 @@ interface CliArgs {
 }
 
 const DEFAULT_SEED = 42;
+// Start the test clock one second after the Unix epoch. Clock reads must
+// be distinguishable from a stub returning zero, including at whole seconds.
+const START_MS = 1_000;
 // The acceptance corpus includes long-running CPU loops and actor churn.
 // This limit is local to the test runner. Published hosts set their own.
 const INSTRUCTION_LIMIT = 10_000_000;
@@ -101,7 +104,7 @@ try {
       replay: {
         seed: random ? BigInt(seed?.slice(5) ?? "0").toString() : args.seed,
         step_budget: INSTRUCTION_LIMIT,
-        virtual_clock: { epoch_ms: 0, tick_ms: 1, current_ms: 0 },
+        virtual_clock: { epoch_ms: START_MS, tick_ms: 1, current_ms: START_MS },
         inputs:
           args.stdinPath === undefined
             ? []

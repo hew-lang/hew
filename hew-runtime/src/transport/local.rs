@@ -34,6 +34,7 @@ pub(crate) fn unix_socket_path(address: &str) -> Option<&Path> {
     {
         return None;
     }
+    SockAddr::unix(path).ok()?;
     Some(path)
 }
 

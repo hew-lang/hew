@@ -154,7 +154,7 @@ pub extern "C" fn hew_dist_bound_port() -> i64 {
         }
         // SAFETY: the read lock pins CURRENT_NODE, and with it its transport,
         // for the duration of this call.
-        let transport = unsafe { (*node_ptr).transport };
+        let transport = unsafe { super::listeners::carrier((*node_ptr).transport, 0).0 };
         // SAFETY: the node guard pins the transport for both checked accessors.
         let port = unsafe { crate::transport::hew_transport_tcp_bound_port(transport) };
         #[cfg(feature = "quic")]
@@ -176,6 +176,7 @@ pub extern "C" fn hew_dist_quarantine_contains(node_id: u16) -> i64 {
     match crate::runtime::rt_current_opt() {
         Some(rt) => rt
             .node
+            .tables()
             .quarantine
             .access(|set| i64::from(set.contains_key(&node_id))),
         None => -1,

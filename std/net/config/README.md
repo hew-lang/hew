@@ -30,7 +30,14 @@ Errors retain their `source`, `field` and `message` in `ConfigError`, with a
 human-readable `Display` implementation. Configuration loading never creates
 an identity or starts networking. Use `hew node identity --key node.key` to
 load or create the same signing identity used by `Node.start` and print its public
-credential. The same identity works on TCP and QUIC mesh.
+credential. The same identity works on Unix sockets, TCP and QUIC mesh.
+
+Choose `transport = "unix"` with an absolute socket path in `bind` for
+local processes. For TCP or QUIC mesh, set `local` to an absolute socket
+path to add a second listener. `HEW_NODE_LOCAL` overrides this field and
+an empty string disables it. Use `unix:/run/hew/peer.sock` or
+`unix:C:/Hew/peer.sock` for a local seed or `Node.connect` target.
+See [node build and runtime controls](../../../docs/network-security.md#choose-which-processes-can-communicate).
 
 Before connecting nodes, enrol their public credentials under one authority:
 

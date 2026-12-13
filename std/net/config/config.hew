@@ -93,8 +93,9 @@ fn env_list(name: string, fallback: Vec<string>, field_name: string) -> Vec<stri
 fn transport(text: string, source: string) -> NodeTransport fails ConfigError {
     match text {
         "tcp" => NodeTransport.Tcp,
+        "unix" => NodeTransport.Unix,
         "quic-mesh" => NodeTransport.QuicMesh,
-        _ => return error problem(source, "cluster.transport", "expected tcp or quic-mesh"),
+        _ => return error problem(source, "cluster.transport", "expected tcp, quic-mesh or unix"),
     }
 }
 
@@ -124,7 +125,7 @@ fn read_cluster(file: string, explicit: bool) -> toml.Value fails ConfigError {
     for index in 0..keys.array_len().expect("keys array") {
         let key = keys.array_get(index).expect("array").expect("index").get_string().expect("key");
         match key {
-            "bind" | "transport" | "key" | "cluster" | "seeds" => {}
+            "bind" | "transport" | "key" | "cluster" | "seeds" | "local" => {}
             _ => return error problem(file, f"cluster.{key}", "unknown field"),
         }
     }
@@ -150,6 +151,8 @@ impl NodeConfig {
         };
         let cluster = read_cluster(file, explicit)?;
         let file_bind = text_field(cluster, "bind", file)? ?? "";
+        let file_local = text_field(cluster, "local", file)? ?? "";
+        let local = os.env("HEW_NODE_LOCAL") ?? file_local;
         let file_key = text_field(cluster, "key", file)? ?? "";
         let file_transport = text_field(cluster, "transport", file)? ?? "tcp";
         let file_cluster = text_field(cluster, "cluster", file)? ?? "";
@@ -197,6 +200,6 @@ impl NodeConfig {
             }
         };
         let seeds = env_list("HEW_NODE_SEEDS", file_seeds, "cluster.seeds")?;
-        NodeConfig { bind: bind, transport: selection, key: key, cluster: admission, seeds: seeds }
+        NodeConfig { bind: bind, transport: selection, key: key, cluster: admission, seeds: seeds, local: local }
     }
 }

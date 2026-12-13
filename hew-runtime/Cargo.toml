@@ -14,7 +14,7 @@ crate-type = ["lib", "staticlib"]
 
 [features]
 default = ["full"]
-# The native TCP and QUIC carriers share hybrid TLS and workload admission.
+# The native Unix socket, TCP and QUIC carriers share hybrid TLS and workload admission.
 full = ["profiler", "quic"]
 
 # Optional QUIC transport for node connections.

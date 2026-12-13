@@ -14,15 +14,12 @@ pub(super) fn socket_path(uri: &str) -> io::Result<PathBuf> {
     if path.starts_with("//") && (!path.starts_with("///") || path.starts_with("////")) {
         return Err(invalid("SPIFFE endpoint must not contain an authority"));
     }
-    #[cfg(unix)]
-    let path = path.strip_prefix("//").unwrap_or(path);
-    let path = crate::transport::unix_socket_path(path)
+    let path = crate::transport::unix_socket_path(uri)
         .ok_or_else(|| invalid("SPIFFE requires an absolute local socket path"))?;
     #[cfg(unix)]
     let path = path.to_owned();
     #[cfg(windows)]
     let path = PathBuf::from(path.to_string_lossy().replace('/', "\\"));
-    socket2::SockAddr::unix(&path)?;
     Ok(path)
 }
 

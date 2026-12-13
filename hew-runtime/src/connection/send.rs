@@ -55,7 +55,9 @@ impl SendClaim {
         #[cfg(feature = "quic")]
         // SAFETY: this claim pins its transport through departure completion.
         unsafe {
-            crate::quic_mesh::finish_departure(&*self.transport.as_ptr(), self.conn_id);
+            let (child, slot) =
+                crate::hew_node::listeners::carrier(self.transport.as_ptr(), self.conn_id);
+            crate::quic_mesh::finish_departure(&*child, slot);
         }
     }
 

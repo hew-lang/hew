@@ -102,7 +102,7 @@ struct StreamHandle {
 // HewTransport vtable adapter
 // ---------------------------------------------------------------------------
 
-const MAX_CONNS: usize = 64;
+const MAX_CONNS: usize = crate::transport::MAX_CONNS;
 
 /// Inbound handshakes that may be in progress at once. Further attempts are
 /// refused until one completes or times out.

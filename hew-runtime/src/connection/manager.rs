@@ -240,7 +240,7 @@ pub(crate) unsafe fn hew_connmgr_cancel_io(mgr: *mut HewConnMgr) {
         }
     });
     // SAFETY: the manager's transport outlives the manager.
-    unsafe { crate::transport::hew_transport_cancel_io(mgr.transport) };
+    unsafe { crate::hew_node::listeners::cancel(mgr.transport) };
 }
 
 pub(crate) unsafe fn hew_connmgr_shutdown_flag(mgr: *mut HewConnMgr) -> Option<Arc<AtomicBool>> {

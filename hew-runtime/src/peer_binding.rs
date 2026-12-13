@@ -29,6 +29,8 @@ pub enum TransportSelection {
     Tcp,
     /// QUIC mesh with mutually authenticated hybrid TLS.
     QuicMesh,
+    /// Local stream socket with mutually authenticated hybrid TLS.
+    Unix,
 }
 
 /// The exact authenticated node principal held by a route claim.

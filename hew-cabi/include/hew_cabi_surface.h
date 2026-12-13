@@ -1711,34 +1711,43 @@ static const struct hew_cabi_manifest_row hew_cabi_manifest_functions[1836] = {
      "no-in-signature-extent", HEW_CABI_OWNERSHIP_UNMEASURED},
     {"hew_calendar_components",
      "{\"native\": \"fn hew_calendar_components( i64, u32, ) -> "
-     "HewCalendarPartsResult\"}",
-     "native", "stable-stdlib", "not-applicable", "not-applicable",
-     HEW_CABI_OWNERSHIP_UNMEASURED},
+     "HewCalendarPartsResult\", \"wasm32-wasip1\": \"fn "
+     "hew_calendar_components( i64, u32, ) -> HewCalendarPartsResult\"}",
+     "native,wasm32-wasip1", "stable-stdlib", "not-applicable",
+     "not-applicable", HEW_CABI_OWNERSHIP_UNMEASURED},
     {"hew_calendar_format",
      "{\"native\": \"fn hew_calendar_format( i64, u32, *const HewString, ) -> "
-     "HewCalendarTextResult\"}",
-     "native", "stable-stdlib", "not-applicable", "no-in-signature-extent",
-     HEW_CABI_OWNERSHIP_UNMEASURED},
+     "HewCalendarTextResult\", \"wasm32-wasip1\": \"fn hew_calendar_format( "
+     "i64, u32, *const HewString, ) -> HewCalendarTextResult\"}",
+     "native,wasm32-wasip1", "stable-stdlib", "not-applicable",
+     "no-in-signature-extent", HEW_CABI_OWNERSHIP_UNMEASURED},
     {"hew_calendar_format_iso8601",
      "{\"native\": \"fn hew_calendar_format_iso8601( i64, u32, ) -> "
-     "HewCalendarTextResult\"}",
-     "native", "stable-stdlib", "not-applicable", "not-applicable",
-     HEW_CABI_OWNERSHIP_UNMEASURED},
+     "HewCalendarTextResult\", \"wasm32-wasip1\": \"fn "
+     "hew_calendar_format_iso8601( i64, u32, ) -> HewCalendarTextResult\"}",
+     "native,wasm32-wasip1", "stable-stdlib", "not-applicable",
+     "not-applicable", HEW_CABI_OWNERSHIP_UNMEASURED},
     {"hew_calendar_from_parts",
      "{\"native\": \"fn hew_calendar_from_parts( i64, i64, i64, i64, i64, i64, "
-     "u32, ) -> HewCalendarTimeResult\"}",
-     "native", "stable-stdlib", "not-applicable", "not-applicable",
-     HEW_CABI_OWNERSHIP_UNMEASURED},
+     "u32, ) -> HewCalendarTimeResult\", \"wasm32-wasip1\": \"fn "
+     "hew_calendar_from_parts( i64, i64, i64, i64, i64, i64, u32, ) -> "
+     "HewCalendarTimeResult\"}",
+     "native,wasm32-wasip1", "stable-stdlib", "not-applicable",
+     "not-applicable", HEW_CABI_OWNERSHIP_UNMEASURED},
     {"hew_calendar_parse",
      "{\"native\": \"fn hew_calendar_parse( *const HewString, *const "
-     "HewString, ) -> HewCalendarTimeResult\"}",
-     "native", "stable-stdlib", "not-applicable", "no-in-signature-extent",
-     HEW_CABI_OWNERSHIP_UNMEASURED},
+     "HewString, ) -> HewCalendarTimeResult\", \"wasm32-wasip1\": \"fn "
+     "hew_calendar_parse( *const HewString, *const HewString, ) -> "
+     "HewCalendarTimeResult\"}",
+     "native,wasm32-wasip1", "stable-stdlib", "not-applicable",
+     "no-in-signature-extent", HEW_CABI_OWNERSHIP_UNMEASURED},
     {"hew_calendar_parse_iso8601",
      "{\"native\": \"fn hew_calendar_parse_iso8601( *const HewString, ) -> "
+     "HewCalendarTimeResult\", \"wasm32-wasip1\": \"fn "
+     "hew_calendar_parse_iso8601( *const HewString, ) -> "
      "HewCalendarTimeResult\"}",
-     "native", "stable-stdlib", "not-applicable", "no-in-signature-extent",
-     HEW_CABI_OWNERSHIP_UNMEASURED},
+     "native,wasm32-wasip1", "stable-stdlib", "not-applicable",
+     "no-in-signature-extent", HEW_CABI_OWNERSHIP_UNMEASURED},
     {"hew_call_caller",
      "{\"native\": \"fn hew_call_caller( *mut HewCallerStamp)\", "
      "\"wasm32-wasip1\": \"fn hew_call_caller( *mut HewCallerStamp)\"}",

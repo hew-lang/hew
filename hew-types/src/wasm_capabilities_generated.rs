@@ -164,6 +164,7 @@ pub mod wasm_capability_ids {
     pub const TIMERS_SLEEP: WasmCapabilityId = WasmCapabilityId("timers-sleep");
     pub const TLS: WasmCapabilityId = WasmCapabilityId("tls");
     pub const UNSEEDED_RANDOM: WasmCapabilityId = WasmCapabilityId("unseeded-random");
+    pub const UTC_CALENDAR: WasmCapabilityId = WasmCapabilityId("utc-calendar");
     pub const WEBSOCKET: WasmCapabilityId = WasmCapabilityId("websocket");
 }
 

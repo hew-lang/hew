@@ -4006,79 +4006,91 @@
     },
     {
       "availability": [
-        "native"
+        "native",
+        "wasm32-wasip1"
       ],
       "classification": "stable-stdlib",
       "extent": "not-applicable",
       "nul": "not-applicable",
       "ownership": "unmeasured",
       "signature": {
-        "native": "fn hew_calendar_components( i64, u32, ) -> HewCalendarPartsResult"
+        "native": "fn hew_calendar_components( i64, u32, ) -> HewCalendarPartsResult",
+        "wasm32-wasip1": "fn hew_calendar_components( i64, u32, ) -> HewCalendarPartsResult"
       },
       "symbol": "hew_calendar_components"
     },
     {
       "availability": [
-        "native"
+        "native",
+        "wasm32-wasip1"
       ],
       "classification": "stable-stdlib",
       "extent": "no-in-signature-extent",
       "nul": "not-applicable",
       "ownership": "unmeasured",
       "signature": {
-        "native": "fn hew_calendar_format( i64, u32, *const HewString, ) -> HewCalendarTextResult"
+        "native": "fn hew_calendar_format( i64, u32, *const HewString, ) -> HewCalendarTextResult",
+        "wasm32-wasip1": "fn hew_calendar_format( i64, u32, *const HewString, ) -> HewCalendarTextResult"
       },
       "symbol": "hew_calendar_format"
     },
     {
       "availability": [
-        "native"
+        "native",
+        "wasm32-wasip1"
       ],
       "classification": "stable-stdlib",
       "extent": "not-applicable",
       "nul": "not-applicable",
       "ownership": "unmeasured",
       "signature": {
-        "native": "fn hew_calendar_format_iso8601( i64, u32, ) -> HewCalendarTextResult"
+        "native": "fn hew_calendar_format_iso8601( i64, u32, ) -> HewCalendarTextResult",
+        "wasm32-wasip1": "fn hew_calendar_format_iso8601( i64, u32, ) -> HewCalendarTextResult"
       },
       "symbol": "hew_calendar_format_iso8601"
     },
     {
       "availability": [
-        "native"
+        "native",
+        "wasm32-wasip1"
       ],
       "classification": "stable-stdlib",
       "extent": "not-applicable",
       "nul": "not-applicable",
       "ownership": "unmeasured",
       "signature": {
-        "native": "fn hew_calendar_from_parts( i64, i64, i64, i64, i64, i64, u32, ) -> HewCalendarTimeResult"
+        "native": "fn hew_calendar_from_parts( i64, i64, i64, i64, i64, i64, u32, ) -> HewCalendarTimeResult",
+        "wasm32-wasip1": "fn hew_calendar_from_parts( i64, i64, i64, i64, i64, i64, u32, ) -> HewCalendarTimeResult"
       },
       "symbol": "hew_calendar_from_parts"
     },
     {
       "availability": [
-        "native"
+        "native",
+        "wasm32-wasip1"
       ],
       "classification": "stable-stdlib",
       "extent": "no-in-signature-extent",
       "nul": "not-applicable",
       "ownership": "unmeasured",
       "signature": {
-        "native": "fn hew_calendar_parse( *const HewString, *const HewString, ) -> HewCalendarTimeResult"
+        "native": "fn hew_calendar_parse( *const HewString, *const HewString, ) -> HewCalendarTimeResult",
+        "wasm32-wasip1": "fn hew_calendar_parse( *const HewString, *const HewString, ) -> HewCalendarTimeResult"
       },
       "symbol": "hew_calendar_parse"
     },
     {
       "availability": [
-        "native"
+        "native",
+        "wasm32-wasip1"
       ],
       "classification": "stable-stdlib",
       "extent": "no-in-signature-extent",
       "nul": "not-applicable",
       "ownership": "unmeasured",
       "signature": {
-        "native": "fn hew_calendar_parse_iso8601( *const HewString, ) -> HewCalendarTimeResult"
+        "native": "fn hew_calendar_parse_iso8601( *const HewString, ) -> HewCalendarTimeResult",
+        "wasm32-wasip1": "fn hew_calendar_parse_iso8601( *const HewString, ) -> HewCalendarTimeResult"
       },
       "symbol": "hew_calendar_parse_iso8601"
     },

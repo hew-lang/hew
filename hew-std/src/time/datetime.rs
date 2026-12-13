@@ -1,4 +1,4 @@
-//! Native bindings for the shared, checked UTC calendar engine.
+//! Runtime bindings for the shared, checked UTC calendar engine.
 //!
 //! Every returned string field transfers one managed owner to the caller.
 //! Empty fields use the canonical null string; errors travel with their result.

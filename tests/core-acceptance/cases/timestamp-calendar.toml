@@ -2,6 +2,7 @@
 id = "timestamp-calendar"
 intent = "Typed UTC calendar precision, offsets, checked range and owned errors agree across hosts."
 source = "cases/timestamp-calendar.hew"
+engines = ["threads", "wasi", "vm"]
 suites = ["acceptance"]
 timeout_seconds = 15
 

@@ -114,7 +114,13 @@ class Process:
             text=True,
             start_new_session=True,
         )
-        cleanup.callback(self.stop)
+
+        def close(error, *_):
+            # A failed check can leave the other caller waiting for a test
+            # signal. Keep the original failure instead of timing out on exit.
+            self.stop(crash=check and error is not None)
+
+        cleanup.push(close)
         self.reader = threading.Thread(target=self.read, daemon=True)
         self.reader.start()
 

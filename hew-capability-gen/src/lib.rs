@@ -1,6 +1,6 @@
 //! Typed authority and checked-output generator for Hew's WASM capability policy.
 //!
-//! `wasm-capability-manifest.toml` is the only editable source of reject/warn
+//! `wasm-capability-manifest.toml` is the only editable source of reject
 //! feature identity, module exclusions, and curated playground WASI overrides.
 //! This crate validates that authority and renders the Rust, JSON, and
 //! documentation-table consumers.
@@ -70,7 +70,6 @@ pub struct Tier {
 #[serde(rename_all = "kebab-case")]
 pub enum CheckerDisposition {
     Pass,
-    Warn,
     Reject,
     Todo,
 }
@@ -82,12 +81,6 @@ pub enum HostDisposition {
     #[default]
     Admit,
     Refuse,
-}
-
-impl CheckerDisposition {
-    fn is_checker_feature(self) -> bool {
-        matches!(self, Self::Warn | Self::Reject)
-    }
 }
 
 /// Runtime support state documented for a feature.
@@ -328,7 +321,7 @@ impl Manifest {
                 }
             }
             match feature.checker {
-                CheckerDisposition::Warn | CheckerDisposition::Reject => {
+                CheckerDisposition::Reject => {
                     let variant = feature.enum_variant.as_deref().ok_or_else(|| {
                         format!(
                             "feature `{}` with {:?} disposition requires enum_variant",
@@ -364,27 +357,18 @@ impl Manifest {
                     }
                 }
             }
-            match feature.checker {
-                CheckerDisposition::Warn if feature.runtime != RuntimeDisposition::Cooperative => {
-                    return Err(format!(
-                        "warning feature `{}` must have cooperative runtime disposition",
-                        feature.id
-                    ));
-                }
-                CheckerDisposition::Reject
-                    if matches!(
-                        feature.runtime,
-                        RuntimeDisposition::Implemented
-                            | RuntimeDisposition::HostDependent
-                            | RuntimeDisposition::Cooperative
-                    ) =>
-                {
-                    return Err(format!(
-                        "reject feature `{}` has runnable runtime disposition {:?}",
-                        feature.id, feature.runtime
-                    ));
-                }
-                _ => {}
+            if feature.checker == CheckerDisposition::Reject
+                && matches!(
+                    feature.runtime,
+                    RuntimeDisposition::Implemented
+                        | RuntimeDisposition::HostDependent
+                        | RuntimeDisposition::Cooperative
+                )
+            {
+                return Err(format!(
+                    "reject feature `{}` has runnable runtime disposition {:?}",
+                    feature.id, feature.runtime
+                ));
             }
             if (!feature.native_only_modules.is_empty()
                 || !feature.native_only_functions.is_empty())
@@ -513,7 +497,7 @@ impl Manifest {
     /// # Panics
     ///
     /// Panics only if called on a manually constructed, unvalidated manifest
-    /// whose warn/reject row omits its required enum variant. [`Manifest::parse`]
+    /// whose reject row omits its required enum variant. [`Manifest::parse`]
     /// rejects that state.
     #[must_use]
     pub fn render_feature_policy_table(&self) -> String {
@@ -529,9 +513,6 @@ impl Manifest {
                 match feature.checker {
                     CheckerDisposition::Pass => "Pass".to_string(),
                     CheckerDisposition::Todo => "Unsupported (no dedicated diagnostic)".to_string(),
-                    CheckerDisposition::Warn => {
-                        format!("Warn (`{}`)", variant.expect("validated warn variant"))
-                    }
                     CheckerDisposition::Reject => {
                         format!("Reject (`{}`)", variant.expect("validated reject variant"))
                     }
@@ -627,7 +608,7 @@ impl Manifest {
     fn checker_features(&self) -> impl Iterator<Item = &Feature> {
         self.features
             .iter()
-            .filter(|feature| feature.checker.is_checker_feature())
+            .filter(|feature| feature.checker == CheckerDisposition::Reject)
     }
 
     #[allow(
@@ -654,10 +635,7 @@ impl Manifest {
                      f.write_str(self.0)\n\
                  }\n\
              }\n\n\
-             /// Manifest-owned checker disposition.\n\
-             #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]\n\
-             pub enum WasmFeatureDisposition { Warn, Reject }\n\n\
-             /// Exhaustive reject/warn feature carrier generated from the manifest.\n\
+             /// Exhaustive reject feature carrier generated from the manifest.\n\
              #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]\n\
              pub enum WasmUnsupportedFeature {\n",
         );
@@ -665,7 +643,7 @@ impl Manifest {
             let variant = feature.enum_variant.as_deref().expect("validated variant");
             writeln!(out, "    {variant},").expect("String write");
         }
-        out.push_str("}\n\n#[allow(clippy::match_same_arms, reason = \"one generated arm per manifest row keeps identity and mutation coverage explicit\")]\nimpl WasmUnsupportedFeature {\n    /// Every reject/warn variant, in manifest order.\n    pub const ALL: &'static [Self] = &[\n");
+        out.push_str("}\n\n#[allow(clippy::match_same_arms, reason = \"one generated arm per manifest row keeps identity and mutation coverage explicit\")]\nimpl WasmUnsupportedFeature {\n    /// Every reject variant, in manifest order.\n    pub const ALL: &'static [Self] = &[\n");
         for feature in &checker_features {
             writeln!(
                 out,
@@ -681,20 +659,6 @@ impl Manifest {
                 "            Self::{} => WasmCapabilityId({:?}),",
                 feature.enum_variant.as_deref().expect("validated variant"),
                 feature.id
-            )
-            .expect("String write");
-        }
-        out.push_str("        }\n    }\n\n    /// Checker disposition supplied by the manifest.\n    #[must_use]\n    pub const fn disposition(self) -> WasmFeatureDisposition {\n        match self {\n");
-        for feature in &checker_features {
-            let disposition = match feature.checker {
-                CheckerDisposition::Warn => "Warn",
-                CheckerDisposition::Reject => "Reject",
-                _ => unreachable!("filtered checker disposition"),
-            };
-            writeln!(
-                out,
-                "            Self::{} => WasmFeatureDisposition::{disposition},",
-                feature.enum_variant.as_deref().expect("validated variant")
             )
             .expect("String write");
         }
@@ -722,15 +686,13 @@ impl Manifest {
 
         let mut capability_ids = BTreeMap::new();
         for id in self
-            .features
-            .iter()
-            .filter(|row| row.checker.is_checker_feature())
+            .checker_features()
             .map(|row| row.id.as_str())
             .chain(self.backlog.iter().map(|row| row.id.as_str()))
         {
             capability_ids.entry(const_name(id)).or_insert(id);
         }
-        out.push_str("/// Typed constants for every reject/warn feature and backlog identity.\npub mod wasm_capability_ids {\n    use super::WasmCapabilityId;\n");
+        out.push_str("/// Typed constants for every reject feature and backlog identity.\npub mod wasm_capability_ids {\n    use super::WasmCapabilityId;\n");
         for (name, id) in capability_ids {
             writeln!(
                 out,

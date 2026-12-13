@@ -2,11 +2,8 @@
 
 Use this matrix to choose between browser analysis, browser sandbox execution,
 and WASI execution. The feature table is generated from
-`wasm-capability-manifest.toml`, the same data the type checker uses for WASI
-warnings and refusals.
-
-When a feature is listed as **Reject** or **Warn**, the type checker enforces
-that disposition at compile time before any code reaches LLVM/WASM codegen.
+`wasm-capability-manifest.toml`, which also supplies the type checker’s WASI
+diagnostics. The checker rejects unavailable calls before code generation.
 
 ---
 
@@ -68,8 +65,8 @@ is identified directly; its runtime-status cell states the current behavior.
 | `tasks` | Scope-spawned `Task` handles | Task handles spawned from scopes | Pass | — | Checked task continuations, ordered batches and races on the cooperative driver |
 | `semaphore-non-blocking` | `semaphore.new`, `Semaphore.clone/try_acquire/release/count/close` | `semaphore.new`, `Semaphore.clone/try_acquire/release/count/close` | Pass | — | Explicitly cloned affine handles share a permit count and close independently |
 | `semaphore-blocking-acquire` | `Semaphore.acquire`, `Semaphore.acquire_timeout` | `Semaphore.acquire`, `Semaphore.acquire_timeout` | Pass | — | Owned permit acquisition with cancellation and shared-wheel deadlines |
-| `timers-sleep` | `sleep_ms`, `sleep` | Timer operations | Warn (`Timers`) | timers are cooperative on wasm32: a sleep parks the coroutine and an #[every(duration)] handler fires when the process driver next ticks the shared timer wheel, so granularity follows the driver steps rather than a dedicated ticker | Cooperative coroutine suspension, including within actor handlers |
-| `timers-every` | `#[every(duration)]` periodic handlers | Timer operations | Warn (`PeriodicTimers`) | timers are cooperative on wasm32: a sleep parks the coroutine and an #[every(duration)] handler fires when the process driver next ticks the shared timer wheel, so granularity follows the driver steps rather than a dedicated ticker | Cooperative periodic dispatch on WASI and checked periodic handlers in the browser VM |
+| `timers-sleep` | `sleep`, `sleep_until` | Timer operations | Pass | — | Cooperative coroutine suspension, including within actor handlers |
+| `timers-every` | `#[every(duration)]` periodic handlers | Timer operations | Pass | — | Cooperative periodic dispatch on WASI and checked periodic handlers in the browser VM |
 | `streams` | Pipe operations (`stream.pipe`, `Stream<T>.*`, `Sink<T>.*`) | Pipe operations (`stream.pipe`, `Stream<T>.*`, `Sink<T>.*`) | Pass | — | Implemented on the wasm32 process driver: the same suspending queue core the native target runs, with a parked producer or consumer resumed from the driver's run queue instead of a worker thread. The file and socket backings of the same handle types are separately classified |
 | `filesystem-streams` | `std.fs.read`, `std.stream.open`, `std.fs.open_read`, `std.fs.open_write` | Ambient files and file-backed streams | Reject (`FilesystemStreams`) | ambient file constructors and file-backed streams are unavailable on wasm32; WASI directory resources are separately classified | File-backed stream runtime is native-only; path-independent fs helpers remain separately classified |
 | `directory-resources` | Host-supplied directory resources | Host-supplied directory resources | Pass | the host must explicitly supply directory authority; no ambient directory is granted by default; browser cancellation drains or aborts pending file operations, while synchronous WASI host syscalls cannot be interrupted after entry | WASI preview1 uses explicitly preopened directories; the browser VM uses explicitly supplied OPFS descendant handles with existing directional directory/file owners and asynchronous host completion; external picker handles are refused |
@@ -99,12 +96,11 @@ is identified directly; its runtime-status cell states the current behavior.
 
 ## Disposition rationale
 
-### ⚠️ Warn (warning-level)
+### Cooperative execution
 
-Warnings identify supported operations whose timing differs on the
-single-threaded cooperative WASM scheduler. `sleep`, `sleep_until`, and
-`#[every(duration)]` use the shared timer wheel. The process driver ticks that
-wheel against the WASI clock while the root waits.
+`sleep` and `sleep_until` suspend the calling coroutine until its deadline.
+They share the timer wheel with `#[every(duration)]` handlers. The process
+driver advances the wheel against the WASI clock while the root waits.
 
 Local actors, supervision trees, links, monitors, structured task scopes,
 `select` and in-memory pipes share the cooperative runtime on Tier 2.
@@ -198,7 +194,7 @@ form consumed by browser/playground tooling and the WASI e2e test suite.
 |-------|-------|---------|
 | `browser` | `"analysis-only"` | The entry can be analysed (lex/parse/typecheck) in-browser via `hew-wasm`. This value tracks the `hew-wasm` analysis crate and is invariant for all curated entries in this manifest; the sandbox VM execution target is tracked separately in `hew-lang/playground`. |
 | `wasi` | `"runnable"` | The example compiles and executes correctly under `hew build --target=wasm32-wasi` (Tier 2). |
-| `wasi` | `"unsupported"` | The example uses a Warn / Reject surface or relies on a documented `WASM-TODO` capability that Hew does not currently treat as runnable on WASM32. |
+| `wasi` | `"unsupported"` | The example uses a rejected operation or relies on a documented `WASM-TODO` capability that Hew does not currently treat as runnable on WASM32. |
 
 ### Current WASI capability summary
 

@@ -4,39 +4,13 @@
 )]
 pub(super) use super::*;
 
-// ── WASM compile-time reject tests ──────────────────────────────────────────
-//
-// These tests verify that `Channels`, `Semaphore`, `Timers`, and `Streams` features are
-// rejected as compile-time errors (not warnings) when the WASM target is
-// enabled.  The reject path is exercised by setting `checker.enable_wasm_target()`
-// before calling `check_program`.
-//
-// Coverage:
-//  - stream.pipe / Sink send/close → allowed on wasm32 (Sink is ungated)
-//  - semaphore.new / try_acquire / release / count / close → allowed on wasm32
-//  - Semaphore::acquire / Semaphore::acquire_timeout → allowed on wasm32
-//  - sleep_ms → now an undefined-function error (removed; use sleep(duration))
-//  - sleep → Timers warning
-//  - Stream<T>::next → Streams error
-//  - stream.* module constructor call → Streams error
-//  - Non-wasm target: none of the above fire
+// Check platform availability on resolved declarations.
 mod wasm_rejects {
     use super::*;
 
     /// Parse `source`, enable the WASM target, run the type checker, and
     /// return the resulting output.
     fn check_wasm(source: &str) -> TypeCheckOutput {
-        check_wasm_with_prelude_policy(source, false)
-    }
-
-    fn check_wasm_allowing_prelude_redeclaration(source: &str) -> TypeCheckOutput {
-        check_wasm_with_prelude_policy(source, true)
-    }
-
-    fn check_wasm_with_prelude_policy(
-        source: &str,
-        allow_prelude_redeclaration: bool,
-    ) -> TypeCheckOutput {
         let result = hew_parser::parse(source);
         assert!(
             result.errors.is_empty(),
@@ -45,7 +19,6 @@ mod wasm_rejects {
         );
         let mut checker = Checker::new(ModuleRegistry::new(vec![]));
         checker.enable_wasm_target();
-        checker.allow_prelude_redeclaration = allow_prelude_redeclaration;
         checker.check_program(&result.program)
     }
 
@@ -82,118 +55,11 @@ mod wasm_rejects {
             .any(|e| e.kind == TypeErrorKind::PlatformLimitation && e.message.contains(fragment))
     }
 
-    fn platform_warning_contains(output: &TypeCheckOutput, fragment: &str) -> bool {
-        output
-            .warnings
-            .iter()
-            .any(|w| w.kind == TypeErrorKind::PlatformLimitation && w.message.contains(fragment))
-    }
-
-    // ── sleep / sleep_until ──────────────────────────────────────────────────
-
     #[test]
-    fn wasm_warns_sleep_duration() {
-        let output = check_wasm("fn main() { sleep(100ms); }");
-        assert!(
-            has_platform_limitation_warning(&output),
-            "sleep(duration) should emit a PlatformLimitation warning on WASM; got warnings: {:?}",
-            output.warnings
-        );
-        assert!(
-            platform_warning_contains(&output, "Timer"),
-            "warning message should mention Timer feature; got: {:?}",
-            output.warnings
-        );
-        assert!(
-            !has_platform_limitation_error(&output),
-            "sleep should NOT be a compile-time error on WASM (cooperative semantics); got errors: {:?}",
-            output.errors
-        );
-    }
-
-    #[test]
-    fn wasm_warns_sleep_until() {
-        let output = check_wasm("fn main() { let t = instant.now(); sleep_until(t); }");
-        assert!(
-            has_platform_limitation_warning(&output),
-            "sleep_until should emit a PlatformLimitation warning on WASM; got warnings: {:?}",
-            output.warnings
-        );
-        assert!(
-            !has_platform_limitation_error(&output),
-            "sleep_until should NOT be a compile-time error on WASM; got errors: {:?}",
-            output.errors
-        );
-    }
-
-    #[test]
-    fn native_sleep_no_platform_error() {
-        let output = check_native("fn main() { sleep(100ms); }");
-        assert!(
-            !has_platform_limitation_error(&output),
-            "sleep should not emit PlatformLimitation on native target; got: {:?}",
-            output.errors
-        );
-    }
-
-    /// Regression for PR #920: `reject_if_wasm_incompatible_call` matched on
-    /// the *raw* callee identifier before any resolution, so an ordinary
-    /// user function bare-named `sleep`/`sleep_until` (nothing to do with
-    /// the stdlib timer primitive) was flagged with the same WASM
-    /// `PlatformLimitation` warning as the real builtin, purely by name.
-    /// A user-defined `sleep`/`sleep_until` must compile on WASM with no
-    /// diagnostic at all — it shadows the builtin entirely, and the
-    /// unrelated body/signature proves this isn't the timer primitive.
-    #[test]
-    fn wasm_user_defined_sleep_does_not_warn() {
-        let output = check_wasm_allowing_prelude_redeclaration(
-            "fn sleep(x: i64) -> i64 { x + 1 } fn main() { sleep(41); }",
-        );
-        assert!(
-            !has_platform_limitation_warning(&output),
-            "a user-defined `sleep` function must not trigger the Timer PlatformLimitation warning; got warnings: {:?}",
-            output.warnings
-        );
-        assert!(
-            !has_platform_limitation_error(&output),
-            "a user-defined `sleep` function must not trigger any PlatformLimitation error; got errors: {:?}",
-            output.errors
-        );
-    }
-
-    #[test]
-    fn wasm_user_defined_sleep_until_does_not_warn() {
-        let output = check_wasm_allowing_prelude_redeclaration(
-            "fn sleep_until(x: i64) -> i64 { x } fn main() { sleep_until(1); }",
-        );
-        assert!(
-            !has_platform_limitation_warning(&output),
-            "a user-defined `sleep_until` function must not trigger the Timer PlatformLimitation warning; got warnings: {:?}",
-            output.warnings
-        );
-        assert!(
-            !has_platform_limitation_error(&output),
-            "a user-defined `sleep_until` function must not trigger any PlatformLimitation error; got errors: {:?}",
-            output.errors
-        );
-    }
-
-    /// Lines of `source` the checker warned about, in order.
-    fn timer_warning_lines(source: &str) -> Vec<usize> {
-        let mut lines: Vec<_> = check_wasm_with_registry(source)
-            .warnings
-            .iter()
-            .filter(|warning| warning.kind == TypeErrorKind::PlatformLimitation)
-            .map(|warning| source[..warning.span.start].matches('\n').count() + 1)
-            .collect();
-        lines.sort_unstable();
-        lines
-    }
-
-    #[test]
-    fn every_spelling_of_a_timer_wait_warns() {
+    fn wasm_admits_timer_calls_references_and_periodic_handlers() {
         let source = "import std.builtins;
 import std.builtins.{sleep as nap, sleep_until as nap_until};
+actor Ticker { #[every(10ms)] receive fn tick() {} }
 fn main() {
     nap(1ms);
     builtins.sleep(1ms);
@@ -204,25 +70,13 @@ fn main() {
     wait(1ms);
 }
 ";
-        assert_eq!(timer_warning_lines(source), [4, 5, 6, 7, 8, 9]);
-    }
-
-    #[test]
-    fn a_source_function_named_sleep_does_not_stand_in_for_the_timer() {
-        let source = "import std.builtins;
-import std.builtins.{sleep as nap};
-fn sleep(x: i64) -> i64 { x }
-actor Clock {
-    fn sleep_until(x: i64) -> i64 { x }
-    receive fn run() -> i64 { sleep_until(1) }
-}
-fn main() {
-    println(sleep(1));
-    builtins.sleep(1ms);
-    nap(1ms);
-}
-";
-        assert_eq!(timer_warning_lines(source), [10, 11]);
+        let output = check_wasm_with_registry(source);
+        assert!(output.errors.is_empty(), "{:?}", output.errors);
+        assert!(
+            !has_platform_limitation_warning(&output),
+            "{:?}",
+            output.warnings
+        );
     }
 
     /// `sleep_ms` was removed in the `sleep(duration)` migration. Calling it
@@ -243,27 +97,6 @@ fn main() {
         assert!(
             msg.contains("sleep_ms") || msg.contains("undefined") || msg.contains("unknown"),
             "error should mention `sleep_ms` or 'undefined'; got: {msg}"
-        );
-    }
-
-    #[test]
-    fn wasm_warns_on_every_attribute() {
-        let output =
-            check_wasm("actor Ticker { #[every(10ms)] receive fn tick() {} } fn main() {}");
-        assert!(
-            has_platform_limitation_warning(&output),
-            "#[every] should emit a PlatformLimitation warning on WASM; got warnings: {:?}",
-            output.warnings
-        );
-        assert!(
-            platform_warning_contains(&output, "Timer"),
-            "#[every] warning should mention Timer operations; got: {:?}",
-            output.warnings
-        );
-        assert!(
-            !has_platform_limitation_error(&output),
-            "#[every] should NOT be a compile-time error on WASM; got errors: {:?}",
-            output.errors
         );
     }
 
@@ -1175,23 +1008,19 @@ fn main() {
         );
     }
 
-    // ── Deduplication: same call site emits only one error ─────────────────
-
     #[test]
-    fn wasm_reject_deduplicates_same_span() {
-        // Two consecutive calls at different call sites should produce two
-        // warnings, not one (each span is unique).
-        let output = check_wasm("fn main() { sleep(100ms); sleep(200ms); }");
-        let count = output
-            .warnings
-            .iter()
-            .filter(|w| w.kind == TypeErrorKind::PlatformLimitation && w.message.contains("Timer"))
-            .count();
-        assert_eq!(
-            count, 2,
-            "two distinct sleep call sites should produce two warnings; got: {:?}",
-            output.warnings
+    fn wasm_reports_one_error_per_unavailable_call_site() {
+        let output = check_wasm_with_registry(
+            "import std.os; fn main() { let _ = os.pid(); let _ = os.pid(); }",
         );
+        let spans: Vec<_> = output
+            .errors
+            .iter()
+            .filter(|error| error.kind == TypeErrorKind::PlatformLimitation)
+            .map(|error| &error.span)
+            .collect();
+        assert_eq!(spans.len(), 2, "{:?}", output.errors);
+        assert_ne!(spans[0], spans[1]);
     }
 
     // ── Reject-level features now fail closed on WASM ────────────────────────
@@ -1623,15 +1452,7 @@ fn register() {
 
         let mut from_table: Vec<&str> = crate::NATIVE_ONLY_WASM_MODULE_REJECTIONS
             .iter()
-            .map(|rejection| {
-                assert_eq!(
-                    rejection.feature.disposition(),
-                    crate::WasmFeatureDisposition::Reject,
-                    "native-only module {} must map to a reject feature",
-                    rejection.module
-                );
-                rejection.module
-            })
+            .map(|rejection| rejection.module)
             .collect();
         from_table.sort_unstable();
 

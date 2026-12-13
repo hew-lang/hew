@@ -8,6 +8,11 @@
   environment and read the guest working and home directories through
   `std.os`. The host chooses the arguments, variables and directory grants.
 
+### Changed (breaking)
+
+- The Rust checker API drops the WASI timer warning variants and
+  `WasmFeatureDisposition`. Timer calls and periodic handlers are supported.
+
 ## [0.13.1] - 2026-12-12
 
 ### Added

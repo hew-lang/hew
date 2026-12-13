@@ -30,6 +30,15 @@ The [2026 specification](docs/specs/HEW-SPEC-2026.md) and the
 [language guide](docs/hew-language-guide.md) describe the current language.
 Old spellings and layouts quoted below are history, not current guidance.
 
+## Unreleased
+
+### Source changes
+
+- **Rust frontends** can match `WasmUnsupportedFeature` directly. It now
+  contains only rejected operations. Remove checks for `WasmFeatureDisposition`,
+  `Timers`, `PeriodicTimers` and `CheckerDisposition::Warn`. Timer calls and
+  periodic handlers compile without platform warnings.
+
 ## Hew 0.13.1
 
 ### Behaviour changes

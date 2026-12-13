@@ -1,6 +1,6 @@
 # Hew WASM capability manifest.
 #
-# The [[feature]] rows define checker reject/warn identity and native-only
+# The [[feature]] rows define checker reject identity and native-only
 # stdlib module classification. [[backlog]] ids identify unsupported
 # capabilities referenced by source markers. [[playground_wasi]] records
 # non-runnable curated-example decisions. `hew-capability-gen` validates this
@@ -19,11 +19,11 @@
 #       source marker. "non-source" requires a non_source_reason and rejects
 #       actionable source markers for that row.
 #   [[playground_wasi]] non-runnable curated-example decisions only; optional
-#       capability must resolve to a reject/warn feature or backlog identity.
+#       capability must resolve to a reject feature or backlog identity.
 #
 # Feature invariants (enforced by the generator binary):
-#   checker = "pass" | "warn" | "reject" | "todo"
-#   - reject / warn rows MUST have enum_variant, label, reason.
+#   checker = "pass" | "reject" | "todo"
+#   - reject rows MUST have enum_variant, label, reason.
 #   - pass rows MUST NOT have enum_variant.
 #   - todo rows MAY have label, MUST have note and tracking.
 #   - enum_variant values are unique and stable.
@@ -221,11 +221,9 @@ categories = ["runtime", "semaphore"]
 
 [[feature]]
 id = "timers-sleep"
-enum_variant = "Timers"
 label = "Timer operations"
-prose_label = "`sleep_ms`, `sleep`"
-reason = "timers are cooperative on wasm32: a sleep parks the coroutine and an #[every(duration)] handler fires when the process driver next ticks the shared timer wheel, so granularity follows the driver steps rather than a dedicated ticker"
-checker = "warn"
+prose_label = "`sleep`, `sleep_until`"
+checker = "pass"
 runtime = "cooperative"
 runtime_status = "Cooperative coroutine suspension, including within actor handlers"
 categories = ["runtime", "scheduler"]
@@ -233,11 +231,9 @@ tracking_label = "Implemented"
 
 [[feature]]
 id = "timers-every"
-enum_variant = "PeriodicTimers"
 label = "Timer operations"
 prose_label = "`#[every(duration)]` periodic handlers"
-reason = "timers are cooperative on wasm32: a sleep parks the coroutine and an #[every(duration)] handler fires when the process driver next ticks the shared timer wheel, so granularity follows the driver steps rather than a dedicated ticker"
-checker = "warn"
+checker = "pass"
 runtime = "cooperative"
 runtime_status = "Cooperative periodic dispatch on WASI and checked periodic handlers in the browser VM"
 categories = ["runtime", "scheduler"]

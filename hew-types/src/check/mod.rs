@@ -7,7 +7,7 @@ use crate::resolved_ty::{BoundaryError, ResolvedTy};
 use crate::traits::MarkerTrait;
 use crate::ty::{Ty, TypeVar};
 use crate::type_facts::{TypeFactContext, TypeFactService, TypeFacts, TypeInstanceKey};
-use crate::{WasmFeatureDisposition, WasmUnsupportedFeature};
+use crate::WasmUnsupportedFeature;
 use hew_parser::ast::condition_exprs;
 use hew_parser::ast::{
     ActorDecl, ActorInit, ArrayElement, Attribute, AttributeArg, BinaryOp, Block, CallArg,
@@ -3377,7 +3377,6 @@ impl Checker {
             selected_builtin_program: self.selected_builtin_program.clone(),
             has_checked_program: self.has_checked_program.clone(),
             finalization_memo: self.finalization_memo.fork(),
-            wasm_warning_spans: self.wasm_warning_spans.clone(),
             wasm_reject_spans: self.wasm_reject_spans.clone(),
             open_rewrites: self.open_rewrites.clone(),
             literal_inference: self.literal_inference.clone(),

@@ -128,20 +128,11 @@ fn semaphore_owned_waits_match_on_native_and_wasi() {
                 support::describe_output(&output)
             );
             assert_eq!(output.stdout, b"owned semaphore ok\n");
-            if target.is_none() {
-                assert!(
-                    output.stderr.is_empty(),
-                    "{}",
-                    support::describe_output(&output)
-                );
-            } else {
-                // The delayed release intentionally exercises WASI's cooperative timer.
-                let stderr = String::from_utf8_lossy(&output.stderr);
-                assert!(
-                    stderr.contains("timers are cooperative on wasm32"),
-                    "{stderr}"
-                );
-            }
+            assert!(
+                output.stderr.is_empty(),
+                "{}",
+                support::describe_output(&output)
+            );
         }
     }
 }
@@ -1276,41 +1267,15 @@ fn native_hashmap_hashset_ownership_matches_wasi_output() {
     );
 }
 
-// ─────────────────────────────────────────────────────────────────────────
-//  Cooperative-timer probes (#1964)
-//
-//  WASM timers are cooperative: sleep parks at the message boundary and time
-//  advances through the wasm32 process driver's timer wheel.
-//  Nothing in the suite exercised that path, so both a working case and a
-//  divergent one could change silently. These two probes pin the observed
-//  behaviour of the cooperative timer against the native runtime.
-//
-//  Probe (a) — top-level `sleep`: parks and resumes, and the wasm program
-//  terminates with byte-identical stdout to native. This is real parity.
-//
-//  Probe (b) — actor periodic timer (`#[every]`): the timer DOES fire under
-//  wasm, but the program never terminates, because with no host driving
-//  a timer tick the periodic queue keeps the scheduler permanently
-//  non-quiescent. Native runs the same program to completion. That is a real
-//  native↔wasm divergence, not a passing parity case, so probe (b) pins the
-//  divergence explicitly (bounded by `--timeout`) rather than asserting a
-//  parity that does not hold. If the runtime is fixed so the periodic actor
-//  reaches quiescence under wasm, this test fails and must be promoted to a
-//  stdout-parity case alongside the fix.
-// ─────────────────────────────────────────────────────────────────────────
-
-// A top-level `sleep` parks the main activation at the message boundary and is
-// resumed once the cooperative timer advances past the deadline. The prints
-// bracket the park, so a sleep that never resumed (or was skipped entirely and
-// reordered) changes stdout.
+// Check elapsed time so a no-op sleep cannot pass by printing in order.
 const COOPERATIVE_SLEEP_SOURCE: &str = r#"fn main() {
-    println("before");
+    let start = instant.now();
     sleep(50ms);
-    println("after");
+    println(start.elapsed().millis() >= 50);
 }
 "#;
 
-const COOPERATIVE_SLEEP_EXPECTED: &str = "before\nafter\n";
+const COOPERATIVE_SLEEP_EXPECTED: &str = "true\n";
 
 #[test]
 fn wasm_cooperative_sleep_parks_and_resumes() {
@@ -1362,41 +1327,9 @@ fn native_cooperative_sleep_matches_wasi_output() {
     );
 }
 
-// An actor with an `#[every]` periodic handler. No `await` is used: awaiting
-// inside an actor is still gated on wasm (see backlog #1451), so an ask-based
-// variant would fail at codegen and prove nothing about the timer.
-const COOPERATIVE_PERIODIC_SOURCE: &str = r#"actor Pulse {
-    var count: i64 = 0;
-
-    #[every(20ms)]
-    receive fn tick() {
-        count += 1;
-        println(f"tick {count}");
-    }
-}
-
-fn main() {
-    let p = spawn Pulse { count: 0 };
-    println("spawned");
-    sleep(120ms);
-    println("done");
-}
-"#;
-
-// The native probe must synchronize with the first delivery instead of using a
-// wall-clock sleep: under scheduler pressure, main can wake and begin shutdown
-// before the periodic ticker thread runs, cancelling the still-pending first tick.
-//
-// The handshake fires on the first tick only. An unguarded `send` made the probe
-// race the host scheduler rather than test quiescence: the channel holds one
-// value, so once main's `recv` consumed the handshake, tick 2 refilled the slot
-// and tick 3 waited on a full channel with no remaining receiver: work that
-// holds the program open. Whether tick 3 ran at all depended on how much
-// wall-clock passed between main's `recv` and its return - under 40ms on an idle
-// host, longer on a loaded CI runner. Guarding the send keeps first delivery a
-// precondition for main returning while leaving the end dependent only on a
-// periodic handler not being work, which is the property under test.
-const NATIVE_PERIODIC_HANDSHAKE_SOURCE: &str = r#"import std.stream;
+// Wait for the first delivery on both targets. Later ticks must never
+// block on a full pipe after the receiver has returned.
+const PERIODIC_SOURCE: &str = r#"import std.stream;
 
 actor Pulse {
     let ready: stream.Sink<i64>;
@@ -1417,28 +1350,22 @@ fn main() {
         .Ok(pair) => pair,
         .Err(error) => panic(error),
     };
+    println("starting");
     let _p = spawn Pulse { ready: ready_tx, count: 0 };
-    println("spawned");
     let _ = ready_rx.recv();
     println("done");
 }
 "#;
 
-/// The shape a periodic run must have on either target: the spawn line first,
-/// a contiguous run of ticks from 1, and the main activation's own line.
-///
-/// How many ticks a 120ms sleep sees, and whether the last one lands before or
-/// after `done`, is wall-clock: a loaded runner delivers a different number.
-/// Byte equality between the two targets would pin that race, so this reads the
-/// properties that do hold.
+/// Ticks must start at one and remain contiguous. Shutdown may race a later tick.
 fn periodic_run_shape(stdout: &str) -> (usize, bool) {
     let mut ticks = 0usize;
     let mut saw_done = false;
     let mut lines = stdout.lines();
     assert_eq!(
         lines.next(),
-        Some("spawned"),
-        "the spawn line comes first\nstdout:\n{stdout}"
+        Some("starting"),
+        "the start line comes first\nstdout:\n{stdout}"
     );
     for line in lines {
         if let Some(number) = line.strip_prefix("tick ") {
@@ -1457,14 +1384,7 @@ fn periodic_run_shape(stdout: &str) -> (usize, bool) {
     (ticks, saw_done)
 }
 
-/// An `#[every]` handler fires and the program becomes quiescent on both
-/// targets.
-///
-/// The wasm32 process driver ticks the shared timer wheel between readiness
-/// steps and drains the run queue, so a periodic actor ends the run the same
-/// way it does natively. The oracle this replaces asserted that the wasm run
-/// had to be killed by `--timeout`, which was the runtime twin's host-driven
-/// timer queue, not the language.
+/// Recurring ticks must not keep the process alive after the root returns.
 #[test]
 fn actor_periodic_timer_reaches_quiescence_on_native_and_wasi() {
     require_wasi_runner();
@@ -1472,7 +1392,7 @@ fn actor_periodic_timer_reaches_quiescence_on_native_and_wasi() {
 
     let dir = support::tempdir();
     let source = dir.path().join("cooperative_periodic_parity.hew");
-    fs::write(&source, COOPERATIVE_PERIODIC_SOURCE).expect("write periodic parity source");
+    fs::write(&source, PERIODIC_SOURCE).expect("write periodic parity source");
 
     let native = support::run_bounded_hew_run(&source, dir.path());
     let wasi = run_wasi_example(&source);
@@ -1501,34 +1421,6 @@ fn actor_periodic_timer_reaches_quiescence_on_native_and_wasi() {
         wasi.status.code(),
         Some(0),
         "a periodic actor must not need a timeout to end\nWASI stderr:\n{wasi_stderr}"
-    );
-}
-
-#[test]
-fn native_actor_periodic_timer_reaches_quiescence() {
-    support::require_codegen();
-
-    let dir = support::tempdir();
-    let source = dir.path().join("cooperative_periodic_native.hew");
-    fs::write(&source, NATIVE_PERIODIC_HANDSHAKE_SOURCE)
-        .expect("write cooperative periodic native source");
-
-    let output = support::run_bounded_hew_run(&source, dir.path());
-    let stdout = String::from_utf8_lossy(&output.stdout);
-    let stderr = String::from_utf8_lossy(&output.stderr);
-
-    assert!(
-        output.status.success(),
-        "hew run (native) failed for the periodic timer source; native is expected to reach \
-         quiescence and exit 0\nstdout:\n{stdout}\nstderr:\n{stderr}",
-    );
-    assert!(
-        stdout.contains("tick 1"),
-        "the native periodic handler never fired\nstdout:\n{stdout}\nstderr:\n{stderr}",
-    );
-    assert!(
-        stdout.contains("done"),
-        "native run did not reach the end of main\nstdout:\n{stdout}\nstderr:\n{stderr}",
     );
 }
 

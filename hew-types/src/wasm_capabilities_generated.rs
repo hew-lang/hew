@@ -19,15 +19,9 @@ f.write_str(self.0)
 }
 }
 
-/// Manifest-owned checker disposition.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum WasmFeatureDisposition { Warn, Reject }
-
-/// Exhaustive reject/warn feature carrier generated from the manifest.
+/// Exhaustive reject feature carrier generated from the manifest.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum WasmUnsupportedFeature {
-    Timers,
-    PeriodicTimers,
     FilesystemStreams,
     TerminationSignals,
     DescriptorReadiness,
@@ -46,10 +40,8 @@ pub enum WasmUnsupportedFeature {
 
 #[allow(clippy::match_same_arms, reason = "one generated arm per manifest row keeps identity and mutation coverage explicit")]
 impl WasmUnsupportedFeature {
-    /// Every reject/warn variant, in manifest order.
+    /// Every reject variant, in manifest order.
     pub const ALL: &'static [Self] = &[
-        Self::Timers,
-        Self::PeriodicTimers,
         Self::FilesystemStreams,
         Self::TerminationSignals,
         Self::DescriptorReadiness,
@@ -70,8 +62,6 @@ impl WasmUnsupportedFeature {
     #[must_use]
     pub const fn capability_id(self) -> WasmCapabilityId {
         match self {
-            Self::Timers => WasmCapabilityId("timers-sleep"),
-            Self::PeriodicTimers => WasmCapabilityId("timers-every"),
             Self::FilesystemStreams => WasmCapabilityId("filesystem-streams"),
             Self::TerminationSignals => WasmCapabilityId("termination-signals"),
             Self::DescriptorReadiness => WasmCapabilityId("descriptor-readiness"),
@@ -89,35 +79,10 @@ impl WasmUnsupportedFeature {
         }
     }
 
-    /// Checker disposition supplied by the manifest.
-    #[must_use]
-    pub const fn disposition(self) -> WasmFeatureDisposition {
-        match self {
-            Self::Timers => WasmFeatureDisposition::Warn,
-            Self::PeriodicTimers => WasmFeatureDisposition::Warn,
-            Self::FilesystemStreams => WasmFeatureDisposition::Reject,
-            Self::TerminationSignals => WasmFeatureDisposition::Reject,
-            Self::DescriptorReadiness => WasmFeatureDisposition::Reject,
-            Self::HttpClient => WasmFeatureDisposition::Reject,
-            Self::Smtp => WasmFeatureDisposition::Reject,
-            Self::WebSocket => WasmFeatureDisposition::Reject,
-            Self::HttpServer => WasmFeatureDisposition::Reject,
-            Self::TcpNetworking => WasmFeatureDisposition::Reject,
-            Self::ProcessExecution => WasmFeatureDisposition::Reject,
-            Self::Tls => WasmFeatureDisposition::Reject,
-            Self::Quic => WasmFeatureDisposition::Reject,
-            Self::Dns => WasmFeatureDisposition::Reject,
-            Self::OsEnv => WasmFeatureDisposition::Reject,
-            Self::Distributed => WasmFeatureDisposition::Reject,
-        }
-    }
-
     /// Stable diagnostic label.
     #[must_use]
     pub const fn label(self) -> &'static str {
         match self {
-            Self::Timers => "Timer operations",
-            Self::PeriodicTimers => "Timer operations",
             Self::FilesystemStreams => "Ambient files and file-backed streams",
             Self::TerminationSignals => "Termination signal subscriptions",
             Self::DescriptorReadiness => "Descriptor readiness watches",
@@ -139,8 +104,6 @@ impl WasmUnsupportedFeature {
     #[must_use]
     pub const fn reason(self) -> &'static str {
         match self {
-            Self::Timers => "timers are cooperative on wasm32: a sleep parks the coroutine and an #[every(duration)] handler fires when the process driver next ticks the shared timer wheel, so granularity follows the driver steps rather than a dedicated ticker",
-            Self::PeriodicTimers => "timers are cooperative on wasm32: a sleep parks the coroutine and an #[every(duration)] handler fires when the process driver next ticks the shared timer wheel, so granularity follows the driver steps rather than a dedicated ticker",
             Self::FilesystemStreams => "ambient file constructors and file-backed streams are unavailable on wasm32; WASI directory resources are separately classified",
             Self::TerminationSignals => "termination requests arrive through native signal handlers and a dispatcher thread; a wasm32 module receives no SIGTERM or console control events",
             Self::DescriptorReadiness => "a readiness watch waits on the native I/O reactor, which is not compiled for wasm32",
@@ -159,7 +122,7 @@ impl WasmUnsupportedFeature {
     }
 }
 
-/// Typed constants for every reject/warn feature and backlog identity.
+/// Typed constants for every reject feature and backlog identity.
 pub mod wasm_capability_ids {
     use super::WasmCapabilityId;
     pub const ACTOR_DRAIN: WasmCapabilityId = WasmCapabilityId("actor-drain");
@@ -187,8 +150,6 @@ pub mod wasm_capability_ids {
     pub const STREAMS: WasmCapabilityId = WasmCapabilityId("streams");
     pub const TCP_NETWORKING: WasmCapabilityId = WasmCapabilityId("tcp-networking");
     pub const TERMINATION_SIGNALS: WasmCapabilityId = WasmCapabilityId("termination-signals");
-    pub const TIMERS_EVERY: WasmCapabilityId = WasmCapabilityId("timers-every");
-    pub const TIMERS_SLEEP: WasmCapabilityId = WasmCapabilityId("timers-sleep");
     pub const TLS: WasmCapabilityId = WasmCapabilityId("tls");
     pub const WASI_SOCKETS: WasmCapabilityId = WasmCapabilityId("wasi-sockets");
     pub const WEBSOCKET: WasmCapabilityId = WasmCapabilityId("websocket");

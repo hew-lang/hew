@@ -172,15 +172,21 @@ that starts at ten units.
 python3 examples/distributed/closed_worker/run.py --recover
 ```
 
+The [coordinator](reservations/dispatch.hew) saves orders 27 and 29 in
+its [inbox](reservations/inbox.hew) before it prints `QUEUED`. Order 30
+gets `BUSY`. The caller still owns that order.
+
 The [worker](reservations/engine.hew) reserves two units for order 27.
 It writes the new balance and a receipt together with `fs.write_atomic`.
-The launcher kills the worker after the file changes and before the reply
-leaves. The [coordinator](reservations/dispatch.hew) sees `CallOutcome.Unknown`.
+The launcher kills the worker after the commit and before the reply.
+The coordinator sees `CallOutcome.Unknown`. Now the launcher kills the
+coordinator too.
 
-The replacement gets the same file. A retry with the same order and
-quantity returns the original balance of eight. Reusing order 27 for
-three units returns an error. Even after later reservations reduce stock
-to four, order 27 still returns eight.
+Watch the restarted coordinator load both orders from its own file.
+It sends the first order's original number and quantity to the replacement
+worker, which reads the committed receipt. Only then does the coordinator
+remove order 27 from its inbox. Order 29 stays queued. The launcher reads
+both files to check what survived.
 
 Follow both upgrade orders in the output. The launcher builds each
 binary once. The newer coordinator gets both published interfaces.
@@ -189,9 +195,10 @@ binary once. The newer coordinator gets both published interfaces.
 worker keeps that operation private, so the first attempt prints
 `REFUSED warehouse missing available`. Once the replacement offers it,
 the new coordinator can check stock and reserve order 28. Stop that
-coordinator and the original one can still place order 29 through its own
-grant. Roll back the worker and it reads the newer receipts and reserves
-order 30. Three units remain.
+coordinator and the restarted one places order 29 with its own grant.
+Four units remain. Asking for order 27 again still returns eight, the
+balance when it committed. Changing the quantity returns an error.
+The caller resubmits order 30 after rollback. Three units remain.
 
 **Coordinator first.** The [new coordinator](reservations/next.hew) uses
 the original contract to reserve order 31. Two units remain. It keeps
@@ -204,7 +211,8 @@ QUEUED 31
 BUSY 33
 ```
 
-The queue holds two orders. The caller keeps order 33 and can try again.
+The caller sends orders 33 through 48 in one burst. All sixteen get
+`BUSY`. The two saved orders stay in place until the worker replies.
 The upgraded worker reserves one unit for order 32. Replaying order 31
 returns its original receipt for two units remaining. The new
 `available()` operation confirms the balance is still one.
@@ -215,11 +223,11 @@ and a new incarnation. The old handle returns `Dead`. With a grant for
 the [new session](reservations/reconnect.hew), order 33 takes the last
 unit and order 32 still returns one.
 
-The launcher checks all seven receipts, the final balance and the call
-counts. It measures the gap from each worker exit to the first reservation
-reply. The queue keeps admission open during that gap until it fills.
-Queued orders live in coordinator memory. Only the worker's committed
-receipts survive a coordinator restart.
+With stock at zero, the caller keeps asking for earlier receipts, waiting
+for each reply before sending the next request. The launcher verifies
+each original balance, both empty inboxes, all seven receipts and the
+worker call counts. It reports time to the first reply after restart,
+upgrade and rollback, and the time for the steady requests.
 
 This example gives one actor exclusive access to the inventory file.
 The launcher waits for each worker to exit before handing the file to

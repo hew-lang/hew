@@ -97,8 +97,10 @@ def build(hew, root, *, scenario=None, provider_hew=None):
             (client / "view.hew").write_text(contract, encoding="utf-8")
             shutil.copyfile(HERE / "retire/client.hew", client / "main.hew")
             shutil.copyfile(sources / f"{caller}.hew", client / "operations.hew")
-            shutil.copyfile(sources / "reconnect.hew", client / "reconnect.hew")
+            shutil.copyfile(sources / "inbox.hew", client / "inbox.hew")
+            (client / "inbox.json").write_text('{"orders":[]}', encoding="utf-8")
             if caller == "next":
+                shutil.copyfile(sources / "reconnect.hew", client / "reconnect.hew")
                 # A rolling client can request either published contract.
                 shutil.copyfile(root / "dispatch/view.hew", client / "original.hew")
             compile_package(client)
@@ -345,25 +347,52 @@ def recover(root, start):
         successor.expect(expected)
         successor.finish()
 
+    def check_inbox(role, expected):
+        data = json.loads((root / role / "inbox.json").read_text(encoding="utf-8"))
+        actual = [(entry["number"], entry["units"]) for entry in data["orders"]]
+        if actual != expected:
+            raise RuntimeError(f"expected {role} inbox {expected}, got {actual}")
+        return len(actual)
+
     inventory = root / "inventory.json"
     inventory.write_text('{"available":10,"receipts":[]}', encoding="utf-8")
     dispatcher = client("dispatch")
     first = start("warehouse")
     try_upgrade(first, "REFUSED warehouse missing available")
     dispatcher.send("reserve")
+    dispatcher.expect("QUEUED 27")
+    dispatcher.expect("QUEUED 29")
+    dispatcher.expect("BUSY 30")
     first.expect("COMMITTED warehouse 27")
     first.kill()
     dispatcher.expect("UNKNOWN 27")
 
-    replacement = start("replacement")
+    dispatcher.kill()
+    check_inbox("dispatch", [(27, 2), (29, 1)])
+
+    # Give the restarted client only its own disk and a fresh connection.
+    # No order numbers or quantities come from the launcher on recovery.
+    hub = local_address()
+    restarted = monotonic_ns()
+    dispatcher = client("dispatch", hub)
+    dispatcher.send("recover")
+    dispatcher.expect("RECOVERING depth=2")
+    replacement = start("replacement", hub)
     dispatcher.expect("RECOVERED 27 left=8")
+    recovery_ns = monotonic_ns() - restarted
+    check_inbox("dispatch", [(29, 1)])
     try_upgrade(replacement, "RESERVED 28 left=5")
     dispatcher.send("resume")
-    dispatcher.expect("RESUMED 29 left=4")
+    dispatcher.expect("RECOVERED 29 left=4")
+    check_inbox("dispatch", [])
+    dispatcher.send("resume")
+    dispatcher.expect("REPLAYED 27 left=8")
     replacement.finish()
+    replacement.expect("STOP replacement calls=7")
 
-    restored = start("warehouse")
+    restored = start("warehouse", hub)
     dispatcher.send("rollback")
+    dispatcher.expect("QUEUED 30")
     dispatcher.expect("RESTORED 30 left=3")
 
     # Change the caller first. The same process stays up for the worker
@@ -378,15 +407,20 @@ def recover(root, start):
 
     # Use acknowledgements as barriers. The new worker cannot accept
     # an order until the coordinator has demonstrated its queue bound.
-    def offer(order, response="QUEUED"):
+    def offer(order):
         rolling.send(str(order))
-        rolling.expect(f"{response} {order}")
+        rolling.expect(f"QUEUED {order}")
 
     gap = monotonic_ns()
     offer(32)
     offer(31)
-    offer(33, "BUSY")
-    upgraded = start("replacement")
+    # Write the entire burst before consuming any acknowledgement.
+    burst = range(33, 49)
+    rolling.send("\n".join(map(str, burst)))
+    for order in burst:
+        rolling.expect(f"BUSY {order}")
+    depth = check_inbox("next", [(32, 1), (31, 1)])
+    upgraded = start("replacement", hub)
     upgraded.send(address)
     rolling.expect("UPDATED 32 left=1")
     upgrade_ns = monotonic_ns() - gap
@@ -397,17 +431,35 @@ def recover(root, start):
     gap = monotonic_ns()
     offer(33)
     offer(32)
-    rolling.send("end")
-    rollback = start("warehouse")
+    check_inbox("next", [(33, 1), (32, 1)])
+    rollback = start("warehouse", hub)
     rollback.send(address)
     rolling.expect("DEAD previous warehouse")
     rolling.expect("RESTORED 33 left=0")
     rollback_ns = monotonic_ns() - gap
     rolling.expect("REPLAYED 32 left=1")
+    # A steady caller waits for a receipt before sending the next request.
+    # Historic replies should survive even though no stock remains.
+    steady = [(29, 4), (30, 3)] * 8
+    started = monotonic_ns()
+    replies = []
+    for order, balance in steady:
+        offer(order)
+        rolling.expect(f"REPLAYED {order} left={balance}")
+        replies.append(monotonic_ns() - started)
+    rolling.send("end")
     rolling.finish()
     rollback.finish()
-    rollback.expect("STOP warehouse calls=2")
+    rollback.expect(f"STOP warehouse calls={2 + len(steady)}")
     dispatcher.finish()
+    check_inbox("next", [])
+    check_inbox("dispatch", [])
+    print(f"Full inbox: {depth} pending, {len(burst)} refused")
+    print(
+        f"Steady calls: first reply in {replies[0] / 1e6:.1f} ms, "
+        f"{len(replies)} receipts in {replies[-1] / 1e6:.1f} ms"
+    )
+    print(f"Coordinator restart to first receipt: {recovery_ns / 1e6:.1f} ms")
     state = json.loads(inventory.read_text(encoding="utf-8"))
     expected = [
         (27, 2, 8),
@@ -492,7 +544,7 @@ if __name__ == "__main__":
         action="store_const",
         dest="scenario",
         const="recover",
-        help="recover a committed reservation after losing its reply",
+        help="restart the coordinator with a lost receipt and a queued order",
     )
     scenario.add_argument(
         "--retire",

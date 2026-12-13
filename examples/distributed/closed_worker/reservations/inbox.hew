@@ -1,0 +1,59 @@
+import std.encoding.json;
+import std.fs;
+
+pub const LIMIT: i64 = 2;
+
+pub type Order {
+    number: i64;
+    units: i64;
+}
+
+type Backlog {
+    orders: Vec<Order>;
+}
+
+fn save(orders: Vec<Order>) {
+    fs.write_atomic("inbox.json", json.encode(Backlog { orders }).to_bytes()).expect("commit inbox");
+}
+
+// One writer owns admission and completion. The head still counts against
+// the limit until its worker has returned a receipt.
+pub actor Inbox {
+    var pending: Vec<Order>;
+
+    receive fn offer(order: Order) -> bool {
+        if pending.len() >= LIMIT {
+            return false;
+        }
+        pending.push(order);
+        save(pending);
+        true
+    }
+
+    receive fn entries() -> Vec<Order> {
+        pending
+    }
+
+    receive fn complete(number: i64) {
+        assert(pending[0].number == number);
+        pending.remove(0);
+        save(pending);
+    }
+}
+
+pub fn open() -> Inbox {
+    let text = fs.read("inbox.json").expect("read inbox");
+    let state = json.decode<Backlog>(text).expect("decode inbox");
+    assert(state.orders.len() <= LIMIT);
+    spawn Inbox { pending: state.orders }
+}
+
+pub fn submit(queue: Inbox, order: Order) -> bool {
+    let accepted = queue.offer(order).expect("admission");
+    if accepted {
+        println(f"QUEUED {order.number}");
+    } else {
+        println(f"BUSY {order.number}");
+    }
+    accepted
+}

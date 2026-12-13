@@ -60,9 +60,10 @@ const SERVER_READY_TIMEOUT: Duration = Duration::from_secs(30);
 const CLIENT_RUN_TIMEOUT: Duration = Duration::from_secs(40);
 
 /// The shared distributed fixture is substantially larger than ordinary E2E
-/// programs. Allow a cold native compile to finish on slower hosted runners;
+/// programs. Allow a cold native compile to finish on the slowest runner, the
+/// emulated FreeBSD guest, where it takes over two minutes under load;
 /// nextest's per-test ceiling remains the independent hang watchdog.
-const DIST_NODE_COMPILE_TIMEOUT: Duration = Duration::from_mins(2);
+const DIST_NODE_COMPILE_TIMEOUT: Duration = Duration::from_mins(4);
 
 #[derive(Clone, Copy)]
 enum StderrExpectation {

@@ -16,8 +16,9 @@ use std::time::{Duration, Instant};
 
 use support::{hew_binary, require_codegen};
 
-/// A cold native compile of the fixture on a slow hosted runner.
-const COMPILE_TIMEOUT: Duration = Duration::from_mins(2);
+/// A cold native compile of the fixture on the slowest runner, the emulated
+/// FreeBSD guest.
+const COMPILE_TIMEOUT: Duration = Duration::from_mins(4);
 /// The hub alone finishes 300 jobs in about 3 s; a killed helper's jobs
 /// return once membership buries it, about 5 s later.
 const RUN_TIMEOUT: Duration = Duration::from_mins(1);

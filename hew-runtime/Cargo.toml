@@ -21,7 +21,7 @@ full = ["profiler", "quic"]
 quic = ["dep:bytes", "dep:quinn"]
 
 # Built-in profiler (dashboard, pprof export)
-profiler = ["dep:hyper", "dep:hyper-util", "dep:http-body-util", "dep:flate2"]
+profiler = ["dep:hyper", "hyper-util/http1", "dep:http-body-util", "dep:flate2"]
 # Deterministic in-process SimTransport for HEW-DIST-SPEC §14 property tests.
 # Test-only — never enabled in `default` or `full`. The module is also
 # auto-enabled under `cfg(test)` so unit tests inside the crate can exercise it
@@ -98,7 +98,10 @@ socket2 = "0.6.4"
 aws-lc-rs = { version = "1.18.2", features = ["prebuilt-nasm"] }
 # The typed FetchX509SVID stream includes revocation lists, which the
 # higher-level X509Source currently discards.
-spiffe = { version = "0.19.0", features = ["x509", "transport-grpc"] }
+spiffe = { version = "0.19.0", features = ["x509"] }
+# The Workload API connector uses local AF_UNIX streams on both Unix and Windows.
+hyper-util = { version = "0.1", features = ["tokio"] }
+tower = { version = "0.5", features = ["util"] }
 prost = "0.14"
 tonic = { version = "0.14", default-features = false, features = [
   "transport",
@@ -112,7 +115,6 @@ tempfile.workspace = true
 # Optional ecosystem dependencies
 flate2 = { version = "1", optional = true }
 hyper = { version = "1.10.1", optional = true, features = ["http1", "server"] }
-hyper-util = { version = "0.1", optional = true, features = ["tokio", "http1"] }
 http-body-util = { version = "0.1", optional = true }
 reqwest = { workspace = true, optional = true }
 
@@ -149,6 +151,7 @@ windows-sys = { version = "0.61.2", features = [
   "Win32_System_Kernel",
   "Win32_System_Memory",
   "Win32_System_Pipes",
+  "Win32_System_SystemServices",
   "Win32_System_Threading",
 ] }
 # hew_glob's Windows path: implements the same recursive (`**`) glob syntax

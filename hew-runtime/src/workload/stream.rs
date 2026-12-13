@@ -1,7 +1,8 @@
 //! Consume `FetchX509SVID` directly so CRLs and identity withdrawal are part of
 //! the same atomic revision. Only the selected trust domain is admitted.
 
-use super::{invalid, io, watch, Arc, Duration, Endpoint, Material, SpiffeId};
+use super::{agent, invalid, io, watch, Arc, Duration, Material, SpiffeId};
+use std::path::{Path, PathBuf};
 use tonic::codegen::http::uri::PathAndQuery;
 use zeroize::Zeroize;
 
@@ -43,7 +44,7 @@ impl Drop for Svid {
 type Revision = Option<Arc<Material>>;
 const STARTUP: Duration = Duration::from_secs(5);
 
-pub(super) fn subscribe(endpoint: Endpoint, id: SpiffeId) -> io::Result<watch::Receiver<Revision>> {
+pub(super) fn subscribe(endpoint: PathBuf, id: SpiffeId) -> io::Result<watch::Receiver<Revision>> {
     let (sender, receiver) = watch::channel(None);
     let (ready, initial) = std::sync::mpsc::sync_channel(1);
     std::thread::Builder::new()
@@ -79,13 +80,13 @@ pub(super) fn subscribe(endpoint: Endpoint, id: SpiffeId) -> io::Result<watch::R
 }
 
 async fn follow(
-    endpoint: &Endpoint,
+    endpoint: &Path,
     id: &SpiffeId,
     sender: &watch::Sender<Revision>,
     startup: &mut Option<std::sync::mpsc::SyncSender<io::Result<()>>>,
     backoff: &mut Duration,
 ) {
-    let Ok(channel) = spiffe::transport::connect(endpoint).await else {
+    let Ok(channel) = agent::connect(endpoint).await else {
         return;
     };
     let mut client = tonic::client::Grpc::new(channel);

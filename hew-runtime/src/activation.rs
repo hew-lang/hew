@@ -838,7 +838,7 @@ pub(crate) fn activate_queued_actor(actor: *mut HewActor) {
                     || crate::profiler::consumer_configured())
                 .then(std::time::Instant::now);
                 // SAFETY: `msg` is exclusively owned by this worker.
-                let msg_ref = unsafe { &mut *msg };
+                let msg_ref = unsafe { &*msg };
                 #[cfg(not(target_arch = "wasm32"))]
                 if msg_ref.reply_channel.is_null()
                     && msg_ref.caller.kind == 3
@@ -872,9 +872,9 @@ pub(crate) fn activate_queued_actor(actor: *mut HewActor) {
                 }
                 // A timer's start claim races its one overdue deadline. Losing
                 // the claim leaves this payload to ordinary node cleanup.
-                // SAFETY: this worker exclusively owns the dequeued envelope.
-                let timer =
-                    unsafe { msg_ref.envelope.as_mut() }.and_then(|envelope| envelope.timer.take());
+                // SAFETY: this worker owns the live envelope. Borrow only the
+                // timer, since the node itself is embedded in the envelope.
+                let timer = unsafe { (*msg_ref.envelope).timer.take() };
                 if timer.is_some_and(|timer| !timer.start()) {
                     // SAFETY: no handler has borrowed this request.
                     unsafe { hew_msg_node_free(msg) };
@@ -967,6 +967,14 @@ pub(crate) fn activate_queued_actor(actor: *mut HewActor) {
                     _ => None,
                 };
 
+                // Snapshot the fields used across dispatch before taking the
+                // sender. No node borrow survives the transfer or restoration.
+                let (msg_type, caller, envelope_ptr) =
+                    (msg_ref.msg_type, msg_ref.caller, msg_ref.envelope);
+                let trace = msg_ref.trace_context;
+                // SAFETY: the worker exclusively owns this field of the dequeued node.
+                let reply_channel =
+                    unsafe { std::mem::replace(&mut (*msg).reply_channel, std::ptr::null_mut()) };
                 let mut execution_context = HewExecutionContext {
                     actor,
                     actor_id: a.id,
@@ -975,23 +983,18 @@ pub(crate) fn activate_queued_actor(actor: *mut HewActor) {
                     flags: crate::execution_context::HEW_CTX_FLAG_UNWIND_BOUNDARY_INSTALLED,
                     cancel_token: std::ptr::null_mut(),
                     task_scope: std::ptr::null_mut(),
-                    trace: msg_ref.trace_context,
+                    trace,
                     prev_context: crate::execution_context::current_context(),
                     lock_seat: dispatch_lock_seat_for_actor(actor),
-                    // Transfer the node's sender to this dispatch until it replies,
-                    // suspends or returns ownership for teardown.
-                    reply_channel: std::mem::replace(
-                        &mut msg_ref.reply_channel,
-                        std::ptr::null_mut(),
-                    ),
+                    reply_channel,
                     checked_fault: crate::actor_native::CheckedActorFault::default(),
-                    caller: msg_ref.caller,
+                    caller,
                     // SAFETY: this request node retains its owned envelope.
                     request_deadline: unsafe {
-                        crate::request_state::message_deadline(msg_ref.envelope)
+                        crate::request_state::message_deadline(envelope_ptr)
                     },
                     value_owner: std::ptr::null(),
-                    actor_message_type: msg_ref.msg_type,
+                    actor_message_type: msg_type,
                     actor_link_target: link_target,
                     task_wait: std::ptr::null(),
                 };
@@ -1011,7 +1014,7 @@ pub(crate) fn activate_queued_actor(actor: *mut HewActor) {
                 let ec_ptr: *mut HewExecutionContext = &raw mut execution_context;
                 let installed_prev = crate::execution_context::set_current_context(ec_ptr);
                 debug_assert_eq!(installed_prev, prev_context);
-                crate::tracing::hew_trace_begin(a.id, msg_ref.msg_type);
+                crate::tracing::hew_trace_begin(a.id, msg_type);
 
                 // SAFETY: `execution_context` is the scheduler-owned stack
                 // context for this dispatch and its lock seat came from the
@@ -1042,7 +1045,7 @@ pub(crate) fn activate_queued_actor(actor: *mut HewActor) {
                             crate::actor::HEW_ACTOR_STATE_LOCK_ERR,
                         );
                     }
-                    crate::tracing::hew_trace_end(a.id, msg_ref.msg_type);
+                    crate::tracing::hew_trace_end(a.id, msg_type);
                     // Read reply-channel state from the dispatch ctx
                     // BEFORE restoring `prev_context`, so the values come
                     // from this dispatch's frame.
@@ -1089,7 +1092,7 @@ pub(crate) fn activate_queued_actor(actor: *mut HewActor) {
                 // on entry. Until this claim, cancellation and failed checks
                 // leave the same envelope responsible for typed cleanup.
                 // SAFETY: this activation exclusively owns the envelope.
-                unsafe { (*msg_ref.envelope).ingress_drop = None };
+                unsafe { (*envelope_ptr).ingress_drop = None };
                 let dispatch_result = catch_unwind(AssertUnwindSafe(|| match dispatch {
                     DispatchTarget::User(user_dispatch) =>
                     // SAFETY: `user_dispatch` is the actor's registered
@@ -1099,7 +1102,7 @@ pub(crate) fn activate_queued_actor(actor: *mut HewActor) {
                         user_dispatch(
                             ec_ptr,
                             a.state,
-                            msg_ref.msg_type,
+                            msg_type,
                             dispatch_data,
                             dispatch_size,
                             // Both admitted adapters own their argument fields.
@@ -1141,7 +1144,7 @@ pub(crate) fn activate_queued_actor(actor: *mut HewActor) {
                             crate::actor::HEW_ACTOR_STATE_LOCK_ERR,
                         );
                     }
-                    crate::tracing::hew_trace_end(a.id, msg_ref.msg_type);
+                    crate::tracing::hew_trace_end(a.id, msg_type);
                     let crash_reply = take_reply_sender_on(ec_ptr);
                     let restored_context =
                         crate::execution_context::set_current_context(prev_context);
@@ -1189,7 +1192,7 @@ pub(crate) fn activate_queued_actor(actor: *mut HewActor) {
                         crate::crash::record_logical_crash(
                             a.id,
                             code,
-                            msg_ref.msg_type,
+                            msg_type,
                             a.dispatch.map_or(0, |f| f as usize),
                             link_target,
                         );
@@ -1198,7 +1201,7 @@ pub(crate) fn activate_queued_actor(actor: *mut HewActor) {
                         unsafe {
                             crate::actor::hew_actor_trap_from_activation(actor, code);
                         }
-                        crate::tracing::hew_trace_end(a.id, msg_ref.msg_type);
+                        crate::tracing::hew_trace_end(a.id, msg_type);
                         let crash_reply = take_reply_sender_on(ec_ptr);
                         let restored_context =
                             crate::execution_context::set_current_context(prev_context);
@@ -1241,13 +1244,13 @@ pub(crate) fn activate_queued_actor(actor: *mut HewActor) {
                         unsafe {
                             (*invocation.cast::<crate::coro_state::HewCoroState>())
                                 .execution_mut()
-                                .actor_message_type = msg_ref.msg_type;
+                                .actor_message_type = msg_type;
                             (*invocation.cast::<crate::coro_state::HewCoroState>())
                                 .execution_mut()
                                 .actor_link_target = link_target;
                             (*invocation.cast::<crate::coro_state::HewCoroState>())
                                 .execution_mut()
-                                .actor_caller = msg_ref.caller;
+                                .actor_caller = caller;
                         }
                     }
                     // SAFETY: `ec_ptr` points at the live dispatch-local
@@ -1262,7 +1265,8 @@ pub(crate) fn activate_queued_actor(actor: *mut HewActor) {
                         || state == HewActorState::Stopped as i32
                     {
                         // Mailbox teardown publishes the orphaned reply after payload cleanup.
-                        msg_ref.reply_channel = reply;
+                        // SAFETY: the node remains exclusively owned until it is freed below.
+                        unsafe { (*msg).reply_channel = reply };
                     } else {
                         // A silent return leaves the caller pending until its deadline
                         // or cancellation, but no handler remains to release the sender.
@@ -1272,7 +1276,7 @@ pub(crate) fn activate_queued_actor(actor: *mut HewActor) {
                 }
 
                 // Dispatch completed successfully — clear recovery point.
-                crate::tracing::hew_trace_end(a.id, msg_ref.msg_type);
+                crate::tracing::hew_trace_end(a.id, msg_type);
                 let restored_context = crate::execution_context::set_current_context(prev_context);
                 debug_assert_eq!(restored_context, ec_ptr);
 
@@ -1289,7 +1293,7 @@ pub(crate) fn activate_queued_actor(actor: *mut HewActor) {
                 crate::observe::hew_observe_probe_turn(
                     a.dispatch
                         .map_or(std::ptr::null(), |f| f as *const std::ffi::c_void),
-                    msg_ref.msg_type,
+                    msg_type,
                     elapsed_ns,
                 );
                 crate::observe::observe_dispatch_attributed(observe_dispatch_ticket);

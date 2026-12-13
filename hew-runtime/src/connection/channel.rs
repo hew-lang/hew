@@ -194,24 +194,23 @@ impl ChannelProtection {
         conn_id: c_int,
         buf: &mut [u8],
     ) -> Option<usize> {
-        let length = match &self.carriage {
-            Carriage::Tcp(stream) => stream.1.recv(&stream.0, buf)?,
-            _ => {
-                // SAFETY: the caller pins the transport, ops table and driver.
-                let transport = unsafe { transport.as_ref() }?;
-                // SAFETY: the transport owns its live operations table.
-                let recv = unsafe { transport.ops.as_ref() }?.recv?;
-                // SAFETY: buf is writable for its advertised length.
-                usize::try_from(unsafe {
-                    recv(
-                        transport.r#impl,
-                        conn_id,
-                        buf.as_mut_ptr().cast(),
-                        buf.len(),
-                    )
-                })
-                .ok()?
-            }
+        let length = if let Carriage::Tcp(stream) = &self.carriage {
+            stream.1.recv(&stream.0, buf)?
+        } else {
+            // SAFETY: the caller pins the transport, ops table and driver.
+            let transport = unsafe { transport.as_ref() }?;
+            // SAFETY: the transport owns its live operations table.
+            let recv = unsafe { transport.ops.as_ref() }?.recv?;
+            // SAFETY: buf is writable for its advertised length.
+            usize::try_from(unsafe {
+                recv(
+                    transport.r#impl,
+                    conn_id,
+                    buf.as_mut_ptr().cast(),
+                    buf.len(),
+                )
+            })
+            .ok()?
         };
         Some(length)
     }

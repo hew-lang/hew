@@ -12,7 +12,6 @@
 //! Lock order: roster, then book, then mailbox, then timer registry. A book
 //! lock is never held while another book's is taken.
 
-use std::sync::atomic::{AtomicU8, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 
 use crate::actor_native::{EndCause, NativeWaitTarget};
@@ -271,6 +270,8 @@ pub(crate) enum Event {
     },
     /// A teardown or group restart takes the occupant's stop over.
     StopTaken,
+    /// A group restart is taking this occupant and its stop bound.
+    GroupStop(Outcome),
     /// The program's end arrived: a stop held behind a restart below this
     /// running nested role applies now (spec 5.3).
     EndArrived,
@@ -314,6 +315,7 @@ pub(crate) fn rule(state: &mut RoleState, event: Event) -> Effects {
             } else {
                 state.gone()
             };
+            effects.end = Some((target, cause));
         }
         Event::Faulted {
             target,
@@ -326,24 +328,7 @@ pub(crate) fn rule(state: &mut RoleState, event: Event) -> Effects {
             }
         }
         Event::Settled(record) => settled(state, record, &mut effects),
-        Event::Ruled(outcome) => match outcome {
-            Outcome::Restart if !gone => {
-                state.ruling = Ruling::Returning(ChildSlotReason::Restarting);
-            }
-            Outcome::Delay(reason) if !gone => {
-                state.ruling = Ruling::Returning(reason);
-                if let Some(cause) = state.held.take() {
-                    effects.cancel_restart = settle_at_delay(state, cause);
-                }
-            }
-            Outcome::Restart | Outcome::Delay(_) => {}
-            Outcome::Declined => {
-                if !gone {
-                    state.ruling = state.gone();
-                }
-                state.held = None;
-            }
-        },
+        Event::Ruled(outcome) => ruled(state, outcome, gone, &mut effects),
         Event::Requested { cause, budget } => requested(state, cause, budget, &mut effects),
         Event::Vacated(target, ended) => {
             if state.occupant.as_ref().is_some_and(|held| held.is(&target)) {
@@ -362,6 +347,12 @@ pub(crate) fn rule(state: &mut RoleState, event: Event) -> Effects {
                 state.stop = Some(bound);
             }
         }
+        Event::GroupStop(outcome) => {
+            ruled(state, outcome, gone, &mut effects);
+            effects.stop = state.stop.take();
+            let cause = state.end_cause(EndCause::Stop);
+            effects.end = state.occupant.clone().map(|occupant| (occupant, cause));
+        }
         Event::StopTaken => effects.stop = state.stop.take(),
         Event::EndArrived => {
             if state.nested && state.ruling == Ruling::Live {
@@ -370,6 +361,29 @@ pub(crate) fn rule(state: &mut RoleState, event: Event) -> Effects {
         }
     }
     effects
+}
+
+/// Apply the same decision whether the occupant has left or the group
+/// is about to take it down.
+fn ruled(state: &mut RoleState, outcome: Outcome, gone: bool, effects: &mut Effects) {
+    match outcome {
+        Outcome::Restart if !gone => {
+            state.ruling = Ruling::Returning(ChildSlotReason::Restarting);
+        }
+        Outcome::Delay(reason) if !gone => {
+            state.ruling = Ruling::Returning(reason);
+            if let Some(cause) = state.held.take() {
+                effects.cancel_restart = settle_at_delay(state, cause);
+            }
+        }
+        Outcome::Restart | Outcome::Delay(_) => {}
+        Outcome::Declined => {
+            if !gone {
+                state.ruling = state.gone();
+            }
+            state.held = None;
+        }
+    }
 }
 
 /// Install an occupant: a gone role stops it at once, and a held request
@@ -564,16 +578,42 @@ impl Roles {
     }
 }
 
-const NOT_ENDING: u8 = 0;
-const ENDING_GONE: u8 = 1;
-const ENDING_RETURNING: u8 = 2;
+/// The one end ruling observed by both role readers and mailbox admission.
+/// A child keeps only its ancestry alive. Links point up and never retain
+/// a roster, a role book or an actor. A nested supervisor can acquire its
+/// parent after its own children have started.
+#[derive(Debug, Default)]
+pub(crate) struct TreeEnd {
+    parent: OnceLock<Arc<Self>>,
+    ruling: OnceLock<Ruling>,
+}
+
+impl TreeEnd {
+    fn ancestors(&self) -> impl Iterator<Item = &Self> {
+        std::iter::successors(Some(self), |entry| entry.parent.get().map(Arc::as_ref))
+    }
+
+    pub(crate) fn outermost(&self) -> Option<&Self> {
+        self.ancestors()
+            .filter(|tree| tree.ruling.get().is_some())
+            .last()
+    }
+
+    pub(super) fn can_adopt(&self, child: &Self) -> bool {
+        child.parent.get().is_none() && !self.inside(child)
+    }
+
+    pub(crate) fn inside(&self, owner: &Self) -> bool {
+        self.ancestors().any(|tree| std::ptr::eq(tree, owner))
+    }
+}
 
 /// The roles of one supervisor incarnation.
 #[derive(Default, Debug)]
 pub(crate) struct RoleBook {
     roles: Mutex<Roles>,
     /// The ruling of the owner's own end, once it began.
-    ending: AtomicU8,
+    pub(super) end: Arc<TreeEnd>,
     /// Role observers, woken once after every write.
     wakers: crate::wake::ReadinessRegistrations,
     /// A pool supervisor's extent, which its member roles keep answering by.
@@ -607,7 +647,23 @@ impl RoleBook {
         let mut roles = self.roles.lock_or_recover();
         let effects = roles
             .get_mut(slot)
-            .map(|state| rule(state, event))
+            .map(|state| {
+                if let Event::Installed(Occupant::Nested { book, .. }) = &event {
+                    let parent = book.end.parent.get_or_init(|| Arc::clone(&self.end));
+                    debug_assert!(Arc::ptr_eq(parent, &self.end));
+                }
+                let effects = rule(state, event);
+                // A nested occupant may be stopped by a group decision
+                // or a held request. Publish its actual ruling before a
+                // reader sees the parent change. A pending fault alone
+                // leaves the occupant running.
+                if let Some(Occupant::Nested { book, .. }) = &state.occupant {
+                    if state.ruling != Ruling::Live {
+                        book.begin_ending(state.ruling);
+                    }
+                }
+                effects
+            })
             .unwrap_or_default();
         let settled_stop = roles
             .held_stop
@@ -667,25 +723,13 @@ impl RoleBook {
         read(&self.roles.lock_or_recover())
     }
 
-    /// Mark the owner's end as begun with `ruling`; the first ruling wins.
-    /// The caller wakes the book once the tree below no longer admits calls.
+    /// Publish the first end to readers and senders in one operation.
     pub(crate) fn begin_ending(&self, ruling: Ruling) {
-        let raw = match ruling {
-            Ruling::Returning(_) => ENDING_RETURNING,
-            Ruling::Live | Ruling::Gone(_) => ENDING_GONE,
-        };
-        let _ = self
-            .ending
-            .compare_exchange(NOT_ENDING, raw, Ordering::AcqRel, Ordering::Acquire);
+        let _ = self.end.ruling.set(ruling);
     }
 
-    /// The ruling of the owner's own end, once it began.
     pub(crate) fn ending(&self) -> Option<Ruling> {
-        match self.ending.load(Ordering::Acquire) {
-            ENDING_GONE => Some(Ruling::Gone(ChildSlotReason::SupervisorShutdown)),
-            ENDING_RETURNING => Some(Ruling::Returning(ChildSlotReason::Restarting)),
-            _ => None,
-        }
+        self.end.ruling.get().copied()
     }
 
     /// Wake the book's observers without a write: the supervisor's restart

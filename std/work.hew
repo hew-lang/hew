@@ -220,24 +220,26 @@ actor Backlog<J: Send + Clone, R: Send> {
 actor Lane<J: Send + Clone + Serializable, R: Send + Serializable> {
     let backlog: Backlog<J, R>;
     let id: i64;
-    var told_closed: bool = false;
+    var close_acknowledged: bool = false;
 
     #[wire]
     receive fn take() -> Offer {
         match backlog.take(id, true) {
             .Ok(.Work(job)) => .Work(Ticket { seq: job.seq, payload: cbor.encode(job.value) }),
             .Ok(.Idle) => .Idle,
-            _ => {
-                told_closed = true;
-                .Closed
-            }
+            _ => .Closed,
         }
     }
 
-    /// Whether this lane has told its helper that the pool is finished.
+    /// Preparing a Closed reply does not mean it reached the helper.
     #[wire]
-    receive fn told() -> bool {
-        told_closed
+    receive fn acknowledge_close() {
+        close_acknowledged = true;
+    }
+
+    #[wire]
+    receive fn acknowledged() -> bool {
+        close_acknowledged
     }
 
     /// Settle a job. A payload that does not decode as `R` is ignored, so the
@@ -339,7 +341,12 @@ fn work_remotely<J: Send + Clone + Serializable, R: Send + Serializable>(lane: L
                     idle = idle * 2;
                 }
             }
-            .Closed => return .Closed,
+            .Closed => {
+                // One acknowledgement settles the lane. A sibling may already
+                // have acknowledged it, allowing the hub to withdraw the grant.
+                let _ = lane.acknowledge_close();
+                return .Closed;
+            }
         }
     }
 }
@@ -492,12 +499,12 @@ fn admit<J: Send + Clone + Serializable, R: Send + Serializable>(name: string, b
             break;
         }
     }
-    // Give each helper a moment to hear that the pool is finished before
-    // its lane goes away, so it reports a finished hub, not a lost one.
+    // Wait for receipt of Closed before retiring the grant. A helper can
+    // disappear after taking its last job, so the wait stays bounded.
     for helper in attached {
         var waited = 0ms;
         while waited < FAREWELL {
-            match helper.lane.told() {
+            match helper.lane.acknowledged() {
                 .Ok(false) => {}
                 _ => break,
             }
@@ -608,4 +615,27 @@ pub fn serve<J, R>(name: string, transform: fn[clone, suspends](consume J) -> R,
     stop(lane);
     stop(marker);
     outcome
+}
+
+#[test]
+#[real_time]
+fn test_lane_close_requires_receipt() {
+    let (out, results): (stream.Sink<i64>, stream.Stream<i64>) = stream.pipe(1).expect("pipe");
+    let permits = semaphore.new(1).expect("permits");
+    let backlog = spawn Backlog<i64, i64> { out: out, permits: permits, spill_after: 0 };
+    let lane = spawn Lane<i64, i64> { backlog: backlog, id: REMOTE_LANE_BASE };
+    backlog.close().expect("close");
+    assert(results.recv().is_none());
+    assert(match lane.take().expect("take") {
+        .Closed => true,
+        _ => false,
+    });
+    assert(!lane.acknowledged().expect("before receipt"));
+    assert(match work_remotely(lane, |value: i64| value) {
+        .Closed => true,
+        _ => false,
+    });
+    assert(lane.acknowledged().expect("after receipt"));
+    stop(lane);
+    stop(backlog);
 }

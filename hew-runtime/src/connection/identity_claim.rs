@@ -431,59 +431,60 @@ pub(super) fn publish_identity_claim(
     conn_id: c_int,
     publication_token: u64,
 ) -> bool {
-    settle_identity_claim(
+    let result = settle_identity_claim(
         mgr,
         node_id,
         conn_id,
         publication_token,
         |state| state == ClaimState::Reserved,
         ClaimState::Published,
-    )
+        || true,
+    );
+    notify_claim(mgr, result)
 }
 
-/// Move this admission's claim to `to`, iff it still holds it in a state
-/// `from` accepts. Leaving `Reserved` stamps the admission order the claim
-/// settled at; entering `Published` clears the names a predecessor taught
-/// this node first.
+/// Check the exact owner before committing any route or membership change.
+/// A successful settlement returns whether predecessor discovery changed.
+/// The caller releases the publication guard before notifying observers.
 fn settle_identity_claim(
     mgr: &HewConnMgr,
     node_id: NodeId,
     conn_id: c_int,
     publication_token: u64,
-    from: impl Fn(ClaimState) -> bool,
+    from: impl FnOnce(ClaimState) -> bool,
     to: ClaimState,
-) -> bool {
-    let (lock, condvar) = &mgr.claims;
-    let mut map = lock.lock_or_recover();
-    let held = map
-        .get(&node_id)
-        .filter(|c| c.conn_id == conn_id && c.publication_token == publication_token)
-        .map(|c| c.state)
-        .filter(|state| from(*state));
-    let still_ours = held.is_some();
-    // Clear predecessor discovery before exposing Published to the new reader.
-    // Holding the claim lock fences an old publication's final name mutation.
-    // SAFETY: the node retains its canonical registry through all manager users.
-    let registry = unsafe { mgr.registry.as_ref() };
-    let names_changed = still_ours
-        && to == ClaimState::Published
-        && registry.is_some_and(|registry| registry.forget_origin_names(node_id));
-    if still_ours {
-        let published_at = (held == Some(ClaimState::Reserved))
-            .then(|| next_publication_token(mgr).unwrap_or(u64::MAX));
-        if let Some(claim) = map.get_mut(&node_id) {
-            claim.state = to;
-            if let Some(published_at) = published_at {
-                claim.published_at = published_at;
-            }
+    prepare: impl FnOnce() -> bool,
+) -> Option<bool> {
+    let mut map = mgr.claims.0.lock_or_recover();
+    let claim = map.get_mut(&node_id)?;
+    if claim.conn_id != conn_id
+        || claim.publication_token != publication_token
+        || !from(claim.state)
+        || !prepare()
+    {
+        return None;
+    }
+    // The claim lock fences the predecessor's last name mutation.
+    // SAFETY: the manager retains the registry for all its users.
+    let names_changed = to == ClaimState::Published
+        && unsafe { mgr.registry.as_ref() }
+            .is_some_and(|registry| registry.forget_origin_names(node_id));
+    if claim.state == ClaimState::Reserved {
+        claim.published_at = next_publication_token(mgr).unwrap_or(u64::MAX);
+    }
+    claim.state = to;
+    Some(names_changed)
+}
+
+fn notify_claim(mgr: &HewConnMgr, result: Option<bool>) -> bool {
+    mgr.claims.1.notify_all();
+    if result == Some(true) {
+        // SAFETY: the manager retains the registry that reported the change.
+        if let Some(registry) = unsafe { mgr.registry.as_ref() } {
+            registry.notify_names();
         }
     }
-    drop(map);
-    condvar.notify_all();
-    if names_changed {
-        registry.expect("changed registry").notify_names();
-    }
-    still_ours
+    result.is_some()
 }
 
 /// Retire our published claim (issue #2652, D3 retire). Removes `claims[node_id]`
@@ -685,27 +686,10 @@ pub(super) fn test_publish_claim(mgr: &HewConnMgr, route_slot: u16, conn_id: c_i
     token
 }
 
-/// Fail closed on a publication that cannot complete after the connection has
-/// already been installed and exposed to the cluster.
-///
-/// Order matters, and both steps are synchronous:
-///
-/// 1. Retire the cluster token/member FIRST, before any close is exposed.
-///    Dropping the current token demotes the member and cancels the remaining
-///    steps of any claimed guarded delivery. A step that already passed its
-///    own gate linearizes before this retirement and is not a callback-return
-///    fence; immutable route refusals therefore use the pre-publication path
-///    below instead. The call is token-guarded, so a superseding admission's
-///    publication is untouched and the repeat inside teardown is a no-op.
-/// 2. Hand the connection to the ordinary guarded teardown. That retires the
-///    claim, removes the route, sets `reader_stop` and ACQUIRES the transport
-///    close before closing, unlinks the actor and joins the reader — so the
-///    transport is closed EXACTLY ONCE even when a manager free or a second
-///    removal races this refusal, since only the caller that wins the claim
-///    closes and the losers wait for that close instead of repeating it. The
-///    woken reader takes the expected-stop path instead of treating the refusal
-///    as an unexpected drop, which is what would otherwise schedule a reconnect
-///    and retry the rejected peer indefinitely.
+/// Cancel any guarded cluster delivery for this exact token before
+/// the transport close becomes observable. On a rejected session with
+/// no token, the incumbent member and its route stay intact. Removal
+/// also wakes and joins the reader without scheduling a reconnect.
 pub(super) fn refuse_established_publication(
     mgr: &HewConnMgr,
     peer_route_slot: u16,
@@ -723,19 +707,6 @@ pub(super) fn refuse_established_publication(
             )
         };
     }
-    let _ = remove_connection(mgr, conn_id, Some(publication_token));
-}
-
-/// Fail closed before cluster publication when the immutable route shape can
-/// never be represented by this manager's routing table.
-///
-/// No cluster token was installed for this admission, so there is no cluster
-/// publication to retire. In particular, a bare route-slot demotion would be
-/// unsafe: the cluster entry at that receiver-local alias may belong to an
-/// existing/current member unrelated to this refused identity. The ordinary
-/// removal below uses token-bound retirement, which is a no-op for this
-/// never-published admission while still retiring its claim and connection.
-fn refuse_unpublishable_route(mgr: &HewConnMgr, conn_id: c_int, publication_token: u64) {
     let _ = remove_connection(mgr, conn_id, Some(publication_token));
 }
 
@@ -777,18 +748,6 @@ pub(super) fn publish_identity_connection_established(
     } else {
         ClaimState::Published
     };
-    if !settle_identity_claim(
-        mgr,
-        peer_identity,
-        conn_id,
-        publication_token,
-        |state| state == ClaimState::Reserved,
-        settled,
-    ) {
-        set_last_error("connection publication no longer owns the peer claim");
-        return false;
-    }
-
     // Reserved slots and zero sessions are immutable properties of this
     // admission and routing table. Reject them BEFORE exposing an ALIVE
     // cluster transition. Once a guarded delivery has passed one of its
@@ -801,7 +760,7 @@ pub(super) fn publish_identity_connection_established(
             hew_routing_can_add_route(mgr.routing_table, peer_route_slot, peer_session_incarnation)
         }
     {
-        refuse_unpublishable_route(mgr, conn_id, publication_token);
+        refuse_established_publication(mgr, peer_route_slot, conn_id, publication_token);
         // Reported last so the teardown's own diagnostics cannot mask the
         // reason the admission was refused.
         set_last_error(format!(
@@ -809,6 +768,21 @@ pub(super) fn publish_identity_connection_established(
              route slot {peer_route_slot} is reserved (slot 0 or this node's own local \
              route slot), so no route could be registered"
         ));
+        return false;
+    }
+
+    if !commit_publication(
+        mgr,
+        peer_identity,
+        peer_route_slot,
+        peer_session_incarnation,
+        conn_id,
+        publication_token,
+        publication_sync,
+        publication_removed,
+        |state| state == ClaimState::Reserved,
+        settled,
+    ) {
         return false;
     }
 
@@ -832,23 +806,15 @@ pub(super) fn publish_identity_connection_established(
         }
     }
 
-    if !buried
-        && !expose_publication(
+    if !buried {
+        announce_publication(
             mgr,
             peer_identity,
-            peer_route_slot,
             peer_session_incarnation,
             conn_id,
             peer_feature_flags,
             publication_token,
-            publication_sync,
-            publication_removed,
-        )
-    {
-        return false;
-    }
-
-    if !buried {
+        );
         // Observations held while this session was away move to this
         // publication and register with the peer again; an earlier session's
         // observations end, since the peer restarted.
@@ -860,13 +826,6 @@ pub(super) fn publish_identity_connection_established(
             publication_token,
         );
     }
-
-    // Publication is COMPLETE: clear the actor's stashed superseded claim
-    // before closing the superseded connection below, so a later remove of
-    // THIS connection can never restore a claim for a connection whose
-    // transport is closed here. The stash is restorable state only while the
-    // publication is still pending or suppressed.
-    clear_superseded_claim_if_current(mgr, conn_id, publication_token);
 
     // Same-credential reconnect (issue #2652, D3 step 3): our claim overwrote a
     // live Published claim from the same peer credential. The superseded
@@ -894,107 +853,120 @@ pub(super) fn publish_identity_connection_established(
     true
 }
 
-/// Expose an admission whose claim just became `Published`: its cluster
-/// membership token, its route, its service session and this node's names.
-/// Fails closed, tearing the connection down, when the cluster refuses the
-/// session or no route can be registered.
+/// Commit an ordinary admission or a refutation. Removal takes the same
+/// publication guard. Reservations take the claims lock before inspecting
+/// the cluster. The route is installed while membership is still private
+/// and the claim cannot be used until all three agree.
 #[expect(
     clippy::too_many_arguments,
-    reason = "exposure threads the publication's route, session and cancellation guards"
+    reason = "the exact claim, session and its cancellation guards travel together"
 )]
-fn expose_publication(
+fn commit_publication(
     mgr: &HewConnMgr,
     peer_identity: NodeId,
     peer_route_slot: u16,
     peer_session_incarnation: u32,
     conn_id: c_int,
-    peer_feature_flags: u32,
     publication_token: u64,
     publication_sync: &Arc<Mutex<()>>,
     publication_removed: &Arc<AtomicBool>,
+    from: impl FnOnce(ClaimState) -> bool,
+    settled: ClaimState,
 ) -> bool {
-    let published = if mgr.cluster.is_null() {
-        true
-    } else {
-        // SAFETY: cluster is owned by the live manager.
-        // SAFETY: pointer validity is checked by the callee.
-        let result = unsafe {
-            crate::cluster::hew_cluster_notify_connection_established_for_token_if_not_removed(
-                mgr.cluster,
-                peer_route_slot,
-                peer_session_incarnation,
-                publication_token,
-                publication_sync,
-                publication_removed,
-            )
-        };
-        if result < 0 {
-            // Fail closed, the same way the reserved-slot refusal below does.
-            // The cluster rejected this admission outright — a session
-            // regression on the peer's route slot, or a member already buried
-            // as DEAD/LEFT — so it will never be published. Retiring only the
-            // claim would leave the connection installed and its transport
-            // open: an unroutable, unowned peer that still reads frames and
-            // that manager free would close later. Tear it down now.
-            refuse_established_publication(mgr, peer_route_slot, conn_id, publication_token);
-            set_last_error(format!(
-                "connection publication refused for peer {peer_identity} on conn {conn_id}: \
-                 the cluster rejected session {peer_session_incarnation} on route slot \
-                 {peer_route_slot}"
-            ));
-            return false;
-        }
-        result == 1
-    };
-    if !published {
-        set_last_error("connection publication cancelled during cluster admission");
+    // SAFETY: the manager retains both tables throughout admission.
+    let cluster = unsafe { mgr.cluster.as_ref() };
+    #[cfg(test)]
+    if settled == ClaimState::Published && !mgr.routing_table.is_null() {
+        // SAFETY: the routing table lives with the manager.
+        unsafe { &*mgr.routing_table }.route_add_rendezvous(crate::routing::RoutePhase::Before);
+    }
+
+    let publication = publication_sync.lock_or_recover();
+    if publication_removed.load(Ordering::Acquire) {
+        set_last_error("connection publication cancelled before establishment");
         return false;
     }
-
-    #[cfg(test)]
-    if !mgr.routing_table.is_null() {
-        // SAFETY: the routing table is owned by the live manager.
-        unsafe { &*mgr.routing_table }.route_add_rendezvous();
-    }
-
-    if !mgr.routing_table.is_null() {
-        let route_registered = {
-            let _publication = publication_sync.lock_or_recover();
-            if publication_removed.load(Ordering::Acquire) {
-                set_last_error("connection publication cancelled before route admission");
-                return false;
+    let mut drain = false;
+    let mut rejected = false;
+    let result = settle_identity_claim(
+        mgr,
+        peer_identity,
+        conn_id,
+        publication_token,
+        from,
+        settled,
+        || {
+            if settled != ClaimState::Published {
+                return true;
             }
-            // SAFETY: pointer validity is checked by the callee.
-            unsafe {
-                hew_routing_add_route(
-                    mgr.routing_table,
-                    peer_identity,
+            let install = || {
+                mgr.routing_table.is_null() || {
+                    // SAFETY: the manager owns the live routing table.
+                    unsafe {
+                        hew_routing_add_route(
+                            mgr.routing_table,
+                            peer_identity,
+                            peer_route_slot,
+                            peer_session_incarnation,
+                            conn_id,
+                            publication_token,
+                        )
+                    }
+                }
+            };
+            let staged = match cluster {
+                Some(cluster) => cluster.stage_connection(
                     peer_route_slot,
                     peer_session_incarnation,
-                    conn_id,
                     publication_token,
-                )
-            }
-        };
-        // Defensive fail-closed check. The immutable route coordinates were
-        // accepted before cluster publication by the same predicate used in
-        // `hew_routing_add_route`, so a normal reserved-slot admission cannot
-        // reach this branch. If that invariant is ever broken, retire the
-        // established token and connection and emit no registry gossip for a
-        // peer we failed to route.
-        if !route_registered {
+                    publication_sync,
+                    publication_removed,
+                    install,
+                ),
+                None => install().then_some(false),
+            };
+            rejected = staged.is_none();
+            drain = staged.unwrap_or(false);
+            !rejected
+        },
+    );
+    if result.is_some() {
+        // Cancellation must no longer restore the old owner once its route
+        // has been replaced. The claims and connections locks never nest.
+        clear_superseded_claim_if_current(mgr, conn_id, publication_token);
+    }
+    drop(publication);
+    if !notify_claim(mgr, result) {
+        if rejected {
             refuse_established_publication(mgr, peer_route_slot, conn_id, publication_token);
-            // Reported last so the teardown's own diagnostics cannot mask the
-            // reason the admission was refused.
             set_last_error(format!(
                 "connection publication refused for peer {peer_identity} on conn {conn_id}: \
-                 route slot {peer_route_slot} is reserved (slot 0 or this node's own local \
-                 route slot), so no route could be registered"
+                 the cluster rejected session {peer_session_incarnation} on route slot {peer_route_slot}"
             ));
-            return false;
+        } else {
+            set_last_error("connection publication no longer owns the peer claim");
         }
+        return false;
     }
+    if let Some(cluster) = cluster.filter(|_| drain) {
+        cluster.drain_member_transitions();
+    }
+    #[cfg(test)]
+    if settled == ClaimState::Published && !mgr.routing_table.is_null() {
+        // SAFETY: the routing table lives with the manager.
+        unsafe { &*mgr.routing_table }.route_add_rendezvous(crate::routing::RoutePhase::After);
+    }
+    true
+}
 
+fn announce_publication(
+    mgr: &HewConnMgr,
+    peer_identity: NodeId,
+    peer_session_incarnation: u32,
+    conn_id: c_int,
+    peer_feature_flags: u32,
+    publication_token: u64,
+) {
     mgr.service_exports
         .observe_session(crate::envelope::NodeSessionIdentity {
             node_id: peer_identity,
@@ -1002,7 +974,6 @@ fn expose_publication(
         });
 
     flush_registry_gossip_to_connection(mgr, conn_id, publication_token, peer_feature_flags);
-    true
 }
 
 /// When a buried peer's refuting connection lapses: one suspicion window, the
@@ -1048,27 +1019,28 @@ pub(super) fn publish_refuted_claim(mgr: &HewConnMgr, conn_id: c_int, publicatio
     // SAFETY: cluster is owned by the live manager.
     if unsafe { &*mgr.cluster }.member_state(route_slot) != crate::cluster::MEMBER_ALIVE
         || removed.load(Ordering::Acquire)
-        || !settle_identity_claim(
+        || !commit_publication(
             mgr,
             identity,
+            route_slot,
+            session,
             conn_id,
             publication_token,
+            &sync,
+            &removed,
             |state| matches!(state, ClaimState::Refuting { .. }),
             ClaimState::Published,
         )
     {
         return;
     }
-    expose_publication(
+    announce_publication(
         mgr,
         identity,
-        route_slot,
         session,
         conn_id,
         feature_flags,
         publication_token,
-        &sync,
-        &removed,
     );
 }
 
@@ -1097,14 +1069,16 @@ pub(crate) fn expire_refuting_claims(mgr: &HewConnMgr, now_ms: u64) {
     for (identity, conn_id, publication_token) in lapsed {
         // Retire the claim only while it is still refuting: a refutation read
         // since the scan has published the connection, which stays open.
-        if settle_identity_claim(
+        let result = settle_identity_claim(
             mgr,
             identity,
             conn_id,
             publication_token,
             |state| matches!(state, ClaimState::Refuting { .. }),
             ClaimState::Retired,
-        ) {
+            || true,
+        );
+        if notify_claim(mgr, result) {
             let _ = remove_connection(mgr, conn_id, Some(publication_token));
         }
     }

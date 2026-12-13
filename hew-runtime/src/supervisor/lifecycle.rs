@@ -3805,6 +3805,112 @@ pub(crate) mod tests {
         }
     }
 
+    #[test]
+    fn group_decline_closes_occupied_roles_before_detach() {
+        use super::role_book::{Event, Outcome, Slot};
+        use crate::internal::types::HewError;
+
+        let _rt = crate::runtime_test_guard();
+        let _scheduler = RealSchedulerGuard::new();
+        // SAFETY: both trees are test-owned until the final stop. The
+        // rejected edge must leave the initial parent relation intact.
+        unsafe {
+            let (root, direct, _) = make_supervisor_with_child();
+            let (inner, nested, _) = make_supervisor_with_child();
+            assert_eq!(hew_supervisor_add_child_supervisor(root, inner), 0);
+            assert_eq!(
+                hew_supervisor_add_child_supervisor_with_init(inner, root, unused_nested_restart),
+                -1
+            );
+
+            let send = |child: *mut HewActor| {
+                mailbox::hew_mailbox_try_send((*child).mailbox.cast(), 1, ptr::null_mut(), 0)
+            };
+            let book = &(*root).book;
+            book.write(Slot::nested(0), Event::Ruled(Outcome::Declined));
+            let nested_result = send(nested);
+            let sibling = send(direct);
+            book.write(Slot::actor(0), Event::GroupStop(Outcome::Declined));
+            let direct_result = send(direct);
+            hew_supervisor_stop(root);
+            wait_for_published_stops();
+            assert_eq!(nested_result, HewError::ErrClosed as i32);
+            assert_eq!(sibling, HewError::Ok as i32);
+            assert_eq!(direct_result, HewError::ErrClosed as i32);
+        }
+    }
+
+    #[test]
+    fn an_ending_tree_refuses_cooperative_admission_before_waiter_registration() {
+        use crate::internal::types::{HewError, HewOverflowPolicy};
+        let _rt = crate::runtime_test_guard();
+        // SAFETY: this test owns the empty mailbox and both endpoint
+        // references. A refusal transfers neither to the mailbox.
+        unsafe {
+            let mb = mailbox::hew_mailbox_new_with_policy(1, HewOverflowPolicy::Block);
+            let slot = crate::read_slot::hew_read_slot_new();
+            let reply = crate::reply_channel::hew_reply_channel_new();
+            let book = super::RoleBook::default();
+            (*mb).attach_supervisor(&book.end);
+            book.begin_ending(super::role::Ruling::Gone(
+                ChildSlotReason::SupervisorShutdown,
+            ));
+            let one_way =
+                mailbox::mailbox_await_send(mb, 1, ptr::null_mut(), 0, ptr::null_mut(), slot);
+            let ask = mailbox::mailbox_send_with_reply_cooperative(
+                mb,
+                2,
+                ptr::null_mut(),
+                0,
+                reply.cast(),
+                crate::actor_caller::local_sender(),
+            );
+            assert_eq!(one_way, (HewError::ErrActorStopped as i32, 0));
+            assert_eq!(ask, HewError::ErrActorStopped as i32);
+            assert!(mailbox::hew_mailbox_try_recv(mb).is_null());
+            crate::read_slot::hew_read_slot_free(slot);
+            crate::reply_channel::hew_reply_channel_free(reply);
+            mailbox::hew_mailbox_free(mb);
+        }
+    }
+
+    #[test]
+    fn ending_ruling_closes_nested_mailboxes_before_waking_waiters() {
+        use crate::internal::types::HewError;
+        use crate::lifetime::local_handles::{
+            current_supervisor_role_owner, hew_actor_handle_release, hew_actor_handle_retain,
+            SupervisorRoleKind,
+        };
+
+        let _rt = crate::runtime_test_guard();
+        let _scheduler = RealSchedulerGuard::new();
+        // SAFETY: the test owns this live tree until the final stop. No
+        // worker can retire either actor during these direct mailbox calls.
+        unsafe {
+            let (root, direct, _) = make_supervisor_with_child();
+            let (inner, nested, _) = make_supervisor_with_child();
+            assert_eq!(hew_supervisor_add_child_supervisor(root, inner), 0);
+            let token = (*root).local_pid_id;
+            hew_actor_handle_retain(token);
+            let owner = current_supervisor_role_owner(token, 0, SupervisorRoleKind::Supervisor);
+            let send = |child: *mut HewActor| {
+                mailbox::hew_mailbox_try_send((*child).mailbox.cast(), 1, ptr::null_mut(), 0)
+            };
+            assert_eq!(send(nested), HewError::Ok as i32);
+            // Stop exactly where an already running reader can see the
+            // ruling, before any notification or child teardown.
+            let gone = super::role::Ruling::Gone(ChildSlotReason::SupervisorShutdown);
+            (*root).book.begin_ending(gone);
+            let ruling = super::role::role_ruling(owner, 0, false);
+            let attempts = [send(direct), send(nested)];
+            hew_actor_handle_release(owner);
+            hew_supervisor_stop(root);
+            wait_for_published_stops();
+            assert_eq!(ruling, gone);
+            assert_eq!(attempts, [HewError::ErrClosed as i32; 2]);
+        }
+    }
+
     /// A nested branch whose stop has finished has closed its route before
     /// its parent rules the role it held. Until the parent does, a role below
     /// the branch answers by how the branch's end began: a temporary branch

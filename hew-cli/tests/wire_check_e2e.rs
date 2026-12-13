@@ -1,5 +1,6 @@
 mod support;
 
+use std::path::Path;
 use std::process::{Command, Output};
 
 use support::{hew_binary, repo_root};
@@ -11,14 +12,15 @@ fn run_wire_check(current: &str, baseline: &str) -> Output {
     std::fs::write(&current_path, current).unwrap();
     std::fs::write(&baseline_path, baseline).unwrap();
 
+    check_paths(&current_path, &baseline_path)
+}
+
+fn check_paths(current: &Path, baseline: &Path) -> Output {
     Command::new(hew_binary())
-        .args([
-            "wire",
-            "check",
-            current_path.to_str().unwrap(),
-            "--against",
-            baseline_path.to_str().unwrap(),
-        ])
+        .args(["wire", "check"])
+        .arg(current)
+        .arg("--against")
+        .arg(baseline)
         .current_dir(repo_root())
         .output()
         .unwrap()
@@ -378,4 +380,126 @@ fn public_package_installs_without_the_provider_and_cannot_overwrite_it() {
             support::describe_output(&output)
         );
     }
+}
+
+#[test]
+fn wire_check_compares_an_emitted_package_in_either_position() {
+    let dir = support::tempdir();
+    let package = dir.path().join("worker");
+    let output = Command::new(hew_binary())
+        .args([
+            "wire",
+            "emit",
+            "examples/distributed/closed_worker/reference.hew",
+            "--actor",
+            "Worker",
+            "--package",
+        ])
+        .arg(&package)
+        .current_dir(repo_root())
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        support::describe_output(&output)
+    );
+    let module = package.join("worker.hew");
+    let contract = include_str!("../../examples/distributed/closed_worker/contract.hew");
+    let provider = repo_root().join("examples/distributed/closed_worker/reference.hew");
+    let output = check_paths(&provider, &module);
+    assert!(
+        output.status.success(),
+        "{}",
+        support::describe_output(&output)
+    );
+    let file = dir.path().join("current.hew");
+    std::fs::write(&file, contract.replace("value: i64 @1;", "value: i64 @9;")).unwrap();
+    for (current, baseline) in [(&file, &module), (&module, &file)] {
+        let output = check_paths(current, baseline);
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert_eq!(output.status.code(), Some(1), "{stderr}");
+        assert!(
+            stderr.contains("Operand.value") && stderr.contains("Worker.compute"),
+            "{stderr}"
+        );
+    }
+    std::fs::write(&file, contract).unwrap();
+    for (current, baseline) in [(&file, &module), (&module, &file)] {
+        let output = check_paths(current, baseline);
+        assert!(
+            output.status.success(),
+            "{}",
+            support::describe_output(&output)
+        );
+    }
+}
+
+#[test]
+fn wire_check_selects_the_package_module_without_publishing_its_imports() {
+    let dir = support::tempdir();
+    let root = dir.path();
+    std::fs::write(
+        root.join("hew.toml"),
+        "[package]\nname = 'reader'\nversion = '1.0.0'\nmain = 'reader.hew'\n",
+    )
+    .unwrap();
+    std::fs::write(
+        root.join("models.hew"),
+        "#[wire] pub type Item { key: i64 @1; } pub interface Other { receive fn hidden(); }",
+    )
+    .unwrap();
+    let module = root.join("reader.hew");
+    std::fs::write(
+        &module,
+        "import models.{Item}; pub interface Reader { receive fn read() -> Item; }",
+    )
+    .unwrap();
+    let unrelated = root.join("unrelated.hew");
+    std::fs::write(
+        &unrelated,
+        "interface Unrelated { receive fn read() -> i64; }",
+    )
+    .unwrap();
+    let output = check_paths(&unrelated, &module);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert_eq!(output.status.code(), Some(1), "{stderr}");
+    assert!(
+        stderr.contains("missing service operation `Reader.read`"),
+        "{stderr}"
+    );
+    assert!(
+        !stderr.contains("Other.hidden") && !stderr.contains("Item.key"),
+        "{stderr}"
+    );
+}
+
+#[test]
+fn wire_check_selects_a_directory_module_from_a_peer() {
+    let dir = support::tempdir();
+    let root = dir.path();
+    std::fs::write(
+        root.join("hew.toml"),
+        "[package]\nname = 'demo'\nversion = '1.0.0'\n",
+    )
+    .unwrap();
+    let group = root.join("group");
+    std::fs::create_dir(&group).unwrap();
+    let peer = group.join("data.hew");
+    std::fs::write(
+        group.join("group.hew"),
+        "pub interface Reader { receive fn read() -> Payload; }",
+    )
+    .unwrap();
+    std::fs::write(&peer, "#[wire] pub type Payload { key: i64 @1; }").unwrap();
+    let empty = root.join("empty.hew");
+    std::fs::write(&empty, "").unwrap();
+    let output = check_paths(&empty, &peer);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert_eq!(output.status.code(), Some(1), "{stderr}");
+    assert!(
+        stderr.contains("missing service operation `Reader.read`")
+            && stderr.contains("Payload.key @1"),
+        "{stderr}"
+    );
 }

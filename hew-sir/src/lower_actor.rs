@@ -1687,11 +1687,15 @@ impl Builder<'_, '_> {
                     crate::BoundaryDecision::Copy
                 },
             });
+            // Copied defaults retain their HIR bindings. A constructor
+            // parameter must outlive every nested scope inside those defaults.
+            let base = self.service.module.first_synthetic_binding.0;
+            let binding = u32::try_from(index)
+                .ok()
+                .and_then(|i| base.checked_add(i))
+                .ok_or(SirLoweringError::from("too many constructor arguments"))?;
             parameters.push(HirBinding {
-                id: hew_hir::BindingId(
-                    u32::try_from(index)
-                        .map_err(|_| SirLoweringError::from("too many constructor arguments"))?,
-                ),
+                id: hew_hir::BindingId(binding),
                 name: format!("argument{index}"),
                 ty,
                 mutable: false,

@@ -1086,10 +1086,15 @@ impl FunctionLowerer<'_> {
                         normal,
                         overflow: self.lower_edge(overflow)?,
                     },
+                    // Resumable cleanup still enters synchronously and can
+                    // exhaust the native stack before its first suspension.
                     _ => PhysicalTerminator::Safepoint {
                         normal,
-                        cancel: None,
-                        checks_stack: false,
+                        cancel: cancel
+                            .as_ref()
+                            .map(|edge| self.lower_edge(edge))
+                            .transpose()?,
+                        checks_stack: cancel.is_some(),
                     },
                 })
             }

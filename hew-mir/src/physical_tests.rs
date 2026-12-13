@@ -602,6 +602,34 @@ fn main() -> i64 {
 }
 
 #[test]
+fn resumable_cleanup_checks_the_stack_before_recursive_release() {
+    let semantic = lower_source(include_str!(
+        "../../tests/core-acceptance/cases/resource-close-recursion-root.hew"
+    ));
+    let physical = lower_physical_module(&semantic, stackless_target_for_inventory(&semantic))
+        .unwrap()
+        .into_unverified();
+    let close = physical
+        .functions
+        .iter()
+        .find(|body| physical.callables[body.callable.0 as usize].is_authored_close)
+        .unwrap();
+    let entry = close
+        .blocks
+        .iter()
+        .find(|block| block.id == close.entry)
+        .unwrap();
+    assert!(matches!(
+        entry.terminator,
+        PhysicalTerminator::Safepoint {
+            checks_stack: true,
+            cancel: Some(_),
+            ..
+        }
+    ));
+}
+
+#[test]
 fn finite_calls_use_direct_abi_without_losing_recursive_or_cleanup_polls() {
     let semantic = lower_source(
         r"

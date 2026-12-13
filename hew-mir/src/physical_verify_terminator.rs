@@ -1425,7 +1425,7 @@ pub(crate) fn verify_terminator(
                 .resources
                 .iter()
                 .any(|resource| resource.release.close_callable() == Some(function.callable));
-            if cancel.is_none() != mandatory_close {
+            if cancel.is_none() != (mandatory_close && !checks_stack) {
                 return Err(PhysicalError::new(
                     "safepoint cancellation ancestry must match its authored close lifecycle",
                 ));

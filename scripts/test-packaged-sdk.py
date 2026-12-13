@@ -429,6 +429,11 @@ def main():
             }
         )
         save()
+        # A failed guest VM can exit before its logs are copied back.
+        if timed_out or (expected is not None and process.returncode != expected):
+            for stream in (stdout, stderr):
+                if stream:
+                    print(stream[-4096:].decode(errors="replace"), file=sys.stderr)
         require(not timed_out, f"{label}: exceeded {seconds}s")
         require(
             expected is None or process.returncode == expected,

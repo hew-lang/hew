@@ -43,8 +43,8 @@ capability, and it never matches a symbol prefix.
 ```jsonc
 {
   "schema_version": "hew.sandbox.bytecode.v1",
-  "hew_version": "0.12.1",
-  "compiler_version": "hew-wasm-0.12.1",
+  "hew_version": "0.13.0",
+  "compiler_version": "hew-wasm-0.13.0",
   "profile": "sandbox.sandbox-vm-export.v0",
 
   "entry": { "function": 0, "exit": "unit" },

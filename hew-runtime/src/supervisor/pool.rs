@@ -637,10 +637,13 @@ pub(super) unsafe fn adopt_native_child(
     roster.children[index] = actor;
     // A pool member's role is new, so it holds no request to apply.
     // SAFETY: construction retains the parent and the pin keeps `actor` live.
-    let _ = unsafe { &(*sup).book }.write(
-        role_book::Slot::actor(u32::try_from(index).unwrap_or(u32::MAX)),
-        role_book::Event::Installed(unsafe { actor_occupant(actor) }),
-    );
+    let _ = unsafe {
+        publish_actor(
+            &(*sup).book,
+            role_book::Slot::actor(u32::try_from(index).unwrap_or(u32::MAX)),
+            actor,
+        )
+    };
     true
 }
 

@@ -1,0 +1,10 @@
+[[case]]
+id = "spawn-collection-defaults"
+intent = "Constructor arguments survive the temporary bindings of collection defaults and their fault cleanup."
+source = "cases/spawn-collection-defaults.hew"
+suites = ["acceptance", "safety"]
+timeout_seconds = 30
+
+[case.expected]
+stdout = "42\n"
+exit = 0

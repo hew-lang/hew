@@ -219,13 +219,12 @@ pub(crate) fn role_view(
 ///
 /// # Safety
 ///
-/// The caller keeps `sup` live.
+/// The caller keeps `sup` live and holds its roster through use of the occupant.
 pub(super) unsafe fn actor_slot_lookup(
     sup: *mut HewSupervisor,
+    roster: &SupervisorRoster,
     key: u32,
 ) -> (Ruling, *mut HewActor) {
-    // SAFETY: the caller keeps `sup` and its roster live.
-    let roster = unsafe { &(*sup).roster }.lock_or_recover();
     if key as usize >= roster.child_count {
         return (Ruling::Gone(ChildSlotReason::UnknownSlot), ptr::null_mut());
     }
@@ -693,7 +692,7 @@ unsafe fn budget_allows(
 /// on that actor's supervisor chain. Any other sender is outside.
 pub(crate) fn sender_inside(
     caller: crate::actor_caller::HewCallerStamp,
-    owner: crate::lifetime::local_handles::HewLocalPidId,
+    owner: &super::TreeEnd,
 ) -> bool {
     let Some(serial) = caller.actor_serial() else {
         return false;
@@ -703,21 +702,33 @@ pub(crate) fn sender_inside(
     let Some(context) = (unsafe { context.as_ref() }) else {
         return false;
     };
-    if context.actor.is_null() || crate::pid::hew_pid_serial(context.actor_id) != serial {
+    if crate::pid::hew_pid_serial(context.actor_id) != serial {
         return false;
     }
-    // SAFETY: the running actor's supervisor, and each parent above it,
-    // outlives the actor; the links are immutable.
-    let mut sup = unsafe { (*context.actor).supervisor }.cast::<HewSupervisor>();
-    while !sup.is_null() {
-        // SAFETY: as above.
-        let (token, parent) = unsafe { ((*sup).local_pid_id, (*sup).parent) };
-        if token == owner {
-            return true;
+    // A stop hook can run after teardown detached the raw parent. A
+    // scoped task carries the incarnation instead of a turn's raw actor.
+    let pin;
+    let actor = if context.actor.is_null() {
+        let task = crate::fault::owning_actor();
+        if task.actor_id() != context.actor_id {
+            return false;
         }
-        sup = parent;
+        let Some(held) = crate::lifetime::live_actors::pin_incarnation(task) else {
+            return false;
+        };
+        pin = held;
+        pin.as_ptr()
+    } else {
+        context.actor
+    };
+    // SAFETY: the current turn or the task's pin retains the actor and mailbox.
+    unsafe {
+        (*actor)
+            .mailbox
+            .cast::<crate::mailbox::HewMailbox>()
+            .as_ref()
     }
-    false
+    .is_some_and(|mailbox| mailbox.belongs_to(owner))
 }
 
 /// Publish the ruling of a supervised crash, and open its record: the

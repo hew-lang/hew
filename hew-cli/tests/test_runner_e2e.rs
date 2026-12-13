@@ -31,6 +31,22 @@ fn run_suite(files: &[(&str, &str)], extra_args: &[&str]) -> std::process::Outpu
 }
 
 #[test]
+fn direct_stdlib_input_runs_its_private_test() {
+    require_codegen();
+    let output = run_hew_in(repo_root(), &["test", "std/work.hew"]);
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(
+        output.status.success(),
+        "{stdout}\n{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(
+        has_test_line(&stdout, "test_lane_close_requires_receipt", "ok"),
+        "{stdout}"
+    );
+}
+
+#[test]
 fn macro_generated_test_is_discovered_and_selected() {
     require_codegen();
     let output = run_suite(

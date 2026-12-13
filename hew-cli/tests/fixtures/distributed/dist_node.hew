@@ -4046,12 +4046,7 @@ fn wait_transit_successor(previous: Location) -> Location {
 
 fn run_transitive_restart(role: string) -> i64 {
     let kx = os.env("HEW_DIST_KX_DIR") ?? "";
-    let port = if role == "server" {
-        os.env("HEW_DIST_ORIGIN_BIND_PORT") ?? "0"
-    } else {
-        "0"
-    };
-    start_admitted(kx, role, "server", f"127.0.0.1:{port}");
+    start_admitted(kx, role, "server", "127.0.0.1:0");
     let counter = spawn TransitCounter;
     Node.register(f"transit-{role}", counter).expect("register");
     if role == "server" {

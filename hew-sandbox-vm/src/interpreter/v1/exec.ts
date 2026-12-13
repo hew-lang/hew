@@ -990,18 +990,20 @@ class ExecutorV1 {
   /// One instruction or terminator executed is one step, ownership ops
   /// included: the package's ops are what the program does.
   async run(): Promise<void> {
+    const fault: Fault = {
+      kind: "panic",
+      message: "execution cancelled",
+      cancelled: true,
+    };
     const cancel = () => {
-      const fault: Fault = {
-        kind: "panic",
-        message: "execution cancelled",
-        cancelled: true,
-      };
       if (this.root.cancel) this.root.cancel(fault);
       else this.root.pendingCancellation ??= fault;
     };
     this.options.signal?.addEventListener("abort", cancel, { once: true });
-    if (this.options.signal?.aborted) cancel();
     try {
+      // Admission may have yielded to the caller. Before entry there is
+      // nothing to unwind, and a synchronous main may never suspend.
+      if (this.options.signal?.aborted) this.haltWithFault(fault);
       this.runFrame(this.current);
       // Returning from `main` is not a request to stop: the program runs
       // until no work remains, or until work that remains can never wake.

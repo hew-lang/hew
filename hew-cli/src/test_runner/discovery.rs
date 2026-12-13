@@ -151,21 +151,44 @@ pub(super) fn discover_entries_in_file(
         ..hew_compile::FrontendOptions::default()
     };
     options.documents.insert(path, source.clone());
-    let (program, parse_errors) = match hew_compile::run_file_frontend_to_expansion(path, &options)
-    {
-        Ok(state) => (state.program, Vec::new()),
-        Err(failure) => {
-            let parsed = hew_parser::parse(&source);
-            if parsed.errors.is_empty() {
-                crate::compile::render_frontend_diagnostics(&failure.diagnostics);
-                return Err(failure.message);
+    let (mut program, parse_errors) =
+        match hew_compile::run_file_frontend_to_expansion(path, &options) {
+            Ok(state) => (state.program, Vec::new()),
+            Err(failure) => {
+                let parsed = hew_parser::parse(&source);
+                if parsed.errors.is_empty() {
+                    crate::compile::render_frontend_diagnostics(&failure.diagnostics);
+                    return Err(failure.message);
+                }
+                (parsed.program, parsed.errors)
             }
-            (parsed.program, parsed.errors)
-        }
+        };
+    // A direct standard library input has a synthetic root. Select the
+    // expanded declarations of its actual owner, keeping module ordinals
+    // intact even when a directory module spans several source files.
+    let file = std::path::Path::new(path);
+    let owner =
+        hew_types::module_registry::canonical_stdlib_module_for_source(file, &options.std_roots());
+    let tests = if let (Some(mut graph), Some(owner)) = (program.module_graph.take(), owner) {
+        let module = graph
+            .modules
+            .remove(&owner)
+            .ok_or_else(|| format!("missing module {owner} for {path}"))?;
+        program.items = module.items;
+        let source_file = file.canonicalize().map_err(|err| err.to_string())?;
+        let mut entries = discover_entries(&program, path, benchmark);
+        entries.retain(|entry| {
+            graph
+                .item_source(&owner, entry.occurrence.ordinal() as usize)
+                .is_none_or(|source| source == &source_file)
+        });
+        entries
+    } else {
+        discover_entries(&program, path, benchmark)
     };
     Ok(DiscoveredTestFile {
         path: path.to_string(),
-        tests: discover_entries(&program, path, benchmark),
+        tests,
         source,
         parse_errors,
     })

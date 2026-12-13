@@ -1169,6 +1169,7 @@ fn reserved_route_is_refused_before_a_guarded_alive_can_pass_its_callback_gate()
     // SAFETY: the routing table is live.
     unsafe { &*race.routing_table }.set_add_route_probe(Some(Arc::new(
         crate::routing::RouteAddProbe {
+            phase: crate::routing::RoutePhase::Before,
             entered: route_entered_tx,
             release: Mutex::new(route_release_rx),
         },
@@ -1599,4 +1600,95 @@ fn refusal_from_another_thread_cannot_deadlock_the_delivery_it_retires() {
 
     let observed = drive_refusal_from_a_delivery_callback(true, UNJOINED_ROUTE_SLOT, CONN);
     assert_no_alive_survives_the_refusal(UNJOINED_ROUTE_SLOT, &observed);
+}
+
+#[test]
+fn first_peer_observation_has_a_routable_session() {
+    const SLOT: u16 = 7;
+    const CONN: c_int = 51;
+
+    let race = stage_teardown_race(0);
+    let staged = race.stage_connection(CONN, SLOT, false);
+    let (entered, waiting) = std::sync::mpsc::channel();
+    let (release, released) = std::sync::mpsc::channel();
+    // SAFETY: both allocations outlive the publisher and observer.
+    let (routes, cluster) = unsafe { (&*race.routing_table, &*race.cluster) };
+    routes.set_add_route_probe(Some(Arc::new(crate::routing::RouteAddProbe {
+        phase: crate::routing::RoutePhase::Before,
+        entered,
+        release: Mutex::new(released),
+    })));
+    let (joining, joined) = std::sync::mpsc::channel();
+    let (resume, paused) = std::sync::mpsc::channel();
+    cluster.set_guarded_membership_callback_probe(Some(Arc::new(
+        crate::cluster::GuardedDeliveryProbe {
+            entered: joining,
+            release: Mutex::new(paused),
+        },
+    )));
+    let mgr = SendConnMgr(race.mgr);
+    let publisher = std::thread::spawn(move || {
+        let mgr = mgr;
+        // SAFETY: the manager is freed after the publisher joins.
+        publish_connection_established(
+            unsafe { &*mgr.0 },
+            SLOT,
+            CONN,
+            HEW_FEATURE_SUPPORTS_GOSSIP,
+            staged.token,
+            &staged.publication_sync,
+            &staged.publication_removed,
+            staged.superseded,
+        );
+    });
+    waiting
+        .recv_timeout(std::time::Duration::from_secs(10))
+        .unwrap();
+    let observe = || {
+        let listed = cluster
+            .observation_members()
+            .iter()
+            .any(|&(slot, session, state)| {
+                slot == SLOT && session == 1 && state == crate::cluster::MEMBER_ALIVE
+            });
+        let claimed =
+            crate::connection::claim_send_by_identity(race.mgr(), test_node_id(SLOT), None)
+                .is_some();
+        // SAFETY: routes is pinned until finish.
+        let route =
+            unsafe { crate::routing::hew_routing_lookup_location(routes, test_location(SLOT, 1)) };
+        (listed, claimed, route)
+    };
+    let before = observe();
+    release.send(()).unwrap();
+    // Independently stop at the actual membership notification. A client
+    // awakened here must be able to route without waiting for another tick.
+    joined
+        .recv_timeout(std::time::Duration::from_secs(10))
+        .unwrap();
+    let at_join = observe();
+    resume.send(()).unwrap();
+    publisher.join().unwrap();
+    cluster.set_guarded_membership_callback_probe(None);
+    routes.set_add_route_probe(None);
+    // SAFETY: no publisher or claim still references the manager.
+    unsafe {
+        hew_connmgr_free(race.mgr);
+        race.finish();
+    }
+    assert!(
+        !before.0 && !before.1,
+        "visible before route installation: {before:?}"
+    );
+    assert!(
+        matches!(
+            at_join,
+            (
+                true,
+                true,
+                crate::routing::LocationRoute::Remote { conn: CONN, .. }
+            )
+        ),
+        "{at_join:?}"
+    );
 }

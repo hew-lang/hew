@@ -16,7 +16,7 @@ const PRINT_LN = {
 function pkg(overrides) {
   return {
     schema_version: "hew.sandbox.bytecode.v1",
-    hew_version: "0.12.1",
+    hew_version: "0.13.0",
     compiler_version: "v1-executor-test",
     profile: "sandbox-vm-export",
     entry: { function: 0, exit: "unit" },
@@ -228,31 +228,46 @@ test("v1: legacy binary equality compares actor handle identities", async () => 
   assert.equal(stdout(trace), "true\nfalse\nfalse\ntrue\n");
 });
 
-test("v1: a package prints its string literal and exits 0", async () => {
-  const trace = await run(
-    pkg({
-      strings: ["hello, sandbox"],
-      runtime_families: [PRINT_LN],
-      functions: [
-        fn(0, "main", [
-          block(
-            0,
-            [{ op: "const.str", dst: 0, str: 0, span: null }],
-            printTerm(0, 1),
-          ),
-          block(
-            1,
-            [{ op: "destroy_value", value: 0, span: null }],
-            RETURN_UNIT,
-          ),
-        ]),
-      ],
-    }),
-  );
+function greeting() {
+  return pkg({
+    strings: ["hello, sandbox"],
+    runtime_families: [PRINT_LN],
+    functions: [
+      fn(0, "main", [
+        block(
+          0,
+          [{ op: "const.str", dst: 0, str: 0, span: null }],
+          printTerm(0, 1),
+        ),
+        block(1, [{ op: "destroy_value", value: 0, span: null }], RETURN_UNIT),
+      ]),
+    ],
+  });
+}
 
+test("v1: a package prints its string literal and exits 0", async () => {
+  const trace = await run(greeting());
   assert.equal(trace.result, "ok");
   assert.equal(stdout(trace), "hello, sandbox\n");
   assert.equal(trace.final_state.exit_code, 0);
+});
+
+test("v1: cancellation before entry prevents even a synchronous print", async () => {
+  for (const beforeCall of [true, false]) {
+    const controller = new AbortController();
+    if (beforeCall) controller.abort();
+    const running = runBytecode(greeting(), { signal: controller.signal });
+    // Admission can yield before the first instruction.
+    if (!beforeCall) controller.abort();
+    const trace = await running;
+    assert.equal(trace.result, "panic");
+    assert.match(
+      trace.final_state.runtime_failures[0].message,
+      /execution cancelled/,
+    );
+    assert.equal(trace.final_state.step_count, 0);
+    assert.equal(stdout(trace), "");
+  }
 });
 
 test("v1: an entry that returns a status publishes it as the exit code", async () => {

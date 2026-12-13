@@ -2,17 +2,25 @@
 
 ## [Unreleased]
 
+## [0.13.0] - 2026-12-11
+
 ### Changed (breaking)
 
-[BREAKING.md](BREAKING.md#unreleased) has migration steps for each change.
+[BREAKING.md](BREAKING.md#hew-0130) has migration steps for each change.
 
+- Rust tools constructing `HirModule` must reserve binding IDs for synthetic
+  callables with `first_synthetic_binding`.
 - TCP nodes, QUIC mesh and node relays require hybrid post-quantum key
   establishment. Upgrade communicating clusters together.
 
 - Service grants check request and reply schemas at import. Rebuild both
   ends. Handle `ActorError.Refused` on a contract mismatch.
   Offers for other services stay available for their own receivers.
-
+- Native registration moves from `hew_node_api_register_handle_string` to
+  `hew_node_name_register` with an actor type ID. Use unsigned 32-bit
+  restart and time limits with `hew_supervisor_new`.
+- Move `link` and `monitor` outside `defer` because they may wait. An
+  `#[opaque]` close must consume its receiver on every path.
 - `Node.register` returns `Result<(), RegisterError>` instead of an `i32`
   status, and works before `Node.start`. `LookupError` gains `TypeMismatch`.
 - `stopped` returns the `DownReason` the actor or tree ended with, instead
@@ -141,7 +149,6 @@
   an importable library with API documentation and operation identities.
 - `std.net.service` acquires named services and exchanges grants between
   peers. Providers can add operations while retaining existing clients.
-
 - `whereis<A>(name)` returns the local actor registered under `name`, only
   when it was registered as `A`, and `Node.unregister(name)` withdraws a
   name. Names work without a node; a running node publishes them, including
@@ -224,6 +231,19 @@
 
 ### Fixed
 
+- A callback that wakes an actor while its task waits on a remote peer
+  can no longer suppress both nodes' checks for the same wait cycle.
+- A work hub waits for a helper to acknowledge the end of the queue before
+  withdrawing its grant. The last reply could be lost during shutdown.
+- Actor construction keeps explicit arguments alive while initializing
+  collection defaults. This combination could crash the compiler.
+- `hew test` finds inline tests when given a standard library source file.
+- Retiring an actor turn releases its wait graph entries, even when a
+  task still holds a wake handle.
+- The language server identifies service interfaces in hover and hierarchy
+  views and excludes them from `spawn` suggestions.
+- FreeBSD release libraries retain the stack and scheduler thread-local
+  symbols when cross-linked with Zig.
 - A fault in a field initializer or `init` of a supervisor's child names the
   actor whose turn spawned the supervisor. Native named no actor.
 - A fault in an `#[on(stop)]` hook or a `#[resource]` close of an ending
@@ -235,6 +255,12 @@
 - `for item in v.into_iter()` over a `Vec` of linear elements compiles when
   the loop reads every element; it was refused with `E_MUST_CONSUME` on the
   loop's hidden cursor.
+- A peer's first call can use the route as soon as the cluster announces
+  the connection. Previously, a call made during a join or reconnect
+  could see a live peer and fail with a stale reference.
+- Once a supervisor gives up, callers outside its tree can no longer
+  reach a child that has yet to stop. A child's stop hook and the tasks
+  it forks can still call a live sibling.
 - A call that races a permanent or transient role's restart answers
   `Restarting`, not `Dead`, when the incarnation that refused it was already
   replaced, also when the role sits below a nested supervisor its parent

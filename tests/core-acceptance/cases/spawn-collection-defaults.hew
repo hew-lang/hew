@@ -1,0 +1,20 @@
+actor Batch {
+    let start: i64;
+    let step: i64;
+    let count: i64;
+    var queue: Vec<i64> = [];
+    var entries: HashMap<i64, i64> = HashMap.new();
+
+    receive fn total() -> i64 {
+        queue.push(start);
+        entries.insert(step, count);
+        queue[0] + step * entries.get(step).expect("count")
+    }
+}
+
+fn main() {
+    let batch = spawn Batch { step: 2, start: 40, count: 1 };
+    println(batch.total().expect("total"));
+    stop(batch);
+    stopped(batch);
+}

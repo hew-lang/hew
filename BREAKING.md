@@ -30,7 +30,7 @@ The [2026 specification](docs/specs/HEW-SPEC-2026.md) and the
 [language guide](docs/hew-language-guide.md) describe the current language.
 Old spellings and layouts quoted below are history, not current guidance.
 
-## Unreleased
+## Hew 0.13.0
 
 ### Source changes
 
@@ -356,6 +356,18 @@ json`, the language server and the terminal header now report one code per
 
 ### Native, ABI and wire changes
 
+- **Rust tools constructing `HirModule` literals** must set
+  `first_synthetic_binding` to a binding ID above every binding in the
+  module, including temporaries in default expressions. The standard
+  HIR lowering pass supplies it automatically.
+- **Native actor registration requires the actor type.** Replace
+  `hew_node_api_register_handle_string` with `hew_node_name_register`.
+  Pass the managed name, local handle and the same 64-bit actor type ID
+  used by `hew_node_name_whereis`. Hew callers can use `Node.register`
+  to supply the type automatically.
+- **Supervisor limits are unsigned.** In bindings for `hew_supervisor_new`,
+  declare both the restart limit and the window in seconds as `uint32_t`.
+  Check signed inputs before conversion. The strategy remains an `int`.
 - **Node traffic requires hybrid post-quantum key establishment.** TCP uses
   X25519 with ML-KEM-768 in Noise, and quic-mesh uses X25519MLKEM768 in TLS 1.3.
   Upgrade each communicating cluster together, including relay nodes. Keep

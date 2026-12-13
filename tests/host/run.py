@@ -4,6 +4,7 @@
 import argparse
 import json
 import os
+import shutil
 from pathlib import Path
 import subprocess
 import sys
@@ -68,6 +69,10 @@ def shared_flags(directory, headers):
         return ["-shared", f"-Wl,/DEF:{definition}"], ".dll"
     if sys.platform == "darwin":
         return ["-dynamiclib"], ".dylib"
+    # Exercise the same strict PC-relative relocation checks as FreeBSD
+    # on Linux builders with LLD. GNU ld can accept interposable targets.
+    if sys.platform.startswith("linux") and shutil.which("ld.lld"):
+        return ["-shared", "-fuse-ld=lld"], ".so"
     return ["-shared"], ".so"
 
 

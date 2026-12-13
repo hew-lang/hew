@@ -2617,13 +2617,7 @@ fn store_child_slot(sup: *mut HewSupervisor, index: usize, child: *mut HewActor)
     }
     if !child.is_null() && previous != child {
         // SAFETY: as above.
-        unsafe { close_child_if_ending(sup, child) };
-        // A child put back into its own role holds no request to apply.
-        // SAFETY: as above.
-        let _ = book.write(
-            role,
-            role_book::Event::Installed(unsafe { actor_occupant(child) }),
-        );
+        let _ = unsafe { publish_actor(book, role, child) };
     }
 }
 
@@ -2671,13 +2665,13 @@ fn take_child_slot_by_identity(
         let stays_down = roster.child_specs[index].restart_policy == RESTART_TEMPORARY
             || gave_up
             || book.read(|roles| roles.get(slot).is_some_and(role_book::RoleState::declined));
-        if stays_down {
+        let outcome = if stays_down {
             roster.child_specs[index].spent = true;
-            book.write(slot, role_book::Event::Ruled(role_book::Outcome::Declined));
+            role_book::Outcome::Declined
         } else {
-            book.write(slot, role_book::Event::Ruled(role_book::Outcome::Restart));
-        }
-        taken = book.write(slot, role_book::Event::StopTaken).stop;
+            role_book::Outcome::Restart
+        };
+        taken = book.write(slot, role_book::Event::GroupStop(outcome)).stop;
         // SAFETY: as above.
         book.write(
             slot,
@@ -2747,6 +2741,32 @@ pub(super) fn rule_spec(sup: *mut HewSupervisor, identity: u64, event: role_book
             event,
         );
     }
+}
+
+/// Attach admission to the same end the role observes before exposing the actor.
+///
+/// # Safety
+///
+/// The caller holds the roster lock and keeps `child` live.
+unsafe fn publish_actor(
+    book: &RoleBook,
+    slot: role_book::Slot,
+    child: *mut HewActor,
+) -> role_book::Effects {
+    // SAFETY: the roster protects the actor and its mailbox.
+    if let Some(mailbox) = unsafe {
+        (*child)
+            .mailbox
+            .cast::<crate::mailbox::HewMailbox>()
+            .as_ref()
+    } {
+        mailbox.attach_supervisor(&book.end);
+    }
+    // SAFETY: the actor is still live under the same guard.
+    book.write(
+        slot,
+        role_book::Event::Installed(unsafe { actor_occupant(child) }),
+    )
 }
 
 /// The incarnation `child` is, as a role book records it.
@@ -2923,7 +2943,7 @@ mod pool;
 mod restart;
 mod role;
 mod role_book;
-pub(crate) use role_book::{Event, Occupant, RoleBook, RoleView, Slot};
+pub(crate) use role_book::{Event, Occupant, RoleBook, RoleView, Slot, TreeEnd};
 pub(crate) mod roots;
 mod teardown;
 

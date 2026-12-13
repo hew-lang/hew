@@ -1,0 +1,43 @@
+// During a nested stop, both the actor and its scoped task still belong
+// to the tree. The store is live until its reader has finished.
+actor Store {
+    receive fn get() -> i64 {
+        7
+    }
+}
+
+actor Reader {
+    let store: Store;
+
+    init(upstream: Store) {
+        self.store = upstream;
+    }
+
+    receive fn ready() -> bool {
+        true
+    }
+
+    #[on(stop)]
+    fn finish() {
+        let direct = store.get().expect("inside the branch");
+        let pending = fork store.get();
+        let task = (await pending).expect("task inside the branch");
+        println(f"read during stop: {direct} {task}");
+    }
+}
+
+supervisor Branch {
+    child reader: Reader wired_to: { upstream: store };
+    child store: Store;
+}
+
+supervisor Root {
+    child branch: Branch;
+}
+
+fn main() {
+    let root = spawn Root;
+    assert(root.branch.reader.ready().expect("ready"));
+    stop(root);
+    stopped(root);
+}

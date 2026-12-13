@@ -3,19 +3,17 @@
 `Reconnect.tla` models remote calls from node A to node B across connection
 loss, reconnection, superseding admissions and restarts of B. It follows
 `hew-runtime/src/connection/` and `hew-runtime/src/hew_node/` as implemented
-today. Fire-and-forget sends take the same request path as calls
-(`request_state.rs:13-19`), so the model's calls stand for both.
+today. B keeps its signing key and advances its session journal. A SPIFFE
+replica with an ephemeral signer gets a new node identity on restart, outside
+the same-identity restart model.
 
-HEW-DIST-SPEC.md promises the following:
+The [distributed specification](../../docs/specs/HEW-DIST-SPEC.md) requires
+rejoin to preserve admitted requests without replay (§3). A pending call
+cannot migrate its reply to a new connection (§7.1). The caller takes a reply
+once (§8), and a stale target incarnation fails (§§2 and 6).
 
-- rejoin "never replays an admitted actor request" (§ at line 205);
-- a pending call cannot replay or migrate its reply (lines 593-596);
-- a reply is taken once, and a later one is ignored (lines 683-686);
-- a PID names its node's session incarnation, and a stale one fails (lines
-  73-81, 434-440).
-
-The design never resends and never deduplicates, so delivery is at-most-once.
-A lost connection leaves the outcome uncertain.
+The runtime never resends an actor request. A lost connection can leave
+the outcome uncertain.
 
 ## Running
 
@@ -56,11 +54,11 @@ B leaves its frames in flight. So stale replies do reach A, and stale
 requests do reach the receiver, and the gates below are what refuse them. A
 drop loses only the frames still on the transport it closes.
 
-- **At-most-once:** there is no resend path. Within one channel, Noise's
-  implicit nonce turns a duplicated or reordered frame into a closed
-  connection (`connection/channel.rs:43-44`, `reader.rs:156-164`). Nothing
-  deduplicates on receipt (`inbound_call.rs:60-84`), so this rule rests on the
-  channel.
+- **At-most-once** relies on each protected stream delivering bytes in
+  order without duplication. TCP and end-to-end relays use TLS 1.3
+  (`connection/stream_tls.rs`), and QUIC mesh uses a reliable stream
+  (`quic_mesh.rs`). There is no actor-request deduplication on receipt.
+  The `duplicate_frames` mutation tests this assumption.
 - **Replies:** a reply completes only through a published, open connection
   whose token matches (`connection/peer.rs:306-318`), and it removes its
   pending entry under the table lock (`hew_node/mod.rs:869-933`).
@@ -87,7 +85,7 @@ drop loses only the frames still on the transport it closes.
     sockets close with the process);
   - session-scoped replies (`SessionOffer`, `Import`), SWIM membership and
     failure verdicts, and gossip;
-  - authentication, enrollment and the crossing-dial tie-break;
+  - authentication, enrolment, SPIFFE workload admission and the crossing-dial tie-break;
   - three or more nodes. With one caller, peer B and A's view of B, a third
     node adds no new fencing state.
 - **sim_transport** models loss, partition, delay and reorder, but not

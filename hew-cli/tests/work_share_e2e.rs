@@ -91,7 +91,7 @@ impl Drop for Node {
 /// Run the hub and one helper. `kill_helper` kills the helper with SIGKILL
 /// once it reports that its workers hold jobs. Returns both outputs.
 fn run(scenario: &str, kill_helper: bool) -> (String, String) {
-    let kx = support::distributed::credentials(false, &["server", "client"]);
+    let kx = support::distributed::credentials(&["server", "client"]);
     let hub = Node::spawn(kx.path(), "server", scenario);
     let mut helper = Node::spawn(kx.path(), "client", scenario);
     let helper_out = if kill_helper {

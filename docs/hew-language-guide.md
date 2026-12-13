@@ -5961,24 +5961,14 @@ credential. `NodeConfig.key` names the file that holds it, `Node.start` loads or
 creates it, and `Node.identity_key()` returns the public half as lowercase
 hexadecimal for out-of-band exchange.
 
-The runtime computes:
+The first 16 bytes of SHA-256 over `hew-node-id-ed25519-v1\0` and the
+32-byte Ed25519 public key form the `NodeId`. Its display form has 32
+lowercase hexadecimal digits. A transport change or TLS renewal preserves
+the identity. A new signing key creates a new identity.
 
-```text
-SHA-256(
-  "hew-node-id-v1\0"
-  || credential-kind byte
-  || credential length as u32 big-endian
-  || canonical credential bytes
-)[0..16]
-```
-
-The resulting `NodeId` renders as 32 lowercase hexadecimal digits. The
-credential-kind byte is `1` for a TCP Noise static key and `2` for a canonical
-TLS leaf SPKI. Keeping the key preserves the `NodeId`; rotating the key rotates
-the identity.
-
-`NodeConfig.cluster` names this node's enrolment under an operator-installed
-cluster authority. Enrolled peers prove possession of their transport keys.
+`NodeConfig.cluster` selects a signed enrolment or a
+[SPIFFE workload policy](spiffe.md). With SPIFFE, use `:ephemeral:` as
+the key for replicas that should start with a fresh identity each time.
 Receiver-local route slots are internal compact aliases allocated at admission.
 
 Starting a node is one call, and it returns `Result<(), NodeError>`, so a
@@ -6001,25 +5991,29 @@ whose key you hold, `hew node admit --authority authority.key --key node.key
 --output node.enrollment` creates the key if needed and issues its enrolment.
 For a node that keeps its key elsewhere, run `hew node identity --key node.key`
 there and enrol the printed credential with `--credential HEX` in place of
-`--key`. For mesh identities, add `--transport quic-mesh` to identity and admit.
+`--key`.
+Install each enrolment alongside its matching key; keep the authority key with
+the operator.
 Add `--json` to `hew node identity` to get both the public `credential` for
 enrolment and the `node_id` to use for service grants. This reads the same
-key without starting a session. Install each enrolment alongside its
-matching key and keep the authority key with the operator.
+key without starting a session.
 `std.net.quic` remains a separate socket API.
 
-`Node.set_transport`, `Node.load_keys`, and `Node.allow_peer` are gone: each
-carried one fact that is now a `NodeConfig` field. Set the non-empty key path
-before calling `Node.start`: `NodeConfig.at` alone does not configure an
-identity. Keep an existing key private and retain it across upgrades rather
-than regenerating it.
+Set `config.key` before calling `Node.start`. For a persistent node, keep
+the private signing key and its `.hew-state` journal together. Restarting
+with those files retains the `NodeId` and advances the session incarnation.
+When moving from the previous wire version, [re-enrol each node](../BREAKING.md#unreleased).
 
-The TCP credential is a 32-byte Noise public key. The quic-mesh credential is
-the certificate's canonical SPKI. Hew checks membership, key possession and the
-claimed identity before routing to a peer. Direct and relayed node traffic
-requires hybrid X25519 and ML-KEM-768 key establishment. TCP uses Noise XX with
-hybrid forward secrecy. QUIC mesh uses TLS 1.3. Actor service grants authorize
-calls separately from cluster membership.
+With a local SPIRE agent, set `config.cluster` to a
+[SPIFFE workload policy](spiffe.md) such as `"spiffe:/etc/hew/processor.json"`.
+Each replica can keep a persistent key or set `config.key = ":ephemeral:"`
+to get a new `NodeId` on every start. Replicas can share the same workload ID.
+
+Both TCP and QUIC mesh use TLS 1.3 with hybrid X25519 and ML-KEM-768.
+Each endpoint signs its node handshake and a value derived from this
+specific TLS session. Direct and relayed connections require membership
+and proof of signing key possession before routing. An actor export grants
+access separately.
 
 An enrolled client dials the server's address:
 

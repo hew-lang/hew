@@ -10023,23 +10023,28 @@ in the type system:
 - `Node.start(config: NodeConfig) -> Result<(), NodeError>` is the only start.
   `NodeConfig { bind: string, transport: NodeTransport, key: string,
   cluster: string, seeds: Vec<string> }` is a prelude record, and
-  `NodeConfig.at(addr)` fills the defaults around a bind address. No field is
-  inert: `Node.start` loads the stable identity and validates its `cluster`
-  enrolment, then supervises configured `seeds` while skipping its own bind
-  address and duplicate targets. Initial absence, refused handshakes and later
-  connection loss retry with capped exponential backoff until shutdown. Seed
-  availability is not a startup requirement. Rejoin never replays actor calls.
-  `NodeTransport` is `Tcp | QuicMesh`; both require
-  authenticated peers enrolled under the installed cluster authority. There is
-  no trust-mode field. `NodeError.Config`
-  reports invalid configuration, `Key` an invalid identity or cluster enrolment,
-  `Unreachable` a failed explicit dial, and `Refused` denied admission or an
-  unavailable node or transport.
-- `Node.set_transport`, `Node.load_keys`, and `Node.allow_peer` do not exist.
-  Each carried one fact that is a field of `NodeConfig`, and a setup sequence
-  whose steps can be reordered or skipped is a second configuration authority.
-- `Node.connect(addr) -> Result<(), NodeError>` stays for explicit dials.
-  `Node.shutdown()` stays `()`.
+  `NodeConfig.at(addr)` fills the defaults around a bind address. Set `key`
+  before starting. A file path loads or creates the node's stable Ed25519
+  signing key. Its public key determines `Node.id()` across transport changes
+  and TLS certificate renewals. `Node.identity_key()` returns that public key
+  in lowercase hexadecimal.
+- An empty `cluster` isolates the node. An enrolment file binds the local
+  signing key to a cluster authority. A `spiffe:/absolute/path` selector
+  instead names a [workload admission policy](../spiffe.md). Only this mode
+  permits `key = ":ephemeral:"` for a new signing identity on every start.
+  Both `NodeTransport.Tcp` and `NodeTransport.QuicMesh` require TLS 1.3
+  with `X25519MLKEM768` and a node signature bound to the connection.
+- `Node.start` validates identity and admission before supervising configured
+  `seeds`. It skips its own bind address and duplicate targets.
+  For an absent seed, refused handshake or lost connection, the node retries
+  with capped exponential backoff until shutdown. A node can start while
+  seeds are unavailable. Rejoin never replays actor calls.
+- `NodeError.Config` reports invalid configuration. `Key` covers an invalid
+  identity, enrolment or workload policy. `Unreachable` reports a failed
+  explicit dial and `Refused` covers denied admission or an unavailable node
+  or transport.
+- `Node.connect(addr) -> Result<(), NodeError>` makes an explicit dial.
+  `Node.shutdown()` returns `()`.
 
 **The registry knows the actor's type (normative).**
 `Node.register(name, actor: A) -> Result<(), RegisterError>` records `A`'s
@@ -10074,8 +10079,8 @@ returns discovery metadata, never a callable handle.
   semantics, partition handling, and SWIM membership as the distributed
   proving gate.
 
-Peers authenticate with their stable node keys and are admitted under the
-cluster authority; actor calls across nodes need an authenticated service
+Peers prove possession of their node signing keys and satisfy the configured
+admission policy. Actor calls across nodes also need an authenticated service
 grant (HEW-DIST-SPEC.md §3 and §7.1). The transport's own evidence must be
 distinguished from source-language execution evidence.
 

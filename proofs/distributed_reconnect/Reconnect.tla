@@ -6,10 +6,9 @@
 (*                                                                         *)
 (* A connection is one admission: a transport id, which the transport      *)
 (* recycles, and a publication token, which is never reissued              *)
-(* (connection/reconnect.rs:96-114).  B's session incarnation advances on  *)
-(* every start (node_identity.rs:439-473).  Calls and fire-and-forget      *)
-(* sends share the request path (request_state.rs:13-19), so a call stands *)
-(* for both.                                                               *)
+(* (connection/reconnect.rs:96-114). B retains its signing key and advances *)
+(* the session journal on every start (node_identity.rs). An ephemeral     *)
+(* replica instead gets a new node identity, outside this model.            *)
 (***************************************************************************)
 EXTENDS Naturals, FiniteSets
 

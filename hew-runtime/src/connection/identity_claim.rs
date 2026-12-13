@@ -80,7 +80,7 @@ pub(super) enum Commit {
 
 impl Commit {
     /// The role this end takes once the records are exchanged. The node with
-    /// the lower `NodeId` initiates, as it does the Noise handshake.
+    /// the lower `NodeId` initiates the commit.
     pub(super) fn negotiate(local: NodeId, peer: NodeId) -> Self {
         if local_dials_first(local, peer) {
             // The order arrives with the responder's commit.
@@ -205,16 +205,18 @@ pub(super) fn reserve_identity_claim(
     admission: AdmissionStart,
     commit: Commit,
 ) -> ClaimReservation {
-    if (route_slot == 0 && mgr.auth.admission().is_none()) || session_incarnation == 0 {
+    if (route_slot == 0 && !mgr.auth.has_authority()) || session_incarnation == 0 {
         return ClaimReservation::Rejected(format!(
             "invalid route slot/session for NodeId {node_id} (route_slot={route_slot}, session={session_incarnation})"
         ));
     }
     let (lock, condvar) = &mgr.claims;
+    if predecessor.is_some_and(|owner| owner.node_id != node_id) {
+        return ClaimReservation::Rejected(format!(
+            "reconnect predecessor identifies a different node than {node_id}"
+        ));
+    }
     let mut map = lock.lock_or_recover();
-    let Some(route_slot) = select_route_alias(&map, mgr.local_node_id, node_id, route_slot) else {
-        return ClaimReservation::Rejected("peer route alias space is exhausted".into());
-    };
     loop {
         if mgr.reconnect_shutdown.load(Ordering::Acquire)
             || crate::transport::connection_attempt_remaining()
@@ -230,6 +232,12 @@ pub(super) fn reserve_identity_claim(
             // publish or abort, then re-evaluate. Bounded to avoid wedging. A
             // provisional admission may also abort and restore the exact
             // retired predecessor a reconnect is waiting to replace.
+            #[cfg(test)]
+            super::admission_script::reach(
+                mgr,
+                super::admission_script::Point::WaitingForClaim,
+                admission.origin,
+            );
             let (guard, timeout) = condvar.wait_timeout_or_recover(
                 map,
                 crate::transport::connection_attempt_remaining().map_or(
@@ -247,6 +255,12 @@ pub(super) fn reserve_identity_claim(
             }
             continue;
         }
+        // Waiting releases the claims lock. If the previous admission
+        // aborted, another node may now own its provisional alias.
+        let Some(route_slot) = select_route_alias(&map, mgr.local_node_id, node_id, route_slot)
+        else {
+            return ClaimReservation::Rejected("peer route alias space is exhausted".into());
+        };
         let claim = LiveClaim {
             credential: credential.cloned(),
             route_slot,
@@ -274,11 +288,6 @@ pub(super) fn reserve_identity_claim(
         let Some(existing) = map.get(&node_id) else {
             // A predecessor whose claim is gone was retired with its member:
             // the retry is a fresh admission.
-            if predecessor.is_some_and(|owner| owner.node_id != node_id) {
-                return ClaimReservation::Rejected(format!(
-                    "stale reconnect predecessor for NodeId {node_id}"
-                ));
-            }
             map.insert(node_id, claim);
             return ClaimReservation::Reserved {
                 superseded: None,
@@ -886,6 +895,21 @@ fn commit_publication(
         set_last_error("connection publication cancelled before establishment");
         return false;
     }
+    // The reader may have observed a terminal error before installation, or
+    // trust may have changed while admission waited for its predecessor.
+    let valid = mgr.connections.access(|connections| {
+        connections.iter().any(|connection| {
+            connection.conn_id == conn_id
+                && connection.publication_token == publication_token
+                && connection.channel.valid()
+        })
+    });
+    if !valid {
+        drop(publication);
+        let _ = remove_connection(mgr, conn_id, Some(publication_token));
+        set_last_error("connection closed or lost trust before publication");
+        return false;
+    }
     let mut drain = false;
     let mut rejected = false;
     let result = settle_identity_claim(
@@ -1155,6 +1179,9 @@ fn close_superseded_connection_once(mgr: &HewConnMgr, conn_id: c_int, publicatio
     if let Some((true, transport_close, transport)) = claim {
         // SAFETY: mgr.transport is valid while the manager is alive.
         unsafe { close_transport_conn(transport.as_ptr(), conn_id) };
+        // A superseded reader may not own the close. Fail outstanding replies
+        // while this exact publication still pins the numeric transport slot.
+        crate::hew_node::fail_remote_replies_for_connection(mgr, conn_id);
         transport_close.finish();
     }
 }

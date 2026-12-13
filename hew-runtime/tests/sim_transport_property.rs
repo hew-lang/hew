@@ -26,15 +26,10 @@
 //!
 //! ## Why this stays at the transport seam
 //!
-//! Bringing up two `HewNode` instances would require either extending
-//! `hew_node_api_set_transport` to recognise `"sim"` (forbidden by the lane
-//! brief) or reaching into private node-internal APIs (out of scope for the
-//! first PR-sized slice). The §14.1 / §14.3 invariants are observable at the
-//! `HewTransportOps` vtable boundary: a partition surfaces as a typed
-//! transport-error variant rather than a fabricated success, and FIFO is a
-//! property of the per-conn queue. Slices that ship the remaining §14
-//! invariants will need ask/timeout/cancellation plumbing and will graduate
-//! the harness to two real `HewNode` instances at that point.
+//! The §14.1 and §14.3 invariants are observable at the `HewTransportOps`
+//! boundary. A partition surfaces as a typed transport error, and FIFO is
+//! a property of the per-connection queue. The test-only simulator needs
+//! no public `NodeTransport` variant.
 //!
 //! ## Determinism reproducibility
 //!

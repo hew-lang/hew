@@ -8,7 +8,7 @@ use crate::envelope::{decode_wire_frame, WireFrame};
 use crate::set_last_error;
 use crate::util::MutexExt;
 
-use super::admission::hew_connmgr_remove;
+use super::admission::remove_connection;
 use super::channel::ChannelProtection;
 use super::control::{
     authenticated_peer_identity, handle_control_frame, location_matches_local_session,
@@ -35,7 +35,7 @@ fn close_refuting(mgr: *mut HewConnMgr, conn_id: c_int, claim_token: u64, stop_f
     stop_flag.store(1, Ordering::Release);
     // SAFETY: reader_loop owns a live manager pointer for this connection.
     if let Some(mgr) = unsafe { mgr.as_ref() } {
-        let _ = super::admission::remove_connection(mgr, conn_id, Some(claim_token));
+        let _ = remove_connection(mgr, conn_id, Some(claim_token));
     }
 }
 
@@ -52,27 +52,24 @@ fn claim_published(mgr: *mut HewConnMgr, conn_id: c_int, claim_token: u64) -> bo
     })
 }
 
-/// Reader thread: loops calling transport recv, decodes envelopes,
-/// and routes to local actors via the inbound router callback.
-/// Cleanup after reader loop exit: remove from manager and attempt reconnection
-/// if the drop was unexpected (not triggered by explicit stop).
-pub(super) fn reader_cleanup(mgr: *mut HewConnMgr, conn_id: c_int, stop_flag: &AtomicI32) {
-    let unexpected_drop = stop_flag.load(Ordering::Acquire) == 0;
-    if unexpected_drop {
-        if !mgr.is_null() {
-            crate::hew_node::fail_remote_replies_for_connection(mgr.cast_const(), conn_id);
-        }
-        // SAFETY: `mgr` and `conn_id` originate from a live connection manager.
-        let reconnect_plan = unsafe {
-            if mgr.is_null() {
-                None
-            } else {
-                reconnect_plan(&*mgr, conn_id)
-            }
-        };
-        // SAFETY: manager and conn_id come from active reader state.
-        let _ = unsafe { hew_connmgr_remove(mgr, conn_id) };
-        if let Some(plan) = reconnect_plan {
+/// An unexpected exit can only retire and reconnect this reader's publication.
+pub(super) fn reader_cleanup(
+    mgr: *mut HewConnMgr,
+    conn_id: c_int,
+    claim_token: u64,
+    stop_flag: &AtomicI32,
+) {
+    if stop_flag.load(Ordering::Acquire) != 0 {
+        return;
+    }
+    // SAFETY: the reader lifecycle pins this manager until the thread exits.
+    let Some(manager) = (unsafe { mgr.as_ref() }) else {
+        return;
+    };
+    let plan = reconnect_plan(manager, conn_id)
+        .filter(|plan| plan.predecessor.publication_token == claim_token);
+    if remove_connection(manager, conn_id, Some(claim_token)) == 0 {
+        if let Some(plan) = plan {
             spawn_reconnect_worker(mgr, conn_id, plan);
         }
     }
@@ -113,26 +110,10 @@ pub(super) fn reader_loop(
     while stop_flag.load(Ordering::Acquire) == 0 {
         // SAFETY: transport is valid for the manager's lifetime; conn_id
         // is valid for this connection's lifetime.
-        let bytes_read = unsafe {
-            let t = &*transport_ptr;
-            if let Some(ops) = t.ops.as_ref() {
-                if let Some(recv_fn) = ops.recv {
-                    recv_fn(t.r#impl, conn_id, buf.as_mut_ptr().cast(), buf.len())
-                } else {
-                    -1
-                }
-            } else {
-                -1
-            }
-        };
-
-        if bytes_read <= 0 {
-            reader_cleanup(mgr, conn_id, &stop_flag);
+        let Some(read_len) = (unsafe { channel.recv(transport_ptr, conn_id, &mut buf) }) else {
+            reader_cleanup(mgr, conn_id, claim_token, &stop_flag);
             break;
-        }
-
-        #[expect(clippy::cast_sign_loss, reason = "bytes_read > 0 checked above")]
-        let read_len = bytes_read as usize;
+        };
         if read_len > buf.len() {
             if refuting.is_some() {
                 set_last_error(format!(
@@ -146,23 +127,14 @@ pub(super) fn reader_loop(
                 set_last_error(
                     "connection reader: requested frame capacity exceeds transport limit",
                 );
-                reader_cleanup(mgr, conn_id, &stop_flag);
+                reader_cleanup(mgr, conn_id, claim_token, &stop_flag);
                 break;
             }
             buf.resize(read_len, 0);
             continue;
         }
 
-        // Every frame passes through the connection's channel; a message that
-        // fails authentication ends the connection, never a plaintext retry.
-        let payload_len = match channel.open(&mut buf[..read_len]) {
-            Ok(len) => len,
-            Err(err) => {
-                set_last_error(format!("connection reader: {err}"));
-                reader_cleanup(mgr, conn_id, &stop_flag);
-                break;
-            }
-        };
+        let payload_len = read_len;
         let payload_ptr = buf.as_mut_ptr();
 
         if let Some(frames) = refuting.as_mut() {
@@ -177,11 +149,6 @@ pub(super) fn reader_loop(
             }
         }
 
-        // Update heartbeat.
-        // SAFETY: hew_now_ms has no preconditions.
-        let now = unsafe { crate::clock::hew_now_ms() };
-        last_activity.store(now, Ordering::Release);
-
         // Decode CBOR wire frame and route.
         // SAFETY: buf contains `payload_len` valid bytes from recv/decrypt.
         let frame_bytes =
@@ -195,6 +162,11 @@ pub(super) fn reader_loop(
                 continue;
             }
         };
+
+        // A malformed wire frame cannot refresh liveness.
+        // SAFETY: hew_now_ms has no preconditions.
+        let now = unsafe { crate::clock::hew_now_ms() };
+        last_activity.store(now, Ordering::Release);
 
         // A buried peer's connection carries SWIM alone until its refutation
         // publishes the claim; everything else it sends is dropped.

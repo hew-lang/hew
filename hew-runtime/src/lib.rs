@@ -18,7 +18,7 @@
 //! Layer 3: actor, scope, actor_group (L2)
 //! Layer 4: task_scope, timer_wheel, blocking_pool (L3)
 //! Layer 5: wire, transport, node, supervisor (L3+wire)
-//! Layer 6: encryption (snow, always present on native targets)
+//! Layer 6: hybrid TLS for native node transports
 //! ```
 //!
 //! # Cargo Features
@@ -636,6 +636,8 @@ pub mod mpsc;
 /// Key-derived distributed node identity and carried actor-location values.
 pub mod node_identity;
 mod node_protocol_generated;
+#[cfg(not(target_arch = "wasm32"))]
+pub mod node_signer;
 pub(crate) mod program_end;
 /// Runtime-instance state — the de-globalized home for process-wide
 /// authorities (native-only; the WASM cooperative scheduler keeps its own state
@@ -750,11 +752,9 @@ pub mod link;
 pub mod metrics;
 pub mod monitor;
 pub mod observe;
-/// Peer authentication authority: binds an authenticated peer credential
-/// (Noise static key on TCP, certificate SPKI on quic-mesh) to the `NodeId`
-/// that credential is permitted to claim. Native-only; feature-agnostic (stores
-/// identity material as opaque bytes so it compiles under every native feature
-/// combination). See the module docs for the two-authority model.
+/// Peer authentication authority: binds an independent node signer or SPIFFE
+/// workload identity to the `NodeId` it is permitted to claim. Native-only and
+/// shared by TCP and QUIC. See the module docs for the two-authority model.
 #[cfg(not(target_arch = "wasm32"))]
 pub mod peer_binding;
 #[cfg(not(target_arch = "wasm32"))]
@@ -796,10 +796,13 @@ pub mod tracing;
 // ── Ecosystem modules (feature-gated) ───────────────────────────────────────
 
 #[cfg(not(target_arch = "wasm32"))]
-pub mod encryption;
+pub mod node_tls;
 
 #[cfg(not(target_arch = "wasm32"))]
 mod identity_file;
+
+#[cfg(not(target_arch = "wasm32"))]
+pub mod workload;
 
 #[cfg(all(feature = "quic", not(target_arch = "wasm32")))]
 pub mod quic_mesh;

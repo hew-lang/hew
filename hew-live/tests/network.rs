@@ -1,4 +1,4 @@
-#![cfg(feature = "component")]
+#![cfg(all(feature = "component", not(target_arch = "wasm32")))]
 
 //! The editor protocol reaches ordinary authenticated Hew node services.
 
@@ -122,18 +122,11 @@ impl Editor {
 
 fn peer(compiler: &Path, directory: &Path, name: &str) -> String {
     let public = run(Command::new(compiler)
-        .args([
-            "node",
-            "identity",
-            "--json",
-            "--transport",
-            "quic-mesh",
-            "--key",
-        ])
+        .args(["node", "identity", "--json", "--key"])
         .arg(directory.join(format!("{name}.key"))));
     let record: Value = serde_json::from_str(&public).unwrap();
     run(Command::new(compiler)
-        .args(["node", "admit", "--transport", "quic-mesh", "--authority"])
+        .args(["node", "admit", "--authority"])
         .arg(directory.join("authority.key"))
         .arg("--credential")
         .arg(record["credential"].as_str().unwrap())

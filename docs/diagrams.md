@@ -235,15 +235,15 @@ block-beta
 ## 5. Distributed Node State Machine
 
 Governs the lifecycle of a `HewNode` in distributed mode
-(`hew-runtime/src/hew_node/mod.rs`). Each node has a key-derived 128-bit `NodeId`, a
-durable session incarnation, a receiver-local route slot, a bound address, and
-a transport vtable.
+(`hew-runtime/src/hew_node/mod.rs`). A persistent node advances its session
+incarnation on each start. A SPIFFE replica configured with `:ephemeral:`
+starts with a new signing key, a new `NodeId` and incarnation 1.
 
 ```mermaid
 stateDiagram-v2
-    [*] --> STARTING: hew_node_start()<br/>burn durable session
+    [*] --> STARTING: hew_node_start()<br/>claim session
 
-    STARTING --> RUNNING: credential + v2 handshake ready,<br/>transport.listen() succeeds
+    STARTING --> RUNNING: signer and TLS ready,<br/>transport.listen() succeeds
     STARTING --> STOPPED: identity/session/bind failure
 
     RUNNING --> STOPPING: hew_node_stop()
@@ -276,10 +276,10 @@ stateDiagram-v2
 
 **Node components:**
 
-- `NodeId` — first 16 bytes of the domain-separated SHA-256 credential digest
-- `Location` — `{ NodeId, actor slot, durable session incarnation }`
+- `NodeId` — first 16 bytes of the domain-separated SHA-256 digest of the Ed25519 public signing key
+- `Location` — `{ NodeId, target ID, session incarnation, target kind }`
 - `HewRegistry` — maps string discovery names to exact `Location` values
-- `PeerBindings` — maps receiver-local non-zero route slots one-to-one with credentials
+- `PeerBindings` — maps receiver-local non-zero route slots to authenticated peers
 - `HewTransportOps` — vtable: `connect`, `listen`, `accept`, `send`, `recv`, `close_conn`, `destroy`
 - `SendClaim` — manager-issued authenticated peer, route slot and protected channel lease
 - `MonitorState` — single watcher-side monitor/link observation authority
@@ -287,6 +287,11 @@ stateDiagram-v2
 ---
 
 ## 6. Wire Protocol Frame Format (CBOR)
+
+TCP, QUIC mesh and end-to-end relay connections require TLS 1.3 with
+`X25519MLKEM768`. The [version 14 handshake](specs/HEW-DIST-SPEC.md#4-protocol-version-14-handshake)
+binds the node's signing proof to the connection. Both peers verify cluster
+enrolment or SPIFFE workload admission before publishing routes.
 
 The Hew runtime encodes inter-node actor messages as CBOR (RFC 8949) frames.
 The structural schemas are `hew-runtime/schemas/envelope.cddl` together with
@@ -306,37 +311,40 @@ flowchart LR
     F["wire-frame<br/>(CBOR map)"] -->|"frame_type=0"| CF["ControlFrame"]
     F -->|"frame_type=1"| EF["EnvelopeFrame"]
 
-    CF --> CV["version (key 1) = 13"]
+    CF --> CV["version (key 1) = 14"]
     CF --> CT["frame_type (key 2) = 0"]
     CF --> CK["ctrl_kind (key 3): uint"]
     CF --> CP["payload (key 4): bstr"]
 
-    EF --> EV["version (key 1) = 13"]
+    EF --> EV["version (key 1) = 14"]
     EF --> ET["frame_type (key 2) = 1"]
     EF --> EA["target (key 3): Location or nil"]
     EF --> ES["source (key 4): Location or nil"]
-    EF --> EM["msg_type (key 5): int"]
+    EF --> EM["message (key 5): request, reply,<br/>withdrawal or wait probe"]
     EF --> EP["payload (key 6): bstr<br/>(wire-body.cddl body)"]
-    EF --> ER["request_id (key 7): uint"]
+    EF --> ER["request_id (key 7): positive uint"]
+    EF --> EB["budget_ns (key 8): uint or nil"]
 ```
 
 **EnvelopeFrame fields:**
 
-| CDDL key | Field        | Type             | Notes                                     |
-| -------- | ------------ | ---------------- | ----------------------------------------- |
-| 1        | `version`    | `uint`           | Must equal `13`; unknown versions rejected |
-| 2        | `frame_type` | `uint`           | `0` = control, `1` = envelope             |
-| 3        | `target`     | `Location / nil` | Exact destination; nil only for replies   |
-| 4        | `source`     | `Location / nil` | Exact authenticated sender when present   |
-| 5        | `msg_type`   | `int`            | Signed; valid range `0..=2^30-1`          |
-| 6        | `payload`    | `bstr`           | Serialised message body (see §6.2)        |
-| 7        | `request_id` | `uint`           | `0` = fire-and-forget; `> 0` = ask/reply  |
+| CDDL key | Field        | Type                 | Notes                                              |
+| -------- | ------------ | -------------------- | -------------------------------------------------- |
+| 1        | `version`    | `uint`               | Must equal `14`                                    |
+| 2        | `frame_type` | `uint`               | `0` = control, `1` = envelope                      |
+| 3        | `target`     | `Location / nil`     | Destination, nil only for replies                  |
+| 4        | `source`     | `Location / nil`     | Authenticated sender when present                  |
+| 5        | `message`    | `map / uint / array` | Request, reply status, withdrawal or wait probe    |
+| 6        | `payload`    | `bstr`               | Serialized message body (see §6.2)                 |
+| 7        | `request_id` | `uint`               | Positive ID shared with the reply or withdrawal    |
+| 8        | `budget_ns`  | `uint / nil`         | Remaining ask budget in nanoseconds, if applicable |
 
-`Location` is the map `{ 1: node-id bstr(16), 2: non-zero actor slot,
-3: non-zero u32 session incarnation }`. Route slots never appear in this map.
+`Location` is the map `{ 1: node-id bstr(16), 2: non-zero target ID,
+3: non-zero u32 session incarnation, 4: target kind }`. The target kind
+distinguishes an actor serial from a role token. Route slots stay local.
 
-The transport layer (QUIC stream or TCP with a 4-byte LE length prefix) owns
-frame delimitation. The CBOR envelope does **not** re-encode payload length.
+Each protected stream frames the CBOR envelope with a four-byte little-endian
+length prefix. The envelope does not repeat that length.
 
 ### 6.2 Message body — `wire-body.cddl`
 

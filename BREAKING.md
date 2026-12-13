@@ -40,6 +40,25 @@ Old spellings and layouts quoted below are history, not current guidance.
 
 ### Native, ABI and wire changes
 
+- **Re-enrol nodes for wire version 14.** Rebuild all peers and relays together.
+  TCP and QUIC require hybrid TLS 1.3 and a channel-bound Ed25519 proof.
+  Choose a fresh key path and enrolment path for each node. Run
+  `hew node admit --authority authority.key --key new.key --output new.enrollment`
+  and update the node configuration. Existing authority keys work. The new
+  node identities invalidate old locations and grants. Remove `--transport`
+  from `hew node identity` and `hew node admit`. The four `hew_noise_key*`
+  C exports and Noise key files have been retired. Both transports accept
+  encoded frames up to 16 MiB.
+- **Start a node with one configuration.** C embedders must pass the complete
+  `HewNodeConfig` to `hew_node_api_start_config`. This replaces
+  `hew_node_api_set_transport`, `hew_node_api_load_keys` and `hew_node_api_start`.
+  To select a carrier through `NodeConfig.load()`, use `HEW_NODE_TRANSPORT`.
+  The runtime no longer reads or writes `HEW_TRANSPORT`.
+- **Protect the session journal alongside the signer.** Keep the key and its
+  `.hew-state` file together. Both files require private permissions for the
+  account running Hew. On Unix use mode `0600`. On Windows use a protected
+  owner-only access list. Preserve the journal when moving a persistent node
+  so that a restart advances the incarnation.
 - **Rust integrations that construct actor declarations or descriptors**
   must supply the new `wire_owner` field on `ActorDecl` and
   `ActorProtocolDescriptor`. Use `None` for an unannotated interface.

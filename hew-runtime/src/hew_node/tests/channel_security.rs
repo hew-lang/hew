@@ -3,24 +3,9 @@
 
 use super::*;
 use crate::connection::ChannelRefusal;
+use rustls::crypto::aws_lc_rs;
 use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream};
-
-/// Write one frame in the TCP transport's framing: a little-endian `u32`
-/// length, then the payload.
-fn write_frame(stream: &mut TcpStream, payload: &[u8]) {
-    let len = u32::try_from(payload.len()).expect("test frame fits u32");
-    stream.write_all(&len.to_le_bytes()).expect("frame header");
-    stream.write_all(payload).expect("frame payload");
-}
-
-/// Offer plaintext node traffic; the node may already have closed the socket.
-fn offer_plaintext_frame(stream: &mut TcpStream) {
-    let payload = b"plaintext node traffic";
-    let len = u32::try_from(payload.len()).expect("test frame fits u32");
-    let _ = stream.write_all(&len.to_le_bytes());
-    let _ = stream.write_all(payload);
-}
 
 fn last_error() -> String {
     let error = crate::hew_last_error();
@@ -33,35 +18,13 @@ fn last_error() -> String {
         .into_owned()
 }
 
-fn read_frame(stream: &mut TcpStream) -> Vec<u8> {
-    let mut header = [0u8; 4];
-    stream.read_exact(&mut header).expect("frame header");
-    let mut payload = vec![0u8; u32::from_le_bytes(header) as usize];
-    stream.read_exact(&mut payload).expect("frame payload");
-    payload
-}
-
-/// Read until the node closes the socket; returns what arrived first. A
-/// reset counts as a close: the node drops the socket with our plaintext
-/// frame still unread.
-fn read_until_closed(stream: &mut TcpStream) -> Vec<u8> {
-    let mut received = Vec::new();
-    let mut chunk = [0u8; 4096];
-    loop {
-        match stream.read(&mut chunk) {
-            Ok(0) | Err(_) => return received,
-            Ok(n) => received.extend_from_slice(&chunk[..n]),
-        }
-    }
-}
-
+#[cfg(target_os = "linux")]
 fn mint_identity(
     dir: &std::path::Path,
     name: &str,
-) -> (crate::peer_binding::StableNoiseIdentity, std::path::PathBuf) {
+) -> (crate::node_signer::NodeSigner, std::path::PathBuf) {
     let path = dir.join(name);
-    let identity =
-        crate::encryption::noise_identity_load_or_create(&path).expect("mint noise identity");
+    let identity = crate::node_signer::NodeSigner::load_or_create(&path).expect("mint signer");
     (identity, path)
 }
 
@@ -72,125 +35,72 @@ fn contains(haystack: &[u8], needle: &[u8]) -> bool {
 }
 
 #[test]
-fn tcp_dial_refuses_plaintext_classical_noise_and_previous_protocol_peers() {
+fn tcp_dial_refuses_plaintext_before_exchanging_any_node_records() {
     let _guard = crate::runtime_test_guard();
-    let version = u16::from(crate::envelope::WIRE_VERSION);
-    for (offers_noise, offers_hybrid, version, reason) in [
-        (
-            false,
-            false,
-            version,
-            ChannelRefusal::PlaintextPeer.to_string(),
-        ),
-        (
-            true,
-            false,
-            version,
-            ChannelRefusal::ClassicalNoisePeer.to_string(),
-        ),
-        (
-            true,
-            true,
-            version - 1,
-            "handshake protocol mismatch".to_owned(),
-        ),
-    ] {
-        let dir = tempfile::tempdir().expect("key directory");
-        let (local, local_path) = mint_identity(dir.path(), "local.key");
-        let (peer_identity, _) = mint_identity(dir.path(), "peer.key");
-        let peer_pub = peer_identity.public();
-        let peer_node = crate::node_identity::NodeId::from_noise_static_key(&peer_pub);
-        // The peer's key is pinned, so only the missing channel can refuse it.
-        let (node, _port) = start_tcp_node_pinning(710, local, &local_path, &[(711, peer_pub)]);
-
-        let listener = TcpListener::bind("127.0.0.1:0").expect("raw peer listener");
-        let peer_addr = listener.local_addr().expect("listener address");
-        let peer = thread::spawn(move || {
-            let (mut stream, _) = listener.accept().expect("node dials the peer");
-            let _ = read_frame(&mut stream);
-            let bytes = crate::connection::test_handshake_record(
-                peer_node,
-                1,
-                peer_pub,
-                offers_noise,
-                offers_hybrid,
-            );
-            let mut handshake = crate::node_protocol_generated::NodeHandshake::decode(
-                hew_codec::Format::Cbor,
-                &bytes,
-            )
-            .expect("checked test handshake");
-            handshake.protocol_version = version;
-            write_frame(&mut stream, &handshake.encode(hew_codec::Format::Cbor));
-            offer_plaintext_frame(&mut stream);
-            read_until_closed(&mut stream)
-        });
-
-        let target = CString::new(format!("{peer_addr}")).expect("connect target");
-        crate::hew_clear_error();
-        // SAFETY: the node and target are valid for the call.
-        let rc = unsafe { hew_node_connect(node.as_ptr(), target.as_ptr()) };
-        let error = last_error();
-        assert_eq!(
-            rc,
-            hew_cabi::node::NodeFailure::Refused as i32,
-            "an incompatible peer must be refused"
-        );
-        assert!(
-            error.contains(&reason),
-            "the refusal must name {reason}, got: {error}"
-        );
-        // SAFETY: the node is live and started.
-        unsafe {
-            let mgr = (*node.as_ptr()).conn_mgr;
-            assert_eq!(connection::hew_connmgr_count(mgr), 0);
-            assert!(connection::first_active_connection_for_test(mgr, 711) < 0);
-        }
-        assert!(
-            peer.join().expect("raw peer thread").is_empty(),
-            "the node sends nothing after refusing the channel"
-        );
-
-        // SAFETY: the node is live until dropped.
-        unsafe { assert_eq!(hew_node_stop(node.as_ptr()), 0) };
+    let (node, _, _peer, _) = start_authorized_tcp_pair(710, 711);
+    let listener = TcpListener::bind("127.0.0.1:0").expect("raw listener");
+    let target = CString::new(listener.local_addr().unwrap().to_string()).unwrap();
+    let raw = thread::spawn(move || {
+        let (mut stream, _) = listener.accept().unwrap();
+        let mut header = [0; 5];
+        stream.read_exact(&mut header).unwrap();
+        assert_eq!(header[0], 22, "first flight must carry a TLS ClientHello");
+        stream.write_all(b"plaintext node peer").unwrap();
+    });
+    // SAFETY: the node and address remain live throughout the call.
+    let result = unsafe { hew_node_connect(node.as_ptr(), target.as_ptr()) };
+    assert_eq!(result, hew_cabi::node::NodeFailure::Refused as i32);
+    assert!(last_error().contains(&ChannelRefusal::Handshake.to_string()));
+    raw.join().unwrap();
+    // SAFETY: the started node owns its manager until stopped.
+    unsafe {
+        assert_eq!(connection::hew_connmgr_count((*node.as_ptr()).conn_mgr), 0);
+        assert_eq!(hew_node_stop(node.as_ptr()), 0);
     }
 }
 
 #[test]
-fn tcp_accept_requires_hybrid_noise() {
+fn tcp_accept_requires_hybrid_tls_before_publishing_a_peer() {
     let _guard = crate::runtime_test_guard();
-    let dir = tempfile::tempdir().expect("key directory");
-    let (a, a_path) = mint_identity(dir.path(), "a.key");
-    let (b, b_path) = mint_identity(dir.path(), "b.key");
-    let (raw_peer, _) = mint_identity(dir.path(), "raw.key");
-    let (a_pub, b_pub, raw_pub) = (a.public(), b.public(), raw_peer.public());
-    let (node_a, _) = start_tcp_node_pinning(720, a, &a_path, &[(721, b_pub)]);
-    let (node_b, port_b) = start_tcp_node_pinning(721, b, &b_path, &[(720, a_pub), (722, raw_pub)]);
-
-    // A pinned key cannot admit a dialler that omits hybrid Noise.
-    for offers_noise in [false, true] {
-        let mut raw = TcpStream::connect(("127.0.0.1", port_b)).expect("raw dial");
-        write_frame(
-            &mut raw,
-            &crate::connection::test_handshake_record(
-                crate::node_identity::NodeId::from_noise_static_key(&raw_pub),
-                1,
-                raw_pub,
-                offers_noise,
-                false,
-            ),
-        );
-        let _ = read_frame(&mut raw);
-        offer_plaintext_frame(&mut raw);
-        assert!(
-            read_until_closed(&mut raw).is_empty(),
-            "the node closes a non-hybrid dialler without sending node traffic"
-        );
-        // SAFETY: node_b is live and started.
-        let installed = unsafe { connection::hew_connmgr_count((*node_b.as_ptr()).conn_mgr) };
-        assert_eq!(installed, 0, "the non-hybrid dialler must stay unroutable");
+    let (node_a, _, node_b, port_b) = start_authorized_tcp_pair(720, 721);
+    let mut raw = TcpStream::connect(("127.0.0.1", port_b)).expect("raw dial");
+    raw.set_read_timeout(Some(Duration::from_secs(4))).unwrap();
+    raw.write_all(b"plaintext node peer").unwrap();
+    let mut first = [0; 1];
+    match raw.read(&mut first) {
+        Ok(0) => {}
+        Err(error) if error.kind() == std::io::ErrorKind::ConnectionReset => {}
+        other => panic!("plaintext connection should close: {other:?}"),
     }
-
+    // Offer TLS 1.3 and the right application protocol, with only classical
+    // X25519. Refusal must precede the server's first handshake flight.
+    let mut provider = aws_lc_rs::default_provider();
+    provider.kx_groups = vec![aws_lc_rs::kx_group::X25519];
+    let mut config = rustls::ClientConfig::builder_with_provider(Arc::new(provider))
+        .with_protocol_versions(&[&rustls::version::TLS13])
+        .unwrap()
+        .with_root_certificates(rustls::RootCertStore::empty())
+        .with_no_client_auth();
+    config.alpn_protocols = vec![crate::node_tls::HEW_MESH_ALPN.to_vec()];
+    let mut client =
+        rustls::ClientConnection::new(Arc::new(config), "hew-mesh.local".try_into().unwrap())
+            .unwrap();
+    let mut classical = TcpStream::connect(("127.0.0.1", port_b)).unwrap();
+    classical
+        .set_read_timeout(Some(Duration::from_secs(4)))
+        .unwrap();
+    while client.wants_write() {
+        assert!(client.write_tls(&mut classical).unwrap() > 0);
+    }
+    match classical.read(&mut first) {
+        Ok(0) => {}
+        Ok(1) if first[0] == 21 => {} // TLS alert
+        Err(error) if error.kind() == std::io::ErrorKind::ConnectionReset => {}
+        other => panic!("classical-only TLS should close without a ServerHello: {other:?}"),
+    }
+    // SAFETY: node_b is live and started.
+    let installed = unsafe { connection::hew_connmgr_count((*node_b.as_ptr()).conn_mgr) };
+    assert_eq!(installed, 0);
     let target = CString::new(format!("127.0.0.1:{port_b}")).expect("connect target");
     // SAFETY: both nodes are live and started.
     unsafe {
@@ -241,7 +151,7 @@ fn start_recording_relay(upstream_port: u16) -> (u16, Arc<Mutex<Vec<u8>>>) {
 }
 
 #[test]
-fn tcp_noise_channel_never_carries_node_traffic_in_the_clear() {
+fn tcp_tls_channel_never_carries_node_traffic_in_the_clear() {
     let _guard = crate::runtime_test_guard();
     let (node_a, _, node_b, port_b) = start_authorized_tcp_pair(730, 731);
     let (relay_port, recorded) = start_recording_relay(port_b);
@@ -294,7 +204,7 @@ fn tcp_noise_channel_never_carries_node_traffic_in_the_clear() {
             .expect("authenticated target claim")
             .send(&clear)
     };
-    assert_eq!(rc, 0, "the send over the Noise channel succeeds");
+    assert_eq!(rc, 0, "the send over the TLS channel succeeds");
     poll_until(|_| {
         let crossed = recorded.lock_or_recover().len() >= before + marker.len();
         if !crossed {

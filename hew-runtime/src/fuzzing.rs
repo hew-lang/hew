@@ -275,8 +275,7 @@ impl Generated for protocol::ClusterMember {
     generated_codec!();
     fn sample() -> Self {
         protocol::ClusterMember {
-            transport: 0,
-            credential: vec![0x5a; 32],
+            signer: vec![0x5a; 32],
         }
     }
 }
@@ -288,8 +287,7 @@ impl Generated for protocol::ClusterEnrollment {
             protocol::ClusterEnrollment {
                 authority: vec![0x11; 32],
                 member: protocol::ClusterMember {
-                    transport: 1,
-                    credential: vec![0x30, 0x82, 0x01, 0x0a],
+                    signer: vec![0x30, 0x82, 0x01, 0x0a],
                 }
                 .encode(Format::Cbor),
                 signature: vec![0x22; 64],
@@ -368,8 +366,9 @@ impl Generated for protocol::NodeHandshake {
                 feature_flags: 3,
                 node: session(2).node_id.to_bytes().to_vec(),
                 incarnation: 1,
-                noise_key: vec![0x42; 32],
+                signer: vec![0x42; 32],
                 enrollment: Vec::new(),
+                proof: vec![0x33; 64],
             }
         }
     }

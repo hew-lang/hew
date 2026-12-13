@@ -1,154 +1,42 @@
-#![cfg(all(feature = "quic", not(target_family = "wasm")))]
+//! Isolated low-level nodes always default to TCP. Launch the test in a
+//! child process so neither scheduler nor test threads race environment writes.
 
-use std::ffi::{CStr, CString};
-use std::sync::Mutex;
+#![cfg(not(target_family = "wasm"))]
 
-use hew_runtime::hew_node::{hew_node_free, hew_node_new, hew_node_start, hew_node_stop};
-
-static ENV_TEST_LOCK: Mutex<()> = Mutex::new(());
-
-struct EnvRestore {
-    key: &'static str,
-    value: Option<String>,
-}
-
-impl EnvRestore {
-    fn set(key: &'static str, value: &str) -> Self {
-        let previous = std::env::var(key).ok();
-        // SAFETY: transport selector tests serialize process-global env mutation.
-        unsafe { std::env::set_var(key, value) };
-        Self {
-            key,
-            value: previous,
-        }
-    }
-}
-
-impl Drop for EnvRestore {
-    fn drop(&mut self) {
-        // SAFETY: transport selector tests serialize process-global env mutation.
-        unsafe {
-            match &self.value {
-                Some(value) => std::env::set_var(self.key, value),
-                None => std::env::remove_var(self.key),
-            }
-        }
-    }
-}
-
-struct TestNode(*mut hew_runtime::hew_node::HewNode);
-
-impl TestNode {
-    fn new(node_id: u16) -> Self {
-        // `hew_node_new` records the node in the runtime-owned node slot, so a
-        // default runtime must be installed first or the slot resolver traps.
-        // `hew_sched_init` is idempotent: the first call installs the default
-        // runtime, later calls are no-ops.
-        hew_runtime::scheduler::hew_sched_init();
-        let bind = CString::new("127.0.0.1:0").unwrap();
-        // SAFETY: bind is a valid C string for the duration of this call.
-        let node = unsafe { hew_node_new(node_id, bind.as_ptr()) };
-        assert!(!node.is_null(), "hew_node_new returned null");
-        Self(node)
-    }
-
-    fn as_ptr(&self) -> *mut hew_runtime::hew_node::HewNode {
-        self.0
-    }
-
-    fn transport(&self) -> *mut hew_runtime::transport::HewTransport {
-        // SAFETY: TestNode owns a live node pointer until Drop.
-        unsafe { (*self.0).transport }
-    }
-}
-
-impl Drop for TestNode {
-    fn drop(&mut self) {
-        if !self.0.is_null() {
-            // SAFETY: TestNode owns the pointer returned by hew_node_new.
-            unsafe { hew_node_free(self.0) };
-            self.0 = std::ptr::null_mut();
-        }
-    }
-}
-
-fn last_error() -> String {
-    let ptr = hew_runtime::hew_last_error();
-    if ptr.is_null() {
-        return String::new();
-    }
-    // SAFETY: hew_last_error returns a valid thread-local C string pointer.
-    unsafe { CStr::from_ptr(ptr) }
-        .to_string_lossy()
-        .into_owned()
-}
-
-fn start_node(node: &TestNode) -> i32 {
-    // SAFETY: TestNode owns a valid pointer returned by hew_node_new.
-    unsafe { hew_node_start(node.as_ptr()) }
-}
-
-fn stop_node(node: &TestNode) -> i32 {
-    // SAFETY: TestNode owns a running/stoppable node pointer.
-    unsafe { hew_node_stop(node.as_ptr()) }
-}
-
-fn is_quic_mesh_transport(node: &TestNode) -> bool {
-    // SAFETY: TestNode owns a live node and exposes its current transport pointer.
-    unsafe { hew_runtime::quic_mesh::hew_transport_is_quic_mesh(node.transport()) }
-}
+use hew_runtime::hew_node::{hew_node_free, hew_node_new, hew_node_start};
 
 #[test]
-fn hew_transport_quic_mesh_selects_native_mesh_transport() {
-    let _lock = ENV_TEST_LOCK
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
-    let _transport = EnvRestore::set("HEW_TRANSPORT", "quic-mesh");
-
-    let node = TestNode::new(601);
-    assert_eq!(start_node(&node), 0, "{}", last_error());
-    assert!(is_quic_mesh_transport(&node));
-    assert_eq!(stop_node(&node), 0, "{}", last_error());
-}
-
-#[test]
-fn hew_transport_tcp_works_and_legacy_quic_refuses() {
-    let _lock = ENV_TEST_LOCK
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
-
-    {
-        let _transport = EnvRestore::set("HEW_TRANSPORT", "tcp");
-        let node = TestNode::new(602);
-        assert_eq!(start_node(&node), 0, "{}", last_error());
-        assert!(!is_quic_mesh_transport(&node));
-        assert_eq!(stop_node(&node), 0, "{}", last_error());
+fn low_level_default_ignores_stale_transport_settings() {
+    const TEST: &str = "low_level_default_ignores_stale_transport_settings";
+    if std::env::var("HEW_DEATH_TEST").as_deref() != Ok(TEST) {
+        for stale in ["quic-mesh", "bogus"] {
+            let output = std::process::Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", TEST, "--nocapture"])
+                .env("HEW_WORKERS", "1")
+                .env("HEW_DEATH_TEST", TEST)
+                .env("HEW_TRANSPORT", stale)
+                .output()
+                .unwrap();
+            assert!(output.status.success(), "stale {stale}: {output:?}");
+            assert!(String::from_utf8_lossy(&output.stdout).contains("started TCP"));
+        }
+        return;
     }
 
-    {
-        let _transport = EnvRestore::set("HEW_TRANSPORT", "quic");
-        let node = TestNode::new(603);
-        assert_eq!(start_node(&node), -1);
-        assert!(last_error().contains("unknown transport 'quic'"));
-        assert!(node.transport().is_null());
+    let stale = std::env::var_os("HEW_TRANSPORT");
+    hew_runtime::scheduler::hew_sched_init();
+    // SAFETY: this process owns the fresh node and its static bind string.
+    unsafe {
+        let node = hew_node_new(601, c"127.0.0.1:0".as_ptr());
+        assert!(!node.is_null());
+        assert_eq!(hew_node_start(node), 0);
+        assert!(!(*node).transport.is_null());
+        #[cfg(feature = "quic")]
+        assert!(!hew_runtime::quic_mesh::hew_transport_is_quic_mesh(
+            (*node).transport
+        ));
+        hew_node_free(node);
     }
-}
-
-#[test]
-fn hew_transport_unknown_env_value_fails_closed() {
-    let _lock = ENV_TEST_LOCK
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
-    let _transport = EnvRestore::set("HEW_TRANSPORT", "bogus");
-    let node = TestNode::new(604);
-    assert_eq!(start_node(&node), -1);
-    let err = last_error();
-    assert!(
-        err.contains("unknown transport 'bogus'"),
-        "unexpected error: {err}"
-    );
-    assert!(
-        node.transport().is_null(),
-        "unknown transport must not allocate a fallback transport"
-    );
+    assert_eq!(std::env::var_os("HEW_TRANSPORT"), stale);
+    println!("started TCP");
 }

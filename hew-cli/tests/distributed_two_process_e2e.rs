@@ -347,7 +347,7 @@ impl Drop for PeerLink {
     }
 }
 
-/// Nodes share one installed cluster authority, with separate stable transport
+/// Nodes share one installed cluster authority, with separate stable signing
 /// identities and enrolments. Session journals remain owned by each node.
 struct SecureScenario {
     kx_dir: tempfile::TempDir,
@@ -364,7 +364,7 @@ impl SecureScenario {
     }
 
     fn with_roles(mesh: bool, roles: &[&str]) -> Self {
-        let kx_dir = support::distributed::credentials(mesh, roles);
+        let kx_dir = support::distributed::credentials(roles);
         Self { kx_dir, mesh }
     }
 
@@ -681,7 +681,7 @@ fn run_watcher_drop_scenario(scenario: &str) -> String {
     let scene = SecureScenario::new();
 
     // Concurrent launch for the mutual credential exchange (see
-    // `run_two_process_scenario`): the server needs the client's Noise
+    // `run_two_process_scenario`): the server needs the client's node signing
     // credential to reach READY, so both must be live before we read READY.
     let mut server = scene.spawn_server(scenario);
     let mut client = scene.spawn_client(scenario, &[]);
@@ -1536,7 +1536,7 @@ fn local_actor_operations_compose_with_imported_peer() {
     );
 }
 
-/// A valid v2 Noise handshake admits the key-derived peer identity and carries a
+/// A channel-bound signing proof admits the key-derived peer identity and carries a
 /// typed request/reply round trip; a credential enrolled under another root
 /// remains unroutable.
 #[test]
@@ -1578,19 +1578,23 @@ fn enrolled_mesh_peers_call_and_refuse_a_foreign_authority() {
     }
 }
 
-/// Valid mesh frames larger than the initial reader buffer retain framing.
+/// Both carriers preserve frames larger than the initial reader buffer.
 #[test]
-fn mesh_large_requests_replies_and_declared_errors_preserve_following_frames() {
-    let scene = SecureScenario::with_transport(true);
-    let mut server = scene.spawn_server("mesh_large");
-    let client = scene.spawn_client("mesh_large", &[]);
-    let _server_stdout = wait_for_server_ready(&mut server);
-    let stdout = run_client_to_completion(client, 0, StderrExpectation::Ignore);
-    assert!(
-        stdout.contains("PASS mesh_large request reply declared-error following-frame no-replay"),
-        "{stdout}"
-    );
-    assert!(!stdout.contains("FAIL "), "{stdout}");
+fn large_requests_replies_and_declared_errors_preserve_following_frames() {
+    for mesh in [false, true] {
+        let scene = SecureScenario::with_transport(mesh);
+        let mut server = scene.spawn_server("large_frames");
+        let client = scene.spawn_client("large_frames", &[]);
+        let _server_stdout = wait_for_server_ready(&mut server);
+        let stdout = run_client_to_completion(client, 0, StderrExpectation::Ignore);
+        assert!(
+            stdout.contains(
+                "PASS large_frames request reply declared-error following-frame no-replay"
+            ),
+            "{stdout}"
+        );
+        assert!(!stdout.contains("FAIL "), "{stdout}");
+    }
 }
 
 /// A relay carries an independent authenticated origin session and its grant.

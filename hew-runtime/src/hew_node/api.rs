@@ -2,17 +2,12 @@
 
 use super::{
     hew_node_free, hew_node_lookup_location, hew_node_new, hew_node_register,
-    hew_node_set_auth_snapshot, hew_node_start, hew_node_stop, hew_node_unregister,
-    normalize_transport_name, peer_transport_env_name, peer_transport_from_normalized,
-    transport_selection_from_env, with_current_node, with_current_node_read, HewNode,
-    TransportSelection,
+    hew_node_set_auth_snapshot, hew_node_start, hew_node_unregister, with_current_node,
+    with_current_node_read, with_current_node_snapshot, HewNode,
 };
 use crate::connection;
 use crate::node_identity::{HewLocation, HewNodeId, Location};
-#[cfg(test)]
-use crate::peer_binding::PeerCredential;
-use crate::peer_binding::TransportSelection as PeerTransport;
-use crate::peer_binding::{ConfigState, PEER_AUTH_STATE};
+use crate::peer_binding::{PeerAuthConfig, PeerAuthSnapshot, TransportSelection as PeerTransport};
 use crate::set_last_error;
 use crate::transport::HEW_CONN_INVALID;
 use crate::vec::HewVec;
@@ -23,7 +18,7 @@ use std::ptr;
 use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex};
 
-unsafe fn parse_connect_target(addr: *const c_char) -> Option<(Option<u16>, CString)> {
+unsafe fn parse_connect_target(addr: *const c_char) -> Option<CString> {
     // SAFETY: caller validates non-null and C-string.
     let c_addr = unsafe { CStr::from_ptr(addr) };
     // A reconnect re-dials this text, so it must be UTF-8.
@@ -34,17 +29,17 @@ unsafe fn parse_connect_target(addr: *const c_char) -> Option<(Option<u16>, CStr
     if c_addr.to_bytes().is_empty() {
         return None;
     }
-    Some((None, CString::new(c_addr.to_bytes()).ok()?))
+    CString::new(c_addr.to_bytes()).ok()
 }
 
 /// Validate seed syntax without resolving a hostname or requiring its peer
 /// to be present. TCP's transport accepts numeric socket addresses; QUIC also
 /// accepts a host and port through its existing platform resolver.
-fn valid_seed_address(address: &str, transport: u8) -> bool {
+fn valid_seed_address(address: &str, transport: PeerTransport) -> bool {
     if address.parse::<std::net::SocketAddr>().is_ok() {
         return true;
     }
-    if transport != 1 {
+    if transport != PeerTransport::QuicMesh {
         return false;
     }
     let Some((host, port)) = address.rsplit_once(':') else {
@@ -87,7 +82,7 @@ unsafe fn node_connect_inner(node: *mut HewNode, addr: *const c_char) -> c_int {
     }
 
     // SAFETY: addr pointer is non-null and valid by caller contract.
-    let Some((expected_peer_node_id, target_addr)) = (unsafe { parse_connect_target(addr) }) else {
+    let Some(target_addr) = (unsafe { parse_connect_target(addr) }) else {
         set_last_error("hew_node_connect: invalid connect target");
         return NodeFailure::Config as c_int;
     };
@@ -119,32 +114,10 @@ unsafe fn node_connect_inner(node: *mut HewNode, addr: *const c_char) -> c_int {
             NodeFailure::Unreachable as c_int
         };
     }
-    if let Some(expected) = expected_peer_node_id {
-        // SAFETY: conn_mgr is live and conn_id was just returned by this node's
-        // transport. The expectation is consumed by hew_connmgr_add.
-        if unsafe { connection::hew_connmgr_expect_peer(node.conn_mgr, conn_id, expected) } != 0 {
-            // hew_connmgr_expect_peer does not take ownership on failure.
-            // SAFETY: transport and conn_id are still owned by this function.
-            if let Some(close_fn) = ops.close_conn {
-                // SAFETY: conn_id was just created by this transport and has not
-                // been transferred to the connection manager.
-                unsafe { close_fn(t.r#impl, conn_id) };
-            }
-            return NodeFailure::Refused as c_int;
-        }
-    }
 
     // SAFETY: conn_mgr pointer is valid and owned by this node; admission owns
     // conn_id from here and arms reconnect on the connection it keeps.
-    if unsafe {
-        connection::add_dialled_connection(
-            node.conn_mgr,
-            conn_id,
-            &target_addr,
-            expected_peer_node_id,
-        )
-    } != 0
-    {
+    if unsafe { connection::add_dialled_connection(node.conn_mgr, conn_id, &target_addr) } != 0 {
         // Admission closed conn_id on failure; no close needed here.
         let detail = {
             let error = crate::hew_last_error();
@@ -250,44 +223,9 @@ pub(super) fn select_local_route_slot(
     None
 }
 
-/// Merge the start-time transport selection into staged pre-start config.
-///
-/// # Errors
-///
-/// Returns a typed message when an environment value is malformed.
-fn merge_start_env_into_config(
-    cfg: &mut crate::peer_binding::PeerAuthConfig,
-) -> Result<(), String> {
-    // Transport (issue #2652): a selection pinned by an earlier transport-
-    // sensitive op (`Node::set_transport` / `Node::load_keys` /
-    // test peer bindings) is authoritative and wins over any later env change —
-    // start uses the STORED selection. Only when unpinned do we adopt the
-    // start-time env selection.
-    let effective = if let Some(pinned) = cfg.transport {
-        pinned
-    } else {
-        let sel = transport_selection_from_env()?.as_peer_transport();
-        cfg.transport = Some(sel);
-        sel
-    };
-    // Re-assert the effective selection onto `HEW_TRANSPORT` so the low-level
-    // transport construction (which reads the env) builds the stored selection,
-    // not a value that diverged after the pin.
-    // SAFETY: ENV_LOCK synchronises access to the process-global environ array.
-    crate::env::ENV_LOCK.access(|()| unsafe {
-        std::env::set_var("HEW_TRANSPORT", peer_transport_env_name(effective));
-    });
-    Ok(())
-}
-
-/// `Node::start(addr)` — Create and start a node, binding to `addr`.
-///
-/// # Safety
-///
-/// `addr` must be a valid null-terminated C string.
 /// ABI view of the source-owned `NodeConfig` record. `Node.start` consumes the
 /// record, so this boundary copies the configuration into Rust values and
-/// releases every managed field before staging the runtime state.
+/// releases every managed field on all return paths.
 #[repr(C)]
 #[derive(Debug)]
 pub struct HewNodeConfig {
@@ -298,10 +236,9 @@ pub struct HewNodeConfig {
     pub(super) seeds: *mut HewVec,
 }
 
-/// Serializes complete source-owned `NodeConfig` transactions. It owns no
-/// configuration state; `PEER_AUTH_STATE` remains the lifecycle authority.
-static NODE_CONFIG_TRANSACTION: std::sync::LazyLock<Mutex<()>> =
-    std::sync::LazyLock::new(|| Mutex::new(()));
+/// Keep public start, seed registration, rollback and shutdown mutually
+/// exclusive. The active runtime slot owns the node and its immutable config.
+static NODE_CONFIG_TRANSACTION: Mutex<()> = Mutex::new(());
 
 const _: () = {
     assert!(std::mem::size_of::<HewNodeConfig>() == 5 * std::mem::size_of::<usize>());
@@ -312,446 +249,255 @@ const _: () = {
     assert!(std::mem::offset_of!(HewNodeConfig, seeds) == 4 * std::mem::size_of::<usize>());
 };
 
-struct ConsumedNodeConfig {
-    bind: *const HewString,
-    transport: u8,
-    key: *const HewString,
-    cluster: *const HewString,
-    seeds: *mut HewVec,
-}
+struct ConsumedNodeConfig(HewNodeConfig);
 
 impl Drop for ConsumedNodeConfig {
     fn drop(&mut self) {
-        for field in [self.bind, self.key, self.cluster] {
+        for field in [self.0.bind, self.0.key, self.0.cluster] {
             if !field.is_null() {
                 // SAFETY: this owner is created only from the moved managed fields
                 // of one NodeConfig and drops each managed string once.
                 unsafe { crate::string::hew_string_drop(field.cast_mut()) };
             }
         }
-        if !self.seeds.is_null() {
+        if !self.0.seeds.is_null() {
             // SAFETY: this owner consumes the sole moved seed vector once.
-            unsafe { crate::vec::hew_vec_free(self.seeds) };
+            unsafe { crate::vec::hew_vec_free(self.0.seeds) };
         }
     }
 }
 
-unsafe fn config_string(value: *const HewString, field: &str) -> Result<String, c_int> {
-    if value.is_null() {
-        set_last_error(format!("NodeConfig.{field} is null"));
-        return Err(-1);
-    }
-    // SAFETY: ConsumedNodeConfig keeps the field live through this copy.
-    Ok(unsafe { string_as_str(value) }.to_owned())
+fn start_error(kind: NodeFailure, message: impl Into<String>) -> c_int {
+    set_last_error(message);
+    kind as c_int
 }
 
-unsafe fn config_strings(value: *mut HewVec, field: &str) -> Result<Vec<String>, c_int> {
-    if value.is_null() {
-        set_last_error(format!("NodeConfig.{field} is null"));
-        return Err(-1);
+fn key_load_error(error: impl std::fmt::Display) -> c_int {
+    let message = format!("Node.start: cannot load node identity: {error}");
+    eprintln!("hew: {message} (fail-closed)");
+    start_error(NodeFailure::Key, message)
+}
+
+/// Decode each managed seed once and reject malformed targets before key I/O.
+fn seed_targets(
+    config: &ConsumedNodeConfig,
+    bind: &str,
+    transport: PeerTransport,
+) -> Result<Vec<String>, c_int> {
+    let seeds = config.0.seeds;
+    if seeds.is_null() {
+        return Err(start_error(NodeFailure::Config, "NodeConfig.seeds is null"));
     }
-    // SAFETY: ConsumedNodeConfig keeps the field live through this decode.
-    let len = unsafe { crate::vec::hew_vec_len(value) };
+    // SAFETY: the consumed config owns the vector for this entire decode.
+    let len = unsafe { crate::vec::hew_vec_len(seeds) };
     if len < 0 {
-        set_last_error(format!("NodeConfig.{field} has an invalid length"));
-        return Err(-1);
+        return Err(start_error(
+            NodeFailure::Config,
+            "NodeConfig.seeds has an invalid length",
+        ));
     }
-    let mut strings = Vec::with_capacity(usize::try_from(len).map_err(|_| -1)?);
+    let mut targets = Vec::new();
     for index in 0..len {
-        // SAFETY: index is within the checked vector range.
-        let item = unsafe { crate::vec::hew_vec_get_str(value, index) };
-        if item.is_null() {
-            set_last_error(format!("NodeConfig.{field}[{index}] is null"));
-            return Err(-1);
+        // SAFETY: index is within the checked string-vector range.
+        let seed = unsafe { crate::vec::hew_vec_get_str(seeds, index) };
+        // SAFETY: the getter returns an owned managed string, possibly empty.
+        let target_addr = unsafe { string_as_str(seed) }.to_owned();
+        // SAFETY: balance the owned getter result, including on validation errors.
+        unsafe { crate::string::hew_string_drop(seed.cast_mut()) };
+        if target_addr.contains('\0') || !valid_seed_address(&target_addr, transport) {
+            return Err(start_error(
+                NodeFailure::Config,
+                "Node::start: invalid seed address",
+            ));
         }
-        // SAFETY: getter result is live until balanced below.
-        strings.push(unsafe { string_as_str(item) }.to_owned());
-        // SAFETY: balances the owned getter result.
-        unsafe { crate::string::hew_string_drop(item.cast_mut()) };
+        if target_addr != bind && !targets.contains(&target_addr) {
+            targets.push(target_addr);
+        }
     }
-    Ok(strings)
+    Ok(targets)
 }
 
-/// Clear a previous incomplete source-config staging transaction. A running
-/// node owns its state and must never be overwritten by a second start call.
-fn reset_node_config_staging() -> Result<(), c_int> {
-    let mut guard = PEER_AUTH_STATE
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
-    match guard.state {
-        ConfigState::Building(_) => {
-            guard.state = ConfigState::default();
-            Ok(())
-        }
-        ConfigState::Starting { .. } | ConfigState::Running { .. } => {
-            set_last_error("Node::start: a public node lifecycle is already active (fail-closed)");
-            Err(-1)
-        }
+fn start_snapshot(
+    transport: PeerTransport,
+    key: &str,
+    cluster: &str,
+) -> Result<PeerAuthSnapshot, c_int> {
+    use std::path::Path;
+
+    if key.is_empty() || key.contains('\0') {
+        return Err(start_error(
+            NodeFailure::Key,
+            "Node::start: a valid identity key is required",
+        ));
     }
+    let mut auth = PeerAuthConfig::default();
+    auth.transport = Some(transport);
+    if let Some(policy) = cluster.strip_prefix("spiffe:") {
+        let workload = crate::workload::Workload::load(Path::new(policy)).map_err(|error| {
+            start_error(
+                NodeFailure::Key,
+                format!("Node::start: workload identity: {error}"),
+            )
+        })?;
+        auth.workload = Some(Arc::new(workload));
+    } else if !cluster.is_empty() {
+        let admission =
+            crate::cluster_admission::Admission::load(Path::new(cluster)).map_err(|error| {
+                start_error(
+                    NodeFailure::Key,
+                    format!("Node::start: cluster enrolment: {error}"),
+                )
+            })?;
+        auth.admission = Some(Arc::new(admission));
+    }
+    let signer = if key == ":ephemeral:" {
+        if auth.workload.is_none() {
+            return Err(start_error(
+                NodeFailure::Key,
+                "Node::start: ephemeral identity requires SPIFFE workload admission",
+            ));
+        }
+        crate::node_signer::NodeSigner::ephemeral()
+    } else {
+        let path = Path::new(key);
+        auth.identity_path = Some(path.to_path_buf());
+        crate::node_signer::NodeSigner::load_or_create(path)
+    }
+    .map_err(key_load_error)?;
+    auth.node_identity = Some(signer.node_id());
+    auth.signer = Some(Arc::new(signer));
+    if auth.workload.is_none() {
+        auth.mesh_identity = Some(crate::node_tls::fresh_identity().map_err(key_load_error)?);
+    }
+    auth.validate_public()
+        .map_err(|message| start_error(NodeFailure::Key, message))?;
+    let offset = LOCAL_ROUTE_SLOT_COUNTER.fetch_add(1, Ordering::Relaxed);
+    auth.local_route_slot =
+        select_local_route_slot(process_route_slot_base(), offset, auth.bindings());
+    if auth.local_route_slot.is_none() {
+        return Err(start_error(
+            NodeFailure::Config,
+            "Node::start: no free local route slot remains after peer bindings",
+        ));
+    }
+    auth.snapshot_for_start()
+        .map_err(|message| start_error(NodeFailure::Key, message))
 }
 
 /// Start a node from one complete source-owned configuration record.
 ///
 /// # Safety
 ///
-/// The config pointer must name the exact compiler-lowered source record
-/// and remain live for the duration of this call.
-#[expect(
-    clippy::too_many_lines,
-    reason = "one transaction keeps the staged configuration and rollback boundaries auditable"
-)]
+/// The pointer must name a live compiler-lowered record. The call consumes
+/// ownership of the managed strings and seed vector, including on failure.
 #[no_mangle]
 pub unsafe extern "C" fn hew_node_api_start_config(config: *const HewNodeConfig) -> c_int {
+    if config.is_null() {
+        return start_error(NodeFailure::Config, "Node::start: NodeConfig is null");
+    }
+    // SAFETY: the caller moves all managed fields to this transaction.
+    let config = ConsumedNodeConfig(unsafe { config.read() });
     let _transaction = NODE_CONFIG_TRANSACTION
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
-    if config.is_null() {
-        set_last_error("Node::start: NodeConfig is null");
-        return -1;
+    if with_current_node_read(|current| *current != 0) {
+        return start_error(
+            NodeFailure::Refused,
+            "Node::start: a node is already active",
+        );
     }
-    // SAFETY: the ABI contract above requires a live compiler-lowered record.
-    let config = unsafe { &*config };
-    let owned = ConsumedNodeConfig {
-        bind: config.bind,
-        transport: config.transport,
-        key: config.key,
-        cluster: config.cluster,
-        seeds: config.seeds,
-    };
-    // SAFETY: each helper validates its managed source handle before borrowing.
-    let Ok(bind) = (unsafe { config_string(owned.bind, "bind") }) else {
-        return -1;
-    };
-    let transport = match owned.transport {
-        0 => c"tcp",
-        1 => c"quic-mesh",
+    let transport = match config.0.transport {
+        0 => PeerTransport::Tcp,
+        1 if cfg!(feature = "quic") => PeerTransport::QuicMesh,
+        1 => {
+            return start_error(
+                NodeFailure::Config,
+                "Node::start: selected transport requires the hew-runtime quic feature",
+            )
+        }
         _ => {
-            set_last_error("Node::start: invalid NodeTransport tag");
-            return NodeFailure::Config as c_int;
+            return start_error(
+                NodeFailure::Config,
+                "Node::start: invalid NodeTransport tag",
+            )
         }
     };
-    let key = if owned.key.is_null() {
-        // The managed empty-string representation is a null handle. This is the
-        // NodeConfig.at default; start validation refuses it until the caller
-        // supplies a stable key path.
-        String::new()
-    } else {
-        // SAFETY: the helper validates the non-null managed source handle.
-        let Ok(key) = (unsafe { config_string(owned.key, "key") }) else {
-            return -1;
-        };
-        key
+    // SAFETY: the config owner keeps each managed string live, including
+    // null handles representing empty strings, until the transaction ends.
+    let (bind, key, cluster) = unsafe {
+        (
+            string_as_str(config.0.bind),
+            string_as_str(config.0.key),
+            string_as_str(config.0.cluster),
+        )
     };
-    let cluster = if owned.cluster.is_null() {
-        String::new()
-    } else {
-        // SAFETY: the config owner keeps the managed path live through this copy.
-        let Ok(path) = (unsafe { config_string(owned.cluster, "cluster") }) else {
-            return -1;
-        };
-        path
-    };
-    let admission = if cluster.is_empty() {
-        None
-    } else {
-        match crate::cluster_admission::Admission::load(std::path::Path::new(&cluster)) {
-            Ok(admission) => Some(Arc::new(admission)),
-            Err(error) => {
-                set_last_error(format!("Node::start: cluster enrollment: {error}"));
-                return NodeFailure::Key as c_int;
-            }
-        }
-    };
-    // SAFETY: the helper validates and balances every borrowed vector string.
-    let Ok(seeds) = (unsafe { config_strings(owned.seeds, "seeds") }) else {
-        return -1;
-    };
-    let key = if key.is_empty() {
-        None
-    } else if let Ok(key) = CString::new(key) {
-        Some(key)
-    } else {
-        set_last_error("Node::start: key contains NUL");
-        return NodeFailure::Key as c_int;
-    };
-    let Ok(bind_c) = CString::new(bind.clone()) else {
-        set_last_error("Node::start: bind contains NUL");
-        return -1;
-    };
-    let mut seed_targets: Vec<connection::SeedTarget> = Vec::with_capacity(seeds.len());
-    for seed in seeds {
-        let Ok(seed) = CString::new(seed) else {
-            set_last_error("Node::start: seed contains NUL");
-            return NodeFailure::Config as c_int;
-        };
-        // SAFETY: this seed C string remains live throughout parsing.
-        let Some((expected_node_id, target_addr)) =
-            (unsafe { parse_connect_target(seed.as_ptr()) })
-        else {
-            set_last_error("Node::start: invalid seed target");
-            return NodeFailure::Config as c_int;
-        };
-        let target_addr = target_addr.to_string_lossy().into_owned();
-        if !valid_seed_address(&target_addr, config.transport) {
-            set_last_error("Node::start: invalid seed address");
-            return NodeFailure::Config as c_int;
-        }
-        if target_addr == bind {
-            continue;
-        }
-        let target = connection::SeedTarget {
-            target_addr,
-            expected_node_id,
-        };
-        if let Some(existing) = seed_targets
-            .iter()
-            .find(|existing| existing.target_addr == target.target_addr)
-        {
-            if existing != &target {
-                set_last_error("Node::start: conflicting pins for one seed address");
-                return NodeFailure::Config as c_int;
-            }
-            continue;
-        }
-        seed_targets.push(target);
+    if bind.is_empty() {
+        return start_error(NodeFailure::Config, "Node::start: bind is empty");
     }
-
-    // A complete config replaces an incomplete transaction rather than adding
-    // fields to it. This is the only public path that stages these low-level
-    // operations, and every error below restores the empty Building state.
-    if reset_node_config_staging().is_err() {
+    let Ok(bind_c) = CString::new(bind) else {
+        return start_error(NodeFailure::Config, "Node::start: bind contains NUL");
+    };
+    let seeds = match seed_targets(&config, bind, transport) {
+        Ok(seeds) => seeds,
+        Err(status) => return status,
+    };
+    let snapshot = match start_snapshot(transport, key, cluster) {
+        Ok(snapshot) => snapshot,
+        Err(status) => return status,
+    };
+    // The low-level start takes the route slot from the installed snapshot.
+    // SAFETY: bind_c is live and NUL-terminated through the copy.
+    let node = unsafe { hew_node_new(0, bind_c.as_ptr()) };
+    if node.is_null() {
         return NodeFailure::Refused as c_int;
     }
-    let staged = (|| {
-        // SAFETY: the C string lives until this closure returns; the callee
-        // copies its selection into the locked staging record.
-        if unsafe { hew_node_api_set_transport(transport.as_ptr()) } != 0 {
-            return Err(NodeFailure::Refused as c_int);
-        }
-        if let Some(key) = key.as_ref() {
-            // SAFETY: the key C string lives for this complete transaction.
-            if unsafe { hew_node_api_load_keys(key.as_ptr()) } != 0 {
-                return Err(NodeFailure::Key as c_int);
-            }
-        }
-        if key.is_none() {
-            set_last_error("Node::start: a stable identity key is required");
-            return Err(NodeFailure::Key as c_int);
-        }
-        {
-            let mut state = PEER_AUTH_STATE
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            let ConfigState::Building(config) = &mut state.state else {
-                return Err(NodeFailure::Refused as c_int);
-            };
-            config.admission = admission;
-            if let Err(message) = config.validate_public() {
-                set_last_error(message);
-                return Err(NodeFailure::Key as c_int);
-            }
-        }
-        // SAFETY: the bind C string lives until the legacy start call has read it.
-        let status = unsafe { hew_node_api_start(bind_c.as_ptr()) };
-        if status != 0 {
-            return Err(status);
-        }
-        Ok(())
-    })();
-    if let Err(status) = staged {
-        let _ = reset_node_config_staging();
-        return status;
+    // SAFETY: this transaction exclusively owns the fresh, stopped node.
+    unsafe { (*node).api_owned = true };
+    // SAFETY: the stopped node accepts its snapshot before publication.
+    let mut status = unsafe { hew_node_set_auth_snapshot(node, snapshot) };
+    if status == 0 {
+        // SAFETY: this transaction owns the node throughout startup.
+        status = unsafe { hew_node_start(node) };
     }
-
-    let seeds_started = with_current_node_read(|guard| {
-        let node = *guard as *mut HewNode;
-        if node.is_null() {
-            return false;
-        }
-        for target in seed_targets {
-            // SAFETY: the read lock keeps the node and manager alive until
-            // their configured seed worker has been registered for shutdown.
-            if !unsafe { connection::start_seed((*node).conn_mgr, target) } {
-                return false;
+    if status == 0 {
+        status = with_current_node_read(|current| {
+            if *current != node as usize {
+                // A low-level node won publication while we were starting.
+                return start_error(NodeFailure::Refused, "Node::start: another node is active");
             }
-        }
-        true
-    });
-    if !seeds_started {
-        // SAFETY: this start transaction owns the singleton node.
-        unsafe { node_api_shutdown_inner() };
-        return NodeFailure::Refused as c_int;
+            for target in seeds {
+                // SAFETY: the read guard pins this node and its connection manager.
+                if !unsafe { connection::start_seed((*node).conn_mgr, target) } {
+                    return NodeFailure::Refused as c_int;
+                }
+            }
+            0
+        });
     }
-    0
-}
-
-/// Create and start a node, binding to addr.
-///
-/// # Safety
-///
-/// The address must be a valid null-terminated C string.
-#[no_mangle]
-pub unsafe extern "C" fn hew_node_api_start(addr: *const c_char) -> c_int {
-    if addr.is_null() {
-        set_last_error("Node::start: address is null");
-        return -1;
-    }
-    // Fail-closed: a failed pre-start peer-auth step (`Node::load_keys` /
-    // test peer bindings) poisons the staged config; the check runs below inside
-    // the staging lock (D14 — the poison lives on the per-node config, not a
-    // process-global record). The mesh `ensure_identity` boundary re-checks the
-    // installed snapshot as defence in depth.
-
-    // ── Public owner-scoped staging (BLOCK-6) ─────────────────────────────
-    // The singleton public `Node::*` API stages config in `PEER_AUTH_STATE`.
-    // Transition `Building → Starting{owner}` under the lock, then run the
-    // shared low-level start WITHOUT the lock (it reads the node's installed
-    // snapshot, never `ConfigState`), then re-acquire for `Running` / restore.
-    let offset = LOCAL_ROUTE_SLOT_COUNTER.fetch_add(1, Ordering::Relaxed);
-    let (node, cfg, generation) = {
-        let mut guard = PEER_AUTH_STATE
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let ConfigState::Building(building) = &guard.state else {
-            // A public node lifecycle already owns the staging state
-            // (Starting/Running). Refuse a repeated public start (composes with
-            // #2656, which owns the pre-allocation rejection).
-            set_last_error("Node::start: a public node lifecycle is already active (fail-closed)");
-            return -1;
-        };
-        // Merge start-time transport selection into the staged config.
-        let mut cfg = building.clone();
-        // Fail-closed: a failed pre-start peer-auth step poisoned the staged
-        // config. Refuse to start rather than binding a listener with an
-        // ephemeral self-signed identity (the operator's pinned key failed to
-        // load) or an incomplete peer allowlist — the F6 fail-open. The Hew call
-        // form discards this `-1`, so the operator-visible signal is the `hew: `
-        // stderr diagnostic.
-        if let Some(reason) = cfg.setup_error.as_deref() {
-            let msg = format!(
-                "Node::start: refusing to bind listener — peer-auth setup failed (fail-closed): {reason}"
-            );
-            eprintln!("hew: {msg}");
-            set_last_error(msg);
-            return -1;
-        }
-        if let Err(msg) = merge_start_env_into_config(&mut cfg) {
-            eprintln!("hew: {msg}");
-            set_last_error(msg);
-            return -1;
-        }
-        // Pre-listen public validation (fail-closed before allocation).
-        if let Err(msg) = cfg.validate_public() {
-            eprintln!("hew: {msg}");
-            set_last_error(msg);
-            return -1;
-        }
-        // Allocate a receiver-local route slot that cannot collide with a
-        // configured peer slot.
-        let Some(route_slot) =
-            select_local_route_slot(process_route_slot_base(), offset, cfg.bindings())
-        else {
-            let msg = "Node::start: no free local route slot remains after peer bindings";
-            eprintln!("hew: {msg}");
-            set_last_error(msg);
-            return -1;
-        };
-        cfg.local_route_slot = Some(route_slot);
-        let snapshot = match cfg.snapshot_for_start() {
-            Ok(snapshot) => snapshot,
-            Err(msg) => {
-                eprintln!("hew: {msg}");
-                set_last_error(msg);
-                return NodeFailure::Key as c_int;
-            }
-        };
-        // SAFETY: addr was null-checked above and is a valid C string.
-        let node = unsafe { hew_node_new(route_slot.get(), addr) };
-        if node.is_null() {
-            // State unchanged (still Building); the staged config is intact.
-            return -1;
-        }
-        // Install the frozen per-node snapshot before the low-level start.
-        // SAFETY: node was just created and is STOPPED.
-        if unsafe { hew_node_set_auth_snapshot(node, snapshot) } != 0 {
-            // SAFETY: node is valid, not started; free it.
-            unsafe { hew_node_free(node) };
-            return -1;
-        }
-        let generation = guard.next_generation;
-        guard.next_generation = guard.next_generation.wrapping_add(1);
-        guard.state = ConfigState::Starting {
-            generation,
-            owner: node as usize,
-            config: cfg.clone(),
-        };
-        (node, cfg, generation)
-    };
-
-    // SAFETY: node was created above; the low-level start reads node.auth only.
-    let rc = unsafe { hew_node_start(node) };
-    let mut guard = PEER_AUTH_STATE
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
-    if rc == 0 {
-        // Success: compute the standalone identity export clone and go Running.
-        let identity_export = cfg.identity_export_string();
-        let node_identity = cfg.node_identity;
-        if matches!(&guard.state, ConfigState::Starting { generation: g, owner, .. }
-            if *g == generation && *owner == node as usize)
-        {
-            guard.state = ConfigState::Running {
-                generation,
-                owner: node as usize,
-                identity_export,
-                node_identity,
-            };
-        }
-        0
-    } else {
-        // Public fail_start: restore the exact held config iff owner+generation
-        // still match (a concurrent stage that advanced generation is untouched).
-        if let ConfigState::Starting {
-            generation: g,
-            owner,
-            config,
-        } = &guard.state
-        {
-            if *g == generation && *owner == node as usize {
-                let restored = config.clone();
-                guard.state = ConfigState::Building(restored);
-            }
-        }
-        drop(guard);
-        // SAFETY: node is valid but not started; free the allocation.
+    if status != 0 {
+        // SAFETY: we own only this allocation. Free stops any workers already
+        // started and clears the runtime slot only if this node published it.
         unsafe { hew_node_free(node) };
-        rc
     }
+    status
 }
 
 /// `Node::shutdown()` — Stop and free the current node.
 ///
 /// # Safety
 ///
-/// Must only be called when a node was previously started via
-/// [`hew_node_api_start`]. The global `CURRENT_NODE` pointer must still be
-/// valid.
+/// The runtime must remain live throughout shutdown.
 #[no_mangle]
 pub unsafe extern "C" fn hew_node_api_shutdown() -> c_int {
     let _transaction = NODE_CONFIG_TRANSACTION
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
-    // SAFETY: the public lifecycle lock excludes an incomplete source start.
-    unsafe { node_api_shutdown_inner() }
-}
-
-/// Stop the public node while the caller owns its complete lifecycle transaction.
-unsafe fn node_api_shutdown_inner() -> c_int {
     // Claim CURRENT_NODE under the write lock so exactly one caller owns the
     // stop/free sequence.
     let Some(ptr) = with_current_node(|guard| {
         let ptr = *guard as *mut HewNode;
-        if ptr.is_null() {
+        // SAFETY: the write guard pins this slot until ownership transfers.
+        if ptr.is_null() || !unsafe { (*ptr).api_owned } {
             return None;
         }
         *guard = 0;
@@ -762,30 +508,8 @@ unsafe fn node_api_shutdown_inner() -> c_int {
     }) else {
         return -1;
     };
-    // SAFETY: ptr is non-null and was created by hew_node_api_start.
-    unsafe { hew_node_stop(ptr) };
-    // SAFETY: ptr is valid; the node has been stopped.
+    // SAFETY: the public API claimed this node and owns its stop and free.
     unsafe { hew_node_free(ptr) };
-    // Owner-scoped reset: return the public staging state to `Building` and bump
-    // the generation ONLY when the shutting node owns it (mirrors
-    // `hew_node_stop`'s `CURRENT_NODE` owner check). `owner` is compared as an
-    // integer — never dereferenced. A secondary low-level `hew_node_stop` never
-    // reaches this path, so it leaves `ConfigState` intact.
-    {
-        let mut guard = PEER_AUTH_STATE
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let owner_matches = match &guard.state {
-            ConfigState::Running { owner, .. } | ConfigState::Starting { owner, .. } => {
-                *owner == ptr as usize
-            }
-            ConfigState::Building(_) => false,
-        };
-        if owner_matches {
-            guard.state = ConfigState::default();
-            guard.next_generation = guard.next_generation.wrapping_add(1);
-        }
-    }
     0
 }
 
@@ -862,7 +586,7 @@ pub unsafe extern "C" fn hew_node_api_register(
 /// - `name` is null
 /// - `pid` is 0 (sentinel for an invalid actor)
 /// - The actor is not found in the live-actor table
-/// - No node has been started (`hew_node_api_start` not yet called)
+/// - No node has been started
 /// - Internal name-string allocation fails
 ///
 /// On failure, the last error is set via `set_last_error` so callers can
@@ -981,381 +705,16 @@ pub unsafe extern "C" fn hew_node_api_lookup_location_string(
     unsafe { hew_node_api_lookup_location(name.as_ptr(), out) }
 }
 
-/// `Node::set_transport(name)` — Set the transport type before starting.
-///
-/// Supported values: `"tcp"` (default) and `"quic-mesh"`.
-/// Must be called before `Node::start` — and, per issue #2652, before any
-/// transport-sensitive credential is staged (test peer bindings /
-/// `Node::load_keys`). Peer credentials and stable identities are interpreted
-/// under the pinned transport (a 32-byte Noise pubkey on TCP vs a cert SPKI on
-/// quic-mesh), so once any is staged a transport change is refused fail-closed
-/// rather than silently reinterpreting the already-staged material. The
-/// selection is pinned into the pre-start `Building` config so `Node::start`
-/// uses the stored selection.
-///
-/// # Safety
-///
-/// `name` must be a valid null-terminated C string.
+/// Return the active node's public signing key in lowercase hex for enrolment.
+/// The caller owns the returned managed string. A null handle represents the
+/// empty string when no public node is active.
 #[no_mangle]
-pub unsafe extern "C" fn hew_node_api_set_transport(name: *const c_char) -> c_int {
-    // SAFETY: caller guarantees name is a valid C string (or null).
-    let Some(s) = (unsafe { crate::util::cstr_to_str(&name, "hew_node_api_set_transport") }) else {
-        return -1;
-    };
-    let normalized = match normalize_transport_name(s) {
-        Ok(normalized) => normalized,
-        Err(err) => {
-            set_last_error(format!("Node::set_transport: {err}"));
-            return -1;
-        }
-    };
-    let requested = peer_transport_from_normalized(normalized);
-
-    // Transport must be pinned BEFORE identity credential staging (issue #2652):
-    // `Node::load_keys` interpret their credential under the
-    // pinned transport. A `set_transport` after staging would reinterpret the
-    // already-staged Noise pubkeys / mesh SPKIs under a different transport —
-    // credential confusion. Refuse fail-closed (no env mutation) when the
-    // Building config already carries staged credentials and the request would
-    // change the pinned selection; an idempotent re-selection of the same
-    // transport is allowed. While the public node lifecycle owns the state
-    // (Starting/Running) the started node already froze its snapshot, so leave
-    // the env write to preserve legacy behaviour for any low-level node.
-    //
-    // Hold PEER_AUTH_STATE across the staged-credential check, the HEW_TRANSPORT
-    // env write, AND the Building-config pin as ONE critical section. The check
-    // and the pin must be atomic: if the guard were released between them, a
-    // concurrent `Node::load_keys` could stage a credential
-    // under the old transport in the gap and have it silently reinterpreted
-    // under the newly-pinned transport — the exact credential confusion the
-    // check exists to prevent. ENV_LOCK is acquired *inside* the PEER_AUTH_STATE
-    // guard, matching the PEER_AUTH_STATE → ENV_LOCK order that
-    // `merge_start_env_into_config` already establishes (so the two paths cannot
-    // deadlock against each other).
-    {
-        let mut guard = PEER_AUTH_STATE
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if let ConfigState::Building(cfg) = &guard.state {
-            if cfg.has_staged_credentials() && cfg.transport != Some(requested) {
-                drop(guard);
-                let msg = "Node::set_transport: transport cannot be changed after peer \
-                     credentials or a stable identity have been staged (\
-                     Node::load_keys) — select the transport before staging (fail-closed)"
-                    .to_string();
-                eprintln!("hew: {msg}");
-                set_last_error(msg);
-                return -1;
-            }
-        }
-
-        // Still holding PEER_AUTH_STATE: set the process-global selection and pin
-        // it into the Building config so `Node::start` (and `identity_key()`) use
-        // the stored selection and a later start-time env merge does not override
-        // it. Env write and pin are one indivisible step under the guard.
-        // SAFETY: ENV_LOCK synchronises access to the process-global environ array;
-        // set_var is safe under exclusive write access.
-        crate::env::ENV_LOCK.access(|()| unsafe { std::env::set_var("HEW_TRANSPORT", normalized) });
-        if let ConfigState::Building(cfg) = &mut guard.state {
-            cfg.transport = Some(requested);
-        }
-    }
-    0
-}
-
-/// Surface a `Node::load_keys` peer-auth setup failure on
-/// every channel:
-///
-/// - `hew_last_error` — the thread-local programmatic surface (unchanged from
-///   the pre-F6 behaviour);
-/// - a `hew: ` stderr diagnostic — operator-visible, because the Hew call form
-///   discards the `-1` return (these builtins are typed `Unit`);
-/// - the sticky setup-error poison on the staged `Building` config (D14 —
-///   per-node config state, no process-global record), which makes the next
-///   `Node::start` refuse to bind a listener (fail-closed) so a node never
-///   silently comes up with an ephemeral identity or an incomplete peer
-///   allowlist after the operator's setup failed.
-fn node_peer_auth_setup_failed(msg: impl Into<String>) {
-    let msg = msg.into();
-    eprintln!("hew: {msg} (fail-closed)");
-    // Poison the staged config. If a public node lifecycle already owns the
-    // state (Starting/Running) the poison is moot: that node already froze and
-    // installed its snapshot. First poison wins (a later generic failure must
-    // not overwrite the specific first cause).
-    {
-        let mut guard = PEER_AUTH_STATE
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if let ConfigState::Building(cfg) = &mut guard.state {
-            if cfg.setup_error.is_none() {
-                cfg.setup_error = Some(msg.clone());
-            }
-        }
-    }
-    set_last_error(msg);
-}
-
-/// `Node::load_keys(path)` — Load (or, if absent, mint-and-persist) this node's
-/// stable transport identity from `path`, selected by the pinned transport: a
-/// mesh TLS identity (SPKI) on quic-mesh, a stable Noise static keypair on
-/// tcp-noise. Must be called **before** `Node::start` so the listener/handshake
-/// presents the loaded key. Peers pin the resulting public credential via
-/// test peer bindings; persisting the key keeps that credential stable across
-/// restarts. Native only (plain quic has no pinnable peer identity).
-///
-/// Returns `0` on success, `-1` on a null/invalid path or key I/O failure
-/// (error string available via `hew_last_error`). Never fabricates an identity.
-/// On failure the peer-auth setup is marked failed so a subsequent `Node::start`
-/// refuses to bind a listener (fail-closed) rather than silently presenting an
-/// ephemeral identity.
-///
-/// # Safety
-///
-/// `path` must be a valid null-terminated C string.
-#[no_mangle]
-pub unsafe extern "C" fn hew_node_api_load_keys(path: *const c_char) -> c_int {
-    // SAFETY: caller guarantees path is a valid C string (or null).
-    let Some(p) = (unsafe { crate::util::cstr_to_str(&path, "Node::load_keys") }) else {
-        node_peer_auth_setup_failed("Node::load_keys: invalid path argument");
-        return -1;
-    };
-    // Transport-selected identity (issue #2652, D1): load the identity whose
-    // credential the pinned transport interprets — a mesh TLS identity on
-    // quic-mesh, a stable Noise static keypair on tcp-noise. Reading the
-    // selection here also pins it early into the Building config so
-    // `Node::identity_key()` can export the pinned credential before start.
-    let selection = match transport_selection_from_env() {
-        Ok(s) => s,
-        Err(err) => {
-            node_peer_auth_setup_failed(format!("Node::load_keys: {err}"));
-            return -1;
-        }
-    };
-    match selection {
-        TransportSelection::Tcp => {
-            match crate::encryption::noise_identity_load_or_create(std::path::Path::new(p)) {
-                Ok(identity) => {
-                    let node_id =
-                        crate::node_identity::NodeId::from_noise_static_key(&identity.public());
-                    stage_loaded_identity(
-                        std::path::Path::new(p),
-                        node_id,
-                        |cfg| cfg.noise_identity = Some(identity),
-                        PeerTransport::Tcp,
-                    )
-                }
-                Err(err) => {
-                    node_peer_auth_setup_failed(format!("Node::load_keys: {err}"));
-                    -1
-                }
-            }
-        }
-        #[cfg(feature = "quic")]
-        TransportSelection::QuicMesh => {
-            match crate::quic_mesh::mesh_identity_load_or_create(std::path::Path::new(p)) {
-                Ok(material) => {
-                    let node_id = crate::node_identity::NodeId::from_spki(material.spki());
-                    stage_loaded_identity(
-                        std::path::Path::new(p),
-                        node_id,
-                        |cfg| cfg.mesh_identity = Some(material),
-                        PeerTransport::QuicMesh,
-                    )
-                }
-                Err(err) => {
-                    node_peer_auth_setup_failed(format!("Node::load_keys: {err}"));
-                    -1
-                }
-            }
-        }
-    }
-}
-
-/// Stage a freshly loaded stable identity into the pre-start `Building` config
-/// and pin the transport selection (issue #2652, D1/D14). The identity is
-/// frozen into the per-node snapshot at `Node::start` and presented by the
-/// listener (mesh via `install_auth`) / handshake (Noise). Rejected once the
-/// public node lifecycle owns the state (`Starting`/`Running`) so a load never
-/// races a running node. Returns `0` on success, `-1` after marking the
-/// peer-auth setup failed when the config is locked.
-fn stage_loaded_identity(
-    identity_path: &std::path::Path,
-    node_identity: crate::node_identity::NodeId,
-    apply: impl FnOnce(&mut crate::peer_binding::PeerAuthConfig),
-    selection: PeerTransport,
-) -> c_int {
-    let mut guard = PEER_AUTH_STATE
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
-    let ConfigState::Building(cfg) = &mut guard.state else {
-        drop(guard);
-        node_peer_auth_setup_failed(
-            "Node::load_keys: peer auth config is locked while the public node \
-             lifecycle is active (Starting/Running)",
-        );
-        return -1;
-    };
-    // Fail closed if a concurrent `Node::set_transport` re-pinned the selection
-    // between the env read that chose which identity file to load (Noise vs
-    // mesh) and this stage under the lock. The loaded identity is for
-    // `selection`; staging it while the config is pinned to a different
-    // transport would present the wrong stable identity at start (issue #2652).
-    // The pinned config selection is authoritative — refuse rather than stage a
-    // mismatched identity.
-    if let Some(pinned) = cfg.transport {
-        if pinned != selection {
-            drop(guard);
-            node_peer_auth_setup_failed(
-                "Node::load_keys: the transport was changed concurrently while this \
-                 identity was being loaded — select the transport before loading keys \
-                 (fail-closed)",
-            );
-            return -1;
-        }
-    }
-    apply(cfg);
-    cfg.node_identity = Some(node_identity);
-    cfg.identity_path = Some(identity_path.to_path_buf());
-    // Early transport pin: loading a stable identity commits this node to the
-    // operator's selected transport, so `identity_key()` can export the pinned
-    // credential before `Node::start` freezes the snapshot. Idempotent with the
-    // authoritative pin in `merge_start_env_into_config` (both read the env).
-    if cfg.transport.is_none() {
-        cfg.transport = Some(selection);
-    }
-    0
-}
-
-/// Synthetic test setup: pin a peer's authenticated
-/// credential to a receiver-local route slot. The
-/// credential is interpreted by the node's pinned transport (TCP ⇒ 32-byte
-/// Noise pubkey; quic-mesh ⇒ cert SPKI). The exact one-to-one pin is staged
-/// into the pre-start `Building` `PeerAuthConfig` and frozen at `Node::start`.
-///
-/// Returns `0` on success, `-1` on route slot zero, a null/odd/
-/// non-hex string, a credential of the wrong length for the transport, a
-/// route-slot or credential collision, or while the public node lifecycle owns
-/// the config. Adds nothing on error.
-///
-/// # Safety
-///
-/// `credential_hex` must be a valid null-terminated C string.
-#[cfg(test)]
-pub(super) unsafe fn test_stage_peer_pin(route_slot: u16, credential_hex: *const c_char) -> c_int {
-    // SAFETY: caller guarantees credential_hex is a valid C string (or null).
-    let Some(s) = (unsafe { crate::util::cstr_to_str(&credential_hex, "Node::allow_peer") }) else {
-        node_peer_auth_setup_failed("test peer binding: invalid credential argument");
-        return -1;
-    };
-    let Some(bytes) = decode_hex(s) else {
-        node_peer_auth_setup_failed("test peer binding: peer key must be hex-encoded SPKI bytes");
-        return -1;
-    };
-    // Interpret the credential per the node's pinned transport (env-resolved;
-    // the same selection is pinned into the config at start). Plain QUIC has no
-    // peer-credential channel, so strict binding is unsupported there.
-    let transport = match transport_selection_from_env() {
-        Ok(sel) => sel,
-        Err(msg) => {
-            node_peer_auth_setup_failed(format!("test peer binding: {msg}"));
-            return -1;
-        }
-    };
-    let credential = match transport {
-        TransportSelection::Tcp => {
-            let Ok(key) = <[u8; crate::peer_binding::NOISE_KEY_LEN]>::try_from(bytes.as_slice())
-            else {
-                node_peer_auth_setup_failed("test peer binding: Noise pubkey must be 32 bytes");
-                return -1;
-            };
-            PeerCredential::NoiseKey(key)
-        }
-        #[cfg(feature = "quic")]
-        TransportSelection::QuicMesh => {
-            if bytes.is_empty() || bytes.len() > MAX_SPKI_DECODE_BYTES {
-                node_peer_auth_setup_failed("test peer binding: mesh SPKI is empty or oversize");
-                return -1;
-            }
-            PeerCredential::Spki(bytes)
-        }
-    };
-    // Stage into the pre-start Building config. Rejected while the public node
-    // lifecycle owns the state (Starting/Running).
-    let mut guard = PEER_AUTH_STATE
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
-    let ConfigState::Building(cfg) = &mut guard.state else {
-        drop(guard);
-        node_peer_auth_setup_failed(
-            "test peer binding: peer auth config is locked while the public node lifecycle \
-             is active (Starting/Running)",
-        );
-        return -1;
-    };
-    // Fail closed if a concurrent `Node::set_transport` re-pinned the selection
-    // between the env read above (which typed `credential`) and this staging
-    // under the lock. `credential` was interpreted as the type of `transport`;
-    // staging it while the config is pinned to a different transport is exactly
-    // the credential confusion issue #2652 guards against (a NoiseKey bound
-    // while the node is pinned to quic-mesh, or vice versa). The pinned config
-    // selection is authoritative — refuse rather than reinterpret.
-    if let Some(pinned) = cfg.transport {
-        if pinned != transport.as_peer_transport() {
-            drop(guard);
-            node_peer_auth_setup_failed(
-                "test peer binding: the transport was changed concurrently while this \
-                 credential was being interpreted — select the transport before staging \
-                 peer credentials (fail-closed)",
-            );
-            return -1;
-        }
-    }
-    if let Err(err) = cfg.pin_peer(route_slot, credential) {
-        let msg = format!("test peer binding: {err}");
-        drop(guard);
-        node_peer_auth_setup_failed(msg);
-        return -1;
-    }
-    // Pin the transport selection (issue #2652): the credential was interpreted
-    // under `transport`, so bind the config to it now. Idempotent with the pins
-    // in `Node::set_transport` / `stage_loaded_identity` and the start-time
-    // merge; once pinned, a later `Node::set_transport` that would change it is
-    // rejected via `has_staged_credentials`.
-    if cfg.transport.is_none() {
-        cfg.transport = Some(transport.as_peer_transport());
-    }
-    0
-}
-
-/// `Node::identity_key()` — Return this node's stable public credential for the
-/// pinned transport as lowercase hex (issue #2652, D8): the Noise static public
-/// key on TCP, the certificate SPKI on quic-mesh. Operators hand the returned
-/// value to the cluster operator for enrolment.
-///
-/// Reads the three-state public staging config (BLOCK-7 point 3 — never
-/// dereferences the owning node pointer):
-/// - `Building` — the staged config (before start);
-/// - `Starting` — the consumed config held for the in-flight start;
-/// - `Running` — the standalone `identity_export` clone captured at the
-///   `Starting → Running` transition.
-///
-/// Returns an **owned** managed string, which is null when no stable identity
-/// has been loaded - null is the managed carrier's canonical empty string. The
-/// caller frees it via `hew_string_drop`; the runtime never retains it.
-#[no_mangle]
-pub extern "C" fn hew_node_api_identity_key() -> *mut hew_cabi::string::HewString {
-    let export = {
-        let guard = PEER_AUTH_STATE
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        match &guard.state {
-            ConfigState::Building(cfg) => cfg.identity_export_string(),
-            ConfigState::Starting { config, .. } => config.identity_export_string(),
-            ConfigState::Running {
-                identity_export, ..
-            } => identity_export.clone(),
-        }
-    };
+pub extern "C" fn hew_node_api_identity_key() -> *mut HewString {
+    let export = with_current_node_snapshot(|node| {
+        node.filter(|node| node.api_owned)
+            .map(|node| node.auth.identity_export_string())
+            .unwrap_or_default()
+    });
     hew_cabi::string::string_from_str(&export)
 }
 
@@ -1372,16 +731,10 @@ pub unsafe extern "C" fn hew_node_api_id(out: *mut HewNodeId) -> c_int {
     if out.is_null() {
         return -1;
     }
-    let identity = {
-        let guard = PEER_AUTH_STATE
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        match &guard.state {
-            ConfigState::Building(cfg) => cfg.node_identity,
-            ConfigState::Starting { config, .. } => config.node_identity,
-            ConfigState::Running { node_identity, .. } => *node_identity,
-        }
-    };
+    let identity = with_current_node_snapshot(|node| {
+        node.filter(|node| node.api_owned)
+            .and_then(|node| node.auth.node_identity())
+    });
     let Some(identity) = identity else {
         return -1;
     };
@@ -1428,38 +781,4 @@ pub unsafe extern "C" fn hew_location_format(location: *const HewLocation) -> *m
     };
     // SAFETY: the formatted string is copied into Hew-owned storage.
     unsafe { owned_identity_string(&location.to_string()) }
-}
-
-/// (4 KiB). The mesh allowlist re-enforces this, but `decode_hex` checks it
-/// *before* allocating so an oversize hex argument can't force a large up-front
-/// `Vec`. A well-formed RSA-4096 SPKI is under 1 KiB; anything larger is junk.
-#[cfg(test)]
-pub(super) const MAX_SPKI_DECODE_BYTES: usize = 4096;
-
-/// Decode a lowercase/uppercase hex string to bytes. Returns `None` on an odd
-/// length, oversize input, or any non-hex digit — fail-closed, no partial decode.
-#[cfg(test)]
-pub(super) fn decode_hex(s: &str) -> Option<Vec<u8>> {
-    let s = s.as_bytes();
-    if s.is_empty() || !s.len().is_multiple_of(2) {
-        return None;
-    }
-    // Bound before allocating: reject anything that would decode past the SPKI
-    // cap so a huge argument can't drive a large `with_capacity`.
-    if s.len() / 2 > MAX_SPKI_DECODE_BYTES {
-        return None;
-    }
-    let nibble = |b: u8| -> Option<u8> {
-        match b {
-            b'0'..=b'9' => Some(b - b'0'),
-            b'a'..=b'f' => Some(b - b'a' + 10),
-            b'A'..=b'F' => Some(b - b'A' + 10),
-            _ => None,
-        }
-    };
-    let mut out = Vec::with_capacity(s.len() / 2);
-    for pair in s.chunks_exact(2) {
-        out.push((nibble(pair[0])? << 4) | nibble(pair[1])?);
-    }
-    Some(out)
 }

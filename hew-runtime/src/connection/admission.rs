@@ -6,15 +6,13 @@ use std::sync::Arc;
 use std::thread;
 
 use crate::node_identity::NodeId;
-use crate::peer_binding::{ClaimState, ConnectionOrigin, LiveClaim};
+use crate::peer_binding::{ClaimState, ConnectionOrigin, LiveClaim, PeerCredential};
 use crate::routing::hew_routing_remove_route_if_conn;
 use crate::set_last_error;
 use crate::transport::with_connection_attempt_deadline;
 use crate::util::MutexExt;
 
-use super::channel::{
-    channel_kind, establish as establish_channel, local_channel_key, ChannelRefusal,
-};
+use super::channel::establish as establish_channel;
 use super::handshake::{
     close_transport_conn, handshake_exchange, local_handshake, negotiates_responder_commit,
     peer_identity_compatible, recv_commit, send_commit,
@@ -313,9 +311,6 @@ pub(super) unsafe fn add_connection_on_transport(
     let mgr_ptr = mgr;
     // SAFETY: caller guarantees `mgr` is valid.
     let mgr = unsafe { &*mgr };
-    let expected_peer_node_id = mgr
-        .expected_peer_ids
-        .access(|expected| expected.remove(&conn_id));
 
     if mgr.reconnect_shutdown.load(Ordering::Acquire) {
         // SAFETY: conn_id came from the transport and is not yet tracked by the manager.
@@ -339,40 +334,36 @@ pub(super) unsafe fn add_connection_on_transport(
         }
     }
 
-    // The transport's ops identity alone decides the channel (#3332): TCP is
-    // Noise-protected, quic-mesh is TLS-protected, and any other transport
-    // carries no node traffic. Nothing the peer sends can select plaintext.
-    let refuse_channel = |refusal: ChannelRefusal| {
-        // SAFETY: transport_ptr and conn_id are valid per caller contract of hew_connmgr_add.
+    let refuse = |reason: String| {
+        // SAFETY: admission owns the unpublished handle until installation.
         unsafe { close_transport_conn(transport_ptr, conn_id) };
-        set_last_error(format!("hew_connmgr_add: {refusal} (conn {conn_id})"));
+        set_last_error(format!("hew_connmgr_add: {reason} (conn {conn_id})"));
         None
     };
-    // SAFETY: transport_ptr is valid while the connection manager is alive.
-    let Some(channel) = (unsafe { channel_kind(transport_ptr) }) else {
-        return refuse_channel(ChannelRefusal::UnprotectedTransport);
+    let Some(signer) = mgr.auth.signer() else {
+        return refuse("missing node signer".into());
     };
-    // A stable per-node key (issue #2652, D1) so peers can pin it.
-    let (local_noise_pubkey, local_noise_private) = match local_channel_key(channel, &mgr.auth) {
-        Ok(key) => key,
-        Err(refusal) => return refuse_channel(refusal),
-    };
+    if !(mgr.auth.has_authority() || cfg!(test) && mgr.auth.has_bindings()) {
+        return refuse(
+            "admission requires an installed cluster enrolment or workload policy".into(),
+        );
+    }
 
     let (Some(local_identity), Some(local_session_incarnation)) =
         (mgr.local_identity, mgr.local_session_incarnation)
     else {
         // SAFETY: transport_ptr and conn_id are valid per caller contract.
         unsafe { close_transport_conn(transport_ptr, conn_id) };
-        set_last_error(
-            "hew_connmgr_add: v2 distributed handshake requires a loaded authenticated local identity and durable session",
-        );
+        set_last_error("hew_connmgr_add: node admission requires a signing identity and session");
         return None;
     };
-    let mut local_hs = local_handshake(
-        local_identity,
-        local_session_incarnation,
-        local_noise_pubkey,
-    );
+    // SAFETY: the connection is live and admission has exclusive access.
+    let (protection, exporter, peer_workload) =
+        match unsafe { establish_channel(transport_ptr, conn_id, &mgr.auth, admission.origin) } {
+            Ok(established) => established,
+            Err(error) => return refuse(error.to_string()),
+        };
+    let mut local_hs = local_handshake(local_identity, local_session_incarnation);
     if let Some(admission) = mgr.auth.admission() {
         local_hs.enrollment = admission.bundle().to_vec();
     }
@@ -380,8 +371,11 @@ pub(super) unsafe fn add_connection_on_transport(
     if super::handshake::withheld_commit::applies(mgr) {
         local_hs.feature_flags &= !super::HEW_FEATURE_RESPONDER_COMMIT;
     }
-    // SAFETY: transport_ptr and conn_id are valid per caller contract; local_hs is stack-local.
-    let Some(peer_hs) = (unsafe { handshake_exchange(transport_ptr, conn_id, &local_hs) }) else {
+    local_hs.sign(signer, &exporter);
+    // SAFETY: admission owns this protected connection and its local record.
+    let Some(peer_hs) =
+        (unsafe { handshake_exchange(&protection, transport_ptr, conn_id, &local_hs) })
+    else {
         // SAFETY: transport_ptr and conn_id are valid per caller contract of hew_connmgr_add.
         unsafe { close_transport_conn(transport_ptr, conn_id) };
         return None;
@@ -419,56 +413,31 @@ pub(super) unsafe fn add_connection_on_transport(
         return None;
     }
 
-    // A node without an installed cluster enrolment has no authority to
-    // authenticate a peer under, so it admits none.
-    if mgr.auth.admission().is_none() && !(cfg!(test) && mgr.auth.has_bindings()) {
-        // SAFETY: transport_ptr and conn_id are valid per caller contract.
-        unsafe { close_transport_conn(transport_ptr, conn_id) };
-        set_last_error(format!(
-            "hew_connmgr_add: admission requires an installed cluster enrolment (conn {conn_id})"
-        ));
-        return None;
+    if !peer_hs.authenticates(&exporter) {
+        return refuse("node proof does not bind this TLS session and identity".into());
     }
-
-    // Establish the channel and recover the authenticated peer credential
-    // (issue #2652, D2/D6): the Noise static key on TCP, the pinned leaf SPKI on
-    // quic-mesh. Claim reservation below binds it to the claimed NodeId.
-    // SAFETY: transport_ptr and conn_id are valid per caller contract; the
-    // records and the private key are stack-local.
-    let (protection, peer_credential) = match unsafe {
-        establish_channel(
-            channel,
-            transport_ptr,
-            conn_id,
-            &mgr.auth,
-            &local_hs,
-            &peer_hs,
-            &local_noise_private,
-        )
-    } {
-        Ok(established) => established,
-        Err(refusal) => return refuse_channel(refusal),
-    };
-    if let Some(admission) = mgr.auth.admission() {
-        if let Err(error) = admission.verify_peer(&peer_hs.enrollment, &peer_credential) {
-            // SAFETY: admission still owns this unpublished transport handle.
-            unsafe { close_transport_conn(transport_ptr, conn_id) };
-            set_last_error(format!(
-                "hew_connmgr_add: cluster admission refused: {error}"
-            ));
-            return None;
+    let peer_credential = match (mgr.auth.admission(), mgr.auth.workload(), peer_workload) {
+        (Some(authority), None, None) => {
+            if let Err(error) = authority.verify_peer(&peer_hs.enrollment, &peer_hs.signer) {
+                return refuse(format!("cluster admission refused: {error}"));
+            }
+            PeerCredential::Signer(peer_hs.signer)
         }
-    }
-    let derived_peer_identity = peer_credential.node_id();
-    if derived_peer_identity != peer_hs.node_id {
-        // SAFETY: transport_ptr and conn_id are valid per caller contract.
-        unsafe { close_transport_conn(transport_ptr, conn_id) };
-        set_last_error(format!(
-            "hew_connmgr_add: authenticated credential derives NodeId {derived_peer_identity}, not advertised {} (conn {conn_id})",
-            peer_hs.node_id
-        ));
-        return None;
-    }
+        (None, Some(_), Some(id)) if peer_hs.enrollment.is_empty() => PeerCredential::Workload {
+            signer: peer_hs.signer,
+            id,
+        },
+        #[cfg(test)]
+        (None, None, None)
+            if mgr
+                .auth
+                .route_slot_for_credential(&PeerCredential::Signer(peer_hs.signer))
+                .is_some() =>
+        {
+            PeerCredential::Signer(peer_hs.signer)
+        }
+        _ => return refuse("peer does not satisfy the installed membership policy".into()),
+    };
     #[cfg(test)]
     admission_script::reach(
         mgr,
@@ -558,13 +527,6 @@ pub(super) unsafe fn add_connection_on_transport(
         set_last_error("hew_connmgr_add: reserved identity lost its route assignment");
         return None;
     };
-    if expected_peer_node_id.is_some_and(|expected| expected != peer_route_slot) {
-        abort_identity_claim(mgr, peer_hs.node_id, conn_id, claim_token, superseded_claim);
-        // SAFETY: admission owns the unpublished transport handle.
-        unsafe { close_transport_conn(transport_ptr, conn_id) };
-        set_last_error("hew_connmgr_add: peer route slot does not match selected target");
-        return None;
-    }
     // The reservation can no longer abort before publication. The responder
     // commits it so the initiator settles on the same connection; the
     // initiator echoes the order once its own claim has moved to it. Either is
@@ -925,6 +887,9 @@ pub(super) fn remove_connection(
     if owns_close {
         // SAFETY: transport is valid per manager contract.
         unsafe { close_transport_conn(transport.as_ptr(), conn_id) };
+        // Only the close owner can fail replies by numeric slot. No successor
+        // can install on it until this publication completes its close.
+        crate::hew_node::fail_remote_replies_for_connection(mgr, conn_id);
         transport_close.finish();
     } else {
         transport_close.wait_closed();
@@ -1050,6 +1015,8 @@ pub(crate) mod admission_script {
         Authenticated,
         /// The initiator is about to wait for the responder's commit.
         AwaitingCommit,
+        /// The next step parks on a pending reservation under the claims lock.
+        WaitingForClaim,
         /// A node-API dial on this transport id was admitted, before its
         /// reconnect is armed.
         Admitted(std::ffi::c_int),

@@ -143,6 +143,10 @@ panic = "unwind"
 debug = 0
 strip = "none"
 
+# Size mode selects OPENSSL_SMALL, disabling fast P-256 and AVX-512 paths.
+[profile.release.package.aws-lc-sys]
+opt-level = 3
+
 # Profile for the SHIPPED `libhew.a` (and other consumer-facing staticlibs).
 # Fat LTO folds prebuilt libstd into the archive's merged codegen unit, which
 # breaks the byte-identical-libstd dedupe contract with external Rust

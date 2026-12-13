@@ -21,12 +21,10 @@ fn main() {
     let _ = counter.increment(5);
     let _ = counter.increment(3);
     // ── Secure distributed node (QUIC mesh, mutual TLS) ──────
-    // `key` mints and persists the stable key from which this node's NodeId is
-    // derived. identity_key() returns the public credential (lowercase hex)
-    // for out-of-band exchange. `peers` pins peer credentials to this
-    // process's receiver-local route slots, in array order starting at 1; the
-    // numeric slot is not identity. A peer presenting any other credential is
-    // rejected before it is routable.
+    // The Ed25519 signing key gives this node a stable identity across
+    // transports and TLS certificate renewals. An empty cluster path keeps
+    // the demo isolated. To connect nodes, enrol each public signing key
+    // under one authority and supply each node's own enrolment file.
     let config = NodeConfig { bind: "127.0.0.1:0", transport: NodeTransport.QuicMesh, key: "node.key", cluster: "", seeds: [] };
     match Node.start(config) {
         .Ok(_) => {}
@@ -35,7 +33,7 @@ fn main() {
     // identity_key() reads the loaded key material, so it only resolves once
     // `Node.start` has staged and loaded it.
     let me = Node.identity_key();
-    println(f"this node's pinnable credential: {me}");
+    println(f"this node's public signing key: {me}");
     match Node.id() {
         .Some(id) => println(f"this node's key-derived identity: {id}"),
         .None => println("node identity unavailable"),

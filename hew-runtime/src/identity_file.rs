@@ -1,4 +1,4 @@
-//! Private node identities: validate the opened owner and publish complete files.
+//! Private node identities and session journals share opened-handle checks.
 
 use std::fs::File;
 use std::io::{self, Read, Seek, Write};
@@ -8,62 +8,32 @@ use zeroize::Zeroizing;
 #[cfg(windows)]
 mod windows;
 
-/// The first bytes of a QUIC mesh identity file. A TCP (Noise) identity is
-/// a bare 64-byte key pair with no header.
-pub(crate) const MESH_KEYFILE_MAGIC: &[u8] = b"HEWMESHKEY1\0";
-
-/// Length of a TCP (Noise) identity file: a 32-byte public key and its
-/// 32-byte private key.
-pub(crate) const NOISE_KEYFILE_LEN: usize = 64;
-
-/// Whether the identity file at `path` begins as a QUIC mesh identity does.
-/// Used only to explain a refusal; it reads no key material.
-pub(crate) fn starts_as_mesh_identity(path: &Path) -> bool {
-    let mut options = std::fs::OpenOptions::new();
-    options.read(true);
-    // Never block on a FIFO or follow a link while explaining a refusal.
-    #[cfg(unix)]
-    std::os::unix::fs::OpenOptionsExt::custom_flags(
-        &mut options,
-        libc::O_NOFOLLOW | libc::O_CLOEXEC | libc::O_NONBLOCK,
-    );
-    let mut prefix = [0u8; 12];
-    options
-        .open(path)
-        .and_then(|mut file| {
-            if file.metadata()?.is_file() {
-                file.read_exact(&mut prefix)
-            } else {
-                Err(invalid("not a regular file"))
-            }
-        })
-        .is_ok_and(|()| prefix.as_slice() == MESH_KEYFILE_MAGIC)
-}
-
 fn invalid(message: &str) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, message)
 }
 
+#[derive(Clone, Copy, Eq, PartialEq)]
+enum Access {
+    Read,
+    Update,
+    Create,
+}
+
 #[cfg(unix)]
-fn open(path: &Path, create: bool) -> io::Result<File> {
+fn open(path: &Path, access: Access) -> io::Result<File> {
     use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
     let file = std::fs::OpenOptions::new()
         .read(true)
-        .write(create)
-        .create_new(create)
+        .write(access != Access::Read)
+        .create_new(access == Access::Create)
         .mode(0o600)
         // Nonblocking prevents a hostile FIFO from blocking before validation.
         .custom_flags(libc::O_NOFOLLOW | libc::O_CLOEXEC | libc::O_NONBLOCK)
         .open(path)?;
-    if create {
+    if access == Access::Create {
         file.set_permissions(std::fs::Permissions::from_mode(0o600))?;
     }
     validate(&file)?;
-    if create {
-        file.lock()?;
-    } else {
-        file.lock_shared()?;
-    }
     Ok(file)
 }
 
@@ -82,12 +52,10 @@ fn validate(file: &File) -> io::Result<()> {
 }
 
 #[cfg(windows)]
-pub(crate) use windows::{is_owned_by_current_user, CurrentUserSecurityDescriptor};
-#[cfg(windows)]
 use windows::{open, validate};
 
 #[cfg(not(any(unix, windows)))]
-fn open(_: &Path, _: bool) -> io::Result<File> {
+fn open(_: &Path, _: Access) -> io::Result<File> {
     Err(io::Error::new(
         io::ErrorKind::Unsupported,
         "secure identity files are unsupported",
@@ -102,6 +70,25 @@ fn validate(_: &File) -> io::Result<()> {
     ))
 }
 
+/// Leave locking to the session lease. A concurrent holder must be reported
+/// immediately, including when a competing creator won the race.
+pub(crate) fn open_journal(path: &Path) -> io::Result<File> {
+    match open(path, Access::Update) {
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+        result => return result,
+    }
+    match open(path, Access::Create) {
+        Err(error) if error.kind() == io::ErrorKind::AlreadyExists => open(path, Access::Update),
+        result => result,
+    }
+}
+
+fn open_identity(path: &Path) -> io::Result<File> {
+    let file = open(path, Access::Read)?;
+    file.lock_shared()?;
+    Ok(file)
+}
+
 fn read(file: File, maximum: usize) -> io::Result<Zeroizing<Vec<u8>>> {
     validate(&file)?;
     // Spare capacity beyond the read limit prevents reallocating secret bytes.
@@ -114,7 +101,7 @@ fn read(file: File, maximum: usize) -> io::Result<Zeroizing<Vec<u8>>> {
 }
 
 pub(crate) fn load(path: &Path, maximum: usize) -> io::Result<Zeroizing<Vec<u8>>> {
-    let file = open(path, false)?;
+    let file = open_identity(path)?;
     sync_parent(path)?;
     read(file, maximum)
 }
@@ -159,7 +146,7 @@ pub(crate) fn load_or_create(
     generate: impl FnOnce() -> io::Result<Zeroizing<Vec<u8>>>,
     check: impl Fn(&[u8]) -> io::Result<()>,
 ) -> io::Result<Zeroizing<Vec<u8>>> {
-    match open(path, false) {
+    match open_identity(path) {
         Ok(file) => {
             sync_parent(path)?;
             let bytes = read(file, maximum)?;
@@ -177,9 +164,14 @@ pub(crate) fn load_or_create(
     let parent = parent(path);
     #[cfg(unix)]
     let directory = File::open(parent)?;
-    let mut temporary = tempfile::Builder::new()
-        .prefix(".hew-identity-")
-        .make_in(parent, |path| open(path, true))?;
+    let mut temporary =
+        tempfile::Builder::new()
+            .prefix(".hew-identity-")
+            .make_in(parent, |path| {
+                let file = open(path, Access::Create)?;
+                file.lock()?;
+                Ok(file)
+            })?;
     temporary.write_all(&bytes)?;
     temporary.as_file().sync_all()?;
     match publish(temporary, path) {

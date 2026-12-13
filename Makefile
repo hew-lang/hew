@@ -1571,14 +1571,9 @@ CODEGEN_METRICS_ARGS ?=
 codegen-metrics: hew ## Measure: O0/O2 run time, compile time and emitted IR for the algorithm programs
 	$(PYTHON) scripts/codegen-metrics.py --hew "$(abspath $(HEW_BIN))" --out "$(CODEGEN_METRICS_OUT)" $(CODEGEN_METRICS_ARGS)
 
-# Fast hew-runtime target: runs lib unit tests and all integration tests without the heavy
-# QUIC/TLS/profiler feature stack (quinn, rustls, rcgen, ring, hyper). Noise (snow) is
-# unconditional, so the TCP-Noise channel is tested here too.
-# Compile time is ~3× lower than the default-features build (measured: ~32s vs ~85s per binary).
-# Profiler allocator tests in transport.rs are skipped (they require feature = "profiler").
-# Run `cargo test -p hew-runtime` for the full suite including QUIC, TLS, and profiler paths.
+# Test the TCP/TLS runtime without optional QUIC and profiler features.
 RUNTIME_TEST_ARGS ?=
-test-runtime-unit: ## Test: hew-runtime tests without the QUIC/TLS/profiler stack
+test-runtime-unit: ## Test: hew-runtime tests without QUIC or the profiler
 	CARGO_TARGET_DIR="$(RUNTIME_UNIT_TARGET_DIR)" $(TEST_RUN_ENV) cargo nextest run --profile ci --no-fail-fast -p hew-runtime --no-default-features $(RUNTIME_TEST_ARGS)
 
 # Ratcheted wrappers for the Hew-language test suites.

@@ -184,7 +184,7 @@ wait-probe = [
     0..64, ; hops: nodes crossed before this one
 ]
 
-wire-version = 13        ; current schema version; decoders reject unknown values
+wire-version = 14        ; current schema version; decoders reject unknown values
 node-id = bstr .size 16
 location = wire-location
 node-session = wire-session

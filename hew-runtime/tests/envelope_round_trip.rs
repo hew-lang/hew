@@ -1177,7 +1177,7 @@ fn minimal_frames_preserve_wire_bytes() {
     // 3=>ctrl_kind, 4=>empty bstr.
     assert_eq!(
         to_cbor(&minimal_control()),
-        vec![0xa4, 0x01, 0x0d, 0x02, 0x00, 0x03, 0x00, 0x04, 0x40]
+        vec![0xa4, 0x01, 0x0e, 0x02, 0x00, 0x03, 0x00, 0x04, 0x40]
     );
 
     // a8 map(8), then k/v pairs: 1=>version, 2=>frame_type,
@@ -1186,7 +1186,7 @@ fn minimal_frames_preserve_wire_bytes() {
     assert_eq!(
         encode_envelope_frame(&minimal_envelope()).unwrap(),
         vec![
-            0xa8, 0x01, 0x0d, 0x02, 0x01, 0x03, 0xa4, 0x01, 0x50, 0x01, 0x01, 0x01, 0x01, 0x01,
+            0xa8, 0x01, 0x0e, 0x02, 0x01, 0x03, 0xa4, 0x01, 0x50, 0x01, 0x01, 0x01, 0x01, 0x01,
             0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x02, 0x01, 0x03,
             0x01, 0x04, 0x00, 0x04, 0xf6, 0x05, 0xa3, 0x01, 0x72, 0x74, 0x65, 0x73, 0x74, 0x73,
             0x2e, 0x41, 0x63, 0x74, 0x6f, 0x72, 0x2e, 0x68, 0x61, 0x6e, 0x64, 0x6c, 0x65, 0x02,
@@ -1219,18 +1219,19 @@ fn wrong_version_frame_is_rejected() {
         Err(other) => panic!("expected UnknownVersion, got {other:?}"),
     }
 
-    // Version 12 is deliberately incompatible with the v13 failure payload.
-    let previous = EnvelopeFrame {
-        version: 12,
-        ..minimal_envelope()
-    };
-    assert!(matches!(
-        decode_envelope_frame(&to_cbor(&previous)),
-        Err(DecodeError::UnknownVersion {
-            found: 12,
-            expected: WIRE_VERSION
-        })
-    ));
+    for version in [12, 13] {
+        let previous = EnvelopeFrame {
+            version,
+            ..minimal_envelope()
+        };
+        assert!(matches!(
+            decode_envelope_frame(&to_cbor(&previous)),
+            Err(DecodeError::UnknownVersion {
+                found,
+                expected: WIRE_VERSION
+            }) if found == version
+        ));
+    }
 
     let bogus_ctrl = ControlFrame {
         version: 0,

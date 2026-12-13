@@ -28,15 +28,11 @@ def run(*args):
 
 
 def enrol(name):
-    transport = ["--transport", "quic-mesh"]
-    public = json.loads(
-        run(HEW, "node", "identity", "--json", *transport, "--key", f"{name}.key")
-    )
+    public = json.loads(run(HEW, "node", "identity", "--json", "--key", f"{name}.key"))
     run(
         HEW,
         "node",
         "admit",
-        *transport,
         "--authority",
         "authority.key",
         "--credential",

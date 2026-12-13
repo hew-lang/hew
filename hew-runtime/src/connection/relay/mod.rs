@@ -40,7 +40,7 @@ struct Circuit {
     conn_id: c_int,
     left: CircuitKey,
     right: Option<CircuitKey>,
-    endpoint: Option<Endpoint>,
+    endpoint: Option<Arc<Endpoint>>,
     closed: AtomicBool,
 }
 
@@ -98,7 +98,7 @@ impl RelayHub {
             conn_id: c_int::try_from(crate::transport::MAX_CONNS + slot).ok()?,
             left,
             right,
-            endpoint: right.is_none().then(Endpoint::default),
+            endpoint: right.is_none().then(Arc::default),
             closed: AtomicBool::new(false),
         });
         if slot == state.slots.len() {
@@ -292,7 +292,7 @@ pub(super) fn observe_hint(
         return;
     };
     if manager_ref.reconnect_shutdown.load(Ordering::Acquire)
-        || manager_ref.auth.admission().is_none()
+        || !manager_ref.auth.has_authority()
         || local.node_id.to_bytes() >= expected.node_id.to_bytes()
     {
         return;

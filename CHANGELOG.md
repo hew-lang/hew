@@ -10,6 +10,13 @@
 
 ### Changed (breaking)
 
+[BREAKING.md](BREAKING.md#unreleased) has migration steps for each change.
+
+- Node wire version 14 uses hybrid TLS 1.3 and independent Ed25519 node
+  identities across TCP, QUIC and relays. Re-enrol nodes with fresh keys.
+  Managed deployments can use SPIFFE admission and ephemeral replicas.
+  Start nodes with a complete `NodeConfig` and keep persistent keys and
+  session journals private to the service account.
 - Rust frontends constructing actor declarations or protocol descriptors
   must supply the optional service owner.
 - Isolated jobs now use a bounded cache per submitting node. Digest-only

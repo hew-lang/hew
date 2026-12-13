@@ -1295,18 +1295,12 @@ pub struct NodeCommand {
 
 #[derive(Debug, Subcommand)]
 pub enum NodeSubcommand {
-    /// Load or create an owner-only key file and print its public credential.
+    /// Load or create an owner-only node signing key and print its Ed25519 public key.
     Identity(NodeIdentityArgs),
     /// Load or create a private cluster authority and print its public key.
     Authority(NodeAuthorityArgs),
-    /// Enrol a node's transport credential under a cluster authority.
+    /// Enrol a node's public signing key under a cluster authority.
     Admit(NodeAdmissionArgs),
-}
-
-#[derive(Debug, Clone, Copy, ValueEnum)]
-pub enum NodeIdentityTransport {
-    Tcp,
-    QuicMesh,
 }
 
 #[derive(Debug, Args)]
@@ -1314,9 +1308,6 @@ pub struct NodeIdentityArgs {
     /// Persistent private identity file (created only when absent).
     #[arg(long)]
     pub key: PathBuf,
-    /// Transport whose public credential should be printed.
-    #[arg(long, value_enum, default_value = "tcp")]
-    pub transport: NodeIdentityTransport,
     /// Print the public credential and its node ID as JSON.
     #[arg(long)]
     pub json: bool,
@@ -1335,15 +1326,13 @@ pub struct NodeAdmissionArgs {
     /// Existing private cluster authority file.
     #[arg(long)]
     pub authority: PathBuf,
-    /// Public node transport credential printed by `hew node identity`.
+    /// Public Ed25519 signing key printed by `hew node identity`.
     #[arg(long)]
     pub credential: Option<String>,
     /// The node's private identity file, created when absent. Use instead of
     /// --credential when the node's key is on this machine.
     #[arg(long)]
     pub key: Option<PathBuf>,
-    #[arg(long, value_enum, default_value = "tcp")]
-    pub transport: NodeIdentityTransport,
     /// Enrolment bundle installed as NodeConfig.cluster.
     #[arg(long)]
     pub output: PathBuf,

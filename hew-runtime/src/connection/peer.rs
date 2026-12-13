@@ -139,6 +139,7 @@ pub(crate) fn authenticated_peer_node_id_for_conn(mgr: &HewConnMgr, conn_id: c_i
                 c.conn_id == conn_id
                     && c.state.load(Ordering::Acquire) == CONN_STATE_ACTIVE
                     && c.peer_node_id != 0
+                    && c.channel.valid()
             })
             .map(|c| (c.peer_identity, c.peer_node_id))
     });
@@ -252,6 +253,7 @@ pub(crate) fn wait_admitted_peer_node_id_for_conn(
                                 && c.state.load(Ordering::Acquire) == CONN_STATE_ACTIVE
                                 && c.peer_identity == Some(claimed)
                                 && c.peer_node_id == route_slot
+                                && c.channel.valid()
                         })
                         .map_or(0, |c| c.peer_node_id)
                 });
@@ -291,6 +293,7 @@ pub(crate) fn wait_admitted_peer_node_id_for_conn(
                                 && c.state.load(Ordering::Acquire) == CONN_STATE_ACTIVE
                                 && c.peer_identity == Some(carried)
                                 && c.peer_node_id == route_slot
+                                && c.channel.valid()
                         })
                         .map_or(0, |c| c.peer_node_id)
                 });

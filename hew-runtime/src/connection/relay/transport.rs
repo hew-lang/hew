@@ -13,9 +13,7 @@ use crate::util::MutexExt;
 use super::{close_circuit, send_control, Circuit, SendConnMgr, CHUNK_BYTES};
 use crate::connection::ConnectionTransport;
 
-#[cfg(feature = "quic")]
-#[path = "tls.rs"]
-mod tls;
+use crate::connection::channel::stream_tls::{ByteStream, Evidence, Tls};
 
 #[derive(Debug, Default)]
 struct Incoming {
@@ -23,12 +21,11 @@ struct Incoming {
     front_offset: usize,
     available: usize,
     wire_offset: u64,
-    pending_length: Option<usize>,
     closed: bool,
 }
 
 #[derive(Debug, Default)]
-pub(super) struct Endpoint {
+pub(in crate::connection) struct Endpoint {
     incoming: Mutex<Incoming>,
     changed: Condvar,
     send_offset: Mutex<u64>,
@@ -53,7 +50,7 @@ impl Endpoint {
         true
     }
 
-    pub(super) fn close(&self) {
+    pub(in crate::connection) fn close(&self) {
         let mut incoming = self.incoming.lock_or_recover();
         incoming.closed = true;
         incoming.chunks.clear();
@@ -105,92 +102,53 @@ impl Endpoint {
         }
         Some(incoming)
     }
-
-    fn recv(&self, output: &mut [u8]) -> Option<c_int> {
-        let mut incoming = self.incoming.lock_or_recover();
-        let length = if let Some(length) = incoming.pending_length {
-            length
-        } else {
-            let mut header = [0; 4];
-            incoming = self.read_exact(incoming, &mut header)?;
-            usize::try_from(u32::from_le_bytes(header)).ok()?
-        };
-        if length > MAX_FRAME_SIZE {
-            return None;
-        }
-        incoming.pending_length = Some(length);
-        if length > output.len() {
-            return c_int::try_from(length).ok();
-        }
-        incoming = self.read_exact(incoming, &mut output[..length])?;
-        incoming.pending_length = None;
-        c_int::try_from(length).ok()
-    }
 }
 
 struct Driver {
     manager: SendConnMgr,
     circuit: Arc<Circuit>,
-    #[cfg(feature = "quic")]
-    tls: Option<Mutex<tls::Tls>>,
+    tls: Tls,
 }
 
-#[cfg_attr(
-    not(feature = "quic"),
-    expect(
-        clippy::unnecessary_wraps,
-        reason = "The shared connection contract is fallible with QUIC enabled."
-    )
-)]
 pub(super) fn connection(
     manager: *mut crate::connection::HewConnMgr,
     circuit: Arc<Circuit>,
     initiator: bool,
 ) -> Option<ConnectionTransport> {
     // SAFETY: the tracked admission worker pins the manager through this call.
-    #[cfg(feature = "quic")]
     let manager_ref = unsafe { &*manager };
-    #[cfg(feature = "quic")]
-    let tls = match manager_ref.auth.transport() {
-        crate::peer_binding::TransportSelection::Tcp => None,
-        crate::peer_binding::TransportSelection::QuicMesh => {
-            match tls::new(&manager_ref.auth, initiator) {
-                Ok(tls) => Some(Mutex::new(tls)),
-                Err(error) => {
-                    crate::set_last_error(error);
-                    close_circuit(manager_ref, &circuit, None);
-                    return None;
-                }
-            }
-        }
+    let Some(tls) = Tls::new(&manager_ref.auth, initiator) else {
+        close_circuit(manager_ref, &circuit, None);
+        return None;
     };
-    #[cfg(not(feature = "quic"))]
-    let _ = initiator;
     let driver = Box::new(Driver {
         manager: SendConnMgr(manager),
         circuit,
-        #[cfg(feature = "quic")]
         tls,
     });
-    #[cfg(feature = "quic")]
-    if driver.tls.is_some() && !tls::handshake(&driver) {
+    if !driver.tls.handshake(&*driver) {
         close_circuit(manager_ref, &driver.circuit, None);
         return None;
     }
-    #[cfg(feature = "quic")]
-    let ops = if driver.tls.is_some() { &TLS_OPS } else { &OPS };
-    #[cfg(not(feature = "quic"))]
-    let ops = &OPS;
     Some(ConnectionTransport::owned(HewTransport {
-        ops,
+        ops: &raw const OPS,
         r#impl: Box::into_raw(driver).cast(),
     }))
 }
 
-pub(crate) unsafe fn is_noise_transport(transport: *const HewTransport) -> bool {
-    // SAFETY: the caller pins a live transport, or supplies null.
-    unsafe { transport.as_ref() }
-        .is_some_and(|transport| std::ptr::eq(transport.ops, &raw const OPS))
+impl ByteStream for Driver {
+    fn read_exact(&self, output: &mut [u8]) -> bool {
+        let Some(endpoint) = &self.circuit.endpoint else {
+            return false;
+        };
+        endpoint
+            .read_exact(endpoint.incoming.lock_or_recover(), output)
+            .is_some()
+    }
+
+    fn write_all(&self, bytes: &[u8]) -> bool {
+        send_raw(self, bytes) >= 0
+    }
 }
 
 unsafe extern "C" fn send(
@@ -208,15 +166,11 @@ unsafe extern "C" fn send(
     }
     // SAFETY: the transport contract supplies the advertised readable payload.
     let data = unsafe { std::slice::from_raw_parts(data.cast::<u8>(), length) };
-    #[cfg(feature = "quic")]
-    if driver.tls.is_some() {
-        return if tls::send(driver, data) {
-            c_int::try_from(length).unwrap_or(-1)
-        } else {
-            -1
-        };
+    if driver.tls.send(driver, data) {
+        c_int::try_from(length).unwrap_or(-1)
+    } else {
+        -1
     }
-    send_raw(driver, data)
 }
 
 fn send_raw(driver: &Driver, data: &[u8]) -> c_int {
@@ -226,10 +180,7 @@ fn send_raw(driver: &Driver, data: &[u8]) -> c_int {
     // SAFETY: the connection/worker lease pins the manager until this driver drops.
     let manager = unsafe { &*driver.manager.0 };
     let mut offset = endpoint.send_offset.lock_or_recover();
-    let header = u32::try_from(data.len())
-        .expect("frame limit fits u32")
-        .to_le_bytes();
-    for chunk in std::iter::once(header.as_slice()).chain(data.chunks(CHUNK_BYTES)) {
+    for chunk in data.chunks(CHUNK_BYTES) {
         if driver
             .circuit
             .closed
@@ -274,21 +225,10 @@ unsafe extern "C" fn recv(
     if data.is_null() || conn != driver.circuit.conn_id {
         return -1;
     }
-    let Some(endpoint) = &driver.circuit.endpoint else {
-        return -1;
-    };
     // SAFETY: the transport contract supplies the advertised writable buffer.
     let output = unsafe { std::slice::from_raw_parts_mut(data.cast::<u8>(), capacity) };
-    #[cfg(feature = "quic")]
-    let result = if driver.tls.is_some() {
-        tls::recv(driver, output)
-    } else {
-        endpoint.recv(output)
-    };
-    #[cfg(not(feature = "quic"))]
-    let result = endpoint.recv(output);
-    if let Some(length) = result {
-        return length;
+    if let Some(length) = driver.tls.recv(driver, output) {
+        return c_int::try_from(length).unwrap_or(-1);
     }
     // SAFETY: the reader/worker owns its manager lease until this driver drops.
     close_circuit(unsafe { &*driver.manager.0 }, &driver.circuit, None);
@@ -326,36 +266,23 @@ static OPS: HewTransportOps = HewTransportOps {
     destroy: Some(destroy),
 };
 
-#[cfg(feature = "quic")]
-static TLS_OPS: HewTransportOps = HewTransportOps {
-    connect: None,
-    listen: None,
-    accept: None,
-    send: Some(send),
-    recv: Some(recv),
-    close_conn: Some(close),
-    destroy: Some(destroy),
-};
-
-#[cfg(feature = "quic")]
-pub(crate) unsafe fn is_tls_transport(transport: *const HewTransport) -> bool {
-    // SAFETY: the caller pins a live transport, or supplies null.
-    unsafe { transport.as_ref() }
-        .is_some_and(|transport| std::ptr::eq(transport.ops, &raw const TLS_OPS))
-}
-
-#[cfg(feature = "quic")]
-pub(crate) unsafe fn peer_spki(transport: *const HewTransport, conn: c_int) -> Option<Vec<u8>> {
-    // SAFETY: the caller pins a live transport for this credential projection.
-    if !unsafe { is_tls_transport(transport) } {
+/// # Safety
+/// The caller pins the transport and its driver throughout admission.
+pub(in crate::connection) unsafe fn evidence(
+    transport: *const HewTransport,
+    conn: c_int,
+) -> Option<(Arc<Endpoint>, Evidence)> {
+    // SAFETY: caller pins a live transport or supplies null.
+    let transport = unsafe { transport.as_ref() }?;
+    if !std::ptr::eq(transport.ops, &raw const OPS) {
         return None;
     }
-    // SAFETY: the exact ops identity establishes this private driver type, or r#impl is null.
-    let driver = (unsafe { (*transport).r#impl.cast::<Driver>().as_ref() })?;
+    // SAFETY: exact ops identity establishes this private driver type.
+    let driver = unsafe { transport.r#impl.cast::<Driver>().as_ref() }?;
     if conn != driver.circuit.conn_id {
         return None;
     }
-    tls::peer_spki(driver)
+    Some((driver.circuit.endpoint.clone()?, driver.tls.evidence()?))
 }
 
 #[cfg(test)]
@@ -363,35 +290,19 @@ mod tests {
     use super::*;
 
     #[test]
-    fn queued_frames_preserve_capacity_retry_boundaries_and_sequence() {
-        let endpoint = Endpoint::default();
-        let mut bytes = 5_u32.to_le_bytes().to_vec();
-        bytes.extend_from_slice(b"first");
-        bytes.extend_from_slice(&6_u32.to_le_bytes());
-        bytes.extend_from_slice(b"second");
-        assert!(endpoint.push(0, bytes));
-        let mut small = [0xaa; 2];
-        assert_eq!(endpoint.recv(&mut small), Some(5));
-        assert_eq!(small, [0xaa; 2]);
-        assert_eq!(endpoint.recv(&mut small), Some(5));
-        let mut output = [0; 16];
-        assert_eq!(endpoint.recv(&mut output), Some(5));
-        assert_eq!(&output[..5], b"first");
-        assert_eq!(endpoint.recv(&mut output), Some(6));
-        assert_eq!(&output[..6], b"second");
-        assert!(!endpoint.push(0, vec![1]));
-        endpoint.close();
-        assert_eq!(endpoint.recv(&mut output), None);
-        assert!(!endpoint.push(19, vec![1]));
-    }
-
-    #[test]
-    fn hostile_frame_length_and_queue_expansion_are_bounded() {
+    fn relay_rejects_duplicate_offsets_and_excessive_buffering() {
         let endpoint = Endpoint::default();
         assert!(!endpoint.push(0, vec![0; MAX_FRAME_SIZE + 5]));
-        assert!(endpoint.push(0, u32::MAX.to_le_bytes().to_vec()));
-        assert_eq!(endpoint.recv(&mut [0; 16]), None);
+        assert!(endpoint.push(0, b"ab".to_vec()));
+        assert!(!endpoint.push(0, b"cd".to_vec()));
+        assert!(endpoint.push(2, b"cd".to_vec()));
+        let mut buf = [0; 4];
+        assert!(endpoint
+            .read_exact(endpoint.incoming.lock_or_recover(), &mut buf)
+            .is_some());
+        assert_eq!(&buf, b"abcd");
     }
+
     #[test]
     fn carrier_retirement_wakes_its_reader_and_cannot_close_a_replacement() {
         use crate::connection::relay::{Carrier, CircuitKey};
@@ -422,11 +333,14 @@ mod tests {
             let reader_started = Arc::clone(&started);
             let worker = std::thread::spawn(move || {
                 reader_started.wait();
-                reading.endpoint.as_ref().unwrap().recv(&mut [0; 16])
+                let endpoint = reading.endpoint.as_ref().unwrap();
+                endpoint
+                    .read_exact(endpoint.incoming.lock_or_recover(), &mut [0; 16])
+                    .is_some()
             });
             started.wait();
             super::super::carrier_lost(owner, 7, 1);
-            assert_eq!(worker.join().unwrap(), None);
+            assert!(!worker.join().unwrap());
             assert!(circuit.closed.load(std::sync::atomic::Ordering::Acquire));
             let successor = owner
                 .relay
@@ -444,27 +358,29 @@ mod tests {
                 .unwrap();
             super::super::carrier_lost(owner, 7, 1);
             let endpoint = successor.endpoint.as_ref().unwrap();
-            let mut bytes = 4_u32.to_le_bytes().to_vec();
-            bytes.extend_from_slice(b"live");
+            let bytes = b"live".to_vec();
             assert!(endpoint.push(0, bytes));
             let mut output = [0; 4];
-            assert_eq!(endpoint.recv(&mut output), Some(4));
+            assert!(endpoint
+                .read_exact(endpoint.incoming.lock_or_recover(), &mut output)
+                .is_some());
             assert_eq!(&output, b"live");
             crate::connection::hew_connmgr_free(manager);
-            assert_eq!(endpoint.recv(&mut output), None);
+            assert!(endpoint
+                .read_exact(endpoint.incoming.lock_or_recover(), &mut output)
+                .is_none());
         }
     }
 
-    #[cfg(feature = "quic")]
     #[test]
-    fn wave4a_relay_peer_spki_null_impl_returns_none() {
+    fn relay_evidence_null_impl_returns_none() {
         let null_impl = Box::into_raw(Box::new(HewTransport {
-            ops: &raw const TLS_OPS,
+            ops: &raw const OPS,
             r#impl: std::ptr::null_mut(),
         }));
-        // SAFETY: `null_impl` is a boxed `HewTransport` with `TLS_OPS` and null `r#impl`.
+        // SAFETY: `null_impl` is a boxed `HewTransport` with `OPS` and null `r#impl`.
         unsafe {
-            assert!(peer_spki(null_impl, 1).is_none());
+            assert!(evidence(null_impl, 1).is_none());
             let _ = Box::from_raw(null_impl);
         }
     }

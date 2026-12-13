@@ -77,8 +77,7 @@ fn swim() -> SwimControl {
 
 fn member() -> ClusterMember {
     ClusterMember {
-        transport: 0,
-        credential: b"0123456789abcdef0123456789abcdef".to_vec(),
+        signer: b"0123456789abcdef0123456789abcdef".to_vec(),
     }
 }
 
@@ -97,8 +96,9 @@ fn handshake() -> NodeHandshake {
         feature_flags: 3,
         node: b"0123456789abcdef".to_vec(),
         incarnation: 4,
-        noise_key: member().credential,
+        signer: member().signer,
         enrollment: enrollment().encode(Format::Cbor),
+        proof: b"proof".to_vec(),
     }
 }
 

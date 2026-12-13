@@ -19,8 +19,16 @@ import time
 
 HERE = Path(__file__).resolve().parent
 LABELS = HERE.parent / "labels"
-HEW = os.environ.get("HEW_LIVE_COMPILER", "hew")
-NODE = os.environ.get("HEW_LIVE_NODE", "hew-live-node")
+
+
+def executable(name):
+    # Resolve relative tools before switching to the isolated project.
+    found = shutil.which(name)
+    return os.path.abspath(found) if found else name
+
+
+HEW = executable(os.environ.get("HEW_LIVE_COMPILER", "hew"))
+NODE = executable(os.environ.get("HEW_LIVE_NODE", "hew-live-node"))
 
 
 def run(*args):
@@ -43,9 +51,25 @@ def enrol(name):
     return public["node_id"]
 
 
+def build_coordinator(contracts, output):
+    """Build a caller from a provider's public interfaces in a fresh project."""
+    with tempfile.TemporaryDirectory(prefix="hew-caller-") as scratch:
+        project = Path(scratch)
+        for module in ("control.hew", "processor.hew"):
+            shutil.copyfile(contracts / module, project / module)
+        for module in ("main.hew", "pool.hew", "portable.hew"):
+            shutil.copyfile(HERE / module, project / module)
+        subprocess.run(
+            [HEW, "build", "main.hew", "-o", output.resolve()],
+            cwd=project,
+            check=True,
+            timeout=180,
+        )
+
+
 def build(root, check, actor, jobs):
     transport = root / "transport"
-    compiler = Path(shutil.which(HEW)).resolve()
+    compiler = Path(HEW).resolve()
     runtime = os.environ.get(
         "HEW_LIVE_RUNTIME", compiler.parent.parent / "lib/hew/libhew.so"
     )
@@ -59,18 +83,22 @@ def build(root, check, actor, jobs):
         "--output",
         transport,
     )
-    # The coordinator builds against the emitted interface alone.
-    caller = root / "caller"
-    caller.mkdir()
-    for source in HERE.glob("*.hew"):
-        shutil.copy(source, caller)
+    contracts = root / "contracts"
+    contracts.mkdir()
     for role in ("Control", "Processor"):
         contract = run(HEW, "wire", "emit", "--actor", role, transport / "node.hew")
-        path = caller / f"{role.lower()}.hew"
+        path = contracts / f"{role.lower()}.hew"
         path.write_text(contract + "\n")
         if check:
             run(HEW, "wire", "check", transport / "node.hew", "--against", path)
+    build_coordinator(contracts, root / "coordinator")
     if check:
+        caller = root / "caller"
+        caller.mkdir()
+        for source in HERE.glob("*.hew"):
+            shutil.copy(source, caller)
+        for source in contracts.glob("*.hew"):
+            shutil.copy(source, caller)
         run(HEW, "test", caller / "queue_test.hew")
         # A leftover object in the launch directory must not participate
         # in the operator's private native and portable build.
@@ -85,7 +113,6 @@ def build(root, check, actor, jobs):
             "--output",
             "numbered.wasm",
         )
-    run(HEW, "build", caller / "main.hew", "-o", root / "coordinator")
     source = LABELS / ("actor_router.hew" if actor else "function_router.hew")
     if check:
         # Only the test guest holds a reply after emitting a delivery.
@@ -104,7 +131,8 @@ class Process:
         self.child = subprocess.Popen(
             command,
             env=env,
-            stdin=subprocess.PIPE,
+            # Only the operator's coordinator reads the launch terminal.
+            stdin=None if name == "hub" and not check else subprocess.PIPE,
             stdout=subprocess.PIPE,
             stderr=subprocess.STDOUT,
             text=True,
@@ -265,7 +293,7 @@ def exercise_inbox(start, worker, ids):
     Path("invalid.wasm").write_bytes(b"not a component")
     modules = job_modules(
         argparse.ArgumentParser(),
-        ["normalize=labels.wasm", "number=numbered.wasm", "invalid=invalid.wasm"],
+        ["normalize=labels.wasm", "number=numbered.wasm"],
     )
     caller = start(
         "hub", ["./coordinator", *job_arguments(modules), ids["A"], ids["B"]]
@@ -278,30 +306,51 @@ def exercise_inbox(start, worker, ids):
         ).encode()
         request(port, "POST", f"/jobs/{operation}", status, body)
 
-    def result(seq, name, outcome, body=""):
+    def result(seq, name, digest, outcome, body=""):
         line = caller.expect(f"{outcome} ")
         if line != f"{outcome} {seq} {ids[name]}":
             raise RuntimeError(f"expected {outcome} for {seq} on {name}, got {line}")
-        expected = dict(seq=seq, worker=ids[name], outcome=outcome, body=body)
+        expected = dict(
+            seq=seq, worker=ids[name], digest=digest, outcome=outcome, body=body
+        )
         actual = json.loads(request(port, "GET", f"/results/{seq}", 200))
         if actual != expected:
             raise RuntimeError(f"expected {expected}, received {actual}")
 
+    def publish(expected, path, reply, name="number"):
+        message = dict(name=name, expected=expected, path=path)
+        caller.child.stdin.write(json.dumps(message) + "\n")
+        caller.child.stdin.flush()
+        actual = caller.expect("publish")
+        if actual != reply:
+            raise RuntimeError(f"expected {reply}, received {actual}")
+
+    numbered = hashlib.sha256(Path("numbered.wasm").read_bytes()).hexdigest()
+    plain = hashlib.sha256(Path("labels.wasm").read_bytes()).hexdigest()
     submit(1, "../labels.wasm", "hidden", "B", 404)
     submit(1, "number", "  CAFÉ  ", "B")
     request(port, "GET", "/results/1", 202)
     submit(1, "number", "duplicate", "B", 409)
-    submit(2, "normalize", " West ", "A")
+    # Both generations are admitted through one HTTP path, before either
+    # worker connects. A rollback cannot rewrite either queued job.
+    publish(numbered, "absent.wasm", "publish failed: cannot read component")
+    publish(numbered, "labels.wasm", f"published number {plain}")
+    publish(numbered, "numbered.wasm", "publish failed: stale digest")
+    submit(2, "number", " West ", "A")
+    publish(plain, "numbered.wasm", f"published number {numbered}")
     a = worker("A", jobs=True)
-    result(2, "A", "output", "west")
+    result(2, "A", plain, "output", "west")
     b = worker("B", jobs=True)
-    result(1, "B", "output", "1:café")
+    result(1, "B", numbered, "output", "1:café")
     submit(3, "number", "east", "B")
-    result(3, "B", "output", "1:east")
+    result(3, "B", numbered, "output", "1:east")
+    submit(4, "invalid", "skip", "B", 404)
+    invalid = hashlib.sha256(Path("invalid.wasm").read_bytes()).hexdigest()
+    publish("", "invalid.wasm", f"published invalid {invalid}", name="invalid")
     submit(4, "invalid", "skip", "B")
-    result(4, "B", "rejected")
+    result(4, "B", invalid, "rejected")
     submit(5, "normalize", "  ", "B")
-    result(5, "B", "filtered")
+    result(5, "B", plain, "filtered")
     # Four recent completions are retained in completion order.
     request(port, "GET", "/results/2", 404)
     request(port, "GET", "/results/1", 200)
@@ -326,11 +375,11 @@ def exercise_inbox(start, worker, ids):
         caller.expect(f"resumed {ids['B']} ")
     else:
         submit(6, "normalize", " NORTH ", "B")
-    result(6, "B", "output", "north")
+    result(6, "B", plain, "output", "north")
     if hasattr(signal, "SIGSTOP"):
-        result(8, "B", "output", "east")
-        result(7, "B", "output", "1:south")
-        result(9, "B", "output", "west")
+        result(8, "B", plain, "output", "east")
+        result(7, "B", numbered, "output", "1:south")
+        result(9, "B", plain, "output", "west")
         completion_count += 3
     request(port, "GET", "/results/1", 404)
     caller.stop()
@@ -525,6 +574,13 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument(
+        "--build-coordinator",
+        type=Path,
+        nargs=2,
+        metavar=("CONTRACTS", "OUTPUT"),
+        help="build only the caller from control.hew and processor.hew",
+    )
+    mode.add_argument(
         "--check",
         action="store_true",
         help="exercise isolated jobs, overload, rejoin and process death",
@@ -541,6 +597,16 @@ def main():
         help="choose a fresh portable transform per request and read its result",
     )
     args = parser.parse_args()
+    if args.build_coordinator:
+        build_coordinator(*args.build_coordinator)
+        return
+    # The node also launches the compiler when it builds a guest.
+    os.environ["HEW_LIVE_COMPILER"] = HEW
+    if "HEW_LIVE_FILTER" in os.environ:
+        os.environ["HEW_LIVE_FILTER"] = executable(os.environ["HEW_LIVE_FILTER"])
+    for setting in ("HEW_LIVE_RUNTIME", "HEW_LIVE_WASM_LIB_DIR"):
+        if os.environ.get(setting):
+            os.environ[setting] = os.path.abspath(os.environ[setting])
     modules = job_modules(parser, args.jobs) if args.jobs is not None else {}
     with (
         tempfile.TemporaryDirectory(prefix="hew-processor-") as directory,

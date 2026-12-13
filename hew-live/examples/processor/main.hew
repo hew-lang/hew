@@ -3,10 +3,12 @@ import portable;
 import std.string;
 import std.encoding.json;
 import std.fs;
+import std.io;
+import std.stream;
 import std.net.http.server as http;
 import std.os;
 
-fn submit(queue: Queue, req: http.Request, module: Option<portable.Transform>) -> i64 {
+fn submit(queue: Queue, req: http.Request, name: Option<string>) -> i64 {
     let length = match req.header("Content-Length") {
         .Ok(.Some(text)) => text.to_int() handle _ { -1 },
         _ => return 411,
@@ -24,7 +26,14 @@ fn submit(queue: Queue, req: http.Request, module: Option<portable.Transform>) -
         .Ok(value) => value,
         .Err(_) => return 400,
     };
-    match queue.submit(job, module).expect("queue admission") {
+    let admission = match name {
+        .None => queue.submit(job, .None).expect("queue admission"),
+        .Some(key) => match queue.submit_named(key, job).expect("job admission") {
+            .None => return 404,
+            .Some(value) => value,
+        }
+    };
+    match admission {
         .Queued => 202,
         .Duplicate => 409,
         .Invalid => 400,
@@ -33,7 +42,7 @@ fn submit(queue: Queue, req: http.Request, module: Option<portable.Transform>) -
     }
 }
 
-fn serve(queue: Queue, jobs: HashMap<string, portable.Transform>) {
+fn serve(queue: Queue, named: bool) {
     let signal = os.shutdown_signal();
     let limits = http.Limits {
         max_connections: 64,
@@ -68,8 +77,8 @@ fn serve(queue: Queue, jobs: HashMap<string, portable.Transform>) {
                     let _ = req.respond_json(200, json.encode(value));
                 }
             }
-        } else if req.method() == "POST" && ((path == "/jobs" && jobs.is_empty()) || jobs.contains_key(path)) {
-            let status = submit(queue, req, jobs.get(path));
+        } else if req.method() == "POST" && ((path == "/jobs" && !named) || (named && path.starts_with("/jobs/"))) {
+            let status = submit(queue, req, path.strip_prefix("/jobs/"));
             let _ = req.respond_text(status, f"{status}");
         } else {
             let _ = req.respond_text(404, "unknown path");
@@ -77,9 +86,53 @@ fn serve(queue: Queue, jobs: HashMap<string, portable.Transform>) {
     }
 }
 
+#[wire]
+type Publication {
+    name: string @1;
+    expected: string @2;
+    path: string @3;
+}
+
+// The operator supplies local paths on standard input. HTTP callers can
+// only request a published name.
+fn publish(queue: Queue, update: Publication) -> string fails string {
+    let bytes = fs.read_nofollow(update.path, pool.COMPONENT_LIMIT) handle _ {
+        return error "cannot read component";
+    };
+    let result = queue.publish(update.name, update.expected, bytes).expect("publish");
+    result handle reason {
+        return error reason;
+    }
+}
+
+fn operate(queue: Queue, done: stream.Stream<()>) {
+    loop {
+        let line = select {
+            _ from done.recv() => return,
+            input from io.read_line() => input handle _ {
+                return;
+            },
+        };
+        let text = match line {
+            .Some(value) => value,
+            .None => return,
+        };
+        let update = match json.decode<Publication>(text) {
+            .Ok(value) => value,
+            .Err(_) => {
+                println("publish failed: supply name, expected and path as JSON");
+                continue;
+            }
+        };
+        match publish(queue, update) {
+            .Ok(digest) => println(f"published {update.name} {digest}"),
+            .Err(reason) => println(f"publish failed: {reason}"),
+        }
+    }
+}
+
 fn load(filename: string) -> portable.Transform {
-    let artifact = fs.read_bytes(filename).expect("read portable transform");
-    assert(artifact.len() <= 32 * 1024 * 1024);
+    let artifact = fs.read_nofollow(filename, pool.COMPONENT_LIMIT).expect("read portable transform");
     portable.transform(artifact)
 }
 
@@ -87,14 +140,12 @@ fn main() {
     var workers = os.args_tail();
     assert(workers.len() >= 2);
     let filename = workers.remove(0);
-    var jobs: HashMap<string, portable.Transform> = HashMap.new();
+    var jobs: Vec<Publication> = [];
     let module: Option<portable.Transform> = if filename == "--jobs" {
-        // Only operator-supplied paths are read. Bind each job name once.
         while !workers.is_empty() && workers[0] != "--" {
             let name = workers.remove(0);
-            let path = f"/jobs/{name}";
-            assert(!jobs.contains_key(path));
-            jobs.insert(path, load(workers.remove(0)));
+            let path = workers.remove(0);
+            jobs.push(Publication { name, expected: "", path });
         }
         let separator = workers.remove(0);
         assert(!jobs.is_empty() && separator == "--" && !workers.is_empty());
@@ -104,6 +155,10 @@ fn main() {
     };
     Node.start(NodeConfig.load().expect("node configuration")).expect("start coordinator");
     let queue = spawn Queue { workers, capacity: 4, byte_capacity: 64 * 1024 * 1024 };
+    for update in jobs {
+        let digest = publish(queue, update).expect("initial publication");
+        println(f"published {update.name} {digest}");
+    }
     if module.is_some() {
         if let .Some(label) = os.env("HEW_FIRST_LABEL") {
             match queue.submit(Job { seq: 1, label, target: "" }, .None).expect("first job") {
@@ -117,7 +172,15 @@ fn main() {
         for name in workers {
             tasks.push(fork pool.attend(queue, name, module));
         }
-        serve(queue, jobs);
+        if module.is_none() {
+            let (signal, done): (stream.Sink<()>, stream.Stream<()>) = stream.pipe(1).expect("operator shutdown");
+            let operator = fork operate(queue, done);
+            serve(queue, true);
+            signal.finish();
+            await operator;
+        } else {
+            serve(queue, false);
+        }
         queue.close().expect("close admission");
         await tasks;
     };

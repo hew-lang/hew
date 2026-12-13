@@ -7,6 +7,20 @@ import std.net.service;
 import std.stream;
 import control.{Control, Event, Replacement, Status};
 
+pub const COMPONENT_LIMIT: i64 = 32 * 1024 * 1024;
+
+fn valid_name(name: string) -> bool {
+    if name.is_empty() || name == "--" {
+        return false;
+    }
+    for c in name.iter() {
+        if !c.is_ascii() || !(c.is_alphanumeric() || c == '-' || c == '_') {
+            return false;
+        }
+    }
+    true
+}
+
 // Sequence numbers increase within one input stream. Leave target empty
 // for movable jobs or name a processor for state that belongs to that peer.
 #[wire]
@@ -27,6 +41,7 @@ type Claim {
     seq: i64;
     charge: i64;
     pinned: bool;
+    digest: Option<string>;
 }
 
 fn charge(module: Option<Transform>) -> i64 {
@@ -42,6 +57,7 @@ pub type JobResult {
     worker: string @2;
     outcome: string @3;
     body: string @4;
+    digest: Option<string> @5;
 }
 
 pub enum Lookup {
@@ -88,6 +104,7 @@ pub actor Queue {
     var reserved: i64 = 0;
     var deferred: i64 = 0;
     var waiting: Vec<Work> = [];
+    var published: HashMap<string, Transform> = HashMap.new();
     var results: Vec<JobResult> = [];
     var running: HashMap<string, Claim> = HashMap.new();
     var signals: HashMap<string, stream.Sink<()>> = HashMap.new();
@@ -126,7 +143,41 @@ pub actor Queue {
         slots <= 0 || size > available
     }
 
+    // An empty predecessor creates a name. Hash the actual bytes here so a
+    // caller cannot publish different code under a previously accepted digest.
+    receive fn publish(name: string, expected: string, replacement: bytes) -> Result<string, string> {
+        if closed {
+            return .Err("queue closed");
+        }
+        if !valid_name(name) || replacement.len() == 0 || replacement.len() > COMPONENT_LIMIT {
+            return .Err("invalid name or component size");
+        }
+        let current = match published.get(name) {
+            .Some(code) => code.digest,
+            .None => "",
+        };
+        if current != expected {
+            return .Err("stale digest");
+        }
+        let next = portable.transform(replacement);
+        published.insert(name, next);
+        .Ok(next.digest)
+    }
+
+    // Lookup and admission share one actor turn. A later publication cannot
+    // change the bytes of an accepted job, even while its worker is offline.
+    receive fn submit_named(name: string, job: Job) -> Option<Admission> {
+        match published.get(name) {
+            .Some(code) => .Some(admit(job, .Some(code))),
+            .None => .None,
+        }
+    }
+
     receive fn submit(job: Job, module: Option<Transform>) -> Admission {
+        admit(job, module)
+    }
+
+    fn admit(job: Job, module: Option<Transform>) -> Admission {
         if closed {
             return .Closed;
         }
@@ -202,10 +253,16 @@ pub actor Queue {
             if waiting[index].job.target.is_empty() || waiting[index].job.target == name {
                 let selected = choose(index, recent);
                 let work = waiting.remove(selected);
+                // Keep only the accepted identity after handing off the bytes.
+                let digest: Option<string> = match work.module {
+                    .Some(code) => .Some(code.digest),
+                    .None => .None,
+                };
                 running.insert(name, Claim {
                     seq: work.job.seq,
                     charge: charge(work.module),
                     pinned: !work.job.target.is_empty(),
+                    digest,
                 });
                 return .Some(work);
             }
@@ -220,7 +277,8 @@ pub actor Queue {
             println(f"late {seq} {name}");
             return;
         }
-        reserved -= running.remove(name).expect("finished claim").charge;
+        let finished = running.remove(name).expect("finished claim");
+        reserved -= finished.charge;
         let result = match outcome {
             .Unknown => {
                 uncertain += 1;
@@ -255,7 +313,7 @@ pub actor Queue {
         if results.len() == capacity {
             let _ = results.remove(0);
         }
-        results.push(JobResult { seq, worker: name, outcome: result, body });
+        results.push(JobResult { seq, worker: name, outcome: result, body, digest: finished.digest });
     }
 
     // A lookup never consumes a result. Eviction follows completion order.

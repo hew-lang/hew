@@ -474,7 +474,10 @@ curl "http://127.0.0.1:$PORT/results/1"
 ```
 
 A submission returns 202. A lookup returns 202 while the job is pending
-and 200 with the sequence, worker, outcome and body when it finishes.
+and 200 with the sequence, worker, outcome, body and digest when it finishes.
+The digest identifies the component accepted for this job, even if you
+replace it before the worker connects. A rejected or uncertain result
+carries the same identity. Check the outcome to learn what ran.
 Here the body is `café`. The queue retains the last four completions.
 An unknown or evicted sequence returns 404. Submit sequence 2 to
 `/jobs/number` for an actor that starts fresh on every job. Both
@@ -497,6 +500,56 @@ Supply additional `NAME=FILE` pairs to offer more transforms. The
 caller sends bytes on a cache miss. HTTP paths never name local files.
 A worker rejection and an uncertain reply have separate counts.
 Only a missing component triggers a second request.
+
+### Replace a transform while the queue runs
+
+Start the queue with `--jobs`. The coordinator prints each published name
+and the SHA-256 digest of its component. To replace `normalize`, enter one
+line on the coordinator's standard input. Use the printed digest and the
+absolute path to the new component on the coordinator.
+
+```json
+{
+  "name": "normalize",
+  "expected": "<current digest>",
+  "path": "/srv/jobs/normalize-v2.wasm"
+}
+```
+
+The [queue](examples/processor/pool.hew) checks the predecessor and publishes
+the new bytes in one actor turn. A stale digest leaves the current binding
+in place. An empty `expected` creates a new name. Names use ASCII letters,
+digits, underscores and hyphens. The operator supplies regular files up to
+32 MiB. Workers validate components before execution, so publication alone
+does not guarantee a job will succeed.
+
+Send another label to the same HTTP path. Each accepted job keeps its
+original component even if its worker has yet to connect. To roll back,
+publish the previous file with the new digest as `expected`. Bindings last
+until the coordinator exits. Closing standard input ends operator updates
+and leaves the HTTP service running.
+
+### Build a coordinator separately
+
+A processor operator can give a caller just the public interfaces. From
+the directory containing the prepared transport, export them with Hew.
+
+```sh
+mkdir -p contracts
+hew wire emit node.hew --actor Control > contracts/control.hew
+hew wire emit node.hew --actor Processor > contracts/processor.hew
+```
+
+On the caller's machine, use the Hew SDK and the processor example to
+build the coordinator from the two files.
+
+```sh
+python3 hew-live/examples/processor/run.py --build-coordinator contracts ./coordinator
+```
+
+The build needs no worker implementation or running node. At connection
+time the worker still grants access separately. A jobs-only caller can
+submit a transform but cannot replace the worker's active router.
 
 ### Run an isolated job
 

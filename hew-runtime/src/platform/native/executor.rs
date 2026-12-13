@@ -175,7 +175,9 @@ pub(crate) fn local_route_slot() -> u16 {
 
 pub(crate) fn output_drainer_running(drain_entry: fn()) -> bool {
     static DRAINER: OnceLock<bool> = OnceLock::new();
-    if crate::runtime::rt_current_opt().is_none() {
+    // The drainer lives until process exit. Miri requires every spawned
+    // thread to finish, so use the synchronous output path there.
+    if cfg!(miri) || crate::runtime::rt_current_opt().is_none() {
         return false;
     }
     *DRAINER.get_or_init(|| {

@@ -67,7 +67,9 @@ mod image {
 
     fn registered_or(slot: usize, linked: unsafe extern "C" fn() -> *const u8) -> *const u8 {
         let table = REGISTERED[slot].load(Ordering::Acquire);
-        if table.is_null() {
+        // Miri has no linked C image. An unregistered table is absent,
+        // just like a weak zeroed table in a native Rust test binary.
+        if table.is_null() && !cfg!(miri) {
             // SAFETY: the shim only returns a table's address.
             unsafe { linked() }
         } else {

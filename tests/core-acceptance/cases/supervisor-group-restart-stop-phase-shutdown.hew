@@ -1,9 +1,9 @@
 import std.stream;
 
 actor Worker {
-    receive fn hold(started: stream.Sink<i64>, span: duration) {
-        started.send(1).expect("sig");
-        sleep(span);
+    receive fn hold(started: stream.Sink<i64>, release: stream.Stream<i64>) {
+        started.send(1).expect("signal");
+        release.recv().expect("main released the turn");
         println("held turn finishes");
     }
     receive fn fail() {
@@ -15,21 +15,30 @@ actor Worker {
     }
 }
 
+// The supervisor stops siblings in reverse order. When the witness has
+// stopped, the restart is under way and the held turn still prevents it
+// from starting replacements.
+actor Witness {
+}
+
 supervisor Patient {
     strategy: one_for_all;
     intensity: 5 within 60s;
     child trigger: Worker;
     child slow: Worker stop: 5s;
+    child witness: Witness;
 }
 
 fn main() {
     let p = spawn Patient;
     let (started, signal): (stream.Sink<i64>, stream.Stream<i64>) = stream.pipe(1).expect("signal");
-    let _ = mailbox(p.slow).hold(started, 200ms);
-    let _ = signal.recv();
+    let (open, release): (stream.Sink<i64>, stream.Stream<i64>) = stream.pipe(1).expect("release");
+    let _ = mailbox(p.slow).hold(started, release);
+    signal.recv().expect("slow worker started");
     let _ = p.trigger.fail();
-    sleep(30ms);
+    stopped(p.witness);
     println("shutdown in stop phase");
     shutdown();
     println("main returns");
+    open.send(1).expect("release the held turn");
 }

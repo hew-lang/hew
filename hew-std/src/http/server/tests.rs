@@ -830,27 +830,41 @@ fn a_stream_released_by_a_crash_has_no_end() {
     assert_eq!(chunked_body(&response), (b"partial".to_vec(), false));
 }
 
-/// Read from `stream` until the server closes it, or `limit` passes.
+/// Drain a test client until EOF or a peer disconnect. The server may
+/// already have reset the connection. On macOS, changing a socket timeout
+/// at that point can fail before the read observes the reset.
 fn closed_within(stream: &mut TcpStream, limit: Duration) -> bool {
-    use std::io::Read;
-    stream
-        .set_read_timeout(Some(Duration::from_millis(100)))
-        .unwrap();
+    use std::io::ErrorKind;
+
+    stream.set_nonblocking(true).unwrap();
     let deadline = Instant::now() + limit;
     let mut buf = [0u8; 4096];
     while Instant::now() < deadline {
         match stream.read(&mut buf) {
             Ok(0) => return true,
             Ok(_) => {}
-            Err(error)
-                if matches!(
-                    error.kind(),
-                    std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut
-                ) => {}
-            Err(_) => return true,
+            Err(error) => match error.kind() {
+                ErrorKind::ConnectionReset
+                | ErrorKind::ConnectionAborted
+                | ErrorKind::NotConnected => return true,
+                ErrorKind::Interrupted => {}
+                ErrorKind::WouldBlock => std::thread::sleep(Duration::from_millis(5)),
+                _ => panic!("read while waiting for disconnect: {error}"),
+            },
         }
     }
     false
+}
+
+#[test]
+fn closure_probe_requires_a_disconnect_after_buffered_data() {
+    let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
+    let mut client = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+    let (mut peer, _) = listener.accept().unwrap();
+    peer.write_all(b"pending").unwrap();
+    assert!(!closed_within(&mut client, Duration::from_millis(25)));
+    peer.shutdown(Shutdown::Write).unwrap();
+    assert!(closed_within(&mut client, Duration::from_secs(3)));
 }
 
 #[test]
@@ -945,10 +959,10 @@ fn a_full_listener_rejects_excess_connections_and_drains_the_first() {
         );
     }
     assert!(TcpStream::connect(("127.0.0.1", server.port())).is_err());
-    request.respond(200, "", "finished").unwrap();
     first
         .set_read_timeout(Some(Duration::from_secs(3)))
         .unwrap();
+    request.respond(200, "", "finished").unwrap();
     let mut response = String::new();
     first.read_to_string(&mut response).unwrap();
     assert!(response.ends_with("finished"));

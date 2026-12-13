@@ -62,19 +62,24 @@ pub(crate) fn current_reply_channel_consumed_on(
     // and not yet unmapped) for this worker's dispatch frame.
     unsafe { ((*ctx).flags & crate::execution_context::HEW_CTX_FLAG_REPLY_CHANNEL_CONSUMED) != 0 }
 }
-pub(crate) fn clear_reply_channel_on(
-    ctx: *mut crate::execution_context::HewExecutionContext,
-) -> *mut c_void {
+
+/// Take the sender still owed by this dispatch. Publication may already have
+/// released the last reference, so a consumed pointer must never escape here.
+fn take_reply_sender_on(ctx: *mut HewExecutionContext) -> *mut c_void {
     if ctx.is_null() {
         return std::ptr::null_mut();
     }
     // SAFETY: caller passes a context still backed by live storage for this
     // worker's dispatch frame.
     unsafe {
-        let ch = (*ctx).reply_channel;
-        (*ctx).reply_channel = std::ptr::null_mut();
+        let consumed = current_reply_channel_consumed_on(ctx);
+        let ch = std::mem::replace(&mut (*ctx).reply_channel, std::ptr::null_mut());
         (*ctx).flags &= !crate::execution_context::HEW_CTX_FLAG_REPLY_CHANNEL_CONSUMED;
-        ch
+        if consumed {
+            std::ptr::null_mut()
+        } else {
+            ch
+        }
     }
 }
 fn stash_suspended_cancel_token(
@@ -833,7 +838,7 @@ pub(crate) fn activate_queued_actor(actor: *mut HewActor) {
                     || crate::profiler::consumer_configured())
                 .then(std::time::Instant::now);
                 // SAFETY: `msg` is exclusively owned by this worker.
-                let msg_ref = unsafe { &*msg };
+                let msg_ref = unsafe { &mut *msg };
                 #[cfg(not(target_arch = "wasm32"))]
                 if msg_ref.reply_channel.is_null()
                     && msg_ref.caller.kind == 3
@@ -973,7 +978,12 @@ pub(crate) fn activate_queued_actor(actor: *mut HewActor) {
                     trace: msg_ref.trace_context,
                     prev_context: crate::execution_context::current_context(),
                     lock_seat: dispatch_lock_seat_for_actor(actor),
-                    reply_channel: msg_ref.reply_channel,
+                    // Transfer the node's sender to this dispatch until it replies,
+                    // suspends or returns ownership for teardown.
+                    reply_channel: std::mem::replace(
+                        &mut msg_ref.reply_channel,
+                        std::ptr::null_mut(),
+                    ),
                     checked_fault: crate::actor_native::CheckedActorFault::default(),
                     caller: msg_ref.caller,
                     // SAFETY: this request node retains its owned envelope.
@@ -1036,13 +1046,12 @@ pub(crate) fn activate_queued_actor(actor: *mut HewActor) {
                     // Read reply-channel state from the dispatch ctx
                     // BEFORE restoring `prev_context`, so the values come
                     // from this dispatch's frame.
-                    let reply_consumed = current_reply_channel_consumed_on(ec_ptr);
-                    let crash_reply = clear_reply_channel_on(ec_ptr);
+                    let crash_reply = take_reply_sender_on(ec_ptr);
                     let restored_context =
                         crate::execution_context::set_current_context(prev_context);
                     debug_assert_eq!(restored_context, ec_ptr);
 
-                    if !reply_consumed && !crash_reply.is_null() {
+                    if !crash_reply.is_null() {
                         // SAFETY: crash_reply is a valid HewReplyChannel pointer.
                         // Classified as a handler trap (the lock-refused
                         // dispatch trapped the actor) so the waiter's null
@@ -1054,10 +1063,7 @@ pub(crate) fn activate_queued_actor(actor: *mut HewActor) {
                         }
                     }
                     // SAFETY: msg is exclusively owned by this worker.
-                    unsafe {
-                        (*msg).reply_channel = std::ptr::null_mut();
-                        hew_msg_node_free(msg);
-                    }
+                    unsafe { hew_msg_node_free(msg) };
                     crate::observe::observe_dispatch_abandon(observe_dispatch_ticket);
                     crashed = true;
                     break;
@@ -1136,13 +1142,15 @@ pub(crate) fn activate_queued_actor(actor: *mut HewActor) {
                         );
                     }
                     crate::tracing::hew_trace_end(a.id, msg_ref.msg_type);
-                    let _ = clear_reply_channel_on(ec_ptr);
+                    let crash_reply = take_reply_sender_on(ec_ptr);
                     let restored_context =
                         crate::execution_context::set_current_context(prev_context);
                     debug_assert_eq!(restored_context, ec_ptr);
-                    // SAFETY: msg is exclusively owned by this worker.
+                    // SAFETY: the failed dispatch owns the optional sender and the node.
                     unsafe {
-                        (*msg).reply_channel = std::ptr::null_mut();
+                        crate::reply_channel::hew_reply_channel_publish_crash_fallback(
+                            crash_reply.cast(),
+                        );
                         hew_msg_node_free(msg);
                     }
                     crate::observe::observe_dispatch_abandon(observe_dispatch_ticket);
@@ -1191,13 +1199,12 @@ pub(crate) fn activate_queued_actor(actor: *mut HewActor) {
                             crate::actor::hew_actor_trap_from_activation(actor, code);
                         }
                         crate::tracing::hew_trace_end(a.id, msg_ref.msg_type);
-                        let reply_consumed = current_reply_channel_consumed_on(ec_ptr);
-                        let crash_reply = clear_reply_channel_on(ec_ptr);
+                        let crash_reply = take_reply_sender_on(ec_ptr);
                         let restored_context =
                             crate::execution_context::set_current_context(prev_context);
                         debug_assert_eq!(restored_context, ec_ptr);
-                        if !reply_consumed && !crash_reply.is_null() {
-                            // SAFETY: the message owns this live reply ref.
+                        if !crash_reply.is_null() {
+                            // SAFETY: the failed dispatch owns this live sender reference.
                             unsafe {
                                 crate::reply_channel::publish_crash_fallback_with_failure(
                                     crash_reply.cast(),
@@ -1208,63 +1215,25 @@ pub(crate) fn activate_queued_actor(actor: *mut HewActor) {
                             }
                         }
                         // SAFETY: msg is exclusively owned by this worker.
-                        unsafe {
-                            (*msg).reply_channel = std::ptr::null_mut();
-                            hew_msg_node_free(msg);
-                        }
+                        unsafe { hew_msg_node_free(msg) };
                         crate::observe::observe_dispatch_abandon(observe_dispatch_ticket);
                         crashed = true;
                         break;
                     }
                 };
 
-                // W6.010 value routing: a suspending handler still owes a
-                // reply to ITS caller. Stash this dispatch's reply channel on
-                // the actor BEFORE the context/msg reply-channel teardown
-                // below clears it, so the resume edge can re-establish a
-                // context carrying it and the resumed coroutine body deposits
-                // the reply (the body, not the unwound trampoline frame, owns
-                // the deposit — the trampoline's out-slot is dead by resume).
-                //
-                // This is a MOVE, not a copy: the node's sender-side
-                // reference becomes the actor slot's, and the node's pointer
-                // is nulled here so `hew_msg_node_free` below cannot also
-                // retire it. Owning the reference in exactly one place is
-                // what lets every path that abandons the park resolve it
-                // exactly once. A handler that already deposited its reply
-                // before suspending owes nothing, and its reference is
-                // already released, so that channel is NOT stashed.
-                if !suspend_handle.is_null()
-                    && !current_reply_channel_consumed_on(ec_ptr)
-                    && !msg_ref.reply_channel.is_null()
-                {
-                    // Shutdown-drain ask gate: retain an INDEPENDENT
-                    // channel reference for `parked_ask_channel` before the
-                    // move below. The drain scan dereferences the channel's
-                    // `cancelled` flag through this slot to tell an
-                    // abandoned ask (caller resolved by `| after d` /
-                    // cancel — not in-flight work) from a live one; the
-                    // moved W6.010 reference below cannot serve that read
-                    // because the resumed body may consume-and-free it
-                    // while the slot still holds the stale pointer. The
-                    // store precedes the `Running → Suspended` park CAS, so
-                    // any scan that observes `Suspended` observes the gate.
-                    // SAFETY: the mailbox node still owns a live reference;
-                    // retain adds the gate's own.
-                    unsafe {
-                        crate::reply_channel::hew_reply_channel_retain(
-                            msg_ref.reply_channel.cast(),
-                        );
-                    }
-                    a.parked_ask_channel
-                        .store(msg_ref.reply_channel, Ordering::Release);
-                    a.suspended_reply_channel
-                        .store(msg_ref.reply_channel, Ordering::Release);
-                    // SAFETY: msg is exclusively owned by this worker; the
-                    // reference now belongs to the actor slot.
-                    unsafe { (*msg).reply_channel = std::ptr::null_mut() };
-                }
+                let reply = take_reply_sender_on(ec_ptr);
                 if !suspend_handle.is_null() {
+                    if !reply.is_null() {
+                        // Move the sender to the suspended handler. The shutdown
+                        // scan needs its own reference to read cancellation even
+                        // after the resumed handler has consumed the sender. Both
+                        // stores precede publication of the Suspended state.
+                        // SAFETY: the dispatch still owns the sender reference.
+                        unsafe { crate::reply_channel::hew_reply_channel_retain(reply.cast()) };
+                        a.parked_ask_channel.store(reply, Ordering::Release);
+                        a.suspended_reply_channel.store(reply, Ordering::Release);
+                    }
                     let invocation = a.checked_invocation.load(Ordering::Acquire);
                     if !invocation.is_null() {
                         // SAFETY: this activation owns the invocation until its
@@ -1287,22 +1256,19 @@ pub(crate) fn activate_queued_actor(actor: *mut HewActor) {
                     // invalidate the published thread-local pointer).
                     let cancel_token = unsafe { (*ec_ptr).cancel_token };
                     stash_suspended_cancel_token(a, cancel_token.cast());
-                }
-
-                let reply_consumed = current_reply_channel_consumed_on(ec_ptr);
-                let _ = clear_reply_channel_on(ec_ptr);
-
-                // Preserve the mailbox-owned reply sender only for teardown
-                // states so hew_msg_node_free can publish the self-stop
-                // fallback reply. Ordinary no-reply returns must keep the
-                // prior pending-ask behavior instead of resolving early.
-                let actor_state = a.actor_state.load(Ordering::Acquire);
-                if reply_consumed
-                    || (actor_state != HewActorState::Stopping as i32
-                        && actor_state != HewActorState::Stopped as i32)
-                {
-                    // SAFETY: msg is exclusively owned by this worker.
-                    unsafe { (*msg).reply_channel = std::ptr::null_mut() };
+                } else if !reply.is_null() {
+                    let state = a.actor_state.load(Ordering::Acquire);
+                    if state == HewActorState::Stopping as i32
+                        || state == HewActorState::Stopped as i32
+                    {
+                        // Mailbox teardown publishes the orphaned reply after payload cleanup.
+                        msg_ref.reply_channel = reply;
+                    } else {
+                        // A silent return leaves the caller pending until its deadline
+                        // or cancellation, but no handler remains to release the sender.
+                        // SAFETY: the completed dispatch still owns this one reference.
+                        unsafe { crate::reply_channel::hew_reply_channel_free(reply.cast()) };
+                    }
                 }
 
                 // Dispatch completed successfully — clear recovery point.
@@ -1895,8 +1861,7 @@ unsafe fn finish_failed_resume(
     // Capture the crashed resume's reply-channel state from the still-installed
     // resume context (carrying the handler's stashed reply channel) before
     // restoring the previous context.
-    let reply_consumed = current_reply_channel_consumed_on(resume_context);
-    let crash_reply = clear_reply_channel_on(resume_context);
+    let crash_reply = take_reply_sender_on(resume_context);
     restore_current_context_after_dispatch();
 
     // The resume's reply channel was a snapshot of the actor's stashed slot;
@@ -1954,7 +1919,7 @@ unsafe fn finish_failed_resume(
     // fallback so the waiting `hew_actor_ask` caller resolves to `Err` rather
     // than deadlocking. Done before publishing `Crashed` so the channel-count
     // invariant is observable as soon as the actor is terminal.
-    if !reply_consumed && !crash_reply.is_null() {
+    if !crash_reply.is_null() {
         // SAFETY: `crash_reply` is a valid `HewReplyChannel` pointer.
         // Classified as a handler trap so the waiter's null reply is
         // status-bearing, never a bare null.

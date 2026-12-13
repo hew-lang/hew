@@ -444,7 +444,7 @@ pub extern "C" fn hew_context_reply_channel_swap_pop() {
 /// double-restores or double-frees a channel the normal teardown owns.
 ///
 /// Native-only: the scheduler module (and the crash-reply machinery it pairs
-/// with — `clear_reply_channel_on`, `current_reply_channel_consumed_on`) is
+/// with — `take_reply_sender_on`, `current_reply_channel_consumed_on`) is
 /// native-only; the WASM scheduler aborts on hard traps and does not drive the
 /// suspending-closure swap.
 pub(crate) fn reply_channel_swap_unwind() {

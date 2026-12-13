@@ -1392,6 +1392,79 @@ mod tests {
     }
 
     #[test]
+    fn unanswered_dispatch_releases_the_sender_and_request_once() {
+        unsafe extern "C-unwind" fn return_without_reply(
+            ctx: *mut crate::execution_context::HewExecutionContext,
+            _: *mut c_void,
+            release_lock: i32,
+            _: *mut c_void,
+            _: usize,
+            _: i32,
+        ) -> *mut c_void {
+            if release_lock != 0 {
+                // Make the activation's own lock release fail after dispatch.
+                // SAFETY: this callback is running with the actor's lock held.
+                let result = unsafe { crate::actor::hew_actor_state_lock_release_for_context(ctx) };
+                assert_eq!(result, crate::actor::HEW_ACTOR_STATE_LOCK_OK);
+            }
+            ptr::null_mut()
+        }
+
+        let _guard = crate::runtime_test_guard();
+        let _scheduler = crate::scheduler::NoWorkerSchedulerForTest::install();
+        for (release_lock, expected) in [(0, -1), (1, AskError::HandlerTrapped as i32)] {
+            let (ready, waker) = Readiness::new();
+            let drops = Arc::new(AtomicUsize::new(0));
+            // SAFETY: the test owns the receiver and the only activation. Admission
+            // transfers a retained sender and a payload owning one counted Arc.
+            unsafe {
+                let channel =
+                    hew_reply_channel_new_native(waker.descriptor(), None, None, ptr::null());
+                crate::reply_channel::configure_native_request(
+                    channel,
+                    crate::request_deadline::RequestDeadline::default(),
+                    crate::platform::host_io::RemoteAdmissionSlot::NONE,
+                );
+                let request =
+                    Arc::downgrade(&crate::reply_channel::native_request_state(channel).unwrap());
+                let payload = crate::mem::buf_alloc(size_of::<*const AtomicUsize>())
+                    .cast::<*const AtomicUsize>();
+                payload.write(Arc::into_raw(drops.clone()));
+                let envelope = crate::mailbox::hew_msg_envelope_new(
+                    payload.cast(),
+                    size_of::<*const AtomicUsize>(),
+                    Some(drop_counted),
+                );
+                let mailbox = crate::mailbox::hew_mailbox_new();
+                hew_reply_channel_retain(channel);
+                assert!(matches!(
+                    crate::mailbox::try_admit_native_request(
+                        &*mailbox,
+                        release_lock,
+                        envelope,
+                        channel.cast(),
+                        true,
+                        crate::actor_caller::local_sender(),
+                    ),
+                    crate::mailbox::SendOutcome::Enqueued
+                ));
+                let mut actor = crate::test_actor::stub_actor();
+                actor.mailbox = mailbox.cast();
+                actor.dispatch = Some(return_without_reply);
+                crate::scheduler::activate_actor_for_test(&raw mut actor);
+                assert_eq!(drops.load(Ordering::SeqCst), 1);
+                assert_eq!(crate::reply_channel::ref_count_for_test(channel), 1);
+                assert_eq!(hew_reply_channel_status_native(channel, 0), expected);
+                assert_eq!(ready.take_ready(), release_lock != 0);
+                hew_reply_channel_cancel(channel);
+                hew_reply_channel_free(channel);
+                assert!(request.upgrade().is_none());
+                crate::mailbox::hew_mailbox_free(mailbox);
+            }
+        }
+    }
+
+    #[test]
     fn ready_owned_reply_is_observed_repeatedly_and_transferred_only_by_take() {
         let _runtime = crate::runtime_test_guard();
         let (ready, waker) = Readiness::new();

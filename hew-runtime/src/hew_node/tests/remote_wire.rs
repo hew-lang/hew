@@ -1278,8 +1278,21 @@ fn swim_dead_wakes_pending_remote_ask_with_partition() {
         inbound_test_codec(blocked_ask_probe_dispatch, std::mem::size_of::<u32>()),
         1,
     );
+    // The inbound reply channel carries this manager's grant through its request.
+    // SAFETY: node2 owns the running manager until teardown.
+    let exports = unsafe { Arc::downgrade(&(*(*node2.as_ptr()).conn_mgr).service_exports) };
     let ask_handle =
         pending_remote_ask(target, crate::request_deadline::RequestDeadline::default());
+    // Registration alone can race withdrawal before the actor even receives the ask.
+    super::inbound::wait_for("the unanswered ask to finish dispatch", || {
+        // SAFETY: this test owns the actor until after the verdict.
+        unsafe {
+            (*blocked_actor)
+                .prof_messages_processed
+                .load(Ordering::Acquire)
+                == 1
+        }
+    });
     assert!(reply_table()
         .pending
         .lock_or_recover()
@@ -1400,4 +1413,8 @@ fn swim_dead_wakes_pending_remote_ask_with_partition() {
         assert_eq!(hew_node_stop(node2.as_ptr()), 0);
     }
     crate::registry::hew_registry_clear();
+    assert!(
+        exports.upgrade().is_none(),
+        "the unanswered ask retained the receiving node's grant after shutdown"
+    );
 }

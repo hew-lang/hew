@@ -6,6 +6,9 @@
 
 - Windows programs could exit during their first encrypted connection.
   Rebuild Windows executables with Hew 0.13.1 to pick up the runtime fix.
+- A native actor callback that returns without replying or suspending now
+  releases its reply sender. Cancelling the unanswered call releases the
+  request and any associated service grant.
 
 ## [0.13.0] - 2026-12-11
 

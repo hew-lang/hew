@@ -119,6 +119,34 @@ test("output-only execution consumes replay choices without retaining a new hist
   }
 });
 
+test("generator time and arguments are local to the run", async () => {
+  const source = `
+    import std.os;
+    fn main() {
+        println(os.args()[0]);
+        println(os.args()[1]);
+        var i = 0;
+        while i < 2000 { i += 1; }
+        println(timestamp.now() == timestamp.from_unix_secs(0));
+    }
+  `;
+  const argv = ["user.hew", "α"];
+  const replay = {
+    virtual_clock: { epoch_ms: 1000, tick_ms: 1, current_ms: 1200 },
+  };
+  const generated = await runProgram(source, "", undefined, {
+    argv,
+    replay,
+    env: { HEW_GENERATE_POLICY: "" },
+  });
+  assert.equal(generated.exit_code, 0, JSON.stringify(generated));
+  assert.equal(generated.stdout, "hew generate\nα\ntrue\n");
+  assert.equal(replay.virtual_clock.current_ms, 1200);
+  const ordinary = await runProgram(source, "", undefined, { argv, replay });
+  assert.equal(ordinary.exit_code, 0, JSON.stringify(ordinary));
+  assert.equal(ordinary.stdout, "user.hew\nα\nfalse\n");
+});
+
 test("testing.seed preserves the full replay seed under either policy", async () => {
   const source = `
     import std.testing;

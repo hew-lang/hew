@@ -52,6 +52,8 @@
 
 ### Changed (breaking)
 
+- Browser runs with `HEW_GENERATE_POLICY` use the generator clock and
+  argument zero. Omit it when running with browser directory handles.
 - On WASI, calling `observe.barrier()` inside an actor now returns
   `ObserveError.ActorTurn`. Call it from the requesting task instead.
 - Timers due in one tick wake by deadline, with ties in registration

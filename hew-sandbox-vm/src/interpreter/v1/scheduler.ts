@@ -60,6 +60,7 @@ export class FrameScheduler {
     /// Whether the frame queued under `id` is a `#[background]` actor's turn.
     private readonly isBackground: (id: string) => boolean = () => false,
     private remainingPicks?: number,
+    private readonly frozenClock = false,
   ) {
     this.random = new SeededPrng(trace.replay.seed);
     this.replaySteps = trace.replay.inputs.flatMap((input) => {
@@ -143,10 +144,12 @@ export class FrameScheduler {
   }
 
   advanceSlice(): void {
-    this.trace.advanceVirtualClock(
-      this.trace.replay.virtual_clock.tick_ms,
-      null,
-    );
+    if (!this.frozenClock) {
+      this.trace.advanceVirtualClock(
+        this.trace.replay.virtual_clock.tick_ms,
+        null,
+      );
+    }
     this.fireTimers();
   }
 
@@ -210,11 +213,14 @@ export class FrameScheduler {
       if (stepwise && !pending()) return "done";
       if (this.idle()) {
         if (!pending()) return "done";
-        const instants = this.timers.map((timer) => timer.at);
-        if (this.deadline) instants.push(this.deadline.at);
-        if (instants.length > 0) {
-          const next = Math.min(...instants);
-          this.trace.advanceVirtualClock(next - this.trace.virtualTimeMs, null);
+        // A generator can fire work due now, but a future timer cannot
+        // get it unstuck. Keep the normal stall and cancellation path.
+        let next = this.deadline?.at ?? Infinity;
+        for (const timer of this.timers) next = Math.min(next, timer.at);
+        const now = this.trace.virtualTimeMs;
+        if (next < Infinity && (!this.frozenClock || next <= now)) {
+          if (!this.frozenClock)
+            this.trace.advanceVirtualClock(Math.max(0, next - now), null);
           this.ranSinceClock = false;
           this.fireTimers();
           continue;

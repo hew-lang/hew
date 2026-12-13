@@ -60,6 +60,10 @@ Old spellings and layouts quoted below are history, not current guidance.
 
 ### Behaviour changes
 
+- **Browser generator runs.** If the host supplies
+  `HEW_GENERATE_POLICY`, the guest clock stays at zero, argument zero
+  reads `hew generate` and directory handles are unavailable. Omit the
+  variable for ordinary programs that sleep or use a browser directory.
 - **Observe barriers inside WASI actors.** A turn that calls
   `observe.barrier()` now receives `Err(ObserveError.ActorTurn)`, including
   after it resumes. Wait in the caller after the actor replies. Native

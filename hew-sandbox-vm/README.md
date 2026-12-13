@@ -122,6 +122,11 @@ The VM runs on a deterministic scheduler. `std.testing.seed()` returns the
 replay seed under either scheduling policy. `std.testing.settle()` runs
 ready work and timers due now, leaving later timers for the next wait.
 
+When the host supplies `HEW_GENERATE_POLICY` in the initial environment,
+the generator clock stays at zero. A future timer cannot wake a sleeping
+actor. Argument zero reads `hew generate` and browser directory grants
+are unavailable for that run, as on WASI without a native path policy.
+
 JSON, TOML and YAML values use this same bridge for parsing and formatting.
 Their ordinary value operations execute in the VM, including independent copies,
 checked access, mutation and cleanup. The bridge preserves full-width JSON

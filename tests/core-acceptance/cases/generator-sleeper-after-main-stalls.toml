@@ -5,7 +5,7 @@ source = "cases/generator-sleeper-after-main-stalls.hew"
 suites = ["acceptance"]
 timeout_seconds = 10
 
-engines = ["driver", "wasi"]
+engines = ["driver", "wasi", "vm"]
 deterministic = "schedule=fifo,seed=0"
 
 [case.env]

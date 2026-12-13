@@ -676,13 +676,24 @@ export async function runPackageV1(
   resultOnly?: { schedulerBudget?: number },
 ): Promise<SandboxTrace> {
   const fixtureId = options.fixtureId ?? "package";
+  // As on WASI, the initial environment selects generator mode. A guest
+  // cannot change this decision later with os.set_env or os.remove_env.
+  const generator = Object.hasOwn(options.env ?? {}, "HEW_GENERATE_POLICY");
+  if (generator) {
+    const argv = [...(options.argv ?? ["main.hew"])];
+    if (argv.length) argv[0] = "hew generate";
+    // Generator paths require a native policy. A browser directory grant
+    // cannot replace it.
+    options = { ...options, argv, directoryRoots: undefined };
+  }
   const replay: ReplayConfig = {
     seed: options.replay?.seed ?? 0,
     step_budget:
       options.stepBudget ?? options.replay?.step_budget ?? DEFAULT_STEP_BUDGET,
-    virtual_clock: options.replay?.virtual_clock
-      ? { ...options.replay.virtual_clock }
-      : { epoch_ms: 0, tick_ms: 1, current_ms: 0 },
+    virtual_clock:
+      !generator && options.replay?.virtual_clock
+        ? { ...options.replay.virtual_clock }
+        : { epoch_ms: 0, tick_ms: 1, current_ms: 0 },
     inputs: [...(options.replay?.inputs ?? [])],
   };
   const trace = new TraceBuilder(
@@ -722,6 +733,7 @@ export async function runPackageV1(
     StdinReader.fromReplay(replay.inputs),
     options.schedulerPolicy ?? "round_robin",
     options,
+    generator,
     resultOnly?.schedulerBudget,
   );
   try {
@@ -827,6 +839,7 @@ class ExecutorV1 {
     private readonly stdin: StdinReader,
     policy: "round_robin" | "chaos",
     private readonly options: RunOptions,
+    generator: boolean,
     schedulerBudget?: number,
   ) {
     const pkg = admission.bytecode;
@@ -840,6 +853,7 @@ class ExecutorV1 {
       policy,
       (id) => this.actors.get(id)?.layout.background === true,
       schedulerBudget,
+      generator,
     );
     this.semaphores = new Semaphores((nanos, ready) =>
       this.scheduler.after(nanos, ready),

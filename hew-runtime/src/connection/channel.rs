@@ -151,14 +151,13 @@ impl ChannelProtection {
                 max: MAX_FRAME_SIZE,
             });
         }
-        let sent = match &self.carriage {
-            Carriage::Stream(stream) => stream.1.send(&stream.0, frame),
-            _ => {
-                // SAFETY: caller pins the authenticated transport.
-                unsafe {
-                    let (child, slot) = crate::hew_node::listeners::carrier(transport, conn_id);
-                    super::handshake::send_frame(child, slot, frame)
-                }
+        let sent = if let Carriage::Stream(stream) = &self.carriage {
+            stream.1.send(&stream.0, frame)
+        } else {
+            // SAFETY: caller pins the authenticated transport.
+            unsafe {
+                let (child, slot) = crate::hew_node::listeners::carrier(transport, conn_id);
+                super::handshake::send_frame(child, slot, frame)
             }
         };
         if !sent {

@@ -3,8 +3,6 @@
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-use wit_bindgen_core::wit_parser::Resolve;
-
 use crate::native::Manifest;
 
 mod control;
@@ -342,10 +340,7 @@ impl Module {
 /// # Errors
 /// Returns contract-generation or filesystem errors.
 pub fn write_sources(directory: &Path) -> Result<()> {
-    let mut resolve = Resolve::default();
-    let package = resolve.push_str("router.wit", super::ROUTER_WIT)?;
-    let world = resolve.select_world(&[package], Some("router"))?;
-    let records = super::hew_bindings::wire_records(&resolve, world)?;
+    let records = super::network_records()?;
     super::write_host_headers(directory)?;
     std::fs::write(directory.join("node.hew"), include_str!("network/node.hew"))?;
     std::fs::write(directory.join("network_records.hew"), records)?;

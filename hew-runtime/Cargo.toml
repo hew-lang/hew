@@ -151,8 +151,9 @@ windows-sys = { version = "0.61.2", features = [
   "Win32_System_Pipes",
   "Win32_System_Threading",
 ] }
-# hew_glob's Windows path: implements the same recursive (`**`) glob syntax
-# `std/path.hew` documents without a hand-rolled FindFirstFileW/FindNextFileW walk.
+
+[target.'cfg(any(windows, target_os = "wasi"))'.dependencies]
+# Targets without POSIX glob(3) walk the directories available to std::fs.
 glob = "0.3"
 
 [dev-dependencies]

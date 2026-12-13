@@ -15,7 +15,7 @@
 //! | `scope`, tasks, `fork`, `await`, `race`, `select` | Supported |
 //! | In-memory streams and semaphores | Supported |
 //! | `sleep`, `sleep_until` and `#[every(duration)]` | Supported on the cooperative scheduler |
-//! | Files, file-backed streams and directory resources | Supported under directories the host explicitly preopens |
+//! | Files, file-backed streams, directory resources and path inspection | Supported under directories the host explicitly preopens |
 //! | `std.os` arguments, environment, working, home and temporary directories | Supported in the guest |
 //! | Parsing endpoints, building commands and setting connection limits | Supported |
 //! | Opening sockets, starting servers and querying DNS | Rejected |

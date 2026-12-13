@@ -93,7 +93,7 @@ is identified directly; its runtime-status cell states the current behavior.
 | `crypto-encrypt` | `std.crypto.encrypt.*` | std.crypto.encrypt operations | Pass | — | Implemented in pure Rust (`aes-gcm` + `getrandom`) across native and `wasm32-wasip1` |
 | `crypto-sign` | `std.crypto.sign.*` | std.crypto.sign operations | Pass | — | Implemented in pure Rust (`ed25519-dalek` + `getrandom`) across native and `wasm32-wasip1` |
 | `unseeded-random` | Unseeded UUID and password-salt generation | Unseeded UUID and password-salt generation | Pass | — | Native UUID and password helpers use host entropy rather than the seeded program PRNG |
-| `filesystem-inspection` | Filesystem inspection outside std.fs | Filesystem inspection outside std.fs | Pass | — | Path metadata and glob expansion read the host filesystem directly |
+| `filesystem-inspection` | Filesystem inspection outside std.fs | Filesystem inspection outside std.fs | Pass | — | Lexical path operations use the target separator. WASI path metadata and glob expansion require a preopened directory. |
 
 ---
 

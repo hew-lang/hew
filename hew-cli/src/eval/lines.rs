@@ -79,12 +79,9 @@ fn run(
     wasi: bool,
 ) -> Result<String, CliEvalError> {
     let mut command = if wasi {
-        let runner = crate::wasi_runner::find_wasmtime().ok_or_else(|| {
+        let mut command = crate::wasmtime::run_command().ok_or_else(|| {
             CliEvalError::Message("cannot find wasmtime for WASI line processing".into())
         })?;
-        let mut command = Command::new(runner);
-        command.arg("run");
-        crate::wasi_runner::reserve_engine_stack(&mut command);
         command.arg(binary);
         command
     } else {

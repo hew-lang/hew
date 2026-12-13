@@ -1,0 +1,19 @@
+import std.path;
+
+fn main() {
+    let filename = "resource-capture-call.bin";
+    assert(path.exists(filename) && path.is_file(filename));
+    assert(!path.is_dir(filename) && path.is_dir("."));
+    assert(!path.exists("absent.bin") && !path.is_file("absent.bin"));
+    assert(path.absolute(filename).ends_with(filename));
+    let matches = path.glob("resource-capture-*.bin").expect("read matching files");
+    assert(matches.len() == 2);
+    let first = matches.try_get(0).expect("first match");
+    let second = matches.try_get(1).expect("second match");
+    matches.close();
+    println(first);
+    println(second);
+    let empty = path.glob("absent-*.bin").expect("complete an empty walk");
+    assert(empty.len() == 0);
+    empty.close();
+}

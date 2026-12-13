@@ -4,7 +4,7 @@ intent = "Unbounded recursion through an abandonment action in a handler is an o
 source = "cases/linear-abandon-recursion-actor.hew"
 suites = ["acceptance", "safety"]
 timeout_seconds = 60
-engines = ["threads", "vm"]
+engines = ["threads", "wasi", "vm"]
 
 [case.expected]
 stdout = "crashed\nend\n"

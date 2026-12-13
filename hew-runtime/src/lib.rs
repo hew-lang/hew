@@ -608,7 +608,7 @@ pub mod generator;
 pub mod io_time;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod iter;
-#[cfg(not(target_arch = "wasm32"))]
+#[cfg(any(not(target_arch = "wasm32"), target_os = "wasi"))]
 pub mod path;
 pub mod stdio;
 

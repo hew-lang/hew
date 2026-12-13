@@ -555,8 +555,8 @@ fn signed_min_div_neg_one_traps_on_native_and_wasi() {
                 let run = if target == "native" {
                     Command::new(&binary)
                 } else {
-                    let mut command = Command::new(support::find_wasmtime().expect("WASI runner"));
-                    command.arg("run").arg(&binary);
+                    let mut command = support::wasmtime::run_command().expect("WASI runner");
+                    command.arg(&binary);
                     command
                 };
                 let output = support::run_bounded_command(run, format!("run {label}"));
@@ -628,8 +628,8 @@ fn main() {
             (true, false, "/scratch\ndenied\n"),
             (true, true, "/scratch\ngranted\n"),
         ] {
-            let mut run = Command::new(support::find_wasmtime().unwrap());
-            run.current_dir(dir.path()).arg("run");
+            let mut run = support::wasmtime::run_command().expect("WASI runner");
+            run.current_dir(dir.path());
             if configured {
                 run.args(["--env", "TMPDIR=/scratch/"]);
             }
@@ -663,6 +663,7 @@ fn wasi_file_paths_need_a_grant_and_respect_generator_policy() {
         &source,
         r#"import std.fs;
 import std.stream;
+import std.path;
 
 fn denied(error: fs.IoError) {
     match error {
@@ -673,6 +674,11 @@ fn denied(error: fs.IoError) {
 }
 
 fn main() {
+    assert(!path.exists("input") && !path.is_file("input") && !path.is_dir("."));
+    if let .Ok(matches) = path.glob("inp*") {
+        assert(matches.len() == 0);
+        matches.close();
+    }
     match fs.read("input") {
         .Err(error) => denied(error),
         .Ok(_) => panic("unexpected file access"),
@@ -719,9 +725,8 @@ fn main() {
         "build guest file policy probe",
     );
     support::assert_success(&build, "compile guest file policy probe");
-    let mut generator = Command::new(support::find_wasmtime().unwrap());
+    let mut generator = support::wasmtime::run_command().expect("WASI runner");
     generator.current_dir(dir.path()).args([
-        "run",
         "--env",
         "HEW_GENERATE_POLICY=1",
         "--dir",
@@ -793,17 +798,16 @@ fn supplied_directory_preopens_preserve_rooted_owners_under_wasi() {
             let mut run = if target == "native" {
                 Command::new(&binary)
             } else {
-                let mut denied = Command::new(support::find_wasmtime().unwrap());
-                denied.arg("run").arg(&binary);
+                let mut denied = support::wasmtime::run_command().expect("WASI runner");
+                denied.arg(&binary);
                 let denied = support::run_bounded_command(denied, "directory without preopens");
                 assert!(
                     !denied.status.success(),
                     "missing grant must not acquire a directory"
                 );
                 assert!(denied.stdout.is_empty());
-                let mut run = Command::new(support::find_wasmtime().unwrap());
-                run.arg("run")
-                    .arg("--dir")
+                let mut run = support::wasmtime::run_command().expect("WASI runner");
+                run.arg("--dir")
                     .arg(format!("{}::root", root.display()))
                     .arg("--dir")
                     .arg(format!("{}::outside", outside.display()))
@@ -873,9 +877,8 @@ fn filesystem_errors_classify_identically_on_native_and_wasi() {
         let mut run = if target == "native" {
             Command::new(&binary)
         } else {
-            let mut run = Command::new(support::find_wasmtime().unwrap());
-            run.arg("run")
-                .arg("--dir")
+            let mut run = support::wasmtime::run_command().expect("WASI runner");
+            run.arg("--dir")
                 .arg(format!("{}::root", root.display()))
                 .arg(&binary);
             run
@@ -1035,8 +1038,7 @@ fn assert_wasi_shard(shard: u64, shards: u64) {
             ]);
             let compiled = support::run_bounded_command(build, format!("build {label}"));
             support::assert_success(&compiled, &format!("build {label}"));
-            let mut run = Command::new(support::find_wasmtime().expect("WASI runner"));
-            run.arg("run");
+            let mut run = support::wasmtime::run_command().expect("WASI runner");
             for (key, value) in &case.env {
                 run.args(["--env", &format!("{key}={value}")]);
             }

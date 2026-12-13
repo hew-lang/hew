@@ -4,6 +4,8 @@
 
 ### Added
 
+- WASI programs can combine paths, inspect files and expand glob patterns
+  under directories preopened by the host.
 - Browser programs can wait for an absolute deadline with `sleep_until`.
   Periodic handlers keep their fractional millisecond intervals.
 - On WASI and in the browser VM, `os.temp_dir()` reads the guest's

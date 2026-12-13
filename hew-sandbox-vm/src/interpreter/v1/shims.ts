@@ -144,6 +144,10 @@ type BridgeRequirement =
   | "unicodeBridge"
   | "cryptoBridge"
   | "urlBridge";
+type OpaqueConstructor = {
+  kind: "opaque";
+  create: (resource: number | null) => VmValue;
+};
 export type DirectoryRegistration = {
   kind: "directory";
   operation: DirectoryOperation;
@@ -254,6 +258,7 @@ export function registrationRefusal(
   registration:
     | RuntimeRegistration
     | DirectoryRegistration
+    | OpaqueConstructor
     | { kind: "envelope_release" }
     | { kind: "resumable"; bridge: BridgeRequirement },
   bridges: HostBridges,
@@ -408,7 +413,23 @@ export function resolveRuntime(
 export function resolveExtern(entry: {
   symbol: string;
   native_capability?: string | null;
-}): Ordinary | Refused | DirectoryRegistration | { kind: "envelope_release" } {
+}):
+  | Ordinary
+  | Refused
+  | DirectoryRegistration
+  | OpaqueConstructor
+  | { kind: "envelope_release" } {
+  if (entry.symbol === "hew_deque_new")
+    return {
+      kind: "opaque",
+      create: (resource) => ({
+        kind: "deque",
+        resource,
+        items: new Map(),
+        front: 0,
+        closed: false,
+      }),
+    };
   if (entry.symbol === "hew_msg_envelope_release")
     return { kind: "envelope_release" };
   if (Object.hasOwn(DIRECTORY_OPERATIONS, entry.symbol))
@@ -970,8 +991,8 @@ const UNIT_FAMILIES = {
   AutoMutexFree: refused("AutoMutexFree"),
   AutoMutexLock: refused("AutoMutexLock"),
   AutoMutexUnlock: refused("AutoMutexUnlock"),
-  DequePopFront: refused("DequePopFront"),
-  DequePopBack: refused("DequePopBack"),
+  DequePopFront: popFront,
+  DequePopBack: popBack,
   CancelTokenIsRequested: refused("CancelTokenIsRequested"),
   CancelTokenRelease: refused("CancelTokenRelease"),
   CancelTokenRetain: refused("CancelTokenRetain"),
@@ -1695,7 +1716,54 @@ function formatFloatFixed(value: number, decimals: bigint): string {
 
 // ── externs ─────────────────────────────────────────────────────────────────
 
+// Only the indices between front and front + size are occupied. A push or
+// pop at either end leaves the other entries in place.
+function deque(args: VmValue[]): Extract<VmValue, { kind: "deque" }> {
+  const handle = arg(args, 0);
+  if (handle.kind !== "deque" || handle.closed)
+    throw new TypeError("expected an open deque");
+  return handle;
+}
+
+function popDeque(args: VmValue[], front: boolean): VmValue {
+  const queue = deque(args);
+  if (queue.items.size === 0)
+    throw new ShimFault("vector_bounds", "pop from empty deque");
+  const at = front ? queue.front++ : queue.front + queue.items.size - 1;
+  const value = queue.items.get(at)!;
+  queue.items.delete(at);
+  return int(value);
+}
+
+function popFront(_host: ShimHost, args: VmValue[]): VmValue {
+  return popDeque(args, true);
+}
+
+function popBack(_host: ShimHost, args: VmValue[]): VmValue {
+  return popDeque(args, false);
+}
+
 const EXTERN_SHIMS: Record<string, RuntimeShim | Ordinary | undefined> = {
+  hew_deque_push_front: (_host, args) => {
+    const queue = deque(args);
+    queue.items.set(--queue.front, integer(args, 1));
+    return UNIT;
+  },
+  hew_deque_push_back: (_host, args) => {
+    const queue = deque(args);
+    queue.items.set(queue.front + queue.items.size, integer(args, 1));
+    return UNIT;
+  },
+  hew_deque_pop_front: popFront,
+  hew_deque_pop_back: popBack,
+  hew_deque_len: (_host, args) => int(BigInt(deque(args).items.size)),
+  hew_deque_is_empty: (_host, args) => bool(deque(args).items.size === 0),
+  hew_deque_free: (_host, args) => {
+    const queue = deque(args);
+    queue.items.clear();
+    queue.closed = true;
+    return UNIT;
+  },
   hew_string_compare: compareStrings,
   hew_string_drop: (_host, args) => {
     indexed(args, 0).release();

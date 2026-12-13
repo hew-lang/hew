@@ -4,6 +4,7 @@ intent = "A fresh actor turn releases its deque before reporting the checked emp
 source = "../vertical-slice/accept/deque_pop_front_empty_actor_isolated.hew"
 suites = ["acceptance"]
 timeout_seconds = 30
+engines = ["threads", "wasi", "vm"]
 
 [case.env]
 HEW_WORKERS = "4"

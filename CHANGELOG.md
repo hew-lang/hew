@@ -4,6 +4,8 @@
 
 ### Added
 
+- Browser programs can split strings into lines and use `std.deque`.
+  Deques support both ends and close on scope exit.
 - WASI programs can combine paths, inspect files and expand glob patterns
   under directories preopened by the host.
 - Browser programs can wait for an absolute deadline with `sleep_until`.
@@ -26,6 +28,8 @@
 
 ### Fixed
 
+- In the browser, `math.abs` on the minimum signed integer reports
+  `IntegerOverflow` and runs cleanup.
 - Optimized Wasm builds can suspend and resume an ask 10,000 calls deep
   without reserving space for the reply on every caller’s stack.
 - When an actor stops before dispatch, the browser VM releases queued

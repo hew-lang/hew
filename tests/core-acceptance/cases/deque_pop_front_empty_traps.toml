@@ -4,6 +4,7 @@ intent = "Empty Deque.pop_front reports a checked bounds fault after local clean
 source = "../vertical-slice/accept/deque_pop_front_empty_traps.hew"
 suites = ["acceptance"]
 timeout_seconds = 30
+engines = ["threads", "wasi", "vm"]
 
 [case.env]
 HEW_WORKERS = "4"

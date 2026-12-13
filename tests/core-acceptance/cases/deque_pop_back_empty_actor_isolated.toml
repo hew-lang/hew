@@ -4,6 +4,7 @@ intent = "A resumed actor turn releases its deque before reporting the checked e
 source = "../vertical-slice/accept/deque_pop_back_empty_actor_isolated.hew"
 suites = ["acceptance"]
 timeout_seconds = 30
+engines = ["threads", "wasi", "vm"]
 
 [case.env]
 HEW_WORKERS = "4"

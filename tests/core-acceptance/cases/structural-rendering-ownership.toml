@@ -4,6 +4,7 @@ intent = "Structural rendering must borrow every aggregate member. Shape `struct
 source = "cases/structural-rendering-ownership.hew"
 suites = ["acceptance", "safety"]
 timeout_seconds = 60
+engines = ["threads", "wasi", "vm"]
 
 [case.expected]
 stdout = "rendered\nheld\nclosed\nrendered\nheld\nclosed\nrendered\nheld\nclosed\nrendered\nheld\nclosed\nrendered\nheld\nclosed\nrendered\nheld\nclosed\nrendered\nheld\nclosed\nrendered\nheld\nclosed\nrendered\nheld\nclosed\nrendered\nheld\nclosed\nrendered\nheld\nclosed\nrendered\nheld\nclosed\nrendered\nheld\nclosed\nrendered\nheld\nclosed\nrendered\nheld\nclosed\nrendered\nheld\nclosed\nrendered\nheld\nclosed\nrendered\nheld\nclosed\nrendered\nheld\nclosed\nrendered\nheld\nclosed\nrendered\nheld\nclosed\nrendered\nheld\nclosed\nrendered\nheld\nclosed\nrendered\nheld\nclosed\nrendered\nheld\nclosed\nrendered\nheld\nclosed\nrendered\nheld\nclosed\nrendered\nheld\nclosed\nrendered\nheld\nclosed\nrendered\nheld\nclosed\nrendered\nheld\nclosed\nrendered\nheld\nclosed\ndone\n"

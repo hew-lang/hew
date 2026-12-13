@@ -277,6 +277,29 @@ function checkAdmission(
           term.op === "extern.call"
             ? resolveExtern(pkg.externs[term.extern]!)
             : undefined;
+        if (term.op === "extern.call" && external?.kind === "opaque") {
+          // A borrowed ABI handle is just a field of its owning record.
+          // An affine result must carry its own compiler-selected close.
+          const slot = term.result_resource;
+          if (
+            term.args.length !== 0 ||
+            term.result == null ||
+            term.result === "never" ||
+            (slot == null
+              ? term.result.own !== "none"
+              : term.result.own !== "owned" ||
+                pkg.resources?.[slot]?.kind !== "opaque")
+          )
+            return {
+              category: "invalid_package",
+              code: "sandbox.package.owner_result",
+              capability: null,
+              message:
+                "opaque constructor result does not match its close slot",
+              span: null,
+            };
+          if (slot != null) opaqueResources.add(slot);
+        }
         const acquisition =
           term.op === "suspend"
             ? fileAcquisition(term.detail.operation)

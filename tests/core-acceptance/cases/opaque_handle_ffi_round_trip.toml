@@ -4,6 +4,7 @@ intent = "The fixture runs to completion and exits 3."
 source = "../vertical-slice/accept/opaque_handle_ffi_round_trip.hew"
 suites = ["acceptance"]
 timeout_seconds = 30
+engines = ["threads", "wasi", "vm"]
 
 [case.env]
 HEW_WORKERS = "4"

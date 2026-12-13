@@ -3193,7 +3193,13 @@ class ExecutorV1 {
           throw new Error(
             `external operation ${registration.capability} was refused after admission`,
           );
-        if (registration.kind === "directory")
+        if (registration.kind === "opaque")
+          this.completeShim(
+            act,
+            term,
+            registration.create(term.result_resource ?? null),
+          );
+        else if (registration.kind === "directory")
           this.callDirectory(act, term, registration.operation);
         else if (registration.kind === "envelope_release")
           this.releaseCall(act, term);
@@ -5652,8 +5658,9 @@ class ExecutorV1 {
             this.closeHostResource(value);
             break;
           }
+          case "deque":
           case "timer": {
-            if (value.closed) break;
+            if (value.closed || value.resource == null) break;
             const resource = this.pkg.resources?.[value.resource];
             if (resource?.kind !== "opaque")
               throw new Error("opaque owner lost its selected close");

@@ -134,3 +134,33 @@ fn test_movable_work_can_use_the_entire_queue() {
     stop(queue);
     stopped(queue);
 }
+
+#[test]
+fn test_publication_does_not_rewrite_waiting_or_running_jobs() {
+    let queue = spawn Queue { workers: ["A"], capacity: 3, byte_capacity: 5 };
+    let first = Job { seq: 1, label: "north", target: "" };
+    let second = Job { seq: 2, label: "south", target: "" };
+    let old = "ab".to_bytes();
+    let new = "cde".to_bytes();
+    assert(queue.submit_named("labels", first).expect("absent").is_none());
+    assert(queue.publish("../labels", "", old).expect("invalid").is_err());
+    let original = queue.publish("labels", "", old).expect("create").expect("accepted");
+    assert(queue.publish("labels", "", new).expect("duplicate name").is_err());
+    assert(queue.submit_named("labels", first).expect("first").expect("name") == .Queued);
+    let running = queue.take("A", "").expect("take").expect("running");
+    let current = queue.publish("labels", original, new).expect("replace").expect("accepted");
+    assert(queue.publish("labels", original, old).expect("stale").is_err());
+    assert(queue.submit_named("labels", second).expect("second").expect("name") == .Queued);
+    let third = Job { seq: 3, label: "east", target: "" };
+    assert(queue.submit_named("labels", third).expect("third").expect("name") == .Full);
+    assert(queue.publish("labels", current, old).expect("rollback").expect("accepted") == original);
+    assert(running.module.expect("old code").artifact == old);
+    queue.finish(1, "A", .Filtered).expect("complete");
+    let waiting = queue.take("A", "").expect("take").expect("waiting");
+    assert(waiting.module.expect("new code").artifact == new);
+    queue.finish(2, "A", .Filtered).expect("complete");
+    queue.close().expect("close");
+    assert(queue.publish("labels", original, new).expect("closed").is_err());
+    stop(queue);
+    stopped(queue);
+}

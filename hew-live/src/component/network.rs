@@ -15,23 +15,7 @@ pub struct Receipt {
     pub accepted: u64,
 }
 
-pub use super::cache::format_digest;
-
-/// Read a component identity as exactly 32 hexadecimal bytes.
-///
-/// # Errors
-/// Returns an error for any other spelling or length.
-pub fn parse_digest(value: &str) -> Result<[u8; 32]> {
-    // `from_str_radix` alone accepts a leading `+`, so check every digit.
-    if value.len() != 64 || !value.bytes().all(|byte| byte.is_ascii_hexdigit()) {
-        return Err("component identity must contain 64 hexadecimal digits".into());
-    }
-    let mut digest = [0; 32];
-    for (index, byte) in digest.iter_mut().enumerate() {
-        *byte = u8::from_str_radix(&value[index * 2..index * 2 + 2], 16)?;
-    }
-    Ok(digest)
-}
+pub use super::cache::{format_digest, parse_digest};
 
 /// An authenticated native node hosting an isolated portable deployment.
 pub struct Server {
@@ -96,6 +80,7 @@ impl Server {
         let control = Arc::new(control::Control {
             host: Arc::new(host.with_observer(observer)),
             cache: Arc::new(cache),
+            jobs: Mutex::default(),
             worker: worker.clone(),
             handle: tokio::runtime::Handle::current(),
             lifecycle: Mutex::new(control::Lifecycle::default()),
@@ -124,12 +109,23 @@ impl Server {
             .await
     }
 
-    /// Grant isolated jobs to one authenticated node. The peer can supply
-    /// components to this cache, but cannot activate, route or inspect a
-    /// deployment. Use a dedicated cache per trust domain.
+    /// Grant isolated jobs to one authenticated node. Its component cache
+    /// is separate from deployments and other submitters. Each submitter can
+    /// retain up to the host's prepared component limit on disk.
     /// # Errors
-    /// Returns native peer or export errors.
+    /// Returns job directory, native peer or export errors.
     pub async fn grant_processor(&self, identity: String) -> Result<()> {
+        let control = self.control.clone();
+        let peer = identity.clone();
+        let cache = tokio::task::spawn_blocking(move || {
+            control.cache.open_jobs(&peer, control.host.policy())
+        })
+        .await??;
+        self.control
+            .jobs
+            .lock()
+            .map_err(|_| "job cache unavailable")?
+            .insert(identity.clone(), std::sync::Arc::new(cache));
         self.control
             .worker
             .execute(move |driver| driver.grant(&identity, Service::Processor))

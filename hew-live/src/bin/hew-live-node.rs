@@ -334,16 +334,6 @@ async fn main() -> Result<()> {
             allow_jobs,
             destination_prefix,
         } => {
-            // A job grant cannot populate or read the deployment cache. Hash
-            // the exact peer spelling so the path cannot contain separators.
-            let cache = if let Some(peer) = &allow_jobs {
-                use sha2::{Digest, Sha256};
-                cache.join("jobs").join(network::format_digest(
-                    Sha256::digest(peer.as_bytes()).into(),
-                ))
-            } else {
-                cache
-            };
             // SAFETY: explicitly selected local SDK artefacts are trusted native code.
             let server = unsafe {
                 network::Server::open(

@@ -7,7 +7,7 @@ use std::time::Duration;
 
 use tokio::sync::{Notify, OnceCell, RwLock};
 
-use super::super::cache::ArtifactCache;
+use super::super::cache::{ArtifactCache, CacheKey};
 use super::super::host::{Deployment, Error, Event, Host, PolicyLimit, Prepared, Snapshot, Status};
 use super::native::{Api, Driver, Pointer, Worker};
 use super::{format_digest, parse_digest, Receipt, Result};
@@ -15,6 +15,7 @@ use super::{format_digest, parse_digest, Receipt, Result};
 pub(super) struct Control {
     pub host: Arc<Host>,
     pub cache: Arc<ArtifactCache>,
+    pub jobs: Mutex<HashMap<String, Arc<ArtifactCache>>>,
     pub worker: Worker,
     pub handle: tokio::runtime::Handle,
     pub lifecycle: Mutex<Lifecycle>,
@@ -55,20 +56,18 @@ impl Control {
         Ok(super::super::cache::digest(bytes))
     }
 
-    async fn upload(self: &Arc<Self>, bytes: Vec<u8>, digest: [u8; 32]) -> Result<Prepared> {
-        let control = Arc::clone(self);
-        Ok(self
-            .prepared
-            .get(digest, move || {
-                control.host.prepare_cached(&control.cache, &bytes)
-            })
-            .await?)
-    }
-
-    async fn candidate(self: &Arc<Self>, digest: [u8; 32]) -> std::result::Result<Prepared, Error> {
-        let control = Arc::clone(self);
+    async fn prepare(
+        &self,
+        cache: Arc<ArtifactCache>,
+        digest: [u8; 32],
+        bytes: Option<Vec<u8>>,
+    ) -> std::result::Result<Prepared, Error> {
+        let host = Arc::clone(&self.host);
         self.prepared
-            .get(digest, move || control.host.restore(&control.cache, digest))
+            .get(cache.key(digest), move || match &bytes {
+                Some(bytes) => host.prepare_cached(&cache, bytes),
+                None => host.restore(&cache, digest),
+            })
             .await
     }
 
@@ -89,15 +88,12 @@ impl Control {
             Selection::Native(output) => return Ok(outcome(output)),
             Selection::Portable(event) => event,
         };
-        let prepared = if let Some(bytes) = job.component {
-            self.upload(bytes, job.digest).await?
-        } else {
-            match self.candidate(job.digest).await {
-                Err(error) if needs_upload(&error) => {
-                    return Ok(vec![Value::Number(0), Value::Text(String::new())]);
-                }
-                result => result?,
+        let supplied = job.component.is_some();
+        let prepared = match self.prepare(job.cache, job.digest, job.component).await {
+            Err(error) if !supplied && needs_upload(&error) => {
+                return Ok(vec![Value::Number(0), Value::Text(String::new())]);
             }
+            result => result?,
         };
         let deadline = self.host.policy().host_operation_timeout;
         Ok(outcome(
@@ -112,7 +108,7 @@ impl Control {
         within_ms: u64,
     ) -> Result<Receipt> {
         let digest = parse_digest(&digest)?;
-        let prepared = self.candidate(digest).await?;
+        let prepared = self.prepare(self.cache.clone(), digest, None).await?;
         let within = Duration::from_millis(within_ms);
         let active = self.deployment.read().await;
         if let Some(deployment) = active.as_ref() {
@@ -174,7 +170,9 @@ impl Control {
         within_ms: u64,
     ) -> Result<String> {
         self.host.policy().payload(&[input.len()])?;
-        let prepared = self.candidate(parse_digest(&digest)?).await?;
+        let prepared = self
+            .prepare(self.cache.clone(), parse_digest(&digest)?, None)
+            .await?;
         let preview = serde_json::from_str(&input)?;
         let outcome = self
             .host
@@ -250,18 +248,18 @@ type Slot = Arc<OnceCell<Prepared>>;
 // map lock out of validation, disk I/O and waits on the same component.
 #[derive(Default)]
 pub(super) struct Preparations {
-    entries: Mutex<HashMap<[u8; 32], Slot>>,
+    entries: Mutex<HashMap<CacheKey, Slot>>,
 }
 
 impl Preparations {
     async fn get(
         self: &Arc<Self>,
-        digest: [u8; 32],
+        key: CacheKey,
         prepare: impl Fn() -> std::result::Result<Prepared, Error> + Send + 'static,
     ) -> std::result::Result<Prepared, Error> {
         let slot = {
             let mut entries = self.entries.lock().expect("prepared cache poisoned");
-            Arc::clone(entries.entry(digest).or_default())
+            Arc::clone(entries.entry(key).or_default())
         };
         let result = slot
             .get_or_try_init(|| async {
@@ -278,10 +276,10 @@ impl Preparations {
             // failing waiter removes the slot unless a retry has filled it.
             drop(slot);
             if entries
-                .get(&digest)
+                .get(&key)
                 .is_some_and(|entry| Arc::strong_count(entry) == 1 && entry.get().is_none())
             {
-                entries.remove(&digest);
+                entries.remove(&key);
             }
         }
         result
@@ -298,10 +296,10 @@ impl Preparations {
                     let mut entries = self.entries.lock().expect("prepared cache poisoned");
                     // A caller may still be acquiring the prepared owner. Live
                     // deployments and previews retain independent leases.
-                    let unused = entries.iter().find_map(|(digest, slot)| {
+                    let unused = entries.iter().find_map(|(key, slot)| {
                         (Arc::strong_count(slot) == 1
                             && slot.get().is_some_and(Prepared::cache_exclusive))
-                        .then_some(*digest)
+                        .then_some(*key)
                     });
                     let Some(unused) = unused else {
                         return Err(error);
@@ -455,6 +453,7 @@ struct Callbacks {
     transform: unsafe extern "C" fn(
         *const Control,
         *const c_void,
+        *const c_void,
         bool,
         *const Bytes,
         *const c_void,
@@ -528,10 +527,10 @@ unsafe extern "C" fn prepare(
     control.dispatch(replies, move |control| async move {
         let bytes = bytes?;
         let id = control.identify(&bytes)?;
-        control
-            .upload(bytes, id)
-            .await
-            .map(|prepared| vec![Value::Text(format_digest(prepared.digest()))])
+        let prepared = control
+            .prepare(control.cache.clone(), id, Some(bytes))
+            .await?;
+        Ok(vec![Value::Text(format_digest(prepared.digest()))])
     });
 }
 
@@ -626,6 +625,7 @@ unsafe extern "C" fn route(
 }
 
 struct TransformJob {
+    cache: Arc<ArtifactCache>,
     digest: [u8; 32],
     component: Option<Vec<u8>>,
     event: Event,
@@ -633,6 +633,7 @@ struct TransformJob {
 
 unsafe extern "C" fn transform(
     pointer: *const Control,
+    submitter: *const c_void,
     digest: *const c_void,
     supplied: bool,
     bytes: *const Bytes,
@@ -650,7 +651,17 @@ unsafe extern "C" fn transform(
     let job = unsafe {
         (|| -> Result<TransformJob> {
             let limit = control.host.policy().max_payload_bytes;
+            // Only the grant's actor supplies the authenticated identity.
+            let identity = read_text(submitter, 64)?;
+            let cache = control
+                .jobs
+                .lock()
+                .map_err(|_| "job cache unavailable")?
+                .get(&identity)
+                .cloned()
+                .ok_or("unknown job submitter")?;
             Ok(TransformJob {
+                cache,
                 digest: parse_digest(&read_text(digest, 64)?)?,
                 event: Event {
                     source: read_text(source, limit)?,
@@ -710,7 +721,7 @@ pub(super) fn install(driver: &mut Driver, control: Arc<Control>) -> Result<()> 
     };
     // SAFETY: same-build SDK bridge copies this complete callback table.
     unsafe {
-        driver.symbol::<Install>(b"live_control_install_v3")?(&raw const callbacks);
+        driver.symbol::<Install>(b"live_control_install_v4")?(&raw const callbacks);
     }
     driver.context = Some(control);
     driver.start()
@@ -734,9 +745,12 @@ mod tests {
     #[tokio::test]
     async fn failed_preparations_do_not_retain_slots_for_missing_digests() {
         let entries = Arc::new(Preparations::default());
+        let directory = tempfile::tempdir().unwrap();
+        let cache = ArtifactCache::open(directory.path()).unwrap();
         for digest in [[1; 32], [2; 32]] {
+            let key = cache.key(digest);
             let missing = || Err(Error::Cache(std::io::ErrorKind::NotFound.into()));
-            let (a, b) = tokio::join!(entries.get(digest, missing), entries.get(digest, missing));
+            let (a, b) = tokio::join!(entries.get(key, missing), entries.get(key, missing));
             assert!(matches!(a, Err(Error::Cache(_))));
             assert!(matches!(b, Err(Error::Cache(_))));
             assert!(entries.entries.lock().unwrap().is_empty());
@@ -783,9 +797,10 @@ mod tests {
         let save = |bytes: Vec<u8>| {
             let host = host.clone();
             let cache = cache.clone();
-            entries.get(super::super::super::cache::digest(&bytes), move || {
-                host.prepare_cached(&cache, &bytes)
-            })
+            entries.get(
+                cache.key(super::super::super::cache::digest(&bytes)),
+                move || host.prepare_cached(&cache, &bytes),
+            )
         };
         let (one, two) = tokio::join!(save(variant(0)), save(variant(0)));
         let first = one.unwrap();
@@ -796,6 +811,7 @@ mod tests {
         drop(save(variant(1)).await.unwrap());
         drop(other);
         let first_digest = first.digest();
+        let key = cache.key(first_digest);
         let deployment = host
             .activate(first, Snapshot { accepted: 7 })
             .await
@@ -818,13 +834,13 @@ mod tests {
         ));
         drop(held);
         drop(save(variant(11)).await.unwrap());
-        assert!(!entries.entries.lock().unwrap().contains_key(&first_digest));
+        assert!(!entries.entries.lock().unwrap().contains_key(&key));
         let restored = entries
-            .get(first_digest, move || host.restore(&cache, first_digest))
+            .get(key, move || host.restore(&cache, first_digest))
             .await
             .unwrap();
         let hit = entries
-            .get(first_digest, || panic!("restored component was recompiled"))
+            .get(key, || panic!("restored component was recompiled"))
             .await
             .unwrap();
         assert_eq!(hit.digest(), first_digest);

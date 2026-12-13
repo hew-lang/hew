@@ -68,12 +68,15 @@ extern "C" {
     fn live_control_replace(digest: string, predecessor: u64, within_ms: u64, consume status: Sink<i64>, consume epoch: Sink<u64>, consume identity: Sink<string>, consume accepted: Sink<u64>, consume error: Sink<string>);
     fn live_control_status(consume status: Sink<i64>, consume epoch: Sink<u64>, consume digest: Sink<string>, consume error: Sink<string>);
     fn live_control_route(guarded: bool, epoch: u64, digest: string, source: string, body: string, consume status: Sink<i64>, consume accepted: Sink<u64>, consume error: Sink<string>);
-    fn live_control_transform(digest: string, supplied: bool, component: bytes, source: string, body: string, consume status: Sink<i64>, consume disposition: Sink<u64>, consume output: Sink<string>, consume error: Sink<string>);
+    fn live_control_transform(submitter: string, digest: string, supplied: bool, component: bytes, source: string, body: string, consume status: Sink<i64>, consume disposition: Sink<u64>, consume output: Sink<string>, consume error: Sink<string>);
     fn live_control_preview(digest: string, input: string, within_ms: u64, consume status: Sink<i64>, consume outcome: Sink<string>, consume error: Sink<string>);
 }
 
 // This service has no operations for deployment or production delivery.
 pub actor Processor {
+    // The grant fixes the cache owner. A job can name only a component.
+    let submitter: string;
+
     #[wire]
     receive fn transform(job: TransformJob) -> Result<TransformResult, string> {
         let (status, statuses): (Sink<i64>, Stream<i64>) = stream.pipe(1).expect("transform status");
@@ -83,7 +86,7 @@ pub actor Processor {
         let supplied = job.component.is_some();
         let component = job.component ?? "".to_bytes();
         unsafe {
-            live_control_transform(job.digest, supplied, component, job.input.source, job.input.body, status, disposition, output, error);
+            live_control_transform(submitter, job.digest, supplied, component, job.input.source, job.input.body, status, disposition, output, error);
         };
         if statuses.recv().expect("transform completion") != 0 {
             return .Err(errors.recv().expect("transform refusal"));
@@ -235,7 +238,6 @@ fn open_node() -> NodeOwner {
 #[resource]
 pub type Server {
     control: Control;
-    processor: Processor;
     node: NodeOwner;
 }
 
@@ -243,14 +245,12 @@ impl Server {
     fn close(consume self) {
         stop(self.control);
         stopped(self.control);
-        stop(self.processor);
-        stopped(self.processor);
     }
 }
 
 pub fn start() -> Server {
     let node = open_node();
-    Server { control: spawn Control, processor: spawn Processor, node: node }
+    Server { control: spawn Control, node: node }
 }
 
 enum Offered {
@@ -298,6 +298,7 @@ actor GrantKeeper {
 #[resource]
 pub type Grant {
     keeper: GrantKeeper;
+    offered: Offered;
 }
 
 impl Grant {
@@ -305,6 +306,10 @@ impl Grant {
         // The observation turn is intentionally live until this owner closes.
         terminate(self.keeper);
         stopped(self.keeper);
+        if let .Jobs(processor) = self.offered {
+            stop(processor);
+            stopped(processor);
+        }
     }
 }
 
@@ -312,15 +317,16 @@ fn watch_grant(offered: Offered, identity: string) -> Grant {
     let keeper = spawn GrantKeeper { offered, identity };
     // One turn owns the watch. Membership changes wake it until revocation.
     mailbox(keeper, on_full: .Reject).maintain().expect("start grant watcher");
-    Grant { keeper }
+    Grant { keeper, offered }
 }
 
 pub fn grant(server: Server, identity: string) -> Grant {
     watch_grant(.Admin(server.control), identity)
 }
 
-pub fn grant_processor(server: Server, identity: string) -> Grant {
-    watch_grant(.Jobs(server.processor), identity)
+pub fn grant_processor(_server: Server, identity: string) -> Grant {
+    let processor = spawn Processor { submitter: identity };
+    watch_grant(.Jobs(processor), identity)
 }
 
 pub fn revoke(consume grant: Grant) {}

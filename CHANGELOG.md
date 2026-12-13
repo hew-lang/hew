@@ -12,6 +12,8 @@
 
 - Rust frontends constructing actor declarations or protocol descriptors
   must supply the optional service owner.
+- Isolated jobs now use a bounded cache per submitting node. Digest-only
+  calls may need to resend a component after eviction.
 - Re-uploading a validated live component repairs a damaged cache entry
   with the same digest.
 - Regenerate the experimental live node transport on both peers for the

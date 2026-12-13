@@ -114,7 +114,13 @@ class Process:
             text=True,
             start_new_session=True,
         )
-        cleanup.callback(self.stop)
+
+        def close(error, *_):
+            # A failed check can leave the other caller waiting for a test
+            # signal. Keep the original failure instead of timing out on exit.
+            self.stop(crash=check and error is not None)
+
+        cleanup.push(close)
         self.reader = threading.Thread(target=self.read, daemon=True)
         self.reader.start()
 
@@ -176,6 +182,10 @@ def request(port, method, path, expected, body=None):
         conn.close()
 
 
+def job_directory(root, identity):
+    return Path(root) / "jobs" / hashlib.sha256(identity.encode()).hexdigest()
+
+
 def exercise_native(start, ids):
     def send(process, operation):
         process.child.stdin.write(operation + "\n")
@@ -183,7 +193,7 @@ def exercise_native(start, ids):
 
     caller = start("hub", ["./jobs", ids["B"], "local"])
     caller.expect("waiting for processor")
-    node = start("B", [os.environ["HEW_LIVE_FILTER"], ids["hub"]])
+    node = start("B", [os.environ["HEW_LIVE_FILTER"], ids["hub"], ids["A"]])
     node.expect("processor started")
     caller.expect("deployment refused")
     caller.expect("awaiting installation")
@@ -191,28 +201,40 @@ def exercise_native(start, ids):
     node.expect("installed ")
     send(caller, "installed")
     caller.expect("awaiting retirement")
-    if any(Path("local-cache").glob("*.wasm")):
+    if any(Path("local-cache").rglob("*.wasm")):
         raise RuntimeError("native calls populated the portable cache")
     send(node, "retire")
     node.expect("retired")
     send(caller, "retired")
     caller.expect("portable fallback verified")
-    if len(list(Path("local-cache").glob("*.wasm"))) != 1:
-        raise RuntimeError("portable fallback did not cache exactly one component")
+    # The same worker already holds this exact digest on disk and in
+    # memory for the hub. Another grant must start with a cold lookup.
+    other = start("A", ["./jobs", ids["B"], "other"])
+    other.expect("independent upload verified")
+    if other.child.wait(timeout=30):
+        raise RuntimeError("second caller failed during shutdown")
+    send(caller, "finished")
     if caller.child.wait(timeout=30):
         raise RuntimeError("native comparison failed during shutdown")
     node.stop()
     reference = Path("local.wasm").read_bytes()
     name = hashlib.sha256(reference).hexdigest() + ".wasm"
-    if node.child.returncode or (Path("local-cache") / name).read_bytes() != reference:
-        raise RuntimeError("portable fallback failed")
+    for peer in ("hub", "A"):
+        cache = job_directory("local-cache", ids[peer])
+        if (
+            list(cache.glob("*.wasm")) != [cache / name]
+            or (cache / name).read_bytes() != reference
+        ):
+            raise RuntimeError(f"incorrect portable fallback for {peer}")
+    if node.child.returncode or any(Path("local-cache").glob("*.wasm")):
+        raise RuntimeError("portable fallback leaked into the deployment cache")
 
 
 def exercise_jobs(start, worker, ids):
     # Both a truncated component and an oversized file at the right
     # digest must be replaceable without executing either damaged entry.
     root = Path("A-cache")
-    jobs = root / "jobs" / hashlib.sha256(ids["hub"].encode()).hexdigest()
+    jobs = job_directory(root, ids["hub"])
     jobs.mkdir(parents=True)
     digest = hashlib.sha256(Path("labels.wasm").read_bytes()).hexdigest()
     (jobs / f"{digest}.wasm").write_bytes(b"incomplete")

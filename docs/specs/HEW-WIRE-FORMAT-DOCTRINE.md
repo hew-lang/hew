@@ -47,10 +47,11 @@ validation. The remaining Rust-native frame codecs live in
   `version`, `frame_type`, exact target/source `Location` values, `message`,
   `payload` (the user-level serialised body, as `bstr`), `request_id` and
   the optional remaining ask budget `budget_ns`.
-- A `Location` carries a 16-byte key-derived `NodeId`, a tagged non-zero exact
-  actor serial or full-width canonical role token, and a non-zero durable session incarnation. Receiver-local route slots do not
-  enter the frame.
-- `version` is fixed at `13`. Decoders **must** reject unknown
+- A `Location` carries a 16-byte `NodeId` derived from the Ed25519 signing
+  key, a tagged non-zero exact actor serial or full-width canonical role
+  token, and a non-zero session incarnation. Receiver-local route slots
+  do not enter the frame.
+- `version` is fixed at `14`. Decoders **must** reject unknown
   versions with `UnknownVersion`; they must not best-effort parse a frame
   whose version they do not recognise.
 
@@ -60,7 +61,7 @@ CDDL integer keys are mirrored as field-doc comments on each Rust mirror field.
 
 ### Handler identity and reply status
 
-Wire version 13 carries a service-request map in envelope key 5. Its key 1 is
+Wire version 14 carries a service-request map in envelope key 5. Its key 1 is
 the canonical dotted handler declaration (`package.module.Actor.handler`);
 keys 2 and 3 carry the recipient-bound export grant and request kind. The checker renders this
 from declaration ownership; import aliases, local dispatch indices and
@@ -75,9 +76,10 @@ local dispatch numbering therefore do not change the protocol.
 
 Replies use key 5 status `0` for success, `1` for failure after admission or
 unknown admission, and `3` for definitely not admitted, with no target or source
-and a positive request ID. The connection handshake requires protocol version
-13, and envelope decoders reject other versions before dispatch. Communicating
-peers must upgrade together; there is no compatibility path for older payloads.
+and a positive request ID. The [version 14 handshake](HEW-DIST-SPEC.md#4-protocol-version-14-handshake)
+binds each node's signing proof to its TLS connection. Envelope decoders
+reject other versions before dispatch. Communicating peers must upgrade
+together.
 
 Monitor and link DOWN payloads retain the terminal actor state, semantic end
 reason and crash class independently. Required key 6 carries `null` when cleanup

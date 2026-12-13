@@ -110,7 +110,7 @@ fn authority_enrols_the_same_signer_by_public_key_or_key_file() {
 
 #[test]
 fn admission_refuses_malformed_keys_without_creating_files() {
-    let directory = tempfile::tempdir().expect("enrollment directory");
+    let directory = tempfile::tempdir().expect("enrolment directory");
     let authority = directory.path().join("authority.key");
     let output = directory.path().join("enrollment");
     for key in ["+1".repeat(32), "ab".repeat(31), "00".repeat(33)] {
@@ -133,21 +133,32 @@ fn admission_refuses_malformed_keys_without_creating_files() {
 }
 
 #[test]
-fn identity_rejects_transport_selection_before_creating_a_key() {
+fn identity_and_admission_reject_transport_selection_before_creating_files() {
     let directory = tempfile::tempdir().expect("identity directory");
-    let key = directory.path().join("node.key");
-    let result = Command::new(env!("CARGO_BIN_EXE_hew"))
-        .args(["node", "identity", "--transport", "tcp", "--key"])
-        .arg(&key)
-        .output()
-        .expect("identity");
-    assert!(!result.status.success());
-    assert!(!key.exists());
+    for command in ["identity", "admit"] {
+        let mut invocation = Command::new(env!("CARGO_BIN_EXE_hew"));
+        invocation
+            .current_dir(directory.path())
+            .args(["node", command, "--key", "node.key"])
+            .args(["--transport", "tcp"]);
+        if command == "admit" {
+            invocation
+                .args(["--authority", "authority.key"])
+                .args(["--output", "node.enrollment"]);
+        }
+        let result = invocation.output().expect("run node command");
+        assert_eq!(result.status.code(), Some(2), "{command}: {result:?}");
+        assert!(
+            String::from_utf8_lossy(&result.stderr).contains("--transport"),
+            "{command}: {result:?}"
+        );
+        assert_eq!(std::fs::read_dir(directory.path()).unwrap().count(), 0);
+    }
 }
 
 #[test]
 fn admission_takes_exactly_one_of_credential_and_key() {
-    let directory = tempfile::tempdir().expect("enrollment directory");
+    let directory = tempfile::tempdir().expect("enrolment directory");
     for extra in [vec![], vec!["--credential", "00", "--key", "node.key"]] {
         let result = Command::new(env!("CARGO_BIN_EXE_hew"))
             .args([

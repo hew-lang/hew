@@ -56,6 +56,9 @@ component = [
 [dev-dependencies]
 tokio = { version = "1", features = ["rt", "macros", "time"] }
 
+[target.'cfg(not(target_arch = "wasm32"))'.dev-dependencies]
+hew-runtime = { path = "../hew-runtime", default-features = false }
+
 [[example]]
 name = "component_bindings"
 required-features = ["component"]

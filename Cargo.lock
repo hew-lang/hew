@@ -2021,6 +2021,7 @@ dependencies = [
  "clap",
  "hew-cabi",
  "hew-observe-protocol",
+ "hew-runtime",
  "libloading",
  "object 0.40.0",
  "serde",

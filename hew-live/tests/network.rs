@@ -1,16 +1,15 @@
-#![cfg(feature = "component")]
+#![cfg(all(feature = "component", not(target_arch = "wasm32")))]
 
 //! The editor protocol reaches ordinary authenticated Hew node services.
 
-use std::fmt::Write as _;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::mpsc;
 use std::time::Duration;
 
+use hew_runtime::{cluster_admission::Admission, node_identity::NodeId};
 use serde_json::{json, Value};
-use sha2::{Digest, Sha256};
 
 fn environment(name: &str) -> PathBuf {
     std::env::var_os(name).map_or_else(
@@ -122,6 +121,7 @@ impl Editor {
 }
 
 fn peer(compiler: &Path, directory: &Path, name: &str) -> String {
+    let bundle = directory.join(format!("{name}.enrollment"));
     let credential = run(Command::new(compiler)
         .args(["node", "identity", "--key"])
         .arg(directory.join(format!("{name}.key"))));
@@ -131,23 +131,9 @@ fn peer(compiler: &Path, directory: &Path, name: &str) -> String {
         .arg("--credential")
         .arg(&credential)
         .arg("--output")
-        .arg(directory.join(format!("{name}.enrollment"))));
-    let bytes: Vec<_> = credential
-        .as_bytes()
-        .chunks_exact(2)
-        .map(|pair| u8::from_str_radix(std::str::from_utf8(pair).unwrap(), 16).unwrap())
-        .collect();
-    // The CLI exposes the credential; derive its documented authenticated ID.
-    let mut hash = Sha256::new();
-    hash.update(b"hew-node-id-v1\0");
-    hash.update([2]);
-    hash.update(u32::try_from(bytes.len()).unwrap().to_be_bytes());
-    hash.update(bytes);
-    let mut identity = String::with_capacity(32);
-    for byte in &hash.finalize()[..16] {
-        write!(identity, "{byte:02x}").unwrap();
-    }
-    identity
+        .arg(&bundle));
+    let admission = Admission::load(&bundle).expect("load node enrolment");
+    NodeId::from_signer(admission.signer()).to_string()
 }
 
 fn node(directory: &Path, module: &Path, name: &str, address: &str) -> Command {

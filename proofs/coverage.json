@@ -180,9 +180,9 @@
       "A call fails ConnectionDropped only when its own connection failed, although transport ids are reused.",
       "The session a node routes to for a peer never goes backwards, and every sent call is answered or failed."
     ],
-    "basis": "TLC on Reconnect.tla: one caller, a peer that starts up to three times, up to four admissions over two reused transport ids; mutation witnesses for replay, duplication, incarnation checks, reply removal, the publication gate, the publication gate, cleanup order and lower sessions",
+    "basis": "TLC checks Reconnect.tla with one caller and a persistent peer that starts up to three times, with up to four admissions over two reused transport IDs. Mutations cover replay, duplication, incarnation checks, reply removal, the publication gate, cleanup order and lower sessions.",
     "confidence": "Bounded reconnect-fencing model; no counterexample against the runtime",
-    "missing": "Authentication, enrollment, crossing dials, SWIM verdicts, session-scoped replies, wire encoding and the per-frame gate's atomicity with dispatch are trusted rather than modelled. At-most-once rests on the Noise channel rejecting duplicates; nothing deduplicates on receipt.",
+    "missing": "The model assumes authentication, cluster admission, crossing dials, SWIM verdicts, session-scoped replies, wire encoding and atomic dispatch after the per-frame gate. At-most-once delivery relies on TLS over TCP or an end-to-end relay, or a reliable QUIC stream, delivering each byte at most once. The receiver does not deduplicate requests.",
     "summary": "Reconnects and restarts neither replay requests nor accept replies from another session."
   }
 ]

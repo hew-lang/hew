@@ -572,7 +572,9 @@ fn run_node_missing_enrolment_is_surfaced_and_start_fails_closed() {
     require_codegen();
 
     let dir = support::tempdir();
-    let path = dir.path().join("allow_peer_bad_hex.hew");
+    hew_runtime::node_signer::NodeSigner::load_or_create(&dir.path().join("node.key"))
+        .expect("create a valid signing identity");
+    let path = dir.path().join("missing_enrolment.hew");
     std::fs::write(
         &path,
         r#"
@@ -580,7 +582,7 @@ fn run_node_missing_enrolment_is_surfaced_and_start_fails_closed() {
             let config = NodeConfig {
                 bind: "127.0.0.1:0",
                 transport: NodeTransport.QuicMesh,
-                key: "",
+                key: "node.key",
                 cluster: "missing.enrollment",
                 seeds: [],
             };
@@ -591,7 +593,7 @@ fn run_node_missing_enrolment_is_surfaced_and_start_fails_closed() {
         }
         "#,
     )
-    .expect("write bad-hex fixture");
+    .expect("write missing-enrolment fixture");
 
     let output = run_bounded_hew_run(&path, dir.path());
     let stdout = strip_ansi(&String::from_utf8_lossy(&output.stdout));
@@ -611,19 +613,17 @@ fn run_node_missing_enrolment_is_surfaced_and_start_fails_closed() {
     );
 }
 
-/// F6 fail-closed: a corrupt keyfile named by `NodeConfig.key` makes
-/// `Node::load_keys` fail and surface the error while staging the config;
-/// `Node::start` never reaches the low-level bind, rather than silently
-/// presenting an ephemeral self-signed identity (the operator's pinned
-/// identity failed to load).
+/// A corrupt signing key must stop startup before the node binds a listener.
 #[test]
 fn run_node_load_keys_corrupt_keyfile_is_surfaced_and_start_fails_closed() {
     require_codegen();
 
     let dir = support::tempdir();
     // A keyfile that exists but is not a valid node signing key.
-    std::fs::write(dir.path().join("node.key"), b"not-a-keyfile-frame")
-        .expect("write corrupt keyfile");
+    let key = dir.path().join("node.key");
+    hew_runtime::node_signer::NodeSigner::load_or_create(&key)
+        .expect("create an owner-only key file");
+    std::fs::write(&key, b"not-a-keyfile-frame").expect("write corrupt keyfile");
     let path = dir.path().join("load_keys_corrupt.hew");
     std::fs::write(
         &path,
@@ -659,11 +659,8 @@ fn run_node_load_keys_corrupt_keyfile_is_surfaced_and_start_fails_closed() {
     );
 }
 
-/// F6 fail-closed: when the `NodeConfig.key` path cannot establish an
-/// identity (here, a parent directory that does not exist, so the fresh
-/// identity cannot be persisted), `Node::load_keys` fails while staging the
-/// config and `Node::start` never reaches the low-level bind — fail-closed
-/// without any identity, never an ephemeral fallback.
+/// A missing parent directory must stop startup before the node binds a listener.
+/// Only an explicit SPIFFE configuration can request an ephemeral signer.
 #[test]
 fn run_node_start_fails_closed_when_identity_cannot_be_established() {
     require_codegen();

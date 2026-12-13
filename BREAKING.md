@@ -39,6 +39,17 @@ Old spellings and layouts quoted below are history, not current guidance.
   `Timers`, `PeriodicTimers`, `FilesystemStreams` and `CheckerDisposition::Warn`.
   Timer calls and periodic handlers compile without platform warnings. WASI
   file operations now report missing directory grants at run time.
+- **Rust tools that read the capability manifest** should use the version 2
+  feature rows. The generator no longer accepts `[[backlog]]` entries,
+  `checker = "todo"` or custom checker labels. Use the feature id for each
+  operation, including `std-os` for native system queries. A playground
+  exclusion must identify an operation the checker rejects.
+
+### Behaviour changes
+
+- **Embedders draining actors** should retry IDs reported as still live.
+  An actor held by another operation at the deadline now stays in that
+  list until the runtime can finish releasing it.
 
 ## Hew 0.13.1
 

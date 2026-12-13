@@ -4,6 +4,8 @@
 
 ### Added
 
+- WASI embedders can drain a set of actors with `hew_actor_drain_set`
+  and release the result with `hew_actor_drain_outcome_free`.
 - WASI programs can read and write files and consume file streams under
   directories explicitly preopened by their host.
 - WASI programs can read command-line arguments, work with their own
@@ -12,6 +14,10 @@
 
 ### Changed (breaking)
 
+- Actor-set drain reports a pinned actor as still live when the deadline
+  expires before it can be released.
+- Version 2 of the Wasm capability manifest generates Rust capability
+  identifiers from feature rows and removes separate backlog identifiers.
 - The Rust checker API drops `WasmUnsupportedFeature::FilesystemStreams`.
   WASI file operations now check the guest's directory grants at run time.
 - The Rust checker API drops the WASI timer warning variants and

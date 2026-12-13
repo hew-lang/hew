@@ -51,13 +51,14 @@ is identified directly; its runtime-status cell states the current behavior.
 |----|-----------------|------------------|---------------------|-------------------|----------------|
 | `basic-actors` | Basic actors (`spawn`, `send`, `receive`, `ask/await`) | Basic actors (`spawn`, `send`, `receive`, `ask/await`) | Pass | — | Implemented on the wasm32 process driver: the same actor core the native target runs, with the parked root draining the run queue in place of worker threads |
 | `exit-status-range` | Process exit statuses above 125 | Process exit statuses above 125 | Pass | — | WASI `proc_exit` refuses a status above 125, so `exit(n)` for n greater than 125 reaches the host as 1 rather than n. Every other status matches native, including the exit-1 rule an unrecovered fault follows (HEW-SPEC-2026 5.8), whose trap code is a diagnostic tag and never the status |
-| `actor-crash-containment` | Actor-local panic/trap containment and restart | Actor-local panic/trap containment and restart | Pass | — | Checked handler, init and start faults release owned state and return through failure edges; supervised faults use the shared restart and settlement policy |
+| `actor-crash-containment` | Actor-local checked faults and restart | Actor-local checked faults and restart | Pass | — | Checked handler, init and start faults release owned state and return through failure edges; supervised faults use the shared restart and settlement policy |
+| `actor-heap-limits` | Actor and scope limits (`#[max_heap]`) | Actor and scope limits (`#[max_heap]`) | Pass | — | The shared budget accounts for retained payloads, queue entries, suspension and cleanup. A failed charge follows the checked failure path. |
+| `actor-drain` | Actor-set drain (`hew_actor_drain_set`) | Actor-set drain (`hew_actor_drain_set`) | Pass | — | The driver runs pending work up to the deadline. The embedder receives the remaining live and crashed actor IDs. |
 | `generators` | Generators (`gen fn`) | Generators (`gen fn`) | Pass | — | Scalar-parameter and `fn[clone]`-parameter `gen fn` forms execute through checked continuation frames on Tier 2; full consumption and early-break cleanup verified under wasmtime at O0 and O2 |
 | `patterns-adts-generics` | Pattern matching, ADTs, generics | Pattern matching, ADTs, generics | Pass | — | Implemented |
 | `collections-arithmetic` | Standard collections, arithmetic | Standard collections, arithmetic | Pass | — | Implemented |
 | `layout-hashmap-hashset` | Layout-backed `HashMap` / `HashSet` | Layout-backed `HashMap` / `HashSet` | Pass | — | Supported on Tier 2; descriptor ABI uses target-width layout fields and descriptor hook pointers are value-correct under wasmtime |
 | `actor-ask-reply` | Actor ask/reply | Actor ask/reply | Pass | — | Implemented |
-| `wasi-sockets` | Raw host-provided WASI socket capability | Raw host-provided WASI socket capability | Unsupported (no dedicated diagnostic) | — | Host- and runtime-dependent; Hew's stdlib has no cross-target socket layer |
 | `select` | `select {}` (any arm kind, any timeout expression) | `select {}` operations | Pass | — | Checked readiness waitsets for tasks, actor calls, streams and timers on the cooperative driver |
 | `supervision-trees` | Supervision trees (`supervisor`, `supervisor_child`, `supervisor_stop`) | Supervision tree operations | Pass | — | Checked child construction, restart strategies, stable roles and cooperative teardown use the shared actor runtime |
 | `link-monitor` | Actor `link` / `unlink` / `monitor` / `demonitor` | Link/monitor operations | Pass | — | Local actor and role observations share typed LINK/DOWN delivery and owned subscription cleanup |
@@ -109,21 +110,28 @@ roles, and terminal hooks complete before child state is released. Semaphore
 acquisition, timed acquisition and cancellation also share their owned permit
 operation with native execution.
 
-### 🚫 Error (compile-time reject)
+### Host requirements
 
-An error means the compiler rejects the operation before code generation. The
-diagnostic reason in the table names the missing WASI runtime facility and,
-where available, a supported alternative. In particular:
+WASI programs can use ordinary files, file streams and directory resources
+within directories the host has opened for them. A missing grant is an I/O
+error at run time. The browser sandbox has no ambient filesystem.
 
-- File and socket streams depend on the native I/O reactor. Networking,
-  subprocess, and distributed-node APIs are native-only.
+Hew rejects operations that need native sockets, subprocesses, termination
+signals, descriptor readiness or a distributed node. The WASI Preview 1
+target has no portable way to bind and connect the sockets Hew needs.
+A host extension by itself does not provide a Hew transport.
 
-### ⚠️ Unclassified host capability
+The native profiler samples worker threads. A WASI instance drives its own
+queue without native workers or a blocking pool. Host profilers can observe
+the instance from outside it.
 
-Some unsupported rows have no dedicated checker diagnostic. Raw sockets are
-the current example: a WASI host may provide them, while Hew's stdlib
-networking surface remains native-only. Treat these rows as unsupported on
-Tier 2.
+### Faults and cleanup
+
+Checked actor faults follow the same failure and restart rules on native
+and WASI. The shared acceptance cases cover calls queued behind a failed
+turn, charged values held by a mailbox, failure during cleanup and the
+status of an unrecovered fault. A hardware fault or a WebAssembly engine
+trap outside a checked Hew operation can end the process or instance.
 
 ---
 
@@ -168,8 +176,8 @@ are compiled for wasm32. WASI execution at O0 and O2 verifies scalar parameters
 and a named function supplied to a `fn[clone]` parameter through full consumption
 and early break, including producer defer cleanup.
 
-Generators that depend on stream I/O are additionally covered by the Streams
-reject above at the point of the stream call.
+A generator reads a file stream under the same guest directory grant as
+any other caller. A socket operation still requires a native transport.
 
 ---
 
@@ -194,7 +202,7 @@ form consumed by browser/playground tooling and the WASI e2e test suite.
 |-------|-------|---------|
 | `browser` | `"analysis-only"` | The entry can be analysed (lex/parse/typecheck) in-browser via `hew-wasm`. This value tracks the `hew-wasm` analysis crate and is invariant for all curated entries in this manifest; the sandbox VM execution target is tracked separately in `hew-lang/playground`. |
 | `wasi` | `"runnable"` | The example compiles and executes correctly under `hew build --target=wasm32-wasi` (Tier 2). |
-| `wasi` | `"unsupported"` | The example uses a rejected operation or relies on a documented `WASM-TODO` capability that Hew does not currently treat as runnable on WASM32. |
+| `wasi` | `"unsupported"` | The example requires an operation the checker rejects. Its entry names the feature and gives the reason. |
 
 ### Current WASI capability summary
 

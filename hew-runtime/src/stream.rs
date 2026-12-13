@@ -1631,9 +1631,7 @@ use native_backings::{
 ///
 /// # Platform
 ///
-/// Not available on `wasm32` targets; TCP transport is unavailable there.
-/// See `WASM-TODO(tcp-networking):`. The `wasm32` stub returns `null` so the symbol
-/// resolves at link time, but every call returns `null` without side-effects.
+/// This bridge uses a native TCP handle and duplicates its file descriptor.
 #[cfg(not(target_arch = "wasm32"))]
 #[no_mangle]
 pub unsafe extern "C" fn hew_tcp_stream_from_conn(conn: std::ffi::c_int) -> *mut HewStreamPair {

@@ -1,4 +1,3 @@
-// WASM-TODO(websocket): WebSocket transport is unavailable on WASM (requires OS threads).
 //! Hew runtime: `websocket` module.
 //!
 //! Provides synchronous WebSocket client functionality for compiled Hew programs.

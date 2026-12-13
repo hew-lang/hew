@@ -129,7 +129,6 @@ unsafe impl Sync for HewTransport {}
 // TCP transport
 // ===========================================================================
 
-// WASM-TODO(tcp-networking): TcpCounters always returns zeros on WASM; no TCP transport.
 #[derive(Debug, Default)]
 struct TcpCounters {
     bytes_read: AtomicU64,

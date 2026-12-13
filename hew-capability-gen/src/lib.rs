@@ -11,7 +11,7 @@ use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 
 /// Current manifest schema version.
-pub const MANIFEST_VERSION: u32 = 1;
+pub const MANIFEST_VERSION: u32 = 2;
 
 /// Repository-relative path of the generated checker authority.
 pub const RUST_OUTPUT: &str = "hew-types/src/wasm_capabilities_generated.rs";
@@ -41,9 +41,6 @@ pub struct Manifest {
     /// Feature disposition rows.
     #[serde(default, rename = "feature")]
     pub features: Vec<Feature>,
-    /// WASM backlog rows.
-    #[serde(default, rename = "backlog")]
-    pub backlog: Vec<Backlog>,
     /// Curated playground entries that are not currently WASI-runnable.
     #[serde(default, rename = "playground_wasi")]
     pub playground_wasi: Vec<PlaygroundWasi>,
@@ -71,7 +68,6 @@ pub struct Tier {
 pub enum CheckerDisposition {
     Pass,
     Reject,
-    Todo,
 }
 
 /// Whether an execution profile admits an operation in this row.
@@ -90,10 +86,7 @@ pub enum RuntimeDisposition {
     Implemented,
     HostDependent,
     NativeOnly,
-    Trap,
-    Unimplemented,
     Cooperative,
-    Unavailable,
 }
 
 /// A feature-disposition row.
@@ -125,10 +118,6 @@ pub struct Feature {
     pub generate_endpoints: Vec<String>,
     #[serde(default)]
     pub categories: Vec<String>,
-    pub checker_detail: Option<String>,
-    pub tracking: Option<String>,
-    pub tracking_label: Option<String>,
-    pub note: Option<String>,
     /// Exact canonical standard-library module identities.
     #[serde(default)]
     pub native_only_modules: Vec<String>,
@@ -138,35 +127,13 @@ pub struct Feature {
     pub native_only_functions: Vec<String>,
 }
 
-/// Source-marker policy for a backlog row.
-#[derive(Debug, Clone, Copy, Default, Deserialize, PartialEq, Eq)]
-#[serde(rename_all = "kebab-case")]
-pub enum MarkerDisposition {
-    #[default]
-    Source,
-    NonSource,
-}
-
-/// A WASM-TODO backlog row.
-#[derive(Debug, Clone, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct Backlog {
-    pub id: String,
-    pub gap: String,
-    pub blocker: String,
-    pub tracking_label: String,
-    #[serde(default)]
-    pub marker_disposition: MarkerDisposition,
-    pub non_source_reason: Option<String>,
-}
-
 /// Manifest-owned non-runnable playground decision.
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct PlaygroundWasi {
     pub id: String,
     pub status: PlaygroundWasiStatus,
-    pub capability: Option<String>,
+    pub capability: String,
     pub reason: String,
 }
 
@@ -224,7 +191,7 @@ impl Manifest {
     /// or playground-reference invariant violation.
     #[allow(
         clippy::too_many_lines,
-        reason = "authority validation is a single ordered fail-closed pass over the four row families"
+        reason = "authority validation is a single ordered fail-closed pass over the manifest"
     )]
     pub fn validate(&self) -> Result<(), String> {
         if self.manifest_version != MANIFEST_VERSION {
@@ -238,7 +205,6 @@ impl Manifest {
             self.features.iter().map(|row| row.id.as_str()),
             "feature id",
         )?;
-        unique(self.backlog.iter().map(|row| row.id.as_str()), "backlog id")?;
         unique(
             self.playground_wasi.iter().map(|row| row.id.as_str()),
             "playground_wasi id",
@@ -339,43 +305,27 @@ impl Manifest {
                         ));
                     }
                 }
-                CheckerDisposition::Pass | CheckerDisposition::Todo => {
+                CheckerDisposition::Pass => {
                     if let Some(variant) = &feature.enum_variant {
                         return Err(format!(
                             "feature `{}` with {:?} disposition must not declare enum_variant `{variant}`",
                             feature.id, feature.checker
                         ));
                     }
-                    if feature.checker == CheckerDisposition::Todo
-                        && (feature.note.as_deref().is_none_or(str::is_empty)
-                            || feature.tracking.as_deref().is_none_or(str::is_empty))
-                    {
-                        return Err(format!(
-                            "todo feature `{}` requires note and tracking",
-                            feature.id
-                        ));
-                    }
                 }
             }
-            if feature.checker == CheckerDisposition::Reject
-                && matches!(
-                    feature.runtime,
-                    RuntimeDisposition::Implemented
-                        | RuntimeDisposition::HostDependent
-                        | RuntimeDisposition::Cooperative
-                )
-            {
+            let rejected = feature.checker == CheckerDisposition::Reject;
+            if rejected != (feature.runtime == RuntimeDisposition::NativeOnly) {
                 return Err(format!(
-                    "reject feature `{}` has runnable runtime disposition {:?}",
-                    feature.id, feature.runtime
+                    "feature `{}` disagrees about checker and runtime availability",
+                    feature.id
                 ));
             }
-            if (!feature.native_only_modules.is_empty()
-                || !feature.native_only_functions.is_empty())
-                && feature.checker != CheckerDisposition::Reject
-            {
+            let names_source = !feature.native_only_modules.is_empty()
+                || !feature.native_only_functions.is_empty();
+            if rejected != names_source {
                 return Err(format!(
-                    "feature `{}` declares native-only source identities but is not reject",
+                    "feature `{}` must name native-only source operations exactly when rejected",
                     feature.id
                 ));
             }
@@ -420,31 +370,6 @@ impl Manifest {
             }
         }
 
-        for backlog in &self.backlog {
-            validate_kebab_id(&backlog.id, "backlog id")?;
-            match (backlog.marker_disposition, &backlog.non_source_reason) {
-                (MarkerDisposition::Source, Some(_)) => {
-                    return Err(format!(
-                        "source backlog `{}` must not declare non_source_reason",
-                        backlog.id
-                    ));
-                }
-                (MarkerDisposition::NonSource, None) => {
-                    return Err(format!(
-                        "non-source backlog `{}` requires non_source_reason",
-                        backlog.id
-                    ));
-                }
-                _ => {}
-            }
-        }
-
-        let known_ids: BTreeSet<&str> = self
-            .features
-            .iter()
-            .map(|row| row.id.as_str())
-            .chain(self.backlog.iter().map(|row| row.id.as_str()))
-            .collect();
         for row in &self.playground_wasi {
             if row.reason.trim().is_empty() {
                 return Err(format!(
@@ -452,22 +377,18 @@ impl Manifest {
                     row.id
                 ));
             }
-            if let Some(capability) = row.capability.as_deref() {
-                if !known_ids.contains(capability) {
-                    return Err(format!(
-                        "playground_wasi `{}` references unknown capability `{capability}`",
-                        row.id
-                    ));
-                }
-                let pass_only = self.features.iter().any(|feature| {
-                    feature.id == capability && feature.checker == CheckerDisposition::Pass
-                }) && !self.backlog.iter().any(|entry| entry.id == capability);
-                if pass_only {
-                    return Err(format!(
+            let capability = row.capability.as_str();
+            let Some(feature) = self.features.iter().find(|row| row.id == capability) else {
+                return Err(format!(
+                    "playground_wasi `{}` references unknown capability `{capability}`",
+                    row.id
+                ));
+            };
+            if feature.checker == CheckerDisposition::Pass {
+                return Err(format!(
                         "playground_wasi `{}` cannot use pass capability `{capability}` as an unsupported decision",
                         row.id
                     ));
-                }
             }
         }
         Ok(())
@@ -508,16 +429,16 @@ impl Manifest {
         for feature in &self.features {
             let surface = feature.prose_label.as_deref().unwrap_or(&feature.label);
             let reason = feature.reason.as_deref().unwrap_or("—");
-            let disposition = feature.checker_detail.clone().unwrap_or_else(|| {
-                let variant = feature.enum_variant.as_deref();
-                match feature.checker {
-                    CheckerDisposition::Pass => "Pass".to_string(),
-                    CheckerDisposition::Todo => "Unsupported (no dedicated diagnostic)".to_string(),
-                    CheckerDisposition::Reject => {
-                        format!("Reject (`{}`)", variant.expect("validated reject variant"))
-                    }
-                }
-            });
+            let disposition = match feature.checker {
+                CheckerDisposition::Pass => "Pass".to_string(),
+                CheckerDisposition::Reject => format!(
+                    "Reject (`{}`)",
+                    feature
+                        .enum_variant
+                        .as_deref()
+                        .expect("validated reject variant")
+                ),
+            };
             writeln!(
                 out,
                 "| `{}` | {} | {} | {} | {} | {} |",
@@ -684,15 +605,12 @@ impl Manifest {
         }
         out.push_str("        }\n    }\n}\n\n");
 
-        let mut capability_ids = BTreeMap::new();
-        for id in self
-            .checker_features()
-            .map(|row| row.id.as_str())
-            .chain(self.backlog.iter().map(|row| row.id.as_str()))
-        {
-            capability_ids.entry(const_name(id)).or_insert(id);
-        }
-        out.push_str("/// Typed constants for every reject feature and backlog identity.\npub mod wasm_capability_ids {\n    use super::WasmCapabilityId;\n");
+        let capability_ids: BTreeMap<_, _> = self
+            .features
+            .iter()
+            .map(|row| (const_name(&row.id), row.id.as_str()))
+            .collect();
+        out.push_str("/// Typed constants for the declared feature identities.\npub mod wasm_capability_ids {\n    use super::WasmCapabilityId;\n");
         for (name, id) in capability_ids {
             writeln!(
                 out,
@@ -784,10 +702,8 @@ pub struct HostOperation {
             out.push_str("  {\n");
             writeln!(out, "    \"id\": {},", json_string(&row.id)).expect("String write");
             writeln!(out, "    \"status\": \"unsupported\",").expect("String write");
-            if let Some(capability) = &row.capability {
-                writeln!(out, "    \"capability\": {},", json_string(capability))
-                    .expect("String write");
-            }
+            writeln!(out, "    \"capability\": {},", json_string(&row.capability))
+                .expect("String write");
             writeln!(out, "    \"reason\": {}", json_string(&row.reason)).expect("String write");
             if index + 1 == self.playground_wasi.len() {
                 out.push_str("  }\n");
@@ -1057,7 +973,61 @@ fn json_string(value: &str) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::replace_delimited_section;
+    use super::{replace_delimited_section, Manifest};
+
+    const POLICY: &str = include_str!("../../wasm-capability-manifest.toml");
+
+    #[test]
+    fn runtime_support_and_checker_decisions_must_agree() {
+        let policy = Manifest::parse(POLICY).expect("current policy");
+        for index in 0..policy.features.len() {
+            let mut changed = policy.clone();
+            let feature = &mut changed.features[index];
+            feature.runtime = match feature.runtime {
+                super::RuntimeDisposition::NativeOnly => super::RuntimeDisposition::Implemented,
+                _ => super::RuntimeDisposition::NativeOnly,
+            };
+            let error = changed
+                .validate()
+                .expect_err("mismatched runtime disposition");
+            assert!(
+                error.contains("checker and runtime availability"),
+                "{error}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_rejection_must_name_source_operations() {
+        let policy = Manifest::parse(POLICY).expect("current policy");
+        let mut missing = policy.clone();
+        let feature = missing
+            .features
+            .iter_mut()
+            .find(|feature| feature.checker == super::CheckerDisposition::Reject)
+            .expect("a host operation");
+        feature.native_only_modules.clear();
+        feature.native_only_functions.clear();
+        let error = missing.validate().expect_err("unreachable rejection");
+        assert!(error.contains("must name native-only source"), "{error}");
+    }
+
+    #[test]
+    fn an_unsupported_example_requires_a_rejected_feature() {
+        let case = format!("{POLICY}\n[[playground_wasi]]\nid = 'hello'\nstatus = 'unsupported'\nreason = 'test'\n");
+        assert!(Manifest::parse(&case).is_err());
+        Manifest::parse(&format!("{case}capability = 'tcp-networking'\n"))
+            .expect("named rejection");
+        for (id, reason) in [
+            ("streams", "cannot use pass"),
+            ("invented", "unknown capability"),
+        ] {
+            let text = format!("{case}capability = '{id}'\n");
+            let error =
+                Manifest::parse(&text).expect_err("unsupported decision without a rejection");
+            assert!(error.contains(reason), "{error}");
+        }
+    }
 
     // A checkout with core.autocrlf enabled (the default on Windows CI
     // runners) rewrites `\n` to `\r\n` in any tracked file without an

@@ -7538,14 +7538,11 @@ The current sealed-request limitation remains as recorded in §2.1.1.
 
 ### 5.7 Crash Isolation
 
-On native unwind-capable targets, language-level actor panics unwind through the
-runtime's `C-unwind` boundary. Owned locals are destroyed by LLVM cleanup pads
-before the scheduler catches the panic, marks the actor `Crashed`, emits a crash
-report, and notifies the supervisor. The worker may then continue processing
-other actors. Production `wasm32-wasip1` remains `panic=abort`; actor-local panic
-containment there is explicitly `WASM-TODO(actor-crash-containment)` in the
-capability matrix and must reach parity before this target can claim this
-native recovery contract.
+A checked panic or trap in an actor ends its turn. The runtime releases
+owned state, records the failure and notifies the supervisor. Other actors
+can continue. Native execution and the WASI process driver use the same
+restart and failure-settlement rules. An unchecked host fault or a trap in
+the WebAssembly engine itself is outside this recovery contract.
 
 Synchronous hardware faults (SEGV, SIGBUS, SIGFPE, and SIGILL) are process-fatal.
 Signal handlers run on an alternate signal stack, record the terminal cause
@@ -9668,15 +9665,13 @@ specification tracks three target tiers:
   Its loader reports native-only capabilities and missing implementations
   before executing the package.
 - **Tier 2** (`wasm32-wasip1`): WASI execution runtime with a
-  single-threaded cooperative actor scheduler. Its production panic strategy is
-  currently `abort`, so native actor-panic isolation does not apply; see
-  `WASM-TODO(actor-crash-containment)` in the capability matrix.
+  single-threaded cooperative actor scheduler. Actor failures use §5.7.
 
-Tier 2 surfaces are classified per feature as **Pass** (works as
-implemented), **Warn** (works with documented semantic differences),
-**Error** (compile-time rejected for lack of a coherent runtime path),
-or **WASM-TODO** (backlog item not yet checker-gated). The capability
-matrix is the source of truth for which feature falls into which bucket.
+The Tier 2 checker admits supported operations and rejects those requiring
+native services. An admitted operation may require a host grant. For
+example, opening a file outside the guest's preopened directories returns an
+I/O error. The [capability matrix](../wasm-capability-matrix.md) lists the
+checker decision and runtime conditions for each feature.
 
 ### 8.3 Linking
 

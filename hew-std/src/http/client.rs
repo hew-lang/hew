@@ -4,9 +4,6 @@
 //! Hew-facing strings use the managed UTF-8 ABI. Raw C request helpers and
 //! response-body buffers retain their explicit C allocation and release rules.
 
-// WASM-TODO(http-client): std::net::http outbound client requests remain native-only until
-// Hew has a browser/WASM networking bridge.
-
 use super::headers_vec::{string_pair_elem_layout, HewStringPair};
 use super::runtime::record_failure;
 use crate::network_runtime::runtime;

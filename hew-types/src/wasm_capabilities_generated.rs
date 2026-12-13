@@ -117,35 +117,51 @@ impl WasmUnsupportedFeature {
     }
 }
 
-/// Typed constants for every reject feature and backlog identity.
+/// Typed constants for the declared feature identities.
 pub mod wasm_capability_ids {
     use super::WasmCapabilityId;
+    pub const ACTOR_ASK_REPLY: WasmCapabilityId = WasmCapabilityId("actor-ask-reply");
+    pub const ACTOR_CRASH_CONTAINMENT: WasmCapabilityId = WasmCapabilityId("actor-crash-containment");
     pub const ACTOR_DRAIN: WasmCapabilityId = WasmCapabilityId("actor-drain");
-    pub const ACTOR_EXIT_STATUS: WasmCapabilityId = WasmCapabilityId("actor-exit-status");
     pub const ACTOR_HEAP_LIMITS: WasmCapabilityId = WasmCapabilityId("actor-heap-limits");
-    pub const ALIAS_MESSAGING: WasmCapabilityId = WasmCapabilityId("alias-messaging");
-    pub const BLOCKING_POOL: WasmCapabilityId = WasmCapabilityId("blocking-pool");
-    pub const COOPERATIVE_YIELD: WasmCapabilityId = WasmCapabilityId("cooperative-yield");
+    pub const BASIC_ACTORS: WasmCapabilityId = WasmCapabilityId("basic-actors");
+    pub const COLLECTIONS_ARITHMETIC: WasmCapabilityId = WasmCapabilityId("collections-arithmetic");
+    pub const CRYPTO_ENCRYPT: WasmCapabilityId = WasmCapabilityId("crypto-encrypt");
+    pub const CRYPTO_RANDOM: WasmCapabilityId = WasmCapabilityId("crypto-random");
+    pub const CRYPTO_SIGN: WasmCapabilityId = WasmCapabilityId("crypto-sign");
     pub const DESCRIPTOR_READINESS: WasmCapabilityId = WasmCapabilityId("descriptor-readiness");
-    pub const DIAGNOSTIC_SOURCE_MAP: WasmCapabilityId = WasmCapabilityId("diagnostic-source-map");
+    pub const DIRECTORY_RESOURCES: WasmCapabilityId = WasmCapabilityId("directory-resources");
     pub const DISTRIBUTED: WasmCapabilityId = WasmCapabilityId("distributed");
     pub const DNS: WasmCapabilityId = WasmCapabilityId("dns");
+    pub const EXIT_STATUS_RANGE: WasmCapabilityId = WasmCapabilityId("exit-status-range");
+    pub const FILESYSTEM_INSPECTION: WasmCapabilityId = WasmCapabilityId("filesystem-inspection");
+    pub const FILESYSTEM_STREAMS: WasmCapabilityId = WasmCapabilityId("filesystem-streams");
+    pub const GENERATORS: WasmCapabilityId = WasmCapabilityId("generators");
     pub const HTTP_CLIENT: WasmCapabilityId = WasmCapabilityId("http-client");
     pub const HTTP_SERVER: WasmCapabilityId = WasmCapabilityId("http-server");
-    pub const LAMBDA_ACTORS: WasmCapabilityId = WasmCapabilityId("lambda-actors");
-    pub const OS: WasmCapabilityId = WasmCapabilityId("os");
+    pub const LAYOUT_HASHMAP_HASHSET: WasmCapabilityId = WasmCapabilityId("layout-hashmap-hashset");
+    pub const LINK_MONITOR: WasmCapabilityId = WasmCapabilityId("link-monitor");
+    pub const PATTERNS_ADTS_GENERICS: WasmCapabilityId = WasmCapabilityId("patterns-adts-generics");
+    pub const PROCESS_CONTEXT: WasmCapabilityId = WasmCapabilityId("process-context");
     pub const PROCESS_EXECUTION: WasmCapabilityId = WasmCapabilityId("process-execution");
-    pub const PROFILER: WasmCapabilityId = WasmCapabilityId("profiler");
     pub const QUIC: WasmCapabilityId = WasmCapabilityId("quic");
-    pub const RUNTIME_SUBSTRATE_CLASSIFICATION: WasmCapabilityId = WasmCapabilityId("runtime-substrate-classification");
-    pub const RUNTIME_TRAPS: WasmCapabilityId = WasmCapabilityId("runtime-traps");
+    pub const SELECT: WasmCapabilityId = WasmCapabilityId("select");
+    pub const SEMAPHORE_BLOCKING_ACQUIRE: WasmCapabilityId = WasmCapabilityId("semaphore-blocking-acquire");
+    pub const SEMAPHORE_NON_BLOCKING: WasmCapabilityId = WasmCapabilityId("semaphore-non-blocking");
+    pub const SHUTDOWN_OBSERVATION: WasmCapabilityId = WasmCapabilityId("shutdown-observation");
     pub const SMTP: WasmCapabilityId = WasmCapabilityId("smtp");
+    pub const STDIN_INPUT: WasmCapabilityId = WasmCapabilityId("stdin-input");
     pub const STD_OS: WasmCapabilityId = WasmCapabilityId("std-os");
     pub const STREAMS: WasmCapabilityId = WasmCapabilityId("streams");
+    pub const STRUCTURED_CONCURRENCY: WasmCapabilityId = WasmCapabilityId("structured-concurrency");
+    pub const SUPERVISION_TREES: WasmCapabilityId = WasmCapabilityId("supervision-trees");
+    pub const TASKS: WasmCapabilityId = WasmCapabilityId("tasks");
     pub const TCP_NETWORKING: WasmCapabilityId = WasmCapabilityId("tcp-networking");
     pub const TERMINATION_SIGNALS: WasmCapabilityId = WasmCapabilityId("termination-signals");
+    pub const TIMERS_EVERY: WasmCapabilityId = WasmCapabilityId("timers-every");
+    pub const TIMERS_SLEEP: WasmCapabilityId = WasmCapabilityId("timers-sleep");
     pub const TLS: WasmCapabilityId = WasmCapabilityId("tls");
-    pub const WASI_SOCKETS: WasmCapabilityId = WasmCapabilityId("wasi-sockets");
+    pub const UNSEEDED_RANDOM: WasmCapabilityId = WasmCapabilityId("unseeded-random");
     pub const WEBSOCKET: WasmCapabilityId = WasmCapabilityId("websocket");
 }
 

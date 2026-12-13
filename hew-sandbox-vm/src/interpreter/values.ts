@@ -52,7 +52,7 @@ export type VmValue =
   | { kind: "weak"; cell: RcCell; closed: boolean }
   | { kind: "unit" }
   | { kind: "bool"; value: boolean }
-  | { kind: "i64"; value: bigint }
+  | { readonly kind: "i64"; readonly value: bigint }
   | { kind: "f64"; value: number }
   | IndexedString
   | { kind: "actor"; id: string }
@@ -174,8 +174,9 @@ export function cloneValue(value: VmValue): VmValue {
       throw new Error("a timer cancellation handle cannot be copied");
     case "unit":
       return UNIT;
-    case "bool":
     case "i64":
+      return value;
+    case "bool":
     case "f64":
     case "actor":
     case "supervisor":
@@ -274,6 +275,22 @@ export function vectorStorage(value: VmVector): VectorStorage {
     bytes: false,
     shareOnCopy: false,
   });
+}
+
+// Byte vectors own their element slots. Their 256 possible integer values
+// are immutable, so a large read need not allocate one object per byte.
+const BYTE_VALUES = Array.from({ length: 256 }, (_, byte) =>
+  Object.freeze({ kind: "i64" as const, value: BigInt(byte) }),
+);
+
+export function bytesValue(bytes: ArrayLike<number>): VmVector {
+  return byteVectorValue(
+    Array.from(bytes, (byte) => {
+      if (!Number.isInteger(byte) || byte < 0 || byte > 255)
+        throw new Error("invalid byte value");
+      return BYTE_VALUES[byte]!;
+    }),
+  );
 }
 
 export function byteVectorValue(items: VmValue[]): VmVector {

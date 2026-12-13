@@ -33,7 +33,7 @@ import {
   cloneValue,
   compareUtf8,
   releaseVector,
-  byteVectorValue,
+  bytesValue,
   vectorStorage,
   vectorItems,
   vectorLength,
@@ -4759,7 +4759,7 @@ class ExecutorV1 {
           { kind: "stdin", data: new TextDecoder().decode(line) },
           false,
         );
-        this.park(act, term)(bytesValue([...line]));
+        this.park(act, term)(bytesValue(line));
         return;
       }
       case "Safepoint": {
@@ -11176,12 +11176,6 @@ function truth(value: VmValue): boolean {
   return value.kind === "bool"
     ? value.value
     : value.kind === "i64" && value.value !== 0n;
-}
-
-function bytesValue(bytes: readonly number[]): VmValue {
-  return byteVectorValue(
-    bytes.map((byte) => ({ kind: "i64", value: BigInt(byte) })),
-  );
 }
 
 function renderMessage(value: VmValue): string {

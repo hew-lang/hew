@@ -3,6 +3,7 @@ import test from "node:test";
 import {
   UNIT,
   byteVectorValue,
+  bytesValue,
   clearByteVector,
   cloneValue,
   mutableVector,
@@ -189,6 +190,25 @@ test("managed vectors copy occupied elements into exact-length storage", () => {
   assert.equal(copy.items[0].value, "before after");
   releaseVector(first).forEach((value) => value.release());
   assert.equal(copy.items[0].value, "before after");
+});
+
+test("byte copies share immutable integers and detach writable slots", () => {
+  const source = Uint8Array.from({ length: 256 }, (_, i) => i);
+  const original = bytesValue(source);
+  const other = bytesValue([...source]);
+  source.fill(0);
+  const copy = cloneValue(original);
+  mutableVector(copy);
+  for (let i = 0; i < 256; i++) {
+    assert.equal(original.items[i].value, BigInt(i));
+    assert.equal(copy.items[i], other.items[i]);
+    assert.ok(Object.isFrozen(copy.items[i]));
+  }
+  copy.items[1] = int(2);
+  assert.equal(original.items[1].value, 1n);
+  assert.equal(other.items[1].value, 1n);
+  for (const invalid of [-1, 256, 1.5, NaN, "3"])
+    assert.throws(() => bytesValue([invalid]), /invalid byte/);
 });
 
 test("a bytes slice retains full storage and mutation copies only its view", () => {

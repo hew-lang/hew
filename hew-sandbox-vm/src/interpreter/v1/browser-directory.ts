@@ -1,4 +1,4 @@
-import { vectorItems, UNIT, type VmValue } from "../values.js";
+import { bytesValue, vectorItems, UNIT, type VmValue } from "../values.js";
 
 /** Authority comes only from the embedding host, never from a path or cwd. */
 export interface DirectoryRoots {
@@ -317,9 +317,7 @@ export class BrowserDirectories {
     const acquisition = fileAcquisition(operation);
     if (acquisition) return this.call(acquisition, args, resultResource);
     const fallback: VmValue =
-      operation === "FileRead"
-        ? { kind: "vector", elementType: "u8", items: [] }
-        : { kind: "i64", value: -1n };
+      operation === "FileRead" ? bytesValue([]) : { kind: "i64", value: -1n };
     let owner: BrowserFileOwner;
     try {
       const selected = ownerOf(
@@ -345,14 +343,7 @@ export class BrowserDirectories {
           );
           owner.cursor += bytes.length;
           return {
-            value: {
-              kind: "vector",
-              elementType: "u8",
-              items: Array.from(bytes, (value) => ({
-                kind: "i64",
-                value: BigInt(value),
-              })),
-            },
+            value: bytesValue(bytes),
             error: null,
           };
         }

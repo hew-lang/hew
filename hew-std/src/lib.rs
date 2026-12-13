@@ -13,8 +13,8 @@
 
 // Force-link hew-runtime so the linker can resolve the runtime `#[no_mangle]`
 // symbols (`hew_vec_*`, `hew_bytes_*`, …) that hew-cabi declares as `extern "C"`,
-// and so modules that use runtime Rust paths (e.g. the datetime/parse-error slot
-// and the DNS blocking pool) resolve at compile time.
+// and so modules that use runtime Rust paths such as the DNS blocking pool
+// resolve at compile time.
 extern crate hew_runtime;
 
 // ── WASM build surface ────────────────────────────────────────────────────
@@ -39,6 +39,7 @@ pub mod math;
 pub mod mem;
 pub mod mime;
 pub mod random;
+pub mod time;
 
 // Pure-Rust codecs (wasm + native)
 pub mod compress;
@@ -120,10 +121,6 @@ mod websocket_string_result_retention;
 
 // text
 pub mod regex;
-
-// time
-#[cfg(not(target_family = "wasm"))]
-pub mod time;
 
 #[cfg(test)]
 mod test_string;

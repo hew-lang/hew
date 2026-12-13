@@ -207,6 +207,15 @@ runtime_status = "Owned permit acquisition with cancellation and shared-wheel de
 categories = ["runtime", "semaphore"]
 
 [[feature]]
+id = "utc-calendar"
+label = "UTC dates and schedules"
+prose_label = "`std.time.datetime` and `std.time.cron`"
+checker = "pass"
+runtime = "implemented"
+runtime_status = "Native, WASI and browser programs share the UTC calendar implementation."
+categories = ["runtime", "time"]
+
+[[feature]]
 id = "timers-sleep"
 label = "Timer operations"
 prose_label = "`sleep`, `sleep_until`"

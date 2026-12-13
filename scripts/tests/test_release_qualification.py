@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import importlib.util
 import os
 import re
 from pathlib import Path
@@ -10,12 +11,18 @@ import subprocess
 import tempfile
 import textwrap
 import unittest
+from unittest.mock import patch
 
 
 ROOT = Path(__file__).resolve().parents[2]
 WORKFLOW = (ROOT / ".github/workflows/release-gate.yml").read_text()
 RUNBOOK = (ROOT / "docs/release-runbook.md").read_text()
 WORKFLOW_SHA = "a" * 40
+spec = importlib.util.spec_from_file_location(
+    "qualification", ROOT / "scripts/check-release-qualification.py"
+)
+qualification = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(qualification)
 
 
 def step_script(name: str) -> str:
@@ -112,6 +119,94 @@ class QualificationInputs(unittest.TestCase):
         result, output = self.resolve(platforms="windows-x86_64\nsource_sha=main")
         self.assertNotEqual(result.returncode, 0)
         self.assertEqual(output, "")
+
+
+class PublishedEvidence(unittest.TestCase):
+    """Use the standard branch-push path without a network or a signing key."""
+
+    def setUp(self):
+        self.sha = "b" * 40
+        self.asan = {"name": "Run ASan hard gate", "conclusion": "success"}
+        self.gate = {
+            "path": ".github/workflows/release-gate.yml",
+            "head_sha": self.sha,
+            "event": "push",
+            "head_branch": "release/1.2.3",
+            "html_url": "gate",
+        }
+        self.dry = dict(self.gate, path=".github/workflows/release.yml", html_url="dry")
+        self.linux = {"name": "Release Gate — Linux x86_64", "conclusion": "success"}
+        self.jobs = [
+            {
+                "name": "Release Gate — Identity and dependencies",
+                "conclusion": "success",
+            },
+            {
+                "name": "Release Gate — Sanitizers",
+                "conclusion": "success",
+                "steps": [self.asan],
+            },
+            {"name": "Release Gate — Linux aarch64", "conclusion": "success"},
+            self.linux,
+            {
+                "name": "Release Gate — macOS aarch64",
+                "conclusion": None,
+                "status": "queued",
+            },
+        ]
+        self.assets = {"name": "release-assets", "conclusion": "success"}
+
+    def check(self):
+        answers = [
+            self.gate,
+            {"total_count": len(self.jobs), "jobs": self.jobs},
+            self.dry,
+            {"total_count": 1, "jobs": [self.assets]},
+        ]
+        with (
+            patch.object(qualification, "api", side_effect=answers),
+            patch(
+                "sys.argv", ["check-release-qualification.py", self.sha, "101", "102"]
+            ),
+            patch("builtins.print") as report,
+        ):
+            qualification.main()
+        return report
+
+    def test_secondary_job_is_reported_but_does_not_decide_primary_results(self):
+        self.check().assert_any_call("  Release Gate — macOS aarch64: queued")
+
+    def test_incomplete_linux_cannot_be_replaced_by_a_successful_dry_run(self):
+        for state in (None, "skipped", "cancelled", "failure"):
+            with (
+                self.subTest(state=state),
+                self.assertRaisesRegex(SystemExit, "Linux x86_64"),
+            ):
+                self.linux.update(conclusion=state, status="in_progress")
+                self.check()
+
+    def test_requires_executed_asan_step(self):
+        self.asan["conclusion"] = "skipped"
+        with self.assertRaisesRegex(SystemExit, "ASan"):
+            self.check()
+
+    def test_requires_packaging_proof_from_the_same_candidate(self):
+        self.dry["head_sha"] = "c" * 40
+        with self.assertRaisesRegex(SystemExit, "branch push"):
+            self.check()
+        self.dry["head_sha"] = self.sha
+        self.assets["conclusion"] = "skipped"
+        with self.assertRaisesRegex(SystemExit, "release-assets"):
+            self.check()
+
+    def test_rejects_dispatch_with_unknown_source_or_a_different_workflow(self):
+        for key, value in (("event", "workflow_dispatch"), ("path", self.dry["path"])):
+            with (
+                self.subTest(key=key),
+                self.assertRaisesRegex(SystemExit, "branch push"),
+            ):
+                with patch.dict(self.gate, {key: value}):
+                    self.check()
 
 
 class CandidateGuards(unittest.TestCase):

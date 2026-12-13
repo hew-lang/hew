@@ -47,6 +47,8 @@
 
 ### Changed (breaking)
 
+- WASI commands can replace a file without a process ID. An unconfirmed
+  directory sync returns `CommitError.Uncertain` after replacement.
 - Limit jobs pinned to one processor to its share of the example queue.
   Movable jobs can use all available slots and upload bytes.
 - Closing a browser actor stream before dispatch releases the queued

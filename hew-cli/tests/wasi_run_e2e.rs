@@ -824,6 +824,63 @@ fn supplied_directory_preopens_preserve_rooted_owners_under_wasi() {
     }
 }
 
+/// Wasmtime Preview 1 accepts the file sync and rename but cannot sync
+/// a directory descriptor. Only the second run should make new bytes visible.
+#[test]
+fn atomic_write_distinguishes_a_missing_grant_from_an_unconfirmed_rename() {
+    require_wasi_runner();
+    let dir = tempdir();
+    fs::write(
+        dir.path().join("replace.hew"),
+        r#"import std.fs;
+fn main() {
+    match fs.write_atomic("state", "next\0receipt".to_bytes()) {
+        .Err(fs.CommitError.NotCommitted(_)) => println("unchanged"),
+        .Err(fs.CommitError.Uncertain(_)) => println("durability unknown"),
+        .Ok(()) => println("committed"),
+    }
+}
+"#,
+    )
+    .unwrap();
+    for level in ["0", "2"] {
+        let build = support::bounded_hew_command(
+            [
+                "build",
+                "replace.hew",
+                "--target",
+                "wasm32-wasi",
+                "--opt-level",
+                level,
+                "-o",
+                "replace.wasm",
+            ],
+            dir.path(),
+            "compile atomic file replacement",
+        );
+        support::assert_success(&build, "build atomic file replacement");
+        let root = tempdir();
+        let path = root.path().join("state");
+        fs::write(&path, b"before").unwrap();
+        for (grant, status, expected) in [
+            (false, "unchanged\n", b"before".as_slice()),
+            (true, "durability unknown\n", b"next\0receipt".as_slice()),
+        ] {
+            let mut run = support::wasmtime::run_command().expect("WASI runner");
+            run.current_dir(root.path());
+            if grant {
+                run.args(["--dir", "."]);
+            }
+            run.arg(dir.path().join("replace.wasm"));
+            let result = support::run_bounded_command(run, "replace a guest file");
+            support::assert_success(&result, "run atomic replacement");
+            assert_eq!(result.stdout, status.as_bytes());
+            assert_eq!(fs::read(&path).unwrap(), expected);
+            assert_eq!(fs::read_dir(root.path()).unwrap().count(), 1);
+        }
+    }
+}
+
 /// Real failing filesystem operations classify to the same `IoError` variants
 /// on a native directory and on a WASI preopen, whose raw errno spaces differ.
 #[test]

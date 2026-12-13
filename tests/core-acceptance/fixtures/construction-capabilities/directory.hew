@@ -1,5 +1,4 @@
 import std.fs;
-import std.os;
 import worker;
 
 pub type DirectoryOrders {
@@ -29,7 +28,7 @@ impl worker.ReceiptOutput for DirectoryReceipts {
 }
 
 fn main() {
-    let base = os.temp_dir() + f"/hew-directory-capabilities-copy-{os.pid()}";
+    let base = "directory-copy";
     let source = base + "/input/orders";
     let destination = base + "/output/receipts";
     fs.mkdir_all(source).expect("input directory");

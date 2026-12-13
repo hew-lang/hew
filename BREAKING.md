@@ -55,6 +55,9 @@ Old spellings and layouts quoted below are history, not current guidance.
 
 ### Behaviour changes
 
+- **Atomic file replacement on WASI** uses the guest's directory grant.
+  If the host cannot sync the directory after renaming, `fs.write_atomic`
+  returns `CommitError.Uncertain`. Check the saved content before retrying.
 - **Jobs pinned to one processor share the queue with other workers.**
   In the two-worker example, a third outstanding job for the same
   processor gets HTTP 429. Wait for a result and retry the unaccepted

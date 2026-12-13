@@ -2,6 +2,7 @@
 id = "fs-write-atomic"
 intent = "`fs.write_atomic` replaces an existing file with the new bytes and leaves no staging file, a staging-named file it did not create survives, and a target in a missing directory is NotCommitted with nothing created."
 source = "cases/fs-write-atomic.hew"
+fixtures = "fixtures/file-resources"
 suites = ["acceptance", "safety"]
 timeout_seconds = 30
 

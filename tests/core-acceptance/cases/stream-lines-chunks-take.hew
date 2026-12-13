@@ -2,12 +2,11 @@ import std.encoding.utf8;
 
 import std.fs;
 
-import std.os;
-
 import std.stream;
 
 fn main() {
-    let path = f"{os.temp_dir()}/hew-stream-adaptors-{os.pid()}.txt";
+    // The runner gives each invocation its own working directory.
+    let path = "stream-adaptors.txt";
     fs.write(path, "alpha\nbravo\ncharlie\ndelta\n").expect("write input");
 
     // `lines()` re-frames the file stream's fixed-size reads as newline-free

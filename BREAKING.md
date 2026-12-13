@@ -61,6 +61,9 @@ Old spellings and layouts quoted below are history, not current guidance.
 - **Waiting for a supervised role** in the browser now follows the selected
   incarnation. If a handler waits for its own end through its role, the
   handler faults with `ActorWaitCycle` and its supervisor decides recovery.
+- **Browser string replacement** leaves the text unchanged when the
+  search string is empty. To insert text between characters, iterate
+  over the characters explicitly.
 - **Tools that read failure reports** should count an actor's heap or timer
   failure once. When the active handler observes the stop, its location and
   supervisor appear on the original failure. A child acknowledging scope

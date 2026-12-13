@@ -4,9 +4,8 @@ intent = "An open-right byte-slice `b[2..]` yields the trailing bytes and its le
 source = "../vertical-slice/accept/bytes_slice_open_right.hew"
 suites = ["acceptance"]
 timeout_seconds = 30
-
-[case.env]
-HEW_WORKERS = "4"
+workers = [4]
+engines = ["threads", "wasi", "vm"]
 
 [case.expected]
 stdout = "cdef\n"

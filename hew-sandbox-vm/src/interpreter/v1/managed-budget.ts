@@ -620,7 +620,8 @@ export class ManagedBudget {
       const identity = pending.pop()!;
       if (live.has(identity)) continue;
       live.add(identity);
-      pending.push(...(this.nodes.get(identity)?.children ?? []));
+      for (const child of this.nodes.get(identity)?.children ?? [])
+        pending.push(child);
     }
     for (const [identity, node] of this.nodes)
       if (!live.has(identity)) {

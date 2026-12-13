@@ -130,9 +130,9 @@ export class StructuralRenderer {
     const parts: Part[] = [open];
     for (const [index, element] of elements.entries()) {
       if (index) parts.push(", ");
-      parts.push(...element);
+      for (const part of element) parts.push(part);
     }
     parts.push(close);
-    this.pending.push(...parts.reverse());
+    for (const part of parts.reverse()) this.pending.push(part);
   }
 }

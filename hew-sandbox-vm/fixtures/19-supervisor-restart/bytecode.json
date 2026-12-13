@@ -72,7 +72,7 @@
   ],
   "bytes": [],
   "closures": [],
-  "compiler_version": "hew-wasm-0.12.1",
+  "compiler_version": "hew-wasm-0.13.1",
   "entry": {
     "exit": "unit",
     "function": 0
@@ -128,18 +128,14 @@
               "op": "supervisor_spawn",
               "supervisor": 0
             },
-            "request_shapes": {
-              "failure": null,
-              "message": null,
-              "reason": null,
-              "request": null
-            },
+            "request_shapes": null,
             "result": {
               "managed_type": 12,
               "own": "owned",
               "value": 0
             },
             "result_shape": null,
+            "source_site": 1,
             "span": {
               "end": 268,
               "start": 268
@@ -251,11 +247,13 @@
               "op": "load.copy",
               "own": "owned",
               "place": 0,
+              "source_site": 2,
               "span": {
                 "end": 303,
                 "start": 303
               }
             },
+            "source_site": 2,
             "span": {
               "end": 303,
               "start": 303
@@ -272,6 +270,7 @@
               "to": 4
             },
             "op": "goto",
+            "source_site": 1,
             "span": {
               "end": 268,
               "start": 268
@@ -308,18 +307,14 @@
               "op": "supervisor_child",
               "supervisor": 0
             },
-            "request_shapes": {
-              "failure": null,
-              "message": null,
-              "reason": null,
-              "request": null
-            },
+            "request_shapes": null,
             "result": {
               "managed_type": 11,
               "own": "owned",
               "value": 4
             },
             "result_shape": null,
+            "source_site": 2,
             "span": {
               "end": 303,
               "start": 303
@@ -345,6 +340,7 @@
               "to": 10
             },
             "op": "checked_raise",
+            "source_site": 2,
             "span": {
               "end": 303,
               "start": 303
@@ -362,6 +358,7 @@
               "to": 12
             },
             "op": "goto",
+            "source_site": 2,
             "span": {
               "end": 303,
               "start": 303
@@ -442,6 +439,7 @@
               "op": "load.borrow",
               "own": "guaranteed",
               "place": 1,
+              "source_site": 3,
               "span": {
                 "end": 328,
                 "start": 328
@@ -495,6 +493,7 @@
                 "to": 16
               }
             ],
+            "source_site": 3,
             "span": {
               "end": 328,
               "start": 328
@@ -515,6 +514,7 @@
               "to": 12
             },
             "op": "goto",
+            "source_site": 2,
             "span": {
               "end": 303,
               "start": 303
@@ -548,6 +548,7 @@
               "to": 22
             },
             "op": "cleanup.dispatch",
+            "source_site": 3,
             "span": {
               "end": 328,
               "start": 328
@@ -571,6 +572,7 @@
               "to": 20
             },
             "op": "goto",
+            "source_site": 3,
             "span": {
               "end": 328,
               "start": 328
@@ -594,6 +596,7 @@
               "to": 20
             },
             "op": "goto",
+            "source_site": 3,
             "span": {
               "end": 328,
               "start": 328
@@ -652,6 +655,7 @@
             {
               "dst": null,
               "op": "destroy_value",
+              "source_site": 3,
               "span": {
                 "end": 328,
                 "start": 328
@@ -684,11 +688,13 @@
               "op": "load.copy",
               "own": "owned",
               "place": 1,
+              "source_site": 4,
               "span": {
                 "end": 357,
                 "start": 357
               }
             },
+            "source_site": 5,
             "span": {
               "end": 347,
               "start": 347
@@ -705,6 +711,7 @@
               "to": 25
             },
             "op": "goto",
+            "source_site": 3,
             "span": {
               "end": 328,
               "start": 328
@@ -787,6 +794,7 @@
             "request_shapes": null,
             "result": null,
             "result_shape": null,
+            "source_site": 5,
             "span": {
               "end": 347,
               "start": 347
@@ -808,6 +816,7 @@
               "to": 29
             },
             "op": "checked_raise",
+            "source_site": 5,
             "span": {
               "end": 347,
               "start": 347
@@ -825,6 +834,7 @@
               "to": 20
             },
             "op": "goto",
+            "source_site": 5,
             "span": {
               "end": 347,
               "start": 347
@@ -837,6 +847,7 @@
             {
               "dst": null,
               "op": "destroy_value",
+              "source_site": 5,
               "span": {
                 "end": 347,
                 "start": 347
@@ -855,6 +866,7 @@
               "op": "load.borrow",
               "own": "guaranteed",
               "place": 1,
+              "source_site": 6,
               "span": {
                 "end": 378,
                 "start": 378
@@ -902,6 +914,7 @@
                 "to": 35
               }
             ],
+            "source_site": 6,
             "span": {
               "end": 378,
               "start": 378
@@ -922,6 +935,7 @@
               "to": 33
             },
             "op": "goto",
+            "source_site": 5,
             "span": {
               "end": 347,
               "start": 347
@@ -1001,6 +1015,7 @@
               "to": 38
             },
             "op": "cleanup.dispatch",
+            "source_site": 6,
             "span": {
               "end": 378,
               "start": 378
@@ -1024,6 +1039,7 @@
               "to": 20
             },
             "op": "goto",
+            "source_site": 6,
             "span": {
               "end": 378,
               "start": 378
@@ -1047,6 +1063,7 @@
               "to": 20
             },
             "op": "goto",
+            "source_site": 6,
             "span": {
               "end": 378,
               "start": 378
@@ -1068,6 +1085,7 @@
               "op": "move",
               "own": "owned",
               "source": 13,
+              "source_site": 6,
               "span": {
                 "end": 378,
                 "start": 378
@@ -1113,6 +1131,7 @@
             "op": "switch.variant",
             "scrutinee": 14,
             "shape": 9,
+            "source_site": 6,
             "span": {
               "end": 378,
               "start": 378
@@ -1129,6 +1148,7 @@
               "to": 41
             },
             "op": "goto",
+            "source_site": 6,
             "span": {
               "end": 378,
               "start": 378
@@ -1199,6 +1219,7 @@
               "to": 56
             },
             "op": "goto",
+            "source_site": 6,
             "span": {
               "end": 378,
               "start": 378
@@ -1257,12 +1278,14 @@
               "dst": 20,
               "op": "const.str",
               "own": "owned",
+              "source_site": 7,
               "span": {
                 "end": 399,
                 "start": 399
               },
               "str": 0
             },
+            "source_site": 7,
             "span": {
               "end": 399,
               "start": 399
@@ -1303,6 +1326,7 @@
               "own": "owned",
               "value": 22
             },
+            "source_site": 6,
             "span": {
               "end": 378,
               "start": 378
@@ -1323,6 +1347,7 @@
               "to": 47
             },
             "op": "checked_raise",
+            "source_site": 7,
             "span": {
               "end": 399,
               "start": 399
@@ -1340,6 +1365,7 @@
               "to": 49
             },
             "op": "goto",
+            "source_site": 7,
             "span": {
               "end": 399,
               "start": 399
@@ -1398,6 +1424,7 @@
             {
               "dst": null,
               "op": "destroy_value",
+              "source_site": 6,
               "span": {
                 "end": 378,
                 "start": 378
@@ -1420,6 +1447,7 @@
               "to": 56
             },
             "op": "goto",
+            "source_site": 6,
             "span": {
               "end": 378,
               "start": 378
@@ -1436,6 +1464,7 @@
               "to": 54
             },
             "op": "goto",
+            "source_site": 6,
             "span": {
               "end": 378,
               "start": 378
@@ -1516,6 +1545,7 @@
             "result": null,
             "result_member_shapes": [],
             "result_shape": null,
+            "source_site": 8,
             "span": {
               "end": 370,
               "start": 370
@@ -1530,6 +1560,7 @@
             {
               "dst": null,
               "op": "destroy_value",
+              "source_site": 8,
               "span": {
                 "end": 370,
                 "start": 370
@@ -1562,11 +1593,13 @@
               "op": "load.copy",
               "own": "owned",
               "place": 0,
+              "source_site": 9,
               "span": {
                 "end": 431,
                 "start": 431
               }
             },
+            "source_site": 10,
             "span": {
               "end": 426,
               "start": 426
@@ -1603,6 +1636,7 @@
             "request_shapes": null,
             "result": null,
             "result_shape": null,
+            "source_site": 10,
             "span": {
               "end": 426,
               "start": 426
@@ -1624,6 +1658,7 @@
               "to": 60
             },
             "op": "checked_raise",
+            "source_site": 10,
             "span": {
               "end": 426,
               "start": 426
@@ -1641,6 +1676,7 @@
               "to": 20
             },
             "op": "goto",
+            "source_site": 10,
             "span": {
               "end": 426,
               "start": 426
@@ -1661,6 +1697,7 @@
               "dst": 27,
               "op": "const.unit",
               "own": "none",
+              "source_site": 10,
               "span": {
                 "end": 426,
                 "start": 426
@@ -1669,6 +1706,7 @@
             {
               "dst": null,
               "op": "destroy_value",
+              "source_site": 10,
               "span": {
                 "end": 426,
                 "start": 426
@@ -1701,11 +1739,13 @@
               "op": "load.copy",
               "own": "owned",
               "place": 0,
+              "source_site": 11,
               "span": {
                 "end": 450,
                 "start": 450
               }
             },
+            "source_site": 12,
             "span": {
               "end": 442,
               "start": 442
@@ -1722,6 +1762,7 @@
               "to": 64
             },
             "op": "goto",
+            "source_site": 10,
             "span": {
               "end": 426,
               "start": 426
@@ -1803,18 +1844,14 @@
               "op": "await_stopped",
               "supervisor": 0
             },
-            "request_shapes": {
-              "failure": null,
-              "message": null,
-              "reason": null,
-              "request": null
-            },
+            "request_shapes": null,
             "result": {
               "managed_type": 21,
               "own": "none",
               "value": 30
             },
             "result_shape": 10,
+            "source_site": 12,
             "span": {
               "end": 442,
               "start": 442
@@ -1840,6 +1877,7 @@
               "to": 68
             },
             "op": "checked_raise",
+            "source_site": 12,
             "span": {
               "end": 442,
               "start": 442
@@ -1857,6 +1895,7 @@
               "to": 20
             },
             "op": "goto",
+            "source_site": 12,
             "span": {
               "end": 442,
               "start": 442
@@ -1869,6 +1908,7 @@
             {
               "dst": null,
               "op": "destroy_value",
+              "source_site": 12,
               "span": {
                 "end": 442,
                 "start": 442
@@ -1889,6 +1929,7 @@
               "to": 74
             },
             "op": "goto",
+            "source_site": 12,
             "span": {
               "end": 442,
               "start": 442
@@ -1905,6 +1946,7 @@
               "to": 72
             },
             "op": "goto",
+            "source_site": 12,
             "span": {
               "end": 442,
               "start": 442
@@ -1976,6 +2018,7 @@
           "params": [],
           "term": {
             "op": "return",
+            "source_site": 12,
             "span": {
               "end": 442,
               "start": 442
@@ -1999,7 +2042,8 @@
           "managed_type": 11,
           "origin": "local"
         }
-      ]
+      ],
+      "source_site": 0
     },
     {
       "blocks": [
@@ -2060,12 +2104,14 @@
               "dst": 1,
               "op": "const.str",
               "own": "owned",
+              "source_site": 14,
               "span": {
                 "end": 53,
                 "start": 53
               },
               "str": 1
             },
+            "source_site": 14,
             "span": {
               "end": 53,
               "start": 53
@@ -2141,6 +2187,7 @@
               "value": 2
             },
             "op": "panic",
+            "source_site": 14,
             "span": {
               "end": 53,
               "start": 53
@@ -2157,6 +2204,7 @@
               "to": 8
             },
             "op": "checked_raise",
+            "source_site": 14,
             "span": {
               "end": 53,
               "start": 53
@@ -2174,6 +2222,7 @@
               "to": 4
             },
             "op": "goto",
+            "source_site": 14,
             "span": {
               "end": 53,
               "start": 53
@@ -2190,6 +2239,7 @@
               "to": 11
             },
             "op": "goto",
+            "source_site": 14,
             "span": {
               "end": 53,
               "start": 53
@@ -2253,7 +2303,8 @@
           "value": 0
         }
       ],
-      "places": []
+      "places": [],
+      "source_site": 13
     },
     {
       "blocks": [
@@ -2314,12 +2365,14 @@
               "dst": 1,
               "op": "const.str",
               "own": "owned",
+              "source_site": 15,
               "span": {
                 "end": 116,
                 "start": 116
               },
               "str": 2
             },
+            "source_site": 15,
             "span": {
               "end": 116,
               "start": 116
@@ -2390,6 +2443,7 @@
               "to": 9
             },
             "op": "goto",
+            "source_site": 15,
             "span": {
               "end": 116,
               "start": 116
@@ -2406,6 +2460,7 @@
               "to": 8
             },
             "op": "checked_raise",
+            "source_site": 15,
             "span": {
               "end": 116,
               "start": 116
@@ -2423,6 +2478,7 @@
               "to": 4
             },
             "op": "goto",
+            "source_site": 15,
             "span": {
               "end": 116,
               "start": 116
@@ -2435,6 +2491,7 @@
           "params": [],
           "term": {
             "op": "return",
+            "source_site": 15,
             "span": {
               "end": 116,
               "start": 116
@@ -2456,7 +2513,8 @@
           "value": 0
         }
       ],
-      "places": []
+      "places": [],
+      "source_site": 15
     },
     {
       "blocks": [
@@ -2522,6 +2580,7 @@
               "own": "owned",
               "value": 1
             },
+            "source_site": 16,
             "span": {
               "end": 216,
               "start": 216
@@ -2616,6 +2675,7 @@
               "to": 9
             },
             "op": "goto",
+            "source_site": 16,
             "span": {
               "end": 216,
               "start": 216
@@ -2632,6 +2692,7 @@
               "to": 5
             },
             "op": "goto",
+            "source_site": 16,
             "span": {
               "end": 216,
               "start": 216
@@ -2651,6 +2712,7 @@
           "params": [],
           "term": {
             "op": "return",
+            "source_site": 16,
             "span": {
               "end": 216,
               "start": 216
@@ -2678,7 +2740,8 @@
           "managed_type": 12,
           "origin": "local"
         }
-      ]
+      ],
+      "source_site": 16
     },
     {
       "blocks": [
@@ -2741,6 +2804,7 @@
               "op": "load.borrow",
               "own": "guaranteed",
               "place": 0,
+              "source_site": 18,
               "span": null
             }
           ],
@@ -2783,6 +2847,7 @@
             "op": "switch.variant",
             "scrutinee": 2,
             "shape": 9,
+            "source_site": 19,
             "span": null
           }
         },
@@ -2888,8 +2953,10 @@
               "op": "copy_value",
               "own": "owned",
               "source": 4,
+              "source_site": 18,
               "span": null
             },
+            "source_site": 19,
             "span": null
           }
         },
@@ -2927,8 +2994,10 @@
               "op": "copy_value",
               "own": "owned",
               "source": 6,
+              "source_site": 18,
               "span": null
             },
+            "source_site": 19,
             "span": null
           }
         },
@@ -2972,6 +3041,7 @@
               "op": "load.take",
               "own": "owned",
               "place": 1,
+              "source_site": 20,
               "span": null
             }
           ],
@@ -2990,6 +3060,7 @@
               "to": 16
             },
             "op": "goto",
+            "source_site": 19,
             "span": null
           }
         },
@@ -3003,6 +3074,7 @@
               "to": 11
             },
             "op": "checked_raise",
+            "source_site": 19,
             "span": null,
             "trap": "heap_exceeded"
           }
@@ -3017,6 +3089,7 @@
               "to": 14
             },
             "op": "goto",
+            "source_site": 19,
             "span": null
           }
         },
@@ -3111,6 +3184,7 @@
               "to": 48
             },
             "op": "goto",
+            "source_site": 19,
             "span": null
           }
         },
@@ -3174,8 +3248,10 @@
               "op": "copy_value",
               "own": "owned",
               "source": 1,
+              "source_site": 21,
               "span": null
             },
+            "source_site": 22,
             "span": null
           }
         },
@@ -3189,6 +3265,7 @@
               "to": 19
             },
             "op": "checked_raise",
+            "source_site": 19,
             "span": null,
             "trap": "heap_exceeded"
           }
@@ -3203,6 +3280,7 @@
               "to": 21
             },
             "op": "goto",
+            "source_site": 19,
             "span": null
           }
         },
@@ -3266,6 +3344,7 @@
               "dst": 15,
               "op": "const.str",
               "own": "none",
+              "source_site": 22,
               "span": null,
               "str": 3
             },
@@ -3280,6 +3359,7 @@
               "dst": 16,
               "op": "const.int",
               "own": "none",
+              "source_site": 22,
               "span": null,
               "ty": "u32",
               "value": "2"
@@ -3325,6 +3405,7 @@
             },
             "result_member_shapes": [],
             "result_shape": null,
+            "source_site": 22,
             "span": null,
             "structural": null,
             "unwind": {
@@ -3343,6 +3424,7 @@
               "to": 25
             },
             "op": "checked_raise",
+            "source_site": 22,
             "span": null,
             "trap": "heap_exceeded"
           }
@@ -3357,6 +3439,7 @@
               "to": 27
             },
             "op": "goto",
+            "source_site": 22,
             "span": null
           }
         },
@@ -3421,6 +3504,7 @@
               "op": "load.borrow",
               "own": "guaranteed",
               "place": 2,
+              "source_site": 23,
               "span": null
             }
           ],
@@ -3451,6 +3535,7 @@
               "own": "owned",
               "value": 20
             },
+            "source_site": 23,
             "span": null,
             "unwind": {
               "args": [],
@@ -3468,6 +3553,7 @@
               "to": 32
             },
             "op": "goto",
+            "source_site": 22,
             "span": null
           }
         },
@@ -3563,6 +3649,7 @@
             },
             "result_member_shapes": [],
             "result_shape": null,
+            "source_site": 22,
             "span": null,
             "structural": null,
             "unwind": {
@@ -3588,6 +3675,7 @@
               "to": 37
             },
             "op": "goto",
+            "source_site": 23,
             "span": null
           }
         },
@@ -3643,6 +3731,7 @@
             {
               "dst": null,
               "op": "destroy_value",
+              "source_site": 22,
               "span": null,
               "value": 21
             }
@@ -3665,6 +3754,7 @@
               "value": 23
             },
             "op": "panic",
+            "source_site": 22,
             "span": null
           }
         },
@@ -3678,6 +3768,7 @@
               "to": 42
             },
             "op": "goto",
+            "source_site": 22,
             "span": null
           }
         },
@@ -3737,6 +3828,7 @@
               "to": 46
             },
             "op": "goto",
+            "source_site": 22,
             "span": null
           }
         },
@@ -3802,6 +3894,7 @@
               "to": 49
             },
             "op": "goto",
+            "source_site": 19,
             "span": null
           }
         },
@@ -3818,6 +3911,7 @@
           "params": [],
           "term": {
             "op": "return",
+            "source_site": 19,
             "span": null,
             "value": {
               "decision": "move",
@@ -3857,7 +3951,8 @@
           "managed_type": 5,
           "origin": "local"
         }
-      ]
+      ],
+      "source_site": 17
     },
     {
       "actor_construction": true,
@@ -3909,18 +4004,14 @@
               "actor": 0,
               "op": "spawn"
             },
-            "request_shapes": {
-              "failure": null,
-              "message": null,
-              "reason": null,
-              "request": null
-            },
+            "request_shapes": null,
             "result": {
               "managed_type": 11,
               "own": "owned",
               "value": 0
             },
             "result_shape": null,
+            "source_site": 16,
             "span": {
               "end": 216,
               "start": 216
@@ -4000,6 +4091,7 @@
               "to": 8
             },
             "op": "goto",
+            "source_site": 16,
             "span": {
               "end": 216,
               "start": 216
@@ -4016,6 +4108,7 @@
               "to": 4
             },
             "op": "goto",
+            "source_site": 16,
             "span": {
               "end": 216,
               "start": 216
@@ -4028,6 +4121,7 @@
           "params": [],
           "term": {
             "op": "return",
+            "source_site": 16,
             "span": {
               "end": 216,
               "start": 216
@@ -4043,7 +4137,8 @@
       "id": 5,
       "name": "__hew_construction_5",
       "params": [],
-      "places": []
+      "places": [],
+      "source_site": 16
     },
     {
       "blocks": [
@@ -4215,6 +4310,7 @@
             "op": "switch.variant",
             "scrutinee": 0,
             "shape": 1,
+            "source_site": 25,
             "span": null
           }
         },
@@ -4299,9 +4395,11 @@
               "dst": 7,
               "op": "const.str",
               "own": "owned",
+              "source_site": 26,
               "span": null,
               "str": 4
             },
+            "source_site": 26,
             "span": null
           }
         },
@@ -4338,9 +4436,11 @@
               "dst": 14,
               "op": "const.str",
               "own": "owned",
+              "source_site": 27,
               "span": null,
               "str": 5
             },
+            "source_site": 27,
             "span": null
           }
         },
@@ -4371,9 +4471,11 @@
               "dst": 20,
               "op": "const.str",
               "own": "owned",
+              "source_site": 28,
               "span": null,
               "str": 6
             },
+            "source_site": 28,
             "span": null
           }
         },
@@ -4410,9 +4512,11 @@
               "dst": 22,
               "op": "const.str",
               "own": "owned",
+              "source_site": 29,
               "span": null,
               "str": 7
             },
+            "source_site": 29,
             "span": null
           }
         },
@@ -4443,9 +4547,11 @@
               "dst": 24,
               "op": "const.str",
               "own": "owned",
+              "source_site": 30,
               "span": null,
               "str": 8
             },
+            "source_site": 30,
             "span": null
           }
         },
@@ -4476,9 +4582,11 @@
               "dst": 26,
               "op": "const.str",
               "own": "owned",
+              "source_site": 31,
               "span": null,
               "str": 9
             },
+            "source_site": 31,
             "span": null
           }
         },
@@ -4509,9 +4617,11 @@
               "dst": 28,
               "op": "const.str",
               "own": "owned",
+              "source_site": 32,
               "span": null,
               "str": 10
             },
+            "source_site": 32,
             "span": null
           }
         },
@@ -4542,9 +4652,11 @@
               "dst": 30,
               "op": "const.str",
               "own": "owned",
+              "source_site": 33,
               "span": null,
               "str": 11
             },
+            "source_site": 33,
             "span": null
           }
         },
@@ -4575,9 +4687,11 @@
               "dst": 32,
               "op": "const.str",
               "own": "owned",
+              "source_site": 34,
               "span": null,
               "str": 12
             },
+            "source_site": 34,
             "span": null
           }
         },
@@ -4608,9 +4722,11 @@
               "dst": 34,
               "op": "const.str",
               "own": "owned",
+              "source_site": 35,
               "span": null,
               "str": 13
             },
+            "source_site": 35,
             "span": null
           }
         },
@@ -4641,9 +4757,11 @@
               "dst": 36,
               "op": "const.str",
               "own": "owned",
+              "source_site": 36,
               "span": null,
               "str": 14
             },
+            "source_site": 36,
             "span": null
           }
         },
@@ -4674,9 +4792,11 @@
               "dst": 38,
               "op": "const.str",
               "own": "owned",
+              "source_site": 37,
               "span": null,
               "str": 15
             },
+            "source_site": 37,
             "span": null
           }
         },
@@ -4707,9 +4827,11 @@
               "dst": 40,
               "op": "const.str",
               "own": "owned",
+              "source_site": 38,
               "span": null,
               "str": 16
             },
+            "source_site": 38,
             "span": null
           }
         },
@@ -4730,6 +4852,7 @@
               "op": "aggregate.project_copy",
               "own": "none",
               "shape": 3,
+              "source_site": 39,
               "span": null
             }
           ],
@@ -4760,6 +4883,7 @@
               "own": "owned",
               "value": 10
             },
+            "source_site": 39,
             "span": null,
             "unwind": {
               "args": [],
@@ -4777,6 +4901,7 @@
               "to": 21
             },
             "op": "checked_raise",
+            "source_site": 26,
             "span": null,
             "trap": "heap_exceeded"
           }
@@ -4791,6 +4916,7 @@
               "to": 4
             },
             "op": "goto",
+            "source_site": 26,
             "span": null
           }
         },
@@ -4833,6 +4959,7 @@
             },
             "result_member_shapes": [],
             "result_shape": null,
+            "source_site": 26,
             "span": null,
             "structural": null,
             "unwind": {
@@ -4851,6 +4978,7 @@
               "to": 25
             },
             "op": "goto",
+            "source_site": 39,
             "span": null
           }
         },
@@ -4906,6 +5034,7 @@
             {
               "dst": null,
               "op": "destroy_value",
+              "source_site": 26,
               "span": null,
               "value": 11
             }
@@ -4925,6 +5054,7 @@
               "to": 81
             },
             "op": "goto",
+            "source_site": 26,
             "span": null
           }
         },
@@ -4938,6 +5068,7 @@
               "to": 30
             },
             "op": "goto",
+            "source_site": 26,
             "span": null
           }
         },
@@ -5017,6 +5148,7 @@
               "own": "owned",
               "value": 16
             },
+            "source_site": 40,
             "span": null,
             "unwind": {
               "args": [],
@@ -5034,6 +5166,7 @@
               "to": 34
             },
             "op": "checked_raise",
+            "source_site": 27,
             "span": null,
             "trap": "heap_exceeded"
           }
@@ -5048,6 +5181,7 @@
               "to": 4
             },
             "op": "goto",
+            "source_site": 27,
             "span": null
           }
         },
@@ -5090,6 +5224,7 @@
             },
             "result_member_shapes": [],
             "result_shape": null,
+            "source_site": 27,
             "span": null,
             "structural": null,
             "unwind": {
@@ -5108,6 +5243,7 @@
               "to": 38
             },
             "op": "goto",
+            "source_site": 40,
             "span": null
           }
         },
@@ -5163,6 +5299,7 @@
             {
               "dst": null,
               "op": "destroy_value",
+              "source_site": 27,
               "span": null,
               "value": 17
             }
@@ -5182,6 +5319,7 @@
               "to": 81
             },
             "op": "goto",
+            "source_site": 27,
             "span": null
           }
         },
@@ -5195,6 +5333,7 @@
               "to": 43
             },
             "op": "goto",
+            "source_site": 27,
             "span": null
           }
         },
@@ -5262,6 +5401,7 @@
               "to": 81
             },
             "op": "goto",
+            "source_site": 28,
             "span": null
           }
         },
@@ -5275,6 +5415,7 @@
               "to": 47
             },
             "op": "checked_raise",
+            "source_site": 28,
             "span": null,
             "trap": "heap_exceeded"
           }
@@ -5289,6 +5430,7 @@
               "to": 4
             },
             "op": "goto",
+            "source_site": 28,
             "span": null
           }
         },
@@ -5317,6 +5459,7 @@
               "to": 81
             },
             "op": "goto",
+            "source_site": 29,
             "span": null
           }
         },
@@ -5330,6 +5473,7 @@
               "to": 50
             },
             "op": "checked_raise",
+            "source_site": 29,
             "span": null,
             "trap": "heap_exceeded"
           }
@@ -5344,6 +5488,7 @@
               "to": 52
             },
             "op": "goto",
+            "source_site": 29,
             "span": null
           }
         },
@@ -5411,6 +5556,7 @@
               "to": 81
             },
             "op": "goto",
+            "source_site": 30,
             "span": null
           }
         },
@@ -5424,6 +5570,7 @@
               "to": 56
             },
             "op": "checked_raise",
+            "source_site": 30,
             "span": null,
             "trap": "heap_exceeded"
           }
@@ -5438,6 +5585,7 @@
               "to": 4
             },
             "op": "goto",
+            "source_site": 30,
             "span": null
           }
         },
@@ -5459,6 +5607,7 @@
               "to": 81
             },
             "op": "goto",
+            "source_site": 31,
             "span": null
           }
         },
@@ -5472,6 +5621,7 @@
               "to": 59
             },
             "op": "checked_raise",
+            "source_site": 31,
             "span": null,
             "trap": "heap_exceeded"
           }
@@ -5486,6 +5636,7 @@
               "to": 4
             },
             "op": "goto",
+            "source_site": 31,
             "span": null
           }
         },
@@ -5507,6 +5658,7 @@
               "to": 81
             },
             "op": "goto",
+            "source_site": 32,
             "span": null
           }
         },
@@ -5520,6 +5672,7 @@
               "to": 62
             },
             "op": "checked_raise",
+            "source_site": 32,
             "span": null,
             "trap": "heap_exceeded"
           }
@@ -5534,6 +5687,7 @@
               "to": 4
             },
             "op": "goto",
+            "source_site": 32,
             "span": null
           }
         },
@@ -5555,6 +5709,7 @@
               "to": 81
             },
             "op": "goto",
+            "source_site": 33,
             "span": null
           }
         },
@@ -5568,6 +5723,7 @@
               "to": 65
             },
             "op": "checked_raise",
+            "source_site": 33,
             "span": null,
             "trap": "heap_exceeded"
           }
@@ -5582,6 +5738,7 @@
               "to": 4
             },
             "op": "goto",
+            "source_site": 33,
             "span": null
           }
         },
@@ -5603,6 +5760,7 @@
               "to": 81
             },
             "op": "goto",
+            "source_site": 34,
             "span": null
           }
         },
@@ -5616,6 +5774,7 @@
               "to": 68
             },
             "op": "checked_raise",
+            "source_site": 34,
             "span": null,
             "trap": "heap_exceeded"
           }
@@ -5630,6 +5789,7 @@
               "to": 4
             },
             "op": "goto",
+            "source_site": 34,
             "span": null
           }
         },
@@ -5651,6 +5811,7 @@
               "to": 81
             },
             "op": "goto",
+            "source_site": 35,
             "span": null
           }
         },
@@ -5664,6 +5825,7 @@
               "to": 71
             },
             "op": "checked_raise",
+            "source_site": 35,
             "span": null,
             "trap": "heap_exceeded"
           }
@@ -5678,6 +5840,7 @@
               "to": 4
             },
             "op": "goto",
+            "source_site": 35,
             "span": null
           }
         },
@@ -5699,6 +5862,7 @@
               "to": 81
             },
             "op": "goto",
+            "source_site": 36,
             "span": null
           }
         },
@@ -5712,6 +5876,7 @@
               "to": 74
             },
             "op": "checked_raise",
+            "source_site": 36,
             "span": null,
             "trap": "heap_exceeded"
           }
@@ -5726,6 +5891,7 @@
               "to": 4
             },
             "op": "goto",
+            "source_site": 36,
             "span": null
           }
         },
@@ -5747,6 +5913,7 @@
               "to": 81
             },
             "op": "goto",
+            "source_site": 37,
             "span": null
           }
         },
@@ -5760,6 +5927,7 @@
               "to": 77
             },
             "op": "checked_raise",
+            "source_site": 37,
             "span": null,
             "trap": "heap_exceeded"
           }
@@ -5774,6 +5942,7 @@
               "to": 4
             },
             "op": "goto",
+            "source_site": 37,
             "span": null
           }
         },
@@ -5795,6 +5964,7 @@
               "to": 81
             },
             "op": "goto",
+            "source_site": 38,
             "span": null
           }
         },
@@ -5808,6 +5978,7 @@
               "to": 80
             },
             "op": "checked_raise",
+            "source_site": 38,
             "span": null,
             "trap": "heap_exceeded"
           }
@@ -5822,6 +5993,7 @@
               "to": 4
             },
             "op": "goto",
+            "source_site": 38,
             "span": null
           }
         },
@@ -5841,6 +6013,7 @@
               "to": 82
             },
             "op": "goto",
+            "source_site": 25,
             "span": null
           }
         },
@@ -5850,6 +6023,7 @@
           "params": [],
           "term": {
             "op": "return",
+            "source_site": 25,
             "span": null,
             "value": {
               "decision": "move",
@@ -5868,7 +6042,8 @@
           "value": 0
         }
       ],
-      "places": []
+      "places": [],
+      "source_site": 24
     },
     {
       "blocks": [
@@ -6040,6 +6215,7 @@
             "op": "switch.variant",
             "scrutinee": 0,
             "shape": 8,
+            "source_site": 42,
             "span": null
           }
         },
@@ -6118,9 +6294,11 @@
               "dst": 3,
               "op": "const.str",
               "own": "owned",
+              "source_site": 43,
               "span": null,
               "str": 17
             },
+            "source_site": 43,
             "span": null
           }
         },
@@ -6151,9 +6329,11 @@
               "dst": 5,
               "op": "const.str",
               "own": "owned",
+              "source_site": 44,
               "span": null,
               "str": 18
             },
+            "source_site": 44,
             "span": null
           }
         },
@@ -6184,9 +6364,11 @@
               "dst": 7,
               "op": "const.str",
               "own": "owned",
+              "source_site": 45,
               "span": null,
               "str": 14
             },
+            "source_site": 45,
             "span": null
           }
         },
@@ -6217,9 +6399,11 @@
               "dst": 9,
               "op": "const.str",
               "own": "owned",
+              "source_site": 46,
               "span": null,
               "str": 19
             },
+            "source_site": 46,
             "span": null
           }
         },
@@ -6250,9 +6434,11 @@
               "dst": 11,
               "op": "const.str",
               "own": "owned",
+              "source_site": 47,
               "span": null,
               "str": 20
             },
+            "source_site": 47,
             "span": null
           }
         },
@@ -6283,9 +6469,11 @@
               "dst": 13,
               "op": "const.str",
               "own": "owned",
+              "source_site": 48,
               "span": null,
               "str": 21
             },
+            "source_site": 48,
             "span": null
           }
         },
@@ -6316,9 +6504,11 @@
               "dst": 15,
               "op": "const.str",
               "own": "owned",
+              "source_site": 49,
               "span": null,
               "str": 22
             },
+            "source_site": 49,
             "span": null
           }
         },
@@ -6349,9 +6539,11 @@
               "dst": 17,
               "op": "const.str",
               "own": "owned",
+              "source_site": 50,
               "span": null,
               "str": 23
             },
+            "source_site": 50,
             "span": null
           }
         },
@@ -6382,9 +6574,11 @@
               "dst": 19,
               "op": "const.str",
               "own": "owned",
+              "source_site": 51,
               "span": null,
               "str": 24
             },
+            "source_site": 51,
             "span": null
           }
         },
@@ -6421,9 +6615,11 @@
               "dst": 21,
               "op": "const.str",
               "own": "owned",
+              "source_site": 52,
               "span": null,
               "str": 25
             },
+            "source_site": 52,
             "span": null
           }
         },
@@ -6454,9 +6650,11 @@
               "dst": 29,
               "op": "const.str",
               "own": "owned",
+              "source_site": 53,
               "span": null,
               "str": 27
             },
+            "source_site": 53,
             "span": null
           }
         },
@@ -6487,9 +6685,11 @@
               "dst": 31,
               "op": "const.str",
               "own": "owned",
+              "source_site": 54,
               "span": null,
               "str": 28
             },
+            "source_site": 54,
             "span": null
           }
         },
@@ -6520,9 +6720,11 @@
               "dst": 33,
               "op": "const.str",
               "own": "owned",
+              "source_site": 55,
               "span": null,
               "str": 29
             },
+            "source_site": 55,
             "span": null
           }
         },
@@ -6553,9 +6755,11 @@
               "dst": 35,
               "op": "const.str",
               "own": "owned",
+              "source_site": 56,
               "span": null,
               "str": 30
             },
+            "source_site": 56,
             "span": null
           }
         },
@@ -6586,9 +6790,11 @@
               "dst": 37,
               "op": "const.str",
               "own": "owned",
+              "source_site": 57,
               "span": null,
               "str": 16
             },
+            "source_site": 57,
             "span": null
           }
         },
@@ -6610,6 +6816,7 @@
               "to": 76
             },
             "op": "goto",
+            "source_site": 43,
             "span": null
           }
         },
@@ -6623,6 +6830,7 @@
               "to": 23
             },
             "op": "checked_raise",
+            "source_site": 43,
             "span": null,
             "trap": "heap_exceeded"
           }
@@ -6637,6 +6845,7 @@
               "to": 4
             },
             "op": "goto",
+            "source_site": 43,
             "span": null
           }
         },
@@ -6658,6 +6867,7 @@
               "to": 76
             },
             "op": "goto",
+            "source_site": 44,
             "span": null
           }
         },
@@ -6671,6 +6881,7 @@
               "to": 26
             },
             "op": "checked_raise",
+            "source_site": 44,
             "span": null,
             "trap": "heap_exceeded"
           }
@@ -6685,6 +6896,7 @@
               "to": 4
             },
             "op": "goto",
+            "source_site": 44,
             "span": null
           }
         },
@@ -6706,6 +6918,7 @@
               "to": 76
             },
             "op": "goto",
+            "source_site": 45,
             "span": null
           }
         },
@@ -6719,6 +6932,7 @@
               "to": 29
             },
             "op": "checked_raise",
+            "source_site": 45,
             "span": null,
             "trap": "heap_exceeded"
           }
@@ -6733,6 +6947,7 @@
               "to": 4
             },
             "op": "goto",
+            "source_site": 45,
             "span": null
           }
         },
@@ -6754,6 +6969,7 @@
               "to": 76
             },
             "op": "goto",
+            "source_site": 46,
             "span": null
           }
         },
@@ -6767,6 +6983,7 @@
               "to": 32
             },
             "op": "checked_raise",
+            "source_site": 46,
             "span": null,
             "trap": "heap_exceeded"
           }
@@ -6781,6 +6998,7 @@
               "to": 4
             },
             "op": "goto",
+            "source_site": 46,
             "span": null
           }
         },
@@ -6802,6 +7020,7 @@
               "to": 76
             },
             "op": "goto",
+            "source_site": 47,
             "span": null
           }
         },
@@ -6815,6 +7034,7 @@
               "to": 35
             },
             "op": "checked_raise",
+            "source_site": 47,
             "span": null,
             "trap": "heap_exceeded"
           }
@@ -6829,6 +7049,7 @@
               "to": 4
             },
             "op": "goto",
+            "source_site": 47,
             "span": null
           }
         },
@@ -6850,6 +7071,7 @@
               "to": 76
             },
             "op": "goto",
+            "source_site": 48,
             "span": null
           }
         },
@@ -6863,6 +7085,7 @@
               "to": 38
             },
             "op": "checked_raise",
+            "source_site": 48,
             "span": null,
             "trap": "heap_exceeded"
           }
@@ -6877,6 +7100,7 @@
               "to": 4
             },
             "op": "goto",
+            "source_site": 48,
             "span": null
           }
         },
@@ -6898,6 +7122,7 @@
               "to": 76
             },
             "op": "goto",
+            "source_site": 49,
             "span": null
           }
         },
@@ -6911,6 +7136,7 @@
               "to": 41
             },
             "op": "checked_raise",
+            "source_site": 49,
             "span": null,
             "trap": "heap_exceeded"
           }
@@ -6925,6 +7151,7 @@
               "to": 4
             },
             "op": "goto",
+            "source_site": 49,
             "span": null
           }
         },
@@ -6946,6 +7173,7 @@
               "to": 76
             },
             "op": "goto",
+            "source_site": 50,
             "span": null
           }
         },
@@ -6959,6 +7187,7 @@
               "to": 44
             },
             "op": "checked_raise",
+            "source_site": 50,
             "span": null,
             "trap": "heap_exceeded"
           }
@@ -6973,6 +7202,7 @@
               "to": 4
             },
             "op": "goto",
+            "source_site": 50,
             "span": null
           }
         },
@@ -6994,6 +7224,7 @@
               "to": 76
             },
             "op": "goto",
+            "source_site": 51,
             "span": null
           }
         },
@@ -7007,6 +7238,7 @@
               "to": 47
             },
             "op": "checked_raise",
+            "source_site": 51,
             "span": null,
             "trap": "heap_exceeded"
           }
@@ -7021,6 +7253,7 @@
               "to": 4
             },
             "op": "goto",
+            "source_site": 51,
             "span": null
           }
         },
@@ -7063,6 +7296,7 @@
             },
             "result_member_shapes": [],
             "result_shape": null,
+            "source_site": 52,
             "span": null,
             "structural": null,
             "unwind": {
@@ -7081,6 +7315,7 @@
               "to": 50
             },
             "op": "checked_raise",
+            "source_site": 52,
             "span": null,
             "trap": "heap_exceeded"
           }
@@ -7095,6 +7330,7 @@
               "to": 4
             },
             "op": "goto",
+            "source_site": 52,
             "span": null
           }
         },
@@ -7112,6 +7348,7 @@
               "dst": 25,
               "op": "const.str",
               "own": "none",
+              "source_site": 52,
               "span": null,
               "str": 26
             },
@@ -7126,6 +7363,7 @@
               "dst": 26,
               "op": "const.int",
               "own": "none",
+              "source_site": 52,
               "span": null,
               "ty": "u32",
               "value": "18"
@@ -7171,6 +7409,7 @@
             },
             "result_member_shapes": [],
             "result_shape": null,
+            "source_site": 52,
             "span": null,
             "structural": null,
             "unwind": {
@@ -7189,6 +7428,7 @@
               "to": 54
             },
             "op": "goto",
+            "source_site": 52,
             "span": null
           }
         },
@@ -7256,6 +7496,7 @@
               "to": 76
             },
             "op": "goto",
+            "source_site": 52,
             "span": null
           }
         },
@@ -7269,6 +7510,7 @@
               "to": 59
             },
             "op": "goto",
+            "source_site": 52,
             "span": null
           }
         },
@@ -7336,6 +7578,7 @@
               "to": 76
             },
             "op": "goto",
+            "source_site": 53,
             "span": null
           }
         },
@@ -7349,6 +7592,7 @@
               "to": 63
             },
             "op": "checked_raise",
+            "source_site": 53,
             "span": null,
             "trap": "heap_exceeded"
           }
@@ -7363,6 +7607,7 @@
               "to": 4
             },
             "op": "goto",
+            "source_site": 53,
             "span": null
           }
         },
@@ -7384,6 +7629,7 @@
               "to": 76
             },
             "op": "goto",
+            "source_site": 54,
             "span": null
           }
         },
@@ -7397,6 +7643,7 @@
               "to": 66
             },
             "op": "checked_raise",
+            "source_site": 54,
             "span": null,
             "trap": "heap_exceeded"
           }
@@ -7411,6 +7658,7 @@
               "to": 4
             },
             "op": "goto",
+            "source_site": 54,
             "span": null
           }
         },
@@ -7432,6 +7680,7 @@
               "to": 76
             },
             "op": "goto",
+            "source_site": 55,
             "span": null
           }
         },
@@ -7445,6 +7694,7 @@
               "to": 69
             },
             "op": "checked_raise",
+            "source_site": 55,
             "span": null,
             "trap": "heap_exceeded"
           }
@@ -7459,6 +7709,7 @@
               "to": 4
             },
             "op": "goto",
+            "source_site": 55,
             "span": null
           }
         },
@@ -7480,6 +7731,7 @@
               "to": 76
             },
             "op": "goto",
+            "source_site": 56,
             "span": null
           }
         },
@@ -7493,6 +7745,7 @@
               "to": 72
             },
             "op": "checked_raise",
+            "source_site": 56,
             "span": null,
             "trap": "heap_exceeded"
           }
@@ -7507,6 +7760,7 @@
               "to": 4
             },
             "op": "goto",
+            "source_site": 56,
             "span": null
           }
         },
@@ -7528,6 +7782,7 @@
               "to": 76
             },
             "op": "goto",
+            "source_site": 57,
             "span": null
           }
         },
@@ -7541,6 +7796,7 @@
               "to": 75
             },
             "op": "checked_raise",
+            "source_site": 57,
             "span": null,
             "trap": "heap_exceeded"
           }
@@ -7555,6 +7811,7 @@
               "to": 4
             },
             "op": "goto",
+            "source_site": 57,
             "span": null
           }
         },
@@ -7574,6 +7831,7 @@
               "to": 77
             },
             "op": "goto",
+            "source_site": 58,
             "span": null
           }
         },
@@ -7583,6 +7841,7 @@
           "params": [],
           "term": {
             "op": "return",
+            "source_site": 58,
             "span": null,
             "value": {
               "decision": "move",
@@ -7601,7 +7860,8 @@
           "value": 0
         }
       ],
-      "places": []
+      "places": [],
+      "source_site": 41
     },
     {
       "blocks": [
@@ -7662,9 +7922,11 @@
               "dst": 1,
               "op": "const.str",
               "own": "owned",
+              "source_site": 60,
               "span": null,
               "str": 31
             },
+            "source_site": 60,
             "span": null
           }
         },
@@ -7732,6 +7994,7 @@
               "to": 9
             },
             "op": "goto",
+            "source_site": 60,
             "span": null
           }
         },
@@ -7745,6 +8008,7 @@
               "to": 8
             },
             "op": "checked_raise",
+            "source_site": 60,
             "span": null,
             "trap": "heap_exceeded"
           }
@@ -7759,6 +8023,7 @@
               "to": 4
             },
             "op": "goto",
+            "source_site": 60,
             "span": null
           }
         },
@@ -7768,6 +8033,7 @@
           "params": [],
           "term": {
             "op": "return",
+            "source_site": 60,
             "span": null,
             "value": {
               "decision": "move",
@@ -7786,10 +8052,11 @@
           "value": 0
         }
       ],
-      "places": []
+      "places": [],
+      "source_site": 59
     }
   ],
-  "hew_version": "0.12.1",
+  "hew_version": "0.13.1",
   "managed_types": [
     {
       "id": 0,
@@ -8254,6 +8521,313 @@
     }
   ],
   "schema_version": "hew.sandbox.bytecode.v1",
+  "source_sites": [
+    {
+      "column": 1,
+      "file": "playground.hew",
+      "line": 16
+    },
+    {
+      "column": 16,
+      "file": "playground.hew",
+      "line": 17
+    },
+    {
+      "column": 18,
+      "file": "playground.hew",
+      "line": 18
+    },
+    {
+      "column": 13,
+      "file": "playground.hew",
+      "line": 19
+    },
+    {
+      "column": 15,
+      "file": "playground.hew",
+      "line": 20
+    },
+    {
+      "column": 5,
+      "file": "playground.hew",
+      "line": 20
+    },
+    {
+      "column": 13,
+      "file": "playground.hew",
+      "line": 21
+    },
+    {
+      "column": 34,
+      "file": "playground.hew",
+      "line": 21
+    },
+    {
+      "column": 5,
+      "file": "playground.hew",
+      "line": 21
+    },
+    {
+      "column": 10,
+      "file": "playground.hew",
+      "line": 22
+    },
+    {
+      "column": 5,
+      "file": "playground.hew",
+      "line": 22
+    },
+    {
+      "column": 13,
+      "file": "playground.hew",
+      "line": 23
+    },
+    {
+      "column": 5,
+      "file": "playground.hew",
+      "line": 23
+    },
+    {
+      "column": 9,
+      "file": "playground.hew",
+      "line": 3
+    },
+    {
+      "column": 15,
+      "file": "playground.hew",
+      "line": 3
+    },
+    {
+      "column": 9,
+      "file": "playground.hew",
+      "line": 6
+    },
+    {
+      "column": 5,
+      "file": "playground.hew",
+      "line": 13
+    },
+    {
+      "column": 9,
+      "file": "std/result.hew",
+      "line": 74
+    },
+    {
+      "column": 15,
+      "file": "std/result.hew",
+      "line": 75
+    },
+    {
+      "column": 9,
+      "file": "std/result.hew",
+      "line": 75
+    },
+    {
+      "column": 23,
+      "file": "std/result.hew",
+      "line": 76
+    },
+    {
+      "column": 33,
+      "file": "std/result.hew",
+      "line": 77
+    },
+    {
+      "column": 30,
+      "file": "std/result.hew",
+      "line": 77
+    },
+    {
+      "column": 43,
+      "file": "std/result.hew",
+      "line": 77
+    },
+    {
+      "column": 5,
+      "file": "std/builtins.hew",
+      "line": 472
+    },
+    {
+      "column": 9,
+      "file": "std/builtins.hew",
+      "line": 473
+    },
+    {
+      "column": 45,
+      "file": "std/builtins.hew",
+      "line": 474
+    },
+    {
+      "column": 37,
+      "file": "std/builtins.hew",
+      "line": 475
+    },
+    {
+      "column": 35,
+      "file": "std/builtins.hew",
+      "line": 476
+    },
+    {
+      "column": 38,
+      "file": "std/builtins.hew",
+      "line": 477
+    },
+    {
+      "column": 32,
+      "file": "std/builtins.hew",
+      "line": 478
+    },
+    {
+      "column": 36,
+      "file": "std/builtins.hew",
+      "line": 480
+    },
+    {
+      "column": 42,
+      "file": "std/builtins.hew",
+      "line": 481
+    },
+    {
+      "column": 41,
+      "file": "std/builtins.hew",
+      "line": 482
+    },
+    {
+      "column": 40,
+      "file": "std/builtins.hew",
+      "line": 483
+    },
+    {
+      "column": 45,
+      "file": "std/builtins.hew",
+      "line": 485
+    },
+    {
+      "column": 37,
+      "file": "std/builtins.hew",
+      "line": 486
+    },
+    {
+      "column": 43,
+      "file": "std/builtins.hew",
+      "line": 484
+    },
+    {
+      "column": 38,
+      "file": "std/builtins.hew",
+      "line": 479
+    },
+    {
+      "column": 58,
+      "file": "std/builtins.hew",
+      "line": 474
+    },
+    {
+      "column": 48,
+      "file": "std/builtins.hew",
+      "line": 475
+    },
+    {
+      "column": 5,
+      "file": "std/builtins.hew",
+      "line": 321
+    },
+    {
+      "column": 15,
+      "file": "std/builtins.hew",
+      "line": 322
+    },
+    {
+      "column": 31,
+      "file": "std/builtins.hew",
+      "line": 327
+    },
+    {
+      "column": 33,
+      "file": "std/builtins.hew",
+      "line": 328
+    },
+    {
+      "column": 36,
+      "file": "std/builtins.hew",
+      "line": 329
+    },
+    {
+      "column": 35,
+      "file": "std/builtins.hew",
+      "line": 330
+    },
+    {
+      "column": 40,
+      "file": "std/builtins.hew",
+      "line": 331
+    },
+    {
+      "column": 36,
+      "file": "std/builtins.hew",
+      "line": 332
+    },
+    {
+      "column": 42,
+      "file": "std/builtins.hew",
+      "line": 333
+    },
+    {
+      "column": 39,
+      "file": "std/builtins.hew",
+      "line": 334
+    },
+    {
+      "column": 31,
+      "file": "std/builtins.hew",
+      "line": 335
+    },
+    {
+      "column": 51,
+      "file": "std/builtins.hew",
+      "line": 337
+    },
+    {
+      "column": 39,
+      "file": "std/builtins.hew",
+      "line": 323
+    },
+    {
+      "column": 41,
+      "file": "std/builtins.hew",
+      "line": 324
+    },
+    {
+      "column": 35,
+      "file": "std/builtins.hew",
+      "line": 326
+    },
+    {
+      "column": 42,
+      "file": "std/builtins.hew",
+      "line": 325
+    },
+    {
+      "column": 37,
+      "file": "std/builtins.hew",
+      "line": 336
+    },
+    {
+      "column": 9,
+      "file": "std/builtins.hew",
+      "line": 322
+    },
+    {
+      "column": 5,
+      "file": "std/builtins.hew",
+      "line": 411
+    },
+    {
+      "column": 9,
+      "file": "std/builtins.hew",
+      "line": 412
+    }
+  ],
   "strings": [
     "fresh incarnation",
     "restart me",

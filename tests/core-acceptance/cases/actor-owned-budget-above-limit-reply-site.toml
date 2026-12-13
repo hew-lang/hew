@@ -4,7 +4,7 @@ intent = "A reply refused because the account is above its limit fails with Heap
 source = "cases/actor-owned-budget-above-limit-reply-site.hew"
 suites = ["acceptance", "safety"]
 timeout_seconds = 30
-engines = ["threads", "wasi"]
+engines = ["threads", "wasi", "vm"]
 
 [case.expected]
 stdout = "refused at line 13\n"

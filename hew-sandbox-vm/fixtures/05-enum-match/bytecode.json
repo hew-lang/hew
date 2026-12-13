@@ -3,7 +3,7 @@
   "aggregates": [],
   "bytes": [],
   "closures": [],
-  "compiler_version": "hew-wasm-0.12.1",
+  "compiler_version": "hew-wasm-0.13.1",
   "entry": {
     "exit": "unit",
     "function": 0
@@ -56,6 +56,7 @@
               "dst": 0,
               "op": "const.int",
               "own": "none",
+              "source_site": 1,
               "span": {
                 "end": 224,
                 "start": 224
@@ -74,6 +75,7 @@
               "dst": 1,
               "op": "const.int",
               "own": "none",
+              "source_site": 2,
               "span": {
                 "end": 227,
                 "start": 227
@@ -97,6 +99,7 @@
               "op": "variant.make",
               "own": "none",
               "shape": 0,
+              "source_site": 3,
               "span": {
                 "end": 213,
                 "start": 213
@@ -125,6 +128,7 @@
               "own": "none",
               "value": 3
             },
+            "source_site": 4,
             "span": {
               "end": 208,
               "start": 208
@@ -211,6 +215,7 @@
             "result": null,
             "result_member_shapes": [],
             "result_shape": null,
+            "source_site": 5,
             "span": {
               "end": 200,
               "start": 200
@@ -229,6 +234,7 @@
               "to": 4
             },
             "op": "goto",
+            "source_site": 4,
             "span": {
               "end": 208,
               "start": 208
@@ -245,6 +251,7 @@
               "to": 9
             },
             "op": "goto",
+            "source_site": 5,
             "span": {
               "end": 200,
               "start": 200
@@ -257,6 +264,7 @@
           "params": [],
           "term": {
             "op": "return",
+            "source_site": 5,
             "span": {
               "end": 200,
               "start": 200
@@ -269,7 +277,8 @@
       "id": 0,
       "name": "__hew_fn_main",
       "params": [],
-      "places": []
+      "places": [],
+      "source_site": 0
     },
     {
       "blocks": [
@@ -351,6 +360,7 @@
             "op": "switch.variant",
             "scrutinee": 0,
             "shape": 0,
+            "source_site": 7,
             "span": {
               "end": 99,
               "start": 99
@@ -440,6 +450,7 @@
               "value": 7
             },
             "rhs": 2,
+            "source_site": 8,
             "span": {
               "end": 133,
               "start": 133
@@ -487,6 +498,7 @@
               "value": 12
             },
             "rhs": 6,
+            "source_site": 9,
             "span": {
               "end": 172,
               "start": 172
@@ -508,6 +520,7 @@
               "dst": 9,
               "op": "const.int",
               "own": "none",
+              "source_site": 10,
               "span": {
                 "end": 137,
                 "start": 137
@@ -548,6 +561,7 @@
               "value": 10
             },
             "rhs": 9,
+            "source_site": 10,
             "span": {
               "end": 137,
               "start": 137
@@ -565,6 +579,7 @@
               "to": 10
             },
             "op": "checked_raise",
+            "source_site": 8,
             "span": {
               "end": 133,
               "start": 133
@@ -582,6 +597,7 @@
               "to": 4
             },
             "op": "goto",
+            "source_site": 8,
             "span": {
               "end": 133,
               "start": 133
@@ -606,6 +622,7 @@
               "to": 17
             },
             "op": "goto",
+            "source_site": 11,
             "span": {
               "end": 129,
               "start": 129
@@ -622,6 +639,7 @@
               "to": 13
             },
             "op": "checked_raise",
+            "source_site": 10,
             "span": {
               "end": 137,
               "start": 137
@@ -639,6 +657,7 @@
               "to": 4
             },
             "op": "goto",
+            "source_site": 10,
             "span": {
               "end": 137,
               "start": 137
@@ -663,6 +682,7 @@
               "to": 17
             },
             "op": "goto",
+            "source_site": 12,
             "span": {
               "end": 168,
               "start": 168
@@ -679,6 +699,7 @@
               "to": 16
             },
             "op": "checked_raise",
+            "source_site": 9,
             "span": {
               "end": 172,
               "start": 172
@@ -696,6 +717,7 @@
               "to": 4
             },
             "op": "goto",
+            "source_site": 9,
             "span": {
               "end": 172,
               "start": 172
@@ -718,6 +740,7 @@
               "to": 18
             },
             "op": "goto",
+            "source_site": 13,
             "span": {
               "end": 93,
               "start": 93
@@ -730,6 +753,7 @@
           "params": [],
           "term": {
             "op": "return",
+            "source_site": 13,
             "span": {
               "end": 93,
               "start": 93
@@ -751,10 +775,11 @@
           "value": 0
         }
       ],
-      "places": []
+      "places": [],
+      "source_site": 6
     }
   ],
-  "hew_version": "0.12.1",
+  "hew_version": "0.13.1",
   "managed_types": [
     {
       "id": 0,
@@ -811,6 +836,78 @@
     }
   ],
   "schema_version": "hew.sandbox.bytecode.v1",
+  "source_sites": [
+    {
+      "column": 1,
+      "file": "playground.hew",
+      "line": 13
+    },
+    {
+      "column": 29,
+      "file": "playground.hew",
+      "line": 14
+    },
+    {
+      "column": 32,
+      "file": "playground.hew",
+      "line": 14
+    },
+    {
+      "column": 18,
+      "file": "playground.hew",
+      "line": 14
+    },
+    {
+      "column": 13,
+      "file": "playground.hew",
+      "line": 14
+    },
+    {
+      "column": 5,
+      "file": "playground.hew",
+      "line": 14
+    },
+    {
+      "column": 1,
+      "file": "playground.hew",
+      "line": 6
+    },
+    {
+      "column": 11,
+      "file": "playground.hew",
+      "line": 7
+    },
+    {
+      "column": 27,
+      "file": "playground.hew",
+      "line": 8
+    },
+    {
+      "column": 33,
+      "file": "playground.hew",
+      "line": 9
+    },
+    {
+      "column": 31,
+      "file": "playground.hew",
+      "line": 8
+    },
+    {
+      "column": 23,
+      "file": "playground.hew",
+      "line": 8
+    },
+    {
+      "column": 29,
+      "file": "playground.hew",
+      "line": 9
+    },
+    {
+      "column": 5,
+      "file": "playground.hew",
+      "line": 7
+    }
+  ],
   "strings": [],
   "structural_render": [],
   "supervisors": [],

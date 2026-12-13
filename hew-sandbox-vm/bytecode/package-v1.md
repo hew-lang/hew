@@ -20,6 +20,16 @@ semantics and MIR's physical release order.
 | Suspension and resumption   | `suspend` with `resumes`, `cancel` and `unwind` edges                        | Park `(function, block, args)`; the scheduler owns readiness                                                                                                                  |
 | Process exit                | `entry.exit`, `ProcessShutdown`, `ProcessExit`                               | Run until work is done, then stop in order and publish the status (see Program end)                                                                                           |
 
+## Source locations
+
+The optional `source_sites` table stores a file name, a one-based line and a
+one-based Unicode scalar column for each distinct source point. A function's
+`source_site` indexes its declaration. An operation or terminator's
+`source_site` indexes its own location, including locations in imported files.
+An omitted index means that location is unknown. The VM validates references
+before execution. The existing `span` byte offsets still refer to the root
+buffer only.
+
 ## Admission
 
 Admission is a load-time decision, before any instruction runs, and the VM's
@@ -303,7 +313,10 @@ trivial value. Owned transfers still invalidate their source.
 
 Actor calls and suspensions carry `result_shape` and `error_shape` for the
 checked completion envelope. Runtime-produced `Ok`, `Err`, `Trapped` and `Dead`
-values use those descriptors' declaration-order tags.
+values use those descriptors' declaration-order tags. A call with a reject
+policy also carries the request shapes from its checked completion type.
+A selected call can be refused at `call_start`, before any `call_take`,
+so it must be able to return its owned request immediately.
 
 ### Program end
 

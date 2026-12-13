@@ -121,10 +121,19 @@ pub fn compile_project_to_sandbox_bytecode(
         &mut Vec::new(),
         None,
     )?;
+    if let Some(package) = &mut output.bytecode {
+        for site in &mut package.source_sites {
+            project_identity(&mut site.file, &root);
+        }
+    }
     for diagnostic in &mut output.diagnostics {
-        project_identity(&mut diagnostic.source_module, &root);
+        if let Some(identity) = &mut diagnostic.source_module {
+            project_identity(identity, &root);
+        }
         for note in &mut diagnostic.notes {
-            project_identity(&mut note.source_module, &root);
+            if let Some(identity) = &mut note.source_module {
+                project_identity(identity, &root);
+            }
         }
     }
     let mut resolved = BTreeSet::from([project.entry]);
@@ -144,12 +153,9 @@ pub fn compile_project_to_sandbox_bytecode(
     })
 }
 
-fn project_identity(identity: &mut Option<String>, root: &Path) {
-    if let Some(relative) = identity
-        .as_deref()
-        .and_then(|path| Path::new(path).strip_prefix(root).ok())
-    {
-        *identity = Some(relative.to_string_lossy().replace('\\', "/"));
+fn project_identity(identity: &mut String, root: &Path) {
+    if let Ok(relative) = Path::new(identity).strip_prefix(root) {
+        *identity = relative.to_string_lossy().replace('\\', "/");
     }
 }
 

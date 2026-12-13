@@ -32,6 +32,16 @@ test("complete package validation rejects malformed tables before execution", as
   assert.ok(baseline.final_state.stdout.join("").length > 0);
   for (const mutate of [
     (pkg) => {
+      pkg.source_sites = [{ file: "main.hew", line: 0, column: 1 }];
+    },
+    (pkg) => {
+      pkg.functions[0].source_site = pkg.source_sites?.length ?? 0;
+    },
+    (pkg) => {
+      pkg.functions[0].blocks[0].term.source_site =
+        pkg.source_sites?.length ?? 0;
+    },
+    (pkg) => {
       pkg.actors = [null];
     },
     (pkg) => {

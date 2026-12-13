@@ -4,7 +4,12 @@
 use hew_wasm::sandbox::sir_emit;
 use std::fmt::Write as _;
 
-fn semantics(source: &str) -> hew_compile::SessionOutput {
+fn semantics(
+    source: &str,
+) -> (
+    hew_compile::SessionOutput,
+    std::sync::Arc<hew_compile::SourceSnapshot>,
+) {
     let state = hew_compile::run_source_frontend(
         source,
         "actor_package.hew",
@@ -18,12 +23,13 @@ fn semantics(source: &str) -> hew_compile::SessionOutput {
         .as_ref()
         .and_then(|result| result.tco.as_ref())
         .expect("the program type-checks");
-    hew_compile::Session::new(
+    let session = hew_compile::Session::new(
         hew_compile::SessionTarget::browser(),
         hew_compile::DiagnosticPolicy::default(),
     )
     .lower_program(&state.program, tco)
-    .expect("the program lowers")
+    .expect("the program lowers");
+    (session, state.typecheck_result.unwrap().sources)
 }
 
 const COUNTER: &str = r"actor Counter {
@@ -45,8 +51,8 @@ fn main() {
 
 #[test]
 fn an_actor_declaration_reaches_the_package_with_its_handlers() {
-    let module = semantics(COUNTER);
-    let package = sir_emit::emit_package(&module, "sandbox-vm-export", "0", "test")
+    let (module, sources) = semantics(COUNTER);
+    let package = sir_emit::emit_package(&module, &sources, "sandbox-vm-export", "0", "test")
         .expect("an actor module projects into a package");
 
     let actor = package
@@ -889,6 +895,7 @@ fn actor_one_shot_timers_preserve_ownership_and_overdue_faults() {
     let mut module = semantics(include_str!(
         "../../tests/core-acceptance/cases/actor-one-shot-lifetime.hew"
     ))
+    .0
     .into_semantics();
     let operation = module
         .module

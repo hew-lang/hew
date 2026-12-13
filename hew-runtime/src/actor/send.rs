@@ -484,12 +484,7 @@ pub(crate) unsafe fn request_turn_cancel(actor: *mut HewActor) -> bool {
     let parked = state == HewActorState::Suspended as i32
         || waiting
         || (state == HewActorState::Runnable as i32 && crate::coro_exec::has_live_parked_cont(a));
-    if !parked
-        || a.checked_invocation.load(Ordering::Acquire).is_null()
-        || a.native
-            .as_ref()
-            .is_some_and(|native| native.cleanup.is_driving())
-    {
+    if !parked || !crate::actor_native::cleanup::handler_owns_turn(a) {
         return false;
     }
     let mb = a.mailbox.cast::<HewMailbox>();

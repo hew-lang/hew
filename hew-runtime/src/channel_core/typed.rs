@@ -253,6 +253,9 @@ impl TypedWrite {
     }
 
     pub(crate) fn cancel(&mut self) {
+        if !self.accepted {
+            self.withdraw(&mut self.core.locked());
+        }
         // Aborting nested provider gates must precede releasing core admission.
         self.transfer.take();
         self.backing.take();
@@ -276,31 +279,43 @@ impl TypedWrite {
         0
     }
 
+    // A wake can come from the payload's transfer independently of the
+    // channel. Withdraw this operation's previous wait on every new poll.
+    fn withdraw(&self, inner: &mut super::Inner) {
+        inner.native_producers.retain(|entry| {
+            entry.is_live()
+                && !matches!(entry, NativeRegistration::Observe(target)
+                    if std::ptr::addr_eq(target.as_ptr(), Arc::as_ptr(&self.waker)))
+        });
+    }
+
+    fn park(&self, inner: &mut super::Inner) {
+        inner
+            .native_producers
+            .push(NativeRegistration::Observe(Arc::<OwnedWaker>::downgrade(
+                &self.waker,
+            )));
+    }
+
     fn reserve(&mut self) -> Result<(), i32> {
-        let (owner, binding, old, width) =
-            {
-                let mut inner = self.core.locked();
-                if inner.stream_closed || inner.sink_closed || inner.sink_fault {
-                    return Err(2);
-                }
-                let state = inner.typed.as_ref().expect("typed Pipe write");
-                if state.active || state.frozen.is_some() || inner.queue.len() >= inner.capacity {
-                    inner.native_producers.push(NativeRegistration::Observe(
-                        Arc::<OwnedWaker>::downgrade(&self.waker),
-                    ));
-                    return Err(0);
-                }
-                let Ok(old) = ChannelCore::typed_bytes(inner.queue.len(), state.width) else {
-                    std::process::abort();
-                };
-                let state = inner.typed.as_mut().expect("typed Pipe write");
-                state.active = true;
-                let snapshot = (state.owner.clone(), state.binding.clone(), old, state.width);
-                inner.native_producers.push(NativeRegistration::Observe(
-                    Arc::<OwnedWaker>::downgrade(&self.waker),
-                ));
-                snapshot
+        let (owner, binding, old, width) = {
+            let mut inner = self.core.locked();
+            self.withdraw(&mut inner);
+            if inner.stream_closed || inner.sink_closed || inner.sink_fault {
+                return Err(2);
+            }
+            let state = inner.typed.as_ref().expect("typed Pipe write");
+            if state.active || state.frozen.is_some() || inner.queue.len() >= inner.capacity {
+                self.park(&mut inner);
+                return Err(0);
+            }
+            let Ok(old) = ChannelCore::typed_bytes(inner.queue.len(), state.width) else {
+                std::process::abort();
             };
+            let state = inner.typed.as_mut().expect("typed Pipe write");
+            state.active = true;
+            (state.owner.clone(), state.binding.clone(), old, state.width)
+        };
         self.reserved = true;
         if let Some(owner) = &owner {
             let Some(bytes) = old.checked_add(width) else {
@@ -332,9 +347,17 @@ impl TypedWrite {
         Ok(())
     }
 
-    fn channel_closed(&self) -> bool {
-        let inner = self.core.locked();
-        inner.stream_closed || inner.sink_closed || inner.sink_fault
+    // Subscribe to channel closure only if the transfer actually parked.
+    // The check and subscription share the lock with close. Registering an
+    // immediately accepted write would wake its own next suspension.
+    fn channel_closed(&self, pending: bool) -> bool {
+        let mut inner = self.core.locked();
+        self.withdraw(&mut inner);
+        let closed = inner.stream_closed || inner.sink_closed || inner.sink_fault;
+        if pending && !closed {
+            self.park(&mut inner);
+        }
+        closed
     }
 
     /// Reserve actual space before acquiring the recipient's typed graph.
@@ -348,7 +371,7 @@ impl TypedWrite {
             }
         }
         // Every terminal edge refuses unpublished input while providers quiesce.
-        if self.channel_closed() {
+        if self.channel_closed(false) {
             self.cancel();
             return 2;
         }
@@ -359,7 +382,13 @@ impl TypedWrite {
                 .expect("reserved Pipe transfer")
                 .poll_prepare()
         } {
-            Ok(false) => return 0,
+            Ok(false) => {
+                if self.channel_closed(true) {
+                    self.cancel();
+                    return 2;
+                }
+                return 0;
+            }
             Err(error) => {
                 let owner = self
                     .core
@@ -382,7 +411,7 @@ impl TypedWrite {
             }
             Ok(true) => {}
         }
-        if self.channel_closed() {
+        if self.channel_closed(false) {
             self.cancel();
             return 2;
         }
@@ -1102,6 +1131,62 @@ mod tests {
         unsafe { TypedWrite::new(core, value, layout, core::ptr::null(), waker()) }
     }
 
+    fn observed_send(
+        core: &Arc<ChannelCore>,
+        input: *mut c_void,
+        layout: HewValueLayout,
+    ) -> (Box<TypedWrite>, Arc<crate::wake::blocking::Readiness>) {
+        let (ready, waker) = crate::wake::blocking::Readiness::new();
+        let write = unsafe {
+            TypedWrite::new(
+                core.clone(),
+                input,
+                layout,
+                core::ptr::null(),
+                Arc::new(waker),
+            )
+        };
+        (write, ready)
+    }
+
+    #[test]
+    fn accepted_writes_wake_blocked_peers_but_not_their_own_next_wait() {
+        let layout = layout(false);
+        let core = unsafe { ChannelCore::new_typed(1, layout) };
+        let mut value = 41_i64;
+        let (mut write, ready) = observed_send(&core, (&raw mut value).cast(), layout);
+        assert_eq!(write.poll(), 1);
+        assert!(!ready.take_ready(), "an admitted write woke its own turn");
+
+        let mut second = 42_i64;
+        let (mut blocked, waiting) = observed_send(&core, (&raw mut second).cast(), layout);
+        assert_eq!(blocked.poll(), 0);
+        assert_eq!(blocked.poll(), 0);
+        assert_eq!(core.locked().native_producers.len(), 1);
+        assert!(!waiting.take_ready());
+
+        let mut third = 43_i64;
+        let (mut cancelled, retired) = observed_send(&core, (&raw mut third).cast(), layout);
+        assert_eq!(cancelled.poll(), 0);
+        cancelled.cancel();
+        assert_eq!(
+            core.typed_content_recv(false),
+            Some(41_i64.to_ne_bytes().to_vec())
+        );
+        assert!(waiting.take_ready(), "making space must wake the writer");
+        assert!(
+            !retired.take_ready(),
+            "a cancelled write was still registered"
+        );
+        assert_eq!(blocked.poll(), 1);
+        assert!(!waiting.take_ready(), "a resumed writer woke itself");
+        assert_eq!(
+            core.typed_content_recv(false),
+            Some(42_i64.to_ne_bytes().to_vec())
+        );
+        core.close_typed_sync();
+    }
+
     #[test]
     fn foreign_typed_receive_registers_and_retires_under_publication_lock() {
         use std::sync::Barrier;
@@ -1417,10 +1502,12 @@ mod tests {
                 .unwrap()
                 .commit();
         };
-        let mut write = send(core.clone(), (&raw mut value).cast(), layout);
+        let (mut write, waiting) = observed_send(&core, (&raw mut value).cast(), layout);
         assert_eq!(with_value_owner(&Some(source.clone()), || write.poll()), 0);
         assert!(core.locked().queue.is_empty());
+        assert!(!waiting.take_ready());
         assert!(!core.prepare_typed_close(Some((*waker()).clone())));
+        assert!(waiting.take_ready(), "closing must wake a pending transfer");
         assert_eq!(write.poll(), 2);
         assert!(aborted.load(Ordering::SeqCst));
         assert!(core.prepare_typed_close(None));

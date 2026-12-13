@@ -4,7 +4,7 @@ intent = "A wait cycle through a forked call is reported by a member instead of 
 source = "cases/wait-cycle-fork-handler-wake.hew"
 suites = ["acceptance"]
 timeout_seconds = 20
-engines = ["threads", "driver"]
+engines = ["threads", "driver", "wasi", "vm"]
 workers = [1]
 deterministic = "schedule=fifo"
 

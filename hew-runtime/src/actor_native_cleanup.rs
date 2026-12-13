@@ -150,6 +150,16 @@ impl Cleanup {
     }
 }
 
+/// A checked invocation belongs to either the handler or a cleanup driver.
+/// Payload cleanup waits for the handler to finish, even while it sleeps.
+pub(crate) fn handler_owns_turn(actor: &HewActor) -> bool {
+    !actor.checked_invocation.load(Ordering::Acquire).is_null()
+        && !actor
+            .native
+            .as_ref()
+            .is_some_and(|native| native.cleanup.is_driving())
+}
+
 /// Wake queued cleanup without taking the actor away from an active handler.
 pub(crate) fn wake(actor: &HewActor) {
     if actor.actor_state.load(Ordering::Acquire) == HewActorState::Constructing as i32 {
@@ -167,7 +177,9 @@ pub(crate) fn wake(actor: &HewActor) {
         .is_ok()
     {
         crate::resume::sched_enqueue(raw);
-    } else {
+    } else if !handler_owns_turn(actor) {
+        // An active handler rechecks the cleanup inbox as it returns to idle.
+        // A wake for its discarded envelope must not resume its next wait.
         // SAFETY: the caller retains this exact actor incarnation.
         let target = unsafe { crate::lifetime::live_actors::ActorIncarnation::of(raw) };
         crate::resume::enqueue_resume_by_incarnation(target);

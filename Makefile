@@ -1745,6 +1745,7 @@ tsan: ## Test: the nightly Rust runtime TSan command
 MIRI_TOOLCHAIN ?= nightly
 MIRI_ALLOWLIST := send_ptr:: rc:: arc:: bytes:: vecdeque:: vec:: cont:: mailbox:: reply_channel:: await_cancel:: read_slot:: string:: hashmap:: blocking_pool:: link:: hashset:: iter:: random:: layout_intrinsics:: \
 	actor_native::wait_graph::tests:: runtime::tests::test_runtime_waits_for_scheduler_readers_before_drop \
+	channel_core::typed::tests::accepted_writes_wake_blocked_peers_but_not_their_own_next_wait \
 	actor_call_native::tests::unanswered_dispatch_releases_the_sender_and_request_once
 miri: ## Test: the curated Rust runtime Miri allowlist
 	CARGO_TARGET_DIR=$(RUNTIME_MIRI_TARGET_DIR) \

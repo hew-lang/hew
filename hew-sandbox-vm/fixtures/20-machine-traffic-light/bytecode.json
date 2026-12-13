@@ -8234,7 +8234,7 @@
       ],
       "entry": 0,
       "id": 4,
-      "name": "__hew_fn_TrafficLight::_$default_62058",
+      "name": "__hew_fn_TrafficLight::_$default_62178",
       "params": [],
       "places": []
     },
@@ -8886,27 +8886,27 @@
     {
       "column": 5,
       "file": "std/builtins.hew",
-      "line": 613
+      "line": 616
     },
     {
       "column": 15,
       "file": "std/builtins.hew",
-      "line": 614
+      "line": 617
     },
     {
       "column": 30,
       "file": "std/builtins.hew",
-      "line": 615
+      "line": 618
     },
     {
       "column": 31,
       "file": "std/builtins.hew",
-      "line": 616
+      "line": 619
     },
     {
       "column": 9,
       "file": "std/builtins.hew",
-      "line": 614
+      "line": 617
     }
   ],
   "strings": [

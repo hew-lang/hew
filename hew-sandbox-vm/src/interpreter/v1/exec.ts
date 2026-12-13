@@ -4347,6 +4347,7 @@ class ExecutorV1 {
           return;
         }
         const cancel = act.context.cancel;
+        let submitting = true;
         const stop = this.sendStream(
           sink,
           value,
@@ -4355,10 +4356,14 @@ class ExecutorV1 {
           (status, fault) => {
             if (status === 0)
               for (const lease of act.managedInputs.splice(0)) lease.release();
-            wake(UNIT, fault, status);
+            // A write accepted on the first poll wakes the reader without
+            // yielding this turn. Only a blocked sender needs another turn.
+            wake(UNIT, fault, status, submitting && status === 0);
           },
           act.rcOwner,
         );
+        submitting = false;
+        if (this.running) return;
         act.context.cancel = (
           fault = { kind: "panic", message: "task cancelled", cancelled: true },
         ) => {
@@ -5041,7 +5046,12 @@ class ExecutorV1 {
     cleanup: () => void = () => {},
     accepted: () => void = () => {},
     drained: () => void = () => {},
-  ): (value: VmValue, fault?: Fault | null, edgeIndex?: number) => boolean {
+  ): (
+    value: VmValue,
+    fault?: Fault | null,
+    edgeIndex?: number,
+    inline?: boolean,
+  ) => boolean {
     this.running = false;
     act.context.parked = true;
     act.context.turn!.state = "outside";
@@ -5049,7 +5059,12 @@ class ExecutorV1 {
     let pending: { value: VmValue; fault: Fault | null; edge: number } | null =
       null;
     let pendingLease: ManagedLease | undefined;
-    const resume = (value: VmValue, fault: Fault | null = null, edge = 0) => {
+    const resume = (
+      value: VmValue,
+      fault: Fault | null = null,
+      edge = 0,
+      inline = false,
+    ) => {
       if (pending) return false;
       if (
         !fault &&
@@ -5072,7 +5087,8 @@ class ExecutorV1 {
       act.context.parked = false;
       act.context.turn!.state = "running";
       cleanup();
-      this.scheduler.enqueue(act.context.id, () => {
+      const continueTurn = inline && !fault;
+      const deliver = () => {
         const outcome = pending!;
         act.context.cancel = undefined;
         const finish = (closeFault: Fault | null = null) => {
@@ -5097,7 +5113,8 @@ class ExecutorV1 {
           }
           pendingLease?.release();
           drained();
-          this.runFrame(act);
+          if (continueTurn) this.running = true;
+          else this.runFrame(act);
         };
         // A close can arrive after readiness but before this frame runs. Keep
         // the cancellation latch live through that window and retire a result
@@ -5111,7 +5128,9 @@ class ExecutorV1 {
             act.rcOwner,
           );
         else finish();
-      });
+      };
+      if (continueTurn) deliver();
+      else this.scheduler.enqueue(act.context.id, deliver);
       return true;
     };
     act.context.cancel = (

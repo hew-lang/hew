@@ -357,8 +357,8 @@ fn seed_targets(
             ));
         }
         if target_addr != bind
-            && !own_socket
-                .is_some_and(|own| crate::transport::unix_socket_path(&target_addr) == Some(own))
+            && own_socket
+                .is_none_or(|own| crate::transport::unix_socket_path(&target_addr) != Some(own))
             && !targets.contains(&target_addr)
         {
             targets.push(target_addr);

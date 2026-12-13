@@ -1,0 +1,15 @@
+import std.machines.toggle.{Toggle};
+import std.machine.plan;
+import std.timeline;
+
+fn main() {
+    let off: Toggle = .Off;
+    var owner = plan.track(off, |state: Toggle| true);
+    var proposal = owner.propose(.Flip).expect("preview");
+    var history = timeline.start(0, 1).expect("history");
+    owner.revision = 0;
+    proposal.event = Toggle.Event.Flip;
+    proposal.revision = 1;
+    history.capacity = 0;
+    history.entries.clear();
+}

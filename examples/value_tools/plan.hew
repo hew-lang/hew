@@ -25,9 +25,10 @@ fn allowed(s: Seat) -> bool {
 
 fn main() {
     let seat: Seat = .Free;
-    var owner = plan.track(seat, allowed);
+    var owner = plan.track(seat, allowed, limit: 64);
     let proposal = owner.propose(.Reserve).expect("reserve");
-    assert(owner.version() == 0);
+    assert(proposal.revision() == owner.version());
+    assert(proposal.after().state_name() == "Held");
     let report = owner.commit(proposal).expect("commit");
     println(report.outputs.len());
 }

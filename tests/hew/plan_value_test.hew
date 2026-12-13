@@ -40,24 +40,39 @@ fn reject_stale_after_round_trip() {
 }
 
 #[test]
-fn revalidate_on_commit() {
+fn reject_other_owner_at_same_revision() {
     let seat: Seat = .Free;
-    let offer = plan.track(seat, allowed).propose(.Reserve).expect("offer");
-    var strict = plan.track(seat, |s: Seat| s.state_name() == "Free");
-    match strict.commit(offer) {
-        .Err(.Invalid) => assert(strict.version() == 0),
-        _ => panic("expected rejection"),
+    let first = plan.track(seat, allowed);
+    let offer = first.propose(.Reserve).expect("offer");
+    var second = plan.track(seat, allowed);
+    match second.commit(offer) {
+        .Err(.Stale) => assert(second.version() == 0),
+        _ => panic("foreign proposal"),
     }
+    assert(second.state().state_name() == "Free");
     assert(plan.track(seat, allowed, 0).propose(.Reserve).is_err());
+    let strict = plan.track(seat, |s: Seat| s.state_name() == "Free");
+    match strict.propose(.Reserve) {
+        .Err(.Invalid) => assert(strict.version() == 0),
+        _ => panic("invalid proposal"),
+    }
 }
 
 #[test]
-fn commit_ignores_caller_supplied_state() {
+fn review_returns_independent_values() {
     let seat: Seat = .Free;
     var owner = plan.track(seat, allowed);
-    var offer = owner.propose(.Reserve).expect("reserve");
-    offer.after = seat;
-    offer.report.outputs.clear();
+    let offer = owner.propose(.Reserve).expect("reserve");
+    assert(offer.revision() == owner.version());
+    assert(offer.before().state_name() == "Free");
+    assert(offer.after().state_name() == "Held");
+    match offer.event() {
+        .Reserve => {}
+        _ => panic("wrong event"),
+    }
+    var report = offer.report();
+    report.outputs.clear();
+    assert(offer.report().outputs.len() == 1);
     let committed = owner.commit(offer).expect("commit");
     assert(committed.outputs.len() == 1);
     assert(owner.state().state_name() == "Held");

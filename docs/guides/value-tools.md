@@ -7,6 +7,17 @@
 | Find a failing event sequence | [std.machine.explore](../../std/machine/explore.hew) | [explore.hew](../../examples/value_tools/explore.hew) | One event violates the property |
 | Keep undo history | [std.timeline](../../std/timeline.hew) | [timeline.hew](../../examples/value_tools/timeline.hew) | Undo restores draft |
 
+## Set up the checkout
+
+A stock Hew 0.13.1 installation predates these four modules. In the Hew repository root, point the compiler at the checked-out standard library for this shell.
+
+```sh
+export HEW_STD="$PWD/std"
+hew run examples/value_tools/plan.hew
+```
+
+If you also use packages from the [ecosystem checkout](https://github.com/hew-lang/ecosystem), supply its root with `--pkg-path`. For example, run `hew run --pkg-path ../ecosystem main.hew` from this directory.
+
 ## Preview a machine
 
 `preview.run(initial, event)` returns a result containing `next` and `report`. Try different events against the same starting value to compare independent outcomes. For a single path use `preview.sequence(initial, events)`. The report field then holds one report per event in order. An empty sequence keeps the starting state. A failed step returns its `MachineStepError` and discards the entire trial.
@@ -15,13 +26,13 @@ All three machine modules take a final optional `limit` argument, defaulting to 
 
 ## Review and commit a proposal
 
-Use `plan.track(initial, valid)` to store a machine at revision zero. Supply a valid initial state and a deterministic, side-effect-free validator. It runs on candidate states. Keep a single owner inside an actor or other serialized scope.
+Use `plan.track(initial, valid, limit: 64)` to set a custom stabilization limit on both preview and commit. Each call starts at revision zero and uses `std.uuid.v4()` to identify the owner. Supply a valid initial state and a deterministic, side-effect-free validator. It runs on candidate states. Keep a single owner inside an actor or other serialized scope.
 
-1. Read `owner.state()` or `owner.version()`. Call `owner.propose(event)` to inspect `before`, `after`, `event`, `report` and `revision`.
-2. Reject by dropping the proposal. To accept, authorize the event and call `owner.commit(proposal)` in a single turn. Commit checks the revision and evaluates the event and validator again. It ignores caller-provided snapshots and reports.
+1. Read `owner.state()` or `owner.version()`. Call `owner.propose(event)` and inspect its read-only snapshots with `before()`, `after()`, `event()`, `report()` and `revision()`. Editing a returned value leaves the proposal unchanged.
+2. Reject by dropping the proposal. To accept, authorize the event and call `owner.commit(proposal)` in a single turn. Commit checks both the owner ID and revision and evaluates the event and validator again. It ignores caller-provided snapshots and reports.
 3. Dispatch outputs only from the successful commit report. Each successful commit advances the revision once, including an ignored event. Failure leaves state and revision unchanged.
 
-Handle `Stale` by reviewing a fresh proposal, `Invalid` by revising the action and `Step(error)` by inspecting the evaluator failure. `Exhausted` prevents revision wraparound. A revision is meaningful only within one owner lifetime. Bind proposals to their originating owner in the application. An equal revision from another owner or a restarted process does not establish identity or authorization. Commit supplies no persistence or external delivery guarantee.
+Handle `Stale` by reviewing a fresh proposal, `Invalid` by revising the action and `Step(error)` by inspecting the evaluator failure. `Exhausted` prevents revision wraparound. A proposal from another owner returns `Stale` even if the revisions match. The owner ID prevents accidental cross-commit. The application must still authorize the action. Commit supplies no persistence or external delivery guarantee.
 
 ## Search for a counterexample
 
@@ -45,6 +56,8 @@ The root consumes one state. Negative depth and nonpositive state budgets return
 - `previous()` looks back one entry without moving. `at(revision)` searches all retained entries including redo.
 - `changes_since(revision)` returns checkpoints strictly after the baseline through the cursor. An empty vector means no changes. An absent result means the baseline is unavailable on the active path.
 
+For example, record revisions 1 and 2 and undo to revision 1. Then `at(2)` still finds a redo entry, `changes_since(2)` is absent and `changes_since(1)` returns an empty vector. Recording a new value creates revision 3, discards 2 and makes `changes_since(1)` return only revision 3. Once 1 is evicted, the same query is absent.
+
 This vector-backed history stores full values. Lookup and eviction can take linear time in capacity. Use snapshot-capable values. A stored actor reference still points at a live actor. For selected departed subtrees see `std.machine.history`. For live subscribers see `std.machine.watch`.
 
 ## Reproduce tests and benchmarks
@@ -53,7 +66,7 @@ Run from the Hew checkout in Bash.
 
 ```sh
 hew run examples/value_tools/plan.hew
-hew test tests/hew/{preview,plan,explore,timeline}_value_test.hew
+hew test std/machine/plan.hew std/timeline.hew tests/hew/{preview,plan,explore,timeline}_value_test.hew
 hew bench tests/hew/{preview,plan,explore,timeline}_value_bench.hew
 ```
 

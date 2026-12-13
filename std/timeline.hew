@@ -7,10 +7,10 @@ pub type Checkpoint<T> {
 }
 
 pub type Timeline<T> {
-    entries: Vec<Checkpoint<T>>;
-    cursor: i64;
-    capacity: i64;
-    latest: i64;
+    private entries: Vec<Checkpoint<T>>;
+    private cursor: i64;
+    private capacity: i64;
+    private latest: i64;
 }
 
 pub enum TimelineError {
@@ -110,4 +110,17 @@ impl<T> Timeline<T> {
         self.cursor += 1;
         true
     }
+}
+
+#[test]
+fn revision_exhaustion_preserves_redo() {
+    var history = start("draft", 2).expect("history");
+    history.latest = 9223372036854775806;
+    assert(history.record("final").expect("last revision") == 9223372036854775807);
+    assert(history.undo());
+    match history.record("overflow") {
+        .Err(.Exhausted) => assert(history.current() == "draft"),
+        _ => panic("expected revision exhaustion"),
+    }
+    assert(history.redo() && history.current() == "final");
 }

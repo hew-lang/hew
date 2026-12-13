@@ -1,7 +1,7 @@
 //! Credentials shared by native distributed fixture consumers.
 
 /// Install distinct node identities and operator-issued cluster enrolments.
-pub fn credentials(_mesh: bool, roles: &[&str]) -> tempfile::TempDir {
+pub fn credentials(roles: &[&str]) -> tempfile::TempDir {
     use hew_runtime::cluster_admission;
     let kx_dir = tempfile::tempdir().expect("create cluster directory");
     let authority = kx_dir.path().join("authority.key");
@@ -13,9 +13,6 @@ pub fn credentials(_mesh: bool, roles: &[&str]) -> tempfile::TempDir {
         let credential = hew_runtime::node_signer::NodeSigner::load_or_create(&key)
             .expect("create signing identity")
             .public();
-        let text = hew_runtime::peer_binding::hex_lower(&credential);
-        std::fs::write(kx_dir.path().join(format!("{role}.pub")), text)
-            .expect("publish public credential");
         for (issuer, suffix) in [(&authority, "enrollment"), (&foreign, "foreign.enrollment")] {
             let bundle = cluster_admission::issue(issuer, &credential).expect("issue enrolment");
             cluster_admission::write_bundle(

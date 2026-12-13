@@ -40,7 +40,7 @@ struct Circuit {
     conn_id: c_int,
     left: CircuitKey,
     right: Option<CircuitKey>,
-    endpoint: Option<Endpoint>,
+    endpoint: Option<Arc<Endpoint>>,
     closed: AtomicBool,
 }
 
@@ -98,7 +98,7 @@ impl RelayHub {
             conn_id: c_int::try_from(crate::transport::MAX_CONNS + slot).ok()?,
             left,
             right,
-            endpoint: right.is_none().then(Endpoint::default),
+            endpoint: right.is_none().then(Arc::default),
             closed: AtomicBool::new(false),
         });
         if slot == state.slots.len() {

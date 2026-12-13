@@ -96,7 +96,7 @@ impl Drop for Node {
 fn exercise(transport: TransportSelection) {
     let _guard = crate::runtime_test_guard();
     let ca = authority();
-    let (a, _source_a) = fixture(LOCAL, LOCAL, &issue(&ca, LOCAL, 1));
+    let (a, source_a) = fixture(LOCAL, LOCAL, &issue(&ca, LOCAL, 1));
     let (b, _source_b) = fixture(LOCAL, LOCAL, &issue(&ca, LOCAL, 2));
     let (c, _source_c) = fixture(PEER, LOCAL, &issue(&ca, PEER, 3));
     let first = Node::start(51, a, transport);
@@ -124,6 +124,37 @@ fn exercise(transport: TransportSelection) {
     assert!(!first.published(&denied));
     assert!(!second.published(&denied));
     assert!(first.published(&second) && second.published(&first));
+
+    // Withdraw an idle node. Both readers must wake without another frame.
+    super::stream::publish(&source_a, None);
+    let until = Instant::now() + Duration::from_secs(5);
+    while first.published(&second) || second.published(&first) {
+        assert!(
+            Instant::now() < until,
+            "withdrawal must close idle connections"
+        );
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    assert_ne!(first.dial(&second, transport), 0);
+
+    // A fresh credential for the same workload preserves the signing identity.
+    let id = super::workload_id(LOCAL).unwrap();
+    let renewal = super::Material::new(&id, &issue(&ca, LOCAL, 4)).unwrap();
+    super::stream::publish(&source_a, Some(renewal));
+    assert_eq!(
+        first.dial(&second, transport),
+        0,
+        "{:?}",
+        crate::stream_error::take_last_error()
+    );
+    let until = Instant::now() + Duration::from_secs(5);
+    while !first.published(&second) || !second.published(&first) {
+        assert!(
+            Instant::now() < until,
+            "reconnect must publish the original signer"
+        );
+        std::thread::sleep(Duration::from_millis(10));
+    }
 }
 
 #[test]

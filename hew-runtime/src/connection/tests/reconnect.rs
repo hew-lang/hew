@@ -363,6 +363,10 @@ fn stale_reconnect_cannot_replace_newer_publication() {
             reconnect_attempt(mgr_ptr, &plan, 10, 2),
             ReconnectAttemptOutcome::Cancelled
         );
+        // A delayed exit from the old reader must also leave the new owner
+        // routable when the transport has recycled its numeric slot.
+        reader_cleanup(mgr_ptr, 10, 100, &AtomicI32::new(0));
+        assert!(mgr.reconnect_workers.access(|workers| workers.is_empty()));
 
         // Also drive the reservation boundary directly: a worker that passed
         // its early check before the successor published must still lose.

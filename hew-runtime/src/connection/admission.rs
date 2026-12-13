@@ -899,6 +899,9 @@ pub(super) fn remove_connection(
     if owns_close {
         // SAFETY: transport is valid per manager contract.
         unsafe { close_transport_conn(transport.as_ptr(), conn_id) };
+        // Only the close owner can fail replies by numeric slot. No successor
+        // can install on it until this publication completes its close.
+        crate::hew_node::fail_remote_replies_for_connection(mgr, conn_id);
         transport_close.finish();
     } else {
         transport_close.wait_closed();

@@ -8,12 +8,12 @@ use std::path::Path;
 
 use ed25519_dalek::{Signature, Signer, SigningKey, VerifyingKey};
 use hew_codec::Format;
-use rand::RngExt as _;
+use rand::{rngs::SysRng, TryRng};
 use zeroize::Zeroizing;
 
 use crate::node_protocol_generated::{ClusterEnrollment, ClusterMember};
 
-const MAX_ENROLLMENT_BYTES: usize = 4096;
+pub(crate) const MAX_ENROLLMENT_BYTES: usize = 4096;
 const AUTHORITY_MAGIC: &[u8; 8] = b"HEW-CA01";
 const SIGNATURE_DOMAIN: &[u8] = b"hew-cluster-enrollment-v2\0";
 
@@ -36,7 +36,9 @@ fn authority_key(path: &Path, create: bool) -> io::Result<SigningKey> {
                 let mut bytes = Zeroizing::new(Vec::with_capacity(AUTHORITY_MAGIC.len() + 32));
                 bytes.extend_from_slice(AUTHORITY_MAGIC);
                 let mut secret = Zeroizing::new([0_u8; 32]);
-                rand::rng().fill(&mut *secret);
+                SysRng
+                    .try_fill_bytes(&mut *secret)
+                    .map_err(io::Error::other)?;
                 bytes.extend_from_slice(&*secret);
                 Ok(bytes)
             },

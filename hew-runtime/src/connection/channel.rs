@@ -1,12 +1,13 @@
 //! Admission over TLS-protected TCP, QUIC streams and end-to-end relays.
 use std::ffi::c_int;
 use std::fmt;
-use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
 
 use crate::peer_binding::{ConnectionOrigin, PeerAuthSnapshot};
 use crate::transport::{HewTransport, NodeSocket, MAX_FRAME_SIZE};
 use crate::util::MutexExt;
-use crate::workload::Workload;
+use crate::workload::PeerLease;
 
 #[path = "stream_tls.rs"]
 pub(super) mod stream_tls;
@@ -24,19 +25,19 @@ impl ByteStream for NodeSocket {
 /// Direct TCP owns its TLS engine here. QUIC and relay endpoints own theirs.
 enum Carriage {
     Tcp(Box<(NodeSocket, Tls)>),
-    AuthenticatedTransport,
-}
-
-struct WorkloadPeer {
-    source: Workload,
-    chain: Vec<rustls_pki_types::CertificateDer<'static>>,
+    #[cfg(feature = "quic")]
+    Quic(quinn::Connection),
+    Relay(Arc<super::relay::transport::Endpoint>),
+    #[cfg(any(test, feature = "fuzzing"))]
+    Test,
 }
 
 pub(super) struct ChannelProtection {
     carriage: Carriage,
-    workload: Option<WorkloadPeer>,
-    /// Held across preparation and delivery. Any failed write retires this channel.
-    faulted: Mutex<bool>,
+    workload: Option<PeerLease>,
+    /// Serialize writers without blocking the reader on a backpressured send.
+    writer: Mutex<()>,
+    faulted: AtomicBool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -86,16 +87,34 @@ impl ChannelProtection {
     #[cfg(any(test, feature = "fuzzing"))]
     pub(super) fn test_transport() -> Self {
         Self {
-            carriage: Carriage::AuthenticatedTransport,
+            carriage: Carriage::Test,
             workload: None,
-            faulted: Mutex::new(false),
+            writer: Mutex::new(()),
+            faulted: AtomicBool::new(false),
         }
     }
 
     pub(super) fn valid(&self) -> bool {
-        self.workload
-            .as_ref()
-            .is_none_or(|peer| peer.source.validate_peer(&peer.chain).is_ok())
+        if self.workload.as_ref().is_some_and(|peer| !peer.valid()) {
+            self.interrupt();
+        }
+        !self.faulted.load(Ordering::Acquire)
+    }
+
+    /// Use handles acquired at admission. The reader owns manager cleanup,
+    /// including reconnection, once the blocked receive returns.
+    fn interrupt(&self) {
+        if self.faulted.swap(true, Ordering::AcqRel) {
+            return;
+        }
+        match &self.carriage {
+            Carriage::Tcp(stream) => stream.0.interrupt(),
+            #[cfg(feature = "quic")]
+            Carriage::Quic(connection) => connection.close(0u32.into(), b"node channel closed"),
+            Carriage::Relay(endpoint) => endpoint.close(),
+            #[cfg(any(test, feature = "fuzzing"))]
+            Carriage::Test => {}
+        }
     }
 
     #[cfg(test)]
@@ -117,13 +136,15 @@ impl ChannelProtection {
         conn_id: c_int,
         prepare: impl FnOnce() -> Option<B>,
     ) -> Result<(), ChannelError> {
-        let mut faulted = self.faulted.lock_or_recover();
-        if *faulted || !self.valid() {
-            *faulted = true;
+        let _writer = self.writer.lock_or_recover();
+        if !self.valid() {
             return Err(ChannelError::Faulted);
         }
         let prepared = prepare().ok_or(ChannelError::Preparation)?;
         let frame = prepared.as_ref();
+        if !self.valid() {
+            return Err(ChannelError::Faulted);
+        }
         if frame.len() > MAX_FRAME_SIZE {
             return Err(ChannelError::FrameTooLarge {
                 len: frame.len(),
@@ -132,13 +153,13 @@ impl ChannelProtection {
         }
         let sent = match &self.carriage {
             Carriage::Tcp(stream) => stream.1.send(&stream.0, frame),
-            Carriage::AuthenticatedTransport => {
+            _ => {
                 // SAFETY: caller pins the authenticated transport.
                 unsafe { super::handshake::send_frame(transport, conn_id, frame) }
             }
         };
         if !sent {
-            *faulted = true;
+            self.interrupt();
             return Err(ChannelError::Transport);
         }
         Ok(())
@@ -154,9 +175,28 @@ impl ChannelProtection {
         conn_id: c_int,
         buf: &mut [u8],
     ) -> Option<usize> {
+        if !self.valid() {
+            return None;
+        }
+        // SAFETY: the caller is the sole reader and pins the transport.
+        let length = unsafe { self.read_frame(transport, conn_id, buf) };
+        if !matches!(length, Some(n) if n > 0) {
+            self.interrupt();
+            return None;
+        }
+        // Recheck trust after waiting for the peer.
+        length.filter(|_| self.valid())
+    }
+
+    unsafe fn read_frame(
+        &self,
+        transport: *mut HewTransport,
+        conn_id: c_int,
+        buf: &mut [u8],
+    ) -> Option<usize> {
         let length = match &self.carriage {
             Carriage::Tcp(stream) => stream.1.recv(&stream.0, buf)?,
-            Carriage::AuthenticatedTransport => {
+            _ => {
                 // SAFETY: the caller pins the transport, ops table and driver.
                 let transport = unsafe { transport.as_ref() }?;
                 // SAFETY: the transport owns its live operations table.
@@ -173,14 +213,28 @@ impl ChannelProtection {
                 .ok()?
             }
         };
-        // Recheck trust after blocking on the peer, before dispatching any data.
-        (length > 0 && self.valid()).then_some(length)
+        Some(length)
+    }
+}
+
+/// Interrupt idle connections on withdrawal or expiry. Each reader owns
+/// cleanup of its transport slot once it wakes.
+pub(crate) fn expire_workload_channels(manager: &super::HewConnMgr) {
+    if manager.auth.workload().is_some() {
+        manager.connections.access(|connections| {
+            for connection in connections {
+                let _ = connection.channel.valid();
+            }
+        });
     }
 }
 
 /// # Safety
 /// The caller pins a live transport with an unpublished connection.
-unsafe fn transport_evidence(transport: *mut HewTransport, conn_id: c_int) -> Option<Evidence> {
+unsafe fn transport_evidence(
+    transport: *mut HewTransport,
+    conn_id: c_int,
+) -> Option<(Carriage, Evidence)> {
     #[cfg(feature = "quic")]
     // SAFETY: the lookup verifies the transport's operations table before access.
     if let Some(conn) = unsafe { crate::quic_mesh::authenticated_connection(transport, conn_id) } {
@@ -191,10 +245,22 @@ unsafe fn transport_evidence(transport: *mut HewTransport, conn_id: c_int) -> Op
             .peer_identity()?
             .downcast::<Vec<rustls_pki_types::CertificateDer<'static>>>()
             .ok()?;
-        return Some((exporter, *chain));
+        let usage = match conn.side() {
+            quinn::Side::Client => webpki::KeyUsage::server_auth(),
+            quinn::Side::Server => webpki::KeyUsage::client_auth(),
+        };
+        return Some((
+            Carriage::Quic(conn),
+            Evidence {
+                exporter,
+                chain: *chain,
+                usage,
+            },
+        ));
     }
     // SAFETY: the relay also checks its private operations table.
-    unsafe { super::relay::transport::evidence(transport, conn_id) }
+    let (endpoint, evidence) = unsafe { super::relay::transport::evidence(transport, conn_id) }?;
+    Some((Carriage::Relay(endpoint), evidence))
 }
 
 /// Obtain fresh TLS exporter material before sending either node record.
@@ -209,35 +275,34 @@ pub(super) unsafe fn establish(
     origin: ConnectionOrigin,
 ) -> Result<(ChannelProtection, [u8; 32], Option<String>), ChannelRefusal> {
     // SAFETY: the caller pins the transport until admission completes.
-    let (carriage, (exporter, chain)) =
-        if let Some(socket) = unsafe { crate::transport::node_socket(transport, conn_id) } {
-            let session = Tls::new(auth, origin == ConnectionOrigin::Dialled)
-                .ok_or(ChannelRefusal::Handshake)?;
-            if !session.handshake(&socket) {
-                return Err(ChannelRefusal::Handshake);
-            }
-            let evidence = session.evidence().ok_or(ChannelRefusal::Handshake)?;
-            (Carriage::Tcp(Box::new((socket, session))), evidence)
-        } else {
-            // SAFETY: caller's unpublished slot remains live for this lookup.
-            let evidence = unsafe { transport_evidence(transport, conn_id) }
-                .ok_or(ChannelRefusal::UnprotectedTransport)?;
-            (Carriage::AuthenticatedTransport, evidence)
-        };
+    let (
+        carriage,
+        Evidence {
+            exporter,
+            chain,
+            usage,
+        },
+    ) = if let Some(socket) = unsafe { crate::transport::node_socket(transport, conn_id) } {
+        let session =
+            Tls::new(auth, origin == ConnectionOrigin::Dialled).ok_or(ChannelRefusal::Handshake)?;
+        if !session.handshake(&socket) {
+            return Err(ChannelRefusal::Handshake);
+        }
+        let evidence = session.evidence().ok_or(ChannelRefusal::Handshake)?;
+        (Carriage::Tcp(Box::new((socket, session))), evidence)
+    } else {
+        // SAFETY: caller's unpublished slot remains live for this lookup.
+        unsafe { transport_evidence(transport, conn_id) }
+            .ok_or(ChannelRefusal::UnprotectedTransport)?
+    };
     if chain.is_empty() {
         return Err(ChannelRefusal::Handshake);
     }
     let (workload, id) = if let Some(source) = auth.workload() {
-        let id = source
-            .validate_peer(&chain)
+        let (id, lease) = source
+            .admit_peer(&chain, usage)
             .map_err(|_| ChannelRefusal::Workload)?;
-        (
-            Some(WorkloadPeer {
-                source: source.clone(),
-                chain,
-            }),
-            Some(id),
-        )
+        (Some(lease), Some(id))
     } else {
         (None, None)
     };
@@ -245,7 +310,8 @@ pub(super) unsafe fn establish(
         ChannelProtection {
             carriage,
             workload,
-            faulted: Mutex::new(false),
+            writer: Mutex::new(()),
+            faulted: AtomicBool::new(false),
         },
         exporter,
         id,
@@ -327,6 +393,25 @@ mod tests {
     }
 
     #[test]
+    fn withdrawal_during_frame_preparation_prevents_the_write() {
+        let mut channel = ChannelProtection::test_transport();
+        let (lease, revoke) = crate::workload::revocable_lease();
+        channel.workload = Some(lease);
+        let (state, mut transport) = recording_transport();
+        assert!(channel.valid());
+        // SAFETY: the test owns the transport and its recording state throughout.
+        let result = unsafe {
+            channel.send_prepared(&raw mut transport, 1, || {
+                revoke();
+                Some(b"withdrawn")
+            })
+        };
+        assert_eq!(result, Err(ChannelError::Faulted));
+        assert!(!channel.valid());
+        assert!(state.sent.lock_or_recover().is_empty());
+    }
+
+    #[test]
     fn failed_frame_send_faults_the_channel() {
         let local = ChannelProtection::test_transport();
         let (state, mut transport) = recording_transport();
@@ -337,6 +422,8 @@ mod tests {
                 local.send(&raw mut transport, 1, b"first"),
                 Err(ChannelError::Transport)
             );
+            assert!(!local.valid());
+            assert_eq!(local.recv(&raw mut transport, 1, &mut [0; 32]), None);
             state
                 .fail
                 .store(false, std::sync::atomic::Ordering::Release);

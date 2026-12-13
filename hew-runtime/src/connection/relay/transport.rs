@@ -25,7 +25,7 @@ struct Incoming {
 }
 
 #[derive(Debug, Default)]
-pub(super) struct Endpoint {
+pub(in crate::connection) struct Endpoint {
     incoming: Mutex<Incoming>,
     changed: Condvar,
     send_offset: Mutex<u64>,
@@ -50,7 +50,7 @@ impl Endpoint {
         true
     }
 
-    pub(super) fn close(&self) {
+    pub(in crate::connection) fn close(&self) {
         let mut incoming = self.incoming.lock_or_recover();
         incoming.closed = true;
         incoming.chunks.clear();
@@ -271,7 +271,7 @@ static OPS: HewTransportOps = HewTransportOps {
 pub(in crate::connection) unsafe fn evidence(
     transport: *const HewTransport,
     conn: c_int,
-) -> Option<Evidence> {
+) -> Option<(Arc<Endpoint>, Evidence)> {
     // SAFETY: caller pins a live transport or supplies null.
     let transport = unsafe { transport.as_ref() }?;
     if !std::ptr::eq(transport.ops, &raw const OPS) {
@@ -282,7 +282,7 @@ pub(in crate::connection) unsafe fn evidence(
     if conn != driver.circuit.conn_id {
         return None;
     }
-    driver.tls.evidence()
+    Some((driver.circuit.endpoint.clone()?, driver.tls.evidence()?))
 }
 
 #[cfg(test)]

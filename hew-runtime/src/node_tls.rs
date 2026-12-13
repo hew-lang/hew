@@ -306,8 +306,7 @@ pub(crate) fn mesh_tls_from_material(material: &MeshIdentityMaterial) -> MeshIde
     (tls, material.spki().to_vec())
 }
 
-/// Project a minted/loaded [`MeshTls`] identity into type-erased snapshot
-/// material for the `Node::load_keys` -> `PeerAuthConfig` path (D14).
+/// Keep the transport key in the snapshot for the lifetime of the node.
 fn material_from_mesh_tls(tls: &MeshTls, spki: &[u8]) -> MeshIdentityMaterial {
     let cert_chain_der = tls.cert_chain.iter().map(|c| c.as_ref().to_vec()).collect();
     MeshIdentityMaterial::from_shared_der(
@@ -316,16 +315,31 @@ fn material_from_mesh_tls(tls: &MeshTls, spki: &[u8]) -> MeshIdentityMaterial {
         spki.to_vec(),
     )
 }
+/// TCP, QUIC and relay connections share the same key exchange policy.
+pub(crate) fn hybrid_provider() -> Arc<rustls::crypto::CryptoProvider> {
+    let mut provider = aws_lc_rs::default_provider();
+    provider.kx_groups = vec![aws_lc_rs::kx_group::X25519MLKEM768];
+    Arc::new(provider)
+}
+
+/// Require a new credential exchange on every connection.
+pub(crate) fn configure_session(
+    server: &mut rustls::ServerConfig,
+    client: &mut rustls::ClientConfig,
+    alpn: &[u8],
+) {
+    server.send_tls13_tickets = 0;
+    client.resumption = rustls::client::Resumption::disabled();
+    server.alpn_protocols = vec![alpn.to_vec()];
+    client.alpn_protocols.clone_from(&server.alpn_protocols);
+}
+
 /// Build mutually authenticated TLS configs for direct and relayed carriage.
 pub(crate) fn checked_tls_configs(
     tls: &MeshTls,
     cluster_admission: bool,
 ) -> Result<(rustls::ServerConfig, rustls::ClientConfig), MeshError> {
-    let mut provider = aws_lc_rs::default_provider();
-    // Mesh peers are Hew nodes. Require the hybrid group for direct QUIC
-    // and for the TLS channel carried inside a relay.
-    provider.kx_groups = vec![aws_lc_rs::kx_group::X25519MLKEM768];
-    let provider = Arc::new(provider);
+    let provider = hybrid_provider();
 
     // ── Server config (verifies client certs via SPKI allowlist) ────────────
 
@@ -341,9 +355,6 @@ pub(crate) fn checked_tls_configs(
         .with_client_cert_verifier(client_verifier)
         .with_single_cert(tls.cert_chain.clone(), tls.private_key_der())
         .map_err(|e| MeshError::Tls(format!("server auth cert: {e}")))?;
-
-    server_rustls.send_tls13_tickets = 0;
-    server_rustls.alpn_protocols = vec![HEW_MESH_ALPN.to_vec()];
 
     // ── Client config (verifies server cert via SPKI allowlist) ─────────────
 
@@ -361,8 +372,7 @@ pub(crate) fn checked_tls_configs(
         .with_client_auth_cert(tls.cert_chain.clone(), tls.private_key_der())
         .map_err(|e| MeshError::Tls(format!("client auth cert: {e}")))?;
 
-    client_rustls.resumption = rustls::client::Resumption::disabled();
-    client_rustls.alpn_protocols = vec![HEW_MESH_ALPN.to_vec()];
+    configure_session(&mut server_rustls, &mut client_rustls, HEW_MESH_ALPN);
 
     Ok((server_rustls, client_rustls))
 }

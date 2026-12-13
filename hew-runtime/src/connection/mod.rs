@@ -43,6 +43,7 @@ use crate::routing::HewRoutingTable;
 use crate::transport::HewTransport;
 use crate::util::{CondvarExt, MutexExt};
 
+pub(crate) use channel::expire_workload_channels;
 pub(crate) use channel::ChannelError;
 use channel::ChannelProtection;
 
@@ -195,7 +196,11 @@ impl HewHandshake {
             crate::node_protocol_generated::NodeHandshake::decode(hew_codec::Format::Cbor, buf)
                 .ok()?;
         let node: [u8; 16] = wire.node.try_into().ok()?;
-        if node == [0; 16] || wire.incarnation == 0 {
+        if node == [0; 16]
+            || wire.incarnation == 0
+            || wire.proof.len() != ed25519_dalek::SIGNATURE_LENGTH
+            || wire.enrollment.len() > crate::cluster_admission::MAX_ENROLLMENT_BYTES
+        {
             return None;
         }
         Some(Self {

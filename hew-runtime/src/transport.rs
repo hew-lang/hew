@@ -802,6 +802,11 @@ pub(crate) unsafe fn hew_transport_is_tcp(transport: *const HewTransport) -> boo
 pub(crate) struct NodeSocket(Socket);
 
 impl NodeSocket {
+    /// Wake both halves of this exact TLS session without recycling its slot.
+    pub(crate) fn interrupt(&self) {
+        let _ = self.0.shutdown(std::net::Shutdown::Both);
+    }
+
     pub(crate) fn read_exact(&self, mut output: &mut [u8]) -> bool {
         while !output.is_empty() {
             if attempt_socket_timeout(&self.0, true).is_err() {

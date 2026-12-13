@@ -14,16 +14,19 @@ use std::time::Duration;
 use rustls::crypto::aws_lc_rs;
 use rustls::sign::CertifiedKey;
 use rustls_pki_types::{CertificateDer, PrivatePkcs8KeyDer, UnixTime};
+use sha2::{Digest, Sha256};
 use spiffe::transport::Endpoint;
 use spiffe::{SpiffeId, X509Bundle, X509Svid};
 use tokio::sync::watch;
-use x509_parser::prelude::parse_x509_certificate;
+use x509_parser::prelude::{parse_x509_certificate, parse_x509_crl};
 
 mod stream;
 mod tls;
 
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+pub(crate) use tests::revocable_lease;
 
 #[derive(serde::Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -66,6 +69,30 @@ pub struct Workload {
     local_id: Arc<str>,
     peers: Arc<HashSet<String>>,
     revisions: watch::Receiver<Option<Arc<Material>>>,
+}
+
+/// Keep the expiry and a continuous trust revision for an admitted peer.
+/// A superseded private key need not stay alive for the session.
+pub(crate) struct PeerLease {
+    source: Workload,
+    trust: Arc<[u8; 32]>,
+    expires: u64,
+}
+
+impl PeerLease {
+    pub(crate) fn valid(&self) -> bool {
+        let now = UnixTime::now().as_secs();
+        now < self.expires
+            && self.source.revisions.has_changed().is_ok()
+            && self
+                .source
+                .revisions
+                .borrow()
+                .as_ref()
+                .is_some_and(|current| {
+                    now < current.expires && Arc::ptr_eq(&self.trust, &current.trust)
+                })
+    }
 }
 
 impl std::fmt::Debug for Workload {
@@ -117,15 +144,15 @@ impl Workload {
         if allowed.is_empty() {
             return Err(invalid("SPIFFE peer allowlist must not be empty"));
         }
-        let endpoint = Endpoint::parse(endpoint).map_err(|_| invalid("invalid SPIFFE endpoint"))?;
-        if !matches!(&endpoint, Endpoint::Unix(path) if path.is_absolute()) {
-            return Err(invalid("SPIFFE requires an absolute Unix socket path"));
-        }
         if !cfg!(unix) {
             return Err(io::Error::new(
                 io::ErrorKind::Unsupported,
                 "SPIFFE requires a Unix socket",
             ));
+        }
+        let endpoint = Endpoint::parse(endpoint).map_err(|_| invalid("invalid SPIFFE endpoint"))?;
+        if !matches!(&endpoint, Endpoint::Unix(path) if path.is_absolute()) {
+            return Err(invalid("SPIFFE requires an absolute Unix socket path"));
         }
         let revisions = stream::subscribe(endpoint, id)?;
         let result = Self {
@@ -158,20 +185,16 @@ impl Workload {
         Ok(material)
     }
 
-    /// Recheck a previously authenticated peer against the current bundle and policy.
-    ///
-    /// # Errors
-    /// Rejects withdrawn or expired material and any unauthorized chain.
-    pub fn validate_peer(&self, chain: &[CertificateDer<'_>]) -> io::Result<String> {
+    /// Verify the negotiated chain against a single revision before admission.
+    pub(crate) fn admit_peer(
+        &self,
+        chain: &[CertificateDer<'_>],
+        usage: webpki::KeyUsage,
+    ) -> io::Result<(String, PeerLease)> {
         let (leaf, intermediates) = chain
             .split_first()
             .ok_or_else(|| invalid("missing peer leaf"))?;
-        self.verify(
-            leaf,
-            intermediates,
-            UnixTime::now(),
-            webpki::KeyUsage::client_auth(),
-        )
+        self.verify(leaf, intermediates, UnixTime::now(), usage)
     }
 
     fn verify(
@@ -180,14 +203,21 @@ impl Workload {
         intermediates: &[CertificateDer<'_>],
         now: UnixTime,
         usage: webpki::KeyUsage,
-    ) -> io::Result<String> {
+    ) -> io::Result<(String, PeerLease)> {
         let current = self.current()?;
-        current.verify_chain(leaf, intermediates, now, usage)?;
+        let expires = current.verify_chain(leaf, intermediates, now, usage)?;
         let id = peer_id(leaf)?;
         if !self.peers.contains(&id) {
             return Err(invalid("SPIFFE peer is outside the local policy"));
         }
-        Ok(id)
+        Ok((
+            id,
+            PeerLease {
+                source: self.clone(),
+                trust: current.trust.clone(),
+                expires: expires.min(current.expires),
+            },
+        ))
     }
 }
 
@@ -195,6 +225,8 @@ struct Material {
     signing: Arc<CertifiedKey>,
     roots: rustls::RootCertStore,
     crls: Vec<webpki::CertRevocationList<'static>>,
+    // A new allocation marks a trust change, including restoration after a gap.
+    trust: Arc<[u8; 32]>,
     expires: u64,
 }
 
@@ -264,10 +296,25 @@ impl Material {
                 .add(CertificateDer::from(authority.as_bytes()))
                 .map_err(|_| invalid("invalid SPIFFE authority"))?;
         }
+        let now = UnixTime::now();
+        let mut expires = u64::MAX;
+        let mut trust = Sha256::new();
+        trust.update(Sha256::digest(&entry.bundle));
         let crls = response
             .crls
             .iter()
             .map(|der| {
+                let malformed = || invalid("invalid SPIFFE revocation interval");
+                let (rest, crl) = parse_x509_crl(der).map_err(|_| malformed())?;
+                let start =
+                    u64::try_from(crl.last_update().timestamp()).map_err(|_| malformed())?;
+                let end = u64::try_from(crl.next_update().ok_or_else(malformed)?.timestamp())
+                    .map_err(|_| malformed())?;
+                if !rest.is_empty() || !(start..end).contains(&now.as_secs()) {
+                    return Err(malformed());
+                }
+                expires = expires.min(end);
+                trust.update(Sha256::digest(der));
                 webpki::OwnedCertRevocationList::from_der(der)
                     .map(Into::into)
                     .map_err(|_| invalid("invalid SPIFFE revocation list"))
@@ -288,19 +335,20 @@ impl Material {
             signing: Arc::new(signing),
             roots,
             crls,
-            expires: 0,
+            trust: Arc::new(trust.finalize().into()),
+            expires,
         };
         let (leaf, intermediates) = material
             .signing
             .cert
             .split_first()
             .ok_or_else(|| invalid("empty SVID"))?;
-        material.expires = material.verify_chain(
+        material.expires = material.expires.min(material.verify_chain(
             leaf,
             intermediates,
-            UnixTime::now(),
+            now,
             webpki::KeyUsage::client_auth(),
-        )?;
+        )?);
         Ok(material)
     }
 

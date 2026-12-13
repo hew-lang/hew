@@ -41,8 +41,7 @@ unsafe extern "C" fn fail_once_then_record_send(
     }
 }
 
-/// A failed frame faults its stream. Parked gossip remains owned by the
-/// connection, but a retry must not reuse that stream.
+/// A failed frame faults its stream. No retry can reuse that stream.
 #[cfg(feature = "quic")]
 #[test]
 fn failed_gossip_flush_does_not_retry_a_faulted_stream() {
@@ -85,7 +84,7 @@ fn failed_gossip_flush_does_not_retry_a_faulted_stream() {
 
         (&*cluster).emit_registry_add("svc", test_location(1, 0x77));
 
-        // Initial flush: the send fails; the frame must be parked, not lost.
+        // A transport error can follow a partial write.
         flush_registry_gossip_to_connection(&*mgr, 10, token, HEW_FEATURE_SUPPORTS_GOSSIP);
         assert!(
             (*state)
@@ -97,9 +96,10 @@ fn failed_gossip_flush_does_not_retry_a_faulted_stream() {
         );
         assert_eq!(
             (*mgr).pending_registry_flush_count.load(Ordering::Acquire),
-            1,
-            "the failed flush must park its frames"
+            0,
+            "a terminal transport error cannot be retried"
         );
+        assert!(take_hew_last_error().unwrap().contains("dropped 1 unsent"));
 
         retry_pending_registry_flush(&*mgr, 10, token);
         assert!(
@@ -112,8 +112,8 @@ fn failed_gossip_flush_does_not_retry_a_faulted_stream() {
         );
         assert_eq!(
             (*mgr).pending_registry_flush_count.load(Ordering::Acquire),
-            1,
-            "undelivered frames must not be reported as a completed flush"
+            0,
+            "no retry may be queued for a broken stream"
         );
 
         hew_connmgr_free(mgr);
@@ -339,7 +339,7 @@ fn registry_retry_uses_current_local_name() {
 #[test]
 fn retry_attempts_ceiling_drops_parked_frames() {
     let state = Box::into_raw(Box::new(FailingOnceSends {
-        fail_remaining: AtomicUsize::new(usize::MAX),
+        fail_remaining: AtomicUsize::new(0),
         sends: Mutex::new(Vec::new()),
     }));
     let ops = Box::new(crate::transport::HewTransportOps {
@@ -375,8 +375,14 @@ fn retry_attempts_ceiling_drops_parked_frames() {
         (&*mgr).connections.access(|conns| conns.push(peer));
         let token = test_publish_claim(&*mgr, 2, 10);
 
-        (&*cluster).emit_registry_add("svc", test_location(1, 0x99));
-        flush_registry_gossip_to_connection(&*mgr, 10, token, HEW_FEATURE_SUPPORTS_GOSSIP);
+        // The local registry rejects a foreign origin during preparation.
+        // Unlike a failed write this leaves the channel usable for retries.
+        let registry = crate::hew_node::HewRegistry::default();
+        (*mgr).registry = &raw const registry;
+        assert_eq!(
+            hew_connmgr_broadcast_registry_gossip(mgr, "svc", test_location(3, 0x99), true),
+            0
+        );
         assert_eq!(
             (*mgr).pending_registry_flush_count.load(Ordering::Acquire),
             1

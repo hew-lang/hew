@@ -34,7 +34,11 @@ pub(in crate::connection) struct Tls {
     receive: Mutex<Receive>,
 }
 
-pub(in crate::connection) type Evidence = ([u8; 32], Vec<CertificateDer<'static>>);
+pub(in crate::connection) struct Evidence {
+    pub(super) exporter: [u8; 32],
+    pub(super) chain: Vec<CertificateDer<'static>>,
+    pub(super) usage: webpki::KeyUsage,
+}
 
 impl Tls {
     pub(in crate::connection) fn new(auth: &PeerAuthSnapshot, initiator: bool) -> Option<Self> {
@@ -124,7 +128,15 @@ impl Tls {
         let exporter = connection
             .export_keying_material([0; 32], EXPORTER_LABEL, Some(&[]))
             .ok()?;
-        Some((exporter, connection.peer_certificates()?.to_vec()))
+        Some(Evidence {
+            exporter,
+            chain: connection.peer_certificates()?.to_vec(),
+            // Relayed connections use either TLS role at the endpoint.
+            usage: match &*connection {
+                rustls::Connection::Client(_) => webpki::KeyUsage::server_auth(),
+                rustls::Connection::Server(_) => webpki::KeyUsage::client_auth(),
+            },
+        })
     }
 
     pub(in crate::connection) fn send(&self, io: &impl ByteStream, payload: &[u8]) -> bool {

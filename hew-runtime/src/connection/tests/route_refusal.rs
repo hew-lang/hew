@@ -238,7 +238,7 @@ fn publication_refuses_peer_whose_route_slot_is_reserved() {
             let mgr_send = mgr_send;
             // Park like a real reader inside recv() until the close wakes us.
             let _ = wake_rx.recv();
-            reader_cleanup(mgr_send.0, CONN_ID, &reader_stop);
+            reader_cleanup(mgr_send.0, CONN_ID, token, &reader_stop);
             let _ = reader_done_tx.send(());
         }));
         let publication_sync = Arc::clone(&actor.publication_sync);

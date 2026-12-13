@@ -436,6 +436,8 @@ unsafe fn run_one_period(node: *mut HewNode) {
     // 1c. Close buried peers' connections that did not refute in time.
     // SAFETY: as above.
     unsafe { connection::expire_refuting_claims(&*conn_ptr, crate::clock::hew_now_ms()) };
+    // SAFETY: the running node owns the manager for this tick.
+    unsafe { connection::expire_workload_channels(&*conn_ptr) };
     if target == 0 {
         return;
     }

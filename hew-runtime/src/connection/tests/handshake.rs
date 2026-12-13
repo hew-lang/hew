@@ -75,25 +75,39 @@ fn schema_hash_mismatch_rejected() {
     assert!(!schema_compatible(&local, &peer));
 }
 
+fn signed_handshake() -> HewHandshake {
+    let signer = crate::node_signer::NodeSigner::ephemeral().unwrap();
+    let mut record = local_handshake(signer.node_id(), 1);
+    record.sign(&signer, &[5; 32]);
+    assert!(record.authenticates(&[5; 32]));
+    assert!(!record.authenticates(&[6; 32]));
+    record
+}
+
 #[test]
 fn service_sessions_are_optional_for_handshake_compatibility() {
     let local = local_handshake(test_node_identity(1), 1);
-    let mut legacy = local_handshake(test_node_identity(2), 1);
-    legacy.feature_flags &= !HEW_FEATURE_SUPPORTS_SERVICE_SESSIONS;
-    let legacy = HewHandshake::deserialize(&legacy.serialize()).unwrap();
-    assert!(version_compatible(&local, &legacy));
-    assert!(schema_compatible(&local, &legacy));
+    let mut peer = signed_handshake();
+    peer.feature_flags &= !HEW_FEATURE_SUPPORTS_SERVICE_SESSIONS;
+    let peer = HewHandshake::deserialize(&peer.serialize()).unwrap();
+    assert!(
+        !peer.authenticates(&[5; 32]),
+        "the proof covers capability flags"
+    );
+    assert!(version_compatible(&local, &peer));
+    assert!(schema_compatible(&local, &peer));
     assert!(super::super::handshake::negotiates_responder_commit(
-        &local, &legacy
+        &local, &peer
     ));
     assert!(supports_service_sessions(local.feature_flags));
-    assert!(!supports_service_sessions(legacy.feature_flags));
+    assert!(!supports_service_sessions(peer.feature_flags));
 }
 
 #[test]
 fn handshake_rejects_invalid_identity_session_key_and_old_fixed_record() {
-    let local = local_handshake(test_node_identity(1), 1);
+    let local = signed_handshake();
     let encoded = local.serialize();
+    assert_eq!(HewHandshake::deserialize(&encoded), Some(local));
     let wire =
         crate::node_protocol_generated::NodeHandshake::decode(hew_codec::Format::Cbor, &encoded)
             .expect("checked record");
@@ -102,6 +116,18 @@ fn handshake_rejects_invalid_identity_session_key_and_old_fixed_record() {
     assert!(HewHandshake::deserialize(&invalid.encode(hew_codec::Format::Cbor)).is_none());
     invalid = wire.clone();
     invalid.node.fill(0);
+    assert!(HewHandshake::deserialize(&invalid.encode(hew_codec::Format::Cbor)).is_none());
+    for size in [0, 63, 65] {
+        invalid = wire.clone();
+        invalid.proof.resize(size, 0);
+        assert!(HewHandshake::deserialize(&invalid.encode(hew_codec::Format::Cbor)).is_none());
+    }
+    invalid = wire.clone();
+    invalid
+        .enrollment
+        .resize(crate::cluster_admission::MAX_ENROLLMENT_BYTES, 1);
+    assert!(HewHandshake::deserialize(&invalid.encode(hew_codec::Format::Cbor)).is_some());
+    invalid.enrollment.push(1);
     assert!(HewHandshake::deserialize(&invalid.encode(hew_codec::Format::Cbor)).is_none());
     invalid = wire;
     invalid.signer.pop();
@@ -112,7 +138,8 @@ fn handshake_rejects_invalid_identity_session_key_and_old_fixed_record() {
 
 #[test]
 fn handshake_rejects_unknown_duplicate_missing_and_trailing_fields() {
-    let encoded = local_handshake(test_node_identity(1), 1).serialize();
+    let encoded = signed_handshake().serialize();
+    assert!(HewHandshake::deserialize(&encoded).is_some());
     let mut invalid = encoded.clone();
     assert_eq!(invalid[0], 0xa8);
     invalid[0] = 0xa9;
@@ -124,7 +151,7 @@ fn handshake_rejects_unknown_duplicate_missing_and_trailing_fields() {
     assert!(HewHandshake::deserialize(&invalid).is_none());
     invalid = encoded.clone();
     invalid[0] = 0xa7;
-    invalid.truncate(invalid.len() - 2); // Omit the required proof.
+    invalid.truncate(invalid.len() - 67); // Omit key 8 and the 64-byte proof.
     assert!(HewHandshake::deserialize(&invalid).is_none());
     invalid = encoded;
     invalid.push(0);
@@ -133,7 +160,7 @@ fn handshake_rejects_unknown_duplicate_missing_and_trailing_fields() {
 
 #[test]
 fn generated_handshake_u16_bounds_share_existing_formats() {
-    let encoded = local_handshake(test_node_identity(1), 1).serialize();
+    let encoded = signed_handshake().serialize();
     let mut wire =
         crate::node_protocol_generated::NodeHandshake::decode(hew_codec::Format::Cbor, &encoded)
             .expect("handshake");

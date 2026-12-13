@@ -215,7 +215,7 @@ impl TeardownRace {
             actor.reader_handle = Some(std::thread::spawn(move || {
                 let mgr_send = mgr_send;
                 let _ = wake_rx.recv();
-                reader_cleanup(mgr_send.0, conn_id, &reader_stop);
+                reader_cleanup(mgr_send.0, conn_id, token, &reader_stop);
                 let _ = done_tx.send(());
             }));
             done_rx

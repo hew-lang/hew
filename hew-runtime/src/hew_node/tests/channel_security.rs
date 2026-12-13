@@ -70,6 +70,33 @@ fn tcp_accept_requires_hybrid_tls_before_publishing_a_peer() {
         Err(error) if error.kind() == std::io::ErrorKind::ConnectionReset => {}
         other => panic!("plaintext connection should close: {other:?}"),
     }
+    // Offer TLS 1.3 and the right application protocol, with only classical
+    // X25519. Refusal must precede the server's first handshake flight.
+    use rustls::crypto::aws_lc_rs;
+    let mut provider = aws_lc_rs::default_provider();
+    provider.kx_groups = vec![aws_lc_rs::kx_group::X25519];
+    let mut config = rustls::ClientConfig::builder_with_provider(Arc::new(provider))
+        .with_protocol_versions(&[&rustls::version::TLS13])
+        .unwrap()
+        .with_root_certificates(rustls::RootCertStore::empty())
+        .with_no_client_auth();
+    config.alpn_protocols = vec![crate::node_tls::HEW_MESH_ALPN.to_vec()];
+    let mut client =
+        rustls::ClientConnection::new(Arc::new(config), "hew-mesh.local".try_into().unwrap())
+            .unwrap();
+    let mut classical = TcpStream::connect(("127.0.0.1", port_b)).unwrap();
+    classical
+        .set_read_timeout(Some(Duration::from_secs(4)))
+        .unwrap();
+    while client.wants_write() {
+        assert!(client.write_tls(&mut classical).unwrap() > 0);
+    }
+    match classical.read(&mut first) {
+        Ok(0) => {}
+        Ok(1) if first[0] == 21 => {} // TLS alert
+        Err(error) if error.kind() == std::io::ErrorKind::ConnectionReset => {}
+        other => panic!("classical-only TLS should close without a ServerHello: {other:?}"),
+    }
     // SAFETY: node_b is live and started.
     let installed = unsafe { connection::hew_connmgr_count((*node_b.as_ptr()).conn_mgr) };
     assert_eq!(installed, 0);

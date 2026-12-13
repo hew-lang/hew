@@ -895,6 +895,21 @@ fn commit_publication(
         set_last_error("connection publication cancelled before establishment");
         return false;
     }
+    // The reader may have observed a terminal error before installation, or
+    // trust may have changed while admission waited for its predecessor.
+    let valid = mgr.connections.access(|connections| {
+        connections.iter().any(|connection| {
+            connection.conn_id == conn_id
+                && connection.publication_token == publication_token
+                && connection.channel.valid()
+        })
+    });
+    if !valid {
+        drop(publication);
+        let _ = remove_connection(mgr, conn_id, Some(publication_token));
+        set_last_error("connection closed or lost trust before publication");
+        return false;
+    }
     let mut drain = false;
     let mut rejected = false;
     let result = settle_identity_claim(

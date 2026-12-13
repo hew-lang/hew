@@ -106,12 +106,29 @@ async fn follow(
     while let Ok(Some(update)) = updates.message().await {
         let revision = Material::new(id, &update);
         let status = revision.as_ref().map(|_| ()).map_err(invalid_update);
-        sender.send_replace(revision.ok().map(Arc::new));
+        publish(sender, revision.ok());
         if let Some(ready) = startup.take() {
             let _ = ready.send(status);
         }
         *backoff = Duration::from_millis(200);
     }
+}
+
+/// Preserve a trust revision through renewals only. After a gap or a trust
+/// change even a peer that missed the intervening update must reconnect.
+pub(super) fn publish(sender: &watch::Sender<Revision>, next: Option<Material>) {
+    sender.send_modify(|current| {
+        *current = next.map(|mut material| {
+            if let Some(previous) = current.as_ref() {
+                if previous.expires > super::UnixTime::now().as_secs()
+                    && previous.trust == material.trust
+                {
+                    material.trust = previous.trust.clone();
+                }
+            }
+            Arc::new(material)
+        });
+    });
 }
 
 fn invalid_update(error: &io::Error) -> io::Error {

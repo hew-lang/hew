@@ -53,6 +53,17 @@ fn fixture(
     (workload, sender)
 }
 
+pub(crate) fn revocable_lease() -> (PeerLease, impl FnOnce()) {
+    let ca = authority();
+    let (client, tx) = fixture(LOCAL, PEER, &issue(&ca, LOCAL, 1));
+    let peer = issue(&ca, PEER, 2);
+    let chain = [CertificateDer::from(peer.svids[0].chain.as_slice())];
+    let (_, lease) = client
+        .admit_peer(&chain, webpki::KeyUsage::server_auth())
+        .unwrap();
+    (lease, move || stream::publish(&tx, None))
+}
+
 fn handshake(
     client: &rustls::ClientConfig,
     server: &rustls::ServerConfig,
@@ -122,11 +133,18 @@ fn reject_untrusted_update_expiry_and_revocation() {
     let peer = issue(&ca, PEER, 2);
     let chain = [CertificateDer::from(peer.svids[0].chain.as_slice())];
     let (client, tx) = fixture(LOCAL, PEER, &update);
-    assert_eq!(client.validate_peer(&chain).unwrap(), PEER);
+    let (name, lease) = client
+        .admit_peer(&chain, webpki::KeyUsage::server_auth())
+        .unwrap();
+    assert_eq!(name, PEER);
+    assert!(lease.valid());
     let mut expired = Material::new(&id, &update).unwrap();
     expired.expires = UnixTime::now().as_secs();
     tx.send_replace(Some(Arc::new(expired)));
-    assert!(client.validate_peer(&chain).is_err());
+    assert!(client
+        .admit_peer(&chain, webpki::KeyUsage::server_auth())
+        .is_err());
+    assert!(!lease.valid());
     let crl = rcgen::CertificateRevocationListParams {
         this_update: date_time_ymd(2020, 1, 1),
         next_update: date_time_ymd(2099, 1, 1),
@@ -144,13 +162,50 @@ fn reject_untrusted_update_expiry_and_revocation() {
     .unwrap();
     update.crls.push(crl.der().to_vec());
     tx.send_replace(Some(material(&update)));
-    assert!(client.validate_peer(&chain).is_err());
+    assert!(client
+        .admit_peer(&chain, webpki::KeyUsage::server_auth())
+        .is_err());
     update.crls.clear();
     update.svids[0].key.clone_from(&peer.svids[0].key);
     assert!(Material::new(&id, &update).is_err());
     assert!(Material::new(&id, &peer).is_err());
     drop(tx);
     assert!(client.current().is_err());
+}
+
+#[cfg(not(unix))]
+#[test]
+fn workload_policy_requires_local_socket_support() {
+    let error = Workload::connect("unix:///agent.sock", LOCAL, &[PEER.into()]).unwrap_err();
+    assert_eq!(error.kind(), io::ErrorKind::Unsupported);
+}
+
+#[test]
+fn renewal_preserves_authority_but_a_missed_withdrawal_requires_readmission() {
+    let ca = authority();
+    let id = workload_id(LOCAL).unwrap();
+    let (client, tx) = fixture(LOCAL, PEER, &issue(&ca, LOCAL, 1));
+    let peer = issue(&ca, PEER, 2);
+    let chain = [CertificateDer::from(peer.svids[0].chain.as_slice())];
+    let (_, lease) = client
+        .admit_peer(&chain, webpki::KeyUsage::server_auth())
+        .unwrap();
+    let renewal = || Material::new(&id, &issue(&ca, LOCAL, 3)).unwrap();
+    stream::publish(&tx, Some(renewal()));
+    assert!(lease.valid());
+    stream::publish(&tx, None);
+    stream::publish(&tx, Some(renewal()));
+    assert!(!lease.valid());
+    let (_, replacement) = client
+        .admit_peer(&chain, webpki::KeyUsage::server_auth())
+        .unwrap();
+    assert!(replacement.valid());
+    stream::publish(
+        &tx,
+        Some(Material::new(&id, &issue(&authority(), LOCAL, 4)).unwrap()),
+    );
+    stream::publish(&tx, Some(renewal()));
+    assert!(!replacement.valid());
 }
 
 #[test]

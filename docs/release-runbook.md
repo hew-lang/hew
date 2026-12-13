@@ -73,10 +73,11 @@ Release artefacts on the GitHub Release:
 
 - `hew-v<version>-<platform>.tar.gz` / `.zip`: qualified platform toolchains;
   both Linux architectures are required
-- `hew-v<version>-wasm32-wasip1-libs.tar.gz`: the WASI runtime and standard
-  library (`libhew_runtime.a`, `libhew_std.a`), when its producer succeeds.
-  Native archives also carry these libraries when available; native packaging
-  proceeds without them after an optional WASI producer failure
+- `hew-v<version>-wasm32-wasip1-libs.tar.gz` carries the WASI runtime,
+  standard library, target C library and notices in
+  [the portable file list](../scripts/wasi-sdk-files.txt). Distribute the
+  complete directory with each SDK. A native-only job that allows a missing
+  WASI producer may omit the entire directory. The Linux live SDK requires it.
 - `hew-lang-wasm-<version>.tgz`, `hew-lang-sandbox-vm-<version>.tgz`: the
   exact npm tarballs published to both registries
 - `hew-v<version>-reference-docs.tar.gz`: generated language guides and API

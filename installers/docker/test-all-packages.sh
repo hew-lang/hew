@@ -151,6 +151,27 @@ else
         --only "tarball,debian,rpm,arch"
 fi
 
+# Compare the target libraries with the compiler archive after installation.
+# A host packaging tool can try to strip guest objects inside static archives.
+release="hew-v${VERSION}-linux-${TARGET_ARCH}"
+wasi_checksums=""
+if [[ -f "${DIST_DIR}/${release}.tar.gz" ]]; then
+    wasi_checksums=$(
+        python3 - "${DIST_DIR}/${release}.tar.gz" <<'PYTHON'
+from hashlib import sha256
+from pathlib import PurePosixPath
+import sys
+import tarfile
+
+with tarfile.open(sys.argv[1], "r|gz") as sdk:
+    for entry in sdk:
+        path = PurePosixPath(entry.name)
+        if entry.isfile() and path.parent.parts[-2:] == ("lib", "wasm32-wasip1"):
+            print(sha256(sdk.extractfile(entry).read()).hexdigest(), " " + path.name)
+PYTHON
+    )
+fi
+
 # Locate the built RPM for this architecture, with or without a dist tag.
 RPM_PKG=""
 for package in "${DIST_DIR}/hew-${VERSION}-1.${TARGET_ARCH}.rpm" \
@@ -186,6 +207,14 @@ _run_test() {
     fi
     if [[ -f "$RPM_PKG" ]]; then
         cp "${DIST_DIR}/libhew${VERSION}-${RPM_PKG##*/hew-}" "$tmpdir/"
+    fi
+
+    if [[ -n "$wasi_checksums" && "$label" != alpine-* ]]; then
+        printf '%s\n' "$wasi_checksums" >"${tmpdir}/wasi.sha256"
+        install_cmds+='
+            cd /usr/lib/hew/wasm32-wasip1 || cd /usr/lib64/hew/wasm32-wasip1
+            sha256sum -c /pkg/wasi.sha256
+        '
     fi
 
     local output

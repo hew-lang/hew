@@ -37,6 +37,9 @@ package() {
   # Combined runtime + stdlib library
   install -Dm644 "${_srcdir}/lib/libhew.a" \
     "${pkgdir}/usr/lib/hew/libhew.a"
+  if [ -d "${_srcdir}/lib/wasm32-wasip1" ]; then
+    cp -R "${_srcdir}/lib/wasm32-wasip1" "${pkgdir}/usr/lib/hew/"
+  fi
 
   # Shared runtime for `hew build --link=dynamic`, named for the exact
   # release, in the libdir the loader searches; the compiler finds it through

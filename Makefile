@@ -13,7 +13,7 @@
 #     bin/hew              — compiler driver + package manager (Rust)
 #     lib/libhew.a         — combined library: runtime + all stdlib packages
 #     lib/<native-triple>/libhew.a — host/cross consumer-linkable archives
-#     lib/wasm32-wasip1/*.a — WASM runtime + focused wire stdlib archives
+#     lib/wasm32-wasip1/*.a — WASM runtime, standard library and WASI libc
 #     std/*.hew            — standard library stubs
 #
 # Each entry under build/ is a symlink into the real Cargo output dirs,
@@ -765,14 +765,25 @@ libhew-cross-release-lib:
 # Keep the Cargo output filenames out of Make's target graph for the same
 # spacious-target-directory reason as libhew-debug. Cargo's own incremental
 # graph makes repeated invocations cheap and authoritative.
+# Use the C library built for the same guest as the runtime. A distinct
+# archive name keeps -lc in live component builds on their own SDK's sysroot.
+WASI_SDK_FILES = $(shell cat "$(MAKEFILE_ROOT)/scripts/wasi-sdk-files.txt")
+define stage_wasi_libc
+	@libdir=$$(rustc --print target-libdir --target wasm32-wasip1) && \
+		cp "$$libdir/self-contained/libc.a" "$(1)/libwasi_libc.a"
+	@cp "$(MAKEFILE_ROOT)/licenses/WASI-LIBC-LICENSES" "$(1)/"
+endef
+
 .PHONY: wasm-runtime-debug wasm-runtime-release stage-portable-release-libs
 wasm-runtime-debug:
 	$(WASM_UNINSTRUMENTED_ENV) cargo build -p hew-runtime -p hew-std --target wasm32-wasip1 --no-default-features
+	$(call stage_wasi_libc,$(WASM_DEBUG_DIR))
 
 wasm-runtime-release:
 	@# The release profile's line tables serve the native compiler; the
 	@# portable WASI archives have no debugger path and ship without them.
 	$(WASM_UNINSTRUMENTED_ENV) CARGO_PROFILE_RELEASE_DEBUG=0 cargo build -p hew-runtime -p hew-std --target wasm32-wasip1 --no-default-features --release
+	$(call stage_wasi_libc,$(WASM_RELEASE_DIR))
 
 # Stage the platform-independent release libraries for packaging/CI transfer.
 # Make owns product membership; callers choose only the destination.
@@ -780,8 +791,9 @@ PORTABLE_RELEASE_LIB_DIR := $(BUILD_DIR)/portable-release-libs
 stage-portable-release-libs: wasm-runtime-release
 	@rm -rf "$(PORTABLE_RELEASE_LIB_DIR)"
 	@mkdir -p "$(PORTABLE_RELEASE_LIB_DIR)/wasm32-wasip1"
-	@cp "$(WASM_RELEASE_DIR)/libhew_runtime.a" "$(PORTABLE_RELEASE_LIB_DIR)/wasm32-wasip1/"
-	@cp "$(WASM_RELEASE_DIR)/libhew_std.a" "$(PORTABLE_RELEASE_LIB_DIR)/wasm32-wasip1/"
+	@set -e; for file in $(WASI_SDK_FILES); do \
+		cp "$(WASM_RELEASE_DIR)/$$file" "$(PORTABLE_RELEASE_LIB_DIR)/wasm32-wasip1/"; \
+	done
 
 # Assemble the platform-neutral release tree before platform-specific
 # stripping, signing, archiving, and post-extraction smoke tests. The inputs are
@@ -1212,8 +1224,8 @@ assemble: require-host-cargo-target | hew assemble-host-debug libhew-cross-relea
 		[ -e "$$runtime" ] || continue; \
 		ln -sfn "$(LINK_UP2)$$runtime" "$(BUILD_DIR)/lib/$$(basename "$$runtime")"; \
 	done
-	@# WASM runtime + focused wire stdlib archives (symlink if built)
-	@for lib in libhew_runtime.a libhew_std.a; do \
+	@# WASM runtime, standard library and WASI libc (symlink if built)
+	@for lib in $(WASI_SDK_FILES); do \
 		if [ -f "$(WASM_DEBUG_DIR)/$$lib" ]; then \
 			mkdir -p "$(BUILD_DIR)/lib/wasm32-wasip1"; \
 			ln -sfn "$(LINK_UP3)$(WASM_DEBUG_DIR)/$$lib" \
@@ -1335,7 +1347,7 @@ assemble-release: require-host-cargo-target release-host libhew-cross-release-li
 		[ -e "$$runtime" ] || continue; \
 		ln -sfn "$(LINK_UP2)$$runtime" "$(BUILD_DIR)/lib/$$(basename "$$runtime")"; \
 	done
-	@for lib in libhew_runtime.a libhew_std.a; do \
+	@for lib in $(WASI_SDK_FILES); do \
 		if [ -f "$(WASM_RELEASE_DIR)/$$lib" ]; then \
 			mkdir -p "$(BUILD_DIR)/lib/wasm32-wasip1"; \
 			ln -sfn "$(LINK_UP3)$(WASM_RELEASE_DIR)/$$lib" \
@@ -2026,10 +2038,10 @@ define require_release_artifacts
 		|| { echo "Error: release hew not built. Run 'make release' first."; exit 1; }
 	@test -f "$(RELEASE_LIBHEW)" \
 		|| { echo "Error: $(notdir $(RELEASE_LIBHEW)) not built. Run 'make release' first."; exit 1; }
-	@test -f "$(WASM_RELEASE_DIR)/libhew_runtime.a" \
-		|| { echo "Error: wasm runtime not built. Run 'make release' first."; exit 1; }
-	@test -f "$(WASM_RELEASE_DIR)/libhew_std.a" \
-		|| { echo "Error: wasm standard library not built. Run 'make release' first."; exit 1; }
+	@for file in $(WASI_SDK_FILES); do \
+		test -f "$(WASM_RELEASE_DIR)/$$file" \
+			|| { echo "Error: missing WASI $$file. Run 'make release' first."; exit 1; }; \
+	done
 endef
 
 install: require-host-cargo-target ## Develop: install the release toolchain under PREFIX and DESTDIR
@@ -2044,12 +2056,10 @@ install: require-host-cargo-target ## Develop: install the release toolchain und
 	install -d "$(DESTDIR)$(PREFIX)/share/hew"
 	install -m 755 "$(RELEASE_HEW)"                    "$(DESTDIR)$(PREFIX)/bin/hew$(EXE_SUFFIX)"
 	install -m 644 "$(RELEASE_LIBHEW)"                 "$(DESTDIR)$(PREFIX)/lib/$(LIBHEW_NAME)"
-	@for lib in libhew_runtime.a libhew_std.a; do \
-		if [ -f "$(WASM_RELEASE_DIR)/$$lib" ]; then \
-			install -d "$(DESTDIR)$(PREFIX)/lib/wasm32-wasip1"; \
-			install -m 644 "$(WASM_RELEASE_DIR)/$$lib" \
-				"$(DESTDIR)$(PREFIX)/lib/wasm32-wasip1/$$lib"; \
-		fi; \
+	install -d "$(DESTDIR)$(PREFIX)/lib/wasm32-wasip1"
+	@set -e; for file in $(WASI_SDK_FILES); do \
+		install -m 644 "$(WASM_RELEASE_DIR)/$$file" \
+			"$(DESTDIR)$(PREFIX)/lib/wasm32-wasip1/$$file"; \
 	done
 	@# Native per-triple lib subtree — mirrors assemble-release and gives
 	@# find_hew_lib() its preferred lib/<triple>/libhew.a probe path.

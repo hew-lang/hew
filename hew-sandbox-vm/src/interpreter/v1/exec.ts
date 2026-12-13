@@ -1,4 +1,4 @@
-import { MailboxObservation } from "./observe.js";
+import { RuntimeObservation } from "./observe.js";
 import {
   BrowserDirectories,
   isFileAcquisition,
@@ -19,7 +19,11 @@ import { executeCodec } from "./codecs.js";
 import { UrlHandleTable } from "./url.js";
 import { WasmOwners } from "./wasm-owners.js";
 import { XmlHandles } from "./xml.js";
-import { actorIdentical } from "./actor-identity.js";
+import {
+  actorIdentical,
+  ActorRegistry,
+  type ActorHandle,
+} from "./actor-identity.js";
 import { ActorTurns, type TurnContext } from "./actor-waits.js";
 import { TraceBuilder, runtimeFailure } from "../trace.js";
 import type {
@@ -313,6 +317,7 @@ type TurnWait =
   | { kind: "reply" | "stream" | "io" | "task" };
 
 interface ActorInstance {
+  readonly handle: ActorHandle;
   budget?: ManagedBudget;
   stateLease?: ManagedLease;
   /** Native encoding error slots follow actor identity across handler turns. */
@@ -766,7 +771,7 @@ class ExecutorV1 {
   private readonly host: ShimHost;
   private readonly scheduler: FrameScheduler;
   private readonly ids: DeterministicIds;
-  private readonly actors = new Map<string, ActorInstance>();
+  private readonly actors = new ActorRegistry<ActorInstance>();
   private readonly turns = new ActorTurns<ActorInstance>(
     (context) =>
       (this.running && this.current.context.turn === context) ||
@@ -857,7 +862,7 @@ class ExecutorV1 {
     this.scheduler = new FrameScheduler(
       trace,
       policy,
-      (id) => this.actors.get(id)?.layout.background === true,
+      (id) => this.actors.live.get(id)?.layout.background === true,
       schedulerBudget,
       generator,
     );
@@ -869,7 +874,12 @@ class ExecutorV1 {
       argv: [...(options.argv ?? ["main.hew"])],
       env: new Map(Object.entries(options.env ?? {})),
       driverSeed: BigInt(trace.replay.seed),
-      observe: new MailboxObservation(options.env?.HEW_OBSERVE, this.actors),
+      observe: new RuntimeObservation(
+        options.env?.HEW_OBSERVE,
+        this.scheduler,
+        () => this.managed.liveBytes(this.liveManagedRoots()),
+        this.actors.live,
+      ),
       inActorTurn: () => this.current.context.actor !== null,
       arenaInstanceId: () =>
         this.arenaIdentity === 0x7fffffffffffffffn ? 0n : ++this.arenaIdentity,
@@ -1429,6 +1439,38 @@ class ExecutorV1 {
           }
         : undefined;
     }
+  }
+
+  // Walk the same compiler-described storage as actor heap limits. Deduplicate
+  // shared backing across frames, tasks, actor state and queued payloads.
+  private *liveManagedRoots(): Iterable<ManagedRoot> {
+    const frames = new Set<Activation>([this.current]);
+    if (!this.rootComplete && this.root.activeFrame)
+      frames.add(this.root.activeFrame);
+    for (const actor of this.actors.live.values()) {
+      for (const context of [
+        actor.active,
+        actor.terminalHook,
+        actor.terminalClose,
+      ])
+        if (context?.activeFrame) frames.add(context.activeFrame);
+      if (!actor.alive) continue;
+      if (actor.layout.state_type != null)
+        yield {
+          value: actor.state,
+          type: actor.layout.state_type,
+          slots: true,
+          identity: actor,
+        };
+      for (const message of actor.mailbox)
+        yield* this.messageRoots(
+          actor,
+          this.functionAt(message.handler.callable).params.slice(1),
+          message.payload,
+        );
+      for (const lease of actor.disposalLeases) yield* lease.roots ?? [];
+    }
+    for (const frame of frames) yield* this.frameManagedRoots(frame);
   }
 
   private frameManagedRoots(start: Activation): ManagedRoot[] {
@@ -6400,6 +6442,15 @@ class ExecutorV1 {
       : this.variant(result, "ResultOk", [value ?? UNIT]);
   }
 
+  // Only active incarnations belong to the scheduler. A retained handle can
+  // still observe the terminal outcome after the actor releases its state.
+  private retireActor(actor: ActorInstance): void {
+    actor.stateLease?.release();
+    actor.stateLease = undefined;
+    actor.state = UNIT;
+    this.actors.retire(actor);
+  }
+
   private actorFor(value: VmValue): ActorInstance {
     if (value.kind !== "actor")
       throw new Error(`expected an actor handle, got ${value.kind}`);
@@ -6409,7 +6460,7 @@ class ExecutorV1 {
       if (!child) throw new Error("supervised role is between incarnations");
       return this.actorFor(child);
     }
-    const actor = this.actors.get(value.id);
+    const actor = this.actors.resolve(value);
     if (!actor) throw new Error(`actor ${value.id} does not exist`);
     return actor;
   }
@@ -6439,10 +6490,12 @@ class ExecutorV1 {
         if (!layout)
           throw new Error(`actor layout ${operation.actor} is missing`);
         let supplied = 0;
+        const handle: ActorHandle = { kind: "actor", id: this.ids.actor() };
         const actor: ActorInstance = {
+          handle,
           rcOwner: act.rcOwner ?? { blocks: new Set(), closed: false },
           identity: ++this.actorIdentity,
-          id: this.ids.actor(),
+          id: handle.id,
           layout,
           state: {
             kind: "record",
@@ -6476,10 +6529,9 @@ class ExecutorV1 {
           terminalHook: null,
           closed: [],
         };
-        this.actors.set(actor.id, actor);
+        this.actors.register(actor);
         this.trace.allocateId("actor", actor.id, act.context.id);
         this.trace.snapshot("actor.spawn", { actor_id: actor.id });
-        const handle: VmValue = { kind: "actor", id: actor.id };
         act.context.cancel = (
           fault = {
             kind: "panic",
@@ -6518,8 +6570,7 @@ class ExecutorV1 {
                   };
                   this.propagateExitToLinks(actor);
                   this.notifyMonitorsOnEnd(actor);
-                  actor.stateLease?.release();
-                  actor.stateLease = undefined;
+                  this.retireActor(actor);
                   for (const closed of actor.closed.splice(0)) closed();
                   this.raiseFault(
                     act,
@@ -7375,10 +7426,7 @@ class ExecutorV1 {
       case "self_handle":
         if (!act.context.actor)
           throw new Error("self handle outside an actor turn");
-        this.completeShim(act, term, {
-          kind: "actor",
-          id: act.context.actor.id,
-        });
+        this.completeShim(act, term, act.context.actor.handle);
         return;
       case "local_observation": {
         const result = this.handleLocalObservation(
@@ -7679,7 +7727,18 @@ class ExecutorV1 {
       )
     )
       return undefined;
-    const roots = params.flatMap((param, index) => {
+    const roots = this.messageRoots(actor, params, payload);
+    if (actor.budget) return actor.budget.retainMany(roots);
+    for (const root of roots) this.adoptManaged(root, actor);
+    return undefined;
+  }
+
+  private messageRoots(
+    actor: ActorInstance,
+    params: readonly ValueDef[],
+    payload: VmValue[],
+  ): ManagedRoot[] {
+    return params.flatMap((param, index) => {
       if (param.managed_type == null) {
         if (!actor.budget) return [];
         throw new Error("message parameter lacks its managed descriptor");
@@ -7692,9 +7751,6 @@ class ExecutorV1 {
         },
       ];
     });
-    if (actor.budget) return actor.budget.retainMany(roots);
-    for (const root of roots) this.adoptManaged(root, actor);
-    return undefined;
   }
 
   private admitActorMessage(
@@ -8027,7 +8083,7 @@ class ExecutorV1 {
     // not shutdown was requested, as natively.
     if (
       target.kind === "actor" &&
-      (this.roles.has(target.id) || this.actors.has(target.id))
+      (this.roles.has(target.id) || this.actors.resolve(target))
     ) {
       const admitted = this.admissionTarget(target, null);
       if ("refused" in admitted && admitted.refused === "Dead") return false;
@@ -8036,7 +8092,7 @@ class ExecutorV1 {
       context === this.root &&
       this.phase === "requested" &&
       target.kind === "actor" &&
-      this.actors.get(target.id)?.firstMainTurn
+      this.actors.live.get(target.id)?.firstMainTurn
     );
   }
 
@@ -8483,7 +8539,7 @@ class ExecutorV1 {
     const finished = (asked: CrashActionRole) => {
       // A requested end keeps its ruling: a fault that follows a request its
       // restart kind does not bring back leaves the role gone (D633(1)).
-      const slot = this.slotOf({ kind: "actor", id: actor.id });
+      const slot = this.slotOf(actor.handle);
       const action: CrashActionRole =
         slot && declinedByRequest(slot.owner.book[slot.child]!)
           ? "CrashActionGiveUp"
@@ -8527,14 +8583,13 @@ class ExecutorV1 {
               };
               this.propagateExitToLinks(actor);
               this.notifyMonitorsOnEnd(actor);
-              actor.stateLease?.release();
-              actor.stateLease = undefined;
+              this.retireActor(actor);
               const supervisor = actor.supervisor;
               if (supervisor) {
                 const { owner, child } = supervisor;
                 this.rule(owner, child, {
                   kind: "vacated",
-                  target: { kind: "actor", id: actor.id },
+                  target: actor.handle,
                 });
                 if (
                   action !== "CrashActionRestart" &&
@@ -9064,13 +9119,13 @@ class ExecutorV1 {
   /// released: its own role's ruling, and a pending mark on each sibling its
   /// supervisor's strategy takes and on each nested role above it.
   private publishCrashRuling(actor: ActorInstance, debt: number): void {
-    const slot = this.slotOf({ kind: "actor", id: actor.id });
+    const slot = this.slotOf(actor.handle);
     if (!slot) return;
     const { owner, child } = slot;
     const marks: Array<[SupervisorInstance, number]> = [[owner, child]];
     this.rule(owner, child, {
       kind: "faulted",
-      target: { kind: "actor", id: actor.id },
+      target: actor.handle,
       debt,
       returns:
         !owner.spent.has(child) &&
@@ -9136,7 +9191,7 @@ class ExecutorV1 {
   ): void {
     for (const value of owner.children) {
       if (value?.kind === "actor") {
-        const actor = this.actors.get(value.id);
+        const actor = this.actors.live.get(value.id);
         if (actor) actor.closedOutside ??= outermost;
       } else if (value?.kind === "supervisor") {
         const nested = this.supervisors.get(value.id);
@@ -9212,8 +9267,7 @@ class ExecutorV1 {
     const slot = actor.supervisor;
     if (!slot) return "Dead";
     const state = slot.owner.book[slot.child];
-    if (!state || !sameValue(state.occupant, { kind: "actor", id: actor.id }))
-      return "Dead";
+    if (!state || !sameValue(state.occupant, actor.handle)) return "Dead";
     return returning(this.effectiveRuling(slot.owner, slot.child).ruling)
       ? "Restarting"
       : "Dead";
@@ -9259,7 +9313,7 @@ class ExecutorV1 {
     const targetId = this.monitorByRef.get(refId);
     if (targetId !== undefined) {
       this.monitorByRef.delete(refId);
-      const targetActor = this.actors.get(targetId);
+      const targetActor = this.actors.live.get(targetId);
       if (targetActor) {
         targetActor.monitors = targetActor.monitors.filter(
           (entry) => entry.refId !== refId,
@@ -9279,7 +9333,7 @@ class ExecutorV1 {
     actor.links.clear();
     const end = actor.endOutcome;
     for (const otherId of linked) {
-      const other = this.actors.get(otherId);
+      const other = this.actors.live.get(otherId);
       if (!other) continue;
       other.links.delete(actor.id);
       if (end?.reason === "Crashed") {
@@ -9299,7 +9353,7 @@ class ExecutorV1 {
     for (const { refId, watcherId } of entries) {
       this.monitorByRef.delete(refId);
       if (!end) continue;
-      const watcher = this.actors.get(watcherId);
+      const watcher = this.actors.live.get(watcherId);
       if (!watcher) continue;
       this.deliverSystemMessage(watcher, {
         kind: "down",
@@ -9335,7 +9389,7 @@ class ExecutorV1 {
     const state = owner.book[role.child];
     if (!state) return { kind: "vacant", roleId, end: stopped };
     if (state.occupant?.kind === "actor") {
-      const occ = this.actors.get(state.occupant.id);
+      const occ = this.actors.resolve(state.occupant);
       if (occ && !occ.completed) return { kind: "actor", actor: occ };
       return {
         kind: "vacant",
@@ -9345,7 +9399,7 @@ class ExecutorV1 {
     }
     const last = state.latest ?? state.last;
     if (last?.kind === "actor") {
-      const lastActor = this.actors.get(last.id);
+      const lastActor = this.actors.resolve(last);
       if (lastActor && !lastActor.completed) {
         return { kind: "actor", actor: lastActor };
       }
@@ -10207,13 +10261,11 @@ class ExecutorV1 {
       (cause === "stop" ? actor.closing : actor.terminating)
     )
       return;
-    const slot = actor.crashing
-      ? null
-      : this.slotOf({ kind: "actor", id: actor.id });
+    const slot = actor.crashing ? null : this.slotOf(actor.handle);
     if (slot)
       this.rule(slot.owner, slot.child, {
         kind: "endRequested",
-        target: { kind: "actor", id: actor.id },
+        target: actor.handle,
         cause,
         budget: this.budgetAllows(slot.owner, slot.child),
       });
@@ -10315,8 +10367,7 @@ class ExecutorV1 {
               };
               this.propagateExitToLinks(actor);
               this.notifyMonitorsOnEnd(actor);
-              actor.stateLease?.release();
-              actor.stateLease = undefined;
+              this.retireActor(actor);
               actor.busy = false;
               this.trace.snapshot(
                 actor.terminating ? "actor.terminate" : "actor.stop",
@@ -10343,8 +10394,8 @@ class ExecutorV1 {
     debts: number[],
   ): void {
     const value: VmValue =
-      this.actors.get(subject.id) === subject
-        ? { kind: "actor", id: subject.id }
+      "handle" in subject
+        ? subject.handle
         : { kind: "supervisor", id: subject.id };
     const slot = subject.supervisor;
     if (!slot || !sameValue(slot.owner.book[slot.child]!.occupant, value))
@@ -10433,7 +10484,7 @@ class ExecutorV1 {
   /// child's backoff is not work.
   private workRemains(): boolean {
     if (!this.rootComplete) return true;
-    for (const actor of this.actors.values())
+    for (const actor of this.actors.live.values())
       if (this.actorHasWork(actor)) return true;
     for (const owner of this.supervisors.values())
       if (
@@ -10459,7 +10510,7 @@ class ExecutorV1 {
   }
 
   private actorsWithWork(): ActorInstance[] {
-    return [...this.actors.values()].filter((actor) =>
+    return [...this.actors.live.values()].filter((actor) =>
       this.actorHasWork(actor),
     );
   }
@@ -10483,7 +10534,7 @@ class ExecutorV1 {
 
   /// Refuse new root calls, cancel future actor timers and wake observers.
   private closeAdmission(): void {
-    for (const actor of this.actors.values()) {
+    for (const actor of this.actors.live.values()) {
       for (const timer of actor.timers)
         if (timer.dueAt === undefined || timer.dueAt > this.trace.virtualTimeMs)
           timer.cancel();
@@ -10769,7 +10820,8 @@ class ExecutorV1 {
     this.phase = "stopping";
     this.ended = true;
     this.scheduler.clearDeadline();
-    for (const actor of this.actors.values()) this.cancelActorTimers(actor);
+    for (const actor of this.actors.live.values())
+      this.cancelActorTimers(actor);
     const seen = new Set<ActorInstance | SupervisorInstance>();
     const next = <T extends ActorInstance | SupervisorInstance>(
       all: Map<string, T>,
@@ -10793,7 +10845,7 @@ class ExecutorV1 {
       }
       // `#[background]` actors go next, quietly, and so do any that a stop
       // hook starts (HEW-SPEC-2026 §5.9.1).
-      const background = [...this.actors.values()]
+      const background = [...this.actors.live.values()]
         .filter((actor) => actor.layout.background && !actor.completed)
         .reverse();
       if (background.length > 0) {
@@ -10804,7 +10856,7 @@ class ExecutorV1 {
         await this.settle(() => background.some((actor) => !actor.completed));
         continue;
       }
-      const actors = next(this.actors);
+      const actors = next(this.actors.live);
       const roots = next(this.supervisors);
       if (actors.length === 0 && roots.length === 0) return;
       for (const actor of actors) {

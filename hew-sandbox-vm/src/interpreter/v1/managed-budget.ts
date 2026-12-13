@@ -20,8 +20,8 @@ type Allocations = Map<object, bigint>;
 type StorageVisitor = (
   identity: object,
   bytes: bigint,
-  children: () => void,
-) => void;
+  parent: object | undefined,
+) => boolean;
 export interface ManagedRoot {
   value: VmValue;
   type: number;
@@ -93,9 +93,15 @@ export class ManagedLayouts {
    * or suspended. Unknown foreign payloads need no quota graph here; acquiring
    * the same value into a bounded owner still requires its real visitor. */
   stampGraph(root: ManagedRoot): void {
+    this.collectGuest(root, new Map());
+  }
+
+  // Opaque resources belong to the host. Include the guest storage they
+  // reference only when the provider describes it to the VM.
+  private collectGuest(root: ManagedRoot, allocations: Allocations): void {
     this.collect(
       root,
-      new Map(),
+      allocations,
       undefined,
       undefined,
       undefined,
@@ -288,6 +294,12 @@ export class ManagedLayouts {
     }
   }
 
+  liveBytes(roots: Iterable<ManagedRoot>): bigint {
+    const allocations: Allocations = new Map();
+    for (const root of roots) this.collectGuest(root, allocations);
+    return total(allocations);
+  }
+
   collect(
     root: ManagedRoot,
     allocations: Allocations,
@@ -297,25 +309,26 @@ export class ManagedLayouts {
     providerGraph = this.retained,
     storageVisitor?: StorageVisitor,
   ): void {
-    const active = new Set<object>();
+    // A recursive type can pass through arbitrarily many heap backings.
+    // Keep the parent edge with each pending visit instead of using the JS stack.
+    const pending: Array<{ identity: object; children: () => void }> = [];
+    let parent: object | undefined;
     const allocation = (
       identity: object,
       bytes: bigint,
-      children = () => {},
+      children?: () => void,
     ): void => {
       checked(bytes);
       if (storageVisitor) {
-        storageVisitor(identity, bytes, children);
-        return;
+        if (!storageVisitor(identity, bytes, parent)) return;
+      } else {
+        const prior = allocations.get(identity);
+        if (prior != null && prior !== bytes)
+          throw new Error("managed storage has conflicting widths");
+        if (prior != null) return;
+        allocations.set(identity, bytes);
       }
-      const prior = allocations.get(identity);
-      if (prior != null && prior !== bytes)
-        throw new Error("managed storage has conflicting widths");
-      if (prior != null || active.has(identity)) return;
-      allocations.set(identity, bytes);
-      active.add(identity);
-      children();
-      active.delete(identity);
+      if (children) pending.push({ identity, children });
     };
     const visit = (value: VmValue, type: number): void => {
       if (substitution?.before === value) value = substitution.after;
@@ -475,6 +488,11 @@ export class ManagedLayouts {
         visit(root.value, root.type),
       );
     else visit(root.value, root.type);
+    while (pending.length) {
+      const next = pending.pop()!;
+      parent = next.identity;
+      next.children();
+    }
   }
 }
 
@@ -575,21 +593,18 @@ export class ManagedBudget {
     const edges = new Map<ManagedRoot, Set<object>>();
     let fresh = false;
     for (const root of roots) {
-      let parent = new Set<object>();
-      edges.set(root, parent);
-      const storage: StorageVisitor = (identity, bytes, children) => {
-        parent.add(identity);
+      const direct = new Set<object>();
+      edges.set(root, direct);
+      const storage: StorageVisitor = (identity, bytes, parent) => {
+        const children = parent ? nodes.get(parent)!.children : direct;
+        children.add(identity);
         const prior = nodes.get(identity) ?? known.get(identity);
-        if (prior?.bytes === bytes) return;
+        if (prior?.bytes === bytes) return false;
         fresh = true;
         if (prior && !known.has(identity))
           throw new Error("managed storage has conflicting widths");
-        const node = { bytes, children: new Set<object>() };
-        nodes.set(identity, node);
-        const outer = parent;
-        parent = node.children;
-        children();
-        parent = outer;
+        nodes.set(identity, { bytes, children: new Set<object>() });
+        return true;
       };
       this.layouts.collect(
         root,

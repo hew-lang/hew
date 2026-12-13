@@ -1135,23 +1135,29 @@ fn vm_case_inputs(case: &ParityCase) -> hew_compile::SourceSet {
 
 /// Run every case of one shard natively and in the sandbox VM: the two agree
 /// on exit, stdout and stderr, and the native run is what the manifest says.
-/// Cases split into shards by id so each test keeps its own deadline; every
-/// failure of a shard is reported together.
+/// Distribute extended runs in sorted manifest order so the largest cases
+/// do not share one deadline. Ordinary cases stay on their stable hash.
 #[cfg(unix)]
 fn assert_vm_shard(shard: u64, shards: u64) {
     set_test_hewpath();
     ensure_native_toolchain();
     let mut failures = Vec::new();
     let mut ran = 0;
+    let mut extended = 0;
     for case in vm_cases() {
-        let hash = case
-            .parity
-            .test_name
-            .bytes()
-            .fold(0xcbf2_9ce4_8422_2325_u64, |hash, byte| {
-                (hash ^ u64::from(byte)).wrapping_mul(0x0100_0000_01b3)
-            });
-        if hash % shards != shard {
+        let assignment = if case.step_budget.is_some() {
+            let index = extended;
+            extended += 1;
+            index
+        } else {
+            case.parity
+                .test_name
+                .bytes()
+                .fold(0xcbf2_9ce4_8422_2325_u64, |hash, byte| {
+                    (hash ^ u64::from(byte)).wrapping_mul(0x0100_0000_01b3)
+                })
+        };
+        if assignment % shards != shard {
             continue;
         }
         ran += 1;

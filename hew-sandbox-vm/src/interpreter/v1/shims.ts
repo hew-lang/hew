@@ -78,7 +78,7 @@ export interface ShimHost extends WasmBridgeOptions {
   readonly argv: readonly string[];
   readonly env: Map<string, string>;
   readonly driverSeed: bigint;
-  readonly observe: import("./observe.js").MailboxObservation;
+  readonly observe: import("./observe.js").RuntimeObservation;
   inActorTurn(): boolean;
   unixTimeMillis(): number;
   monotonicTimeNanos(): bigint;
@@ -670,7 +670,7 @@ const UNIT_FAMILIES = {
     stream.remaining = bigMin(count, stream.remaining ?? count);
     return stream;
   },
-  StringConcat: (_host, args) => str(`${text(args, 0)}${text(args, 1)}`),
+  StringConcat: (_host, args) => indexed(args, 0).concat(indexed(args, 1)),
   StringClone: (_host, args) => cloneValue(arg(args, 0)),
   StringEquals: (_host, args) => bool(text(args, 0) === text(args, 1)),
   StringCompare: compareStrings,

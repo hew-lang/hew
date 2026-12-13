@@ -492,9 +492,11 @@ def run(root, scenario=None):
             return node
 
         if scenario == "recover":
-            return recover(root, start)
+            recover(root, start)
+            return
         if scenario == "retire":
-            return retire(start)
+            retire(start)
+            return
 
         hub = start("coordinator")
         hub.expect("READY coordinator")

@@ -25,6 +25,7 @@ mod api;
 mod dist_probes;
 mod inbound;
 mod inbound_call;
+pub(crate) mod listeners;
 pub(crate) mod monitor_link;
 pub(crate) mod names;
 pub(crate) mod observation;
@@ -103,25 +104,15 @@ struct KnownNodePtr(*mut HewNode);
 // slot's known-node list before the node allocation is freed.
 unsafe impl Send for KnownNodePtr {}
 
-/// Runtime-owned distributed-node state.
-///
-/// Was the `CURRENT_NODE` + `KNOWN_NODES` + `REPLY_TABLE` globals; now a field
-/// of `RuntimeInner`, resolved through [`crate::runtime::rt_current`]. A runtime
-/// owns at most one active node ([`NodeSlot::current`]), the list of node
-/// allocations it knows about so actor teardown can unregister distributed
-/// names ([`NodeSlot::known_nodes`]), and the table correlating its outbound
-/// remote asks with their replies ([`NodeSlot::reply_table`]). Dropping it drops
-/// the (normally empty after teardown) reply table and known-node list.
-///
-/// `reply_table` was a process-`LazyLock`; it is now eagerly constructed per
-/// runtime so each runtime's pending remote asks are isolated. Construction is
-/// cheap (an atomic counter and an empty map).
+/// Local actors use the route sentinel and publication lock even without
+/// networking. Only a distributed operation allocates the peer tables.
 pub(crate) struct NodeSlot {
-    /// Pointer to the active node for remote message routing, or `0` when no
-    /// node is running. Only one `HewNode` may be active per runtime; the write
-    /// lock serializes start/stop against in-flight reply sends (the lifetime
-    /// barrier in `hew_node_stop`).
     current: PoisonSafeRw<usize>,
+    local_route_slot: AtomicU16,
+    tables: std::sync::OnceLock<Box<NodeTables>>,
+}
+
+struct NodeTables {
     /// Node allocations this runtime knows about, so actor teardown can
     /// unregister distributed names before the owning node is freed.
     known_nodes: PoisonSafe<Vec<KnownNodePtr>>,
@@ -134,22 +125,25 @@ pub(crate) struct NodeSlot {
     /// runtime, isolated like `reply_table`; written from the SWIM-DEAD verdict and
     /// the readmission dispatch, read on the send/ask path.
     quarantine: PoisonSafe<HashMap<u16, QuarantineEntry>>,
-    /// Process-local route slot embedded in local actor IDs. Route slot zero
-    /// remains the local-dispatch sentinel.
-    local_route_slot: AtomicU16,
 }
 
 impl NodeSlot {
-    /// Construct an empty node slot for a new runtime: no active node, no known
-    /// nodes, and an empty reply table.
     pub(crate) fn new() -> Self {
         Self {
             current: PoisonSafeRw::new(0),
-            known_nodes: PoisonSafe::new(Vec::new()),
-            reply_table: Arc::new(ReplyRoutingTable::new()),
-            quarantine: PoisonSafe::new(HashMap::new()),
             local_route_slot: AtomicU16::new(0),
+            tables: std::sync::OnceLock::new(),
         }
+    }
+
+    fn tables(&self) -> &NodeTables {
+        self.tables.get_or_init(|| {
+            Box::new(NodeTables {
+                known_nodes: PoisonSafe::new(Vec::new()),
+                reply_table: Arc::new(ReplyRoutingTable::new()),
+                quarantine: PoisonSafe::new(HashMap::new()),
+            })
+        })
     }
 
     /// Move `other`'s node state (active node, local node id, known-node list,
@@ -169,14 +163,19 @@ impl NodeSlot {
         let current = other.current.access(|guard| std::mem::replace(guard, 0));
         self.current.access(|guard| *guard = current);
 
-        let known = other.known_nodes.access(std::mem::take);
-        self.known_nodes.access(|dst| *dst = known);
+        if other.tables.get().is_none() {
+            self.set_local_route_slot(other.local_route_slot.swap(0, Ordering::AcqRel));
+            return;
+        }
+        let known = other.tables().known_nodes.access(std::mem::take);
+        self.tables().known_nodes.access(|dst| *dst = known);
 
-        let quarantine = other.quarantine.access(std::mem::take);
-        self.quarantine.access(|dst| *dst = quarantine);
+        let quarantine = other.tables().quarantine.access(std::mem::take);
+        self.tables().quarantine.access(|dst| *dst = quarantine);
 
         let pending = {
             let mut map = other
+                .tables()
                 .reply_table
                 .pending
                 .lock()
@@ -184,14 +183,17 @@ impl NodeSlot {
             std::mem::take(&mut *map)
         };
         let next_id = other
+            .tables()
             .reply_table
             .next_id
             .load(std::sync::atomic::Ordering::Relaxed);
-        self.reply_table
+        self.tables()
+            .reply_table
             .next_id
             .store(next_id, std::sync::atomic::Ordering::Relaxed);
         {
             let mut map = self
+                .tables()
                 .reply_table
                 .pending
                 .lock()
@@ -238,7 +240,10 @@ pub(crate) fn observe_metric(name: &str) -> Option<u64> {
         let node = unsafe { (*pointer as *const HewNode).as_ref() };
         let value = match name {
             "node.pending_asks" => crate::runtime::rt_current_opt().map_or(0, |rt| {
-                rt.node
+                let Some(tables) = rt.node.tables.get() else {
+                    return 0;
+                };
+                tables
                     .reply_table
                     .pending
                     .lock_or_recover()
@@ -247,7 +252,10 @@ pub(crate) fn observe_metric(name: &str) -> Option<u64> {
                     .count() as u64
             }),
             "swim.quarantined" => crate::runtime::rt_current_opt().map_or(0, |rt| {
-                rt.node
+                let Some(tables) = rt.node.tables.get() else {
+                    return 0;
+                };
+                tables
                     .quarantine
                     .access(|quarantine| quarantine.len() as u64)
             }),
@@ -299,20 +307,31 @@ fn with_current_node<R>(f: impl FnOnce(&mut usize) -> R) -> R {
 
 /// Run `f` with mutable access to the current runtime's known-node list.
 fn with_known_nodes<R>(f: impl FnOnce(&mut Vec<KnownNodePtr>) -> R) -> R {
-    crate::runtime::rt_current().node.known_nodes.access(f)
+    crate::runtime::rt_current()
+        .node
+        .tables()
+        .known_nodes
+        .access(f)
 }
 
 fn with_known_nodes_opt<R>(f: impl FnOnce(&mut Vec<KnownNodePtr>) -> R) -> Option<R> {
-    crate::runtime::rt_current_opt().map(|rt| rt.node.known_nodes.access(f))
+    crate::runtime::rt_current_opt().and_then(|rt| {
+        rt.node
+            .tables
+            .get()
+            .map(|tables| tables.known_nodes.access(f))
+    })
 }
 
 /// The current runtime's reply routing table.
 fn reply_table() -> crate::runtime::RuntimeSubRef<ReplyRoutingTable> {
-    crate::runtime::rt_current().project(|r| r.node.reply_table.as_ref())
+    crate::runtime::rt_current().project(|r| r.node.tables().reply_table.as_ref())
 }
 
 fn reply_table_opt() -> Option<crate::runtime::RuntimeSubRef<ReplyRoutingTable>> {
-    crate::runtime::rt_current_opt().map(|rt| rt.project(|r| r.node.reply_table.as_ref()))
+    let rt = crate::runtime::rt_current_opt()?;
+    rt.node.tables.get()?;
+    Some(rt.project(|r| r.node.tables().reply_table.as_ref()))
 }
 
 /// Quarantine a peer at the incarnation it was declared DEAD at.
@@ -330,7 +349,7 @@ struct QuarantineEntry {
 
 fn quarantine_insert(node_id: u16, session: Option<u32>, incarnation: u64) {
     if let Some(rt) = crate::runtime::rt_current_opt() {
-        rt.node.quarantine.access(|set| {
+        rt.node.tables().quarantine.access(|set| {
             let candidate = QuarantineEntry {
                 session,
                 incarnation,
@@ -363,7 +382,7 @@ fn quarantine_insert(node_id: u16, session: Option<u32>, incarnation: u64) {
 /// no runtime is installed (nothing to consult).
 fn quarantine_is_blocked(node_id: u16, session: Option<u32>, live_incarnation: u64) -> bool {
     crate::runtime::rt_current_opt().is_some_and(|rt| {
-        rt.node.quarantine.access(|set| {
+        rt.node.tables().quarantine.access(|set| {
             set.get(&node_id).is_some_and(|entry| {
                 entry.session == session && live_incarnation <= entry.incarnation
             })
@@ -376,7 +395,7 @@ fn quarantine_is_blocked(node_id: u16, session: Option<u32>, live_incarnation: u
 /// Fail-closed on no runtime.
 fn quarantine_evict(node_id: u16, session: Option<u32>, incarnation: u64) {
     if let Some(rt) = crate::runtime::rt_current_opt() {
-        rt.node.quarantine.access(|set| {
+        rt.node.tables().quarantine.access(|set| {
             if set.get(&node_id).is_some_and(|entry| {
                 entry.session < session
                     || (entry.session == session && entry.incarnation < incarnation)
@@ -393,7 +412,7 @@ fn quarantine_evict(node_id: u16, session: Option<u32>, incarnation: u64) {
 /// when no runtime is installed.
 pub(crate) fn retire_member_quarantine(node_id: u16, session: Option<u32>) {
     if let Some(rt) = crate::runtime::rt_current_opt() {
-        rt.node.quarantine.access(|set| {
+        rt.node.tables().quarantine.access(|set| {
             if set
                 .get(&node_id)
                 .is_some_and(|entry| entry.session <= session)
@@ -430,6 +449,7 @@ fn quarantine_blocks_send(node: &HewNode, target_node_id: u16) -> bool {
         // ensures no quarantined entry can ever be considered cleared.
         return crate::runtime::rt_current_opt().is_some_and(|rt| {
             rt.node
+                .tables()
                 .quarantine
                 .access(|set| set.contains_key(&target_node_id))
         });
@@ -1322,6 +1342,7 @@ pub struct HewNode {
     /// retain ownership even when their node occupies the runtime's active slot.
     api_owned: bool,
     bind_addr_owned: *mut c_char,
+    local_listener: Option<std::ffi::CString>,
     accept_stop: Arc<AtomicBool>,
     accept_thread: Mutex<Option<JoinHandle<()>>>,
     /// Frozen before start and shared with this node's connection manager.
@@ -1715,6 +1736,7 @@ pub unsafe extern "C" fn hew_node_new(route_slot: u16, bind_addr: *const c_char)
         state: AtomicU8::new(NODE_STATE_STOPPED),
         api_owned: false,
         bind_addr_owned: bind_copy,
+        local_listener: None,
         accept_stop: Arc::new(AtomicBool::new(false)),
         accept_thread: Mutex::new(None),
         auth: PeerAuthSnapshot::unconfigured(),
@@ -1838,8 +1860,14 @@ pub unsafe extern "C" fn hew_node_start(node: *mut HewNode) -> c_int {
 
     // SAFETY: the snapshot is immutable throughout this start.
     let selection = unsafe { (*node_ptr).auth.transport() };
+    // SAFETY: listener configuration is immutable during startup.
+    let local = unsafe { (*node_ptr).local_listener.as_deref() };
+    if !api::permitted(selection, local.is_some()) {
+        fail_start!("hew_node_start: node support disabled for requested transport");
+    }
     let constructor = match selection {
         PeerTransport::Tcp => transport::hew_transport_tcp_new,
+        PeerTransport::Unix => transport::hew_transport_unix_new,
         #[cfg(feature = "quic")]
         PeerTransport::QuicMesh => crate::quic_mesh::hew_transport_quic_mesh_new,
         #[cfg(not(feature = "quic"))]
@@ -1893,6 +1921,17 @@ pub unsafe extern "C" fn hew_node_start(node: *mut HewNode) -> c_int {
     // SAFETY: transport implementation and bind_addr are valid.
     if unsafe { listen_fn(t.r#impl, (*node_ptr).bind_addr) } < 0 {
         fail_start!("hew_node_start: transport listen failed");
+    }
+    if let Some(path) = local {
+        // SAFETY: startup has exclusive ownership of the primary listener.
+        let Some(pair) = (unsafe { listeners::pair(transport_ptr, path) }) else {
+            fail_start!("hew_node_start: cannot bind local socket");
+        };
+        // SAFETY: both listeners transfer together before publishing the node.
+        unsafe {
+            (*node_ptr).transport = pair;
+            (*node_ptr).transport_ops = (*pair).ops;
+        }
     }
 
     // SAFETY: node_ptr is valid and unstarted.

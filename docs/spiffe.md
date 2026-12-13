@@ -23,9 +23,12 @@ and supervisors in its production trust domain.
 Give the processor access to its local Unix socket and configure the agent
 to attest the process and issue the specified workload ID. Protect the
 policy file, socket and their parent directories against replacement.
-The endpoint supplies both private keys and trust anchors. The runtime
-accepts Unix-domain endpoints on Unix hosts. It rejects remote endpoints
-and unsupported platforms.
+The endpoint supplies both private keys and trust anchors. Hew uses a
+local Unix domain socket on Unix and Windows. On Windows, use an agent
+that listens on an AF_UNIX stream socket and specify an absolute drive
+path such as `unix:///C:/Hew/agent.sock`. Protect its directory with a
+Windows access control list. TCP endpoints, UNC paths and Windows named
+pipes are refused.
 
 Each peer must also list the processor's exact workload ID in its own policy.
 IDs require a workload path, canonical lower-case trust domain and exact

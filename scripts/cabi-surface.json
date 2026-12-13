@@ -14745,6 +14745,19 @@
         "native"
       ],
       "classification": "stable",
+      "extent": "not-applicable",
+      "nul": "not-applicable",
+      "ownership": "unmeasured",
+      "signature": {
+        "native": "fn hew_node_set_build_support( u8)"
+      },
+      "symbol": "hew_node_set_build_support"
+    },
+    {
+      "availability": [
+        "native"
+      ],
+      "classification": "stable",
       "extent": "no-in-signature-extent",
       "nul": "not-applicable",
       "ownership": "unmeasured",

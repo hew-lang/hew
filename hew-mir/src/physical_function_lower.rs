@@ -1843,6 +1843,7 @@ impl FunctionLowerer<'_> {
                 ResolvedTy::String,
                 ResolvedTy::String,
                 ResolvedTy::named_builtin(BuiltinType::Vec, vec![ResolvedTy::String]),
+                ResolvedTy::String,
             ];
             let shape = self
                 .module
@@ -1858,7 +1859,7 @@ impl FunctionLowerer<'_> {
                     == expected_fields
             }) {
                 return Err(PhysicalError::new(
-                    "Node::start requires NodeConfig ABI fields bind, transport, key, cluster, seeds in source order",
+                    "Node::start requires NodeConfig ABI fields bind, transport, key, cluster, seeds, local in source order",
                 ));
             }
         }

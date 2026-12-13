@@ -330,7 +330,7 @@ fn start_export(
         payload,
     })
     .map_err(|_| AskError::EncodeFailed)?;
-    let table = Arc::clone(&crate::runtime::rt_current().node.reply_table);
+    let table = Arc::clone(&crate::runtime::rt_current().node.tables().reply_table);
     let completion_table = Arc::clone(&table);
     claim.submit(
         move || {

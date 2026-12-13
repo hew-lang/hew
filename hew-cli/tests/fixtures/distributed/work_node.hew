@@ -68,7 +68,7 @@ fn wait_for_file(path: string) -> string {
 }
 
 fn start(kx: string, role: string, bind: string) {
-    let config = NodeConfig { bind: bind, transport: NodeTransport.Tcp, key: f"{kx}/{role}.key", cluster: f"{kx}/{role}.enrollment", seeds: [] };
+    let config = NodeConfig { bind: bind, transport: NodeTransport.Tcp, key: f"{kx}/{role}.key", cluster: f"{kx}/{role}.enrollment", seeds: [], local: "" };
     match Node.start(config) {
         .Ok(_) => {}
         .Err(_) => {

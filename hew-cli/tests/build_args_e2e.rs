@@ -4,6 +4,104 @@ use std::process::Command;
 
 use support::{describe_output, hew_binary, repo_root};
 
+const START_NODE: &str = r#"
+fn start() {
+    var config = NodeConfig.at("127.0.0.1:0");
+    config.key = "probe.key";
+    match Node.start(config) {
+        .Ok(_) => {
+            println("started");
+            Node.shutdown();
+        }
+        .Err(_) => println("refused"),
+    }
+}
+"#;
+
+#[test]
+fn single_process_checks_reachable_node_startup_before_emitting_an_object() {
+    let directory = support::tempdir();
+    let source = directory.path().join("probe.hew");
+    let compile = || {
+        support::bounded_hew_command(
+            [
+                "build",
+                "--emit-obj",
+                "--node-support=none",
+                "probe.hew",
+                "-o",
+                "probe.o",
+            ],
+            directory.path(),
+            "single process object",
+        )
+    };
+    std::fs::write(&source, format!("{START_NODE}\nfn main() {{ start(); }}")).unwrap();
+    let denied = compile();
+    assert!(!denied.status.success(), "{}", describe_output(&denied));
+    assert!(
+        String::from_utf8_lossy(&denied.stderr).contains("--node-support=none"),
+        "{}",
+        describe_output(&denied)
+    );
+    assert!(!directory.path().join("probe.o").exists());
+    std::fs::write(&source, format!("{START_NODE}\nfn main() {{ }}")).unwrap();
+    support::assert_success(&compile(), "an unused helper does not start a node");
+}
+
+#[test]
+fn node_support_restricts_runtime_selection_before_key_creation() {
+    support::require_codegen();
+    let directory = support::tempdir();
+    let source = directory.path().join("probe.hew");
+    std::fs::write(source, format!("{START_NODE}\nfn main() {{ start(); }}")).unwrap();
+    let run = |build, runtime| {
+        let mut command = support::hew_command();
+        command
+            .args(["run", "--node-support", build, "probe.hew"])
+            .current_dir(directory.path())
+            .env("HEW_NODE_SUPPORT", runtime);
+        let output = support::run_bounded_command(command, "node support policy");
+        support::assert_success(&output, "run with node support");
+        String::from_utf8(output.stdout).unwrap().trim().to_owned()
+    };
+    assert_eq!(run("local", "all"), "refused");
+    assert_eq!(run("network", "none"), "refused");
+    assert!(!directory.path().join("probe.key").exists());
+    assert_eq!(run("network", "network"), "started");
+    assert_eq!(run("auto", "all"), "started");
+}
+
+#[test]
+fn wasm_rejects_native_node_transport_requests() {
+    let directory = support::tempdir();
+    std::fs::write(directory.path().join("probe.hew"), "fn main() {}").unwrap();
+    for command in ["build", "run"] {
+        let output = support::bounded_hew_command(
+            [
+                command,
+                "--target",
+                "wasm32-wasip1",
+                "--node-support=local",
+                "probe.hew",
+            ],
+            directory.path(),
+            "WASI node support",
+        );
+        assert_eq!(
+            output.status.code(),
+            Some(2),
+            "{}",
+            describe_output(&output)
+        );
+        assert!(
+            String::from_utf8_lossy(&output.stderr).contains("--node-support"),
+            "{}",
+            describe_output(&output)
+        );
+    }
+}
+
 /// `--link-lib` must accept values that begin with a dash, such as `-lMagickWand-7.Q16`.
 ///
 /// Before the fix, clap interpreted the leading `-` as an unknown flag and

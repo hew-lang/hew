@@ -1423,11 +1423,14 @@ pub(crate) mod tests {
     /// A started `one_for_all` supervisor whose permanent children carry
     /// `labels` in declaration order, each recording its stop and carrying a
     /// native completion, as compiled actors do.
-    unsafe fn make_group_with_recorded_children(labels: &mut [u64]) -> *mut HewSupervisor {
+    unsafe fn make_group_with_recorded_children(
+        labels: &mut [u64],
+        max_restarts: u32,
+    ) -> *mut HewSupervisor {
         // SAFETY: the test owns the fresh tree; each declaration copies its
         // label before the next one is built.
         unsafe {
-            let sup = hew_supervisor_new(STRATEGY_ONE_FOR_ALL, 5, 60);
+            let sup = hew_supervisor_new(STRATEGY_ONE_FOR_ALL, max_restarts, 60);
             assert!(!sup.is_null());
             for label in labels.iter_mut() {
                 let spec = HewChildSpec {
@@ -1471,7 +1474,7 @@ pub(crate) mod tests {
         // SAFETY: the test owns the tree and drives its restart as the
         // supervisor's dispatch would.
         unsafe {
-            let sup = make_group_with_recorded_children(&mut labels);
+            let sup = make_group_with_recorded_children(&mut labels, 5);
             let before: Vec<u64> = locked_roster!(sup)
                 .children
                 .iter()
@@ -1499,6 +1502,32 @@ pub(crate) mod tests {
             hew_supervisor_stop(sup);
         }
         assert_eq!(*CHILD_STOP_ORDER.lock_or_recover(), [3, 2, 1]);
+    }
+
+    #[test]
+    fn group_restart_respects_a_siblings_queued_crash() {
+        let sched = crate::scheduler::NoWorkerSchedulerForTest::install();
+        crate::exit_status::reset_process_exit_status();
+        CHILD_STOP_ORDER.lock_or_recover().clear();
+        // SAFETY: the test owns the tree. With no workers, both children are
+        // quiescent and publish their ends before the first supervisor turn.
+        unsafe {
+            let sup = make_group_with_recorded_children(&mut [1, 2, 3, 4], 1);
+            let children = locked_roster!(sup).children.clone();
+            for &child in &children[1..=2] {
+                actor::hew_actor_trap_inner(child, 212, actor::TrapMailboxReclaim::IfQuiescent);
+            }
+            // The last sibling finishes its stop inline. The next sibling's
+            // crash still needs its own budget decision before any rebuild.
+            while sched.activate_one_global() {}
+            let gave_up = (*sup).cancelled.load(Ordering::Acquire);
+            let status = crate::exit_status::hew_runtime_exit_status();
+            hew_supervisor_stop(sup);
+            crate::exit_status::reset_process_exit_status();
+            assert_eq!(status, 1);
+            assert!(gave_up);
+            assert_eq!(*CHILD_STOP_ORDER.lock_or_recover(), [4, 1]);
+        }
     }
 
     unsafe fn teardown_is_claimed(sup: *mut HewSupervisor) -> bool {

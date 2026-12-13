@@ -2630,11 +2630,12 @@ fn take_child_slot(sup: *mut HewSupervisor, index: usize) -> *mut HewActor {
 
 /// Detach the current slot for one stable spec identity, with the child's
 /// stop bound. The identity lookup and null publication are indivisible with
-/// dynamic swap-remove.
+/// dynamic swap-remove. A vacant slot yields a null child. `None` leaves
+/// the slot to a terminal crash already reported to this supervisor.
 fn take_child_slot_by_identity(
     sup: *mut HewSupervisor,
     identity: u64,
-) -> (*mut HewActor, i64, Option<child_stop::StopBound>) {
+) -> Option<(*mut HewActor, i64, Option<child_stop::StopBound>)> {
     // SAFETY: every caller keeps the supervisor live for this synchronous
     // operation; `roster` is the roster authority.
     let mut roster = unsafe { &(*sup).roster }.lock_or_recover();
@@ -2643,7 +2644,7 @@ fn take_child_slot_by_identity(
         .iter()
         .position(|candidate| candidate.identity == identity)
     else {
-        return (ptr::null_mut(), 0, None);
+        return Some((ptr::null_mut(), 0, None));
     };
     let child = roster.children[index];
     let mut taken = None;
@@ -2656,8 +2657,23 @@ fn take_child_slot_by_identity(
         let slot = role_book::Slot::actor(u32::try_from(index).unwrap_or(u32::MAX));
         // SAFETY: callers keep `sup` live; the roster keeps `child` live.
         let book = unsafe { &(*sup).book };
-        // SAFETY: as above.
-        let child_id = unsafe { (*child).id };
+        // A completed incarnation has already sent its end event. If its own
+        // crash is still pending, that event must take the slot and charge
+        // the budget. A crash hook still running can join this stop (spec 5.3).
+        // SAFETY: the roster retains this incarnation until we detach it.
+        let actor = unsafe { &*child };
+        if actor
+            .native_completion()
+            .is_some_and(|end| end.is_finished())
+            && book.read(|roles| {
+                roles
+                    .get(slot)
+                    .is_some_and(role_book::RoleState::fault_pending)
+            })
+        {
+            return None;
+        }
+        let child_id = actor.id;
         let gave_up = roster
             .taken_answers
             .iter()
@@ -2679,7 +2695,7 @@ fn take_child_slot_by_identity(
         );
     }
     roster.children[index] = ptr::null_mut();
-    (child, roster.child_specs[index].stop_ns, taken)
+    Some((child, roster.child_specs[index].stop_ns, taken))
 }
 
 /// Take over the bound of a stop of actor role `index`'s occupant already

@@ -19,8 +19,16 @@ import time
 
 HERE = Path(__file__).resolve().parent
 LABELS = HERE.parent / "labels"
-HEW = os.environ.get("HEW_LIVE_COMPILER", "hew")
-NODE = os.environ.get("HEW_LIVE_NODE", "hew-live-node")
+
+
+def executable(name):
+    # Resolve relative tools before switching to the isolated project.
+    found = shutil.which(name)
+    return os.path.abspath(found) if found else name
+
+
+HEW = executable(os.environ.get("HEW_LIVE_COMPILER", "hew"))
+NODE = executable(os.environ.get("HEW_LIVE_NODE", "hew-live-node"))
 
 
 def run(*args):
@@ -61,7 +69,7 @@ def build_coordinator(contracts, output):
 
 def build(root, check, actor, jobs):
     transport = root / "transport"
-    compiler = Path(shutil.which(HEW)).resolve()
+    compiler = Path(HEW).resolve()
     runtime = os.environ.get(
         "HEW_LIVE_RUNTIME", compiler.parent.parent / "lib/hew/libhew.so"
     )
@@ -592,6 +600,13 @@ def main():
     if args.build_coordinator:
         build_coordinator(*args.build_coordinator)
         return
+    # The node also launches the compiler when it builds a guest.
+    os.environ["HEW_LIVE_COMPILER"] = HEW
+    if "HEW_LIVE_FILTER" in os.environ:
+        os.environ["HEW_LIVE_FILTER"] = executable(os.environ["HEW_LIVE_FILTER"])
+    for setting in ("HEW_LIVE_RUNTIME", "HEW_LIVE_WASM_LIB_DIR"):
+        if os.environ.get(setting):
+            os.environ[setting] = os.path.abspath(os.environ[setting])
     modules = job_modules(parser, args.jobs) if args.jobs is not None else {}
     with (
         tempfile.TemporaryDirectory(prefix="hew-processor-") as directory,

@@ -501,12 +501,12 @@ caller sends bytes on a cache miss. HTTP paths never name local files.
 A worker rejection and an uncertain reply have separate counts.
 Only a missing component triggers a second request.
 
-### Change a running job
+### Replace a transform while the queue runs
 
 Start the queue with `--jobs`. The coordinator prints each published name
-and the SHA-256 digest of its component. To replace `normalize`, enter a
-line like this on the coordinator's standard input. Use the printed digest
-and the absolute path to the new component on the coordinator.
+and the SHA-256 digest of its component. To replace `normalize`, enter one
+line on the coordinator's standard input. Use the printed digest and the
+absolute path to the new component on the coordinator.
 
 ```json
 {

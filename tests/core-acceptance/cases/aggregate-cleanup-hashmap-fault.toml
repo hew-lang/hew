@@ -4,6 +4,7 @@ intent = "A bounds fault unwinds the live hashmap resource owner exactly once."
 source = "cases/aggregate-cleanup-hashmap-fault.hew"
 suites = ["acceptance", "safety"]
 timeout_seconds = 30
+engines = ["threads", "wasi", "vm"]
 
 [case.expected]
 stdout = "before trap\nclose 1\n"

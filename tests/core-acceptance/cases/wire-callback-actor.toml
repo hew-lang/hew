@@ -4,9 +4,8 @@ intent = "Nested CBOR, JSON and YAML decoders suspend custom Hash and Eq while r
 source = "cases/wire-callback-actor.hew"
 suites = ["acceptance", "safety"]
 timeout_seconds = 20
-
-[case.env]
-HEW_WORKERS = "1"
+engines = ["threads", "wasi", "vm"]
+workers = [1]
 
 [case.expected]
 stdout = "wire callbacks complete\n"

@@ -3730,7 +3730,11 @@ class ExecutorV1 {
         act,
       );
     };
-    const next = (value: VmValue = UNIT) => {
+    // Calling an authored Hash or Eq method is part of evaluating the
+    // operation. Enter its frame in this turn. Cleanup may complete from
+    // outside the frame loop, so only the caller and a returning callback
+    // can hand their current turn to the next call.
+    const next = (value: VmValue = UNIT, inline = false) => {
       let step: IteratorResult<
         import("./value-operations.js").ValueRequest,
         VmValue
@@ -3795,16 +3799,16 @@ class ExecutorV1 {
           act.context.actor,
           request.callee,
           request.args,
-          next,
+          (result) => next(result, true),
           fail,
           act.rcOwner,
-          false,
+          inline,
           act,
         );
         act.context.cancel = (fault) => child.cancel?.(fault);
       }
     };
-    next();
+    next(UNIT, true);
     initial = false;
   }
 

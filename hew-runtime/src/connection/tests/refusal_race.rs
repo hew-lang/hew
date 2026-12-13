@@ -199,7 +199,6 @@ impl TeardownRace {
         actor.reconnect = Some(ReconnectSettings {
             target_addr: "10.0.0.2:9000".to_owned(),
             max_retries: 3,
-            expected_node_id: Some(route_slot),
         });
         let publication_sync = Arc::clone(&actor.publication_sync);
         let publication_removed = Arc::clone(&actor.publication_removed);

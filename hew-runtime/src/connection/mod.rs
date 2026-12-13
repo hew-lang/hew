@@ -234,9 +234,9 @@ struct ConnectionActor {
     claimed_send_lifecycle: Arc<ReaderLifecycle>,
     /// Remote node identity from handshake.
     peer_node_id: u16,
-    /// Authenticated key-derived identity from the v2 handshake.
+    /// Authenticated key-derived identity from the signed handshake.
     peer_identity: Option<NodeId>,
-    /// Authenticated durable peer session from the v2 handshake.
+    /// Authenticated durable peer session from the signed handshake.
     peer_session_incarnation: u32,
     /// Remote capability bitfield from handshake.
     peer_feature_flags: u32,
@@ -297,9 +297,6 @@ pub struct HewConnMgr {
     // native-only: ConnectionActor reader threads do not exist on WASM
     /// Active connections (protected by [`PoisonSafe`] for concurrent add/remove).
     connections: PoisonSafe<Vec<ConnectionActor>>,
-    /// Optional caller-supplied peer identity expectations, consumed exactly
-    /// once by `hew_connmgr_add` after the protocol handshake.
-    expected_peer_ids: PoisonSafe<HashMap<c_int, u16>>,
     /// Transport used for I/O operations.
     pub(crate) transport: *mut HewTransport,
     /// Callback for routing inbound messages to local actors.
@@ -331,7 +328,7 @@ pub struct HewConnMgr {
     /// Canonical node name map, borrowed until every connection owner joins.
     pub(crate) registry: *const crate::hew_node::HewRegistry,
     /// Configured seed targets have one manager-lifetime supervisor each.
-    seed_targets: PoisonSafe<Vec<SeedTarget>>,
+    seed_targets: PoisonSafe<Vec<String>>,
     /// Identities supervised by configured seeds cannot also arm transient retries.
     seed_identities: PoisonSafe<Vec<NodeId>>,
     /// Counts every spawned reader until its thread function fully returns.
@@ -362,9 +359,9 @@ pub struct HewConnMgr {
     /// Concurrent managers hold independent snapshots, so there is no shared
     /// admission authority across nodes.
     pub(crate) auth: PeerAuthSnapshot,
-    /// Key-derived local identity advertised by the v2 handshake.
+    /// Key-derived local identity advertised by the signed handshake.
     local_identity: Option<NodeId>,
-    /// Durable local session incarnation advertised by the v2 handshake.
+    /// Durable local session incarnation advertised by the signed handshake.
     local_session_incarnation: Option<u32>,
     /// Live `NodeId` claim table (issue #2652, D3). The single serializing guard
     /// for the reserve → publish → retire window: exactly one connection may own
@@ -579,20 +576,10 @@ impl TransportClose {
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) struct SeedTarget {
-    pub(crate) target_addr: String,
-    pub(crate) expected_node_id: Option<u16>,
-}
-
 #[derive(Clone, Debug)]
 struct ReconnectSettings {
     target_addr: String,
     max_retries: u32,
-    /// Pinned peer `NodeId` from the original `<node_id>@addr` connect target,
-    /// if any. Replayed via `hew_connmgr_expect_peer` on every reconnect
-    /// attempt so the pin survives repeated drops, not just the first one.
-    expected_node_id: Option<u16>,
 }
 
 #[derive(Clone, Debug)]
@@ -615,7 +602,6 @@ struct ReconnectPlan {
     predecessor: ReconnectOwner,
     target_addr: String,
     max_retries: u32,
-    expected_node_id: Option<u16>,
 }
 
 /// Inbound message routing callback.

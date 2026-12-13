@@ -42,7 +42,6 @@ unsafe extern "C" fn fail_once_then_record_send(
 }
 
 /// A failed frame faults its stream. No retry can reuse that stream.
-#[cfg(feature = "quic")]
 #[test]
 fn failed_gossip_flush_does_not_retry_a_faulted_stream() {
     let state = Box::into_raw(Box::new(FailingOnceSends {
@@ -128,7 +127,6 @@ fn failed_gossip_flush_does_not_retry_a_faulted_stream() {
 /// broadcast REMOVE for a name whose ADD is still parked must queue BEHIND
 /// the parked ADD, and the retry must deliver both in original order — the
 /// receiver's final state is the REMOVE, never a replayed stale ADD.
-#[cfg(feature = "quic")]
 #[test]
 fn broadcast_parks_behind_pending_flush_preserving_order() {
     let state = Box::into_raw(Box::new(FailingOnceSends {
@@ -244,7 +242,6 @@ fn broadcast_parks_behind_pending_flush_preserving_order() {
     drop(ops);
 }
 
-#[cfg(feature = "quic")]
 #[test]
 fn registry_retry_uses_current_local_name() {
     let sends = Mutex::new(Vec::<(c_int, Vec<u8>)>::new());

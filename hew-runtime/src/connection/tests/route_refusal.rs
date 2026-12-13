@@ -230,7 +230,6 @@ fn publication_refuses_peer_whose_route_slot_is_reserved() {
         actor.reconnect = Some(ReconnectSettings {
             target_addr: "10.0.0.2:9000".to_owned(),
             max_retries: 3,
-            expected_node_id: Some(LOCAL_ROUTE_SLOT),
         });
         let reader_stop = Arc::clone(&actor.reader_stop);
         let mgr_send = SendConnMgr(mgr);

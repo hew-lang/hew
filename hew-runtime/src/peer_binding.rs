@@ -4,17 +4,9 @@
 //! Canonical connection claims assign receiver-local aliases and bind the
 //! proved credential to its key-derived [`NodeId`] and durable session.
 //!
-//! # Two authorities (never one process-global that governs all nodes)
-//!
-//! * [`PeerAuthSnapshot`] — the **per-node** frozen authority the connection
-//!   manager and transport consume. Each [`crate::hew_node::HewNode`] /
-//!   [`crate::connection::HewConnMgr`] owns its own; concurrent low-level nodes
-//!   never share one. Its identity material lives behind [`std::sync::Arc`], so
-//!   cloning is cheap and never duplicates secret bytes.
-//! * [`ConfigState`] (in [`PEER_AUTH_STATE`]) — the **public-API-only** staging
-//!   area where the singleton `Node::*` builtins accumulate config before a
-//!   public node exists, plus an owner-scoped lifecycle guard. No low-level
-//!   `hew_node_*` path consults it.
+//! Each node, its connection manager and its transport share one frozen
+//! [`PeerAuthSnapshot`]. Only the node under construction sees the mutable
+//! [`PeerAuthConfig`]. Cloning a snapshot shares its identity material.
 //!
 //! This module is native-only (the distributed runtime requires OS threads) and
 //! feature-agnostic: it stores identity material as opaque bytes so it compiles
@@ -24,22 +16,18 @@ use std::collections::HashMap;
 use std::num::NonZeroU16;
 use std::os::raw::c_int;
 use std::path::PathBuf;
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 
 use zeroize::Zeroizing;
 
 use crate::node_identity::{NodeId, NodeSessionLease};
 
-/// Which transport a node's credentials are interpreted for.
-///
-/// Self-contained (mirrors the private `hew_node::TransportSelection`) so this
-/// module compiles regardless of the `quic` feature; the runtime rejects an
-/// unsupported selection at start.
+/// The node's carrier. A build without QUIC rejects a QUIC selection at start.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Hash)]
 pub enum TransportSelection {
     /// TCP with mutually authenticated hybrid TLS.
     Tcp,
-    /// QUIC mesh with mutual SPKI-pinned TLS.
+    /// QUIC mesh with mutually authenticated hybrid TLS.
     QuicMesh,
 }
 
@@ -325,16 +313,16 @@ pub fn hex_lower(bytes: &[u8]) -> String {
     s
 }
 
-/// Staged node identity and admission facts before a public node exists.
+/// Node identity and admission facts for one start.
 ///
 /// Frozen into a [`PeerAuthSnapshot`] via [`PeerAuthConfig::snapshot`] at start.
 #[derive(Clone, Debug, Default)]
 pub struct PeerAuthConfig {
-    /// Installed cluster-root enrollment for this transport identity.
+    /// Installed cluster-root enrolment for this signing identity.
     pub admission: Option<Arc<crate::cluster_admission::Admission>>,
     /// Receiver-local route slot advertised by this node.
     pub local_route_slot: Option<NonZeroU16>,
-    /// Pinned transport selection (pinned at the first transport-sensitive op).
+    /// Selected transport. Low-level nodes default to TCP.
     pub transport: Option<TransportSelection>,
     /// Exact receiver-local route-slot/credential bindings.
     bindings: PeerBindings,
@@ -344,12 +332,10 @@ pub struct PeerAuthConfig {
     pub workload: Option<Arc<crate::workload::Workload>>,
     /// Short-lived TLS material for locally enrolled nodes.
     pub mesh_identity: Option<MeshIdentityMaterial>,
-    /// Key-derived identity for the staged stable credential.
+    /// Identity derived from the node signer.
     pub node_identity: Option<NodeId>,
     /// Stable identity path whose sibling journal owns the session counter.
     pub identity_path: Option<PathBuf>,
-    /// Sticky fail-closed setup poison (a failed `load_keys` / `allow_peer`).
-    pub setup_error: Option<String>,
 }
 
 impl PeerAuthConfig {
@@ -416,24 +402,7 @@ impl PeerAuthConfig {
         Ok(PinOutcome::Inserted)
     }
 
-    /// Public signing key independent of transport.
-    #[must_use]
-    pub fn identity_export_string(&self) -> String {
-        self.signer
-            .as_ref()
-            .map(|s| hex_lower(&s.public()))
-            .unwrap_or_default()
-    }
-
-    /// Whether the staged credentials already belong to a start transaction.
-    #[must_use]
-    pub fn has_staged_credentials(&self) -> bool {
-        !self.bindings.is_empty() || self.signer.is_some() || self.mesh_identity.is_some()
-    }
-
-    /// Validate the *public* config before listen/allocation (D109 pre-listen).
-    ///
-    /// * strict-bound (`bindings` non-empty) requires a stable local credential.
+    /// Validate the public identity and membership policy before listening.
     ///
     /// # Errors
     ///
@@ -470,23 +439,20 @@ impl PeerAuthConfig {
         Ok(())
     }
 
-    /// Freeze this staging config into a per-node [`PeerAuthSnapshot`].
-    ///
-    /// The `transport` defaults to TCP when unpinned (mirrors
-    /// `transport_selection_from_env`'s default).
+    /// Freeze this configuration into a per-node [`PeerAuthSnapshot`].
     #[must_use]
     pub fn snapshot(&self) -> PeerAuthSnapshot {
         self.snapshot_with_session(None)
     }
 
-    /// Freeze this staging config for one public node start.
+    /// Freeze this configuration for one public node start.
     ///
     /// When a stable credential has been loaded, this acquires and advances its
     /// exclusive session journal before any listener or claim can be published.
     ///
     /// # Errors
     ///
-    /// Returns an error for inconsistent identity staging or journal failure.
+    /// Returns an error for inconsistent identity configuration or journal failure.
     pub fn snapshot_for_start(&self) -> Result<PeerAuthSnapshot, String> {
         let session = match (self.node_identity, self.identity_path.as_deref()) {
             (Some(node_id), None) if self.workload.is_some() && self.signer.is_some() => {
@@ -532,7 +498,6 @@ impl PeerAuthConfig {
                 session_lease,
                 #[cfg(test)]
                 _test_dir: None,
-                setup_error: self.setup_error.clone(),
             }),
         }
     }
@@ -561,7 +526,6 @@ struct SnapshotInner {
     /// is removed once the lease's file lock is released.
     #[cfg(test)]
     _test_dir: Option<tempfile::TempDir>,
-    setup_error: Option<String>,
 }
 
 impl PeerAuthSnapshot {
@@ -595,7 +559,6 @@ impl PeerAuthSnapshot {
                 session_lease: Some(Arc::new(session_lease)),
                 #[cfg(test)]
                 _test_dir: Some(test_dir),
-                setup_error: None,
             }),
         }
     }
@@ -618,7 +581,6 @@ impl PeerAuthSnapshot {
                 session_lease: None,
                 #[cfg(test)]
                 _test_dir: None,
-                setup_error: None,
             }),
         }
     }
@@ -668,10 +630,12 @@ impl PeerAuthSnapshot {
             .map(|lease| lease.incarnation())
     }
 
-    /// The sticky fail-closed setup poison, if any.
+    /// Public signing key independent of transport.
     #[must_use]
-    pub fn setup_error(&self) -> Option<&str> {
-        self.inner.setup_error.as_deref()
+    pub fn identity_export_string(&self) -> String {
+        self.signer()
+            .map(|signer| hex_lower(&signer.public()))
+            .unwrap_or_default()
     }
 
     /// Whether any credential bindings are configured (strict-bound node).
@@ -682,7 +646,7 @@ impl PeerAuthSnapshot {
 
     /// Resolve an authenticated credential to its receiver-local route slot.
     ///
-    /// Admission uses this after transport authentication: the v2 handshake
+    /// Admission uses this after transport authentication: the signed handshake
     /// carries a key-derived [`NodeId`], never the receiver's compact route slot.
     #[must_use]
     pub fn route_slot_for_credential(&self, credential: &PeerCredential) -> Option<RouteSlot> {
@@ -807,74 +771,7 @@ impl std::fmt::Debug for PeerAuthSnapshot {
             .field("has_mesh_identity", &self.inner.mesh_identity.is_some())
             .field("node_identity", &self.inner.node_identity)
             .field("session_incarnation", &self.session_incarnation())
-            .field("setup_error", &self.inner.setup_error)
             .finish()
-    }
-}
-
-/// The public-API-only staging + owner-scoped lifecycle guard.
-///
-/// Governs *only* the singleton public `Node::*` API. `owner` is the owning
-/// `HewNode*` as a `usize` (mirroring `CURRENT_NODE`'s representation) — used
-/// only for lifecycle matching (who may transition/reset), **never**
-/// dereferenced. `identity_export` and `node_identity` in `Running` are cloned
-/// values so public identity access never reads a raw node pointer.
-#[derive(Debug)]
-pub enum ConfigState {
-    /// Pre-start public staging; `allow_peer` / `load_keys` / `set_transport`
-    /// mutate the held config here.
-    Building(PeerAuthConfig),
-    /// The public node was created and its snapshot installed; the consumed
-    /// config is retained for `identity_key` and `fail_start`.
-    Starting {
-        /// The lifecycle generation this transition owns.
-        generation: u64,
-        /// The owning `HewNode*` as a `usize` (never dereferenced).
-        owner: usize,
-        /// The consumed staging config (retained for restore/read).
-        config: PeerAuthConfig,
-    },
-    /// The public node is live; `identity_export` is a standalone clone.
-    Running {
-        /// The lifecycle generation this transition owns.
-        generation: u64,
-        /// The owning `HewNode*` as a `usize` (never dereferenced).
-        owner: usize,
-        /// The cloned identity string `identity_key` returns while running.
-        identity_export: String,
-        /// The stable key-derived node identity, when configured.
-        node_identity: Option<NodeId>,
-    },
-}
-
-impl Default for ConfigState {
-    fn default() -> Self {
-        ConfigState::Building(PeerAuthConfig::default())
-    }
-}
-
-/// The public-API staging state paired with a monotonic generation counter.
-///
-/// The generation is bumped on every owner-scoped reset so a stale `fail_start`
-/// cannot clobber a concurrently-staged config.
-pub static PEER_AUTH_STATE: std::sync::LazyLock<Mutex<PeerAuthStateCell>> =
-    std::sync::LazyLock::new(|| Mutex::new(PeerAuthStateCell::new()));
-
-/// The mutex-protected public staging cell.
-#[derive(Debug)]
-pub struct PeerAuthStateCell {
-    /// The current public-API config lifecycle state.
-    pub state: ConfigState,
-    /// Monotonic generation for the next `Starting` transition.
-    pub next_generation: u64,
-}
-
-impl PeerAuthStateCell {
-    fn new() -> Self {
-        Self {
-            state: ConfigState::default(),
-            next_generation: 1,
-        }
     }
 }
 
@@ -1048,7 +945,10 @@ mod tests {
 
     #[test]
     fn identity_export_string_is_empty_without_identity() {
-        assert_eq!(PeerAuthConfig::default().identity_export_string(), "");
+        assert_eq!(
+            PeerAuthSnapshot::unconfigured().identity_export_string(),
+            ""
+        );
     }
 
     #[test]
@@ -1060,7 +960,10 @@ mod tests {
                 signer: Some(signer.clone()),
                 ..PeerAuthConfig::default()
             };
-            assert_eq!(cfg.identity_export_string(), hex_lower(&signer.public()));
+            assert_eq!(
+                cfg.snapshot().identity_export_string(),
+                hex_lower(&signer.public())
+            );
         }
     }
 

@@ -5086,15 +5086,6 @@ impl RuntimeCallFamily {
                 physical: RuntimePhysicalForm::Direct,
                 c_return: RuntimeCReturn::Storage,
             },
-            Self::NodeLoadKeys => RuntimeOpRow {
-                authority: RuntimeAuthority::Ambient,
-                symbol: "Node::load_keys",
-                contract: None,
-                staging: RuntimeStaging::PreStaged,
-                abi_shape: RuntimeCallAbiShape::Other,
-                physical: RuntimePhysicalForm::NotAnAction,
-                c_return: RuntimeCReturn::Storage,
-            },
             Self::NodeLookup => RuntimeOpRow {
                 authority: RuntimeAuthority::Ambient,
                 symbol: "Node::lookup",
@@ -5172,15 +5163,6 @@ impl RuntimeCallFamily {
                 staging: RuntimeStaging::PreStaged,
                 abi_shape: RuntimeCallAbiShape::Other,
                 physical: RuntimePhysicalForm::NodeResult,
-                c_return: RuntimeCReturn::Storage,
-            },
-            Self::NodeSetTransport => RuntimeOpRow {
-                authority: RuntimeAuthority::Ambient,
-                symbol: "Node::set_transport",
-                contract: None,
-                staging: RuntimeStaging::PreStaged,
-                abi_shape: RuntimeCallAbiShape::Other,
-                physical: RuntimePhysicalForm::NotAnAction,
                 c_return: RuntimeCReturn::Storage,
             },
             Self::NodeShutdown => RuntimeOpRow {

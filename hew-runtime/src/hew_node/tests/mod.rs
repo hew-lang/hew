@@ -1,5 +1,5 @@
 use super::*;
-use crate::peer_binding::{ConfigState, PeerCredential, PEER_AUTH_STATE};
+use crate::peer_binding::PeerCredential;
 use std::time::Duration;
 
 mod api;
@@ -459,47 +459,6 @@ impl Drop for TestNode {
     }
 }
 
-struct PublicApiTestIdentity {
-    dir: tempfile::TempDir,
-    saved_transport: Option<std::ffi::OsString>,
-}
-
-impl Drop for PublicApiTestIdentity {
-    fn drop(&mut self) {
-        crate::env::ENV_LOCK.access(|()| {
-            // SAFETY: ENV_LOCK serializes process-global environment mutation.
-            unsafe {
-                if let Some(value) = &self.saved_transport {
-                    std::env::set_var("HEW_TRANSPORT", value);
-                } else {
-                    std::env::remove_var("HEW_TRANSPORT");
-                }
-            }
-        });
-    }
-}
-
-/// Stage a real stable TCP identity for a public `Node::start` test and keep
-/// its tempfile-backed key path alive until the public node is shut down.
-fn stage_public_api_test_identity() -> PublicApiTestIdentity {
-    let saved_transport = crate::env::ENV_LOCK.read_access(|()| std::env::var_os("HEW_TRANSPORT"));
-    let identity = PublicApiTestIdentity {
-        dir: tempfile::tempdir().expect("public API identity directory"),
-        saved_transport,
-    };
-    let tcp = CString::new("tcp").expect("valid transport name");
-    // SAFETY: tcp is a valid C string for this call.
-    assert_eq!(unsafe { hew_node_api_set_transport(tcp.as_ptr()) }, 0);
-
-    let key = identity.dir.path().join("node.key");
-    let key = CString::new(key.to_str().expect("UTF-8 tempfile key path"))
-        .expect("valid tempfile key path");
-    // SAFETY: key is a valid C string and the directory remains live in the guard.
-    assert_eq!(unsafe { hew_node_api_load_keys(key.as_ptr()) }, 0);
-
-    identity
-}
-
 fn start_tcp_test_listener_node(node_id: u16) -> (TestNode, u16) {
     let bind_addr = CString::new("127.0.0.1:0").expect("valid bind addr");
     // SAFETY: bind_addr is a valid C string for the duration of this helper.
@@ -614,10 +573,8 @@ fn start_authorized_tcp_pair(id_a: u16, id_b: u16) -> (TestNode, u16, TestNode, 
     (node_a, port_a, node_b, port_b)
 }
 
-/// Start a node whose transport has been pre-allocated as a `quic_mesh`
-/// transport with the supplied [`MeshTls`] config. The override path
-/// bypasses `HEW_TRANSPORT`'s default self-signed allowlist so that two
-/// in-process nodes can mutually pin each other's SPKIs.
+/// Start a node with an explicit low-level QUIC transport so two in-process
+/// nodes can pin each other's SPKIs.
 ///
 /// Returns the [`TestNode`] handle and the bound UDP port.
 ///
@@ -652,7 +609,7 @@ fn start_quic_mesh_test_listener_node(
     }
 
     // SAFETY: node and transport pointers are valid; start consumes the
-    // injected transport instead of selecting from HEW_TRANSPORT.
+    // injected transport and its TLS override.
     let rc = unsafe { hew_node_start(node.as_ptr()) };
     assert_eq!(
         rc,
@@ -693,21 +650,7 @@ fn start_authorized_quic_mesh_node(
     let set_rc = unsafe { hew_node_set_auth_snapshot(node.as_ptr(), snapshot) };
     assert_eq!(set_rc, 0, "install auth snapshot on node {node_id}");
 
-    // SAFETY: hew_transport_quic_mesh_new returns an owned transport pointer.
-    let transport = unsafe { crate::quic_mesh::hew_transport_quic_mesh_new() };
-    assert!(
-        !transport.is_null(),
-        "quic_mesh transport allocation failed: {:?}",
-        crate::stream_error::take_last_error()
-    );
-    // SAFETY: node owns the previously null transport slot; replace it with
-    // the pre-allocated quic_mesh transport before start.
-    unsafe {
-        (*node.as_ptr()).transport = transport;
-    }
-
-    // SAFETY: node and transport pointers are valid; start consumes the
-    // injected transport and reads the installed strict snapshot.
+    // SAFETY: the live, stopped node now selects QUIC from its snapshot.
     let rc = unsafe { hew_node_start(node.as_ptr()) };
     assert_eq!(
         rc,
@@ -919,6 +862,7 @@ unsafe extern "C-unwind" fn ask_probe_dispatch(
     std::ptr::null_mut()
 }
 
+#[cfg(feature = "quic")]
 unsafe extern "C-unwind" fn void_ask_probe_dispatch(
     _ctx: *mut crate::execution_context::HewExecutionContext,
     _state: *mut c_void,
@@ -939,6 +883,7 @@ unsafe extern "C-unwind" fn void_ask_probe_dispatch(
     std::ptr::null_mut()
 }
 
+#[cfg(feature = "quic")]
 unsafe extern "C-unwind" fn orphaned_void_ask_dispatch(
     _ctx: *mut crate::execution_context::HewExecutionContext,
     _state: *mut c_void,

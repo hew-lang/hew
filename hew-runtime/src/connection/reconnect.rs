@@ -14,9 +14,8 @@ use crate::set_last_error;
 use crate::transport::HEW_CONN_INVALID;
 
 use super::admission::{add_connection, Admitted};
-use super::handshake::close_transport_conn;
 use super::identity_claim::AdmissionStart;
-use super::manager::{apply_reconnect, hew_connmgr_expect_peer};
+use super::manager::apply_reconnect;
 use super::{
     HewConnMgr, ReconnectOwner, ReconnectPlan, SendConnMgr, RECONNECT_DEFAULT_MAX_RETRIES,
     RECONNECT_INITIAL_BACKOFF_MS, RECONNECT_JITTER_MAX_PERCENT, RECONNECT_JITTER_MIN_PERCENT,
@@ -136,7 +135,6 @@ pub(super) fn reconnect_plan(mgr: &HewConnMgr, conn_id: c_int) -> Option<Reconne
             },
             target_addr: reconnect.target_addr.clone(),
             max_retries: reconnect.max_retries.max(1),
-            expected_node_id: reconnect.expected_node_id,
         })
     })
 }
@@ -202,10 +200,7 @@ pub(super) fn spawn_reconnect_worker(mgr: *mut HewConnMgr, conn_id: c_int, plan:
 pub(super) enum ReconnectAttemptOutcome {
     /// The reconnected connection was installed and reconnect was re-armed.
     Installed,
-    /// The attempt reached `hew_connmgr_expect_peer`/`hew_connmgr_add` and
-    /// was rejected there (e.g. a pinned-identity mismatch). The specific
-    /// reason is already in `hew_last_error` — set by whichever of those two
-    /// calls rejected the attempt.
+    /// The connection failed admission. The caller can read the specific error.
     Rejected,
     /// The attempt failed before reaching the identity gate (invalid
     /// address, transport connect failure).
@@ -249,14 +244,12 @@ pub(crate) fn reconnect_successor_for_test(
         },
         target_addr: target_addr.into(),
         max_retries: 1,
-        expected_node_id: None,
     };
     reconnect_attempt(mgr, &plan, 0, 1) == ReconnectAttemptOutcome::Installed
 }
 
-/// Runs one reconnect attempt: connect, replay the pinned peer identity
-/// (`plan.expected_node_id`) if any, install via `hew_connmgr_add`, and
-/// re-arm reconnect on success.
+/// Run one reconnect attempt and require the original node identity at
+/// admission before re-arming the owner.
 ///
 /// The retired predecessor remains authoritative through reservation, even
 /// when another connection publishes while this attempt is handshaking.
@@ -304,21 +297,6 @@ fn reconnect_attempt_inner(
         }
     };
 
-    if let Some(expected) = plan.expected_node_id {
-        // SAFETY: mgr_ptr is valid (connect_addr above already dereferenced
-        // it), and new_conn_id was just returned by this manager's transport
-        // and is not yet tracked by the manager.
-        if unsafe { hew_connmgr_expect_peer(mgr_ptr, new_conn_id, expected) } != 0 {
-            // hew_connmgr_expect_peer does not take ownership on failure, and
-            // hew_connmgr_add is never reached on this path, so this call
-            // owns closing the transport connection.
-            // SAFETY: mgr_ptr is valid; new_conn_id is not yet installed, so
-            // no reader thread is racing this close.
-            unsafe { close_transport_conn((&*mgr_ptr).transport, new_conn_id) };
-            return ReconnectAttemptOutcome::Rejected;
-        }
-    }
-
     // SAFETY: manager pointer is valid until shutdown and join in free.
     let admitted =
         unsafe { add_connection(mgr_ptr, new_conn_id, Some(&plan.predecessor), admission) };
@@ -344,7 +322,6 @@ fn reconnect_attempt_inner(
         &owner,
         &plan.target_addr,
         i32::try_from(plan.max_retries).unwrap_or(i32::MAX),
-        plan.expected_node_id,
     );
     ReconnectAttemptOutcome::Installed
 }
@@ -358,7 +335,6 @@ fn configure_owner_reconnect(
     owner: &ReconnectOwner,
     target_addr: &str,
     max_retries: c_int,
-    expected_node_id: Option<u16>,
 ) -> c_int {
     apply_reconnect(
         mgr,
@@ -368,7 +344,6 @@ fn configure_owner_reconnect(
         },
         Some(target_addr.to_owned()),
         max_retries,
-        expected_node_id,
     )
 }
 
@@ -384,7 +359,6 @@ pub(crate) unsafe fn add_dialled_connection(
     mgr: *mut HewConnMgr,
     conn_id: c_int,
     target_addr: &CStr,
-    expected_node_id: Option<u16>,
 ) -> c_int {
     // SAFETY: the caller provides a live manager.
     let Some(manager) = (unsafe { mgr.as_ref() }) else {
@@ -407,7 +381,6 @@ pub(crate) unsafe fn add_dialled_connection(
         &admitted.owner(),
         &target_addr.to_string_lossy(),
         0,
-        expected_node_id,
     );
     0
 }
@@ -488,32 +461,20 @@ fn reconnect_worker_loop(
 
 /// Install one persistent discovery owner per distinct configured target.
 /// The node startup lock excludes shutdown until the worker is registered.
-pub(crate) unsafe fn start_seed(mgr: *mut HewConnMgr, target: super::SeedTarget) -> bool {
+pub(crate) unsafe fn start_seed(mgr: *mut HewConnMgr, target: String) -> bool {
     // SAFETY: caller retains the manager through registration.
     let Some(manager) = (unsafe { mgr.as_ref() }) else {
         return false;
     };
     let inserted = manager.seed_targets.access(|seeds| {
-        if let Some(existing) = seeds
-            .iter()
-            .find(|seed| seed.target_addr == target.target_addr)
-        {
-            if existing != &target {
-                return Err(());
-            }
-            Ok(false)
-        } else {
-            seeds.push(target.clone());
-            Ok(true)
-        }
-    });
-    match inserted {
-        Ok(false) => return true,
-        Ok(true) => {}
-        Err(()) => {
-            set_last_error("Node::start: conflicting pins for one seed address");
+        if seeds.contains(&target) {
             return false;
         }
+        seeds.push(target.clone());
+        true
+    });
+    if !inserted {
+        return true;
     }
     let send = SendConnMgr(mgr);
     let worker = thread::Builder::new()
@@ -563,7 +524,7 @@ pub(super) fn seed_predecessor(mgr: &HewConnMgr, owner: &ReconnectOwner) -> Seed
     }
 }
 
-fn seed_worker_loop(send: &SendConnMgr, target: &super::SeedTarget) {
+fn seed_worker_loop(send: &SendConnMgr, target: &str) {
     let mgr_ptr = send.0;
     // SAFETY: the manager joins all registered workers before freeing itself.
     let mgr = unsafe { &*mgr_ptr };
@@ -605,7 +566,7 @@ fn seed_worker_loop(send: &SendConnMgr, target: &super::SeedTarget) {
 
 fn seed_attempt(
     mgr_ptr: *mut HewConnMgr,
-    target: &super::SeedTarget,
+    target: &str,
     predecessor: Option<&ReconnectOwner>,
 ) -> Option<ReconnectOwner> {
     // SAFETY: the worker's manager remains live until it is joined.
@@ -613,18 +574,10 @@ fn seed_attempt(
     if mgr.reconnect_shutdown.load(Ordering::Acquire) {
         return None;
     }
-    let address = std::ffi::CString::new(target.target_addr.as_str()).ok()?;
+    let address = std::ffi::CString::new(target).ok()?;
     let admission = AdmissionStart::now(mgr, ConnectionOrigin::Dialled);
     // SAFETY: manager and address remain valid through admission.
     let conn_id = unsafe { connect_addr(mgr_ptr, &address) }.ok()?;
-    if let Some(expected) = target.expected_node_id {
-        // SAFETY: the dial returned a live, uninstalled connection.
-        if unsafe { hew_connmgr_expect_peer(mgr_ptr, conn_id, expected) } != 0 {
-            // SAFETY: admission has not taken ownership.
-            unsafe { close_transport_conn(mgr.transport, conn_id) };
-            return None;
-        }
-    }
     // SAFETY: admission consumes the connection on every path. It checks the
     // exact predecessor after authentication and before publishing any route.
     // A yielded crossing dial supervises the winning publication instead.

@@ -72,9 +72,9 @@ certificate renewal does not rotate the node signer.
   that were not offered to them, spawn actors, or run code on another node. A
   node can relay another node's traffic, but it cannot vouch for that node's
   identity: the endpoints authenticate each other end to end through the relay.
-- **The local machine is trusted.** Key and enrolment files are created
-  owner-only and refused if their permissions are wider. Anyone who can read
-  a node's key file can act as that node.
+- **The local machine is trusted.** Hew creates keys, enrolments and session
+  journals with owner-only access. It refuses files with wider permissions.
+  Protect the parent directories and the local workload agent as well.
 
 ## What is not protected
 

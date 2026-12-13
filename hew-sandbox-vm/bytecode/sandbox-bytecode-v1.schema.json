@@ -4677,16 +4677,6 @@
               "type": "null"
             },
             "family": {
-              "const": "NodeLoadKeys"
-            }
-          }
-        },
-        {
-          "properties": {
-            "detail": {
-              "type": "null"
-            },
-            "family": {
               "const": "NodeLookup"
             }
           }
@@ -4718,16 +4708,6 @@
             },
             "family": {
               "const": "NodeWhereis"
-            }
-          }
-        },
-        {
-          "properties": {
-            "detail": {
-              "type": "null"
-            },
-            "family": {
-              "const": "NodeSetTransport"
             }
           }
         },

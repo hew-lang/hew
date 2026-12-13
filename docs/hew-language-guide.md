@@ -5938,11 +5938,15 @@ Install each enrolment alongside its matching key; keep the authority key with
 the operator.
 `std.net.quic` remains a separate socket API.
 
-`Node.set_transport`, `Node.load_keys`, and `Node.allow_peer` are gone: each
-carried one fact that is now a `NodeConfig` field. Set the non-empty key path
-before calling `Node.start`: `NodeConfig.at` alone does not configure an
-identity. Keep an existing key private and retain it across upgrades rather
-than regenerating it.
+Set `config.key` before calling `Node.start`. For a persistent node, keep
+the private signing key and its `.hew-state` journal together. Restarting
+with those files retains the `NodeId` and advances the session incarnation.
+When moving from the previous wire version, [re-enrol each node](../BREAKING.md#unreleased).
+
+With a local SPIRE agent, set `config.cluster` to a
+[SPIFFE workload policy](spiffe.md) such as `"spiffe:/etc/hew/processor.json"`.
+Each replica can keep a persistent key or set `config.key = ":ephemeral:"`
+to get a new `NodeId` on every start. Replicas can share the same workload ID.
 
 Both TCP and QUIC mesh use TLS 1.3 with hybrid X25519 and ML-KEM-768.
 Each endpoint signs its node handshake and a value derived from this

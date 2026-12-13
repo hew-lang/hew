@@ -43,6 +43,16 @@ Old spellings and layouts quoted below are history, not current guidance.
   from `hew node identity` and `hew node admit`. The four `hew_noise_key*`
   C exports and Noise key files have been retired. Both transports accept
   encoded frames up to 16 MiB.
+- **Start a node with one configuration.** C embedders must pass the complete
+  `HewNodeConfig` to `hew_node_api_start_config`. This replaces
+  `hew_node_api_set_transport`, `hew_node_api_load_keys` and `hew_node_api_start`.
+  To select a carrier through `NodeConfig.load()`, use `HEW_NODE_TRANSPORT`.
+  The runtime no longer reads or writes `HEW_TRANSPORT`.
+- **Protect the session journal alongside the signer.** Keep the key and its
+  `.hew-state` file together. Both files require private permissions for the
+  account running Hew. On Unix use mode `0600`. On Windows use a protected
+  owner-only access list. Preserve the journal when moving a persistent node
+  so that a restart advances the incarnation.
 
 ## Hew 0.13.0
 

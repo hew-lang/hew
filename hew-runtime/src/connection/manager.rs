@@ -11,7 +11,7 @@ use crate::lifetime::poison_safe::PoisonSafe;
 use crate::peer_binding::PeerAuthSnapshot;
 use crate::routing::HewRoutingTable;
 use crate::set_last_error;
-use crate::transport::{HewTransport, HEW_CONN_INVALID};
+use crate::transport::HewTransport;
 
 use super::handshake::close_transport_conn;
 #[cfg(test)]
@@ -95,7 +95,6 @@ pub(crate) unsafe fn connmgr_new(
     let local_session_incarnation = auth.session_incarnation();
     let mgr = Box::new(HewConnMgr {
         connections: PoisonSafe::new(Vec::with_capacity(16)),
-        expected_peer_ids: PoisonSafe::new(HashMap::new()),
         transport,
         inbound_router: router,
         routing_table,
@@ -130,27 +129,6 @@ pub(crate) unsafe fn connmgr_new(
     // SAFETY: the manager was just allocated; free closes the exports first.
     unsafe { (*mgr).service_exports.bind(mgr) };
     mgr
-}
-
-/// Bind an outbound transport connection to an expected peer `NodeId`.
-///
-/// The expectation is consumed by the next [`hew_connmgr_add`](super::admission::hew_connmgr_add) for `conn_id`.
-/// A handshake claiming a different `NodeId` is rejected before the connection is
-/// installed or published.
-pub(crate) unsafe fn hew_connmgr_expect_peer(
-    mgr: *mut HewConnMgr,
-    conn_id: c_int,
-    expected_node_id: u16,
-) -> c_int {
-    if mgr.is_null() || conn_id == HEW_CONN_INVALID || expected_node_id == 0 {
-        set_last_error("hew_connmgr_expect_peer: invalid manager, connection, or node id");
-        return -1;
-    }
-    // SAFETY: caller guarantees mgr is valid.
-    unsafe { &*mgr }
-        .expected_peer_ids
-        .access(|expected| expected.insert(conn_id, expected_node_id));
-    0
 }
 
 /// Destroy a connection manager, closing all connections.
@@ -365,11 +343,7 @@ pub unsafe extern "C" fn hew_connmgr_set_reconnect_policy(
 ///
 /// Passing `enabled=0` disables reconnect for `conn_id`.
 ///
-/// `expected_node_id` is the pinned peer `NodeId` from a `<node_id>@addr`
-/// connect target, or `0` if the connect target was a bare address. `0` is
-/// reserved (never a valid assigned node id, consistent with
-/// [`hew_connmgr_expect_peer`]) and means "no pin" here: reconnects for this
-/// connection stay permissive, matching the original bare-address dial.
+/// A reconnect must authenticate as the same peer that owns the connection.
 ///
 /// # Safety
 ///
@@ -382,7 +356,6 @@ pub unsafe extern "C" fn hew_connmgr_configure_reconnect(
     target_addr: *const c_char,
     enabled: c_int,
     max_retries: c_int,
-    expected_node_id: c_int,
 ) -> c_int {
     if mgr.is_null() {
         set_last_error("hew_connmgr_configure_reconnect: manager is null");
@@ -414,7 +387,6 @@ pub unsafe extern "C" fn hew_connmgr_configure_reconnect(
         |conn| conn.conn_id == conn_id,
         target_owned,
         max_retries,
-        u16::try_from(expected_node_id).ok().filter(|&v| v != 0),
     )
 }
 
@@ -426,7 +398,6 @@ pub(super) fn apply_reconnect(
     selects: impl Fn(&super::ConnectionActor) -> bool,
     target_addr: Option<String>,
     max_retries: c_int,
-    expected_node_id: Option<u16>,
 ) -> c_int {
     let retries = if max_retries > 0 {
         normalize_max_retries(max_retries)
@@ -439,17 +410,15 @@ pub(super) fn apply_reconnect(
             set_last_error("hew_connmgr_configure_reconnect: connection not found");
             return -1;
         };
-        let Some(target_addr) = target_addr.filter(|target| {
-            !mgr.seed_targets
-                .access(|seeds| seeds.iter().any(|seed| &seed.target_addr == target))
-        }) else {
+        let Some(target_addr) =
+            target_addr.filter(|target| !mgr.seed_targets.access(|seeds| seeds.contains(target)))
+        else {
             conn.reconnect = None;
             return 0;
         };
         conn.reconnect = Some(ReconnectSettings {
             target_addr,
             max_retries: retries,
-            expected_node_id,
         });
         0
     })

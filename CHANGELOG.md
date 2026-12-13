@@ -9,6 +9,8 @@
 - Node wire version 14 uses hybrid TLS 1.3 and independent Ed25519 node
   identities across TCP, QUIC and relays. Re-enrol nodes with fresh keys.
   Managed deployments can use SPIFFE admission and ephemeral replicas.
+  Start nodes with a complete `NodeConfig` and keep persistent keys and
+  session journals private to the service account.
 
 ## [0.13.0] - 2026-12-11
 

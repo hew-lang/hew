@@ -27,8 +27,7 @@
 //!
 //! - **No `#[no_mangle]`, no `extern "C"` user-facing entrypoint.** The only
 //!   way to construct a `SimTransport` is the Rust-only [`sim_transport_new`]
-//!   constructor. `hew_node_api_set_transport` is **not** extended to accept
-//!   `"sim"` in this slice.
+//!   constructor. Public `NodeTransport` selections cover TCP and QUIC only.
 //! - **No process globals for transport state.** Address resolution,
 //!   connection IDs, and the PRNG live inside the heavy
 //!   [`SimTransportState`] held behind an `Arc` inside a per-instance

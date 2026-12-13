@@ -132,8 +132,8 @@ message on stderr under a program that keeps running.
 NodeConfig {
     bind: string,          // listen address
     transport: NodeTransport, // Tcp | QuicMesh
-    key: string,           // path to the stable credential
-    cluster: string,       // path to this node's cluster enrolment
+    key: string,           // persistent path or ":ephemeral:" with SPIFFE
+    cluster: string,       // enrolment path, SPIFFE policy or empty for isolation
     seeds: Vec<string>     // addresses discovered and rejoined while the node lives
 }
 ```
@@ -150,7 +150,9 @@ An absent default file permits environment-only configuration; an explicitly
 selected file must exist. Malformed TOML, unknown cluster fields and wrong
 field types are errors even when an environment override replaces that field.
 File identity and enrolment paths are relative to the configuration file's
-directory; environment paths are relative to the process working directory.
+directory. Environment paths are relative to the process working directory.
+The `:ephemeral:` selector is preserved verbatim. A `spiffe:` policy path
+must be absolute regardless of its source.
 
 Configuration errors carry ordinary Hew values:
 
@@ -184,19 +186,19 @@ or pass the key file itself with `hew node admit --key node.key` when the
 authority and the key are on the same machine. Admission allocates internal
 routing aliases separately from identity.
 
-No field is inert. `Node.start` loads or creates the stable credential named by
-`key` for the transport named by `transport`, validates the enrolment named by
-`cluster` against that credential, and supervises each
-configured seed while skipping its own `bind` address and duplicate targets.
+`Node.start` acquires the signing identity and session, validates the
+configured membership policy and starts the selected carrier. It supervises
+each configured seed while skipping its own `bind` address and duplicate targets.
 Seed discovery retries initial absence, refused authentication and later
 connection loss with capped exponential backoff and jitter until shutdown.
 `Node.start` succeeds once the local node and seed supervision are running;
 seed availability is not a startup requirement. Both transports authenticate
 enrolled peers before publishing routes. Rejoin preserves cluster authority and
 session fences and never replays an admitted actor request. Shutdown cancels
-retry waits and joins discovery workers. Numeric-address dial and authenticated
-admission share a bounded attempt budget; QUIC hostname resolution still uses
-the platform resolver, whose completion can delay shutdown.
+retry waits and joins discovery workers. Dial and authenticated admission
+share a bounded attempt budget. A QUIC hostname lookup that outlives this
+budget retains the resolver permit until it finishes. The node can shut
+down while the platform resolver finishes the lookup.
 `NodeError.Config` reports invalid configuration and `Key` invalid identity or
 cluster enrolment. Explicit `Node.connect` still reports `Unreachable` for a
 failed dial and `Refused` for denied admission or an unavailable transport.
@@ -263,11 +265,12 @@ outbound name intents read the canonical local map under the connection send
 gate. Relay carriage preserves the selected channel's frame capacity and actor
 request semantics.
 
-The peers exchange a bounded CBOR `NodeHandshake` record after TLS. The
+The peers exchange a CBOR `NodeHandshake` record of at most 8 KiB after TLS.
+The signer is 32 bytes and the enrolment is at most 4 KiB. The
 generated schema in `node_controls.hew` fixes the tags and widths of the version,
 schema hash, feature flags, `NodeId`, incarnation, signer, enrolment and proof.
 The 64-byte Ed25519 proof signs the concatenation of the domain
-`hew-node-admission-v1\0`, the 32-byte TLS exporter for this connection
+`hew-node-admission-v1\0`, the 32-byte [TLS exporter](https://www.rfc-editor.org/rfc/rfc8446.html#section-7.5) for this connection
 (label `EXPORTER-Hew-node-admission-v1`, empty context), and the canonical
 record with its proof field set to empty bytes. A proof from another
 connection cannot be reused, including after TLS key rotation.
@@ -358,7 +361,7 @@ retired and is not reused.
 Transport framing carries CBOR wire frames defined by
 `hew-runtime/schemas/envelope.cddl` together with
 `hew-runtime/schemas/node-controls.generated.cddl`. The wire schema version
-is `11`.
+is `14`.
 
 Service offers, registry gossip, SWIM and monitor/link DOWN payloads use checked
 internal Hew data declarations in `hew-runtime/protocol/node_controls.hew`. The frontend's closed
@@ -514,8 +517,9 @@ Global snapshot and watch creation require a running node.
 
 `Node.peer(id: NodeId) -> Result<net.PeerSession, NodeError>` selects a
 currently authenticated node session. It does not dial. Obtain the identity from
-a discovered `Location.node_id()` or an authenticated membership snapshot;
-cluster enrolment owns the corresponding credential. The peer handle binds the
+a discovered `Location.node_id()` or an authenticated membership snapshot.
+The peer proves possession of the corresponding signing key at admission.
+The peer handle binds the
 local and remote `NodeId` and session incarnations. A discovered identity alone
 grants no actor access: the issuer must still offer an actor interface.
 `Node.connect(address)` retains its existing discovery and connection behaviour.
@@ -1028,6 +1032,6 @@ match Node.connect("127.0.0.1:9000") {
 let found: Result<Location, LookupError> = Node.lookup("counter");
 ```
 
-The enrolled transport key derives the peer's `NodeId`. A discovered location
-is metadata; the client receives callable actor authority
+The peer's signing key determines its `NodeId`. A discovered location
+is metadata. The client receives callable actor authority
 from the server's authenticated export offer (§7.1).

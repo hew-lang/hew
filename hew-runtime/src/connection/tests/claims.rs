@@ -651,6 +651,31 @@ fn crossing_dial_keeps_the_lower_node_dial() {
 
     let accepted = AdmissionStart::now(mgr, ConnectionOrigin::Accepted);
     publish_crossing_claim(mgr, ConnectionOrigin::Dialled, 100, 5);
+    // A reconnect to a different signer cannot adopt the connection that
+    // won a simultaneous dial, even when both peers are authorized members.
+    let unrelated = ReconnectOwner {
+        node_id: test_node_identity(43),
+        session_incarnation: 1,
+        publication_token: 4,
+    };
+    assert!(
+        matches!(
+            reserve_identity_claim(
+                mgr,
+                identity,
+                42,
+                1,
+                None,
+                200,
+                6,
+                Some(&unrelated),
+                accepted,
+                Commit::Responder
+            ),
+            ClaimReservation::Rejected(_)
+        ),
+        "crossing dials must preserve the predecessor's identity"
+    );
     match reserve_identity_claim(
         mgr,
         identity,

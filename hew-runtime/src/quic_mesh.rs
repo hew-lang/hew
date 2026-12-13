@@ -39,7 +39,7 @@
 //!
 //! # Transport selector
 //!
-//! The [`crate::transport`] adapter is selected by `HEW_TRANSPORT=quic-mesh`.
+//! The node configuration selects this carrier before opening its listener.
 //! It uses a control stream for the byte-stream connection-manager contract.
 //! Payload encoding is handled by the caller.
 //!
@@ -118,31 +118,19 @@ const MESH_HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(5);
 // Per-instance mesh peer-auth material (issue #2652, D14)
 // ---------------------------------------------------------------------------
 //
-// The QUIC-mesh identity, peer-SPKI allowlist, and setup-error poison live on
-// each `QuicMeshTransport` instance (populated from the owning node's
-// `PeerAuthSnapshot` before `listen`), never on process-global statics. Two
-// concurrent mesh nodes therefore hold independent identities + allowlists +
-// setup state — no `ACTIVE_*` cross-contamination.
-
 /// A loaded mesh identity: TLS config plus its leaf SPKI bytes.
 type MeshIdentity = (MeshTls, Vec<u8>);
 
-/// Per-node mesh peer-auth material installed onto a `QuicMeshTransport` before
-/// `listen` (D14). An unconfigured transport (no install) has an empty
-/// allowlist, no pinned identity (self-signed loopback-dev fallback), and no
-/// setup error.
+/// Per-transport credentials and peer policy installed before listen.
+/// An isolated low-level transport has only its loopback identity.
 #[derive(Default)]
 struct InstalledMeshAuth {
     cluster_admission: bool,
     workload: Option<crate::workload::Workload>,
-    /// This node's stable mesh identity (from `Node::load_keys`), or `None` for
-    /// the self-signed loopback-dev fallback.
+    /// The short-lived native TLS identity unless using workload credentials.
     identity: Option<MeshIdentity>,
     /// DER-encoded peer `SubjectPublicKeyInfo` bytes permitted to connect.
     allowed_peer_spkis: HashSet<Vec<u8>>,
-    /// Sticky fail-closed poison: a failed `Node::load_keys`
-    /// makes `ensure_identity` refuse to mint/reuse a listener identity.
-    setup_error: Option<String>,
 }
 
 /// Receive framing belongs to the stream, including a header awaiting capacity.
@@ -310,12 +298,7 @@ pub(crate) struct QuicMeshTransport {
     /// configs. Subsequent `listen` reuses this cached identity so the
     /// caller-published SPKI matches the cert presented on the wire.
     identity: std::sync::Mutex<Option<(MeshTls, Vec<u8>)>>,
-    /// Per-node mesh peer-auth material (D14): the stable identity, the peer
-    /// SPKI allowlist, and the fail-closed setup-error poison, installed from
-    /// the owning node's `PeerAuthSnapshot` by
-    /// [`hew_quic_mesh_transport_install_auth`] before `listen`. Replaces the
-    /// retired process-global `ACTIVE_MESH_*` statics so two concurrent mesh
-    /// nodes cannot cross-contaminate.
+    /// Credentials and policy installed from this node's snapshot before listen.
     installed_auth: std::sync::Mutex<InstalledMeshAuth>,
 }
 
@@ -339,9 +322,7 @@ impl QuicMeshTransport {
         }
     }
 
-    /// Install this node's mesh peer-auth material (identity + peer allowlist +
-    /// setup-error poison) from its frozen snapshot, before `listen` (D14).
-    /// Idempotent replace; call once per node start.
+    /// Install the credentials and policy from this node's snapshot before listen.
     fn install_auth(&self, auth: InstalledMeshAuth) {
         let has_identity = auth.identity.is_some();
         *self
@@ -360,23 +341,12 @@ impl QuicMeshTransport {
     /// transport. Returns a clone of the cached `MeshTls` (without an
     /// allowlist applied) and the local SPKI bytes.
     fn ensure_identity(&self) -> Result<(MeshTls, Vec<u8>), MeshError> {
-        // Fail-closed: a failed `Node::load_keys` poisons
-        // this node's mesh identity. Refuse to mint or reuse any identity so the
-        // listener can never bind with an ephemeral self-signed cert (the
-        // operator's pinned identity failed to load) or an incomplete allowlist.
-        // Read the per-instance poison (D14), never a process-global.
-        let installed_identity = {
-            let auth = self
-                .installed_auth
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            if let Some(reason) = &auth.setup_error {
-                return Err(MeshError::Tls(format!(
-                    "peer-auth setup failed; refusing to mint mesh listener identity (fail-closed): {reason}"
-                )));
-            }
-            auth.identity.clone()
-        };
+        let installed_identity = self
+            .installed_auth
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .identity
+            .clone();
         let mut guard = self
             .identity
             .lock()
@@ -384,9 +354,7 @@ impl QuicMeshTransport {
         if let Some((tls, spki)) = guard.as_ref() {
             return Ok((tls.clone(), spki.clone()));
         }
-        // A `Node::load_keys` identity pins a stable on-disk key; adopt it so the
-        // SPKI presented on the wire survives restarts. Falls back to a fresh
-        // self-signed cert (loopback dev default) when none is installed.
+        // A standalone low-level transport mints its own loopback identity.
         let (tls, spki) = match installed_identity {
             Some(pair) => pair,
             None => MeshTls::self_signed(vec!["hew-mesh.local".into(), "localhost".into()])?,
@@ -401,9 +369,6 @@ impl QuicMeshTransport {
                 .installed_auth
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
-            if let Some(error) = &auth.setup_error {
-                return Err(MeshError::Tls(format!("peer-auth setup failed: {error}")));
-            }
             if let Some(workload) = &auth.workload {
                 return workload
                     .tls_configs(HEW_MESH_ALPN)
@@ -1290,11 +1255,8 @@ fn peer_spki(connection: &quinn::Connection) -> Option<Vec<u8>> {
 // Per-instance mesh peer-auth install seam (D14) + per-transport local SPKI
 // ---------------------------------------------------------------------------
 
-/// Install this node's mesh peer-auth material (identity + peer SPKI allowlist +
-/// setup-error poison) onto its `QuicMeshTransport`, sourced from the node's
-/// frozen [`PeerAuthSnapshot`], **before** `listen` (issue #2652, D14). Replaces
-/// the retired process-global `ACTIVE_MESH_*` statics: two concurrent mesh nodes
-/// present + pin independent credentials with no cross-contamination.
+/// Install this node's credentials and policy from its frozen
+/// [`PeerAuthSnapshot`] before listen.
 ///
 /// Ops-verifies the transport is quic-mesh (never a raw `impl` cast on a
 /// non-mesh transport). A non-mesh / null / null-`impl` transport is a no-op
@@ -1323,7 +1285,6 @@ pub unsafe fn hew_quic_mesh_transport_install_auth(
         workload: snapshot.workload().cloned(),
         identity: snapshot.mesh_identity().map(mesh_tls_from_material),
         allowed_peer_spkis: HashSet::new(),
-        setup_error: snapshot.setup_error().map(str::to_owned),
     };
     qmt.install_auth(auth);
     0
@@ -2495,7 +2456,7 @@ mod tests {
     }
 
     // -----------------------------------------------------------------------
-    // D14 — per-instance mesh peer-auth (identity + allowlist + setup poison)
+    // Per-instance mesh peer authentication
     // -----------------------------------------------------------------------
 
     /// `QuicMeshTransport::ensure_identity` is idempotent: the cached cert +
@@ -2539,7 +2500,6 @@ mod tests {
             cluster_admission: false,
             identity: None,
             allowed_peer_spkis: [registered.clone()].into_iter().collect(),
-            setup_error: None,
         });
 
         let tls = qmt.listen_tls().expect("listen_tls");
@@ -2557,11 +2517,7 @@ mod tests {
         );
     }
 
-    /// D14 isolation: two concurrent transports hold independent identities,
-    /// allowlists, and setup-error poison with no cross-contamination. Node1
-    /// admits only peer B; node2 (poisoned) fails closed; neither leaks into
-    /// the other. This is the invariant the retired `ACTIVE_MESH_*` globals
-    /// could not provide.
+    /// Concurrent transports hold independent credentials and allowlists.
     #[test]
     fn mesh_transport_auth_isolation() {
         let mk_rt = || {
@@ -2582,14 +2538,12 @@ mod tests {
             cluster_admission: false,
             identity: None,
             allowed_peer_spkis: [peer_b.clone()].into_iter().collect(),
-            setup_error: None,
         });
         node2.install_auth(InstalledMeshAuth {
             workload: None,
             cluster_admission: false,
             identity: None,
             allowed_peer_spkis: [peer_d.clone()].into_iter().collect(),
-            setup_error: Some("node2: simulated load_keys failure".into()),
         });
 
         // node1 admits only its own allowed peer B, not node2's peer D.
@@ -2603,68 +2557,12 @@ mod tests {
             "node1 must NOT admit node2's peer D (no cross-contamination)"
         );
 
-        // node2's poison is independent: it fails closed while node1 stays live.
-        let blocked = node2.ensure_identity();
-        assert!(
-            blocked.is_err(),
-            "node2's installed setup_error must fail closed"
-        );
-        assert!(
-            format!("{}", blocked.unwrap_err()).contains("simulated load_keys failure"),
-            "node2's fail-closed error must echo its own reason"
-        );
-        assert!(
-            node1.ensure_identity().is_ok(),
-            "node1 must stay live despite node2's independent poison"
-        );
-    }
-
-    /// F6 fail-closed: an installed peer-auth setup failure (a failed
-    /// `Node::load_keys`, staged into the snapshot) makes
-    /// `ensure_identity` refuse to mint or reuse an identity, so the mesh
-    /// listener cannot bind with an ephemeral cert or an incomplete allowlist. A
-    /// transport with no installed poison mints the loopback-dev default (a
-    /// fresh self-signed identity), so the gate only fires after an *actual*
-    /// failure, never when peer-auth was simply never configured.
-    #[test]
-    fn installed_peer_auth_failure_makes_ensure_identity_fail_closed() {
-        // No poison installed: the loopback-dev default mints a self-signed
-        // identity (peer-auth was never configured — not a failure).
-        let rt0 = Arc::new(
-            tokio::runtime::Builder::new_current_thread()
-                .enable_all()
-                .build()
-                .unwrap(),
-        );
-        assert!(
-            QuicMeshTransport::new(rt0).ensure_identity().is_ok(),
-            "with no installed failure, ensure_identity mints the dev default"
-        );
-
-        // An installed failure poisons the identity: ensure_identity fails closed.
-        let rt1 = Arc::new(
-            tokio::runtime::Builder::new_current_thread()
-                .enable_all()
-                .build()
-                .unwrap(),
-        );
-        let poisoned = QuicMeshTransport::new(rt1);
-        poisoned.install_auth(InstalledMeshAuth {
-            workload: None,
-            cluster_admission: false,
-            identity: None,
-            allowed_peer_spkis: HashSet::new(),
-            setup_error: Some("test: simulated load_keys failure".into()),
-        });
-        let blocked = poisoned.ensure_identity();
-        assert!(
-            blocked.is_err(),
-            "an installed peer-auth failure must block the listener identity (fail-closed)"
-        );
-        let msg = format!("{}", blocked.unwrap_err());
-        assert!(
-            msg.contains("fail-closed") && msg.contains("simulated load_keys failure"),
-            "the fail-closed error must echo the installed reason, got: {msg}"
+        let tls2 = node2.listen_tls().expect("node2 listen_tls");
+        assert!(tls2.allowed_peer_spkis.contains(&peer_d));
+        assert!(!tls2.allowed_peer_spkis.contains(&peer_b));
+        assert_ne!(
+            node1.ensure_identity().unwrap().1,
+            node2.ensure_identity().unwrap().1
         );
     }
 
@@ -2935,7 +2833,6 @@ mod tests {
             cluster_admission: false,
             identity: None,
             allowed_peer_spkis: HashSet::new(),
-            setup_error: None,
         });
         let (_, preserved_spki) = qmt.ensure_identity().expect("keep cached identity");
         assert_eq!(preserved_spki, ephemeral_spki);
@@ -2949,7 +2846,6 @@ mod tests {
             cluster_admission: true,
             identity: Some((stable_tls, stable_spki.clone())),
             allowed_peer_spkis: HashSet::new(),
-            setup_error: None,
         });
         let (_, adopted_spki) = qmt.ensure_identity().expect("adopt installed identity");
         assert_eq!(adopted_spki, stable_spki);

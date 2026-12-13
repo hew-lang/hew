@@ -17,6 +17,7 @@ fn last_error() -> String {
         .into_owned()
 }
 
+#[cfg(target_os = "linux")]
 fn mint_identity(
     dir: &std::path::Path,
     name: &str,

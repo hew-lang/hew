@@ -99,8 +99,10 @@ pub enum NodeTransport {
 }
 
 /// Configuration supplied once to Node.start.
-/// Set key to a non-empty identity-file path; NodeConfig.at leaves it empty.
-/// Keep that file across restarts so the node identity remains stable.
+/// Set key to a persistent signing key path and keep its journal across restarts.
+/// SPIFFE replicas can request a new identity on every start with ":ephemeral:".
+/// Set cluster to an enrolment path or "spiffe:/absolute/policy.json". An empty
+/// cluster allows isolated operation only.
 pub type NodeConfig {
     bind: string;
     transport: NodeTransport;

@@ -38,17 +38,24 @@ cannot extend peer permissions. The policy is read at startup.
 A SPIFFE ID represents the workload. Multiple replicas can share that ID.
 Each replica needs its own node signing identity and incarnation. A workload
 certificate by itself grants no actor access. A peer must receive an
-explicit actor export before using it.
+explicit actor export before using it. Keep a separate key and journal per
+persistent replica. Set `NodeConfig.key` to `":ephemeral:"` to generate a new
+signing identity for a short-lived replica each time it starts.
 
 The runtime waits up to five seconds for an initial `FetchX509SVID` response.
 The agent must supply exactly one matching identity, its PKCS#8 private
-key, and the trust bundle. The runtime validates the local chain and key
+key, and the trust bundle. The runtime validates the [X.509-SVID](https://spiffe.io/docs/latest/spiffe-specs/x509-svid/) chain and key
 before installing them. Updates replace the key, chain, trust anchors and
 revocation information together. When the agent sends CRLs, the entire
 verified chain below the trust anchor must have current revocation coverage.
 
 Each new connection performs a full mutual TLS 1.3 handshake with
 `X25519MLKEM768`. Certificate renewal takes effect on the next handshake.
-The runtime refuses new connections on credential expiry, stream loss,
-invalid credentials, or withdrawal of the local workload ID. It reconnects
-to the agent with bounded backoff and resumes admission after a valid update.
+An established connection can continue through a renewal with unchanged
+trust until the original local or peer chain expires. A change to the
+trust bundle or revocation lists requires fresh admission. Expiry, stream
+loss, invalid credentials and withdrawal of the local workload ID stop new
+admissions and invalidate existing connections. Hew checks trust on reads,
+writes and idle connections. Restoring the credentials cannot revive a closed
+session. Hew reconnects to the agent with bounded backoff and resumes
+admission after a valid update.

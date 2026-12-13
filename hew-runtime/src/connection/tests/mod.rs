@@ -203,7 +203,6 @@ fn snapshot_connections_json_emits_expected_array() {
 
     let mgr = HewConnMgr {
         connections: PoisonSafe::new(vec![active, draining]),
-        expected_peer_ids: PoisonSafe::new(HashMap::new()),
         transport: std::ptr::null_mut(),
         inbound_router: None,
         service_exports: Arc::default(),

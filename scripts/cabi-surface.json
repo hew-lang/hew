@@ -5494,7 +5494,7 @@
       "nul": "nul-terminated",
       "ownership": "unmeasured",
       "signature": {
-        "native": "fn hew_connmgr_configure_reconnect( *mut HewConnMgr, c_int, *const c_char, c_int, c_int, c_int, ) -> c_int"
+        "native": "fn hew_connmgr_configure_reconnect( *mut HewConnMgr, c_int, *const c_char, c_int, c_int, ) -> c_int"
       },
       "symbol": "hew_connmgr_configure_reconnect"
     },
@@ -14448,22 +14448,9 @@
       "nul": "not-applicable",
       "ownership": "unmeasured",
       "signature": {
-        "native": "fn hew_node_api_identity_key() -> *mut hew_cabi::string::HewString"
+        "native": "fn hew_node_api_identity_key() -> *mut HewString"
       },
       "symbol": "hew_node_api_identity_key"
-    },
-    {
-      "availability": [
-        "native"
-      ],
-      "classification": "stable",
-      "extent": "no-in-signature-extent",
-      "nul": "nul-terminated",
-      "ownership": "unmeasured",
-      "signature": {
-        "native": "fn hew_node_api_load_keys( *const c_char) -> c_int"
-      },
-      "symbol": "hew_node_api_load_keys"
     },
     {
       "availability": [
@@ -14522,19 +14509,6 @@
         "native"
       ],
       "classification": "stable",
-      "extent": "no-in-signature-extent",
-      "nul": "nul-terminated",
-      "ownership": "unmeasured",
-      "signature": {
-        "native": "fn hew_node_api_set_transport( *const c_char) -> c_int"
-      },
-      "symbol": "hew_node_api_set_transport"
-    },
-    {
-      "availability": [
-        "native"
-      ],
-      "classification": "stable",
       "extent": "not-applicable",
       "nul": "not-applicable",
       "ownership": "unmeasured",
@@ -14542,19 +14516,6 @@
         "native": "fn hew_node_api_shutdown() -> c_int"
       },
       "symbol": "hew_node_api_shutdown"
-    },
-    {
-      "availability": [
-        "native"
-      ],
-      "classification": "stable",
-      "extent": "no-in-signature-extent",
-      "nul": "nul-terminated",
-      "ownership": "unmeasured",
-      "signature": {
-        "native": "fn hew_node_api_start( *const c_char) -> c_int"
-      },
-      "symbol": "hew_node_api_start"
     },
     {
       "availability": [

@@ -311,9 +311,6 @@ pub(super) unsafe fn add_connection_on_transport(
     let mgr_ptr = mgr;
     // SAFETY: caller guarantees `mgr` is valid.
     let mgr = unsafe { &*mgr };
-    let expected_peer_node_id = mgr
-        .expected_peer_ids
-        .access(|expected| expected.remove(&conn_id));
 
     if mgr.reconnect_shutdown.load(Ordering::Acquire) {
         // SAFETY: conn_id came from the transport and is not yet tracked by the manager.
@@ -357,9 +354,7 @@ pub(super) unsafe fn add_connection_on_transport(
     else {
         // SAFETY: transport_ptr and conn_id are valid per caller contract.
         unsafe { close_transport_conn(transport_ptr, conn_id) };
-        set_last_error(
-            "hew_connmgr_add: v2 distributed handshake requires a loaded authenticated local identity and durable session",
-        );
+        set_last_error("hew_connmgr_add: node admission requires a signing identity and session");
         return None;
     };
     // SAFETY: the connection is live and admission has exclusive access.
@@ -532,13 +527,6 @@ pub(super) unsafe fn add_connection_on_transport(
         set_last_error("hew_connmgr_add: reserved identity lost its route assignment");
         return None;
     };
-    if expected_peer_node_id.is_some_and(|expected| expected != peer_route_slot) {
-        abort_identity_claim(mgr, peer_hs.node_id, conn_id, claim_token, superseded_claim);
-        // SAFETY: admission owns the unpublished transport handle.
-        unsafe { close_transport_conn(transport_ptr, conn_id) };
-        set_last_error("hew_connmgr_add: peer route slot does not match selected target");
-        return None;
-    }
     // The reservation can no longer abort before publication. The responder
     // commits it so the initiator settles on the same connection; the
     // initiator echoes the order once its own claim has moved to it. Either is

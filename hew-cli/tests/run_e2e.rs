@@ -520,9 +520,9 @@ fn main() {
         .expect("identity_key round-trip line");
     assert_eq!(id_hex, hew_runtime::peer_binding::hex_lower(&credential));
     let keyfile = dir.path().join("node.key");
-    let first = std::fs::read(&keyfile).expect("load_keys must persist a keyfile");
+    let first = std::fs::read(&keyfile).expect("Node.start must persist a keyfile");
     assert!(
-        first.starts_with(b"HEW-ND01\0"),
+        first.starts_with(b"HEW-ND01"),
         "keyfile must carry the signer magic"
     );
 
@@ -543,7 +543,7 @@ fn main() {
     let second = std::fs::read(&keyfile).expect("keyfile still present");
     assert_eq!(
         first, second,
-        "load_keys must not rotate a persisted identity"
+        "Node.start must not rotate a persisted identity"
     );
 
     std::fs::write(&path, r#"
@@ -615,7 +615,7 @@ fn run_node_missing_enrolment_is_surfaced_and_start_fails_closed() {
 
 /// A corrupt signing key must stop startup before the node binds a listener.
 #[test]
-fn run_node_load_keys_corrupt_keyfile_is_surfaced_and_start_fails_closed() {
+fn run_node_start_reports_a_corrupt_signing_key() {
     require_codegen();
 
     let dir = support::tempdir();
@@ -624,7 +624,7 @@ fn run_node_load_keys_corrupt_keyfile_is_surfaced_and_start_fails_closed() {
     hew_runtime::node_signer::NodeSigner::load_or_create(&key)
         .expect("create an owner-only key file");
     std::fs::write(&key, b"not-a-keyfile-frame").expect("write corrupt keyfile");
-    let path = dir.path().join("load_keys_corrupt.hew");
+    let path = dir.path().join("corrupt_signer.hew");
     std::fs::write(
         &path,
         r#"
@@ -650,7 +650,7 @@ fn run_node_load_keys_corrupt_keyfile_is_surfaced_and_start_fails_closed() {
     let stderr = strip_ansi(&String::from_utf8_lossy(&output.stderr));
 
     assert!(
-        stderr.contains("Node::load_keys") && stderr.contains("fail-closed"),
+        stderr.contains("Node.start") && stderr.contains("fail-closed"),
         "a corrupt keyfile must be surfaced on stderr, fail-closed; stderr: {stderr}"
     );
     assert!(
@@ -666,7 +666,7 @@ fn run_node_start_fails_closed_when_identity_cannot_be_established() {
     require_codegen();
 
     let dir = support::tempdir();
-    let path = dir.path().join("load_keys_missing_dir.hew");
+    let path = dir.path().join("missing_key_directory.hew");
     std::fs::write(
         &path,
         r#"
@@ -692,7 +692,7 @@ fn run_node_start_fails_closed_when_identity_cannot_be_established() {
     let stderr = strip_ansi(&String::from_utf8_lossy(&output.stderr));
 
     assert!(
-        stderr.contains("Node::load_keys") && stderr.contains("fail-closed"),
+        stderr.contains("Node.start") && stderr.contains("fail-closed"),
         "an unestablishable identity must be surfaced on stderr; stderr: {stderr}"
     );
     assert!(

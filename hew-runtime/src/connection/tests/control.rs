@@ -11,7 +11,6 @@ fn link_controls_from_wrong_authenticated_peer_are_rejected() {
     peer.state.store(CONN_STATE_ACTIVE, Ordering::Release);
     let mgr = HewConnMgr {
         connections: PoisonSafe::new(vec![peer]),
-        expected_peer_ids: PoisonSafe::new(HashMap::new()),
         transport: std::ptr::null_mut(),
         inbound_router: None,
         service_exports: Arc::default(),

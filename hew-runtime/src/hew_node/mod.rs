@@ -60,46 +60,6 @@ const _: () = assert!(
     "Hew requires 64-bit target for actor ID encoding"
 );
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-enum TransportSelection {
-    Tcp,
-    #[cfg(feature = "quic")]
-    QuicMesh,
-}
-
-impl TransportSelection {
-    /// Project the (feature-gated) runtime transport selection onto the
-    /// self-contained `peer_binding::TransportSelection` carried by the frozen
-    /// per-node snapshot (issue #2652). Keeps the peer-auth authority module
-    /// independent of the `quic` feature.
-    fn as_peer_transport(self) -> PeerTransport {
-        match self {
-            TransportSelection::Tcp => PeerTransport::Tcp,
-            #[cfg(feature = "quic")]
-            TransportSelection::QuicMesh => PeerTransport::QuicMesh,
-        }
-    }
-}
-
-fn normalize_transport_name(name: &str) -> Result<&'static str, String> {
-    if name.eq_ignore_ascii_case("tcp") {
-        return Ok("tcp");
-    }
-    if name.eq_ignore_ascii_case("quic-mesh") {
-        #[cfg(feature = "quic")]
-        {
-            return Ok("quic-mesh");
-        }
-        #[cfg(not(feature = "quic"))]
-        {
-            return Err("transport 'quic-mesh' requires the hew-runtime quic feature".into());
-        }
-    }
-    Err(format!(
-        "unknown transport '{name}'; supported values: tcp, quic-mesh"
-    ))
-}
-
 /// Read an optional `u32` SWIM-timing override from the environment.
 ///
 /// Returns `None` if the variable is unset or does not parse as a non-zero
@@ -134,43 +94,6 @@ fn cluster_config_from_env(local_route_slot: u16) -> ClusterConfig {
         cfg.suspect_timeout_ms = v;
     }
     cfg
-}
-
-fn transport_selection_from_env() -> Result<TransportSelection, String> {
-    let value = crate::env::ENV_LOCK.read_access(|()| std::env::var("HEW_TRANSPORT").ok());
-    let Some(value) = value else {
-        return Ok(TransportSelection::Tcp);
-    };
-
-    match normalize_transport_name(&value)? {
-        "tcp" => Ok(TransportSelection::Tcp),
-        #[cfg(feature = "quic")]
-        "quic-mesh" => Ok(TransportSelection::QuicMesh),
-        _ => unreachable!("normalize_transport_name returns only supported transport keys"),
-    }
-}
-
-/// Map a normalized transport key (from [`normalize_transport_name`]) onto the
-/// self-contained `peer_binding::TransportSelection` pinned into the config.
-fn peer_transport_from_normalized(normalized: &str) -> PeerTransport {
-    match normalized {
-        "tcp" => PeerTransport::Tcp,
-        #[cfg(feature = "quic")]
-        "quic-mesh" => PeerTransport::QuicMesh,
-        _ => unreachable!("normalize_transport_name returns only supported transport keys"),
-    }
-}
-
-/// The canonical `HEW_TRANSPORT` string for a pinned transport selection — the
-/// inverse of [`peer_transport_from_normalized`]. Used to re-assert the pinned
-/// selection onto the env at start so the low-level transport construction
-/// (which reads `HEW_TRANSPORT`) builds the stored selection, not a diverged
-/// env value (issue #2652 — start uses the stored selection).
-fn peer_transport_env_name(t: PeerTransport) -> &'static str {
-    match t {
-        PeerTransport::Tcp => "tcp",
-        PeerTransport::QuicMesh => "quic-mesh",
-    }
 }
 
 #[derive(Clone, Copy)]
@@ -302,7 +225,6 @@ fn with_current_node_read<R>(f: impl FnOnce(&usize) -> R) -> R {
     }
 }
 
-#[cfg(feature = "profiler")]
 pub(crate) fn with_current_node_snapshot<R>(f: impl FnOnce(Option<&HewNode>) -> R) -> R {
     with_current_node_read(|pointer| {
         // SAFETY: the current-node read guard excludes stop/free until the callback returns.
@@ -1396,17 +1318,13 @@ pub struct HewNode {
     pub registry: *mut HewRegistry,
     /// Node state (starting/running/stopping/stopped)
     pub state: AtomicU8,
+    /// Only the public API owns the allocation it creates. Low-level callers
+    /// retain ownership even when their node occupies the runtime's active slot.
+    api_owned: bool,
     bind_addr_owned: *mut c_char,
     accept_stop: Arc<AtomicBool>,
     accept_thread: Mutex<Option<JoinHandle<()>>>,
-    /// The per-node peer-authentication authority installed before start.
-    ///
-    /// Defaults to [`PeerAuthSnapshot::unconfigured`] in [`hew_node_new`]; the
-    /// public `Node::start` path installs the staged snapshot via
-    /// [`hew_node_set_auth_snapshot`] before the shared low-level start, and
-    /// low-level callers install their own explicit snapshot. `hew_node_start`
-    /// reads this — never the public `ConfigState` — so concurrent low-level
-    /// nodes stay isolated.
+    /// Frozen before start and shared with this node's connection manager.
     pub(crate) auth: PeerAuthSnapshot,
 }
 
@@ -1795,6 +1713,7 @@ pub unsafe extern "C" fn hew_node_new(route_slot: u16, bind_addr: *const c_char)
         routing_table: ptr::null_mut(),
         registry,
         state: AtomicU8::new(NODE_STATE_STOPPED),
+        api_owned: false,
         bind_addr_owned: bind_copy,
         accept_stop: Arc::new(AtomicBool::new(false)),
         accept_thread: Mutex::new(None),
@@ -1807,11 +1726,8 @@ pub unsafe extern "C" fn hew_node_new(route_slot: u16, bind_addr: *const c_char)
 
 /// Install the per-node [`PeerAuthSnapshot`] before the node starts.
 ///
-/// The public `hew_node_api_start` calls this (after `hew_node_new`, before the
-/// shared `hew_node_start`) with the staged config's snapshot; low-level callers
-/// call it to install a strict, explicit-unverified, or unconfigured snapshot
-/// per node. Rejected once the node is not `STOPPED` so a live node's admission
-/// authority cannot be swapped underneath it.
+/// The public `NodeConfig` start and low-level callers install their snapshot
+/// on a stopped node. Its admission policy cannot change once started.
 ///
 /// # Safety
 ///
@@ -1835,8 +1751,8 @@ pub(crate) unsafe fn hew_node_set_auth_snapshot(
 }
 
 /// Start the node runtime: transport listen, accept loop, and cluster init.
-/// Only one `HewNode` may be active per process. Starting a second node
-/// while one is running is undefined behaviour.
+/// The first running node owns the runtime's active slot. Other low-level
+/// nodes retain their own independent transports and connection managers.
 ///
 /// # Safety
 ///
@@ -1920,24 +1836,22 @@ pub unsafe extern "C" fn hew_node_start(node: *mut HewNode) -> c_int {
         }
     }
 
-    // SAFETY: node_ptr is valid and unstarted before publication.
-    if unsafe { (*node_ptr).transport }.is_null() {
-        let selection = match transport_selection_from_env() {
-            Ok(selection) => selection,
-            Err(err) => fail_start!(format!("hew_node_start: {err}")),
-        };
+    // SAFETY: the snapshot is immutable throughout this start.
+    let selection = unsafe { (*node_ptr).auth.transport() };
+    let constructor = match selection {
+        PeerTransport::Tcp => transport::hew_transport_tcp_new,
+        #[cfg(feature = "quic")]
+        PeerTransport::QuicMesh => crate::quic_mesh::hew_transport_quic_mesh_new,
+        #[cfg(not(feature = "quic"))]
+        PeerTransport::QuicMesh => {
+            fail_start!("hew_node_start: selected transport requires the hew-runtime quic feature");
+        }
+    };
 
-        let created = match selection {
-            TransportSelection::Tcp => {
-                // SAFETY: constructor returns owned transport pointer or null.
-                unsafe { transport::hew_transport_tcp_new() }
-            }
-            #[cfg(feature = "quic")]
-            TransportSelection::QuicMesh => {
-                // SAFETY: constructor returns owned transport pointer or null.
-                unsafe { crate::quic_mesh::hew_transport_quic_mesh_new() }
-            }
-        };
+    // SAFETY: a low-level caller may have supplied a transport before start.
+    if unsafe { (*node_ptr).transport }.is_null() {
+        // SAFETY: the constructor returns an owned transport pointer or null.
+        let created = unsafe { constructor() };
         // SAFETY: unstarted node field setup before publication.
         unsafe { (*node_ptr).transport = created };
         if created.is_null() {
@@ -1958,15 +1872,9 @@ pub unsafe extern "C" fn hew_node_start(node: *mut HewNode) -> c_int {
     // SAFETY: checked non-null above.
     let ops = unsafe { &*t.ops };
 
-    // Install the frozen per-node mesh peer-auth material (TLS configuration and
-    // membership policy + setup-error poison, derived from `Node::load_keys` /
-    // cluster enrolment and transport identity) onto this transport before
-    // it binds. The mTLS handshake then admits exactly the bound peers and no
-    // other, and a poisoned setup refuses to bind (fail-closed). Per-instance —
-    // no process-global allowlist, so two concurrent mesh nodes stay isolated.
+    // Install this node's TLS credentials and membership policy before listen.
     #[cfg(feature = "quic")]
-    // SAFETY: node_ptr is valid and unstarted.
-    if unsafe { (*node_ptr).auth.transport() } == PeerTransport::QuicMesh {
+    if selection == PeerTransport::QuicMesh {
         // SAFETY: node.transport was created/validated above and is live here.
         let rc = unsafe {
             crate::quic_mesh::hew_quic_mesh_transport_install_auth(transport_ptr, &(*node_ptr).auth)
@@ -2029,8 +1937,7 @@ pub unsafe extern "C" fn hew_node_start(node: *mut HewNode) -> c_int {
     // SAFETY: node_ptr is valid and unstarted.
     if unsafe { (*node_ptr).conn_mgr }.is_null() {
         // SAFETY: pointers are valid for manager lifetime. The manager receives
-        // this node's per-node auth snapshot (cheap clone; identity behind Arc)
-        // — never the process-global `ConfigState` or `ACTIVE_*` statics.
+        // this node's immutable snapshot. Cloning shares the same identity.
         let new_conn_mgr = unsafe {
             connection::connmgr_new(
                 (*node_ptr).transport,

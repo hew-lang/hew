@@ -72,7 +72,6 @@ fn allocate_loopback_port() -> u16 {
 fn spawn_server(binary: &Path, port: u16, scenario: &str, kx_dir: &Path) -> ChildGuard {
     ChildGuard(
         Command::new(binary)
-            .env("HEW_TRANSPORT", "tcp")
             .env("HEW_DIST_ROLE", "server")
             .env("HEW_DIST_PORT", port.to_string())
             .env("HEW_DIST_SCENARIO", scenario)
@@ -121,7 +120,6 @@ fn spawn_client_under_leaks(binary: &Path, port: u16, scenario: &str, kx_dir: &P
                 .env("MallocScribble", "1")
                 .env("MallocPreScribble", "1")
                 .env("MallocGuardEdges", "1")
-                .env("HEW_TRANSPORT", "tcp")
                 .env("HEW_DIST_ROLE", "client")
                 .env("HEW_DIST_PORT", port.to_string())
                 .env("HEW_DIST_SCENARIO", scenario)

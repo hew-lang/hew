@@ -4,7 +4,11 @@ intent = "Short serial calls and nested scalar loops share the invocation countd
 source = "cases/compute-loop-chunks.hew"
 suites = ["acceptance", "safety"]
 timeout_seconds = 30
-env = { HEW_DETERMINISTIC = "schedule=fifo,seed=0,budget=100000", HEW_ACTOR_LEAK_CHECK = "1" }
+engines = ["driver", "wasi", "vm"]
+deterministic = "schedule=fifo,seed=0,budget=100000"
+
+[case.env]
+HEW_ACTOR_LEAK_CHECK = "1"
 
 [case.expected]
 stdout = "peer progressed\nserial cancelled\n7\npeer progressed\nnested cancelled\n7\nchecked fault recovered\n45\n"

@@ -288,6 +288,56 @@ test("a timer package cannot request waiting admission", () => {
 });
 
 
+test("nested settle returns after due work without jumping to a later timer", async () => {
+  const picks = [];
+  const events = [];
+  const scheduler = new FrameScheduler(
+    {
+      replay: { seed: 42, inputs: [] },
+      virtualTimeMs: 7,
+      advanceVirtualClock() {
+        assert.fail("settle moved virtual time");
+      },
+      stepCommitted(_, id) {
+        picks.push(id);
+      },
+      recordReplayInput() {},
+    },
+    "round_robin",
+  );
+  scheduler.at(8, () => assert.fail("early timer"));
+  scheduler.at(7, () => scheduler.enqueue("due", () => events.push("due")));
+  scheduler.enqueue("worker", () => {
+    events.push("started");
+    scheduler.afterReady(() => events.push("worker returns"));
+  });
+  scheduler.afterReady(() => events.push("caller returns"));
+  assert.equal(await scheduler.run(() => false), "done");
+  assert.deepEqual(events, ["started", "due", "worker returns", "caller returns"]);
+  assert.deepEqual(picks, ["worker", "due"]);
+});
+
+test("a single slice delivers deadlines in time order and ties in registration order", () => {
+  const trace = {
+    replay: { seed: 0, inputs: [], virtual_clock: { tick_ms: 1 } },
+    virtualTimeMs: 0,
+    advanceVirtualClock(ms) {
+      this.virtualTimeMs += ms;
+    },
+  };
+  const scheduler = new FrameScheduler(trace, "round_robin");
+  const events = [];
+  scheduler.at(0.9, () => events.push("last"));
+  scheduler.at(0.2, () => {
+    events.push("first");
+    disarm();
+  });
+  const disarm = scheduler.at(0.5, () => assert.fail("cancelled timer ran"));
+  scheduler.at(0.2, () => events.push("second"));
+  scheduler.advanceSlice();
+  assert.deepEqual(events, ["first", "second", "last"]);
+});
+
 test("a nanosecond delay advances even a large replay clock", async () => {
   const start = 1_700_000_000_000;
   const trace = {

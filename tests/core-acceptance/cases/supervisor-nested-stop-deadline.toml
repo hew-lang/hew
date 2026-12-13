@@ -4,9 +4,7 @@ intent = "Nested literal and configured stop deadlines preserve role calls and g
 source = "cases/supervisor-nested-stop-deadline.hew"
 suites = ["acceptance", "safety"]
 timeout_seconds = 20
-
-[case.env]
-HEW_DETERMINISTIC = ""
+engines = ["driver", "wasi", "vm"]
 
 [case.expected]
 stdout = "1\nleaf stopped\nleaf stopped\nsubtree deadline released\nimmediate subtree released\n"

@@ -11,7 +11,8 @@ interface ReadyFrame {
 /// queues that same frame; no actor turn recursively runs another actor.
 export class FrameScheduler {
   private readonly ready: ReadyFrame[] = [];
-  private readonly timers: Array<{ at: number; wake(): void }> = [];
+  private readonly settling: Array<() => void> = [];
+  private timers: Array<{ at: number; wake(): void; cancelled: boolean }> = [];
   private deadline: { at: number; arrived(): void } | null = null;
   private readonly random: SeededPrng;
   private readonly replaySteps: Array<{ id: string; ticket: number }>;
@@ -49,6 +50,7 @@ export class FrameScheduler {
   async retireHost(): Promise<void> {
     await Promise.all(this.pendingHostOperations);
     this.ready.length = 0;
+    this.settling.length = 0;
     this.timers.length = 0;
   }
 
@@ -78,6 +80,14 @@ export class FrameScheduler {
     this.ready.push({ id, ticket: ++this.nextTicket, resume });
   }
 
+  /// A synchronous testing.settle call resumes after ready work drains.
+  /// Nested calls resume innermost first without selecting another frame or
+  /// adding a replay ticket for the caller. Give background work one turn.
+  afterReady(resume: () => void): void {
+    this.settling.push(resume);
+    this.ranSinceClock = false;
+  }
+
   deadlineAfter(nanos: bigint): number {
     const now = this.trace.virtualTimeMs;
     if (nanos <= 0n) return now;
@@ -92,9 +102,10 @@ export class FrameScheduler {
   }
 
   at(instant: number, wake: () => void): () => void {
-    const timer = { at: instant, wake };
+    const timer = { at: instant, wake, cancelled: false };
     this.timers.push(timer);
     return () => {
+      timer.cancelled = true;
       const index = this.timers.indexOf(timer);
       if (index >= 0) this.timers.splice(index, 1);
     };
@@ -164,12 +175,14 @@ export class FrameScheduler {
   }
 
   private fireTimers(): void {
-    for (let index = 0; index < this.timers.length; ) {
-      if (this.timers[index]!.at <= this.trace.virtualTimeMs) {
-        this.timers.splice(index, 1)[0]!.wake();
-      } else {
-        index += 1;
-      }
+    const now = this.trace.virtualTimeMs;
+    while (this.timers.some((timer) => timer.at <= now)) {
+      // A compute slice can cross several deadlines. Stable sorting keeps
+      // the registration order of ties, as in the native timer wheel.
+      const due = this.timers.filter((timer) => timer.at <= now);
+      this.timers = this.timers.filter((timer) => timer.at > now);
+      due.sort((a, b) => a.at - b.at);
+      for (const timer of due) if (!timer.cancelled) timer.wake();
     }
   }
 
@@ -185,6 +198,13 @@ export class FrameScheduler {
   ): Promise<"done" | "stalled" | "budget"> {
     for (;;) {
       this.fireDeadline();
+      if (this.settling.length > 0 && this.idle()) {
+        // A due timer can make another frame ready. Never advance to a
+        // future timer or wait on a host operation to finish this call.
+        this.fireTimers();
+        if (this.idle()) this.settling.pop()!();
+        continue;
+      }
       // A `#[background]` actor's turns may never drain the ready queue, so a
       // program that declares one rechecks between steps.
       if (stepwise && !pending()) return "done";

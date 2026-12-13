@@ -102,7 +102,9 @@ try {
       env: context.env,
       schedulerPolicy: random ? "chaos" : "round_robin",
       replay: {
-        seed: random ? BigInt(seed?.slice(5) ?? "0").toString() : args.seed,
+        seed: driver.length
+          ? BigInt(seed?.slice(5) ?? "0").toString()
+          : args.seed,
         step_budget: INSTRUCTION_LIMIT,
         virtual_clock: { epoch_ms: START_MS, tick_ms: 1, current_ms: START_MS },
         inputs:

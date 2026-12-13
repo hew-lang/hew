@@ -4,9 +4,7 @@ intent = "A deterministic run's sleep advances the virtual clock instead of wait
 source = "cases/driver-virtual-sleep.hew"
 suites = ["acceptance"]
 timeout_seconds = 10
-
-[case.env]
-HEW_DETERMINISTIC = ""
+engines = ["driver", "wasi", "vm"]
 
 [case.expected]
 stdout = "true\n"

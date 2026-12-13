@@ -60,6 +60,11 @@ Old spellings and layouts quoted below are history, not current guidance.
 
 ### Behaviour changes
 
+- **Timer ordering** follows the exact deadline within a tick. Timers
+  due at the same instant wake in registration order. A deterministic
+  test that relied on a short timer bucket waking the last task first
+  can choose a different race winner. Use an explicit signal when the
+  order of two actions matters.
 - **Observe clients** should use the runtime that owns the actors when
   reading snapshots. Retired actors leave the list even if their storage
   is still retained. WASI commands and reduced native builds report live

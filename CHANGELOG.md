@@ -4,6 +4,8 @@
 
 ### Added
 
+- Browser tests can read the replay seed with `testing.seed()` and run
+  ready work with `testing.settle()` without jumping to a future timer.
 - Build WASI commands with the prebuilt SDK and `wasm-ld`. The SDK ships
   the target C library, so you can link a guest without installing Rust.
 - Browser programs can split strings into lines and use `std.deque`.
@@ -47,6 +49,8 @@
 
 ### Changed (breaking)
 
+- Timers due in one tick wake by deadline, with ties in registration
+  order. Deterministic runs can select a different winner in a race.
 - Observe snapshots and traces follow the selected runtime. Remove
   manual actor registration from Rust profiler clients. WASI commands
   and reduced native builds now measure heap, actor and mailbox activity.

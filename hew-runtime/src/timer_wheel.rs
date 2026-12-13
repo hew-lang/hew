@@ -423,10 +423,6 @@ fn advance_large_gap(w: &mut WheelInner, now: Deadline, expired: &mut Vec<Expire
             insert_entry(w, entry);
         }
     }
-    expired.sort_by_key(|entry| {
-        // SAFETY: collected nodes stay owned until their callbacks finish.
-        unsafe { (*entry.raw).deadline() }
-    });
 }
 
 unsafe fn timer_wheel_schedule_handle_inner(
@@ -981,6 +977,55 @@ mod tests {
         Box::into_raw(Box::new(HewTimerWheel {
             inner: Mutex::new(make_wheel_at(current_ms)),
         }))
+    }
+
+    #[test]
+    fn one_tick_orders_submillisecond_deadlines_then_registration() {
+        struct Probe<'a> {
+            counter: &'a AtomicI32,
+            index: AtomicI32,
+        }
+        unsafe extern "C" fn record(data: *mut c_void) {
+            // SAFETY: these probes live through the synchronous tick below.
+            let probe = unsafe { &*data.cast::<Probe<'_>>() };
+            probe.index.store(
+                probe.counter.fetch_add(1, Ordering::SeqCst),
+                Ordering::SeqCst,
+            );
+        }
+
+        // Exercise direct insertion, the upper wheel and a large clock jump.
+        for millis in [20, 2_000, 120_000] {
+            let counter = AtomicI32::new(0);
+            let probes = [900, 200, 200].map(|fraction_ns| {
+                (
+                    Deadline {
+                        millis,
+                        fraction_ns,
+                    },
+                    Probe {
+                        counter: &counter,
+                        index: AtomicI32::new(-1),
+                    },
+                )
+            });
+            let wheel = make_timer_wheel(0);
+            // SAFETY: this test owns the wheel. Each callback borrows its
+            // probe, which stays in the array until the wheel is gone.
+            unsafe {
+                for (deadline, probe) in &probes {
+                    timer_wheel_schedule_precise_handle(
+                        wheel,
+                        *deadline,
+                        record,
+                        std::ptr::from_ref(probe).cast_mut().cast(),
+                    );
+                }
+                assert_eq!(timer_wheel_tick_to(wheel, millis + 1), 3);
+                hew_timer_wheel_free(wheel);
+            }
+            assert_eq!(probes.map(|(_, probe)| probe.index.into_inner()), [2, 0, 1]);
+        }
     }
 
     #[test]

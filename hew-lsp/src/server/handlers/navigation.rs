@@ -119,6 +119,31 @@ pub(crate) fn goto_definition(
     }
     let word = word_at_offset(&doc.source, offset)?;
 
+    // The same `self` marker may occur in several selections. Only the
+    // declaration under the cursor identifies the target module.
+    if word == "self" {
+        for (import, span) in collect_import_items(&doc.parse_result) {
+            if !span.contains(&offset) {
+                continue;
+            }
+            if import
+                .spec
+                .as_ref()
+                .is_some_and(hew_parser::ast::ImportSpec::has_module_marker)
+            {
+                let qualifier = import.module_binding()?;
+                drop(doc);
+                let (uri, range) = find_cross_file_definition(
+                    uri,
+                    &[import],
+                    qualifier.name.as_str(),
+                    &server.documents,
+                )?;
+                return Some(GotoDefinitionResponse::Scalar(Location { uri, range }));
+            }
+        }
+    }
+
     if let Some(location) = source_definition_location(uri, &doc, &word, offset) {
         return Some(GotoDefinitionResponse::Scalar(location));
     }

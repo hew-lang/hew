@@ -133,7 +133,13 @@ fn link_guest_object_for(
 ) -> Result<Vec<u8>> {
     let world = contract.world();
     let core = directory.join(format!("{world}.core.wasm"));
+    // The adapter uses __FILE__ in assertions. A random build directory
+    // would give an unchanged component a new digest on every build.
+    let mut map = std::ffi::OsString::from("-ffile-prefix-map=");
+    map.push(directory);
+    map.push("=.");
     run(Command::new(wasi_sdk.join("bin/clang"))
+        .arg(map)
         .args(["-mexec-model=reactor", "-O2", "-Wall", "-Wextra", "-Werror"])
         .args(
             hew_cabi::WASM_SHADOW_STACK_LINK_ARGS

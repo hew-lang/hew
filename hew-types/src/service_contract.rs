@@ -43,11 +43,20 @@ enum Payload {
     Record(Vec<Member<String>>),
 }
 
-#[derive(Debug, PartialEq, Serialize)]
+#[derive(Debug, Serialize)]
 struct Member<T> {
+    // Tagged member names explain changes but never identify a CBOR member.
+    #[serde(skip)]
+    label: String,
     key: Key,
     flags: u32,
     value: T,
+}
+
+impl<T: PartialEq> PartialEq for Member<T> {
+    fn eq(&self, other: &Self) -> bool {
+        self.key == other.key && self.flags == other.flags && self.value == other.value
+    }
 }
 
 #[derive(Debug, PartialEq, Eq, PartialOrd, Ord, Serialize)]
@@ -68,6 +77,7 @@ fn members<T, U>(
     for index in table.encode_members(crate::CodecFormat::Cbor) {
         let member = &table.members[index];
         result.push(Member {
+            label: member.key.clone(),
             key: if table.tagged {
                 Key::Tag(member.tag)
             } else {
@@ -180,7 +190,80 @@ impl TypeFactService {
     }
 }
 
+// Members are already in codec key order. Use labels only to explain a
+// missing tag when the same field or variant is now encoded at another tag.
+fn member_change<T: PartialEq>(
+    name: &str,
+    before: &[Member<T>],
+    after: &[Member<T>],
+    describe: impl Fn(&T) -> String,
+) -> String {
+    for old in before {
+        let path = &old.label;
+        match after.binary_search_by(|member| member.key.cmp(&old.key)) {
+            Ok(i) if old == &after[i] => {}
+            Ok(i) if old.value != after[i].value => {
+                return format!(
+                    "changed payload of `{name}.{path}` from `{}` to `{}`",
+                    describe(&old.value),
+                    describe(&after[i].value)
+                )
+            }
+            Ok(_) => return format!("changed encoding rules for `{name}.{path}`"),
+            Err(_) => {
+                if let Key::Tag(from) = old.key {
+                    if let Some(Key::Tag(to)) = after
+                        .iter()
+                        .find(|member| member.label == old.label)
+                        .map(|member| &member.key)
+                    {
+                        return format!("changed tag of `{name}.{path}` from @{from} to @{to}");
+                    }
+                }
+                return format!("removed `{name}.{path}`");
+            }
+        }
+    }
+    if let Some(added) = after.iter().find(|new| {
+        before
+            .binary_search_by(|member| member.key.cmp(&new.key))
+            .is_err()
+    }) {
+        return format!("added `{name}.{}`", added.label);
+    }
+    format!("changed schema of `{name}`")
+}
+
 impl Operation {
+    /// Explain the first difference in each shared payload schema. The
+    /// operation identity remains the authority for admission.
+    pub fn schema_changes<'a>(&'a self, baseline: &'a Self) -> impl Iterator<Item = String> + 'a {
+        baseline.schemas.iter().filter_map(|(name, before)| {
+            let after = self.schemas.get(name)?;
+            if before == after {
+                return None;
+            }
+            Some(match (before, after) {
+                (Shape::Record(old), Shape::Record(new)) => {
+                    member_change(name, old, new, String::clone)
+                }
+                (Shape::Enum(old), Shape::Enum(new)) => {
+                    member_change(name, old, new, |payload| match payload {
+                        Payload::Unit => "unit".into(),
+                        Payload::Single(value) => value.clone(),
+                        Payload::Tuple(fields) => format!("({})", fields.join(", ")),
+                        Payload::Record(fields) => fields
+                            .iter()
+                            .map(|field| format!("{}: {}", field.label, field.value))
+                            .collect::<Vec<_>>()
+                            .join(", "),
+                    })
+                }
+                _ => format!("changed schema of `{name}`"),
+            })
+        })
+    }
+
     /// Bounded wire identity used for both grant selection and dispatch.
     ///
     /// # Errors

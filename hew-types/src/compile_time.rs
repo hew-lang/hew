@@ -1,8 +1,23 @@
 use std::path::{Path, PathBuf};
 
+/// Standard-library modules in a source set with no filesystem.
+pub trait VirtualStdlib {
+    fn module_for_source(
+        &self,
+        source: &Path,
+        roots: &[PathBuf],
+    ) -> Option<hew_parser::module::ModulePath>;
+}
+
 /// Host-provided compilation inputs; the checker never reads the filesystem.
 pub trait InputProvider: std::fmt::Debug + Send + Sync {
     fn root_source(&self) -> &Path;
+
+    /// An in-memory run resolves standard-library ownership in its supplied
+    /// documents. File-backed runs keep the canonical path checks.
+    fn virtual_stdlib(&self) -> Option<&dyn VirtualStdlib> {
+        None
+    }
     /// Resolve package membership with the frontend's source-input authority.
     ///
     /// # Errors

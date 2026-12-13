@@ -58,10 +58,9 @@ pub struct FrontendOptions {
     /// input's directory when it belongs to no package.
     pub project_dir: Option<PathBuf>,
     /// Exact roots used to resolve `std.*` modules, and the only roots whose
-    /// sources are the canonical standard library. When unset, use `HEW_STD`
-    /// or the standard library shipped with the compiler. In-memory hosts can
-    /// set these roots to match their retained source paths. Read them
-    /// through [`FrontendOptions::std_roots`].
+    /// sources are the canonical standard library. File-backed runs default
+    /// to `HEW_STD` or the toolchain. An in-memory run defaults to its own
+    /// document root. Read these through [`FrontendOptions::std_roots`].
     ///
     /// Every root given here is trusted as the standard library: the std
     /// authority is exactly these roots, with no other root consulted.
@@ -117,16 +116,20 @@ pub struct FrontendOptions {
 }
 
 impl FrontendOptions {
-    /// The standard-library roots of this run: `module_search_paths` when
-    /// given, otherwise `HEW_STD` or the compiler's shipped std. Each root
-    /// holds a `std/` directory. Import resolution, the checker's canonical-std
-    /// provenance and diagnostic ownership all read this one answer. Every
-    /// returned root is trusted as the std; the std authority is exactly
-    /// these roots.
+    /// Resolve imports, declaration ownership and diagnostics against the
+    /// same roots. Explicit search paths take precedence. File-backed runs
+    /// use the toolchain's standard library and in-memory runs look for
+    /// `std/` at the root of the supplied documents.
     #[must_use]
     pub fn std_roots(&self) -> Vec<PathBuf> {
-        self.module_search_paths
-            .clone()
-            .unwrap_or_else(hew_types::module_registry::stdlib_search_paths)
+        self.module_search_paths.clone().unwrap_or_else(|| {
+            if self.documents.uses_filesystem() {
+                hew_types::module_registry::stdlib_search_paths()
+            } else {
+                // The standard library belongs to the document set even
+                // when the compiler itself runs in a native process.
+                vec![PathBuf::from(".")]
+            }
+        })
     }
 }

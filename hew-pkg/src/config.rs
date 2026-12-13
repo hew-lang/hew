@@ -21,7 +21,7 @@ pub struct PkgConfig {
     pub registries: Option<std::collections::BTreeMap<String, RemoteRegistry>>,
 }
 
-/// Default values applied during `hew init`.
+/// Default values used by `hew init` and `hew wire emit --package`.
 #[derive(Debug, Default, Deserialize, Serialize)]
 pub struct Defaults {
     /// Default author name inserted into new `hew.toml` manifests.

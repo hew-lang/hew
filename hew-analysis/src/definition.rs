@@ -16,18 +16,18 @@ use crate::OffsetSpan;
 pub fn find_matching_import(parse_result: &ParseResult, word: &str) -> Option<OffsetSpan> {
     for (item, span) in &parse_result.program.items {
         let Item::Import(import) = item else { continue };
-        if let Some(hew_parser::ast::ImportSpec::Names(names)) = &import.spec {
-            for name in names {
-                let visible = name
-                    .alias
-                    .map_or(name.name.name.as_str(), |alias| alias.name.as_str());
-                if visible == word {
-                    return Some(OffsetSpan {
-                        start: span.start,
-                        end: span.end,
-                    });
-                }
-            }
+        let module = import
+            .module_binding()
+            .is_some_and(|name| name.name.as_str() == word);
+        let selected = import.spec.as_ref().is_some_and(|spec| {
+            spec.items()
+                .any(|name| name.alias.unwrap_or(name.name).name.as_str() == word)
+        });
+        if module || selected {
+            return Some(OffsetSpan {
+                start: span.start,
+                end: span.end,
+            });
         }
     }
     None

@@ -1,0 +1,23 @@
+import std.stream;
+
+fn main() {
+    var replies: Vec<stream.Stream<i64>> = Vec.new();
+    for id in 1..4 {
+        let (tx, rx): (stream.Sink<i64>, stream.Stream<i64>) = stream.pipe(2).expect("pipe");
+        tx.send(id).expect("first");
+        tx.send(10 * id).expect("second");
+        tx.finish();
+        replies.push(rx);
+    }
+    var total = 0;
+    for receiver in replies {
+        for _ in 0..2 {
+            total += receiver.recv().expect("reply");
+        }
+    }
+    for receiver in replies {
+        assert(receiver.try_recv().is_none());
+    }
+    replies.clear();
+    println(total);
+}

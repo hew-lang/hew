@@ -1308,6 +1308,9 @@ pub struct NodeIdentityArgs {
     /// Persistent private identity file (created only when absent).
     #[arg(long)]
     pub key: PathBuf,
+    /// Print the public credential and its node ID as JSON.
+    #[arg(long)]
+    pub json: bool,
 }
 
 #[derive(Debug, Args)]

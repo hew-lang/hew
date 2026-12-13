@@ -1069,6 +1069,7 @@ impl Checker {
     /// borrowing a display-name namespace.
     fn mint_module_identities(&mut self, program: &Program) {
         self.defs = self.seed_defs.take().unwrap_or_default();
+        self.defs.source_namespace = self.module_registry.source_namespace();
         let Some(module_graph) = &program.module_graph else {
             self.defs.mint_synthetic_root();
             return;
@@ -1081,11 +1082,9 @@ impl Checker {
             let Some(module) = module_graph.modules.get(mod_id) else {
                 continue;
             };
-            let canonical = crate::module_registry::canonical_source_module_identity(
-                mod_id,
-                &module.source_paths,
-                self.module_registry.std_roots(),
-            );
+            let canonical = self
+                .module_registry
+                .source_module_identity(mod_id, &module.source_paths);
             let minted = self
                 .defs
                 .mint_module(&canonical.dotted(), &module.source_paths);
@@ -1106,12 +1105,10 @@ impl Checker {
             let Some(module) = module_graph.modules.get(mod_id) else {
                 continue;
             };
-            let canonical = crate::module_registry::canonical_source_module_identity(
-                mod_id,
-                &module.source_paths,
-                self.module_registry.std_roots(),
-            )
-            .dotted();
+            let canonical = self
+                .module_registry
+                .source_module_identity(mod_id, &module.source_paths)
+                .dotted();
             for source in module.source_paths.iter().skip(1) {
                 self.defs.mint_source_file_module(&canonical, source);
             }
@@ -1372,33 +1369,30 @@ impl Checker {
             }
             return;
         }
-        match &decl.spec {
-            None => {
-                if let Some(binding_name) = decl.module_alias.or_else(|| decl.path.last()) {
-                    self.scopes.bind_import(
-                        file,
-                        binding_name.name,
-                        scope::Binding::Module(target),
-                        site,
-                    );
-                }
+        // A selection also binds its module for qualified siblings. A plain
+        // selection yields to a whole import or an explicit `self` selector.
+        if let Some(module) = decl.module_binding() {
+            if decl
+                .spec
+                .as_ref()
+                .is_none_or(hew_parser::ast::ImportSpec::has_module_marker)
+            {
+                self.scopes
+                    .bind_import(file, module.name, scope::Binding::Module(target), site);
+            } else {
+                self.scopes
+                    .bind_implicit_module_import(file, module.name, target, site);
             }
-            Some(hew_parser::ast::ImportSpec::Names(names)) => {
-                // A selection also binds its module for qualified siblings
-                // (`net.listen` beside `import std.net.{Connection}`).
-                if let Some(module_name) = decl.path.last() {
-                    self.scopes
-                        .bind_implicit_module_import(file, module_name.name, target, site);
-                }
-                for selected in names {
-                    if let Some(binding) = self
-                        .scopes
-                        .item(namespace, Ident::from_symbol(selected.name.name))
-                    {
-                        if self.binding_is_importable(file, binding) {
-                            let bound = selected.alias.unwrap_or(selected.name);
-                            self.scopes.bind_import(file, bound.name, binding, site);
-                        }
+        }
+        if let Some(spec) = &decl.spec {
+            for selected in spec.items() {
+                if let Some(binding) = self
+                    .scopes
+                    .item(namespace, Ident::from_symbol(selected.name.name))
+                {
+                    if self.binding_is_importable(file, binding) {
+                        let bound = selected.alias.unwrap_or(selected.name);
+                        self.scopes.bind_import(file, bound.name, binding, site);
                     }
                 }
             }
@@ -2917,13 +2911,7 @@ impl Checker {
                 crate::BuiltinType::from_encoding_value_source(owner, self.defs.name(id).as_str())?;
             self.defs
                 .module_source(module)
-                .is_some_and(|source| {
-                    crate::module_registry::is_canonical_stdlib_module_source(
-                        source,
-                        owner,
-                        self.module_registry.std_roots(),
-                    )
-                })
+                .is_some_and(|source| self.module_registry.is_std_source(source, owner))
                 .then_some(builtin)
         })
     }
@@ -3040,13 +3028,10 @@ impl Checker {
                 .modules
                 .get(&hew_parser::module::ModulePath::new(["std", "builtins"]))
                 .is_some_and(|module| {
-                    module.source_paths.iter().any(|source| {
-                        crate::module_registry::is_canonical_stdlib_module_source(
-                            source,
-                            "std.builtins",
-                            self.module_registry.std_roots(),
-                        )
-                    })
+                    module
+                        .source_paths
+                        .iter()
+                        .any(|source| self.module_registry.is_std_source(source, "std.builtins"))
                 })
         })
     }
@@ -3492,11 +3477,8 @@ impl Checker {
                         .insert(module_full_path.clone(), module.source_paths.clone());
                 }
                 if module.source_paths.iter().any(|source| {
-                    crate::module_registry::is_canonical_stdlib_module_source(
-                        source,
-                        &module_full_path,
-                        self.module_registry.std_roots(),
-                    )
+                    self.module_registry
+                        .is_std_source(source, &module_full_path)
                 }) {
                     self.canonical_std_module_sources.insert(module_full_path);
                     self.canonical_std_graph_modules.insert(module_id.clone());
@@ -3507,11 +3489,9 @@ impl Checker {
                 // source path. A user root cannot obtain this authority.
                 if directly_checked_stdlib {
                     for owner in module.source_paths.iter().filter_map(|source| {
-                        crate::module_registry::canonical_stdlib_module_for_source(
-                            source,
-                            self.module_registry.std_roots(),
-                        )
-                        .map(|owner| owner.dotted())
+                        self.module_registry
+                            .stdlib_owner(source)
+                            .map(|owner| owner.dotted())
                     }) {
                         self.canonical_std_module_sources.insert(owner.clone());
                         self.canonical_std_root_sources.insert(owner);

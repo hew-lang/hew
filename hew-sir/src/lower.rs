@@ -2317,6 +2317,8 @@ impl PendingBlock {
 
 #[derive(Clone)]
 struct LoopScope {
+    /// Only the generated walk index borrows through this collection loan.
+    walk: Option<(BindingId, ValueId)>,
     label: Option<String>,
     header: BlockId,
     exit: BlockId,

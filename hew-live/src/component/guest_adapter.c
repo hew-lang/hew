@@ -9,6 +9,17 @@
 #define WIT_CONSTANT(suffix) JOIN(WIT_WORLD_UPPER, suffix)
 #define HANDLER(suffix) JOIN(WIT_HANDLER, suffix)
 
+// Preserve the primary failure when releasing a checked export result.
+static int32_t settle_owner(int32_t status, HewError **error,
+                            int32_t cleanup_status, HewError *cleanup_error) {
+    if (status == 0 && cleanup_status != 0) {
+        *error = cleanup_error;
+        return cleanup_status;
+    }
+    hew_host_error_release(cleanup_error);
+    return status;
+}
+
 #include "guest_contract.h"
 
 extern int32_t hew_sched_init(void);
@@ -189,6 +200,13 @@ static WIT(_callback_code_t) pump(Task *task) {
                     status = snapshot_result(task->call.snapshot, &task->snapshot, &error);
                 } else if (task->kind == DISPOSE) {
                     status = guest_dispose_result(task->call.dispose, &error);
+                    // A consuming start cleared the slot. A read-only state
+                    // owner stays live until disposal reaches terminal poll.
+                    if (state != NULL) {
+                        HewError *cleanup = NULL;
+                        int32_t released = hew_release_result_guest_create(&state, &cleanup);
+                        status = settle_owner(status, &error, released, cleanup);
+                    }
                 } else {
                     status = invoke_result(task->call.invoke, &task->reply, &error);
                 }
@@ -336,7 +354,16 @@ WIT(_callback_code_t) HANDLER(_dispose)(void) {
         phase = DISPOSING;
         HewWaker waker = {task, wake, retain, release};
         HewError *error = NULL;
-        if (guest_dispose_start(&state, &waker, &task->call.dispose, &error) != 0) {
+        // A trivial record has no ownership obligation to hand off. An
+        // owning value must transfer to the asynchronous disposal call.
+#ifdef hew_borrows_arg0_guest_dispose
+        _Static_assert(!hew_borrows_arg0_guest_dispose,
+                       "dispose must consume owning state so its cleanup can suspend");
+        const GuestState *argument = state;
+#else
+        GuestState **argument = &state;
+#endif
+        if (guest_dispose_start(argument, &waker, &task->call.dispose, &error) != 0) {
             phase = PAUSED;
             failure(task, error);
             task->completed = true;

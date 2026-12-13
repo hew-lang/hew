@@ -53,6 +53,12 @@ fn run() -> Result<()> {
             let options = parse_options(&args)?;
             run_sandbox_fixtures(&options)
         }
+        Some("live-sources") => {
+            let [_, directory] = args.as_slice() else {
+                return Err("live-sources requires an output directory".into());
+            };
+            hew_live::component::write_hew_sources(Path::new(directory)).map_err(|e| e.to_string())
+        }
         Some("ratchet") => ratchet::run(&args[1..]),
         Some("core-acceptance") => core_acceptance::run(&args[1..]),
         Some("sandbox-bytecode") => sandbox_bytecode(&args[1..]),
@@ -103,6 +109,7 @@ fn usage() -> String {
         "commands:",
         "  sandbox-fixtures  update or validate sandbox bytecode fixtures",
         "  sandbox-bytecode  write or check derived instruction bindings",
+        "  live-sources      generate ordinary Hew modules from the live WIT contracts",
         "  ratchet           check|issues against the unified expected-failure ledger",
         "  core-acceptance   run audited native cases at O0 and O2",
         "  runtime-declarations  write or check declaration-owned FFI metadata",

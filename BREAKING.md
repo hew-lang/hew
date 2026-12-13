@@ -32,6 +32,12 @@ Old spellings and layouts quoted below are history, not current guidance.
 
 ## Unreleased
 
+### Behaviour changes
+
+- **A validated upload repairs damaged portable cache entries.** Reads
+  still reject corruption. If you need the damaged file for diagnosis,
+  copy it before uploading the component with that digest again.
+
 ### Native, ABI and wire changes
 
 - **Re-enrol nodes for wire version 14.** Rebuild all peers and relays together.
@@ -53,6 +59,16 @@ Old spellings and layouts quoted below are history, not current guidance.
   account running Hew. On Unix use mode `0600`. On Windows use a protected
   owner-only access list. Preserve the journal when moving a persistent node
   so that a restart advances the incarnation.
+
+- **Rebuild both ends of the experimental live transport.** The control
+  actor gains generation-checked routing. The v3 native callbacks also
+  support isolated jobs on a separate processor service. Run
+  `hew-live-node prepare-transport` with the matching SDK on both peers.
+  Pass the full compiler path when the platform omits a binary build
+  identity. Rebuild local filters with that same compiler. Existing
+  `route` requests still use the current activation.
+- **Handle isolated transform timeouts.** Rust embedders matching
+  `hew_live::component::host::Stage` must handle `Stage::Transform`.
 
 ## Hew 0.13.0
 

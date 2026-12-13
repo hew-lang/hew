@@ -24,6 +24,7 @@ pub use bindings::hew::live_router::events::{Delivery, Event, Snapshot};
 
 mod inspection;
 mod policy;
+mod transform;
 pub use inspection::{Observer, Preview, PreviewOutcome, ServiceFixture};
 pub use policy::{HostPolicy, PolicyLimit};
 
@@ -99,6 +100,7 @@ pub enum Stage {
     Snapshot,
     Initialization,
     Preview,
+    Transform,
 }
 
 impl fmt::Display for Error {
@@ -108,6 +110,9 @@ impl fmt::Display for Error {
             Self::Cache(error) => error.fmt(formatter),
             Self::Guest(error) => formatter.write_str(error),
             Self::Closed => formatter.write_str("component host closed"),
+            Self::Expired(Stage::Transform) => {
+                formatter.write_str("transform deadline expired before guest cleanup completed")
+            }
             Self::Expired(Stage::Preview) => {
                 formatter.write_str("preview deadline expired; guest cleanup is unconfirmed")
             }
@@ -218,7 +223,20 @@ impl Host {
         })
     }
 
-    /// The policy shared by this host and its isolated previews.
+    // An isolated call shares the engine and budgets, never the enclosing
+    // host's services. It owns the entire instance until disposal completes.
+    fn isolated(&self, services: Arc<dyn Services>, mode: &'static str) -> Arc<Self> {
+        Arc::new(Self {
+            engine: self.engine.clone(),
+            services: ServicesFor::Router(services),
+            observer: self.observer.clone(),
+            mode,
+            policy: Arc::clone(&self.policy),
+            budgets: Arc::clone(&self.budgets),
+        })
+    }
+
+    /// The policy shared by this host and its isolated instances.
     #[must_use]
     pub fn policy(&self) -> &HostPolicy {
         &self.policy
@@ -374,6 +392,16 @@ pub struct Deployment {
     id: u64,
 }
 
+// Isolated calls own their worker, including while route or dispose holds
+// a lease. Dropping the call must also interrupt any detached guest work.
+struct IsolatedInstance(Arc<Instance>);
+
+impl Drop for IsolatedInstance {
+    fn drop(&mut self) {
+        self.0.worker.abort();
+    }
+}
+
 /// One consistent observation of the active deployment authority.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Status {
@@ -388,7 +416,21 @@ impl Deployment {
     /// # Errors
     /// Returns guest faults, service refusals or a closed host.
     pub async fn route(&self, event: Event) -> Result<bool, Error> {
-        match self.invoke(Invocation::Route(event)).await? {
+        self.route_checked(None, event).await
+    }
+
+    /// Route only if the code and epoch observed on this deployment still match.
+    /// A stale job never reaches the guest, even after reloading the same bytes.
+    ///
+    /// # Errors
+    /// Returns [`Error::PredecessorChanged`] on a stale observation, or the same
+    /// guest, service and host failures as [`Self::route`].
+    pub async fn route_at(&self, expected: Status, event: Event) -> Result<bool, Error> {
+        self.route_checked(Some(expected), event).await
+    }
+
+    async fn route_checked(&self, expected: Option<Status>, event: Event) -> Result<bool, Error> {
+        match self.invoke(Invocation::Route(event), expected).await? {
             Reply::Routed(accepted) => Ok(accepted),
             Reply::Observed(_) => Err(Error::Engine(wasmtime::Error::msg(
                 "unexpected telemetry result",
@@ -396,7 +438,11 @@ impl Deployment {
         }
     }
 
-    pub(super) async fn invoke(&self, input: Invocation) -> Result<Reply, Error> {
+    pub(super) async fn invoke(
+        &self,
+        input: Invocation,
+        expected: Option<Status>,
+    ) -> Result<Reply, Error> {
         let lengths = match &input {
             Invocation::Route(event) => [event.source.len(), event.body.len()],
             Invocation::Observe(_) => [size_of::<u64>(), size_of::<u32>()],
@@ -404,6 +450,12 @@ impl Deployment {
         self.host.policy.payload(&lengths)?;
         let admission = policy::reserve(&self.host.budgets.routes, PolicyLimit::Routes)?;
         let lease = Arc::clone(&self.active).read_owned().await;
+        // The same lease moves into the invocation. Replacement cannot
+        // slip between this comparison and the guest's final cleanup.
+        let status = lease.status();
+        if expected.is_some_and(|expected| expected != status) {
+            return Err(Error::PredecessorChanged);
+        }
         let instance = Arc::clone(&lease.instance);
         let (reply, result) = oneshot::channel();
         // Reserve command capacity before assigning the immutable admission.
@@ -412,14 +464,7 @@ impl Deployment {
             return Err(instance.closed_error().await);
         };
         let invocation = next_identity()?;
-        let identity = self.identity(
-            Status {
-                epoch: lease.epoch,
-                digest: instance.digest,
-            },
-            Some(invocation),
-            "admitted",
-        );
+        let identity = self.identity(status, Some(invocation), "admitted");
         let observation =
             inspection::InvocationObservation::new(self.host.observer.clone(), identity);
         permit.send(Command::Invoke {
@@ -439,11 +484,7 @@ impl Deployment {
 
     /// Observe the active epoch and component identity under one admission read.
     pub async fn status(&self) -> Status {
-        let active = self.active.read().await;
-        Status {
-            epoch: active.epoch,
-            digest: active.instance.digest,
-        }
+        self.active.read().await.status()
     }
 
     /// Replace the expected activation within one fenced interval. Candidate
@@ -593,6 +634,15 @@ pub(super) struct Replacement {
 struct Activation {
     epoch: u64,
     instance: Arc<Instance>,
+}
+
+impl Activation {
+    fn status(&self) -> Status {
+        Status {
+            epoch: self.epoch,
+            digest: self.instance.digest,
+        }
+    }
 }
 
 #[derive(Debug)]

@@ -1,0 +1,27 @@
+// Run the same jobs locally. Replacing an actor creates a new sequence.
+import function;
+import numbered;
+
+fn process(worker: numbered.Normalizer, label: string, expected: string, numbered_label: string) {
+    let value = function.normalize(label);
+    let receipt = worker.normalize(label).expect("normalize");
+    assert(value == expected);
+    assert(receipt == numbered_label);
+    if value != "" {
+        println(f"{value} -> {receipt}");
+    }
+}
+
+fn main() {
+    let first = spawn numbered.Normalizer { accepted: 0 };
+    process(first, "  NORTH  ", "north", "1:north");
+    process(first, " ", "", "");
+    process(first, " South ", "south", "2:south");
+    let second = spawn numbered.Normalizer { accepted: 0 };
+    process(second, "  NORTH  ", "north", "1:north");
+    process(first, "  NORTH  ", "north", "3:north");
+    stop(first);
+    stop(second);
+    stopped(first);
+    stopped(second);
+}

@@ -1819,8 +1819,22 @@ fn worker_loop(id: usize, rt: WorkerRuntimePtr, local: &WorkDeque) {
         // No Hew frame is live between jobs, so a stack-overflow unwind from
         // the previous job has finished and the soft limit applies again.
         crate::stack_limit::rearm();
+        // A turn woken through this worker's inbox is work just as a
+        // queued task is. Account for either before it can block again.
+        let mut taking_work = |watch: &mut StallWatch| {
+            release_slot_watch(sched, id, watch);
+            if let Some(spent) = spun.take() {
+                spin_budget.hit(spent, sched.spin_limit);
+            }
+            // A notifier may have skipped a peer wake while we spun.
+            if std::mem::take(&mut leaving_idle) {
+                wake_peer_if_work_remains(sched);
+            }
+        };
         parked.take_woken();
-        if std::mem::take(&mut parked.resume_next) && parked.resume_one() {
+        if std::mem::take(&mut parked.resume_next)
+            && parked.resume_one(|| taking_work(&mut pick.watch))
+        {
             continue;
         }
         // Claim the pop-to-activation handoff BEFORE looking for work, so no
@@ -1830,16 +1844,7 @@ fn worker_loop(id: usize, rt: WorkerRuntimePtr, local: &WorkDeque) {
         {
             let _handoff = ActivationClaim::new(&sched.workers[id].epoch);
             if let Some(work) = next_work(sched, id, local, &mut rng, &mut pick) {
-                // A worker with work to run is no longer watching the slots.
-                release_slot_watch(sched, id, &mut pick.watch);
-                if let Some(spent) = spun.take() {
-                    spin_budget.hit(spent, sched.spin_limit);
-                }
-                // A worker leaving idle may be the only one awake for a burst
-                // whose wakes were skipped while it spun: pass one on.
-                if std::mem::take(&mut leaving_idle) {
-                    wake_peer_if_work_remains(sched);
-                }
+                taking_work(&mut pick.watch);
                 // Hew code runs on a pooled stack, the substrate a turn
                 // needs to park without returning through its callers.
                 parked.settle(crate::fiber::run_turn(move || match work {
@@ -1851,7 +1856,7 @@ fn worker_loop(id: usize, rt: WorkerRuntimePtr, local: &WorkDeque) {
             }
         }
         // With nothing new to take, a parked turn runs before the worker idles.
-        if parked.resume_one() {
+        if parked.resume_one(|| taking_work(&mut pick.watch)) {
             continue;
         }
 
@@ -1866,7 +1871,7 @@ fn worker_loop(id: usize, rt: WorkerRuntimePtr, local: &WorkDeque) {
             spin_budget.miss();
         }
         leaving_idle = sched.spin_limit != 0;
-        match spin_for_work(sched, local, &mut spin_budget) {
+        match spin_for_work(sched, local, &parked.inbox, &mut spin_budget) {
             spin::SpinOutcome::Ready { spent } => spun = Some(spent),
             spin::SpinOutcome::Stopped => {}
             spin::SpinOutcome::Exhausted => {
@@ -1949,10 +1954,11 @@ impl ParkedTurns {
     }
 
     /// Resume the oldest parked turn that is ready, if there is one.
-    fn resume_one(&mut self) -> bool {
+    fn resume_one(&mut self, taking_work: impl FnOnce()) -> bool {
         let Some(turn) = self.turns.pop_front() else {
             return false;
         };
+        taking_work();
         crate::turn_poll::note_parked(-1);
         let turn = turn.resume();
         self.settle(turn);
@@ -2356,6 +2362,7 @@ fn wake_peer_if_work_remains(sched: &Scheduler) {
 fn spin_for_work(
     sched: &Scheduler,
     local: &WorkDeque,
+    inbox: &crate::turn_poll::WorkerInbox,
     budget: &mut spin::SpinBudget,
 ) -> spin::SpinOutcome {
     let rounds = budget.rounds(sched.spin_limit);
@@ -2368,7 +2375,7 @@ fn spin_for_work(
     }
     let outcome = spin::spin_until(
         rounds,
-        || work_visible(sched, local),
+        || inbox.has_woken() || work_visible(sched, local),
         || sched.shutdown.load(Ordering::Acquire),
     );
     // Leave the spinning set before the search or the park's final probe, so
@@ -3693,6 +3700,29 @@ mod tests {
             Some(0),
             "wake scan must skip the busy start worker and select exactly the parked peer"
         );
+    }
+
+    #[test]
+    fn a_worker_spin_sees_its_own_woken_stack_turn() {
+        let _sched_lock = SchedTestLock::acquire();
+        // SAFETY: only this thread owns the deque and no actor is pushed.
+        let (local, stealer) = unsafe { WorkDeque::new() };
+        let limit = spin::DEFAULT_SPIN_LIMIT;
+        let sched = Scheduler::new(vec![Parker::new()], vec![stealer], limit);
+        let inbox = &sched.workers[0].inbox;
+        inbox.open(Arc::new(|| {}));
+        let mut budget = spin::SpinBudget::new(limit);
+        inbox.deliver(1);
+        assert_eq!(
+            spin_for_work(&sched, &local, inbox, &mut budget),
+            spin::SpinOutcome::Ready { spent: 0 }
+        );
+        assert_eq!(inbox.take_woken(), [1]);
+        assert_eq!(
+            spin_for_work(&sched, &local, inbox, &mut budget),
+            spin::SpinOutcome::Exhausted
+        );
+        inbox.close();
     }
 
     /// A notifier skips the wake while a worker spins, so the spinner must

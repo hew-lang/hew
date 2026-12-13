@@ -16,10 +16,10 @@ struct hew_cabi_manifest_row {
   enum hew_cabi_manifest_ownership ownership;
 };
 
-#define HEW_CABI_MANIFEST_FUNCTION_COUNT 1831u
+#define HEW_CABI_MANIFEST_FUNCTION_COUNT 1834u
 #define HEW_CABI_MANIFEST_STATIC_COUNT 25u
 
-static const struct hew_cabi_manifest_row hew_cabi_manifest_functions[1831] = {
+static const struct hew_cabi_manifest_row hew_cabi_manifest_functions[1834] = {
     {"hew_actor_abort_construction",
      "{\"native\": \"fn hew_actor_abort_construction( HewLocalPidId, *mut "
      "HewCoroState, )\", \"wasm32-wasip1\": \"fn hew_actor_abort_construction( "
@@ -4557,6 +4557,11 @@ static const struct hew_cabi_manifest_row hew_cabi_manifest_functions[1831] = {
      "i32\"}",
      "native", "stable-stdlib", "not-applicable", "no-in-signature-extent",
      HEW_CABI_OWNERSHIP_UNMEASURED},
+    {"hew_http_server_cancel_connections",
+     "{\"native\": \"fn hew_http_server_cancel_connections( *const "
+     "HewHttpServer)\"}",
+     "native", "stable-stdlib", "not-applicable", "no-in-signature-extent",
+     HEW_CABI_OWNERSHIP_UNMEASURED},
     {"hew_http_server_close",
      "{\"native\": \"fn hew_http_server_close( *mut HewHttpServer)\"}",
      "native", "stable-stdlib", "not-applicable", "no-in-signature-extent",
@@ -4571,6 +4576,11 @@ static const struct hew_cabi_manifest_row hew_cabi_manifest_functions[1831] = {
      "HewHttpServer\"}",
      "native", "stable-stdlib", "not-applicable", "no-in-signature-extent",
      HEW_CABI_OWNERSHIP_UNMEASURED},
+    {"hew_http_server_new_with_limits",
+     "{\"native\": \"fn hew_http_server_new_with_limits( *const HewString, "
+     "i64, i64, i64, ) -> *mut HewHttpServer\"}",
+     "native", "stable-stdlib", "not-applicable", "no-in-signature-extent",
+     HEW_CABI_OWNERSHIP_UNMEASURED},
     {"hew_http_server_port",
      "{\"native\": \"fn hew_http_server_port( *const HewHttpServer) -> i32\"}",
      "native", "stable-stdlib", "not-applicable", "no-in-signature-extent",
@@ -4583,6 +4593,11 @@ static const struct hew_cabi_manifest_row hew_cabi_manifest_functions[1831] = {
     {"hew_http_server_set_request_timeout_ms",
      "{\"native\": \"fn hew_http_server_set_request_timeout_ms( *mut "
      "HewHttpServer, i64, ) -> i32\"}",
+     "native", "stable-stdlib", "not-applicable", "no-in-signature-extent",
+     HEW_CABI_OWNERSHIP_UNMEASURED},
+    {"hew_http_server_stop_accepting",
+     "{\"native\": \"fn hew_http_server_stop_accepting( *const "
+     "HewHttpServer)\"}",
      "native", "stable-stdlib", "not-applicable", "no-in-signature-extent",
      HEW_CABI_OWNERSHIP_UNMEASURED},
     {"hew_http_set_timeout", "{\"native\": \"fn hew_http_set_timeout( i32)\"}",

@@ -639,9 +639,26 @@ bench-live-loop: require-host-cargo-target ## Measure: authoring and retained ru
 	@HEW_LIVE_BENCH_REVISION="$$(git rev-parse HEAD)" cargo run -p hew-live --features component --example live_loop --profile "$(LIVE_BENCH_PROFILE)" $(CARGO_TARGET_FLAG) -- \
 		--sdk "$(LIVE_BENCH_SDK)" --samples "$(LIVE_BENCH_SAMPLES)" --generations "$(LIVE_BENCH_GENERATIONS)"
 
+.PHONY: live-processor test-live-processor
+LIVE_PROCESSOR_ARGS ?=
+test-live-processor: live-processor-filter
+.PHONY: live-processor-filter
+live-processor-filter:
+	cargo build -p hew-live --features component --example local_filter
+
+live-processor test-live-processor: hew-native live-node wasm-runtime-debug
+	HEW_LIVE_COMPILER="$(abspath $(DEBUG_HEW))" \
+	HEW_LIVE_RUNTIME="$(abspath $(LIVE_SDK_RUNTIME))" \
+	HEW_LIVE_WASM_LIB_DIR="$(abspath $(WASM_DEBUG_DIR))" \
+	HEW_LIVE_NODE="$(abspath $(HEW_LIVE_NODE))" \
+	HEW_LIVE_FILTER="$(abspath $(DEBUG_DIR))/examples/local_filter$(EXE_SUFFIX)" \
+		python3 hew-live/examples/processor/run.py $(if $(filter test-live-processor,$@),--check,$(LIVE_PROCESSOR_ARGS))
+
 .PHONY: test-live-network
 LIVE_NETWORK_TEST_ARGS ?=
 test-live-network: hew-native live-node wasm-runtime-debug ## Test: source replacement through authenticated QUIC nodes
+	cargo build -p hew-live --features component --example transform_pool
+	HEW_LIVE_JOINER="$(abspath $(DEBUG_DIR))/examples/transform_pool$(EXE_SUFFIX)" \
 	HEW_LIVE_COMPILER="$(abspath $(DEBUG_HEW))" \
 	HEW_LIVE_RUNTIME_DIR="$(abspath $(DEBUG_DIR))" \
 	HEW_LIVE_WASM_LIB_DIR="$(abspath $(WASM_DEBUG_DIR))" \

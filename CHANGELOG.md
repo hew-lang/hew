@@ -11,6 +11,12 @@
   Managed deployments can use SPIFFE admission and ephemeral replicas.
   Start nodes with a complete `NodeConfig` and keep persistent keys and
   session journals private to the service account.
+- Re-uploading a validated live component repairs a damaged cache entry
+  with the same digest.
+- Regenerate the experimental live node transport on both peers for the
+  generation-checked `route_at` operation and the separate processor service.
+  Local native filters must match the transport compiler build.
+  Rust embedders must handle the new `Stage::Transform` timeout.
 
 ## [0.13.0] - 2026-12-11
 

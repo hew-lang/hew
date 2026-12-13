@@ -426,6 +426,9 @@ id = "http-server"
 generate = "refuse"
 generate_endpoints = [
   "hew_http_server_new",
+  "hew_http_server_new_with_limits",
+  "hew_http_server_stop_accepting",
+  "hew_http_server_cancel_connections",
   "hew_http_server_recv",
   "hew_http_respond",
   "hew_http_respond_stream",
@@ -433,13 +436,16 @@ generate_endpoints = [
 deterministic = "refuse"
 deterministic_endpoints = [
   "hew_http_server_new",
+  "hew_http_server_new_with_limits",
+  "hew_http_server_stop_accepting",
+  "hew_http_server_cancel_connections",
   "hew_http_server_recv",
   "hew_http_respond",
   "hew_http_respond_stream",
 ]
 enum_variant = "HttpServer"
 label = "HTTP server operations"
-prose_label = "`http.listen`, `http.Server.*`, `http.Request.*`"
+prose_label = "`http.listen`, `http.listen_with`, `http.Server.*`, `http.Request.*`"
 reason = "the std.net.http server is backed by native sockets and an event loop and has no cooperative wasm32 implementation"
 checker = "reject"
 runtime = "native-only"

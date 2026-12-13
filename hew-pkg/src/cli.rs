@@ -569,28 +569,9 @@ fn cmd_init(dir: &Path, template: manifest::ManifestTemplate, cfg: &config::PkgC
         eprintln!("hew init: hew.toml already exists");
         std::process::exit(1);
     }
-    match manifest::write_manifest_with_template(&manifest_path, &name, template) {
+    let project = template.manifest(&name, cfg.defaults.as_ref());
+    match manifest::save_manifest(&manifest_path, &project) {
         Ok(()) => {
-            // Apply config defaults (author, license) if available.
-            if let Ok(mut m) = manifest::parse_manifest(&manifest_path) {
-                let mut changed = false;
-                if let Some(defaults) = &cfg.defaults {
-                    if let Some(author) = &defaults.author {
-                        m.package.authors = Some(vec![author.clone()]);
-                        changed = true;
-                    }
-                    if let Some(license) = &defaults.license {
-                        m.package.license = Some(license.clone());
-                        changed = true;
-                    }
-                }
-                if changed {
-                    if let Err(e) = manifest::save_manifest(&manifest_path, &m) {
-                        eprintln!("hew init: warning: could not apply defaults: {e}");
-                    }
-                }
-            }
-
             // Write template source file (skip-if-exists).
             write_template_source(dir, &name, template);
 

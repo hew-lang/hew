@@ -8,7 +8,6 @@ use std::process::{Child, Command, Stdio};
 use std::sync::mpsc;
 use std::time::Duration;
 
-use hew_runtime::{cluster_admission::Admission, node_identity::NodeId};
 use serde_json::{json, Value};
 
 fn environment(name: &str) -> PathBuf {
@@ -121,23 +120,31 @@ impl Editor {
 }
 
 fn peer(compiler: &Path, directory: &Path, name: &str) -> String {
-    let bundle = directory.join(format!("{name}.enrollment"));
-    let credential = run(Command::new(compiler)
-        .args(["node", "identity", "--key"])
+    let public = run(Command::new(compiler)
+        .args(["node", "identity", "--json", "--key"])
         .arg(directory.join(format!("{name}.key"))));
+    let record: Value = serde_json::from_str(&public).unwrap();
     run(Command::new(compiler)
         .args(["node", "admit", "--authority"])
         .arg(directory.join("authority.key"))
         .arg("--credential")
-        .arg(&credential)
+        .arg(record["credential"].as_str().unwrap())
         .arg("--output")
-        .arg(&bundle));
-    let admission = Admission::load(&bundle).expect("load node enrolment");
-    NodeId::from_signer(admission.signer()).to_string()
+        .arg(directory.join(format!("{name}.enrollment"))));
+    record["node_id"].as_str().unwrap().to_owned()
 }
 
 fn node(directory: &Path, module: &Path, name: &str, address: &str) -> Command {
-    let mut command = companion();
+    configure_node(companion(), directory, module, name, address)
+}
+
+fn configure_node(
+    mut command: Command,
+    directory: &Path,
+    module: &Path,
+    name: &str,
+    address: &str,
+) -> Command {
     command
         .env("HEW_NODE_BIND", address)
         .env("HEW_NODE_TRANSPORT", "quic-mesh")
@@ -227,7 +234,11 @@ fn editor(directory: &Path, module: &Path, server_id: &str, address: &str) -> Ed
 fn observe_events(address: &str) -> Vec<Value> {
     let mut events = Vec::new();
     let mut target = "/api/traces?limit=256".to_owned();
-    for _ in 0..64 {
+    // Freeze the upper bound from the first response. The running node
+    // continues to emit events while this reader follows the cursor.
+    let mut through = None;
+    let mut after = 0;
+    loop {
         let mut stream = std::net::TcpStream::connect(address).unwrap();
         stream
             .set_read_timeout(Some(Duration::from_secs(5)))
@@ -242,17 +253,33 @@ fn observe_events(address: &str) -> Vec<Value> {
         assert!(response.starts_with("HTTP/1.1 200"), "{response}");
         let body: Value = serde_json::from_str(response.split_once("\r\n\r\n").unwrap().1).unwrap();
         let batch = &body["data"];
-        events.extend(batch["events"].as_array().unwrap().iter().cloned());
-        if !batch["has_more"].as_bool().unwrap() {
+        let counter = |key: &str| batch[key].as_str().unwrap().parse::<u64>().unwrap();
+        let last = *through.get_or_insert_with(|| counter("next_sequence") - 1);
+        let cursor = counter("next_cursor");
+        assert_eq!(batch["overrun"], Value::Null, "trace overrun after {after}");
+        events.extend(
+            batch["events"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .take_while(|event| {
+                    event["sequence"].as_str().unwrap().parse::<u64>().unwrap() <= last
+                })
+                .cloned(),
+        );
+        if cursor >= last {
             return events;
         }
+        assert!(
+            cursor > after && batch["has_more"] == true,
+            "trace stalled after {after}"
+        );
+        after = cursor;
         target = format!(
-            "/api/traces?limit=256&stream_id={}&after={}",
+            "/api/traces?limit=256&stream_id={}&after={cursor}",
             batch["stream_id"].as_str().unwrap(),
-            batch["next_cursor"].as_str().unwrap()
         );
     }
-    panic!("Observe trace stream did not reach its tail");
 }
 
 fn verify_preview(client: &mut Editor, active_digest: &Value, observe: &str) {
@@ -306,6 +333,50 @@ fn verify_preview(client: &mut Editor, active_digest: &Value, observe: &str) {
             && event["coverage"] == "metadata_only"),
         "{metadata:?}"
     );
+}
+
+fn verify_stale_jobs(client: &mut Editor, digest: &Value) {
+    // Replacing the same bytes changes the epoch. Neither a stale observation
+    // nor a different component at the current epoch may enter the guest.
+    for (epoch, identity) in [(1, (*digest).clone()), (2, json!("00".repeat(32)))] {
+        assert_eq!(
+            client.request(
+                json!({"op":"route_at", "epoch":epoch, "digest":identity, "source":"inbox", "body":"stale"}),
+                true
+            ),
+            json!({"accepted":null})
+        );
+    }
+    client.request(
+        json!({"op":"route_at", "epoch":2, "digest":"", "source":"inbox", "body":"malformed"}),
+        false,
+    );
+}
+
+#[test]
+fn a_matching_symbol_with_the_wrong_filter_parameters_is_refused_before_linking() {
+    let dir = tempfile::tempdir().unwrap();
+    let source = dir.path().join("wrong.hew");
+    std::fs::write(
+        &source,
+        "pub fn apply(_source: i64, body: string) -> string { body }\n",
+    )
+    .unwrap();
+    let output = dir.path().join("wrong.so");
+    let error = hew_live::component::network::prepare_filter(
+        &source,
+        &environment("HEW_LIVE_COMPILER"),
+        &runtime(),
+        &output,
+    )
+    .unwrap_err();
+    assert!(
+        error
+            .to_string()
+            .contains("expected apply(source: string, body: string) -> string"),
+        "{error}"
+    );
+    assert!(!output.exists());
 }
 
 #[test]
@@ -379,17 +450,23 @@ fn authenticated_source_replacement_retains_state_and_recovers_connection() {
     );
     assert_eq!(replacement["epoch"], 2);
     assert_eq!(replacement["accepted"], 1);
+    verify_stale_jobs(&mut client, &digest);
     verify_preview(&mut client, &digest, &observe);
     client.process.finish();
     let mut client = editor(root, &module, &server_id, &address);
     assert_eq!(client.request(json!({"op":"status"}), true)["epoch"], 2);
     assert_eq!(
         client.request(
-            json!({"op":"route", "source":"inbox", "body":"after reconnect"}),
+            json!({"op":"route_at", "epoch":2, "digest":digest, "source":"inbox", "body":"after reconnect"}),
             true
         )["accepted"],
         true
     );
+    let next = client.request(
+        json!({"op":"replace", "digest":digest, "predecessor":2, "within_ms":10000}),
+        true,
+    );
+    assert_eq!(next["accepted"], 2, "only the two admitted calls ran");
     client.process.finish();
     service.finish();
     // The same immutable bytes remain usable after the host process restarts.
@@ -500,4 +577,117 @@ fn one_portable_source_uses_two_nodes_destination_grants() {
     client.process.finish();
     west.finish();
     east.finish();
+}
+
+#[test]
+fn joining_peer_shares_a_function_with_the_running_node() {
+    exercise_batch(
+        "function_router.hew",
+        "actor_router.hew",
+        "north",
+        ["north", "south"],
+        ["north", "south"],
+    );
+}
+
+#[test]
+fn joining_peer_starts_a_fresh_actor_while_the_running_node_keeps_its_actor() {
+    // Each process owns a sequence. Rejoining resets only the local one.
+    exercise_batch(
+        "actor_router.hew",
+        "function_router.hew",
+        "1:north",
+        ["1:north", "2:south"],
+        ["3:north", "4:south"],
+    );
+}
+
+fn exercise_batch(source: &str, conflict: &str, local: &str, first: [&str; 2], second: [&str; 2]) {
+    let directory = tempfile::tempdir().unwrap();
+    let root = directory.path();
+    let compiler = environment("HEW_LIVE_COMPILER");
+    let module = transport(root, &compiler);
+    run(Command::new(&compiler)
+        .args(["node", "authority", "--key"])
+        .arg(root.join("authority.key")));
+    let server_id = peer(&compiler, root, "server");
+    let client_id = peer(&compiler, root, "client");
+    let address = std::net::UdpSocket::bind("127.0.0.1:0")
+        .unwrap()
+        .local_addr()
+        .unwrap()
+        .to_string();
+    let (server, deliveries) = spawn_server(
+        node(root, &module, "server", &address)
+            .args(["serve", "--allow-peer", &client_id, "--cache"])
+            .arg(root.join("cache")),
+    );
+
+    // The first node is already serving before the component exists.
+    let build = |source: &str| {
+        let file = root.join(source).with_extension("wasm");
+        run(companion()
+            .arg("build")
+            .arg("--source")
+            .arg(
+                Path::new(env!("CARGO_MANIFEST_DIR"))
+                    .join("examples/labels")
+                    .join(source),
+            )
+            .arg("--output")
+            .arg(&file));
+        file
+    };
+    let component = build(source);
+    let digest = hew_live::component::network::format_digest(
+        Sha256::digest(std::fs::read(&component).unwrap()).into(),
+    );
+    let join = |file: &Path| {
+        let mut command = configure_node(
+            Command::new(environment("HEW_LIVE_JOINER")),
+            root,
+            &module,
+            "client",
+            "127.0.0.1:0",
+        );
+        command
+            .args(["--endpoint", &address, "--node", &server_id, "--component"])
+            .arg(file);
+        command
+    };
+    let check = |uploaded: bool, remote: [&str; 2]| {
+        let output = run(join(&component).args(["  NORTH  ", "  NORTH  ", " ", " ", " South "]));
+        let replies: Vec<Value> = output
+            .lines()
+            .map(|line| serde_json::from_str(line).unwrap())
+            .collect();
+        assert_eq!(
+            replies,
+            [
+                json!({"digest":digest, "uploaded":uploaded}),
+                json!({"local":"sample-1", "body":local}),
+                json!({"remote_accepted":true, "local_accepted":true}),
+                json!({"remote_accepted":false, "local_accepted":false}),
+                json!({"remote_accepted":true}),
+            ]
+        );
+        expect_delivery(&deliveries, "sample-0", remote[0]);
+        expect_delivery(&deliveries, "sample-4", remote[1]);
+    };
+    check(true, first);
+    let other = build(conflict);
+    let refusal = join(&other).arg("must not run").output().unwrap();
+    assert!(!refusal.status.success());
+    let error = String::from_utf8_lossy(&refusal.stderr);
+    assert!(
+        error.contains("peer already runs a different transform"),
+        "{error}"
+    );
+    check(false, second);
+    server.finish();
+    for line in deliveries {
+        if let Ok(event) = serde_json::from_str::<Value>(&line) {
+            assert_ne!(event["event"], "delivery", "unexpected delivery: {event}");
+        }
+    }
 }

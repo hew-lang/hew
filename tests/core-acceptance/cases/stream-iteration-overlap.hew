@@ -1,0 +1,12 @@
+import std.stream;
+
+fn main() {
+    let (tx, rx): (stream.Sink<i64>, stream.Stream<i64>) = stream.pipe(1).expect("pipe");
+    tx.finish();
+    let replies = [rx];
+    for receiver in replies {
+        let other = replies[0];
+        assert(receiver.try_recv().is_none());
+        assert(other.try_recv().is_none());
+    }
+}

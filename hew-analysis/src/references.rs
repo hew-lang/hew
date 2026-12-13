@@ -242,14 +242,13 @@ fn is_cursor_on_import_binding(
     name: &str,
     offset: usize,
 ) -> bool {
-    use hew_parser::ast::ImportSpec;
     for (item, item_span) in &parse_result.program.items {
         if !item_span.contains(&offset) {
             continue;
         }
         if let Item::Import(decl) = item {
-            if let Some(ImportSpec::Names(names)) = &decl.spec {
-                if !names.iter().any(|n| {
+            if let Some(spec) = &decl.spec {
+                if !spec.items().any(|n| {
                     n.name == Ident::new(name)
                         || n.alias.map(|ident| ident.name.as_str()) == Some(name)
                 }) {

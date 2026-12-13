@@ -6,11 +6,7 @@ use crate::args::{NodeCommand, NodeSubcommand};
 
 pub(crate) fn cmd_node(args: &NodeCommand) {
     match &args.command {
-        NodeSubcommand::Identity(args) => finish(
-            "identity",
-            NodeSigner::load_or_create(&args.key)
-                .map(|signer| hew_runtime::peer_binding::hex_lower(&signer.public())),
-        ),
+        NodeSubcommand::Identity(args) => finish("identity", identity(args)),
         NodeSubcommand::Authority(args) => {
             finish(
                 "authority",
@@ -34,6 +30,20 @@ fn finish(command: &str, result: std::io::Result<String>) {
             eprintln!("node {command}: {error}");
             std::process::exit(1);
         }
+    }
+}
+
+fn identity(args: &crate::args::NodeIdentityArgs) -> std::io::Result<String> {
+    let signer = NodeSigner::load_or_create(&args.key)?;
+    let credential = hew_runtime::peer_binding::hex_lower(&signer.public());
+    if args.json {
+        Ok(serde_json::json!({
+            "credential": credential,
+            "node_id": signer.node_id().to_string(),
+        })
+        .to_string())
+    } else {
+        Ok(credential)
     }
 }
 

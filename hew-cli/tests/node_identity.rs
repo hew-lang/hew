@@ -24,6 +24,19 @@ fn identity_is_stable_and_does_not_create_session_state() {
     let signer = hew_runtime::node_signer::NodeSigner::load_or_create(&key).expect("node identity");
     let expected = hew_runtime::peer_binding::hex_lower(&signer.public());
     assert_eq!(first.stdout, format!("{expected}\n").as_bytes());
+    let report = Command::new(env!("CARGO_BIN_EXE_hew"))
+        .args(["node", "identity", "--json", "--key"])
+        .arg(&key)
+        .output()
+        .expect("machine-readable identity");
+    assert!(report.status.success(), "{report:?}");
+    assert_eq!(
+        serde_json::from_slice::<serde_json::Value>(&report.stdout).unwrap(),
+        serde_json::json!({
+            "node_id": signer.node_id().to_string(),
+            "credential": expected,
+        })
+    );
     assert_eq!(std::fs::read_dir(directory.path()).unwrap().count(), 1);
     #[cfg(unix)]
     {

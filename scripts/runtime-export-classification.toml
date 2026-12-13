@@ -973,6 +973,9 @@ stable-stdlib = [
   "hew_http_response_status",
   "hew_http_server_close",
   "hew_http_server_new",
+  "hew_http_server_new_with_limits",
+  "hew_http_server_stop_accepting",
+  "hew_http_server_cancel_connections",
   "hew_http_server_is_valid",
   "hew_http_server_port",
   "hew_http_server_set_request_timeout_ms",
@@ -5062,6 +5065,32 @@ release-symbol = "hew_http_server_close"
 discharge-depth = "shallow"
 result-retention = "resource-transfer"
 result-retention-basis = "successful bind returns one fresh Box::into_raw(HewHttpServer), reclaimed only by hew_http_server_close"
+
+[[ownership.contracts]]
+symbol = "hew_http_server_new_with_limits"
+result = "fresh"
+params = ["borrow", "borrow", "borrow", "borrow"]
+resource-result-type = "std.net.http.server.Server"
+release-symbol = "hew_http_server_close"
+discharge-depth = "shallow"
+result-retention = "resource-transfer"
+result-retention-basis = "successful bind returns one fresh Box::into_raw(HewHttpServer), reclaimed only by hew_http_server_close"
+
+[[ownership.contracts]]
+symbol = "hew_http_server_stop_accepting"
+result = "none"
+params = ["borrow"]
+resource-param-types = ["std.net.http.server.Server"]
+release-symbol = ""
+discharge-depth = "none"
+
+[[ownership.contracts]]
+symbol = "hew_http_server_cancel_connections"
+result = "none"
+params = ["borrow"]
+resource-param-types = ["std.net.http.server.Server"]
+release-symbol = ""
+discharge-depth = "none"
 
 [[ownership.contracts]]
 symbol = "hew_http_server_recv"

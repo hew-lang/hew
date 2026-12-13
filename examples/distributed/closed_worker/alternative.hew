@@ -2,18 +2,21 @@ import contract as api;
 
 pub actor Engine: api.Worker {
     let role: string;
+    var queries: i64 = 0;
     var completed: Vec<i64> = [];
 
     receive fn count() -> i64 {
-        completed.len()
+        queries + completed.len()
     }
 
     receive fn name() -> string {
+        queries += 1;
         role
     }
 
-    // Exposed only when the newer interface declares it.
+    // A matching private handler does not extend the published interface.
     receive fn capacity() -> i64 {
+        queries += 1;
         1
     }
 

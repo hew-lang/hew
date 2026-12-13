@@ -226,13 +226,10 @@ impl Checker {
             holds
         }
         if self.current_module.as_deref() != Some("std.iter")
-            || !self.current_item_source.as_ref().is_some_and(|path| {
-                crate::module_registry::is_canonical_stdlib_module_source(
-                    path,
-                    "std.iter",
-                    self.module_registry.std_roots(),
-                )
-            })
+            || !self
+                .current_item_source
+                .as_ref()
+                .is_some_and(|path| self.module_registry.is_std_source(path, "std.iter"))
         {
             return None;
         }

@@ -16,6 +16,12 @@ stay in the selected Cargo target; `make clean` cleans that target after its
 consumers finish. Native preparation is implemented for ELF and Mach-O; the
 end-to-end SDK controls currently run on Linux.
 
+For a checked C export called `create` that returns an opaque owner, the
+generated header defines `hew_result_create` and `hew_release_result_create`.
+The same names work for an asynchronous export. They refer to the actual
+owner and its release function, including when another module defines it.
+The component adapters use these names for guest state and owned results.
+
 The staged reference source is `share/hew/live/router.hew`. For the persistent
 source prompt, run `hew tool live --runtime /path/to/new/hew-live-sdk/lib/hew/libhew.so`
 (use `libhew.dylib` on macOS).
@@ -270,7 +276,9 @@ inside a Tokio runtime.
 The host oracle exercises admission drain, caller cancellation, snapshot expiry,
 non-terminating candidate initialization, retained-state recovery, predecessor
 fencing, autonomous service calls without ingress, cache reopening and disposal.
-The cache also rejects corrupt entries without overwriting them.
+Reads reject corrupt entries. Uploading the validated component again
+atomically repairs its cache entry. Matching concurrent requests share
+one compilation and live instances retain their own leases.
 
 ### Vibration monitor
 
@@ -349,6 +357,11 @@ Standard output contains only protocol replies. The operations are:
   A successful reply includes the new `epoch`, `digest` and retained `accepted`
   count. A stale predecessor leaves the active instance unchanged.
 - `route`: supplies an event's `source` and `body` and returns `accepted`.
+- `route_at` supplies the same event plus the `epoch` and `digest` returned
+  by `status` or `replace` on this deployment. A stale job returns
+  `{"accepted":null}` before the guest runs. A guest can return `false`
+  after running. If the connection drops, the effect may already have
+  happened. Reconcile it before retrying and read the new peer's status.
 - `preview`: supplies a prepared `digest`, `within_ms`, and a `preview` object
   containing independent `state`, `input` and ordered service `fixtures`.
   The result reports `accepted`, `needs_input`, fixture consumption and whether
@@ -366,6 +379,13 @@ the SDK does not write into the authored source tree or relocate diagnostic path
 `route`, `snapshot` and `dispose` functions, as shown in
 `tests/fixtures/router.hew`. `hew-live-node build --source router.hew --output
 router.wasm` runs this build without connecting to a node.
+
+For a router that retains only a count, use an ordinary
+`pub type Router { initial: u64; }` and `pub fn dispose(consume router: Router) {}`.
+The adapter keeps the record alive until disposal finishes and releases its
+storage. For an owning state, `dispose` must consume its parameter. Hew takes
+ownership at admission so the resource's `close` method can suspend during
+cleanup.
 
 The Linux native QUIC regression, `HEW_WASI_SDK=/path/to/wasi-sdk make
 test-live-network`, executes source preparation, activation, state-preserving
@@ -385,6 +405,207 @@ those responses.
 The same network oracle also installs identical component bytes on two running
 nodes with different destination services. Select only that witness with
 `LIVE_NETWORK_TEST_ARGS=one_portable_source_uses_two_nodes_destination_grants`.
+
+### Run a processing queue
+
+On Linux, start a local coordinator and two processors from this checkout.
+Set `HEW_WASI_SDK` to the root of your WASI SDK.
+
+```sh
+make live-processor
+```
+
+The [coordinator](examples/processor/main.hew) queues the first label
+before any processor connects. Watch for `listening` and the port. Use
+that port in a second terminal to send the next label and read the totals.
+
+```sh
+curl -i "http://127.0.0.1:$PORT/jobs" -H 'Content-Type: application/json' \
+  -d '{"seq":2,"label":"  NORTH  ","target":""}'
+curl "http://127.0.0.1:$PORT/status"
+```
+
+Look for a delivery of `north` on A or B and a matching completion from
+the coordinator. A blank label is filtered. Send consecutive sequence
+numbers starting at 2. An empty target lets either worker take a job.
+Use the node ID in a `ready` line to request a particular processor. Try
+`make live-processor LIVE_PROCESSOR_ARGS=--actor` for per-processor numbering.
+A restarted actor starts a new sequence. Cached bytes preserve code alone.
+
+The [queue](examples/processor/pool.hew) admits four jobs across waiting
+and running work. Its direct caller and HTTP endpoint submit the same
+`Job`. HTTP 202 confirms admission. A full queue returns 429 without
+taking the sequence number. A repeat returns 409. Requests are limited to
+4 KiB and labels to 1 KiB. The sequence and queue are local to this run.
+
+The launcher creates temporary credentials and runs three processes on
+loopback. The AOT Hew coordinator compiles against an emitted interface.
+It gives each worker the component only on a cache miss and sends jobs
+through the observed activation. Each worker grants control only to the
+coordinator. The HTTP example accepts local jobs and has no endpoint for
+publishing code. Press Ctrl+C to close admission, classify queued work
+and drain the running calls.
+
+Run `make test-live-processor` for the interruption test. One processor
+leaves and returns with a warm cache. The test later kills it immediately
+after a delivery, while the guest holds the reply. The queue reports
+`unknown`, refuses an automatic repeat and continues on the surviving
+worker. The test damages the stopped worker's cache and verifies that a
+fresh upload restores the component before the next delivery. A caller
+must reconcile an unknown effect before retrying it.
+
+### Choose a transform for each HTTP request
+
+Run `make live-processor LIVE_PROCESSOR_ARGS=--jobs` and use the port it
+prints. The coordinator starts with an empty queue. Each worker grants
+it permission to run jobs. Only the operator can choose which components
+the coordinator offers.
+
+```sh
+curl -i "http://127.0.0.1:$PORT/jobs/normalize" -H 'Content-Type: application/json' \
+  -d '{"seq":1,"label":"  CAFÉ  ","target":""}'
+curl "http://127.0.0.1:$PORT/results/1"
+```
+
+A submission returns 202. A lookup returns 202 while the job is pending
+and 200 with the sequence, worker, outcome and body when it finishes.
+Here the body is `café`. The queue retains the last four completions.
+An unknown or evicted sequence returns 404. Submit sequence 2 to
+`/jobs/number` for an actor that starts fresh on every job. Both
+endpoints share the same sequence and capacity.
+
+The queue reserves the full component size for each waiting or running
+job, up to 64 MiB in total. A full queue returns 429 and leaves the
+sequence free for another attempt. This bounds potential uploads even
+when several jobs arrive before the first worker connects.
+
+When two movable jobs are waiting, a worker can take the second one
+first if it uses the worker's most recent successful transform. The
+first job can be passed only once. A worker without a match takes the
+oldest eligible job immediately. Targeted jobs keep their order. The
+worker still checks the digest, so eviction just causes a cache miss.
+
+To use your own portable router component, pass
+`LIVE_PROCESSOR_ARGS="--jobs normalize=/absolute/path/labels.wasm"`.
+Supply additional `NAME=FILE` pairs to offer more transforms. The
+caller sends bytes on a cache miss. HTTP paths never name local files.
+A worker rejection and an uncertain reply have separate counts.
+Only a missing component triggers a second request.
+
+### Run an isolated job
+
+Use `hew-live-node serve --cache ./cache --allow-jobs NODE_ID` on an
+enrolled worker with the prepared transport. It offers only `Processor`
+to that identity. Use `--allow-peer` separately for an administrator who
+can replace the active component and send real deliveries. The two modes
+are mutually exclusive. The CLI keeps job artefacts in a separate cache
+for each submitting node.
+
+Emit the processor interface from the prepared transport with
+`hew wire emit --actor Processor transport/node.hew > processor.hew`.
+The [Hew client](examples/processor/portable.hew) accepts the resulting
+handle and a module. A call can supply the bytes directly. The convenience
+function sends them only when the worker replies `NeedComponent`.
+If the stored file is missing, corrupt or too large to read, the worker
+asks for a fresh copy. It checks the size and digest of the upload
+before preparing it. A failed upload ends the call.
+
+```hew
+let module = portable.transform(fs.read_bytes("labels.wasm").expect("load labels"));
+let input = processor.Event { source: "sensor", body: "  CAFÉ  " };
+let result = portable.apply(worker, module, input).expect("transform");
+assert(result == .Some("café"));
+```
+
+Each job starts with fresh state. Its single output returns to the
+caller after cleanup. A filtered input returns `.None`. The guest cannot
+use the deployment's destination service. A digest mismatch, guest failure
+or uncertain reply ends the call. The [job check](examples/processor/jobs.hew)
+in `make test-live-processor` requests a forbidden operation, alternates
+two components and verifies that cached actor code still starts at one.
+
+### Use an approved local implementation
+
+The [local filter host](examples/local_filter.rs) builds both adapters
+from its own copy of [the normalization function](examples/labels/function.hew).
+It gives the caller the portable component and keeps the native code in
+its private build directory. The caller uses the same `Processor` handle
+throughout. A matching job can run without sending any component bytes.
+For a different digest the worker checks its portable cache as usual.
+
+`network::prepare_filter` compiles the local Hew function and checks
+its generated C declaration before linking. The driver checks the compiler
+build, target, runtime, module and entry point at installation. The example
+uses the local compiler's generic CPU target. Only the operator can approve
+a pairing. The operator must trust the native code and verify equivalent
+behaviour. Keep native filters bounded and stateless. They run with host
+privileges and have no Wasm fuel limit. A job cannot supply a path or a
+native executable.
+
+The native path charges a successful result for the same destination
+lookup and delivery as the isolated router. The payload limit includes
+the destination and the transformed UTF-8 bytes. Lowercasing a short
+input can expand it beyond that limit. Filtered inputs emit nothing.
+
+`make test-live-processor` installs the local filter while the worker is
+running, refuses incompatible replacements and then retires it. The next
+job supplies the portable component and subsequent calls reuse the cache.
+A failed native invocation returns an error without retrying in Wasm.
+
+### Bring a transform to a running processor
+
+Start one node without any application component. A second node joins,
+brings a portable Wasm component and shares work with the first. Try the
+two experimental forms side by side, first as ordinary native Hew.
+
+```sh
+hew run hew-live/examples/labels/local.hew
+```
+
+The [function](examples/labels/function.hew) trims and lowercases each label.
+The [actor](examples/labels/numbered.hew) uses that same function and numbers
+nonempty labels in the order it handles them. Each instance owns its own
+sequence. Start a second instance and see both counters advance independently.
+
+Run the network checks on Linux with a WASI SDK and the normal Hew build
+dependencies installed.
+
+```sh
+HEW_WASI_SDK=/path/to/wasi-sdk make test-live-network LIVE_NETWORK_TEST_ARGS=joining_peer
+```
+
+The test creates temporary identities, enrols both nodes and grants the
+joining peer control of the first. It starts the receiver **before** building
+the component. Both processes use the compiled Hew transport. The
+[joining application](examples/transform_pool.rs) embeds the component
+host and sends the portable bytes through the authenticated control actor.
+It checks the receiver's digest against its own instance before activation.
+
+Each pair of labels runs concurrently, one per node. An odd final label
+goes to the receiver. Both nodes reject blank labels and deliver accepted
+labels to their own services. The test checks both deliveries, attempts to
+substitute a different component and rejoins with the original one.
+A different active transform stays untouched. Rejoining with the same
+digest skips upload. Each job names the chosen processor's own activation
+epoch and the shared digest. A replacement, even with identical bytes,
+closes admission to jobs from that batch. Jobs already running finish
+under their original activation.
+
+| Transform | Receiver on first batch | Receiver after rejoin | Joining process each time |
+| --------- | ----------------------- | --------------------- | ------------------------- |
+| Function  | `north`, `south`        | `north`, `south`      | `north`                   |
+| Actor     | `1:north`, `2:south`    | `3:north`, `4:south`  | `1:north`                 |
+
+The [function adapter](examples/labels/function_router.hew) and
+[actor adapter](examples/labels/actor_router.hew) implement the existing
+router contract. Both are handwritten for the experiment. The actor's
+sequence shows why sending identical code does not move an existing state
+or establish a global order.
+
+This example processes one transform per batch with one authorized writer.
+It drains each pair before taking the next. It does not retry uncertain
+deliveries. Only the local operator supplies the native runtime and transport.
+Use the explicit replacement protocol above to change a running deployment.
 
 ### Measuring authoring and runtime loops
 

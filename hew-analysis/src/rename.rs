@@ -257,8 +257,8 @@ impl<'ast> AstVisitor<'ast> for LocalNonFunctionRoles<'_> {
                 self.function(function);
             }
             Item::Import(import) => {
-                if let Some(hew_parser::ast::ImportSpec::Names(names)) = &import.spec {
-                    self.ambiguous |= names.iter().any(|name| {
+                if let Some(spec) = &import.spec {
+                    self.ambiguous |= spec.items().any(|name| {
                         name.name.name.as_str() == self.name
                             || name
                                 .alias

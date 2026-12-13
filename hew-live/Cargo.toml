@@ -43,11 +43,11 @@ wasmtime-wasi = { version = "=49.0.6", optional = true, default-features = false
 wasi-preview1-component-adapter-provider = { version = "=49.0.6", optional = true }
 
 [features]
+source-bindings = ["dep:wit-bindgen-c", "dep:wit-bindgen-core"]
 component = [
   "dep:tokio",
   "dep:wasmtime",
-  "dep:wit-bindgen-c",
-  "dep:wit-bindgen-core",
+  "source-bindings",
   "dep:wit-component",
   "dep:wasmtime-wasi",
   "dep:wasi-preview1-component-adapter-provider",
@@ -55,9 +55,6 @@ component = [
 
 [dev-dependencies]
 tokio = { version = "1", features = ["rt", "macros", "time"] }
-
-[target.'cfg(not(target_arch = "wasm32"))'.dev-dependencies]
-hew-runtime = { path = "../hew-runtime", default-features = false }
 
 [[example]]
 name = "component_bindings"
@@ -67,8 +64,16 @@ required-features = ["component"]
 name = "live_loop"
 required-features = ["component"]
 
+[[example]]
+name = "transform_pool"
+required-features = ["component"]
+
 [[bin]]
 name = "hew-live-node"
+required-features = ["component"]
+
+[[example]]
+name = "local_filter"
 required-features = ["component"]
 
 [lints]

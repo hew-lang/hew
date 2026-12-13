@@ -392,21 +392,36 @@ pub fn paths_name_same_file(left: &Path, right: &Path) -> bool {
         }
 }
 
-pub(crate) fn configured_stdlib_roots(options: &FrontendOptions) -> Vec<PathBuf> {
-    options
-        .std_roots()
-        .into_iter()
-        .map(|root| root.join("std"))
-        .collect()
+/// The sources whose diagnostics and host operations belong to the
+/// configured standard library. Classify them with the import resolver.
+pub(crate) struct StdlibSources<'a> {
+    roots: Vec<PathBuf>,
+    documents: &'a SourceSet,
 }
 
-pub(crate) fn path_is_below(path: &Path, root: &Path) -> bool {
-    match (std::fs::canonicalize(path), std::fs::canonicalize(root)) {
-        (Ok(path), Ok(root)) => path.starts_with(root),
-        _ => path
-            .strip_prefix(".")
-            .unwrap_or(path)
-            .starts_with(root.strip_prefix(".").unwrap_or(root)),
+impl<'a> StdlibSources<'a> {
+    pub(crate) fn new(options: &'a FrontendOptions) -> Self {
+        Self {
+            roots: options.std_roots(),
+            documents: &options.documents,
+        }
+    }
+
+    pub(crate) fn contains(&self, source: &Path) -> bool {
+        crate::module_loader::canonical_direct_stdlib_module_for_source(
+            source,
+            &self.roots,
+            self.documents,
+        )
+        .is_some()
+    }
+
+    fn same_source(&self, left: &Path, right: &Path) -> bool {
+        if self.documents.uses_filesystem() {
+            paths_name_same_file(left, right)
+        } else {
+            crate::compile_time::normalize(left) == crate::compile_time::normalize(right)
+        }
     }
 }
 
@@ -416,28 +431,25 @@ pub(crate) fn path_is_below(path: &Path, root: &Path) -> bool {
 /// retains its diagnostics so the stdlib source gate remains authoritative.
 pub(crate) fn retain_user_facing_diagnostics(
     root_filename: &str,
-    stdlib_roots: &[PathBuf],
+    stdlib: &StdlibSources<'_>,
     diagnostics: &mut Vec<FrontendDiagnostic>,
 ) {
-    diagnostics
-        .retain(|diagnostic| !is_stdlib_owned_diagnostic(root_filename, stdlib_roots, diagnostic));
+    diagnostics.retain(|diagnostic| !is_stdlib_owned_diagnostic(root_filename, stdlib, diagnostic));
 }
 
 /// Whether a diagnostic belongs to an imported standard-library source rather
 /// than the file being checked.
 pub(crate) fn is_stdlib_owned_diagnostic(
     root_filename: &str,
-    stdlib_roots: &[PathBuf],
+    stdlib: &StdlibSources<'_>,
     diagnostic: &FrontendDiagnostic,
 ) -> bool {
     let Some(filename) = diagnostic.filename.as_deref() else {
         return false;
     };
     let diagnostic_path = Path::new(filename);
-    !paths_name_same_file(Path::new(root_filename), diagnostic_path)
-        && stdlib_roots
-            .iter()
-            .any(|stdlib_root| path_is_below(diagnostic_path, stdlib_root))
+    !stdlib.same_source(Path::new(root_filename), diagnostic_path)
+        && stdlib.contains(diagnostic_path)
 }
 
 /// If `options.warnings_as_errors` is set and `diagnostics` contains any

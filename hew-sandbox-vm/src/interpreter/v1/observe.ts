@@ -1,0 +1,108 @@
+// Observe the current execution only. Mailbox loss follows the incarnation,
+// while terminal losses by type survive until the guest exits.
+interface Mailbox {
+  readonly alive: boolean;
+  readonly identity: bigint;
+  readonly layout: { id: number; name: string };
+  readonly mailbox: readonly unknown[];
+}
+
+const losses = [
+  "mailbox.dropped_new_total",
+  "mailbox.dropped_old_total",
+  "mailbox.coalesced_total",
+  "mailbox.dropped_on_stop_total",
+] as const;
+type Loss = (typeof losses)[number];
+const terminal = "mailbox.dropped_on_stop_by_type_total";
+const gauges = [
+  "observe.hot_enabled",
+  "actors.live",
+  "mailbox.depth",
+  "mailbox.depth_max",
+  "mailbox.depth_p99",
+];
+
+export class MailboxObservation {
+  private readonly hot: boolean;
+  private readonly counts = new WeakMap<Mailbox, Map<Loss, bigint>>();
+  private readonly retired = new Map<Mailbox["layout"], bigint>();
+
+  constructor(
+    setting: string | undefined,
+    private readonly actors: ReadonlyMap<string, Mailbox>,
+  ) {
+    this.hot = ["1", "true", "yes", "on", "hot"].includes(setting ?? "");
+  }
+
+  record(actor: Mailbox, loss: Loss, count = 1): void {
+    if (!this.hot || !count) return;
+    let row = this.counts.get(actor);
+    if (!row) {
+      row = new Map();
+      this.counts.set(actor, row);
+    }
+    const delta = BigInt(count);
+    row.set(loss, (row.get(loss) ?? 0n) + delta);
+    if (loss === "mailbox.dropped_on_stop_total")
+      this.retired.set(
+        actor.layout,
+        (this.retired.get(actor.layout) ?? 0n) + delta,
+      );
+  }
+
+  series(): string {
+    return [...gauges, ...losses, terminal].join("\n") + "\n";
+  }
+
+  private live(): Mailbox[] {
+    return [...this.actors.values()].filter((actor) => actor.alive);
+  }
+
+  read(name: string, live?: Mailbox[]): bigint {
+    if (name === "observe.hot_enabled") return this.hot ? 1n : 0n;
+    if (!gauges.includes(name)) return -1n;
+    const actors = live ?? this.live();
+    if (name === "actors.live") return BigInt(actors.length);
+    const depths = actors.map((actor) => actor.mailbox.length);
+    if (name === "mailbox.depth")
+      return BigInt(depths.reduce((sum, n) => sum + n, 0));
+    depths.sort((a, b) => a - b);
+    const rank =
+      name === "mailbox.depth_max"
+        ? depths.length
+        : Math.ceil((depths.length * 99) / 100);
+    return BigInt(depths[rank - 1] ?? 0);
+  }
+
+  scrape(): string {
+    const actors = this.live();
+    let text = "";
+    for (const name of gauges) {
+      const key = name.replaceAll(".", "_");
+      text += `# TYPE ${key} gauge\n${key} ${this.read(name, actors)}\n`;
+    }
+    if (!this.hot) return text;
+    for (const name of losses) {
+      const key = name.replaceAll(".", "_");
+      text += `# TYPE ${key} counter\n`;
+      for (const actor of actors) {
+        const count = this.counts.get(actor)?.get(name) ?? 0n;
+        text += `${key}{actor="${actor.identity}"} ${count}\n`;
+      }
+    }
+    const key = terminal.replaceAll(".", "_");
+    text += `# TYPE ${key} counter\n`;
+    // The VM dispatches by the compiler's actor layout ID.
+    for (const [layout, count] of [...this.retired].sort(
+      ([a], [b]) => a.id - b.id,
+    )) {
+      const label = layout.name
+        .replaceAll("\\", "\\\\")
+        .replaceAll('"', '\\"')
+        .replaceAll("\n", "\\n");
+      text += `${key}{dispatch="0x${layout.id.toString(16)}",actor_type="${label}"} ${count}\n`;
+    }
+    return text;
+  }
+}

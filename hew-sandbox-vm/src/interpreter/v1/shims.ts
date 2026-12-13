@@ -78,6 +78,7 @@ export interface ShimHost extends WasmBridgeOptions {
   readonly argv: readonly string[];
   readonly env: Map<string, string>;
   readonly driverSeed: bigint;
+  readonly observe: import("./observe.js").MailboxObservation;
   inActorTurn(): boolean;
   unixTimeMillis(): number;
   monotonicTimeNanos(): bigint;
@@ -2007,6 +2008,9 @@ const EXTERN_SHIMS: Record<string, RuntimeShim | Ordinary | undefined> = {
   // seed is independent of the guest's mutable random generator.
   // Attribution is synchronous on the single driver. A turn still
   // cannot wait for its own completion.
+  hew_observe_read_u64: (host, args) => int(host.observe.read(text(args, 0))),
+  hew_observe_scrape: (host) => str(host.observe.scrape()),
+  hew_observe_series: (host) => str(host.observe.series()),
   hew_observe_barrier: (host) => int(host.inActorTurn() ? -1n : 0n),
   hew_test_driver_active: () => bool(true),
   hew_test_seed: (host) => int(host.driverSeed),

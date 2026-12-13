@@ -40,6 +40,9 @@ Old spellings and layouts quoted below are history, not current guidance.
 
 ### Native, ABI and wire changes
 
+- **Rust integrations that construct actor declarations or descriptors**
+  must supply the new `wire_owner` field on `ActorDecl` and
+  `ActorProtocolDescriptor`. Use `None` for an unannotated interface.
 - **Rebuild both ends of the experimental live transport.** The control
   actor gains generation-checked routing. The v3 native callbacks also
   support isolated jobs on a separate processor service. Run

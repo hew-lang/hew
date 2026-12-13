@@ -21,7 +21,7 @@ fn test_held_slots_late_results_and_shutdown() {
     assert(queue.submit(third, .None).expect("recovered capacity") == .Queued);
     queue.finish(2, "B", .Delivered).expect("late reply");
     match queue.lookup(2).expect("original outcome") {
-        .Finished(old) => assert(old.outcome == "unknown"),
+        .Finished(old) => assert(old.outcome == "unknown" && old.digest.is_none()),
         _ => panic("lost uncertain outcome"),
     }
     queue.close().expect("cancel waiting jobs");
@@ -159,6 +159,14 @@ fn test_publication_does_not_rewrite_waiting_or_running_jobs() {
     let waiting = queue.take("A", "").expect("take").expect("waiting");
     assert(waiting.module.expect("new code").artifact == new);
     queue.finish(2, "A", .Filtered).expect("complete");
+    match queue.lookup(1).expect("first receipt") {
+        .Finished(first_result) => assert(first_result.digest.expect("original module") == original),
+        _ => panic("missing first result"),
+    }
+    match queue.lookup(2).expect("second receipt") {
+        .Finished(second_result) => assert(second_result.digest.expect("replacement module") == current),
+        _ => panic("missing second result"),
+    }
     queue.close().expect("close");
     assert(queue.publish("labels", original, new).expect("closed").is_err());
     stop(queue);

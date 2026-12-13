@@ -41,6 +41,7 @@ type Claim {
     seq: i64;
     charge: i64;
     pinned: bool;
+    digest: Option<string>;
 }
 
 fn charge(module: Option<Transform>) -> i64 {
@@ -56,6 +57,7 @@ pub type JobResult {
     worker: string @2;
     outcome: string @3;
     body: string @4;
+    digest: Option<string> @5;
 }
 
 pub enum Lookup {
@@ -251,10 +253,16 @@ pub actor Queue {
             if waiting[index].job.target.is_empty() || waiting[index].job.target == name {
                 let selected = choose(index, recent);
                 let work = waiting.remove(selected);
+                // Keep only the accepted identity after handing off the bytes.
+                let digest: Option<string> = match work.module {
+                    .Some(code) => .Some(code.digest),
+                    .None => .None,
+                };
                 running.insert(name, Claim {
                     seq: work.job.seq,
                     charge: charge(work.module),
                     pinned: !work.job.target.is_empty(),
+                    digest,
                 });
                 return .Some(work);
             }
@@ -269,7 +277,8 @@ pub actor Queue {
             println(f"late {seq} {name}");
             return;
         }
-        reserved -= running.remove(name).expect("finished claim").charge;
+        let finished = running.remove(name).expect("finished claim");
+        reserved -= finished.charge;
         let result = match outcome {
             .Unknown => {
                 uncertain += 1;
@@ -304,7 +313,7 @@ pub actor Queue {
         if results.len() == capacity {
             let _ = results.remove(0);
         }
-        results.push(JobResult { seq, worker: name, outcome: result, body });
+        results.push(JobResult { seq, worker: name, outcome: result, body, digest: finished.digest });
     }
 
     // A lookup never consumes a result. Eviction follows completion order.

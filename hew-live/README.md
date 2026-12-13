@@ -474,7 +474,10 @@ curl "http://127.0.0.1:$PORT/results/1"
 ```
 
 A submission returns 202. A lookup returns 202 while the job is pending
-and 200 with the sequence, worker, outcome and body when it finishes.
+and 200 with the sequence, worker, outcome, body and digest when it finishes.
+The digest identifies the component accepted for this job, even if you
+replace it before the worker connects. A rejected or uncertain result
+carries the same identity. Check the outcome to learn what ran.
 Here the body is `café`. The queue retains the last four completions.
 An unknown or evicted sequence returns 404. Submit sequence 2 to
 `/jobs/number` for an actor that starts fresh on every job. Both

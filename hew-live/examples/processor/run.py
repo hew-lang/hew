@@ -298,11 +298,13 @@ def exercise_inbox(start, worker, ids):
         ).encode()
         request(port, "POST", f"/jobs/{operation}", status, body)
 
-    def result(seq, name, outcome, body=""):
+    def result(seq, name, digest, outcome, body=""):
         line = caller.expect(f"{outcome} ")
         if line != f"{outcome} {seq} {ids[name]}":
             raise RuntimeError(f"expected {outcome} for {seq} on {name}, got {line}")
-        expected = dict(seq=seq, worker=ids[name], outcome=outcome, body=body)
+        expected = dict(
+            seq=seq, worker=ids[name], digest=digest, outcome=outcome, body=body
+        )
         actual = json.loads(request(port, "GET", f"/results/{seq}", 200))
         if actual != expected:
             raise RuntimeError(f"expected {expected}, received {actual}")
@@ -329,18 +331,18 @@ def exercise_inbox(start, worker, ids):
     submit(2, "number", " West ", "A")
     publish(plain, "numbered.wasm", f"published number {numbered}")
     a = worker("A", jobs=True)
-    result(2, "A", "output", "west")
+    result(2, "A", plain, "output", "west")
     b = worker("B", jobs=True)
-    result(1, "B", "output", "1:café")
+    result(1, "B", numbered, "output", "1:café")
     submit(3, "number", "east", "B")
-    result(3, "B", "output", "1:east")
+    result(3, "B", numbered, "output", "1:east")
     submit(4, "invalid", "skip", "B", 404)
     invalid = hashlib.sha256(Path("invalid.wasm").read_bytes()).hexdigest()
     publish("", "invalid.wasm", f"published invalid {invalid}", name="invalid")
     submit(4, "invalid", "skip", "B")
-    result(4, "B", "rejected")
+    result(4, "B", invalid, "rejected")
     submit(5, "normalize", "  ", "B")
-    result(5, "B", "filtered")
+    result(5, "B", plain, "filtered")
     # Four recent completions are retained in completion order.
     request(port, "GET", "/results/2", 404)
     request(port, "GET", "/results/1", 200)
@@ -365,11 +367,11 @@ def exercise_inbox(start, worker, ids):
         caller.expect(f"resumed {ids['B']} ")
     else:
         submit(6, "normalize", " NORTH ", "B")
-    result(6, "B", "output", "north")
+    result(6, "B", plain, "output", "north")
     if hasattr(signal, "SIGSTOP"):
-        result(8, "B", "output", "east")
-        result(7, "B", "output", "1:south")
-        result(9, "B", "output", "west")
+        result(8, "B", plain, "output", "east")
+        result(7, "B", numbered, "output", "1:south")
+        result(9, "B", plain, "output", "west")
         completion_count += 3
     request(port, "GET", "/results/1", 404)
     caller.stop()

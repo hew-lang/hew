@@ -86,9 +86,10 @@ async fn install(
 
 #[tokio::main(flavor = "current_thread")]
 async fn main() -> Result<()> {
-    let caller = std::env::args()
-        .nth(1)
-        .ok_or("expected the submitting node ID")?;
+    let callers = std::env::args().skip(1);
+    if callers.len() == 0 {
+        return Err("expected a submitting node ID".into());
+    }
     let runtime = PathBuf::from(std::env::var("HEW_LIVE_RUNTIME")?);
     let transport = network::Module::read(Path::new(&std::env::var("HEW_LIVE_NODE_MODULE")?))?;
     let directory = tempfile::tempdir()?;
@@ -108,7 +109,9 @@ async fn main() -> Result<()> {
         )
         .await?
     };
-    server.grant_processor(caller).await?;
+    for caller in callers {
+        server.grant_processor(caller).await?;
+    }
     println!("processor started");
     // Keep the component executor runnable between local commands.
     loop {

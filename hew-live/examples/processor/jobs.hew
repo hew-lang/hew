@@ -124,6 +124,8 @@ fn transition(worker: processor.Processor) {
     compare(worker, module);
     compare(worker, id);
     println("portable fallback verified");
+    io.read_line().expect("local signal").expect("other caller finished");
+    compare(worker, id);
 }
 
 fn main() {
@@ -132,7 +134,12 @@ fn main() {
     println("waiting for processor");
     scope within 90s {
         let worker = acquire(names[0]);
-        if names.len() == 2 {
+        if names.len() == 2 && names[1] == "other" {
+            let module = portable.transform(fs.read_bytes("local.wasm").expect("same reference"));
+            missing(worker, module.digest);
+            compare(worker, module);
+            println("independent upload verified");
+        } else if names.len() == 2 {
             transition(worker);
         } else {
             exercise(worker);

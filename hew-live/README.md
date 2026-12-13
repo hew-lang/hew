@@ -498,8 +498,16 @@ Use `hew-live-node serve --cache ./cache --allow-jobs NODE_ID` on an
 enrolled worker with the prepared transport. It offers only `Processor`
 to that identity. Use `--allow-peer` separately for an administrator who
 can replace the active component and send real deliveries. The two modes
-are mutually exclusive. The CLI keeps job artefacts in a separate cache
-for each submitting node.
+are mutually exclusive.
+
+Each submitting node has its own cache, even when a Rust host grants
+several nodes access to one worker. The grant identifies the submitter.
+A job names only the component and input. The worker keeps the most
+recently uploaded components on disk across restarts. The default is 16
+per submitter, up to 32 MiB each. Rust hosts set these bounds with
+`HostPolicy.max_prepared_components` and `max_component_bytes`. The
+compiled component limit applies across the whole host. Evicting job
+bytes leaves running jobs and deployed components alone.
 
 Emit the processor interface from the prepared transport with
 `hew wire emit --actor Processor transport/node.hew > processor.hew`.

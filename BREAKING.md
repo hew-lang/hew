@@ -44,12 +44,16 @@ Old spellings and layouts quoted below are history, not current guidance.
   must supply the new `wire_owner` field on `ActorDecl` and
   `ActorProtocolDescriptor`. Use `None` for an unannotated interface.
 - **Rebuild both ends of the experimental live transport.** The control
-  actor gains generation-checked routing. The v3 native callbacks also
-  support isolated jobs on a separate processor service. Run
+  actor gains generation-checked routing. The v4 native callbacks bind
+  each processor to its authenticated submitter. Run
   `hew-live-node prepare-transport` with the matching SDK on both peers.
   Pass the full compiler path when the platform omits a binary build
   identity. Rebuild local filters with that same compiler. Existing
   `route` requests still use the current activation.
+- **Keep portable job bytes available.** Each submitter has a bounded
+  cache under `jobs/` on the worker. A Rust host no longer shares
+  deployment entries with job callers. Handle `NeedComponent` by
+  supplying the matching bytes again, or use `portable.apply`.
 - **Handle isolated transform timeouts.** Rust embedders matching
   `hew_live::component::host::Stage` must handle `Stage::Transform`.
 

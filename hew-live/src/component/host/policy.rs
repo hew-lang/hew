@@ -27,6 +27,8 @@ use super::Error;
 #[derive(Clone, Debug)]
 pub struct HostPolicy {
     pub max_component_bytes: usize,
+    /// Compiled components across the host. Each processor grant also
+    /// retains this many portable components on disk for its submitter.
     pub max_prepared_components: usize,
     pub max_concurrent_preparations: usize,
     pub max_instances: usize,

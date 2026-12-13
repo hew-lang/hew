@@ -2239,20 +2239,7 @@ impl<'a> Formatter<'a> {
         });
         self.write_ident(decl.name);
         if !decl.type_params.is_empty() {
-            self.write("<");
-            let mut first = true;
-            for param in &decl.type_params {
-                if !first {
-                    self.write(", ");
-                }
-                first = false;
-                self.write_ident(param.name);
-                if !param.bounds.is_empty() {
-                    self.write(": ");
-                    self.format_trait_bound_list(&param.bounds);
-                }
-            }
-            self.write(">");
+            self.format_opt_type_params(Some(&decl.type_params));
         }
         if let Some(supers) = &decl.super_traits {
             self.write(": ");

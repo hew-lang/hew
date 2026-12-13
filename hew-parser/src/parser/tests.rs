@@ -718,8 +718,8 @@ fn type_tuple_declaration_preserves_positional_constructor_surface() {
 #[test]
 fn interface_wire_owner_survives_source_free_formatting() {
     let source = r#"#[wire(owner = "acme.type.queue.Worker")]
-pub interface Worker {
-    receive fn compute(value: i64) -> i64;
+pub interface Worker<T> {
+    receive fn compute(value: T) -> T;
 }
 "#;
     let parsed = parse(source);
@@ -729,6 +729,7 @@ pub interface Worker {
     };
     assert_eq!(view.wire_owner.as_deref(), Some("acme.type.queue.Worker"));
     assert_eq!(crate::fmt::format_program(&parsed.program), source);
+    assert_eq!(crate::fmt::format_source(source, &parsed.program), source);
 }
 
 #[test]

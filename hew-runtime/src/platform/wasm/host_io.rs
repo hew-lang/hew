@@ -112,6 +112,7 @@ pub(crate) fn remote_crash_origin(
 
 #[inline]
 pub(crate) fn observe_barrier() -> i64 {
+    // The single driver publishes attribution synchronously at turn exit.
     crate::observe::OBSERVE_BARRIER_OK
 }
 

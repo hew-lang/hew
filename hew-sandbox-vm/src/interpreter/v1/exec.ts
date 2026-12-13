@@ -849,6 +849,7 @@ class ExecutorV1 {
       argv: [...(options.argv ?? ["main.hew"])],
       env: new Map(Object.entries(options.env ?? {})),
       driverSeed: BigInt(trace.replay.seed),
+      inActorTurn: () => this.current.context.actor !== null,
       arenaInstanceId: () =>
         this.arenaIdentity === 0x7fffffffffffffffn ? 0n : ++this.arenaIdentity,
       unixTimeMillis: () => this.trace.virtualTimeMs,

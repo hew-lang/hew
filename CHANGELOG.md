@@ -49,6 +49,8 @@
 
 ### Changed (breaking)
 
+- On WASI, calling `observe.barrier()` inside an actor now returns
+  `ObserveError.ActorTurn`. Call it from the requesting task instead.
 - Timers due in one tick wake by deadline, with ties in registration
   order. Deterministic runs can select a different winner in a race.
 - Observe snapshots and traces follow the selected runtime. Remove

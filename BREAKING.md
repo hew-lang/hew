@@ -60,6 +60,10 @@ Old spellings and layouts quoted below are history, not current guidance.
 
 ### Behaviour changes
 
+- **Observe barriers inside WASI actors.** A turn that calls
+  `observe.barrier()` now receives `Err(ObserveError.ActorTurn)`, including
+  after it resumes. Wait in the caller after the actor replies. Native
+  Hew and the browser apply the same rule.
 - **Timer ordering** follows the exact deadline within a tick. Timers
   due at the same instant wake in registration order. A deterministic
   test that relied on a short timer bucket waking the last task first

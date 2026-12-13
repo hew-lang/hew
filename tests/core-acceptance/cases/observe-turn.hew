@@ -1,0 +1,26 @@
+import std.observe;
+
+fn sample() -> bool {
+    match observe.barrier() {
+        .Err(.ActorTurn) => true,
+        _ => false,
+    }
+}
+
+actor Sampler {
+    receive fn check() -> bool {
+        assert(sample());
+        sleep(1ms);
+        sample()
+    }
+}
+
+fn main() {
+    assert(observe.barrier().is_ok());
+    let sampler = spawn Sampler;
+    assert(sampler.check().expect("sample from the actor"));
+    stop(sampler);
+    stopped(sampler);
+    assert(observe.barrier().is_ok());
+    println("only an actor turn refuses the barrier");
+}

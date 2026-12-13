@@ -1,0 +1,12 @@
+[[case]]
+id = "observe-turn"
+intent = "Only an actor turn refuses its own attribution barrier, including after a suspension. The requesting task can wait before and after the call."
+source = "cases/observe-turn.hew"
+suites = ["acceptance"]
+timeout_seconds = 15
+engines = ["threads", "driver", "wasi", "vm"]
+deterministic = "schedule=fifo"
+
+[case.expected]
+stdout = "only an actor turn refuses the barrier\n"
+exit = 0

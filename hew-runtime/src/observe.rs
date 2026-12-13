@@ -26,6 +26,7 @@ pub(crate) const SHARD_COUNT: usize = if cfg!(target_arch = "wasm32") {
 };
 static SHARDS_IN_USE: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(1);
 pub(crate) const OBSERVE_BARRIER_OK: i64 = 0;
+const OBSERVE_BARRIER_ERR_WORKER_CONTEXT: i64 = -1;
 
 thread_local! {
     static WORKER_SHARD: Cell<usize> = const { Cell::new(0) };
@@ -274,9 +275,13 @@ pub extern "C" fn hew_observe_hot_tier_enabled() -> i32 {
     i32::from(observe_hot_tier_enabled())
 }
 
-/// Wait until in-flight observe attribution settles (no-op on `wasm32`).
+/// A turn cannot wait for its own attribution, even on a single worker.
 #[no_mangle]
 pub extern "C" fn hew_observe_barrier() -> i64 {
+    if crate::execution_context::current_context_is_actor_dispatch() {
+        crate::set_last_error("observe.barrier: cannot wait from inside an actor dispatch");
+        return OBSERVE_BARRIER_ERR_WORKER_CONTEXT;
+    }
     crate::platform::host_io::observe_barrier()
 }
 
@@ -1102,7 +1107,6 @@ mod native {
 
     use crate::util::CondvarExt;
 
-    pub(super) const OBSERVE_BARRIER_ERR_WORKER_CONTEXT: i64 = -1;
     const OBSERVE_BARRIER_ERR_TIMEOUT: i64 = -2;
     const OBSERVE_BARRIER_TIMEOUT: Duration = Duration::from_secs(30);
 
@@ -1284,14 +1288,8 @@ mod native {
             .all(|(record, &begun)| record.closed.load(Ordering::SeqCst) >= begun)
     }
 
-    /// Wait until in-flight attributed dispatches settle and return 0, or a
-    /// negative status on worker context / timeout.
+    /// Wait for the dispatches visible at the cut, subject to the timeout.
     pub(crate) fn native_observe_barrier() -> i64 {
-        if crate::execution_context::current_context_is_actor_dispatch() {
-            crate::set_last_error("observe.barrier: cannot wait from inside an actor dispatch");
-            return OBSERVE_BARRIER_ERR_WORKER_CONTEXT;
-        }
-
         let cut = dispatch_cut();
         if cut_closed(&cut) {
             return OBSERVE_BARRIER_OK;
@@ -1374,7 +1372,7 @@ pub(crate) use native::{
     set_current_worker_shard,
 };
 #[cfg(all(test, not(target_arch = "wasm32")))]
-use native::{cut_closed, dispatch_cut, reset_all, OBSERVE_BARRIER_ERR_WORKER_CONTEXT};
+use native::{cut_closed, dispatch_cut, reset_all};
 #[cfg(all(feature = "profiler", not(target_arch = "wasm32")))]
 pub(crate) use native::{
     rc_live_by_type, record_rc_allocation, record_rc_free, runtime_series_snapshot,

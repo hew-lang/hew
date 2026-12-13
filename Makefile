@@ -1004,17 +1004,16 @@ playground-check: playground-manifest-check sandbox-vm-deps ## Build: test and b
 	$(TEST_RUN_ENV) cargo test -p hew-wasm --lib $(addprefix --test ,$(PLAYGROUND_CHECK_TESTS))
 	node --test hew-wasm/tests/project_wasm.mjs
 
-# Focused curated playground WASI runtime preflight.
+# Run the curated examples through the actual WASI runner. Fail if the
+# selector ever stops matching the test that consumes the manifest.
 playground-wasi-check: wasm-runtime hew-native ## Test: curated playground manifest under the WASI runtime
-	$(TEST_RUN_ENV) cargo test -p hew-cli --test wasi_run_e2e checked_tasks_select_and_scope_cleanup_run_under_wasi -- --exact
-	$(TEST_RUN_ENV) cargo test -p hew-cli --test wasi_run_e2e actor_periodic_timer_reaches_quiescence_on_native_and_wasi -- --exact
-	$(TEST_RUN_ENV) cargo test -p hew-cli --test wasi_run_e2e curated_playground_examples_run_under_wasi -- --exact
-	$(TEST_RUN_ENV) cargo test -p hew-cli --test wasi_run_e2e supervisor_restart_one_for_one_runs_under_wasi -- --exact
+	$(TEST_RUN_ENV) cargo nextest run -p hew-cli --test wasi_run_e2e --no-tests fail -E 'test(=curated_playground_examples_run_under_wasi)'
 
 .PHONY: wasi-actor-lifecycle-check
+# Actor and task cases share the native acceptance manifests. The WASI
+# runner shards them and checks both optimization levels.
 wasi-actor-lifecycle-check: wasm-runtime hew-native ## Test: native and WASI actor lifecycle behaviour
-	$(TEST_RUN_ENV) cargo test -p hew-cli --test wasi_run_e2e supervisor_restart_one_for_one_runs_under_wasi -- --exact
-	$(TEST_RUN_ENV) cargo test -p hew-cli --test wasi_run_e2e supervised_actor_lifecycle:: -- --test-threads=1
+	$(TEST_RUN_ENV) cargo nextest run -p hew-cli --test wasi_run_e2e --no-tests fail -E 'test(/^wasi_manifest_shard_/) | test(/^(actor_|supervised_|stack_overflow_)/)'
 
 # Standard per-branch gate: validate workflow syntax locally, then run the lint
 # graph, tooling tests, compiler measurements and the three Make-owned Linux

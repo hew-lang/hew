@@ -4,6 +4,8 @@
 //! per-turn) are opt-in through `HEW_OBSERVE` or the runtime toggle below and
 //! are sharded by worker to avoid cache-line contention when enabled.
 
+use crate::profiler::actor_registry as actors;
+
 use std::cell::Cell;
 use std::collections::HashMap;
 use std::ffi::c_void;
@@ -16,7 +18,13 @@ use crate::lifetime::PoisonSafe;
 use crate::util::MutexExt;
 use hew_cabi::string::{string_as_str, string_from_str, HewString};
 
-const SHARD_COUNT: usize = HEW_MAX_WORKERS + 1;
+// The WASI driver and its allocator only write the shared shard.
+pub(crate) const SHARD_COUNT: usize = if cfg!(target_arch = "wasm32") {
+    1
+} else {
+    HEW_MAX_WORKERS + 1
+};
+static SHARDS_IN_USE: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(1);
 pub(crate) const OBSERVE_BARRIER_OK: i64 = 0;
 
 thread_local! {
@@ -120,6 +128,60 @@ pub fn set_hot_tier_enabled(enabled: bool) {
 #[inline]
 pub(crate) fn current_shard() -> usize {
     WORKER_SHARD.with(Cell::get)
+}
+
+/// Configure the hot observe tier from `HEW_OBSERVE`.
+///
+/// Accepted true values are `1`, `true`, `yes`, `on`, and `hot`. Empty/unset
+/// leaves the tier disabled. A program reads it as its image registers,
+/// before any Hew code runs, whether or not it starts a scheduler; an
+/// embedder reads it as it creates its runtime.
+pub(crate) fn configure_from_env() {
+    let enabled = match std::env::var("HEW_OBSERVE") {
+        Ok(value) => matches!(value.as_str(), "1" | "true" | "yes" | "on" | "hot"),
+        Err(_) => cfg!(not(target_arch = "wasm32")) && std::env::var_os("HEW_PPROF").is_some(),
+    };
+    set_hot_tier_enabled(enabled);
+    #[cfg(not(target_arch = "wasm32"))]
+    crate::fault::configure_from_env();
+}
+
+/// One past the highest shard any thread has been pinned to; shards at or
+/// above it have never been written, so readers can stop summing there.
+pub(crate) fn shards_in_use() -> usize {
+    SHARDS_IN_USE.load(Ordering::Relaxed)
+}
+
+#[cold]
+#[inline(never)]
+fn record_heap_alloc_slow(size: u64) {
+    let shard = current_shard();
+    let counters = &HEAP_COUNTERS[shard];
+    counters.allocations.fetch_add(1, Ordering::Relaxed);
+    counters.allocated.fetch_add(size, Ordering::Relaxed);
+}
+
+#[cold]
+#[inline(never)]
+fn record_heap_free_slow(size: u64) {
+    let shard = current_shard();
+    let counters = &HEAP_COUNTERS[shard];
+    counters.frees.fetch_add(1, Ordering::Relaxed);
+    counters.freed.fetch_add(size, Ordering::Relaxed);
+}
+
+#[inline]
+pub(crate) fn record_heap_alloc(size: u64) {
+    if observe_hot_tier_enabled() {
+        record_heap_alloc_slow(size);
+    }
+}
+
+#[inline]
+pub(crate) fn record_heap_free(size: u64) {
+    if observe_hot_tier_enabled() {
+        record_heap_free_slow(size);
+    }
 }
 
 pub(crate) fn record_actor_turn(duration_ns: u64) {
@@ -464,6 +526,15 @@ pub fn read_u64(name: &str) -> Option<u64> {
         return None;
     }
     match name {
+        "actors.live" => Some(crate::lifetime::live_actors::actor_count() as u64),
+        "scheduler.runnable_actors" => Some(actors::state_count(
+            crate::internal::types::HewActorState::Runnable as i32,
+        )),
+        "scheduler.runnable_coroutines" => Some(actors::runnable_coroutine_count()),
+        "mailbox.depth" => Some(actors::mailbox_aggregate().sum_depth),
+        "mailbox.depth_max" => Some(actors::mailbox_aggregate().max_depth),
+        "mailbox.depth_p99" => Some(actors::mailbox_aggregate().p99_depth),
+        "heap.live_bytes" => Some(crate::profiler::allocator::hew_memory_bytes_live()),
         "observe.hot_enabled" => Some(u64::from(observe_hot_tier_enabled())),
         "heap.allocated_total" => Some(heap_counter_sum(|counters| &counters.allocated)),
         "heap.freed_total" => Some(heap_counter_sum(|counters| &counters.freed)),
@@ -723,8 +794,8 @@ fn push_attributed_turn_series(out: &mut String) {
     out.push_str(ATTRIBUTED_TURN_SERIES_NAMES[0]);
     out.push_str(" counter\n");
     for ((dispatch_ptr, msg_type), turn) in &turns {
-        let handler = crate::platform::host_io::observe_handler_name(*dispatch_ptr, *msg_type)
-            .unwrap_or_default();
+        let handler =
+            crate::actor_names::handler_name(*dispatch_ptr, *msg_type).unwrap_or_default();
         out.push_str(ATTRIBUTED_TURN_SERIES_NAMES[0]);
         out.push_str("{dispatch=\"0x");
         write!(out, "{dispatch_ptr:x}").expect("write to String cannot fail");
@@ -741,8 +812,8 @@ fn push_attributed_turn_series(out: &mut String) {
     out.push_str(ATTRIBUTED_TURN_SERIES_NAMES[1]);
     out.push_str(" counter\n");
     for ((dispatch_ptr, msg_type), turn) in &turns {
-        let handler = crate::platform::host_io::observe_handler_name(*dispatch_ptr, *msg_type)
-            .unwrap_or_default();
+        let handler =
+            crate::actor_names::handler_name(*dispatch_ptr, *msg_type).unwrap_or_default();
         out.push_str(ATTRIBUTED_TURN_SERIES_NAMES[1]);
         out.push_str("{dispatch=\"0x");
         write!(out, "{dispatch_ptr:x}").expect("write to String cannot fail");
@@ -888,7 +959,15 @@ fn push_user_metric_self_series(out: &mut String) {
 }
 
 fn push_mailbox_loss_series(out: &mut String) {
-    crate::platform::host_io::append_mailbox_loss_series(out, &MAILBOX_LOSS_SERIES);
+    let losses = actors::mailbox_losses();
+    for (index, name) in MAILBOX_LOSS_SERIES.iter().enumerate() {
+        let name = render_prometheus_name(name);
+        let _ = writeln!(out, "# TYPE {name} counter");
+        for &(actor_id, values) in &losses {
+            let serial = crate::pid::hew_pid_serial(actor_id);
+            let _ = writeln!(out, "{name}{{actor=\"{serial}\"}} {}", values[index]);
+        }
+    }
     let name = render_prometheus_name(MAILBOX_TERMINAL_LOSS_BY_TYPE_SERIES);
     let mut counts = crate::mailbox::terminal_losses_by_type();
     counts.sort_unstable();
@@ -1008,18 +1087,17 @@ pub extern "C" fn hew_observe_series() -> *mut HewString {
 
 #[cfg(not(target_arch = "wasm32"))]
 mod native {
-    #[cfg(feature = "profiler")]
-    use super::{current_shard, observe_hot_tier_enabled, observe_series, read_u64, PoisonSafe};
     use super::{
         dispatch_barrier_lock, Ordering, ACTORS_CRASHES_TOTAL, ACTORS_RESTARTS_TOTAL,
         COROUTINES_FRAME_BYTES_LIVE, COROUTINES_LIVE, COROUTINES_RESUMES_TOTAL,
         COROUTINES_SUSPENDED, COROUTINES_SUSPENDS_TOTAL, CRASHES_BY_KIND, DISPATCH_BARRIER,
-        DISPATCH_BARRIER_WAITERS, DISPATCH_SHARDS, HEAP_COUNTERS, HOT_TIER_ENABLED,
-        IO_HANDLES_LIVE, OBSERVE_BARRIER_OK, POOL_SATURATIONS_TOTAL, POOL_THREADS,
-        REACTOR_READY_EVENTS_TOTAL, REACTOR_REGISTRATIONS_LIVE, SCHEDULER_PARKS_TOTAL,
-        SCHEDULER_UNPARKS_TOTAL, SHARD_COUNT, SUPERVISOR_GIVEUPS_TOTAL, THREADS_BLOCKING_COUNT,
-        WORKER_SHARD,
+        DISPATCH_BARRIER_WAITERS, DISPATCH_SHARDS, HEAP_COUNTERS, IO_HANDLES_LIVE,
+        OBSERVE_BARRIER_OK, POOL_SATURATIONS_TOTAL, POOL_THREADS, REACTOR_READY_EVENTS_TOTAL,
+        REACTOR_REGISTRATIONS_LIVE, SCHEDULER_PARKS_TOTAL, SCHEDULER_UNPARKS_TOTAL, SHARDS_IN_USE,
+        SHARD_COUNT, SUPERVISOR_GIVEUPS_TOTAL, THREADS_BLOCKING_COUNT, WORKER_SHARD,
     };
+    #[cfg(feature = "profiler")]
+    use super::{observe_series, read_u64, PoisonSafe};
     use std::time::{Duration, Instant};
 
     use crate::util::CondvarExt;
@@ -1027,8 +1105,6 @@ mod native {
     pub(super) const OBSERVE_BARRIER_ERR_WORKER_CONTEXT: i64 = -1;
     const OBSERVE_BARRIER_ERR_TIMEOUT: i64 = -2;
     const OBSERVE_BARRIER_TIMEOUT: Duration = Duration::from_secs(30);
-
-    static SHARDS_IN_USE: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(1);
 
     struct DispatchBarrierWaiter;
 
@@ -1040,10 +1116,7 @@ mod native {
 
     #[cfg(feature = "profiler")]
     mod profiler_support {
-        use super::{
-            current_shard, observe_hot_tier_enabled, observe_series, read_u64, Ordering,
-            PoisonSafe, HEAP_COUNTERS, SHARDS_IN_USE,
-        };
+        use super::{observe_series, read_u64, PoisonSafe};
         use std::collections::BTreeMap;
 
         static RC_LIVE_BY_LABEL: PoisonSafe<BTreeMap<usize, u64>> =
@@ -1085,44 +1158,6 @@ mod native {
                 .collect()
         }
 
-        /// One past the highest shard any thread has been pinned to; shards at or
-        /// above it have never been written, so readers can stop summing there.
-        pub(crate) fn shards_in_use() -> usize {
-            SHARDS_IN_USE.load(Ordering::Relaxed)
-        }
-
-        #[cold]
-        #[inline(never)]
-        fn record_heap_alloc_slow(size: u64) {
-            let shard = current_shard();
-            let counters = &HEAP_COUNTERS[shard];
-            counters.allocations.fetch_add(1, Ordering::Relaxed);
-            counters.allocated.fetch_add(size, Ordering::Relaxed);
-        }
-
-        #[cold]
-        #[inline(never)]
-        fn record_heap_free_slow(size: u64) {
-            let shard = current_shard();
-            let counters = &HEAP_COUNTERS[shard];
-            counters.frees.fetch_add(1, Ordering::Relaxed);
-            counters.freed.fetch_add(size, Ordering::Relaxed);
-        }
-
-        #[inline]
-        pub(crate) fn record_heap_alloc(size: u64) {
-            if observe_hot_tier_enabled() {
-                record_heap_alloc_slow(size);
-            }
-        }
-
-        #[inline]
-        pub(crate) fn record_heap_free(size: u64) {
-            if observe_hot_tier_enabled() {
-                record_heap_free_slow(size);
-            }
-        }
-
         pub(crate) fn runtime_series_snapshot() -> Vec<hew_observe_protocol::RuntimeSeries> {
             observe_series()
                 .iter()
@@ -1139,24 +1174,8 @@ mod native {
 
     #[cfg(feature = "profiler")]
     pub(crate) use profiler_support::{
-        rc_live_by_type, record_heap_alloc, record_heap_free, record_rc_allocation, record_rc_free,
-        runtime_series_snapshot, shards_in_use,
+        rc_live_by_type, record_rc_allocation, record_rc_free, runtime_series_snapshot,
     };
-
-    /// Configure the hot observe tier from `HEW_OBSERVE`.
-    ///
-    /// Accepted true values are `1`, `true`, `yes`, `on`, and `hot`. Empty/unset
-    /// leaves the tier disabled. A program reads it as its image registers,
-    /// before any Hew code runs, whether or not it starts a scheduler; an
-    /// embedder reads it as it creates its runtime.
-    pub(crate) fn configure_from_env() {
-        let enabled = match std::env::var("HEW_OBSERVE") {
-            Ok(value) => matches!(value.as_str(), "1" | "true" | "yes" | "on" | "hot"),
-            Err(_) => std::env::var_os("HEW_PPROF").is_some(),
-        };
-        HOT_TIER_ENABLED.store(enabled, Ordering::Release);
-        crate::fault::configure_from_env();
-    }
 
     /// Pin the calling thread to its own counter shard.
     pub(crate) fn set_current_worker_shard(worker_id: usize) {
@@ -1348,19 +1367,17 @@ mod native {
 
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) use native::{
-    busy_workers, configure_from_env, native_observe_barrier, record_blocking_finish,
-    record_blocking_start, record_io_handle_closed, record_io_handle_opened,
-    record_pool_saturation, record_pool_threads, record_reactor_ready_event,
-    record_reactor_registration, record_reactor_unregistration, record_scheduler_park,
-    record_scheduler_unpark, register_reset_hooks, reset_live_safe_counters,
+    busy_workers, native_observe_barrier, record_blocking_finish, record_blocking_start,
+    record_io_handle_closed, record_io_handle_opened, record_pool_saturation, record_pool_threads,
+    record_reactor_ready_event, record_reactor_registration, record_reactor_unregistration,
+    record_scheduler_park, record_scheduler_unpark, register_reset_hooks, reset_live_safe_counters,
     set_current_worker_shard,
 };
 #[cfg(all(test, not(target_arch = "wasm32")))]
 use native::{cut_closed, dispatch_cut, reset_all, OBSERVE_BARRIER_ERR_WORKER_CONTEXT};
 #[cfg(all(feature = "profiler", not(target_arch = "wasm32")))]
 pub(crate) use native::{
-    rc_live_by_type, record_heap_alloc, record_heap_free, record_rc_allocation, record_rc_free,
-    runtime_series_snapshot, shards_in_use,
+    rc_live_by_type, record_rc_allocation, record_rc_free, runtime_series_snapshot,
 };
 
 #[cfg(test)]

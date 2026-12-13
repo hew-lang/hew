@@ -34,6 +34,11 @@ Old spellings and layouts quoted below are history, not current guidance.
 
 ### Source changes
 
+- **Rust profiler clients** can remove calls to
+  `profiler::actor_registry::register` and `unregister`. The profiler
+  reads the selected runtime's actor table directly. Without the profiler
+  server, `snapshot_all` now returns `Vec<ActorSnapshot>` just as it does
+  with the server enabled.
 - **Rust sandbox embedders** pass the checked `SourceSnapshot` after the
   session in `sir_emit::emit_package`. For hand-built packages supply
   `source_sites` and set `source_site` on functions, operations and
@@ -55,6 +60,11 @@ Old spellings and layouts quoted below are history, not current guidance.
 
 ### Behaviour changes
 
+- **Observe clients** should use the runtime that owns the actors when
+  reading snapshots. Retired actors leave the list even if their storage
+  is still retained. WASI commands and reduced native builds report live
+  heap and queue gauges. Pass `HEW_OBSERVE=hot` to the guest for detailed
+  allocation, turn and mailbox loss counters.
 - **Atomic file replacement on WASI** uses the guest's directory grant.
   If the host cannot sync the directory after renaming, `fs.write_atomic`
   returns `CommitError.Uncertain`. Check the saved content before retrying.

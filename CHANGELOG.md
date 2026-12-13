@@ -47,6 +47,9 @@
 
 ### Changed (breaking)
 
+- Observe snapshots and traces follow the selected runtime. Remove
+  manual actor registration from Rust profiler clients. WASI commands
+  and reduced native builds now measure heap, actor and mailbox activity.
 - WASI commands can replace a file without a process ID. An unconfirmed
   directory sync returns `CommitError.Uncertain` after replacement.
 - Limit jobs pinned to one processor to its share of the example queue.

@@ -1,10 +1,8 @@
 # Hew observability (`std.observe` and `hew observe`)
 
-Hew's observability surface is runtime-owned and read-only from Hew code. Use it
-when you want to inspect memory, scheduler, actor, coroutine, reactor, and
-runtime-hook counters that the native runtime already records.
-
-There are three primary metric APIs in `std.observe`:
+Use `std.observe` to inspect heap use, queued work and actor activity in
+a running native program or WASI command. Hew code can read the runtime's
+measurements without starting a profiler server.
 
 ```hew
 import std.observe;
@@ -19,6 +17,14 @@ hot tier enabled:
 
 ```sh
 HEW_OBSERVE=hot hew eval --timeout 30 -f observe_demo.hew
+```
+
+For a WASI command, pass the setting to the guest. The first instruction
+in `main` can read the counters even if the program never spawns an actor.
+
+```sh
+hew build observe_demo.hew --target wasm32-wasi -o demo.wasm
+wasmtime run --env HEW_OBSERVE=hot demo.wasm
 ```
 
 ## Hew API
@@ -137,8 +143,8 @@ Expected useful output includes:
 waits until actor dispatches that started before the call have reached their
 observe-attribution point and returns `Result<(), ObserveError>`. It returns
 `ObserveError.ActorTurn` inside an actor dispatch and `ObserveError.TimedOut`
-when the native runtime's bounded 30-second wait expires. In WASM it is
-currently a no-op success because the WASM scheduler does not have the native
+when the native runtime's bounded 30-second wait expires. In WASI it is
+currently a no-op success because the WASI driver does not have the native
 attribution probe path.
 
 ## Metrics surface
@@ -150,19 +156,19 @@ the scrape leaves it out.
 | Metric | Kind | Hot? | What it measures |
 | --- | --- | --- | --- |
 | `observe.hot_enabled` | gauge | no | `1` when hot counters are enabled, otherwise `0`. |
-| `heap.live_bytes` | gauge | no | Live bytes held by every allocation Hew owns. On WASM this currently reads `0`. |
+| `heap.live_bytes` | gauge | no | Bytes of live storage requested from the runtime allocator, including retained pools. |
 | `heap.allocated_total` | counter | yes | Total bytes recorded by hot-tier heap allocation probes. |
 | `heap.freed_total` | counter | yes | Total bytes recorded by hot-tier heap free probes. |
 | `heap.allocations_total` | counter | yes | Number of heap allocations recorded by hot-tier probes. |
 | `heap.frees_total` | counter | yes | Number of heap frees recorded by hot-tier probes. |
-| `scheduler.workers` | gauge | no | Runtime worker count; WASM reports `1`. |
-| `scheduler.runnable_actors` | gauge | no | Actors currently runnable according to scheduler/actor-registry metrics; WASM reports `0`. |
-| `scheduler.runnable_coroutines` | gauge | no | Runnable coroutine count; WASM reports `0`. |
-| `scheduler.queue_depth` | gauge | no | Scheduler queue depth; WASM reports `0`. |
+| `scheduler.workers` | gauge | no | Worker count. A WASI command has one worker. |
+| `scheduler.runnable_actors` | gauge | no | Actors in the runnable state. |
+| `scheduler.runnable_coroutines` | gauge | no | Runnable actors with a continuation ready to resume. |
+| `scheduler.queue_depth` | gauge | no | Entries waiting in the scheduler queues or the process driver’s ready list. |
 | `scheduler.steals_total` | counter | no | Work-steal count from scheduler metrics. |
 | `scheduler.parks_total` | counter | no | Scheduler park events recorded by runtime hooks. |
 | `scheduler.unparks_total` | counter | no | Scheduler unpark events recorded by runtime hooks. |
-| `actors.live` | gauge | no | Live actors currently registered with the profiler actor registry; WASM reports `0`. |
+| `actors.live` | gauge | no | Actors tracked by the selected runtime. |
 | `actors.turns_total` | counter | yes | Actor turns completed by the scheduler. |
 | `actors.turn_duration_ns_total` | counter | yes | Sum of actor-turn duration in nanoseconds. |
 | `actors.attributed_turns_total` | counter | yes | Sum of all per-handler attributed actor turns. |
@@ -235,9 +241,8 @@ exists:
 | `mailbox_dropped_on_stop_by_type_total` | counter | `dispatch`, `actor_type` | The same retired messages, summed over every incarnation of an actor type. |
 
 Mailbox loss counters require the hot tier; without it the scrape leaves their
-series out. The per-incarnation series belong
-to one actor and disappear when its allocation is freed, which for an
-unreferenced actor follows its terminal cleanup at once. The by-type series
+series out. Per-actor series disappear when the runtime retires that
+incarnation, even if another handle still retains its storage. The by-type series
 lasts the whole run, so the requests a terminated pool discarded stay readable
 after its workers are gone; it holds one row per actor type. A refused send is
 not a discarded message. System-lane signals and unpublished blocked senders

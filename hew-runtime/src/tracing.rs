@@ -1000,10 +1000,8 @@ fn record_event_for_generation(generation: u64, event: HewTraceEvent) {
     };
     let subject_id = subject_kind.map(|_| event.actor_id);
     let subject_actor_id = (subject_kind == Some("actor")).then_some(event.actor_id);
-    let (spawn_serial, dispatch) = subject_actor_id.map_or(
-        (None, 0),
-        crate::platform::host_io::capture_trace_actor_identity,
-    );
+    let (spawn_serial, dispatch) =
+        subject_actor_id.map_or((None, 0), crate::profiler::actor_registry::trace_identity);
     record_event_with_attribution(
         generation,
         event,

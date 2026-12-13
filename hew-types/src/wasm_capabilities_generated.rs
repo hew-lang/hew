@@ -142,6 +142,7 @@ pub mod wasm_capability_ids {
     pub const HTTP_SERVER: WasmCapabilityId = WasmCapabilityId("http-server");
     pub const LAYOUT_HASHMAP_HASHSET: WasmCapabilityId = WasmCapabilityId("layout-hashmap-hashset");
     pub const LINK_MONITOR: WasmCapabilityId = WasmCapabilityId("link-monitor");
+    pub const OBSERVE_COUNTERS: WasmCapabilityId = WasmCapabilityId("observe-counters");
     pub const PATTERNS_ADTS_GENERICS: WasmCapabilityId = WasmCapabilityId("patterns-adts-generics");
     pub const PROCESS_CONTEXT: WasmCapabilityId = WasmCapabilityId("process-context");
     pub const PROCESS_EXECUTION: WasmCapabilityId = WasmCapabilityId("process-execution");

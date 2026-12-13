@@ -82,6 +82,14 @@ runtime_status = "Checked handler, init and start faults release owned state and
 categories = ["runtime", "actors", "failure"]
 
 [[feature]]
+id = "observe-counters"
+label = "Runtime counters and in-process scrapes (`std.observe`)"
+checker = "pass"
+runtime = "implemented"
+runtime_status = "WASI commands measure live heap storage, runnable actors, queued work and mailbox depth. Pass HEW_OBSERVE=hot to the guest to collect allocation, turn and mailbox loss counters. The profiler HTTP server requires native execution."
+categories = ["runtime"]
+
+[[feature]]
 id = "actor-heap-limits"
 label = "Actor and scope limits (`#[max_heap]`)"
 checker = "pass"

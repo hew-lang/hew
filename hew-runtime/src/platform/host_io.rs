@@ -110,12 +110,6 @@ pub(crate) fn fan_out_remote_monitor_down(
     imp::host_io::fan_out_remote_monitor_down(watchers, reason, close_fault);
 }
 
-/// Capture a profiler actor identity `(spawn_serial, dispatch)` for tracing.
-#[inline]
-pub(crate) fn capture_trace_actor_identity(actor_id: u64) -> (Option<u64>, usize) {
-    imp::host_io::capture_trace_actor_identity(actor_id)
-}
-
 /// Resolve a remote notification target description for crash reporting.
 #[inline]
 pub(crate) fn remote_crash_origin(
@@ -137,22 +131,10 @@ pub(crate) fn read_host_observe_u64(name: &str) -> Option<u64> {
     imp::host_io::read_host_observe_u64(name)
 }
 
-/// Look up a registered handler name for attributed-turn Prometheus series.
-#[inline]
-pub(crate) fn observe_handler_name(dispatch_ptr: usize, msg_type: i32) -> Option<String> {
-    imp::host_io::observe_handler_name(dispatch_ptr, msg_type)
-}
-
 /// Snapshot `(supervisor_label, child_label, restarts)` rows when supported.
 #[inline]
 pub(crate) fn supervisor_restarts_by_child_snapshot() -> Vec<(String, String, u64)> {
     imp::host_io::supervisor_restarts_by_child_snapshot()
-}
-
-/// Append per-actor mailbox loss Prometheus series when host profiling is active.
-#[inline]
-pub(crate) fn append_mailbox_loss_series(out: &mut String, series: &[&str; 4]) {
-    imp::host_io::append_mailbox_loss_series(out, series);
 }
 
 /// Target-specific remote state attached to an actor observation handle.

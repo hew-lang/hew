@@ -191,6 +191,10 @@ export interface UnicodeBridge {
 }
 
 export interface WasmBridgeOptions {
+  globBridge?: (pattern: string) => {
+    matches(name: string): boolean;
+    free(): void;
+  };
   codecBridge?: (request: string) => string;
   regexBridge?: (pattern: string, allowInvalid?: boolean) => CompiledRegex;
   calendarBridge?: (request: string) => string;

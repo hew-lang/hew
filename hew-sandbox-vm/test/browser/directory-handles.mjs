@@ -188,6 +188,44 @@ export async function runDirectoryHandleCases(compiler, vm, source) {
         invalidOpen.final_state.step_count === 0,
       "a suspended file acquisition must verify its release before effects",
     );
+    const paths = compile(`import std.path;
+      fn main() {
+        assert(path.is_dir("child"));
+        assert(!path.is_dir("child/value"));
+        assert(!path.is_file("child"));
+        assert(!path.exists("missing"));
+        assert(path.absolute("child/../value") == "/child/../value");
+        let matches = path.glob("**/item-[αβ]?.txt").expect("recursive walk");
+        assert(matches.len() == 2);
+        let kept = matches.get(0);
+        assert(matches.get(1) == "item-α1.txt");
+        matches.close();
+        assert(kept == "child/nest/item-β🌲.txt");
+        let exact = path.glob("./child/../payload").expect("literal");
+        assert(exact.get(0) == "./child/../payload");
+        exact.close();
+        assert(path.glob("[").is_err());
+        println("paths matched");
+      }`);
+    await put(root, "item-α1.txt", "top");
+    await put(await child.getDirectoryHandle("nest"), "item-β🌲.txt", "nested");
+    const readOnly = { directoryRoots: { read: root } };
+    const noMatcher = await vm.runBytecode(paths, readOnly);
+    assert(
+      noMatcher.result === "sandbox_rejected" &&
+        noMatcher.final_state.sandbox_rejections[0].capability === "globBridge",
+      "glob must require a matcher before running",
+    );
+    const inspected = await vm.runBytecode(paths, {
+      ...vm.bridgesFromWasmModule(compiler),
+      ...readOnly,
+    });
+    assert(
+      inspected.result === "ok" &&
+        inspected.final_state.stdout.join("") === "paths matched\n",
+      JSON.stringify(inspected.final_state),
+    );
+
     const retry = compile(`import std.stream;
       fn main() {
         let input = stream.open("payload").expect("open payload").take(2);
@@ -367,6 +405,7 @@ async function checkSharedFileCases(compiler, compile, vm, root, put, assert) {
     "defer-resources",
     "file-resource-lifetimes",
     "file-stream-heap",
+    "path-inspection",
     "pattern-let-else",
     "resource-if-let-drop-explicit-close",
     "resource-if-let-drop-if-let-resource-implicit-close",

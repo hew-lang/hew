@@ -1,5 +1,13 @@
+import type { RunOptions } from "../types.js";
+import { expandGlob } from "./browser-glob.js";
 import type { Pipes } from "./pipes.js";
-import { bytesValue, vectorItems, UNIT, type VmValue } from "../values.js";
+import {
+  stringValue,
+  bytesValue,
+  vectorItems,
+  UNIT,
+  type VmValue,
+} from "../values.js";
 
 /** Authority comes only from the embedding host, never from a path or cwd. */
 export interface DirectoryRoots {
@@ -30,6 +38,21 @@ export interface BrowserIoResult {
 }
 
 export const DIRECTORY_OPERATIONS = {
+  hew_path_exists: { action: "exists", access: "read", fromRoot: true },
+  hew_file_exists: { action: "exists", access: "read", fromRoot: true },
+  hew_path_is_file: { action: "isFile", access: "read", fromRoot: true },
+  hew_path_is_dir: { action: "isDirectory", access: "read", fromRoot: true },
+  hew_glob: {
+    action: "glob",
+    access: "read",
+    fromRoot: true,
+    bridge: "globBridge",
+  },
+  hew_glob_is_valid: { action: "globValid", access: "read" },
+  hew_glob_error: { action: "globError", access: "read" },
+  hew_glob_count: { action: "globCount", access: "read" },
+  hew_glob_get: { action: "globGet", access: "read" },
+  hew_glob_free: { action: "globFree", access: "read" },
   hew_fs_mkdir_all: { action: "mkdirAll", access: "write", fromRoot: true },
   hew_file_delete: { action: "delete", access: "write", fromRoot: true },
   hew_dir_open_read: {
@@ -178,6 +201,38 @@ async function directory(
   return stack[stack.length - 1]!;
 }
 
+async function entryKind(
+  root: FileSystemDirectoryHandle,
+  path: string,
+): Promise<"file" | "directory" | null> {
+  const parts = path.split("/");
+  const name = parts.pop();
+  try {
+    if (!name || name === "." || name === "..") {
+      if (name) parts.push(name);
+      await directory(root, parts);
+      return "directory";
+    }
+    const parent = await directory(root, parts);
+    try {
+      await parent.getFileHandle(name);
+      return "file";
+    } catch (error) {
+      if (
+        !(error instanceof DOMException) ||
+        error.name !== "TypeMismatchError"
+      )
+        throw error;
+      await parent.getDirectoryHandle(name);
+      return "directory";
+    }
+  } catch (error) {
+    if (error instanceof DOMException && error.name === "NotFoundError")
+      return null;
+    throw error;
+  }
+}
+
 async function fileAt(
   parent: FileSystemDirectoryHandle,
   parts: string[],
@@ -191,6 +246,8 @@ async function fileAt(
 }
 
 export class BrowserDirectories {
+  private nextGlob = 1n;
+  private readonly globs = new Map<bigint, string[] | string>();
   // The adapter retains its physical owner slots until selected release. This
   // also covers acquisition completed after a terminal VM failure, when its
   // source continuation must never run.
@@ -201,6 +258,7 @@ export class BrowserDirectories {
   retire(
     release: (value: Extract<VmValue, { kind: "host_resource" }>) => void,
   ): void {
+    this.globs.clear();
     for (const value of this.owners) release(value);
   }
 
@@ -232,6 +290,7 @@ export class BrowserDirectories {
   constructor(
     private readonly pipes: Pipes,
     private readonly roots: DirectoryRoots = {},
+    private readonly compileGlob?: RunOptions["globBridge"],
   ) {}
 
   call(
@@ -249,6 +308,43 @@ export class BrowserDirectories {
     args: VmValue[],
     resource?: number | null,
   ): VmValue | Promise<BrowserIoResult> {
+    switch (operation.action) {
+      case "exists":
+      case "isFile":
+      case "isDirectory":
+      case "glob":
+        return this.inspect(operation.action, args[0]);
+      case "globValid":
+      case "globError":
+      case "globGet":
+      case "globCount":
+      case "globFree": {
+        const id = args[0];
+        if (id?.kind !== "i64") throw new TypeError("expected a glob result");
+        const result = this.globs.get(id.value);
+        if (result == null) throw new Error("closed glob result");
+        switch (operation.action) {
+          case "globValid":
+            return { kind: "bool", value: Array.isArray(result) };
+          case "globError":
+            return stringValue(typeof result === "string" ? result : "");
+          case "globFree":
+            this.globs.delete(id.value);
+            return UNIT;
+          case "globCount":
+            return {
+              kind: "i64",
+              value: BigInt(Array.isArray(result) ? result.length : 0),
+            };
+          case "globGet": {
+            const at = args[1];
+            if (!Array.isArray(result) || at?.kind !== "i64")
+              throw new TypeError("expected a glob index");
+            return stringValue(result[Number(at.value)] ?? "");
+          }
+        }
+      }
+    }
     if (operation.action === "valid") {
       const value = args[0];
       return {
@@ -276,6 +372,42 @@ export class BrowserDirectories {
         "filesystem acquisition has no compiler-selected owner slot",
       );
     return this.acquire(operation, args, resource);
+  }
+
+  private async inspect(
+    action: "exists" | "isFile" | "isDirectory" | "glob",
+    path: VmValue | undefined,
+  ): Promise<BrowserIoResult> {
+    const root = this.roots.read!;
+    let value = 0n;
+    if (action === "glob") {
+      value = this.nextGlob++;
+      try {
+        const pattern = pathOf(path);
+        // Literal paths retain their original spelling on WASI and native.
+        const matches = ["*", "?", "["].some((mark) => pattern.includes(mark))
+          ? await expandGlob(root, pattern, this.compileGlob!)
+          : (await entryKind(root, pattern))
+            ? [pattern]
+            : [];
+        this.globs.set(value, matches);
+      } catch (error) {
+        this.globs.set(value, errorOf(error).message);
+      }
+    } else {
+      // Metadata predicates return false for absent or unreadable entries.
+      try {
+        const kind = await entryKind(root, pathOf(path));
+        const matches =
+          action === "exists"
+            ? kind !== null
+            : kind === (action === "isFile" ? "file" : "directory");
+        value = matches ? 1n : 0n;
+      } catch {
+        value = 0n;
+      }
+    }
+    return { value: { kind: "i64", value }, error: null };
   }
 
   private async changePath(

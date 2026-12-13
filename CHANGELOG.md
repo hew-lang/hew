@@ -7,7 +7,8 @@
 - Browser hosts can supply separate input and output directories for
   ordinary `std.fs` file opens, reads and writes. File streams use the
   same input directory. Hosts with file handle removal can delete files
-  in the output directory.
+  in the output directory. Path inspection and glob expansion use the
+  input directory.
 - Browser tests can read the replay seed with `testing.seed()` and run
   ready work with `testing.settle()` without jumping to a future timer.
 - Build WASI commands with the prebuilt SDK and `wasm-ld`. The SDK ships

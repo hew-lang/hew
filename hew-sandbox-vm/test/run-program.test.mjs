@@ -34,6 +34,7 @@ globalThis.__hewSandboxExecuteCrypto = wasmBridges.cryptoBridge;
 globalThis.__hewSandboxExecuteUrl = wasmBridges.urlBridge;
 globalThis.__hewSandboxParseXml = wasmBridges.xmlBridge;
 globalThis.__hewSandboxNewProtobuf = wasmBridges.protobufBridge;
+globalThis.__hewSandboxCompileGlob = wasmBridges.globBridge;
 
 test.after(() => {
   delete globalThis.__hewSandboxCompileToSandboxBytecode;
@@ -508,7 +509,10 @@ test("protobuf requires the message bridge and retires each owner once", async (
     "utf8",
   );
   const { bytecode } = JSON.parse(
-    globalThis.__hewSandboxCompileToSandboxBytecode(source, "sandbox-vm-export"),
+    globalThis.__hewSandboxCompileToSandboxBytecode(
+      source,
+      "sandbox-vm-export",
+    ),
   );
   assert.equal(packageNeedsWasmBridges(bytecode), true);
   const missing = await runBytecode(bytecode);
@@ -535,9 +539,40 @@ test("protobuf requires the message bridge and retires each owner once", async (
   assert.deepEqual(releases, [1, 1]);
 });
 
+test("path inspection needs a read root and the shared glob matcher", async () => {
+  const source = fs.readFileSync(
+    path.join(repoRoot, "tests/core-acceptance/cases/path-inspection.hew"),
+    "utf8",
+  );
+  const { bytecode } = JSON.parse(
+    globalThis.__hewSandboxCompileToSandboxBytecode(
+      source,
+      "sandbox-vm-export",
+    ),
+  );
+  assert.equal(packageNeedsWasmBridges(bytecode), true);
+  const denied = await runBytecode(bytecode, wasmBridges);
+  assert.equal(denied.result, "sandbox_rejected");
+  assert.equal(denied.final_state.step_count, 0);
+  assert.equal(
+    denied.final_state.sandbox_rejections[0].capability,
+    "directoryRoots.read",
+  );
+  const pattern = wasmBridges.globBridge("[αβ]?.txt");
+  try {
+    assert.equal(pattern.matches("β🌲.txt"), true);
+    assert.equal(pattern.matches("β.txt"), false);
+  } finally {
+    pattern.free();
+  }
+});
+
 test("an XML child remains readable after closing its parent", async () => {
   const source = fs.readFileSync(
-    path.join(repoRoot, "tests/core-acceptance/cases/xml-independent-child.hew"),
+    path.join(
+      repoRoot,
+      "tests/core-acceptance/cases/xml-independent-child.hew",
+    ),
     "utf8",
   );
   const result = await runProgram(source, "");
@@ -554,13 +589,19 @@ test("XML requires a parser before dispatch and releases live nodes on interrupt
     }
   `;
   const { bytecode } = JSON.parse(
-    globalThis.__hewSandboxCompileToSandboxBytecode(source, "sandbox-vm-export"),
+    globalThis.__hewSandboxCompileToSandboxBytecode(
+      source,
+      "sandbox-vm-export",
+    ),
   );
   assert.equal(packageNeedsWasmBridges(bytecode), true);
   const missing = await runBytecode(bytecode);
   assert.equal(missing.result, "sandbox_rejected");
   assert.equal(missing.final_state.step_count, 0);
-  assert.equal(missing.final_state.sandbox_rejections[0].capability, "xmlBridge");
+  assert.equal(
+    missing.final_state.sandbox_rejections[0].capability,
+    "xmlBridge",
+  );
 
   let freed = 0;
   const interrupted = await runBytecode(bytecode, {
@@ -586,13 +627,19 @@ test("Markdown needs the codec bridge before executing any instruction", async (
     fn main() { print(markdown.to_html_safe("a <i>word</i>")); }
   `;
   const { bytecode } = JSON.parse(
-    globalThis.__hewSandboxCompileToSandboxBytecode(source, "sandbox-vm-export"),
+    globalThis.__hewSandboxCompileToSandboxBytecode(
+      source,
+      "sandbox-vm-export",
+    ),
   );
   assert.equal(packageNeedsWasmBridges(bytecode), true);
   const missing = await runBytecode(bytecode);
   assert.equal(missing.result, "sandbox_rejected");
   assert.equal(missing.final_state.step_count, 0);
-  assert.equal(missing.final_state.sandbox_rejections[0].capability, "codecBridge");
+  assert.equal(
+    missing.final_state.sandbox_rejections[0].capability,
+    "codecBridge",
+  );
   const rendered = await runBytecode(bytecode, wasmBridges);
   assert.equal(rendered.result, "ok");
   assert.equal(rendered.final_state.stdout.join(""), "<p>a word</p>\n");

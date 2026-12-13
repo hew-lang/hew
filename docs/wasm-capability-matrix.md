@@ -96,7 +96,7 @@ is identified directly; its runtime-status cell states the current behavior.
 | `crypto-sign` | `std.crypto.sign.*` | std.crypto.sign operations | Pass | — | Implemented in pure Rust (`ed25519-dalek` + `getrandom`) across native and `wasm32-wasip1` |
 | `jwt` | `std.crypto.jwt` | JSON Web Tokens | Pass | — | Native and WASI programs share JWT claim validation and support HS256, HS384 and HS512. |
 | `unseeded-random` | Unseeded UUID and password-salt generation | Unseeded UUID and password-salt generation | Pass | — | Native and WASI programs use host entropy for UUIDs and Argon2id salts. The seeded program PRNG does not supply either. |
-| `filesystem-inspection` | Filesystem inspection outside std.fs | Filesystem inspection outside std.fs | Pass | — | Lexical path operations use the target separator. WASI path metadata and glob expansion require a preopened directory. |
+| `filesystem-inspection` | Filesystem inspection outside std.fs | Filesystem inspection outside std.fs | Pass | — | Lexical path operations use the target separator. Path metadata and glob expansion require a preopened directory on WASI or a supplied OPFS read root in the browser. Browser glob matching uses the Wasm compiler module. |
 
 ---
 

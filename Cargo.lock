@@ -2326,6 +2326,7 @@ version = "0.13.2"
 dependencies = [
  "assert_cmd",
  "finl_unicode",
+ "glob",
  "hew-analysis",
  "hew-calendar",
  "hew-codec",

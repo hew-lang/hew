@@ -51,6 +51,8 @@ Children remain usable after closing a parent. `stream.open` reads up to
 4096 bytes at a time from the read root. A cancelled receive or losing
 selection leaves the next chunk available. `fs.mkdir_all` and `fs.delete`
 use the write root. File deletion requires a host with handle removal.
+Path metadata and `path.glob` use the read root. Supply the Wasm module's
+`compileSandboxGlob` as `globBridge` for matching directory entries.
 Each `file.write` publishes its bytes before it returns, even while the
 file owner remains open.
 

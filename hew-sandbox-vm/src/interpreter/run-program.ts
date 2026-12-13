@@ -51,6 +51,7 @@ declare global {
   var __hewSandboxExecuteCalendar: ((request: string) => string) | undefined;
   var __hewSandboxUnicode: import("./types.js").UnicodeBridge | undefined;
   var __hewSandboxExecuteCrypto: ((request: string) => string) | undefined;
+  var __hewSandboxCompileGlob: RunOptions["globBridge"];
   var __hewSandboxNewProtobuf: RunOptions["protobufBridge"];
   var __hewSandboxParseXml: RunOptions["xmlBridge"];
   var __hewSandboxExecuteUrl: ((request: string) => string) | undefined;
@@ -69,6 +70,7 @@ export function pageWasmBridges(
     cryptoBridge: options.cryptoBridge ?? globalThis.__hewSandboxExecuteCrypto,
     urlBridge: options.urlBridge ?? globalThis.__hewSandboxExecuteUrl,
     xmlBridge: options.xmlBridge ?? globalThis.__hewSandboxParseXml,
+    globBridge: options.globBridge ?? globalThis.__hewSandboxCompileGlob,
     protobufBridge:
       options.protobufBridge ?? globalThis.__hewSandboxNewProtobuf,
   };

@@ -8,6 +8,7 @@ export type { WasmBridgeOptions } from "./types.js";
 interface WasmExports {
   executeCodec?: (request: string) => string;
   executeCalendar?: (request: string) => string;
+  compileSandboxGlob?: RunOptions["globBridge"];
   compileSandboxRegex?: RunOptions["regexBridge"];
   charProperties?: (codepoint: number) => number;
   charToUpper?: (codepoint: number) => number;
@@ -39,7 +40,7 @@ export function packageNeedsWasmBridges(pkg: unknown): boolean {
       }) ||
       externs.some((entry) => {
         const reg = resolveExtern(entry);
-        return reg.kind === "ordinary" && Boolean(reg.bridge);
+        return "bridge" in reg && Boolean(reg.bridge);
       })
     );
   } catch {
@@ -86,6 +87,7 @@ export function bridgesFromWasmModule(wasmModule: unknown): WasmBridgeOptions {
     unicodeBridge,
     cryptoBridge,
     urlBridge,
+    globBridge: mod?.compileSandboxGlob ?? mod?.default?.compileSandboxGlob,
     protobufBridge: mod?.newSandboxProtobuf ?? mod?.default?.newSandboxProtobuf,
     xmlBridge: mod?.parseSandboxXml ?? mod?.default?.parseSandboxXml,
   };

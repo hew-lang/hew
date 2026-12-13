@@ -851,6 +851,7 @@ class ExecutorV1 {
     this.directories = new BrowserDirectories(
       this.pipes,
       options.directoryRoots,
+      options.globBridge,
     );
     this.scheduler = new FrameScheduler(
       trace,

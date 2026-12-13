@@ -219,7 +219,8 @@ pub struct HewStream {
     inner: Box<dyn StreamBacking>,
     /// Whether `close()` has already been called on the backing.
     closed: bool,
-    remaining: Option<usize>,
+    // This counts future deliveries, not bytes addressable by the host.
+    remaining: Option<u64>,
     /// The suspending channel core (NEW-7) when this stream is the read half of
     /// an in-memory pipe; `None` for every other backing. Shared by `Arc` with
     /// the paired sink so `await stream.recv()` can park + be woken by the
@@ -2446,7 +2447,7 @@ pub unsafe extern "C" fn hew_stream_is_closed(stream: *mut HewStream) -> i32 {
 #[no_mangle]
 pub unsafe extern "C" fn hew_stream_take(stream: *mut HewStream, n: i64) -> *mut HewStream {
     cabi_guard!(stream.is_null(), ptr::null_mut());
-    let limit = usize::try_from(n.max(0)).unwrap_or(0);
+    let limit = u64::try_from(n).unwrap_or(0);
     // SAFETY: the consuming call transfers the original handle and its backing.
     let stream_ref = unsafe { &mut *stream };
     stream_ref.remaining = Some(stream_ref.remaining.map_or(limit, |prior| prior.min(limit)));

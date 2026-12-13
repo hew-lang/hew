@@ -1,0 +1,11 @@
+[[case]]
+id = "stream-limit"
+intent = "A take limit counts delivered items regardless of pointer width. Nested limits cannot grow and an exhausted stream is ready without polling its source."
+source = "cases/stream-limit.hew"
+suites = ["acceptance"]
+timeout_seconds = 15
+engines = ["threads", "wasi", "vm"]
+
+[case.expected]
+stdout = "stream limits\n"
+exit = 0

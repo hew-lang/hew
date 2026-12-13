@@ -28,6 +28,8 @@
 
 ### Fixed
 
+- `Stream.take` honours the full count on WASI and in browser programs.
+  An unsuccessful non-blocking read leaves the count unchanged.
 - In the browser, `math.abs` on the minimum signed integer reports
   `IntegerOverflow` and runs cleanup.
 - Optimized Wasm builds can suspend and resume an ask 10,000 calls deep

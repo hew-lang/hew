@@ -4,6 +4,7 @@ intent = "Pipe sends preserve vector value semantics, receives and iteration tra
 source = "cases/pipe-vec-elements.hew"
 suites = ["acceptance", "safety"]
 timeout_seconds = 30
+engines = ["threads", "wasi", "vm"]
 
 [case.expected]
 stdout = "owned vectors cross pipes and queued values are released\n"

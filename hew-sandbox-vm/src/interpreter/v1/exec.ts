@@ -4379,12 +4379,27 @@ class ExecutorV1 {
       }
       case "StreamNext": {
         const stream = this.boundary(act, term.inputs[0]!);
-        const adapter =
-          stream.kind === "stream"
-            ? this.generatorStreams.get(stream.channelId)
-            : undefined;
+        if (stream.kind !== "stream") throw new TypeError("expected a stream");
+        // Only a delivered item consumes a slot. An empty try_recv or a
+        // losing select arm must leave the next read available.
+        const option = (item: VmValue | null) => {
+          if (item !== null && stream.remaining !== undefined)
+            stream.remaining--;
+          return this.variant(
+            term.result_shape,
+            item === null ? "OptionNone" : "OptionSome",
+            item === null ? [] : [item],
+          );
+        };
+        if (stream.remaining === 0n) {
+          if (term.result && term.result !== "never")
+            this.define(act, term.result.value, option(null));
+          this.takeEdge(act, term.resumes[0]!);
+          return;
+        }
+        const adapter = this.generatorStreams.get(stream.channelId);
         if (adapter) {
-          this.receiveGeneratorStream(act, term, adapter);
+          this.receiveGeneratorStream(act, term, adapter, option);
           return;
         }
         if (term.result && term.result !== "never") {
@@ -4392,12 +4407,7 @@ class ExecutorV1 {
           try {
             if (
               this.pipes.claimWatchState(stream, term.detail.park, (item) => {
-                const value = this.variant(
-                  term.result_shape,
-                  item === null ? "OptionNone" : "OptionSome",
-                  item === null ? [] : [item],
-                );
-                this.define(act, result.value, value);
+                this.define(act, result.value, option(item));
               })
             ) {
               this.takeEdge(act, term.resumes[0]!);
@@ -4425,14 +4435,7 @@ class ExecutorV1 {
           (value, fault, released) => {
             releaseEnvelope = released ?? (() => {});
             if (fault !== null) wake(UNIT, { kind: "panic", message: fault });
-            else
-              wake(
-                this.variant(
-                  term.result_shape,
-                  value === null ? "OptionNone" : "OptionSome",
-                  value === null ? [] : [value],
-                ),
-              );
+            else wake(option(value));
           },
         );
         return;
@@ -4546,7 +4549,9 @@ class ExecutorV1 {
         const choose = () => {
           const ready: Array<{ index: number; order: number }> = [];
           for (const [index, value] of sources.entries()) {
-            if (value.kind === "stream") {
+            if (value.kind === "stream" && value.remaining === 0n) {
+              ready.push({ index, order: 0 });
+            } else if (value.kind === "stream") {
               const adapter = this.generatorStreams.get(value.channelId);
               if (adapter) this.pollGeneratorStream(adapter);
               const readable = adapter
@@ -5336,18 +5341,12 @@ class ExecutorV1 {
     act: Activation,
     term: Extract<TermV1, { op: "suspend"; kind: "StreamNext" }>,
     adapter: GeneratorStream,
+    option: (item: VmValue | null) => VmValue,
   ): void {
     const wake = this.park(act, term);
     const receive = (value: VmValue | null, fault: Fault | null) => {
       if (fault) wake(UNIT, fault);
-      else
-        wake(
-          this.variant(
-            term.result_shape,
-            value === null ? "OptionNone" : "OptionSome",
-            value === null ? [] : [value],
-          ),
-        );
+      else wake(option(value));
     };
     if (adapter.pending !== null) {
       const value = adapter.pending;

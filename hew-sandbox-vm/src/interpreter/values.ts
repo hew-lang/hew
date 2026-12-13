@@ -75,7 +75,7 @@ export type VmValue =
       closed: boolean;
     }
   | { kind: "generator"; id: string }
-  | { kind: "stream"; channelId: string }
+  | { kind: "stream"; channelId: string; remaining?: bigint }
   | { kind: "sink"; channelId: string }
   | { kind: "duplex"; channelId: string }
   | { kind: "regex"; source: string; handle: CompiledRegex }

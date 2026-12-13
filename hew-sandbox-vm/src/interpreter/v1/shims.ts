@@ -648,6 +648,13 @@ const UNIT_FAMILIES = {
   SinkClone: (host, args) => host.cloneSink!(arg(args, 0)),
   SinkClose: resumable({ handler: "close" }),
   StreamClose: resumable({ handler: "close" }),
+  StreamTake: (_host, args) => {
+    const stream = arg(args, 0);
+    if (stream.kind !== "stream") throw new TypeError("take requires a stream");
+    const count = bigMax(0n, integer(args, 1));
+    stream.remaining = bigMin(count, stream.remaining ?? count);
+    return stream;
+  },
   StringConcat: (_host, args) => str(`${text(args, 0)}${text(args, 1)}`),
   StringClone: (_host, args) => cloneValue(arg(args, 0)),
   StringEquals: (_host, args) => bool(text(args, 0) === text(args, 1)),
@@ -1130,7 +1137,6 @@ const UNIT_FAMILIES = {
   SelectFirst: refused("SelectFirst"),
   StreamNextLayout: refused("StreamNextLayout"),
   StreamSendLayout: refused("StreamSendLayout"),
-  StreamTake: refused("StreamTake"),
   StreamTryNextLayout: refused("StreamTryNextLayout"),
   StreamTrySendLayout: refused("StreamTrySendLayout"),
   StructuralFormat: resumable({ handler: "structural_format" }),

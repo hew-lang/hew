@@ -83,7 +83,10 @@ hook models `GiveUpStaysDown`, and on the flat, `group_hooks`, `nested_stop`,
 `live_nested_hooks` and `live_nested_stop` models `RootStopWaits`, and on
 `group_hooks` and `nested_stop` `TerminateCuts` (`terminate(R)` and
 `terminate(R.N)` take effect at once). `nested_budget` has no role stops, so it
-does not check `StoppedRoleStaysStopped`. Liveness under weak fairness:
+does not check `StoppedRoleStaysStopped`. The fairness is stated over a guard
+for each fair action, and `FairGuardsExact` checks on every fair model, and
+under each mutation checked there, that the guard holds exactly where the
+action is enabled. Liveness under weak fairness:
 `EveryRecordSettles`, `CrashIsRuled` (a crashed role is ruled Live or Gone),
 `ShutdownCompletes`, `HeldRootStopApplies` (a held stop of R applies),
 `HeldStopSettles` (a held stop of N applies, or the tree's stop takes it over)

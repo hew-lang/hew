@@ -724,6 +724,33 @@ fn await_no_actor_work(fixture: &RunningFixture) {
     }
 }
 
+/// Ask for reports until the snapshot observes main after its final turn.
+///
+/// A source marker printed at the end of main precedes the scheduler's
+/// root-finished transition. A report in that interval is a valid
+/// `main is running` snapshot, so consume it and ask again.
+fn await_main_returned(fixture: &RunningFixture) -> Vec<String> {
+    let deadline = Instant::now() + PROCESS_TIMEOUT;
+    loop {
+        signal(fixture, libc::SIGQUIT);
+        let heading = wait_for_line(&fixture.err_lines, "hew: main ");
+        let held: usize = heading
+            .split(' ')
+            .find_map(|word| word.parse().ok())
+            .unwrap_or_else(|| panic!("no count in {heading:?}"));
+        let actors = (0..held)
+            .map(|_| wait_for_line(&fixture.err_lines, "hew:   "))
+            .collect();
+        if heading.starts_with("hew: main returned ") {
+            return actors;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "main did not finish after its source marker: {heading}"
+        );
+    }
+}
+
 /// SIGQUIT asks what holds a program open, and the program carries on. One
 /// that starts no actor runtime answers like any other.
 #[test]
@@ -2078,9 +2105,9 @@ fn main() {
     wait_for_line(&client.lines, "MAIN_DONE");
     // Two reports in a row are the program's end loop finding it held open.
     for _ in 0..2 {
-        signal(&client, libc::SIGQUIT);
-        wait_for_line(&client.err_lines, "hew: main returned ");
-        wait_for_line(&client.err_lines, "hew:   Consumer#");
+        let actors = await_main_returned(&client);
+        assert_eq!(actors.len(), 1, "{actors:?}");
+        assert!(actors[0].starts_with("hew:   Consumer#"), "{actors:?}");
     }
     tell(&mut server, "send");
     wait_for_line(&client.lines, "hello");
@@ -2137,10 +2164,11 @@ fn main() {{
     // Two reports in a row are the program's end loop finding it held open.
     let mut waits = 0;
     while waits < 2 {
-        signal(&fixture, libc::SIGQUIT);
-        wait_for_line(&fixture.err_lines, "hew: main returned ");
-        let held = wait_for_line(&fixture.err_lines, "hew:   Consumer#");
-        waits = if held.ends_with(" handler go: waiting on a stream") {
+        let actors = await_main_returned(&fixture);
+        waits = if actors.len() == 1
+            && actors[0].starts_with("hew:   Consumer#")
+            && actors[0].ends_with(" handler go: waiting on a stream")
+        {
             waits + 1
         } else {
             0

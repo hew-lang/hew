@@ -1332,12 +1332,7 @@
               "actor": 0,
               "op": "spawn"
             },
-            "request_shapes": {
-              "failure": null,
-              "message": null,
-              "reason": null,
-              "request": null
-            },
+            "request_shapes": null,
             "result": {
               "managed_type": 11,
               "own": "owned",

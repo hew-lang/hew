@@ -128,12 +128,7 @@
               "op": "supervisor_spawn",
               "supervisor": 0
             },
-            "request_shapes": {
-              "failure": null,
-              "message": null,
-              "reason": null,
-              "request": null
-            },
+            "request_shapes": null,
             "result": {
               "managed_type": 12,
               "own": "owned",
@@ -312,12 +307,7 @@
               "op": "supervisor_child",
               "supervisor": 0
             },
-            "request_shapes": {
-              "failure": null,
-              "message": null,
-              "reason": null,
-              "request": null
-            },
+            "request_shapes": null,
             "result": {
               "managed_type": 11,
               "own": "owned",
@@ -1854,12 +1844,7 @@
               "op": "await_stopped",
               "supervisor": 0
             },
-            "request_shapes": {
-              "failure": null,
-              "message": null,
-              "reason": null,
-              "request": null
-            },
+            "request_shapes": null,
             "result": {
               "managed_type": 21,
               "own": "none",
@@ -4019,12 +4004,7 @@
               "actor": 0,
               "op": "spawn"
             },
-            "request_shapes": {
-              "failure": null,
-              "message": null,
-              "reason": null,
-              "request": null
-            },
+            "request_shapes": null,
             "result": {
               "managed_type": 11,
               "own": "owned",

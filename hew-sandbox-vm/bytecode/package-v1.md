@@ -313,7 +313,10 @@ trivial value. Owned transfers still invalidate their source.
 
 Actor calls and suspensions carry `result_shape` and `error_shape` for the
 checked completion envelope. Runtime-produced `Ok`, `Err`, `Trapped` and `Dead`
-values use those descriptors' declaration-order tags.
+values use those descriptors' declaration-order tags. A call with a reject
+policy also carries the request shapes from its checked completion type.
+A selected call can be refused at `call_start`, before any `call_take`,
+so it must be able to return its owned request immediately.
 
 ### Program end
 

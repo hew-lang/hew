@@ -1205,6 +1205,40 @@ test("calendar extern results require their checked record descriptor", async ()
   }
 });
 
+test("a selected rejecting call needs the original request layout before execution", async () => {
+  const source = fs.readFileSync(
+    path.join(
+      repoRoot,
+      "tests/core-acceptance/cases/select-actor-lifecycle.hew",
+    ),
+    "utf8",
+  );
+  const compiled = JSON.parse(
+    globalThis.__hewSandboxCompileToSandboxBytecode(
+      source,
+      "sandbox-vm-export",
+    ),
+  );
+  assert.ok(compiled.bytecode, JSON.stringify(compiled.diagnostics));
+  const start = compiled.bytecode.functions
+    .flatMap((fn) => fn.blocks)
+    .map((block) => block.term)
+    .find(
+      (term) =>
+        term.operation?.op === "call_start" &&
+        term.operation.protocol.policy === "reject",
+    );
+  assert.ok(start.request_shapes.request != null);
+  start.request_shapes.request = null;
+  const trace = await runBytecode(compiled.bytecode, wasmBridges);
+  assert.equal(trace.result, "sandbox_rejected");
+  assert.equal(
+    trace.final_state.sandbox_rejections[0].category,
+    "invalid_package",
+  );
+  assert.equal(trace.final_state.step_count, 0);
+});
+
 test("owned CrashInfo retains actor origin through hooks and caller completion", async () => {
   const result = await runProgram(
     `

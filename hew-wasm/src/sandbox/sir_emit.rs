@@ -538,11 +538,8 @@ impl<'m> Walker<'m> {
             .map(|shape| shape.id.0)
     }
 
-    fn request_shapes(&self, result: &CallResult) -> Option<wire::RequestShapes> {
-        let CallResult::Value(def) = result else {
-            return None;
-        };
-        let hew_types::ResolvedTy::Named { args, .. } = &def.ty else {
+    fn request_shapes(&self, ty: &hew_types::ResolvedTy) -> Option<wire::RequestShapes> {
+        let hew_types::ResolvedTy::Named { args, .. } = ty else {
             return None;
         };
         let error = args
@@ -2165,7 +2162,10 @@ impl<'m> Walker<'m> {
                 self.suspend_kind_id(name);
                 wire::TermKind::Suspend {
                     suspension: detail,
-                    request_shapes: Some(self.request_shapes(result)),
+                    request_shapes: Some(match result {
+                        CallResult::Value(def) => self.request_shapes(&def.ty),
+                        CallResult::Unit | CallResult::Never => None,
+                    }),
                     result_shape: Some(self.result_shape(result)),
                     error_shape: Some(self.error_shape(result)),
                     inputs: boundaries(inputs),
@@ -2202,7 +2202,16 @@ impl<'m> Walker<'m> {
                     result: call_result(result, &self.managed_ids),
                     normal: Some(Some(encode_edge(normal))),
                     unwind: encode_unwind(unwind),
-                    request_shapes: Some(self.request_shapes(result)),
+                    // A select arm can be refused before its handle is taken.
+                    // The owned rejection belongs to the protocol's completion,
+                    // not to the temporary ActorCall handle returned at start.
+                    request_shapes: Some(match operation {
+                        hew_sir::ActorOperation::CallStart(protocol)
+                        | hew_sir::ActorOperation::CallTake(protocol) => {
+                            self.request_shapes(&protocol.result)
+                        }
+                        _ => None,
+                    }),
                     operation: actor_operation(operation, resource)?,
                     submission_shapes: Some(self.submission_shapes(result)),
                     result_shape: self.result_shape(result),

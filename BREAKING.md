@@ -55,6 +55,10 @@ Old spellings and layouts quoted below are history, not current guidance.
 
 ### Behaviour changes
 
+- **Recompile sandbox packages with selected rejecting calls.** The browser
+  VM checks for the request layout at call start. Older packages lacked the
+  data needed to redirect a refused request. When `main` fails, pending actor
+  work now ends immediately after cleanup, as it does under WASI.
 - **Embedders draining actors** should retry IDs reported as still live.
   An actor held by another operation at the deadline now stays in that
   list until the runtime can finish releasing it.

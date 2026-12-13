@@ -22,8 +22,15 @@
   environment and read the guest working and home directories through
   `std.os`. The host chooses the arguments, variables and directory grants.
 
+### Fixed
+
+- In the browser VM, recover the original request when a selected actor
+  call is refused. A failed `main` now cuts outstanding work after cleanup.
+
 ### Changed (breaking)
 
+- Recompile saved sandbox programs with rejecting `select` arms. The VM
+  requires the request layout at the point where a call can be refused.
 - The sandbox compiler takes the checked sources when emitting bytecode.
   Actor failures and captured frames now include available source locations.
 - Remove `BuiltinTypeRole::WasmNativeOnlyHandle`. The checker identifies

@@ -967,8 +967,10 @@ class ExecutorV1 {
         // A `main` the program's own ending cancelled is not a fault; the cut
         // or the stall fails the run on its own record. A fault its cleanup
         // raised is, and follows the cancellation.
-        if (!this.mainCancelled) this.rootFault = fault;
-        else if (fault.kind !== "panic" || !fault.cancelled) {
+        if (!this.mainCancelled) {
+          this.rootFault = fault;
+          this.reportFault(fault);
+        } else if (fault.kind !== "panic" || !fault.cancelled) {
           this.rootFault = fault;
           this.reportFault({
             ...CANCELLED_MAIN,
@@ -976,6 +978,9 @@ class ExecutorV1 {
           });
         }
         this.completeRoot();
+        // A failed main has already unwound. Cut outstanding turns before
+        // advancing the clock to any pending wake, then stop idle actors.
+        if (!this.mainCancelled) this.requestShutdown(0n, 0n);
       },
     };
     this.current = this.activate(
@@ -6783,7 +6788,7 @@ class ExecutorV1 {
             this.settleTask(task, value ?? UNIT, closeFault ?? null);
             return true;
           },
-          undefined,
+          term.request_shapes,
           (actor) => {
             task.actorTarget = actor;
             for (const changed of [...task.changed]) changed();

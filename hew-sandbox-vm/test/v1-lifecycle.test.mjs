@@ -2,6 +2,8 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import test from "node:test";
 import { runBytecode } from "../dist/interpreter/index.js";
+import { ActorRegistry } from "../dist/interpreter/v1/actor-identity.js";
+import { cloneValue } from "../dist/interpreter/values.js";
 import { FrameScheduler } from "../dist/interpreter/v1/scheduler.js";
 import { admitPackage } from "../dist/interpreter/v1/validate.js";
 
@@ -158,6 +160,22 @@ async function run(bytecode) {
     },
   });
 }
+
+test("retired actors leave the scheduler while their copied handles remain useful", () => {
+  const actors = new ActorRegistry();
+  const first = { handle: { kind: "actor", id: "first" } };
+  actors.register(first);
+  const copy = cloneValue(first.handle);
+  actors.retire(first);
+  for (let i = 0; i < 1000; i++) {
+    const next = { handle: { kind: "actor", id: String(i) } };
+    actors.register(next);
+    assert.equal(actors.live.size, 1);
+    assert.equal(actors.resolve(copy), first);
+    actors.retire(next);
+  }
+  assert.equal(actors.live.size, 0);
+});
 
 test("stop returns before the hook and releases state after it", async () => {
   const bytecode = lifecyclePackage("stop");

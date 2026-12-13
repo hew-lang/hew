@@ -175,10 +175,10 @@ export function cloneValue(value: VmValue): VmValue {
     case "unit":
       return UNIT;
     case "i64":
+    case "actor": // Immutable handle. Its identity keeps the terminal outcome reachable.
       return value;
     case "bool":
     case "f64":
-    case "actor":
     case "supervisor":
     case "monitor":
     case "reply":

@@ -4,6 +4,7 @@ intent = "A deque handle crosses the C ABI for every operation: push and pop at 
 source = "cases/deque-values.hew"
 suites = ["acceptance", "safety"]
 timeout_seconds = 15
+engines = ["threads", "wasi", "vm"]
 
 [case.expected]
 stdout = "3\n1\n3\n1\n2\n1\n"

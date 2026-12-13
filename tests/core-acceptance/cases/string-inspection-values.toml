@@ -4,6 +4,7 @@ intent = "Returned line vectors retain their owned Unicode elements after the so
 source = "cases/string-inspection-values.hew"
 suites = ["acceptance", "safety"]
 timeout_seconds = 30
+engines = ["threads", "wasi", "vm"]
 
 [case.expected]
 stdout = "Zoë\n雪\nstring inspection passed\n"

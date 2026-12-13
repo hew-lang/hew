@@ -4,6 +4,7 @@ intent = "An authored `#[resource] #[opaque]` handle owned by a record field, by
 source = "cases/opaque-resource-in-aggregates.hew"
 suites = ["acceptance", "safety"]
 timeout_seconds = 120
+engines = ["threads", "wasi", "vm"]
 
 [case.expected]
 stdout = "record\nclosed\nvector 2\nclosed\nclosed\ncancelled\nwinner\nclosed\npicked 7\n"

@@ -67,6 +67,13 @@ export type VmValue =
       owner: import("./v1/browser-directory.js").BrowserFsOwner;
     }
   | { kind: "timer"; resource: number; cancel(): void; closed: boolean }
+  | {
+      kind: "deque";
+      resource: number | null;
+      items: Map<number, bigint>;
+      front: number;
+      closed: boolean;
+    }
   | { kind: "generator"; id: string }
   | { kind: "stream"; channelId: string }
   | { kind: "sink"; channelId: string }
@@ -155,6 +162,10 @@ export function cloneValue(value: VmValue): VmValue {
       return { kind: "weak", cell: value.cell, closed: false };
     case "host_resource":
       throw new Error("a filesystem owner cannot be copied");
+    case "deque":
+      if (value.resource != null)
+        throw new Error("an owning deque cannot be copied");
+      return value;
     case "semaphore":
       // The opaque ABI pointer is copied for calls borrowing the enclosing
       // affine Semaphore. Only its explicit clone operation creates an owner.
@@ -537,6 +548,8 @@ function isExactDecimal(
 
 export function renderStdout(value: VmValue): string {
   switch (value.kind) {
+    case "deque":
+      return "Deque";
     case "semaphore":
       return "Semaphore";
     case "encoding":
@@ -601,6 +614,8 @@ export function renderStdout(value: VmValue): string {
 
 export function toJsonValue(value: VmValue): JsonValue {
   switch (value.kind) {
+    case "deque":
+      return "Deque";
     case "semaphore":
       return "Semaphore";
     case "encoding":

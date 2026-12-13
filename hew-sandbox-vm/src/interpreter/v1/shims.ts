@@ -144,6 +144,10 @@ type BridgeRequirement =
   | "unicodeBridge"
   | "cryptoBridge"
   | "urlBridge";
+type OpaqueConstructor = {
+  kind: "opaque";
+  create: (resource: number | null) => VmValue;
+};
 export type DirectoryRegistration = {
   kind: "directory";
   operation: DirectoryOperation;
@@ -254,6 +258,7 @@ export function registrationRefusal(
   registration:
     | RuntimeRegistration
     | DirectoryRegistration
+    | OpaqueConstructor
     | { kind: "envelope_release" }
     | { kind: "resumable"; bridge: BridgeRequirement },
   bridges: HostBridges,
@@ -408,7 +413,23 @@ export function resolveRuntime(
 export function resolveExtern(entry: {
   symbol: string;
   native_capability?: string | null;
-}): Ordinary | Refused | DirectoryRegistration | { kind: "envelope_release" } {
+}):
+  | Ordinary
+  | Refused
+  | DirectoryRegistration
+  | OpaqueConstructor
+  | { kind: "envelope_release" } {
+  if (entry.symbol === "hew_deque_new")
+    return {
+      kind: "opaque",
+      create: (resource) => ({
+        kind: "deque",
+        resource,
+        items: new Map(),
+        front: 0,
+        closed: false,
+      }),
+    };
   if (entry.symbol === "hew_msg_envelope_release")
     return { kind: "envelope_release" };
   if (Object.hasOwn(DIRECTORY_OPERATIONS, entry.symbol))
@@ -630,8 +651,7 @@ const UNIT_FAMILIES = {
   StringConcat: (_host, args) => str(`${text(args, 0)}${text(args, 1)}`),
   StringClone: (_host, args) => cloneValue(arg(args, 0)),
   StringEquals: (_host, args) => bool(text(args, 0) === text(args, 1)),
-  StringCompare: (_host, args) =>
-    int(BigInt(compareUtf8(text(args, 0), text(args, 1)))),
+  StringCompare: compareStrings,
   StringStartsWith: (_host, args) =>
     bool(text(args, 0).startsWith(text(args, 1))),
   StringEndsWith: (_host, args) => bool(text(args, 0).endsWith(text(args, 1))),
@@ -723,7 +743,15 @@ const UNIT_FAMILIES = {
     const value = indexed(args, 0).value;
     const separator = indexed(args, 1).value;
     const parts = separator === "" ? Array.from(value) : value.split(separator);
-    return { kind: "vector", elementType: "string", items: parts.map(str) };
+    return stringVector(parts);
+  },
+  StringLines: (_host, args) => {
+    // Like hew_string_lines, keep the final empty line and remove one
+    // trailing carriage return even on the last unterminated line.
+    const lines = indexed(args, 0).value.split("\n");
+    return stringVector(
+      lines.map((line) => (line.endsWith("\r") ? line.slice(0, -1) : line)),
+    );
   },
   StringReplace: (_host, args) =>
     str(text(args, 0).split(text(args, 1)).join(text(args, 2))),
@@ -963,8 +991,8 @@ const UNIT_FAMILIES = {
   AutoMutexFree: refused("AutoMutexFree"),
   AutoMutexLock: refused("AutoMutexLock"),
   AutoMutexUnlock: refused("AutoMutexUnlock"),
-  DequePopFront: refused("DequePopFront"),
-  DequePopBack: refused("DequePopBack"),
+  DequePopFront: popFront,
+  DequePopBack: popBack,
   CancelTokenIsRequested: refused("CancelTokenIsRequested"),
   CancelTokenRelease: refused("CancelTokenRelease"),
   CancelTokenRetain: refused("CancelTokenRetain"),
@@ -1106,7 +1134,6 @@ const UNIT_FAMILIES = {
   StreamTryNextLayout: refused("StreamTryNextLayout"),
   StreamTrySendLayout: refused("StreamTrySendLayout"),
   StructuralFormat: resumable({ handler: "structural_format" }),
-  StringLines: refused("StringLines"),
   ProcessExit: resumable({ handler: "process_exit" }),
   SupervisorDirectId: refused("SupervisorDirectId"),
   SupervisorChildGet: refused("SupervisorChildGet"),
@@ -1352,6 +1379,8 @@ const MATH_SHIMS = {
   FromBits: (_host, args) => num(fromBits(integer(args, 0))),
   AbsI64: (_host, args) => {
     const value = integer(args, 0);
+    if (value === -(1n << 63n))
+      throw new ShimFault("integer_overflow", "integer overflow");
     return int(value < 0n ? -value : value);
   },
   MinI64: (_host, args) => int(bigMin(integer(args, 0), integer(args, 1))),
@@ -1687,7 +1716,59 @@ function formatFloatFixed(value: number, decimals: bigint): string {
 
 // ── externs ─────────────────────────────────────────────────────────────────
 
+// Only the indices between front and front + size are occupied. A push or
+// pop at either end leaves the other entries in place.
+function deque(args: VmValue[]): Extract<VmValue, { kind: "deque" }> {
+  const handle = arg(args, 0);
+  if (handle.kind !== "deque" || handle.closed)
+    throw new TypeError("expected an open deque");
+  return handle;
+}
+
+function popDeque(args: VmValue[], front: boolean): VmValue {
+  const queue = deque(args);
+  if (queue.items.size === 0)
+    throw new ShimFault("vector_bounds", "pop from empty deque");
+  const at = front ? queue.front++ : queue.front + queue.items.size - 1;
+  const value = queue.items.get(at)!;
+  queue.items.delete(at);
+  return int(value);
+}
+
+function popFront(_host: ShimHost, args: VmValue[]): VmValue {
+  return popDeque(args, true);
+}
+
+function popBack(_host: ShimHost, args: VmValue[]): VmValue {
+  return popDeque(args, false);
+}
+
 const EXTERN_SHIMS: Record<string, RuntimeShim | Ordinary | undefined> = {
+  hew_deque_push_front: (_host, args) => {
+    const queue = deque(args);
+    queue.items.set(--queue.front, integer(args, 1));
+    return UNIT;
+  },
+  hew_deque_push_back: (_host, args) => {
+    const queue = deque(args);
+    queue.items.set(queue.front + queue.items.size, integer(args, 1));
+    return UNIT;
+  },
+  hew_deque_pop_front: popFront,
+  hew_deque_pop_back: popBack,
+  hew_deque_len: (_host, args) => int(BigInt(deque(args).items.size)),
+  hew_deque_is_empty: (_host, args) => bool(deque(args).items.size === 0),
+  hew_deque_free: (_host, args) => {
+    const queue = deque(args);
+    queue.items.clear();
+    queue.closed = true;
+    return UNIT;
+  },
+  hew_string_compare: compareStrings,
+  hew_string_drop: (_host, args) => {
+    indexed(args, 0).release();
+    return UNIT;
+  },
   hew_float_to_fixed: (_host, args) =>
     str(formatFloatFixed(real(args, 0), integer(args, 1))),
   hew_arena_instance_id_new: (host) => ({
@@ -1859,7 +1940,7 @@ const EXTERN_SHIMS: Record<string, RuntimeShim | Ordinary | undefined> = {
     str(regexHandle(args)?.find(text(args, 1)) ?? ""),
   ),
   hew_regex_find_all: bridged("regexBridge", (_host, args) =>
-    regexStrings(regexHandle(args)?.findAll(text(args, 1)) ?? []),
+    stringVector(regexHandle(args)?.findAll(text(args, 1)) ?? []),
   ),
   hew_regex_capture_index_one: bridged("regexBridge", (_host, args) =>
     regexCapture(regexHandle(args)?.capture(text(args, 1), integer(args, 2))),
@@ -1868,10 +1949,10 @@ const EXTERN_SHIMS: Record<string, RuntimeShim | Ordinary | undefined> = {
     regexCapture(regexHandle(args)?.captureNamed(text(args, 1), text(args, 2))),
   ),
   hew_regex_captures_flat: bridged("regexBridge", (_host, args) =>
-    regexStrings(regexHandle(args)?.captures(text(args, 1)) ?? []),
+    stringVector(regexHandle(args)?.captures(text(args, 1)) ?? []),
   ),
   hew_regex_find_all_submatch_flat: bridged("regexBridge", (_host, args) =>
-    regexStrings(regexHandle(args)?.findAllSubmatch(text(args, 1)) ?? []),
+    stringVector(regexHandle(args)?.findAllSubmatch(text(args, 1)) ?? []),
   ),
   hew_regex_capture_width: bridged("regexBridge", (_host, args) =>
     int(BigInt(regexHandle(args)?.captureWidth() ?? 0)),
@@ -2003,12 +2084,16 @@ function regexHandle(args: VmValue[]): CompiledRegex | undefined {
   return value.kind === "regex" ? value.handle : undefined;
 }
 
-function regexStrings(items: string[]): VmValue {
+function compareStrings(_host: ShimHost, args: VmValue[]): VmValue {
+  return int(BigInt(compareUtf8(text(args, 0), text(args, 1))));
+}
+
+function stringVector(items: string[]): VmValue {
   return { kind: "vector", elementType: "string", items: items.map(str) };
 }
 
 function regexCapture(capture: string | undefined): VmValue {
-  return regexStrings(capture === undefined ? [] : [capture]);
+  return stringVector(capture === undefined ? [] : [capture]);
 }
 
 function regexGroup(args: VmValue[]): [number, number] | undefined {

@@ -229,6 +229,32 @@ test("only an authored close may omit a safepoint cancellation edge, past its en
   );
 });
 
+test("opaque constructors require the selected close only for owned results", () => {
+  const bytecode = lifecyclePackage("stop");
+  const construct = {
+    op: "extern.call",
+    extern: 0,
+    args: [],
+    result: { value: 2, own: "none" },
+    result_shape: null,
+    normal: { to: 2, args: [] },
+    unwind: null,
+    span: null,
+  };
+  bytecode.externs.push({ id: 0, symbol: "hew_deque_new" });
+  bytecode.functions[0].blocks[1].term = construct;
+  assert.equal(admitPackage(bytecode), null);
+  construct.result.own = "owned";
+  assert.equal(admitPackage(bytecode)?.code, "sandbox.package.owner_result");
+  construct.result_resource = 0; // The record's close takes a different value.
+  assert.equal(admitPackage(bytecode)?.code, "sandbox.package.owner_result");
+  bytecode.resources.push({ kind: "opaque", ty: "Queue", close: 2 });
+  construct.result_resource = 1;
+  assert.equal(admitPackage(bytecode), null);
+  construct.result.own = "none";
+  assert.equal(admitPackage(bytecode)?.code, "sandbox.package.owner_result");
+});
+
 test("a timer package cannot request waiting admission", () => {
   const bytecode = lifecyclePackage("stop");
   bytecode.actors[0].handlers = [

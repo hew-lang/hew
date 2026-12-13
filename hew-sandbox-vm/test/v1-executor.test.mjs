@@ -835,7 +835,7 @@ for (const [operation, missing] of [
   ["TcpRead", "NativeIo::TcpRead"],
   ["FileOpenRead", "directoryRoots.read"],
   ["FileOpenWrite", "directoryRoots.write"],
-  ["StreamOpenFile", "NativeIo::StreamOpenFile"],
+  ["StreamOpenFile", "directoryRoots.read"],
 ]) {
   test(`v1: ${operation} without its host capability is refused at load`, async () => {
     const program = pkg({

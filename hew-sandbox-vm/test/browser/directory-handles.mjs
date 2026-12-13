@@ -4,9 +4,9 @@ export async function runDirectoryHandleCases(compiler, vm, source) {
   const assert = (condition, message) => {
     if (!condition) throw new Error(message);
   };
-  const compile = (source) => {
+  const compile = (source, files) => {
     const output = JSON.parse(
-      compiler.compileToSandboxBytecode(source, "sandbox-vm-export"),
+      compiler.compileToSandboxBytecode(source, "sandbox-vm-export", files),
     );
     assert(output.bytecode, JSON.stringify(output.diagnostics));
     return output.bytecode;
@@ -116,7 +116,14 @@ export async function runDirectoryHandleCases(compiler, vm, source) {
     const binary = await (await read(output, "binary")).arrayBuffer();
     assert(new Uint8Array(binary).join() === "65,255,66", "raw bytes changed");
 
-    await checkSharedFileCases(compile, vm, root, put, assert);
+    const shared = await checkSharedFileCases(
+      compiler,
+      compile,
+      vm,
+      root,
+      put,
+      assert,
+    );
     const trace = await vm.runBytecode(package_, options);
     assert(trace.result === "ok", JSON.stringify(trace.final_state));
     assert(
@@ -180,6 +187,35 @@ export async function runDirectoryHandleCases(compiler, vm, source) {
       invalidOpen.result === "sandbox_rejected" &&
         invalidOpen.final_state.step_count === 0,
       "a suspended file acquisition must verify its release before effects",
+    );
+    const retry = compile(`import std.stream;
+      fn main() {
+        let input = stream.open("payload").expect("open payload").take(2);
+        let timed_out = scope within 2ms {
+          let _ = input.recv();
+          false
+        } handle failure {
+          match failure {
+            .Deadline { message } => true,
+            .Fault { message } => panic(message),
+          }
+        };
+        assert(timed_out);
+        let first = input.recv().expect("read after cancellation");
+        let second = input.recv().expect("second chunk");
+        assert(first.len() == 4096 && second.len() == 4096);
+        assert(first[0] == 0 && second[0] == 80);
+        assert(input.recv().is_none());
+        input.close();
+        println("cursor recovered");
+      }`);
+    const retried = await vm.runBytecode(retry, {
+      directoryRoots: { read: root },
+    });
+    assert(
+      retried.result === "ok" &&
+        retried.final_state.stdout.join("") === "cursor recovered\n",
+      JSON.stringify(retried.final_state),
     );
     const cancellations = [];
     for (const access of ["read", "write"]) {
@@ -274,6 +310,7 @@ export async function runDirectoryHandleCases(compiler, vm, source) {
       result: "passed",
       stdout: trace.final_state.stdout,
       bytes: copied.length,
+      shared,
       noAuthority: refused.result,
       missingOwner: rejected.result,
       wrongOwner: wrongOwner.result,
@@ -284,9 +321,12 @@ export async function runDirectoryHandleCases(compiler, vm, source) {
   }
 }
 
-// Reuse the native and WASI programs and their binary inputs. The
-// browser can run these cases with an explicit read grant alone.
-async function checkSharedFileCases(compile, vm, root, put, assert) {
+// Run the same programs, binary inputs and expected outcomes as native
+// and WASI acceptance. Read their manifests with the compiler's TOML codec.
+async function checkSharedFileCases(compiler, compile, vm, root, put, assert) {
+  const { runForResult } =
+    await import("../../dist/interpreter/interpreter.js");
+  const bridges = vm.bridgesFromWasmModule(compiler);
   const load = async (relative) => {
     const response = await fetch(
       new URL(`../../../tests/core-acceptance/${relative}`, import.meta.url),
@@ -294,25 +334,114 @@ async function checkSharedFileCases(compile, vm, root, put, assert) {
     assert(response.ok, `missing acceptance input ${relative}`);
     return response;
   };
-  for (const name of ["empty", "invalid", "nul"]) {
+  const text = async (path) => (await load(path)).text();
+  for (const name of [
+    "empty",
+    "invalid",
+    "nul",
+    "read",
+    "capture-call",
+    "capture-drop",
+    "close",
+    "collect",
+    "fault-caller",
+    "fault-capture",
+    "fault-local",
+    "fault-record",
+    "record",
+    "return",
+    "scope",
+  ]) {
     const path = `resource-${name}.bin`;
     const response = await load(`fixtures/file-resources/${path}`);
     await put(root, path, new Uint8Array(await response.arrayBuffer()));
   }
-  for (const [name, status, stdout] of [
-    ["file-resource-read-errors", 0, "read results\n"],
-    ["error-edge-config-io", 1, "loading app.conf: Io: NotFound\n"],
-  ]) {
-    const source = await (await load(`cases/${name}.hew`)).text();
-    const trace = await vm.runBytecode(compile(source), {
-      directoryRoots: { read: root },
+  const read = [
+    "file-resource-read-errors",
+    "error-edge-config-io",
+    "actor-init-deferred-resource",
+    "actor-lifecycle-hooks",
+    "actor-methods",
+    "actor-stop-hook-fault",
+    "affine-nested-resource",
+    "defer-resources",
+    "file-resource-lifetimes",
+    "file-stream-heap",
+    "pattern-let-else",
+    "resource-if-let-drop-explicit-close",
+    "resource-if-let-drop-if-let-resource-implicit-close",
+    "resource-param-trap-borrows",
+    "select-file-stream",
+    "stream_last_error_drops_cleanly",
+  ];
+  const write = [
+    "directory-capabilities-cancellation",
+    "directory-capabilities-copy",
+    "file-resource-cursors",
+    "stream-content-io",
+    "stream-lines-chunks-take",
+    "supervisor-wired-file-construction",
+    "std_panic_wrappers_success",
+  ];
+  const failures = new Map([
+    ["actor-init-deferred-fault-before", "UserPanic"],
+    ["actor-init-deferred-fault-after-first", "UserPanic"],
+    ["actor-init-deferred-fault-after-all", "UserPanic"],
+    ["file-resource-fault", "DivideByZero"],
+  ]);
+  function field([type, entries], key) {
+    assert(type === "object", `expected table with ${key}`);
+    const entry = entries.find(([name]) => name === key);
+    assert(entry, `missing manifest field ${key}`);
+    return entry[1];
+  }
+  const names = [...read, ...write, ...failures.keys()];
+  for (const name of names) {
+    const manifest = JSON.parse(
+      compiler.executeCodec(
+        JSON.stringify({
+          encoding_value: {
+            format: "Toml",
+            operation: "parse",
+            text: await text(`cases/${name}.toml`),
+          },
+        }),
+      ),
+    );
+    const rows = field(manifest.value, "case")[1];
+    assert(rows.length === 1 && field(rows[0], "id")[1] === name, name);
+    const source = await text(field(rows[0], "source")[1]);
+    const expected = field(rows[0], "expected");
+    const files =
+      name === "directory-capabilities-copy"
+        ? new Map([
+            [
+              "worker.hew",
+              await text("fixtures/construction-capabilities/worker.hew"),
+            ],
+          ])
+        : undefined;
+    const trace = await runForResult(compile(source, files), {
+      ...bridges,
+      directoryRoots: write.includes(name)
+        ? { read: root, write: root }
+        : { read: root },
+      stepBudget: 10_000_000,
     });
     const final = trace.final_state;
+    const fault = failures.get(name);
+    const expectedExit = Number(field(expected, "exit")[1]);
+    const statusMatches = fault
+      ? expectedExit === 1 &&
+        ["panic", "trap"].includes(trace.result) &&
+        final.stderr.join("").includes(`failure: ${fault}`)
+      : trace.result === "ok" && final.exit_code === expectedExit;
     assert(
-      final.exit_code === status && final.stdout.join("") === stdout,
+      statusMatches && final.stdout.join("") === field(expected, "stdout")[1],
       `${name}: ${JSON.stringify(final)}`,
     );
   }
+  return names.length;
 }
 
 async function checkBudgetRetirement(compile, vm, options, root, assert) {

@@ -848,7 +848,10 @@ class ExecutorV1 {
     this.managed = new ManagedLayouts(pkg.managed_types ?? [], (value, type) =>
       this.managedRetained(value, type),
     );
-    this.directories = new BrowserDirectories(options.directoryRoots);
+    this.directories = new BrowserDirectories(
+      this.pipes,
+      options.directoryRoots,
+    );
     this.scheduler = new FrameScheduler(
       trace,
       policy,
@@ -4427,14 +4430,16 @@ class ExecutorV1 {
         if (stream.kind !== "stream") throw new TypeError("expected a stream");
         // Only a delivered item consumes a slot. An empty try_recv or a
         // losing select arm must leave the next read available.
-        const option = (item: VmValue | null) => {
-          if (item !== null && stream.remaining !== undefined)
-            stream.remaining--;
-          return this.variant(
+        const wrap = (item: VmValue | null) =>
+          this.variant(
             term.result_shape,
             item === null ? "OptionNone" : "OptionSome",
             item === null ? [] : [item],
           );
+        const option = (item: VmValue | null) => {
+          if (item !== null && stream.remaining !== undefined)
+            stream.remaining--;
+          return wrap(item);
         };
         if (stream.remaining === 0n) {
           if (term.result && term.result !== "never")
@@ -4445,6 +4450,41 @@ class ExecutorV1 {
         const adapter = this.generatorStreams.get(stream.channelId);
         if (adapter) {
           this.receiveGeneratorStream(act, term, adapter, option);
+          return;
+        }
+        const pull = this.pipes.source(stream);
+        if (pull) {
+          let waiting = true;
+          let accept: (() => void) | undefined;
+          const wake = this.park(
+            act,
+            term,
+            () => {
+              waiting = false;
+            },
+            () => {
+              if (!accept) return;
+              accept();
+              if (stream.remaining !== undefined) stream.remaining--;
+            },
+          );
+          this.scheduler.submitHost(
+            act.context.id,
+            pull(),
+            (item) => {
+              if (!waiting) return;
+              accept = item?.accept;
+              wake(wrap(item?.value ?? null));
+            },
+            (error) => {
+              if (waiting)
+                wake(UNIT, {
+                  kind: "panic",
+                  message:
+                    error instanceof Error ? error.message : String(error),
+                });
+            },
+          );
           return;
         }
         if (term.result && term.result !== "never") {

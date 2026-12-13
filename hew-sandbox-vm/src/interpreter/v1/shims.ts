@@ -327,6 +327,10 @@ export function resolveRuntime(
           const operation = entry.detail;
           return ordinary((host) => host.fileError(operation));
         }
+        case "StreamIsValid":
+          return ordinary((host, args) =>
+            bool(!host.pipes!.isClosed(arg(args, 0))),
+          );
         case "ErrnoKind":
           return ordinary((_host, args) => errnoKindShim(integer(args, 0)));
         default:
@@ -544,7 +548,7 @@ const NATIVE_IO_ROUTES = {
   DirectoryOpenWriteFile: "DirectoryOpenWriteFile",
   FileOpenRead: "FileOpenRead",
   FileOpenWrite: "FileOpenWrite",
-  StreamOpenFile: refused("NativeIo::StreamOpenFile", true),
+  StreamOpenFile: "StreamOpenFile",
   FileRead: "FileRead",
   FileWrite: "FileWrite",
 } as const satisfies {

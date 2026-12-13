@@ -320,8 +320,10 @@ function checkAdmission(
               : term.result_resource;
           const resource = slot == null ? undefined : pkg.resources?.[slot];
           if (
-            resource?.kind !== "nominal" ||
-            resource.release !== acquisition.release ||
+            (acquisition.action === "stream"
+              ? resource?.kind !== "stream"
+              : resource?.kind !== "nominal" ||
+                resource.release !== acquisition.release) ||
             term.result == null ||
             term.result === "never"
           )

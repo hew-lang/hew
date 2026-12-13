@@ -1,3 +1,4 @@
+import type { Pipes } from "./pipes.js";
 import { bytesValue, vectorItems, UNIT, type VmValue } from "../values.js";
 
 /** Authority comes only from the embedding host, never from a path or cwd. */
@@ -29,6 +30,8 @@ export interface BrowserIoResult {
 }
 
 export const DIRECTORY_OPERATIONS = {
+  hew_fs_mkdir_all: { action: "mkdirAll", access: "write", fromRoot: true },
+  hew_file_delete: { action: "delete", access: "write", fromRoot: true },
   hew_dir_open_read: {
     release: "hew_dir_read_close",
     action: "root",
@@ -71,6 +74,7 @@ export const DIRECTORY_OPERATIONS = {
 // Each path open has the same owner and close operation as its
 // directory-relative counterpart. Only the source of the root differs.
 const FILE_ACQUISITIONS = {
+  StreamOpenFile: { action: "stream", access: "read", fromRoot: true },
   DirectoryOpenReadFile: DIRECTORY_OPERATIONS.hew_dir_read_open_file,
   DirectoryOpenWriteFile: DIRECTORY_OPERATIONS.hew_dir_write_open_file,
   FileOpenRead: {
@@ -111,7 +115,9 @@ function errorOf(error: unknown): BrowserIoError {
         ? 1
         : name === "NotAllowedError" || name === "SecurityError"
           ? 2
-          : 0,
+          : name === "NotSupportedError"
+            ? 6
+            : 0,
     message: error instanceof Error ? error.message : String(error),
   };
 }
@@ -152,6 +158,7 @@ function ownerOf(
 async function directory(
   root: FileSystemDirectoryHandle,
   parts: string[],
+  create = false,
 ): Promise<FileSystemDirectoryHandle> {
   const stack = [root];
   for (const part of parts) {
@@ -163,9 +170,24 @@ async function directory(
           "NotAllowedError",
         );
       stack.pop();
-    } else stack.push(await stack[stack.length - 1]!.getDirectoryHandle(part));
+    } else
+      stack.push(
+        await stack[stack.length - 1]!.getDirectoryHandle(part, { create }),
+      );
   }
   return stack[stack.length - 1]!;
+}
+
+async function fileAt(
+  parent: FileSystemDirectoryHandle,
+  parts: string[],
+  create: boolean,
+): Promise<FileSystemFileHandle> {
+  const name = parts.pop()!;
+  if (!name || name === "." || name === "..")
+    throw new Error("file path must name a regular file");
+  const target = await directory(parent, parts);
+  return target.getFileHandle(name, { create });
 }
 
 export class BrowserDirectories {
@@ -207,10 +229,13 @@ export class BrowserDirectories {
     }
   }
 
-  constructor(private readonly roots: DirectoryRoots = {}) {}
+  constructor(
+    private readonly pipes: Pipes,
+    private readonly roots: DirectoryRoots = {},
+  ) {}
 
   call(
-    operation: Extract<DirectoryOperation, { action: "file" }>,
+    operation: Extract<DirectoryOperation, { action: "file" | "stream" }>,
     args: VmValue[],
     resource?: number | null,
   ): Promise<BrowserIoResult>;
@@ -244,11 +269,40 @@ export class BrowserDirectories {
       this.owners.delete(value);
       return UNIT;
     }
+    if (operation.action === "mkdirAll" || operation.action === "delete")
+      return this.changePath(operation.action, args[0]);
     if (resource == null)
       throw new Error(
         "filesystem acquisition has no compiler-selected owner slot",
       );
     return this.acquire(operation, args, resource);
+  }
+
+  private async changePath(
+    action: "mkdirAll" | "delete",
+    path: VmValue | undefined,
+  ): Promise<BrowserIoResult> {
+    try {
+      const root = this.roots.write;
+      if (!root)
+        throw new DOMException("no write directory", "NotAllowedError");
+      const parts = pathOf(path).split("/");
+      if (action === "mkdirAll") {
+        await directory(root, parts, true);
+      } else {
+        // fs.delete removes a file only. Retain the typed handle throughout.
+        const file = await fileAt(root, parts, false);
+        if (!("remove" in file) || typeof file.remove !== "function")
+          throw new DOMException(
+            "file removal unavailable",
+            "NotSupportedError",
+          );
+        await file.remove();
+      }
+      return { value: { kind: "i64", value: 0n }, error: null };
+    } catch (error) {
+      return { value: { kind: "i64", value: -1n }, error: errorOf(error) };
+    }
   }
 
   private async acquire(
@@ -278,14 +332,28 @@ export class BrowserDirectories {
           "NotAllowedError",
         );
       const parts = path.split("/");
-      if (operation.action === "file") {
-        const name = parts.pop()!;
-        if (!name || name === "." || name === "..")
-          throw new Error("file path must name a regular file");
-        const target = await directory(parent, parts);
-        const file = await target.getFileHandle(name, {
-          create: operation.access === "write",
-        });
+      if (operation.action === "file" || operation.action === "stream") {
+        const file = await fileAt(parent, parts, operation.access === "write");
+        if (operation.action === "stream") {
+          let cursor = 0;
+          const value = this.pipes.fromSource(async () => {
+            // Match FileReadStream. Keep at most the requested chunk in
+            // memory and start no work for a losing select arm.
+            const start = cursor;
+            const snapshot = await file.getFile();
+            const bytes = await snapshot
+              .slice(start, start + 4096)
+              .arrayBuffer();
+            if (!bytes.byteLength) return null;
+            return {
+              value: bytesValue(new Uint8Array(bytes)),
+              accept() {
+                cursor = start + bytes.byteLength;
+              },
+            };
+          });
+          return { value, error: null };
+        }
         if (operation.access === "write") {
           // Native open_write truncates before publishing the owner. FSA only
           // publishes writes on close, so close this truncation before resuming.
@@ -307,6 +375,8 @@ export class BrowserDirectories {
       } else owner.handle = await directory(parent, parts);
       return this.owned(resource, owner, null);
     } catch (error) {
+      if (operation.action === "stream")
+        return { value: this.pipes.fromSource(null), error: errorOf(error) };
       return this.owned(resource, owner, errorOf(error));
     }
   }

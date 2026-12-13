@@ -260,7 +260,7 @@ prose_label = "`std.fs.read`, `std.stream.open`, `std.fs.open_read`, `std.fs.ope
 reason = "the WASI host must preopen a directory containing the guest path. The CLI and browser supply no ambient filesystem access"
 checker = "pass"
 runtime = "host-dependent"
-runtime_status = "Browser file opens and whole-file reads and writes use the OPFS directory supplied for that direction. WASI preview1 reads and writes regular files under explicit directory grants. On WASI, stream reads, line adapters, EOF and select use the same managed results as native execution. Atomic replacement reports uncertain durability when the host cannot sync the directory after a rename. Metadata and bounded reads without following the final symlink use the same grants. WASI preview1 lacks numeric owners, Unix modes, file locks and filesystem capacity queries."
+runtime_status = "Browser file opens, whole-file reads and writes, file streams and directory creation use the OPFS directory supplied for that direction. File deletion requires removal through a file handle. WASI preview1 reads and writes regular files under explicit directory grants. On WASI, stream reads, line adapters, EOF and select use the same managed results as native execution. Atomic replacement reports uncertain durability when the host cannot sync the directory after a rename. Metadata and bounded reads without following the final symlink use the same grants. WASI preview1 lacks numeric owners, Unix modes, file locks and filesystem capacity queries."
 categories = ["stdlib", "filesystem"]
 
 [[feature]]

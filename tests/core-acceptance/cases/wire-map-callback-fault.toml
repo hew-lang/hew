@@ -4,6 +4,7 @@ intent = "Wire decoding preserves a selected key callback fault and releases par
 source = "../vertical-slice/accept/wire_map_callback_fault.hew"
 suites = ["acceptance", "safety"]
 timeout_seconds = 15
+engines = ["threads", "wasi", "vm"]
 
 [case.expected]
 stdout = ""

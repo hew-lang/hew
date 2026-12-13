@@ -45,10 +45,10 @@
 
 - Report a single actor failure when a handler observes an external stop.
   Retain independent cleanup failures and omit child cancellation acknowledgements.
-- Record new replay schedules for pipe writes and browser stop hooks.
-  A ready pipe write can continue in the current turn. Releasing its
-  message no longer interrupts a sleeping actor. Browser stop hooks take
-  a scheduler turn.
+- Record new replay schedules for pipe writes, browser collection callbacks
+  and browser stop hooks. A ready pipe write and a call to `Hash` or `Eq`
+  can continue in the current turn. Releasing a message no longer wakes
+  a sleeping actor. Browser stop hooks take a scheduler turn.
 - Recompile saved sandbox programs with rejecting `select` arms. The VM
   requires the request layout at the point where a call can be refused.
 - The sandbox compiler takes the checked sources when emitting bytecode.

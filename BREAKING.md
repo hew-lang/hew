@@ -62,10 +62,11 @@ Old spellings and layouts quoted below are history, not current guidance.
 - **Resource cleanup in the browser VM** now releases discarded mailbox
   payloads from last to first, after pending timers and before actor state.
 - **Replay tools** should record a fresh schedule for programs that send
-  through pipes or run browser stop hooks. A successful write with room
-  in the pipe can continue in the same turn. The runtime no longer wakes
-  a sleeping handler to release its message. A browser stop hook takes a
-  scheduler turn.
+  through pipes, use custom hashing or equality in the browser, or run
+  browser stop hooks. A pipe write with room can finish in the same turn.
+  The runtime no longer wakes a sleeping handler to release its message.
+  Browser calls to `Hash` and `Eq` enter the callback in the caller’s turn.
+  A browser stop hook takes a scheduler turn.
 - **Recompile sandbox packages with selected rejecting calls.** The browser
   VM checks for the request layout at call start. Older packages lacked the
   data needed to redirect a refused request. When `main` fails, pending actor

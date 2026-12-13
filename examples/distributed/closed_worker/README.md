@@ -172,9 +172,11 @@ that starts at ten units.
 python3 examples/distributed/closed_worker/run.py --recover
 ```
 
-The [coordinator](reservations/dispatch.hew) saves orders 27 and 29 in
-its [inbox](reservations/inbox.hew) before it prints `QUEUED`. Order 30
-gets `BUSY`. The caller still owns that order.
+Three orders arrive together. The [coordinator](reservations/dispatch.hew)
+has two slots in its [inbox](reservations/inbox.hew). It saves orders 27
+and 29 in a single write before printing the first `QUEUED`. Order 30
+gets `BUSY` and stays with the caller. A single order gets its own write
+immediately, even when a slot remains free.
 
 The [worker](reservations/engine.hew) reserves two units for order 27.
 It writes the new balance and a receipt together with `fs.write_atomic`.

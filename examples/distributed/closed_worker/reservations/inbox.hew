@@ -21,13 +21,19 @@ fn save(orders: Vec<Order>) {
 pub actor Inbox {
     var pending: Vec<Order>;
 
-    receive fn offer(order: Order) -> bool {
-        if pending.len() >= LIMIT {
-            return false;
+    receive fn offer(orders: Vec<Order>) -> i64 {
+        let before = pending.len();
+        for order in orders {
+            if pending.len() >= LIMIT {
+                break;
+            }
+            pending.push(order);
         }
-        pending.push(order);
-        save(pending);
-        true
+        let accepted = pending.len() - before;
+        if accepted > 0 {
+            save(pending);
+        }
+        accepted
     }
 
     receive fn entries() -> Vec<Order> {
@@ -48,12 +54,14 @@ pub fn open() -> Inbox {
     spawn Inbox { pending: state.orders }
 }
 
-pub fn submit(queue: Inbox, order: Order) -> bool {
-    let accepted = queue.offer(order).expect("admission");
-    if accepted {
-        println(f"QUEUED {order.number}");
-    } else {
-        println(f"BUSY {order.number}");
+// The caller already has these orders. Never wait for another order to
+// fill a batch. Report only the prefix that made it to stable storage.
+pub fn submit(queue: Inbox, orders: Vec<Order>) -> i64 {
+    let accepted = queue.offer(orders).expect("admission");
+    for index in 0..orders.len() {
+        let number = orders[index].number;
+        let status = if index < accepted { "QUEUED" } else { "BUSY" };
+        println(f"{status} {number}");
     }
     accepted
 }

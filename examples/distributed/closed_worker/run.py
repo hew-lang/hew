@@ -361,6 +361,8 @@ def recover(root, start):
     try_upgrade(first, "REFUSED warehouse missing available")
     dispatcher.send("reserve")
     dispatcher.expect("QUEUED 27")
+    # The first acknowledgement covers a write of the entire accepted prefix.
+    check_inbox("dispatch", [(27, 2), (29, 1)])
     dispatcher.expect("QUEUED 29")
     dispatcher.expect("BUSY 30")
     first.expect("COMMITTED warehouse 27")

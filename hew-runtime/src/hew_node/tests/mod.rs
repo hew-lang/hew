@@ -785,9 +785,8 @@ fn remote_call_for_test(
         reply_table().register_with_waker(key, Some(waker), PendingReplyKind::Ask(0));
     let call = Box::into_raw(Box::new(HewRemoteCall {
         route: RemoteCallRoute::Wire(
-            pending,
-            test_location(1, 1),
-            0,
+            Arc::clone(&pending),
+            remote_call::WireEscape::new(&pending, test_location(1, 1), 0),
             crate::request_state::RequestKind::CallWait,
         ),
         timer,

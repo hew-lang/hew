@@ -3,6 +3,43 @@
 use super::inbound::{connect_started_nodes, SimulatedNodeClock};
 use super::*;
 
+#[test]
+fn probes_that_overtake_their_ask_follow_its_publication_once() {
+    use crate::actor_native::wait_graph::remote::Escape;
+    use crate::envelope::{decode_wire_frame, EnvelopeMessage, WaitProbe, WireFrame};
+
+    let table = ReplyRoutingTable::new();
+    let (id, pending) = table.register(ConnectionKey::new(ptr::null(), 17));
+    let target = test_location(741, 99);
+    let route = remote_call::WireEscape::new(&pending, target, 5);
+    let own = WaitProbe { probe: 13, hops: 0 };
+    let forwarded = WaitProbe { probe: 21, hops: 1 };
+
+    // Neither the initiating probe nor a forwarded one can reach a reader
+    // before the request that gives the reader its routing entry.
+    route.forward(own);
+    route.forward(forwarded);
+    route.forward(own);
+    let mut delivered = Vec::new();
+    route.request_sent(|bytes| {
+        let WireFrame::Envelope(frame) = decode_wire_frame(bytes).unwrap() else {
+            panic!("expected a probe envelope");
+        };
+        assert_eq!(frame.request_id, id);
+        assert_eq!(frame.target, Some(target));
+        delivered.push(frame.message);
+        true
+    });
+    assert_eq!(
+        delivered,
+        [
+            EnvelopeMessage::WaitProbe(own),
+            EnvelopeMessage::WaitProbe(forwarded)
+        ]
+    );
+    route.request_sent(|_| panic!("a probe was replayed"));
+}
+
 // ── Reply routing table unit tests ─────────────────────────────────
 
 #[test]
@@ -823,9 +860,8 @@ fn remote_call_setup_expiry_and_cancel_do_not_wait_for_a_blocked_sender() {
                     let (_, _, call) = remote_call_for_test(key);
                     // SAFETY: this thread exclusively owns the fresh call.
                     unsafe {
-                        if let RemoteCallRoute::Wire(_, location, token, _) = &mut (*call).route {
-                            *location = target;
-                            *token = publication;
+                        if let RemoteCallRoute::Wire(pending, route, _) = &mut (*call).route {
+                            *route = remote_call::WireEscape::new(pending, target, publication);
                         }
                         (*call).deadline = crate::request_deadline::RequestDeadline::from_raw(0);
                     }

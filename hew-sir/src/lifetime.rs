@@ -58,6 +58,9 @@ const CELL_CHUNK: usize = 64;
 struct Cells {
     chunks: Vec<std::rc::Rc<[u8; CELL_CHUNK]>>,
     len: usize,
+    // Only the diagnostic replay needs a per-operation write set. The
+    // fixed-point solver continues to share chunks without a change log.
+    changed: Option<Vec<usize>>,
 }
 
 impl Cells {
@@ -66,6 +69,7 @@ impl Cells {
         Self {
             chunks: vec![chunk; len.div_ceil(CELL_CHUNK)],
             len,
+            changed: None,
         }
     }
 
@@ -83,7 +87,11 @@ impl Cells {
         if len % CELL_CHUNK != 0 {
             chunks.push(std::rc::Rc::new(chunk));
         }
-        Self { chunks, len }
+        Self {
+            chunks,
+            len,
+            changed: None,
+        }
     }
 
     fn set(&mut self, index: usize, cell: u8) {
@@ -91,7 +99,16 @@ impl Cells {
         let chunk = &mut self.chunks[index / CELL_CHUNK];
         if chunk[index % CELL_CHUNK] != cell {
             std::rc::Rc::make_mut(chunk)[index % CELL_CHUNK] = cell;
+            if let Some(changed) = &mut self.changed {
+                changed.push(index);
+            }
         }
+    }
+
+    fn changes(&mut self) -> impl Iterator<Item = usize> + '_ {
+        self.changed
+            .iter_mut()
+            .flat_map(|changed| changed.drain(..))
     }
 
     /// Union `other`'s possibilities into these cells; true if any changed.
@@ -261,55 +278,136 @@ impl DebugAvailabilityChange {
     }
 }
 
+/// The same cells the lifetime flow updates determine whether a debugger
+/// can read a binding. A projection needs both its root and every leaf.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum DebugCell {
+    Value(usize),
+    Scalar(usize),
+    Local(usize),
+    Leaf(usize),
+}
+
+impl DebugCell {
+    fn live(self, state: &State) -> bool {
+        let cell = match self {
+            Self::Value(i) => state.values[i],
+            Self::Scalar(i) => state.scalar_values[i],
+            Self::Local(i) => state.locals[i],
+            Self::Leaf(i) => state.places[i],
+        };
+        cell == LIVE
+    }
+}
+
+/// Resolve the projection plan once per function. The inverse index lets
+/// one operation invalidate just the bindings that read its changed cells.
+#[derive(Default)]
+struct DebugInputs {
+    bindings: BTreeMap<PlaceBase, Vec<DebugCell>>,
+    readers: BTreeMap<DebugCell, Vec<PlaceBase>>,
+}
+
+impl DebugInputs {
+    fn new(flow: &Flow<'_>) -> Self {
+        let mut inputs = Self::default();
+        for &base in &flow.debug_bindings {
+            let Some(cells) = flow.debug_cells(base) else {
+                continue;
+            };
+            for &cell in &cells {
+                inputs.readers.entry(cell).or_default().push(base);
+            }
+            inputs.bindings.insert(base, cells);
+        }
+        inputs
+    }
+
+    fn changed(&self, state: &mut State, affected: &mut BTreeSet<PlaceBase>) {
+        let mut visit = |cell| {
+            if let Some(readers) = self.readers.get(&cell) {
+                affected.extend(readers);
+            }
+        };
+        for i in state.values.changes() {
+            visit(DebugCell::Value(i));
+        }
+        for i in state.scalar_values.changes() {
+            visit(DebugCell::Scalar(i));
+        }
+        for i in state.locals.changes() {
+            visit(DebugCell::Local(i));
+        }
+        for i in state.places.changes() {
+            visit(DebugCell::Leaf(i));
+        }
+    }
+}
+
 /// Record one fixed-point alternative, intersecting it with the previous
 /// alternatives as their deltas are replayed in operation order.
-struct DebugRecorder {
+struct DebugRecorder<'a> {
+    inputs: &'a DebugInputs,
     previous: Option<BlockDebugAvailability>,
     current: BTreeSet<PlaceBase>,
     result: BlockDebugAvailability,
 }
 
-impl DebugRecorder {
-    fn new(previous: Option<BlockDebugAvailability>) -> Self {
+impl<'a> DebugRecorder<'a> {
+    fn new(inputs: &'a DebugInputs, previous: Option<BlockDebugAvailability>) -> Self {
         Self {
+            inputs,
             previous,
             current: BTreeSet::new(),
             result: BlockDebugAvailability::default(),
         }
     }
 
-    fn record(&mut self, position: usize, flow: &Flow<'_>, state: &State) {
-        if let Some(previous) = &mut self.previous {
-            if position > 0 {
-                previous.changes[position - 1].apply(&mut previous.entry);
-            }
-        }
-        let candidates = self
-            .previous
-            .as_ref()
-            .map_or(&flow.debug_bindings, |previous| &previous.entry);
+    fn record(&mut self, position: usize, state: &mut State) {
         if position == 0 {
-            self.current.extend(
-                candidates
-                    .iter()
-                    .copied()
-                    .filter(|&base| flow.debug_contents(base, state)),
-            );
-            self.result.entry = self.current.clone();
+            if !self.inputs.bindings.is_empty() {
+                state.values.changed = Some(Vec::new());
+                state.scalar_values.changed = Some(Vec::new());
+                state.locals.changed = Some(Vec::new());
+                state.places.changed = Some(Vec::new());
+            }
+            for (&base, cells) in &self.inputs.bindings {
+                if self
+                    .previous
+                    .as_ref()
+                    .is_none_or(|prev| prev.entry.contains(&base))
+                    && cells.iter().all(|cell| cell.live(state))
+                {
+                    self.current.insert(base);
+                }
+            }
+            self.result.entry.clone_from(&self.current);
             return;
         }
+        let mut affected = BTreeSet::new();
+        self.inputs.changed(state, &mut affected);
+        if let Some(previous) = &mut self.previous {
+            // The intersection can change even when this path did nothing.
+            let delta = &previous.changes[position - 1];
+            delta.apply(&mut previous.entry);
+            affected.extend(&delta.added);
+            affected.extend(&delta.removed);
+        }
         let mut change = DebugAvailabilityChange::default();
-        self.current.retain(|base| {
-            let retained = candidates.contains(base) && flow.debug_contents(*base, state);
-            if !retained {
-                change.removed.push(*base);
-            }
-            retained
-        });
-        for &base in candidates {
-            if !self.current.contains(&base) && flow.debug_contents(base, state) {
-                self.current.insert(base);
-                change.added.push(base);
+        for base in affected {
+            let live = self
+                .previous
+                .as_ref()
+                .is_none_or(|prev| prev.entry.contains(&base))
+                && self.inputs.bindings[&base]
+                    .iter()
+                    .all(|cell| cell.live(state));
+            if live {
+                if self.current.insert(base) {
+                    change.added.push(base);
+                }
+            } else if self.current.remove(&base) {
+                change.removed.push(base);
             }
         }
         self.result.changes.push(change);
@@ -772,6 +870,7 @@ pub(crate) fn verify(
     lifetimes.ambiguous_owners.clear();
     lifetimes.generator_residency.clear();
     lifetimes.reachable.extend(incoming.keys().copied());
+    let debug_inputs = DebugInputs::new(&flow);
     for (block, alternatives) in incoming {
         // Cleanup has one disposition per operation. Keep the exit-cause
         // certainty common to all alternatives without merging their owners.
@@ -780,7 +879,7 @@ pub(crate) fn verify(
             .fold(0, |causes, state| causes | state.exit);
         let mut availability = None;
         for state in alternatives {
-            let mut recorder = DebugRecorder::new(availability);
+            let mut recorder = DebugRecorder::new(&debug_inputs, availability);
             flow.block(
                 block,
                 state,
@@ -1642,46 +1741,39 @@ impl<'a> Flow<'a> {
         Some((edge.target, state))
     }
 
-    fn debug_contents(&self, base: PlaceBase, state: &State) -> bool {
-        let root_is_live = |root| match root {
-            OwnerRoot::Local(place) => state.locals[self.local_indices[&place]] == LIVE,
-            OwnerRoot::Session(_) => true,
-            OwnerRoot::Value(value) => self.debug_value(value, state),
-        };
-        match base {
+    /// An absent plan cannot name live contents. A guaranteed root needs
+    /// no cell of its own, but its selected leaves still have to be live.
+    fn debug_cells(&self, base: PlaceBase) -> Option<Vec<DebugCell>> {
+        let (root, leaves) = match base {
             PlaceBase::Value(value) => {
-                self.debug_value(value, state)
-                    && self
-                        .projections
-                        .leaves(OwnerRoot::Value(value))
-                        .is_none_or(|leaves| {
-                            leaves
-                                .iter()
-                                .all(|leaf| state.places[self.place_indices[leaf]] == LIVE)
-                        })
+                let root = OwnerRoot::Value(value);
+                (root, self.projections.leaves(root).unwrap_or_default())
             }
             PlaceBase::Place(place) => {
-                self.projections
-                    .projection(place)
-                    .is_some_and(|projection| {
-                        root_is_live(projection.root)
-                            && projection
-                                .leaves
-                                .iter()
-                                .all(|leaf| state.places[self.place_indices[leaf]] == LIVE)
-                    })
+                let projection = self.projections.projection(place)?;
+                (projection.root, projection.leaves.as_slice())
+            }
+        };
+        let mut cells = Vec::with_capacity(1 + leaves.len());
+        match root {
+            OwnerRoot::Local(place) => cells.push(DebugCell::Local(self.local_indices[&place])),
+            OwnerRoot::Session(_) => {}
+            OwnerRoot::Value(value) => {
+                if let Some(&index) = self.indices.get(&value) {
+                    cells.push(DebugCell::Value(index));
+                } else if let Some(&index) = self.scalar_indices.get(&value) {
+                    cells.push(DebugCell::Scalar(index));
+                } else if !self.guaranteed.contains(&value) {
+                    return None;
+                }
             }
         }
-    }
-
-    fn debug_value(&self, value: ValueId, state: &State) -> bool {
-        if let Some(&index) = self.indices.get(&value) {
-            state.values[index] == LIVE
-        } else if let Some(&index) = self.scalar_indices.get(&value) {
-            state.scalar_values[index] == LIVE
-        } else {
-            self.guaranteed.contains(&value)
-        }
+        cells.extend(
+            leaves
+                .iter()
+                .map(|leaf| DebugCell::Leaf(self.place_indices[leaf])),
+        );
+        Some(cells)
     }
 
     fn record_suspension_owners(
@@ -1748,7 +1840,7 @@ impl<'a> Flow<'a> {
         cleanup_exit: u8,
         emit: &mut impl FnMut(Violation),
         lifetimes: &mut PlaceLifetimes,
-        mut debug: Option<&mut DebugRecorder>,
+        mut debug: Option<&mut DebugRecorder<'_>>,
     ) -> Vec<(BlockId, State)> {
         let block = self.blocks[&id];
         if state.defers.invalid_join {
@@ -1773,7 +1865,7 @@ impl<'a> Flow<'a> {
             debug.as_deref_mut(),
         );
         if let Some(debug) = debug {
-            debug.record(block.ops.len(), self, &state);
+            debug.record(block.ops.len(), &mut state);
             self.record_suspension_owners(id, block.ops.len(), &state, lifetimes);
         }
         let failure_inputs = match &block.terminator {
@@ -2270,11 +2362,11 @@ impl<'a> Flow<'a> {
         cleanup_exit: u8,
         emit: &mut impl FnMut(Violation),
         lifetimes: &mut PlaceLifetimes,
-        mut debug: Option<&mut DebugRecorder>,
+        mut debug: Option<&mut DebugRecorder<'_>>,
     ) {
         for (index, op) in operations.iter().enumerate() {
             if let Some(debug) = debug.as_deref_mut() {
-                debug.record(index, self, state);
+                debug.record(index, state);
                 self.record_suspension_owners(id, index, state, lifetimes);
             }
             if matches!(op.kind, SemOpKind::FinishLinearReceiver) {
@@ -3621,6 +3713,72 @@ mod tests {
             assert_eq!(lifetimes.debug_at(block, points.len()), None);
         }
         assert_eq!(lifetimes.debug_at(BlockId(99), 0), None);
+    }
+
+    #[test]
+    fn debug_changes_intersect_path_deltas_and_shared_leaves() {
+        use super::{Cells, DebugCell, DebugInputs, DebugRecorder, PlaceBase, State, DEAD, LIVE};
+
+        let whole = PlaceBase::Value(ValueId(0));
+        let field = PlaceBase::Place(crate::PlaceId(0));
+        let root = DebugCell::Value(0);
+        let leaf = DebugCell::Leaf(0);
+        let other = DebugCell::Leaf(1);
+        let inputs = DebugInputs {
+            bindings: [(whole, vec![root, leaf, other]), (field, vec![root, leaf])].into(),
+            readers: [
+                (root, vec![whole, field]),
+                (leaf, vec![whole, field]),
+                (other, vec![whole]),
+            ]
+            .into(),
+        };
+        let mut state = State {
+            values: Cells::new(1, LIVE),
+            scalar_values: Cells::new(0, DEAD),
+            locals: Cells::new(0, DEAD),
+            places: Cells::new(2, LIVE),
+            fault: DEAD,
+            exit: super::ORDINARY,
+            defers: crate::defer::Schedule::default(),
+            receiver_return: false,
+            unstarted_close: false,
+            linear_origins: crate::linear::Origins::default(),
+            release_inputs: crate::defer::LocalReleaseInputs::default(),
+        };
+        let mut first = DebugRecorder::new(&inputs, None);
+        first.record(0, &mut state);
+        state.places.set(1, DEAD);
+        first.record(1, &mut state);
+        state.places.set(1, LIVE);
+        first.record(2, &mut state);
+        first.record(3, &mut state);
+        first.record(4, &mut state);
+
+        // The second path does nothing at positions one and two. The
+        // first path's partial move still hides the whole, then restores it.
+        let mut second = DebugRecorder::new(&inputs, Some(first.result));
+        second.record(0, &mut state);
+        second.record(1, &mut state);
+        second.record(2, &mut state);
+        state.places.set(0, DEAD);
+        state.values.set(0, DEAD);
+        second.record(3, &mut state);
+        state.places.set(0, LIVE);
+        second.record(4, &mut state);
+        let mut visible = second.result.entry;
+        assert_eq!(visible, [whole, field].into());
+        for (change, expected) in second.result.changes.iter().zip([
+            [field].into(),
+            [whole, field].into(),
+            std::collections::BTreeSet::new(),
+            std::collections::BTreeSet::new(),
+        ]) {
+            change.apply(&mut visible);
+            assert_eq!(visible, expected);
+        }
+        assert_eq!(second.result.changes[2].removed.len(), 2);
+        assert!(second.result.changes[3].added.is_empty());
     }
 
     #[test]

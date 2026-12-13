@@ -2213,6 +2213,10 @@ impl<'a> Formatter<'a> {
     fn format_actor(&mut self, decl: &ActorDecl, span_start: usize, span_end: usize) {
         self.write_outer_doc(decl.doc_comment.as_ref());
         if !self.format_item_attributes(span_start) {
+            if let Some(owner) = &decl.wire_owner {
+                self.write_indent();
+                self.write(&format!("#[wire(owner = \"{owner}\")]\n"));
+            }
             if decl.is_confined {
                 self.write_indent();
                 self.write("#[confined]\n");
@@ -2235,20 +2239,7 @@ impl<'a> Formatter<'a> {
         });
         self.write_ident(decl.name);
         if !decl.type_params.is_empty() {
-            self.write("<");
-            let mut first = true;
-            for param in &decl.type_params {
-                if !first {
-                    self.write(", ");
-                }
-                first = false;
-                self.write_ident(param.name);
-                if !param.bounds.is_empty() {
-                    self.write(": ");
-                    self.format_trait_bound_list(&param.bounds);
-                }
-            }
-            self.write(">");
+            self.format_opt_type_params(Some(&decl.type_params));
         }
         if let Some(supers) = &decl.super_traits {
             self.write(": ");

@@ -5597,6 +5597,7 @@ fn actor_handler_specs(
     fn_sigs: crate::check::types::FnSigView<'_>,
     actor: crate::DefId,
     ad: &ActorDecl,
+    wire_owner: &str,
     normalize: &impl Fn(&Ty) -> Ty,
 ) -> Option<Vec<crate::actor_protocol::ActorHandlerSpec>> {
     let mut specs: Vec<crate::actor_protocol::ActorHandlerSpec> =
@@ -5621,11 +5622,7 @@ fn actor_handler_specs(
         let symbol = format!("{actor_identity}__{}", rf.name);
         specs.push(crate::actor_protocol::ActorHandlerSpec {
             declaration,
-            wire_identity: if ad.is_interface {
-                format!("{}.{}", ad.name, rf.name)
-            } else {
-                defs.dotted_declaration_path(declaration)
-            },
+            wire_identity: format!("{wire_owner}.{}", defs.name(declaration)),
             wire: ad.is_interface
                 || rf
                     .attributes
@@ -5660,7 +5657,14 @@ fn build_actor_protocol_descriptors(
         let actor_identity = defs.path(actor).to_string();
         // A handler signature that failed to resolve already reported its
         // type error; a partial descriptor is never published.
-        let Some(specs) = actor_handler_specs(defs, fn_sigs, actor, ad, &normalize) else {
+        let wire_owner = if ad.is_interface {
+            ad.wire_owner.clone()
+        } else {
+            let path = defs.dotted_declaration_path(actor);
+            (path != ad.name.name.as_str()).then_some(path)
+        };
+        let public = wire_owner.as_deref().unwrap_or(ad.name.name.as_str());
+        let Some(specs) = actor_handler_specs(defs, fn_sigs, actor, ad, public, &normalize) else {
             continue;
         };
 
@@ -5672,6 +5676,7 @@ fn build_actor_protocol_descriptors(
             &specs,
         );
         descriptor.is_interface = ad.is_interface;
+        descriptor.wire_owner = wire_owner;
         descriptor.mailbox = ad
             .mailbox_capacity
             .map_or(MailboxContract::Unbounded, |capacity| {

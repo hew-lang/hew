@@ -2,8 +2,16 @@
 
 ## [Unreleased]
 
+### Added
+
+- `hew wire emit main.hew --actor original.Worker` preserves the
+  provider's qualified owner in a standalone interface. Handwritten
+  interfaces can use the same `#[wire(owner = "original.Worker")]`.
+
 ### Changed (breaking)
 
+- Rust frontends constructing actor declarations or protocol descriptors
+  must supply the optional service owner.
 - Re-uploading a validated live component repairs a damaged cache entry
   with the same digest.
 - Regenerate the experimental live node transport on both peers for the

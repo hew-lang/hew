@@ -1,0 +1,47 @@
+import std.os;
+import std.fs;
+import std.net.cluster;
+import std.net.service;
+import view as selected;
+import bad;
+
+#[wire(owner = "left.Worker")]
+interface Worker {
+    receive fn compute(value: i64) -> i64;
+}
+
+actor Client {
+}
+
+fn main() {
+    let kx = os.env("HEW_DIST_KX_DIR").expect("credentials");
+    Node.start(NodeConfig { bind: "127.0.0.1:0", transport: NodeTransport.Tcp, key: f"{kx}/client.key", cluster: f"{kx}/client.enrollment", seeds: [] }).expect("client start");
+    let local = spawn Client;
+    Node.register("client", local).expect("register client");
+    let port = fs.read(f"{kx}/server.ready").expect("server port");
+    Node.connect(f"127.0.0.1:{port}").expect("connect");
+    let peer = cluster.wait_registered("server").expect("server").node_id();
+    while !fs.exists(f"{kx}/offered") {
+        sleep(10ms);
+    }
+    scope within 250ms {
+        let _ = service.receive_from<selected.Worker>(peer);
+        panic("wrong owner");
+    } handle failure {
+        match failure {
+            .Deadline { message } => {}
+            .Fault { message } => panic(message),
+        }
+    };
+    fs.write(f"{kx}/checked", "1").expect("wrong owners skipped");
+    match service.receive_from<bad.Worker>(peer) {
+        .Err(.Incompatible) => {}
+        _ => panic("wrong signature"),
+    }
+    let first = service.receive_from<selected.Worker>(peer).expect("generated");
+    assert(first.compute(22).expect("first reply") == 42);
+    let second = service.receive_from<Worker>(peer).expect("handwritten");
+    assert(second.compute(23).expect("second reply") == 43);
+    println("PASS qualified replies");
+    Node.shutdown();
+}

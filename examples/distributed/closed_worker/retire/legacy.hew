@@ -1,0 +1,34 @@
+import view.{Worker};
+import audit.{Audit};
+import std.io;
+import std.net.cluster;
+import std.net.service;
+
+fn refused(worker: Worker) {
+    match worker.compute(12) {
+        .Err(ActorError.RoutingFailed) => {}
+        .Err(error) => panic(f"unexpected retirement error: {error}"),
+        .Ok(_) => panic("retired grant dispatched a job"),
+    }
+}
+
+pub fn run() {
+    let provider = cluster.wait_registered("provider").expect("discover provider").node_id();
+    let worker = service.receive_from<Worker>(provider).expect("original worker");
+    assert(io.read_line().expect("read start").expect("launcher") == "start");
+    let answer = worker.compute(9).expect("outstanding reply");
+    assert(answer == 81);
+    println(f"DONE original 9 {answer}");
+    match worker.compute(12) {
+        .Err(ActorError.Failed(reason)) => assert(reason == "draining"),
+        _ => panic("expected a live refusal during drain"),
+    }
+    println("DECLINED original draining");
+    assert(io.read_line().expect("read retirement").expect("launcher") == "retired");
+    refused(worker);
+    println("REFUSED original revoked");
+    let audit = service.receive_from<Audit>(provider).expect("read-only grant after reconnect");
+    refused(worker);
+    assert(audit.attempts().expect("provider reachable") == 2);
+    println("REFUSED original after reconnect attempts=2");
+}

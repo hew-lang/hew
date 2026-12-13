@@ -1,0 +1,69 @@
+import original.{Original};
+import updated.{Updated};
+import engine;
+import std.io;
+import std.net.cluster;
+import std.net.service;
+import std.os;
+import std.stream;
+
+// A fresh read-only grant proves the old client still reaches this provider.
+actor Audit {
+    let retiring: Original;
+
+    #[wire]
+    receive fn attempts() -> i64 {
+        retiring.count().expect("count dispatches")
+    }
+}
+
+fn command(expected: string) {
+    assert(io.read_line().expect("read control").expect("launcher closed") == expected);
+}
+
+fn main() {
+    let address = os.env("COORDINATOR").expect("original client");
+    Node.start(NodeConfig { bind: "127.0.0.1:0", transport: NodeTransport.Tcp, key: "node.key", cluster: "node.enrollment", seeds: [] }).expect("provider start");
+    let worker = spawn engine.Engine { role: "upgraded" };
+    let current = spawn Updated { worker };
+    let (release, gate): (Sink<bool>, Stream<bool>) = stream.pipe(1).expect("job gate");
+    let retiring = spawn Original { owner: current, release: gate };
+    Node.register("provider", current).expect("register provider");
+    Node.connect(address).expect("connect original");
+    let first = cluster.wait_registered("legacy").expect("original client");
+    let old = service.offer(first.node_id(), retiring).expect("original grant");
+    println(f"OFFER original to legacy {first.node_id()}");
+    let second_address = io.read_line().expect("read address").expect("updated client");
+    Node.connect(second_address).expect("connect updated");
+    let second = cluster.wait_registered("modern").expect("updated client");
+    assert(first.node_id() != second.node_id());
+    let new = service.offer(second.node_id(), current).expect("updated grant");
+    println(f"OFFER updated to modern {second.node_id()}");
+    command("drain");
+    let pending = current.stop_original().expect("stop admission");
+    assert(pending == 1);
+    println(f"DRAIN original outstanding={pending}");
+    command("release");
+    assert(current.pending().expect("still in flight") == 1);
+    assert(worker.count().expect("updated client served") == 2);
+    release.send(true).expect("release job");
+    command("retire");
+    let remaining = current.pending().expect("drained");
+    assert(remaining == 0);
+    assert(retiring.count().expect("two attempts") == 2);
+    assert(worker.count().expect("only the admitted job ran") == 3);
+    old.close();
+    println(f"RETIRED original outstanding={remaining}");
+    command("reconnect");
+    Node.connect(address).expect("reconnect original");
+    let audit = spawn Audit { retiring };
+    let receipt = service.offer(first.node_id(), audit).expect("read-only grant");
+    command("finish");
+    let attempts = retiring.count().expect("original dispatches");
+    let calls = worker.count().expect("one capacity query and three jobs");
+    assert(attempts == 2 && calls == 4);
+    println(f"STOP provider original-attempts={attempts} worker-calls={calls}");
+    receipt.close();
+    new.close();
+    Node.shutdown();
+}

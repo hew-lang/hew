@@ -337,6 +337,7 @@ impl Checker {
                 handler.wire = true;
                 handler.wire_identity.clone_from(&required.wire_identity);
             }
+            provider.wire_owner.clone_from(&contract.wire_owner);
             provider.service_interface = Some((owner, arguments));
             for error in errors {
                 self.report_error(super::TypeErrorKind::InvalidOperation, span, error);

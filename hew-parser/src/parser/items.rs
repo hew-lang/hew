@@ -152,6 +152,20 @@ impl Parser<'_> {
                         let key = self.expect_word();
                         // Check for key = value syntax
                         if self.eat(&Token::Equal) {
+                            if name == "wire"
+                                && key == "owner"
+                                && !matches!(
+                                    self.peek(),
+                                    Some(Token::StringLit(_) | Token::RawString(_))
+                                )
+                            {
+                                self.error_at_with_kind_and_hint(
+                                    "wire owner must be a string literal".into(),
+                                    self.peek_span(),
+                                    r#"use #[wire(owner = "module.Worker")]"#,
+                                    ParseDiagnosticKind::AttributeArgument,
+                                );
+                            }
                             let value = if self.peek().is_some_and(|tok| Self::is_ident_token(tok))
                             {
                                 Some(self.expect_word())
@@ -407,6 +421,7 @@ impl Parser<'_> {
             }
             Some(Token::Trait) => Some(AttrPosition::TraitDecl),
             Some(Token::Actor) => Some(AttrPosition::ActorDecl),
+            Some(Token::Identifier("interface")) => Some(AttrPosition::InterfaceDecl),
             Some(Token::Machine) => Some(AttrPosition::MachineDecl),
             Some(Token::Identifier(id)) if FOREIGN_KEYWORD_IDENTS.contains(id) => None,
             // `type` alias/tuple-record forms, `const`, `import`,
@@ -504,7 +519,7 @@ impl Parser<'_> {
                         Item::Trait(t)
                     }
                     Some(Token::Actor | Token::Identifier("interface")) => {
-                        let mut a = self.parse_actor_decl(vis)?;
+                        let mut a = self.parse_actor_decl(vis, &attrs)?;
                         a.doc_comment = doc_comment;
                         Item::Actor(a)
                     }
@@ -582,7 +597,7 @@ impl Parser<'_> {
                 Item::Impl(i)
             }
             Some(Token::Actor | Token::Identifier("interface")) => {
-                let mut a = self.parse_actor_decl(Visibility::Private)?;
+                let mut a = self.parse_actor_decl(Visibility::Private, &attrs)?;
                 a.doc_comment = doc_comment;
                 Item::Actor(a)
             }

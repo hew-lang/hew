@@ -122,3 +122,43 @@ cover jobs 5, 7 and 8 across both coordinator versions.
 The launcher checks each event and exits with an error on a mismatch or
 timeout. Run `cargo test -p hew-cli --test closed_worker` for the repository
 acceptance test.
+
+## Drain and retire one view
+
+Run the smaller retirement trial with
+
+```sh
+python3 examples/distributed/closed_worker/run.py --retire
+```
+
+Use `--hew PATH` for the two clients and optionally `--provider-hew PATH`
+for the provider. When comparing installed SDKs, leave `HEW_STD` unset so
+each compiler finds its own standard library. The launcher creates three
+independent packages. Each client gets its own emitted `Worker` interface
+and no provider implementation.
+
+The [provider](retire/provider.hew) keeps one upgraded engine running.
+Both views declare `compute(value: i64) -> i64 fails string` so the
+provider can decline a job before it reaches the engine. The
+[updated view](retire/updated.hew) adds `capacity()`. The launcher checks
+compatibility in both directions, then matches the node ID printed by
+each client to the recipient of its grant.
+
+1. The [original view](retire/original.hew) admits job 9 and waits on a
+   stream. The provider stops admitting original jobs and reports one
+   outstanding call. Job 10 returns 100 through the updated grant while
+   job 9 is still waiting.
+2. The launcher releases job 9 and waits for its client to receive 81.
+   The same client tries job 12 and receives the declared `draining`
+   error. The grant still works at this point.
+3. With zero outstanding calls, the provider closes only the original
+   export. The old handle now returns `RoutingFailed` both before and
+   after a fresh TCP connection to the same client. A separate read-only
+   grant lets that client verify that only two requests reached the old
+   view, the admitted job and the declined one.
+4. The other client completes job 11 with 121 through its existing
+   handle. The engine saw four calls in total, three jobs and one
+   capacity query.
+
+The admission check and the wait for the reply belong to this application.
+Closing the export revokes access. It does not drain jobs for the provider.

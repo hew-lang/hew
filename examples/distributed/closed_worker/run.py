@@ -96,6 +96,10 @@ def build(hew, root, *, scenario=None, provider_hew=None):
             (client / "view.hew").write_text(contract, encoding="utf-8")
             shutil.copyfile(HERE / "retire/client.hew", client / "main.hew")
             shutil.copyfile(sources / f"{caller}.hew", client / "operations.hew")
+            shutil.copyfile(sources / "reconnect.hew", client / "reconnect.hew")
+            if caller == "next":
+                # A rolling client can request either published contract.
+                shutil.copyfile(root / "dispatch/view.hew", client / "original.hew")
             compile_package(client)
         return
 
@@ -360,12 +364,40 @@ def recover(root, start):
     restored = start("warehouse")
     dispatcher.send("rollback")
     dispatcher.expect("RESTORED 30 left=3")
+
+    # Change the caller first. The same process stays up for the worker
+    # upgrade and rollback, with one inventory writer throughout.
+    address = local_address()
+    rolling = client("next", address)
+    rolling.send("roll")
+    restored.send(address)
+    rolling.expect("ORIGINAL 31 left=2")
     restored.finish()
+    restored.expect("STOP warehouse calls=3")
+    upgraded = start("replacement")
+    upgraded.send(address)
+    rolling.expect("UPDATED 32 left=1")
+    upgraded.finish()
+    upgraded.expect("STOP replacement calls=3")
+    rollback = start("warehouse")
+    rollback.send(address)
+    rolling.expect("DEAD previous warehouse")
+    rolling.expect("REPLAYED 32 left=1")
+    rolling.finish()
+    rollback.finish()
+    rollback.expect("STOP warehouse calls=1")
     dispatcher.finish()
     state = json.loads(inventory.read_text(encoding="utf-8"))
-    expected = [(27, 2, 8), (28, 3, 5), (29, 1, 4), (30, 1, 3)]
+    expected = [
+        (27, 2, 8),
+        (28, 3, 5),
+        (29, 1, 4),
+        (30, 1, 3),
+        (31, 1, 2),
+        (32, 1, 1),
+    ]
     receipts = [(r["order"], r["units"], r["left"]) for r in state["receipts"]]
-    if state["available"] != 3 or receipts != expected:
+    if state["available"] != 1 or receipts != expected:
         raise RuntimeError(f"incorrect inventory after rollback: {state}")
 
 

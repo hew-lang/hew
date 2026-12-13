@@ -182,16 +182,27 @@ quantity returns the original balance of eight. Reusing order 27 for
 three units returns an error. Even after later reservations reduce stock
 to four, order 27 still returns eight.
 
-Try following the two upgrade orders in the output.
+Follow both upgrade orders in the output. The launcher builds each
+binary once. The newer coordinator gets both published interfaces.
 
-- The new coordinator requires `available()`. Starting it first yields
-  `REFUSED warehouse missing available`. The original coordinator stays up.
-- Once the replacement offers that operation, the new coordinator can
-  reserve order 28. Stop the new coordinator and the old one can still
-  place order 29 through its own grant.
-- Start the original worker again. The coordinator waits for a newer
-  session of the same node and takes a fresh grant. The original worker
-  reads the newer receipts and reserves order 30. Three units remain.
+**Worker first.** The newer interface needs `available()`. The original
+worker keeps that operation private, so the first attempt prints
+`REFUSED warehouse missing available`. Once the replacement offers it,
+the new coordinator can check stock and reserve order 28. Stop that
+coordinator and the original one can still place order 29 through its own
+grant. Roll back the worker and it reads the newer receipts and reserves
+order 30. Three units remain.
+
+**Coordinator first.** The [new coordinator](reservations/next.hew) stays
+up through two worker changes. It uses the original contract to reserve
+order 31. After the upgrade, it uses the extended contract to check stock
+and reserve order 32. One unit remains.
+
+On rollback the warehouse has the same node identity and a new incarnation.
+The previous handle returns `Dead`. The coordinator waits for the
+[new session](reservations/reconnect.hew) and gets a fresh grant. Replaying
+order 32 returns the stored answer. The launcher checks the worker's call
+count and all six receipts, so an extra dispatch or debit fails the run.
 
 This example gives one actor exclusive access to the inventory file.
 The launcher waits for each worker to exit before handing the file to

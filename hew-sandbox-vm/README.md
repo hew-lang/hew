@@ -118,6 +118,10 @@ option. The Node test host loads that package automatically; in a source
 checkout, run `make wasm` to build `hew-wasm/pkg` first. An explicit
 `HEW_WASM_MODULE` module URL can select another build of the same package.
 
+The VM runs on a deterministic scheduler. `std.testing.seed()` returns the
+replay seed under either scheduling policy. `std.testing.settle()` runs
+ready work and timers due now, leaving later timers for the next wait.
+
 JSON, TOML and YAML values use this same bridge for parsing and formatting.
 Their ordinary value operations execute in the VM, including independent copies,
 checked access, mutation and cleanup. The bridge preserves full-width JSON

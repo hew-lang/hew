@@ -117,6 +117,22 @@ test("output-only execution consumes replay choices without retaining a new hist
   }
 });
 
+test("testing.seed preserves the full replay seed under either policy", async () => {
+  const source = `
+    import std.testing;
+    fn main() { testing.settle(); println(testing.seed()); }
+  `;
+  const seed = "18446744073709551615";
+  for (const schedulerPolicy of ["round_robin", "chaos"]) {
+    const result = await runProgram(source, "", undefined, {
+      schedulerPolicy,
+      replay: { seed },
+    });
+    assert.equal(result.exit_code, 0, JSON.stringify(result));
+    assert.equal(result.stdout, seed + "\n");
+  }
+});
+
 test("a scheduler budget stops before dispatch without replacing the instruction limit", async () => {
   const program = JSON.parse(
     fs.readFileSync(

@@ -4,9 +4,7 @@ intent = "Under the deterministic driver, a shutdown drain that converges confir
 source = "cases/driver-shutdown-adds-no-virtual-time.hew"
 suites = ["acceptance"]
 timeout_seconds = 10
-
-[case.env]
-HEW_DETERMINISTIC = ""
+engines = ["driver", "wasi", "vm"]
 
 [case.expected]
 stdout = "ping\nmain done\nstop after 0ms\n"

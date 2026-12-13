@@ -75,6 +75,7 @@ export interface ShimHost {
   /// A snapshot of the supplied process arguments, including argv[0].
   readonly argv: readonly string[];
   readonly env: Map<string, string>;
+  readonly driverSeed: bigint;
   unixTimeMillis(): number;
   monotonicTimeNanos(): bigint;
   fileError(
@@ -217,6 +218,14 @@ export type RuntimeRegistration =
   | Refused
   | ({ kind: "resumable" } & RuntimeContinuation);
 
+type ExternRegistration =
+  | Ordinary
+  | Refused
+  | DirectoryRegistration
+  | OpaqueConstructor
+  | { kind: "envelope_release" }
+  | { kind: "driver_settle" };
+
 function ordinary(shim: RuntimeShim): Ordinary {
   return { kind: "ordinary", shim };
 }
@@ -264,9 +273,7 @@ function resumable(continuation: RuntimeContinuation): RuntimeRegistration {
 export function registrationRefusal(
   registration:
     | RuntimeRegistration
-    | DirectoryRegistration
-    | OpaqueConstructor
-    | { kind: "envelope_release" }
+    | ExternRegistration
     | { kind: "resumable"; bridge: BridgeRequirement },
   bridges: HostBridges,
 ): Refused | null {
@@ -422,12 +429,8 @@ export function resolveRuntime(
 export function resolveExtern(entry: {
   symbol: string;
   native_capability?: string | null;
-}):
-  | Ordinary
-  | Refused
-  | DirectoryRegistration
-  | OpaqueConstructor
-  | { kind: "envelope_release" } {
+}): ExternRegistration {
+  if (entry.symbol === "hew_test_settle") return { kind: "driver_settle" };
   if (entry.symbol === "hew_deque_new")
     return {
       kind: "opaque",
@@ -1985,6 +1988,10 @@ const EXTERN_SHIMS: Record<string, RuntimeShim | Ordinary | undefined> = {
   hew_regex_replace: bridged("regexBridge", (_host, args) =>
     str(regexHandle(args)?.replace(text(args, 1), text(args, 2)) ?? ""),
   ),
+  // VM programs always run on the deterministic scheduler. Its replay
+  // seed is independent of the guest's mutable random generator.
+  hew_test_driver_active: () => bool(true),
+  hew_test_seed: (host) => int(host.driverSeed),
   hew_random_seed: (host, args) => {
     host.prng = seededMt(integer(args, 0));
     return UNIT;

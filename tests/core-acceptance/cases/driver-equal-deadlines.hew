@@ -1,0 +1,18 @@
+fn sleeper(id: i64, delay: duration) {
+    sleep(delay);
+    println(id);
+}
+
+fn experiment(delay: duration) {
+    scope {
+        fork sleeper(1, delay);
+        fork sleeper(2, delay);
+        fork sleeper(3, delay);
+    }
+}
+
+fn main() {
+    experiment(20ms);
+    experiment(2s);
+    experiment(120s);
+}

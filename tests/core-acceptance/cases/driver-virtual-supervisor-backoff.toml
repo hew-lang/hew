@@ -4,9 +4,7 @@ intent = "Repeated supervised crashes under a declared backoff with the default 
 source = "cases/driver-virtual-supervisor-backoff.hew"
 suites = ["acceptance", "safety"]
 timeout_seconds = 10
-
-[case.env]
-HEW_DETERMINISTIC = ""
+engines = ["driver", "wasi", "vm"]
 
 [case.expected]
 stdout = "true\n"

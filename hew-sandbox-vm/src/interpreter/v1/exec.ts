@@ -847,6 +847,7 @@ class ExecutorV1 {
     this.host = {
       argv: [...(options.argv ?? ["main.hew"])],
       env: new Map(Object.entries(options.env ?? {})),
+      driverSeed: BigInt(trace.replay.seed),
       arenaInstanceId: () =>
         this.arenaIdentity === 0x7fffffffffffffffn ? 0n : ++this.arenaIdentity,
       unixTimeMillis: () => this.trace.virtualTimeMs,
@@ -3214,7 +3215,16 @@ class ExecutorV1 {
           this.callDirectory(act, term, registration.operation);
         else if (registration.kind === "envelope_release")
           this.releaseCall(act, term);
-        else this.callShim(act, term, registration.shim);
+        else if (registration.kind === "driver_settle") {
+          this.running = false;
+          act.context.parked = true;
+          act.context.turn!.state = "outside";
+          this.scheduler.afterReady(() => {
+            act.context.parked = false;
+            this.completeShim(act, term, UNIT);
+            this.runFrame(act);
+          });
+        } else this.callShim(act, term, registration.shim);
         return;
       }
       case "wire.codec": {

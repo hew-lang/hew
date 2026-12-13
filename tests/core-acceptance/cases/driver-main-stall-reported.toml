@@ -4,9 +4,8 @@ intent = "A deterministic run whose main waits on work nothing can do is a stall
 source = "cases/driver-main-stall-reported.hew"
 suites = ["acceptance"]
 timeout_seconds = 10
-
-[case.env]
-HEW_DETERMINISTIC = "schedule=fifo"
+engines = ["driver", "wasi", "vm"]
+deterministic = "schedule=fifo"
 
 [case.expected]
 stdout = "main cleaned up\n"

@@ -4,7 +4,11 @@ intent = "One worker schedules a queued peer during a plain compute loop and rec
 source = "cases/compute-safepoints.hew"
 suites = ["acceptance", "safety"]
 timeout_seconds = 30
-env = { HEW_DETERMINISTIC = "schedule=fifo,seed=0,budget=100000", HEW_ACTOR_LEAK_CHECK = "1" }
+engines = ["driver", "wasi", "vm"]
+deterministic = "schedule=fifo,seed=0,budget=100000"
+
+[case.env]
+HEW_ACTOR_LEAK_CHECK = "1"
 
 [case.expected]
 stdout = "peer progressed\ndeferred loop 10000\nclosed loop\n7\npeer progressed\ndeferred recursion 10000\nclosed recursion\n7\ndeferred actor 10000\nclosed actor\nactor stopped\nclosed deadline\ndeadline recovered\nrollback:ORIGINAL\nmachine deadline recovered\n"

@@ -5,10 +5,13 @@ source = "cases/generator-sleeper-after-main-stalls.hew"
 suites = ["acceptance"]
 timeout_seconds = 10
 
+engines = ["driver", "wasi"]
+deterministic = "schedule=fifo,seed=0"
+
 [case.env]
-HEW_DETERMINISTIC = "schedule=fifo,seed=0"
 HEW_GENERATE_POLICY = "x"
 
 [case.expected]
 stdout = "main done\n"
 exit = 1
+reports = "hew: program cannot finish: 1 actor waits on work that cannot arrive\nhew:   Sleeper#1 handler go: sleeping, wakes in 100ms\n"

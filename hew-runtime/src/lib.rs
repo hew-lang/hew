@@ -345,11 +345,11 @@ impl Drop for RuntimeTestGuard {
             let slot_is_worker_backed =
                 unsafe { crate::runtime::runtime_ptr_is_worker_backed(slot) };
             if slot == self.installed_runtime && !slot_is_worker_backed {
-                crate::runtime::test_store_default(std::ptr::null_mut());
-                // SAFETY: `installed_runtime` came from `worker_less_runtime_box`
-                // (Box::into_raw), is still the slot's pointer (just detached),
-                // and is unreferenced (the lock serializes installers).
-                unsafe { crate::runtime::free_runtime_for_test(self.installed_runtime) };
+                // The test lock excludes installers, but a pool thread can still
+                // be reading the scheduler after reporting a job's result.
+                let detached = crate::runtime::swap_default(std::ptr::null_mut());
+                // SAFETY: our worker-less box is detached and its readers drained.
+                unsafe { crate::runtime::free_runtime_for_test(detached) };
             }
         }
     }
@@ -364,8 +364,8 @@ pub(crate) fn runtime_test_guard() -> RuntimeTestGuard {
     // (a nested NoWorkerSchedulerForTest or a self-managing lifecycle test may
     // own the slot). We reclaim on drop only what we install.
     let installed_runtime = if outermost && crate::runtime::rt_default().is_none() {
-        let rt = crate::scheduler::worker_less_runtime_box();
-        crate::runtime::test_store_default(rt);
+        let rt =
+            crate::scheduler::install_scheduler_for_test(crate::scheduler::worker_less_scheduler());
         crate::scheduler::reopen_admission_gates();
         rt
     } else {

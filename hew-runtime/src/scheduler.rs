@@ -2856,15 +2856,6 @@ pub(crate) fn worker_less_scheduler() -> Scheduler {
     Scheduler::new(vec![Parker::new()], Vec::new(), 0)
 }
 
-/// Box a fresh worker-less default `RuntimeInner` for the runtime test guard.
-///
-/// Returns the raw pointer; the caller owns it and frees it via
-/// [`crate::runtime::free_runtime_for_test`] on guard teardown.
-#[cfg(test)]
-pub(crate) fn worker_less_runtime_box() -> *mut RuntimeInner {
-    Box::into_raw(Box::new(RuntimeInner::new(worker_less_scheduler())))
-}
-
 /// Install a real, worker-backed scheduler for a test that needs worker threads
 /// (remote dispatch/ask, native crash recovery, drain).
 ///
@@ -2951,21 +2942,20 @@ impl Drop for RealSchedulerForTest {
 /// Tests must hold [`SCHED_TEST_MUTEX`] across install + teardown so the slot
 /// is not raced. Teardown detaches via [`take_default_runtime_for_test`].
 #[cfg(test)]
-fn install_scheduler_for_test(sched: Scheduler) -> *mut RuntimeInner {
-    let rt_ptr = Box::into_raw(Box::new(RuntimeInner::new(sched)));
-    runtime::test_store_default(rt_ptr);
-    rt_ptr
+pub(crate) fn install_scheduler_for_test(sched: Scheduler) -> *mut RuntimeInner {
+    assert!(runtime::install_default(Box::new(RuntimeInner::new(sched))));
+    runtime::default_runtime_ptr(Ordering::SeqCst)
 }
 
 /// Detach and drop the default runtime installed by a test (no-op if absent).
 #[cfg(test)]
 fn take_default_runtime_for_test() {
-    let ptr = runtime::test_swap_default(std::ptr::null_mut());
+    let ptr = runtime::swap_default(std::ptr::null_mut());
     if !ptr.is_null() {
         // SAFETY: installed by `install_scheduler_for_test` via Box::into_raw;
         // the test holds SCHED_TEST_MUTEX so no other thread can free it, and
         // any worker spawned by the test has been joined before teardown.
-        drop(unsafe { Box::from_raw(ptr) });
+        unsafe { runtime::free_runtime_for_test(ptr) };
     }
 }
 
@@ -3014,7 +3004,7 @@ impl NoWorkerSchedulerForTest {
         // that subsequently observes the default runtime == rt_ptr also sees a
         // matching SCHED_TEST_DRAIN_PTR and registers in the drain counter.
         SCHED_TEST_DRAIN_PTR.store(rt_ptr, Ordering::SeqCst);
-        let previous = runtime::test_swap_default(rt_ptr);
+        let previous = runtime::swap_default(rt_ptr);
         // A fresh runtime starts with a fresh program, as a stored one does.
         crate::program_end::reset();
         Self {
@@ -3088,7 +3078,7 @@ impl NoWorkerSchedulerForTest {
 #[cfg(test)]
 impl Drop for NoWorkerSchedulerForTest {
     fn drop(&mut self) {
-        let ptr = runtime::test_swap_default(self.previous);
+        let ptr = runtime::swap_default(self.previous);
         if !ptr.is_null() {
             // SAFETY: `ptr` was allocated by `install` via Box::into_raw and has
             // not been freed yet (Drop runs once, under SCHED_TEST_MUTEX).
@@ -3132,7 +3122,7 @@ impl Drop for NoWorkerSchedulerForTest {
             SCHED_TEST_DRAIN_PTR.store(std::ptr::null_mut(), Ordering::SeqCst);
             // SAFETY: `ptr` was allocated by `install` via Box::into_raw and is
             // now unreferenced by any worker (the drain above observed zero).
-            drop(unsafe { Box::from_raw(ptr) });
+            unsafe { runtime::free_runtime_for_test(ptr) };
         }
     }
 }
@@ -3577,7 +3567,7 @@ mod tests {
     #[test]
     fn a_late_worker_observes_its_own_runtime_shutdown() {
         let foreign = NoWorkerSchedulerForTest::install();
-        let own_runtime = worker_less_runtime_box();
+        let own_runtime = Box::into_raw(Box::new(RuntimeInner::new(worker_less_scheduler())));
         // SAFETY: this test owns the detached runtime until the worker joins.
         unsafe {
             (*own_runtime)

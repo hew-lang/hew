@@ -36,15 +36,9 @@ pub(crate) fn actor_free_state_is_quiescent(state: i32) -> bool {
 
 /// Quiesce actor-owned wake producers before retiring a quiescent actor.
 ///
-/// Cancels periodic timers and (on native targets) detaches reactor and
-/// named-node bindings. Used by all four teardown paths
-/// (`hew_actor_free`, `drain_actors`, `cleanup_all_actors`, and the WASM
-/// `actor_free_wasm_impl`) so that the ordering invariant is identical
-/// regardless of how an actor is being torn down.
-///
-/// Both targets cancel actor timers here. Native processes also retire named
-/// node bindings; local link and monitor relationships are scrubbed after the
-/// actor's admitted pins drain.
+/// All teardown paths cancel actor timers here. Native processes also retire
+/// named node bindings. Local link and monitor relationships are scrubbed
+/// after the actor's admitted pins drain.
 ///
 /// # Safety
 ///
@@ -346,7 +340,6 @@ pub(crate) unsafe fn retire_parked_activations() {
 
 /// Outcome of [`decide_finalize_by_latch`] — the canonical "is it safe to
 /// finalize this quiescent-but-possibly-re-enqueued actor?" decision.
-#[cfg(not(target_arch = "wasm32"))]
 pub(crate) enum FinalizeDecision {
     /// Safe to finalize. Carries the state to hand to
     /// [`finalize_quiescent_actor_cleanup`]; that value drives only the
@@ -358,7 +351,7 @@ pub(crate) enum FinalizeDecision {
     /// (a live continuation frame is parked against it), or another non-quiescent
     /// state. A scheduler queue may hold its raw pointer, or a parked frame may
     /// still own it, so freeing it would be a use-after-free or a frame leak. The
-    /// caller MUST skip/leak fail-closed.
+    /// caller must leave this actor allocated.
     Skip,
 }
 
@@ -366,12 +359,9 @@ pub(crate) enum FinalizeDecision {
 /// finalize, using the CAS RESULT (the actual state at decision time) rather
 /// than any pre-loaded snapshot.
 ///
-/// This is the single robust primitive shared by every bulk/terminal free path
-/// (`cleanup_all_actors`, `drain_quiesced_actor`, `actor_free_wasm_impl`).
-/// `hew_actor_free_inner` implements the same CAS-result discipline inline, but
-/// with retry-instead-of-skip semantics (a single explicit free can afford to
-/// wait the queued activation out and try again, whereas a bulk sweep leaks the
-/// straggler fail-closed).
+/// Both `cleanup_all_actors` and `drain_actors` use this decision. A drain
+/// can retry while time remains. The final shutdown sweep must skip any
+/// straggler. `hew_actor_free_inner` uses the same CAS discipline inline.
 ///
 /// Why a snapshot is unsafe: between loading `actor_state` and acting on it, a
 /// pinned by-ID sender can win `CAS Idle→Runnable` (+ `sched_enqueue`) and
@@ -392,12 +382,10 @@ pub(crate) enum FinalizeDecision {
 /// - `Err(s)` otherwise (`Runnable`/`Running`/`Suspended`/…) ⇒ re-enqueued,
 ///   actively dispatching, or holding a parked continuation frame; a scheduler
 ///   queue may hold its raw pointer, or a parked frame still owns it. `Skip` —
-///   leak fail-closed; never free a queued/active/parked actor. Gating on the
+///   never free a queued, active or parked actor. Gating on the
 ///   shared `actor_free_state_is_quiescent` predicate (rather than an ad-hoc
 ///   `Stopped || Crashed` test) keeps this decision consistent with the sibling
-///   free paths and routes `Suspended` to the same fail-closed leak — closing a
-///   latent finalize-over-a-parked-frame on the cleanup path.
-#[cfg(not(target_arch = "wasm32"))]
+///   free paths and keeps the actor allocated while its frame is parked.
 pub(crate) fn decide_finalize_by_latch(a: &HewActor) -> FinalizeDecision {
     if !a.checked_invocation.load(Ordering::Acquire).is_null()
         || a.native_completion()
@@ -420,8 +408,7 @@ pub(crate) fn decide_finalize_by_latch(a: &HewActor) -> FinalizeDecision {
         // wake-proof ⇒ finalize under it. Any non-quiescent `s` — `Runnable`/
         // `Running` (re-enqueued or actively dispatching), or `Suspended` (a live
         // continuation frame is parked) — must NOT be finalized: a scheduler
-        // queue may hold its raw pointer, or a parked frame still owns it. Leak
-        // fail-closed.
+        // queue may hold its raw pointer, or a parked frame still owns it.
         Err(s) if actor_free_state_is_quiescent(s) => FinalizeDecision::Finalize(s),
         Err(_) => FinalizeDecision::Skip,
     }
@@ -664,7 +651,7 @@ pub(crate) unsafe fn free_actor_resources(actor: *mut HewActor) {
     // of the five-second terminate wait and its quarantine early-return below,
     // both of which would otherwise hold the asker for the duration or forever.
     // This is the sweep that covers the free routes which do not come through
-    // `hew_actor_free_inner` (`cleanup_all_actors`, `drain_quiesced_actor`,
+    // `hew_actor_free_inner` (`cleanup_all_actors`, `drain_actors`,
     // supervisor child teardown); the swap makes it exactly once when they
     // overlap.
     crate::activation::retire_suspended_reply_channel(a);
@@ -1135,15 +1122,9 @@ unsafe fn hew_actor_free_inner(actor: *mut HewActor) -> c_int {
 
         // Step 3: re-load after cleanup, then latch the actor out of `Idle`.
         //
-        // This is the inline, *retry*-on-loss variant of the shared
-        // `decide_finalize_by_latch` primitive (used by `cleanup_all_actors`,
-        // `drain_quiesced_actor`, and `actor_free_wasm_impl`): all four branch on
-        // the CAS RESULT, never on a pre-loaded snapshot. The bulk/terminal paths
-        // *skip* (leak fail-closed) when the latch loses to a waker; this explicit
-        // single-actor free instead *loops back* to wait the queued activation out
-        // and free cleanly, returning `-2` only at the deadline. Same decision
-        // table (`Ok⇒Stopped`, `Err(Stopped|Crashed)⇒that state`, else not-safe);
-        // different not-safe handling.
+        // Like `decide_finalize_by_latch` in `cleanup_all_actors` and
+        // `drain_actors`, branch on the CAS result. A lost latch means
+        // this explicit free must wait out the queued activation and retry.
         let state = a.actor_state.load(Ordering::Acquire);
         if state == HewActorState::Idle as i32 {
             // Latch Idle->Stopped. This is the wake-proofing step: after it
@@ -1257,265 +1238,119 @@ unsafe fn hew_actor_free_inner(actor: *mut HewActor) -> c_int {
     0
 }
 
-#[cfg(not(target_arch = "wasm32"))]
-mod native_drain {
+mod drain {
+    use std::collections::HashSet;
+    use std::time::{Duration, Instant};
+
     use super::{
         actor_free_state_is_quiescent, decide_finalize_by_latch, finalize_quiescent_actor_cleanup,
-        lifetime_quiescent, live_actors, prepare_quiescent_actor_for_cleanup, ptr,
+        live_actors, prepare_quiescent_actor_for_cleanup, ptr,
         scrub_actor_relationships_after_pin_drain, ActorId, DrainOutcome, DrainOutcomeRepr,
-        FinalizeDecision, HashSet, HewActor, HewActorState, Ordering,
+        FinalizeDecision, HewActorState, Ordering,
     };
-    #[cfg(test)]
+    #[cfg(all(test, not(target_arch = "wasm32")))]
     use super::{
         run_registration_retirement_hook, DRAIN_POST_PIN_PRE_STOP_HOOK,
         DRAIN_POST_STATE_PRE_CLEANUP_HOOK,
     };
 
-    pub(super) fn drain_outcome_from_lists(
-        mut still_live: Vec<ActorId>,
-        mut crashed: Vec<ActorId>,
-    ) -> DrainOutcome {
-        still_live.sort_unstable();
-        crashed.sort_unstable();
-        if still_live.is_empty() && crashed.is_empty() {
-            DrainOutcome::Drained
-        } else {
-            DrainOutcome::Incomplete {
-                still_live,
-                crashed,
-            }
-        }
-    }
-
-    pub(super) fn collect_pending_actor(id: ActorId) -> Option<(ActorId, live_actors::ActorPin)> {
-        live_actors::pin_actor_by_id(id).map(|pin| (id, pin))
-    }
-
-    pub(super) fn pin_pending_actor(
-        actor_id: ActorId,
-        expected: *mut HewActor,
-    ) -> Option<live_actors::ActorPin> {
-        let pin = live_actors::pin_actor_by_id(actor_id)?;
-        (pin.as_ptr() == expected).then_some(pin)
-    }
-
-    pub(super) fn drain_backoff_duration(delay: std::time::Duration) -> std::time::Duration {
-        (delay.saturating_mul(2)).min(std::time::Duration::from_millis(50))
-    }
-
-    /// Quiesce and free an actor that has already reached a terminal state inside
-    /// `drain_actors`.
-    ///
-    /// This consolidates the sequence — cancel timers/links/monitors, wake-proof,
-    /// take ownership from `LIVE_ACTORS`, drain pins, and run
-    /// `finalize_quiescent_actor_cleanup` — into one call site so both the inner
-    /// loop and the post-deadline pass use the same ordering.
-    ///
-    /// ## Finalize decision (CAS-result, never a snapshot)
-    ///
-    /// The finalize decision comes from [`decide_finalize_by_latch`] — the same
-    /// CAS-result primitive `cleanup_all_actors` uses — applied BEFORE untracking,
-    /// not from a state value the caller snapshotted earlier. `drain_actors` calls
-    /// `hew_actor_stop` on every actor BEFORE waiting for quiescence, so by the time
-    /// this runs the actor is already terminal (`Stopped`): the latch CAS returns
-    /// `Err(Stopped)` ⇒ `Finalize(Stopped)`, the same finalize the previous
-    /// snapshot-based code performed. The latch additionally HARDENS the path
-    /// against stop-first contract drift: were a future caller to skip the stop, a
-    /// re-enqueued (`Runnable`) actor now fails closed (`Skip` ⇒ leak) instead of
-    /// being finalized while a scheduler queue still holds its pointer.
-    ///
-    /// **Callers should still uphold the stop-first contract** so the common path
-    /// finalizes cleanly rather than relying on the defensive `Skip` leak.
-    ///
-    /// # Safety
-    ///
-    /// `pin` must name the exact actor tracked under `actor_id`, and the caller must
-    /// have observed it in a quiescent state while holding this pin.
-    pub(super) unsafe fn drain_quiesced_actor(
-        actor_id: ActorId,
-        pin: live_actors::ActorPin,
-        deadline: std::time::Instant,
-    ) {
-        let expected = pin.as_ptr();
-        // The caller pin bridges the state-observation -> first-dereference gap.
-        // A concurrent free may retire the actor now, but its post-untrack pin
-        // drain cannot reclaim the allocation until this preparation and the
-        // retirement claim below finish.
-        //
-        // SAFETY: caller guarantees `pin` owns this valid quiescent allocation.
-        unsafe { prepare_quiescent_actor_for_cleanup(expected) };
-
-        // Wake-proof + finalize decision by the CAS RESULT, BEFORE untracking
-        // (mirrors `hew_actor_free_inner` / `cleanup_all_actors`). Under the
-        // stop-first contract this is `Err(Stopped) ⇒ Finalize(Stopped)`; a
-        // re-enqueued actor (contract drift) takes the fail-closed `Skip` leak.
-        let a = pin.actor();
-        if !live_actors::claim_allocation(a) {
-            // Retirement already owns this actor; its last reference frees it.
-            return;
-        }
-        let finalize_state = match decide_finalize_by_latch(a) {
-            FinalizeDecision::Finalize(state) => state,
-            FinalizeDecision::Skip => {
-                // Re-enqueued/active despite stop-first: leave it tracked so the
-                // shutdown sweep (`cleanup_all_actors`) reclaims it once it drains,
-                // and leak fail-closed here rather than free a queued actor.
-                crate::set_last_error(
-                    "drain_quiesced_actor: actor re-enqueued during drain; leaked fail-closed",
-                );
-                return;
-            }
-        };
-
-        if let Some(actor) = live_actors::take_actor_by_id(actor_id, expected) {
-            // This function now owns the retired allocation. Release its caller pin
-            // before waiting for all remaining pins, otherwise it would wait on
-            // itself until the deadline. The allocation stays live by cleanup
-            // ownership after take_actor_by_id.
-            drop(pin);
-
-            // After take_actor_by_id the map entry is removed: no new send pins
-            // can be taken.  Drain any in-flight pins before finalizing.
-            // LIVE_ACTORS is not held here; pinned senders can re-acquire it.
-            // SAFETY: actor is a live pointer returned by take_actor_by_id.
-            let a = unsafe { &*actor };
-            loop {
-                if lifetime_quiescent(a) {
-                    break;
-                }
-                if std::time::Instant::now() >= deadline {
-                    // An outstanding pin may still insert a relationship, so no
-                    // final scrub is safe on this fail-closed allocation leak.
-                    crate::set_last_error(
-                        "drain_quiesced_actor: lifetime pins or dispatch ownership did not drain \
-                         after timeout",
-                    );
-                    // Fail-closed: actor is untracked but not freed (leak).
-                    return;
-                }
-                std::thread::yield_now();
-            }
-            // SAFETY: take_actor_by_id retired the actor and the loop above proved
-            // every operation pinned before retirement has completed.
-            unsafe { scrub_actor_relationships_after_pin_drain(actor) };
-            // SAFETY: the actor is quiescent, prepared for cleanup, wake-proofed,
-            // no longer tracked, and all send pins have drained.
-            unsafe { finalize_quiescent_actor_cleanup(actor, finalize_state) };
-        }
-        // If another freer won retirement, `pin` drops here and releases that
-        // winner's final reclamation wait.
-    }
-
-    /// Cooperatively stop a set of native actors and wait for quiescence with a shared deadline.
+    /// Cooperatively stop a set of actors and wait for quiescence with a shared deadline.
     #[must_use]
-    pub fn drain_actors(ids: &[ActorId], deadline: std::time::Instant) -> DrainOutcome {
-        if ids.is_empty() {
-            return DrainOutcome::Drained;
-        }
+    pub fn drain_actors(ids: &[ActorId], deadline: Instant) -> DrainOutcome {
+        drain_until(ids, || deadline.saturating_duration_since(Instant::now()))
+    }
 
+    pub(super) fn drain_until(ids: &[ActorId], remaining: impl Fn() -> Duration) -> DrainOutcome {
         let mut seen = HashSet::with_capacity(ids.len());
         let mut pending = Vec::with_capacity(ids.len());
         for actor_id in ids.iter().copied().filter(|id| seen.insert(*id)) {
-            let Some((actor_id, pin)) = collect_pending_actor(actor_id) else {
+            let Some(pin) = live_actors::pin_actor_by_id(actor_id) else {
                 continue;
             };
             let actor = pin.as_ptr();
-            // Deterministic proof hook: a concurrent free may retire this actor
-            // now, but cannot reclaim it while `pin` is held across stop.
-            #[cfg(test)]
+            #[cfg(all(test, not(target_arch = "wasm32")))]
             run_registration_retirement_hook(&DRAIN_POST_PIN_PRE_STOP_HOOK, actor_id);
 
-            // SAFETY: `pin` was acquired while actor_id was tracked and keeps the
-            // allocation live across this raw-pointer stop operation.
+            // SAFETY: the pin keeps this exact allocation live across stop.
             unsafe { crate::actor::begin_end(actor, crate::actor_native::EndCause::Stop) };
             pending.push((actor_id, actor));
-            // Release exactly after the last unvalidated raw-pointer dereference.
-            // Later state/cleanup work acquires a fresh exact-pointer pin.
-            drop(pin);
         }
 
         let mut crashed = Vec::new();
-        let mut backoff = std::time::Duration::from_millis(1);
-
+        let mut backoff = Duration::from_millis(1);
         loop {
-            let mut index = 0;
-            while index < pending.len() {
-                let (actor_id, expected) = pending[index];
-                let Some(pin) = pin_pending_actor(actor_id, expected) else {
-                    pending.swap_remove(index);
-                    continue;
+            // Observe even an expired drain once. Retired actors are complete,
+            // and a crash remains the caller's responsibility to clean up.
+            pending.retain(|&(id, expected)| {
+                let Some(pin) = live_actors::pin_actor_by_id(id).filter(|p| p.as_ptr() == expected)
+                else {
+                    return false;
                 };
                 let state = pin.actor().actor_state.load(Ordering::Acquire);
-                match state {
-                    state if state == HewActorState::Crashed as i32 => {
-                        drop(pin);
-                        crashed.push(actor_id);
-                        pending.swap_remove(index);
-                    }
-                    state if actor_free_state_is_quiescent(state) => {
-                        // Deterministic proof hook: the exact allocation remains
-                        // pinned from this state observation into cleanup.
-                        #[cfg(test)]
-                        run_registration_retirement_hook(
-                            &DRAIN_POST_STATE_PRE_CLEANUP_HOOK,
-                            actor_id,
-                        );
-
-                        // SAFETY: `pin` names expected under actor_id and held the
-                        // allocation across the quiescent state observation.
-                        unsafe { drain_quiesced_actor(actor_id, pin, deadline) };
-                        pending.swap_remove(index);
-                    }
-                    _ => {
-                        drop(pin);
-                        index += 1;
-                    }
+                if state == HewActorState::Crashed as i32 {
+                    crashed.push(id);
+                    return false;
                 }
-            }
+                if !actor_free_state_is_quiescent(state) {
+                    return true;
+                }
+                #[cfg(all(test, not(target_arch = "wasm32")))]
+                run_registration_retirement_hook(&DRAIN_POST_STATE_PRE_CLEANUP_HOOK, id);
 
-            if pending.is_empty() {
-                return drain_outcome_from_lists(Vec::new(), crashed);
-            }
+                // Only the latch can prove a concurrently woken actor safe to
+                // retire. Keep the pin from observation through retirement.
+                let FinalizeDecision::Finalize(state) = decide_finalize_by_latch(pin.actor())
+                else {
+                    return true;
+                };
+                if state == HewActorState::Crashed as i32 {
+                    crashed.push(id);
+                    return false;
+                }
+                // SAFETY: the pin protects the wake-proof actor through cleanup.
+                unsafe { prepare_quiescent_actor_for_cleanup(expected) };
+                let Some(actor) = live_actors::try_take_for_drain(id, pin) else {
+                    // Another owner may have retired this actor. Outstanding
+                    // references otherwise keep it tracked for the next pass.
+                    return live_actors::is_actor_live_with_id(id, expected);
+                };
+                // SAFETY: retirement consumed the last pin. The drain now owns
+                // the untracked allocation and no activation can reach it.
+                unsafe {
+                    scrub_actor_relationships_after_pin_drain(actor);
+                    finalize_quiescent_actor_cleanup(actor, state);
+                }
+                false
+            });
 
-            let now = std::time::Instant::now();
-            if now >= deadline {
+            let wait = remaining();
+            if pending.is_empty() || wait.is_zero() {
                 break;
             }
-
-            let sleep_for = backoff.min(deadline.saturating_duration_since(now));
-            if !sleep_for.is_zero() {
-                std::thread::sleep(sleep_for);
-            }
-            backoff = drain_backoff_duration(backoff);
-        }
-
-        let mut still_live = Vec::with_capacity(pending.len());
-        for (actor_id, expected) in pending {
-            let Some(pin) = pin_pending_actor(actor_id, expected) else {
-                continue;
-            };
-            let state = pin.actor().actor_state.load(Ordering::Acquire);
-            match state {
-                state if state == HewActorState::Crashed as i32 => {
-                    drop(pin);
-                    crashed.push(actor_id);
+            if crate::driver::active() {
+                if !crate::driver::advance_wait(wait) {
+                    break;
                 }
-                state if actor_free_state_is_quiescent(state) => {
-                    // SAFETY: `pin` names expected under actor_id and held the
-                    // allocation across the quiescent state observation.
-                    unsafe { drain_quiesced_actor(actor_id, pin, deadline) };
-                }
-                _ => {
-                    drop(pin);
-                    still_live.push(actor_id);
-                }
+            } else {
+                // Native workers advance independently of this caller.
+                std::thread::sleep(backoff.min(wait));
+                backoff = (backoff * 2).min(Duration::from_millis(50));
             }
         }
 
-        drain_outcome_from_lists(still_live, crashed)
+        if pending.is_empty() && crashed.is_empty() {
+            return DrainOutcome::Drained;
+        }
+        let mut still_live: Vec<_> = pending.into_iter().map(|(id, _)| id).collect();
+        still_live.sort_unstable();
+        crashed.sort_unstable();
+        DrainOutcome::Incomplete {
+            still_live,
+            crashed,
+        }
     }
 
-    pub(super) fn actor_ids_to_malloc(ids: &[ActorId]) -> Result<*mut ActorId, &'static str> {
+    fn actor_ids_to_malloc(ids: &[ActorId]) -> Result<*mut ActorId, &'static str> {
         if ids.is_empty() {
             return Ok(ptr::null_mut());
         }
@@ -1565,10 +1400,7 @@ mod native_drain {
     }
 }
 
-#[cfg(not(target_arch = "wasm32"))]
-pub use native_drain::drain_actors;
-#[cfg(not(target_arch = "wasm32"))]
-use native_drain::write_drain_outcome_repr;
+pub use drain::drain_actors;
 
 /// Free buffers allocated by [`hew_actor_drain_set`].
 ///
@@ -1593,13 +1425,16 @@ pub unsafe extern "C" fn hew_actor_drain_outcome_free(out: *mut DrainOutcomeRepr
 
 /// Drain a set of actors using a caller-supplied timeout in nanoseconds.
 ///
-/// The timeout is measured relative to `Instant::now()` on entry.
+/// The timeout is measured relative to `Instant::now()` on entry. A
+/// cooperative driver runs one turn at a time and returns incomplete if
+/// nothing can advance the remaining actors. A timeout never interrupts a
+/// running turn. Already retired IDs are complete, and the caller keeps
+/// responsibility for crashed actors.
 ///
 /// # Safety
 ///
 /// - `ids_ptr` must point to `ids_len` actor IDs when `ids_len > 0`.
 /// - `out` must be a valid mutable pointer to writable [`DrainOutcomeRepr`] storage.
-#[cfg(not(target_arch = "wasm32"))]
 #[no_mangle]
 pub unsafe extern "C" fn hew_actor_drain_set(
     ids_ptr: *const ActorId,
@@ -1622,11 +1457,13 @@ pub unsafe extern "C" fn hew_actor_drain_set(
         unsafe { std::slice::from_raw_parts(ids_ptr, ids_len) }
     };
 
-    let deadline = std::time::Instant::now() + std::time::Duration::from_nanos(timeout_ns);
-    let outcome = drain_actors(ids, deadline);
+    // Subtraction keeps the full u64 timeout range representable on WASI.
+    let started = std::time::Instant::now();
+    let timeout = std::time::Duration::from_nanos(timeout_ns);
+    let outcome = drain::drain_until(ids, || timeout.saturating_sub(started.elapsed()));
     // SAFETY: caller guarantees `out` points to writable storage.
     let out = unsafe { &mut *out };
-    if let Err(err) = write_drain_outcome_repr(out, outcome) {
+    if let Err(err) = drain::write_drain_outcome_repr(out, outcome) {
         crate::set_last_error(err);
         // SAFETY: `out` points to initialized repr storage owned by the caller.
         unsafe { hew_actor_drain_outcome_free(out) };

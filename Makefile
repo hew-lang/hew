@@ -1009,10 +1009,18 @@ playground-check: playground-manifest-check sandbox-vm-deps ## Build: test and b
 playground-wasi-check: wasm-runtime hew-native ## Test: curated playground manifest under the WASI runtime
 	$(TEST_RUN_ENV) cargo nextest run -p hew-cli --test wasi_run_e2e --no-tests fail -E 'test(=curated_playground_examples_run_under_wasi)'
 
-.PHONY: wasi-actor-lifecycle-check
+.PHONY: wasi-actor-drain-check wasi-actor-lifecycle-check
+# The raw actor-set ABI is not a Hew source declaration. Exercise it directly
+# on the guest driver, using the same runner as local Linux CI.
+wasi-actor-drain-check: export CARGO_TARGET_WASM32_WASIP1_RUNNER ?= wasmtime run
+wasi-actor-drain-check: ## Test: drive the raw actor-set drain ABI on WASI
+	$(WASM_UNINSTRUMENTED_ENV) $(TEST_RUN_ENV) cargo nextest run -p hew-runtime \
+		--no-default-features --target wasm32-wasip1 --test actor_drain \
+		--no-tests fail -E 'test(=drain_set_on_driver)'
+
 # Actor and task cases share the native acceptance manifests. The WASI
 # runner shards them and checks both optimization levels.
-wasi-actor-lifecycle-check: wasm-runtime hew-native ## Test: native and WASI actor lifecycle behaviour
+wasi-actor-lifecycle-check: wasm-runtime hew-native wasi-actor-drain-check ## Test: native and WASI actor lifecycle behaviour
 	$(TEST_RUN_ENV) cargo nextest run -p hew-cli --test wasi_run_e2e --no-tests fail -E 'test(/^wasi_manifest_shard_/) | test(/^(actor_|supervised_|stack_overflow_)/)'
 
 # Standard per-branch gate: validate workflow syntax locally, then run the lint
@@ -1029,7 +1037,7 @@ preflight: actionlint lint test-tooling ci-shard-1 ci-shard-2 ci-shard-3 ## Deve
 # emission from verified semantics is implemented (#3368). Its native Rust
 # lifecycle tests already run in the workspace suite; source ownership cases
 # run through core acceptance and safety.
-ci-shard-1: observe-functional-test test-cabi \
+ci-shard-1: observe-functional-test test-cabi wasi-actor-drain-check \
 	core-acceptance test-doc-examples test-pkg-import test-runtime-unit \
 	o2-differential-selftest
 

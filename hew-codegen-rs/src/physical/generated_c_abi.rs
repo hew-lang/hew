@@ -37,7 +37,7 @@ pub(super) const FUNCTIONS: &[(&str, Option<Abi>, Option<Abi>)] = &[
     ("hew_actor_detach_await_send_by_id", Some(Abi::Scalar("llv", "")), None),
     ("hew_actor_dispatch_set_fault", Some(Abi::Scalar("ppv", "")), Some(Abi::Scalar("ppv", ""))),
     ("hew_actor_drain_outcome_free", Some(Abi::Scalar("pv", "")), Some(Abi::Scalar("pv", ""))),
-    ("hew_actor_drain_set", Some(Abi::Scalar("pwlpi", "")), None),
+    ("hew_actor_drain_set", Some(Abi::Scalar("pwlpi", "")), Some(Abi::Scalar("pwlpi", ""))),
     ("hew_actor_exit_unhandled", Some(Abi::Scalar("iv", "u")), None),
     ("hew_actor_free", Some(Abi::Scalar("pi", "")), Some(Abi::Scalar("pi", ""))),
     ("hew_actor_get_budget", Some(Abi::Scalar("pi", "")), Some(Abi::Scalar("pi", ""))),

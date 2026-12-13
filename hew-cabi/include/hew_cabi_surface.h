@@ -258,9 +258,11 @@ static const struct hew_cabi_manifest_row hew_cabi_manifest_functions[1834] = {
      "no-in-signature-extent", HEW_CABI_OWNERSHIP_UNMEASURED},
     {"hew_actor_drain_set",
      "{\"native\": \"fn hew_actor_drain_set( *const ActorId, usize, u64, *mut "
-     "DrainOutcomeRepr, ) -> i32\"}",
-     "native", "non-declarable", "not-applicable", "no-in-signature-extent",
-     HEW_CABI_OWNERSHIP_UNMEASURED},
+     "DrainOutcomeRepr, ) -> i32\", \"wasm32-wasip1\": \"fn "
+     "hew_actor_drain_set( *const ActorId, usize, u64, *mut DrainOutcomeRepr, "
+     ") -> i32\"}",
+     "native,wasm32-wasip1", "non-declarable", "not-applicable",
+     "no-in-signature-extent", HEW_CABI_OWNERSHIP_UNMEASURED},
     {"hew_actor_exit_unhandled",
      "{\"native\": \"fn hew_actor_exit_unhandled( i32)\"}", "native", "stable",
      "not-applicable", "not-applicable", HEW_CABI_OWNERSHIP_UNMEASURED},

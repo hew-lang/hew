@@ -161,8 +161,6 @@ libtest-mimic = "0.8.2"
 rand = "0.10.1"
 tempfile.workspace = true
 tracing-subscriber.workspace = true
-# For the OTel integration test mock receiver (direct HTTP POST)
-reqwest.workspace = true
 # For profiler server JSON-escape unit tests
 serde_json.workspace = true
 
@@ -192,6 +190,8 @@ harness = false
 # native-only, so this scoping costs no test coverage on wasm.
 [target.'cfg(not(target_arch = "wasm32"))'.dev-dependencies]
 h2 = "0.4"
+# Only the native profiler and OTel integration tests use an HTTP client.
+reqwest.workspace = true
 loom = "0.7"
 hew-runtime-protocol-verification = { path = "../proofs/runtime_protocols", features = [
   "runtime_loom",

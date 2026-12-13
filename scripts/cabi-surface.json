@@ -487,14 +487,16 @@
     },
     {
       "availability": [
-        "native"
+        "native",
+        "wasm32-wasip1"
       ],
       "classification": "non-declarable",
       "extent": "no-in-signature-extent",
       "nul": "not-applicable",
       "ownership": "unmeasured",
       "signature": {
-        "native": "fn hew_actor_drain_set( *const ActorId, usize, u64, *mut DrainOutcomeRepr, ) -> i32"
+        "native": "fn hew_actor_drain_set( *const ActorId, usize, u64, *mut DrainOutcomeRepr, ) -> i32",
+        "wasm32-wasip1": "fn hew_actor_drain_set( *const ActorId, usize, u64, *mut DrainOutcomeRepr, ) -> i32"
       },
       "symbol": "hew_actor_drain_set"
     },

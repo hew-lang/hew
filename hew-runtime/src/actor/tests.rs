@@ -1049,7 +1049,8 @@ fn take_by_actor_id_retires_exact_direct_identity() {
         FinalizeDecision::Skip => panic!("fresh idle actor must be finalizable"),
     };
 
-    assert_eq!(live_actors::take_actor_by_id(actor_id, actor), Some(actor));
+    let pin = live_actors::pin_actor_by_id(actor_id).expect("live incarnation");
+    assert_eq!(live_actors::try_take_for_drain(actor_id, pin), Some(actor));
     assert_eq!(
         crate::lifetime::local_handles::resolve_current_actor(token),
         None
@@ -6098,6 +6099,37 @@ fn drain_actors_all_drain_cleans_registries() {
         actor_three_id,
         actor_three
     ));
+}
+
+#[test]
+fn drain_actors_timeout_keeps_pinned_actor_retryable() {
+    let _guard = crate::runtime_test_guard();
+    let actor = spawn_stateful_noop_actor();
+    assert!(!actor.is_null());
+    let id = actor_id_of(actor);
+    let pin = live_actors::pin_actor_by_id(id).expect("live actor");
+    let (_, freed) = crate::actor_balance::actor_box_counts();
+
+    // With no workers the stop completes inline, but this caller still owns
+    // a pin. A timeout must leave the actor reachable for a later drain.
+    let expired = std::time::Instant::now();
+    assert_eq!(
+        drain_actors(&[id, id], expired),
+        DrainOutcome::Incomplete {
+            still_live: vec![id],
+            crashed: vec![]
+        }
+    );
+    assert!(live_actors::is_actor_live_with_id(id, actor));
+    assert_eq!(crate::actor_balance::actor_box_counts().1, freed);
+    drop(pin);
+    assert_eq!(
+        drain_actors(&[id], unbounded_drain_deadline()),
+        DrainOutcome::Drained
+    );
+    assert!(!live_actors::is_actor_live_with_id(id, actor));
+    assert_eq!(drain_actors(&[id], expired), DrainOutcome::Drained);
+    assert_eq!(crate::actor_balance::actor_box_counts().1, freed + 1);
 }
 
 #[test]

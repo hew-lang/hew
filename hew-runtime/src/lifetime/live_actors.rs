@@ -593,7 +593,15 @@ impl LiveActors {
 
     /// End liveness for the incarnation `token` names if it is tracked as
     /// `actor_id` at `expected`, then drop the identity's live route.
-    fn untrack(&self, token: HewLocalPidId, actor_id: u64, expected: *mut HewActor) -> bool {
+    /// `ready` runs under the slot writer, with new pin acquisitions excluded.
+    /// It must not block or re-enter the registry.
+    fn untrack_if(
+        &self,
+        token: HewLocalPidId,
+        actor_id: u64,
+        expected: *mut HewActor,
+        ready: impl FnOnce() -> bool,
+    ) -> bool {
         let Some(address) = token.actor_address() else {
             return false;
         };
@@ -608,6 +616,7 @@ impl LiveActors {
         }
         if slot.id.load(Ordering::Relaxed) != actor_id
             || slot.actor.load(Ordering::Relaxed) != expected
+            || !ready()
         {
             slot.release_writer_keep_live();
             return false;
@@ -915,17 +924,20 @@ pub(crate) fn identity_counts_for_test() -> (usize, usize) {
 pub(crate) fn untrack_actor(actor: *mut HewActor) -> bool {
     // SAFETY: caller guarantees `actor` is valid and not yet freed.
     let (id, token) = unsafe { ((*actor).id, (*actor).local_pid_id) };
-    current().is_some_and(|actors| actors.untrack(token, id, actor))
+    current().is_some_and(|actors| actors.untrack_if(token, id, actor, || true))
 }
 
-/// Remove and return the actor tracked under `actor_id` if it still matches `expected`.
-#[cfg(not(target_arch = "wasm32"))]
-pub(crate) fn take_actor_by_id(actor_id: u64, expected: *mut HewActor) -> Option<*mut HewActor> {
-    let actors = current()?;
-    let token = actors.token_of_serial(id_serial(actor_id))?;
-    actors
-        .untrack(token, actor_id, expected)
-        .then_some(expected)
+/// Take a drained actor only when the drain owns its last lifetime reference.
+/// The slot writer excludes new pins across the check and retirement. An
+/// existing pin, queue entry or activation keeps the actor tracked for retry.
+pub(crate) fn try_take_for_drain(actor_id: u64, pin: ActorPin) -> Option<*mut HewActor> {
+    let actor = pin.actor();
+    let raw = pin.as_ptr();
+    let taken = current()?.untrack_if(actor.local_pid_id, actor_id, raw, || {
+        actor.send_pin_count.load(Ordering::Acquire) & LIFETIME_REFS == 1 && claim_allocation(actor)
+    });
+    drop(pin);
+    taken.then_some(raw)
 }
 
 /// The live incarnation behind a direct token in the current runtime.
@@ -1486,7 +1498,7 @@ mod native {
             None
         });
         live.into_iter()
-            .filter(|&(id, token, actor)| actors.untrack(token, id, actor))
+            .filter(|&(id, token, actor)| actors.untrack_if(token, id, actor, || true))
             .map(|(id, _, actor)| (id, ActorPtr(actor)))
             .collect()
     }
@@ -1683,7 +1695,8 @@ mod tests {
         }
         assert_eq!(get_actor_ptr_by_id(stale_id), None);
         assert!(!is_actor_live_with_id(stale_id, second_raw));
-        assert_eq!(take_actor_by_id(stale_id, second_raw), None);
+        let pin = pin_actor_by_id(second.id).expect("live second incarnation");
+        assert_eq!(try_take_for_drain(stale_id, pin), None);
         assert_eq!(resolve_token(stale_token), None);
         assert_eq!(observe_token(stale_token), None);
         assert!(identity_of_serial(id_serial(stale_id)).is_none());

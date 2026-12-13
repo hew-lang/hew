@@ -460,7 +460,9 @@ impl SupervisorControl {
 
     pub(crate) fn finish_terminal(&self) {
         #[cfg(not(target_arch = "wasm32"))]
-        crate::hew_node::retire_current_role_names(self.direct_id);
+        if let Some(hooks) = crate::node_hooks::get() {
+            (hooks.retire_role)(self.direct_id);
+        }
         let parent = self
             .parent_stop_notification
             .lock()

@@ -489,7 +489,7 @@ fn run_node_peer_auth_surface_persists_keys_and_runs() {
 }
 
 fn main() {
-    let config = NodeConfig { bind: "127.0.0.1:0", transport: NodeTransport.QuicMesh, key: "node.key", cluster: "node.enrollment", seeds: [], local: "" };
+    let config = NodeConfig { listen: ["quic://127.0.0.1:0"], key: "node.key", cluster: "node.enrollment", seeds: [] };
     match Node.start(config) {
         .Ok(_) => {}
         .Err(_) => panic("node start failed"),
@@ -529,7 +529,7 @@ fn main() {
     // Stable identity: a second run loads the existing key, never overwrites.
     let tcp = std::fs::read_to_string(&path)
         .unwrap()
-        .replace("NodeTransport.QuicMesh", "NodeTransport.Tcp");
+        .replace("quic://", "tcp://");
     std::fs::write(&path, tcp).unwrap();
     let output2 = run_bounded_hew_run(&path, dir.path());
     assert_eq!(
@@ -548,7 +548,7 @@ fn main() {
 
     std::fs::write(&path, r#"
 fn main() -> i64 {
-    let config = NodeConfig { bind: "127.0.0.1:0", transport: NodeTransport.QuicMesh, key: "other.key", cluster: "node.enrollment", seeds: [], local: "" };
+    let config = NodeConfig { listen: ["quic://127.0.0.1:0"], key: "other.key", cluster: "node.enrollment", seeds: [] };
     match Node.start(config) {
         .Err(.Key) => 0,
         _ => 1,
@@ -580,12 +580,10 @@ fn run_node_missing_enrolment_is_surfaced_and_start_fails_closed() {
         r#"
         fn main() {
             let config = NodeConfig {
-                bind: "127.0.0.1:0",
-                transport: NodeTransport.QuicMesh,
+                listen: ["quic://127.0.0.1:0"],
                 key: "node.key",
                 cluster: "missing.enrollment",
                 seeds: [],
-                local: "",
             };
             match Node.start(config) {
                 .Ok(_) => println("started"),
@@ -631,12 +629,10 @@ fn run_node_start_reports_a_corrupt_signing_key() {
         r#"
         fn main() {
             let config = NodeConfig {
-                bind: "127.0.0.1:0",
-                transport: NodeTransport.QuicMesh,
+                listen: ["quic://127.0.0.1:0"],
                 key: "node.key",
                 cluster: "",
                 seeds: [],
-                local: "",
             };
             match Node.start(config) {
                 .Ok(_) => println("started"),
@@ -674,12 +670,10 @@ fn run_node_start_fails_closed_when_identity_cannot_be_established() {
         r#"
         fn main() {
             let config = NodeConfig {
-                bind: "127.0.0.1:0",
-                transport: NodeTransport.QuicMesh,
+                listen: ["quic://127.0.0.1:0"],
                 key: "no_such_dir/node.key",
                 cluster: "",
                 seeds: [],
-                local: "",
             };
             match Node.start(config) {
                 .Ok(_) => println("started"),

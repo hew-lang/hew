@@ -455,7 +455,10 @@ fn serve_cluster_members() -> Response<Full<Bytes>> {
     let json = crate::hew_node::with_current_node_snapshot(|node| {
         // SAFETY: the current-node guard retains all node subsystems.
         node.and_then(|node| unsafe { node.cluster.as_ref() })
-            .map_or_else(|| "[]".to_owned(), crate::cluster::snapshot_members_json)
+            .map_or_else(
+                || "[]".to_owned(),
+                |cluster| (crate::node_hooks::get().expect("live node").members)(cluster),
+            )
     });
     json_response(&json)
 }
@@ -467,7 +470,9 @@ fn serve_connections() -> Response<Full<Bytes>> {
         node.and_then(|node| unsafe { node.conn_mgr.as_ref() })
             .map_or_else(
                 || "[]".to_owned(),
-                crate::connection::snapshot_connections_json,
+                |connections| {
+                    (crate::node_hooks::get().expect("live node").connections)(connections)
+                },
             )
     });
     json_response(&json)
@@ -479,7 +484,7 @@ fn serve_routing_table() -> Response<Full<Bytes>> {
         // SAFETY: the current-node guard retains all node subsystems.
         node.and_then(|node| unsafe { node.routing_table.as_ref() }).map_or_else(
             || r#"{"local_node_id":"unconfigured","local_route_slot":0,"session_incarnation":0,"routes":[]}"#.to_owned(),
-            crate::routing::snapshot_routing_json)
+            |routes| (crate::node_hooks::get().expect("live node").routes)(routes))
     });
     json_response(&json)
 }

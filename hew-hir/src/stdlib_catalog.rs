@@ -2286,17 +2286,9 @@ const HANDWRITTEN_CATALOG: &[BuiltinEntry] = &[
     ),
     // Class B: Node namespace — distributed-node lifecycle builtins (A7 S1).
     //
-    // Each entry maps the Hew `Node::X` call form to its `hew_node_api_X` C
-    // extern in `hew-runtime/src/hew_node.rs`.  The C functions return `c_int`
-    // (0 = success, -1 = error) but are declared `Unit` here so HIR/MIR treat
-    // them as void-returning and the call is emitted without a destination slot.
-    // On x86-64 and arm64 the callee's return value sits in rax/x0 and is
-    // harmlessly discarded by the caller — this is the standard C idiom for
-    // ignoring a return value.  The runtime still surfaces a peer-auth setup
-    // `Node::start(config: NodeConfig) -> Result<(), NodeError>` — apply one
-    // complete node configuration and bind the listener. The record is passed
-    // by pointer (`*const HewNodeConfig`) and the shim's `c_int` becomes the
-    // typed node result.
+    // Node::start consumes the complete NodeConfig by pointer. A successful
+    // transaction publishes every listener and seed together, including the
+    // outbound-only case. The native status becomes a typed node result.
     direct(
         "Node::start",
         BuiltinClass::ClassB,
@@ -2306,8 +2298,8 @@ const HANDWRITTEN_CATALOG: &[BuiltinEntry] = &[
             symbol: "hew_node_api_start_config",
         },
     ),
-    // `Node::connect(addr: String) -> Result<(), NodeError>` — dial a peer at
-    // `host:port`, authenticating its identity under the installed cluster root.
+    // Node::connect accepts a concrete URI or a logical service URI and
+    // authenticates the selected peer under the installed cluster policy.
     direct(
         "Node::connect",
         BuiltinClass::ClassB,

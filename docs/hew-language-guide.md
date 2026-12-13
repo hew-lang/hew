@@ -5976,8 +5976,7 @@ refused start stops the program instead of printing and carrying on:
 
 ```hew,no_run
 fn main() {
-    var config = NodeConfig.at("127.0.0.1:9000");
-    config.transport = NodeTransport.Tcp;
+    var config = NodeConfig.at("tcp://127.0.0.1:9000");
     config.key = "node.key";
     config.cluster = "node.enrollment";
     Node.start(config).expect("node starts");
@@ -6009,10 +6008,12 @@ With a local SPIRE agent, set `config.cluster` to a
 Each replica can keep a persistent key or set `config.key = ":ephemeral:"`
 to get a new `NodeId` on every start. Replicas can share the same workload ID.
 
-To run local workers, use `NodeTransport.Unix` with an absolute socket path
-in `config.bind`. For a node that also serves the network, keep TCP or QUIC
-and set `config.local = "/run/hew/worker.sock";`. A local peer can then call
-`Node.connect("unix:/run/hew/worker.sock")`. Use
+To serve several endpoints, set
+`config.listen = ["unix:///run/hew/worker.sock", "tcp://127.0.0.1:9000"];`.
+Use `config.listen = [];` for a worker that only dials peers. Deployments
+can map a logical name to a concrete endpoint with
+`HEW_ROUTES='hew://production/orders=quic://orders.example:9000'`.
+A worker can then call `Node.connect("hew://production/orders")`. Use
 [build and runtime permissions](network-security.md#choose-which-processes-can-communicate)
 to restrict deployment to the necessary carriers.
 
@@ -6025,7 +6026,7 @@ access separately.
 An enrolled client dials the server's address:
 
 ```hew,ignore
-match Node.connect("127.0.0.1:9000") {
+match Node.connect("tcp://127.0.0.1:9000") {
     .Ok(_) => {},
     .Err(e) => println(f"dial refused: {e}"),
 }
@@ -6175,12 +6176,12 @@ fn measure(scan: Scan) -> i64 {
 }
 
 fn main() {
-    var config = NodeConfig.at(os.env("HEW_BIND") ?? "127.0.0.1:9100");
+    var config = NodeConfig.at(os.env("HEW_BIND") ?? "tcp://127.0.0.1:9100");
     config.key = "node.key";
     config.cluster = "node.enrollment";
     Node.start(config).expect("node starts");
     if os.args().get(1) == .Some("helper") {
-        Node.connect(os.env("HEW_HUB") ?? "127.0.0.1:9100").expect("reach the hub");
+        Node.connect(os.env("HEW_HUB") ?? "tcp://127.0.0.1:9100").expect("reach the hub");
         work.serve("scans", |scan: Scan| measure(scan), workers: 8).expect("hub finished");
     } else {
         var scans: Vec<Scan> = [];

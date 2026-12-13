@@ -22,50 +22,50 @@ fn configured_at(bind: string) -> NodeConfig {
 }
 
 fn main() -> i64 {
-    match Node.connect("127.0.0.1:1") {
+    match Node.connect("tcp://127.0.0.1:1") {
         .Err(.Refused) => {}
         _ => return 8,
     }
-    let initial = configured_at("127.0.0.1:0");
+    let initial = configured_at("tcp://127.0.0.1:0");
     if !starts(initial) {
         return 1;
     }
     Node.shutdown();
-    let invalid = NodeConfig.at("127.0.0.1:0");
+    let invalid = NodeConfig.at("tcp://127.0.0.1:0");
     match Node.start(invalid) {
         .Err(.Key) => {}
         _ => return 2,
     }
-    // Empty bind reaches the first managed-field rejection while later owned
+    // An empty endpoint reaches the first managed-field rejection while later owned
     // strings and vectors are populated; consuming Node.start must release all.
-    let empty_bind = NodeConfig { bind: "", transport: NodeTransport.Tcp, key: key_path(), cluster: f"{os.temp_dir()}/unread-enrolment-{os.pid()}", seeds: ["127.0.0.1:1"], local: "" };
-    match Node.start(empty_bind) {
+    let empty_endpoint = NodeConfig { listen: [""], key: key_path(), cluster: f"{os.temp_dir()}/unread-enrolment-{os.pid()}", seeds: ["tcp://127.0.0.1:1"] };
+    match Node.start(empty_endpoint) {
         .Err(.Config) => {}
         _ => return 7,
     }
-    var malformed_seed = configured_at("127.0.0.1:0");
-    malformed_seed.seeds = ["1@missing-port"];
+    var malformed_seed = configured_at("tcp://127.0.0.1:0");
+    malformed_seed.seeds = ["tcp://missing-port"];
     match Node.start(malformed_seed) {
         .Err(.Config) => {}
         _ => return 9,
     }
-    let absent_seed = NodeConfig { bind: "127.0.0.1:0", transport: NodeTransport.Tcp, key: key_path(), cluster: "", seeds: ["127.0.0.1:1"], local: "" };
+    let absent_seed = NodeConfig { listen: ["tcp://127.0.0.1:0"], key: key_path(), cluster: "", seeds: ["tcp://127.0.0.1:1"] };
     match Node.start(absent_seed) {
         .Ok(_) => {}
         _ => return 3,
     }
     Node.shutdown();
-    let retry = configured_at("127.0.0.1:0");
+    let retry = configured_at("tcp://127.0.0.1:0");
     if !starts(retry) {
         return 4;
     }
-    let repeated = configured_at("127.0.0.1:0");
+    let repeated = configured_at("tcp://127.0.0.1:0");
     match Node.start(repeated) {
         .Err(.Refused) => {}
         _ => return 5,
     }
     Node.shutdown();
-    let restart = configured_at("127.0.0.1:0");
+    let restart = configured_at("tcp://127.0.0.1:0");
     if !starts(restart) {
         return 6;
     }

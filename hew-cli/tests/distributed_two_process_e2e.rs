@@ -384,10 +384,8 @@ impl SecureScenario {
     ) -> ManagedChild {
         let mut command = Command::new(binary);
         command
-            .env(
-                "HEW_DIST_TRANSPORT",
-                if self.mesh { "quic-mesh" } else { "tcp" },
-            )
+            .env("HEW_DIST_LISTEN", if self.mesh { "quic" } else { "tcp" })
+            .env("HEW_DIST_DIAL", if self.mesh { "quic" } else { "tcp" })
             .env("HEW_DIST_ROLE", role)
             .env("HEW_DIST_SCENARIO", scenario)
             .env("HEW_DIST_KX_DIR", self.kx_dir.path())
@@ -1554,30 +1552,38 @@ fn authenticated_handshake_rejects_foreign_cluster_authority() {
     );
 }
 
-/// The local and network paths share the same grant and membership boundaries.
+/// Every carrier shares the same admission boundary. The client dials
+/// without listening, and mixed servers publish their first bound IP port.
 #[test]
-fn unix_node_calls_and_mixed_listeners_verify_enrolment() {
-    for (transport, mixed, dial, scenario) in [
-        ("unix", false, "unix", "remote_ask"),
-        ("unix", false, "unix", "handshake_reject"),
-        ("tcp", true, "unix", "remote_ask"),
-        ("tcp", true, "tcp", "remote_ask"),
-        ("quic-mesh", true, "unix", "remote_ask"),
-        ("quic-mesh", true, "quic-mesh", "remote_ask"),
+fn outbound_clients_and_mixed_listeners_verify_enrolment() {
+    for (listen, dial, scenario) in [
+        ("unix", "unix", "remote_ask"),
+        ("unix", "unix", "handshake_reject"),
+        ("tcp,unix", "unix", "remote_ask"),
+        ("tcp,unix", "tcp", "remote_ask"),
+        ("quic,unix", "unix", "remote_ask"),
+        ("quic,unix", "quic", "remote_ask"),
+        ("tcp,quic", "tcp", "remote_ask"),
+        ("quic,tcp", "quic", "remote_ask"),
+        ("unix,tcp,quic", "tcp", "remote_ask"),
+        ("tcp,quic,unix", "unix", "remote_ask"),
+        ("quic,unix,tcp", "quic", "remote_ask"),
     ] {
         let scene = SecureScenario::new();
-        let mut options = vec![("HEW_DIST_TRANSPORT", transport)];
-        if mixed {
-            options.push(("HEW_DIST_LOCAL", "1"));
-        } else {
-            options.push(("HEW_NODE_SUPPORT", "local"));
-        }
+        let mut options = vec![("HEW_DIST_LISTEN", listen), ("HEW_TRANSPORTS", listen)];
         if scenario == "handshake_reject" {
             options.push(("HEW_DIST_FOREIGN_CLUSTER", "1"));
         }
         let mut server = scene.spawn_server_with_env(scenario, &options);
         let _stdout = wait_for_server_ready(&mut server);
-        let client = scene.spawn_client(scenario, &[("HEW_DIST_TRANSPORT", dial)]);
+        let client = scene.spawn_client(
+            scenario,
+            &[
+                ("HEW_DIST_LISTEN", ""),
+                ("HEW_DIST_DIAL", dial),
+                ("HEW_TRANSPORTS", dial),
+            ],
+        );
         let stdout = run_client_to_completion(client, 0, StderrExpectation::Ignore);
         let expected = if scenario == "remote_ask" {
             "PASS remote_ask get-hello=world"
@@ -1586,7 +1592,36 @@ fn unix_node_calls_and_mixed_listeners_verify_enrolment() {
         };
         assert!(
             stdout.contains(expected) && !stdout.contains("FAIL "),
-            "{transport} via {dial}: {stdout}"
+            "{listen} via {dial}: {stdout}"
+        );
+    }
+}
+
+/// The same logical service is usable for a direct dial and for seed
+/// discovery. A route cannot enable a carrier that the operator disabled.
+#[test]
+fn logical_node_routes_preserve_policy_and_service_grants() {
+    for route in ["connect", "seed"] {
+        let scene = SecureScenario::new();
+        let mut server = scene.spawn_server("remote_ask");
+        let _stdout = wait_for_server_ready(&mut server);
+        let port = std::fs::read_to_string(scene.kx_dir.path().join("server.ready")).unwrap();
+        let routes = format!(
+            "hew://production/disabled=quic://127.0.0.1:{port}\nhew://production/orders=tcp://127.0.0.1:{port}"
+        );
+        let client = scene.spawn_client(
+            "remote_ask",
+            &[
+                ("HEW_DIST_LISTEN", ""),
+                ("HEW_DIST_ROUTE", route),
+                ("HEW_TRANSPORTS", "tcp"),
+                ("HEW_ROUTES", &routes),
+            ],
+        );
+        let stdout = run_client_to_completion(client, 0, StderrExpectation::Ignore);
+        assert!(
+            stdout.contains("PASS remote_ask get-hello=world") && !stdout.contains("FAIL "),
+            "{route}: {stdout}"
         );
     }
 }

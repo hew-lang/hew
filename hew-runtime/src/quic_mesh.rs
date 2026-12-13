@@ -6,7 +6,7 @@
 //!
 //! ```text
 //! QuicMesh::listen(addr, tls)
-//!     └─ Mesh (one per node)
+//!     └─ Mesh (one per listener)
 //!         ├─ Mesh::connect(peer_addr)
 //!         │   └─ PeerConn (one per remote peer)
 //!         │       ├─ open_stream(LaneKind)  → Quinn open_bi()
@@ -31,17 +31,17 @@
 //! [`rustls::server::danger::ClientCertVerifier`]
 //! and [`rustls::client::danger::ServerCertVerifier`].
 //!
-//! Node listeners install their frozen cluster admission facts through
+//! Node drivers install their frozen cluster admission facts through
 //! [`hew_quic_mesh_transport_install_auth`]. TLS proves possession of the leaf
 //! SPKI; the common checked node handshake then verifies its enrolment under
 //! the installed authority before publishing a peer session. Standalone
 //! [`MeshTls`] users retain their explicit SPKI allowlist.
 //!
-//! # Transport selector
+//! # Node endpoints
 //!
-//! The node configuration selects this carrier before opening its listener.
-//! It uses a control stream for the byte-stream connection-manager contract.
-//! Payload encoding is handled by the caller.
+//! Each QUIC listener owns a mesh. A dial without a matching listener uses a
+//! client-only Quinn endpoint, created on demand for the target address family.
+//! Both paths use a control stream for the connection-manager contract.
 //!
 
 use std::collections::{HashSet, VecDeque};
@@ -280,6 +280,8 @@ pub(crate) struct QuicMeshTransport {
     /// until it actually exits, so retries cannot accumulate blocked resolvers.
     resolver_slot: Arc<Semaphore>,
     mesh: Option<Mesh>,
+    /// Client-only endpoints for address families with no matching listener.
+    diallers: [std::sync::Mutex<Option<Mesh>>; 2],
     conns: Vec<std::sync::Mutex<Option<Arc<QuicMeshConn>>>>,
     /// Occupancy for the fixed-size [`QuicMeshTransport::conns`] slot vector.
     /// A live handle is released only by [`Self::remove_conn`].
@@ -313,6 +315,7 @@ impl QuicMeshTransport {
                 ADDRESS_RESOLVER_SLOT.get_or_init(|| Arc::new(Semaphore::new(1))),
             ),
             mesh: None,
+            diallers: std::array::from_fn(|_| std::sync::Mutex::new(None)),
             conns,
             slot_table: std::sync::Mutex::new(SlotTable::new(MAX_CONNS)),
             incoming_rx: std::sync::Mutex::new(None),
@@ -320,6 +323,32 @@ impl QuicMeshTransport {
             identity: std::sync::Mutex::new(None),
             installed_auth: std::sync::Mutex::new(InstalledMeshAuth::default()),
         }
+    }
+
+    /// Outbound-only nodes must never enable the Quinn server or its accept
+    /// task. Cache one client endpoint per family, sharing this node's TLS
+    /// credentials across reconnects and concurrent first dials.
+    fn dialler(&self, remote: std::net::SocketAddr) -> Result<Mesh, MeshError> {
+        if let Some(mesh) = &self.mesh {
+            if mesh.local_addr()?.is_ipv6() == remote.is_ipv6() {
+                return Ok(mesh.clone_endpoint());
+            }
+        }
+        let mut slot = self.diallers[usize::from(remote.is_ipv6())]
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some(mesh) = slot.as_ref() {
+            return Ok(mesh.clone_endpoint());
+        }
+        let bind = if remote.is_ipv6() {
+            std::net::SocketAddr::from((std::net::Ipv6Addr::UNSPECIFIED, 0))
+        } else {
+            std::net::SocketAddr::from((std::net::Ipv4Addr::UNSPECIFIED, 0))
+        };
+        let (_, client) = build_tls_configs(self.listener_configs()?)?;
+        let mut endpoint = Endpoint::client(bind).map_err(|e| MeshError::Quic(e.to_string()))?;
+        endpoint.set_default_client_config(client);
+        Ok(slot.insert(Mesh { endpoint }).clone_endpoint())
     }
 
     /// Install the credentials and policy from this node's snapshot before listen.
@@ -733,10 +762,6 @@ unsafe extern "C" fn quic_mesh_connect(impl_ptr: *mut c_void, address: *const c_
 
     // SAFETY: impl_ptr checked non-null above; it is allocated by hew_transport_quic_mesh_new.
     let qmt = unsafe { &*impl_ptr.cast::<QuicMeshTransport>() };
-    let Some(mesh) = &qmt.mesh else {
-        set_last_error(MeshError::RoutingNotWired.to_string());
-        return HEW_CONN_INVALID;
-    };
     // SAFETY: address checked non-null above; caller guarantees a valid C string.
     let Ok(addr_str) = unsafe { CStr::from_ptr(address) }.to_str() else {
         set_last_error(MeshError::InvalidAddress("connect".into()).to_string());
@@ -745,6 +770,7 @@ unsafe extern "C" fn quic_mesh_connect(impl_ptr: *mut c_void, address: *const c_
     let result = crate::transport::with_connection_attempt_deadline(|| {
         qmt.rt.block_on(connection_attempt(async {
             let addr = parse_socket_addr(addr_str, &qmt.resolver_slot).await?;
+            let mesh = qmt.dialler(addr).map_err(|error| error.to_string())?;
             Ok::<_, String>(mesh.connect(addr).await)
         }))
     })
@@ -760,9 +786,7 @@ unsafe extern "C" fn quic_mesh_connect(impl_ptr: *mut c_void, address: *const c_
         Ok(peer) => qmt.store_conn(QuicMeshConn::new(peer, true, &qmt.rt)),
         Err(e) => {
             let kind = match &e {
-                MeshError::Connection(quinn::ConnectionError::TimedOut) => {
-                    crate::stream_error::IO_ERROR_KIND_TIMED_OUT
-                }
+                MeshError::HandshakeTimeout(_) => crate::stream_error::IO_ERROR_KIND_TIMED_OUT,
                 MeshError::Connection(_) | MeshError::Tls(_) => {
                     crate::stream_error::IO_ERROR_KIND_PERMISSION_DENIED
                 }
@@ -1005,6 +1029,15 @@ unsafe extern "C" fn quic_mesh_destroy(impl_ptr: *mut c_void) {
     if let Some(mesh) = qmt.mesh.take() {
         mesh.close();
     }
+    for slot in &mut qmt.diallers {
+        if let Some(mesh) = slot
+            .get_mut()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .take()
+        {
+            mesh.close();
+        }
+    }
     for slot in &qmt.conns {
         let mut guard = slot
             .lock()
@@ -1094,6 +1127,7 @@ pub unsafe extern "C" fn hew_transport_is_quic_mesh(transport: *const HewTranspo
 /// The returned pointer must not be used after its vtable `destroy` is called.
 #[no_mangle]
 pub unsafe extern "C" fn hew_transport_quic_mesh_new() -> *mut HewTransport {
+    crate::transport::register_mesh_driver();
     let rt = match tokio::runtime::Builder::new_multi_thread()
         .worker_threads(QUIC_MESH_WORKER_THREADS)
         .enable_all()
@@ -1443,9 +1477,7 @@ fn build_tls_configs(
 /// A bound QUIC mesh endpoint. Accepts inbound connections and initiates
 /// outbound connections.
 ///
-/// One `Mesh` per node; a node may participate in multiple meshes if needed
-/// (e.g. separate control-plane and data-plane meshes), though the typical
-/// deployment is one.
+/// A node can own multiple listeners and client-only endpoints.
 pub struct Mesh {
     endpoint: Endpoint,
 }
@@ -1492,7 +1524,10 @@ impl Mesh {
             .connect(peer_addr, "hew-mesh.local")
             .map_err(|e| MeshError::Quic(format!("connect: {e}")))?
             .await
-            .map_err(MeshError::Connection)?;
+            .map_err(|error| match error {
+                quinn::ConnectionError::TimedOut => MeshError::HandshakeTimeout(error.to_string()),
+                _ => MeshError::Connection(error.to_string()),
+            })?;
 
         Ok(PeerConn::new(conn, StreamCap::default()))
     }

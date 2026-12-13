@@ -453,7 +453,6 @@ pub enum KnownDecl {
     ActorTimerMailbox,
     Timer,
     SemaphoreHandle,
-    NodeTransport,
     NetConnection,
     NetListener,
     TlsStream,
@@ -481,7 +480,7 @@ pub enum KnownDecl {
 }
 
 impl KnownDecl {
-    pub const ALL: [Self; 53] = [
+    pub const ALL: [Self; 52] = [
         Self::ActorError,
         Self::Never,
         Self::ActorMailbox,
@@ -510,7 +509,6 @@ impl KnownDecl {
         Self::ActorTimerMailbox,
         Self::Timer,
         Self::SemaphoreHandle,
-        Self::NodeTransport,
         Self::NetConnection,
         Self::NetListener,
         Self::TlsStream,
@@ -562,7 +560,6 @@ impl KnownDecl {
             Self::VecIter => "std.builtins.VecIter",
             Self::HashMapIter => "std.builtins.HashMapIter",
             Self::NodeConfig => "std.builtins.NodeConfig",
-            Self::NodeTransport => "std.builtins.NodeTransport",
             Self::LinkPartition => "std.link_monitor.LinkPartition",
             Self::ActorId => "std.builtins.ActorId",
             Self::Caller => "std.builtins.Caller",

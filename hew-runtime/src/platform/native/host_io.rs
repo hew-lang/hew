@@ -5,14 +5,33 @@ use crate::internal::types::AskError;
 use crate::lifetime::local_handles::HewLocalPidId;
 use crate::monitor::TerminalMonitorReason;
 use crate::monitor::{MonitorState, RemoteWatcherTarget};
+use crate::node_hooks;
 use crate::platform::host_io::{content_layout, ReadYield, StreamAsyncIo, StreamIoFields};
 use crate::wake::HewWaker;
 use hew_cabi::vec::{HewTypeOwnershipKind, HewValueLayout};
 use std::ffi::c_void;
 use std::sync::Arc;
 
+// Keep the grant owner and its destructor on the remote path. A local
+// request carries only the empty option and never allocates a grant.
+trait Admission: std::fmt::Debug + Send + Sync {
+    fn dispatch(
+        &self,
+        claim: &mut dyn FnMut() -> Result<u8, u8>,
+    ) -> Result<Result<u8, u8>, AskError>;
+}
+
+impl Admission for crate::hew_node::service::RemoteAdmission {
+    fn dispatch(
+        &self,
+        claim: &mut dyn FnMut() -> Result<u8, u8>,
+    ) -> Result<Result<u8, u8>, AskError> {
+        self.claim(claim)
+    }
+}
+
 #[derive(Debug)]
-pub(crate) struct RemoteAdmissionSlot(Option<crate::hew_node::service::RemoteAdmission>);
+pub(crate) struct RemoteAdmissionSlot(Option<Box<dyn Admission>>);
 
 impl RemoteAdmissionSlot {
     pub(crate) const NONE: Self = Self(None);
@@ -21,7 +40,7 @@ impl RemoteAdmissionSlot {
     pub(crate) fn from_native(
         admission: Option<crate::hew_node::service::RemoteAdmission>,
     ) -> Self {
-        Self(admission)
+        Self(admission.map(|grant| Box::new(grant) as Box<dyn Admission>))
     }
 
     #[inline]
@@ -32,10 +51,10 @@ impl RemoteAdmissionSlot {
     #[inline]
     pub(crate) fn claim(
         &self,
-        claim_fn: impl FnOnce() -> Result<u8, u8>,
+        mut claim_fn: impl FnMut() -> Result<u8, u8>,
     ) -> Result<Result<u8, u8>, AskError> {
         if let Some(admission) = &self.0 {
-            admission.claim(claim_fn)
+            admission.dispatch(&mut claim_fn)
         } else {
             Ok(claim_fn())
         }
@@ -74,7 +93,9 @@ pub(crate) fn normalize_main_status(source_status: i32) -> i32 {
 
 #[inline]
 pub(crate) fn retire_current_actor_names(actor_id: u64) {
-    crate::hew_node::retire_current_actor_names(actor_id);
+    if let Some(hooks) = node_hooks::get() {
+        (hooks.retire_actor)(actor_id);
+    }
 }
 
 #[inline]
@@ -86,16 +107,14 @@ pub(crate) fn unlink_imported_actor(current_actor_id: u64, target: HewLocalPidId
     let Some(imported) = crate::lifetime::local_handles::current_imported_actor(target) else {
         return false;
     };
+    let Some(hooks) = node_hooks::get() else {
+        return false;
+    };
     for (id, authority) in crate::runtime::rt_current()
         .monitors
         .remove_imported_links(current_actor_id, imported.identity())
     {
-        crate::hew_node::monitor_link::send_admitted_cleanup(
-            imported.identity(),
-            authority,
-            id,
-            true,
-        );
+        (hooks.cleanup)(imported.identity(), authority, id, true);
     }
     true
 }
@@ -113,12 +132,12 @@ pub(crate) fn imported_actor_handles_identical(
     let right_import = crate::lifetime::local_handles::current_imported_actor(right);
     match (left_import, right_import) {
         (Some(left), Some(right)) => Some(left.identity() == right.identity()),
-        (Some(imported), None) => Some(
-            crate::hew_node::service_api::local_actor_identity(right) == Some(imported.identity()),
-        ),
-        (None, Some(imported)) => Some(
-            crate::hew_node::service_api::local_actor_identity(left) == Some(imported.identity()),
-        ),
+        (Some(imported), None) => {
+            Some((node_hooks::get()?.identity)(right) == Some(imported.identity()))
+        }
+        (None, Some(imported)) => {
+            Some((node_hooks::get()?.identity)(left) == Some(imported.identity()))
+        }
         (None, None) => None,
     }
 }
@@ -143,8 +162,7 @@ pub(crate) unsafe fn try_start_imported_actor_wait(
         return Some((completion, ImportedWaitOperation::NONE));
     }
     // SAFETY: forwarded live wake descriptor contract.
-    let (completion, operation) =
-        unsafe { crate::hew_node::monitor_link::imported_actor_wait(&imported, waker) };
+    let (completion, operation) = unsafe { (node_hooks::get()?.wait)(&imported, waker) };
     Some((completion, ImportedWaitOperation(Some(operation))))
 }
 
@@ -163,7 +181,9 @@ pub(crate) fn fan_out_remote_monitor_down(
     reason: TerminalMonitorReason,
     close_fault: Option<&(i32, String)>,
 ) {
-    crate::hew_node::fan_out_remote_monitor_down(watchers, reason, close_fault);
+    if let Some(hooks) = node_hooks::get() {
+        (hooks.notify)(watchers, reason, close_fault);
+    }
 }
 
 pub(crate) fn remote_crash_origin(
@@ -236,24 +256,18 @@ pub(crate) fn new_remote_actor_observation(unlink_on_partition: bool) -> RemoteA
     }
 }
 
-#[expect(
-    clippy::unnecessary_wraps,
-    reason = "cross-platform seam returns Option so wasm32 can report unsupported"
-)]
 #[inline]
 pub(crate) fn poll_imported_observation(
     obs: &mut crate::actor_observe::HewNativeActorObservation,
 ) -> Option<bool> {
-    Some(crate::hew_node::monitor_link::poll_imported_observation(
-        obs,
-    ))
+    Some((node_hooks::get()?.poll_observation)(obs))
 }
 
 #[inline]
 pub(crate) fn retire_imported_observation(
     obs: &mut crate::actor_observe::HewNativeActorObservation,
 ) -> bool {
-    crate::hew_node::monitor_link::retire_imported_observation(obs)
+    node_hooks::get().is_some_and(|hooks| (hooks.retire_observation)(obs))
 }
 
 #[inline]
@@ -265,15 +279,19 @@ pub(crate) unsafe fn try_start_imported_observation(
     let Some(imported) = crate::lifetime::local_handles::current_imported_actor(token) else {
         return false;
     };
+    let Some(hooks) = node_hooks::get() else {
+        return false;
+    };
     // SAFETY: forwarded live wake descriptor contract.
     unsafe {
-        crate::hew_node::monitor_link::start_imported_observation(obs, &imported, waker);
+        (hooks.observe)(obs, &imported, waker);
     }
     true
 }
 
 #[derive(Debug)]
 pub(crate) struct ImportedActorCall {
+    hooks: &'static node_hooks::NodeHooks,
     operation: *mut crate::hew_node::HewRemoteCall,
     request: *mut crate::mailbox::HewMsgEnvelope,
 }
@@ -299,7 +317,7 @@ impl ImportedActorCall {
         &self,
     ) -> Option<Arc<dyn crate::actor_native::wait_graph::remote::Escape>> {
         // SAFETY: this call owns its live remote operation.
-        unsafe { self.operation.as_ref() }.and_then(crate::hew_node::remote_call_escape)
+        unsafe { self.operation.as_ref() }.and_then(self.hooks.escape)
     }
 
     #[inline]
@@ -314,10 +332,7 @@ impl ImportedActorCall {
     pub(crate) unsafe fn prepare_cleanup(&mut self) -> *mut crate::mailbox::HewMsgEnvelope {
         // SAFETY: `self.operation` is owned by this route and freed at most once.
         unsafe {
-            crate::hew_node::hew_remote_call_free(std::mem::replace(
-                &mut self.operation,
-                std::ptr::null_mut(),
-            ));
+            (self.hooks.free)(std::mem::replace(&mut self.operation, std::ptr::null_mut()));
         }
         std::mem::replace(&mut self.request, std::ptr::null_mut())
     }
@@ -327,7 +342,7 @@ impl ImportedActorCall {
     #[inline]
     pub(crate) unsafe fn poll(&self) -> i32 {
         // SAFETY: forwarded from caller contract.
-        unsafe { crate::hew_node::hew_remote_call_poll(self.operation) }
+        unsafe { (self.hooks.poll)(self.operation) }
     }
 
     /// # Safety
@@ -338,7 +353,7 @@ impl ImportedActorCall {
         output: *mut std::ffi::c_void,
     ) -> crate::request_state::RequestOutcome {
         // SAFETY: forwarded from caller contract.
-        unsafe { crate::hew_node::take_imported_request(self.operation, output) }
+        unsafe { (self.hooks.take)(self.operation, output) }
     }
 
     #[inline]
@@ -361,6 +376,7 @@ pub(crate) unsafe fn try_start_imported_actor_call(
     waker: *const HewWaker,
     kind: crate::request_state::RequestKind,
 ) -> Option<ImportedActorCall> {
+    let hooks = node_hooks::get()?;
     let service = crate::lifetime::local_handles::current_imported_actor(token)?;
     // SAFETY: caller transfers `envelope` and borrows `waker` across initiation.
     let operation = unsafe {
@@ -369,7 +385,7 @@ pub(crate) unsafe fn try_start_imported_actor_call(
             .map_or((std::ptr::null_mut(), 0), |envelope| {
                 (envelope.payload, envelope.payload_size)
             });
-        crate::hew_node::service_api::start_imported_actor_call(
+        (hooks.call)(
             &service,
             dispatch,
             message,
@@ -382,6 +398,7 @@ pub(crate) unsafe fn try_start_imported_actor_call(
         )
     };
     Some(ImportedActorCall {
+        hooks,
         operation,
         request: envelope,
     })
@@ -571,8 +588,10 @@ unsafe impl Send for HostRuntimeLease {}
 
 #[inline]
 pub(crate) unsafe fn unregister_actor_names(actor_id: u64) {
-    // SAFETY: forwarded from caller contract.
-    unsafe { crate::hew_node::unregister_actor_names(actor_id) };
+    if let Some(hooks) = node_hooks::get() {
+        // SAFETY: forwarded from caller contract.
+        unsafe { (hooks.unregister)(actor_id) };
+    }
 }
 
 impl StreamAsyncIo {

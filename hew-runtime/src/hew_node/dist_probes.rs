@@ -152,13 +152,13 @@ pub extern "C" fn hew_dist_bound_port() -> i64 {
         }
         // SAFETY: the read lock pins CURRENT_NODE, and with it its transport,
         // for the duration of this call.
-        let transport = unsafe { super::listeners::carrier((*node_ptr).transport, 0).0 };
+        let transport = unsafe { super::listeners::first_ip((*node_ptr).transport) };
         // SAFETY: the node guard pins the transport for both checked accessors.
         let port = unsafe { crate::transport::hew_transport_tcp_bound_port(transport) };
         #[cfg(feature = "quic")]
         // SAFETY: same node guard; the accessor checks its transport kind.
-        let port = port
-            .or_else(|| unsafe { crate::quic_mesh::hew_transport_quic_mesh_bound_port(transport) });
+        let port =
+            port.or_else(|| unsafe { (crate::transport::mesh_driver()?.bound_port)(transport) });
         port.map_or(-1, i64::from)
     })
 }
@@ -218,7 +218,7 @@ pub(super) fn dist_partition_drain_pending_remote_asks() -> i64 {
     };
     // An installed runtime without a node has no pending asks. Polling the
     // probe must leave its distributed tables unallocated.
-    let Some(tables) = runtime.node.tables.get() else {
+    let Some(tables) = runtime.node.existing_tables() else {
         return 0;
     };
     let table = &tables.reply_table;

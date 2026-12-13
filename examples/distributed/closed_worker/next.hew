@@ -22,7 +22,7 @@ fn dispatch() {
 
 fn main() {
     let address = os.env("COORDINATOR").expect("coordinator address");
-    Node.start(NodeConfig { bind: address, transport: NodeTransport.Tcp, key: "node.key", cluster: "node.enrollment", seeds: [], local: "" }).expect("coordinator start");
+    Node.start(NodeConfig { listen: [address], key: "node.key", cluster: "node.enrollment", seeds: [] }).expect("coordinator start");
     let coordinator = spawn Coordinator;
     Node.register("next", coordinator).expect("register next coordinator");
     println("READY next");

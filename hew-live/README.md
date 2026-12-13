@@ -317,8 +317,9 @@ hew-live-node prepare-transport --compiler /path/to/hew \
   --runtime /path/to/libhew.so --output /path/to/live-node
 ```
 
-Use ordinary `HEW_NODE_CONFIG` or `HEW_NODE_*` settings for each node's identity,
-cluster enrolment, transport and bind address. Set `HEW_LIVE_NODE_MODULE` to the
+Use `HEW_NODE_CONFIG` for the identity, enrolment, listener URIs and seeds.
+`HEW_LISTEN` accepts a URI or TOML array. `HEW_TRANSPORTS` restricts the
+embedded host's permitted carriers. Set `HEW_LIVE_NODE_MODULE` to the
 prepared directory. `HEW_LIVE_RUNTIME` selects the shared runtime when it is not
 beside the companion or under the SDK's `lib/hew` directory.
 

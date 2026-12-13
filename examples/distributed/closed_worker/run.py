@@ -271,6 +271,12 @@ class Node:
         self.process.stdin.write(line + "\n")
         self.process.stdin.flush()
 
+    def offer_to(self, address):
+        # A receiver can decline an incompatible contract before the offer
+        # acknowledgement reaches its worker. Keep the receiver alive for both.
+        self.send(address)
+        self.expect("OFFERED next")
+
     def finish(self):
         self.process.stdin.close()
         status = self.process.wait(timeout=15)
@@ -286,7 +292,7 @@ class Node:
 def local_address():
     with socket.socket() as listener:
         listener.bind(("127.0.0.1", 0))
-        return f"127.0.0.1:{listener.getsockname()[1]}"
+        return f"tcp://127.0.0.1:{listener.getsockname()[1]}"
 
 
 def retire(start):
@@ -343,7 +349,7 @@ def recover(root, start):
         address = local_address()
         successor = client("next", address)
         successor.send(worker.role)
-        worker.send(address)
+        worker.offer_to(address)
         successor.expect(expected)
         successor.finish()
 
@@ -402,7 +408,7 @@ def recover(root, start):
     address = local_address()
     rolling = client("next", address)
     rolling.send("roll")
-    restored.send(address)
+    restored.offer_to(address)
     rolling.expect("ORIGINAL 31 left=2")
     restored.finish()
     restored.expect("STOP warehouse calls=3")
@@ -423,7 +429,7 @@ def recover(root, start):
         rolling.expect(f"BUSY {order}")
     depth = check_inbox("next", [(32, 1), (31, 1)])
     upgraded = start("replacement", hub)
-    upgraded.send(address)
+    upgraded.offer_to(address)
     rolling.expect("UPDATED 32 left=1")
     upgrade_ns = monotonic_ns() - gap
     rolling.expect("REPLAYED 31 left=2")
@@ -435,7 +441,7 @@ def recover(root, start):
     offer(32)
     check_inbox("next", [(33, 1), (32, 1)])
     rollback = start("warehouse", hub)
-    rollback.send(address)
+    rollback.offer_to(address)
     rolling.expect("DEAD previous warehouse")
     rolling.expect("RESTORED 33 left=0")
     rollback_ns = monotonic_ns() - gap
@@ -519,9 +525,9 @@ def run(root, scenario=None):
         endpoint = local_address()
         successor = start("next", endpoint)
         successor.expect("READY next")
-        second.send(endpoint)
+        second.offer_to(endpoint)
         successor.expect("REFUSED B missing capacity")
-        upgraded.send(endpoint)
+        upgraded.offer_to(endpoint)
         successor.expect("DONE capacity=1 7 100")
         successor.finish()
         hub.send("resume")

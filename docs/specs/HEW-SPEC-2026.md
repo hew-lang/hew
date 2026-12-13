@@ -10028,9 +10028,9 @@ does not by itself establish final-core source support or execution parity.
 in the type system:
 
 - `Node.start(config: NodeConfig) -> Result<(), NodeError>` is the only start.
-  `NodeConfig { bind: string, transport: NodeTransport, key: string,
-  cluster: string, seeds: Vec<string>, local: string }` is a prelude record, and
-  `NodeConfig.at(addr)` fills the defaults around a bind address. Set `key`
+  `NodeConfig { listen: Vec<string>, key: string, cluster: string,
+  seeds: Vec<string> }` is a prelude record, and
+  `NodeConfig.at(uri)` creates a single listener. Set `key`
   before starting. A file path loads or creates the node's stable Ed25519
   signing key. Its public key determines `Node.id()` across transport changes
   and TLS certificate renewals. `Node.identity_key()` returns that public key
@@ -10039,13 +10039,15 @@ in the type system:
   signing key to a cluster authority. A `spiffe:/absolute/path` selector
   instead names a [workload admission policy](../spiffe.md). Only this mode
   permits `key = ":ephemeral:"` for a new signing identity on every start.
-  `NodeTransport.Unix`, `NodeTransport.Tcp` and `NodeTransport.QuicMesh` require TLS 1.3
+  Unix domain sockets, TCP and QUIC require TLS 1.3
   with `X25519MLKEM768` and a node signature bound to the connection.
-- For `Unix`, set `bind` to an absolute socket path and leave `local` empty.
-  With TCP or QUIC, `local` can add a Unix socket to the network listener.
-  Use a `unix:` prefix for local dial targets on mixed nodes.
+- `listen` accepts concrete endpoint URIs with schemes `unix`, `tcp` and
+  `quic`. Empty means dial only. A dial or seed can use a concrete endpoint
+  or a deployment-resolved `hew://` name. All listeners start atomically.
+  The effective transport set intersects the compiled capabilities with the
+  deployment restriction. See [node endpoints](HEW-DIST-SPEC.md).
 - `Node.start` validates identity and admission before supervising configured
-  `seeds`. It skips its own bind address and duplicate targets.
+  `seeds`. It skips its own listeners and duplicate targets.
   For an absent seed, refused handshake or lost connection, the node retries
   with capped exponential backoff until shutdown. A node can start while
   seeds are unavailable. Rejoin never replays actor calls.

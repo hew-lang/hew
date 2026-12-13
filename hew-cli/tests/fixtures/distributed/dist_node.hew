@@ -243,7 +243,7 @@ fn new_service_facade(path: string) -> ServiceFacade {
 fn connect_service_peer(port: string) {
     var attempts: i64 = 0;
     loop {
-        match Node.connect(f"127.0.0.1:{port}") {
+        match Node.connect(dial_endpoint("server", port)) {
             .Ok(_) => return,
             .Err(_) => {
                 attempts += 1;
@@ -355,7 +355,7 @@ fn scenario_server_service_grants(kx: string) {
     stop(replacement);
     stopped(replacement);
     let port = wait_for_server_listening(kx);
-    Node.start(NodeConfig { bind: f"127.0.0.1:{port}", transport: NodeTransport.Tcp, key: f"{kx}/server.key", cluster: f"{kx}/server.enrollment", seeds: [], local: "" }).expect("restart node");
+    Node.start(NodeConfig { listen: [f"tcp://127.0.0.1:{port}"], key: f"{kx}/server.key", cluster: f"{kx}/server.enrollment", seeds: [] }).expect("restart node");
     publish_atomic(kx, "service.node-restarted", "1");
     let restarted_peer = authenticated_peer();
     let restarted = new_service_facade(path);
@@ -1951,6 +1951,22 @@ fn wait_for_file(path: string) -> string {
     }
 }
 
+fn fixture_endpoint(scheme: string, kx: string, role: string, address: string) -> string {
+    if scheme == "unix" {
+        let dir = kx.replace("\\", "/");
+        let absolute = if dir.starts_with("/") { dir } else { f"/{dir}" };
+        f"unix://{absolute}/{role}.sock"
+    } else {
+        f"{scheme}://{address}"
+    }
+}
+
+fn dial_endpoint(role: string, port: string) -> string {
+    let scheme = os.env("HEW_DIST_DIAL") ?? "tcp";
+    let kx = os.env("HEW_DIST_KX_DIR") ?? "";
+    fixture_endpoint(scheme, kx, role, f"127.0.0.1:{port}")
+}
+
 // Load this node's identity and its operator-issued cluster enrolment.
 fn start_admitted(kx: string, my_role: string, bind: string) {
     let key = f"{kx}/{my_role}.key";
@@ -1964,24 +1980,25 @@ fn start_admitted(kx: string, my_role: string, bind: string) {
     if seed_scenario && my_role == "server" {
         let _ = wait_for_file(f"{kx}/seed.start-server");
     }
-    let seeds = if active_scenario == "transitive_restart" && my_role == "relay" {
+    let seeds = if (os.env("HEW_DIST_ROUTE") ?? "") == "seed" {
+        ["hew://production/orders"]
+    } else if active_scenario == "transitive_restart" && my_role == "relay" {
         let port = os.env("HEW_DIST_ORIGIN_PORT").expect("origin seed");
-        [f"127.0.0.1:{port}"]
+        [dial_endpoint("server", port)]
     } else if seed_scenario && my_role == "client" {
         let port = os.env("HEW_DIST_SEED_PORT") ?? "";
-        [f"127.0.0.1:{port}"]
+        [dial_endpoint("server", port)]
     } else {
         Vec.new()
     };
-    let carrier = os.env("HEW_DIST_TRANSPORT") ?? "tcp";
-    let transport = match carrier {
-        "quic-mesh" => NodeTransport.QuicMesh,
-        "unix" => NodeTransport.Unix,
-        _ => NodeTransport.Tcp,
-    };
-    let listener = if carrier == "unix" { f"unix:{kx}/{my_role}.sock" } else { bind };
-    let local = if os.env("HEW_DIST_LOCAL").is_some() { f"{kx}/{my_role}.sock" } else { "" };
-    let config = NodeConfig { bind: listener, transport: transport, key: key, cluster: cluster, seeds: seeds, local: local };
+    let schemes = os.env("HEW_DIST_LISTEN") ?? "tcp";
+    var listen: Vec<string> = [];
+    if !schemes.is_empty() {
+        for scheme in schemes.split(",") {
+            listen.push(fixture_endpoint(scheme, kx, my_role, bind));
+        }
+    }
+    let config = NodeConfig { listen: listen, key: key, cluster: cluster, seeds: seeds };
     match Node.start(config) {
         Result.Ok(_) => {}
         Result.Err(_) => {
@@ -2595,7 +2612,7 @@ fn scenario_remote_monitor_survives_reconnect(kv: KeyValue, port: string) -> i64
             return 4;
         }
     }
-    let _ = Node.connect(f"127.0.0.1:{port}");
+    let _ = Node.connect(dial_endpoint("server", port));
     var attempts: i64 = 0;
     loop {
         match mailbox(kv).stop_self() {
@@ -2643,7 +2660,7 @@ fn scenario_link_survives_reconnect(kv: KeyValue, port: string) -> i64 {
             return 4;
         }
     }
-    let _ = Node.connect(f"127.0.0.1:{port}");
+    let _ = Node.connect(dial_endpoint("server", port));
     var attempts: i64 = 0;
     loop {
         match mailbox(kv).crash_self() {
@@ -3593,7 +3610,7 @@ fn scenario_stale_incarnation_restart(old: KeyValue, kx: string, port: string) -
     let old_incarnation = old_location.incarnation();
     println(f"READY_STALE_CAPTURED node={old_node.display()} incarnation={old_incarnation}");
     let _ = wait_for_file(f"{kx}/server.restarted");
-    let _ = Node.connect(f"127.0.0.1:{port}");
+    let _ = Node.connect(dial_endpoint("server", port));
     let fresh_peer = fixture_peer();
     let fresh = fresh_peer.receive_service<KeyValue>().expect("fresh kv grant");
     let _wire = fresh_peer.receive_service<WireProbe>().expect("fresh wire grant");
@@ -3714,15 +3731,17 @@ fn run_client(scenario: string) -> i64 {
     }
     let bound_port = wait_for_server_listening(kx);
     let port = os.env("HEW_DIST_PROXY_PORT") ?? bound_port;
+    let route = os.env("HEW_DIST_ROUTE") ?? "";
     if scenario == "service_grants" {
         connect_service_peer(port);
-    } else if scenario != "persistent_seed" {
-        let target = if (os.env("HEW_DIST_TRANSPORT") ?? "") == "unix" {
-            f"unix:{kx}/server.sock"
-        } else {
-            f"127.0.0.1:{port}"
-        };
-        let _ = Node.connect(target);
+    } else if route == "connect" {
+        match Node.connect("hew://production/disabled") {
+            .Err(.Config) => {}
+            _ => panic("route bypassed the transport policy"),
+        }
+        Node.connect("hew://production/orders").expect("connect by service name");
+    } else if scenario != "persistent_seed" && route != "seed" {
+        let _ = Node.connect(dial_endpoint("server", port));
     }
     let status = if scenario == "handshake_reject" {
         scenario_handshake_reject()
@@ -3963,14 +3982,14 @@ fn run_transitive(role: string) -> i64 {
         replacement.close();
     } else if role == "relay" {
         let port = os.env("HEW_DIST_ORIGIN_PORT").expect("origin address");
-        Node.connect(f"127.0.0.1:{port}").expect("relay admits origin");
+        Node.connect(dial_endpoint("server", port)).expect("relay admits origin");
         let own_port = f"{unsafe { hew_dist_bound_port() }}";
         publish_atomic(kx, "relay.ready", own_port);
         println(f"READY {own_port}");
         let _ = wait_for_file(f"{kx}/transit.done");
     } else {
         let port = os.env("HEW_DIST_RELAY_PORT").expect("relay address");
-        Node.connect(f"127.0.0.1:{port}").expect("client admits relay");
+        Node.connect(dial_endpoint("relay", port)).expect("client admits relay");
         let origin = cluster.wait_registered("transit-server").expect("transitive origin discovery");
         let relay = cluster.wait_registered("transit-relay").expect("relay discovery");
         assert(origin.node_id() != relay.node_id());
@@ -4040,7 +4059,7 @@ fn run_transitive_restart(role: string) -> i64 {
         let _ = wait_for_file(f"{kx}/transit.done");
     } else {
         let relay_port = os.env("HEW_DIST_RELAY_PORT").expect("relay address");
-        Node.connect(f"127.0.0.1:{relay_port}").expect("client admits relay");
+        Node.connect(dial_endpoint("relay", relay_port)).expect("client admits relay");
         let old_location = cluster.wait_registered("transit-server").expect("first origin");
         let peer = Node.peer(old_location.node_id()).expect("first end-to-end peer");
         let old: TransitCounter = peer.receive_service<TransitCounter>().expect("first grant");

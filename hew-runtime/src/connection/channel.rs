@@ -26,7 +26,7 @@ impl ByteStream for NodeSocket {
 enum Carriage {
     Stream(Box<(NodeSocket, Tls)>),
     #[cfg(feature = "quic")]
-    Quic(quinn::Connection),
+    Quic(Box<dyn Fn() + Send + Sync>),
     Relay(Arc<super::relay::transport::Endpoint>),
     #[cfg(any(test, feature = "fuzzing"))]
     Test,
@@ -110,7 +110,7 @@ impl ChannelProtection {
         match &self.carriage {
             Carriage::Stream(stream) => stream.0.interrupt(),
             #[cfg(feature = "quic")]
-            Carriage::Quic(connection) => connection.close(0u32.into(), b"node channel closed"),
+            Carriage::Quic(interrupt) => interrupt(),
             Carriage::Relay(endpoint) => endpoint.close(),
             #[cfg(any(test, feature = "fuzzing"))]
             Carriage::Test => {}
@@ -233,13 +233,22 @@ pub(crate) fn expire_workload_channels(manager: &super::HewConnMgr) {
     }
 }
 
-/// # Safety
-/// The caller pins a live transport with an unpublished connection.
-unsafe fn transport_evidence(
+#[cfg(feature = "quic")]
+type MeshEvidence = unsafe fn(*mut HewTransport, c_int) -> Option<(Carriage, Evidence)>;
+
+#[cfg(feature = "quic")]
+static MESH_EVIDENCE: std::sync::OnceLock<MeshEvidence> = std::sync::OnceLock::new();
+
+#[cfg(feature = "quic")]
+pub(crate) fn register_mesh_evidence() {
+    MESH_EVIDENCE.get_or_init(|| mesh_evidence);
+}
+
+#[cfg(feature = "quic")]
+unsafe fn mesh_evidence(
     transport: *mut HewTransport,
     conn_id: c_int,
 ) -> Option<(Carriage, Evidence)> {
-    #[cfg(feature = "quic")]
     // SAFETY: the lookup verifies the transport's operations table before access.
     if let Some(conn) = unsafe { crate::quic_mesh::authenticated_connection(transport, conn_id) } {
         let mut exporter = [0; 32];
@@ -254,13 +263,31 @@ unsafe fn transport_evidence(
             quinn::Side::Server => webpki::KeyUsage::client_auth(),
         };
         return Some((
-            Carriage::Quic(conn),
+            Carriage::Quic(Box::new(move || {
+                conn.close(0u32.into(), b"node channel closed");
+            })),
             Evidence {
                 exporter,
                 chain: *chain,
                 usage,
             },
         ));
+    }
+    None
+}
+
+/// # Safety
+/// The caller pins a live transport with an unpublished connection.
+unsafe fn transport_evidence(
+    transport: *mut HewTransport,
+    conn_id: c_int,
+) -> Option<(Carriage, Evidence)> {
+    #[cfg(feature = "quic")]
+    if let Some(evidence) = MESH_EVIDENCE.get() {
+        // SAFETY: the registered callback checks its transport identity.
+        if let Some(result) = unsafe { evidence(transport, conn_id) } {
+            return Some(result);
+        }
     }
     // SAFETY: the relay also checks its private operations table.
     let (endpoint, evidence) = unsafe { super::relay::transport::evidence(transport, conn_id) }?;

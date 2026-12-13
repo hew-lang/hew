@@ -512,8 +512,8 @@ fn prelude_callables_are_admitted_only_where_the_program_calls_them() {
     let interested = lower_source(
         r#"
         fn main() {
-            let config = NodeConfig.at("127.0.0.1:9000");
-            println(config.bind);
+            let config = NodeConfig.at("tcp://127.0.0.1:9000");
+            println(config.listen.len());
         }
         "#,
     );

@@ -724,7 +724,6 @@ impl Checker {
             "LinkError",
             "LookupError",
             "NodeError",
-            "NodeTransport",
             "RegisterError",
             "ScopeFailure",
         ]

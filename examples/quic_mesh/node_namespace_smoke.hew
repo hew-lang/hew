@@ -5,12 +5,12 @@
 // Run:
 //   hew run examples/quic_mesh/node_namespace_smoke.hew
 fn main() {
-    let config = NodeConfig { bind: "127.0.0.1:0", transport: NodeTransport.Tcp, key: "node-namespace-smoke.key", cluster: "", seeds: [], local: "" };
+    let config = NodeConfig { listen: ["tcp://127.0.0.1:0"], key: "node-namespace-smoke.key", cluster: "", seeds: [] };
     match Node.start(config) {
         .Ok(_) => {}
         .Err(_) => panic("node start failed"),
     }
-    if let .Ok(_) = Node.connect("127.0.0.1:9001") {
+    if let .Ok(_) = Node.connect("tcp://127.0.0.1:9001") {
         panic("isolated node admitted a peer");
     }
     Node.shutdown();

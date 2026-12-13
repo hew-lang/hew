@@ -47,6 +47,8 @@ mod extern_abi;
 mod loops;
 #[path = "physical_storage_uses.rs"]
 mod storage_uses;
+#[path = "physical_transports.rs"]
+mod transports;
 pub use extern_abi::{CParameterAbi, PhysicalExternResultAbi};
 pub use loops::{PhysicalLoopChunk, PhysicalLoopPlan};
 #[cfg(test)]

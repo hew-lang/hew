@@ -307,39 +307,41 @@ fn parse_source_overlay(value: &str) -> Result<SourceOverlay, String> {
     Ok(SourceOverlay { path, source })
 }
 
-/// Which node transports a process may enable, regardless of its configuration.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, ValueEnum)]
+/// Native carriers selected for a process image.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum NodeSupport {
-    /// Let the linker discard unused node code. `Node.start` may select any transport.
     #[default]
     Auto,
-    /// Build a single process. Reject calls that start a node.
-    None,
-    /// Allow only Unix domain sockets.
-    Local,
-    /// Allow only TCP and QUIC.
-    Network,
-    /// Allow both local and network connections.
-    All,
+    Explicit(u8),
+}
+
+impl std::str::FromStr for NodeSupport {
+    type Err = String;
+
+    fn from_str(value: &str) -> Result<Self, String> {
+        if value == "auto" {
+            return Ok(Self::Auto);
+        }
+        hew_cabi::node::transports(value)
+            .map(Self::Explicit)
+            .ok_or_else(|| {
+                "expected auto, none, all or a comma-separated subset of unix,tcp,quic".to_owned()
+            })
+    }
 }
 
 impl NodeSupport {
     pub fn validate(self, target: &crate::target::TargetSpec) -> Result<(), String> {
-        if target.is_wasm() && !matches!(self, Self::Auto | Self::None) {
-            return Err("Error: wasm targets support only --node-support=auto or none".into());
+        if target.is_wasm() && !matches!(self, Self::Auto | Self::Explicit(0)) {
+            return Err("Error: wasm targets support only --transports=auto or none".into());
         }
         Ok(())
     }
 
-    /// The bit mask accepted by the native node runtime. Automatic builds
-    /// need no startup call and let whole-program elimination drop unused code.
     pub fn mask(self) -> Option<u8> {
         match self {
             Self::Auto => None,
-            Self::None => Some(0),
-            Self::Local => Some(hew_cabi::node::LOCAL),
-            Self::Network => Some(hew_cabi::node::NETWORK),
-            Self::All => Some(hew_cabi::node::ALL),
+            Self::Explicit(mask) => Some(mask),
         }
     }
 }
@@ -347,8 +349,9 @@ impl NodeSupport {
 /// How a native program links the Hew runtime.
 #[derive(Debug, Args, Clone, Default)]
 pub struct LinkArgs {
-    /// Limit the node transports this program can enable at run time.
-    #[arg(long, value_enum, default_value = "auto", value_name = "MODE")]
+    /// Infer node transports (auto), disable them (none), or enable all
+    /// or a comma-separated subset of unix,tcp,quic.
+    #[arg(long = "transports", default_value = "auto", value_name = "SET")]
     pub node_support: NodeSupport,
     /// How to link the Hew runtime and standard library: `static` (default)
     /// copies them into the program, which then runs without Hew installed and

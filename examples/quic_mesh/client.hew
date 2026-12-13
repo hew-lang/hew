@@ -21,14 +21,14 @@ interface Counter {
 }
 
 fn main() {
-    let config = NodeConfig { bind: "127.0.0.1:9001", transport: NodeTransport.QuicMesh, key: "quic-mesh-client.key", cluster: os.env("HEW_NODE_CLUSTER") ?? "", seeds: [], local: "" };
+    let config = NodeConfig { listen: ["quic://127.0.0.1:9001"], key: "quic-mesh-client.key", cluster: os.env("HEW_NODE_CLUSTER") ?? "", seeds: [] };
     Node.start(config).expect("QUIC mesh node starts");
     println(f"[client] public credential: {Node.identity_key()}");
     if (os.env("HEW_NODE_CLUSTER") ?? "").is_empty() {
         Node.shutdown();
         return;
     }
-    Node.connect("127.0.0.1:9000").expect("connect to admitted QUIC peer");
+    Node.connect("quic://127.0.0.1:9000").expect("connect to admitted QUIC peer");
     let location = cluster.wait_registered("counter").expect("discover Counter server");
     let peer = Node.peer(location.node_id()).expect("admitted Counter server");
     let counter: Counter = peer.receive_service<Counter>().expect("receive Counter service");

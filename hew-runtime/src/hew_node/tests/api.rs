@@ -6,23 +6,19 @@ use crate::node_signer::NodeSigner;
 use hew_cabi::node::NodeFailure;
 use hew_cabi::string::string_from_str;
 
-const BIND: &str = "127.0.0.1:0";
+const BIND: &str = "tcp://127.0.0.1:0";
 
-fn start_config(bind: &str, transport: u8, key: &str, cluster: &str, seeds: &[&str]) -> i32 {
-    start_with_local(bind, transport, key, cluster, seeds, "")
+fn unix_uri(path: &std::path::Path) -> String {
+    let text = path.display().to_string();
+    #[cfg(windows)]
+    let text = format!("/{}", text.replace('\\', "/"));
+    format!("unix://{text}")
 }
 
-fn start_with_local(
-    bind: &str,
-    transport: u8,
-    key: &str,
-    cluster: &str,
-    seeds: &[&str],
-    local: &str,
-) -> i32 {
+fn addresses(values: &[&str]) -> *mut crate::vec::HewVec {
     // SAFETY: this fresh string vector moves into the consumed configuration.
     let targets = unsafe { crate::vec::hew_vec_new_str() };
-    for seed in seeds {
+    for seed in values {
         let text = string_from_str(seed);
         // SAFETY: push retains an independent owner for the vector.
         unsafe {
@@ -30,13 +26,16 @@ fn start_with_local(
             crate::string::hew_string_drop(text);
         }
     }
+    targets
+}
+
+fn start_config(listen: &[&str], key: &str, cluster: &str, seeds: &[&str]) -> i32 {
+    crate::endpoints::register_all();
     let config = HewNodeConfig {
-        bind: string_from_str(bind),
-        transport,
+        listen: addresses(listen),
         key: string_from_str(key),
         cluster: string_from_str(cluster),
-        seeds: targets,
-        local: string_from_str(local),
+        seeds: addresses(seeds),
     };
     // SAFETY: these moved managed fields are consumed even on failure.
     unsafe { hew_node_api_start_config(&raw const config) }
@@ -105,11 +104,11 @@ fn public_start_rejects_replacement_and_releases_identity_on_shutdown() {
     let other = dir.path().join("other.key");
     let signer = NodeSigner::load_or_create(&key).unwrap();
     assert_no_public_node();
-    assert_eq!(start_config(BIND, 0, key.to_str().unwrap(), "", &[]), 0);
+    assert_eq!(start_config(&[BIND], key.to_str().unwrap(), "", &[]), 0);
     let active = with_current_node_read(|current| *current);
     assert_ne!(active, 0);
     assert_eq!(
-        start_config(BIND, 0, other.to_str().unwrap(), "", &[]),
+        start_config(&[BIND], other.to_str().unwrap(), "", &[]),
         NodeFailure::Refused as i32
     );
     assert!(
@@ -137,7 +136,7 @@ fn public_lifecycle_cannot_displace_or_free_a_low_level_node() {
     let dir = tempfile::tempdir().unwrap();
     let key = dir.path().join("other.key");
     assert_eq!(
-        start_config(BIND, 0, key.to_str().unwrap(), "", &[]),
+        start_config(&[BIND], key.to_str().unwrap(), "", &[]),
         NodeFailure::Refused as i32
     );
     assert!(identity_key().is_empty());
@@ -160,7 +159,7 @@ fn concurrent_start_config_keeps_transactions_atomic() {
         let barrier = barrier.clone();
         std::thread::spawn(move || {
             barrier.wait();
-            start_config(BIND, 0, key.to_str().unwrap(), "", &[])
+            start_config(&[BIND], key.to_str().unwrap(), "", &[])
         })
     });
     barrier.wait();
@@ -209,7 +208,7 @@ fn invalid_identity_or_enrolment_never_publishes_a_node() {
         (other.to_str().unwrap(), enrolment),
     ] {
         assert_eq!(
-            start_config(BIND, 0, identity, cluster, &[]),
+            start_config(&[BIND], identity, cluster, &[]),
             NodeFailure::Key as i32
         );
         if identity == bad.to_str().unwrap() {
@@ -222,7 +221,7 @@ fn invalid_identity_or_enrolment_never_publishes_a_node() {
         assert_no_public_node();
     }
     // A failed attempt cannot leave stale policy or consume the valid lease.
-    assert_eq!(start_config(BIND, 0, key, enrolment, &[]), 0);
+    assert_eq!(start_config(&[BIND], key, enrolment, &[]), 0);
     with_current_node_snapshot(|node| {
         let auth = &node.unwrap().auth;
         assert_eq!(auth.admission().unwrap().signer(), &signer.public());
@@ -237,16 +236,19 @@ fn invalid_transport_or_seed_fails_before_key_creation() {
     let _guard = crate::runtime_test_guard();
     let dir = tempfile::tempdir().unwrap();
     let key = dir.path().join("node.key");
-    for (transport, seeds) in [
-        (u8::MAX, &[][..]),
-        (0, &["bad-address"][..]),
-        (0, &["localhost:7000"][..]),
-        (0, &["1@127.0.0.1:7000"][..]),
-        (0, &[""][..]),
-        (0, &["127.0.0.1:1\0"][..]),
+    for (bind, seeds) in [
+        ("http://127.0.0.1:0", &[][..]),
+        ("127.0.0.1:0", &[][..]),
+        ("hew://production/orders", &[][..]),
+        (BIND, &["bad-address"][..]),
+        (BIND, &["localhost:7000"][..]),
+        (BIND, &["tcp://1@127.0.0.1:7000"][..]),
+        (BIND, &[""][..]),
+        (BIND, &["tcp://127.0.0.1:1\0"][..]),
+        (BIND, &["tcp://127.0.0.1:0"][..]),
     ] {
         assert_eq!(
-            start_config(BIND, transport, key.to_str().unwrap(), "", seeds),
+            start_config(&[bind], key.to_str().unwrap(), "", seeds),
             NodeFailure::Config as i32
         );
         assert!(!key.exists());
@@ -259,37 +261,42 @@ fn local_listener_failure_rolls_back_the_network_listener_and_preserves_the_file
     let _guard = crate::runtime_test_guard();
     let directory = tempfile::tempdir().unwrap();
     let socket = directory.path().join("node.sock");
-    let local = socket.to_str().unwrap();
+    let local = unix_uri(&socket);
     let key = directory.path().join("signer");
     let key = key.to_str().unwrap();
-    let listener = std::net::TcpListener::bind(BIND).unwrap();
-    let bind = listener.local_addr().unwrap().to_string();
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let bind = format!("tcp://{}", listener.local_addr().unwrap());
     drop(listener);
-    for (addr, tag, second, seeds) in [
-        ("relative", 2, "", &[][..]),
-        (local, 2, local, &[][..]),
-        (local, 2, "", &[BIND][..]),
-        (BIND, 0, "relative", &[][..]),
-        (BIND, 0, "", &["unix:/run/node.sock"][..]),
+    for listen in [
+        &["unix://relative"][..],
+        &[local.as_str(), local.as_str()][..],
+        &[BIND, "relative"][..],
+        &[BIND, "unix:/run/node.sock"][..],
     ] {
         assert_eq!(
-            start_with_local(addr, tag, key, "", seeds, second),
+            start_config(listen, key, "", &[]),
             NodeFailure::Config as i32
         );
         assert!(!std::path::Path::new(key).exists());
         assert_no_public_node();
     }
+    let other = directory.path().join("other.sock");
+    let other_uri = unix_uri(&other);
     std::fs::write(&socket, b"occupied").unwrap();
-    assert_ne!(start_with_local(&bind, 0, key, "", &[], local), 0);
+    let listeners = [bind.as_str(), other_uri.as_str(), local.as_str()];
+    assert_ne!(start_config(&listeners, key, "", &[]), 0);
     assert_no_public_node();
+    assert!(other.symlink_metadata().is_err());
     assert_eq!(std::fs::read(&socket).unwrap(), b"occupied");
     std::fs::remove_file(&socket).unwrap();
-    assert_eq!(start_with_local(&bind, 0, key, "", &[], local), 0);
+    assert_eq!(start_config(&listeners, key, "", &[]), 0);
     assert!(socket.symlink_metadata().is_ok());
+    assert!(other.symlink_metadata().is_ok());
     // SAFETY: this test owns the public node.
     assert_eq!(unsafe { hew_node_api_shutdown() }, 0);
     assert!(socket.symlink_metadata().is_err());
-    assert_eq!(start_config(local, 2, key, "", &[]), 0);
+    assert!(other.symlink_metadata().is_err());
+    assert_eq!(start_config(&[&local], key, "", &[]), 0);
     // SAFETY: this test owns the restarted node.
     assert_eq!(unsafe { hew_node_api_shutdown() }, 0);
 }
@@ -300,8 +307,8 @@ fn local_listener_failure_rolls_back_the_network_listener_and_preserves_the_file
 fn mixed_node_dials_distinct_peers_over_both_carriers() {
     let _guard = crate::runtime_test_guard();
     let dir = tempfile::tempdir().unwrap();
-    let local_addr = CString::new(format!("unix:{}", dir.path().join("p.sock").display())).unwrap();
-    let bind = CString::new(BIND).unwrap();
+    let local_addr = CString::new(unix_uri(&dir.path().join("p.sock"))).unwrap();
+    let bind = CString::new("127.0.0.1:0").unwrap();
     let key = |slot| {
         let path = dir.path().join(format!("{slot}.key"));
         (NodeSigner::load_or_create(&path).unwrap(), path)
@@ -323,21 +330,33 @@ fn mixed_node_dials_distinct_peers_over_both_carriers() {
         .pin_peer(3, PeerCredential::Signer(mixed_pin))
         .unwrap();
     let (network, port) = start_tcp_node_pinning(2, network_key, &network_path, &[(3, mixed_pin)]);
-    let network_addr = CString::new(format!("127.0.0.1:{port}")).unwrap();
+    let network_addr = CString::new(format!("tcp://127.0.0.1:{port}")).unwrap();
     // SAFETY: each node owns its allocation through all dials and publication
     // checks. The two new nodes are exclusively owned during configuration.
     unsafe {
         let local = TestNode::new(1, &local_addr);
         let mixed = TestNode::new(3, &bind);
-        (*mixed.as_ptr()).local_listener =
-            Some(CString::new(dir.path().join("m.sock").to_str().unwrap()).unwrap());
         for (node, config) in [(&local, local_config), (&mixed, mixed_config)] {
             assert_eq!(
                 hew_node_set_auth_snapshot(node.as_ptr(), config.snapshot_for_start().unwrap()),
                 0
             );
-            assert_eq!(hew_node_start(node.as_ptr()), 0);
         }
+        assert_eq!(hew_node_start(local.as_ptr()), 0);
+        let listeners = [
+            (PeerTransport::Tcp, bind.clone()),
+            (
+                PeerTransport::Unix,
+                CString::new(dir.path().join("m.sock").to_str().unwrap()).unwrap(),
+            ),
+        ];
+        assert_eq!(
+            start_node(
+                mixed.as_ptr(),
+                Some((&listeners, crate::endpoints::allowed()))
+            ),
+            0
+        );
         connect_with_retry(mixed.as_ptr(), &local_addr);
         connect_with_retry(mixed.as_ptr(), &network_addr);
         wait_for_handshake(mixed.as_ptr(), local.as_ptr());
@@ -352,11 +371,11 @@ fn failed_bind_releases_the_session_for_a_fresh_start() {
     let dir = tempfile::tempdir().unwrap();
     let key = dir.path().join("node.key");
     let key = key.to_str().unwrap();
-    let occupied = std::net::TcpListener::bind(BIND).unwrap();
-    let bind = occupied.local_addr().unwrap().to_string();
-    assert_ne!(start_config(&bind, 0, key, "", &[]), 0);
+    let occupied = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let bind = format!("tcp://{}", occupied.local_addr().unwrap());
+    assert_ne!(start_config(&[&bind], key, "", &[]), 0);
     assert_no_public_node();
-    assert_eq!(start_config(BIND, 0, key, "", &[BIND]), 0);
+    assert_eq!(start_config(&[BIND], key, "", &[]), 0);
     with_current_node_snapshot(|node| {
         assert_eq!(node.unwrap().auth.session_incarnation(), Some(2));
     });
@@ -371,13 +390,13 @@ fn unsupported_quic_never_falls_back_to_tcp() {
     let dir = tempfile::tempdir().unwrap();
     let key = dir.path().join("node.key");
     assert_eq!(
-        start_config(BIND, 1, key.to_str().unwrap(), "", &[]),
+        start_config(&["quic://127.0.0.1:0"], key.to_str().unwrap(), "", &[]),
         NodeFailure::Config as i32
     );
     assert!(!key.exists());
     assert_no_public_node();
 
-    let bind = CString::new(BIND).unwrap();
+    let bind = CString::new("127.0.0.1:0").unwrap();
     // SAFETY: the address remains live throughout allocation.
     let node = unsafe { TestNode::new(41, &bind) };
     let mut config = crate::peer_binding::PeerAuthConfig::default();
@@ -399,7 +418,7 @@ fn concurrent_api_shutdown_claims_current_node_once() {
     let _guard = crate::runtime_test_guard();
     let dir = tempfile::tempdir().unwrap();
     let key = dir.path().join("node.key");
-    assert_eq!(start_config(BIND, 0, key.to_str().unwrap(), "", &[]), 0);
+    assert_eq!(start_config(&[BIND], key.to_str().unwrap(), "", &[]), 0);
 
     let barrier = std::sync::Arc::new(std::sync::Barrier::new(3));
     let handles: Vec<_> = (0..2)
@@ -443,20 +462,20 @@ fn transport_change_keeps_node_identity_and_advances_session() {
     let key = dir.path().join("node.key");
     let key = key.to_str().unwrap();
     let original = std::env::var_os("HEW_TRANSPORT");
-    let start = |tag, transport| {
-        assert_eq!(start_config(BIND, tag, key, "", &[]), 0);
+    let start = |uri: &str, transport| {
+        assert_eq!(start_config(&[uri], key, "", &[]), 0);
         assert_eq!(std::env::var_os("HEW_TRANSPORT"), original);
         let (tls, session) = with_current_node_snapshot(|node| {
             let node = node.unwrap();
-            assert_eq!(node.auth.transport(), transport);
             // SAFETY: the active-node read guard pins the live transport.
             unsafe {
+                let child = listeners::carrier(node.transport, 0).0;
                 assert_eq!(
-                    crate::transport::hew_transport_is_tcp(node.transport),
+                    crate::transport::hew_transport_is_tcp(child),
                     transport == PeerTransport::Tcp
                 );
                 assert_eq!(
-                    crate::quic_mesh::hew_transport_is_quic_mesh(node.transport),
+                    crate::quic_mesh::hew_transport_is_quic_mesh(child),
                     transport == PeerTransport::QuicMesh
                 );
             }
@@ -470,9 +489,109 @@ fn transport_change_keeps_node_identity_and_advances_session() {
         assert_eq!(unsafe { hew_node_api_shutdown() }, 0);
         (public, tls, session)
     };
-    let tcp = start(0, PeerTransport::Tcp);
-    let mesh = start(1, PeerTransport::QuicMesh);
+    let tcp = start(BIND, PeerTransport::Tcp);
+    let mesh = start("quic://127.0.0.1:0", PeerTransport::QuicMesh);
     assert_eq!(mesh.0, tcp.0);
     assert_ne!(mesh.1, tcp.1);
     assert_eq!(mesh.2, tcp.2 + 1);
+}
+
+/// Each driver can return its first slot at once. The node keeps those
+/// connections distinct while the diallers have no accept path at all.
+#[cfg(feature = "quic")]
+#[test]
+fn dial_only_nodes_reach_one_three_transport_listener() {
+    let _guard = crate::runtime_test_guard();
+    crate::endpoints::register_all();
+    let dir = tempfile::tempdir().unwrap();
+    let make = |slot| {
+        let path = dir.path().join(format!("{slot}.key"));
+        signed_node_config(slot, NodeSigner::load_or_create(&path).unwrap(), &path)
+    };
+    let mut server_config = make(4);
+    let server_pin = server_config.signer.as_ref().unwrap().public();
+    let client_configs = [1, 2, 3].map(|slot| {
+        let mut config = make(slot);
+        server_config
+            .pin_peer(
+                slot,
+                PeerCredential::Signer(config.signer.as_ref().unwrap().public()),
+            )
+            .unwrap();
+        config
+            .pin_peer(4, PeerCredential::Signer(server_pin))
+            .unwrap();
+        config
+    });
+    let path = dir.path().join("s.sock");
+    let raw = CString::new("127.0.0.1:0").unwrap();
+    let addresses = [
+        (
+            PeerTransport::Unix,
+            CString::new(path.to_str().unwrap()).unwrap(),
+        ),
+        (PeerTransport::Tcp, raw.clone()),
+        (PeerTransport::QuicMesh, raw.clone()),
+    ];
+    let all = crate::endpoints::allowed();
+    let mut clients = Vec::new();
+    // SAFETY: TestNode owns every node and pins the listener through admission.
+    // Each auth snapshot is installed only on a fresh, unpublished allocation.
+    unsafe {
+        let server = TestNode::new(4, &raw);
+        assert_eq!(
+            hew_node_set_auth_snapshot(
+                server.as_ptr(),
+                server_config.snapshot_for_start().unwrap()
+            ),
+            0
+        );
+        assert_eq!(start_node(server.as_ptr(), Some((&addresses, all))), 0);
+        let transport = (*server.as_ptr()).transport;
+        let tcp = hew_dist_bound_port();
+        assert!(tcp > 0);
+        let mesh = listeners::carrier(
+            transport,
+            2 * i32::try_from(crate::transport::MAX_CONNS).unwrap(),
+        )
+        .0;
+        let quic = crate::quic_mesh::hew_transport_quic_mesh_bound_port(mesh).unwrap();
+        let targets = [
+            unix_uri(&path),
+            format!("tcp://127.0.0.1:{tcp}"),
+            format!("quic://127.0.0.1:{quic}"),
+        ];
+        for ((slot, config), uri) in [1, 2, 3].into_iter().zip(client_configs).zip(targets) {
+            let client = TestNode::new(slot, &CString::default());
+            let ptr = client.as_ptr();
+            (*ptr).api_owned = true;
+            assert_eq!(
+                hew_node_set_auth_snapshot(ptr, config.snapshot_for_start().unwrap()),
+                0
+            );
+            let (kind, _) = crate::endpoints::parse(&uri, false).unwrap();
+            assert_eq!(start_node(ptr, Some((&[], crate::endpoints::bit(kind)))), 0);
+            assert!((*ptr).accept_thread.lock_or_recover().is_none());
+            assert_eq!(
+                hew_node_connect(ptr, c"127.0.0.1:9".as_ptr()),
+                NodeFailure::Config as i32
+            );
+            if kind != PeerTransport::Tcp {
+                assert_eq!(
+                    hew_node_connect(ptr, c"tcp://127.0.0.1:9".as_ptr()),
+                    NodeFailure::Config as i32
+                );
+            }
+            connect_with_retry(ptr, &CString::new(uri).unwrap());
+            wait_for_handshake(ptr, server.as_ptr());
+            assert!(listeners::first_ip((*ptr).transport).is_null());
+            clients.push(client);
+        }
+        assert_eq!(
+            connection::hew_connmgr_count((*server.as_ptr()).conn_mgr),
+            3
+        );
+        drop(clients);
+    }
+    assert!(path.symlink_metadata().is_err());
 }

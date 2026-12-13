@@ -19,7 +19,7 @@ use crate::connection::{self, HewConnMgr};
 use crate::node_identity::{HewLocation, Location, NodeId};
 use crate::peer_binding::{PeerAuthSnapshot, TransportSelection as PeerTransport};
 use crate::routing::{self, HewRoutingTable};
-use crate::transport::{self, HewTransport, HewTransportOps};
+use crate::transport::{HewTransport, HewTransportOps};
 
 mod api;
 mod dist_probes;
@@ -109,7 +109,9 @@ unsafe impl Send for KnownNodePtr {}
 pub(crate) struct NodeSlot {
     current: PoisonSafeRw<usize>,
     local_route_slot: AtomicU16,
-    tables: std::sync::OnceLock<Box<NodeTables>>,
+    // Keep teardown of peer state with its allocator. The local runtime
+    // needs only the route sentinel and must not root reply routing code.
+    tables: std::sync::OnceLock<Box<dyn std::borrow::Borrow<NodeTables> + Send + Sync>>,
 }
 
 struct NodeTables {
@@ -137,13 +139,20 @@ impl NodeSlot {
     }
 
     fn tables(&self) -> &NodeTables {
-        self.tables.get_or_init(|| {
-            Box::new(NodeTables {
-                known_nodes: PoisonSafe::new(Vec::new()),
-                reply_table: Arc::new(ReplyRoutingTable::new()),
-                quarantine: PoisonSafe::new(HashMap::new()),
+        self.tables
+            .get_or_init(|| {
+                Box::new(NodeTables {
+                    known_nodes: PoisonSafe::new(Vec::new()),
+                    reply_table: Arc::new(ReplyRoutingTable::new()),
+                    quarantine: PoisonSafe::new(HashMap::new()),
+                })
             })
-        })
+            .as_ref()
+            .borrow()
+    }
+
+    fn existing_tables(&self) -> Option<&NodeTables> {
+        Some(self.tables.get()?.as_ref().borrow())
     }
 
     /// Move `other`'s node state (active node, local node id, known-node list,
@@ -240,7 +249,7 @@ pub(crate) fn observe_metric(name: &str) -> Option<u64> {
         let node = unsafe { (*pointer as *const HewNode).as_ref() };
         let value = match name {
             "node.pending_asks" => crate::runtime::rt_current_opt().map_or(0, |rt| {
-                let Some(tables) = rt.node.tables.get() else {
+                let Some(tables) = rt.node.existing_tables() else {
                     return 0;
                 };
                 tables
@@ -252,7 +261,7 @@ pub(crate) fn observe_metric(name: &str) -> Option<u64> {
                     .count() as u64
             }),
             "swim.quarantined" => crate::runtime::rt_current_opt().map_or(0, |rt| {
-                let Some(tables) = rt.node.tables.get() else {
+                let Some(tables) = rt.node.existing_tables() else {
                     return 0;
                 };
                 tables
@@ -317,8 +326,7 @@ fn with_known_nodes<R>(f: impl FnOnce(&mut Vec<KnownNodePtr>) -> R) -> R {
 fn with_known_nodes_opt<R>(f: impl FnOnce(&mut Vec<KnownNodePtr>) -> R) -> Option<R> {
     crate::runtime::rt_current_opt().and_then(|rt| {
         rt.node
-            .tables
-            .get()
+            .existing_tables()
             .map(|tables| tables.known_nodes.access(f))
     })
 }
@@ -330,7 +338,7 @@ fn reply_table() -> crate::runtime::RuntimeSubRef<ReplyRoutingTable> {
 
 fn reply_table_opt() -> Option<crate::runtime::RuntimeSubRef<ReplyRoutingTable>> {
     let rt = crate::runtime::rt_current_opt()?;
-    rt.node.tables.get()?;
+    rt.node.existing_tables()?;
     Some(rt.project(|r| r.node.tables().reply_table.as_ref()))
 }
 
@@ -1342,7 +1350,6 @@ pub struct HewNode {
     /// retain ownership even when their node occupies the runtime's active slot.
     api_owned: bool,
     bind_addr_owned: *mut c_char,
-    local_listener: Option<std::ffi::CString>,
     accept_stop: Arc<AtomicBool>,
     accept_thread: Mutex<Option<JoinHandle<()>>>,
     /// Frozen before start and shared with this node's connection manager.
@@ -1570,7 +1577,7 @@ extern "C" fn node_registry_gossip_callback(
     }
 }
 
-unsafe fn free_transport(transport: *mut HewTransport) {
+pub(crate) unsafe fn free_transport(transport: *mut HewTransport) {
     if transport.is_null() {
         return;
     }
@@ -1715,6 +1722,7 @@ extern "C" fn node_membership_callback(node_id: u16, event: u8, user_data: *mut 
 #[no_mangle]
 pub unsafe extern "C" fn hew_node_new(route_slot: u16, bind_addr: *const c_char) -> *mut HewNode {
     cabi_guard!(bind_addr.is_null(), ptr::null_mut());
+    crate::node_hooks::install();
 
     // SAFETY: caller guarantees bind_addr points to a valid C string.
     // Portable strdup: libc::strdup does not link on Windows-MSVC (#2505).
@@ -1736,7 +1744,6 @@ pub unsafe extern "C" fn hew_node_new(route_slot: u16, bind_addr: *const c_char)
         state: AtomicU8::new(NODE_STATE_STOPPED),
         api_owned: false,
         bind_addr_owned: bind_copy,
-        local_listener: None,
         accept_stop: Arc::new(AtomicBool::new(false)),
         accept_thread: Mutex::new(None),
         auth: PeerAuthSnapshot::unconfigured(),
@@ -1780,11 +1787,19 @@ pub(crate) unsafe fn hew_node_set_auth_snapshot(
 ///
 /// `node` must be a valid pointer returned by [`hew_node_new`].
 #[no_mangle]
+pub unsafe extern "C" fn hew_node_start(node: *mut HewNode) -> c_int {
+    // Native embedders use the complete installed runtime. A generated
+    // executable calls start_node directly, with only its linked factories.
+    crate::endpoints::register_all();
+    // SAFETY: the caller retains this node through the complete transaction.
+    unsafe { start_node(node, None) }
+}
+
 #[expect(
     clippy::too_many_lines,
-    reason = "node event loop handles all message types"
+    reason = "startup rolls back each acquired resource in reverse order"
 )]
-pub unsafe extern "C" fn hew_node_start(node: *mut HewNode) -> c_int {
+unsafe fn start_node(node: *mut HewNode, plan: Option<(&[(PeerTransport, CString)], u8)>) -> c_int {
     if node.is_null() {
         set_last_error("hew_node_start: node is null");
         return -1;
@@ -1858,79 +1873,54 @@ pub unsafe extern "C" fn hew_node_start(node: *mut HewNode) -> c_int {
         }
     }
 
-    // SAFETY: the snapshot is immutable throughout this start.
-    let selection = unsafe { (*node_ptr).auth.transport() };
-    // SAFETY: listener configuration is immutable during startup.
-    let local = unsafe { (*node_ptr).local_listener.as_deref() };
-    if !api::permitted(selection, local.is_some()) {
-        fail_start!("hew_node_start: node support disabled for requested transport");
-    }
-    let constructor = match selection {
-        PeerTransport::Tcp => transport::hew_transport_tcp_new,
-        PeerTransport::Unix => transport::hew_transport_unix_new,
-        #[cfg(feature = "quic")]
-        PeerTransport::QuicMesh => crate::quic_mesh::hew_transport_quic_mesh_new,
-        #[cfg(not(feature = "quic"))]
-        PeerTransport::QuicMesh => {
-            fail_start!("hew_node_start: selected transport requires the hew-runtime quic feature");
-        }
-    };
-
-    // SAFETY: a low-level caller may have supplied a transport before start.
-    if unsafe { (*node_ptr).transport }.is_null() {
-        // SAFETY: the constructor returns an owned transport pointer or null.
-        let created = unsafe { constructor() };
-        // SAFETY: unstarted node field setup before publication.
-        unsafe { (*node_ptr).transport = created };
-        if created.is_null() {
-            fail_start!("hew_node_start: failed to create transport");
+    // SAFETY: node_ptr and its frozen snapshot remain live through startup.
+    let auth = unsafe { &(*node_ptr).auth };
+    if let Some((addresses, allowed)) = plan {
+        let Some(transport) = listeners::bind(addresses, allowed, auth) else {
+            fail_start!("hew_node_start: failed to bind endpoint set");
+        };
+        // SAFETY: the API owns a newly allocated node with no previous transport.
+        unsafe {
+            (*node_ptr).transport = transport;
+            (*node_ptr).transport_ops = (*transport).ops;
         }
         created_transport = true;
-    }
-
-    // SAFETY: transport was just created or previously assigned and validated by caller.
-    let transport_ptr = unsafe { (*node_ptr).transport };
-    // SAFETY: transport_ptr checked non-null and live above.
-    let t = unsafe { &*transport_ptr };
-    // SAFETY: unstarted node field setup before publication.
-    unsafe { (*node_ptr).transport_ops = t.ops };
-    if t.ops.is_null() {
-        fail_start!("hew_node_start: transport ops are null");
-    }
-    // SAFETY: checked non-null above.
-    let ops = unsafe { &*t.ops };
-
-    // Install this node's TLS credentials and membership policy before listen.
-    #[cfg(feature = "quic")]
-    if selection == PeerTransport::QuicMesh {
-        // SAFETY: node.transport was created/validated above and is live here.
-        let rc = unsafe {
-            crate::quic_mesh::hew_quic_mesh_transport_install_auth(transport_ptr, &(*node_ptr).auth)
+    } else {
+        // SAFETY: a low-level caller may have supplied a transport before start.
+        let supplied = unsafe { (*node_ptr).transport };
+        let kind = if supplied.is_null() {
+            auth.transport()
+        } else {
+            // SAFETY: the caller owns this live, unstarted transport.
+            let Some(kind) = (unsafe { listeners::configure(supplied, auth) }) else {
+                fail_start!("hew_node_start: cannot configure supplied transport");
+            };
+            kind
         };
-        if rc != 0 {
-            fail_start!(
-                "hew_node_start: refusing to bind mesh listener — failed to install the \
-                 per-node mesh peer-auth material (fail-closed)"
-            );
+        if crate::endpoints::allowed() & crate::endpoints::bit(kind) == 0 {
+            fail_start!("hew_node_start: node support disabled for requested transport");
         }
-    }
-
-    let Some(listen_fn) = ops.listen else {
-        fail_start!("hew_node_start: transport listen op missing");
-    };
-    // SAFETY: transport implementation and bind_addr are valid.
-    if unsafe { listen_fn(t.r#impl, (*node_ptr).bind_addr) } < 0 {
-        fail_start!("hew_node_start: transport listen failed");
-    }
-    if let Some(path) = local {
-        // SAFETY: startup has exclusive ownership of the primary listener.
-        let Some(pair) = (unsafe { listeners::pair(transport_ptr, path) }) else {
-            fail_start!("hew_node_start: cannot bind local socket");
+        if supplied.is_null() {
+            // SAFETY: the constructor returns an owned transport pointer or null.
+            let created = unsafe { crate::endpoints::create(kind, auth) };
+            if created.is_null() {
+                fail_start!("hew_node_start: failed to create transport");
+            }
+            // SAFETY: the node owns the returned allocation until stop or rollback.
+            unsafe { (*node_ptr).transport = created };
+            created_transport = true;
+        }
+        // SAFETY: the low-level caller or the factory supplied a live transport.
+        let t = unsafe { &*(*node_ptr).transport };
+        // SAFETY: the node is unpublished throughout setup.
+        unsafe { (*node_ptr).transport_ops = t.ops };
+        // SAFETY: the transport owns its operations table.
+        let Some(listen) = (unsafe { t.ops.as_ref() }).and_then(|ops| ops.listen) else {
+            fail_start!("hew_node_start: transport listen op missing");
         };
-        // SAFETY: both listeners transfer together before publishing the node.
-        unsafe {
-            (*node_ptr).transport = pair;
-            (*node_ptr).transport_ops = (*pair).ops;
+        // SAFETY: the transport implementation and bind_addr are valid.
+        if unsafe { listen(t.r#impl, (*node_ptr).bind_addr) } < 0 {
+            fail_start!("hew_node_start: transport listen failed");
         }
     }
 
@@ -2029,19 +2019,21 @@ pub unsafe extern "C" fn hew_node_start(node: *mut HewNode) -> c_int {
         }
     }
 
-    node.accept_stop.store(false, Ordering::Release);
-    let stop = Arc::clone(&node.accept_stop);
-    let transport = SendTransport(node.transport);
-    let conn_mgr = SendConnMgr(node.conn_mgr);
-    let thread_name = format!("hew-node-accept-{}", node.route_slot);
-    let handle = thread::Builder::new()
-        .name(thread_name)
-        .spawn(move || accept_loop(transport, conn_mgr, stop.as_ref()));
-    if let Ok(h) = handle {
-        let mut guard = node.accept_thread.lock_or_recover();
-        *guard = Some(h);
-    } else {
-        fail_start!("hew_node_start: failed to spawn accept thread");
+    if plan.is_none_or(|(addresses, _)| !addresses.is_empty()) {
+        node.accept_stop.store(false, Ordering::Release);
+        let stop = Arc::clone(&node.accept_stop);
+        let transport = SendTransport(node.transport);
+        let conn_mgr = SendConnMgr(node.conn_mgr);
+        let thread_name = format!("hew-node-accept-{}", node.route_slot);
+        let handle = thread::Builder::new()
+            .name(thread_name)
+            .spawn(move || accept_loop(transport, conn_mgr, stop.as_ref()));
+        if let Ok(h) = handle {
+            let mut guard = node.accept_thread.lock_or_recover();
+            *guard = Some(h);
+        } else {
+            fail_start!("hew_node_start: failed to spawn accept thread");
+        }
     }
 
     node.state.store(NODE_STATE_RUNNING, Ordering::Release);

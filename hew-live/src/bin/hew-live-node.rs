@@ -165,6 +165,7 @@ enum Operation {
     Attach {
         #[command(flatten)]
         native: Native,
+        /// Deployment node URI, for example `quic://host:9000`.
         #[arg(long)]
         endpoint: String,
         #[arg(long)]

@@ -9,7 +9,7 @@ import std.net;
 import std.os;
 
 fn main() {
-    os.set_env("HEW_NODE_BIND", "127.0.0.1:9000").expect("set node bind");
+    os.set_env("HEW_LISTEN", "tcp://127.0.0.1:9000").expect("set node bind");
     os.set_env("HEW_NODE_KEY", "node.key").expect("set node key");
     let _config = NodeConfig.load().expect("load node configuration");
 }
@@ -18,13 +18,12 @@ fn main() {
 Pass the loaded configuration to `Node.start` to start networking. That call
 loads or creates the identity file named by `cluster.key` or `HEW_NODE_KEY`.
 
-Set `HEW_NODE_CONFIG` to select another file. `bind` and `key` are required;
-`transport` defaults to `tcp`, `cluster` defaults to an empty path, and `seeds`
-defaults to an empty list.
-Environment overrides are `HEW_NODE_BIND`, `HEW_NODE_KEY`, `HEW_NODE_TRANSPORT`,
-`HEW_NODE_CLUSTER` and `HEW_NODE_SEEDS`. Seeds use TOML arrays, including `[]`
-to clear the list. File identity and enrolment paths are relative to the
-configuration directory; environment paths are relative to the working directory.
+Set `HEW_NODE_CONFIG` to select another file. Supply `key`. The `cluster`
+path defaults to empty. The `listen` and `seeds` lists default to empty.
+Use `HEW_LISTEN`, `HEW_NODE_KEY`, `HEW_NODE_CLUSTER` and `HEW_NODE_SEEDS`
+to override them. Lists use TOML arrays, including `[]` to clear a list.
+`HEW_LISTEN` also accepts a single URI. File paths are relative to the
+configuration directory. Environment paths are relative to the working directory.
 
 Errors retain their `source`, `field` and `message` in `ConfigError`, with a
 human-readable `Display` implementation. Configuration loading never creates
@@ -32,11 +31,10 @@ an identity or starts networking. Use `hew node identity --key node.key` to
 load or create the same signing identity used by `Node.start` and print its public
 credential. The same identity works on Unix sockets, TCP and QUIC mesh.
 
-Choose `transport = "unix"` with an absolute socket path in `bind` for
-local processes. For TCP or QUIC mesh, set `local` to an absolute socket
-path to add a second listener. `HEW_NODE_LOCAL` overrides this field and
-an empty string disables it. Use `unix:/run/hew/peer.sock` or
-`unix:C:/Hew/peer.sock` for a local seed or `Node.connect` target.
+Set `listen = ["unix:///run/hew/worker.sock", "tcp://127.0.0.1:9000"]` to
+serve two endpoints, or `listen = []` to dial only. A seed or `Node.connect`
+can use a concrete endpoint such as `quic://worker.example:9000` or a
+`hew://` name resolved by `HEW_ROUTES`.
 See [node build and runtime controls](../../../docs/network-security.md#choose-which-processes-can-communicate).
 
 Before connecting nodes, enrol their public credentials under one authority:

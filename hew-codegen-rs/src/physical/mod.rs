@@ -85,6 +85,7 @@ mod runtime_calls;
 mod symtab;
 mod text;
 mod timestamp;
+mod transports;
 mod value_emitter;
 
 use c_abi::{get_or_declare_external, get_or_declare_external_widened, CallArgs, Widen};
@@ -288,8 +289,7 @@ pub fn physical_target_for_inventory(
 pub struct ExecutableOptions {
     /// Allow parallel emission of a large statically linked program.
     pub allow_parallel_object: bool,
-    /// Native transport mask (bit 0 local, bit 1 network). An automatic
-    /// build leaves the runtime default alone and needs no extra entry call.
+    /// Explicit native carriers, or infer the set from verified endpoint values.
     pub node_support: Option<u8>,
 }
 
@@ -338,7 +338,7 @@ pub fn emit_executable_object(
     if let Some(mask) = executable.node_support {
         let module = verified.module();
         if mask & !hew_cabi::node::ALL != 0 {
-            return Err(CodegenError::Link("invalid node support mask".into()));
+            return Err(CodegenError::Link("invalid transport mask".into()));
         }
         if mask != 0 && module.target.triple.starts_with("wasm32") {
             return Err(CodegenError::Link(
@@ -347,7 +347,7 @@ pub fn emit_executable_object(
         }
         if module.entry_callable.is_none() && module.test_entries.is_empty() {
             return Err(CodegenError::Link(
-                "--node-support requires a process entry".into(),
+                "--transports requires a process entry".into(),
             ));
         }
     }
@@ -512,7 +512,6 @@ fn emit_physical_to_paths(
         &machine,
         host,
         debug_source,
-        executable,
     )?;
     if let Some(version) = build_info.filter(|_| !triple.starts_with("wasm32")) {
         build_info::emit_build_info(&llvm_module, version, triple);
@@ -521,24 +520,8 @@ fn emit_physical_to_paths(
         symtab::emit_gdb_script_section(&llvm_module, dir, triple);
     }
     crate::llvm::run_module_pipeline(&llvm_module, &machine, opt_level)?;
-    // Check the final references, including imports and calls through a
-    // helper. An unused helper removed by global DCE needs no node runtime.
-    if executable.node_support == Some(0)
-        && ["hew_node_api_start_config", "hew_node_start"]
-            .iter()
-            .any(|symbol| {
-                use inkwell::values::BasicValue;
-                llvm_module.get_function(symbol).is_some_and(|f| {
-                    f.as_global_value()
-                        .as_pointer_value()
-                        .get_first_use()
-                        .is_some()
-                })
-            })
-    {
-        return Err(CodegenError::Link(
-            "Node.start requires node support. Remove --node-support=none or select local, network or all.".into(),
-        ));
+    if host.is_none() && !triple.starts_with("wasm") {
+        transports::register(&ctx, &llvm_module, verified, executable.node_support)?;
     }
     // The optimized callable order is complete here, including coroutine
     // parts. Capture it before instrumentation adds discardable helper bodies.

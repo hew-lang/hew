@@ -92,26 +92,18 @@ pub type SourceLocation {
     column: i64;
 }
 
-/// Authenticated distributed node transports. Ordinary QUIC sockets use std.net.quic.
-pub enum NodeTransport {
-    Tcp;
-    QuicMesh;
-    Unix;
-}
-
 /// Configuration supplied once to Node.start.
 /// Set key to a persistent signing key path and keep its journal across restarts.
 /// SPIFFE replicas can request a new identity on every start with ":ephemeral:".
 /// Set cluster to an enrolment path or "spiffe:/absolute/policy.json". An empty
 /// cluster allows isolated operation only.
 pub type NodeConfig {
-    bind: string;
-    transport: NodeTransport;
+    /// Endpoint URIs to listen on. An empty list allows outbound connections only.
+    listen: Vec<string>;
     key: string;
     cluster: string;
+    /// Peer endpoint URIs for persistent discovery.
     seeds: Vec<string>;
-    /// Optional absolute socket path alongside TCP or QUIC. Empty disables it.
-    local: string;
 }
 
 /// A node lifecycle operation could not apply the supplied configuration.
@@ -136,8 +128,8 @@ impl Display for NodeError {
 impl Error for NodeError {}
 
 impl NodeConfig {
-    pub fn at(bind: string) -> NodeConfig {
-        NodeConfig { bind: bind, transport: NodeTransport.Tcp, key: "", cluster: "", seeds: Vec.new(), local: "" }
+    pub fn at(endpoint: string) -> NodeConfig {
+        NodeConfig { listen: [endpoint], key: "", cluster: "", seeds: Vec.new() }
     }
 }
 

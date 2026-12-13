@@ -28,14 +28,14 @@ fn main() -> i64 {
         .Some(value) => value,
         .None => "9100",
     };
-    let config = NodeConfig { bind: "127.0.0.1:0", transport: NodeTransport.Tcp, key: "kv-client.key", cluster: os.env("HEW_NODE_CLUSTER") ?? "", seeds: [], local: "" };
+    let config = NodeConfig { listen: [], key: "kv-client.key", cluster: os.env("HEW_NODE_CLUSTER") ?? "", seeds: [] };
     Node.start(config).expect("KV client node starts");
     println(f"[kv-client] public credential: {Node.identity_key()}");
     if (os.env("HEW_NODE_CLUSTER") ?? "").is_empty() {
         Node.shutdown();
         return 0;
     }
-    let address = f"{host}:{port}";
+    let address = f"tcp://{host}:{port}";
     Node.connect(address).expect("connect to admitted KV server");
     let kv = service.acquire<KeyValue>("kv").expect("receive KeyValue service");
     println("[kv-client] received the KeyValue service");

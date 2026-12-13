@@ -34,8 +34,8 @@ fn main() {
     let key = os.env("HEW_OBSERVE_KEY") ?? "";
     let cluster = os.env("HEW_OBSERVE_CLUSTER") ?? "";
     if !key.is_empty() {
-        let bind = os.env("HEW_OBSERVE_BIND") ?? "127.0.0.1:0";
-        Node.start(NodeConfig { bind: bind, transport: NodeTransport.Tcp, key: key, cluster: cluster, seeds: [], local: "" }).expect("observe node");
+        let bind = os.env("HEW_OBSERVE_BIND") ?? "tcp://127.0.0.1:0";
+        Node.start(NodeConfig { listen: [bind], key: key, cluster: cluster, seeds: [] }).expect("observe node");
         if (os.env("HEW_OBSERVE_MINT") ?? "") == "1" {
             println(f"IDENTITY {Node.identity_key()}");
             Node.shutdown();

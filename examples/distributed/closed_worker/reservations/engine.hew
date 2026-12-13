@@ -1,0 +1,64 @@
+import view.{Stock};
+import std.encoding.json;
+import std.fs;
+import std.os;
+
+type Receipt {
+    order: i64;
+    units: i64;
+    left: i64;
+}
+
+type Inventory {
+    available: i64;
+    receipts: Vec<Receipt>;
+}
+
+// The launcher supplies one file to one active stock owner at a time.
+// A missing or unreadable snapshot must never reset the inventory.
+fn load() -> Inventory {
+    let text = fs.read("../inventory.json").expect("read inventory");
+    json.decode<Inventory>(text).expect("decode inventory")
+}
+
+pub actor Engine: Stock {
+    let role: string;
+    var calls: i64 = 0;
+
+    receive fn reserve(order: i64, units: i64) -> i64 fails string {
+        calls += 1;
+        var inventory = load();
+        for receipt in inventory.receipts {
+            if receipt.order == order {
+                if receipt.units != units {
+                    return error "order changed";
+                }
+                return receipt.left;
+            }
+        }
+        if units <= 0 || units > inventory.available {
+            return error "unavailable";
+        }
+        inventory.available -= units;
+        let left = inventory.available;
+        inventory.receipts.push(Receipt { order, units, left });
+
+        // Publish the effect and its original answer in one replacement.
+        // Do not tell the caller a failed commit definitely did nothing.
+        fs.write_atomic("../inventory.json", json.encode(inventory).to_bytes()).expect("commit inventory");
+        if order == 27 {
+            println(f"COMMITTED {role} {order}");
+            os.wait_for_shutdown();
+        }
+        left
+    }
+
+    receive fn available() -> i64 {
+        calls += 1;
+        load().available
+    }
+
+    receive fn count() -> i64 {
+        calls
+    }
+}

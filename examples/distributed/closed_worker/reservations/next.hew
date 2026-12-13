@@ -1,0 +1,20 @@
+import view.{Stock};
+import std.io;
+import std.net.service;
+
+pub fn run() {
+    let name = io.read_line().expect("read worker").expect("launcher");
+    match service.acquire<Stock>(name) {
+        .Err(.Incompatible) => {
+            assert(name == "warehouse");
+            println("REFUSED warehouse missing available");
+        }
+        .Err(error) => panic(f"unexpected worker error: {error}"),
+        .Ok(stock) => {
+            assert(stock.available().expect("stock before order") == 8);
+            assert(stock.reserve(28, 3).expect("new client") == 5);
+            assert(stock.available().expect("stock after order") == 5);
+            println("RESERVED 28 left=5");
+        }
+    }
+}

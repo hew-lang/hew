@@ -107,6 +107,9 @@ fn close_pending(program: string) {
 fn early_eof(program: string) -> bool {
     let started = child(program, "short");
     let output = started.stdout().expect("stdout");
+    // Its five bytes fit in the pipe. Measure EOF from the producer's
+    // exit so that launching the child cannot consume the read deadline.
+    assert(started.wait().expect("wait") == process.ExitStatus.Exited(0));
     var data = bytes.new();
     loop {
         let next = select {
@@ -118,7 +121,6 @@ fn early_eof(program: string) -> bool {
             .None => break,
         }
     }
-    assert(started.wait().expect("wait") == process.ExitStatus.Exited(0));
     data == "short".to_bytes()
 }
 
@@ -127,6 +129,7 @@ fn concurrent_children(program: string) {
         let reading = fork early_eof(program);
         let unrelated = child(program, "silent");
         assert(await reading);
+        assert(unrelated.try_wait().expect("unrelated child status").is_none());
         unrelated.kill().expect("kill");
         let _ = unrelated.wait().expect("wait");
     }

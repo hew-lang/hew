@@ -28,6 +28,8 @@
 
 ### Fixed
 
+- In the browser, appending or slicing a large collection no longer passes
+  its elements as separate JavaScript arguments.
 - `Stream.take` honours the full count on WASI and in browser programs.
   An unsuccessful non-blocking read leaves the count unchanged.
 - In the browser, `math.abs` on the minimum signed integer reports
@@ -49,6 +51,7 @@
   A ready pipe write can continue in the current turn. Releasing its
   message no longer interrupts a sleeping actor. Browser stop hooks take
   a scheduler turn.
+- In the browser, replacing an empty string leaves the original text intact.
 - Recompile saved sandbox programs with rejecting `select` arms. The VM
   requires the request layout at the point where a call can be refused.
 - The sandbox compiler takes the checked sources when emitting bytecode.

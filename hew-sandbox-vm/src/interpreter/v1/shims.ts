@@ -760,8 +760,14 @@ const UNIT_FAMILIES = {
       lines.map((line) => (line.endsWith("\r") ? line.slice(0, -1) : line)),
     );
   },
-  StringReplace: (_host, args) =>
-    str(text(args, 0).split(text(args, 1)).join(text(args, 2))),
+  StringReplace: (_host, args) => {
+    const source = text(args, 0);
+    const pattern = text(args, 1);
+    // An empty pattern leaves the original text intact, including non-BMP scalars.
+    return str(
+      pattern === "" ? source : source.split(pattern).join(text(args, 2)),
+    );
+  },
   StringRepeat: (_host, args) =>
     str(text(args, 0).repeat(Math.max(0, index(args, 1)))),
   StringGetRange: (host, args, shape) => {
@@ -951,9 +957,9 @@ const UNIT_FAMILIES = {
   // append, paired with the removed byte for a pop.
   BytesAppend: (_host, args) => {
     const target = vec(args, 0);
-    const added = vectorItems(vec(args, 1)).map(cloneValue);
+    const added = vectorItems(vec(args, 1));
     mutableVector(target, vectorLength(target) + added.length);
-    target.items.push(...added);
+    appendCopies(target.items, added);
     return target;
   },
   BytesPop: (host, args, shape) => {
@@ -1228,10 +1234,10 @@ const VECTOR_SHIMS = {
   },
   Append: (_host, args) => {
     const target = vec(args, 0);
-    const added = [...vectorItems(vec(args, 1))];
+    const added = vectorItems(vec(args, 1));
     if (added.length) {
       mutableVector(target, vectorLength(target) + added.length, added);
-      target.items.push(...added.map(cloneValue));
+      appendCopies(target.items, added);
     }
     return target;
   },
@@ -1287,6 +1293,13 @@ const VECTOR_SHIMS = {
   },
 } satisfies Record<string, RuntimeShim>;
 
+// Keep the original bound for self-append. Passing each item as a call
+// argument would tie the maximum collection size to the host stack.
+function appendCopies(target: VmValue[], items: readonly VmValue[]): void {
+  const length = items.length;
+  for (let i = 0; i < length; i++) target.push(cloneValue(items[i]!));
+}
+
 function vectorSlice(items: readonly VmValue[]): VmValue {
   const result: Extract<VmValue, { kind: "vector" }> = {
     kind: "vector",
@@ -1294,7 +1307,7 @@ function vectorSlice(items: readonly VmValue[]): VmValue {
     items: [],
   };
   mutableVector(result, items.length);
-  result.items.push(...items.map(cloneValue));
+  appendCopies(result.items, items);
   return result;
 }
 

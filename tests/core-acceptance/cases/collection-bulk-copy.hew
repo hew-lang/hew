@@ -1,0 +1,19 @@
+fn main() {
+    // Keep a borrowed view across an append large enough to require growth.
+    let chunk = "é".repeat(131072).to_bytes();
+    var buffer = "x".to_bytes();
+    buffer.append(chunk);
+    assert(buffer.len() == 262145);
+    assert(buffer[1..buffer.len()] == chunk);
+    assert(chunk.len() == 262144);
+    var values: Vec<i64> = [1, 2, 3];
+    for _ in 0..17 {
+        values.append(values);
+    }
+    let copy = values[1 .. values.len() - 1];
+    assert(values.len() == 393216);
+    assert(copy.len() == 393214);
+    assert(copy[0] == 2);
+    assert(copy[copy.len() - 1] == 2);
+    println("bulk values preserved");
+}

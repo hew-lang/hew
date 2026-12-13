@@ -55,6 +55,9 @@ Old spellings and layouts quoted below are history, not current guidance.
 
 ### Behaviour changes
 
+- **Browser string replacement** leaves the text unchanged when the
+  search string is empty. To insert text between characters, iterate
+  over the characters explicitly.
 - **Tools that read failure reports** should count an actor's heap or timer
   failure once. When the active handler observes the stop, its location and
   supervisor appear on the original failure. A child acknowledging scope

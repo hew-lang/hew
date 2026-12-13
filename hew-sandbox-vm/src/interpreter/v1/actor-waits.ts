@@ -166,7 +166,7 @@ export class ActorTurns<T> {
           pending.push({ context: invoked, read });
         continue;
       }
-      read.targets.push(...state.targets);
+      for (const target of state.targets) read.targets.push(target);
       if (state.fail) read.waits.push(state);
       // A selection that can fault reports for the producers it awaits.
       const producers = state.fail ? { ...read, waits: [] } : read;

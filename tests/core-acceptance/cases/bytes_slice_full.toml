@@ -4,9 +4,8 @@ intent = "A full byte-slice `b[..]` yields every byte and its length is the exit
 source = "../vertical-slice/accept/bytes_slice_full.hew"
 suites = ["acceptance"]
 timeout_seconds = 30
-
-[case.env]
-HEW_WORKERS = "4"
+workers = [4]
+engines = ["threads", "wasi", "vm"]
 
 [case.expected]
 stdout = "wxyz\n"

@@ -4,9 +4,8 @@ intent = "An open-left byte-slice `b[..3]` yields the leading bytes and its leng
 source = "../vertical-slice/accept/bytes_slice_open_left.hew"
 suites = ["acceptance"]
 timeout_seconds = 30
-
-[case.env]
-HEW_WORKERS = "4"
+workers = [4]
+engines = ["threads", "wasi", "vm"]
 
 [case.expected]
 stdout = "abc\n"

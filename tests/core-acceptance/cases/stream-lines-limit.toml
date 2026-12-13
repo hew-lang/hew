@@ -4,6 +4,7 @@ intent = "Line framing caps oversized input without leaking a CRLF delimiter or 
 source = "cases/stream-lines-limit.hew"
 suites = ["acceptance", "safety"]
 timeout_seconds = 30
+engines = ["threads", "wasi"]
 
 [case.expected]
 stdout = "bounded line pieces\n"

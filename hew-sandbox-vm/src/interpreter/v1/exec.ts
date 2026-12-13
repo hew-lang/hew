@@ -1400,29 +1400,36 @@ class ExecutorV1 {
     }
   }
 
-  private frameManagedRoots(frame: Activation): ManagedRoot[] {
+  private frameManagedRoots(start: Activation): ManagedRoot[] {
     const roots: ManagedRoot[] = [];
-    for (const [id, ref] of frame.env) {
-      const type = frame.managedTypes.get(id);
-      if (type != null && frame.owned.has(id) && liveRef(ref))
-        roots.push({ value: readRef(ref), type });
+    const pending = [start];
+    while (pending.length) {
+      const frame = pending.pop()!;
+      for (const [id, ref] of frame.env) {
+        const type = frame.managedTypes.get(id);
+        if (type != null && frame.owned.has(id) && liveRef(ref))
+          roots.push({ value: readRef(ref), type });
+      }
+      for (const [id, cell] of frame.places) {
+        const type = frame.fn.places[id]?.managed_type;
+        if (type != null && cell.valid) roots.push({ value: cell.value, type });
+      }
+      for (const scope of frame.scopes.values())
+        for (const task of scope.tasks)
+          if (task.managedType != null)
+            roots.push({
+              value: { kind: "task", id: task.id },
+              type: task.managedType,
+            });
+      for (const lease of frame.managedInputs)
+        for (const root of lease.roots ?? []) roots.push(root);
+      for (const cleanup of frame.managedCleanup)
+        for (const root of cleanup.roots) roots.push(root);
+      // Visit invoked frames in order before returning to their caller.
+      if (frame.caller) pending.push(frame.caller);
+      for (const child of [...frame.managedChildren].reverse())
+        pending.push(child.context.activeFrame ?? child);
     }
-    for (const [id, cell] of frame.places) {
-      const type = frame.fn.places[id]?.managed_type;
-      if (type != null && cell.valid) roots.push({ value: cell.value, type });
-    }
-    for (const scope of frame.scopes.values())
-      for (const task of scope.tasks)
-        if (task.managedType != null)
-          roots.push({
-            value: { kind: "task", id: task.id },
-            type: task.managedType,
-          });
-    for (const lease of frame.managedInputs) roots.push(...(lease.roots ?? []));
-    for (const cleanup of frame.managedCleanup) roots.push(...cleanup.roots);
-    for (const child of frame.managedChildren)
-      roots.push(...this.frameManagedRoots(child.context.activeFrame ?? child));
-    if (frame.caller) roots.push(...this.frameManagedRoots(frame.caller));
     return roots;
   }
 
@@ -5764,7 +5771,8 @@ class ExecutorV1 {
               this.closeGenerator(adapter.generator, next);
               return;
             }
-            pending.push(...this.pipes.close(value, currentFault).reverse());
+            for (const item of this.pipes.close(value, currentFault).reverse())
+              pending.push(item);
             break;
           }
           case "sink": {
@@ -5784,7 +5792,8 @@ class ExecutorV1 {
                 actor && currentFault !== null
                   ? `pipe faulted: producer actor ${actor.identity} crashed while holding a sink; no more items will arrive`
                   : currentFault;
-              pending.push(...this.pipes.close(value, failure).reverse());
+              for (const item of this.pipes.close(value, failure).reverse())
+                pending.push(item);
             }
             break;
           }
@@ -9666,7 +9675,8 @@ class ExecutorV1 {
     owner.joinRestart = (joined, joinedDebts) => {
       include(joined);
       failures.push({ child: joined, debts: joinedDebts });
-      owner.restarting?.push(...joinedDebts);
+      if (owner.restarting)
+        for (const debt of joinedDebts) owner.restarting.push(debt);
       // A wait parked before this end added its role re-checks it.
       this.checkRestartWaits();
     };

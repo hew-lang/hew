@@ -46,6 +46,7 @@ test("unbounded descriptor propagation does not acquire opaque payloads", () => 
     fields: [values, foreign],
   };
   layouts.stampGraph({ value, type: 5 });
+  assert.equal(layouts.liveBytes([{ value, type: 5 }]), 8n);
   assert.equal(layouts.type(values), 3);
   assert.equal(layouts.type(values.items[0]), 0);
   assert.equal(vectorStorage(values).shareOnCopy, true);
@@ -289,4 +290,26 @@ test("a refused machine-state claim preserves the queued state and its receipt",
     pipes.claimWatchState(second, true, (item) => assert.equal(item, state)),
   );
   assert.equal(releases, 1);
+});
+
+test("a deep shared payload has the same size in a gauge and an actor budget", () => {
+  const layouts = new ManagedLayouts([
+    { id: 0, slot_bytes: "8", kind: "vector", element: 0, share_on_copy: true },
+    { id: 1, slot_bytes: "8", kind: "string" },
+  ]);
+  let value = { kind: "vector", elementType: "", items: [] };
+  for (let i = 0; i < 20_000; i++)
+    value = { kind: "vector", elementType: "", items: [value] };
+  const root = { value, type: 0 };
+  const bytes = 20_000n * 8n;
+  assert.equal(layouts.liveBytes([root, { ...root }]), bytes);
+  const budget = new ManagedBudget(layouts, bytes);
+  const lease = budget.retain(root);
+  assert.equal(budget.liveBytes, bytes);
+  assert.throws(
+    () => budget.retain({ value: stringValue("x"), type: 1 }),
+    HeapExceeded,
+  );
+  lease.release();
+  assert.equal(budget.liveBytes, 0n);
 });

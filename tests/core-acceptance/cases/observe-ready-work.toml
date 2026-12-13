@@ -4,7 +4,7 @@ intent = "With hot counters disabled, allocation, actor, ready queue and mailbox
 source = "cases/observe-ready-work.hew"
 suites = ["acceptance"]
 timeout_seconds = 30
-engines = ["threads", "driver", "wasi"]
+engines = ["threads", "driver", "wasi", "vm"]
 workers = [1]
 deterministic = "schedule=fifo"
 

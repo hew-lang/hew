@@ -1,3 +1,5 @@
+import type { FrameScheduler } from "./scheduler.js";
+
 // Observe the current execution only. Mailbox loss follows the incarnation,
 // while terminal losses by type survive until the guest exits.
 interface Mailbox {
@@ -18,18 +20,23 @@ const terminal = "mailbox.dropped_on_stop_by_type_total";
 const gauges = [
   "observe.hot_enabled",
   "actors.live",
+  "heap.live_bytes",
+  "scheduler.queue_depth",
+  "scheduler.runnable_actors",
   "mailbox.depth",
   "mailbox.depth_max",
   "mailbox.depth_p99",
 ];
 
-export class MailboxObservation {
+export class RuntimeObservation {
   private readonly hot: boolean;
   private readonly counts = new WeakMap<Mailbox, Map<Loss, bigint>>();
   private readonly retired = new Map<Mailbox["layout"], bigint>();
 
   constructor(
     setting: string | undefined,
+    private readonly scheduler: FrameScheduler,
+    private readonly liveBytes: () => bigint,
     private readonly actors: ReadonlyMap<string, Mailbox>,
   ) {
     this.hot = ["1", "true", "yes", "on", "hot"].includes(setting ?? "");
@@ -61,6 +68,11 @@ export class MailboxObservation {
 
   read(name: string, live?: Mailbox[]): bigint {
     if (name === "observe.hot_enabled") return this.hot ? 1n : 0n;
+    if (name === "heap.live_bytes") return this.liveBytes();
+    if (name === "scheduler.queue_depth")
+      return BigInt(this.scheduler.queueDepth);
+    if (name === "scheduler.runnable_actors")
+      return BigInt(this.scheduler.runnableActors(this.actors));
     if (!gauges.includes(name)) return -1n;
     const actors = live ?? this.live();
     if (name === "actors.live") return BigInt(actors.length);

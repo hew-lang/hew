@@ -127,6 +127,16 @@ export class FrameScheduler {
     return this.ready.length > 0 || this.deadlineDue();
   }
 
+  runnableActors(actors: ReadonlyMap<string, { alive: boolean }>): number {
+    const ready = new Set<string>();
+    for (const { id } of this.ready) if (actors.get(id)?.alive) ready.add(id);
+    return ready.size;
+  }
+
+  get queueDepth(): number {
+    return this.ready.length;
+  }
+
   /// Whether `id` waits for its turn to run rather than for a wake.
   isReady(id: string): boolean {
     return this.ready.some((frame) => frame.id === id);

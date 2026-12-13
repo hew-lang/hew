@@ -207,6 +207,31 @@ export class IndexedString {
     return undefined;
   }
 
+  /** Concatenation borrows both inputs. Copy their UTF-8 directly and reuse
+   * the prefix's scalar count instead of decoding and re-encoding it. */
+  concat(suffix: IndexedString): IndexedString {
+    const prefix = this.live();
+    const bytes = new Uint8Array(prefix.byteLength + suffix.byteLength);
+    bytes.set(this.encoded());
+    bytes.set(suffix.encoded(), prefix.byteLength);
+    const scalarLength = prefix.scalarLength + suffix.scalarLength;
+    const storage: StringStorage = {
+      bytes,
+      byteLength: bytes.length,
+      scalarLength,
+      offsets:
+        scalarLength === bytes.length ? null : (prefix.offsets?.slice() ?? []),
+      owners: 1,
+      immortal: false,
+    };
+    if (storage.offsets) {
+      if (prefix.offsets)
+        indexStorage(storage, prefix.byteLength, prefix.scalarLength);
+      else indexStorage(storage, 0, 0);
+    }
+    return new IndexedString(storage);
+  }
+
   /** Consume this receiver, retaining the suffix's borrowed snapshot. */
   append(suffix: IndexedString): IndexedString {
     const bytes = suffix.encoded();

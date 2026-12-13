@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { literalValue, stringValue } from "../dist/interpreter/strings.js";
 import { runBytecode } from "../dist/interpreter/index.js";
 
 function literalPackage(literal, length) {
@@ -107,5 +108,24 @@ test("literal append rejects an out-of-storage or split UTF-8 prefix before outp
     const trace = await runBytecode(literalPackage("é✓tail", length));
     assert.equal(trace.result, "runtime_failure", JSON.stringify(trace));
     assert.deepEqual(trace.final_state.stdout, []);
+  }
+});
+
+test("concatenation keeps both inputs and indexes across the join", () => {
+  for (const prefix of ["a".repeat(32), "é".repeat(31), "漢".repeat(33), ""]) {
+    const left = literalValue(prefix);
+    const right = stringValue("🙂".repeat(34));
+    const joined = left.concat(right);
+    const expected = prefix + right.value;
+    assert.equal(joined.value, expected);
+    let offset = 0;
+    for (const [index, scalar] of [...expected].entries()) {
+      assert.equal(joined.scalarOffset(index), offset);
+      offset += Buffer.byteLength(scalar);
+    }
+    joined.append(stringValue("!"));
+    assert.equal(left.value, prefix);
+    assert.equal(right.value, "🙂".repeat(34));
+    assert.equal(joined.value, expected + "!");
   }
 });

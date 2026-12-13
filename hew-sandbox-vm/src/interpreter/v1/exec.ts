@@ -1,4 +1,4 @@
-import { MailboxObservation } from "./observe.js";
+import { RuntimeObservation } from "./observe.js";
 import {
   BrowserDirectories,
   isFileAcquisition,
@@ -869,7 +869,12 @@ class ExecutorV1 {
       argv: [...(options.argv ?? ["main.hew"])],
       env: new Map(Object.entries(options.env ?? {})),
       driverSeed: BigInt(trace.replay.seed),
-      observe: new MailboxObservation(options.env?.HEW_OBSERVE, this.actors),
+      observe: new RuntimeObservation(
+        options.env?.HEW_OBSERVE,
+        this.scheduler,
+        () => this.managed.liveBytes(this.liveManagedRoots()),
+        this.actors,
+      ),
       inActorTurn: () => this.current.context.actor !== null,
       arenaInstanceId: () =>
         this.arenaIdentity === 0x7fffffffffffffffn ? 0n : ++this.arenaIdentity,
@@ -1429,6 +1434,38 @@ class ExecutorV1 {
           }
         : undefined;
     }
+  }
+
+  // Walk the same compiler-described storage as actor heap limits. Deduplicate
+  // shared backing across frames, tasks, actor state and queued payloads.
+  private *liveManagedRoots(): Iterable<ManagedRoot> {
+    const frames = new Set<Activation>([this.current]);
+    if (!this.rootComplete && this.root.activeFrame)
+      frames.add(this.root.activeFrame);
+    for (const actor of this.actors.values()) {
+      for (const context of [
+        actor.active,
+        actor.terminalHook,
+        actor.terminalClose,
+      ])
+        if (context?.activeFrame) frames.add(context.activeFrame);
+      if (!actor.alive) continue;
+      if (actor.layout.state_type != null)
+        yield {
+          value: actor.state,
+          type: actor.layout.state_type,
+          slots: true,
+          identity: actor,
+        };
+      for (const message of actor.mailbox)
+        yield* this.messageRoots(
+          actor,
+          this.functionAt(message.handler.callable).params.slice(1),
+          message.payload,
+        );
+      for (const lease of actor.disposalLeases) yield* lease.roots ?? [];
+    }
+    for (const frame of frames) yield* this.frameManagedRoots(frame);
   }
 
   private frameManagedRoots(start: Activation): ManagedRoot[] {
@@ -7679,7 +7716,18 @@ class ExecutorV1 {
       )
     )
       return undefined;
-    const roots = params.flatMap((param, index) => {
+    const roots = this.messageRoots(actor, params, payload);
+    if (actor.budget) return actor.budget.retainMany(roots);
+    for (const root of roots) this.adoptManaged(root, actor);
+    return undefined;
+  }
+
+  private messageRoots(
+    actor: ActorInstance,
+    params: readonly ValueDef[],
+    payload: VmValue[],
+  ): ManagedRoot[] {
+    return params.flatMap((param, index) => {
       if (param.managed_type == null) {
         if (!actor.budget) return [];
         throw new Error("message parameter lacks its managed descriptor");
@@ -7692,9 +7740,6 @@ class ExecutorV1 {
         },
       ];
     });
-    if (actor.budget) return actor.budget.retainMany(roots);
-    for (const root of roots) this.adoptManaged(root, actor);
-    return undefined;
   }
 
   private admitActorMessage(

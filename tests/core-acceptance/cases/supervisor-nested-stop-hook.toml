@@ -1,0 +1,12 @@
+[[case]]
+id = "supervisor-nested-stop-hook"
+intent = "A nested child's stop hook and the task it forks can still ask a live sibling during root shutdown."
+source = "cases/supervisor-nested-stop-hook.hew"
+suites = ["acceptance", "safety"]
+timeout_seconds = 30
+engines = ["threads", "driver", "wasi", "vm"]
+workers = [1, 2, 8]
+
+[case.expected]
+stdout = "read during stop: 7 7\n"
+exit = 0

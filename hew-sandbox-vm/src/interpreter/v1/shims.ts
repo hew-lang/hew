@@ -19,6 +19,7 @@ import type { CompiledRegex } from "../types.js";
 import {
   UNIT,
   byteVectorValue,
+  bytesValue,
   clearByteVector,
   mutableVector,
   vectorItems,
@@ -623,10 +624,7 @@ const UNIT_FAMILIES = {
     host.writeStderr(text(args, 0));
     return UNIT;
   },
-  StringToBytes: (_host, args) =>
-    byteVectorValue(
-      [...indexed(args, 0).encoded()].map((byte) => int(BigInt(byte))),
-    ),
+  StringToBytes: (_host, args) => bytesValue(indexed(args, 0).encoded()),
   StringToUppercase: (_host, args) => str(text(args, 0).toUpperCase()),
   StringToLowercase: (_host, args) => str(text(args, 0).toLowerCase()),
   StreamPipe: (host, args) => {

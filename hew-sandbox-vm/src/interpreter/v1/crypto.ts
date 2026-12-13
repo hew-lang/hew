@@ -1,4 +1,4 @@
-import { byteVectorValue, UNIT, vectorItems, type VmValue } from "../values.js";
+import { bytesValue, UNIT, vectorItems, type VmValue } from "../values.js";
 
 export type CryptoBridge = (request: string) => string;
 
@@ -76,18 +76,7 @@ function digestResult(
   const result = invokeCrypto(bridge, operation, encodedArgs);
   if (!Array.isArray(result.bytes))
     throw new Error("crypto bridge omitted digest bytes");
-  return byteVectorValue(
-    result.bytes.map((byte) => {
-      if (
-        typeof byte !== "number" ||
-        !Number.isInteger(byte) ||
-        byte < 0 ||
-        byte > 255
-      )
-        throw new Error("crypto bridge returned an invalid byte value");
-      return { kind: "i64" as const, value: BigInt(byte) };
-    }),
-  );
+  return bytesValue(result.bytes);
 }
 
 export function executeShaDigest(

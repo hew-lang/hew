@@ -1,4 +1,10 @@
-import { vectorItems, UNIT, stringValue, type VmValue } from "../values.js";
+import {
+  bytesValue,
+  vectorItems,
+  UNIT,
+  stringValue,
+  type VmValue,
+} from "../values.js";
 import { runtimeTag, type PackageV1, type TermV1 } from "./package.js";
 import { collectionOperation, type ValueProgram } from "./value-operations.js";
 
@@ -122,14 +128,7 @@ function* fromBridge(
   if (node === "Char" || node === "String") return stringValue(String(value));
 
   if (node === "Bytes")
-    return {
-      kind: "vector",
-      elementType: "u8",
-      items: array(value).map((byte) => ({
-        kind: "i64",
-        value: BigInt(String(byte)),
-      })),
-    };
+    return bytesValue(array(value).map((byte) => Number(String(byte))));
   if (typeof node === "string") throw new Error(`invalid codec scalar ${node}`);
   if ("Float" in node) {
     const number =
@@ -274,11 +273,7 @@ export function* executeCodec(
   if (term.direction === "encode") {
     const bytes = array(result.value).map(Number);
     return term.format === 0 || term.format === 4
-      ? {
-          kind: "vector",
-          elementType: "u8",
-          items: bytes.map((byte) => ({ kind: "i64", value: BigInt(byte) })),
-        }
+      ? bytesValue(bytes)
       : stringValue(
           new TextDecoder("utf-8", {
             fatal: true,

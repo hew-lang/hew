@@ -57,10 +57,7 @@ fn parent<'a>(
                     }
                     let visible = match qualifier {
                         Some(module) => {
-                            import.spec.is_none()
-                                && import.module_alias.or_else(|| import.path.last())
-                                    == Some(module)
-                                && actor.name == *name
+                            import.module_binding() == Some(module) && actor.name == *name
                         }
                         None if import.publishes_file_items() => actor.name == *name,
                         None => {
@@ -69,7 +66,17 @@ fn parent<'a>(
                                 == Some(name.name.as_str())
                         }
                     };
-                    if visible {
+                    // The same module can be selected more than once. Its
+                    // qualified interface is still one parent.
+                    if visible
+                        && !parents.iter().any(|parent| {
+                            parent.actor.name == actor.name
+                                && parent.import.is_some_and(|previous| {
+                                    previous.file_path == import.file_path
+                                        && previous.path.to_string() == import.path.to_string()
+                                })
+                        })
+                    {
                         parents.push(Parent {
                             actor,
                             import: Some(import),
@@ -136,11 +143,7 @@ impl FreshSpans for Instantiate<'_> {
                     {
                         if let Some(alias) = Checker::resolve_import_name(&import.spec, text) {
                             path.segments[0].0 = Ident::new(&alias);
-                        } else if let Some(module) = import
-                            .module_alias
-                            .or_else(|| import.path.last())
-                            .filter(|_| import.spec.is_none())
-                        {
+                        } else if let Some(module) = import.module_binding() {
                             path.segments.insert(0, (module, ty.1.clone()));
                         } else {
                             self.error = Some(invalid(

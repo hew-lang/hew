@@ -203,12 +203,21 @@ ratchet_platform() {
     esac
 }
 
+run_xtask() {
+    local -a xtask_cmd
+    if [[ -n "${HEW_XTASK_BIN:-}" && -x "${HEW_XTASK_BIN}" ]]; then
+        xtask_cmd=("$HEW_XTASK_BIN")
+    else
+        xtask_cmd=(cargo run --quiet -p xtask --)
+    fi
+    (cd "$REPO_ROOT" && "${xtask_cmd[@]}" "$@")
+}
+
 # Materialize one suite's rows from the single unified ledger
 # (tests/expected-failures.tsv) in the legacy per-line shape this script
 # already parses, so read_expected_failures needs no format of its own.
 generate_expected_failures_file() {
     local suite="$1" out
-    local -a xtask_cmd
     out="$(mktemp)"
     RATCHET_GENERATED_FILES="${RATCHET_GENERATED_FILES:-}${out}"$'\n'
     if [[ -f "$REPO_ROOT/tests/expected-failures.tsv" ]] &&
@@ -217,13 +226,7 @@ generate_expected_failures_file() {
         printf '%s' "$out"
         return 0
     fi
-    if [[ -n "${HEW_XTASK_BIN:-}" && -x "${HEW_XTASK_BIN}" ]]; then
-        xtask_cmd=("$HEW_XTASK_BIN")
-    else
-        xtask_cmd=(cargo run --quiet -p xtask --)
-    fi
-    (cd "$REPO_ROOT" && "${xtask_cmd[@]}" ratchet rows \
-        --suite "$suite" --platform "$(ratchet_platform)") >"$out" || {
+    run_xtask ratchet rows --suite "$suite" --platform "$(ratchet_platform)" >"$out" || {
         echo "error: cargo xtask ratchet rows --suite $suite failed" >&2
         exit 1
     }
@@ -777,6 +780,17 @@ is_separately_gated_or_reject_fixture() {
         # main_entry_exit.rs asserts the entry-bound diagnostic on this source.
         return 0
         ;;
+    examples/distributed/closed_worker/retire/*)
+        # The retirement launcher installs these templates into three separate
+        # packages and generates each client's view and operations modules.
+        # closed_worker.rs compiles and executes those assembled packages.
+        return 0
+        ;;
+    hew-cli/tests/fixtures/distributed/qualified/client.hew | hew-cli/tests/fixtures/distributed/qualified/server.hew)
+        # The two-process test emits the qualified view and relocates the left
+        # provider module before compiling these package templates.
+        return 0
+        ;;
     hew-cli/tests/fixtures/newcomer_diagnostics/*)
         # newcomer_diagnostics_e2e.rs snapshots the diagnostics each of these
         # deliberately wrong programs reports.
@@ -785,16 +799,6 @@ is_separately_gated_or_reject_fixture() {
     hew-compile/tests/fixtures/determinism_*.hew)
         # diagnostic_determinism.rs checks that these deliberately diagnosed
         # sources report identically on every check.
-        return 0
-        ;;
-    hew-live/examples/live_router.hew | hew-live/tests/fixtures/router.hew | hew-live/tests/fixtures/preview_router.hew | hew-live/src/component/network/node.hew)
-        # These prepared sources import WIT-generated modules. test-live-source
-        # and test-live-network compile them in their actual service context.
-        return 0
-        ;;
-    hew-live/examples/telemetry.hew)
-        # test-live-component compiles and exercises this monitor with its
-        # WIT-generated calibration module.
         return 0
         ;;
     hew-sandbox-vm/fixtures/09-compile-type-error/main.hew | hew-sandbox-vm/fixtures/29-mixed-scalar-compare-rejected/main.hew)
@@ -865,10 +869,68 @@ default_corpus_jobs() {
     printf '%s\n' "$cpus"
 }
 
+# Generate the same modules as the worker launcher and the live build,
+# once before the parallel checks. Only wire emit needs a physical copy of
+# the node source beside its WIT records. The sweep checks the tracked files.
+prepare_corpus_sources() {
+    local path generated="$HEW_CORPUS_RESULTS_DIR/generated"
+    for path in "$@"; do
+        case "$path" in
+        examples/distributed/closed_worker/next.hew)
+            "$HEW_BIN" wire emit "$REPO_ROOT/examples/distributed/closed_worker/upgraded.hew" \
+                --actor Engine >"$HEW_CORPUS_RESULTS_DIR/contract.hew"
+            ;;
+        hew-live/*)
+            if [[ ! -d "$generated" ]]; then
+                run_xtask live-sources "$generated"
+                cp "$REPO_ROOT/hew-live/src/component/network/node.hew" "$generated/node.hew"
+                "$HEW_BIN" wire emit "$generated/node.hew" --actor Processor >"$generated/processor.hew"
+                "$HEW_BIN" wire emit "$generated/node.hew" --actor Control >"$generated/control.hew"
+            fi
+            ;;
+        esac
+    done
+}
+
+check_corpus_source() {
+    local source="$REPO_ROOT/$1" dir="${REPO_ROOT}/${1%/*}" generated="$HEW_CORPUS_RESULTS_DIR/generated"
+    local -a args=()
+    case "$1" in
+    tests/pkg-import/*)
+        args=(--pkg-path "$REPO_ROOT/tests/pkg-import/pkgs")
+        ;;
+    tests/host/copy_component.hew)
+        args=(--pkg-path "$REPO_ROOT/tests/core-acceptance/fixtures/construction-capabilities")
+        ;;
+    examples/distributed/closed_worker/next.hew)
+        args=(--source-overlay "$dir/contract.hew=$HEW_CORPUS_RESULTS_DIR/contract.hew")
+        ;;
+    hew-live/examples/processor/*)
+        args=(--source-overlay "$dir/processor.hew=$generated/processor.hew"
+            --source-overlay "$dir/control.hew=$generated/control.hew")
+        ;;
+    hew-live/src/component/network/node.hew)
+        args=(--source-overlay "$dir/network_records.hew=$generated/network_records.hew")
+        ;;
+    hew-live/examples/telemetry.hew)
+        args=(--source-overlay "$dir/telemetry_services.hew=$generated/telemetry_services.hew")
+        ;;
+    hew-live/examples/live_router.hew | hew-live/examples/labels/*_router.hew | hew-live/tests/fixtures/*router.hew | hew-live/tests/fixtures/interrupt.hew)
+        args=(--source-overlay "$dir/router_services.hew=$generated/router_services.hew")
+        if [[ "$1" == hew-live/tests/fixtures/interrupt.hew ]]; then
+            local labels="$REPO_ROOT/hew-live/examples/labels"
+            args+=(--source-overlay "$dir/function_router.hew=$labels/function_router.hew"
+                --source-overlay "$dir/function.hew=$labels/function.hew")
+        fi
+        ;;
+    esac
+    "$HEW_BIN" check "${args[@]}" "$source"
+}
+
 run_hew_corpus() {
     local swept=() excluded=0 total f index worker pid jobs
     local check_log status expected_code actual_codes
-    local pids=() check_args=() worker_failed=0
+    local pids=() worker_failed=0
 
     require_hew_bin
     require_expected_failures_file
@@ -905,18 +967,13 @@ run_hew_corpus() {
     ((jobs > total)) && jobs="$total"
     HEW_CORPUS_RESULTS_DIR="$(mktemp -d "${TMPDIR:-/tmp}/hew-corpus-results.XXXXXX")"
     trap 'rm -rf -- "$HEW_CORPUS_RESULTS_DIR"' EXIT
+    prepare_corpus_sources "${swept[@]}"
     for ((worker = 0; worker < jobs; worker++)); do
         (
             for ((index = worker; index < total; index += jobs)); do
                 f="${swept[index]}"
-                check_args=()
-                if [[ "$f" == tests/pkg-import/* ]]; then
-                    check_args=(--pkg-path "$REPO_ROOT/tests/pkg-import/pkgs")
-                elif [[ "$f" == tests/host/copy_component.hew ]]; then
-                    check_args=(--pkg-path "$REPO_ROOT/tests/core-acceptance/fixtures/construction-capabilities")
-                fi
                 status=0
-                "$HEW_BIN" check "${check_args[@]}" "$REPO_ROOT/$f" \
+                check_corpus_source "$f" \
                     >"$HEW_CORPUS_RESULTS_DIR/$index.log" 2>&1 || status=$?
                 printf '%s\n' "$status" >"$HEW_CORPUS_RESULTS_DIR/$index.status"
             done
@@ -1006,7 +1063,7 @@ hew_corpus_diagnostic() {
     # preventing the deliberate gate failure and hiding the rest of the compact
     # report. `sed -n` reads the full stream while printing only three lines, so
     # the compiler exits normally.
-    "$HEW_BIN" check "$REPO_ROOT/$1" 2>&1 | sed -n '1,3{s/^/    /;p;}' || true
+    check_corpus_source "$1" 2>&1 | sed -n '1,3{s/^/    /;p;}' || true
 }
 
 # ── Corpus table ──────────────────────────────────────────────────────────────

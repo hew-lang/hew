@@ -291,17 +291,42 @@ fn wire_check_compares_service_operations_and_generic_binders() {
         "interface Counter { receive fn count(key: string) -> i64; receive fn reset(); }";
     assert!(run_wire_check(extended, published).status.success());
     assert!(!run_wire_check(published, extended).status.success());
-    for incompatible in [
-        "interface Counter { receive fn count(key: bytes) -> i64; }",
-        "interface Counter { receive fn count(key: string) -> f64; }",
-        "interface Counter { receive fn reset(); }",
+    let failing = "interface Counter { receive fn count(key: string) -> i64 fails string; }";
+    for (baseline, current, reason) in [
+        (
+            published,
+            "interface Counter { receive fn count(key: bytes) -> i64; }",
+            "changed request from `(string)` to `(bytes)`",
+        ),
+        (
+            published,
+            "interface Counter { receive fn count(key: string) -> f64; }",
+            "changed reply from `i64` to `f64`",
+        ),
+        (published, failing, "added `fails string`"),
+        (
+            "interface Counter { receive fn count(key: string) -> Result<i64, string>; }",
+            failing,
+            "added `fails string`",
+        ),
+        (failing, published, "removed `fails string`"),
+        (
+            failing,
+            "interface Counter { receive fn count(key: string) -> i64 fails i64; }",
+            "changed failure from `string` to `i64`",
+        ),
+        (
+            published,
+            "interface Counter { receive fn reset(); }",
+            "missing service operation `Counter.count`",
+        ),
     ] {
-        let output = run_wire_check(incompatible, published);
-        assert!(!output.status.success(), "{incompatible}");
+        let output = run_wire_check(current, baseline);
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert_eq!(output.status.code(), Some(1), "{stderr}");
         assert!(
-            String::from_utf8_lossy(&output.stderr).contains("service operation"),
-            "{}",
-            support::describe_output(&output)
+            stderr.contains("service operation `Counter.count`") && stderr.contains(reason),
+            "{stderr}"
         );
     }
     for (current, baseline) in [
@@ -323,18 +348,42 @@ fn wire_check_compares_service_operations_and_generic_binders() {
     }
 }
 
-#[test]
-fn public_package_installs_without_the_provider_and_cannot_overwrite_it() {
-    let root = support::tempdir();
-    let provider = root.path().join("provider.hew");
-    std::fs::write(&provider, "interface Store { receive fn get() -> i64; } actor Private: Store { receive fn get() -> i64 { 42 } receive fn reset() {} }").unwrap();
-    let invoke = |dir: &std::path::Path, args: &[&str]| {
-        Command::new(hew_binary())
-            .current_dir(dir)
-            .args(args)
-            .output()
-            .unwrap()
-    };
+fn contract_command(home: &Path, dir: &Path, args: &[&str]) -> Output {
+    let mut cmd = support::hew_command();
+    cmd.current_dir(dir)
+        .env("HOME", home)
+        .env("USERPROFILE", home)
+        .env("HEW_HOME", home)
+        .env("HEW_REGISTRY", "http://127.0.0.1:9")
+        .args(args);
+    support::run_bounded_command(cmd, "service package handoff")
+}
+
+fn publish_store(home: &Path) {
+    use std::fs;
+
+    let publisher = support::tempdir();
+    let dir = publisher.path();
+    fs::write(
+        home.join("config.toml"),
+        "[defaults]\nauthor = 'Library team'\nlicense = 'MIT'\n",
+    )
+    .unwrap();
+    fs::write(dir.join("engine.hew"), "pub fn value() -> i64 { 42 }").unwrap();
+    fs::write(
+        dir.join("provider.hew"),
+        r"import engine;
+interface Reader { receive fn get() -> i64; }
+interface Writer { receive fn put(value: i64); }
+interface Store: Reader + Writer {}
+actor Private: Store {
+    var hidden: i64 = 0;
+    receive fn get() -> i64 { hidden + engine.value() }
+    receive fn put(value: i64) { hidden = value; }
+    receive fn reset() { hidden = 0; }
+}",
+    )
+    .unwrap();
     let emit = [
         "wire",
         "emit",
@@ -344,42 +393,139 @@ fn public_package_installs_without_the_provider_and_cannot_overwrite_it() {
         "--package",
         "store",
     ];
-    let output = invoke(root.path(), &emit);
-    assert!(
-        output.status.success(),
-        "{}",
-        support::describe_output(&output)
-    );
+    let output = contract_command(home, dir, &emit);
+    support::assert_success(&output, "emit the composed contract");
     assert!(output.stdout.is_empty());
-    assert!(!invoke(root.path(), &emit).status.success());
-    std::fs::remove_file(provider).unwrap();
-    let package = root.path().join("store");
-    for file in ["store.hew", "README.md", "contract.json", "hew.toml"] {
-        let text = std::fs::read_to_string(package.join(file)).unwrap();
-        assert!(!text.contains("Private") && !text.contains("reset"));
+    assert!(!contract_command(home, dir, &emit).status.success());
+
+    // A provider copied into the output directory later must stay private.
+    let package = dir.join("store");
+    fs::copy(dir.join("provider.hew"), package.join("private.hew")).unwrap();
+    support::assert_success(
+        &contract_command(home, &package, &["key", "generate"]),
+        "generate a local test key",
+    );
+    support::assert_success(
+        &contract_command(home, &package, &["publish", "--local"]),
+        "publish only to the temporary registry",
+    );
+
+    let registry = hew_pkg::registry::Registry::with_root(home.join("packages"));
+    let cached = registry.package_dir_for(
+        &hew_pkg::config::default_registry_identity(),
+        "store",
+        "0.1.0",
+    );
+    let archive = fs::read(cached.join(".hew-registry-cache.tar.zst")).unwrap();
+    let unpacked = dir.join("unpacked");
+    hew_pkg::tarball::unpack(&archive, &unpacked).unwrap();
+    let manifest = hew_pkg::manifest::parse_manifest(&unpacked.join("hew.toml")).unwrap();
+    assert_eq!(manifest.package.authors.unwrap(), ["Library team"]);
+    assert_eq!(manifest.package.license.as_deref(), Some("MIT"));
+    let files = ["README.md", "contract.json", "hew.toml", "store.hew"];
+    assert_eq!(fs::read_dir(&unpacked).unwrap().count(), files.len());
+    for file in files {
+        let text = fs::read_to_string(unpacked.join(file)).unwrap();
+        for private in ["Private", "reset", "hidden", "engine", "Reader", "Writer"] {
+            assert!(!text.contains(private), "{file}: {text}");
+        }
     }
-    let metadata: serde_json::Value =
-        serde_json::from_slice(&std::fs::read(package.join("contract.json")).unwrap()).unwrap();
-    assert!(metadata["operations"]["Store.get"]
-        .as_str()
+    let api = fs::read_to_string(unpacked.join("store.hew")).unwrap();
+    assert!(fs::read_to_string(unpacked.join("README.md"))
         .unwrap()
-        .starts_with("Store.get#1:"));
-    let client = root.path().join("client");
-    std::fs::create_dir(&client).unwrap();
-    std::fs::write(client.join("hew.toml"), "[package]\nname = 'consumer'\nversion = '1.0.0'\n[dependencies]\nstore = { path = '../store' }\n").unwrap();
-    std::fs::write(
-        client.join("main.hew"),
-        "import store;\nfn read(kv: store.Store) { let _ = kv.get(); }\nfn main() {}",
+        .contains(&api));
+    let metadata: serde_json::Value =
+        serde_json::from_slice(&fs::read(unpacked.join("contract.json")).unwrap()).unwrap();
+    let operations = metadata["operations"].as_object().unwrap();
+    assert_eq!(operations.len(), 2);
+    for name in ["Store.get", "Store.put"] {
+        assert!(operations[name]
+            .as_str()
+            .unwrap()
+            .starts_with(&format!("{name}#1:")));
+    }
+}
+
+#[test]
+fn installed_contract_exposes_only_the_published_interface() {
+    use std::fs;
+
+    let client = support::tempdir();
+    let dir = client.path();
+    fs::write(
+        dir.join("hew.toml"),
+        "[package]\nname = 'consumer'\nversion = '1.0.0'\n[dependencies]\nstore = '0.1.0'\n",
     )
     .unwrap();
-    for args in [&["install"][..], &["check", "main.hew"]] {
-        let output = invoke(&client, args);
+    let registry = support::tempdir();
+    publish_store(registry.path());
+    let install = |args: &[&str]| {
+        support::assert_success(
+            &contract_command(registry.path(), dir, args),
+            "offline install",
+        );
+    };
+    install(&["install", "--offline"]);
+    fs::remove_dir_all(dir.join(".hew")).unwrap();
+    install(&["install", "--locked", "--offline"]);
+    drop(registry);
+
+    let check = |source: &str| {
+        fs::write(
+            dir.join("main.hew"),
+            format!("import store;\n{source}\nfn main() {{}}"),
+        )
+        .unwrap();
+        contract_command(dir, dir, &["check", "main.hew"])
+    };
+    let output = check(
+        r#"fn _use(kv: store.Store) -> i64 { kv.put(1).expect("put"); kv.get().expect("get") }"#,
+    );
+    support::assert_success(
+        &output,
+        "use both inherited operations with only the installed library",
+    );
+    for (source, code) in [
+        (
+            "fn _reset(kv: store.Store) { kv.reset(); }",
+            "E_UNDEFINED_METHOD",
+        ),
+        (
+            "fn _owner(kv: store.Private) { let _ = kv; }",
+            "E_UNDEFINED_TYPE",
+        ),
+    ] {
+        let output = check(source);
+        assert_eq!(output.status.code(), Some(1));
         assert!(
-            output.status.success(),
+            String::from_utf8_lossy(&output.stderr).contains(code),
             "{}",
             support::describe_output(&output)
         );
     }
+    fs::write(
+        dir.join("changed.hew"),
+        "interface Store { receive fn get() -> string; receive fn put(value: i64); }",
+    )
+    .unwrap();
+    let output = contract_command(
+        dir,
+        dir,
+        &[
+            "wire",
+            "check",
+            "changed.hew",
+            "--against",
+            ".hew/packages/store/store.hew",
+        ],
+    );
+    assert_eq!(output.status.code(), Some(1));
+    assert!(
+        String::from_utf8_lossy(&output.stderr)
+            .contains("service operation `Store.get` changed reply"),
+        "{}",
+        support::describe_output(&output)
+    );
 }
 
 #[test]
@@ -406,6 +552,20 @@ fn wire_check_compares_an_emitted_package_in_either_position() {
     );
     let module = package.join("worker.hew");
     let contract = include_str!("../../examples/distributed/closed_worker/contract.hew");
+    assert_eq!(std::fs::read_to_string(&module).unwrap(), contract);
+    // The diagnostic field labels must not enter the revision 1 identity.
+    let operations: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(package.join("contract.json")).unwrap()).unwrap();
+    assert_eq!(
+        operations,
+        serde_json::json!({
+            "package": "worker",
+            "operations": {
+                "Worker.compute": "Worker.compute#1:3a594e437eb6e2bcc1ce7c3c4eb723cb68c784522b7691c683e56331556464cf",
+                "Worker.name": "Worker.name#1:28a77fa6db67949c2325364660538b46e16bdf5645e23314acd2501a6a283b8f"
+            }
+        })
+    );
     let provider = repo_root().join("examples/distributed/closed_worker/reference.hew");
     let output = check_paths(&provider, &module);
     assert!(
@@ -415,12 +575,17 @@ fn wire_check_compares_an_emitted_package_in_either_position() {
     );
     let file = dir.path().join("current.hew");
     std::fs::write(&file, contract.replace("value: i64 @1;", "value: i64 @9;")).unwrap();
-    for (current, baseline) in [(&file, &module), (&module, &file)] {
+    for (current, baseline, tags) in [
+        (&file, &module, "from @1 to @9"),
+        (&module, &file, "from @9 to @1"),
+    ] {
         let output = check_paths(current, baseline);
         let stderr = String::from_utf8_lossy(&output.stderr);
         assert_eq!(output.status.code(), Some(1), "{stderr}");
         assert!(
-            stderr.contains("Operand.value") && stderr.contains("Worker.compute"),
+            stderr.contains(&format!(
+                "service operation `Worker.compute` changed tag of `Operand.value` {tags}"
+            )) && !stderr.contains("Worker.name"),
             "{stderr}"
         );
     }
@@ -475,6 +640,35 @@ fn wire_check_selects_the_package_module_without_publishing_its_imports() {
 }
 
 #[test]
+fn wire_check_explains_imported_payload_changes_at_the_operation() {
+    let release = |root: &Path, field: &str| {
+        let service = root.join("service.hew");
+        std::fs::write(
+            &service,
+            "import models.{Item}; interface Reader { receive fn get() -> Item; }",
+        )
+        .unwrap();
+        std::fs::write(
+            root.join("models.hew"),
+            format!("#[wire] pub type Item {{ key: {field} @1; }}"),
+        )
+        .unwrap();
+        service
+    };
+    let old = support::tempdir();
+    let new = support::tempdir();
+    let output = check_paths(&release(new.path(), "string"), &release(old.path(), "i64"));
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert_eq!(output.status.code(), Some(1), "{stderr}");
+    assert!(
+        stderr.contains(
+            "service operation `Reader.get` changed payload of `Item.key` from `i64` to `string`"
+        ),
+        "{stderr}"
+    );
+}
+
+#[test]
 fn wire_check_selects_a_directory_module_from_a_peer() {
     let dir = support::tempdir();
     let root = dir.path();
@@ -501,5 +695,331 @@ fn wire_check_selects_a_directory_module_from_a_peer() {
         stderr.contains("missing service operation `Reader.read`")
             && stderr.contains("Payload.key @1"),
         "{stderr}"
+    );
+}
+
+#[test]
+fn wire_emit_packages_the_live_control_service_and_its_imported_records() {
+    let root = support::tempdir();
+    let dir = root.path();
+    let node = dir.join("node.hew");
+    let records = dir.join("network_records.hew");
+    std::fs::write(
+        &node,
+        include_str!("../../hew-live/src/component/network/node.hew"),
+    )
+    .unwrap();
+    let source = r"
+#[wire] pub type Event { source: string @1; body: string @2; }
+#[wire] pub type Delivery { destination: string @1; body: string @2; }
+#[wire] pub type Snapshot { accepted: u64 @1; }
+#[wire] pub type Unrelated { secret: i64 @1; }
+";
+    std::fs::write(&records, source).unwrap();
+    let output = Command::new(hew_binary())
+        .args([
+            "wire",
+            "emit",
+            "--actor",
+            "Control",
+            "node.hew",
+            "--package",
+            "control",
+        ])
+        .current_dir(dir)
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        support::describe_output(&output)
+    );
+    let contract = dir.join("control/control.hew");
+    let published = std::fs::read_to_string(&contract).unwrap();
+    for required in [
+        "pub interface Control",
+        "pub type Snapshot",
+        "message: Delivery",
+        "route(event: Event)",
+    ] {
+        assert!(published.contains(required), "{published}");
+    }
+    for private in [
+        "network_records",
+        "Unrelated",
+        "GrantKeeper",
+        "TransformJob",
+        "live_control_",
+    ] {
+        assert!(!published.contains(private), "{published}");
+    }
+    let output = check_paths(&node, &contract);
+    assert!(
+        output.status.success(),
+        "{}",
+        support::describe_output(&output)
+    );
+    let diagnostics = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        diagnostics.contains("wire check: 0 error(s), 0 warning(s)"),
+        "{diagnostics}"
+    );
+    std::fs::write(
+        &records,
+        source.replace("source: string @1", "source: string @9"),
+    )
+    .unwrap();
+    let output = check_paths(&node, &contract);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert_eq!(output.status.code(), Some(1), "{stderr}");
+    assert!(
+        stderr.contains("Control.route")
+            && stderr.contains("Event.source")
+            && stderr.contains("@9"),
+        "{stderr}"
+    );
+    std::fs::remove_file(node).unwrap();
+    std::fs::remove_file(records).unwrap();
+    std::fs::write(dir.join("client.hew"), "import control; fn send(c: control.Control, event: control.Event) { let _ = c.route(event); }").unwrap();
+    let client = Command::new(hew_binary())
+        .args(["check", "client.hew"])
+        .current_dir(dir)
+        .output()
+        .unwrap();
+    assert!(
+        client.status.success(),
+        "{}",
+        support::describe_output(&client)
+    );
+}
+
+#[test]
+fn wire_emit_follows_transitive_type_ids_and_refuses_reachable_name_collisions() {
+    let root = support::tempdir();
+    let dir = root.path();
+    std::fs::write(
+        dir.join("platform.hew"),
+        "#[wire] pub type Event { payload: bytes @8; }",
+    )
+    .unwrap();
+    std::fs::write(
+        dir.join("other.hew"),
+        "#[wire] pub type Event { private_data: i64 @3; }",
+    )
+    .unwrap();
+    std::fs::write(
+        dir.join("messages.hew"),
+        "import platform as p; #[wire] pub enum Action { Send(Vec<p.Event>) @3; Stop @2; }",
+    )
+    .unwrap();
+    let emit = |extra: &str| {
+        let source = format!("import messages as m; import other; actor Queue {{ #[wire] receive fn send(value: m.Action) {{}} {extra} }}");
+        std::fs::write(dir.join("queue.hew"), source).unwrap();
+        Command::new(hew_binary())
+            .args([
+                "wire",
+                "emit",
+                "queue.hew",
+                "--actor",
+                "Queue",
+                "--package",
+                "client_api",
+            ])
+            .current_dir(dir)
+            .output()
+            .unwrap()
+    };
+    let output = emit("#[wire] receive fn second(value: other.Event) {}");
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert_eq!(output.status.code(), Some(1), "{stderr}");
+    assert!(
+        stderr.contains("platform.Event") && stderr.contains("other.Event"),
+        "{stderr}"
+    );
+    assert!(output.stdout.is_empty() && !dir.join("client_api").exists());
+    let output = emit("receive fn local(value: other.Event) {}");
+    assert!(
+        output.status.success(),
+        "{}",
+        support::describe_output(&output)
+    );
+    let source = std::fs::read_to_string(dir.join("client_api/client_api.hew")).unwrap();
+    assert!(
+        source.contains("payload: bytes @8") && source.contains("Send(Vec<Event>)"),
+        "{source}"
+    );
+    assert!(!source.contains("private_data"), "{source}");
+}
+
+#[test]
+fn wire_emit_refuses_imported_private_data_and_generic_capture_before_writing() {
+    let root = support::tempdir();
+    let dir = root.path();
+    std::fs::write(
+        dir.join("events.hew"),
+        r"
+#[wire] pub type Event { value: i64 @1; }
+#[wire] type Hidden { secret: string @1; }
+#[wire] pub type Envelope { data: Hidden @1; }
+",
+    )
+    .unwrap();
+    for (provider, reason) in [
+        ("actor Queue { #[wire] receive fn put(e: events.Envelope) {} }","private wire declaration `events.Hidden`"),
+        ("actor Queue<Event> { #[wire] receive fn put(e: events.Event, other: Event) {} }","type parameter `Event`"),
+        ("#[wire] type Pair<Event> { x: Event @1; y: events.Event @2; } actor Queue { #[wire] receive fn put(value: Pair<string>) {} }","type parameter `Event`"),
+    ] {
+        std::fs::write(dir.join("queue.hew"), format!("import events; {provider}")).unwrap();
+        let output = Command::new(hew_binary()).args(["wire","emit","queue.hew","--actor","Queue","--package","client_api"]).current_dir(dir).output().unwrap();
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert_eq!(output.status.code(), Some(1), "{stderr}");
+        assert!(stderr.contains(reason), "{stderr}");
+        assert!(output.stdout.is_empty() && !dir.join("client_api").exists());
+    }
+}
+
+#[test]
+fn wire_emit_selects_a_public_provider_by_checked_path() {
+    use std::fs;
+    let temp = support::tempdir();
+    let dir = temp.path();
+    let root = dir.join("main.hew");
+    let actor = "actor Worker { #[wire] receive fn compute(value: i64) -> i64 { value } }";
+    fs::write(
+        &root,
+        format!("import left as active; import right; {actor}"),
+    )
+    .unwrap();
+    fs::write(
+        dir.join("left.hew"),
+        format!("pub {actor} actor Hidden {{ #[wire] receive fn ping() {{}} }}"),
+    )
+    .unwrap();
+    fs::write(dir.join("right.hew"), format!("pub {actor}")).unwrap();
+    let emit =
+        |name: &str| contract_command(dir, dir, &["wire", "emit", "main.hew", "--actor", name]);
+    let bare = emit("Worker");
+    support::assert_success(&bare, "emit the root worker");
+    assert!(bare.stdout.starts_with(b"pub interface Worker"));
+    let explicit = dir.join("explicit.hew");
+    let unqualified = dir.join("unqualified.hew");
+    fs::write(&unqualified, &bare.stdout).unwrap();
+    fs::write(
+        &explicit,
+        format!(
+            "#[wire(owner = \"Worker\")]\n{}",
+            String::from_utf8_lossy(&bare.stdout)
+        ),
+    )
+    .unwrap();
+    support::assert_success(
+        &check_paths(&unqualified, &explicit),
+        "retain root identity",
+    );
+    for name in ["active.Worker", "left.Hidden", "missing.Worker"] {
+        let out = emit(name);
+        assert!(!out.status.success() && out.stdout.is_empty(), "{name}");
+        assert!(String::from_utf8_lossy(&out.stderr).contains(name));
+    }
+    let view = dir.join("view.hew");
+    let projected = emit("left.Worker");
+    support::assert_success(&projected, "emit the imported worker");
+    let expected = format!(
+        "#[wire(owner = \"left.Worker\")]\n{}",
+        String::from_utf8(bare.stdout).unwrap()
+    );
+    assert_eq!(projected.stdout, expected.as_bytes());
+    fs::write(&view, expected).unwrap();
+    support::assert_success(&check_paths(&root, &view), "check the provider entry");
+    let sibling = dir.join("sibling.hew");
+    fs::write(&sibling, emit("right.Worker").stdout).unwrap();
+    assert!(!check_paths(&sibling, &view).status.success());
+    fs::write(&root, format!("import view; import right; {actor}")).unwrap();
+    assert!(!check_paths(&root, &view).status.success());
+}
+
+#[test]
+fn qualified_wire_owner_survives_offline_package_install_and_reexport() {
+    use std::fs;
+    let temp = support::tempdir();
+    let dir = temp.path();
+    let registry = support::tempdir();
+    let home = registry.path();
+    let run = |directory: &Path, args: &[&str]| {
+        support::assert_success(
+            &contract_command(home, directory, args),
+            "qualified package",
+        );
+    };
+    fs::write(
+        home.join("config.toml"),
+        "[defaults]\nauthor = 'Queue team'\nlicense = 'MIT'\n",
+    )
+    .unwrap();
+    let source = dir.join("source");
+    fs::create_dir(&source).unwrap();
+    fs::write(
+        source.join("hew.toml"),
+        "[package]\nname = 'acme.queue'\nversion = '1.0.0'\n",
+    )
+    .unwrap();
+    fs::write(
+        source.join("queue.hew"),
+        "pub actor Worker { #[wire] receive fn compute(value: i64) -> i64 { value } }",
+    )
+    .unwrap();
+    fs::write(dir.join("hew.toml"), "[package]\nname = 'provider'\nversion = '1.0.0'\n[dependencies]\n'acme.queue' = { path = 'source' }\n").unwrap();
+    fs::write(
+        dir.join("main.hew"),
+        "import acme.queue as active; fn main() { let _ = spawn active.Worker; }",
+    )
+    .unwrap();
+    run(dir, &["install", "--offline"]);
+    run(
+        dir,
+        &[
+            "wire",
+            "emit",
+            "main.hew",
+            "--actor",
+            "acme.queue.Worker",
+            "--package",
+            "workers",
+        ],
+    );
+    let package = dir.join("workers");
+    let api = fs::read(package.join("workers.hew")).unwrap();
+    let metadata: serde_json::Value =
+        serde_json::from_slice(&fs::read(package.join("contract.json")).unwrap()).unwrap();
+    assert!(metadata["operations"]["acme.queue.Worker.compute"]
+        .as_str()
+        .unwrap()
+        .starts_with("acme.queue.Worker.compute#1:"));
+    run(&package, &["key", "generate"]);
+    run(&package, &["publish", "--local"]);
+    let copy = support::tempdir();
+    let client = copy.path();
+    fs::write(
+        client.join("hew.toml"),
+        "[package]\nname = 'consumer'\nversion = '1.0.0'\n[dependencies]\nworkers = '0.1.0'\n",
+    )
+    .unwrap();
+    run(client, &["install", "--offline"]);
+    fs::write(
+        client.join("main.hew"),
+        "import workers as api;
+        actor Local: api.Worker { receive fn compute(n: i64) -> i64 { n } }",
+    )
+    .unwrap();
+    let out = contract_command(
+        home,
+        client,
+        &["wire", "emit", "main.hew", "--actor", "Local"],
+    );
+    support::assert_success(&out, "re-export the installed interface");
+    assert_eq!(out.stdout, api);
+    support::assert_success(
+        &check_paths(&client.join("main.hew"), &package.join("workers.hew")),
+        "compare the installed provider",
     );
 }

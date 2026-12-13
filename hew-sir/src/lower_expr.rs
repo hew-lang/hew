@@ -454,21 +454,6 @@ impl Builder<'_, '_> {
                     SirLoweringError::from("array index must produce a value".to_string())
                 })
             }
-            HirExprKind::BorrowedIndex { container, index }
-                if matches!(self.ty(&container.ty), ResolvedTy::Array(_, _)) =>
-            {
-                self.lower_runtime_operation(
-                    expr,
-                    hew_types::RuntimeCallFamily::Array(
-                        hew_types::runtime_call::ArrayValueOp::IndexBorrow,
-                    ),
-                    &[container.as_ref(), index.as_ref()],
-                    true,
-                )?
-                .ok_or_else(|| {
-                    SirLoweringError::from("array index must produce an element loan".to_string())
-                })
-            }
             HirExprKind::Index { container, index }
                 if matches!(
                     collection_type_arguments(&self.ty(&container.ty)),
@@ -518,20 +503,24 @@ impl Builder<'_, '_> {
                 self.end_call_loans(&loans)?;
                 Ok(copy)
             }
-            // D432: the checker decided this read is a loan of the element the
-            // vector still owns.
-            HirExprKind::BorrowedIndex { container, index } => self
-                .lower_runtime_operation(
-                    expr,
-                    hew_types::RuntimeCallFamily::Vector(hew_types::VecValueOp::IndexBorrow),
-                    &[container.as_ref(), index.as_ref()],
-                    true,
-                )?
-                .ok_or_else(|| {
-                    SirLoweringError::from(
-                        "borrowed element read must produce a SIR value".to_string(),
+            HirExprKind::BorrowedIndex { container, index } => {
+                let family = if matches!(self.ty(&container.ty), ResolvedTy::Array(_, _)) {
+                    hew_types::RuntimeCallFamily::Array(
+                        hew_types::runtime_call::ArrayValueOp::IndexBorrow,
                     )
-                }),
+                } else {
+                    hew_types::RuntimeCallFamily::Vector(hew_types::VecValueOp::IndexBorrow)
+                };
+                let walk = self.walk_collection(index).map(|collection| (0, collection));
+                self.lower_runtime_operation_with(
+                    expr,
+                    family,
+                    (&[container.as_ref(), index.as_ref()], &[]),
+                    true,
+                    walk.as_slice(),
+                )?
+                .ok_or_else(|| "borrowed element read must produce a SIR value".into())
+            }
             HirExprKind::Index { container, index }
                 if self.ty(&container.ty) == ResolvedTy::Bytes =>
             {

@@ -2,6 +2,8 @@
 //! request in one process. Importing the client first must preserve both
 //! resource implementations and their exact response values.
 
+import std.net;
+
 import std.net.http.client;
 
 import std.net.http.server as http;
@@ -62,4 +64,62 @@ fn test_server_client_roundtrip_returns_200_and_echoes_path() {
             assert(false);
         }
     }
+}
+
+fn configured_listeners() fails net.NetError {
+    let limits = http.Limits {
+        max_connections: 64,
+        request_timeout: 3s,
+        max_connection_age: .Some(15s),
+    };
+    let first = http.listen_with("127.0.0.1:0", limits)?;
+    let second = http.listen_with("127.0.0.1:0", limits)?;
+    assert(first.port() != second.port());
+    let addr = f"127.0.0.1:{first.port()}";
+    first.stop_accepting();
+    let replacement = http.listen_with(addr, limits)?;
+    assert(replacement.port() == first.port());
+    first.cancel_connections();
+    second.set_request_timeout(1s)?;
+    let port = second.port();
+    let client = spawn Client { url: f"http://127.0.0.1:{port}/work", status: 0, body: "" };
+    let request = fork client.fetch(0);
+    let req = second.accept()?;
+    second.stop_accepting();
+    req.respond_text(200, "drained")?;
+    assert((await request).is_ok());
+    assert(client.body_result().expect("read response") == "drained");
+}
+
+#[test]
+#[real_time]
+fn test_listener_settings_are_reusable_and_accepted_requests_drain() {
+    configured_listeners().expect("configured listeners");
+}
+
+fn expect_invalid_limits(limits: http.Limits) {
+    match http.listen_with("127.0.0.1:0", limits) {
+        .Ok(server) => {
+            server.close();
+            panic("invalid limits opened a listener");
+        }
+        .Err(err) => {
+            match err {
+                NetError.InvalidArgument(_) => {}
+                _ => panic(f"expected InvalidArgument, got {err}"),
+            }
+        }
+    }
+}
+
+#[test]
+#[real_time]
+fn test_invalid_limits_never_open_a_listener() {
+    expect_invalid_limits(http.Limits { max_connections: 1, request_timeout: 1s, max_connection_age: .Some(0ns) });
+    expect_invalid_limits(http.Limits { max_connections: 1, request_timeout: 0ns, max_connection_age: .None });
+    expect_invalid_limits(http.Limits { max_connections: 0, request_timeout: 1s, max_connection_age: .None });
+    expect_invalid_limits(http.Limits { max_connections: 1025, request_timeout: 1s, max_connection_age: .None });
+    let valid = http.Limits { max_connections: 1024, request_timeout: 1ns, max_connection_age: .None };
+    let server = http.listen_with("127.0.0.1:0", valid).expect("a positive submillisecond timeout rounds up");
+    server.close();
 }

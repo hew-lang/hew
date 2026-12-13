@@ -1,0 +1,13 @@
+[[case]]
+id = "stream-iteration"
+intent = "Each receiver borrows through the walk, survives repeated receives and releases its loan before the collection is cleared."
+source = "cases/stream-iteration.hew"
+suites = ["acceptance", "safety"]
+timeout_seconds = 20
+engines = ["threads", "driver", "wasi", "vm"]
+deterministic = ""
+
+[case.expected]
+stdout = "66\n"
+exit = 0
+reports = ""

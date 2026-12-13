@@ -813,6 +813,35 @@ fn generic_service_sites_need_wire_payloads_but_local_generic_use_does_not() {
 }
 
 #[test]
+fn service_wire_owner_follows_the_composed_interface() {
+    let output = check_wire_program(
+        r#"
+        interface Reader { receive fn read() -> i64; }
+        #[wire(owner = "inventory.Store")]
+        interface Store: Reader { receive fn put(n: i64); }
+        actor Database: Store {
+            receive fn put(value: i64) {}
+            receive fn read() -> i64 { 42 }
+            receive fn local() {}
+        }
+    "#,
+    );
+    assert!(output.errors.is_empty(), "{:?}", output.errors);
+    for name in ["Store", "Database"] {
+        let view = &output.actor_protocol_descriptors[name];
+        assert_eq!(view.wire_owner.as_deref(), Some("inventory.Store"));
+        let mut operations: Vec<_> = view
+            .handlers
+            .iter()
+            .filter(|h| h.wire)
+            .map(|h| h.wire_identity.as_str())
+            .collect();
+        operations.sort_unstable();
+        assert_eq!(operations, ["inventory.Store.put", "inventory.Store.read"]);
+    }
+}
+
+#[test]
 fn service_interface_selects_only_the_composed_operations() {
     let output = check_wire_program(
         r"
@@ -851,6 +880,10 @@ fn service_interface_refuses_construction_and_incomplete_providers() {
         (
             "actor Empty: Reader {} fn main() {}",
             "lacks receive handler",
+        ),
+        (
+            "interface Store: Reader {} actor Local: Store { fn read() -> i64 { 1 } } fn main() {}",
+            "lacks receive handler `read` required by `Store`",
         ),
         (
             "actor Bad: Reader { receive fn read() -> string { \"bad\" } } fn main() {}",

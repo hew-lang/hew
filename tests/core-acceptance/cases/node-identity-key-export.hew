@@ -13,7 +13,7 @@ fn main() -> i64 {
         return 1;
     }
     Node.start(configured_at("127.0.0.1:0")).expect("identity node starts");
-    // A pinned TCP node exports its 32-byte Noise static public key as
+    // A node exports its 32-byte Ed25519 signing key as
     // lowercase hex.
     let key = Node.identity_key();
     if key.len() != 64 {

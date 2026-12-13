@@ -347,7 +347,7 @@ impl Drop for PeerLink {
     }
 }
 
-/// Nodes share one installed cluster authority, with separate stable transport
+/// Nodes share one installed cluster authority, with separate stable signing
 /// identities and enrolments. Session journals remain owned by each node.
 struct SecureScenario {
     kx_dir: tempfile::TempDir,
@@ -364,7 +364,7 @@ impl SecureScenario {
     }
 
     fn with_roles(mesh: bool, roles: &[&str]) -> Self {
-        let kx_dir = support::distributed::credentials(mesh, roles);
+        let kx_dir = support::distributed::credentials(roles);
         Self { kx_dir, mesh }
     }
 
@@ -681,7 +681,7 @@ fn run_watcher_drop_scenario(scenario: &str) -> String {
     let scene = SecureScenario::new();
 
     // Concurrent launch for the mutual credential exchange (see
-    // `run_two_process_scenario`): the server needs the client's Noise
+    // `run_two_process_scenario`): the server needs the client's node signing
     // credential to reach READY, so both must be live before we read READY.
     let mut server = scene.spawn_server(scenario);
     let mut client = scene.spawn_client(scenario, &[]);
@@ -1314,6 +1314,85 @@ fn independent_service_refuses_changed_nested_reply_tag_at_import() {
 }
 
 #[test]
+fn qualified_service_grants_bind_the_projected_owner_across_aliases() {
+    use std::fs;
+
+    let provider = support::tempdir();
+    let consumer = support::tempdir();
+    // Use identical source at all three declaration sites. Only the owner
+    // distinguishes their grants.
+    let worker = include_str!("fixtures/distributed/qualified/worker.hew");
+    for path in ["left.hew", "right.hew"] {
+        fs::write(provider.path().join(path), worker).unwrap();
+    }
+    let server = include_str!("fixtures/distributed/qualified/server.hew");
+    fs::write(
+        provider.path().join("main.hew"),
+        format!("{server}\n{worker}"),
+    )
+    .unwrap();
+    fs::write(
+        consumer.path().join("main.hew"),
+        include_str!("fixtures/distributed/qualified/client.hew"),
+    )
+    .unwrap();
+    fs::write(
+        consumer.path().join("bad.hew"),
+        r#"#[wire(owner = "left.Worker")]
+pub interface Worker { receive fn compute(value: bool) -> bool; }"#,
+    )
+    .unwrap();
+
+    let compiler = std::env::var_os("HEW_DIST_E2E_HEW_BIN").map_or_else(
+        || {
+            require_codegen();
+            hew_binary()
+        },
+        PathBuf::from,
+    );
+    let run = |dir: &Path, args: &[&str]| {
+        let mut cmd = Command::new(&compiler);
+        cmd.current_dir(dir)
+            .env("HEW_STD", repo_root().join("std"))
+            .args(args);
+        let output = support::try_run_bounded_command(
+            cmd,
+            "build qualified service",
+            DIST_NODE_COMPILE_TIMEOUT,
+        )
+        .unwrap();
+        support::assert_success(&output, "build qualified service");
+        output.stdout
+    };
+    let contract = run(
+        provider.path(),
+        &["wire", "emit", "main.hew", "--actor", "left.Worker"],
+    );
+    fs::write(consumer.path().join("view.hew"), contract).unwrap();
+    let build = |dir: &Path| {
+        let mut args = vec!["build", "main.hew", "-o", "node"];
+        let level = std::env::var("HEW_DIST_E2E_OPT_LEVEL").ok();
+        if let Some(level) = &level {
+            args.extend(["--opt-level", level]);
+        }
+        run(dir, &args);
+        dir.join(format!("node{}", std::env::consts::EXE_SUFFIX))
+    };
+    let server_bin = build(provider.path());
+    let client_bin = build(consumer.path());
+    let scene = SecureScenario::new();
+    let mut server = scene.spawn_binary(&server_bin, "server", "qualified", &[]);
+    let reader = wait_for_server_ready(&mut server);
+    let client = scene.spawn_binary(&client_bin, "client", "qualified", &[]);
+    let replies = run_client_to_completion(client, 0, StderrExpectation::NoFaultDiagnostics);
+    assert!(replies.contains("PASS qualified replies"), "{replies}");
+    fs::write(scene.kx_dir.path().join("done"), "").unwrap();
+    server.child.stdout = Some(reader.into_inner());
+    let calls = run_client_to_completion(server, 0, StderrExpectation::NoFaultDiagnostics);
+    assert!(calls.contains("PASS qualified dispatch"), "{calls}");
+}
+
+#[test]
 fn authenticated_service_grants_supply_and_revoke_exact_interface() {
     let scene = SecureScenario::new();
     let gate = PeerLink::new(scene.kx_dir.path());
@@ -1457,7 +1536,7 @@ fn local_actor_operations_compose_with_imported_peer() {
     );
 }
 
-/// A valid v2 Noise handshake admits the key-derived peer identity and carries a
+/// A channel-bound signing proof admits the key-derived peer identity and carries a
 /// typed request/reply round trip; a credential enrolled under another root
 /// remains unroutable.
 #[test]
@@ -1499,19 +1578,23 @@ fn enrolled_mesh_peers_call_and_refuse_a_foreign_authority() {
     }
 }
 
-/// Valid mesh frames larger than the initial reader buffer retain framing.
+/// Both carriers preserve frames larger than the initial reader buffer.
 #[test]
-fn mesh_large_requests_replies_and_declared_errors_preserve_following_frames() {
-    let scene = SecureScenario::with_transport(true);
-    let mut server = scene.spawn_server("mesh_large");
-    let client = scene.spawn_client("mesh_large", &[]);
-    let _server_stdout = wait_for_server_ready(&mut server);
-    let stdout = run_client_to_completion(client, 0, StderrExpectation::Ignore);
-    assert!(
-        stdout.contains("PASS mesh_large request reply declared-error following-frame no-replay"),
-        "{stdout}"
-    );
-    assert!(!stdout.contains("FAIL "), "{stdout}");
+fn large_requests_replies_and_declared_errors_preserve_following_frames() {
+    for mesh in [false, true] {
+        let scene = SecureScenario::with_transport(mesh);
+        let mut server = scene.spawn_server("large_frames");
+        let client = scene.spawn_client("large_frames", &[]);
+        let _server_stdout = wait_for_server_ready(&mut server);
+        let stdout = run_client_to_completion(client, 0, StderrExpectation::Ignore);
+        assert!(
+            stdout.contains(
+                "PASS large_frames request reply declared-error following-frame no-replay"
+            ),
+            "{stdout}"
+        );
+        assert!(!stdout.contains("FAIL "), "{stdout}");
+    }
 }
 
 /// A relay carries an independent authenticated origin session and its grant.

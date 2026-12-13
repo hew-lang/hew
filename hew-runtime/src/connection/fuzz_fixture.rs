@@ -17,7 +17,7 @@ use super::gossip::retry_pending_registry_flush;
 use super::identity_claim::{test_node_identity, test_publish_claim};
 use super::{
     hew_connmgr_free, hew_connmgr_new, ConnectionActor, HewConnMgr, HewHandshake,
-    CONN_STATE_ACTIVE, HEW_FEATURE_SUPPORTS_GOSSIP, NOISE_STATIC_PUBKEY_LEN,
+    CONN_STATE_ACTIVE, HEW_FEATURE_SUPPORTS_GOSSIP,
 };
 use crate::cluster::{
     hew_cluster_free, hew_cluster_new,
@@ -71,12 +71,9 @@ static SEND_OPS: HewTransportOps = HewTransportOps {
     destroy: None,
 };
 
-/// Noise key generation and the XX handshake dominate fixture setup, and the
-/// channel only seals what the harness never reads, so every harness shares
-/// one channel.
 fn shared_channel() -> Arc<ChannelProtection> {
     static CHANNEL: OnceLock<Arc<ChannelProtection>> = OnceLock::new();
-    Arc::clone(CHANNEL.get_or_init(|| Arc::new(ChannelProtection::test_noise_pair().0)))
+    Arc::clone(CHANNEL.get_or_init(|| Arc::new(ChannelProtection::test_transport())))
 }
 
 /// A connected node that control frames are delivered to.
@@ -284,11 +281,7 @@ pub(crate) fn check_handshake(bytes: &[u8]) {
 }
 
 pub(crate) fn handshake_seeds() -> Vec<Vec<u8>> {
-    let local = super::handshake::local_handshake(
-        test_node_identity(2),
-        1,
-        [0x42; NOISE_STATIC_PUBKEY_LEN],
-    );
+    let local = super::handshake::local_handshake(test_node_identity(2), 1);
     let mut enrolled = local.clone();
     enrolled.enrollment = vec![0xa3, 0x01, 0x40, 0x02, 0x40, 0x03, 0x40];
     vec![local.serialize(), enrolled.serialize()]

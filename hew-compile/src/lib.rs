@@ -56,6 +56,6 @@ pub use source_paths::{
 };
 pub use source_set::SourceSet;
 
-pub(crate) use diagnostics::{configured_stdlib_roots, display_path, path_is_below};
+pub(crate) use diagnostics::display_path;
 pub(crate) use module_loader::anchor_for;
 pub(crate) use source_set::{buffer_identity, read_source};

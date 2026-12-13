@@ -5494,7 +5494,7 @@
       "nul": "nul-terminated",
       "ownership": "unmeasured",
       "signature": {
-        "native": "fn hew_connmgr_configure_reconnect( *mut HewConnMgr, c_int, *const c_char, c_int, c_int, c_int, ) -> c_int"
+        "native": "fn hew_connmgr_configure_reconnect( *mut HewConnMgr, c_int, *const c_char, c_int, c_int, ) -> c_int"
       },
       "symbol": "hew_connmgr_configure_reconnect"
     },
@@ -11267,6 +11267,19 @@
       "nul": "not-applicable",
       "ownership": "unmeasured",
       "signature": {
+        "native": "fn hew_http_server_cancel_connections( *const HewHttpServer)"
+      },
+      "symbol": "hew_http_server_cancel_connections"
+    },
+    {
+      "availability": [
+        "native"
+      ],
+      "classification": "stable-stdlib",
+      "extent": "no-in-signature-extent",
+      "nul": "not-applicable",
+      "ownership": "unmeasured",
+      "signature": {
         "native": "fn hew_http_server_close( *mut HewHttpServer)"
       },
       "symbol": "hew_http_server_close"
@@ -11306,6 +11319,19 @@
       "nul": "not-applicable",
       "ownership": "unmeasured",
       "signature": {
+        "native": "fn hew_http_server_new_with_limits( *const HewString, i64, i64, i64, ) -> *mut HewHttpServer"
+      },
+      "symbol": "hew_http_server_new_with_limits"
+    },
+    {
+      "availability": [
+        "native"
+      ],
+      "classification": "stable-stdlib",
+      "extent": "no-in-signature-extent",
+      "nul": "not-applicable",
+      "ownership": "unmeasured",
+      "signature": {
         "native": "fn hew_http_server_port( *const HewHttpServer) -> i32"
       },
       "symbol": "hew_http_server_port"
@@ -11335,6 +11361,19 @@
         "native": "fn hew_http_server_set_request_timeout_ms( *mut HewHttpServer, i64, ) -> i32"
       },
       "symbol": "hew_http_server_set_request_timeout_ms"
+    },
+    {
+      "availability": [
+        "native"
+      ],
+      "classification": "stable-stdlib",
+      "extent": "no-in-signature-extent",
+      "nul": "not-applicable",
+      "ownership": "unmeasured",
+      "signature": {
+        "native": "fn hew_http_server_stop_accepting( *const HewHttpServer)"
+      },
+      "symbol": "hew_http_server_stop_accepting"
     },
     {
       "availability": [
@@ -14448,22 +14487,9 @@
       "nul": "not-applicable",
       "ownership": "unmeasured",
       "signature": {
-        "native": "fn hew_node_api_identity_key() -> *mut hew_cabi::string::HewString"
+        "native": "fn hew_node_api_identity_key() -> *mut HewString"
       },
       "symbol": "hew_node_api_identity_key"
-    },
-    {
-      "availability": [
-        "native"
-      ],
-      "classification": "stable",
-      "extent": "no-in-signature-extent",
-      "nul": "nul-terminated",
-      "ownership": "unmeasured",
-      "signature": {
-        "native": "fn hew_node_api_load_keys( *const c_char) -> c_int"
-      },
-      "symbol": "hew_node_api_load_keys"
     },
     {
       "availability": [
@@ -14522,19 +14548,6 @@
         "native"
       ],
       "classification": "stable",
-      "extent": "no-in-signature-extent",
-      "nul": "nul-terminated",
-      "ownership": "unmeasured",
-      "signature": {
-        "native": "fn hew_node_api_set_transport( *const c_char) -> c_int"
-      },
-      "symbol": "hew_node_api_set_transport"
-    },
-    {
-      "availability": [
-        "native"
-      ],
-      "classification": "stable",
       "extent": "not-applicable",
       "nul": "not-applicable",
       "ownership": "unmeasured",
@@ -14542,19 +14555,6 @@
         "native": "fn hew_node_api_shutdown() -> c_int"
       },
       "symbol": "hew_node_api_shutdown"
-    },
-    {
-      "availability": [
-        "native"
-      ],
-      "classification": "stable",
-      "extent": "no-in-signature-extent",
-      "nul": "nul-terminated",
-      "ownership": "unmeasured",
-      "signature": {
-        "native": "fn hew_node_api_start( *const c_char) -> c_int"
-      },
-      "symbol": "hew_node_api_start"
     },
     {
       "availability": [
@@ -14934,58 +14934,6 @@
         "native": "fn hew_node_watch_status( *const HewNodeWatch) -> i64"
       },
       "symbol": "hew_node_watch_status"
-    },
-    {
-      "availability": [
-        "native"
-      ],
-      "classification": "stable",
-      "extent": "no-in-signature-extent",
-      "nul": "nul-terminated",
-      "ownership": "unmeasured",
-      "signature": {
-        "native": "fn hew_noise_key_load( *const c_char, *mut u8, *mut u8, ) -> c_int"
-      },
-      "symbol": "hew_noise_key_load"
-    },
-    {
-      "availability": [
-        "native"
-      ],
-      "classification": "stable",
-      "extent": "no-in-signature-extent",
-      "nul": "nul-terminated",
-      "ownership": "unmeasured",
-      "signature": {
-        "native": "fn hew_noise_key_save( *const c_char, *const u8, *const u8, ) -> c_int"
-      },
-      "symbol": "hew_noise_key_save"
-    },
-    {
-      "availability": [
-        "native"
-      ],
-      "classification": "stable",
-      "extent": "no-in-signature-extent",
-      "nul": "not-applicable",
-      "ownership": "unmeasured",
-      "signature": {
-        "native": "fn hew_noise_keygen( *mut u8, *mut u8, ) -> c_int"
-      },
-      "symbol": "hew_noise_keygen"
-    },
-    {
-      "availability": [
-        "native"
-      ],
-      "classification": "stable",
-      "extent": "no-in-signature-extent",
-      "nul": "not-applicable",
-      "ownership": "unmeasured",
-      "signature": {
-        "native": "fn hew_noise_keypair_generate() -> *mut u8"
-      },
-      "symbol": "hew_noise_keypair_generate"
     },
     {
       "availability": [

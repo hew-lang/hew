@@ -27,6 +27,8 @@ use super::Error;
 #[derive(Clone, Debug)]
 pub struct HostPolicy {
     pub max_component_bytes: usize,
+    /// Compiled components across the host. Each processor grant also
+    /// retains this many portable components on disk for its submitter.
     pub max_prepared_components: usize,
     pub max_concurrent_preparations: usize,
     pub max_instances: usize,
@@ -239,6 +241,18 @@ impl ServicesBudget {
         Ok(())
     }
 
+    // The native adapter fuses the isolated router's lookup and emission.
+    // An accepted result still uses the same call and byte allowances. A
+    // filtered input reaches neither operation.
+    pub(super) fn filter_output(&self, source: usize, body: usize) -> wasmtime::Result<()> {
+        {
+            let _lookup = self.begin(&[source])?;
+            self.response(source)?;
+        }
+        let _emit = self.begin(&[source, body])?;
+        Ok(())
+    }
+
     pub(super) async fn complete<T>(
         &self,
         operation: super::ServiceCall<T>,
@@ -256,6 +270,52 @@ impl ServicesBudget {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn filter_output_charges_lookup_and_delivery_in_sequence() {
+        let policy = HostPolicy {
+            max_host_operations: 1,
+            max_service_calls: 2,
+            max_output_bytes: 11,
+            max_payload_bytes: 8,
+            ..HostPolicy::default()
+        };
+        let check = |policy: HostPolicy| {
+            let budgets = Budgets::new(&policy);
+            let result = ServicesBudget::new(Arc::new(policy), &budgets).filter_output(2, 5);
+            assert_eq!(budgets.operations.available_permits(), 1);
+            result
+        };
+        check(policy.clone()).unwrap();
+        for (policy, expected) in [
+            (
+                HostPolicy {
+                    max_payload_bytes: 6,
+                    ..policy.clone()
+                },
+                PolicyLimit::PayloadBytes,
+            ),
+            (
+                HostPolicy {
+                    max_output_bytes: 10,
+                    ..policy.clone()
+                },
+                PolicyLimit::OutputBytes,
+            ),
+            (
+                HostPolicy {
+                    max_service_calls: 1,
+                    ..policy
+                },
+                PolicyLimit::ServiceCalls,
+            ),
+        ] {
+            assert_eq!(
+                check(policy).unwrap_err().to_string(),
+                fault(expected).to_string()
+            );
+        }
+    }
 
     #[tokio::test]
     async fn shared_operation_permits_refund_without_resetting_issued_traffic() {

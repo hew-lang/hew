@@ -202,6 +202,38 @@ impl ManifestTemplate {
         }
     }
 
+    /// Prepare a new package with the publisher's configured defaults.
+    #[must_use]
+    pub fn manifest(self, name: &str, defaults: Option<&crate::config::Defaults>) -> HewManifest {
+        HewManifest {
+            package: Package {
+                name: name.to_owned(),
+                edition: DEFAULT_EDITION.to_owned(),
+                version: "0.1.0".into(),
+                description: Some(self.description().into()),
+                authors: defaults
+                    .and_then(|d| d.author.clone())
+                    .map(|author| vec![author]),
+                license: defaults.and_then(|d| d.license.clone()),
+                main: matches!(self, Self::Lib).then(|| self.scaffold_source(name)),
+                keywords: None,
+                categories: None,
+                homepage: None,
+                repository: None,
+                documentation: None,
+                readme: None,
+                exclude: None,
+                include: None,
+                hew: None,
+            },
+            dependencies: BTreeMap::new(),
+            dev_dependencies: BTreeMap::new(),
+            features: BTreeMap::new(),
+            native: None,
+            generate: Vec::new(),
+        }
+    }
+
     #[must_use]
     pub fn scaffold_source(self, package_name: &str) -> String {
         match self {
@@ -424,16 +456,7 @@ pub fn write_manifest_with_template(
     name: &str,
     template: ManifestTemplate,
 ) -> Result<(), ManifestError> {
-    let entry = match template {
-        ManifestTemplate::Lib => format!("main = \"{}\"\n", package_root_source(name)),
-        ManifestTemplate::Bin | ManifestTemplate::Actor => String::new(),
-    };
-    let content = format!(
-        "[package]\nname = \"{name}\"\nedition = \"{DEFAULT_EDITION}\"\nversion = \"0.1.0\"\ndescription = \"{}\"\n{entry}\n[dependencies]\n",
-        template.description(),
-    );
-    std::fs::write(path, content)?;
-    Ok(())
+    save_manifest(path, &template.manifest(name, None))
 }
 
 /// Serialize `manifest` and write it to `path`, overwriting any existing file.

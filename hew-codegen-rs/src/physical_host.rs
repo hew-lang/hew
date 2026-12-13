@@ -12,6 +12,16 @@ struct ExportedFunction {
     asynchronous: bool,
 }
 
+impl ExportedFunction {
+    // Keep the result name independent of the module defining the owner.
+    fn result_names(&self) -> [String; 2] {
+        [
+            format!("hew_result_{}", self.symbol),
+            format!("hew_release_result_{}", self.symbol),
+        ]
+    }
+}
+
 /// Explicit checked exports and their opaque C presentation types.
 #[derive(Debug)]
 pub struct HostExport<'a> {
@@ -151,7 +161,7 @@ impl<'a> HostExport<'a> {
             }
         }
         for export in &self.functions {
-            let symbols = if export.asynchronous {
+            let mut symbols = if export.asynchronous {
                 vec![
                     format!("HewCall_{}", export.symbol),
                     format!("{}_start", export.symbol),
@@ -163,6 +173,9 @@ impl<'a> HostExport<'a> {
             } else {
                 vec![export.symbol.clone()]
             };
+            if opaque(&callable(self.verified.module(), export.callable)?.return_ty) {
+                symbols.extend(export.result_names());
+            }
             for symbol in symbols {
                 if !names.insert(symbol.clone())
                     || self
@@ -199,6 +212,8 @@ impl<'a> HostExport<'a> {
     /// C11/C++17 declarations with explicit consuming slots and borrowed owners.
     #[must_use]
     pub fn header(&self) -> String {
+        use hew_mir::physical::SemParamPassing;
+
         let mut header = String::from("/* Experimental same-build Hew exports. */\n#include \"hew_host.h\"\n#ifdef __cplusplus\nextern \"C\" {\n#endif\n");
         for (_, name) in &self.types {
             header.push_str(&format!("typedef struct {name} {name};\nint32_t {name}_release({name} **owner, HewError **error);\n"));
@@ -206,6 +221,13 @@ impl<'a> HostExport<'a> {
         for export in &self.functions {
             let body =
                 callable(self.verified.module(), export.callable).expect("checked host callable");
+            if opaque(&body.return_ty) {
+                let [result, release] = export.result_names();
+                let owner = self.type_name(&body.return_ty);
+                header.push_str(&format!(
+                    "typedef {owner} {result};\n#define {release} {owner}_release\n"
+                ));
+            }
             let mut params = body
                 .params
                 .iter()
@@ -215,13 +237,19 @@ impl<'a> HostExport<'a> {
                     let name = self.type_name(&param.ty);
                     if opaque(&param.ty) {
                         match param.passing {
-                            hew_mir::physical::SemParamPassing::Consume => {
-                                format!("{name} **arg{index}")
+                            SemParamPassing::Consume => format!("{name} **arg{index}"),
+                            SemParamPassing::BorrowMut => format!("{name} *arg{index}"),
+                            // C spells both inputs the same way. Adapters
+                            // must distinguish a trivial read from borrowing
+                            // an owner whose final cleanup can suspend.
+                            SemParamPassing::ReadOnly | SemParamPassing::Borrow => {
+                                let borrows = u8::from(param.passing == SemParamPassing::Borrow);
+                                header.push_str(&format!(
+                                    "#define hew_borrows_arg{index}_{} {borrows}\n",
+                                    export.symbol
+                                ));
+                                format!("const {name} *arg{index}")
                             }
-                            hew_mir::physical::SemParamPassing::BorrowMut => {
-                                format!("{name} *arg{index}")
-                            }
-                            _ => format!("const {name} *arg{index}"),
                         }
                     } else if param.ty == ResolvedTy::String
                         && param.carrier == ParamCarrier::Indirect

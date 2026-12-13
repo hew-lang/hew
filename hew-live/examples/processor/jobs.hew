@@ -1,0 +1,151 @@
+// Exercise the two independent grants against an ordinary remote worker.
+import portable;
+import processor.{self, Event, TransformJob};
+import std.fs;
+import std.io;
+import std.net;
+import std.net.cluster;
+import std.net.service;
+import std.os;
+import std.string;
+
+// Request an extra administration operation on this very service. An
+// unrelated service name would wait for its own offer instead.
+interface Processor {
+    receive fn prepare(artifact: bytes) -> Result<string, string>;
+}
+
+fn acquire(name: string) -> processor.Processor {
+    let peers = cluster.watch().expect("watch workers");
+    loop {
+        for member in peers.snapshot().expect("current workers").members {
+            if member.id.display() == name && member.state == cluster.State.Alive {
+                match service.receive_from<Processor>(member.id) {
+                    .Err(.Incompatible) => println("deployment refused"),
+                    _ => panic("expected a jobs-only grant"),
+                }
+                return service.receive_from<processor.Processor>(member.id).expect("processor grant");
+            }
+        }
+        peers.changes.recv().expect("worker observation");
+    }
+}
+
+fn refuse_mismatch(worker: processor.Processor, wrong: TransformJob) {
+    match worker.transform(wrong).expect("digest check") {
+        .Err(reason) => assert(reason == "job component does not match its requested digest"),
+        .Ok(_) => panic("accepted bytes under the wrong digest"),
+    }
+}
+
+fn exercise(worker: processor.Processor) {
+    let numbered = portable.transform(fs.read_bytes("numbered.wasm").expect("actor"));
+    let plain = portable.transform(fs.read_bytes("labels.wasm").expect("function"));
+    let input = Event { source: "sensor", body: "  CAFÉ  " };
+    let query = TransformJob { digest: numbered.digest, component: .None, input };
+    let wrong = TransformJob { digest: numbered.digest, component: .Some(plain.artifact), input };
+    match portable.submit(worker, query).expect("cold query") {
+        .NeedComponent => {}
+        _ => panic("unexpected cached transform"),
+    }
+    refuse_mismatch(worker, wrong);
+    let invalid = portable.transform("invalid".to_bytes());
+    let broken = TransformJob { digest: invalid.digest, component: .Some(invalid.artifact), input };
+    assert(worker.transform(broken).expect("invalid component call").is_err());
+    let job = TransformJob { digest: numbered.digest, component: .Some(numbered.artifact), input };
+    match portable.submit(worker, job).expect("inline component") {
+        .Output(value) => assert(value == "1:café"),
+        _ => panic("missing actor result"),
+    }
+    assert(portable.apply(worker, plain, input).expect("function result") == .Some("café"));
+    refuse_mismatch(worker, wrong);
+    match portable.submit(worker, query).expect("warm query") {
+        .Output(value) => assert(value == "1:café"),
+        _ => panic("worker lost the cached component"),
+    }
+    let blank = Event { source: "sensor", body: " " };
+    assert(portable.apply(worker, plain, blank).expect("filtered job").is_none());
+    // A warm job must succeed even when the caller has no bytes left to send.
+    let cached = portable.Transform { digest: numbered.digest, artifact: "".to_bytes() };
+    assert(portable.apply(worker, cached, input).expect("fresh actor") == .Some("1:café"));
+    println("isolated results verified");
+}
+
+fn missing(worker: processor.Processor, id: string) {
+    let input = Event { source: "sensor", body: "  CAFÉ  " };
+    match portable.submit(worker, TransformJob { digest: id, component: .None, input }).expect("absent implementation") {
+        .NeedComponent => {}
+        _ => panic("unexpected implementation"),
+    }
+}
+
+fn compare(worker: processor.Processor, module: portable.Transform) {
+    // A dotted capital I expands from two UTF-8 bytes to three. The
+    // result and its six-byte destination must fit in the same 1 KiB.
+    let fits = Event { source: "sensor", body: "İ".repeat(339) + "x" };
+    let exact = portable.apply(worker, module, fits).expect("exact payload limit").expect("result");
+    assert(exact.byte_len() == 1018);
+    let larger = Event { source: "sensor", body: "İ".repeat(340) };
+    let job = TransformJob { digest: module.digest, component: .None, input: larger };
+    match worker.transform(job).expect("output limit") {
+        .Err(reason) => {
+            assert(reason.contains("PayloadBytes"));
+        }
+        .Ok(.Output(value)) => {
+            let size = value.byte_len();
+            panic(f"accepted oversized result of {size} bytes");
+        }
+        _ => panic("expected oversized result refusal"),
+    }
+    let labels = ["  CAFÉ  ", " ", " East ", "  NORTH  "];
+    let expected: Vec<Option<string>> = [.Some("café"), .None, .Some("east"), .Some("north")];
+    for i in 0..labels.len() {
+        let input = Event { source: "sensor", body: labels[i] };
+        let value = portable.apply(worker, module, input).expect("normalize");
+        assert(value == expected[i]);
+    }
+}
+
+fn transition(worker: processor.Processor) {
+    let module = portable.transform(fs.read_bytes("local.wasm").expect("portable reference"));
+    missing(worker, module.digest);
+    println("awaiting installation");
+    io.read_line().expect("local signal").expect("installed");
+    // Without a component in the cache or bytes in these jobs, only the
+    // application-approved native implementation can return a result.
+    let id = portable.Transform { digest: module.digest, artifact: "".to_bytes() };
+    compare(worker, id);
+    missing(worker, portable.transform("other".to_bytes()).digest);
+    let input = Event { source: "sensor", body: "west" };
+    refuse_mismatch(worker, TransformJob { digest: module.digest, component: .Some("wrong".to_bytes()), input });
+    println("awaiting retirement");
+    io.read_line().expect("local signal").expect("retired");
+    missing(worker, module.digest);
+    compare(worker, module);
+    compare(worker, id);
+    println("portable fallback verified");
+    io.read_line().expect("local signal").expect("other caller finished");
+    compare(worker, id);
+}
+
+fn main() {
+    let names = os.args_tail();
+    Node.start(NodeConfig.load().expect("node configuration")).expect("start caller");
+    println("waiting for processor");
+    scope within 90s {
+        let worker = acquire(names[0]);
+        if names.len() == 2 && names[1] == "other" {
+            let module = portable.transform(fs.read_bytes("local.wasm").expect("same reference"));
+            missing(worker, module.digest);
+            compare(worker, module);
+            println("independent upload verified");
+        } else if names.len() == 2 {
+            transition(worker);
+        } else {
+            exercise(worker);
+        }
+    } handle reason {
+        panic(f"processor test: {reason}");
+    };
+    Node.shutdown();
+}

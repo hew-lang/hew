@@ -170,6 +170,17 @@ handlers (such as `reset`) stay local. Composition leaves dispatch, ordering
 and lifetime with one actor. A provider without a named interface exports
 its `#[wire]` handlers. HEW-DIST-SPEC §7.1 specifies admission.
 
+A service operation belongs to its interface name or, for an actor
+exporting its own handlers, its checked declaration path. An interface can
+declare that path explicitly with `#[wire(owner = "original.Worker")]`.
+The attribute takes one string literal. The final segment must match the
+interface name. Any preceding segments must be legal import path segments.
+A bare name identifies a root owner. A duplicate owner or an owner on any
+other declaration is an error. The owner applies to every operation,
+including inherited ones, and to providers that implement this interface.
+The owner is a wire identity. It does not import a module, change name
+resolution or authorize a call.
+
 **Completion calls.** A call on a `receive fn` through an actor handle waits
 for the handler to finish, exactly as a call on a function does.
 `<pid>.<method>(<args>)` has type `Result<R, ActorError<E, Req>>`, where `R` is
@@ -2179,6 +2190,11 @@ import std.net.{Connection};        // Import specific symbol
 import std.net.{Connection, connect};  // Import multiple
 ```
 
+A selective import also binds the final path segment as a module qualifier.
+An explicit `self` in the selection names that same qualifier once.
+For example, `import std.net.{self, Connection};` binds `net` and `Connection`.
+Selecting `self` from a different module binds its own qualifier.
+
 Glob imports are rejected. Import the specific symbols required by the module
 instead.
 
@@ -2233,7 +2249,7 @@ This provides clean, namespaced access to stdlib functionality. The module name 
 
 | Module             | Example functions                                                                                                                                            |
 | ------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `std.net.http.server` | `http.listen`, listener `.accept()`/`.port()`, request accessors and consuming `.respond*()` methods |
+| `std.net.http.server` | `http.listen`, `http.listen_with`, listener `.accept()`/`.port()`, `.stop_accepting()`, `.cancel_connections()`, request accessors and consuming `.respond*()` methods |
 | `std.fs`           | `fs.read`, `fs.write`, `fs.append`, `fs.exists`, `fs.delete`, `fs.size`                                                                                     |
 | `std.io`           | `io.read_line`, `io.write`, `io.write_err`, `io.read_all`                                                                                                   |
 | `std.os`           | `os.args_count`, `os.args`, `os.env`, `os.set_env`, `os.has_env`, `os.cwd`, `os.home_dir`, `os.hostname`, `os.pid`                                          |
@@ -5414,7 +5430,7 @@ Every acquisition and every operation that can fail reports it as a `Result`
 
 | Type             | Created by                                 | Methods                                                                                                                              |
 | ---------------- | ------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------- |
-| `http.Server`    | `http.listen(addr) -> Result<Server, NetError>` | `.accept()` → `Result<http.Request, NetError>`, `.close()`                                                                       |
+| `http.Server`    | `http.listen(addr)` or `http.listen_with(addr, limits)` → `Result<Server, NetError>` | `.accept()` → `Result<http.Request, NetError>`, `.stop_accepting()`, `.cancel_connections()`, `.close()` |
 | `http.Request` | `server.accept()` | `.path()`/`.method()` → `string`, `.body(encoding)` → `Result<string, NetError>`, `.header(name)` → `Result<Option<string>, NetError>`; `.respond*()` consumes the request; `.close()` abandons it |
 | `client.Response` | `client.request/get/post` → `Result<Response, HttpError>` | `.status()`, `.body()` → `Result<string, HttpError>`, `.header(name)`/`.content_type()` → `Result<Option<string>, HttpError>`, `.headers()`, `.close()` |
 | `net.Listener`   | `net.listen(addr) -> Result<Listener, NetError>` | `.accept()` → `Result<net.Connection, NetError>`, `.close()` |
@@ -8342,7 +8358,23 @@ The deadline bounds the time allowed for that write.
 The standard HTTP server releases idle keep-alive connections at Close.
 It finishes admitted requests, including reading their bodies and delivering
 their responses, and sends `connection: close` when the response headers
-are still open. It declines the next request. A WebSocket server begins
+are still open. It declines the next request.
+
+`server.stop_accepting()` starts this drain for one HTTP listener. Pending
+and subsequent accepts return `NetError.Cancelled`. The address is released
+before the method returns. `server.cancel_connections()` also stops admission
+and interrupts open connections. Both methods borrow the server. Releasing
+the handle through `close()` or scope exit stops admission and lets accepted
+requests finish.
+
+`http.listen_with(addr, limits)` applies `http.Limits` from the first TCP
+connection. It closes connections beyond `max_connections` (1 to 1024).
+`request_timeout` bounds each request head and body separately.
+`max_connection_age: .Some(age)` sets one deadline from TCP acceptance through
+all requests and responses, including the drain. `.None` omits this deadline.
+Durations must be positive and round up to whole milliseconds.
+
+A WebSocket server begins
 the closing handshake at a message boundary. If a message has started,
 the session finishes receiving it first.
 
@@ -9163,7 +9195,13 @@ Hew tooling provides:
   their parameters, replies and declared failure behaviour. Concrete services
   require exact wire identities (§2.1.1).
 - `hew wire emit file.hew --actor Name` writes the selected public service
-  declaration and its wire types as a Hew module.
+  declaration and its wire types as a Hew module. A simple name selects
+  an actor in the entry module. A qualified name selects a public actor
+  by its checked declaration path in the entry's module graph. For example,
+  `hew wire emit main.hew --actor original.Worker` preserves the qualified
+  owner in the interface when the actor exports its own handlers. For an
+  actor implementing a named interface, the declared contract governs.
+  `hew wire check` can compare the provider entry with that qualified view.
 
 ### 7.3 Encoding Formats
 
@@ -9650,8 +9688,12 @@ ordinary confinement, effects, ownership and cleanup checks still apply.
 Fixed-width scalars cross directly; `bool` is a `uint8_t` zero or one, and unit
 needs no C slot. Other concrete values use typed opaque owners. An opaque
 consuming parameter takes an owner-slot pointer and clears it at handoff, even
-when the checked call subsequently faults. The host keeps borrowed owners alive
-until the call completes; mutable borrows require exclusive host access. Text
+when the checked call subsequently faults. For a const opaque pointer, the
+generated header defines `hew_borrows_argN_SYMBOL` using the zero-based
+parameter index and the selected export symbol. It is 1 for a borrowed owner
+and 0 for a read-only value without an ownership obligation. The host keeps
+the pointed-to storage alive until the call completes. Mutable borrows
+require exclusive host access. Text
 inputs preserve the public text API's borrowed-copy contract. Results and errors
 are independent owners. Scalar result slots are written only on success.
 
@@ -9981,23 +10023,28 @@ in the type system:
 - `Node.start(config: NodeConfig) -> Result<(), NodeError>` is the only start.
   `NodeConfig { bind: string, transport: NodeTransport, key: string,
   cluster: string, seeds: Vec<string> }` is a prelude record, and
-  `NodeConfig.at(addr)` fills the defaults around a bind address. No field is
-  inert: `Node.start` loads the stable identity and validates its `cluster`
-  enrolment, then supervises configured `seeds` while skipping its own bind
-  address and duplicate targets. Initial absence, refused handshakes and later
-  connection loss retry with capped exponential backoff until shutdown. Seed
-  availability is not a startup requirement. Rejoin never replays actor calls.
-  `NodeTransport` is `Tcp | QuicMesh`; both require
-  authenticated peers enrolled under the installed cluster authority. There is
-  no trust-mode field. `NodeError.Config`
-  reports invalid configuration, `Key` an invalid identity or cluster enrolment,
-  `Unreachable` a failed explicit dial, and `Refused` denied admission or an
-  unavailable node or transport.
-- `Node.set_transport`, `Node.load_keys`, and `Node.allow_peer` do not exist.
-  Each carried one fact that is a field of `NodeConfig`, and a setup sequence
-  whose steps can be reordered or skipped is a second configuration authority.
-- `Node.connect(addr) -> Result<(), NodeError>` stays for explicit dials.
-  `Node.shutdown()` stays `()`.
+  `NodeConfig.at(addr)` fills the defaults around a bind address. Set `key`
+  before starting. A file path loads or creates the node's stable Ed25519
+  signing key. Its public key determines `Node.id()` across transport changes
+  and TLS certificate renewals. `Node.identity_key()` returns that public key
+  in lowercase hexadecimal.
+- An empty `cluster` isolates the node. An enrolment file binds the local
+  signing key to a cluster authority. A `spiffe:/absolute/path` selector
+  instead names a [workload admission policy](../spiffe.md). Only this mode
+  permits `key = ":ephemeral:"` for a new signing identity on every start.
+  Both `NodeTransport.Tcp` and `NodeTransport.QuicMesh` require TLS 1.3
+  with `X25519MLKEM768` and a node signature bound to the connection.
+- `Node.start` validates identity and admission before supervising configured
+  `seeds`. It skips its own bind address and duplicate targets.
+  For an absent seed, refused handshake or lost connection, the node retries
+  with capped exponential backoff until shutdown. A node can start while
+  seeds are unavailable. Rejoin never replays actor calls.
+- `NodeError.Config` reports invalid configuration. `Key` covers an invalid
+  identity, enrolment or workload policy. `Unreachable` reports a failed
+  explicit dial and `Refused` covers denied admission or an unavailable node
+  or transport.
+- `Node.connect(addr) -> Result<(), NodeError>` makes an explicit dial.
+  `Node.shutdown()` returns `()`.
 
 **The registry knows the actor's type (normative).**
 `Node.register(name, actor: A) -> Result<(), RegisterError>` records `A`'s
@@ -10032,8 +10079,8 @@ returns discovery metadata, never a callable handle.
   semantics, partition handling, and SWIM membership as the distributed
   proving gate.
 
-Peers authenticate with their stable node keys and are admitted under the
-cluster authority; actor calls across nodes need an authenticated service
+Peers prove possession of their node signing keys and satisfy the configured
+admission policy. Actor calls across nodes also need an authenticated service
 grant (HEW-DIST-SPEC.md §3 and §7.1). The transport's own evidence must be
 distinguished from source-language execution evidence.
 
@@ -11037,7 +11084,7 @@ refuses the name it does not know rather than dropping it.
 | `#[resource]` | type declaration | Affine handle: drop glue closes it at scope exit (§3.7.8). |
 | `#[linear]` | record type declaration | Linear value: must be consumed by a `consume self` method before every normal exit; implicit release runs its `#[on(abandon)]` method (§3.7.8.2). Not combinable with `#[resource]`. |
 | `#[opaque]` | type declaration | Opaque handle whose internal representation is not accessible (§3.10.7). |
-| `#[wire]`, `#[wire(...)]` | type declaration, enum, machine, field | Wire contract and per-field tag/naming metadata (§7.1, §7.3). |
+| `#[wire]`, `#[wire(...)]` | type declaration, enum, machine, field, actor receive handler, interface | Wire contract and per-field tag/naming metadata (§7.1, §7.3). An interface accepts only `#[wire(owner = "...")]` (§2.1.1). |
 | `#[serial(...)]` | type declaration, field | Text-key case (`case = ".."`) on a type; text key (`key = ".."`) or `skip` on a field (§7.3.2). On a `#[test]` fn, runs it alone. |
 | `#[deprecated]` | type declaration | Accepted; no phase consumes it today. Wire field deprecation is the `deprecated` field modifier of §7.2, not this attribute. |
 | `#[test]` | free function | Test entry point (the language guide's Testing chapter). Exempt from the dead-code lint. |

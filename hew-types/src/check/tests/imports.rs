@@ -44,6 +44,46 @@ fn test_type_def<'a>(checker: &'a Checker, path: &str) -> Option<&'a TypeDef> {
 }
 
 #[test]
+fn selective_self_keeps_real_import_collisions() {
+    let import = |module: &[&str], names: &[&str]| {
+        Item::Import(make_user_import(
+            module,
+            Some(selected_import(names)),
+            parsed_import_items("pub fn read() -> i64 { 1 }"),
+        ))
+    };
+    for (imports, binding) in [
+        (vec![(import(&["pool"], &["self", "self"]), 0..25)], "pool"),
+        (
+            vec![
+                (import(&["pool"], &["self", "read"]), 0..25),
+                (import(&["portable"], &["self", "read"]), 26..54),
+            ],
+            "read",
+        ),
+        (
+            vec![
+                (import(&["left", "pool"], &["self"]), 0..24),
+                (import(&["right", "pool"], &["self"]), 25..51),
+            ],
+            "pool",
+        ),
+    ] {
+        let output = check_items(imports);
+        let errors = output
+            .errors
+            .iter()
+            .filter(|error| error.kind == TypeErrorKind::ImportBindingCollision)
+            .collect::<Vec<_>>();
+        assert_eq!(errors.len(), 1, "{:#?}", output.errors);
+        assert!(
+            errors[0].message.contains(&format!("`{binding}`")),
+            "{errors:#?}"
+        );
+    }
+}
+
+#[test]
 fn colliding_import_publishes_none_of_its_other_bindings() {
     let first = make_user_import(
         &["left"],

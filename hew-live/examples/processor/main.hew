@@ -1,0 +1,129 @@
+import pool.{self, Job, Queue};
+import portable;
+import std.string;
+import std.encoding.json;
+import std.fs;
+import std.net.http.server as http;
+import std.os;
+
+fn submit(queue: Queue, req: http.Request, module: Option<portable.Transform>) -> i64 {
+    let length = match req.header("Content-Length") {
+        .Ok(.Some(text)) => text.to_int() handle _ { -1 },
+        _ => return 411,
+    };
+    if length < 0 || length > 4096 {
+        return 413;
+    }
+    let body = req.body("utf-8") handle _ {
+        return 400;
+    };
+    if body.byte_len() != length {
+        return 400;
+    }
+    let job = match json.decode<Job>(body) {
+        .Ok(value) => value,
+        .Err(_) => return 400,
+    };
+    match queue.submit(job, module).expect("queue admission") {
+        .Queued => 202,
+        .Duplicate => 409,
+        .Invalid => 400,
+        .Full => 429,
+        .Closed => 503,
+    }
+}
+
+fn serve(queue: Queue, jobs: HashMap<string, portable.Transform>) {
+    let signal = os.shutdown_signal();
+    let limits = http.Limits {
+        max_connections: 64,
+        request_timeout: 3s,
+        max_connection_age: .Some(15s),
+    };
+    let server = http.listen_with("127.0.0.1:0", limits).expect("local ingress");
+    println(f"listening {server.port()}");
+    loop {
+        let req = select {
+            _ from signal.recv() => return,
+            request from server.accept() => match request {
+                .Ok(value) => value,
+                .Err(.Cancelled(_)) => return,
+                .Err(reason) => panic(f"HTTP request failed: {reason}"),
+            }
+        };
+        let path = req.path();
+        if req.method() == "GET" && path == "/status" {
+            let snapshot = queue.report().expect("queue status");
+            let _ = req.respond_json(200, json.encode(snapshot));
+        } else if req.method() == "GET" && path.starts_with("/results/") {
+            let seq = path.strip_prefix("/results/").expect("result path").to_int() handle _ { -1 };
+            match queue.lookup(seq).expect("look up job") {
+                .Pending => {
+                    let _ = req.respond_text(202, "pending");
+                }
+                .Missing => {
+                    let _ = req.respond_text(404, "result unavailable");
+                }
+                .Finished(value) => {
+                    let _ = req.respond_json(200, json.encode(value));
+                }
+            }
+        } else if req.method() == "POST" && ((path == "/jobs" && jobs.is_empty()) || jobs.contains_key(path)) {
+            let status = submit(queue, req, jobs.get(path));
+            let _ = req.respond_text(status, f"{status}");
+        } else {
+            let _ = req.respond_text(404, "unknown path");
+        }
+    }
+}
+
+fn load(filename: string) -> portable.Transform {
+    let artifact = fs.read_bytes(filename).expect("read portable transform");
+    assert(artifact.len() <= 32 * 1024 * 1024);
+    portable.transform(artifact)
+}
+
+fn main() {
+    var workers = os.args_tail();
+    assert(workers.len() >= 2);
+    let filename = workers.remove(0);
+    var jobs: HashMap<string, portable.Transform> = HashMap.new();
+    let module: Option<portable.Transform> = if filename == "--jobs" {
+        // Only operator-supplied paths are read. Bind each job name once.
+        while !workers.is_empty() && workers[0] != "--" {
+            let name = workers.remove(0);
+            let path = f"/jobs/{name}";
+            assert(!jobs.contains_key(path));
+            jobs.insert(path, load(workers.remove(0)));
+        }
+        let separator = workers.remove(0);
+        assert(!jobs.is_empty() && separator == "--" && !workers.is_empty());
+        .None
+    } else {
+        .Some(load(filename))
+    };
+    Node.start(NodeConfig.load().expect("node configuration")).expect("start coordinator");
+    let queue = spawn Queue { workers, capacity: 4, byte_capacity: 64 * 1024 * 1024 };
+    if module.is_some() {
+        if let .Some(label) = os.env("HEW_FIRST_LABEL") {
+            match queue.submit(Job { seq: 1, label, target: "" }, .None).expect("first job") {
+                .Queued => {}
+                _ => panic("invalid first job"),
+            }
+        }
+    }
+    scope {
+        var tasks = [];
+        for name in workers {
+            tasks.push(fork pool.attend(queue, name, module));
+        }
+        serve(queue, jobs);
+        queue.close().expect("close admission");
+        await tasks;
+    };
+    let report = queue.report().expect("final report");
+    println(json.encode(report));
+    stop(queue);
+    stopped(queue);
+    Node.shutdown();
+}

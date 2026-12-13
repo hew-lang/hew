@@ -210,12 +210,10 @@ impl RuntimeCallFamily {
                 | Self::NodeConnect
                 | Self::NodeId
                 | Self::NodeIdentityKey
-                | Self::NodeLoadKeys
                 | Self::NodeLookup
                 | Self::NodeRegister
                 | Self::NodeUnregister
                 | Self::NodeWhereis
-                | Self::NodeSetTransport
                 | Self::NodeShutdown
                 | Self::NodeStart
         )
@@ -825,12 +823,10 @@ impl RuntimeCallFamily {
             | F::LocationIncarnation
             | F::LocationDisplay
             | F::NodeIdentityKey
-            | F::NodeLoadKeys
             | F::NodeLookup
             | F::NodeRegister
             | F::NodeUnregister
             | F::NodeWhereis
-            | F::NodeSetTransport
             | F::NodeShutdown
             | F::NodeStart
             | F::ObserveReadU64

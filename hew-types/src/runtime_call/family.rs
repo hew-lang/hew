@@ -194,12 +194,10 @@ pub enum RuntimeCallFamily {
     LocationIncarnation,
     LocationDisplay,
     NodeIdentityKey,
-    NodeLoadKeys,
     NodeLookup,
     NodeRegister,
     NodeUnregister,
     NodeWhereis,
-    NodeSetTransport,
     NodeShutdown,
     NodeStart,
 

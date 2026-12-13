@@ -1,0 +1,50 @@
+import std.crypto.hash;
+import std.encoding.hex;
+import processor.{Event, Processor, TransformJob, TransformResult};
+
+pub type Transform {
+    artifact: bytes;
+    digest: string;
+}
+
+pub fn transform(artifact: bytes) -> Transform {
+    let digest = hex.encode(hash.sha256(artifact));
+    Transform { artifact, digest }
+}
+
+// The first request contains only the job input and the content identity.
+// A miss is an explicit refusal before execution. No other result is retried.
+pub fn apply(worker: Processor, module: Transform, input: Event) -> Option<string> fails string {
+    let response = attempt(worker, module, input)?;
+    response handle reason {
+        return error reason;
+    }
+}
+
+// A transport failure leaves execution uncertain. A worker rejection is
+// a definite answer and does not take the processor out of service.
+pub fn attempt(worker: Processor, module: Transform, input: Event) -> Result<Option<string>, string> fails string {
+    for pass in 0..2 {
+        let component: Option<bytes> = if pass == 0 { .None } else { .Some(module.artifact) };
+        let job = TransformJob { digest: module.digest, component, input };
+        let response = worker.transform(job) handle reason {
+            return error f"transform call: {reason}";
+        };
+        match response {
+            .Ok(.NeedComponent) => {}
+            .Ok(.Filtered) => return .Ok(.None),
+            .Ok(.Output(value)) => return .Ok(.Some(value)),
+            .Err(reason) => return .Err(reason),
+        }
+    }
+    .Err("worker still requires the supplied component")
+}
+
+pub fn submit(worker: Processor, job: TransformJob) -> TransformResult fails string {
+    let reply = worker.transform(job) handle reason {
+        return error f"transform call: {reason}";
+    };
+    reply handle reason {
+        return error reason;
+    }
+}

@@ -11,5 +11,5 @@ pub mod session;
 /// first line of its control connection.
 pub const CONTROL_TOKEN_ENV: &str = "HEW_LIVE_CONTROL_TOKEN";
 
-#[cfg(feature = "component")]
+#[cfg(feature = "source-bindings")]
 pub mod component;

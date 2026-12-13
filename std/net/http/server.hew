@@ -26,6 +26,15 @@
 
 import std.net;
 
+/// Settings for a listener. The connection count must be between 1 and 1024.
+/// Each request head and body gets its own positive timeout. An optional
+/// positive age bounds the whole connection, including responses and reuse.
+pub type Limits {
+    max_connections: i64;
+    request_timeout: duration;
+    max_connection_age: Option<duration>;
+}
+
 /// An HTTP server bound to a TCP address.
 ///
 /// Created by calling `http.listen(addr)`, which returns `Err` when the
@@ -56,6 +65,14 @@ trait ServerMethods {
     /// Wait until a client connects and return the next `Request`. A shutdown
     /// request ends the wait, and refuses later ones, with `Cancelled`.
     fn accept(self) -> Request fails net.NetError;
+
+    /// Release the listener and end pending accepts. Accepted requests and
+    /// their responses may finish. Calling this again has no effect.
+    fn stop_accepting(self);
+
+    /// Stop accepting and close all remaining client connections, including
+    /// those still reading a request or writing a response.
+    fn cancel_connections(self);
 
     /// Set how long a client has to send each request head, and then its
     /// body. A connection that misses the deadline is closed. The default is
@@ -92,6 +109,16 @@ impl ServerMethods for Server {
         } else {
             return error last_error();
         }
+    }
+    fn stop_accepting(self) {
+        unsafe {
+            hew_http_server_stop_accepting(self)
+        };
+    }
+    fn cancel_connections(self) {
+        unsafe {
+            hew_http_server_cancel_connections(self)
+        };
     }
     /// Set how long a client has to send each request head, and then its body.
     fn set_request_timeout(self, timeout: duration) fails net.NetError {
@@ -335,6 +362,29 @@ pub fn listen(addr: string) -> Result<Server, net.NetError> {
     let server = unsafe {
         hew_http_server_new(addr)
     };
+    listen_result(server)
+}
+
+/// Listen with limits in effect from the first connection. Excess connections
+/// are closed immediately. Pass `.None` to allow reuse without a fixed age.
+/// Durations round up to whole milliseconds.
+pub fn listen_with(addr: string, limits: Limits) -> Result<Server, net.NetError> {
+    let age = match limits.max_connection_age {
+        .Some(value) => {
+            if value <= 0ns {
+                return .Err(net.NetError.InvalidArgument("HTTP connection age must be positive"));
+            }
+            value.millis_ceil()
+        }
+        .None => 0,
+    };
+    let server = unsafe {
+        hew_http_server_new_with_limits(addr, limits.max_connections, limits.request_timeout.millis_ceil(), age)
+    };
+    listen_result(server)
+}
+
+fn listen_result(consume server: Server) -> Result<Server, net.NetError> {
     let ok = unsafe {
         hew_http_server_is_valid(server)
     };
@@ -361,6 +411,9 @@ pub fn listen(addr: string) -> Result<Server, net.NetError> {
 // ── FFI bindings (implementation detail) ──────────────────────────────
 extern "C" {
     fn hew_http_server_new(addr: string) -> Server;
+    fn hew_http_server_new_with_limits(addr: string, max_connections: i64, request_timeout_ms: i64, max_connection_age_ms: i64) -> Server;
+    fn hew_http_server_stop_accepting(server: Server);
+    fn hew_http_server_cancel_connections(server: Server);
     fn hew_http_server_is_valid(server: Server) -> bool;
     fn hew_http_server_port(server: Server) -> i32;
     fn hew_http_last_listen_errno() -> i64;

@@ -1,0 +1,19 @@
+import function;
+
+// This sequence belongs to this processor alone. Ignore blank readings.
+pub actor Normalizer {
+    var accepted: u64;
+
+    receive fn normalize(label: string) -> string {
+        let value = function.normalize(label);
+        if value == "" {
+            return "";
+        }
+        accepted += 1;
+        f"{accepted}:{value}"
+    }
+
+    receive fn snapshot() -> u64 {
+        accepted
+    }
+}

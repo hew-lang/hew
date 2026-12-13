@@ -2277,6 +2277,13 @@ Once you take a request, read its body and write the reply normally.
 The standard HTTP server does this for keep-alive connections. WebSocket
 servers finish a partly received message before starting the closing handshake.
 
+To drain one HTTP server while the rest of the program keeps running,
+call `server.stop_accepting()`. Finish the requests you already accepted.
+If your drain period runs out, call `server.cancel_connections()` to close
+the remaining client connections. Use [`http.listen_with`](../std/net/http/README.md)
+to set a connection cap, a request timeout and an optional lifetime for
+each connection. The lifetime still applies during the drain.
+
 A daemon can call `os.wait_for_shutdown()` in `main` to wait for a signal or
 a call to `shutdown()`. The call returns immediately once Close takes effect.
 It leaves default signal handling active. A task or actor waiting only to
@@ -4956,10 +4963,11 @@ fn main() {
 }
 ```
 
-Selective import (`import src.a.b.{Thing, other_fn};`) brings specific
-names into scope unqualified instead of binding the module name. Both forms
-resolve `pub` items only — a non-`pub` fn, type, `machine`, or `const` is
-invisible outside its defining file.
+A selective import such as `import src.a.b.{Thing, other_fn};` makes
+`Thing` and `other_fn` available by name. You can still use `b` to qualify
+other public items. Writing `import src.a.b.{self, Thing, other_fn};`
+makes that qualifier explicit. Each `self` refers to its own module.
+Both forms resolve only `pub` items.
 
 **Reserved-word module path segments.** A dotted path segment may be a
 keyword: `import src.workflow.machine.{Thing};`. Bare and selective imports
@@ -5833,10 +5841,48 @@ To distribute the API without the implementation, generate a Hew module.
 hew wire emit examples/distributed/kv_server.hew --actor KeyValue > store.hew
 ```
 
-The output contains public data declarations used by the service and an
-interface. Before deploying a new version, run
+The module contains the interface and the wire types its operations use.
+For example, if a request contains `events.Event`, the module includes the
+public `#[wire]` declaration of `Event` and the wire types its fields need.
+A client imports only the generated module. Imports used solely by the
+implementation stay private.
+
+If `main.hew` imports `original as active` and starts `active.Worker`,
+generate its API from the same entry point. Use the actor's declaration
+path even when the program uses an import alias.
+
+```sh
+hew wire emit main.hew --actor original.Worker > view.hew
+hew wire check main.hew --against view.hew
+```
+
+For a public actor that exports a `compute` handler with `#[wire]`, the
+generated module looks like this. You can also write this view by hand.
+
+```hew
+#[wire(owner = "original.Worker")]
+pub interface Worker {
+    receive fn compute(value: i64) -> i64;
+}
+```
+
+The client can `import view as api;` and receive `api.Worker` without
+installing the provider. Keep the owner when copying the declaration.
+A grant for a root `Worker` or for `another.Worker` cannot satisfy this
+request, even with the same `compute` signature. If the provider already
+implements a named interface, the generated module preserves that
+interface's identity.
+
+The generated module has one namespace. If the service needs both
+`events.Event` and `audit.Event`, give the types distinct declaration names.
+Changing an import alias leaves the declaration name unchanged. The compiler
+also rejects private imported types and names hidden by a generic parameter
+before writing any output.
+
+Before deploying a new version, run
 `hew wire check examples/distributed/kv_server.hew --against store.hew`
-to compare its service operations and data declarations with the published module. The client can import the file with `import store;` and receive
+to compare its service operations and data declarations with the published
+module. The client can import the file with `import store;` and receive
 the handle with `peer.receive_service<store.KeyValue>()`. Its normal calls
 such as `kv.get("hello")` need no stub implementation.
 
@@ -5849,11 +5895,23 @@ hew wire emit examples/distributed/kv_server.hew --actor KeyValue --package stor
 hew wire check examples/distributed/kv_server.hew --against store/store.hew
 ```
 
-For local use, add `store = { path = "../store" }` under `[dependencies]`
-in the client's `hew.toml` and run `hew install`. Set the package version
-and licensing terms before publishing. The module is the source of truth
-for compatibility checks. A generic operation receives its wire identity
-when the compiler knows the concrete type arguments.
+Review `store/hew.toml` before publishing. Set the version, `authors` and
+`license` there. If you have configured `author` and `license` under
+`[defaults]` in your Hew home’s `config.toml`, emission uses those values
+just as `hew init` does. The generated `include` list limits the archive to
+the manifest, public module, README and operation identities.
+
+To try the handoff locally, run `hew publish --local` from `store/` with
+a local signing key. In a separate project using the same local registry,
+add `store = "0.1.0"` under `[dependencies]`, using your chosen version.
+Run `hew install --offline` to create the lock file. You can install the
+locked version again with `hew install --locked --offline` and build without
+the provider’s source. For development, you can also use
+`store = { path = "../store" }` and run `hew install`.
+
+The module is the source of truth for compatibility checks. A generic
+operation receives its wire identity when the compiler knows the concrete
+type arguments.
 
 Use `service.acquire<store.KeyValue>("kv")` from `std.net.service` for a
 registered service. The provider offers a grant to the chosen peer and
@@ -5903,24 +5961,14 @@ credential. `NodeConfig.key` names the file that holds it, `Node.start` loads or
 creates it, and `Node.identity_key()` returns the public half as lowercase
 hexadecimal for out-of-band exchange.
 
-The runtime computes:
+The first 16 bytes of SHA-256 over `hew-node-id-ed25519-v1\0` and the
+32-byte Ed25519 public key form the `NodeId`. Its display form has 32
+lowercase hexadecimal digits. A transport change or TLS renewal preserves
+the identity. A new signing key creates a new identity.
 
-```text
-SHA-256(
-  "hew-node-id-v1\0"
-  || credential-kind byte
-  || credential length as u32 big-endian
-  || canonical credential bytes
-)[0..16]
-```
-
-The resulting `NodeId` renders as 32 lowercase hexadecimal digits. The
-credential-kind byte is `1` for a TCP Noise static key and `2` for a canonical
-TLS leaf SPKI. Keeping the key preserves the `NodeId`; rotating the key rotates
-the identity.
-
-`NodeConfig.cluster` names this node's enrolment under an operator-installed
-cluster authority. Enrolled peers prove possession of their transport keys.
+`NodeConfig.cluster` selects a signed enrolment or a
+[SPIFFE workload policy](spiffe.md). With SPIFFE, use `:ephemeral:` as
+the key for replicas that should start with a fresh identity each time.
 Receiver-local route slots are internal compact aliases allocated at admission.
 
 Starting a node is one call, and it returns `Result<(), NodeError>`, so a
@@ -5943,23 +5991,29 @@ whose key you hold, `hew node admit --authority authority.key --key node.key
 --output node.enrollment` creates the key if needed and issues its enrolment.
 For a node that keeps its key elsewhere, run `hew node identity --key node.key`
 there and enrol the printed credential with `--credential HEX` in place of
-`--key`. For mesh identities, add `--transport quic-mesh` to identity and admit.
+`--key`.
 Install each enrolment alongside its matching key; keep the authority key with
 the operator.
+Add `--json` to `hew node identity` to get both the public `credential` for
+enrolment and the `node_id` to use for service grants. This reads the same
+key without starting a session.
 `std.net.quic` remains a separate socket API.
 
-`Node.set_transport`, `Node.load_keys`, and `Node.allow_peer` are gone: each
-carried one fact that is now a `NodeConfig` field. Set the non-empty key path
-before calling `Node.start`: `NodeConfig.at` alone does not configure an
-identity. Keep an existing key private and retain it across upgrades rather
-than regenerating it.
+Set `config.key` before calling `Node.start`. For a persistent node, keep
+the private signing key and its `.hew-state` journal together. Restarting
+with those files retains the `NodeId` and advances the session incarnation.
+When moving from the previous wire version, [re-enrol each node](../BREAKING.md#hew-0131).
 
-The TCP credential is a 32-byte Noise public key. The quic-mesh credential is
-the certificate's canonical SPKI. Hew checks membership, key possession and the
-claimed identity before routing to a peer. Direct and relayed node traffic
-requires hybrid X25519 and ML-KEM-768 key establishment. TCP uses Noise XX with
-hybrid forward secrecy. QUIC mesh uses TLS 1.3. Actor service grants authorize
-calls separately from cluster membership.
+With a local SPIRE agent, set `config.cluster` to a
+[SPIFFE workload policy](spiffe.md) such as `"spiffe:/etc/hew/processor.json"`.
+Each replica can keep a persistent key or set `config.key = ":ephemeral:"`
+to get a new `NodeId` on every start. Replicas can share the same workload ID.
+
+Both TCP and QUIC mesh use TLS 1.3 with hybrid X25519 and ML-KEM-768.
+Each endpoint signs its node handshake and a value derived from this
+specific TLS session. Direct and relayed connections require membership
+and proof of signing key possession before routing. An actor export grants
+access separately.
 
 An enrolled client dials the server's address:
 

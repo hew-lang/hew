@@ -14,10 +14,10 @@
 //! The budget adapts per thread. A spin that finds what it waited for grows
 //! the budget to twice the iterations that spin needed (and at least doubles
 //! it), up to the configured limit; a wasted spin halves it until it reaches
-//! zero. A thread whose budget reached zero retries a quarter-limit spin every
-//! [`RETRY_PERIOD`] waits, so a slow phase does not disable spinning for the
-//! rest of the process, and an overloaded host pays little for the retries. A thread spins at most once per park, so an idle
-//! runtime stays parked and costs no CPU.
+//! zero. Every [`RETRY_PERIOD`] waits at zero the thread tries the configured
+//! limit once. A shorter probe could keep missing a reply that would fit the
+//! normal budget. Another miss leaves the budget at zero, so a slow peer
+//! still costs only one probe per period. An idle runtime stays parked.
 
 #[cfg(test)]
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -40,7 +40,7 @@ const PAUSES_PER_PROBE: u32 = 8;
 /// The smallest non-zero budget; shrinking below it disables spinning.
 pub(crate) const MIN_SPIN: u32 = 8;
 
-/// A thread whose budget reached zero retries a quarter-limit spin on every
+/// A thread whose budget reached zero retries a full spin on every
 /// `RETRY_PERIOD`th wait.
 pub(crate) const RETRY_PERIOD: u32 = 16;
 
@@ -109,7 +109,7 @@ impl SpinBudget {
     }
 
     /// Iterations to spin for the next wait under `limit`, or zero to park at
-    /// once. A zero budget spins a quarter of `limit` every [`RETRY_PERIOD`]th
+    /// once. A zero budget spins up to `limit` every [`RETRY_PERIOD`]th
     /// wait.
     pub(crate) fn rounds(&mut self, limit: u32) -> u32 {
         if limit == 0 {
@@ -121,7 +121,7 @@ impl SpinBudget {
         self.waits_at_zero += 1;
         if self.waits_at_zero >= RETRY_PERIOD {
             self.waits_at_zero = 0;
-            (limit / 4).max(MIN_SPIN).min(limit)
+            limit
         } else {
             0
         }
@@ -234,13 +234,15 @@ mod tests {
             .collect();
         let probes = retries.iter().filter(|&&rounds| rounds != 0).count();
         assert_eq!(probes, 2, "one retry per period: {retries:?}");
-        assert!(retries
-            .iter()
-            .all(|&rounds| rounds == 0 || rounds == LIMIT / 4));
+        assert!(retries.iter().all(|&rounds| rounds == 0 || rounds == LIMIT));
 
-        // The retry finds a reply after 100 iterations: the next wait covers it.
-        budget.hit(100, LIMIT);
-        assert_eq!(budget.rounds(LIMIT), 200);
+        // A late reply that would be missed by a shortened retry restores
+        // the adaptive budget. A miss keeps the next wait at zero.
+        let mut missed = budget;
+        missed.miss();
+        assert_eq!(missed.rounds(LIMIT), 0);
+        budget.hit(LIMIT / 2, LIMIT);
+        assert_eq!(budget.rounds(LIMIT), LIMIT);
     }
 
     #[test]

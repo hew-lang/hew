@@ -1,0 +1,7 @@
+pub type Transform {
+    factor: i64;
+}
+
+pub fn read(transform: Transform) -> i64 {
+    transform.factor
+}

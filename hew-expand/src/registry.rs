@@ -123,8 +123,7 @@ impl Registry {
                             .collect(),
                     });
                 let qualifier = import
-                    .module_alias
-                    .or_else(|| import.path.segments.last().map(|(ident, _)| *ident))
+                    .module_binding()
                     .map_or_else(String::new, |name| name.to_string());
                 imports
                     .entry(source.clone())
@@ -449,17 +448,15 @@ impl Registry {
             .map(|(ident, _)| ident.name.as_str())
             .collect::<Vec<_>>()
             .join(".");
-        let mut found = None;
+        let mut found: Option<ResolvedDefinition<'_>> = None;
         for import in self.imports.get(anchor).into_iter().flatten() {
             let imported_name = match &import.spec {
-                Some(ImportSpec::Names(names)) if prefix.is_empty() => {
-                    names.iter().find_map(|entry| {
-                        (entry.alias.as_ref().unwrap_or(&entry.name).name.as_str() == name)
-                            .then(|| entry.name.to_string())
-                    })
-                }
+                Some(spec) if prefix.is_empty() => spec.items().find_map(|entry| {
+                    (entry.alias.as_ref().unwrap_or(&entry.name).name.as_str() == name)
+                        .then(|| entry.name.to_string())
+                }),
+                _ if !prefix.is_empty() && import.qualifier == prefix => Some(name.clone()),
                 None if import.file_import && prefix.is_empty()
-                    || import.qualifier == prefix
                     || import.target.dotted() == prefix =>
                 {
                     Some(name.clone())
@@ -476,14 +473,16 @@ impl Registry {
                 if !import.file_import && definition.declaration.visibility == Visibility::Private {
                     return Err(format!("macro `{name}` is private"));
                 }
-                if found
-                    .replace((
+                if let Some((previous, _)) = &found {
+                    // Several selections can expose the same module qualifier.
+                    if !std::ptr::eq(*previous, definition) {
+                        return Err(format!("macro `{name}` is ambiguous"));
+                    }
+                } else {
+                    found = Some((
                         definition,
                         Some((anchor.to_path_buf(), import.span.clone())),
-                    ))
-                    .is_some()
-                {
-                    return Err(format!("macro `{name}` is ambiguous"));
+                    ));
                 }
             }
         }
@@ -503,6 +502,9 @@ impl Registry {
     pub(crate) fn strip_macro_names(&self, target: &ModulePath, spec: &mut Option<ImportSpec>) {
         if let Some(ImportSpec::Names(names)) = spec {
             names.retain(|name| {
+                if name.is_module_marker() {
+                    return true;
+                }
                 let key = (target.clone(), name.name.to_string());
                 !self.definitions.contains_key(&key) || self.ordinary_names.contains(&key)
             });

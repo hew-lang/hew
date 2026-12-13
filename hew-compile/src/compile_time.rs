@@ -63,6 +63,10 @@ pub(super) fn normalize(path: &Path) -> PathBuf {
 }
 
 impl InputProvider for Inputs {
+    fn virtual_stdlib(&self) -> Option<&dyn hew_types::compile_time::VirtualStdlib> {
+        (!self.documents.filesystem).then_some(&self.documents)
+    }
+
     fn root_source(&self) -> &Path {
         &self.root
     }

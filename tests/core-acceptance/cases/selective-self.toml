@@ -1,0 +1,10 @@
+[[case]]
+id = "selective-self"
+intent = "Each self selector identifies its own module. Same-named functions take the correct selected types, and a public macro and parent interface resolve through the qualifier."
+source = "fixtures/selective-self/main.hew"
+suites = ["acceptance"]
+timeout_seconds = 20
+
+[case.expected]
+stdout = "67\n"
+exit = 0

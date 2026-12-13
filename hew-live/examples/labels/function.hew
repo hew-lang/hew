@@ -1,0 +1,5 @@
+import std.string;
+
+pub fn normalize(label: string) -> string {
+    label.trim().to_lower()
+}

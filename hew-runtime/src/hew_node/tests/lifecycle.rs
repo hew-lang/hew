@@ -327,7 +327,7 @@ fn node_start_rejects_conflicting_snapshot_route_slot_before_listen() {
     let mut config = PeerAuthConfig::default();
     config.local_route_slot = std::num::NonZeroU16::new(42);
     config
-        .pin_peer(43, PeerCredential::NoiseKey([0xAB; 32]))
+        .pin_peer(43, PeerCredential::Signer([0xAB; 32]))
         .expect("distinct peer pin");
     let snapshot = config.snapshot();
     // SAFETY: node is STOPPED; installing a snapshot is valid.
@@ -372,7 +372,7 @@ fn node_start_adopts_snapshot_route_slot_when_created_with_zero() {
     let mut config = PeerAuthConfig::default();
     config.local_route_slot = std::num::NonZeroU16::new(4242);
     config
-        .pin_peer(4243, PeerCredential::NoiseKey([0xCD; 32]))
+        .pin_peer(4243, PeerCredential::Signer([0xCD; 32]))
         .expect("distinct peer pin");
     let snapshot = config.snapshot();
     // SAFETY: node STOPPED.
@@ -406,7 +406,7 @@ fn node_start_rejects_malformed_snapshot() {
     let mut config = PeerAuthConfig::default();
     config.local_route_slot = std::num::NonZeroU16::new(7);
     config
-        .pin_peer(7, PeerCredential::NoiseKey([0x11; 32]))
+        .pin_peer(7, PeerCredential::Signer([0x11; 32]))
         .expect("distinct peer pin");
     let snapshot = config.snapshot();
     // SAFETY: node STOPPED.
@@ -983,16 +983,14 @@ fn node_stop_cancels_inbound_handshake_from_stalled_peer() {
     let dir = tempfile::tempdir().expect("stalled-peer keydir");
     let path = dir.path().join("node.key");
     let identity =
-        crate::encryption::noise_identity_load_or_create(&path).expect("mint node identity");
-    let (node, port) = start_tcp_node_pinning(131, identity, &path, &[]);
+        crate::node_signer::NodeSigner::load_or_create(&path).expect("mint node identity");
+    let peer = crate::node_signer::NodeSigner::ephemeral()
+        .unwrap()
+        .public();
+    let (node, port) = start_tcp_node_pinning(131, identity, &path, &[(133, peer)]);
 
     let mut stalled = std::net::TcpStream::connect(("127.0.0.1", port)).expect("dial node");
-    // The node sends its handshake record before reading the peer's, so a
-    // complete record proves the accept thread is now waiting on this socket.
-    let mut header = [0u8; 4];
-    stalled.read_exact(&mut header).expect("handshake header");
-    let mut record = vec![0u8; u32::from_le_bytes(header) as usize];
-    stalled.read_exact(&mut record).expect("handshake record");
+    stall_before_client_finished(&mut stalled);
 
     let (stopped_tx, stopped_rx) = std::sync::mpsc::channel();
     let node_addr = node.as_ptr() as usize;
@@ -1016,6 +1014,17 @@ fn node_stop_cancels_inbound_handshake_from_stalled_peer() {
     let _ = stalled.read_to_end(&mut rest);
 }
 
+fn read_tls_handshake_record(stream: &mut std::net::TcpStream) {
+    use std::io::Read;
+
+    let mut header = [0u8; 5];
+    stream.read_exact(&mut header).expect("TLS record header");
+    assert_eq!(header[0], 22, "expected a TLS handshake record");
+    let length = u16::from_be_bytes([header[3], header[4]]);
+    let mut record = vec![0u8; usize::from(length)];
+    stream.read_exact(&mut record).expect("TLS handshake bytes");
+}
+
 /// Where a peer that accepted a node's dial stops responding.
 #[derive(Clone, Copy, Debug)]
 enum FreezePoint {
@@ -1035,24 +1044,19 @@ fn frozen_peer(
     std::sync::mpsc::Receiver<std::net::TcpStream>,
     thread::JoinHandle<()>,
 ) {
-    use std::io::{Read, Write};
+    use std::io::Write;
 
     let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).expect("bind frozen peer");
     let port = listener.local_addr().expect("frozen peer address").port();
     let (frozen_tx, frozen_rx) = std::sync::mpsc::channel();
     let peer = thread::spawn(move || {
         let (mut stream, _) = listener.accept().expect("accept the node's dial");
-        // The dialling node writes its handshake record first; reading it
-        // proves the dial is now waiting on this peer.
-        let mut header = [0u8; 4];
-        stream.read_exact(&mut header).expect("handshake header");
-        let mut record = vec![0u8; u32::from_le_bytes(header) as usize];
-        stream.read_exact(&mut record).expect("handshake record");
+        read_tls_handshake_record(&mut stream);
         if matches!(point, FreezePoint::MidHandshake) {
+            // TLS 1.3 handshake record with an incomplete 64-byte payload.
             stream
-                .write_all(&64u32.to_le_bytes())
-                .and_then(|()| stream.write_all(&[0u8; 8]))
-                .expect("partial handshake record");
+                .write_all(&[22, 3, 3, 0, 64, 2])
+                .expect("partial TLS handshake record");
         }
         let _ = frozen_tx.send(stream);
     });
@@ -1068,8 +1072,11 @@ fn node_stop_is_bounded_by_a_peer_frozen_during_a_dial() {
         let dir = tempfile::tempdir().expect("frozen-dial keydir");
         let path = dir.path().join("node.key");
         let identity =
-            crate::encryption::noise_identity_load_or_create(&path).expect("mint node identity");
-        let (node, _) = start_tcp_node_pinning(132, identity, &path, &[]);
+            crate::node_signer::NodeSigner::load_or_create(&path).expect("mint node identity");
+        let peer = crate::node_signer::NodeSigner::ephemeral()
+            .unwrap()
+            .public();
+        let (node, _) = start_tcp_node_pinning(132, identity, &path, &[(133, peer)]);
         let (port, frozen, peer) = frozen_peer(point);
 
         let node_addr = node.as_ptr() as usize;

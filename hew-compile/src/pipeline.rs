@@ -7,10 +7,10 @@ use hew_parser::ast::{ImportDecl, Item, Program};
 
 use crate::compile_time;
 use crate::diagnostics::{
-    build_module_source_map, configured_stdlib_roots, fail_on_warning_diagnostics,
-    is_stdlib_owned_diagnostic, is_warning_diagnostic, macro_type_origin, merge_prior_diagnostics,
+    build_module_source_map, fail_on_warning_diagnostics, is_stdlib_owned_diagnostic,
+    is_warning_diagnostic, macro_type_origin, merge_prior_diagnostics,
     retain_user_facing_diagnostics, type_diagnostic_to_frontend, CheckOutput, FrontendDiagnostic,
-    FrontendFailure, SourceSnapshot,
+    FrontendFailure, SourceSnapshot, StdlibSources,
 };
 use crate::frontend_options::{require_host_typecheck, FrontendOptions};
 use crate::host_admission;
@@ -116,9 +116,11 @@ fn typecheck_program_with_dependency_cache(
     }
     if !options.test_entry_selections.is_empty() {
         checker.set_test_entry_selections(options.test_entry_selections.clone());
-        if let Some(module) =
-            canonical_direct_stdlib_module_for_source(Path::new(input), &std_roots)
-        {
+        if let Some(module) = canonical_direct_stdlib_module_for_source(
+            Path::new(input),
+            &std_roots,
+            &options.documents,
+        ) {
             checker.set_test_entry_module(module);
         }
     } else if let Some(entry_selection) = entry_selection {
@@ -359,7 +361,9 @@ fn run_directory_module_frontend(
             entry.display()
         )));
     };
-    if let Some(module) = canonical_direct_stdlib_module_for_source(entry, &options.std_roots()) {
+    if let Some(module) =
+        canonical_direct_stdlib_module_for_source(entry, &options.std_roots(), &options.documents)
+    {
         state.program.items.push((
             Item::Import(ImportDecl {
                 path: hew_parser::ast::Path::from_spellings(
@@ -771,10 +775,10 @@ fn run_frontend_after_parse_with_dependency_cache(
     if type_check_failed {
         // A std source's warnings are not the user's to act on; its errors
         // stay, because they are why the check failed.
-        let stdlib_roots = configured_stdlib_roots(options);
+        let stdlib = StdlibSources::new(options);
         state.diagnostics.retain(|diagnostic| {
             !is_warning_diagnostic(diagnostic)
-                || !is_stdlib_owned_diagnostic(input, &stdlib_roots, diagnostic)
+                || !is_stdlib_owned_diagnostic(input, &stdlib, diagnostic)
         });
         return state.stop(FrontendFailure::message_only("type errors found"));
     }
@@ -794,8 +798,8 @@ fn run_frontend_after_parse_with_dependency_cache(
         }
     }
 
-    let stdlib_roots = configured_stdlib_roots(options);
-    retain_user_facing_diagnostics(input, &stdlib_roots, &mut state.diagnostics);
+    let stdlib = StdlibSources::new(options);
+    retain_user_facing_diagnostics(input, &stdlib, &mut state.diagnostics);
     state
 }
 

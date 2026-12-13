@@ -87,9 +87,9 @@ static void closed_once(const char *path) {
   assert(fclose(file) == 0);
 }
 
-static HewOwned_Marker *marker(HewRuntime *runtime, Wake *readiness,
-                               HewWaker *notify, const char *path,
-                               uint8_t fail_close) {
+static hew_result_async_marker_new *
+marker(HewRuntime *runtime, Wake *readiness, HewWaker *notify, const char *path,
+       uint8_t fail_close) {
   HewText *text = NULL;
   HewError *error = NULL;
   assert(hew_host_text_from_utf8((const unsigned char *)path, strlen(path),
@@ -109,7 +109,7 @@ static HewOwned_Marker *marker(HewRuntime *runtime, Wake *readiness,
 static void pending_calls(HewRuntime *runtime, Wake *readiness,
                           HewWaker *notify, const char *path) {
   for (uint8_t fail_close = 0; fail_close != 2; ++fail_close) {
-    HewOwned_Marker *owner =
+    hew_result_async_marker_new *owner =
         marker(runtime, readiness, notify, path, fail_close);
     HewCall_async_wait *call = NULL;
     HewError *error = NULL;

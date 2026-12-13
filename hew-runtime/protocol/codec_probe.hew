@@ -79,7 +79,7 @@ fn check_swim(value: SwimControl) {
 }
 
 fn member() -> ClusterMember {
-    ClusterMember { transport: 0, credential: "0123456789abcdef0123456789abcdef".to_bytes() }
+    ClusterMember { signer: "0123456789abcdef0123456789abcdef".to_bytes() }
 }
 
 fn enrollment() -> ClusterEnrollment {
@@ -87,11 +87,11 @@ fn enrollment() -> ClusterEnrollment {
 }
 
 fn handshake() -> NodeHandshake {
-    NodeHandshake { protocol_version: 65535, schema_hash: 4294967295, feature_flags: 3, node: "0123456789abcdef".to_bytes(), incarnation: 4, noise_key: member().credential, enrollment: cbor.encode(enrollment()) }
+    NodeHandshake { protocol_version: 65535, schema_hash: 4294967295, feature_flags: 3, node: "0123456789abcdef".to_bytes(), incarnation: 4, signer: member().signer, enrollment: cbor.encode(enrollment()), proof: "proof".to_bytes() }
 }
 
 fn check_member(value: ClusterMember) {
-    assert(value.transport == 0 && value.credential == member().credential);
+    assert(value.signer == member().signer);
 }
 
 fn check_enrollment(value: ClusterEnrollment) {
@@ -102,7 +102,7 @@ fn check_enrollment(value: ClusterEnrollment) {
 fn check_handshake(value: NodeHandshake) {
     assert(value.protocol_version == 65535 && value.schema_hash == 4294967295 && value.feature_flags == 3);
     assert(value.node == "0123456789abcdef".to_bytes() && value.incarnation == 4);
-    assert(value.noise_key == member().credential && value.enrollment == cbor.encode(enrollment()));
+    assert(value.proof == "proof".to_bytes() && value.signer == member().signer && value.enrollment == cbor.encode(enrollment()));
 }
 
 fn check_admission() {

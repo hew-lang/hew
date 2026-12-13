@@ -100,11 +100,6 @@ fn send_registry_flush(
     let mut sent = 0;
     while let Some(intent) = intents.get(sent) {
         if send_registry_intent(mgr, conn_id, publication_token, intent) != 0 {
-            set_last_error(format!(
-                "registry gossip flush send failed for conn {conn_id}; \
-                 parking {} frame(s) for retry",
-                intents.len() - sent
-            ));
             // Re-park AT FRONT: a concurrent broadcast may have appended newer
             // frames to the entry while this drain ran; the unsent remainder
             // predates them, so it must go back ahead of them (FIFO).
@@ -144,9 +139,20 @@ fn park_pending_registry_flush(
             conn.conn_id == conn_id
                 && conn.publication_token == publication_token
                 && !conn.publication_removed.load(Ordering::Acquire)
+                && conn.channel.valid()
         }) {
+            // A partial frame makes the stream unusable in both directions.
+            // A successor takes a fresh snapshot of the local registry.
+            set_last_error(format!(
+                "registry gossip dropped {} unsent frame(s) for closed conn {conn_id}",
+                intents.len()
+            ));
             return;
         }
+        set_last_error(format!(
+            "registry gossip parked {} frame(s) for retry on conn {conn_id}",
+            intents.len()
+        ));
         mgr.pending_registry_flush.access(|map| {
             let entry = map.entry(conn_id).or_insert_with(|| PendingRegistryFlush {
                 token: publication_token,
@@ -297,17 +303,11 @@ pub(crate) unsafe fn hew_connmgr_broadcast_registry_gossip(
             });
         if has_parked {
             park_pending_registry_flush(mgr_ref, conn_id, token, vec![intent.clone()], 0, false);
-            set_last_error(format!(
-                "registry gossip broadcast parked behind an undelivered flush for conn {conn_id}"
-            ));
             continue;
         }
         if send_registry_intent(mgr_ref, conn_id, token, &intent) == 0 {
             success_count += 1;
         } else {
-            set_last_error(format!(
-                "registry gossip broadcast send failed for conn {conn_id}; parked for retry"
-            ));
             park_pending_registry_flush(mgr_ref, conn_id, token, vec![intent.clone()], 0, false);
         }
     }

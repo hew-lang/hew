@@ -1,9 +1,6 @@
-//! Protocol handshake, framing and the Noise upgrade.
+//! Authenticated node records exchanged inside hybrid TLS.
 
 use std::ffi::c_int;
-
-use sha2::{Digest, Sha256};
-use zeroize::Zeroizing;
 
 use crate::envelope::{FRAME_TYPE_CONTROL, FRAME_TYPE_ENVELOPE, WIRE_VERSION};
 use crate::node_identity::NodeId;
@@ -13,17 +10,15 @@ use crate::transport::HewTransport;
 use super::channel::ChannelProtection;
 use super::{
     HewHandshake, FNV1A32_OFFSET_BASIS, FNV1A32_PRIME, HEW_FEATURE_SUPPORTS_GOSSIP,
-    HEW_FEATURE_SUPPORTS_SERVICE_SESSIONS, MAX_HANDSHAKE_BYTES, NOISE_STATIC_PUBKEY_LEN,
+    HEW_FEATURE_SUPPORTS_SERVICE_SESSIONS, MAX_HANDSHAKE_BYTES,
 };
 use super::{
-    HEW_FEATURE_HYBRID_NOISE, HEW_FEATURE_RESPONDER_COMMIT, HEW_FEATURE_SUPPORTS_ENCRYPTION,
-    HEW_FEATURE_SUPPORTS_TERMINAL_FAULT, HEW_FEATURE_SUPPORTS_WAIT_PROBES, NOISE_MAX_MSG_SIZE,
+    HEW_FEATURE_RESPONDER_COMMIT, HEW_FEATURE_SUPPORTS_TERMINAL_FAULT,
+    HEW_FEATURE_SUPPORTS_WAIT_PROBES,
 };
 
 fn local_feature_flags() -> u32 {
-    HEW_FEATURE_SUPPORTS_ENCRYPTION
-        | HEW_FEATURE_HYBRID_NOISE
-        | HEW_FEATURE_SUPPORTS_GOSSIP
+    HEW_FEATURE_SUPPORTS_GOSSIP
         | HEW_FEATURE_RESPONDER_COMMIT
         | HEW_FEATURE_SUPPORTS_SERVICE_SESSIONS
         | HEW_FEATURE_SUPPORTS_TERMINAL_FAULT
@@ -66,25 +61,12 @@ pub(super) unsafe fn recv_commit(
     transport: *mut HewTransport,
     conn_id: c_int,
 ) -> Option<u64> {
-    // SAFETY: forwarded caller contract.
-    let transport = unsafe { transport.as_ref() }?;
-    // SAFETY: a live transport owns its operations table.
-    let recv = unsafe { transport.ops.as_ref() }?.recv?;
-    let mut message = vec![0u8; NOISE_MAX_MSG_SIZE];
-    // SAFETY: the buffer is writable for its advertised capacity.
-    let length = unsafe {
-        recv(
-            transport.r#impl,
-            conn_id,
-            message.as_mut_ptr().cast(),
-            message.len(),
-        )
-    };
-    let length = usize::try_from(length)
-        .ok()
-        .filter(|&length| length > 0 && length <= message.len())?;
-    let opened = channel.open(&mut message[..length]).ok()?;
-    let order = u64::from_be_bytes(message[..opened].try_into().ok()?);
+    let mut message = [0; 8];
+    // SAFETY: caller owns the channel throughout admission.
+    if unsafe { channel.recv(transport, conn_id, &mut message) }? != message.len() {
+        return None;
+    }
+    let order = u64::from_be_bytes(message);
     (order != 0).then_some(order)
 }
 
@@ -120,39 +102,17 @@ pub(super) fn local_schema_hash() -> u32 {
     fnv1a32_update(hash, &[1, 2, 3, 4, 5, 6, 7, 8, 9, 10])
 }
 
-pub(super) fn local_handshake(
-    local_node_id: NodeId,
-    session_incarnation: u32,
-    static_noise_pubkey: [u8; NOISE_STATIC_PUBKEY_LEN],
-) -> HewHandshake {
+pub(super) fn local_handshake(local_node_id: NodeId, session_incarnation: u32) -> HewHandshake {
     HewHandshake {
         protocol_version: u16::from(WIRE_VERSION),
         schema_hash: local_schema_hash(),
         feature_flags: local_feature_flags(),
         node_id: local_node_id,
         session_incarnation,
-        static_noise_pubkey,
+        signer: [0; 32],
+        proof: Vec::new(),
         enrollment: Vec::new(),
     }
-}
-
-/// A genuine checked handshake record for a raw-socket test peer.
-#[cfg(test)]
-pub(crate) fn test_handshake_record(
-    node_id: NodeId,
-    session_incarnation: u32,
-    static_noise_pubkey: [u8; NOISE_STATIC_PUBKEY_LEN],
-    offers_noise: bool,
-    offers_hybrid: bool,
-) -> Vec<u8> {
-    let mut record = local_handshake(node_id, session_incarnation, static_noise_pubkey);
-    if !offers_noise {
-        record.feature_flags &= !HEW_FEATURE_SUPPORTS_ENCRYPTION;
-    }
-    if !offers_hybrid {
-        record.feature_flags &= !HEW_FEATURE_HYBRID_NOISE;
-    }
-    record.serialize()
 }
 
 pub(super) fn version_compatible(local: &HewHandshake, peer: &HewHandshake) -> bool {
@@ -191,31 +151,14 @@ pub(super) unsafe fn send_frame(
     unsafe { send_fn(t.r#impl, conn_id, payload.as_ptr().cast(), payload.len()) == expected }
 }
 
-unsafe fn handshake_send(
+unsafe fn handshake_recv(
+    channel: &ChannelProtection,
     transport: *mut HewTransport,
     conn_id: c_int,
-    handshake: &HewHandshake,
-) -> c_int {
-    // SAFETY: transport and conn_id are validated by caller; serialization produces one checked metadata frame.
-    -c_int::from(!unsafe { send_frame(transport, conn_id, &handshake.serialize()) })
-}
-
-unsafe fn handshake_recv(transport: *mut HewTransport, conn_id: c_int) -> Option<HewHandshake> {
+) -> Option<HewHandshake> {
     let mut buf = vec![0u8; MAX_HANDSHAKE_BYTES];
-    // SAFETY: caller pins the transport and connection during admission.
-    let transport = unsafe { transport.as_ref() }?;
-    // SAFETY: a live transport owns its operations table.
-    let recv = unsafe { transport.ops.as_ref() }?.recv?;
-    // SAFETY: buf is writable for its advertised bounded capacity.
-    let length = unsafe {
-        recv(
-            transport.r#impl,
-            conn_id,
-            buf.as_mut_ptr().cast(),
-            buf.len(),
-        )
-    };
-    let length = usize::try_from(length).ok()?;
+    // SAFETY: the caller pins the channel throughout admission.
+    let length = unsafe { channel.recv(transport, conn_id, &mut buf) }?;
     if length == 0 || length > buf.len() {
         return None;
     }
@@ -230,19 +173,20 @@ unsafe fn handshake_recv(transport: *mut HewTransport, conn_id: c_int) -> Option
 }
 
 pub(super) unsafe fn handshake_exchange(
+    channel: &ChannelProtection,
     transport: *mut HewTransport,
     conn_id: c_int,
     local: &HewHandshake,
 ) -> Option<HewHandshake> {
     // SAFETY: transport and conn_id validated by caller contract.
-    if unsafe { handshake_send(transport, conn_id, local) } != 0 {
+    if unsafe { channel.send_prepared(transport, conn_id, || Some(local.serialize())) }.is_err() {
         set_last_error(format!(
             "hew_connmgr_add: failed to send handshake for conn {conn_id}"
         ));
         return None;
     }
     // SAFETY: same contract — transport remains valid through handshake sequence.
-    let peer = unsafe { handshake_recv(transport, conn_id) }?;
+    let peer = unsafe { handshake_recv(channel, transport, conn_id) }?;
     if !version_compatible(local, &peer) {
         set_last_error(format!(
             "hew_connmgr_add: handshake protocol mismatch for conn {conn_id} (local={}, peer={})",
@@ -273,139 +217,6 @@ pub(super) unsafe fn close_transport_conn(transport: *mut HewTransport, conn_id:
             unsafe { close_fn(t.r#impl, conn_id) };
         }
     }
-}
-
-pub(super) fn supports_encryption(flags: u32) -> bool {
-    flags & HEW_FEATURE_SUPPORTS_ENCRYPTION != 0
-}
-
-pub(super) fn supports_hybrid_noise(flags: u32) -> bool {
-    flags & HEW_FEATURE_HYBRID_NOISE != 0
-}
-
-fn noise_is_initiator(local: &HewHandshake, peer: &HewHandshake) -> Option<bool> {
-    if local.node_id != peer.node_id {
-        return Some(local.node_id.to_bytes() < peer.node_id.to_bytes());
-    }
-    match local.static_noise_pubkey.cmp(&peer.static_noise_pubkey) {
-        std::cmp::Ordering::Less => Some(true),
-        std::cmp::Ordering::Greater => Some(false),
-        std::cmp::Ordering::Equal => None,
-    }
-}
-
-/// Construct the one Noise handshake used by direct and relayed admission.
-/// Canonical records bind identity, session, contract and enrolment to key proof.
-pub(super) fn noise_handshake_state(
-    local: &HewHandshake,
-    peer: &HewHandshake,
-    local_private_key: &[u8],
-) -> Option<(snow::HandshakeState, bool)> {
-    let initiator = noise_is_initiator(local, peer)?;
-    let (first, second) = if initiator {
-        (local, peer)
-    } else {
-        (peer, local)
-    };
-    let mut transcript = Sha256::new();
-    transcript.update(b"hew-node-handshake\0");
-    // Each checked CBOR record is self-delimiting; both endpoints hash the
-    // exact same initiator/responder order through the shared codec.
-    transcript.update(first.serialize());
-    transcript.update(second.serialize());
-    let prologue = transcript.finalize();
-    let builder = super::noise::hybrid_builder(initiator)
-        .prologue(&prologue)
-        .ok()?
-        .local_private_key(local_private_key)
-        .ok()?;
-    let handshake = if initiator {
-        builder.build_initiator().ok()?
-    } else {
-        builder.build_responder().ok()?
-    };
-    Some((handshake, initiator))
-}
-
-pub(super) unsafe fn upgrade_noise(
-    transport: *mut HewTransport,
-    conn_id: c_int,
-    local: &HewHandshake,
-    peer: &HewHandshake,
-    local_private_key: &[u8],
-) -> Option<(snow::StatelessTransportState, [u8; NOISE_STATIC_PUBKEY_LEN])> {
-    let (mut handshake, initiator) = noise_handshake_state(local, peer, local_private_key)?;
-    // SAFETY: transport pointer validity is guaranteed by caller.
-    let t = unsafe { &*transport };
-    // SAFETY: vtable pointer validity is guaranteed by transport construction.
-    let ops = unsafe { t.ops.as_ref() }?;
-    let recv_fn = ops.recv?;
-
-    // Wrap handshake buffers in Zeroizing so ephemeral key material is
-    // zeroised on all exit paths (normal return, early `?`, and unwind).
-    let mut msg = Zeroizing::new(vec![0u8; NOISE_MAX_MSG_SIZE]);
-    let mut payload = Zeroizing::new(vec![0u8; NOISE_MAX_MSG_SIZE]);
-
-    if initiator {
-        let n = handshake.write_message(&[], &mut msg).ok()?;
-        // SAFETY: transport and connection remain live through the handshake.
-        if !unsafe { send_frame(transport, conn_id, &msg[..n]) } {
-            return None;
-        }
-        // SAFETY: msg has NOISE_MAX_MSG_SIZE writable bytes.
-        let n = unsafe { recv_fn(t.r#impl, conn_id, msg.as_mut_ptr().cast(), msg.len()) };
-        if n <= 0 {
-            return None;
-        }
-        #[expect(clippy::cast_sign_loss, reason = "n > 0 checked above")]
-        let n = n as usize;
-        if n > msg.len() {
-            return None;
-        }
-        handshake.read_message(&msg[..n], &mut payload).ok()?;
-        let n = handshake.write_message(&[], &mut msg).ok()?;
-        // SAFETY: transport and connection remain live through the handshake.
-        if !unsafe { send_frame(transport, conn_id, &msg[..n]) } {
-            return None;
-        }
-    } else {
-        // SAFETY: msg has NOISE_MAX_MSG_SIZE writable bytes.
-        let n = unsafe { recv_fn(t.r#impl, conn_id, msg.as_mut_ptr().cast(), msg.len()) };
-        if n <= 0 {
-            return None;
-        }
-        #[expect(clippy::cast_sign_loss, reason = "n > 0 checked above")]
-        let n = n as usize;
-        if n > msg.len() {
-            return None;
-        }
-        handshake.read_message(&msg[..n], &mut payload).ok()?;
-        let n = handshake.write_message(&[], &mut msg).ok()?;
-        // SAFETY: transport and connection remain live through the handshake.
-        if !unsafe { send_frame(transport, conn_id, &msg[..n]) } {
-            return None;
-        }
-        // SAFETY: msg has NOISE_MAX_MSG_SIZE writable bytes.
-        let n = unsafe { recv_fn(t.r#impl, conn_id, msg.as_mut_ptr().cast(), msg.len()) };
-        if n <= 0 {
-            return None;
-        }
-        #[expect(clippy::cast_sign_loss, reason = "n > 0 checked above")]
-        let n = n as usize;
-        if n > msg.len() {
-            return None;
-        }
-        handshake.read_message(&msg[..n], &mut payload).ok()?;
-    }
-
-    let remote_static = handshake.get_remote_static()?;
-    if remote_static.len() != NOISE_STATIC_PUBKEY_LEN {
-        return None;
-    }
-    let mut remote_pubkey = [0u8; NOISE_STATIC_PUBKEY_LEN];
-    remote_pubkey.copy_from_slice(remote_static);
-    let transport = handshake.into_stateless_transport_mode().ok()?;
-    Some((transport, remote_pubkey))
 }
 
 /// Managers that withhold the responder-commit bit, so a test can pair a node

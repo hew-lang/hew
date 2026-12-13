@@ -1,0 +1,34 @@
+import numbered;
+import router_services;
+
+#[resource]
+pub type Router {
+    worker: numbered.Normalizer;
+}
+
+impl Router {
+    fn close(consume self) {
+        stop(self.worker);
+        stopped(self.worker);
+    }
+}
+
+pub fn create(accepted: u64) -> Router {
+    Router { worker: spawn numbered.Normalizer { accepted } }
+}
+
+pub fn snapshot(router: Router) -> u64 {
+    router.worker.snapshot().expect("snapshot")
+}
+
+pub fn dispose(consume router: Router) {}
+
+pub fn route(router: Router, source: string, body: string) -> bool {
+    let label = router.worker.normalize(body).expect("normalize");
+    if label == "" {
+        return false;
+    }
+    let destination = router_services.destination(source).expect("lookup").expect("destination");
+    router_services.emit(router_services.Delivery { destination, body: label }).expect("emit");
+    true
+}

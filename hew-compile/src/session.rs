@@ -368,7 +368,13 @@ impl Session {
                 .optimize()
                 .map_err(SessionError::from_semantic_diagnostics)?;
         }
-        let sources = source_files(&tco.file_span_indices, &sir.lowered().module);
+        // Only a file-backed program has host debug files. A virtual file
+        // index must never open a namesake in the process working directory.
+        let sources = if tco.defs.uses_filesystem_sources() {
+            source_files(&tco.file_span_indices, &sir.lowered().module)
+        } else {
+            std::collections::BTreeMap::new()
+        };
         Ok(SessionOutput {
             target: self.target.clone(),
             sir,

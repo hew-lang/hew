@@ -14,30 +14,62 @@ the binaries over loopback TCP and removes the temporary packages on exit.
 
 ## What each package gets
 
-The publisher runs the following command in this directory. The launcher
-checks that its output matches [contract.hew](contract.hew).
+The launcher copies [reference.hew](reference.hew) into a temporary publisher
+directory. It configures the example’s author and licence in the publisher’s
+Hew home and points the local registry at a separate directory. It then runs
 
 ```sh
 hew wire emit reference.hew --actor Worker --package contract
+cd contract
+hew key generate
+hew publish --local
 ```
 
-The output contains the public data types and the `Worker` interface. Only
-the publisher sees [reference.hew](reference.hew). The launcher gives each
-package its own manifest, source directory, build and credentials.
-The coordinator and the first two workers each install the public library
-with `hew install`. The other workers use their own revisions of the module.
+The launcher compares the generated module with [contract.hew](contract.hew)
+and removes the publisher directory, including the signing key, before building
+any clients. The archive contains the public module, README, operation
+identities in `contract.json` and `hew.toml`.
 
-| Package             | Entry point                        | Implementation                     | Contract                                  |
-| ------------------- | ---------------------------------- | ---------------------------------- | ----------------------------------------- |
-| `demo_coordinator`  | [coordinator.hew](coordinator.hew) | No worker code                     | Emitted module                            |
-| `demo_a`            | [worker.hew](worker.hew)           | [engine.hew](engine.hew)           | Emitted module                            |
-| `demo_b`            | [worker.hew](worker.hew)           | [alternative.hew](alternative.hew) | Emitted module                            |
-| `demo_upgraded`     | Same as B                          | Same as B                          | Adds `capacity()`                         |
-| `demo_incompatible` | Same as B                          | Same as B                          | Changes `Operand.value` from `@1` to `@9` |
+The first coordinator, A, B and the upgraded and fallible workers declare the
+published version in `hew.toml` and run `hew install --offline` against the
+local registry.
 
-Workers A and B use different private state and handler order. Each registers
-its name for discovery and offers a grant to the coordinator. The coordinator
-needs that grant to call the worker.
+```toml
+[dependencies]
+contract = "0.1.0"
+```
+
+Each build uses an empty Hew home. The first coordinator uses the published
+interface. The second gets a standalone interface emitted from the upgraded
+worker. The launcher gives the incompatible worker a copy of the original
+module with a single changed field tag.
+
+## Compare the offline and live decisions
+
+For each pairing, the launcher runs `hew wire check engine.hew --against`
+with the path to the interface the coordinator compiled. The workers then
+run as separate processes using [worker.hew](worker.hew). Work starts on
+[A](engine.hew), then moves to [B](alternative.hew).
+
+| Worker                   | Coordinator                 | Offline check                           | Live result                          |
+| ------------------------ | --------------------------- | --------------------------------------- | ------------------------------------ |
+| B                        | [Original](coordinator.hew) | Exact match                             | Completes jobs 2, 3, 4 and 6         |
+| [Upgraded](upgraded.hew) | Original                    | Extra operation allowed                 | Completes jobs 5 and 8               |
+| B                        | [Next](next.hew)            | Missing `Worker.capacity`               | Refuses the grant                    |
+| Upgraded                 | Next                        | Exact match                             | Reports one slot and completes job 7 |
+| Incompatible             | Original                    | `Operand.value` moved from `@1` to `@9` | Refuses the grant, zero calls        |
+| [Fallible](fallible.hew) | Original                    | `Worker.compute` added `fails string`   | Refuses the grant, zero calls        |
+
+The upgraded worker declares `Worker: Compute + Status`. Both parents inherit
+`Identity.name`. The emitted interface includes `name()` once. One actor
+owns the mailbox and state for all three operations.
+
+Each registration locates a node. The cluster credentials authenticate the
+peer, and the worker explicitly offers that peer a grant. Only then does the
+coordinator check whether the offered operations satisfy its interface.
+The launcher expects `ServiceError.Incompatible` for a mismatch. A discovery,
+peer or grant error fails the example. The detailed schema differences in
+the table come from the local files supplied to `hew wire check`.
 
 ## What to look for
 
@@ -56,18 +88,77 @@ IN_FLIGHT A 3
 RETRY 3
 DONE B 3 36
 DONE B 4 49
-DONE upgraded 5 64
 REFUSED incompatible
+REFUSED fallible
+DONE upgraded 5 64
 DONE B 6 81
-STOP B calls=4
-STOP upgraded calls=1
+READY next
+REFUSED B missing capacity
+DONE capacity=1 7 100
+DONE upgraded 8 121
+STOP B calls=8
+STOP upgraded calls=6
 STOP incompatible calls=0
+STOP fallible calls=0
 ```
 
-The coordinator keeps running unchanged throughout. It can use the upgraded
-worker’s original operations. It refuses the changed nested tag while acquiring
-the grant, before any job runs there. B still completes job 6.
+Each job makes two calls, one to `name()` or `capacity()` and one to
+`compute()`. The workers count both so even an unexpected query changes
+the final total. After both refusals the same listener accepts a new
+connection from the upgraded worker for job 5. B then completes job 6
+through its original grant.
+
+## Upgrade and roll back the coordinator
+
+The second coordinator requires `capacity()`. B has a handler with that
+name, but its public contract omits it. The second coordinator refuses B
+without sending it a job. The upgraded worker grants access to the new
+coordinator separately. It reports one available slot and completes job 7.
+
+The launcher stops the new coordinator and sends traffic back to the first.
+Job 8 uses the original handle to the same running worker. Its six calls
+cover jobs 5, 7 and 8 across both coordinator versions.
 
 The launcher checks each event and exits with an error on a mismatch or
 timeout. Run `cargo test -p hew-cli --test closed_worker` for the repository
 acceptance test.
+
+## Drain and retire one view
+
+Run the smaller retirement trial with
+
+```sh
+python3 examples/distributed/closed_worker/run.py --retire
+```
+
+Use `--hew PATH` for the two clients and optionally `--provider-hew PATH`
+for the provider. When comparing installed SDKs, leave `HEW_STD` unset so
+each compiler finds its own standard library. The launcher creates three
+independent packages. Each client gets its own emitted `Worker` interface
+and no provider implementation.
+
+The [provider](retire/provider.hew) keeps one upgraded engine running.
+Both views declare `compute(value: i64) -> i64 fails string` so the
+provider can decline a job before it reaches the engine. The
+[updated view](retire/updated.hew) adds `capacity()`. The launcher checks
+compatibility in both directions, then matches the node ID printed by
+each client to the recipient of its grant.
+
+1. The [original view](retire/original.hew) admits job 9 and waits on a
+   stream. The provider stops admitting original jobs and reports one
+   outstanding call. Job 10 returns 100 through the updated grant while
+   job 9 is still waiting.
+2. The launcher releases job 9 and waits for its client to receive 81.
+   The same client tries job 12 and receives the declared `draining`
+   error. The grant still works at this point.
+3. With zero outstanding calls, the provider closes only the original
+   export. The old handle now returns `RoutingFailed` both before and
+   after a fresh TCP connection to the same client. A separate read-only
+   grant lets that client verify that only two requests reached the old
+   view, the admitted job and the declined one.
+4. The other client completes job 11 with 121 through its existing
+   handle. The engine saw four calls in total, three jobs and one
+   capacity query.
+
+The admission check and the wait for the reply belong to this application.
+Closing the export revokes access. It does not drain jobs for the provider.

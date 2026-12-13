@@ -482,14 +482,11 @@ stable = [
   "hew_msg_node_free",
   "hew_node_api_connect",
   "hew_node_api_identity_key",
-  "hew_node_api_load_keys",
   "hew_node_api_register_by_pid",
   "hew_node_name_register",
   "hew_node_name_unregister",
   "hew_node_name_whereis",
-  "hew_node_api_set_transport",
   "hew_node_api_shutdown",
-  "hew_node_api_start",
   "hew_node_api_start_config",
   "hew_node_api_unregister",
   "hew_node_connect",
@@ -512,10 +509,6 @@ stable = [
   "hew_node_watch_open",
   "hew_node_watch_snapshot",
   "hew_node_watch_status",
-  "hew_noise_key_load",
-  "hew_noise_key_save",
-  "hew_noise_keygen",
-  "hew_noise_keypair_generate",
   "hew_now_ms",
   "hew_observe_barrier",
   "hew_observe_read_u64",
@@ -980,6 +973,9 @@ stable-stdlib = [
   "hew_http_response_status",
   "hew_http_server_close",
   "hew_http_server_new",
+  "hew_http_server_new_with_limits",
+  "hew_http_server_stop_accepting",
+  "hew_http_server_cancel_connections",
   "hew_http_server_is_valid",
   "hew_http_server_port",
   "hew_http_server_set_request_timeout_ms",
@@ -2206,27 +2202,6 @@ discharge-depth = "none"
 # hew-runtime/src/string.rs. Every one borrows its handles through
 # string_as_str / string_as_bytes and returns a scalar, so no owner crosses the
 # boundary in either direction and the caller keeps every handle it passed.
-[[ownership.contracts]]
-symbol = "hew_node_api_load_keys"
-result = "none"
-params = ["borrow"]
-release-symbol = ""
-discharge-depth = "none"
-
-[[ownership.contracts]]
-symbol = "hew_node_api_set_transport"
-result = "none"
-params = ["borrow"]
-release-symbol = ""
-discharge-depth = "none"
-
-[[ownership.contracts]]
-symbol = "hew_node_api_start"
-result = "none"
-params = ["borrow"]
-release-symbol = ""
-discharge-depth = "none"
-
 [[ownership.contracts]]
 symbol = "hew_node_api_unregister"
 result = "none"
@@ -5090,6 +5065,32 @@ release-symbol = "hew_http_server_close"
 discharge-depth = "shallow"
 result-retention = "resource-transfer"
 result-retention-basis = "successful bind returns one fresh Box::into_raw(HewHttpServer), reclaimed only by hew_http_server_close"
+
+[[ownership.contracts]]
+symbol = "hew_http_server_new_with_limits"
+result = "fresh"
+params = ["borrow", "borrow", "borrow", "borrow"]
+resource-result-type = "std.net.http.server.Server"
+release-symbol = "hew_http_server_close"
+discharge-depth = "shallow"
+result-retention = "resource-transfer"
+result-retention-basis = "successful bind returns one fresh Box::into_raw(HewHttpServer), reclaimed only by hew_http_server_close"
+
+[[ownership.contracts]]
+symbol = "hew_http_server_stop_accepting"
+result = "none"
+params = ["borrow"]
+resource-param-types = ["std.net.http.server.Server"]
+release-symbol = ""
+discharge-depth = "none"
+
+[[ownership.contracts]]
+symbol = "hew_http_server_cancel_connections"
+result = "none"
+params = ["borrow"]
+resource-param-types = ["std.net.http.server.Server"]
+release-symbol = ""
+discharge-depth = "none"
 
 [[ownership.contracts]]
 symbol = "hew_http_server_recv"

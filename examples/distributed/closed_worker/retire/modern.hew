@@ -1,0 +1,16 @@
+import view.{Worker};
+import std.io;
+import std.net.service;
+
+pub fn run() {
+    let worker = service.acquire<Worker>("provider").expect("updated worker");
+    assert(io.read_line().expect("read drain").expect("launcher") == "draining");
+    assert(worker.capacity().expect("capacity") == 1);
+    let first = worker.compute(10).expect("job during drain");
+    assert(first == 100);
+    println(f"DONE updated 10 {first}");
+    assert(io.read_line().expect("read retirement").expect("launcher") == "retired");
+    let second = worker.compute(11).expect("job after retirement");
+    assert(second == 121);
+    println(f"DONE updated 11 {second}");
+}

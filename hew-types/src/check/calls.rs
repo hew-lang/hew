@@ -1525,7 +1525,7 @@ impl Checker {
                 self.warn_wasm_limitation(span, WasmUnsupportedFeature::Timers);
             }
             // The `Node::*` distributed cluster API (`Node::start`,
-            // `Node::connect`, `Node::load_keys`, `Node::register`,
+            // `Node::connect`, `Node::identity_key`, `Node::register`,
             // `Node::lookup`, …) lowers to the native mesh transport
             // (`hew_node_api_*`), which is not compiled for wasm32. Reject at
             // check time so the call fails closed with a structured diagnostic

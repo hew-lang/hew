@@ -62,7 +62,7 @@ fn main() -> i64 {
     os.remove_env("HEW_NODE_SEEDS").expect("clear seeds");
     fs.write(file, "[cluster]\ncluster = 42\n").expect("invalid overridden enrolment field");
     if !rejected(file, "cluster.cluster") {
-        return 18;
+        return 19;
     }
     fs.write(file, "[cluster]\nbind = 42\n").expect("invalid overridden field");
     if !rejected(file, "cluster.bind") {
@@ -99,10 +99,20 @@ fn main() -> i64 {
         return 18;
     }
     os.set_env("HEW_NODE_CONFIG", file).expect("restore file");
-    fs.write(file, "[cluster]\nbind = '127.0.0.1:0'\nkey = 'node.key'\n").expect("valid config");
     os.remove_env("HEW_NODE_BIND").expect("clear bind");
     os.remove_env("HEW_NODE_KEY").expect("clear key");
     os.remove_env("HEW_NODE_CLUSTER").expect("clear enrolment override");
+    fs.write(file, "[cluster]\nbind = '127.0.0.1:0'\nkey = ':ephemeral:'\ncluster = 'spiffe:/etc/hew/worker.json'\n").expect("workload config");
+    var replica = NodeConfig.load().expect("load workload selectors");
+    if replica.key != ":ephemeral:" || replica.cluster != "spiffe:/etc/hew/worker.json" {
+        return 20;
+    }
+    replica.cluster = "";
+    match Node.start(replica) {
+        .Err(.Key) => {}
+        _ => return 21,
+    }
+    fs.write(file, "[cluster]\nbind = '127.0.0.1:0'\nkey = 'node.key'\n").expect("valid config");
     let ready = NodeConfig.load().expect("ready config");
     Node.start(ready).expect("start loaded config");
     if Node.identity_key().is_empty() {

@@ -471,9 +471,9 @@ fn run_node_peer_auth_surface_persists_keys_and_runs() {
     let authority = dir.path().join("authority.key");
     hew_runtime::cluster_admission::authority_identity(&authority).expect("create authority");
     let identity =
-        hew_runtime::quic_mesh::mesh_identity_load_or_create(&dir.path().join("node.key"))
-            .expect("create mesh identity");
-    let credential = hew_runtime::peer_binding::PeerCredential::Spki(identity.spki().to_vec());
+        hew_runtime::node_signer::NodeSigner::load_or_create(&dir.path().join("node.key"))
+            .expect("create signing identity");
+    let credential = identity.public();
     let bundle =
         hew_runtime::cluster_admission::issue(&authority, &credential).expect("issue enrolment");
     hew_runtime::cluster_admission::write_bundle(&dir.path().join("node.enrollment"), &bundle)
@@ -512,31 +512,30 @@ fn main() {
         String::from_utf8_lossy(&output.stdout),
         String::from_utf8_lossy(&output.stderr),
     );
-    // `Node::identity_key()` must export this node's stable mesh credential
-    // (the loaded cert SPKI as lowercase hex) *before* start froze the snapshot;
-    // it is non-empty and pure lowercase hex.
+    // The public key is identical across transports and TLS certificate renewals.
     let stdout = strip_ansi(&String::from_utf8_lossy(&output.stdout));
     let id_hex = stdout
         .trim()
         .strip_prefix("peer-auth ok id=")
         .expect("identity_key round-trip line");
-    assert!(
-        !id_hex.is_empty()
-            && id_hex
-                .chars()
-                .all(|c| c.is_ascii_hexdigit() && !c.is_ascii_uppercase()),
-        "identity_key must export non-empty lowercase hex; got {id_hex:?}"
-    );
-
+    assert_eq!(id_hex, hew_runtime::peer_binding::hex_lower(&credential));
     let keyfile = dir.path().join("node.key");
-    let first = std::fs::read(&keyfile).expect("load_keys must persist a keyfile");
+    let first = std::fs::read(&keyfile).expect("Node.start must persist a keyfile");
     assert!(
-        first.starts_with(b"HEWMESHKEY1\0"),
-        "keyfile must carry the mesh magic"
+        first.starts_with(b"HEW-ND01"),
+        "keyfile must carry the signer magic"
     );
 
     // Stable identity: a second run loads the existing key, never overwrites.
+    let tcp = std::fs::read_to_string(&path)
+        .unwrap()
+        .replace("NodeTransport.QuicMesh", "NodeTransport.Tcp");
+    std::fs::write(&path, tcp).unwrap();
     let output2 = run_bounded_hew_run(&path, dir.path());
+    assert_eq!(
+        output.stdout, output2.stdout,
+        "node identity changed across transports"
+    );
     assert!(
         output2.status.success(),
         "second run should reuse the persisted key"
@@ -544,7 +543,7 @@ fn main() {
     let second = std::fs::read(&keyfile).expect("keyfile still present");
     assert_eq!(
         first, second,
-        "load_keys must not rotate a persisted identity"
+        "Node.start must not rotate a persisted identity"
     );
 
     std::fs::write(&path, r#"
@@ -573,7 +572,9 @@ fn run_node_missing_enrolment_is_surfaced_and_start_fails_closed() {
     require_codegen();
 
     let dir = support::tempdir();
-    let path = dir.path().join("allow_peer_bad_hex.hew");
+    hew_runtime::node_signer::NodeSigner::load_or_create(&dir.path().join("node.key"))
+        .expect("create a valid signing identity");
+    let path = dir.path().join("missing_enrolment.hew");
     std::fs::write(
         &path,
         r#"
@@ -581,7 +582,7 @@ fn run_node_missing_enrolment_is_surfaced_and_start_fails_closed() {
             let config = NodeConfig {
                 bind: "127.0.0.1:0",
                 transport: NodeTransport.QuicMesh,
-                key: "",
+                key: "node.key",
                 cluster: "missing.enrollment",
                 seeds: [],
             };
@@ -592,7 +593,7 @@ fn run_node_missing_enrolment_is_surfaced_and_start_fails_closed() {
         }
         "#,
     )
-    .expect("write bad-hex fixture");
+    .expect("write missing-enrolment fixture");
 
     let output = run_bounded_hew_run(&path, dir.path());
     let stdout = strip_ansi(&String::from_utf8_lossy(&output.stdout));
@@ -612,20 +613,18 @@ fn run_node_missing_enrolment_is_surfaced_and_start_fails_closed() {
     );
 }
 
-/// F6 fail-closed: a corrupt keyfile named by `NodeConfig.key` makes
-/// `Node::load_keys` fail and surface the error while staging the config;
-/// `Node::start` never reaches the low-level bind, rather than silently
-/// presenting an ephemeral self-signed identity (the operator's pinned
-/// identity failed to load).
+/// A corrupt signing key must stop startup before the node binds a listener.
 #[test]
-fn run_node_load_keys_corrupt_keyfile_is_surfaced_and_start_fails_closed() {
+fn run_node_start_reports_a_corrupt_signing_key() {
     require_codegen();
 
     let dir = support::tempdir();
-    // A keyfile that exists but is not a valid mesh keyfile frame.
-    std::fs::write(dir.path().join("node.key"), b"not-a-keyfile-frame")
-        .expect("write corrupt keyfile");
-    let path = dir.path().join("load_keys_corrupt.hew");
+    // A keyfile that exists but is not a valid node signing key.
+    let key = dir.path().join("node.key");
+    hew_runtime::node_signer::NodeSigner::load_or_create(&key)
+        .expect("create an owner-only key file");
+    std::fs::write(&key, b"not-a-keyfile-frame").expect("write corrupt keyfile");
+    let path = dir.path().join("corrupt_signer.hew");
     std::fs::write(
         &path,
         r#"
@@ -651,7 +650,7 @@ fn run_node_load_keys_corrupt_keyfile_is_surfaced_and_start_fails_closed() {
     let stderr = strip_ansi(&String::from_utf8_lossy(&output.stderr));
 
     assert!(
-        stderr.contains("Node::load_keys") && stderr.contains("fail-closed"),
+        stderr.contains("Node.start") && stderr.contains("fail-closed"),
         "a corrupt keyfile must be surfaced on stderr, fail-closed; stderr: {stderr}"
     );
     assert!(
@@ -660,17 +659,14 @@ fn run_node_load_keys_corrupt_keyfile_is_surfaced_and_start_fails_closed() {
     );
 }
 
-/// F6 fail-closed: when the `NodeConfig.key` path cannot establish an
-/// identity (here, a parent directory that does not exist, so the fresh
-/// identity cannot be persisted), `Node::load_keys` fails while staging the
-/// config and `Node::start` never reaches the low-level bind — fail-closed
-/// without any identity, never an ephemeral fallback.
+/// A missing parent directory must stop startup before the node binds a listener.
+/// Only an explicit SPIFFE configuration can request an ephemeral signer.
 #[test]
 fn run_node_start_fails_closed_when_identity_cannot_be_established() {
     require_codegen();
 
     let dir = support::tempdir();
-    let path = dir.path().join("load_keys_missing_dir.hew");
+    let path = dir.path().join("missing_key_directory.hew");
     std::fs::write(
         &path,
         r#"
@@ -696,7 +692,7 @@ fn run_node_start_fails_closed_when_identity_cannot_be_established() {
     let stderr = strip_ansi(&String::from_utf8_lossy(&output.stderr));
 
     assert!(
-        stderr.contains("Node::load_keys") && stderr.contains("fail-closed"),
+        stderr.contains("Node.start") && stderr.contains("fail-closed"),
         "an unestablishable identity must be surfaced on stderr; stderr: {stderr}"
     );
     assert!(

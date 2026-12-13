@@ -29,8 +29,8 @@ configuration directory; environment paths are relative to the working directory
 Errors retain their `source`, `field` and `message` in `ConfigError`, with a
 human-readable `Display` implementation. Configuration loading never creates
 an identity or starts networking. Use `hew node identity --key node.key` to
-load or create the same TCP identity used by `Node.start` and print its public
-credential. Add `--transport quic-mesh` for a QUIC credential.
+load or create the same signing identity used by `Node.start` and print its public
+credential. The same identity works on TCP and QUIC mesh.
 
 Before connecting nodes, enrol their public credentials under one authority:
 
@@ -42,7 +42,11 @@ hew node admit --authority authority.key --credential PUBLIC_CREDENTIAL --output
 
 Set `cluster = "node.enrollment"` in `[cluster]` or set `HEW_NODE_CLUSTER`.
 The installed enrolment supplies the trusted cluster authority and binds the
-local transport credential. Every peer proves possession of its enrolled key.
+local signing key. Every peer proves possession of its enrolled key.
 An empty cluster path permits isolated local use, with peer admission refused.
 Keep `authority.key` with the operator; nodes need only their own identity and
 enrolment files. Actor service grants remain separate from cluster membership.
+
+Managed nodes can select [SPIFFE admission](../../../docs/spiffe.md) with
+`cluster = "spiffe:/etc/hew/policy.json"`. Use a persistent key path for a
+stable node, or `key = ":ephemeral:"` for a fresh identity on every start.

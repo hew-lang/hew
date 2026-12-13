@@ -11,7 +11,6 @@ fn link_controls_from_wrong_authenticated_peer_are_rejected() {
     peer.state.store(CONN_STATE_ACTIVE, Ordering::Release);
     let mgr = HewConnMgr {
         connections: PoisonSafe::new(vec![peer]),
-        expected_peer_ids: PoisonSafe::new(HashMap::new()),
         transport: std::ptr::null_mut(),
         inbound_router: None,
         service_exports: Arc::default(),
@@ -138,7 +137,7 @@ fn registry_gossip_broadcast_targets_only_active_gossip_peers() {
         );
         assert!(!mgr.is_null());
 
-        let (mut gossip_peer, mut gossip_peer_channel) = test_actor_with_peer(10);
+        let mut gossip_peer = test_actor(10);
         gossip_peer.peer_node_id = 2;
         gossip_peer.peer_feature_flags = HEW_FEATURE_SUPPORTS_GOSSIP;
         gossip_peer
@@ -183,8 +182,8 @@ fn registry_gossip_broadcast_targets_only_active_gossip_peers() {
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             assert_eq!(sends_guard.len(), 1);
             assert_eq!(sends_guard[0].0, 10);
-            let sent = open_sent_frame(&mut gossip_peer_channel, &sends_guard[0].1);
-            let WireFrame::Control(control) = decode_wire_frame(&sent).expect("control frame")
+            let sent = &sends_guard[0].1;
+            let WireFrame::Control(control) = decode_wire_frame(sent).expect("control frame")
             else {
                 panic!("registry gossip broadcast must send a control frame");
             };
@@ -236,7 +235,7 @@ fn swim_ping_is_acked_and_cross_attribution_is_rejected() {
         assert!(!mgr.is_null());
 
         // Active gossip-capable peer node 2 on conn 10.
-        let (mut peer, mut peer_channel) = test_actor_with_peer(10);
+        let mut peer = test_actor(10);
         peer.peer_node_id = 2;
         peer.peer_feature_flags = HEW_FEATURE_SUPPORTS_GOSSIP;
         peer.state.store(CONN_STATE_ACTIVE, Ordering::Release);
@@ -266,8 +265,8 @@ fn swim_ping_is_acked_and_cross_attribution_is_rejected() {
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             assert_eq!(guard.len(), 1, "PING must produce exactly one ACK send");
             assert_eq!(guard[0].0, 10);
-            let sent = open_sent_frame(&mut peer_channel, &guard[0].1);
-            let WireFrame::Control(ctrl) = decode_wire_frame(&sent).expect("ack frame") else {
+            let sent = &guard[0].1;
+            let WireFrame::Control(ctrl) = decode_wire_frame(sent).expect("ack frame") else {
                 panic!("ack must be a control frame");
             };
             assert_eq!(ctrl.ctrl_kind, CTRL_SWIM);
@@ -538,7 +537,7 @@ fn refuting_a_death_reannounces_local_names() {
         ..crate::cluster::ClusterConfig::default()
     };
     let local_name = test_location(1, 0x51);
-    let sent_controls = |channel: &mut snow::TransportState| {
+    let sent_controls = || {
         // SAFETY: the test owns `sends` until the cleanup below.
         let guard = unsafe { &*sends }
             .lock()
@@ -546,9 +545,7 @@ fn refuting_a_death_reannounces_local_names() {
         guard
             .iter()
             .map(|(conn, sealed)| {
-                let WireFrame::Control(control) =
-                    decode_wire_frame(&open_sent_frame(channel, sealed)).expect("frame")
-                else {
+                let WireFrame::Control(control) = decode_wire_frame(sealed).expect("frame") else {
                     panic!("expected a control frame");
                 };
                 (*conn, control)
@@ -562,7 +559,7 @@ fn refuting_a_death_reannounces_local_names() {
         (*mgr).registry = &raw const registry;
         assert!(registry.apply_origin_name("relay", local_name, true));
 
-        let (mut peer, mut peer_channel) = test_actor_with_peer(10);
+        let mut peer = test_actor(10);
         peer.peer_node_id = 2;
         peer.peer_feature_flags = HEW_FEATURE_SUPPORTS_GOSSIP;
         peer.state.store(CONN_STATE_ACTIVE, Ordering::Release);
@@ -592,12 +589,12 @@ fn refuting_a_death_reannounces_local_names() {
         // A suspicion is refuted without touching names the peer still holds.
         let suspected = swim_ack(crate::cluster::MEMBER_SUSPECT, 4);
         handle_swim_control_frame(mgr, HEW_FEATURE_SUPPORTS_GOSSIP, 10, token, &suspected);
-        assert!(sent_controls(&mut peer_channel).is_empty());
+        assert!(sent_controls().is_empty());
 
         // Refuting at 4 moved us to 5; the burial carries the current incarnation.
         let buried = swim_ack(crate::cluster::MEMBER_DEAD, 5);
         handle_swim_control_frame(mgr, HEW_FEATURE_SUPPORTS_GOSSIP, 10, token, &buried);
-        let sent = sent_controls(&mut peer_channel);
+        let sent = sent_controls();
         assert_eq!(
             sent.len(),
             2,

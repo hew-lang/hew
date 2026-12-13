@@ -1201,7 +1201,7 @@ fn scenario_server_message_size(peer: net.PeerSession, kx: string) {
     stopped(service);
 }
 
-fn scenario_mesh_large(kx: string) -> i64 {
+fn scenario_large_frames(kx: string) -> i64 {
     let peer = fixture_peer();
     let service: SizeProbe = peer.receive_service<SizeProbe>().expect("mesh size service");
     assert(service.accept("x".repeat(131072)).expect("large mesh request") == 131072);
@@ -1215,17 +1215,17 @@ fn scenario_mesh_large(kx: string) -> i64 {
     assert(service.accept("final").expect("following declared error") == 5);
     assert(service.count().expect("each handler ran once") == 6);
     publish_atomic(kx, "size.done", "1");
-    println("PASS mesh_large request reply declared-error following-frame no-replay");
+    println("PASS large_frames request reply declared-error following-frame no-replay");
     0
 }
 
 fn scenario_message_size(kx: string) -> i64 {
     let service = fixture_peer().receive_service<SizeProbe>().expect("size grant");
     let local = spawn SizeProbe;
-    assert(local.accept("x".repeat(70000)).expect("local values do not use Noise framing") == 70000);
-    assert(local.reply(70000).expect("large local reply").len() == 70000);
-    match local.decline(70000) {
-        .Err(ActorError.Failed(value)) => assert(value.len() == 70000),
+    assert(local.accept("x".repeat(16777217)).expect("local values do not use network framing") == 16777217);
+    assert(local.reply(16777217).expect("large local reply").len() == 16777217);
+    match local.decline(16777217) {
+        .Err(ActorError.Failed(value)) => assert(value.len() == 16777217),
         _ => panic("local declared failure acquired a transport cap"),
     }
     assert(service.accept("small").expect("initial call") == 5);
@@ -1233,29 +1233,29 @@ fn scenario_message_size(kx: string) -> i64 {
     let waiter = spawn SizeWaiter { service: service, completed: completed };
     mailbox(waiter).run(kx).expect("start unrelated pending call");
     let _ = wait_for_file(f"{kx}/size.pending");
-    match service.accept("x".repeat(70000)) {
+    match service.accept("x".repeat(16777217)) {
         .Err(ActorError.MessageTooLarge) => {}
         _ => panic("oversized request lacked its typed failure"),
     }
-    match mailbox(service, on_full: .Reject).record("retained".repeat(10000)) {
+    match mailbox(service, on_full: .Reject).record("retained".repeat(2097153)) {
         .Err(ActorError.Rejected(failure)) => {
             assert(failure.reason == SendError.MessageTooLarge);
             failure.message.to(local).expect("unaccepted request moves to local actor");
         }
         _ => panic("oversized submission lost its unaccepted request"),
     }
-    assert(local.last_len().expect("sealed request preserved its value") == 80000);
-    match policy(service, on_full: .Reject).accept("q".repeat(70000)) {
+    assert(local.last_len().expect("sealed request preserved its value") == 16777224);
+    match policy(service, on_full: .Reject).accept("q".repeat(16777217)) {
         .Err(ActorError.Rejected(failure)) => {
             assert(failure.reason == SendError.MessageTooLarge);
-            assert(failure.message.to(local).expect("unaccepted completion redirects locally") == 70000);
+            assert(failure.message.to(local).expect("unaccepted completion redirects locally") == 16777217);
         }
         _ => panic("oversized reject-policy call lost its request"),
     }
-    // The native vector storage fits the Noise plaintext capacity, but its
+    // The native vector storage fits the 16 MiB frame capacity, but its
     // CBOR elements expand to nine bytes each. Check complete encoded size.
     var expanded: Vec<i64> = Vec.new();
-    for i in 0..8000 {
+    for i in 0..1900000 {
         expanded.push(9223372036854775807);
     }
     match service.expanded(expanded) {
@@ -1265,11 +1265,11 @@ fn scenario_message_size(kx: string) -> i64 {
     publish_atomic(kx, "size.release", "1");
     assert(completion.recv().expect("unrelated pending call retained") == 42);
     assert(service.count().expect("requests refused before claim") == 2);
-    match policy(service, on_full: .Reject).reply(70000) {
+    match policy(service, on_full: .Reject).reply(16777217) {
         .Err(ActorError.MessageTooLarge) => {}
         _ => panic("oversized reply did not produce a terminal failure"),
     }
-    match service.decline(70000) {
+    match service.decline(16777217) {
         .Err(ActorError.MessageTooLarge) => {}
         _ => panic("oversized declared error did not produce a terminal failure"),
     }
@@ -1496,27 +1496,6 @@ actor MonitorProbe {
         expected_monitor_id
     }
 
-    // ── Strict TCP-Noise credential staging (issue #2652) ───────────────────────
-    //
-    // Both processes run under strict peer binding: plain TCP is Unverified
-    // (delivery-only) and cannot lookup / ask / gossip / SWIM. Each node mints a
-    // stable Noise identity, publishes its public credential to a shared key-
-    // exchange directory, waits for the peer's, and binds it with allow_peer BEFORE
-    // the handshake — a real mutual authenticated pin, never an injected posture.
-    // The allow_peer integer is a receiver-local route slot, not distributed identity.
-
-    // Atomically publish `content` at `<dir>/<name>` via temp-then-rename, so a
-    // reader polling for the file never observes a partial write.
-
-    // Bounded poll for a published file, returning its contents (or "" on timeout).
-    // ~30 s ceiling (600 * 50 ms) — generous for a warm host while still failing
-    // closed if the peer never publishes.
-
-    // Mint this node's stable Noise identity, publish its identity_key() for the
-    // peer to pin, wait for the peer's published credential, and bind it to a
-    // receiver-local route slot. Runs before Node::start so the listener and the
-    // handshake adopt the staged allowlist (config locks once Starting/Running).
-
     // Server → client listener-liveness signal. The client waits on this before it
     // connects, because it cannot observe the harness READY line.
 
@@ -1526,10 +1505,6 @@ actor MonitorProbe {
     // peer never registers.
 
     // Same bounded poll, typed for the WireProbe actor (the #[wire] scenario).
-
-    // Strict TCP-Noise: mint this node's stable Noise identity, publish its
-    // public credential for the peer to pin, and bind the client credential to
-    // receiver-local route slot 2 before the listener adopts the allowlist.
 
     // Also register the #[wire] probe actor so the wire_cbor scenario has a
     // remote target. Registering both keeps run_server scenario-independent.
@@ -1777,14 +1752,8 @@ actor MonitorProbe {
     // Positive half: a strictly-higher-incarnation rejoin (6 > 5) IS admitted;
     // the peer returns ALIVE and the quarantine entry is evicted.
 
-    // Strict TCP-Noise: bind the server credential to receiver-local route slot
-    // 1 before connecting.
-
     // Wait for the server's listener to be live: a failed one-shot connect is
     // not retried, so connecting before the server binds would fail closed.
-
-    // Connect using the server's configured route slot; admission derives and
-    // verifies the peer NodeId from the authenticated Noise key.
 
     // Scenario dispatch. New scenarios add a branch here plus a scenario_*
     // function above; the harness selects via HEW_DIST_SCENARIO. The #[wire]
@@ -1983,9 +1952,8 @@ fn wait_for_file(path: string) -> string {
 }
 
 // Load this node's identity and its operator-issued cluster enrolment.
-fn start_admitted(kx: string, my_role: string, peer_role: string, bind: string) {
+fn start_admitted(kx: string, my_role: string, bind: string) {
     let key = f"{kx}/{my_role}.key";
-    let _ = wait_for_file(f"{kx}/{peer_role}.pub");
     let cluster = if (os.env("HEW_DIST_FOREIGN_CLUSTER") ?? "") == "1" {
         f"{kx}/{my_role}.foreign.enrollment"
     } else {
@@ -2060,7 +2028,7 @@ fn run_server(scenario: string) {
     } else {
         base_addr
     };
-    start_admitted(kx, "server", "client", addr);
+    start_admitted(kx, "server", addr);
     let s: HashMap<string, string> = HashMap.new();
     let kv = spawn KeyValue { store: s };
     Node.register("kv", kv).expect("register");
@@ -2094,7 +2062,7 @@ fn run_server(scenario: string) {
         Node.shutdown();
         return;
     }
-    if scenario == "message_size" || scenario == "mesh_large" {
+    if scenario == "message_size" || scenario == "large_frames" {
         scenario_server_message_size(peer, kx);
         Node.shutdown();
         return;
@@ -3731,7 +3699,7 @@ fn scenario_persistent_seed(old: KeyValue, kx: string) -> i64 {
 
 fn run_client(scenario: string) -> i64 {
     let kx = os.env("HEW_DIST_KX_DIR") ?? "";
-    start_admitted(kx, "client", "server", "127.0.0.1:0");
+    start_admitted(kx, "client", "127.0.0.1:0");
     if scenario == "persistent_seed" || scenario == "persistent_seed_stop" {
         println("READY_SEED_STARTED");
         if scenario == "persistent_seed_stop" {
@@ -3743,7 +3711,9 @@ fn run_client(scenario: string) -> i64 {
     }
     let bound_port = wait_for_server_listening(kx);
     let port = os.env("HEW_DIST_PROXY_PORT") ?? bound_port;
-    if scenario != "persistent_seed" {
+    if scenario == "service_grants" {
+        connect_service_peer(port);
+    } else if scenario != "persistent_seed" {
         let _ = Node.connect(f"127.0.0.1:{port}");
     }
     let status = if scenario == "handshake_reject" {
@@ -3752,8 +3722,8 @@ fn run_client(scenario: string) -> i64 {
         scenario_quarantine_rejoin()
     } else if scenario == "remote_stopped_crash" || scenario == "remote_stopped_cleanup_fault" {
         scenario_remote_stopped(kx, scenario == "remote_stopped_cleanup_fault")
-    } else if scenario == "mesh_large" {
-        scenario_mesh_large(kx)
+    } else if scenario == "large_frames" {
+        scenario_large_frames(kx)
     } else if scenario == "message_size" {
         scenario_message_size(kx)
     } else if scenario == "stable_role" {
@@ -3966,7 +3936,7 @@ actor TransitCounter {
 
 fn run_transitive(role: string) -> i64 {
     let kx = os.env("HEW_DIST_KX_DIR") ?? "";
-    start_admitted(kx, role, "server", "127.0.0.1:0");
+    start_admitted(kx, role, "127.0.0.1:0");
     let counter = spawn TransitCounter;
     Node.register(f"transit-{role}", counter).expect("register");
     if role == "server" {
@@ -4001,11 +3971,9 @@ fn run_transitive(role: string) -> i64 {
         assert(service.location().expect("authenticated origin location") == f"{origin}");
         assert(service.add(42).expect("transitive actor call") == 42);
         check_transit_machine(service);
-        if os.env("HEW_DIST_TRANSPORT") == .Some("quic-mesh") {
-            let large = "relay".repeat(32768);
-            assert(service.echo(large).expect("large relayed TLS request and reply") == large);
-            assert(service.echo("after").expect("following relayed TLS frame") == "after");
-        }
+        let large = "relay".repeat(32768);
+        assert(service.echo(large).expect("large relayed TLS request and reply") == large);
+        assert(service.echo("after").expect("following relayed TLS frame") == "after");
         publish_atomic(kx, "transit.revoke", "1");
         let _ = wait_for_file(f"{kx}/transit.revoked");
         match service.add(100) {
@@ -4046,7 +4014,7 @@ fn wait_transit_successor(previous: Location) -> Location {
 
 fn run_transitive_restart(role: string) -> i64 {
     let kx = os.env("HEW_DIST_KX_DIR") ?? "";
-    start_admitted(kx, role, "server", "127.0.0.1:0");
+    start_admitted(kx, role, "127.0.0.1:0");
     let counter = spawn TransitCounter;
     Node.register(f"transit-{role}", counter).expect("register");
     if role == "server" {

@@ -1,0 +1,454 @@
+import portable.{self, Transform};
+import processor;
+import std.string;
+import std.net;
+import std.net.cluster;
+import std.net.service;
+import std.stream;
+import control.{Control, Event, Replacement, Status};
+
+// Sequence numbers increase within one input stream. Leave target empty
+// for movable jobs or name a processor for state that belongs to that peer.
+#[wire]
+pub type Job {
+    seq: i64 @1;
+    label: string @2;
+    target: string @3;
+}
+
+// The operator supplies a portable implementation. HTTP callers can only
+// select an existing name. The queue retains its bytes until dispatch.
+pub type Work {
+    job: Job;
+    module: Option<Transform>;
+}
+
+type Claim {
+    seq: i64;
+    charge: i64;
+}
+
+fn charge(module: Option<Transform>) -> i64 {
+    match module {
+        .None => 0,
+        .Some(code) => code.artifact.len(),
+    }
+}
+
+#[wire]
+pub type JobResult {
+    seq: i64 @1;
+    worker: string @2;
+    outcome: string @3;
+    body: string @4;
+}
+
+pub enum Lookup {
+    Pending;
+    Finished(JobResult);
+    Missing;
+}
+
+#[wire]
+pub type Report {
+    queued: i64 @1;
+    running: i64 @2;
+    completed: i64 @3;
+    uncertain: i64 @4;
+    duplicates: i64 @5;
+    late: i64 @6;
+    cancelled: i64 @7;
+    rejected: i64 @8;
+}
+
+pub enum Admission {
+    Queued;
+    Duplicate;
+    Invalid;
+    Full;
+    Closed;
+}
+
+pub enum Outcome {
+    Delivered;
+    Output(string);
+    Rejected;
+    Filtered;
+    Stale;
+    Unknown;
+}
+
+// The queue owns admission, including the executing slots. Notifications
+// only wake a waiting processor. It must still claim its job here.
+pub actor Queue {
+    let workers: Vec<string>;
+    let capacity: i64;
+    let byte_capacity: i64;
+    var reserved: i64 = 0;
+    var deferred: i64 = 0;
+    var waiting: Vec<Work> = [];
+    var results: Vec<JobResult> = [];
+    var running: HashMap<string, Claim> = HashMap.new();
+    var signals: HashMap<string, stream.Sink<()>> = HashMap.new();
+    var highest: i64 = 0;
+    var completed: i64 = 0;
+    var uncertain: i64 = 0;
+    var duplicates: i64 = 0;
+    var late: i64 = 0;
+    var cancelled: i64 = 0;
+    var rejected: i64 = 0;
+    var closed: bool = false;
+
+    receive fn subscribe(name: string, signal: stream.Sink<()>) {
+        assert(workers.contains(name) && !signals.contains_key(name));
+        signals.insert(name, signal);
+    }
+
+    receive fn submit(job: Job, module: Option<Transform>) -> Admission {
+        if closed {
+            return .Closed;
+        }
+        if job.seq <= 0 || job.label.byte_len() > 1024 || (!job.target.is_empty() && !workers.contains(job.target)) {
+            return .Invalid;
+        }
+        if job.seq <= highest {
+            duplicates += 1;
+            return .Duplicate;
+        }
+        if job.seq != highest + 1 {
+            return .Invalid;
+        }
+        let size = charge(module);
+        if size > byte_capacity {
+            return .Invalid;
+        }
+        if waiting.len() + running.len() >= capacity || size > byte_capacity - reserved {
+            return .Full;
+        }
+        reserved += size;
+        highest = job.seq;
+        waiting.push(Work { job, module });
+        wake();
+        .Queued
+    }
+
+    fn wake() {
+        for name in signals.keys() {
+            if let .Some(signal) = signals.get(name) {
+                let _ = signal.try_send(());
+            }
+        }
+    }
+
+    // Prefer the next movable job only when it matches this session's
+    // last successful transform. The head can be passed once. No worker
+    // waits for a match and targeted or stateful work keeps its order.
+    fn choose(index: i64, recent: string) -> i64 {
+        if recent.is_empty() || index + 1 >= waiting.len() {
+            return index;
+        }
+        let head = waiting[index];
+        if head.job.seq <= deferred || !head.job.target.is_empty() {
+            return index;
+        }
+        let first = match head.module {
+            .None => return index,
+            .Some(code) => code.digest,
+        };
+        if first == recent || !waiting[index + 1].job.target.is_empty() {
+            return index;
+        }
+        if let .Some(next) = waiting[index + 1].module {
+            if next.digest == recent {
+                deferred = head.job.seq;
+                return index + 1;
+            }
+        }
+        index
+    }
+
+    receive fn take(name: string, recent: string) -> Option<Work> {
+        if closed || !workers.contains(name) || running.contains_key(name) {
+            return .None;
+        }
+        for index in 0..waiting.len() {
+            if waiting[index].job.target.is_empty() || waiting[index].job.target == name {
+                let selected = choose(index, recent);
+                let work = waiting.remove(selected);
+                running.insert(name, Claim { seq: work.job.seq, charge: charge(work.module) });
+                return .Some(work);
+            }
+        }
+        .None
+    }
+
+    receive fn finish(seq: i64, name: string, outcome: Outcome) {
+        let claim = running.get(name);
+        if claim.is_none() || claim.expect("worker claim").seq != seq {
+            late += 1;
+            println(f"late {seq} {name}");
+            return;
+        }
+        reserved -= running.remove(name).expect("finished claim").charge;
+        let result = match outcome {
+            .Unknown => {
+                uncertain += 1;
+                "unknown"
+            }
+            .Delivered => {
+                completed += 1;
+                "delivered"
+            }
+            .Filtered => {
+                completed += 1;
+                "filtered"
+            }
+            .Output(_) => {
+                completed += 1;
+                "output"
+            }
+            .Rejected => {
+                rejected += 1;
+                "rejected"
+            }
+            .Stale => {
+                cancelled += 1;
+                "stale"
+            }
+        };
+        let body = match outcome {
+            .Output(text) => text,
+            _ => "",
+        };
+        println(f"{result} {seq} {name}");
+        if results.len() == capacity {
+            let _ = results.remove(0);
+        }
+        results.push(JobResult { seq, worker: name, outcome: result, body });
+    }
+
+    // A lookup never consumes a result. Eviction follows completion order.
+    receive fn lookup(seq: i64) -> Lookup {
+        for result in results {
+            if result.seq == seq {
+                return .Finished(result);
+            }
+        }
+        for work in waiting {
+            if work.job.seq == seq {
+                return .Pending;
+            }
+        }
+        for claim in running.values() {
+            if claim.seq == seq {
+                return .Pending;
+            }
+        }
+        .Missing
+    }
+
+    receive fn closing() -> bool {
+        closed
+    }
+
+    receive fn close() {
+        closed = true;
+        while !waiting.is_empty() {
+            let work = waiting.remove(0);
+            reserved -= charge(work.module);
+            let job = work.job;
+            cancelled += 1;
+            println(f"cancelled {job.seq}");
+        }
+        wake();
+    }
+
+    receive fn report() -> Report {
+        Report { queued: waiting.len(), running: running.len(), completed, uncertain, duplicates, late, cancelled, rejected }
+    }
+}
+
+fn activate(worker: Control, module: Transform, name: string) -> Status fails string {
+    let current = worker.status() handle reason {
+        return error f"status: {reason}";
+    };
+    let active = current handle reason {
+        return error reason;
+    };
+    if active.epoch != 0 {
+        if active.digest != module.digest {
+            return error "different active transform";
+        }
+        println(f"active {name} {active.epoch} {active.digest}");
+        return active;
+    }
+    let request = Replacement { predecessor: 0, digest: module.digest, within_ms: 10000 };
+    let restored = worker.replace(request) handle reason {
+        return error f"restore: {reason}";
+    };
+    let receipt = match restored {
+        .Ok(cached) => {
+            println(f"cached {name}");
+            cached
+        }
+        .Err(_) => {
+            let prepared = worker.prepare(module.artifact) handle reason {
+                return error f"upload: {reason}";
+            };
+            let received = prepared handle reason {
+                return error reason;
+            };
+            if received != module.digest {
+                return error "component changed in transit";
+            }
+            println(f"uploaded {name}");
+            let installed = worker.replace(request) handle reason {
+                return error f"activate: {reason}";
+            };
+            installed handle reason {
+                return error reason;
+            }
+        }
+    };
+    if receipt.digest != module.digest {
+        return error "wrong activation";
+    }
+    Status { epoch: receipt.epoch, digest: receipt.digest }
+}
+
+fn deliver(worker: Control, status: Status, job: Job) -> Outcome {
+    let event = Event { source: f"job-{job.seq}", body: job.label };
+    match worker.route_at(status, event) {
+        .Ok(.Ok(.Some(true))) => .Delivered,
+        .Ok(.Ok(.Some(false))) => .Filtered,
+        .Ok(.Ok(.None)) => .Stale,
+        _ => .Unknown,
+    }
+}
+
+fn member_for(peers: cluster.Snapshot, name: string) -> Option<cluster.Member> {
+    for member in peers.members {
+        if member.id.display() == name && member.state == cluster.State.Alive {
+            return .Some(member);
+        }
+    }
+    .None
+}
+
+enum Ready {
+    Router(Control, Status);
+    Isolated(processor.Processor);
+}
+
+fn execute(ready: Ready, work: Work) -> Outcome {
+    let job = work.job;
+    match ready {
+        .Router(worker, status) => deliver(worker, status, job),
+        .Isolated(worker) => {
+            let event = processor.Event { source: f"job-{job.seq}", body: job.label };
+            let module = work.module.expect("job requires a portable transform");
+            match portable.attempt(worker, module, event) {
+                .Ok(.Ok(.Some(value))) => .Output(value),
+                .Ok(.Ok(.None)) => .Filtered,
+                .Ok(.Err(_)) => .Rejected,
+                .Err(_) => .Unknown,
+            }
+        }
+    }
+}
+
+fn join(member: cluster.Member, router: Option<Transform>, name: string) -> Option<Ready> {
+    let module = match router {
+        .Some(value) => value,
+        .None => {
+            let worker = service.receive_from<processor.Processor>(member.id) handle reason {
+                println(f"grant {name} {reason}");
+                return .None;
+            };
+            println(f"ready {name} {member.session} isolated");
+            return .Some(.Isolated(worker));
+        }
+    };
+    let worker = service.receive_from<Control>(member.id) handle reason {
+        println(f"grant {name} {reason}");
+        return .None;
+    };
+    let status = activate(worker, module, name) handle reason {
+        println(f"activation {name} {reason}");
+        return .None;
+    };
+    println(f"ready {name} {member.session} {status.epoch} {status.digest}");
+    .Some(.Router(worker, status))
+}
+
+// One outstanding call per worker. Loss of an answer leaves an unknown
+// effect. Never turn it into a second delivery on a surviving peer.
+pub fn attend(queue: Queue, name: string, module: Option<Transform>) {
+    let peers = cluster.watch().expect("observe membership");
+    let (signal, wake): (stream.Sink<()>, stream.Stream<()>) = stream.pipe(1).expect("worker notification");
+    queue.subscribe(name, signal).expect("subscribe worker");
+    var current: Option<Ready> = .None;
+    var last: Option<cluster.Member> = .None;
+    var paused = false;
+    var recent = "";
+    while !queue.closing().expect("queue state") {
+        let snapshot = peers.snapshot().expect("current peers");
+        // Only a retired session needs a new grant. A suspect worker
+        // keeps its handle but takes no jobs until it is alive again.
+        if let .Some(previous) = last {
+            if service.retired(snapshot, previous) {
+                println(f"left {name}");
+                current = .None;
+                last = .None;
+                recent = "";
+                paused = false;
+            }
+        }
+        if let .Some(live) = member_for(snapshot, name) {
+            if last.is_none() {
+                last = .Some(live);
+                current = scope within 60s {
+                    join(live, module, name)
+                } handle problem {
+                    println(f"join failed {name} {problem}");
+                    .None
+                };
+                if current.is_none() {
+                    println(f"refused {name}");
+                }
+                continue;
+            }
+            if paused {
+                println(f"resumed {name} {live.session}");
+                paused = false;
+            }
+            if let .Some(ready) = current {
+                if let .Some(work) = queue.take(name, recent).expect("claim work") {
+                    let result = scope within 30s {
+                        execute(ready, work)
+                    } handle _ { .Unknown };
+                    queue.finish(work.job.seq, name, result).expect("record result");
+                    match result {
+                        .Output(_) | .Filtered => {
+                            if let .Some(code) = work.module {
+                                recent = code.digest;
+                            }
+                        }
+                        .Stale | .Unknown => {
+                            current = .None;
+                        }
+                        _ => {}
+                    }
+                    continue;
+                }
+            }
+        } else if last.is_some() && !paused {
+            println(f"paused {name}");
+            paused = true;
+        }
+        select {
+            _ from peers.changes.recv() => {}
+            _ from wake.recv() => {}
+        }
+    }
+}

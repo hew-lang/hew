@@ -38,7 +38,11 @@ impl Parser<'_> {
         clippy::too_many_lines,
         reason = "actor decl parsing has many fields and sections"
     )]
-    pub(crate) fn parse_actor_decl(&mut self, visibility: Visibility) -> Option<ActorDecl> {
+    pub(crate) fn parse_actor_decl(
+        &mut self,
+        visibility: Visibility,
+        attrs: &[Attribute],
+    ) -> Option<ActorDecl> {
         let is_interface = !self.eat(&Token::Actor);
         if is_interface {
             self.advance_contextual_keyword();
@@ -311,6 +315,11 @@ impl Parser<'_> {
 
         Some(ActorDecl {
             is_interface,
+            wire_owner: if is_interface {
+                self.interface_wire_owner(attrs, name)
+            } else {
+                None
+            },
             visibility,
             name,
             type_params,
@@ -328,6 +337,35 @@ impl Parser<'_> {
             doc_comment: None,
             max_heap_bytes: None, // set by parse_item from outer #[max_heap] attr
         })
+    }
+
+    fn interface_wire_owner(&mut self, attrs: &[Attribute], name: Ident) -> Option<String> {
+        let mut owner = None;
+        for attr in attrs.iter().filter(|attr| attr.name == "wire") {
+            let error = match attr.args.as_slice() {
+                [AttributeArg::KeyValue { key, value }] if key == "owner" => {
+                    let mut path = value.rsplit('.');
+                    if owner.is_some() {
+                        "duplicate wire owner"
+                    } else if path.next() != Some(name.name.as_str()) {
+                        "wire owner must end with the declared interface name"
+                    } else if !path.all(crate::is_import_path_segment) {
+                        "invalid module path in wire owner"
+                    } else {
+                        owner = Some(value.clone());
+                        continue;
+                    }
+                }
+                _ => "an interface wire attribute requires exactly one owner",
+            };
+            self.error_at_with_kind_and_hint(
+                error.to_string(),
+                attr.span.clone(),
+                format!(r#"use #[wire(owner = "module.{name}")]"#),
+                ParseDiagnosticKind::AttributeArgument,
+            );
+        }
+        owner
     }
 
     pub(crate) fn parse_overflow_policy(&mut self) -> Option<OverflowPolicy> {

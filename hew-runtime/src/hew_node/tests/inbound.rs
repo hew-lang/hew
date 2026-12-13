@@ -1396,20 +1396,6 @@ fn admitted_lifecycle_observes_peer_cleanup_and_revokes_only_future_setup() {
     }
 }
 
-/// Read one length-prefixed frame, proving the node accepted the connection
-/// and entered its handshake.
-fn read_handshake_frame(stream: &mut std::net::TcpStream) {
-    use std::io::Read;
-    let mut header = [0_u8; 4];
-    stream
-        .read_exact(&mut header)
-        .expect("node sends its handshake to an accepted connection");
-    let mut frame = vec![0_u8; u32::from_le_bytes(header) as usize];
-    stream
-        .read_exact(&mut frame)
-        .expect("complete handshake frame");
-}
-
 #[test]
 fn silent_inbound_handshake_does_not_stall_other_admissions() {
     use std::io::Read;
@@ -1425,7 +1411,7 @@ fn silent_inbound_handshake_does_not_stall_other_admissions() {
     silent
         .set_read_timeout(Some(budget * 3))
         .expect("set silent peer read timeout");
-    read_handshake_frame(&mut silent);
+    stall_before_client_finished(&mut silent);
     let silent_since = std::time::Instant::now();
 
     // One attempt, no retry: it must be admitted while the silent one waits.
@@ -1466,7 +1452,7 @@ fn silent_inbound_handshake_does_not_stall_other_admissions() {
     pending
         .set_read_timeout(Some(budget * 3))
         .expect("set second silent peer read timeout");
-    read_handshake_frame(&mut pending);
+    stall_before_client_finished(&mut pending);
     let stopping = std::time::Instant::now();
     // SAFETY: both nodes remain owned by this test.
     unsafe {

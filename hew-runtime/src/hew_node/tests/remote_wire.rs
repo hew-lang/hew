@@ -88,21 +88,20 @@ fn two_node_remote_ask_reply_records_remote_attribution() {
     crate::registry::hew_registry_clear();
 }
 
-/// Transitional wire routing: the v1 handshake advertises the node's
-/// configured route slot. After an authorized quic-mesh handshake, the
-/// responder must observe the initiator under that exact slot, and the
-/// credential-bound authenticated route must resolve to the same slot. This
-/// proves the two-part invariant the
-/// `ctrl-frame-binds-to-authenticated-peer` lesson requires: the handshake
-/// `NodeId` is BOTH credential-bound AND equal to the operator-pinned id.
-///
-/// If the initiator advertised anything other than its bound id, admission
-/// on the responder would reject it (credential / `NodeId` mismatch) and no
-/// connection would key to `ID_A` at all — so a successful observation of
-/// `ID_A` here is a positive proof of the binding, not a coincidence.
+#[test]
+fn tcp_peer_resolves_the_pinned_signer_to_its_local_slot() {
+    check_peer_route_slot(start_authorized_tcp_pair);
+}
+
 #[cfg(feature = "quic")]
 #[test]
 fn wire_route_slot_peer_observes_configured_slot() {
+    check_peer_route_slot(start_authorized_quic_mesh_pair);
+}
+
+/// The authenticated peer signer determines the receiver-local route slot.
+/// Neither the TLS certificate nor a peer's advertised identity assigns it.
+fn check_peer_route_slot(start: fn(u16, u16) -> (TestNode, u16, TestNode, u16)) {
     // Configured slots chosen to be unrelated to any PID-derived scheme.
     const ID_A: u16 = 331;
     const ID_B: u16 = 332;
@@ -110,7 +109,7 @@ fn wire_route_slot_peer_observes_configured_slot() {
     let _guard = crate::runtime_test_guard();
     crate::registry::hew_registry_clear();
 
-    let (node1, _node1_port, node2, node2_port) = start_authorized_quic_mesh_pair(ID_A, ID_B);
+    let (node1, _node1_port, node2, node2_port) = start(ID_A, ID_B);
 
     let connect_addr = CString::new(format!("127.0.0.1:{node2_port}")).unwrap();
     connect_started_nodes(&node1, &node2, &connect_addr);
@@ -993,7 +992,7 @@ fn unconfigured_peer_pair_rejected_during_connection_admission() {
     crate::registry::hew_registry_clear();
 
     // Each TestNode has a real local identity, but neither snapshot binds the
-    // other peer's Noise key to its claimed route slot.
+    // other peer's signer to its claimed route slot.
     let node1_bind = CString::new("127.0.0.1:0").unwrap();
     // SAFETY: bind address is a valid C string for the duration of this test.
     let node1 = unsafe { TestNode::new(342, &node1_bind) };

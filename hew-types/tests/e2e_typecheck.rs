@@ -2000,18 +2000,22 @@ fn wasm_http_server_surface_rejected_before_codegen() {
         fn inspect(server: http.Server, req: http.Request) -> string {
             let _next = server.accept();
             let _sent = req.respond_text(200, "ok").is_ok();
+            server.stop_accepting();
+            server.cancel_connections();
             server.close();
             req.path()
         }
 
         fn main() {
             let _ = http.listen(":8080");
+            let limits = http.Limits { max_connections: 8, request_timeout: 1s, max_connection_age: .None };
+            let _ = http.listen_with(":8081", limits);
         }
         "#,
     );
     let count = platform_limitation_error_count(&output, "HTTP server operations");
     assert!(
-        count >= 4,
+        count >= 7,
         "expected http server module and handle surfaces to be rejected on WASM, got: {:#?}",
         output.errors
     );

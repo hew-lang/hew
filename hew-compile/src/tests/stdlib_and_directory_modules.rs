@@ -6,7 +6,7 @@ use hew_parser::ast::Item;
 use hew_parser::module::ModulePath;
 
 use super::{write_package_manifest, write_source, write_toml};
-use crate::diagnostics::retain_user_facing_diagnostics;
+use crate::diagnostics::{retain_user_facing_diagnostics, StdlibSources};
 use crate::manifest::load_manifest_metadata;
 use crate::module_loader::undeclared_imports;
 use crate::{
@@ -29,7 +29,14 @@ fn user_surface_removes_imported_stdlib_diagnostics() {
     stdlib.filename = Some(std_source);
     let mut diagnostics = vec![user, stdlib];
 
-    retain_user_facing_diagnostics(&root, &[std_dir], &mut diagnostics);
+    retain_user_facing_diagnostics(
+        &root,
+        &StdlibSources::new(&FrontendOptions {
+            module_search_paths: Some(vec![std_dir.parent().unwrap().to_path_buf()]),
+            ..Default::default()
+        }),
+        &mut diagnostics,
+    );
 
     assert_eq!(diagnostics.len(), 1);
     assert_eq!(diagnostics[0].filename.as_deref(), Some(root.as_str()));
@@ -78,7 +85,14 @@ fn direct_stdlib_check_retains_source_diagnostics() {
     diagnostic.filename = Some(std_source.clone());
     let mut diagnostics = vec![diagnostic];
 
-    retain_user_facing_diagnostics(&std_source, &[std_dir], &mut diagnostics);
+    retain_user_facing_diagnostics(
+        &std_source,
+        &StdlibSources::new(&FrontendOptions {
+            module_search_paths: Some(vec![std_dir.parent().unwrap().to_path_buf()]),
+            ..Default::default()
+        }),
+        &mut diagnostics,
+    );
 
     assert_eq!(diagnostics.len(), 1);
     assert_eq!(
@@ -100,7 +114,14 @@ fn user_std_directory_is_not_treated_as_the_configured_stdlib() {
     diagnostic.filename = Some(user_source.clone());
     let mut diagnostics = vec![diagnostic];
 
-    retain_user_facing_diagnostics(&root, &[configured_std], &mut diagnostics);
+    retain_user_facing_diagnostics(
+        &root,
+        &StdlibSources::new(&FrontendOptions {
+            module_search_paths: Some(vec![configured_std.parent().unwrap().to_path_buf()]),
+            ..Default::default()
+        }),
+        &mut diagnostics,
+    );
 
     assert_eq!(diagnostics.len(), 1);
     assert_eq!(
@@ -391,6 +412,30 @@ fn embedded_directory_modules_resolve_peers_from_relative_roots() {
             }
         }
     }
+    // The supplied document has the same path as an unrelated real
+    // file. Physical debug metadata must never borrow that file's text.
+    let dir = tempfile::tempdir().unwrap();
+    let name = write_source(dir.path(), "playground.hew", "unrelated host file");
+    let mut options = FrontendOptions {
+        documents: documents.clone(),
+        module_search_paths: Some(vec![root.to_path_buf()]),
+        target: SessionTarget::browser(),
+        ..Default::default()
+    };
+    options
+        .documents
+        .insert(&name, "fn main() { println(42); }");
+    let state = run_file_frontend_to_typecheck(&name, &options).unwrap();
+    let checked = state.typecheck_result.tco.as_ref().unwrap();
+    let session = Session::from_frontend_options(&options)
+        .lower_program(&state.program, checked)
+        .unwrap();
+    assert!(session.sources.is_empty());
+    let stdlib = StdlibSources::new(&options);
+    assert!(stdlib.contains(&root.join("std/string.hew")));
+    assert!(!stdlib.contains(&root.join("std/absent.hew")));
+    assert!(!stdlib.contains(&repo.join("std/string.hew")));
+
     for import in ["std.net.http.codec", "std.net.http.codec.request"] {
         let source = format!("import {import}; fn main() {{}}");
         let mut program = parse_source(&source, "playground.hew").expect("import source");

@@ -187,24 +187,20 @@ fn dead_node_is_detected_by_survivor_via_driven_swim() {
     crate::registry::hew_registry_clear();
 }
 
-/// No false positive: two connected, both-alive nodes run the driven SWIM
-/// detector for many simulated protocol periods and neither is wrongly
-/// declared DEAD.
-///
-/// This proves the detector does not kill a slow-but-reachable peer: as
-/// long as the mesh connection stays up (refreshing last-seen via incoming
-/// SWIM frames) the tick never escalates either node.
-///
-/// Runs under simulated time.  The test explicitly advances `SIMTIME_MS`
-/// by one protocol period at a time, observing fresh peer timestamps
-/// between advances so the loopback TCP ping-ack round-trip completes and
-/// the connection-reader thread can update `last_seen_ms = hew_now_ms()`.
-/// This is load-immune: the SWIM thresholds are in sim time, so high CPU
-/// overhead (e.g. from `TSan` or coverage instrumentation) never causes a
-/// false-DEAD verdict.
+#[test]
+fn live_tcp_peers_refresh_swim_contact() {
+    check_live_swim_peers(start_authorized_tcp_pair);
+}
+
 #[cfg(feature = "quic")]
 #[test]
 fn alive_node_is_not_falsely_killed_by_driven_swim() {
+    check_live_swim_peers(start_authorized_quic_mesh_pair);
+}
+
+/// Wait for fresh authenticated contact each period before advancing simulated
+/// time. Both nodes must remain alive across the full suspicion timeout.
+fn check_live_swim_peers(start: fn(u16, u16) -> (TestNode, u16, TestNode, u16)) {
     const NODE_A: u16 = 342;
     const NODE_B: u16 = 343;
     // Number of simulated protocol periods to observe.  3 periods span
@@ -218,11 +214,7 @@ fn alive_node_is_not_falsely_killed_by_driven_swim() {
     let _swim_env = SwimTimingEnv::fast();
     crate::registry::hew_registry_clear();
 
-    // Cross-bound SPKI→NodeId credentials → Strict authorized connection.
-    // Driven SWIM requires an authenticated peer (D9 gates the handler).
-    let (node_a, _node_a_port, node_b, node_b_port) =
-        start_authorized_quic_mesh_pair(NODE_A, NODE_B);
-
+    let (node_a, _node_a_port, node_b, node_b_port) = start(NODE_A, NODE_B);
     let connect_addr = CString::new(format!("127.0.0.1:{node_b_port}")).unwrap();
     connect_started_nodes(&node_a, &node_b, &connect_addr);
 

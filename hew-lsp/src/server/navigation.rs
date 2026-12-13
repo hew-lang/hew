@@ -2,7 +2,7 @@ use std::collections::{HashMap, HashSet};
 
 use dashmap::DashMap;
 use hew_analysis::util::compute_line_offsets;
-use hew_parser::ast::{ImportDecl, ImportSpec, Item, Span};
+use hew_parser::ast::{ImportDecl, Item, Span};
 use hew_parser::ParseResult;
 use tower_lsp_server::ls_types::{
     DocumentLink, Location, PrepareRenameResponse, Range, TextEdit, Uri as Url, WorkspaceEdit,
@@ -469,7 +469,7 @@ fn build_named_importer_index(documents: &DashMap<Url, DocumentState>) -> NamedI
         let doc = entry.value();
 
         for (import, item_span) in collect_import_items(&doc.parse_result) {
-            let Some(ImportSpec::Names(names)) = &import.spec else {
+            let Some(spec) = &import.spec else {
                 continue;
             };
             let Some(resolved_uri) = compute_import_uri(
@@ -480,7 +480,7 @@ fn build_named_importer_index(documents: &DashMap<Url, DocumentState>) -> NamedI
                 continue;
             };
 
-            for import_name in names {
+            for import_name in spec.items() {
                 let Some((import_name_span, visible_name_span)) =
                     find_named_import_spans(&doc.source, &item_span, import_name)
                 else {
@@ -547,7 +547,7 @@ pub(super) fn find_named_import_match(
     documents: &DashMap<Url, DocumentState>,
 ) -> Option<NamedImportMatch> {
     for (import, item_span) in collect_import_items(parse_result) {
-        let Some(ImportSpec::Names(names)) = &import.spec else {
+        let Some(spec) = &import.spec else {
             continue;
         };
         let Some(imported_uri) = compute_import_uri(
@@ -558,7 +558,7 @@ pub(super) fn find_named_import_match(
             continue;
         };
 
-        for import_name in names {
+        for import_name in spec.items() {
             let visible_name = import_name
                 .alias
                 .map_or(import_name.name.name.as_str(), |ident| ident.name.as_str());
@@ -1802,32 +1802,22 @@ fn find_cross_file_definition_impl(
         };
         let path = target_uri.to_checked_file_path()?;
 
-        // Determine which name to search for in the target file, based on
-        // what this import makes visible in the current scope.
-        let search_name: &str = match &import.spec {
-            Some(ImportSpec::Names(names)) => {
-                // Find the entry whose visible name (alias if present, otherwise
-                // the original name) matches `word`.
-                let Some(entry) = names.iter().find(|n| {
-                    n.alias
-                        .map_or(n.name.name.as_str(), |ident| ident.name.as_str())
-                        == word
-                }) else {
-                    continue; // this import does not bring `word` into scope
-                };
-                entry.name.name.as_str() // search target file by the *original* name
-            }
-            None => {
-                // Bare path import (`import foo.bar`).  The last path segment
-                // is itself a navigable target (e.g. cursor on `bar`).
-                if import.path.last().map(|ident| ident.name.as_str()) == Some(word)
-                    && (documents.contains_key(&target_uri) || path.exists())
-                {
-                    return Some((target_uri, Range::default()));
-                }
-                continue;
-            }
+        // Selections retain the same module qualifier as whole imports.
+        if import
+            .module_binding()
+            .is_some_and(|binding| binding.name.as_str() == word)
+            && (documents.contains_key(&target_uri) || path.exists())
+        {
+            return Some((target_uri, Range::default()));
+        }
+        let Some(spec) = &import.spec else { continue };
+        let Some(entry) = spec
+            .items()
+            .find(|name| name.alias.unwrap_or(name.name).name.as_str() == word)
+        else {
+            continue;
         };
+        let search_name = entry.name.name.as_str();
         if !seen.insert(target_uri.clone()) {
             continue;
         }
@@ -2103,7 +2093,7 @@ mod tests {
             .into_iter()
             .next()
             .expect("expected import item");
-        let Some(ImportSpec::Names(names)) = import.spec else {
+        let Some(hew_parser::ast::ImportSpec::Names(names)) = import.spec else {
             panic!("expected named import");
         };
         let import_name = names.first().expect("expected imported name");

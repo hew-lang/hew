@@ -639,23 +639,51 @@ fn cross_file_goto_aliased_import_resolves_by_alias() {
 }
 
 #[test]
-fn cross_file_goto_selected_import_resolves_to_open_document() {
-    let main_source = "import counter.{ Counter };\nfn main() {}";
-    let counter_source = "type Counter {\n    value: i32;\n}\n";
-
-    let main_uri = make_test_uri("/project/main.hew");
-    let counter_uri = make_test_uri("/project/counter.hew");
-
-    let documents: DashMap<Url, DocumentState> = DashMap::new();
-    documents.insert(main_uri.clone(), make_doc(main_source));
-    documents.insert(counter_uri.clone(), make_doc(counter_source));
-
-    let imports = collect_imports(main_source);
-    let result = find_cross_file_definition(&main_uri, &imports, "Counter", &documents);
-
-    assert!(result.is_some(), "selected import should resolve Counter");
-    let (uri, _range) = result.unwrap();
-    assert_eq!(uri, counter_uri);
+fn selective_self_and_each_selected_type_navigate_to_their_own_module() {
+    let main = make_test_uri("/project/main.hew");
+    let pool = make_test_uri("/project/pool.hew");
+    let portable = make_test_uri("/project/portable.hew");
+    let source = "import pool.{self, Job};
+import portable.{self, Transform};
+fn run(j: Job, t: Transform) { pool.read(j); portable.read(t); }";
+    let (service, _socket) = tower_lsp_server::LspService::new(|client| {
+        HewLanguageServer::new_with_options(client, Vec::new())
+    });
+    let server = service.inner();
+    server.documents.insert(main.clone(), make_doc(source));
+    server.documents.insert(
+        pool.clone(),
+        make_doc("pub type Job { id: i64; }\npub fn read(j: Job) {}"),
+    );
+    server.documents.insert(
+        portable.clone(),
+        make_doc("pub type Transform { factor: i64; }\npub fn read(t: Transform) {}"),
+    );
+    let offsets = compute_line_offsets(source);
+    for (token, target) in [
+        ("self, Job", &pool),
+        ("self, Transform", &portable),
+        ("pool.read", &pool),
+        ("portable.read", &portable),
+        ("Job,", &pool),
+        ("Transform)", &portable),
+    ] {
+        let at = source.find(token).unwrap();
+        let params = GotoDefinitionParams {
+            text_document_position_params: tower_lsp_server::ls_types::TextDocumentPositionParams {
+                text_document: TextDocumentIdentifier { uri: main.clone() },
+                position: offset_range_to_lsp(source, &offsets, at, at).start,
+            },
+            work_done_progress_params: WorkDoneProgressParams::default(),
+            partial_result_params: PartialResultParams::default(),
+        };
+        let Some(GotoDefinitionResponse::Scalar(location)) =
+            handlers::navigation::goto_definition(server, &params)
+        else {
+            panic!("missing definition for {token}");
+        };
+        assert_eq!(&location.uri, target, "{token}");
+    }
 }
 
 #[test]

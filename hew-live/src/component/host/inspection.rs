@@ -7,8 +7,8 @@ use hew_observe_protocol::LiveExecution;
 use serde::{Deserialize, Serialize};
 
 use super::{
-    Arc, Delivery, Deployment, Error, Event, Host, Mutex, Prepared, ServiceCall, Services,
-    ServicesFor, Snapshot, Stage, Status,
+    Arc, Delivery, Deployment, Error, Event, Host, IsolatedInstance, Mutex, Prepared, ServiceCall,
+    Services, Snapshot, Stage, Status,
 };
 
 /// Metadata-only observation. Implementations must not re-enter this host.
@@ -187,13 +187,6 @@ impl Services for SimulatedServices {
     }
 }
 
-struct PreviewInstance(Arc<super::Instance>);
-impl Drop for PreviewInstance {
-    fn drop(&mut self) {
-        self.0.worker.abort();
-    }
-}
-
 impl Host {
     /// Execute prepared code with explicit state, input and ordered simulated
     /// services. This shares the host engine but never its production grants.
@@ -237,20 +230,16 @@ impl Host {
             needs_input: None,
             changed: Arc::clone(&changed),
         }));
-        let isolated = Arc::new(Self {
-            engine: self.engine.clone(),
-            services: ServicesFor::Router(Arc::new(SimulatedServices(Arc::clone(&simulation)))),
-            observer: self.observer.clone(),
-            mode: "preview",
-            policy: Arc::clone(&self.policy),
-            budgets: Arc::clone(&self.budgets),
-        });
+        let isolated = self.isolated(
+            Arc::new(SimulatedServices(Arc::clone(&simulation))),
+            "preview",
+        );
         tokio::time::timeout(within, async {
             let deployment = isolated.activate(prepared, input.state).await?;
             // Unlike a production caller's expiry, this boundary owns the
             // entire isolated preview. Retain explicit abort authority so a
             // missing fixture or deadline cannot leave a detached guest running.
-            let instance = PreviewInstance(Arc::clone(&deployment.active.read().await.instance));
+            let instance = IsolatedInstance(Arc::clone(&deployment.active.read().await.instance));
             let result = tokio::select! {
                 biased;
                 () = changed.notified() => None,

@@ -350,13 +350,10 @@ impl Checker {
         module_name: &str,
         source_paths: &[std::path::PathBuf],
     ) {
-        if source_paths.iter().any(|source| {
-            crate::module_registry::is_canonical_stdlib_module_source(
-                source,
-                module_name,
-                self.module_registry.std_roots(),
-            )
-        }) {
+        if source_paths
+            .iter()
+            .any(|source| self.module_registry.is_std_source(source, module_name))
+        {
             self.canonical_std_module_sources
                 .insert(module_name.to_string());
         }
@@ -669,13 +666,7 @@ impl Checker {
             .module_registry
             .get(module_full_path)
             .and_then(|info| info.source_path.as_deref())
-            .is_some_and(|source| {
-                crate::module_registry::is_canonical_stdlib_module_source(
-                    source,
-                    module_full_path,
-                    self.module_registry.std_roots(),
-                )
-            });
+            .is_some_and(|source| self.module_registry.is_std_source(source, module_full_path));
         if self.defs.module_has_source_declarations(identity_module) {
             let mut files: Vec<crate::ModuleId> = item_sources
                 .iter()

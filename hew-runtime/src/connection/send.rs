@@ -259,7 +259,8 @@ fn claim_send_admitted(
                 && owner.session_incarnation == claim.session_incarnation
                 && owner.credential == credential
         });
-    (published && !claim.publication_removed.load(Ordering::Acquire)).then_some(claim)
+    (published && !claim.publication_removed.load(Ordering::Acquire) && claim.channel.valid())
+        .then_some(claim)
 }
 
 pub(crate) fn claim_send_by_identity(

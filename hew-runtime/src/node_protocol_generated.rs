@@ -725,8 +725,7 @@ impl SwimControl {
 }
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct ClusterMember {
-    pub(crate) transport: u8,
-    pub(crate) credential: Vec<u8>,
+    pub(crate) signer: Vec<u8>,
 }
 impl ClusterMember {
     pub(crate) fn encode(&self, format: Format) -> Vec<u8> {
@@ -738,41 +737,27 @@ impl ClusterMember {
         let mut source = Source::new(format, bytes)?.reject_unknown_fields();
         Self::read(&mut source)
     }
-    const MEMBERS: &'static [Member<'static>] = &[
-        Member::new("transport", 1, 0),
-        Member::new("credential", 2, 0),
-    ];
+    const MEMBERS: &'static [Member<'static>] = &[Member::new("signer", 1, 0)];
     fn write(&self, sink: &mut Sink<'_>) {
         sink.record_begin(Table::new(Self::MEMBERS, true));
         sink.field(0);
-        let value = &self.transport;
-        sink.u64(u64::from(*value));
-        sink.field(1);
-        let value = &self.credential;
+        let value = &self.signer;
         sink.bytes(value);
         sink.record_end();
     }
     fn read(source: &mut Source<'_>) -> Result<Self, DecodeError> {
         source.record_begin(Table::new(Self::MEMBERS, true))?;
-        let mut transport = None;
-        let mut credential = None;
+        let mut signer = None;
         while let Some(index) = source.record_next()? {
             match index {
                 0 => {
-                    transport = Some(
-                        u8::try_from(source.read_u64(u64::from(u8::MAX))?)
-                            .expect("checked integer width"),
-                    );
-                }
-                1 => {
-                    credential = Some(source.read_bytes()?);
+                    signer = Some(source.read_bytes()?);
                 }
                 _ => unreachable!("checked record index"),
             }
         }
         Ok(Self {
-            transport: transport.expect("checked required field"),
-            credential: credential.expect("checked required field"),
+            signer: signer.expect("checked required field"),
         })
     }
 }
@@ -843,8 +828,9 @@ pub(crate) struct NodeHandshake {
     pub(crate) feature_flags: u32,
     pub(crate) node: Vec<u8>,
     pub(crate) incarnation: u32,
-    pub(crate) noise_key: Vec<u8>,
+    pub(crate) signer: Vec<u8>,
     pub(crate) enrollment: Vec<u8>,
+    pub(crate) proof: Vec<u8>,
 }
 impl NodeHandshake {
     pub(crate) fn encode(&self, format: Format) -> Vec<u8> {
@@ -862,8 +848,9 @@ impl NodeHandshake {
         Member::new("feature_flags", 3, 0),
         Member::new("node", 4, 0),
         Member::new("incarnation", 5, 0),
-        Member::new("noise_key", 6, 0),
+        Member::new("signer", 6, 0),
         Member::new("enrollment", 7, 0),
+        Member::new("proof", 8, 0),
     ];
     fn write(&self, sink: &mut Sink<'_>) {
         sink.record_begin(Table::new(Self::MEMBERS, true));
@@ -883,10 +870,13 @@ impl NodeHandshake {
         let value = &self.incarnation;
         sink.u64(u64::from(*value));
         sink.field(5);
-        let value = &self.noise_key;
+        let value = &self.signer;
         sink.bytes(value);
         sink.field(6);
         let value = &self.enrollment;
+        sink.bytes(value);
+        sink.field(7);
+        let value = &self.proof;
         sink.bytes(value);
         sink.record_end();
     }
@@ -897,8 +887,9 @@ impl NodeHandshake {
         let mut feature_flags = None;
         let mut node = None;
         let mut incarnation = None;
-        let mut noise_key = None;
+        let mut signer = None;
         let mut enrollment = None;
+        let mut proof = None;
         while let Some(index) = source.record_next()? {
             match index {
                 0 => {
@@ -929,10 +920,13 @@ impl NodeHandshake {
                     );
                 }
                 5 => {
-                    noise_key = Some(source.read_bytes()?);
+                    signer = Some(source.read_bytes()?);
                 }
                 6 => {
                     enrollment = Some(source.read_bytes()?);
+                }
+                7 => {
+                    proof = Some(source.read_bytes()?);
                 }
                 _ => unreachable!("checked record index"),
             }
@@ -943,8 +937,9 @@ impl NodeHandshake {
             feature_flags: feature_flags.expect("checked required field"),
             node: node.expect("checked required field"),
             incarnation: incarnation.expect("checked required field"),
-            noise_key: noise_key.expect("checked required field"),
+            signer: signer.expect("checked required field"),
             enrollment: enrollment.expect("checked required field"),
+            proof: proof.expect("checked required field"),
         })
     }
 }

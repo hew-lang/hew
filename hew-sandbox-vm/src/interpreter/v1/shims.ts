@@ -630,8 +630,7 @@ const UNIT_FAMILIES = {
   StringConcat: (_host, args) => str(`${text(args, 0)}${text(args, 1)}`),
   StringClone: (_host, args) => cloneValue(arg(args, 0)),
   StringEquals: (_host, args) => bool(text(args, 0) === text(args, 1)),
-  StringCompare: (_host, args) =>
-    int(BigInt(compareUtf8(text(args, 0), text(args, 1)))),
+  StringCompare: compareStrings,
   StringStartsWith: (_host, args) =>
     bool(text(args, 0).startsWith(text(args, 1))),
   StringEndsWith: (_host, args) => bool(text(args, 0).endsWith(text(args, 1))),
@@ -723,7 +722,15 @@ const UNIT_FAMILIES = {
     const value = indexed(args, 0).value;
     const separator = indexed(args, 1).value;
     const parts = separator === "" ? Array.from(value) : value.split(separator);
-    return { kind: "vector", elementType: "string", items: parts.map(str) };
+    return stringVector(parts);
+  },
+  StringLines: (_host, args) => {
+    // Like hew_string_lines, keep the final empty line and remove one
+    // trailing carriage return even on the last unterminated line.
+    const lines = indexed(args, 0).value.split("\n");
+    return stringVector(
+      lines.map((line) => (line.endsWith("\r") ? line.slice(0, -1) : line)),
+    );
   },
   StringReplace: (_host, args) =>
     str(text(args, 0).split(text(args, 1)).join(text(args, 2))),
@@ -1106,7 +1113,6 @@ const UNIT_FAMILIES = {
   StreamTryNextLayout: refused("StreamTryNextLayout"),
   StreamTrySendLayout: refused("StreamTrySendLayout"),
   StructuralFormat: resumable({ handler: "structural_format" }),
-  StringLines: refused("StringLines"),
   ProcessExit: resumable({ handler: "process_exit" }),
   SupervisorDirectId: refused("SupervisorDirectId"),
   SupervisorChildGet: refused("SupervisorChildGet"),
@@ -1352,6 +1358,8 @@ const MATH_SHIMS = {
   FromBits: (_host, args) => num(fromBits(integer(args, 0))),
   AbsI64: (_host, args) => {
     const value = integer(args, 0);
+    if (value === -(1n << 63n))
+      throw new ShimFault("integer_overflow", "integer overflow");
     return int(value < 0n ? -value : value);
   },
   MinI64: (_host, args) => int(bigMin(integer(args, 0), integer(args, 1))),
@@ -1688,6 +1696,11 @@ function formatFloatFixed(value: number, decimals: bigint): string {
 // ── externs ─────────────────────────────────────────────────────────────────
 
 const EXTERN_SHIMS: Record<string, RuntimeShim | Ordinary | undefined> = {
+  hew_string_compare: compareStrings,
+  hew_string_drop: (_host, args) => {
+    indexed(args, 0).release();
+    return UNIT;
+  },
   hew_float_to_fixed: (_host, args) =>
     str(formatFloatFixed(real(args, 0), integer(args, 1))),
   hew_arena_instance_id_new: (host) => ({
@@ -1859,7 +1872,7 @@ const EXTERN_SHIMS: Record<string, RuntimeShim | Ordinary | undefined> = {
     str(regexHandle(args)?.find(text(args, 1)) ?? ""),
   ),
   hew_regex_find_all: bridged("regexBridge", (_host, args) =>
-    regexStrings(regexHandle(args)?.findAll(text(args, 1)) ?? []),
+    stringVector(regexHandle(args)?.findAll(text(args, 1)) ?? []),
   ),
   hew_regex_capture_index_one: bridged("regexBridge", (_host, args) =>
     regexCapture(regexHandle(args)?.capture(text(args, 1), integer(args, 2))),
@@ -1868,10 +1881,10 @@ const EXTERN_SHIMS: Record<string, RuntimeShim | Ordinary | undefined> = {
     regexCapture(regexHandle(args)?.captureNamed(text(args, 1), text(args, 2))),
   ),
   hew_regex_captures_flat: bridged("regexBridge", (_host, args) =>
-    regexStrings(regexHandle(args)?.captures(text(args, 1)) ?? []),
+    stringVector(regexHandle(args)?.captures(text(args, 1)) ?? []),
   ),
   hew_regex_find_all_submatch_flat: bridged("regexBridge", (_host, args) =>
-    regexStrings(regexHandle(args)?.findAllSubmatch(text(args, 1)) ?? []),
+    stringVector(regexHandle(args)?.findAllSubmatch(text(args, 1)) ?? []),
   ),
   hew_regex_capture_width: bridged("regexBridge", (_host, args) =>
     int(BigInt(regexHandle(args)?.captureWidth() ?? 0)),
@@ -2003,12 +2016,16 @@ function regexHandle(args: VmValue[]): CompiledRegex | undefined {
   return value.kind === "regex" ? value.handle : undefined;
 }
 
-function regexStrings(items: string[]): VmValue {
+function compareStrings(_host: ShimHost, args: VmValue[]): VmValue {
+  return int(BigInt(compareUtf8(text(args, 0), text(args, 1))));
+}
+
+function stringVector(items: string[]): VmValue {
   return { kind: "vector", elementType: "string", items: items.map(str) };
 }
 
 function regexCapture(capture: string | undefined): VmValue {
-  return regexStrings(capture === undefined ? [] : [capture]);
+  return stringVector(capture === undefined ? [] : [capture]);
 }
 
 function regexGroup(args: VmValue[]): [number, number] | undefined {

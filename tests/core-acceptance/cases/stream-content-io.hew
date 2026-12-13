@@ -1,11 +1,9 @@
 import std.fs;
 
-import std.os;
-
 import std.stream;
 
 fn main() {
-    let path = f"{os.temp_dir()}/hew-stream-content-{os.pid()}.bin";
+    let path = "stream-content-io.bin";
     fs.write(path, "first\0last 🌲").expect("write input");
     assert(fs.read(path).expect("read input") == "first\0last 🌲");
     let input = stream.open(path).expect("open input").lines();

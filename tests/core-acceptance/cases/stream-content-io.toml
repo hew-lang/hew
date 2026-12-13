@@ -1,7 +1,9 @@
 [[case]]
 id = "stream-content-io"
-intent = "Content-backed stream reads and writes suspend through native I/O and preserve UTF-8, embedded NUL and empty writes."
+intent = "File and stream reads preserve UTF-8 and embedded NUL bytes after a write."
 source = "cases/stream-content-io.hew"
+fixtures = "fixtures/file-resources"
+engines = ["threads", "wasi"]
 suites = ["acceptance", "safety"]
 timeout_seconds = 30
 

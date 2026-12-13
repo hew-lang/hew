@@ -1,4 +1,4 @@
-//! A borrowed TLS operation may stop without closing its retained connection.
+//! Cancellable TCP reads and writes beneath TLS and WebSocket framing.
 
 use hew_runtime::async_io::library::SocketCancellation;
 use std::io::{self, Read, Write};
@@ -16,14 +16,18 @@ use windows_sys::Win32::Networking::WinSock::{
 const CANCEL_INTERVAL: Duration = Duration::from_millis(25);
 
 #[derive(Debug)]
-pub(super) struct TlsTcp {
+pub(super) struct CancellableTcp {
     socket: TcpStream,
+    /// During a server upgrade tungstenite yields on `WouldBlock` so the
+    /// listener can check admission and its handshake deadline.
+    #[cfg(windows)]
+    passthrough: bool,
     read_timeout: Option<Duration>,
     write_timeout: Option<Duration>,
     cancellation: Option<Arc<SocketCancellation>>,
 }
 
-impl TlsTcp {
+impl CancellableTcp {
     pub(super) fn new(socket: TcpStream) -> io::Result<Self> {
         // A Winsock blocking timeout can leave the stream indeterminate.
         // Non-blocking I/O reports exact progress before a cancellable wait.
@@ -34,21 +38,70 @@ impl TlsTcp {
             write_timeout: socket.write_timeout()?,
             socket,
             cancellation: None,
+            #[cfg(windows)]
+            passthrough: false,
         })
     }
 
     pub(super) fn set_cancellation(&mut self, cancellation: Option<Arc<SocketCancellation>>) {
         self.cancellation = cancellation;
-        #[cfg(not(windows))]
+    }
+
+    // A plain WebSocket has separate reader and writer handles for the
+    // same socket. Restore only the option this operation actually used.
+    #[cfg(not(windows))]
+    fn socket_io(
+        &mut self,
+        timeout: Option<Duration>,
+        set_timeout: fn(&TcpStream, Option<Duration>) -> io::Result<()>,
+        mut operation: impl FnMut(&mut TcpStream) -> io::Result<usize>,
+    ) -> io::Result<usize> {
         if self.cancellation.is_none() {
-            let _ = self.socket.set_read_timeout(self.read_timeout);
-            let _ = self.socket.set_write_timeout(self.write_timeout);
+            return operation(&mut self.socket);
         }
+        let deadline = timeout.map(|timeout| Instant::now() + timeout);
+        let result = loop {
+            let interval = self
+                .wait(deadline)
+                .and_then(|left| set_timeout(&self.socket, Some(left)));
+            if let Err(error) = interval {
+                break Err(error);
+            }
+            match operation(&mut self.socket) {
+                Err(error)
+                    if matches!(
+                        error.kind(),
+                        io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut
+                    ) => {}
+                result => break result,
+            }
+        };
+        // Never replace a successful partial transfer with an error. That
+        // would make the caller retry bytes already sent or received.
+        let _ = set_timeout(&self.socket, timeout);
+        result
     }
 
     pub(super) fn set_read_timeout(&mut self, timeout: Option<Duration>) -> io::Result<()> {
         self.socket.set_read_timeout(timeout)?;
         self.read_timeout = timeout;
+        Ok(())
+    }
+
+    pub(super) fn set_write_timeout(&mut self, timeout: Option<Duration>) -> io::Result<()> {
+        self.socket.set_write_timeout(timeout)?;
+        self.write_timeout = timeout;
+        Ok(())
+    }
+
+    /// Choose whether the caller handles `WouldBlock`. On Windows the
+    /// underlying socket stays nonblocking even when we wait for readiness.
+    pub(super) fn set_nonblocking(&mut self, enabled: bool) -> io::Result<()> {
+        self.socket.set_nonblocking(enabled || cfg!(windows))?;
+        #[cfg(windows)]
+        {
+            self.passthrough = enabled;
+        }
         Ok(())
     }
 
@@ -78,6 +131,9 @@ impl TlsTcp {
         interest: WSAPOLL_EVENT_FLAGS,
         mut operation: impl FnMut(&mut TcpStream) -> io::Result<usize>,
     ) -> io::Result<usize> {
+        if self.passthrough {
+            return operation(&mut self.socket);
+        }
         let deadline = timeout.map(|timeout| Instant::now() + timeout);
         loop {
             let _ = self.wait(deadline)?;
@@ -106,7 +162,7 @@ impl TlsTcp {
     }
 }
 
-impl std::ops::Deref for TlsTcp {
+impl std::ops::Deref for CancellableTcp {
     type Target = TcpStream;
 
     fn deref(&self) -> &Self::Target {
@@ -114,59 +170,38 @@ impl std::ops::Deref for TlsTcp {
     }
 }
 
-impl Read for TlsTcp {
+impl Read for CancellableTcp {
     fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
         #[cfg(windows)]
         {
             self.socket_io(self.read_timeout, POLLRDNORM, |socket| socket.read(buffer))
         }
         #[cfg(not(windows))]
-        {
-            if self.cancellation.is_none() {
-                return self.socket.read(buffer);
-            }
-            let deadline = self.read_timeout.map(|timeout| Instant::now() + timeout);
-            loop {
-                self.socket.set_read_timeout(Some(self.wait(deadline)?))?;
-                match self.socket.read(buffer) {
-                    Err(error)
-                        if matches!(
-                            error.kind(),
-                            io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut
-                        ) => {}
-                    result => return result,
-                }
-            }
-        }
+        self.socket_io(self.read_timeout, TcpStream::set_read_timeout, |socket| {
+            socket.read(buffer)
+        })
     }
 }
 
-impl Write for TlsTcp {
+impl Write for CancellableTcp {
     fn write(&mut self, buffer: &[u8]) -> io::Result<usize> {
         #[cfg(windows)]
         {
-            self.socket_io(self.write_timeout, POLLWRNORM, |socket| {
-                socket.write(buffer)
-            })
+            // A nonblocking Winsock send can accept a large frame in one
+            // call even with a small SO_SNDBUF. Keep a cancellation point
+            // between chunks. The framer retains the unsent suffix.
+            const WRITE_CHUNK: usize = 64 * 1024;
+            let bytes = if self.cancellation.is_some() {
+                &buffer[..buffer.len().min(WRITE_CHUNK)]
+            } else {
+                buffer
+            };
+            self.socket_io(self.write_timeout, POLLWRNORM, |socket| socket.write(bytes))
         }
         #[cfg(not(windows))]
-        {
-            if self.cancellation.is_none() {
-                return self.socket.write(buffer);
-            }
-            let deadline = self.write_timeout.map(|timeout| Instant::now() + timeout);
-            loop {
-                self.socket.set_write_timeout(Some(self.wait(deadline)?))?;
-                match self.socket.write(buffer) {
-                    Err(error)
-                        if matches!(
-                            error.kind(),
-                            io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut
-                        ) => {}
-                    result => return result,
-                }
-            }
-        }
+        self.socket_io(self.write_timeout, TcpStream::set_write_timeout, |socket| {
+            socket.write(buffer)
+        })
     }
 
     fn flush(&mut self) -> io::Result<()> {
@@ -174,5 +209,31 @@ impl Write for TlsTcp {
             let _ = self.wait(None)?;
         }
         self.socket.flush()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::net::TcpListener;
+
+    #[test]
+    fn a_cancellable_write_preserves_the_other_framers_read_timeout() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let socket = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+        let (mut peer, _) = listener.accept().unwrap();
+        let reader = socket.try_clone().unwrap();
+        let mut writer = CancellableTcp::new(socket).unwrap();
+        reader
+            .set_read_timeout(Some(Duration::from_secs(2)))
+            .unwrap();
+        let before = reader.read_timeout().unwrap();
+        writer.set_cancellation(Some(Arc::new(SocketCancellation::default())));
+        writer.write_all(b"x").unwrap();
+        writer.set_cancellation(None);
+        assert_eq!(reader.read_timeout().unwrap(), before);
+        let mut byte = [0];
+        peer.read_exact(&mut byte).unwrap();
+        assert_eq!(byte, *b"x");
     }
 }

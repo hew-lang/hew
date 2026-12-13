@@ -103,6 +103,8 @@ pub mod quic;
 pub mod smtp;
 // R1/R2/R3 proofs for deterministic, no-I/O string producers. These are the
 // executable authority for the corresponding `result-retention` rows.
+#[cfg(not(target_family = "wasm"))]
+mod socket_io;
 #[cfg(all(test, not(target_family = "wasm")))]
 mod string_result_retention;
 #[cfg(not(target_family = "wasm"))]

@@ -5,8 +5,7 @@
 //! programs via FFI. `host` and the result of [`hew_tls_last_error`] use
 //! managed UTF-8 strings; null is the canonical empty string.
 mod native_io;
-mod socket;
-use socket::TlsTcp;
+use crate::socket_io::CancellableTcp;
 
 use std::io::{self, Read, Write};
 use std::net::TcpStream;
@@ -55,7 +54,7 @@ const TLS_STATUS_IO_ERROR: c_int = 3;
 type TlsInner = Arc<TlsShared>;
 
 pub struct TlsShared {
-    stream: Mutex<Option<rustls::StreamOwned<rustls::ClientConnection, TlsTcp>>>,
+    stream: Mutex<Option<rustls::StreamOwned<rustls::ClientConnection, CancellableTcp>>>,
     /// Independent handle used to interrupt a blocking rustls read before join.
     shutdown: Option<TcpStream>,
     closed: AtomicBool,
@@ -116,7 +115,7 @@ impl HewTlsStream {
             inner: Arc::new(TlsShared {
                 stream: Mutex::new(Some(rustls::StreamOwned::new(
                     stream.conn,
-                    TlsTcp::new(stream.sock).expect("test TLS socket timeouts"),
+                    CancellableTcp::new(stream.sock).expect("test TLS socket timeouts"),
                 ))),
                 shutdown: Some(shutdown),
                 closed: AtomicBool::new(false),
@@ -365,7 +364,8 @@ fn connect_tls(
         inner: Arc::new(TlsShared {
             stream: Mutex::new(Some(rustls::StreamOwned::new(
                 connection,
-                TlsTcp::new(tcp).map_err(|err| ConnectFailure::from_io("socket timeout", &err))?,
+                CancellableTcp::new(tcp)
+                    .map_err(|err| ConnectFailure::from_io("socket timeout", &err))?,
             ))),
             shutdown: Some(shutdown),
             closed: AtomicBool::new(false),

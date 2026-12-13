@@ -5,6 +5,7 @@
 //! retain their pointer-and-length storage, released with the message handle.
 
 use crate::bind_addr::normalize_bind_addr;
+use crate::socket_io::CancellableTcp;
 use crate::tls::{self, ConnectFailure, Trust};
 use hew_cabi::string::{string_as_str, string_from_str, HewString};
 use hew_runtime::async_io::library::{self, SocketCancellation};
@@ -152,7 +153,7 @@ use write_gate::WriteOperationGate;
 /// Progress through partial records never restarts the operation's clock.
 #[derive(Debug)]
 struct DeadlineTcp {
-    socket: TcpStream,
+    socket: CancellableTcp,
     read_timeout: Option<Duration>,
     write_timeout: Option<Duration>,
     deadline: Option<Instant>,
@@ -164,7 +165,7 @@ impl DeadlineTcp {
         Ok(Self {
             read_timeout: socket.read_timeout()?,
             write_timeout: socket.write_timeout()?,
-            socket,
+            socket: CancellableTcp::new(socket)?,
             deadline: None,
             session: None,
         })
@@ -172,7 +173,7 @@ impl DeadlineTcp {
 
     fn try_clone(&self) -> io::Result<Self> {
         Ok(Self {
-            socket: self.socket.try_clone()?,
+            socket: CancellableTcp::new(self.socket.try_clone()?)?,
             read_timeout: self.read_timeout,
             write_timeout: self.write_timeout,
             deadline: None,
@@ -706,12 +707,15 @@ fn send_ws_with_operation_gate(
     inner: &HewWsConnInner,
     framer: &mut PlMutexGuard<'_, Option<HewWs>>,
     message: Message,
-    cancellation: Option<&SocketCancellation>,
+    cancellation: Option<&Arc<SocketCancellation>>,
 ) -> Result<(), tungstenite::Error> {
     let _gate = match &inner.write_operation_gate {
-        Some(gate) if cancellation.is_some() => {
-            Some(lock_gate_for_send(inner, gate, framer, cancellation)?)
-        }
+        Some(gate) if cancellation.is_some() => Some(lock_gate_for_send(
+            inner,
+            gate,
+            framer,
+            cancellation.map(Arc::as_ref),
+        )?),
         Some(gate) => Some(gate.lock(framer)),
         None => None,
     };
@@ -725,7 +729,23 @@ fn send_ws_with_operation_gate(
     {
         return Err(tungstenite::Error::AlreadyClosed);
     }
-    ws.send(message)
+    // Winsock shutdown does not reliably interrupt a send already in
+    // progress. Pass the active request down to the same readiness wait
+    // used by TLS. Keep the token scoped to this framer operation.
+    if let Some(cancel) = cancellation {
+        with_tcp_stream(ws, |tcp| {
+            tcp.socket.set_cancellation(Some(Arc::clone(cancel)));
+            Ok(())
+        })?;
+    }
+    let result = ws.send(message);
+    if cancellation.is_some() {
+        with_tcp_stream(ws, |tcp| {
+            tcp.socket.set_cancellation(None);
+            Ok(())
+        })?;
+    }
+    result
 }
 
 /// Native send jobs own their inputs, but lock waits must still relinquish the
@@ -1325,13 +1345,13 @@ fn ws_io_errno(err: &io::Error) -> i64 {
 fn send_ws_message(
     inner: &Arc<HewWsConnInner>,
     message: Message,
-    cancellation: Option<&SocketCancellation>,
+    cancellation: Option<&Arc<SocketCancellation>>,
 ) -> Result<(), tungstenite::Error> {
     if let Some(cancellation) = cancellation {
         // A cancelled WebSocket send may already have written a frame prefix.
         // Unlike a borrowed TLS byte operation, it forfeits connection reuse:
-        // shutdown interrupts a blocked plain or TLS write immediately and
-        // prevents another framer from flushing that abandoned frame later.
+        // shutdown prevents another framer from flushing the abandoned
+        // frame, while the transport observes cancellation during a wait.
         let socket = inner
             .shutdown_stream
             .as_ref()
@@ -1339,13 +1359,13 @@ fn send_ws_message(
         cancellation.bind(socket)?;
     }
     if let Some(write_ws_mutex) = inner.write_ws.as_ref() {
-        let mut guard = lock_for_send(inner, write_ws_mutex, cancellation)?;
+        let mut guard = lock_for_send(inner, write_ws_mutex, cancellation.map(Arc::as_ref))?;
         if guard.is_none() {
             return Err(tungstenite::Error::AlreadyClosed);
         }
         return send_ws_with_operation_gate(inner, &mut guard, message, cancellation);
     }
-    let mut guard = lock_for_send(inner, &inner.ws, cancellation)?;
+    let mut guard = lock_for_send(inner, &inner.ws, cancellation.map(Arc::as_ref))?;
     if guard.is_none() {
         return Err(tungstenite::Error::AlreadyClosed);
     }
@@ -1358,7 +1378,7 @@ fn send_shared(
     inner: &Arc<HewWsConnInner>,
     message: Message,
     operation: &str,
-    cancellation: Option<&SocketCancellation>,
+    cancellation: Option<&Arc<SocketCancellation>>,
 ) -> SendCompletion {
     match send_ws_message(inner, message, cancellation) {
         Ok(()) => Ok(()),
@@ -1732,17 +1752,17 @@ fn accept_connection(
                 if accept_cancelled(inner, request) {
                     return HewWsAcceptResult::Cancelled;
                 }
-                if let Err(err) = stream.set_nonblocking(true) {
-                    eprintln!("[accept] failed to prepare cancellable handshake: {err}");
-                    return HewWsAcceptResult::Error;
-                }
-                let stream = match DeadlineTcp::new(stream) {
+                let mut stream = match DeadlineTcp::new(stream) {
                     Ok(stream) => stream,
                     Err(error) => {
-                        eprintln!("[accept] failed to inspect socket timeouts: {error}");
+                        eprintln!("[accept] failed to prepare socket: {error}");
                         return HewWsAcceptResult::Error;
                     }
                 };
+                if let Err(err) = stream.socket.set_nonblocking(true) {
+                    eprintln!("[accept] failed to prepare cancellable handshake: {err}");
+                    return HewWsAcceptResult::Error;
+                }
                 let tls_stream = MaybeTlsStream::Plain(stream);
                 let config = match websocket_config_from_env() {
                     Ok(config) => config,
@@ -2381,6 +2401,29 @@ mod tests {
                 .expect("set peer read timeout"),
             _ => panic!("unsupported peer stream kind"),
         }
+    }
+
+    #[cfg(windows)]
+    fn set_conn_send_buffer(conn: *mut HewWsConn, bytes: libc::c_int) {
+        use std::os::windows::io::AsRawSocket;
+        use windows_sys::Win32::Networking::WinSock::{setsockopt, SOL_SOCKET, SO_SNDBUF};
+        // SAFETY: the caller keeps the test connection open throughout setup.
+        let socket = unsafe { &*conn }
+            .inner
+            .shutdown_stream
+            .as_ref()
+            .expect("test socket");
+        // SAFETY: the socket is live and the integer option has the declared size.
+        let result = unsafe {
+            setsockopt(
+                usize::try_from(socket.as_raw_socket()).unwrap(),
+                SOL_SOCKET,
+                SO_SNDBUF,
+                (&raw const bytes).cast(),
+                i32::try_from(std::mem::size_of_val(&bytes)).unwrap(),
+            )
+        };
+        assert_eq!(result, 0, "setsockopt(SO_SNDBUF) should succeed");
     }
 
     #[cfg(unix)]
@@ -3123,7 +3166,7 @@ mod tests {
     }
 
     #[test]
-    #[cfg(unix)]
+    #[cfg(any(unix, windows))]
     fn async_send_cancellation_closes_partial_frame_and_preserves_other_connections() {
         run_in_isolated_test_process(
             "websocket::tests::async_send_cancellation_closes_partial_frame_and_preserves_other_connections",
@@ -3188,7 +3231,7 @@ mod tests {
                     }
                     assert!(
                         received < payload.len(),
-                        "the abandoned frame must remain incomplete"
+                        "the abandoned frame must remain incomplete, received {received} bytes"
                     );
                     hew_runtime::async_io::hew_async_io_free(request);
                     hew_ws_close(conn);
@@ -3261,7 +3304,7 @@ mod tests {
     }
 
     #[test]
-    #[cfg(unix)]
+    #[cfg(any(unix, windows))]
     fn async_tls_send_cancellation_closes_partial_frame() {
         run_in_isolated_test_process(
             "websocket::tests::async_tls_send_cancellation_closes_partial_frame",

@@ -32,6 +32,9 @@
 
 ### Fixed
 
+- On Windows, cancelling a WebSocket write to a paused reader now lets the
+  sending task stop. A partial frame closes that connection, and unrelated
+  connections keep working.
 - In the browser, appending or slicing a large collection no longer passes
   its elements as separate JavaScript arguments.
 - `Stream.take` honours the full count on WASI and in browser programs.

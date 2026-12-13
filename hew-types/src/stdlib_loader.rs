@@ -1793,6 +1793,49 @@ mod tests {
         );
     }
 
+    /// A capability check can succeed and still leave code generation with
+    /// a native-only import. Compare modules that require no host operation
+    /// with the same C ABI inventory that supplies the backend.
+    #[test]
+    fn portable_std_modules_do_not_import_native_only_bindings() {
+        use crate::module_registry::ModuleRegistry;
+        use hew_parser::module::ModulePath;
+
+        let root = test_root();
+        let data = fs::read(root.join("scripts/cabi-surface.json")).unwrap();
+        let abi: serde_json::Value = serde_json::from_slice(&data).unwrap();
+        let native_only = serde_json::json!(["native"]);
+        let native: HashSet<_> = abi["functions"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|row| row["availability"] == native_only)
+            .map(|row| row["symbol"].as_str().unwrap())
+            .collect();
+        let mut paths = Vec::new();
+        discover_modules(&root.join("std"), &root, &mut paths);
+        let mut registry = ModuleRegistry::new(vec![root]);
+        let mut missing = Vec::new();
+        for path in paths {
+            let module = ModulePath::new(path.split("::")).dotted();
+            // Mixed modules have individual operation checks and execution
+            // cases. This check covers modules declared wholly portable.
+            if crate::NATIVE_ONLY_WASM_MODULES.contains(&module.as_str())
+                || crate::NATIVE_ONLY_WASM_FUNCTION_REJECTIONS
+                    .iter()
+                    .any(|rule| rule.module == module)
+            {
+                continue;
+            }
+            for function in &registry.load(&path).unwrap().functions {
+                if native.contains(function.name.as_str()) {
+                    missing.push(format!("{module} imports {}", function.name));
+                }
+            }
+        }
+        assert!(missing.is_empty(), "missing WASI bindings: {missing:?}");
+    }
+
     /// Walk a directory tree and discover module paths from `.hew` files.
     ///
     /// Derives module paths from directory structure:

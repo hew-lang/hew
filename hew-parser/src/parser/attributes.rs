@@ -21,6 +21,8 @@ pub(crate) enum AttrPosition {
     TraitMethod,
     /// An `actor Name { .. }` declaration itself.
     ActorDecl,
+    /// A service interface declaration.
+    InterfaceDecl,
     /// A `machine Name { .. }` declaration.
     MachineDecl,
     /// A plain `fn` inside an actor body (lifecycle hooks).
@@ -46,8 +48,8 @@ pub(crate) enum AttrPosition {
 /// recognised attribute at all.
 fn legal_positions(name: &str) -> Option<&'static [AttrPosition]> {
     use AttrPosition::{
-        ActorDecl, ActorMemberFn, ActorReceiveFn, ExternFn, Field, FreeFn, ImplMethod, MachineDecl,
-        SupervisorMemberFn, TraitDecl, TraitMethod, TypeDecl,
+        ActorDecl, ActorMemberFn, ActorReceiveFn, ExternFn, Field, FreeFn, ImplMethod,
+        InterfaceDecl, MachineDecl, SupervisorMemberFn, TraitDecl, TraitMethod, TypeDecl,
     };
 
     // Substrate attributes share one broad position set: every declaration
@@ -65,7 +67,7 @@ fn legal_positions(name: &str) -> Option<&'static [AttrPosition]> {
 
     Some(match name {
         "repr" | "resource" | "linear" | "opaque" | "json" | "yaml" | "deprecated" => &[TypeDecl],
-        "wire" => &[TypeDecl, MachineDecl, Field, ActorReceiveFn],
+        "wire" => &[TypeDecl, MachineDecl, Field, ActorReceiveFn, InterfaceDecl],
         // `#[ignore]`/`#[should_panic]`/`#[serial]`/`#[real_time]` sit at
         // `FreeFn` like `#[test]` and `#[export]`; the co-occurrence half of
         // their `#[test]`-only rule is enforced by
@@ -206,6 +208,21 @@ impl Parser<'_> {
                 "ignore" | "should_panic" | "real_time" | "timeout"
             ) || (attr.name == "serial" && position == AttrPosition::FreeFn);
             let legal = in_table && (!requires_test || has_test);
+            if legal
+                && attr.name == "wire"
+                && position != AttrPosition::InterfaceDecl
+                && attr
+                    .args
+                    .iter()
+                    .any(|arg| matches!(arg, AttributeArg::KeyValue { key, .. } if key == "owner"))
+            {
+                self.error_at_with_kind_and_hint(
+                    "a wire owner belongs on an interface declaration".into(),
+                    attr.span.clone(),
+                    "move the owner to the interface",
+                    ParseDiagnosticKind::AttributeArgument,
+                );
+            }
             if legal && attr.name == "serial" {
                 match position {
                     AttrPosition::FreeFn if !attr.args.is_empty() => {

@@ -409,18 +409,25 @@ fn service_signatures(
         checked.type_facts.clone(),
     );
     let mut operations: BTreeMap<String, ServiceSignature> = BTreeMap::new();
-    for (ordinal, (item, _)) in module.items.iter().enumerate() {
-        let Item::Actor(actor) = item else { continue };
-        let site = module.site(ordinal, DeclarationKind::Actor);
+    let defs = &checked.defs;
+    for (_, id) in defs
+        .declarations()
+        .filter(|(site, _)| site.kind() == DeclarationKind::Actor)
+    {
+        let nominal = hew_types::NominalId::of_declaration(id);
+        let local = module.owns(nominal);
+        if !local && (published.is_none() || !defs.visibility(id).is_pub()) {
+            continue;
+        }
         let protocol = checked
-            .defs
-            .declaration(site)
-            .and_then(|id| {
-                checked
-                    .actor_protocol_descriptors
-                    .get(checked.defs.path(id))
-            })
-            .ok_or_else(|| format!("no checked protocol for actor `{}`", actor.name))?;
+            .actor_protocol_descriptors
+            .get(defs.path(id))
+            .ok_or_else(|| format!("no checked protocol for actor `{}`", defs.path(id)))?;
+        // A qualified public provider can satisfy its own projected contract.
+        // Imported interfaces and unrelated bare names grant no such evidence.
+        if !local && (protocol.is_interface || protocol.wire_owner.is_none()) {
+            continue;
+        }
         for handler in protocol.handlers.iter().filter(|h| h.wire) {
             if published.is_some_and(|operations| !operations.contains_key(&handler.wire_identity))
             {
@@ -429,7 +436,12 @@ fn service_signatures(
             for ty in handler.param_tys.iter().chain([&handler.return_ty]) {
                 collect_data(ty, &facts, &mut module.payloads)?;
             }
-            let signature = if actor.type_params.is_empty() {
+            let decl = facts
+                .context()
+                .declarations()
+                .get(&nominal)
+                .ok_or("missing service declaration")?;
+            let signature = if decl.type_params.is_empty() {
                 let args = protocol
                     .service_interface
                     .as_ref()
@@ -444,16 +456,6 @@ fn service_signatures(
                 )?;
                 ServiceSignature::new(handler, Some(operation), &[], module)?
             } else {
-                let owner = checked
-                    .defs
-                    .owner(handler.declaration)
-                    .ok_or("missing service owner")?;
-                let nominal = hew_types::NominalId::of_declaration(owner);
-                let decl = facts
-                    .context()
-                    .declarations()
-                    .get(&nominal)
-                    .ok_or("missing generic service declaration")?;
                 ServiceSignature::new(handler, None, &decl.type_params, module)?
             };
             let key = handler.wire_identity.clone();
@@ -494,14 +496,32 @@ fn emit_interface(
     let module = WireModule::select(&state, path)?;
     let checked = module.checked;
     let defs = &checked.defs;
-    let (ordinal, _) = module.items.iter().enumerate().find(|(_, (item, _))| {
-        matches!(item, Item::Actor(decl) if !decl.is_interface && decl.name.name.as_str() == actor)
-    }).ok_or_else(|| format!("no actor named `{actor}` in {path}"))?;
-    let site = module.site(ordinal, DeclarationKind::Actor);
-    let provider = defs
-        .declaration(site)
-        .and_then(|id| checked.actor_protocol_descriptors.get(defs.path(id)))
-        .ok_or_else(|| format!("no checked protocol for actor `{actor}`"))?;
+    let mut matches = defs.declarations().filter(|(site, id)| {
+        if site.kind() != DeclarationKind::Actor {
+            return false;
+        }
+        let selected = if actor.contains('.') {
+            defs.dotted_declaration_path(*id) == actor
+        } else {
+            module.owns(hew_types::NominalId::of_declaration(*id))
+                && defs.name(*id).as_str() == actor
+        };
+        selected
+            && checked
+                .actor_protocol_descriptors
+                .get(defs.path(*id))
+                .is_some_and(|protocol| !protocol.is_interface)
+    });
+    let (site, id) = matches
+        .next()
+        .ok_or_else(|| format!("no actor named `{actor}` in {path}"))?;
+    if matches.next().is_some() {
+        return Err(format!("ambiguous actor `{actor}` in {path}"));
+    }
+    if !module.owns(hew_types::NominalId::of_declaration(id)) && !defs.visibility(id).is_pub() {
+        return Err(format!("cannot emit private actor `{actor}`"));
+    }
+    let provider = &checked.actor_protocol_descriptors[defs.path(id)];
 
     // A declared interface owns its public names and binders, even when the
     // implementation uses a module alias or specializes a type parameter.
@@ -803,6 +823,7 @@ fn public_interface(
 ) -> Result<ActorDecl, String> {
     let mut interface = ActorDecl {
         is_interface: true,
+        wire_owner: protocol.wire_owner.clone(),
         visibility: Visibility::Pub,
         name: actor.name,
         type_params: actor.type_params.clone(),

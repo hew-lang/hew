@@ -1,0 +1,11 @@
+pub actor Worker {
+    var calls: i64 = 0;
+    #[wire]
+    receive fn compute(value: i64) -> i64 {
+        calls += 1;
+        value + 20
+    }
+    receive fn count() -> i64 {
+        calls
+    }
+}

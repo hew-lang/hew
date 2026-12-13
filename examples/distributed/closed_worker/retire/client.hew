@@ -1,0 +1,19 @@
+import operations;
+import std.io;
+import std.os;
+
+actor Client {
+}
+
+fn main() {
+    let role = os.env("ROLE").expect("client name");
+    let address = os.env("COORDINATOR").expect("client address");
+    Node.start(NodeConfig { bind: address, transport: NodeTransport.Tcp, key: "node.key", cluster: "node.enrollment", seeds: [] }).expect("client start");
+    let client = spawn Client;
+    Node.register(role, client).expect("register client");
+    let id = Node.id().expect("local identity");
+    println(f"READY {role} {id}");
+    operations.run();
+    let _ = io.read_line().expect("wait for shutdown");
+    Node.shutdown();
+}

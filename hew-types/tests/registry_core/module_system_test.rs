@@ -1189,6 +1189,7 @@ fn make_actor(name: &str, receive_fns: Vec<ReceiveFnDecl>) -> ActorDecl {
         is_isolated: false,
         is_confined: false,
         is_interface: false,
+        wire_owner: None,
         is_background: false,
         doc_comment: None,
         max_heap_bytes: None,

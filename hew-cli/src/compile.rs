@@ -406,37 +406,19 @@ mod tests {
     use super::*;
     use hew_types::{error::TypeErrorKind, module_registry::ModuleRegistry};
 
-    struct TestFixtureDir {
-        path: PathBuf,
-    }
-
-    impl TestFixtureDir {
-        fn new(name: &str, files: &[(&str, &str)]) -> Self {
-            let path = Path::new(env!("CARGO_MANIFEST_DIR"))
-                .join("target")
-                .join("compile-tests")
-                .join(name);
-            let _ = fs::remove_dir_all(&path);
-            fs::create_dir_all(&path).expect("fixture directory should be created");
-            for (relative_path, contents) in files {
-                let file_path = path.join(relative_path);
-                if let Some(parent) = file_path.parent() {
-                    fs::create_dir_all(parent).expect("fixture parent directories should exist");
-                }
-                fs::write(&file_path, contents).expect("fixture file should be written");
+    fn fixture_dir(name: &str, files: &[(&str, &str)]) -> tempfile::TempDir {
+        let dir = tempfile::Builder::new()
+            .prefix(name)
+            .tempdir()
+            .expect("fixture directory should be created");
+        for (relative_path, contents) in files {
+            let path = dir.path().join(relative_path);
+            if let Some(parent) = path.parent() {
+                fs::create_dir_all(parent).expect("fixture parent directories should exist");
             }
-            Self { path }
+            fs::write(&path, contents).expect("fixture file should be written");
         }
-
-        fn join(&self, relative_path: &str) -> PathBuf {
-            self.path.join(relative_path)
-        }
-    }
-
-    impl Drop for TestFixtureDir {
-        fn drop(&mut self) {
-            let _ = fs::remove_dir_all(&self.path);
-        }
+        dir
     }
 
     fn find_file_import<'a>(items: &'a [Spanned<Item>], file: &str) -> &'a ImportDecl {
@@ -555,7 +537,7 @@ fn main() {
 
     #[test]
     fn build_module_graph_reuses_resolved_file_imports_for_diamond_deps() {
-        let fixture = TestFixtureDir::new(
+        let fixture = fixture_dir(
             "diamond-file-import-cache",
             &[
                 (
@@ -586,7 +568,7 @@ fn main() {
                 ),
             ],
         );
-        let root_path = fixture.join("module_diamond.hew");
+        let root_path = fixture.path().join("module_diamond.hew");
         let root_label = root_path.display().to_string();
         let root_source = fs::read_to_string(&root_path).expect("root fixture should be readable");
         let mut program = parse_source(&root_source, &root_label).expect("fixture should parse");
@@ -599,7 +581,7 @@ fn main() {
             extra_pkg_path: None,
             locked_versions: None,
             package_name: None,
-            project_dir: &fixture.path,
+            project_dir: fixture.path(),
             std_roots: &std_roots,
             documents: &documents,
         };
@@ -657,7 +639,7 @@ fn main() {
 
     #[test]
     fn build_module_graph_keeps_transitive_file_imports_visible_inside_imported_modules() {
-        let fixture = TestFixtureDir::new(
+        let fixture = fixture_dir(
             "transitive-file-import-cache",
             &[
                 (
@@ -677,7 +659,7 @@ fn main() {
                 ("trans_base.hew", "pub fn base_fn() -> i64 { 42 }\n"),
             ],
         );
-        let root_path = fixture.join("module_transitive.hew");
+        let root_path = fixture.path().join("module_transitive.hew");
         let root_label = root_path.display().to_string();
         let root_source = fs::read_to_string(&root_path).expect("root fixture should be readable");
         let mut program = parse_source(&root_source, &root_label).expect("fixture should parse");
@@ -690,7 +672,7 @@ fn main() {
             extra_pkg_path: None,
             locked_versions: None,
             package_name: None,
-            project_dir: &fixture.path,
+            project_dir: fixture.path(),
             std_roots: &std_roots,
             documents: &documents,
         };
@@ -726,7 +708,7 @@ fn main() {
     /// non-root module body errors with the right origin tag.
     #[test]
     fn non_root_module_body_error_carries_source_module_tag() {
-        let fixture = TestFixtureDir::new(
+        let fixture = fixture_dir(
             "non-root-body-diag-source-module",
             &[
                 ("main.hew", "import \"dep.hew\";\n\nfn main() {}\n"),
@@ -735,7 +717,7 @@ fn main() {
             ],
         );
 
-        let root_path = fixture.join("main.hew");
+        let root_path = fixture.path().join("main.hew");
         let root_label = root_path.display().to_string();
         let root_source = fs::read_to_string(&root_path).expect("root fixture must be readable");
 
@@ -749,7 +731,7 @@ fn main() {
             extra_pkg_path: None,
             locked_versions: None,
             package_name: None,
-            project_dir: &fixture.path,
+            project_dir: fixture.path(),
             std_roots: &std_roots,
             documents: &documents,
         };
@@ -787,7 +769,7 @@ fn main() {
     /// Checked source context includes imported modules for CLI diagnostics.
     #[test]
     fn build_module_source_map_populates_non_root_entries() {
-        let fixture = TestFixtureDir::new(
+        let fixture = fixture_dir(
             "source-map-populate",
             &[
                 ("main.hew", "import \"util.hew\";\nfn main() {}\n"),
@@ -795,7 +777,7 @@ fn main() {
             ],
         );
 
-        let root_path = fixture.join("main.hew");
+        let root_path = fixture.path().join("main.hew");
         let root_label = root_path.display().to_string();
         let root_source = fs::read_to_string(&root_path).expect("root fixture must be readable");
 
@@ -835,7 +817,7 @@ fn main() {
     /// multi-file program.
     #[test]
     fn root_module_error_source_module_is_none_in_multi_file_program() {
-        let fixture = TestFixtureDir::new(
+        let fixture = fixture_dir(
             "root-error-no-source-module",
             &[
                 // Root has the type error; dep is fine.
@@ -844,7 +826,7 @@ fn main() {
             ],
         );
 
-        let root_path = fixture.join("main.hew");
+        let root_path = fixture.path().join("main.hew");
         let root_label = root_path.display().to_string();
         let root_source = fs::read_to_string(&root_path).expect("root fixture must be readable");
 
@@ -858,7 +840,7 @@ fn main() {
             extra_pkg_path: None,
             locked_versions: None,
             package_name: None,
-            project_dir: &fixture.path,
+            project_dir: fixture.path(),
             std_roots: &std_roots,
             documents: &documents,
         };
@@ -892,7 +874,7 @@ fn main() {
     /// module's name, not left as `None`.
     #[test]
     fn registration_phase_error_tagged_with_non_root_module() {
-        let fixture = TestFixtureDir::new(
+        let fixture = fixture_dir(
             "reg-phase-source-module",
             &[
                 ("main.hew", "import \"dep.hew\";\nfn main() {}\n"),
@@ -905,7 +887,7 @@ fn main() {
             ],
         );
 
-        let root_path = fixture.join("main.hew");
+        let root_path = fixture.path().join("main.hew");
         let root_label = root_path.display().to_string();
         let root_source = fs::read_to_string(&root_path).expect("root fixture must be readable");
 
@@ -919,7 +901,7 @@ fn main() {
             extra_pkg_path: None,
             locked_versions: None,
             package_name: None,
-            project_dir: &fixture.path,
+            project_dir: fixture.path(),
             std_roots: &std_roots,
             documents: &documents,
         };

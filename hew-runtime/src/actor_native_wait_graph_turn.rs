@@ -425,11 +425,6 @@ impl ClosedSet {
         self.turns.iter().any(|read| read.actor == actor)
     }
 
-    /// The first actor of the set, whose turn the walk started from.
-    pub(crate) fn first(&self) -> ActorIncarnation {
-        self.turns[0].actor
-    }
-
     /// Whether all turns of the set were stuck at one instant. Each is read
     /// before any is checked here, so one that stayed stuck in between was
     /// stuck with all the others. `own`, if given, is the continuation running

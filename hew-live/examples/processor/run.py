@@ -434,10 +434,16 @@ def exercise(hub, worker, port, ids):
     b.stop()
     hub.expect(f"left {ids['B']}")
     post(11, "pending", "B")
+    post(12, "waiting", "B")
+    # B is gone. Its backlog must leave room for a free processor.
+    post(13, "busy", "B", 429)
+    post(13, "east")
+    delivery(a, 13, "east")
+    hub.expect(f"delivered 13 {ids['A']}")
     expected = dict(
-        queued=1,
+        queued=2,
         running=0,
-        completed=9,
+        completed=10,
         uncertain=1,
         duplicates=2,
         late=0,
@@ -448,7 +454,8 @@ def exercise(hub, worker, port, ids):
         raise RuntimeError("unexpected job accounting before shutdown")
     hub.stop()
     hub.expect("cancelled 11")
-    if json.loads(hub.expect("{")) != dict(expected, queued=0, cancelled=1):
+    hub.expect("cancelled 12")
+    if json.loads(hub.expect("{")) != dict(expected, queued=0, cancelled=2):
         raise RuntimeError("unsettled jobs at shutdown")
 
 

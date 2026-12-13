@@ -47,6 +47,8 @@
 
 ### Changed (breaking)
 
+- Limit jobs pinned to one processor to its share of the example queue.
+  Movable jobs can use all available slots and upload bytes.
 - Closing a browser actor stream before dispatch releases the queued
   arguments without starting the producer. A wait on a supervised role
   now detects a cycle through the selected actor.

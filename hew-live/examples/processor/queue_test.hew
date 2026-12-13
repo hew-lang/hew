@@ -86,3 +86,51 @@ fn test_cache_preference_is_bounded_and_respects_targeted_work() {
     stop(queue);
     stopped(queue);
 }
+
+#[test]
+fn test_pinned_limits_include_waiting_and_running_jobs() {
+    let queue = spawn Queue { workers: ["A", "B"], capacity: 4, byte_capacity: 12 };
+    let large = portable.transform("1234567".to_bytes());
+    let four = portable.transform("1234".to_bytes());
+    let two = portable.transform("12".to_bytes());
+    let first = Job { seq: 1, label: "north", target: "B" };
+    let second = Job { seq: 2, label: "east", target: "B" };
+    let third = Job { seq: 3, label: "west", target: "B" };
+    assert(queue.submit(first, .Some(large)).expect("cannot fit on B") == .Invalid);
+    assert(queue.submit(first, .Some(four)).expect("admit on B") == .Queued);
+    assert(queue.submit(second, .Some(four)).expect("waiting bytes") == .Full);
+    assert(queue.take("B", "").expect("claim").expect("first").job.seq == 1);
+    assert(queue.submit(second, .Some(four)).expect("running bytes") == .Full);
+    assert(queue.submit(second, .Some(two)).expect("exact share") == .Queued);
+    assert(queue.submit(third, .None).expect("both slots held") == .Full);
+    let other = Job { seq: 3, label: "west", target: "A" };
+    assert(queue.submit(other, .Some(four)).expect("independent share") == .Queued);
+    assert(queue.take("A", "").expect("claim").expect("other").job.seq == 3);
+    queue.finish(3, "A", .Filtered).expect("finish other");
+    queue.finish(1, "B", .Unknown).expect("release on loss");
+    let next = Job { seq: 4, label: "south", target: "B" };
+    assert(queue.submit(next, .Some(four)).expect("released bytes") == .Queued);
+    assert(queue.take("B", "").expect("claim").expect("second").job.seq == 2);
+    queue.finish(2, "B", .Filtered).expect("finish second");
+    queue.close().expect("cancel remaining job");
+    stop(queue);
+    stopped(queue);
+}
+
+#[test]
+fn test_movable_work_can_use_the_entire_queue() {
+    let queue = spawn Queue { workers: ["A", "B"], capacity: 4, byte_capacity: 8 };
+    let first = Job { seq: 1, label: "west", target: "" };
+    let code = portable.transform("12345678".to_bytes());
+    assert(queue.submit(first, .Some(code)).expect("all bytes") == .Queued);
+    assert(queue.take("A", "").expect("claim").expect("movable").job.seq == 1);
+    for seq in 2..5 {
+        let target = if seq == 4 { "" } else { "A" };
+        let job = Job { seq, label: "next", target };
+        assert(queue.submit(job, .None).expect("fill remaining slots") == .Queued);
+    }
+    queue.finish(1, "A", .Filtered).expect("finish movable");
+    queue.close().expect("cancel remaining jobs");
+    stop(queue);
+    stopped(queue);
+}

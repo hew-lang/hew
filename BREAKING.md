@@ -55,6 +55,13 @@ Old spellings and layouts quoted below are history, not current guidance.
 
 ### Behaviour changes
 
+- **Jobs pinned to one processor share the queue with other workers.**
+  In the two-worker example, a third outstanding job for the same
+  processor gets HTTP 429. Wait for a result and retry the unaccepted
+  sequence number. If a job can run anywhere, leave its target empty.
+  Queues with custom limits divide the slot and upload budgets among
+  destinations. A component larger than one destination's byte share
+  cannot be pinned and returns HTTP 400.
 - **Browser actor streams** skip the producer if the reader closes before
   the turn starts. The queued arguments still close. Put required work in
   a separate handler if it must run after the reader leaves.

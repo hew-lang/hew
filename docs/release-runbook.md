@@ -410,7 +410,8 @@ release identity and `make release-checks`, then runs:
 | Linux x86_64    | hew-cli, hew-lib, WASM runtime    | Rust workspace, codegen E2E (native + WASM), release-lib consumer |
 | Linux aarch64   | hew-cli, hew-lib, WASM runtime    | Rust workspace, codegen E2E (native + WASM), release-lib consumer |
 | macOS arm64     | hew-cli, hew-lib                  | Rust workspace, codegen E2E (native), release-lib consumer        |
-| Windows x86_64  | hew-cli, hew-lib                  | Rust workspace + C-ABI + executable release-library consumer      |
+| Windows x86_64  | hew-cli, hew-lib                  | Rust workspace, C ABI, debugger and release-library consumer      |
+| Windows native  | hew-cli, hew-lib, xtask           | Full O0 and O2 acceptance on a separate Windows x86_64 runner     |
 | FreeBSD x86_64  | hew-cli, hew-lib                  | Rust workspace + C-ABI + executable release-library consumer      |
 | FreeBSD aarch64 | hew-cli, hew-lib (`release-lib`)  | Emulated compile+run smoke test                                   |
 | Sanitizers      | Rust runtime (ASan, Linux x86_64) | `make asan` (runs under `platforms=all`)                          |

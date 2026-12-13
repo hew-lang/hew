@@ -96,6 +96,7 @@ pub type SourceLocation {
 pub enum NodeTransport {
     Tcp;
     QuicMesh;
+    Unix;
 }
 
 /// Configuration supplied once to Node.start.
@@ -109,6 +110,8 @@ pub type NodeConfig {
     key: string;
     cluster: string;
     seeds: Vec<string>;
+    /// Optional absolute socket path alongside TCP or QUIC. Empty disables it.
+    local: string;
 }
 
 /// A node lifecycle operation could not apply the supplied configuration.
@@ -134,7 +137,7 @@ impl Error for NodeError {}
 
 impl NodeConfig {
     pub fn at(bind: string) -> NodeConfig {
-        NodeConfig { bind: bind, transport: NodeTransport.Tcp, key: "", cluster: "", seeds: Vec.new() }
+        NodeConfig { bind: bind, transport: NodeTransport.Tcp, key: "", cluster: "", seeds: Vec.new(), local: "" }
     }
 }
 

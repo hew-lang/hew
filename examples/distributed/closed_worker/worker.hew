@@ -7,7 +7,7 @@ import std.os;
 fn main() {
     let role = os.env("ROLE").expect("worker name");
     let address = os.env("COORDINATOR").expect("coordinator address");
-    Node.start(NodeConfig { bind: "127.0.0.1:0", transport: NodeTransport.Tcp, key: "node.key", cluster: "node.enrollment", seeds: [] }).expect("worker start");
+    Node.start(NodeConfig { bind: "127.0.0.1:0", transport: NodeTransport.Tcp, key: "node.key", cluster: "node.enrollment", seeds: [], local: "" }).expect("worker start");
     Node.connect(address).expect("connect to coordinator");
     let worker = spawn engine.Engine { role };
     Node.register(role, worker).expect("register worker");

@@ -489,7 +489,7 @@ fn run_node_peer_auth_surface_persists_keys_and_runs() {
 }
 
 fn main() {
-    let config = NodeConfig { bind: "127.0.0.1:0", transport: NodeTransport.QuicMesh, key: "node.key", cluster: "node.enrollment", seeds: [] };
+    let config = NodeConfig { bind: "127.0.0.1:0", transport: NodeTransport.QuicMesh, key: "node.key", cluster: "node.enrollment", seeds: [], local: "" };
     match Node.start(config) {
         .Ok(_) => {}
         .Err(_) => panic("node start failed"),
@@ -548,7 +548,7 @@ fn main() {
 
     std::fs::write(&path, r#"
 fn main() -> i64 {
-    let config = NodeConfig { bind: "127.0.0.1:0", transport: NodeTransport.QuicMesh, key: "other.key", cluster: "node.enrollment", seeds: [] };
+    let config = NodeConfig { bind: "127.0.0.1:0", transport: NodeTransport.QuicMesh, key: "other.key", cluster: "node.enrollment", seeds: [], local: "" };
     match Node.start(config) {
         .Err(.Key) => 0,
         _ => 1,
@@ -585,6 +585,7 @@ fn run_node_missing_enrolment_is_surfaced_and_start_fails_closed() {
                 key: "node.key",
                 cluster: "missing.enrollment",
                 seeds: [],
+                local: "",
             };
             match Node.start(config) {
                 .Ok(_) => println("started"),
@@ -635,6 +636,7 @@ fn run_node_start_reports_a_corrupt_signing_key() {
                 key: "node.key",
                 cluster: "",
                 seeds: [],
+                local: "",
             };
             match Node.start(config) {
                 .Ok(_) => println("started"),
@@ -677,6 +679,7 @@ fn run_node_start_fails_closed_when_identity_cannot_be_established() {
                 key: "no_such_dir/node.key",
                 cluster: "",
                 seeds: [],
+                local: "",
             };
             match Node.start(config) {
                 .Ok(_) => println("started"),

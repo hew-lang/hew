@@ -14,6 +14,8 @@ use super::*;
 fn dist_partition_probe_fails_pending_remote_asks_with_partition() {
     let _guard = crate::runtime_test_guard();
 
+    let runtime = crate::runtime::rt_current();
+    assert!(runtime.node.tables.get().is_none());
     // Nothing pending yet: the drain reports 0 so the injector keeps polling
     // rather than declaring victory before the ask registers.
     assert_eq!(
@@ -22,6 +24,7 @@ fn dist_partition_probe_fails_pending_remote_asks_with_partition() {
         "drain must report 0 when no ask is pending"
     );
 
+    assert!(runtime.node.tables.get().is_none());
     let key = ConnectionKey {
         conn_mgr: 91,
         conn_id: 17,

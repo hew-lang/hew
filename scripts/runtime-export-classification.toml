@@ -494,6 +494,7 @@ stable = [
   "hew_node_free",
   "hew_node_new",
   "hew_node_register",
+  "hew_node_set_build_support",
   "hew_node_snapshot_count",
   "hew_node_snapshot_current",
   "hew_node_snapshot_free",

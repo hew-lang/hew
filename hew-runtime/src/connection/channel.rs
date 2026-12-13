@@ -1,4 +1,4 @@
-//! Admission over TLS-protected TCP, QUIC streams and end-to-end relays.
+//! Admission over TLS-protected Unix sockets, TCP, QUIC streams and end-to-end relays.
 use std::ffi::c_int;
 use std::fmt;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -22,9 +22,9 @@ impl ByteStream for NodeSocket {
     }
 }
 
-/// Direct TCP owns its TLS engine here. QUIC and relay endpoints own theirs.
+/// Each stream socket owns its TLS engine here. QUIC and relay endpoints own theirs.
 enum Carriage {
-    Tcp(Box<(NodeSocket, Tls)>),
+    Stream(Box<(NodeSocket, Tls)>),
     #[cfg(feature = "quic")]
     Quic(quinn::Connection),
     Relay(Arc<super::relay::transport::Endpoint>),
@@ -108,7 +108,7 @@ impl ChannelProtection {
             return;
         }
         match &self.carriage {
-            Carriage::Tcp(stream) => stream.0.interrupt(),
+            Carriage::Stream(stream) => stream.0.interrupt(),
             #[cfg(feature = "quic")]
             Carriage::Quic(connection) => connection.close(0u32.into(), b"node channel closed"),
             Carriage::Relay(endpoint) => endpoint.close(),
@@ -152,10 +152,13 @@ impl ChannelProtection {
             });
         }
         let sent = match &self.carriage {
-            Carriage::Tcp(stream) => stream.1.send(&stream.0, frame),
+            Carriage::Stream(stream) => stream.1.send(&stream.0, frame),
             _ => {
                 // SAFETY: caller pins the authenticated transport.
-                unsafe { super::handshake::send_frame(transport, conn_id, frame) }
+                unsafe {
+                    let (child, slot) = crate::hew_node::listeners::carrier(transport, conn_id);
+                    super::handshake::send_frame(child, slot, frame)
+                }
             }
         };
         if !sent {
@@ -194,11 +197,14 @@ impl ChannelProtection {
         conn_id: c_int,
         buf: &mut [u8],
     ) -> Option<usize> {
-        let length = if let Carriage::Tcp(stream) = &self.carriage {
+        let length = if let Carriage::Stream(stream) = &self.carriage {
             stream.1.recv(&stream.0, buf)?
         } else {
             // SAFETY: the caller pins the transport, ops table and driver.
-            let transport = unsafe { transport.as_ref() }?;
+            let (child, conn_id) =
+                unsafe { crate::hew_node::listeners::carrier(transport, conn_id) };
+            // SAFETY: the child is owned by the pinned transport.
+            let transport = unsafe { child.as_ref() }?;
             // SAFETY: the transport owns its live operations table.
             let recv = unsafe { transport.ops.as_ref() }?.recv?;
             // SAFETY: buf is writable for its advertised length.
@@ -274,6 +280,8 @@ pub(super) unsafe fn establish(
     origin: ConnectionOrigin,
 ) -> Result<(ChannelProtection, [u8; 32], Option<String>), ChannelRefusal> {
     // SAFETY: the caller pins the transport until admission completes.
+    let (transport, conn_id) = unsafe { crate::hew_node::listeners::carrier(transport, conn_id) };
+    // SAFETY: this child stays alive with the parent transport.
     let (
         carriage,
         Evidence {
@@ -288,7 +296,7 @@ pub(super) unsafe fn establish(
             return Err(ChannelRefusal::Handshake);
         }
         let evidence = session.evidence().ok_or(ChannelRefusal::Handshake)?;
-        (Carriage::Tcp(Box::new((socket, session))), evidence)
+        (Carriage::Stream(Box::new((socket, session))), evidence)
     } else {
         // SAFETY: caller's unpublished slot remains live for this lookup.
         unsafe { transport_evidence(transport, conn_id) }

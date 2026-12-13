@@ -56,7 +56,7 @@ actor Marker {
 fn main() {
     let kx = os.env("HEW_DIST_KX_DIR").expect("credentials");
     let scenario = os.env("HEW_DIST_SCENARIO").expect("scenario");
-    Node.start(NodeConfig { bind: "127.0.0.1:0", transport: NodeTransport.Tcp, key: f"{kx}/client.key", cluster: f"{kx}/client.enrollment", seeds: [] }).expect("client start");
+    Node.start(NodeConfig { bind: "127.0.0.1:0", transport: NodeTransport.Tcp, key: f"{kx}/client.key", cluster: f"{kx}/client.enrollment", seeds: [], local: "" }).expect("client start");
     let local = spawn Marker;
     Node.register("client", local).expect("register client");
     let port = fs.read(f"{kx}/server.ready").expect("server port");

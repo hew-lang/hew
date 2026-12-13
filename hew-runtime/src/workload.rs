@@ -15,11 +15,11 @@ use rustls::crypto::aws_lc_rs;
 use rustls::sign::CertifiedKey;
 use rustls_pki_types::{CertificateDer, PrivatePkcs8KeyDer, UnixTime};
 use sha2::{Digest, Sha256};
-use spiffe::transport::Endpoint;
 use spiffe::{SpiffeId, X509Bundle, X509Svid};
 use tokio::sync::watch;
 use x509_parser::prelude::{parse_x509_certificate, parse_x509_crl};
 
+mod agent;
 mod stream;
 mod tls;
 
@@ -144,16 +144,7 @@ impl Workload {
         if allowed.is_empty() {
             return Err(invalid("SPIFFE peer allowlist must not be empty"));
         }
-        if !cfg!(unix) {
-            return Err(io::Error::new(
-                io::ErrorKind::Unsupported,
-                "SPIFFE requires a Unix socket",
-            ));
-        }
-        let endpoint = Endpoint::parse(endpoint).map_err(|_| invalid("invalid SPIFFE endpoint"))?;
-        if !matches!(&endpoint, Endpoint::Unix(path) if path.is_absolute()) {
-            return Err(invalid("SPIFFE requires an absolute Unix socket path"));
-        }
+        let endpoint = agent::socket_path(endpoint)?;
         let revisions = stream::subscribe(endpoint, id)?;
         let result = Self {
             local_id: local_id.into(),

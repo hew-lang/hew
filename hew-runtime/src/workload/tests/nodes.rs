@@ -19,6 +19,8 @@ use std::time::{Duration, Instant};
 struct Node {
     ptr: *mut HewNode,
     identity: NodeId,
+    address: CString,
+    _directory: Option<tempfile::TempDir>,
 }
 
 impl Node {
@@ -33,37 +35,33 @@ impl Node {
         config.workload = Some(Arc::new(workload));
         config.validate_public().unwrap();
         let snapshot = config.snapshot_for_start().unwrap();
-        // SAFETY: the bind string is static and NUL-terminated.
-        let ptr = unsafe { hew_node_new(slot, c"127.0.0.1:0".as_ptr()) };
+        let directory =
+            (transport == TransportSelection::Unix).then(|| tempfile::tempdir().unwrap());
+        let bind = directory.as_ref().map_or_else(
+            || c"127.0.0.1:0".to_owned(),
+            |dir| CString::new(format!("unix:{}", dir.path().join("n.sock").display())).unwrap(),
+        );
+        // SAFETY: hew_node_new copies the live NUL-terminated bind address.
+        let ptr = unsafe { hew_node_new(slot, bind.as_ptr()) };
         assert!(!ptr.is_null());
-        let node = Self { ptr, identity };
+        let mut node = Self {
+            ptr,
+            identity,
+            address: bind,
+            _directory: directory,
+        };
         // SAFETY: this node is freshly allocated, stopped, and exclusively owned.
         unsafe {
             assert_eq!(hew_node_set_auth_snapshot(ptr, snapshot), 0);
-            (*ptr).transport = match transport {
-                TransportSelection::Tcp => crate::transport::hew_transport_tcp_new(),
-                #[cfg(feature = "quic")]
-                TransportSelection::QuicMesh => crate::quic_mesh::hew_transport_quic_mesh_new(),
-                #[cfg(not(feature = "quic"))]
-                TransportSelection::QuicMesh => unreachable!("test requires QUIC"),
-            };
-            assert!(!(*ptr).transport.is_null());
             assert_eq!(
                 hew_node_start(ptr),
                 0,
                 "{:?}",
                 crate::stream_error::take_last_error()
             );
-        }
-        node
-    }
-
-    fn dial(&self, peer: &Self, transport: TransportSelection) -> i32 {
-        // SAFETY: both nodes remain started through the dial and the address
-        // is a live NUL-terminated string for its duration.
-        unsafe {
-            let handle = (*peer.ptr).transport;
+            let handle = (*ptr).transport;
             let port = match transport {
+                TransportSelection::Unix => return node,
                 TransportSelection::Tcp => crate::transport::hew_transport_tcp_bound_port(handle),
                 #[cfg(feature = "quic")]
                 TransportSelection::QuicMesh => {
@@ -73,9 +71,15 @@ impl Node {
                 TransportSelection::QuicMesh => unreachable!("test requires QUIC"),
             }
             .unwrap();
-            let address = CString::new(format!("127.0.0.1:{port}")).unwrap();
-            hew_node_connect(self.ptr, address.as_ptr())
+            node.address = CString::new(format!("127.0.0.1:{port}")).unwrap();
         }
+        node
+    }
+
+    fn dial(&self, peer: &Self) -> i32 {
+        // SAFETY: both nodes remain started through the dial and the address
+        // is a live NUL-terminated string for its duration.
+        unsafe { hew_node_connect(self.ptr, peer.address.as_ptr()) }
     }
 
     fn published(&self, peer: &Self) -> bool {
@@ -104,7 +108,7 @@ fn exercise(transport: TransportSelection) {
     let denied = Node::start(53, c, transport);
     assert_ne!(first.identity, second.identity);
     assert_eq!(
-        first.dial(&second, transport),
+        first.dial(&second),
         0,
         "{:?}",
         crate::stream_error::take_last_error()
@@ -119,8 +123,8 @@ fn exercise(transport: TransportSelection) {
     }
 
     // The signer and chain are valid. Only the workload ID is excluded.
-    assert_ne!(first.dial(&denied, transport), 0);
-    assert_ne!(denied.dial(&second, transport), 0);
+    assert_ne!(first.dial(&denied), 0);
+    assert_ne!(denied.dial(&second), 0);
     assert!(!first.published(&denied));
     assert!(!second.published(&denied));
     assert!(first.published(&second) && second.published(&first));
@@ -135,14 +139,14 @@ fn exercise(transport: TransportSelection) {
         );
         std::thread::sleep(Duration::from_millis(10));
     }
-    assert_ne!(first.dial(&second, transport), 0);
+    assert_ne!(first.dial(&second), 0);
 
     // A fresh credential for the same workload preserves the signing identity.
     let id = super::workload_id(LOCAL).unwrap();
     let renewal = super::Material::new(&id, &issue(&ca, LOCAL, 4)).unwrap();
     super::stream::publish(&source_a, Some(renewal));
     assert_eq!(
-        first.dial(&second, transport),
+        first.dial(&second),
         0,
         "{:?}",
         crate::stream_error::take_last_error()
@@ -155,6 +159,11 @@ fn exercise(transport: TransportSelection) {
         );
         std::thread::sleep(Duration::from_millis(10));
     }
+}
+
+#[test]
+fn unix_admits_distinct_instances_of_one_workload() {
+    exercise(TransportSelection::Unix);
 }
 
 #[test]

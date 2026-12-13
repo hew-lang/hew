@@ -69,10 +69,19 @@ impl HewRoutingTable {
     }
 }
 
-/// Test-only handshake before a route-registration attempt.
+/// Pause before admission or after publication while the previous
+/// transport is still open.
+#[cfg(test)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum RoutePhase {
+    Before,
+    After,
+}
+
 #[cfg(test)]
 #[derive(Debug)]
 pub(crate) struct RouteAddProbe {
+    pub(crate) phase: RoutePhase,
     pub(crate) entered: std::sync::mpsc::Sender<()>,
     pub(crate) release: Mutex<std::sync::mpsc::Receiver<()>>,
 }
@@ -203,9 +212,9 @@ pub(crate) unsafe fn hew_routing_add_route(
 
 #[cfg(test)]
 impl HewRoutingTable {
-    pub(crate) fn route_add_rendezvous(&self) {
+    pub(crate) fn route_add_rendezvous(&self, phase: RoutePhase) {
         let probe = self.add_route_probe.lock_or_recover().clone();
-        if let Some(probe) = probe {
+        if let Some(probe) = probe.filter(|probe| probe.phase == phase) {
             let _ = probe.entered.send(());
             let _ = probe.release.lock_or_recover().recv();
         }

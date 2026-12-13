@@ -255,6 +255,9 @@
 - `for item in v.into_iter()` over a `Vec` of linear elements compiles when
   the loop reads every element; it was refused with `E_MUST_CONSUME` on the
   loop's hidden cursor.
+- A peer's first call can use the route as soon as the cluster announces
+  the connection. Previously, a call made during a join or reconnect
+  could see a live peer and fail with a stale reference.
 - Once a supervisor gives up, callers outside its tree can no longer
   reach a child that has yet to stop. A child's stop hook and the tasks
   it forks can still call a live sibling.

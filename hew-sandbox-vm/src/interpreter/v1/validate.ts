@@ -307,6 +307,13 @@ function checkAdmission(
               ? external.operation
               : undefined;
         if (acquisition) {
+          if (term.op === "suspend") {
+            const refusal = registrationRefusal(
+              { kind: "directory", operation: acquisition },
+              bridges,
+            );
+            if (refusal) return rejectRegistration(refusal);
+          }
           const slot =
             term.op === "suspend"
               ? term.detail.result_resource

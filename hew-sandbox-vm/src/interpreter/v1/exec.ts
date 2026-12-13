@@ -1,5 +1,6 @@
 import {
   BrowserDirectories,
+  isFileAcquisition,
   type BrowserIoError,
   type DirectoryOperation,
 } from "./browser-directory.js";
@@ -4697,8 +4698,7 @@ class ExecutorV1 {
         if (
           term.detail.operation === "FileRead" ||
           term.detail.operation === "FileWrite" ||
-          term.detail.operation === "DirectoryOpenReadFile" ||
-          term.detail.operation === "DirectoryOpenWriteFile"
+          isFileAcquisition(term.detail.operation)
         ) {
           const args = term.inputs.map((operand) =>
             this.boundary(act, operand),

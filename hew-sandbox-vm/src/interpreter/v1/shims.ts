@@ -1,5 +1,6 @@
 import {
   DIRECTORY_OPERATIONS,
+  requiresRoot,
   type DirectoryOperation,
 } from "./browser-directory.js";
 import { executeCalendar } from "./calendar.js";
@@ -276,7 +277,7 @@ export function registrationRefusal(
   if (registration.kind === "refused") return registration;
   if (
     registration.kind === "directory" &&
-    registration.operation.action === "root" &&
+    requiresRoot(registration.operation) &&
     !bridges.directoryRoots?.[registration.operation.access]
   )
     return {
@@ -541,8 +542,8 @@ const NATIVE_IO_ROUTES = {
   SmtpSendHtmlOnce: refused("NativeIo::SmtpSendHtmlOnce", true),
   DirectoryOpenReadFile: "DirectoryOpenReadFile",
   DirectoryOpenWriteFile: "DirectoryOpenWriteFile",
-  FileOpenRead: refused("NativeIo::FileOpenRead", true),
-  FileOpenWrite: refused("NativeIo::FileOpenWrite", true),
+  FileOpenRead: "FileOpenRead",
+  FileOpenWrite: "FileOpenWrite",
   StreamOpenFile: refused("NativeIo::StreamOpenFile", true),
   FileRead: "FileRead",
   FileWrite: "FileWrite",

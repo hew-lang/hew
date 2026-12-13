@@ -41,8 +41,11 @@ const trace = await runBytecode(bytecode, {
 
 Both roots are optional and default to no authority. The handles must belong to
 this origin's OPFS; external picker-backed handles are refused because their
-symlink confinement is not standardized. Existing Hew `fs.open_read_dir(".")`
-and `fs.open_write_dir(".")` acquire the supplied roots. Relative traversal stays
+symlink confinement is not standardized. Relative paths in `fs.open_read`,
+`fs.read` and `fs.read_bytes` start at the read root. `fs.open_write`, `fs.write`
+and `fs.write_bytes` use the write root. Opening the same name for input and
+output can refer to two different files. `fs.open_read_dir(".")` and
+`fs.open_write_dir(".")` acquire the supplied roots. Relative traversal stays
 beneath the current directory owner, including after narrowing with `subdir`.
 Children remain usable after closing a parent. Each `file.write` publishes its
 bytes before it returns, even while the file owner remains open.

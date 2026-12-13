@@ -831,13 +831,13 @@ test("v1: a stdin line read resumes with the raw line bytes, then empty bytes at
 
 // WASI preopens do not grant the browser VM access to guest paths. The VM
 // accepts file operations only through a host-supplied directory handle.
-for (const operation of [
-  "TcpRead",
-  "FileOpenRead",
-  "FileOpenWrite",
-  "StreamOpenFile",
+for (const [operation, missing] of [
+  ["TcpRead", "NativeIo::TcpRead"],
+  ["FileOpenRead", "directoryRoots.read"],
+  ["FileOpenWrite", "directoryRoots.write"],
+  ["StreamOpenFile", "NativeIo::StreamOpenFile"],
 ]) {
-  test(`v1: native I/O ${operation} is refused at load`, async () => {
+  test(`v1: ${operation} without its host capability is refused at load`, async () => {
     const program = pkg({
       runtime_families: [PRINT_LN],
       suspend_kinds: ["NativeIo"],
@@ -851,7 +851,7 @@ for (const operation of [
         ]),
       ],
     });
-    assertRejected(await run(program), `NativeIo::${operation}`);
+    assertRejected(await run(program), missing);
   });
 }
 

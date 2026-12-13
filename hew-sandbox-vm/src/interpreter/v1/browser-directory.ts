@@ -68,18 +68,39 @@ export const DIRECTORY_OPERATIONS = {
   hew_file_read_close: { action: "close", access: "read" },
   hew_file_write_close: { action: "close", access: "write" },
 } as const;
+// Each path open has the same owner and close operation as its
+// directory-relative counterpart. Only the source of the root differs.
+const FILE_ACQUISITIONS = {
+  DirectoryOpenReadFile: DIRECTORY_OPERATIONS.hew_dir_read_open_file,
+  DirectoryOpenWriteFile: DIRECTORY_OPERATIONS.hew_dir_write_open_file,
+  FileOpenRead: {
+    ...DIRECTORY_OPERATIONS.hew_dir_read_open_file,
+    fromRoot: true,
+  },
+  FileOpenWrite: {
+    ...DIRECTORY_OPERATIONS.hew_dir_write_open_file,
+    fromRoot: true,
+  },
+} as const;
+type FileAcquisition = keyof typeof FILE_ACQUISITIONS;
 export type DirectoryOperation =
-  (typeof DIRECTORY_OPERATIONS)[keyof typeof DIRECTORY_OPERATIONS];
+  | (typeof DIRECTORY_OPERATIONS)[keyof typeof DIRECTORY_OPERATIONS]
+  | (typeof FILE_ACQUISITIONS)[FileAcquisition];
+
+export function isFileAcquisition(
+  operation: string,
+): operation is FileAcquisition {
+  return Object.hasOwn(FILE_ACQUISITIONS, operation);
+}
 
 export function fileAcquisition(operation: string) {
-  switch (operation) {
-    case "DirectoryOpenReadFile":
-      return DIRECTORY_OPERATIONS.hew_dir_read_open_file;
-    case "DirectoryOpenWriteFile":
-      return DIRECTORY_OPERATIONS.hew_dir_write_open_file;
-    default:
-      return undefined;
-  }
+  return isFileAcquisition(operation)
+    ? FILE_ACQUISITIONS[operation]
+    : undefined;
+}
+
+export function requiresRoot(operation: DirectoryOperation): boolean {
+  return operation.action === "root" || "fromRoot" in operation;
 }
 
 function errorOf(error: unknown): BrowserIoError {
@@ -246,11 +267,11 @@ export class BrowserDirectories {
           }
         : { access: operation.access, handle: null, closed: false };
     try {
-      const path = pathOf(args[operation.action === "root" ? 0 : 1]);
-      const parent =
-        operation.action === "root"
-          ? this.roots[operation.access]
-          : ownerOf(args[0], operation.access).handle;
+      const direct = requiresRoot(operation);
+      const path = pathOf(args[direct ? 0 : 1]);
+      const parent = direct
+        ? this.roots[operation.access]
+        : ownerOf(args[0], operation.access).handle;
       if (!parent || parent.kind !== "directory")
         throw new DOMException(
           "no supplied directory authority",
@@ -305,11 +326,7 @@ export class BrowserDirectories {
   }
 
   io(
-    operation:
-      | "FileRead"
-      | "FileWrite"
-      | "DirectoryOpenReadFile"
-      | "DirectoryOpenWriteFile",
+    operation: "FileRead" | "FileWrite" | FileAcquisition,
     args: VmValue[],
     cancelled: () => boolean,
     resultResource?: number | null,

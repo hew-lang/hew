@@ -2730,13 +2730,9 @@ fn suspend_shape(
             "NativeIo",
             S::NativeIo {
                 detail: wire::NativeIoDetail {
-                    result_resource: match operation {
-                        hew_types::runtime_call::AsyncIoOp::DirectoryOpenReadFile
-                        | hew_types::runtime_call::AsyncIoOp::DirectoryOpenWriteFile => {
-                            result_resource
-                        }
-                        _ => None,
-                    },
+                    // The checked result type owns the release slot whether
+                    // the caller supplies a path or an open directory.
+                    result_resource,
                     operation: *operation,
                 },
             },

@@ -56,6 +56,67 @@ export async function runDirectoryHandleCases(compiler, vm, source) {
         generator.final_state.step_count === 0,
       "generator runs cannot inherit ordinary directory grants",
     );
+    // Use different roots for the same name. A relative path must select
+    // the root for the requested operation, including whole-file helpers.
+    const output = await base.getDirectoryHandle("output", { create: true });
+    await put(root, "item", "original");
+    await put(output, "item", "replace a longer value");
+    const direct = compile(`import std.fs;
+      fn main() {
+        let handle = fs.open_read("item").expect("open item");
+        assert(handle.read().expect("first") == "original".to_bytes());
+        assert(handle.read().expect("EOF").is_empty());
+        handle.close();
+        let writer = fs.open_write("item").expect("open output");
+        writer.write("new".to_bytes()).expect("overwrite");
+        writer.write(" α".to_bytes()).expect("append");
+        writer.close();
+        assert(fs.read("item").expect("input retained") == "original");
+        match fs.read_bytes("missing") {
+            .Err(fs.IoError.NotFound(code)) => assert(code == 0),
+            _ => panic("missing browser file has no OS errno"),
+        }
+        fs.write("text", "雪\\0🍁").expect("write text");
+        fs.write_bytes("binary", b"A\\xffB").expect("write bytes");
+      }`);
+    for (const access of ["read", "write"]) {
+      const denied = await vm.runBytecode(direct, {
+        directoryRoots: { [access]: root },
+      });
+      const missing = access === "read" ? "write" : "read";
+      assert(
+        denied.result === "sandbox_rejected" &&
+          denied.final_state.step_count === 0 &&
+          denied.final_state.sandbox_rejections[0].capability ===
+            `directoryRoots.${missing}`,
+        `a ${access} grant cannot supply ${missing}`,
+      );
+    }
+    const opened = await vm.runBytecode(direct, {
+      directoryRoots: { read: root, write: output },
+    });
+    assert(
+      opened.result === "ok" && opened.final_state.exit_code === 0,
+      JSON.stringify(opened.final_state),
+    );
+    const read = async (directory, path) =>
+      (await directory.getFileHandle(path)).getFile();
+    assert(
+      (await (await read(root, "item")).text()) === "original",
+      "input changed",
+    );
+    assert(
+      (await (await read(output, "item")).text()) === "new α",
+      "writer failed to truncate or advance its cursor",
+    );
+    assert(
+      (await (await read(output, "text")).text()) === "雪\0🍁",
+      "whole-file text write lost a byte",
+    );
+    const binary = await (await read(output, "binary")).arrayBuffer();
+    assert(new Uint8Array(binary).join() === "65,255,66", "raw bytes changed");
+
+    await checkSharedFileCases(compile, vm, root, put, assert);
     const trace = await vm.runBytecode(package_, options);
     assert(trace.result === "ok", JSON.stringify(trace.final_state));
     assert(
@@ -220,6 +281,37 @@ export async function runDirectoryHandleCases(compiler, vm, source) {
     };
   } finally {
     await storage.removeEntry(name, { recursive: true });
+  }
+}
+
+// Reuse the native and WASI programs and their binary inputs. The
+// browser can run these cases with an explicit read grant alone.
+async function checkSharedFileCases(compile, vm, root, put, assert) {
+  const load = async (relative) => {
+    const response = await fetch(
+      new URL(`../../../tests/core-acceptance/${relative}`, import.meta.url),
+    );
+    assert(response.ok, `missing acceptance input ${relative}`);
+    return response;
+  };
+  for (const name of ["empty", "invalid", "nul"]) {
+    const path = `resource-${name}.bin`;
+    const response = await load(`fixtures/file-resources/${path}`);
+    await put(root, path, new Uint8Array(await response.arrayBuffer()));
+  }
+  for (const [name, status, stdout] of [
+    ["file-resource-read-errors", 0, "read results\n"],
+    ["error-edge-config-io", 1, "loading app.conf: Io: NotFound\n"],
+  ]) {
+    const source = await (await load(`cases/${name}.hew`)).text();
+    const trace = await vm.runBytecode(compile(source), {
+      directoryRoots: { read: root },
+    });
+    const final = trace.final_state;
+    assert(
+      final.exit_code === status && final.stdout.join("") === stdout,
+      `${name}: ${JSON.stringify(final)}`,
+    );
   }
 }
 

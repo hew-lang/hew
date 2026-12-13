@@ -10,10 +10,10 @@
     {
       "phase": "profile",
       "rejection": {
-        "capability": "hew_file_read_bytes",
+        "capability": "directoryRoots.read",
         "category": "not_implemented",
         "code": "sandbox.capability.unsupported",
-        "message": "This language or standard-library operation is not available in the browser runtime yet.",
+        "message": "This operation requires a host-supplied OPFS read directory handle.",
         "span": null
       },
       "seq": 1,
@@ -45,10 +45,10 @@
     "runtime_failures": [],
     "sandbox_rejections": [
       {
-        "capability": "hew_file_read_bytes",
+        "capability": "directoryRoots.read",
         "category": "not_implemented",
         "code": "sandbox.capability.unsupported",
-        "message": "This language or standard-library operation is not available in the browser runtime yet.",
+        "message": "This operation requires a host-supplied OPFS read directory handle.",
         "span": null
       }
     ],
@@ -63,7 +63,7 @@
     }
   },
   "fixture_id": "sandbox-reject-filesystem",
-  "hew_version": "0.13.1",
+  "hew_version": "0.13.2",
   "profile": "sandbox.sandbox-vm-export.v0",
   "replay": {
     "inputs": [],

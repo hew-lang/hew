@@ -4,6 +4,8 @@
 
 ### Added
 
+- Browser hosts can supply separate input and output directories for
+  ordinary `std.fs` file opens, reads and writes.
 - Browser tests can read the replay seed with `testing.seed()` and run
   ready work with `testing.settle()` without jumping to a future timer.
 - Build WASI commands with the prebuilt SDK and `wasm-ld`. The SDK ships

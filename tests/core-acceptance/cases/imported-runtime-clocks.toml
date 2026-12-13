@@ -4,6 +4,7 @@ intent = "Imported helpers retain declared wall-clock and monotonic runtime targ
 source = "fixtures/imported-runtime-clocks/main.hew"
 suites = ["acceptance"]
 timeout_seconds = 15
+engines = ["threads", "wasi", "vm"]
 
 [case.expected]
 stdout = "imported runtime clocks ok\n"

@@ -1,9 +1,10 @@
 [[case]]
 id = "timestamp-clock"
-intent = "Native clock acquisition returns a normalized nominal timestamp through the target C aggregate ABI."
+intent = "A wall clock past the epoch returns a normalized timestamp that round-trips through its Unix parts."
 source = "cases/timestamp-clock.hew"
 suites = ["acceptance"]
 timeout_seconds = 15
+engines = ["threads", "wasi", "vm"]
 
 [case.expected]
 stdout = "timestamp clock ok\n"

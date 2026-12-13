@@ -32,7 +32,46 @@ fn winner(consume parked: stream.Stream<i64>) -> i64 {
     7
 }
 
+fn unsupported<T>(result: Result<T, fs.IoError>) -> bool {
+    match result {
+        .Err(fs.IoError.Unsupported(code)) => code == 0,
+        _ => false,
+    }
+}
+
+fn check_files() {
+    let file = fs.metadata("root/contained").expect("follow a local link");
+    assert(file.size == 6);
+    assert(match file.kind {
+        .File => true,
+        _ => false,
+    });
+    let link = fs.symlink_metadata("root/contained").expect("describe the link");
+    assert(match link.kind {
+        .Symlink => true,
+        _ => false,
+    });
+    assert(fs.read_nofollow("root/contained", 6).is_err());
+    assert(fs.read_nofollow("root/child/value", 6).expect("read at the limit") == b"inside");
+    assert(fs.read_nofollow("root/child/value", 5).is_err());
+    assert(fs.read_nofollow("root/child", 6).is_err());
+    if fs.current_owner().is_none() {
+        assert(file.owner.is_none() && file.mode.is_none());
+        assert(!file.is_private());
+        assert(unsupported(fs.create_private("root/new", b"content")));
+        assert(unsupported(fs.mkdir_private("root/new-dir")));
+        assert(unsupported(fs.read_private("root/child/value", 6)));
+        assert(unsupported(fs.space("root/child/value")));
+        assert(match fs.try_lock("root/held") {
+            .Err(fs.IoError.Unsupported(code)) => code == 0,
+            _ => false,
+        });
+        println("no numeric owner");
+    }
+}
+
 fn main() {
+    check_files();
     let other = fs.open_read_dir("outside").expect("separate supplied root");
     assert(other.read("value").expect("separate grant is real") == "outside".to_bytes());
     other.close();

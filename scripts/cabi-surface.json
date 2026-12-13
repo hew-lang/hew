@@ -9033,27 +9033,31 @@
     },
     {
       "availability": [
-        "native"
+        "native",
+        "wasm32-wasip1"
       ],
       "classification": "stable",
       "extent": "no-in-signature-extent",
       "nul": "not-applicable",
       "ownership": "unmeasured",
       "signature": {
-        "native": "fn hew_fs_create_new( *const HewString, *const BytesTriple, i64, ) -> i32"
+        "native": "fn hew_fs_create_new( *const HewString, *const BytesTriple, i64, ) -> i32",
+        "wasm32-wasip1": "fn hew_fs_create_new( *const HewString, *const BytesTriple, i64, ) -> i32"
       },
       "symbol": "hew_fs_create_new"
     },
     {
       "availability": [
-        "native"
+        "native",
+        "wasm32-wasip1"
       ],
       "classification": "stable",
       "extent": "not-applicable",
       "nul": "not-applicable",
       "ownership": "unmeasured",
       "signature": {
-        "native": "fn hew_fs_current_owner() -> i64"
+        "native": "fn hew_fs_current_owner() -> i64",
+        "wasm32-wasip1": "fn hew_fs_current_owner() -> i64"
       },
       "symbol": "hew_fs_current_owner"
     },
@@ -9089,27 +9093,31 @@
     },
     {
       "availability": [
-        "native"
+        "native",
+        "wasm32-wasip1"
       ],
       "classification": "stable",
       "extent": "no-in-signature-extent",
       "nul": "not-applicable",
       "ownership": "unmeasured",
       "signature": {
-        "native": "fn hew_fs_lock_is_valid( *const HewFileLock) -> bool"
+        "native": "fn hew_fs_lock_is_valid( *const HewFileLock) -> bool",
+        "wasm32-wasip1": "fn hew_fs_lock_is_valid( *const HewFileLock) -> bool"
       },
       "symbol": "hew_fs_lock_is_valid"
     },
     {
       "availability": [
-        "native"
+        "native",
+        "wasm32-wasip1"
       ],
       "classification": "stable",
       "extent": "no-in-signature-extent",
       "nul": "not-applicable",
       "ownership": "unmeasured",
       "signature": {
-        "native": "fn hew_fs_metadata( *const HewString) -> HewFsMetadata"
+        "native": "fn hew_fs_metadata( *const HewString) -> HewFsMetadata",
+        "wasm32-wasip1": "fn hew_fs_metadata( *const HewString) -> HewFsMetadata"
       },
       "symbol": "hew_fs_metadata"
     },
@@ -9145,40 +9153,46 @@
     },
     {
       "availability": [
-        "native"
+        "native",
+        "wasm32-wasip1"
       ],
       "classification": "stable",
       "extent": "no-in-signature-extent",
       "nul": "not-applicable",
       "ownership": "unmeasured",
       "signature": {
-        "native": "fn hew_fs_mkdir_mode( *const HewString, i64) -> i32"
+        "native": "fn hew_fs_mkdir_mode( *const HewString, i64) -> i32",
+        "wasm32-wasip1": "fn hew_fs_mkdir_mode( *const HewString, i64) -> i32"
       },
       "symbol": "hew_fs_mkdir_mode"
     },
     {
       "availability": [
-        "native"
+        "native",
+        "wasm32-wasip1"
       ],
       "classification": "stable",
       "extent": "no-in-signature-extent",
       "nul": "not-applicable",
       "ownership": "unmeasured",
       "signature": {
-        "native": "fn hew_fs_read_nofollow( *const HewString, i64) -> BytesTriple"
+        "native": "fn hew_fs_read_nofollow( *const HewString, i64) -> BytesTriple",
+        "wasm32-wasip1": "fn hew_fs_read_nofollow( *const HewString, i64) -> BytesTriple"
       },
       "symbol": "hew_fs_read_nofollow"
     },
     {
       "availability": [
-        "native"
+        "native",
+        "wasm32-wasip1"
       ],
       "classification": "stable",
       "extent": "no-in-signature-extent",
       "nul": "not-applicable",
       "ownership": "unmeasured",
       "signature": {
-        "native": "fn hew_fs_read_private( *const HewString, i64) -> BytesTriple"
+        "native": "fn hew_fs_read_private( *const HewString, i64) -> BytesTriple",
+        "wasm32-wasip1": "fn hew_fs_read_private( *const HewString, i64) -> BytesTriple"
       },
       "symbol": "hew_fs_read_private"
     },
@@ -9199,53 +9213,61 @@
     },
     {
       "availability": [
-        "native"
+        "native",
+        "wasm32-wasip1"
       ],
       "classification": "stable",
       "extent": "no-in-signature-extent",
       "nul": "not-applicable",
       "ownership": "unmeasured",
       "signature": {
-        "native": "fn hew_fs_space( *const HewString) -> HewFsSpace"
+        "native": "fn hew_fs_space( *const HewString) -> HewFsSpace",
+        "wasm32-wasip1": "fn hew_fs_space( *const HewString) -> HewFsSpace"
       },
       "symbol": "hew_fs_space"
     },
     {
       "availability": [
-        "native"
+        "native",
+        "wasm32-wasip1"
       ],
       "classification": "stable",
       "extent": "no-in-signature-extent",
       "nul": "not-applicable",
       "ownership": "unmeasured",
       "signature": {
-        "native": "fn hew_fs_symlink_metadata( *const HewString) -> HewFsMetadata"
+        "native": "fn hew_fs_symlink_metadata( *const HewString) -> HewFsMetadata",
+        "wasm32-wasip1": "fn hew_fs_symlink_metadata( *const HewString) -> HewFsMetadata"
       },
       "symbol": "hew_fs_symlink_metadata"
     },
     {
       "availability": [
-        "native"
+        "native",
+        "wasm32-wasip1"
       ],
       "classification": "stable",
       "extent": "no-in-signature-extent",
       "nul": "not-applicable",
       "ownership": "unmeasured",
       "signature": {
-        "native": "fn hew_fs_try_lock( *const HewString) -> *mut HewFileLock"
+        "native": "fn hew_fs_try_lock( *const HewString) -> *mut HewFileLock",
+        "wasm32-wasip1": "fn hew_fs_try_lock( *const HewString) -> *mut HewFileLock"
       },
       "symbol": "hew_fs_try_lock"
     },
     {
       "availability": [
-        "native"
+        "native",
+        "wasm32-wasip1"
       ],
       "classification": "stable",
       "extent": "no-in-signature-extent",
       "nul": "not-applicable",
       "ownership": "unmeasured",
       "signature": {
-        "native": "fn hew_fs_unlock( *mut HewFileLock)"
+        "native": "fn hew_fs_unlock( *mut HewFileLock)",
+        "wasm32-wasip1": "fn hew_fs_unlock( *mut HewFileLock)"
       },
       "symbol": "hew_fs_unlock"
     },

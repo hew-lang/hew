@@ -3,14 +3,18 @@
 //!
 //! Each entry reports failure through the stream error slot, as `file_io`
 //! does. What a platform cannot do is reported as unsupported, never
-//! approximated: Windows has no Unix permission mode or numeric owner, so the
-//! entries that create with a mode or check one refuse there.
+//! approximated. Windows and WASI lack Unix modes and numeric owners.
+//! WASI preview1 also lacks file locks and capacity queries.
 
 use crate::bytes::BytesTriple;
+#[cfg(target_os = "wasi")]
+use crate::directory_resources::open_nofollow;
 use crate::file_io::{clear_file_io_error, file_path, set_file_io_errno, set_file_io_error_or};
 use crate::generator::Access;
 use hew_cabi::string::HewString;
-use std::fs::{File, OpenOptions};
+use std::fs::File;
+#[cfg(not(target_os = "wasi"))]
+use std::fs::OpenOptions;
 use std::io::{self, Read};
 use std::path::Path;
 
@@ -24,7 +28,7 @@ const KIND_SYMLINK: i64 = 2;
 const KIND_OTHER: i64 = 3;
 
 /// One file's metadata. `status` is 0, or -1 with the error in the stream
-/// slot. `mode` and `owner` are -1 where the platform has none (Windows).
+/// slot. `mode` and `owner` are -1 where the platform has none.
 #[repr(C)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct HewFsMetadata {
@@ -194,7 +198,7 @@ pub unsafe extern "C" fn hew_fs_symlink_metadata(path: *const HewString) -> HewF
 }
 
 /// The user that owns files this process creates (the effective user ID), or
-/// -1 where the platform has no numeric owner (Windows).
+/// -1 where the platform has no numeric owner.
 #[no_mangle]
 pub extern "C" fn hew_fs_current_owner() -> i64 {
     #[cfg(unix)]
@@ -506,8 +510,15 @@ pub unsafe extern "C" fn hew_fs_read_private(path: *const HewString, limit: i64)
     unsafe { read_entry(path, limit, true, "hew_fs_read_private") }
 }
 
+#[cfg(target_os = "wasi")]
+fn try_lock(_target: &Path) -> io::Result<Option<File>> {
+    // Refuse before opening a path. A failed lock must not create a file.
+    Err(unsupported("file locking"))
+}
+
 /// Open or create the lock file `target` (mode 0600 on Unix, never through a
 /// final symbolic link) and take its exclusive lock without waiting.
+#[cfg(not(target_os = "wasi"))]
 fn try_lock(target: &Path) -> io::Result<Option<File>> {
     let mut options = OpenOptions::new();
     options.read(true).write(true).create(true);
@@ -601,6 +612,11 @@ pub unsafe extern "C" fn hew_fs_unlock(lock: *mut HewFileLock) {
     }
     // SAFETY: lock came from Box::into_raw in hew_fs_try_lock and is released once.
     drop(unsafe { Box::from_raw(lock) });
+}
+
+#[cfg(target_os = "wasi")]
+fn space(_target: &Path) -> io::Result<HewFsSpace> {
+    Err(unsupported("filesystem capacity"))
 }
 
 #[cfg(unix)]

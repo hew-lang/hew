@@ -162,3 +162,39 @@ each client to the recipient of its grant.
 
 The admission check and the wait for the reply belong to this application.
 Closing the export revokes access. It does not drain jobs for the provider.
+
+## Recover an order after losing its reply
+
+What if the job changes stock? Run the same recovery with an inventory
+that starts at ten units.
+
+```sh
+python3 examples/distributed/closed_worker/run.py --recover
+```
+
+The [worker](reservations/engine.hew) reserves two units for order 27.
+It writes the new balance and a receipt together with `fs.write_atomic`.
+The launcher kills the worker after the file changes and before the reply
+leaves. The [coordinator](reservations/dispatch.hew) sees `CallOutcome.Unknown`.
+
+The replacement gets the same file. A retry with the same order and
+quantity returns the original balance of eight. Reusing order 27 for
+three units returns an error. Even after later reservations reduce stock
+to four, order 27 still returns eight.
+
+Try following the two upgrade orders in the output.
+
+- The new coordinator requires `available()`. Starting it first yields
+  `REFUSED warehouse missing available`. The original coordinator stays up.
+- Once the replacement offers that operation, the new coordinator can
+  reserve order 28. Stop the new coordinator and the old one can still
+  place order 29 through its own grant.
+- Start the original worker again. The coordinator waits for a newer
+  session of the same node and takes a fresh grant. The original worker
+  reads the newer receipts and reserves order 30. Three units remain.
+
+This example gives one actor exclusive access to the inventory file.
+The launcher waits for each worker to exit before handing the file to
+its successor. For concurrent writers, put the unique order key, receipt
+and stock update in one database transaction. Preserve the receipt for
+as long as callers can retry.

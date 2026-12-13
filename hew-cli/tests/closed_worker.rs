@@ -99,3 +99,19 @@ fn a_drained_view_stays_revoked_across_reconnect() {
         ],
     );
 }
+
+#[test]
+fn a_committed_reservation_survives_a_lost_reply_and_rollback() {
+    check_demo(
+        &["--recover"],
+        &[
+            "REFUSED warehouse missing available",
+            "COMMITTED warehouse 27",
+            "UNKNOWN 27",
+            "RECOVERED 27 left=8",
+            "RESERVED 28 left=5",
+            "RESUMED 29 left=4",
+            "RESTORED 30 left=3",
+        ],
+    );
+}

@@ -16,7 +16,7 @@ HERE = Path(__file__).resolve().parent
 BINARY = "demo.exe" if os.name == "nt" else "demo"
 
 
-def build(hew, root, *, retirement=False, provider_hew=None):
+def build(hew, root, *, scenario=None, provider_hew=None):
     home = root / "consumer"
 
     def command(directory, *args, hew_home=home, refusal=None, compiler=hew):
@@ -72,7 +72,34 @@ def build(hew, root, *, retirement=False, provider_hew=None):
             "node.enrollment",
         )
 
-    if retirement:
+    if scenario == "recover":
+        sources = HERE / "reservations"
+        for version, role, caller in [
+            ("original", "warehouse", "dispatch"),
+            ("updated", "replacement", "next"),
+        ]:
+            worker = create_package(role)
+            shutil.copyfile(HERE / "worker.hew", worker / "main.hew")
+            shutil.copyfile(sources / "engine.hew", worker / "engine.hew")
+            shutil.copyfile(sources / f"{version}.hew", worker / "view.hew")
+            compile_package(worker, provider_hew or hew)
+            client = create_package(caller)
+            contract = command(
+                worker,
+                "wire",
+                "emit",
+                "engine.hew",
+                "--actor",
+                "Engine",
+                compiler=provider_hew or hew,
+            )
+            (client / "view.hew").write_text(contract, encoding="utf-8")
+            shutil.copyfile(HERE / "retire/client.hew", client / "main.hew")
+            shutil.copyfile(sources / f"{caller}.hew", client / "operations.hew")
+            compile_package(client)
+        return
+
+    if scenario == "retire":
         provider = create_package("provider")
         compiler = provider_hew or hew
         shutil.copyfile(HERE / "contract.hew", provider / "contract.hew")
@@ -298,7 +325,51 @@ def retire(start):
     modern.finish()
 
 
-def run(root, retirement=False):
+def recover(root, start):
+    def client(role, address=None):
+        node = start(role) if address is None else start(role, address)
+        if not node.read("client ready").startswith(f"READY {role} "):
+            raise RuntimeError(f"{role} did not start")
+        return node
+
+    def try_upgrade(worker, expected):
+        address = local_address()
+        successor = client("next", address)
+        successor.send(worker.role)
+        worker.send(address)
+        successor.expect(expected)
+        successor.finish()
+
+    inventory = root / "inventory.json"
+    inventory.write_text('{"available":10,"receipts":[]}', encoding="utf-8")
+    dispatcher = client("dispatch")
+    first = start("warehouse")
+    try_upgrade(first, "REFUSED warehouse missing available")
+    dispatcher.send("reserve")
+    first.expect("COMMITTED warehouse 27")
+    first.kill()
+    dispatcher.expect("UNKNOWN 27")
+
+    replacement = start("replacement")
+    dispatcher.expect("RECOVERED 27 left=8")
+    try_upgrade(replacement, "RESERVED 28 left=5")
+    dispatcher.send("resume")
+    dispatcher.expect("RESUMED 29 left=4")
+    replacement.finish()
+
+    restored = start("warehouse")
+    dispatcher.send("rollback")
+    dispatcher.expect("RESTORED 30 left=3")
+    restored.finish()
+    dispatcher.finish()
+    state = json.loads(inventory.read_text(encoding="utf-8"))
+    expected = [(27, 2, 8), (28, 3, 5), (29, 1, 4), (30, 1, 3)]
+    receipts = [(r["order"], r["units"], r["left"]) for r in state["receipts"]]
+    if state["available"] != 3 or receipts != expected:
+        raise RuntimeError(f"incorrect inventory after rollback: {state}")
+
+
+def run(root, scenario=None):
     address = local_address()
 
     with ExitStack() as cleanup:
@@ -308,7 +379,9 @@ def run(root, retirement=False):
             cleanup.callback(node.kill)
             return node
 
-        if retirement:
+        if scenario == "recover":
+            return recover(root, start)
+        if scenario == "retire":
             return retire(start)
 
         hub = start("coordinator")
@@ -355,15 +428,27 @@ def run(root, retirement=False):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--hew", default="hew", help="Hew compiler executable")
-    parser.add_argument(
-        "--retire", action="store_true", help="drain and retire the first service view"
+    scenario = parser.add_mutually_exclusive_group()
+    scenario.add_argument(
+        "--recover",
+        action="store_const",
+        dest="scenario",
+        const="recover",
+        help="recover a committed reservation after losing its reply",
+    )
+    scenario.add_argument(
+        "--retire",
+        action="store_const",
+        dest="scenario",
+        const="retire",
+        help="drain and retire the first service view",
     )
     parser.add_argument(
         "--provider-hew", type=Path, help="use a separate compiler for the provider"
     )
     args = parser.parse_args()
-    if args.provider_hew and not args.retire:
-        parser.error("--provider-hew requires --retire")
+    if args.provider_hew and not args.scenario:
+        parser.error("--provider-hew requires --retire or --recover")
     executable = shutil.which(args.hew)
     if not executable:
         parser.error(f"cannot find Hew compiler {args.hew!r}")
@@ -373,7 +458,7 @@ if __name__ == "__main__":
         build(
             Path(executable).resolve(),
             workspace,
-            retirement=args.retire,
+            scenario=args.scenario,
             provider_hew=provider,
         )
-        run(workspace, args.retire)
+        run(workspace, args.scenario)

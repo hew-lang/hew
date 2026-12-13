@@ -1,0 +1,3 @@
+pub interface Stock {
+    receive fn reserve(order: i64, units: i64) -> i64 fails string;
+}

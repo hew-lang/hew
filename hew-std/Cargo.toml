@@ -24,7 +24,7 @@ fuzzing = []
 # several of them (`ring`, `socket2`, …) do not target wasm32.
 
 [dependencies]
-hew-codec = { path = "../hew-codec", features = ["markdown"] }
+hew-codec = { path = "../hew-codec", features = ["markdown", "xml"] }
 hew-calendar = { path = "../hew-calendar" }
 regex = "1.12.4"
 # Shared ABI + runtime (path deps).
@@ -35,7 +35,6 @@ hew-runtime = { path = "../hew-runtime", default-features = false }
 base64.workspace = true
 flate2 = "1"
 libc.workspace = true
-quick-xml = "0.42.0"
 rmp-serde.workspace = true
 serde_json.workspace = true
 toml.workspace = true

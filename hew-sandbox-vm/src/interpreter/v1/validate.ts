@@ -601,19 +601,12 @@ function rejectRegistration(refusal: Refused): SandboxRejection {
     capability: refusal.capability,
     message:
       refusal.message ??
-      (refusal.capability === "codecBridge" ||
-      refusal.capability === "calendarBridge" ||
-      refusal.capability === "regexBridge" ||
-      refusal.capability === "unicodeBridge" ||
-      refusal.capability === "cryptoBridge" ||
-      refusal.capability === "urlBridge"
-        ? `This operation requires the ${refusal.capability.replace(/Bridge$/, "")} Wasm bridge.`
-        : refusal.description !== undefined
-          ? `${refusal.description} require native execution.`
-          : capabilityMessage(
-              refusal.capability.split("::")[0]!,
-              refusal.category === "native_only",
-            )),
+      (refusal.description !== undefined
+        ? `${refusal.description} require native execution.`
+        : capabilityMessage(
+            refusal.capability.split("::")[0]!,
+            refusal.category === "native_only",
+          )),
     span: null,
   };
 }

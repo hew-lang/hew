@@ -17,3 +17,7 @@ calls to the previous `managed_tree::normalize_yaml_tags` helper.
 The optional `markdown` feature provides `markdown::to_html` and
 `markdown::to_html_safe`. Both render through the same parser. The safe
 renderer removes authored HTML and checks link and image destinations.
+
+The optional `xml` feature provides `xml::Node` for parsing, navigating and
+serializing XML. Each child owns its subtree and remains usable after its
+parent is dropped.

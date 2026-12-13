@@ -42,12 +42,17 @@ fn main() {
 const bridged = `
 import std.crypto.hash;
 import std.net.url;
+import std.encoding.xml;
 fn main() {
     println('é'.is_letter());
     let digest = hash.sha256("abc".to_bytes());
     println(digest[0]);
     let parsed = url.parse("https://hew.example/path").expect("valid URL");
     println(parsed.host());
+    let doc = xml.parse("<web><host>hew.example</host></web>").expect("valid XML");
+    let host = doc.get_child(0);
+    doc.close();
+    println(host.get_text());
 }
 `;
 
@@ -68,7 +73,7 @@ assert.ok(invalid.diagnostics.length > 0, "staged browser analysis accepted inva
 for (const [name, source, stdout] of [
   ["hello", hello, "Hello, npm!\n"],
   ["stateful actor", counter, "5\n8\n"],
-  ["Unicode, SHA-256 and URL", bridged, "true\n186\nhew.example\n"],
+  ["Unicode, SHA-256, URL and XML", bridged, "true\n186\nhew.example\nhew.example\n"],
 ]) {
   const compiled = JSON.parse(
     compiler.module.compileToSandboxBytecode(source, "sandbox-vm-export"),

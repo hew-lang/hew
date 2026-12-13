@@ -204,6 +204,7 @@ export interface RunOptions {
   unicodeBridge?: UnicodeBridge;
   cryptoBridge?: (request: string) => string;
   urlBridge?: (request: string) => string;
+  xmlBridge?: (source: string) => import("./v1/xml.js").XmlNode;
   propertyInput?: number[];
   fixtureId?: string;
   traceId?: string;

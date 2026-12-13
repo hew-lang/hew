@@ -11,6 +11,7 @@ export type WasmBridgeOptions = Pick<
   | "unicodeBridge"
   | "cryptoBridge"
   | "urlBridge"
+  | "xmlBridge"
 >;
 
 interface WasmExports {
@@ -23,6 +24,7 @@ interface WasmExports {
   charToTitle?: (codepoint: number) => number;
   executeCrypto?: (request: string) => string;
   executeUrl?: (request: string) => string;
+  parseSandboxXml?: RunOptions["xmlBridge"];
   default?: WasmExports;
 }
 
@@ -92,5 +94,6 @@ export function bridgesFromWasmModule(wasmModule: unknown): WasmBridgeOptions {
     unicodeBridge,
     cryptoBridge,
     urlBridge,
+    xmlBridge: mod?.parseSandboxXml ?? mod?.default?.parseSandboxXml,
   };
 }

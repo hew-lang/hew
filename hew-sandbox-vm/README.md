@@ -127,6 +127,11 @@ integers, YAML mapping keys and tags, and TOML datetimes using the native engine
 modes return strings. The safe mode uses the same HTML and link policy as
 native Hew.
 
+For `std.encoding.xml`, pass the compiler’s `parseSandboxXml` export as
+`xmlBridge` or use `bridgesFromWasmModule`. Each child stays usable after
+its parent closes. The VM releases any remaining nodes when a run ends,
+even if it reaches its instruction limit.
+
 Regex match arms and `std.text.regex` use the same Rust regex engine as native
 Hew. Pass the initialized compiler’s `compileSandboxRegex` export as
 `regexBridge` or use `bridgesFromWasmModule` to extract it.

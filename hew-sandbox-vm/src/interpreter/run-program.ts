@@ -50,6 +50,7 @@ declare global {
   var __hewSandboxExecuteCalendar: ((request: string) => string) | undefined;
   var __hewSandboxUnicode: import("./types.js").UnicodeBridge | undefined;
   var __hewSandboxExecuteCrypto: ((request: string) => string) | undefined;
+  var __hewSandboxParseXml: RunOptions["xmlBridge"];
   var __hewSandboxExecuteUrl: ((request: string) => string) | undefined;
   var compileToSandboxBytecode: SandboxCompiler | undefined;
 }
@@ -91,6 +92,7 @@ export async function runProgram(
     unicodeBridge: options.unicodeBridge ?? globalThis.__hewSandboxUnicode,
     cryptoBridge: options.cryptoBridge ?? globalThis.__hewSandboxExecuteCrypto,
     urlBridge: options.urlBridge ?? globalThis.__hewSandboxExecuteUrl,
+    xmlBridge: options.xmlBridge ?? globalThis.__hewSandboxParseXml,
     replay: {
       ...options.replay,
       inputs: [

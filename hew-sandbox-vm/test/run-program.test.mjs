@@ -32,6 +32,7 @@ globalThis.__hewSandboxExecuteCalendar = wasmBridges.calendarBridge;
 globalThis.__hewSandboxUnicode = wasmBridges.unicodeBridge;
 globalThis.__hewSandboxExecuteCrypto = wasmBridges.cryptoBridge;
 globalThis.__hewSandboxExecuteUrl = wasmBridges.urlBridge;
+globalThis.__hewSandboxParseXml = wasmBridges.xmlBridge;
 
 test.after(() => {
   delete globalThis.__hewSandboxCompileToSandboxBytecode;
@@ -41,6 +42,7 @@ test.after(() => {
   delete globalThis.__hewSandboxUnicode;
   delete globalThis.__hewSandboxExecuteCrypto;
   delete globalThis.__hewSandboxExecuteUrl;
+  delete globalThis.__hewSandboxParseXml;
 });
 
 // Keep current emitter behaviour checked independently of the recorded v1
@@ -249,14 +251,7 @@ for (const name of [
     const compiled = typeof output === "string" ? JSON.parse(output) : output;
     assert.deepEqual(compiled.diagnostics, []);
     assert.ok(compiled.bytecode);
-    const trace = await runBytecode(compiled.bytecode, {
-      codecBridge: globalThis.__hewSandboxExecuteCodec,
-      calendarBridge: globalThis.__hewSandboxExecuteCalendar,
-      regexBridge: globalThis.__hewSandboxCompileRegex,
-      unicodeBridge: globalThis.__hewSandboxUnicode,
-      cryptoBridge: globalThis.__hewSandboxExecuteCrypto,
-      urlBridge: globalThis.__hewSandboxExecuteUrl,
-    });
+    const trace = await runBytecode(compiled.bytecode, wasmBridges);
     assert.equal(trace.result, "ok", JSON.stringify(trace.final_state));
     assert.equal(trace.final_state.exit_code, 0);
     assert.deepEqual(trace.final_state.stdout, []);
@@ -460,6 +455,51 @@ for (const [name, file, stdout, exit] of [
     assert.equal(result.exit_code, exit, JSON.stringify(result));
   });
 }
+
+test("an XML child remains readable after closing its parent", async () => {
+  const source = fs.readFileSync(
+    path.join(repoRoot, "tests/core-acceptance/cases/xml-independent-child.hew"),
+    "utf8",
+  );
+  const result = await runProgram(source, "");
+  assert.equal(result.exit_code, 0, JSON.stringify(result));
+  assert.match(result.stdout, /Hew & café\n$/);
+});
+
+test("XML requires a parser before dispatch and releases live nodes on interruption", async () => {
+  const source = `
+    import std.encoding.xml;
+    fn main() {
+        let root = xml.parse("<root/>").expect("document");
+        while root.is_element() == 1 {}
+    }
+  `;
+  const { bytecode } = JSON.parse(
+    globalThis.__hewSandboxCompileToSandboxBytecode(source, "sandbox-vm-export"),
+  );
+  assert.equal(packageNeedsWasmBridges(bytecode), true);
+  const missing = await runBytecode(bytecode);
+  assert.equal(missing.result, "sandbox_rejected");
+  assert.equal(missing.final_state.step_count, 0);
+  assert.equal(missing.final_state.sandbox_rejections[0].capability, "xmlBridge");
+
+  let freed = 0;
+  const interrupted = await runBytecode(bytecode, {
+    ...wasmBridges,
+    stepBudget: 1000,
+    xmlBridge(source) {
+      const node = wasmBridges.xmlBridge(source);
+      const release = node.free.bind(node);
+      node.free = () => {
+        freed++;
+        release();
+      };
+      return node;
+    },
+  });
+  assert.equal(interrupted.result, "budget_exhausted");
+  assert.equal(freed, 1);
+});
 
 test("Markdown needs the codec bridge before executing any instruction", async () => {
   const source = `
@@ -1269,13 +1309,7 @@ test("calendar extern results require their checked record descriptor", async ()
     assert.ok(call);
     if (mismatch === "missing") delete call.aggregate_result_shape;
     else malformed.aggregates[call.aggregate_result_shape].fields.reverse();
-    const trace = await runBytecode(malformed, {
-      calendarBridge: globalThis.__hewSandboxExecuteCalendar,
-      regexBridge: globalThis.__hewSandboxCompileRegex,
-      unicodeBridge: globalThis.__hewSandboxUnicode,
-      cryptoBridge: globalThis.__hewSandboxExecuteCrypto,
-      urlBridge: globalThis.__hewSandboxExecuteUrl,
-    });
+    const trace = await runBytecode(malformed, wasmBridges);
     assert.equal(trace.result, "sandbox_rejected");
     assert.deepEqual(trace.final_state.stdout, []);
   }

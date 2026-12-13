@@ -88,6 +88,8 @@ export interface ShimHost {
   cryptoBridge?: (request: string) => string;
   urlBridge?: (request: string) => string;
   urls?: UrlHandleTable;
+  xmlBridge?: import("../types.js").RunOptions["xmlBridge"];
+  xml: import("./xml.js").XmlHandles;
   encodingError?(format: EncodingFormat, message?: string): string;
   pipes?: Pipes;
   semaphores?: import("./semaphores.js").Semaphores;
@@ -128,23 +130,11 @@ export type RuntimeShim = (
   aggregate: AggregateShape | null,
 ) => VmValue;
 
+type BridgeRequirement = keyof import("../wasm-bridges.js").WasmBridgeOptions;
 export type HostBridges = Pick<
   import("../types.js").RunOptions,
-  | "codecBridge"
-  | "calendarBridge"
-  | "regexBridge"
-  | "unicodeBridge"
-  | "cryptoBridge"
-  | "urlBridge"
-  | "directoryRoots"
+  BridgeRequirement | "directoryRoots"
 >;
-type BridgeRequirement =
-  | "codecBridge"
-  | "calendarBridge"
-  | "regexBridge"
-  | "unicodeBridge"
-  | "cryptoBridge"
-  | "urlBridge";
 type OpaqueConstructor = {
   kind: "opaque";
   create: (resource: number | null) => VmValue;
@@ -291,14 +281,16 @@ export function registrationRefusal(
       message: `This operation requires a host-supplied OPFS ${registration.operation.access} directory handle.`,
     };
   if (!("bridge" in registration) || !registration.bridge) return null;
-  if (registration.bridge === "unicodeBridge") {
-    return hasUnicodeBridge(bridges.unicodeBridge)
-      ? null
-      : refused("unicodeBridge");
-  }
-  return typeof bridges[registration.bridge] !== "function"
-    ? refused(registration.bridge)
-    : null;
+  const bridge = registration.bridge;
+  const available =
+    bridge === "unicodeBridge"
+      ? hasUnicodeBridge(bridges.unicodeBridge)
+      : typeof bridges[bridge] === "function";
+  if (available) return null;
+  return {
+    ...refused(bridge),
+    message: `This operation requires the ${bridge.replace(/Bridge$/, "")} Wasm bridge.`,
+  };
 }
 
 export const CODEC_REGISTRATION = {
@@ -2020,6 +2012,36 @@ const EXTERN_SHIMS: Record<string, RuntimeShim | Ordinary | undefined> = {
   hew_constant_time_eq_hew: bridged("cryptoBridge", (host, args) =>
     executeConstantTimeEq(host.cryptoBridge, args),
   ),
+  hew_xml_parse: bridged("xmlBridge", (host, args) =>
+    int(host.xml.parse(host.xmlBridge!, text(args, 0))),
+  ),
+  hew_xml_last_error: bridged("xmlBridge", (host) => str(host.xml.lastError)),
+  hew_xml_to_string: bridged("xmlBridge", (host, args) =>
+    str(host.xml.node(integer(args, 0))?.serialize() ?? ""),
+  ),
+  hew_xml_get_tag: bridged("xmlBridge", (host, args) =>
+    str(host.xml.node(integer(args, 0))?.tag() ?? ""),
+  ),
+  hew_xml_get_attribute: bridged("xmlBridge", (host, args) =>
+    str(host.xml.node(integer(args, 0))?.attribute(text(args, 1)) ?? ""),
+  ),
+  hew_xml_children_count: bridged("xmlBridge", (host, args) =>
+    int(BigInt(host.xml.node(integer(args, 0))?.childCount() ?? 0)),
+  ),
+  hew_xml_get_child: bridged("xmlBridge", (host, args) =>
+    int(host.xml.child(integer(args, 0), Number(integer(args, 1)))),
+  ),
+  hew_xml_get_text: bridged("xmlBridge", (host, args) =>
+    str(host.xml.node(integer(args, 0))?.text() ?? ""),
+  ),
+  hew_xml_is_element: bridged("xmlBridge", (host, args) => {
+    const node = host.xml.node(integer(args, 0));
+    return int(node ? BigInt(node.isElement()) : -1n);
+  }),
+  hew_xml_free: bridged("xmlBridge", (host, args) => {
+    host.xml.close(integer(args, 0));
+    return UNIT;
+  }),
   hew_url_parse: bridged("urlBridge", (host, args) =>
     host.urls!.parse(host.urlBridge, args),
   ),

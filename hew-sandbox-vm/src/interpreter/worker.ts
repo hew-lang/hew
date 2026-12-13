@@ -3,17 +3,9 @@ import { buildPlaygroundState } from "./playground.js";
 import { runProgram } from "./run-program.js";
 import { BytecodeValidationError } from "./schema-validator.js";
 import type { RunOptions } from "./types.js";
+import type { WasmBridgeOptions } from "./wasm-bridges.js";
 
-type WorkerRunOptions = Omit<
-  RunOptions,
-  | "signal"
-  | "codecBridge"
-  | "calendarBridge"
-  | "regexBridge"
-  | "unicodeBridge"
-  | "cryptoBridge"
-  | "urlBridge"
->;
+type WorkerRunOptions = Omit<RunOptions, "signal" | keyof WasmBridgeOptions>;
 
 interface RunBytecodeRequest {
   kind?: "runBytecode";
@@ -58,6 +50,7 @@ worker.addEventListener(
         unicodeBridge: globalThis.__hewSandboxUnicode,
         cryptoBridge: globalThis.__hewSandboxExecuteCrypto,
         urlBridge: globalThis.__hewSandboxExecuteUrl,
+        xmlBridge: globalThis.__hewSandboxParseXml,
       });
       worker.postMessage({
         id,

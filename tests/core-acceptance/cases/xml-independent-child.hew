@@ -1,0 +1,26 @@
+import std.encoding.xml;
+
+fn main() {
+    match xml.parse("<one/><two/>") {
+        .Ok(_) => panic("accepted two roots"),
+        .Err(.Malformed(message)) => println(message),
+    }
+    let root = xml.parse("<book><title lang='fr'>Hew &amp; café</title></book>").expect("parse book");
+    assert(root.get_tag() == "book");
+    assert(root.children_count() == 1);
+    let title = root.get_child(0);
+    let absent = root.get_child(1);
+    root.close();
+    assert(absent.is_element() == -1);
+    assert(absent.get_text() == "");
+    assert(title.is_element() == 1);
+    assert(title.get_attribute("lang") == "fr");
+    assert(title.get_attribute("year") == "");
+    let text = title.get_child(0);
+    println(title.to_string());
+    title.close();
+    assert(text.is_element() == 0);
+    assert(text.get_tag() == "");
+    assert(text.children_count() == 0);
+    println(text.get_text());
+}

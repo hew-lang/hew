@@ -664,6 +664,7 @@ struct ParityCase {
 #[derive(serde::Deserialize)]
 struct CaseEnvironment {
     source: PathBuf,
+    vm_step_budget: Option<std::num::NonZeroU32>,
     #[serde(default)]
     argv: Vec<String>,
     #[serde(default)]
@@ -878,6 +879,7 @@ fn language_cohort_semaphore_waits_match_native() {
 #[cfg(unix)]
 struct VmCase {
     parity: ParityCase,
+    step_budget: Option<std::num::NonZeroU32>,
     environment: BTreeMap<String, String>,
     argv: Vec<String>,
     stdout: String,
@@ -1083,6 +1085,7 @@ fn vm_cases() -> Vec<VmCase> {
                 source_rel: leak(&format!("tests/core-acceptance/{source}")),
             },
             environment: native_environment(&environment),
+            step_budget: environment.vm_step_budget,
             argv: environment.argv,
             stdout: match expected.get("stdout_file") {
                 Some(file) => {
@@ -1159,6 +1162,7 @@ fn assert_vm_shard(shard: u64, shards: u64) {
                 vm_case_inputs(&case.parity),
                 &case.environment,
                 &case.argv,
+                case.step_budget,
             );
             assert_exit_code_parity(&case.parity, &native, &sandbox);
             assert_stdout_parity(&case.parity, &native, &sandbox);
@@ -1946,7 +1950,7 @@ fn case_outputs_with_inputs(
     inputs: hew_compile::SourceSet,
 ) -> (Output, Output) {
     let environment = fixture_environment(&repo_root().join(case.source_rel));
-    case_outputs_in(case, stdin, inputs, &environment, &[])
+    case_outputs_in(case, stdin, inputs, &environment, &[], None)
 }
 
 #[cfg(unix)]
@@ -1956,6 +1960,7 @@ fn case_outputs_in(
     inputs: hew_compile::SourceSet,
     environment: &BTreeMap<String, String>,
     arguments: &[String],
+    step_budget: Option<std::num::NonZeroU32>,
 ) -> (Output, Output) {
     let repo_root = repo_root();
     let source_path = repo_root.join(case.source_rel);
@@ -1990,7 +1995,13 @@ fn case_outputs_in(
     let stdin_path = tempdir.path().join("stdin.txt");
     std::fs::write(&stdin_path, stdin)
         .unwrap_or_else(|err| panic!("failed to write stdin for {}: {err}", case.test_name));
-    let sandbox = run_sandbox(&bytecode_path, &stdin_path, environment, arguments);
+    let sandbox = run_sandbox(
+        &bytecode_path,
+        &stdin_path,
+        environment,
+        arguments,
+        step_budget,
+    );
     (native, sandbox)
 }
 
@@ -2305,6 +2316,7 @@ fn run_sandbox(
     stdin_path: &Path,
     environment: &BTreeMap<String, String>,
     arguments: &[String],
+    step_budget: Option<std::num::NonZeroU32>,
 ) -> Output {
     let context = bytecode_path.with_file_name("context.json");
     let argv = std::iter::once("program")
@@ -2315,7 +2327,11 @@ fn run_sandbox(
         serde_json::json!({ "argv": argv, "env": environment }).to_string(),
     )
     .expect("write guest inputs");
-    parity_runner::command()
+    let mut runner = parity_runner::command();
+    if let Some(steps) = step_budget {
+        runner.arg("--step-budget").arg(steps.to_string());
+    }
+    runner
         .arg(bytecode_path)
         .arg("--seed")
         .arg(HEW_SEED)
@@ -2573,7 +2589,7 @@ fn assert_inline_source_parity(test_name: &str, source: &str) {
     )
     .expect("write bytecode");
     std::fs::write(&stdin_path, "").expect("write stdin");
-    let sandbox = run_sandbox(&bytecode_path, &stdin_path, &env, &[]);
+    let sandbox = run_sandbox(&bytecode_path, &stdin_path, &env, &[], None);
     assert_exit_code_parity(&case, &native, &sandbox);
     assert_stdout_parity(&case, &native, &sandbox);
     assert_stderr_parity(&case, &native, &sandbox);
@@ -2630,8 +2646,14 @@ fn restart_window_boundary_matches_native_deterministic_clock() {
         ("inside\n", 1, "1000\nspent at crash\nintensity exceeded\n"),
         ("outside\n", 0, "1001\npending restart\nrestarted\n"),
     ] {
-        let (native, sandbox) =
-            case_outputs_in(&case, input, hew_compile::SourceSet::in_memory(), &env, &[]);
+        let (native, sandbox) = case_outputs_in(
+            &case,
+            input,
+            hew_compile::SourceSet::in_memory(),
+            &env,
+            &[],
+            None,
+        );
         assert_exit_code_parity(&case, &native, &sandbox);
         assert_stdout_parity(&case, &native, &sandbox);
         assert_stderr_parity(&case, &native, &sandbox);

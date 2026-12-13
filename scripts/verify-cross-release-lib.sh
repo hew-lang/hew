@@ -87,6 +87,19 @@ if ! grep -Eq '[[:space:]]T[[:space:]]hew_alloc$' "${symbols}"; then
     exit 1
 fi
 
+# The first handshake can abort intermittently in the CPU jitter collector
+# on Windows. Check the provider in the archive even when a smoke run passes.
+if [ "${target}" = x86_64-pc-windows-msvc ]; then
+    if ! grep -Eq '[[:space:]]T[[:space:]](aws_lc_[0-9_]+_)?CRYPTO_sysrand$' "${symbols}"; then
+        echo "missing AWS-LC system random source in ${archive}" >&2
+        exit 1
+    fi
+    if grep -Eq '[[:space:]]T[[:space:]](aws_lc_[0-9_]+_)?tree_jitter_initialize$' "${symbols}"; then
+        echo "unexpected AWS-LC CPU jitter collector in ${archive}" >&2
+        exit 1
+    fi
+fi
+
 # The FreeBSD archive travels with a shared runtime. Generated code reads
 # both C thread-locals directly, so verify their dynamic definitions too.
 if [ "${expected_os_abi}" = FreeBSD ]; then

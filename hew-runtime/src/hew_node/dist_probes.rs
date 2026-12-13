@@ -1,8 +1,6 @@
 //! Distributed test and observability probes.
 
-use super::{
-    reply_table_opt, with_current_node_read, AskError, HewNode, PendingReply, ReplyRoutingTable,
-};
+use super::{with_current_node_read, AskError, HewNode, PendingReply, ReplyRoutingTable};
 use std::sync::Arc;
 
 /// Return the total number of `RemoteWatcher` entries across all serial slots
@@ -215,9 +213,15 @@ pub(super) fn dist_test_probe_enabled() -> bool {
 /// failed closed. Reads and resolves reply-table slots only; it does NOT alter
 /// the production partition/StaleRef decision path.
 pub(super) fn dist_partition_drain_pending_remote_asks() -> i64 {
-    let Some(table) = reply_table_opt() else {
+    let Some(runtime) = crate::runtime::rt_current_opt() else {
         return -1;
     };
+    // An installed runtime without a node has no pending asks. Polling the
+    // probe must leave its distributed tables unallocated.
+    let Some(tables) = runtime.node.tables.get() else {
+        return 0;
+    };
+    let table = &tables.reply_table;
     // Drain every pending reply slot under the table lock — every entry here is a
     // cross-node remote ask — then fail each closed with Partition OUTSIDE the
     // lock, mirroring `fail_all`/`fail_connection_with_reason`, which never hold

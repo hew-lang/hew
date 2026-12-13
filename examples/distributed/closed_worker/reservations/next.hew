@@ -1,3 +1,4 @@
+import inbox;
 import original;
 import reconnect;
 import view.{Stock};
@@ -6,19 +7,20 @@ import std.io;
 import std.net.service;
 import std.stream;
 
-// Keep accepting one-unit orders while the worker changes. Once the queue
-// fills, the caller retains the order and can submit it again.
-fn accept_orders(consume queue: Sink<i64>) {
+// The inbox owns admission. The pipe only wakes the dispatcher for a
+// saved order, including any it has yet to acknowledge after a restart.
+fn accept_orders(book: inbox.Inbox, consume queue: Sink<inbox.Order>) {
+    for order in book.entries().expect("pending orders") {
+        queue.send(order).expect("restore order");
+    }
     loop {
         let line = io.read_line().expect("read order").expect("launcher");
         if line == "end" {
             break;
         }
-        let order = line.to_int().expect("order number");
-        match queue.try_send(order) {
-            .Ok(_) => println(f"QUEUED {order}"),
-            .Err(.Full) => println(f"BUSY {order}"),
-            .Err(_) => panic("order queue closed"),
+        let order = inbox.Order { number: line.to_int().expect("order number"), units: 1 };
+        if inbox.submit(book, order) {
+            queue.send(order).expect("notify dispatcher");
         }
     }
     queue.close();
@@ -31,17 +33,20 @@ fn roll() {
     let first = service.receive_from<original.Stock>(previous.node_id()).expect("reservation grant");
     assert(first.reserve(31, 1).expect("reserve before upgrade") == 2);
     println("ORIGINAL 31 left=2");
-    let (queue, orders): (Sink<i64>, Stream<i64>) = stream.pipe(2).expect("order queue");
-    let intake = fork accept_orders(queue);
+    let book = inbox.open();
+    let (queue, orders): (Sink<inbox.Order>, Stream<inbox.Order>) = stream.pipe(inbox.LIMIT).expect("order queue");
+    let intake = fork accept_orders(book, queue);
     let updated = service.acquire<Stock>("replacement").expect("updated grant");
     assert(updated.available().expect("carried balance") == 2);
     let order = orders.recv().expect("queued order");
-    let left = updated.reserve(order, 1).expect("reserve after upgrade");
-    println(f"UPDATED {order} left={left}");
+    let left = updated.reserve(order.number, order.units).expect("reserve after upgrade");
+    book.complete(order.number).expect("confirm receipt");
+    println(f"UPDATED {order.number} left={left}");
     let repeat = orders.recv().expect("duplicate order");
-    let receipt = updated.reserve(repeat, 1).expect("original receipt");
+    let receipt = updated.reserve(repeat.number, repeat.units).expect("original receipt");
     assert(updated.available().expect("remaining stock") == left);
-    println(f"REPLAYED {repeat} left={receipt}");
+    book.complete(repeat.number).expect("confirm receipt");
+    println(f"REPLAYED {repeat.number} left={receipt}");
     let prior = service.receive_from<original.Stock>(reconnect.warehouse(previous)).expect("rollback grant");
     // Reconnecting the same node cannot restore the old grant.
     assert(!(first is prior));
@@ -51,13 +56,15 @@ fn roll() {
         .Ok(_) => panic("old grant crossed worker incarnations"),
     }
     let retry = orders.recv().expect("resubmitted order");
-    let balance = prior.reserve(retry, 1).expect("reserve after rollback");
-    println(f"RESTORED {retry} left={balance}");
-    let last = orders.recv().expect("replay after rollback");
-    let original = prior.reserve(last, 1).expect("read updated receipt");
-    println(f"REPLAYED {last} left={original}");
+    let balance = prior.reserve(retry.number, retry.units).expect("reserve after rollback");
+    book.complete(retry.number).expect("confirm receipt");
+    println(f"RESTORED {retry.number} left={balance}");
+    while let .Some(query) = orders.recv() {
+        let receipt = prior.reserve(query.number, query.units).expect("read receipt");
+        book.complete(query.number).expect("confirm receipt");
+        println(f"REPLAYED {query.number} left={receipt}");
+    }
     await intake;
-    assert(orders.recv().is_none());
 }
 
 pub fn run() {

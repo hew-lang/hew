@@ -1,7 +1,6 @@
-import reconnect;
+import inbox;
 import view.{Stock};
 import std.io;
-import std.net.cluster;
 import std.net.service;
 
 fn proceed(command: string) {
@@ -9,28 +8,47 @@ fn proceed(command: string) {
 }
 
 pub fn run() {
-    proceed("reserve");
-    let previous = cluster.wait_registered("warehouse").expect("discover warehouse");
-    let first = service.receive_from<Stock>(previous.node_id()).expect("original worker");
-    match first.reserve(27, 2) {
-        .Err(error) => assert(error.outcome() == CallOutcome.Unknown),
-        .Ok(_) => panic("the first reply should be lost"),
+    let queue = inbox.open();
+    let pending = queue.entries().expect("inbox");
+    let command = io.read_line().expect("read command").expect("launcher");
+    if command == "reserve" {
+        assert(pending.is_empty());
+        let first = service.acquire<Stock>("warehouse").expect("original worker");
+        assert(inbox.submit(queue, inbox.Order { number: 27, units: 2 }));
+        assert(inbox.submit(queue, inbox.Order { number: 29, units: 1 }));
+        assert(!inbox.submit(queue, inbox.Order { number: 30, units: 1 }));
+        let head = queue.entries().expect("inbox")[0];
+        match first.reserve(head.number, head.units) {
+            .Err(error) => assert(error.outcome() == CallOutcome.Unknown),
+            .Ok(_) => panic("the first reply should be lost"),
+        }
+        println(f"UNKNOWN {head.number}");
+        return;
     }
-    println("UNKNOWN 27");
+
+    // After a restart the head could already have taken effect. Send its
+    // original key and quantity before touching the next order.
+    assert(command == "recover");
+    println(f"RECOVERING depth={pending.len()}");
     let replacement = service.acquire<Stock>("replacement").expect("replacement worker");
-    assert(replacement.reserve(27, 2).expect("recover receipt") == 8);
+    for order in pending {
+        let left = replacement.reserve(order.number, order.units).expect("recover receipt");
+        queue.complete(order.number).expect("confirm order");
+        println(f"RECOVERED {order.number} left={left}");
+        proceed("resume");
+    }
     match replacement.reserve(27, 3) {
         .Err(ActorError.Failed(reason)) => assert(reason == "order changed"),
         _ => panic("reused order must reject different quantities"),
     }
-    println("RECOVERED 27 left=8");
-    proceed("resume");
-    assert(replacement.reserve(29, 1).expect("original client") == 4);
     assert(replacement.reserve(27, 2).expect("original receipt") == 8);
-    println("RESUMED 29 left=4");
+    println("REPLAYED 27 left=8");
     proceed("rollback");
-    let original = service.receive_from<Stock>(reconnect.warehouse(previous)).expect("new warehouse grant");
+    let original = service.acquire<Stock>("warehouse").expect("new warehouse grant");
     assert(original.reserve(28, 3).expect("read newer receipt") == 5);
-    assert(original.reserve(30, 1).expect("reserve after rollback") == 3);
-    println("RESTORED 30 left=3");
+    assert(inbox.submit(queue, inbox.Order { number: 30, units: 1 }));
+    let retry = queue.entries().expect("retry")[0];
+    let balance = original.reserve(retry.number, retry.units).expect("reserve after rollback");
+    queue.complete(retry.number).expect("confirm retry");
+    println(f"RESTORED {retry.number} left={balance}");
 }

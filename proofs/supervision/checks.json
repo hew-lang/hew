@@ -1513,6 +1513,107 @@
       "property": "StoppedNestedIsRuled",
       "kind": "property",
       "mutation": "held_stop_no_notify"
+    },
+    {
+      "model": "live_one_for_one",
+      "property": "FairGuardsExact",
+      "kind": "invariant"
+    },
+    {
+      "model": "live_one_for_all",
+      "property": "FairGuardsExact",
+      "kind": "invariant"
+    },
+    {
+      "model": "live_one_for_all_single",
+      "property": "FairGuardsExact",
+      "kind": "invariant"
+    },
+    {
+      "model": "live_nested_hooks",
+      "property": "FairGuardsExact",
+      "kind": "invariant"
+    },
+    {
+      "model": "live_one_for_all_single",
+      "property": "FairGuardsExact",
+      "kind": "invariant",
+      "mutation": "no_group_wake",
+      "expect": "holds"
+    },
+    {
+      "model": "live_one_for_all",
+      "property": "FairGuardsExact",
+      "kind": "invariant",
+      "mutation": "detached_new_record",
+      "expect": "holds"
+    },
+    {
+      "model": "live_nested_stop",
+      "property": "FairGuardsExact",
+      "kind": "invariant"
+    },
+    {
+      "model": "live_nested_stop",
+      "property": "FairGuardsExact",
+      "kind": "invariant",
+      "mutation": "held_stop_never_applies",
+      "expect": "holds"
+    },
+    {
+      "model": "live_end",
+      "property": "FairGuardsExact",
+      "kind": "invariant"
+    },
+    {
+      "model": "live_nested_end",
+      "property": "FairGuardsExact",
+      "kind": "invariant"
+    },
+    {
+      "model": "live_end",
+      "property": "FairGuardsExact",
+      "kind": "invariant",
+      "mutation": "end_waits_for_init",
+      "expect": "holds"
+    },
+    {
+      "model": "live_nested_end",
+      "property": "FairGuardsExact",
+      "kind": "invariant",
+      "mutation": "end_waits_for_init",
+      "expect": "holds"
+    },
+    {
+      "model": "live_nested_hooks",
+      "property": "FairGuardsExact",
+      "kind": "invariant",
+      "mutation": "nested_left_running",
+      "expect": "holds"
+    },
+    {
+      "model": "live_one_for_all_single",
+      "property": "FairGuardsExact",
+      "kind": "invariant",
+      "mutation": "root_held_never_applies",
+      "expect": "holds"
+    },
+    {
+      "model": "live_init_fault",
+      "property": "FairGuardsExact",
+      "kind": "invariant"
+    },
+    {
+      "model": "live_nested_stop_permanent",
+      "property": "FairGuardsExact",
+      "kind": "invariant"
+    },
+    {
+      "model": "live_nested_stop_permanent",
+      "property": "FairGuardsExact",
+      "kind": "invariant",
+      "mutation": "held_stop_no_notify",
+      "expect": "holds"
     }
   ]
 }

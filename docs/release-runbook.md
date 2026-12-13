@@ -627,12 +627,23 @@ git merge-base --is-ancestor "$release_sha" origin/main
 1. Confirm the recorded candidate satisfies the platform policy and required
    checks, including applicable sanitizer evidence, packaging proof, required secrets and
    branch protection. Preserve actual nonblocking failure results and useful follow-up context.
-2. Create the signed tag and push it only after the preceding evidence is recorded:
+2. For the two runs started by the release branch push, set `gate_run`
+   to the Release Gate run ID and `dry_run` to the Release run ID. Check both
+   against the recorded commit in the same command that signs it. The check
+   requires both Linux jobs, identity and dependencies, an executed ASan
+   step and assembled release assets. It prints the secondary platform
+   results for the assessment in step 1.
 
    ```bash
-   git tag -s "$release_tag" "$release_sha" -m "Hew $release_tag"
-   git push origin "$release_tag"
+   python3 scripts/check-release-qualification.py "$release_sha" "$gate_run" "$dry_run" &&
+     git tag -s "$release_tag" "$release_sha" -m "Hew $release_tag" &&
+     git push origin "$release_tag"
    ```
+
+   For combined or retained evidence, use the source and workflow checks in
+   phase 3 before signing. A manual dispatch can test another source commit
+   than the one recorded on the run. The branch-push check cannot establish
+   that correspondence.
 
 3. The tag runs `.github/workflows/release.yml` (see "What happens on a `v*`
    tag"). Approve the `release` environment once when

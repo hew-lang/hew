@@ -9,6 +9,7 @@ manifest names for it, and the run fails.
 """
 
 import argparse
+from concurrent.futures import ThreadPoolExecutor
 import json
 import os
 from pathlib import Path
@@ -114,6 +115,9 @@ def tlc(jar, module_dir, module, cfg_text, name, scratch, workers):
     command = [
         "java",
         "-XX:+UseParallelGC",
+        # Bounded so that several runs fit in memory at once; the largest
+        # model here needs well under this.
+        "-Xmx4g",
         f"-Djava.io.tmpdir={scratch}",
         "-cp",
         str(jar),
@@ -137,17 +141,22 @@ def run_group(jar, module_dir, manifest, key, checks, scratch, workers):
 
     TLC stops at the first violated invariant, so a violated invariant is
     recorded with its trace and the rest are checked again without it; the
-    ones left hold when a run completes. Temporal properties run one at a
-    time, since TLC does not name the one a liveness trace violates.
+    ones left hold when a run completes. A temporal property is a group of
+    its own: TLC does not name the one a liveness trace violates, and checking
+    several in one run costs more than checking each alone.
     """
-    model_name, mutation, kind = key
+    model_name, mutation, kind = key[:3]
     model = manifest["models"][model_name]
     module = model.get("module", manifest.get("module"))
     pending = [c["property"] for c in checks]
     results = {}
     while pending:
-        batch = pending if kind == "invariant" else pending[:1]
-        name = f"{model_name}-{mutation or 'none'}-{len(results)}"
+        batch = list(pending)
+        name = "-".join(
+            [model_name, mutation or "none"]
+            + ([batch[0]] if kind == "property" else [])
+            + [str(len(results))]
+        )
         text = tlc(
             jar,
             module_dir,
@@ -175,7 +184,18 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("manifest", type=Path)
     parser.add_argument("--only", help="run only checks whose name contains this text")
-    parser.add_argument("--workers", default=os.environ.get("TLC_WORKERS", "auto"))
+    parser.add_argument(
+        "--workers",
+        type=int,
+        default=int(os.environ.get("TLC_WORKERS", "4")),
+        help="TLC worker threads for each run (default 4)",
+    )
+    parser.add_argument(
+        "--jobs",
+        type=int,
+        default=int(os.environ.get("TLC_JOBS", "0")),
+        help="TLC runs at once (default: cores divided by --workers)",
+    )
     parser.add_argument(
         "--out",
         type=Path,
@@ -201,30 +221,40 @@ def main():
         if args.only and args.only not in label:
             continue
         key = (check["model"], check.get("mutation"), check["kind"])
+        if check["kind"] == "property":
+            key += (check["property"],)
         groups.setdefault(key, []).append(check)
 
+    jobs = args.jobs or max(1, (os.cpu_count() or 1) // args.workers)
     failures = []
-    for key, checks in groups.items():
-        results = run_group(jar, module_dir, manifest, key, checks, out, args.workers)
-        for check in checks:
-            name = f"{check['model']}-{check['property']}-{check.get('mutation') or 'none'}"
-            verdict, states, trace = results[check["property"]]
-            expected = check.get("expect") or (
-                "violated" if check.get("mutation") else "holds"
+    with ThreadPoolExecutor(max_workers=jobs) as pool:
+        running = [
+            pool.submit(
+                run_group, jar, module_dir, manifest, key, checks, out, args.workers
             )
-            if verdict == expected:
-                print(f"ok    {name}: {verdict} ({states} states)", flush=True)
-                continue
-            if verdict == "error":
-                reason = f"TLC did not finish; see {trace}"
-            elif expected == "violated":
-                reason = "the mutation was not rejected"
-            else:
-                reason = check.get("finding") or "no finding recorded for this rule"
-            print(f"FAIL  {name}: {verdict} ({states} states)", flush=True)
-            print(f"      {reason}", flush=True)
-            print(f"      trace: {trace}", flush=True)
-            failures.append(name)
+            for key, checks in groups.items()
+        ]
+        for future, checks in zip(running, groups.values()):
+            results = future.result()
+            for check in checks:
+                name = f"{check['model']}-{check['property']}-{check.get('mutation') or 'none'}"
+                verdict, states, trace = results[check["property"]]
+                expected = check.get("expect") or (
+                    "violated" if check.get("mutation") else "holds"
+                )
+                if verdict == expected:
+                    print(f"ok    {name}: {verdict} ({states} states)", flush=True)
+                    continue
+                if verdict == "error":
+                    reason = f"TLC did not finish; see {trace}"
+                elif expected == "violated":
+                    reason = "the mutation was not rejected"
+                else:
+                    reason = check.get("finding") or "no finding recorded for this rule"
+                print(f"FAIL  {name}: {verdict} ({states} states)", flush=True)
+                print(f"      {reason}", flush=True)
+                print(f"      trace: {trace}", flush=True)
+                failures.append(name)
     if failures:
         print(f"{len(failures)} check(s) failed")
         sys.exit(1)

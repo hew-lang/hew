@@ -1159,7 +1159,7 @@ impl HewCluster {
             .is_some_and(|member| member.incarnation == transition.incarnation)
     }
 
-    fn drain_member_transitions(&self) {
+    pub(crate) fn drain_member_transitions(&self) {
         loop {
             let transition = {
                 let mut pending = self.pending_member_transitions.lock_or_recover();
@@ -3396,10 +3396,7 @@ pub(crate) unsafe fn hew_cluster_notify_connection_established_for_token(
     0
 }
 
-#[allow(
-    clippy::too_many_lines,
-    reason = "function coordinates admission, session verification, and durable publication in sequence"
-)]
+#[cfg(any(test, feature = "fuzzing"))]
 pub(crate) unsafe fn hew_cluster_notify_connection_established_for_token_if_not_removed(
     cluster: *mut HewCluster,
     node_id: u16,
@@ -3413,120 +3410,103 @@ pub(crate) unsafe fn hew_cluster_notify_connection_established_for_token_if_not_
     }
     // SAFETY: caller guarantees `cluster` is valid.
     let cluster = unsafe { &*cluster };
-    let mut should_drain = false;
-    let known_member = {
+    let drain = {
         let _publication = publication_sync.lock_or_recover();
         if publication_removed.load(Ordering::Acquire) {
             return 0;
         }
-        let mut sessions = cluster.sessions.lock_or_recover();
-        let previous_session = sessions.get(&node_id).copied();
-        match previous_session {
-            Some(current) if session < current => return -1,
-            Some(current) if session == current => {}
-            _ => {
-                sessions.insert(node_id, session);
-            }
-        }
-        let session_is_new = previous_session != Some(session);
-        let mut tokens = cluster.connection_tokens.lock_or_recover();
-        tokens.current.insert(node_id, publication_token);
-
-        let mut members = cluster.members.lock_or_recover();
-        let member_index = members.iter().position(|member| member.node_id == node_id);
-        if let Some(index) = member_index {
-            let state = members[index].state;
-            let old_incarnation = members[index].incarnation;
-            if session_is_new {
-                members[index].set_state(MEMBER_ALIVE);
-                members[index].incarnation = 1;
-                cluster.refresh_member_liveness(&mut members[index]);
-                should_drain = cluster.queue_member_transition(
-                    MemberTransition {
-                        node_id,
-                        state: MEMBER_ALIVE,
-                        incarnation: 1,
-                        session: Some(session),
-                        publication_token: Some(publication_token),
-                        is_new_member: false,
-                        old_state: Some(state),
-                        publication: PublicationTransition::Plain,
-                    }
-                    .with_publication(
-                        PublicationTransition::GuardedTokenEstablished {
-                            publication_token,
-                            publication_sync: Arc::clone(publication_sync),
-                            publication_removed: Arc::clone(publication_removed),
-                        },
-                    ),
-                );
-            } else if state == MEMBER_ALIVE {
-                if let Some(member) = members.iter_mut().find(|m| m.node_id == node_id) {
-                    cluster.refresh_member_liveness(member);
-                }
-                tokens.publish_visible(node_id, publication_token, Some(session));
-            } else {
-                if matches!(state, MEMBER_DEAD | MEMBER_LEFT) {
-                    tokens.current.remove(&node_id);
-                    return -1;
-                }
-                let incarnation = old_incarnation.saturating_add(1);
-                if let Some(transition) = HewCluster::stage_member_transition_locked(
-                    &mut members,
-                    node_id,
-                    MEMBER_ALIVE,
-                    incarnation,
-                    Some(session),
-                    Some(publication_token),
-                    &[],
-                    false,
-                ) {
-                    if let Some(member) = members.iter_mut().find(|m| m.node_id == node_id) {
-                        cluster.refresh_member_liveness(member);
-                    }
-                    should_drain = cluster.queue_member_transition(transition.with_publication(
-                        PublicationTransition::GuardedTokenEstablished {
-                            publication_token,
-                            publication_sync: Arc::clone(publication_sync),
-                            publication_removed: Arc::clone(publication_removed),
-                        },
-                    ));
-                } else if matches!(
-                    tokens.current.get(&node_id),
-                    Some(current) if *current == publication_token
-                ) {
-                    tokens.current.remove(&node_id);
-                }
-            }
-            true
-        } else {
-            members.push(ClusterMember::new(node_id, MEMBER_ALIVE, 1));
-            should_drain = cluster.queue_member_transition(
-                MemberTransition {
-                    node_id,
-                    state: MEMBER_ALIVE,
-                    incarnation: 1,
-                    session: Some(session),
-                    publication_token: Some(publication_token),
-                    is_new_member: true,
-                    old_state: None,
-                    publication: PublicationTransition::Plain,
-                }
-                .with_publication(PublicationTransition::GuardedTokenEstablished {
-                    publication_token,
-                    publication_sync: Arc::clone(publication_sync),
-                    publication_removed: Arc::clone(publication_removed),
-                }),
-            );
-            true
-        }
+        cluster.stage_connection(
+            node_id,
+            session,
+            publication_token,
+            publication_sync,
+            publication_removed,
+            || true,
+        )
     };
-    if !known_member {
-        eprintln!("[cluster] unknown node {node_id} connected, waiting for join");
-    } else if should_drain {
-        cluster.drain_member_transitions();
+    match drain {
+        Some(true) => cluster.drain_member_transitions(),
+        Some(false) => {}
+        None => return -1,
     }
     1
+}
+
+impl HewCluster {
+    /// Admit a route after all membership refusals, before any observer
+    /// sees the session. The caller serializes removal and owns the claim.
+    /// Drain a queued transition only after releasing both guards.
+    pub(crate) fn stage_connection(
+        &self,
+        node_id: u16,
+        session: u32,
+        publication_token: u64,
+        publication_sync: &Arc<Mutex<()>>,
+        publication_removed: &Arc<AtomicBool>,
+        install_route: impl FnOnce() -> bool,
+    ) -> Option<bool> {
+        if node_id == 0 || session == 0 {
+            return None;
+        }
+        let mut sessions = self.sessions.lock_or_recover();
+        let previous_session = sessions.get(&node_id).copied();
+        if previous_session.is_some_and(|current| session < current) {
+            return None;
+        }
+        let session_is_new = previous_session != Some(session);
+        let mut tokens = self.connection_tokens.lock_or_recover();
+        let mut members = self.members.lock_or_recover();
+        let member = members.iter_mut().find(|member| member.node_id == node_id);
+        let old_state = member.as_ref().map(|member| member.state);
+        let incarnation = match member.as_ref() {
+            Some(existing) if !session_is_new => {
+                if existing.is_buried() {
+                    return None;
+                }
+                if existing.state == MEMBER_ALIVE {
+                    existing.incarnation
+                } else {
+                    // A reconnect refutes suspicion at a higher incarnation.
+                    existing.incarnation.checked_add(1)?
+                }
+            }
+            _ => 1,
+        };
+
+        // No refusal or callback after this point. Readers of the session,
+        // its token and membership all see the same committed route.
+        if !install_route() {
+            return None;
+        }
+        sessions.insert(node_id, session);
+        tokens.current.insert(node_id, publication_token);
+        if let Some(existing) = member {
+            existing.set_state(MEMBER_ALIVE);
+            existing.incarnation = incarnation;
+            self.refresh_member_liveness(existing);
+        } else {
+            members.push(ClusterMember::new(node_id, MEMBER_ALIVE, incarnation));
+        }
+        if !session_is_new && old_state == Some(MEMBER_ALIVE) {
+            tokens.publish_visible(node_id, publication_token, Some(session));
+            return Some(false);
+        }
+
+        Some(self.queue_member_transition(MemberTransition {
+            node_id,
+            state: MEMBER_ALIVE,
+            incarnation,
+            session: Some(session),
+            publication_token: Some(publication_token),
+            is_new_member: old_state.is_none(),
+            old_state,
+            publication: PublicationTransition::GuardedTokenEstablished {
+                publication_token,
+                publication_sync: Arc::clone(publication_sync),
+                publication_removed: Arc::clone(publication_removed),
+            },
+        }))
+    }
 }
 
 /// Get the number of alive members.

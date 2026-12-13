@@ -134,6 +134,41 @@ cp "$HEW_FIXTURE/${url##*/}" "$destination"
         self.assertTrue(os.access(current, os.X_OK))
         self.assertEqual([path.name for path in lib.glob(".*.new")], [])
 
+    def test_freebsd_requires_a_supported_userland_and_archive(self):
+        commands = self.root / "mock-bin"
+        for name, body in {
+            "uname": 'case "$1" in -s) echo FreeBSD ;; -m) echo "$TEST_ARCH" ;; -r) echo 16.0-RELEASE ;; esac',
+            "freebsd-version": 'test "$1" = -u && echo "$TEST_USERLAND"',
+        }.items():
+            path = commands / name
+            path.write_text(f"#!/bin/sh\n{body}\n")
+            path.chmod(0o755)
+
+        self.env.update(TEST_ARCH="amd64", TEST_USERLAND="15.0-RELEASE-p9")
+        (self.prefix / "bin").mkdir(parents=True)
+        binary = self.prefix / "bin/hew"
+        binary.write_text("working compiler")
+        marker = self.prefix / ".hew-version"
+        marker.write_text("0.9.0")
+        result = self.run_installer()
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("FreeBSD 15.1 or newer", result.stderr)
+        self.assertNotIn("Downloading", result.stdout)
+        self.assertEqual(marker.read_text(), "0.9.0")
+        self.assertEqual(binary.read_text(), "working compiler")
+
+        for version in ("15.1-RELEASE", "15.10-STABLE", "16.0-CURRENT"):
+            with self.subTest(userland=version):
+                self.env["TEST_USERLAND"] = version
+                result = self.run_installer("--dry-run")
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertIn("freebsd-x86_64.tar.gz", result.stdout)
+
+        self.env["TEST_ARCH"] = "arm64"
+        result = self.run_installer("--dry-run")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("amd64", result.stderr)
+
     def test_dry_run_does_not_create_installation(self):
         result = self.run_installer("--dry-run")
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)

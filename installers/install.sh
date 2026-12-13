@@ -139,6 +139,17 @@ detect_platform() {
     aarch64 | arm64) ARCH="aarch64" ;;
     *) err "unsupported architecture: $(uname -m)" ;;
     esac
+    if [ "$OS" = freebsd ]; then
+        [ "$ARCH" = x86_64 ] || err "prebuilt FreeBSD SDKs require amd64"
+        # The loader uses the installed libc. A newer running kernel alone
+        # does not supply the symbols needed by the compiler.
+        userland=$(freebsd-version -u) || err "could not determine the FreeBSD userland version"
+        if ! printf '%s\n' "$userland" | awk -F '[.-]' '
+            NR == 1 { exit !($1 + 0 > 15 || ($1 + 0 == 15 && $2 + 0 >= 1)) }
+        '; then
+            err "prebuilt SDKs require FreeBSD 15.1 or newer (installed userland: $userland)"
+        fi
+    fi
     if [ "$OS" = darwin ] && [ "$ARCH" != aarch64 ]; then
         err "Hew supports macOS on Apple silicon; Intel macOS is no longer supported"
     fi

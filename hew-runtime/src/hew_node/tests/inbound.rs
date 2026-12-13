@@ -159,10 +159,12 @@ fn replies_select_the_request_publication_during_connection_overlap() {
     let (server_entered, server_wait) = std::sync::mpsc::channel();
     let (server_release, server_resume) = std::sync::mpsc::channel();
     client_routes.set_add_route_probe(Some(Arc::new(crate::routing::RouteAddProbe {
+        phase: crate::routing::RoutePhase::After,
         entered: client_entered,
         release: Mutex::new(client_resume),
     })));
     server_routes.set_add_route_probe(Some(Arc::new(crate::routing::RouteAddProbe {
+        phase: crate::routing::RoutePhase::After,
         entered: server_entered,
         release: Mutex::new(server_resume),
     })));

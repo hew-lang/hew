@@ -35,18 +35,24 @@ def run(*args):
     return subprocess.check_output(args, text=True, timeout=180).strip()
 
 
-def enrol(name):
-    public = json.loads(run(HEW, "node", "identity", "--json", "--key", f"{name}.key"))
+def enrol(name, directory, resume):
+    key = directory / f"{name}.key"
+    bundle = directory / f"{name}.enrollment"
+    if resume and not (key.is_file() and bundle.is_file()):
+        raise RuntimeError(f"missing identity for {name}")
+    public = json.loads(run(HEW, "node", "identity", "--json", "--key", key))
+    if resume:
+        return public["node_id"]
     run(
         HEW,
         "node",
         "admit",
         "--authority",
-        "authority.key",
+        directory / "authority.key",
         "--credential",
         public["credential"],
         "--output",
-        f"{name}.enrollment",
+        bundle,
     )
     return public["node_id"]
 
@@ -67,7 +73,7 @@ def build_coordinator(contracts, output):
         )
 
 
-def build(root, check, actor, jobs):
+def build(root, check, actor, jobs, *, resume=False):
     transport = root / "transport"
     compiler = Path(HEW).resolve()
     runtime = os.environ.get(
@@ -119,7 +125,7 @@ def build(root, check, actor, jobs):
         source = root / "guest" / "interrupt.hew"
         shutil.copytree(LABELS, source.parent)
         shutil.copy(HERE.parents[1] / "tests/fixtures/interrupt.hew", source)
-    if not jobs:
+    if not jobs and not resume:
         run(NODE, "build", "--source", source, "--output", root / "labels.wasm")
     return {"HEW_LIVE_NODE_MODULE": str(transport), "HEW_LIVE_RUNTIME": str(runtime)}
 
@@ -401,6 +407,116 @@ def exercise_inbox(start, worker, ids):
             raise RuntimeError("job-only worker made a production delivery")
 
 
+def exercise_recovery(start, worker, ids):
+    state = Path("durable")
+    state.mkdir(mode=0o700)
+    first = hashlib.sha256(Path("numbered.wasm").read_bytes()).hexdigest()
+    second = hashlib.sha256(Path("labels.wasm").read_bytes()).hexdigest()
+
+    def open_queue(fresh=False):
+        modules = {"normalize": "numbered.wasm"} if fresh else {}
+        args = ["--state" if fresh else "--resume", str(state), *job_arguments(modules)]
+        caller = start("hub", ["./coordinator", *args, ids["A"], ids["B"]])
+        return caller, int(caller.expect("listening ").split()[1])
+
+    def post(seq, name, label, status=202):
+        body = json.dumps(dict(seq=seq, label=label, target=ids[name])).encode()
+        request(port, "POST", "/jobs/normalize", status, body)
+
+    def receipt(seq, name, digest, outcome, body=""):
+        result = json.loads(request(port, "GET", f"/results/{seq}", 200))
+        if result != dict(
+            seq=seq, worker=ids[name], digest=digest, outcome=outcome, body=body
+        ):
+            raise RuntimeError(f"wrong recovery receipt: {result}")
+
+    def refused(reason):
+        args = [
+            "./coordinator",
+            "--resume",
+            str(state),
+            "--jobs",
+            "--",
+            ids["A"],
+            ids["B"],
+        ]
+        failed = start("hub", args)
+        if failed.child.wait(timeout=15) == 0:
+            raise RuntimeError("invalid recovery succeeded")
+        failed.reader.join()
+        lines = list(iter(failed.lines.get, None))
+        if any(line.startswith("listening ") for line in lines) or not any(
+            reason in line for line in lines
+        ):
+            raise RuntimeError(f"expected refusal for {reason}, got {lines}")
+
+    caller, port = open_queue(True)
+    refused("queue already open")
+    post(1, "B", " CAFÉ ")
+    update = dict(name="normalize", expected=first, path="labels.wasm")
+    caller.child.stdin.write(json.dumps(update) + "\n")
+    caller.child.stdin.flush()
+    caller.expect(f"published normalize {second}")
+    post(2, "A", " WEST ")
+    caller.stop(crash=True)
+    # The old module is only referenced by a pending job. Replacing it
+    # with another valid module must fail before the listener opens.
+    old = state / "components" / first
+    original = old.read_bytes()
+    old.write_bytes(Path("labels.wasm").read_bytes())
+    refused("transform digest mismatch")
+    old.write_bytes(original)
+    metadata = state / "queue.json"
+    saved = metadata.read_bytes()
+    damaged = json.loads(saved)
+    damaged["payload"] += " "
+    metadata.write_text(json.dumps(damaged))
+    refused("queue checksum mismatch")
+    metadata.write_bytes(saved)
+    caller, port = open_queue()
+    post(2, "A", "duplicate", 409)
+    request(port, "GET", "/results/1", 202)
+    a = worker("A", jobs=True)
+    caller.expect("output 2 ")
+    receipt(2, "A", second, "output", "west")
+    # Pause the only eligible worker before submitting its next job. The
+    # coordinator must persist the claim before it can send the request.
+    if hasattr(signal, "SIGSTOP"):
+        a.child.send_signal(signal.SIGSTOP)
+        try:
+            post(3, "A", "held")
+            caller.expect("claimed 3 ")
+            caller.stop(crash=True)
+        finally:
+            a.child.send_signal(signal.SIGCONT)
+        a.stop(crash=True)
+        caller, port = open_queue()
+        receipt(3, "A", second, "unknown")
+        post(3, "A", "duplicate", 409)
+    else:
+        a.stop()
+    caller.stop()
+    caller, port = open_queue()
+    receipt(2, "A", second, "output", "west")
+    status = json.loads(request(port, "GET", "/status", 200))
+    if status["uncertain"] != int(hasattr(signal, "SIGSTOP")) or status["queued"] != 1:
+        raise RuntimeError(f"wrong restored counts: {status}")
+    if hasattr(signal, "SIGSTOP"):
+        receipt(3, "A", second, "unknown")
+    b = worker("B", jobs=True)
+    caller.expect("output 1 ")
+    receipt(1, "B", first, "output", "1:café")
+    if (state / "components" / first).exists():
+        raise RuntimeError("retired transform still on disk")
+    seq = 4 if hasattr(signal, "SIGSTOP") else 3
+    post(seq, "B", " SOUTH ")
+    caller.expect(f"output {seq} ")
+    receipt(seq, "B", second, "output", "south")
+    caller.stop()
+    b.stop()
+    print("recovered queued jobs, publication and receipts", flush=True)
+
+
 def exercise(hub, worker, port, ids):
     def post(seq, label, target="", status=202):
         job = {"seq": seq, "label": label, "target": ids.get(target, target)}
@@ -529,10 +645,11 @@ def job_arguments(modules):
     return ["--jobs", *(part for pair in modules.items() for part in pair), "--"]
 
 
-def cluster(cleanup, tools, *, check=False):
+def cluster(cleanup, tools, *, check=False, directory=Path("."), resume=False):
     """Enrol two peers and return launchers for a caller and its workers."""
-    run(HEW, "node", "authority", "--key", "authority.key")
-    ids = {name: enrol(name) for name in ("hub", "A", "B")}
+    if not resume:
+        run(HEW, "node", "authority", "--key", directory / "authority.key")
+    ids = {name: enrol(name, directory, resume) for name in ("hub", "A", "B")}
     with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sock:
         sock.bind(("127.0.0.1", 0))
         address = f"quic://127.0.0.1:{sock.getsockname()[1]}"
@@ -543,8 +660,8 @@ def cluster(cleanup, tools, *, check=False):
             os.environ,
             **tools,
             HEW_LISTEN=address if hub else "[]",
-            HEW_NODE_KEY=f"{name}.key",
-            HEW_NODE_CLUSTER=f"{name}.enrollment",
+            HEW_NODE_KEY=str(directory / f"{name}.key"),
+            HEW_NODE_CLUSTER=str(directory / f"{name}.enrollment"),
             HEW_FIRST_LABEL="  WEST  ",
             HEW_NODE_SEEDS=json.dumps([] if hub else [address]),
         )
@@ -595,7 +712,21 @@ def main():
         metavar="NAME=FILE",
         help="choose a fresh portable transform per request and read its result",
     )
+    parser.add_argument(
+        "--state",
+        type=Path,
+        help="create a private directory for a durable --jobs queue",
+    )
+    mode.add_argument(
+        "--resume", type=Path, help="reopen a saved queue and its node identities"
+    )
     args = parser.parse_args()
+    if args.state and args.jobs is None:
+        parser.error("--state requires --jobs")
+    directory_arg = args.state or args.resume
+    state = directory_arg.resolve() if directory_arg else None
+    if args.resume and not (state / "queue.json").is_file():
+        parser.error("cannot resume without queue.json")
     if args.build_coordinator:
         build_coordinator(*args.build_coordinator)
         return
@@ -614,22 +745,41 @@ def main():
         root = Path(directory).resolve()
         cleanup.callback(os.chdir, Path.cwd())
         os.chdir(root)
-        tools = build(root, args.check, args.actor, args.jobs)
-        start, worker, ids = cluster(cleanup, tools, check=args.check)
+        tools = build(root, args.check, args.actor, args.jobs, resume=bool(args.resume))
+        if args.state:
+            state.mkdir(mode=0o700)
+        start, worker, ids = cluster(
+            cleanup,
+            tools,
+            check=args.check,
+            directory=state or Path("."),
+            resume=bool(args.resume),
+        )
         if args.check:
             exercise_jobs(start, worker, ids)
             exercise_native(start, ids)
             exercise_inbox(start, worker, ids)
+            exercise_recovery(start, worker, ids)
         programs = job_arguments(modules) if modules else ["labels.wasm"]
+        if args.resume:
+            programs = ["--resume", str(state), *job_arguments({})]
+        elif args.state:
+            programs = ["--state", str(state), *programs]
         hub = start("hub", [root / "coordinator", *programs, ids["A"], ids["B"]])
         port = int(hub.expect("listening ").split()[1])
         if args.check:
             exercise(hub, worker, port, ids)
         else:
             hub.lines = None
-            worker("A", jobs=bool(modules))
-            worker("B", jobs=bool(modules))
-            if modules:
+            worker("A", jobs=bool(modules or args.resume))
+            worker("B", jobs=bool(modules or args.resume))
+            if args.resume:
+                print(f"GET http://127.0.0.1:{port}/status", flush=True)
+                print(
+                    "Continue after the recovered sequence. Ctrl+C to drain.",
+                    flush=True,
+                )
+            elif modules:
                 for name in modules:
                     print(f"POST http://127.0.0.1:{port}/jobs/{name}", flush=True)
                 print(f"GET http://127.0.0.1:{port}/results/1", flush=True)

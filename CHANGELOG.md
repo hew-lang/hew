@@ -73,6 +73,11 @@
 
 ### Changed (breaking)
 
+- A quoted file import and a module import that answer to the same
+  qualifier, such as `import "lib/base64.hew";` with
+  `import std.encoding.base64;`, are refused with
+  `E_IMPORT_BINDING_COLLISION` instead of one silently shadowing the other.
+
 - `std.crypto.password.verify` reports unreadable password records as
   `MalformedHash` even when the outer PHC format parses.
 

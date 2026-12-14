@@ -1,0 +1,13 @@
+[[case]]
+id = "file-import-std-qualifier-collision"
+intent = "A quoted file and a std module that answer to the same qualifier are refused instead of one silently shadowing the other."
+source = "fixtures/file-import-std-qualifier-collision/main.hew"
+suites = ["acceptance"]
+timeout_seconds = 30
+kind = "check"
+
+[[case.expected.diagnostics]]
+severity = "error"
+code = "E_IMPORT_BINDING_COLLISION"
+line = 4
+column = 1

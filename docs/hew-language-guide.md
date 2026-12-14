@@ -4932,7 +4932,11 @@ its `pub` items are bound unqualified in the importing file, while its private
 items, including a `fn main` that lets the file run on its own, stay inside it.
 Two imported files may each keep a private `helper` or `const WIDTH` without
 clashing; two that both publish the same `pub` name are refused as an import
-binding collision. Alias them to keep both:
+binding collision. The file's name also works as a qualifier
+(`import "lib/base64.hew";` answers to `base64.encode`), so a module imported
+under the same name, such as `import std.encoding.base64;`, is refused the same
+way. Two files with the same name can still be imported side by side. Alias
+them to keep both:
 
 ```hew,ignore
 import "codecs/huffman.hew" as huffman;

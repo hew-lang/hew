@@ -67,7 +67,33 @@ def check_live_sdk(sdk, version, run):
         sdk / "share/hew/live/router.hew",
     ):
         require(path.is_file(), f"missing experimental live SDK input: {path}")
-    run("live-node-help", [sdk / "bin/hew-live-node", "--help"])
+    node = sdk / "bin/hew-live-node"
+    _, help_text, _ = run("live-node-help", [node, "--help"])
+    require(b"describe" in help_text, "live SDK cannot describe transforms")
+    example = sdk / "share/hew/live/examples/processor"
+    for role in ("control", "processor"):
+        run(
+            f"live-{role}-contract",
+            [
+                sdk / "bin/hew",
+                "wire",
+                "check",
+                transport.parent / "node.hew",
+                "--against",
+                example / "contracts" / f"{role}.hew",
+            ],
+        )
+    run(
+        "live-build-coordinator",
+        [
+            sys.executable,
+            example / "run.py",
+            "--build-coordinator",
+            example / "contracts",
+            "coordinator",
+        ],
+        extra_env={"HEW_LIVE_COMPILER": str(sdk / "bin/hew")},
+    )
     _, stdout, stderr = run(
         "live-native-session",
         [sdk / "bin/hew", "tool", "live", "--runtime", runtime],

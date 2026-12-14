@@ -409,8 +409,24 @@ nodes with different destination services. Select only that witness with
 
 ### Run a processing queue
 
-On Linux, start a local coordinator and two processors from this checkout.
-Set `HEW_WASI_SDK` to the root of your WASI SDK.
+With the experimental Linux SDK, set `SDK` to the installation directory
+and put its binaries on your path. Start two local workers with a
+component and its descriptor from the provider.
+
+```sh
+export PATH="$SDK/bin:$PATH"
+pool="$SDK/share/hew/live/examples/processor"
+python3 "$pool/run.py" --jobs normalize=/srv/jobs/labels.wasm.json --state ./label-pool
+```
+
+The launcher builds the coordinator from the two public interfaces shipped
+with the SDK. It uses the installed transport. Send labels as shown under
+[Choose a transform](#choose-a-transform-for-each-http-request).
+After Ctrl+C, use `python3 "$pool/run.py" --resume ./label-pool`.
+
+To build the sample guests locally, set `HEW_WASI_SDK` to the root of your
+WASI SDK and run `python3 "$pool/run.py" --jobs`. From a source checkout
+you can also run the stateful example with the same WASI SDK.
 
 ```sh
 make live-processor
@@ -528,6 +544,48 @@ Send another label to the same HTTP path. Each accepted job keeps its
 original component even if its worker has yet to connect. To roll back,
 publish the previous file with the new digest as `expected`. Closing standard input ends operator
 updates and leaves the HTTP service running.
+
+### Share a transform between projects
+
+Build the component once. In the provider's project, check its router
+interface and write a descriptor beside it.
+
+```sh
+hew-live-node describe --component labels.wasm \
+  --operation acme.labels.normalize --revision 1 > labels.wasm.json
+```
+
+Send both files to the operator. The coordinator needs no provider source.
+Keep the two filenames together. The coordinator removes the final `.json`
+to locate the component and verifies its size and SHA-256 digest.
+
+```sh
+make live-processor LIVE_PROCESSOR_ARGS="--jobs normalize=/srv/jobs/labels.wasm.json"
+curl "http://127.0.0.1:$PORT/contracts/normalize"
+```
+
+Here `normalize` belongs to the HTTP service. Another queue can offer
+the same operation at `/jobs/clean`. A result records the accepted
+contract and digest even if the operator replaces the component before
+execution. An unqualified local component has a `null` contract.
+
+Use the same publication command on standard input with the replacement
+descriptor's path and the current digest. The operation, positive revision
+and execution profile must match. Give a new revision its own binding.
+A digest lets you check the bytes. Choose a trusted provider and test the
+behaviour promised by the revision.
+
+Workers advertise the component interface, return-only service and
+resource limits when they join. A contracted job waits for a matching
+worker, even if a different worker has a warm copy. It runs in Wasm so
+the advertised memory, time and fuel limits apply. Local jobs without a
+contract can still use a paired native filter.
+
+The [fixed worker](examples/fixed_worker.rs) runs the same isolated guest
+for comparisons with conventional queues. Give it component paths at
+startup. After `ready`, send one JSON line such as
+`{"index":0,"label":" Café "}` per input on standard input. It writes
+the result as a JSON string or `null`.
 
 ### Restart a processor queue
 

@@ -1,8 +1,9 @@
 import std.crypto.hash;
 import std.encoding.hex;
-import processor.{Event, Processor, TransformJob, TransformResult};
+import processor.{Contract, Event, Processor, TransformJob, TransformResult};
 
 pub type Transform {
+    contract: Option<Contract>;
     artifact: bytes;
     digest: string;
 }
@@ -12,7 +13,7 @@ pub fn digest(data: bytes) -> string {
 }
 
 pub fn transform(artifact: bytes) -> Transform {
-    Transform { artifact, digest: digest(artifact) }
+    Transform { contract: .None, artifact, digest: digest(artifact) }
 }
 
 // The first request contains only the job input and the content identity.
@@ -29,7 +30,7 @@ pub fn apply(worker: Processor, module: Transform, input: Event) -> Option<strin
 pub fn attempt(worker: Processor, module: Transform, input: Event) -> Result<Option<string>, string> fails string {
     for pass in 0..2 {
         let component: Option<bytes> = if pass == 0 { .None } else { .Some(module.artifact) };
-        let job = TransformJob { digest: module.digest, component, input };
+        let job = TransformJob { contract: module.contract, digest: module.digest, component, input };
         let response = worker.transform(job) handle reason {
             return error f"transform call: {reason}";
         };

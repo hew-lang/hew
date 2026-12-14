@@ -1,5 +1,6 @@
-import pool.{self, Job, Queue};
+import pool.{self, Descriptor, Job, Queue};
 import portable;
+import std.encoding.utf8;
 import std.string;
 import std.encoding.json;
 import std.fs;
@@ -64,6 +65,16 @@ fn serve(queue: Queue, named: bool) {
         if req.method() == "GET" && path == "/status" {
             let snapshot = queue.report().expect("queue status");
             let _ = req.respond_json(200, json.encode(snapshot));
+        } else if named && req.method() == "GET" && path.starts_with("/contracts/") {
+            let key = path.strip_prefix("/contracts/").expect("contract path");
+            match queue.describe(key).expect("current binding") {
+                .Some(binding) => {
+                    let _ = req.respond_json(200, json.encode(binding));
+                }
+                .None => {
+                    let _ = req.respond_text(404, "unknown job");
+                }
+            }
         } else if req.method() == "GET" && path.starts_with("/results/") {
             let seq = path.strip_prefix("/results/").expect("result path").to_int() handle _ { -1 };
             match queue.lookup(seq).expect("look up job") {
@@ -93,13 +104,46 @@ type Publication {
     path: string @3;
 }
 
+fn read_descriptor(path: string) -> Descriptor fails string {
+    let data = fs.read_nofollow(path, 16384) handle _ {
+        return error "cannot read descriptor";
+    };
+    let text = utf8.decode(data) handle _ {
+        return error "invalid descriptor text";
+    };
+    let spec = json.decode<Descriptor>(text) handle _ {
+        return error "invalid descriptor";
+    };
+    if spec.revision < 1 || !spec.operation.contains(".") || spec.profile.services != "return-only" {
+        return error "invalid transform contract";
+    }
+    for part in spec.operation.split(".") {
+        if part.is_empty() {
+            return error "invalid operation";
+        }
+        var first = true;
+        for c in part.iter() {
+            if !c.is_ascii() || !(c == '_' || c.is_alphanumeric()) || (first && c.is_digit()) {
+                return error "invalid operation";
+            }
+            first = false;
+        }
+    }
+    spec
+}
+
 // The operator supplies local paths on standard input. HTTP callers can
 // only request a published name.
 fn publish(queue: Queue, update: Publication) -> string fails string {
-    let bytes = fs.read_nofollow(update.path, pool.COMPONENT_LIMIT) handle _ {
+    let path = update.path.strip_suffix(".json");
+    let bytes = fs.read_nofollow(path ?? update.path, pool.COMPONENT_LIMIT) handle _ {
         return error "cannot read component";
     };
-    let result = queue.publish(update.name, update.expected, bytes).expect("publish");
+    var descriptor: Option<Descriptor> = .None;
+    if path.is_some() {
+        descriptor = .Some(read_descriptor(update.path)?);
+    }
+    let result = queue.publish(update.name, update.expected, bytes, descriptor).expect("publish");
     result handle reason {
         return error reason;
     }

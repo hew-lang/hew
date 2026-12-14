@@ -65,6 +65,10 @@ name = "live_loop"
 required-features = ["component"]
 
 [[example]]
+name = "fixed_worker"
+required-features = ["component"]
+
+[[example]]
 name = "transform_pool"
 required-features = ["component"]
 

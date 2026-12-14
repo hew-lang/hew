@@ -1,5 +1,7 @@
+import processor;
+import std.stream;
 import portable;
-import pool.{Job, Queue};
+import pool.{Descriptor, Job, Queue};
 
 #[test]
 fn test_held_slots_late_results_and_shutdown() {
@@ -15,17 +17,17 @@ fn test_held_slots_late_results_and_shutdown() {
     assert(queue.take("C", "").expect("unknown worker").is_none());
     assert(queue.take("B", "").expect("claim").expect("free job").job.seq == 2);
     assert(queue.take("A", "").expect("claim").expect("pinned job").job.seq == 1);
-    queue.finish(1, "B", .Delivered).expect("wrong worker");
+    let _ = queue.finish(1, "B", .Delivered, .None).expect("wrong worker");
     assert(queue.submit(third, .None).expect("still full") == .Full);
-    queue.finish(2, "B", .Unknown).expect("lost reply");
+    let _ = queue.finish(2, "B", .Unknown, .None).expect("lost reply");
     assert(queue.submit(third, .None).expect("recovered capacity") == .Queued);
-    queue.finish(2, "B", .Delivered).expect("late reply");
+    let _ = queue.finish(2, "B", .Delivered, .None).expect("late reply");
     match queue.lookup(2).expect("original outcome") {
         .Finished(old) => assert(old.outcome == "unknown" && old.digest.is_none()),
         _ => panic("lost uncertain outcome"),
     }
     queue.close().expect("cancel waiting jobs");
-    queue.finish(1, "A", .Delivered).expect("drain");
+    let _ = queue.finish(1, "A", .Delivered, .None).expect("drain");
     assert(queue.submit(third, .None).expect("no further admission") == .Closed);
     let report = queue.report().expect("report");
     assert(report.queued == 0 && report.running == 0);
@@ -48,9 +50,9 @@ fn test_running_work_retains_its_byte_reservation() {
     assert(queue.submit(first, .Some(code)).expect("first") == .Queued);
     assert(queue.submit(second, .Some(small)).expect("exact limit") == .Queued);
     assert(queue.take("A", "").expect("claim").expect("first").job.seq == 1);
-    queue.finish(1, "B", .Delivered).expect("wrong owner");
+    let _ = queue.finish(1, "B", .Delivered, .None).expect("wrong owner");
     assert(queue.submit(third, .Some(code)).expect("bytes held") == .Full);
-    queue.finish(1, "A", .Rejected).expect("release once");
+    let _ = queue.finish(1, "A", .Rejected, .None).expect("release once");
     assert(queue.submit(third, .Some(code)).expect("retry same sequence") == .Queued);
     queue.close().expect("close");
     let report = queue.report().expect("report");
@@ -74,14 +76,14 @@ fn test_cache_preference_is_bounded_and_respects_targeted_work() {
     assert(a.job.seq == 3);
     let b = queue.take("B", x.digest).expect("target B").expect("pinned");
     assert(b.job.seq == 1);
-    queue.finish(3, "A", .Filtered).expect("done A");
+    let _ = queue.finish(3, "A", .Filtered, .None).expect("done A");
     let next = queue.take("A", y.digest).expect("again A").expect("oldest");
     assert(next.job.seq == 2);
-    queue.finish(1, "B", .Filtered).expect("done B");
+    let _ = queue.finish(1, "B", .Filtered, .None).expect("done B");
     let last = queue.take("B", x.digest).expect("cold B").expect("no waiting");
     assert(last.job.seq == 4);
-    queue.finish(2, "A", .Filtered).expect("done A");
-    queue.finish(4, "B", .Filtered).expect("done B");
+    let _ = queue.finish(2, "A", .Filtered, .None).expect("done A");
+    let _ = queue.finish(4, "B", .Filtered, .None).expect("done B");
     queue.close().expect("close");
     stop(queue);
     stopped(queue);
@@ -106,12 +108,12 @@ fn test_pinned_limits_include_waiting_and_running_jobs() {
     let other = Job { seq: 3, label: "west", target: "A" };
     assert(queue.submit(other, .Some(four)).expect("independent share") == .Queued);
     assert(queue.take("A", "").expect("claim").expect("other").job.seq == 3);
-    queue.finish(3, "A", .Filtered).expect("finish other");
-    queue.finish(1, "B", .Unknown).expect("release on loss");
+    let _ = queue.finish(3, "A", .Filtered, .None).expect("finish other");
+    let _ = queue.finish(1, "B", .Unknown, .None).expect("release on loss");
     let next = Job { seq: 4, label: "south", target: "B" };
     assert(queue.submit(next, .Some(four)).expect("released bytes") == .Queued);
     assert(queue.take("B", "").expect("claim").expect("second").job.seq == 2);
-    queue.finish(2, "B", .Filtered).expect("finish second");
+    let _ = queue.finish(2, "B", .Filtered, .None).expect("finish second");
     queue.close().expect("cancel remaining job");
     stop(queue);
     stopped(queue);
@@ -129,7 +131,7 @@ fn test_movable_work_can_use_the_entire_queue() {
         let job = Job { seq, label: "next", target };
         assert(queue.submit(job, .None).expect("fill remaining slots") == .Queued);
     }
-    queue.finish(1, "A", .Filtered).expect("finish movable");
+    let _ = queue.finish(1, "A", .Filtered, .None).expect("finish movable");
     queue.close().expect("cancel remaining jobs");
     stop(queue);
     stopped(queue);
@@ -143,22 +145,22 @@ fn test_publication_does_not_rewrite_waiting_or_running_jobs() {
     let old = "ab".to_bytes();
     let new = "cde".to_bytes();
     assert(queue.submit_named("labels", first).expect("absent").is_none());
-    assert(queue.publish("../labels", "", old).expect("invalid").is_err());
-    let original = queue.publish("labels", "", old).expect("create").expect("accepted");
-    assert(queue.publish("labels", "", new).expect("duplicate name").is_err());
+    assert(queue.publish("../labels", "", old, .None).expect("invalid").is_err());
+    let original = queue.publish("labels", "", old, .None).expect("create").expect("accepted");
+    assert(queue.publish("labels", "", new, .None).expect("duplicate name").is_err());
     assert(queue.submit_named("labels", first).expect("first").expect("name") == .Queued);
     let running = queue.take("A", "").expect("take").expect("running");
-    let current = queue.publish("labels", original, new).expect("replace").expect("accepted");
-    assert(queue.publish("labels", original, old).expect("stale").is_err());
+    let current = queue.publish("labels", original, new, .None).expect("replace").expect("accepted");
+    assert(queue.publish("labels", original, old, .None).expect("stale").is_err());
     assert(queue.submit_named("labels", second).expect("second").expect("name") == .Queued);
     let third = Job { seq: 3, label: "east", target: "" };
     assert(queue.submit_named("labels", third).expect("third").expect("name") == .Full);
-    assert(queue.publish("labels", current, old).expect("rollback").expect("accepted") == original);
+    assert(queue.publish("labels", current, old, .None).expect("rollback").expect("accepted") == original);
     assert(running.module.expect("old code").artifact == old);
-    queue.finish(1, "A", .Filtered).expect("complete");
+    let _ = queue.finish(1, "A", .Filtered, .None).expect("complete");
     let waiting = queue.take("A", "").expect("take").expect("waiting");
     assert(waiting.module.expect("new code").artifact == new);
-    queue.finish(2, "A", .Filtered).expect("complete");
+    let _ = queue.finish(2, "A", .Filtered, .None).expect("complete");
     match queue.lookup(1).expect("first receipt") {
         .Finished(first_result) => assert(first_result.digest.expect("original module") == original),
         _ => panic("missing first result"),
@@ -168,7 +170,109 @@ fn test_publication_does_not_rewrite_waiting_or_running_jobs() {
         _ => panic("missing second result"),
     }
     queue.close().expect("close");
-    assert(queue.publish("labels", original, new).expect("closed").is_err());
+    assert(queue.publish("labels", original, new, .None).expect("closed").is_err());
+    stop(queue);
+    stopped(queue);
+}
+
+#[test]
+fn test_idle_locality_yields_to_backlog_and_session_loss() {
+    let queue = spawn Queue { workers: ["A", "B"], capacity: 4, byte_capacity: 16 };
+    let (sa, a): (stream.Sink<()>, stream.Stream<()>) = stream.pipe(1).expect("A");
+    let (sb, b): (stream.Sink<()>, stream.Stream<()>) = stream.pipe(1).expect("B");
+    queue.subscribe("A", sa).expect("subscribe A");
+    queue.subscribe("B", sb).expect("subscribe B");
+    let x = portable.transform("x".to_bytes());
+    let y = portable.transform("y".to_bytes());
+    assert(queue.take("A", x.digest).expect("idle A").is_none());
+    assert(queue.take("B", y.digest).expect("idle B").is_none());
+    let first = Job { seq: 1, label: "one", target: "" };
+    assert(queue.submit(first, .Some(y)).expect("prefer B") == .Queued);
+    assert(a.try_recv().is_none() && b.try_recv().is_some());
+    queue.withdraw("B").expect("B left before claiming");
+    assert(a.try_recv().is_some());
+    assert(queue.take("A", x.digest).expect("fallback").expect("movable").job.seq == 1);
+    let _ = queue.finish(1, "A", .Filtered, .None).expect("finish");
+    assert(queue.take("A", y.digest).expect("idle again").is_none());
+    let _ = b.try_recv();
+    let second = Job { seq: 2, label: "two", target: "" };
+    let third = Job { seq: 3, label: "three", target: "" };
+    assert(queue.submit(second, .Some(y)).expect("prefer A") == .Queued);
+    assert(a.try_recv().is_some() && b.try_recv().is_none());
+    assert(queue.submit(third, .Some(y)).expect("pressure") == .Queued);
+    assert(b.try_recv().is_some());
+    assert(queue.take("B", "").expect("cold worker").expect("available").job.seq == 2);
+    assert(queue.take("A", y.digest).expect("warm worker").expect("available").job.seq == 3);
+    let _ = queue.finish(2, "B", .Filtered, .None).expect("finish B");
+    let _ = queue.finish(3, "A", .Filtered, .None).expect("finish A");
+    queue.close().expect("close");
+    stop(queue);
+    stopped(queue);
+    a.close();
+    b.close();
+}
+
+fn profile(fuel: u64) -> processor.JobProfile {
+    processor.JobProfile {
+        world: "test:router@1.0.0",
+        input: "events.event",
+        output: "option<string>",
+        services: "return-only",
+        component_bytes: 32,
+        payload_bytes: 32,
+        output_bytes: 32,
+        memory_bytes: 128,
+        memories: 1,
+        fuel,
+        timeout_ms: 50,
+    }
+}
+
+#[test]
+fn test_only_a_matching_offer_can_claim_a_contracted_job() {
+    let queue = spawn Queue { workers: ["A", "B"], capacity: 4, byte_capacity: 16 };
+    let contract = Descriptor {
+        operation: "test.normalize",
+        revision: 1,
+        profile: profile(20),
+        size: 1,
+        digest: portable.digest("x".to_bytes()),
+    };
+    let digest = queue.publish("local", "", "x".to_bytes(), .Some(contract)).expect("publish").expect("installed");
+    queue.offer("A", profile(10)).expect("A has another profile");
+    queue.offer("B", profile(20)).expect("B matches");
+    let first = Job { seq: 1, label: "one", target: "" };
+    let second = Job { seq: 2, label: "two", target: "" };
+    assert(queue.submit(first, .Some(portable.transform("z".to_bytes()))).expect("plain") == .Queued);
+    assert(queue.submit_named("local", second).expect("submit").expect("bound") == .Queued);
+    // Even when A has a warm copy, it cannot take the second job.
+    assert(queue.take("A", digest).expect("A").expect("plain").job.seq == 1);
+    let _ = queue.finish(1, "A", .Filtered, .None).expect("finish");
+    assert(queue.take("A", digest).expect("no eligible work").is_none());
+    assert(queue.take("B", "").expect("B").expect("matching").job.seq == 2);
+    let _ = queue.finish(2, "B", .Filtered, .None).expect("finish");
+    queue.close().expect("close");
+    stop(queue);
+    stopped(queue);
+}
+
+#[test]
+fn test_finish_can_claim_once_while_the_session_stays_ready() {
+    let queue = spawn Queue { workers: ["A", "B"], capacity: 4, byte_capacity: 16 };
+    for seq in 1..4 {
+        let job = Job { seq, label: "work", target: "" };
+        assert(queue.submit(job, .None).expect("submit") == .Queued);
+    }
+    assert(queue.take("A", "").expect("take").expect("first").job.seq == 1);
+    let next = queue.finish(1, "A", .Delivered, .Some("")).expect("advance");
+    assert(next.expect("second").job.seq == 2);
+    assert(queue.finish(1, "A", .Delivered, .Some("")).expect("late").is_none());
+    assert(queue.finish(2, "A", .Unknown, .None).expect("lost session").is_none());
+    assert(queue.take("B", "").expect("take").expect("third").job.seq == 3);
+    queue.close().expect("close");
+    assert(queue.finish(3, "B", .Delivered, .Some("")).expect("drain").is_none());
+    let report = queue.report().expect("report");
+    assert(report.completed == 2 && report.late == 1 && report.uncertain == 1);
     stop(queue);
     stopped(queue);
 }

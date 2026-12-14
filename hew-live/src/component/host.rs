@@ -928,18 +928,17 @@ impl WasiView for Context {
     }
 }
 
-async fn guest(
+fn guest_linker(
     engine: &Engine,
-    component: &Component,
-    services: ServicesFor,
+    services: &ServicesFor,
     granted: Arc<AtomicBool>,
-    policy: Arc<HostPolicy>,
-    budgets: Arc<policy::Budgets>,
-) -> Result<(Store<Context>, Handler), Error> {
+    policy: &Arc<HostPolicy>,
+    budgets: &policy::Budgets,
+) -> Result<(Linker<Context>, Arc<policy::ServicesBudget>), Error> {
     let mut linker = Linker::new(engine);
     wasmtime_wasi::p2::add_to_linker_async(&mut linker)?;
-    let service_budget = Arc::new(policy::ServicesBudget::new(Arc::clone(&policy), &budgets));
-    match &services {
+    let service_budget = Arc::new(policy::ServicesBudget::new(Arc::clone(policy), budgets));
+    match services {
         ServicesFor::Router(services) => link_router(
             &mut linker,
             Arc::clone(services),
@@ -953,6 +952,18 @@ async fn guest(
             Arc::clone(&service_budget),
         )?,
     }
+    Ok((linker, service_budget))
+}
+
+async fn guest(
+    engine: &Engine,
+    component: &Component,
+    services: ServicesFor,
+    granted: Arc<AtomicBool>,
+    policy: Arc<HostPolicy>,
+    budgets: Arc<policy::Budgets>,
+) -> Result<(Store<Context>, Handler), Error> {
+    let (linker, service_budget) = guest_linker(engine, &services, granted, &policy, &budgets)?;
     let mut resources = ResourceTable::new();
     resources.set_max_capacity(policy.max_host_resources);
     let mut wasi = WasiCtxBuilder::new();

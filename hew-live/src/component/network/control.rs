@@ -80,13 +80,20 @@ impl Control {
                 return Err("job component does not match its requested digest".into());
             }
         }
-        let event = match self
-            .worker
-            .execute(move |driver| driver.filter(job.digest, job.event))
-            .await?
-        {
-            Selection::Native(output) => return Ok(outcome(output)),
-            Selection::Portable(event) => event,
+        // An operator can pair an unqualified digest with trusted native
+        // code. A contracted invocation promises the advertised component
+        // limits, so it may never silently cross that execution boundary.
+        let event = if job.portable_only {
+            job.event
+        } else {
+            match self
+                .worker
+                .execute(move |driver| driver.filter(job.digest, job.event))
+                .await?
+            {
+                Selection::Native(output) => return Ok(outcome(output)),
+                Selection::Portable(event) => event,
+            }
         };
         let supplied = job.component.is_some();
         let prepared = match self.prepare(job.cache, job.digest, job.component).await {
@@ -455,6 +462,7 @@ struct Callbacks {
         *const c_void,
         *const c_void,
         bool,
+        bool,
         *const Bytes,
         *const c_void,
         *const c_void,
@@ -625,6 +633,7 @@ unsafe extern "C" fn route(
 }
 
 struct TransformJob {
+    portable_only: bool,
     cache: Arc<ArtifactCache>,
     digest: [u8; 32],
     component: Option<Vec<u8>>,
@@ -635,6 +644,7 @@ unsafe extern "C" fn transform(
     pointer: *const Control,
     submitter: *const c_void,
     digest: *const c_void,
+    portable_only: bool,
     supplied: bool,
     bytes: *const Bytes,
     source: *const c_void,
@@ -661,6 +671,7 @@ unsafe extern "C" fn transform(
                 .cloned()
                 .ok_or("unknown job submitter")?;
             Ok(TransformJob {
+                portable_only,
                 cache,
                 digest: parse_digest(&read_text(digest, 64)?)?,
                 event: Event {
@@ -721,7 +732,7 @@ pub(super) fn install(driver: &mut Driver, control: Arc<Control>) -> Result<()> 
     };
     // SAFETY: same-build SDK bridge copies this complete callback table.
     unsafe {
-        driver.symbol::<Install>(b"live_control_install_v4")?(&raw const callbacks);
+        driver.symbol::<Install>(b"live_control_install_v5")?(&raw const callbacks);
     }
     driver.context = Some(control);
     driver.start()

@@ -11,6 +11,9 @@
   input directory.
 - Browser tests can read the replay seed with `testing.seed()` and run
   ready work with `testing.settle()` without jumping to a future timer.
+- `hew-live-node describe` pairs a portable transform with a qualified
+  operation and revision. A queue can give it a local name and choose
+  workers whose execution profile matches the contract.
 - Build WASI commands with the prebuilt SDK and `wasm-ld`. The SDK ships
   the target C library, so you can link a guest without installing Rust.
 - Browser programs can split strings into lines and use `std.deque`.
@@ -72,6 +75,8 @@
   and reduced native builds now measure heap, actor and mailbox activity.
 - WASI commands can replace a file without a process ID. An unconfirmed
   directory sync returns `CommitError.Uncertain` after replacement.
+- The live processor interface and transport now carry execution profiles
+  and optional job contracts. Rebuild the transport and regenerate callers.
 - Limit jobs pinned to one processor to its share of the example queue.
   Movable jobs can use all available slots and upload bytes.
 - Closing a browser actor stream before dispatch releases the queued

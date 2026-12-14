@@ -110,6 +110,8 @@ def build(root, check, actor, jobs, *, resume=False):
         # in the operator's private native and portable build.
         (root / "local.o").write_bytes(b"stale object")
         run(HEW, "build", caller / "jobs.hew", "-o", root / "jobs")
+        run(root / "jobs", "checkpoint")
+        run(root / "jobs", "reopen")
     if check or jobs == []:
         run(
             NODE,
@@ -317,7 +319,12 @@ def exercise_inbox(start, worker, ids):
         if line != f"{outcome} {seq} {ids[name]}":
             raise RuntimeError(f"expected {outcome} for {seq} on {name}, got {line}")
         expected = dict(
-            seq=seq, worker=ids[name], digest=digest, outcome=outcome, body=body
+            seq=seq,
+            worker=ids[name],
+            digest=digest,
+            outcome=outcome,
+            body=body,
+            contract=None,
         )
         actual = json.loads(request(port, "GET", f"/results/{seq}", 200))
         if actual != expected:
@@ -413,8 +420,65 @@ def exercise_recovery(start, worker, ids):
     first = hashlib.sha256(Path("numbered.wasm").read_bytes()).hexdigest()
     second = hashlib.sha256(Path("labels.wasm").read_bytes()).hexdigest()
 
+    def describe(component):
+        spec = json.loads(
+            run(
+                NODE,
+                "describe",
+                "--component",
+                component,
+                "--operation",
+                "acme.labels.normalize",
+                "--revision",
+                "1",
+            )
+        )
+        Path(component + ".json").write_text(json.dumps(spec))
+        return spec
+
+    # A valid empty component can compile but cannot provide the router.
+    Path("empty.wasm").write_bytes(b"\0asm\x0d\0\x01\0")
+    for component, name, revision in [
+        ("empty.wasm", "acme.labels.normalize", "1"),
+        ("labels.wasm", "normalize", "1"),
+        ("labels.wasm", "acme..normalize", "1"),
+        ("labels.wasm", "acme.2labels.normalize", "1"),
+        ("labels.wasm", "acme.labels.normalize", "0"),
+        ("labels.wasm", "acme.labels.normalize", "-1"),
+    ]:
+        refusal = subprocess.run(
+            [
+                NODE,
+                "describe",
+                "--component",
+                component,
+                "--operation",
+                name,
+                f"--revision={revision}",
+            ],
+            capture_output=True,
+            timeout=60,
+        )
+        if refusal.returncode <= 0 or refusal.stdout or not refusal.stderr:
+            raise RuntimeError(
+                f"unexpected descriptor for {component} {name} {revision}"
+            )
+
+    numbered = describe("numbered.wasm")
+    plain = describe("labels.wasm")
+    contract = dict(
+        operation="acme.labels.normalize", revision=1, profile=plain["profile"]
+    )
+    if numbered["digest"] != first or plain["digest"] != second:
+        raise RuntimeError("wrong component digest")
+
+    def check_binding(port, digest):
+        current = json.loads(request(port, "GET", "/contracts/normalize", 200))
+        if current != dict(name="normalize", digest=digest, contract=contract):
+            raise RuntimeError(f"unexpected operation: {current}")
+
     def open_queue(fresh=False):
-        modules = {"normalize": "numbered.wasm"} if fresh else {}
+        modules = {"normalize": "numbered.wasm.json"} if fresh else {}
         args = ["--state" if fresh else "--resume", str(state), *job_arguments(modules)]
         caller = start("hub", ["./coordinator", *args, ids["A"], ids["B"]])
         return caller, int(caller.expect("listening ").split()[1])
@@ -426,7 +490,12 @@ def exercise_recovery(start, worker, ids):
     def receipt(seq, name, digest, outcome, body=""):
         result = json.loads(request(port, "GET", f"/results/{seq}", 200))
         if result != dict(
-            seq=seq, worker=ids[name], digest=digest, outcome=outcome, body=body
+            seq=seq,
+            worker=ids[name],
+            digest=digest,
+            outcome=outcome,
+            body=body,
+            contract=contract,
         ):
             raise RuntimeError(f"wrong recovery receipt: {result}")
 
@@ -453,10 +522,31 @@ def exercise_recovery(start, worker, ids):
     caller, port = open_queue(True)
     refused("queue already open")
     post(1, "B", " CAFÉ ")
-    update = dict(name="normalize", expected=first, path="labels.wasm")
-    caller.child.stdin.write(json.dumps(update) + "\n")
-    caller.child.stdin.flush()
-    caller.expect(f"published normalize {second}")
+
+    def publish(path, expected_reply):
+        update = dict(name="normalize", expected=first, path=path)
+        caller.child.stdin.write(json.dumps(update) + "\n")
+        caller.child.stdin.flush()
+        actual = caller.expect("publish")
+        if actual != expected_reply:
+            raise RuntimeError(f"expected {expected_reply}, received {actual}")
+
+    check_binding(port, first)
+    request(port, "GET", "/contracts/missing", 404)
+    refused_change = "publish failed: different transform contract"
+    publish("labels.wasm", refused_change)
+    for edit, reply in [
+        (dict(revision=2), refused_change),
+        (dict(operation="other.labels.normalize"), refused_change),
+        (dict(profile=dict(plain["profile"], fuel=1)), refused_change),
+        (dict(digest=first), "publish failed: component does not match descriptor"),
+        (dict(size=0), "publish failed: component does not match descriptor"),
+    ]:
+        Path("labels.wasm.json").write_text(json.dumps(plain | edit))
+        publish("labels.wasm.json", reply)
+        check_binding(port, first)
+    Path("labels.wasm.json").write_text(json.dumps(plain))
+    publish("labels.wasm.json", f"published normalize {second}")
     post(2, "A", " WEST ")
     caller.stop(crash=True)
     # The old module is only referenced by a pending job. Replacing it
@@ -474,6 +564,7 @@ def exercise_recovery(start, worker, ids):
     refused("queue checksum mismatch")
     metadata.write_bytes(saved)
     caller, port = open_queue()
+    check_binding(port, second)
     post(2, "A", "duplicate", 409)
     request(port, "GET", "/results/1", 202)
     a = worker("A", jobs=True)

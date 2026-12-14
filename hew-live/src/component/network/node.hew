@@ -49,10 +49,18 @@ pub type PreviewOutcome {
 }
 
 #[wire]
+pub type Contract {
+    operation: string @1;
+    revision: i64 @2;
+    profile: JobProfile @3;
+}
+
+#[wire]
 pub type TransformJob {
     digest: string @1;
     component: Option<bytes> @2;
     input: network_records.Event @3;
+    contract: Option<Contract> @4;
 }
 
 #[wire]
@@ -68,17 +76,45 @@ extern "C" {
     fn live_control_replace(digest: string, predecessor: u64, within_ms: u64, consume status: Sink<i64>, consume epoch: Sink<u64>, consume identity: Sink<string>, consume accepted: Sink<u64>, consume error: Sink<string>);
     fn live_control_status(consume status: Sink<i64>, consume epoch: Sink<u64>, consume digest: Sink<string>, consume error: Sink<string>);
     fn live_control_route(guarded: bool, epoch: u64, digest: string, source: string, body: string, consume status: Sink<i64>, consume accepted: Sink<u64>, consume error: Sink<string>);
-    fn live_control_transform(submitter: string, digest: string, supplied: bool, component: bytes, source: string, body: string, consume status: Sink<i64>, consume disposition: Sink<u64>, consume output: Sink<string>, consume error: Sink<string>);
+    fn live_control_transform(submitter: string, digest: string, portable_only: bool, supplied: bool, component: bytes, source: string, body: string, consume status: Sink<i64>, consume disposition: Sink<u64>, consume output: Sink<string>, consume error: Sink<string>);
     fn live_control_preview(digest: string, input: string, within_ms: u64, consume status: Sink<i64>, consume outcome: Sink<string>, consume error: Sink<string>);
+}
+
+// A worker advertises the bounds of one isolated job. These values
+// come from the host that issued the grant, never from a submitted job.
+#[wire]
+pub type JobProfile {
+    world: string @1;
+    input: string @2;
+    output: string @3;
+    services: string @4;
+    component_bytes: u64 @5;
+    payload_bytes: u64 @6;
+    output_bytes: u64 @7;
+    memory_bytes: u64 @8;
+    memories: u64 @9;
+    fuel: u64 @10;
+    timeout_ms: u64 @11;
 }
 
 // This service has no operations for deployment or production delivery.
 pub actor Processor {
     // The grant fixes the cache owner. A job can name only a component.
     let submitter: string;
+    let offered: JobProfile;
+
+    #[wire]
+    receive fn profile() -> JobProfile {
+        offered
+    }
 
     #[wire]
     receive fn transform(job: TransformJob) -> Result<TransformResult, string> {
+        if let .Some(contract) = job.contract {
+            if contract.revision < 1 || contract.operation.is_empty() || json.encode(contract.profile) != json.encode(offered) {
+                return .Err("unsupported transform contract");
+            }
+        }
         let (status, statuses): (Sink<i64>, Stream<i64>) = stream.pipe(1).expect("transform status");
         let (disposition, dispositions): (Sink<u64>, Stream<u64>) = stream.pipe(1).expect("transform disposition");
         let (output, outputs): (Sink<string>, Stream<string>) = stream.pipe(1).expect("transform output");
@@ -86,7 +122,7 @@ pub actor Processor {
         let supplied = job.component.is_some();
         let component = job.component ?? "".to_bytes();
         unsafe {
-            live_control_transform(submitter, job.digest, supplied, component, job.input.source, job.input.body, status, disposition, output, error);
+            live_control_transform(submitter, job.digest, job.contract.is_some(), supplied, component, job.input.source, job.input.body, status, disposition, output, error);
         };
         if statuses.recv().expect("transform completion") != 0 {
             return .Err(errors.recv().expect("transform refusal"));
@@ -324,9 +360,15 @@ pub fn grant(server: Server, identity: string) -> Grant {
     watch_grant(.Admin(server.control), identity)
 }
 
-pub fn grant_processor(_server: Server, identity: string) -> Grant {
-    let processor = spawn Processor { submitter: identity };
-    watch_grant(.Jobs(processor), identity)
+type JobGrant {
+    identity: string;
+    profile: JobProfile;
+}
+
+pub fn grant_jobs(_server: Server, description: string) -> Grant {
+    let job = json.decode<JobGrant>(description).expect("host job grant");
+    let processor = spawn Processor { submitter: job.identity, offered: job.profile };
+    watch_grant(.Jobs(processor), job.identity)
 }
 
 pub fn revoke(consume grant: Grant) {}

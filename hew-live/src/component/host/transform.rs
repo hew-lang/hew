@@ -43,7 +43,67 @@ impl Services for ReturnValue {
     }
 }
 
+// This host has no production destination. Each transform acquires its
+// own return channel only for the duration of the invocation.
+struct NoDelivery;
+
+impl Services for NoDelivery {
+    fn destination(&self, _: String) -> ServiceCall<Option<String>> {
+        Box::pin(async { Err("no destination".into()) })
+    }
+
+    fn emit(&self, _: Delivery) -> ServiceCall<()> {
+        Box::pin(async { Err("no delivery".into()) })
+    }
+}
+
 impl Host {
+    /// Create a job host without production services.
+    ///
+    /// # Errors
+    /// Returns engine configuration failures.
+    pub fn jobs() -> Result<Self, Error> {
+        Self::new(Arc::new(NoDelivery))
+    }
+
+    /// Check imports and the typed router exports without running guest
+    /// initialization, opening a destination or changing the job cache.
+    ///
+    /// # Errors
+    /// Returns compilation, policy or component type errors.
+    pub fn prepare_job(&self, bytes: &[u8]) -> Result<Prepared, Error> {
+        let prepared = self.prepare(bytes)?;
+        let (linker, _) = super::guest_linker(
+            &self.engine,
+            &self.services,
+            Arc::new(std::sync::atomic::AtomicBool::new(false)),
+            &self.policy,
+            &self.budgets,
+        )?;
+        super::bindings::RouterPre::new(linker.instantiate_pre(&prepared.component)?)?;
+        Ok(prepared)
+    }
+
+    /// The isolated execution contract offered by this processor. Capacity
+    /// shared with other jobs is independent of the per-instance bounds.
+    #[must_use]
+    pub fn job_profile(&self) -> serde_json::Value {
+        let policy = self.policy();
+        serde_json::json!({
+            "world": self.services.profile(),
+            "input": "events.event",
+            "output": "option<string>",
+            "services": "return-only",
+            "component_bytes": policy.max_component_bytes,
+            "payload_bytes": policy.max_payload_bytes,
+            "output_bytes": policy.max_output_bytes,
+            "memory_bytes": policy.memory_bytes,
+            "memories": policy.memories,
+            "fuel": policy.fuel,
+            "timeout_ms": policy.host_operation_timeout.as_millis(),
+        })
+    }
+
     // The native filter runs on the driver thread. Keep admission and
     // observation there until the synchronous call returns, even if the
     // requesting task has stopped waiting for the reply.

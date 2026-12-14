@@ -640,25 +640,6 @@ fn main() {
 }
 
 #[test]
-fn selection_timeout_leaves_the_pipe_read_half_usable() {
-    let trace = execute(include_str!(
-        "../../tests/core-acceptance/cases/select-timer-arm.hew"
-    ));
-    assert_eq!(stdout(&trace), "timeout\nreceived late\nclosed\n");
-}
-
-#[test]
-fn actor_task_and_pipe_selection_compose_without_consuming_losers() {
-    let trace = execute(include_str!(
-        "../../tests/core-acceptance/cases/select-actor-call-arm.hew"
-    ));
-    assert_eq!(
-        stdout(&trace),
-        "OWNED ACTOR REPLY\ntask still joinable\nreceiver still usable\nreceiver evaluated once\nprepared receiver\n"
-    );
-}
-
-#[test]
 fn a_scope_deadline_runs_cleanup_before_recovery() {
     let trace = execute(
         r#"

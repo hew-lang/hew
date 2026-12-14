@@ -4,6 +4,7 @@ intent = "exit(code) flushes and ends the process from a nested call with the re
 source = "cases/process-exit-code.hew"
 suites = ["acceptance"]
 timeout_seconds = 15
+engines = ["threads", "wasi", "vm"]
 
 [case.expected]
 stdout = "first:owned\nkept running\nsecond:owned\n"

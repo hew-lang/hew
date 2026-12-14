@@ -74,9 +74,13 @@ fn main() {
     let middle = spawn Middle { leaf: leaf };
     println(middle.sum(1000).expect("sum"));
     println(expired(leaf));
+    // Whichever ask closes the cycle fails its actor. With more than one
+    // worker either side can be the closer: when Pong closes it, Ping's ask
+    // answers -1; when Ping closes it, Ping crashes and its start fails.
     let ping = spawn Ping;
-    match ping.start(spawn Pong) {
-        .Ok(v) => println(f"cycle answered {v}"),
-        .Err(_) => println("cycle reported"),
-    }
+    let refused = match ping.start(spawn Pong) {
+        .Ok(v) => v == -1,
+        .Err(_) => true,
+    };
+    println(if refused { "wait cycle refused" } else { "wait cycle went unnoticed" });
 }

@@ -8,5 +8,5 @@ engines = ["threads", "driver", "wasi", "vm"]
 workers = [1, 4]
 
 [case.expected]
-stdout = "500500\ndeadline cancelled the ask\ncycle answered -1\n"
+stdout = "500500\ndeadline cancelled the ask\nwait cycle refused\n"
 exit = 1

@@ -122,8 +122,8 @@ const MAX_MS: u64 = (L1_SIZE as u64) * L1_MS; // 16384
 mod entry;
 pub use entry::HewTimerEntry;
 use entry::{
-    collect_expired_entries_at, fire_expired_entries, free_entry_list, remove_entry_from_list,
-    ExpiredEntry,
+    collect_expired_entries_at, fire_expired_entries, free_entry_list, order_expired_entries,
+    remove_entry_from_list, ExpiredEntry,
 };
 
 /// Internal state protected by a [`Mutex`].
@@ -709,6 +709,7 @@ pub(crate) unsafe fn timer_wheel_tick_at(tw: *mut HewTimerWheel, now: Deadline) 
         // Lock is released here.
     }
 
+    order_expired_entries(&mut expired);
     fire_expired_entries(expired)
 }
 

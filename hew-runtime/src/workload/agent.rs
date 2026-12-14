@@ -53,7 +53,7 @@ async fn open(path: &Path) -> io::Result<impl tokio::io::AsyncRead + tokio::io::
 }
 
 /// Tokio exposes Winsock stream readiness through its TCP wrapper. Use only
-/// byte I/O on the connected AF_UNIX handle. This conversion never dials.
+/// byte I/O on the connected `AF_UNIX` handle. This conversion never dials.
 #[cfg(windows)]
 pub(super) fn register(socket: socket2::Socket) -> io::Result<tokio::net::TcpStream> {
     socket.set_nonblocking(true)?;

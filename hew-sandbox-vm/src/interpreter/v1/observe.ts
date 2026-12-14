@@ -17,6 +17,11 @@ const losses = [
 ] as const;
 type Loss = (typeof losses)[number];
 const terminal = "mailbox.dropped_on_stop_by_type_total";
+const counters = [
+  "actors.turns_total",
+  "heap.allocated_total",
+  "heap.freed_total",
+];
 const gauges = [
   "observe.hot_enabled",
   "actors.live",
@@ -29,17 +34,26 @@ const gauges = [
 ];
 
 export class RuntimeObservation {
-  private readonly hot: boolean;
+  readonly hot: boolean;
+  private turns = 0n;
   private readonly counts = new WeakMap<Mailbox, Map<Loss, bigint>>();
   private readonly retired = new Map<Mailbox["layout"], bigint>();
 
   constructor(
     setting: string | undefined,
     private readonly scheduler: FrameScheduler,
-    private readonly liveBytes: () => bigint,
+    private readonly measure: () => {
+      live: bigint;
+      allocated: bigint;
+      freed: bigint;
+    },
     private readonly actors: ReadonlyMap<string, Mailbox>,
   ) {
     this.hot = ["1", "true", "yes", "on", "hot"].includes(setting ?? "");
+  }
+
+  completedTurn(): void {
+    if (this.hot) this.turns++;
   }
 
   record(actor: Mailbox, loss: Loss, count = 1): void {
@@ -59,7 +73,7 @@ export class RuntimeObservation {
   }
 
   series(): string {
-    return [...gauges, ...losses, terminal].join("\n") + "\n";
+    return [...gauges, ...counters, ...losses, terminal].join("\n") + "\n";
   }
 
   private live(): Mailbox[] {
@@ -68,7 +82,12 @@ export class RuntimeObservation {
 
   read(name: string, live?: Mailbox[]): bigint {
     if (name === "observe.hot_enabled") return this.hot ? 1n : 0n;
-    if (name === "heap.live_bytes") return this.liveBytes();
+    if (name === "heap.live_bytes") return this.measure().live;
+    if (this.hot) {
+      if (name === "actors.turns_total") return this.turns;
+      if (name === "heap.allocated_total") return this.measure().allocated;
+      if (name === "heap.freed_total") return this.measure().freed;
+    }
     if (name === "scheduler.queue_depth")
       return BigInt(this.scheduler.queueDepth);
     if (name === "scheduler.runnable_actors")
@@ -90,11 +109,22 @@ export class RuntimeObservation {
   scrape(): string {
     const actors = this.live();
     let text = "";
+    const heap = this.measure();
     for (const name of gauges) {
       const key = name.replaceAll(".", "_");
-      text += `# TYPE ${key} gauge\n${key} ${this.read(name, actors)}\n`;
+      text += `# TYPE ${key} gauge\n${key} ${name === "heap.live_bytes" ? heap.live : this.read(name, actors)}\n`;
     }
     if (!this.hot) return text;
+    for (const name of counters) {
+      const key = name.replaceAll(".", "_");
+      const value =
+        name === "heap.allocated_total"
+          ? heap.allocated
+          : name === "heap.freed_total"
+            ? heap.freed
+            : this.turns;
+      text += `# TYPE ${key} counter\n${key} ${value}\n`;
+    }
     for (const name of losses) {
       const key = name.replaceAll(".", "_");
       text += `# TYPE ${key} counter\n`;

@@ -877,7 +877,7 @@ class ExecutorV1 {
       observe: new RuntimeObservation(
         options.env?.HEW_OBSERVE,
         this.scheduler,
-        () => this.managed.liveBytes(this.liveManagedRoots()),
+        () => this.managed.measure(this.liveManagedRoots()),
         this.actors.live,
       ),
       inActorTurn: () => this.current.context.actor !== null,
@@ -998,6 +998,7 @@ class ExecutorV1 {
         payload,
       }),
     };
+    if (this.host.observe.hot) this.managed.enableCounters();
     // `entry` is present: admission refused the package otherwise.
     this.root = {
       id: "actor:root",
@@ -1344,6 +1345,15 @@ class ExecutorV1 {
   ): void {
     const budget = actor?.budget;
     this.managed.stamp(value, type);
+    if (this.host.observe.hot) {
+      this.managed.produced({ value, type });
+      if (
+        value.kind === "vector" ||
+        value.kind === "string" ||
+        value.kind === "map"
+      )
+        value.storageChanged = () => this.managed.produced({ value, type });
+    }
     if (
       value.kind === "rc" &&
       !value.closed &&
@@ -6530,6 +6540,13 @@ class ExecutorV1 {
           closed: [],
         };
         this.actors.register(actor);
+        if (this.host.observe.hot && layout.state_type != null)
+          this.managed.produced({
+            identity: actor,
+            value: actor.state,
+            type: layout.state_type,
+            slots: true,
+          });
         this.trace.allocateId("actor", actor.id, act.context.id);
         this.trace.snapshot("actor.spawn", { actor_id: actor.id });
         act.context.cancel = (
@@ -8310,6 +8327,7 @@ class ExecutorV1 {
           requestDeadline: message.requestDeadline,
           reply: message.reply,
           returned: (value, released) => {
+            this.host.observe.completedTurn();
             unwatchStream();
             actor.active = null;
             actor.turn = null;
@@ -8439,6 +8457,7 @@ class ExecutorV1 {
             }
           },
           failed: (fault) => {
+            this.host.observe.completedTurn();
             unwatchStream();
             actor.active = null;
             actor.turn = null;

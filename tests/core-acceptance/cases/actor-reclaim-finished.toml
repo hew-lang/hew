@@ -4,7 +4,9 @@ intent = "200000 actors that answer once and stop leave less than one machine wo
 source = "cases/actor-reclaim-finished.hew"
 suites = ["acceptance"]
 timeout_seconds = 120
-engines = ["threads", "driver", "wasi"]
+engines = ["threads", "driver", "wasi", "vm"]
+# Exercise every spawn, reply and stop in both phases of churn.
+vm_step_budget = 20_000_000
 workers = [1, 2]
 deterministic = "schedule=fifo"
 

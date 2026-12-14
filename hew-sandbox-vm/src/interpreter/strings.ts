@@ -51,6 +51,7 @@ function newStorage(bytes: Uint8Array, capacity = bytes.length): StringStorage {
 
 export class IndexedString {
   readonly kind = "string";
+  storageChanged?: () => void;
   prepareGrowth?: (capacity: number, detached: boolean) => void;
   private storage: StringStorage | null;
 
@@ -245,8 +246,8 @@ export class IndexedString {
       newLength > storage.bytes.length
         ? Math.max(newLength, storage.bytes.length * 2, 16)
         : storage.bytes.length;
-    if (storage.owners !== 1 || capacity !== storage.bytes.length)
-      this.prepareGrowth?.(capacity, storage.owners !== 1);
+    const changed = storage.owners !== 1 || capacity !== storage.bytes.length;
+    if (changed) this.prepareGrowth?.(capacity, storage.owners !== 1);
     if (storage.owners !== 1) {
       if (!storage.immortal) storage.owners--;
       storage = newStorage(this.encoded(), capacity);
@@ -256,6 +257,7 @@ export class IndexedString {
       buffer.set(storage.bytes.subarray(0, oldLength));
       storage.bytes = buffer;
     }
+    if (changed) this.storageChanged?.();
     storage.bytes.set(bytes, oldLength);
     storage.byteLength = newLength;
     storage.scalarLength += added;

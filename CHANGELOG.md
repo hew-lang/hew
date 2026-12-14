@@ -66,6 +66,9 @@
 - Sending more than once through `mailbox(..)` over a lambda actor's
   handle no longer aborts with "unowned actor identity release". Each
   copy of a lambda actor's handle now keeps its own reference.
+- The `monitor_dropped` warning no longer fires when a kept `MonitorRef` is
+  taken out of storage and dropped, as in `watches.remove(peer);` inside an
+  `#[on(down)]` handler. It still flags a reference dropped where it is made.
 - On Windows, cancelling a WebSocket write to a paused reader now lets the
   sending task stop. A partial frame closes that connection, and unrelated
   connections keep working.

@@ -4734,3 +4734,43 @@ fn probe(w: Worker) {{
     );
     assert_eq!(monitor_dropped_lines(&source), Vec::<String>::new());
 }
+
+#[test]
+fn monitor_dropped_keeps_quiet_when_a_stored_ref_is_taken_out_and_dropped() {
+    // Taking a kept ref out of storage and dropping it is how a watcher stops
+    // watching, as `close()` is; inside `#[on(down)]` the DOWN has already
+    // arrived. Neither is a monitor that closes the moment it opens.
+    let source = format!(
+        "{MONITOR_PRELUDE}
+import std.link_monitor.{{ DownNotification }};
+
+actor Watcher {{
+    var watches: HashMap<string, MonitorRef> = HashMap.new();
+    var held: Vec<MonitorRef> = [];
+
+    receive fn watch(name: string, w: Worker) {{
+        let watch = monitor(w).expect(\"a worker is an actor\");
+        watches.insert(name, watch);
+    }}
+
+    receive fn forget(name: string) {{
+        watches.remove(name);
+        let _ = held.pop();
+    }}
+
+    #[on(down)]
+    fn departed(note: DownNotification) {{
+        watches.remove(\"worker\");
+    }}
+}}
+
+fn open(w: Worker) {{
+    monitor(w).expect(\"a worker is an actor\");
+}}
+"
+    );
+    assert_eq!(
+        monitor_dropped_lines(&source),
+        ["monitor(w).expect(\"a worker is an actor\")"]
+    );
+}

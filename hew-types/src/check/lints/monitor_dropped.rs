@@ -18,6 +18,11 @@
 //!   `Result` (a discarded `Result` is already `E_RESULT_DROPPED`), such as
 //!   `monitor(x).unwrap();`.
 //!
+//! The last two apply only to a ref made by that expression: a chain rooted
+//! in a call, such as `monitor(x).unwrap()`. A ref taken out of a binding or
+//! a field, such as `watches.remove(peer);`, was kept until then, and dropping
+//! it is how the program stops watching, just like `close()`.
+//!
 //! A named binding is never flagged: whether it lives long enough depends on
 //! where the program awaits, which this lint does not track.
 
@@ -58,6 +63,16 @@ pub(super) fn check(ctx: &LintCtx, levels: &LintLevels, body: &Block, out: &mut 
     }
 }
 
+/// Whether `expr` makes its value rather than taking it out of storage: a
+/// call, or a method chain rooted in one.
+fn made_here(expr: &Expr) -> bool {
+    match expr {
+        Expr::Call { .. } => true,
+        Expr::MethodCall { receiver, .. } => made_here(&receiver.0),
+        _ => false,
+    }
+}
+
 fn refused_within(ctx: &LintCtx, span: &Span) -> bool {
     ctx.checker.errors.iter().any(|error| {
         error.source_module.as_deref() == ctx.source_module
@@ -84,11 +99,15 @@ impl NodeVisitor for MonitorDropped<'_> {
         match stmt {
             Stmt::Let {
                 pattern: (Pattern::Wildcard, _),
-                value: Some((_, value_span)),
+                value: Some((value, value_span)),
                 else_block: None,
                 ..
-            } if self.holds_monitor_at(value_span) => self.hits.push(value_span.clone()),
-            Stmt::Expression((Expr::MethodCall { .. } | Expr::Call { .. }, span)) => {
+            } if made_here(value) && self.holds_monitor_at(value_span) => {
+                self.hits.push(value_span.clone());
+            }
+            Stmt::Expression((expr @ (Expr::MethodCall { .. } | Expr::Call { .. }), span))
+                if made_here(expr) =>
+            {
                 if let Some(ty) = self.ctx.resolved_type_at(span) {
                     if ty.as_result().is_none() && holds_monitor_ref(&ty) {
                         self.hits.push(span.clone());

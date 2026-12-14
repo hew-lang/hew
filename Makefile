@@ -860,7 +860,7 @@ wasm-runtime: wasm-runtime-debug ## Build: WASM runtime and wire JSON/YAML/TOML 
 # no-install uses an existing wasm-bindgen CLI in managed build environments.
 WASM_PACK_MODE ?= normal
 wasm: ## Build: build the browser WebAssembly package
-	wasm-pack build hew-wasm --target web --release --mode $(WASM_PACK_MODE)
+	$(PYTHON) scripts/build-wasm.py hew-wasm --target web --release --mode $(WASM_PACK_MODE)
 
 .PHONY: npm-packages
 npm-packages: ## Release: build, stage and execute the two npm packages together
@@ -1257,9 +1257,14 @@ assemble: require-host-cargo-target | hew assemble-host-debug libhew-cross-relea
 
 # Host release product. Other release gates and scripts consume this target
 # instead of repeating its Cargo package/profile selection.
-.PHONY: release-host release-smoke-artifacts
-release-host: require-host-cargo-target
-	cargo build -p hew-cli --release $(CARGO_TARGET_FLAG)
+.PHONY: release-compiler release-host release-smoke-artifacts
+# Full LTO exhausted the 14 GiB FreeBSD builder. Bound concurrent ThinLTO
+# work for the compiler only. The shipped archive has its own profile.
+RELEASE_COMPILER_FLAGS = $(if $(filter x86_64-unknown-freebsd,$(HOST_TRIPLE)),--config 'profile.release.lto="thin"' --jobs 2)
+release-compiler: require-host-cargo-target
+	cargo build -p hew-cli --release $(CARGO_TARGET_FLAG) $(RELEASE_COMPILER_FLAGS)
+
+release-host: release-compiler
 	$(RELEASE_LIB_BUILD) "$(RELEASE_LIBHEW)" -- cargo build -p hew-lib --profile release-lib $(CARGO_TARGET_FLAG)
 
 # Build the native smoke compiler and archive together in a single profile.

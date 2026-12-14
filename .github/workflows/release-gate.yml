@@ -408,7 +408,9 @@ jobs:
     runs-on: ubuntu-24.04-arm
     # Setup and the full workspace consumed 70 minutes on the cold runner;
     # retain time for the complete native suite without changing case limits.
-    timeout-minutes: 150
+    # Workspace tests and native acceptance share a runner. Leave the
+    # same budget as x86_64 for the full sequence at both optimization levels.
+    timeout-minutes: 240
     steps:
       - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
         with:
@@ -926,8 +928,8 @@ jobs:
         uses: vmactions/freebsd-vm@c46abacb49f09938ca4e1702d15d836285d694cc # v1.5.9
         with:
           release: "15.1"
-          # The guest killed rustc during full LTO at 12 GiB even with
-          # a bounded ARC. Leave 2 GiB for the runner and QEMU.
+          # Leave 2 GiB for the runner and QEMU. Both FreeBSD jobs use
+          # release-compiler to bound link-time memory in the guest.
           mem: 14336
           # Return JUnit reports without copying the guest's build tree.
           copyback: true

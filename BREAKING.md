@@ -30,7 +30,7 @@ The [2026 specification](docs/specs/HEW-SPEC-2026.md) and the
 [language guide](docs/hew-language-guide.md) describe the current language.
 Old spellings and layouts quoted below are history, not current guidance.
 
-## Unreleased
+## Hew 0.14.0
 
 ### Source changes
 
@@ -66,6 +66,12 @@ Old spellings and layouts quoted below are history, not current guidance.
   exclusion must identify an operation the checker rejects.
 
 ### Behaviour changes
+
+- `hew install` checks each selected manifest’s `hew` range even when
+  the package is already cached. If a locked dependency excludes the
+  compiler, choose a compatible package version and run `hew install`
+  without `--locked` to refresh the lock. Offline installs can select
+  a compatible version already in the cache.
 
 - `std.crypto.password.verify` returns `.Err(.MalformedHash)` for an
   incomplete or unsupported password record, including a PHC string

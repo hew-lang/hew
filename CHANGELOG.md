@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [0.14.0] - 2026-12-14
+
 ### Added
 
 - Browser hosts can opt into live, non-replayable execution with
@@ -9,7 +11,6 @@
   sign and verify JWTs, and hash and verify passwords.
 - Hot observation in the sandbox VM counts completed actor turns and
   guest bytes allocated and freed, including short-lived actor state.
-
 - Browser hosts can supply separate input and output directories for
   ordinary `std.fs` file opens, reads and writes. File streams use the
   same input directory. Hosts with file handle removal can delete files
@@ -20,6 +21,9 @@
 - `hew-live-node describe` pairs a portable transform with a qualified
   operation and revision. A queue can give it a local name and choose
   workers whose execution profile matches the contract.
+- The experimental Linux SDK includes the processor launcher, coordinator
+  sources and public actor interfaces. A durable queue keeps accepted
+  transforms and results across restarts.
 - Build WASI commands with the prebuilt SDK and `wasm-ld`. The SDK ships
   the target C library, so you can link a guest without installing Rust.
 - Browser programs can split strings into lines and use `std.deque`.
@@ -73,13 +77,14 @@
 
 ### Changed (breaking)
 
+- `hew install` now checks compiler requirements for the project, path
+  dependencies and cached packages, including locked and offline installs.
 - `std.crypto.password.verify` reports unreadable password records as
   `MalformedHash` even when the outer PHC format parses.
-
 - Configure node listeners, seeds and dials with endpoint URIs. Native
   executables infer transports or accept `--transports`. Replace the old
   node support flags, environment settings and native node record as
-  described in [the migration guide](BREAKING.md#unreleased).
+  described in [the migration guide](BREAKING.md#hew-0140).
 - Browser runs with `HEW_GENERATE_POLICY` use the generator clock and
   argument zero. Omit it when running with browser directory handles.
 - On WASI, calling `observe.barrier()` inside an actor now returns

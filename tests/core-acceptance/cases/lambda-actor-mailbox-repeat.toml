@@ -2,6 +2,7 @@
 id = "lambda-actor-mailbox-repeat"
 intent = "A `mailbox(..)` view over a lambda actor's handle submits repeatedly, through the view, copies of the handle and another actor, and releases each handle reference once."
 source = "cases/lambda-actor-mailbox-repeat.hew"
+engines = ["threads", "wasi", "vm"]
 suites = ["acceptance", "safety"]
 timeout_seconds = 30
 

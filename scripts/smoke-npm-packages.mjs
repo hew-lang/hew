@@ -3,7 +3,8 @@
 
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
-import { dirname, join, resolve } from "node:path";
+import { homedir } from "node:os";
+import { dirname, join, resolve, sep } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
 const sourceRoot = resolve(dirname(fileURLToPath(import.meta.url)), "..");
@@ -16,6 +17,16 @@ async function loadPackage(name, wasm = false) {
   const module = await import(pathToFileURL(join(root, entry)).href);
   if (wasm) {
     const bytes = await readFile(join(root, entry.replace(/\.js$/, "_bg.wasm")));
+    // Panic locations must be portable across builders and npm consumers.
+    for (const prefix of [
+      sourceRoot,
+      process.env.CARGO_HOME || join(homedir(), ".cargo"),
+      process.env.RUSTUP_HOME || join(homedir(), ".rustup"),
+    ]) {
+      const local = resolve(prefix);
+      if (["/hew", "/cargo", "/rustup"].includes(local)) continue;
+      assert.ok(!bytes.includes(local + sep), "browser compiler embeds a local build path");
+    }
     await module.default({ module_or_path: bytes });
   }
   return { module, version: metadata.version, source: metadata.hewSource };

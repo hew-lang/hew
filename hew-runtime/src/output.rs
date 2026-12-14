@@ -228,4 +228,33 @@ mod tests {
         assert!(queue.chunks.is_empty());
         assert_eq!(queue.bytes, 0);
     }
+
+    // Exercise the real scheduler cleanup in an isolated process. A host can
+    // exit as soon as cleanup returns, even with a final write larger than
+    // the pipe. No later print or explicit flush should be needed.
+    #[cfg(all(not(miri), not(target_arch = "wasm32")))]
+    #[test]
+    fn runtime_cleanup_drains_final_output() {
+        const CHILD: &str = "HEW_TEST_FINAL_OUTPUT";
+        const SIZE: usize = 4 * BACKLOG;
+        if std::env::var_os(CHILD).is_some() {
+            crate::scheduler::hew_sched_init();
+            write(Stream::Err, &vec![b'@'; SIZE]);
+            crate::scheduler::hew_runtime_cleanup();
+            std::process::exit(0);
+        }
+        let child = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "output::tests::runtime_cleanup_drains_final_output",
+                "--nocapture",
+            ])
+            .env(CHILD, "1")
+            .env("HEW_WORKERS", "1")
+            .output()
+            .unwrap();
+        assert!(child.status.success(), "host exited with {}", child.status);
+        assert_eq!(child.stderr.len(), SIZE);
+        assert!(child.stderr.iter().all(|&byte| byte == b'@'));
+    }
 }

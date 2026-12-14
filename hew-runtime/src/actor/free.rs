@@ -2919,9 +2919,6 @@ impl TerminalNotification {
         run_crash_teardown_order_hook(HEW_ACTOR_CRASH_TEARDOWN_AFTER_EXIT_PROPAGATION);
         crate::monitor::notify_monitors_on_end(actor, reason, close_fault);
 
-        // Wake any actor group condvars waiting on this actor.
-        crate::actor_group::notify_actor_death(actor_id);
-
         // Notify supervisor if one exists. An actor whose supervisor index was
         // never assigned (the `-1` initial value) is not a supervised child, so
         // there is nothing to notify — the `u32` parameter makes that case a
@@ -3095,9 +3092,8 @@ pub(crate) unsafe fn hew_actor_trap_inner(
     // Publish the crash code BEFORE claiming the terminal state. Every reader
     // of an exit reason loads `actor_state` first and only then `error_code`:
     // `link::terminal_exit_reason` for a link registered after the crash,
-    // `monitor`'s terminal-reason lookup for a late monitor, and
-    // `hew_actor_await` for a blocked caller. Those are two independent
-    // atomics, so the only thing that makes that pair sound is this store
+    // and `monitor`'s terminal-reason lookup for a late monitor. Those are
+    // two independent atomics, so the only thing that makes that pair sound is this store
     // preceding the CAS below — the CAS's release then publishes the code to
     // every acquire-observer of the terminal state. Storing it after the CAS
     // left a window in which the actor was already CRASHED while `error_code`

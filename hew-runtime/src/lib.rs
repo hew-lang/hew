@@ -442,7 +442,6 @@ static GLOBAL: profiler::allocator::ProfilingAllocator = profiler::allocator::Pr
 
 // ── Core modules (always compiled) ──────────────────────────────────────────
 
-pub mod arc;
 pub mod assert;
 pub mod auto_mutex;
 pub use auto_mutex::{
@@ -542,8 +541,6 @@ pub mod file_secure;
 pub mod generator;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod io_time;
-#[cfg(not(target_arch = "wasm32"))]
-pub mod iter;
 #[cfg(any(not(target_arch = "wasm32"), target_os = "wasi"))]
 pub mod path;
 pub mod stdio;
@@ -615,7 +612,6 @@ pub mod actor;
 pub mod actor_balance;
 pub mod actor_call_native;
 pub mod actor_caller;
-pub mod actor_group;
 pub mod actor_native;
 pub mod actor_observe;
 #[cfg(not(target_arch = "wasm32"))]

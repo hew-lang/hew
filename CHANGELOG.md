@@ -59,6 +59,8 @@
 
 ### Fixed
 
+- `hew test --trace` traces record the failing test's actor steps. They
+  used to hold only the failure, because shutdown cleared the events first.
 - Sending more than once through `mailbox(..)` over a lambda actor's
   handle no longer aborts with "unowned actor identity release". Each
   copy of a lambda actor's handle now keeps its own reference.

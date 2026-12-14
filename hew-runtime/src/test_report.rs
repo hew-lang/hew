@@ -22,6 +22,24 @@ struct FaultEvidence {
 
 static BENCHMARKS: Mutex<Vec<(u64, u64)>> = Mutex::new(Vec::new());
 
+/// The most trace events one test trace carries.
+const TRACE_EVENT_LIMIT: usize = 16_384;
+
+/// Events recorded before scheduler shutdown's session reset cleared the
+/// trace stream. The report is written after shutdown, so without this the
+/// trace would never show an actor step.
+static PRESERVED_TRACE: Mutex<Vec<crate::tracing::HewTraceEvent>> = Mutex::new(Vec::new());
+
+/// Keep the events a session reset is about to discard for the test trace.
+pub(crate) fn preserve_trace_events() {
+    if std::env::var_os("HEW_TEST_TRACE_PATH").is_none() {
+        return;
+    }
+    let mut preserved = PRESERVED_TRACE.lock_or_recover();
+    let room = TRACE_EVENT_LIMIT.saturating_sub(preserved.len());
+    preserved.extend(crate::tracing::read_test_report_events(room).events);
+}
+
 /// Record one calibrated benchmark sample for the selected entry.
 #[no_mangle]
 pub extern "C" fn hew_bench_record(elapsed_ns: i64, iterations: i64) {
@@ -144,7 +162,10 @@ fn write_test_trace(
         "phase": "run",
         "span": null,
     })];
-    for event in crate::tracing::read_test_report_events(16_384).events {
+    let mut recorded = std::mem::take(&mut *PRESERVED_TRACE.lock_or_recover());
+    let room = TRACE_EVENT_LIMIT.saturating_sub(recorded.len());
+    recorded.extend(crate::tracing::read_test_report_events(room).events);
+    for event in recorded {
         let name = crate::tracing::event_type_name(event.event_type).unwrap_or("unknown");
         events.push(serde_json::json!({
             "seq": events.len(),

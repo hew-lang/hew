@@ -1740,6 +1740,9 @@ mod native {
     /// Register `hew_trace_reset` as a session reset hook.
     pub(crate) fn register_trace_reset_hook() {
         fn trace_reset_hook() {
+            // `hew test --trace` writes its report after shutdown, so keep
+            // the events this reset is about to discard.
+            crate::test_report::preserve_trace_events();
             hew_trace_reset();
         }
         static ONCE: Once = Once::new();

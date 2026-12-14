@@ -111,7 +111,7 @@ pub actor Processor {
     #[wire]
     receive fn transform(job: TransformJob) -> Result<TransformResult, string> {
         if let .Some(contract) = job.contract {
-            if contract.revision < 1 || contract.operation.is_empty() || json.encode(contract.profile) != json.encode(offered) {
+            if contract.revision < 1 || contract.operation.is_empty() || contract.profile != offered {
                 return .Err("unsupported transform contract");
             }
         }

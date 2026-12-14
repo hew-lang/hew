@@ -459,7 +459,10 @@ With two processors, jobs pinned to one can hold two slots and 32 MiB
 of component bytes, including the job being processed. If B goes offline
 with two jobs, a third job targeting B gets 429. A can still take new
 work. Leave the target empty for jobs that can run anywhere. These can
-use all four slots and the full 64 MiB.
+use all four slots and the full 64 MiB. When no connected worker offers
+the required profile, movable jobs for all unavailable profiles share two
+slots and 32 MiB. A matching worker can take those jobs as soon as it
+joins. Retry a 429 with the same sequence number.
 
 The launcher creates temporary credentials and runs three processes on
 loopback. The AOT Hew coordinator compiles against an emitted interface.

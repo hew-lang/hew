@@ -2,6 +2,11 @@
 
 ## [Unreleased]
 
+### Changed (breaking)
+
+- The processor queue limits the combined backlog for unavailable profiles
+  to keep space for runnable jobs.
+
 ## [0.14.0] - 2026-12-14
 
 ### Added

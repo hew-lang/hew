@@ -288,15 +288,35 @@ struct Options {
     matching: Vec<String>,
     /// Execute each run row this many times per profile, compiling once.
     repeat: usize,
+    /// Optimization profiles each run case compiles at.
+    profiles: Vec<Profile>,
 }
 
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Profile {
     O0,
     O2,
 }
 
 impl Profile {
+    const ALL: [Self; 2] = [Self::O0, Self::O2];
+
+    fn parse(level: &str) -> Result<Self> {
+        match level {
+            "0" => Ok(Self::O0),
+            "2" => Ok(Self::O2),
+            _ => Err(format!("--opt-level must be 0 or 2, got {level:?}")),
+        }
+    }
+
+    /// The requested levels in pipeline order, or both when none is named.
+    fn selected(requested: &[Self]) -> Vec<Self> {
+        Self::ALL
+            .into_iter()
+            .filter(|profile| requested.is_empty() || requested.contains(profile))
+            .collect()
+    }
+
     fn cli_level(self) -> &'static str {
         match self {
             Self::O0 => "0",
@@ -355,7 +375,7 @@ pub(crate) fn run(args: &[String]) -> Result<()> {
         selected = partition_cases(selected, partition);
     }
     if options.list {
-        list_rows(&selected, options.repeat);
+        list_rows(&selected, options.repeat, &options.profiles);
         return Ok(());
     }
     let fingerprint = compiler_fingerprint(&options.hew_bin)?;
@@ -399,14 +419,14 @@ pub(crate) fn run(args: &[String]) -> Result<()> {
 }
 
 /// Print one line per execution the selection would make, then the counts:
-/// a run case executes each of its rows at O0 and at O2, and a check case
-/// runs once.
-fn list_rows(selected: &[&Case], repeat: usize) {
+/// a run case executes each of its rows at each selected profile (O0 and O2
+/// unless `--opt-level` narrows them), and a check case runs once.
+fn list_rows(selected: &[&Case], repeat: usize, profiles: &[Profile]) {
     let mut executions = 0;
     for case in selected {
         if case.kind == CaseKind::Run {
             for row in case.rows() {
-                for profile in [Profile::O0, Profile::O2] {
+                for &profile in profiles {
                     println!(
                         "ROW {} profile={} {}",
                         case.id,
@@ -591,6 +611,7 @@ fn parse_options(args: &[String]) -> Result<Options> {
     let mut list = false;
     let mut matching = Vec::new();
     let mut repeat = 1;
+    let mut profiles = Vec::new();
     let mut index = 0;
 
     while index < args.len() {
@@ -635,6 +656,13 @@ fn parse_options(args: &[String]) -> Result<Options> {
                 matching.push(required_value(args, &mut index, "--match")?.to_string());
             }
             "--repeat" => repeat = positive_value(args, &mut index, "--repeat")?,
+            "--opt-level" => {
+                profiles.push(Profile::parse(required_value(
+                    args,
+                    &mut index,
+                    "--opt-level",
+                )?)?);
+            }
             "--help" | "-h" => return Err("--help must be used on its own".to_string()),
             _ => {
                 return Err(format!(
@@ -657,16 +685,7 @@ fn parse_options(args: &[String]) -> Result<Options> {
     if compile_timeout_seconds == 0 {
         return Err("--compile-timeout-seconds must be positive".to_string());
     }
-    // Safety runs sanitizer-instrumented binaries, and each case has its own
-    // isolated temp directory; cap concurrency at 8 to keep memory pressure
-    // bounded while avoiding serial ~1.8h bottlenecks.
-    let jobs = jobs.unwrap_or_else(|| {
-        if suite == "safety" {
-            default_jobs_capped(MAX_SAFETY_DEFAULT_JOBS)
-        } else {
-            default_jobs()
-        }
-    });
+    let jobs = jobs.unwrap_or_else(|| default_suite_jobs(&suite));
     Ok(Options {
         suite,
         cases,
@@ -679,6 +698,7 @@ fn parse_options(args: &[String]) -> Result<Options> {
         list,
         matching,
         repeat,
+        profiles: Profile::selected(&profiles),
     })
 }
 
@@ -739,6 +759,17 @@ const MAX_SAFETY_DEFAULT_JOBS: usize = 8;
 /// Failed runs of one row a `--repeat` run details before it only counts.
 const MAX_DETAILED_REPEAT_FAILURES: usize = 3;
 
+/// Safety runs sanitizer-instrumented binaries, and each case has its own
+/// isolated temp directory; cap concurrency at 8 to keep memory pressure
+/// bounded while avoiding serial ~1.8h bottlenecks.
+fn default_suite_jobs(suite: &str) -> usize {
+    if suite == "safety" {
+        default_jobs_capped(MAX_SAFETY_DEFAULT_JOBS)
+    } else {
+        default_jobs()
+    }
+}
+
 fn default_jobs() -> usize {
     default_jobs_capped(MAX_DEFAULT_JOBS)
 }
@@ -772,6 +803,7 @@ fn usage() -> String {
         "  --list                                print the selected executions and their count, run nothing",
         "  --match TEXT                          keep only cases whose id contains TEXT (repeatable)",
         "  --repeat N                            execute each run row N times per profile, compiling once",
+        "  --opt-level 0|2                       compile run cases only at this level (repeatable; default: 0 and 2)",
     ]
     .join("\n")
 }
@@ -1121,7 +1153,7 @@ impl Runner<'_> {
                     return false;
                 }
                 let mut passed = true;
-                for profile in [Profile::O0, Profile::O2] {
+                for &profile in &self.options.profiles {
                     if !self.run_profile(case, profile, log) {
                         passed = false;
                     }
@@ -1889,6 +1921,7 @@ mod tests {
             list: false,
             matching: Vec::new(),
             repeat: 1,
+            profiles: Profile::ALL.to_vec(),
             hew_bin: directory.path().join("hew"),
             timeout_seconds: None,
             compile_timeout_seconds: hew_testutil::DEFAULT_COMPILE_TIMEOUT.as_secs(),
@@ -1962,6 +1995,7 @@ mod tests {
             list: false,
             matching: Vec::new(),
             repeat: 7,
+            profiles: Profile::ALL.to_vec(),
             hew_bin: binary.clone(),
             timeout_seconds: None,
             compile_timeout_seconds: hew_testutil::DEFAULT_COMPILE_TIMEOUT.as_secs(),
@@ -2008,6 +2042,7 @@ mod tests {
             list: false,
             matching: Vec::new(),
             repeat: 1,
+            profiles: Profile::ALL.to_vec(),
             hew_bin: binary.clone(),
             timeout_seconds: None,
             compile_timeout_seconds: hew_testutil::DEFAULT_COMPILE_TIMEOUT.as_secs(),
@@ -2657,6 +2692,7 @@ exit 1
             list: false,
             matching: Vec::new(),
             repeat: 1,
+            profiles: Profile::ALL.to_vec(),
             hew_bin: fake_hew,
             timeout_seconds: None,
             compile_timeout_seconds: 30,
@@ -2686,6 +2722,24 @@ exit 1
         options.compile_timeout_seconds = 1;
         let log = run(&options);
         assert!(log.contains("phase=compile timeout_seconds=1"), "{log}");
+    }
+
+    #[test]
+    fn opt_level_narrows_profiles_in_pipeline_order() {
+        let default = parse_options(&[]).expect("no options");
+        assert_eq!(default.profiles, [Profile::O0, Profile::O2]);
+        let narrowed = parse_options(&["--opt-level".into(), "0".into()]).expect("O0 only");
+        assert_eq!(narrowed.profiles, [Profile::O0]);
+        let both = parse_options(&[
+            "--opt-level".into(),
+            "2".into(),
+            "--opt-level".into(),
+            "0".into(),
+        ])
+        .expect("both levels");
+        assert_eq!(both.profiles, [Profile::O0, Profile::O2]);
+        let _ = parse_options(&["--opt-level".into(), "3".into()])
+            .expect_err("an unsupported level must be refused");
     }
 
     #[test]
@@ -2724,6 +2778,7 @@ exit 1
             list: false,
             matching: Vec::new(),
             repeat: 1,
+            profiles: Profile::ALL.to_vec(),
             hew_bin: fake_hew,
             timeout_seconds: None,
             compile_timeout_seconds: hew_testutil::DEFAULT_COMPILE_TIMEOUT.as_secs(),
@@ -2900,6 +2955,7 @@ exit 1
             list: false,
             matching: Vec::new(),
             repeat: 1,
+            profiles: Profile::ALL.to_vec(),
             hew_bin: directory.path().join("hew"),
             timeout_seconds: None,
             compile_timeout_seconds: hew_testutil::DEFAULT_COMPILE_TIMEOUT.as_secs(),

@@ -47,8 +47,9 @@ natively, under `[case.env]` as written.
 
 A case that names `engines` must run on `threads` or `driver`, and the runner
 owns the scheduler: `HEW_WORKERS` and `HEW_DETERMINISTIC` are refused in
-`[case.env]`. Each native row runs at O0 and O2; `make core-acceptance`
-prints `engine=`, `workers=` and `schedule=` on every result line, and
+`[case.env]`. Each native row runs at O0 and O2 (`--opt-level 0` or `2`
+selects one); `make core-acceptance` prints `engine=`, `workers=` and
+`schedule=` on every result line, and
 `cargo xtask core-acceptance --list` prints every execution a selection would
 make without running it.
 

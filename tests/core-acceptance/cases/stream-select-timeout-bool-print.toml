@@ -4,6 +4,7 @@ intent = "Booleans from two timed-out stream selects reach the runtime's bool fo
 source = "cases/stream-select-timeout-bool-print.hew"
 suites = ["acceptance", "safety"]
 timeout_seconds = 30
+engines = ["threads", "wasi", "vm"]
 
 [case.expected]
 stdout = "false false\n"

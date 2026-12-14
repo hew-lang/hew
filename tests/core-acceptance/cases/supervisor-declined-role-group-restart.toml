@@ -2,6 +2,7 @@
 id = "supervisor-declined-role-group-restart"
 intent = "A `temporary` child this supervisor declined to restart is not resurrected by a sibling's `one_for_all` group restart."
 source = "cases/supervisor-declined-role-group-restart.hew"
+engines = ["threads", "wasi", "vm"]
 suites = ["acceptance", "safety"]
 timeout_seconds = 20
 

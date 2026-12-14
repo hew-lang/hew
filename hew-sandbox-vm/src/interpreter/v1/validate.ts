@@ -431,14 +431,6 @@ function checkAdmission(
   for (const [index, resource] of (pkg.resources ?? []).entries()) {
     if (resource.kind === "opaque" && !opaqueResources.has(index))
       return unavailable("resource.opaque_close");
-    if (
-      resource.kind === "nominal" &&
-      registrationRefusal(
-        resolveExtern({ symbol: resource.release ?? "" }),
-        bridges,
-      )
-    )
-      return unavailable("resource.external_close");
   }
 
   let variants = pkg.variants;
@@ -596,6 +588,18 @@ function checkAdmission(
     if (!refusal) continue;
     if (refusal.category === "native_only") return rejectRegistration(refusal);
     firstMissingExtern ??= refusal;
+  }
+  // A socket or cluster operation can introduce an unavailable close
+  // routine. Prefer the service the program requested over its cleanup.
+  for (const resource of pkg.resources ?? []) {
+    if (
+      resource.kind === "nominal" &&
+      registrationRefusal(
+        resolveExtern({ symbol: resource.release ?? "" }),
+        bridges,
+      )
+    )
+      return unavailable("resource.external_close");
   }
   if (firstMissingExtern) return rejectRegistration(firstMissingExtern);
 

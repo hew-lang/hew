@@ -1,0 +1,12 @@
+[[case]]
+id = "example-value_tools-plan"
+intent = "A reviewed reservation commits at its original revision and emits one confirmation."
+source = "../../examples/value_tools/plan.hew"
+engines = ["threads", "wasi", "vm"]
+vm_live = true
+suites = ["acceptance"]
+timeout_seconds = 30
+
+[case.expected]
+stdout_file = "../../examples/value_tools/plan.expected"
+exit = 0

@@ -9,8 +9,13 @@ fn child(program: string, mode: string) -> process.Child {
 }
 
 fn delayed(program: string) {
-    let started = child(program, "delayed");
+    var command = process.command(program, ["delayed"]);
+    command.stdin = process.Stdio.Piped;
+    command.stdout = process.Stdio.Piped;
+    let started = process.start(command).expect("child starts");
+    let input = started.stdin().expect("stdin");
     let output = started.stdout().expect("stdout");
+    let work = fork useful();
     var cancelled = 0;
     for _ in 0..10 {
         let deadline = scope within 2ms {
@@ -26,12 +31,15 @@ fn delayed(program: string) {
             cancelled = cancelled + 1;
         }
     }
+    println(f"concurrent work: {await work}");
     println(f"cancelled reads: {cancelled}");
     let silent = select {
         chunk from output.recv() => false,
         after 10ms => true,
     };
     println(f"select timeout: {silent}");
+    // EOF releases the child only after all losing reads have completed.
+    input.finish();
     let data = select {
         value from output.recv() => value.expect("delayed data"),
         after 5s => panic("delayed output did not wake"),
@@ -166,7 +174,7 @@ fn main() {
     if args.len() > 1 {
         match args.get(1).expect("mode") {
             "delayed" => {
-                sleep(300ms);
+                assert(io.read_line().expect("release signal").is_none());
                 print("late");
             }
             "buffered" => {
@@ -188,10 +196,7 @@ fn main() {
         return;
     }
     let program = args.get(0).expect("program");
-    let reading = fork delayed(program);
-    let work = fork useful();
-    println(f"concurrent work: {await work}");
-    await reading;
+    delayed(program);
     buffered_exit(program);
     streamed_exit(program);
     close_pending(program);

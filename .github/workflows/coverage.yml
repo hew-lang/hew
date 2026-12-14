@@ -1,12 +1,13 @@
-name: Coverage nightly
+name: Weekly coverage
 
-# Measure trusted main revisions on a daily schedule and manual dispatch.
+# Measure trusted main revisions weekly and on manual dispatch. Coverage moves
+# slowly; the 90-day artifacts keep about thirteen weekly snapshots.
 
 on:
   schedule:
-    # Run daily at 07:00 UTC (offset from nightly-sanitizers at 06:00 and
+    # Sundays at 07:00 UTC (offset from nightly-sanitizers at 06:00 and
     # nightly-macos-windows at 08:00 to avoid runner pool contention).
-    - cron: "0 7 * * *"
+    - cron: "0 7 * * 0"
   workflow_dispatch:
 
 concurrency:

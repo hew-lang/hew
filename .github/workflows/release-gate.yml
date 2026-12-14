@@ -103,12 +103,12 @@ jobs:
           esac
           printf 'source_sha=%s\nplatforms=%s\n' "${source_sha}" "${platforms}" >> "$GITHUB_OUTPUT"
 
-      - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ steps.qualification.outputs.source_sha }}
 
       - name: Checkout workflow DNS setup
-        uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ github.workflow_sha }}
           path: .workflow-actions
@@ -170,13 +170,13 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     steps:
-      - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ needs.gate-release-checks.outputs.source_sha }}
       - uses: ./.github/actions/llvm-version
 
       - name: Checkout workflow DNS setup
-        uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ github.workflow_sha }}
           path: .workflow-actions
@@ -187,7 +187,7 @@ jobs:
       - uses: ./.workflow-actions/.github/actions/setup-ubuntu-dns
 
       - name: Set up Python 3.12
-        uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v7.1.0
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: "3.12"
 
@@ -214,11 +214,11 @@ jobs:
           } >> "$GITHUB_ENV"
           echo "/usr/lib/llvm-${{ env.LLVM_MAJOR }}/bin" >> "$GITHUB_PATH"
 
-      - uses: dtolnay/rust-toolchain@3c5f7ea28cd621ae0bf5283f0e981fb97b8a7af9 # master 2026-03-27
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master 2026-03-27
         with:
           toolchain: nightly
 
-      - uses: actions/cache@27d5ce7f107fe9357f9df03efb73ab90386fccae # v5.0.5
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: target/sanitizer-runtime-asan/
           key: release-gate-asan-${{ hashFiles('**/Cargo.lock') }}
@@ -239,12 +239,12 @@ jobs:
     # documentation, MQTT and browser execution.
     timeout-minutes: 240
     steps:
-      - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ needs.gate-release-checks.outputs.source_sha }}
 
       - name: Checkout workflow DNS setup
-        uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ github.workflow_sha }}
           path: .workflow-actions
@@ -255,7 +255,7 @@ jobs:
       - uses: ./.workflow-actions/.github/actions/setup-ubuntu-dns
 
       - name: Set up Python 3.12
-        uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v7.1.0
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: "3.12"
 
@@ -377,7 +377,7 @@ jobs:
 
       - name: Set up Node.js for browser execution
         if: ${{ !cancelled() && steps.workspace-tests.outcome != 'skipped' }}
-        uses: actions/setup-node@48b55a011bda9f5d6aeb4c2d9c7362e8dae4041e # v6.4.0
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 24
           cache: npm
@@ -389,7 +389,7 @@ jobs:
 
       - name: Upload test reports
         if: always()
-        uses: mikepenz/action-junit-report@3a81627bfac62268172037048872e8ebd4207e6d # v6.4.1
+        uses: mikepenz/action-junit-report@a16be3a69023e9bd7e748ede768b3282ea7b30ce # v6.7.1
         with:
           commit: ${{ needs.gate-release-checks.outputs.source_sha }}
           report_paths: "{target/nextest/ci/junit.xml,target/nextest/ci-cabi/junit.xml,target/hew-test-reports/hew-suite-ratchet.xml}"
@@ -410,12 +410,12 @@ jobs:
     # retain time for the complete native suite without changing case limits.
     timeout-minutes: 150
     steps:
-      - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ needs.gate-release-checks.outputs.source_sha }}
 
       - name: Checkout workflow DNS setup
-        uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ github.workflow_sha }}
           path: .workflow-actions
@@ -426,7 +426,7 @@ jobs:
       - uses: ./.workflow-actions/.github/actions/setup-ubuntu-dns
 
       - name: Set up Python 3.12
-        uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v7.1.0
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: "3.12"
 
@@ -521,7 +521,7 @@ jobs:
 
       - name: Upload test reports
         if: always()
-        uses: mikepenz/action-junit-report@3a81627bfac62268172037048872e8ebd4207e6d # v6.4.1
+        uses: mikepenz/action-junit-report@a16be3a69023e9bd7e748ede768b3282ea7b30ce # v6.7.1
         with:
           commit: ${{ needs.gate-release-checks.outputs.source_sha }}
           report_paths: "{target/nextest/ci/junit.xml,target/nextest/ci-cabi/junit.xml}"
@@ -545,12 +545,12 @@ jobs:
     # Workspace tests and the full native corpus share this job's budget.
     timeout-minutes: 240
     steps:
-      - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ needs.gate-release-checks.outputs.source_sha }}
 
       - name: Set up Python 3.12
-        uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v7.1.0
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: "3.12"
 
@@ -625,7 +625,7 @@ jobs:
 
       - name: Upload test reports
         if: always()
-        uses: mikepenz/action-junit-report@3a81627bfac62268172037048872e8ebd4207e6d # v6.4.1
+        uses: mikepenz/action-junit-report@a16be3a69023e9bd7e748ede768b3282ea7b30ce # v6.7.1
         with:
           commit: ${{ needs.gate-release-checks.outputs.source_sha }}
           report_paths: "{target/nextest/ci/junit.xml,target/nextest/ci-cabi/junit.xml}"
@@ -653,7 +653,7 @@ jobs:
       # pregenerated assembly objects instead — deterministic, no toolchain dep.
       AWS_LC_SYS_PREBUILT_NASM: "1"
     steps:
-      - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ needs.gate-release-checks.outputs.source_sha }}
 
@@ -666,7 +666,7 @@ jobs:
         run: ./installers/test-install-ps1.ps1
 
       - name: Set up Python 3.12
-        uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v7.1.0
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: "3.12"
 
@@ -802,7 +802,7 @@ jobs:
 
       - name: Retain failed Windows workspace binaries
         if: ${{ failure() && steps.workspace-tests.outcome == 'failure' }}
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: windows-workspace-failure-${{ needs.gate-release-checks.outputs.source_sha }}
           path: ${{ runner.temp }}/release-windows-failure-binaries/
@@ -832,7 +832,7 @@ jobs:
 
       - name: Upload test reports
         if: always()
-        uses: mikepenz/action-junit-report@3a81627bfac62268172037048872e8ebd4207e6d # v6.4.1
+        uses: mikepenz/action-junit-report@a16be3a69023e9bd7e748ede768b3282ea7b30ce # v6.7.1
         with:
           commit: ${{ needs.gate-release-checks.outputs.source_sha }}
           report_paths: "{target/nextest/ci/junit.xml,target/nextest/ci-cabi/junit.xml,target/nextest/ci-focused/junit.xml}"
@@ -852,12 +852,12 @@ jobs:
     env:
       AWS_LC_SYS_PREBUILT_NASM: "1"
     steps:
-      - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ needs.gate-release-checks.outputs.source_sha }}
 
       - name: Set up Python 3.12
-        uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v7.1.0
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: "3.12"
 
@@ -892,13 +892,13 @@ jobs:
     # The full workspace and native corpus took 237 minutes under QEMU.
     timeout-minutes: 300
     steps:
-      - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ needs.gate-release-checks.outputs.source_sha }}
       - uses: ./.github/actions/llvm-version
 
       - name: Checkout workflow DNS setup
-        uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ github.workflow_sha }}
           path: .workflow-actions
@@ -923,7 +923,7 @@ jobs:
           awk '/^(MemTotal|MemAvailable|SwapTotal|SwapFree):/' /proc/meminfo
 
       - name: Build and test on FreeBSD
-        uses: vmactions/freebsd-vm@c46abacb49f09938ca4e1702d15d836285d694cc # v1.5.9
+        uses: vmactions/freebsd-vm@811efaaac0668df8bfb8308c3ec997b5ab50037b # v1.6.0
         with:
           release: "15.1"
           # The guest killed rustc during full LTO at 12 GiB even with
@@ -1066,7 +1066,7 @@ jobs:
       - name: Upload test reports
         # The guest stages only JUnit files for the action's copyback.
         if: always()
-        uses: mikepenz/action-junit-report@3a81627bfac62268172037048872e8ebd4207e6d # v6.4.1
+        uses: mikepenz/action-junit-report@a16be3a69023e9bd7e748ede768b3282ea7b30ce # v6.7.1
         with:
           commit: ${{ needs.gate-release-checks.outputs.source_sha }}
           report_paths: "ci-reports/*.xml"
@@ -1088,13 +1088,13 @@ jobs:
     # The emulated build was still compiling the standard library at five hours.
     timeout-minutes: 355
     steps:
-      - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ needs.gate-release-checks.outputs.source_sha }}
       - uses: ./.github/actions/llvm-version
 
       - name: Checkout workflow DNS setup
-        uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ github.workflow_sha }}
           path: .workflow-actions
@@ -1105,7 +1105,7 @@ jobs:
       - uses: ./.workflow-actions/.github/actions/setup-ubuntu-dns
 
       - name: Build and test on FreeBSD aarch64
-        uses: vmactions/freebsd-vm@c46abacb49f09938ca4e1702d15d836285d694cc # v1.5.9
+        uses: vmactions/freebsd-vm@811efaaac0668df8bfb8308c3ec997b5ab50037b # v1.6.0
         with:
           release: "15.1"
           arch: aarch64

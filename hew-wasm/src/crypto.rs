@@ -1,8 +1,8 @@
-//! Pure-Rust cryptographic digest, HMAC, and constant-time equality bridge for
-//! `std.crypto.hash` in the sandbox VM.
+//! Cryptographic primitives and authentication for the sandbox VM.
 
 use std::borrow::Cow;
 
+use hew_auth::{jwt, password::WorkLimit};
 use hmac::{Hmac, KeyInit, Mac};
 use serde::Deserialize;
 use serde_json::{json, Value};
@@ -18,10 +18,21 @@ struct Request<'a> {
     args: Option<Vec<Vec<u8>>>,
     #[serde(default, borrow)]
     args_hex: Option<Vec<Cow<'a, str>>>,
+    #[serde(default, borrow)]
+    params: Option<Vec<Parameter<'a>>>,
+    #[serde(default)]
+    salt: Option<[u8; 16]>,
 }
 
-/// Execute a deterministic `std.crypto.hash` primitive using the same pure-Rust
-/// crates (`sha2`, `hmac`, `subtle`) as `hew-std`.
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum Parameter<'a> {
+    Text(#[serde(borrow)] Cow<'a, str>),
+    Integer(i32),
+}
+
+/// Execute a digest or authentication operation. The live host supplies a
+/// fresh salt from Web Crypto for each password hash.
 #[wasm_bindgen(js_name = executeCrypto)]
 #[must_use]
 pub fn execute_crypto(request: &str) -> String {
@@ -85,8 +96,89 @@ fn digest_bytes<D: Digest>(data: &[u8]) -> Value {
     json!({ "ok": true, "bytes": D::digest(data).to_vec() })
 }
 
+fn jwt_text(result: Result<String, jwt::HewJwtError>) -> Value {
+    match result {
+        Ok(value) => json!({"ok": true, "value": value, "code": 0}),
+        Err(error) => json!({"ok": true, "value": "", "code": error as i32}),
+    }
+}
+
+fn jwt_status((value, error): (i32, jwt::HewJwtError)) -> Value {
+    json!({"ok": true, "value": value, "code": error as i32})
+}
+
+fn authenticate(
+    operation: &str,
+    params: &[Parameter<'_>],
+    salt: Option<&[u8; 16]>,
+) -> Result<Value, String> {
+    use Parameter::{Integer, Text};
+    if let Some(salt) = salt {
+        let (password, cost) = match (operation, params) {
+            ("hew_password_hash", [Text(password)]) => (password, None),
+            ("hew_password_hash_custom", [Text(password), Integer(cost)]) => {
+                (password, Some(*cost))
+            }
+            _ => return Err("unexpected salt or password arguments".into()),
+        };
+        let value = WorkLimit::Browser
+            .hash(password, salt, cost)
+            .unwrap_or_default();
+        return Ok(json!({"ok": true, "value": value, "code": 0}));
+    }
+
+    Ok(match (operation, params) {
+        ("hew_password_hash" | "hew_password_hash_custom", _) => {
+            return Err("password hashing requires a fresh 16-byte salt".into());
+        }
+        ("hew_password_verify", [Text(password), Text(hash)]) => {
+            let value = WorkLimit::Browser.verify(password, hash);
+            json!({"ok": true, "value": value, "code": 0})
+        }
+        ("hew_jwt_encode_hew", [Text(payload), Text(key), Integer(algorithm)]) => {
+            jwt_text(jwt::encode(payload, key, *algorithm))
+        }
+        ("hew_jwt_decode_insecure", [Text(token)]) => jwt_text(jwt::decode_insecure(token)),
+        ("hew_jwt_decode_hew", [Text(token), Text(key), Integer(algorithm)]) => {
+            jwt_text(jwt::decode(token, key, *algorithm, None))
+        }
+        ("hew_jwt_validate", [Text(token), Text(key), Integer(algorithm)]) => {
+            jwt_status(jwt::validate(token, key, *algorithm, None))
+        }
+        (
+            "hew_jwt_decode_with_policy_hew",
+            [Text(token), Text(key), Integer(algorithm), Text(issuer), Text(audience)],
+        ) => jwt_text(jwt::decode(
+            token,
+            key,
+            *algorithm,
+            Some((issuer, audience)),
+        )),
+        (
+            "hew_jwt_validate_with_policy",
+            [Text(token), Text(key), Integer(algorithm), Text(issuer), Text(audience)],
+        ) => jwt_status(jwt::validate(
+            token,
+            key,
+            *algorithm,
+            Some((issuer, audience)),
+        )),
+        _ => return Err("invalid authentication operation or arguments".into()),
+    })
+}
+
 fn execute(request: &str) -> Result<Value, String> {
-    let req: Request<'_> = serde_json::from_str(request).map_err(|error| error.to_string())?;
+    // A deserializer diagnostic may include an argument's contents.
+    let req: Request<'_> = serde_json::from_str(request).map_err(|_| "invalid crypto request")?;
+    if let Some(params) = req.params.as_deref() {
+        if req.args.is_some() || req.args_hex.is_some() {
+            return Err("unexpected byte arguments for authentication".into());
+        }
+        return authenticate(&req.operation, params, req.salt.as_ref());
+    }
+    if req.salt.is_some() {
+        return Err("unexpected salt for digest operation".into());
+    }
     let args = req.args.as_deref().unwrap_or(&[]);
     match req.operation.as_ref() {
         "sha256" => Ok(digest_bytes::<Sha256>(arg(args, 0)?)),
@@ -290,5 +382,136 @@ mod tests {
         assert_eq!(missing["ok"], false);
         let unknown = call("md5", &[b"abc"]);
         assert_eq!(unknown["ok"], false);
+    }
+
+    const TEST_KEY: &str = "Hew cross-target test data only. This fixture uses a long shared key.";
+
+    fn request(input: &Value) -> Value {
+        serde_json::from_str(&execute_crypto(&input.to_string())).unwrap()
+    }
+
+    fn auth(operation: &str, params: &Value) -> Value {
+        request(&json!({ "operation": operation, "params": params }))
+    }
+
+    #[test]
+    fn jwt_policy_uses_the_same_issuer_audience_and_algorithm_as_the_host() {
+        let claims = r#"{"aud":["calendar","inventory"],"exp":4102444800,"iss":"issuer"}"#;
+        for algorithm in 0..=2 {
+            let signed = auth("hew_jwt_encode_hew", &json!([claims, TEST_KEY, algorithm]));
+            assert_eq!(signed["code"], 0);
+            let token = &signed["value"];
+            let params = json!([token, TEST_KEY, algorithm, "issuer", "inventory"]);
+            assert_eq!(
+                auth("hew_jwt_decode_with_policy_hew", &params),
+                json!({"ok": true, "value": claims, "code": 0})
+            );
+            assert_eq!(
+                auth("hew_jwt_validate_with_policy", &params),
+                json!({"ok": true, "value": 1, "code": 0})
+            );
+            for (issuer, audience) in [("other", "inventory"), ("issuer", "other")] {
+                let wrong = json!([token, TEST_KEY, algorithm, issuer, audience]);
+                assert_eq!(
+                    auth("hew_jwt_decode_with_policy_hew", &wrong),
+                    json!({"ok": true, "value": "", "code": 7})
+                );
+                assert_eq!(
+                    auth("hew_jwt_validate_with_policy", &wrong),
+                    json!({"ok": true, "value": 0, "code": 7})
+                );
+            }
+            assert_eq!(
+                auth("hew_jwt_decode_hew", &json!([token, TEST_KEY, algorithm]))["code"],
+                7
+            );
+            let other_key = format!("{TEST_KEY} other");
+            assert_eq!(
+                auth(
+                    "hew_jwt_decode_with_policy_hew",
+                    &json!([token, other_key, algorithm, "issuer", "inventory"])
+                )["code"],
+                4
+            );
+        }
+    }
+
+    #[test]
+    fn jwt_inspection_does_not_bypass_expiry_or_key_validation() {
+        let claims = r#"{"exp":1}"#;
+        let signed = auth("hew_jwt_encode_hew", &json!([claims, TEST_KEY, 0]));
+        let token = &signed["value"];
+        assert_eq!(
+            auth("hew_jwt_decode_insecure", &json!([token])),
+            json!({"ok": true, "value": claims, "code": 0})
+        );
+        assert_eq!(
+            auth("hew_jwt_decode_hew", &json!([token, TEST_KEY, 0])),
+            json!({"ok": true, "value": "", "code": 5})
+        );
+        assert_eq!(
+            auth("hew_jwt_validate", &json!([token, TEST_KEY, 0])),
+            json!({"ok": true, "value": -1, "code": 5})
+        );
+        assert_eq!(
+            auth("hew_jwt_validate", &json!([token, TEST_KEY, -1])),
+            json!({"ok": true, "value": -2, "code": 1})
+        );
+        assert_eq!(
+            auth("hew_jwt_encode_hew", &json!([claims, "short", 0]))["code"],
+            2
+        );
+        assert_eq!(
+            auth("hew_jwt_decode_insecure", &json!(["invalid"]))["code"],
+            3
+        );
+    }
+
+    #[test]
+    fn invalid_requests_do_not_echo_credentials_or_hash_without_entropy() {
+        let sensitive = "private test input";
+        for bad in [
+            json!({"operation":"hew_password_hash", "params":[sensitive]}),
+            json!({"operation":"hew_password_hash_custom", "params":[sensitive, 1], "salt":[1,2]}),
+            json!({"operation":"hew_password_hash", "params":[sensitive], "salt":sensitive}),
+            json!({"operation":"hew_password_verify", "params":[sensitive]}),
+            json!({"operation":"hew_jwt_encode_hew", "params":["{}",sensitive,0.5]}),
+            json!({"operation":"hew_jwt_decode_hew", "params":[sensitive,TEST_KEY,0], "args":[]}),
+        ] {
+            let error = request(&bad);
+            assert_eq!(error["ok"], false);
+            assert!(!error.to_string().contains(sensitive));
+        }
+    }
+
+    #[test]
+    fn password_bridge_accepts_host_hashes_and_bounds_stored_costs() {
+        let password = "test input";
+        let salt = [3_u8; 16];
+        let hash =
+            request(&json!({"operation":"hew_password_hash", "params":[password], "salt":salt}));
+        let encoded = hash["value"].as_str().unwrap();
+        assert_eq!(WorkLimit::Host.verify(password, encoded), 1);
+        let custom = request(
+            &json!({"operation":"hew_password_hash_custom", "params":[password, 1], "salt":salt}),
+        );
+        assert_eq!(
+            custom["value"],
+            WorkLimit::Host.hash(password, &salt, Some(1)).unwrap()
+        );
+        let verify =
+            |pw: &str, phc: &str| auth("hew_password_verify", &json!([pw, phc]))["value"].clone();
+        assert_eq!(verify(password, encoded), 1);
+        assert_eq!(verify("other", encoded), 0);
+        assert_eq!(verify(password, "malformed"), -1);
+        for (field, excess) in [("m=19456", "m=65537"), ("t=2", "t=11"), ("p=1", "p=5")] {
+            assert_eq!(verify(password, &encoded.replace(field, excess)), -1);
+        }
+        for cost in [0, -1, 11, i32::MAX] {
+            let rejected = request(
+                &json!({"operation":"hew_password_hash_custom", "params":[password, cost], "salt":salt}),
+            );
+            assert_eq!(rejected, json!({"ok":true, "value":"", "code":0}));
+        }
     }
 }

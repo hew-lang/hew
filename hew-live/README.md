@@ -409,8 +409,24 @@ nodes with different destination services. Select only that witness with
 
 ### Run a processing queue
 
-On Linux, start a local coordinator and two processors from this checkout.
-Set `HEW_WASI_SDK` to the root of your WASI SDK.
+With the experimental Linux SDK, set `SDK` to the installation directory
+and put its binaries on your path. Start two local workers with a
+component and its descriptor from the provider.
+
+```sh
+export PATH="$SDK/bin:$PATH"
+pool="$SDK/share/hew/live/examples/processor"
+python3 "$pool/run.py" --jobs normalize=/srv/jobs/labels.wasm.json --state ./label-pool
+```
+
+The launcher builds the coordinator from the two public interfaces shipped
+with the SDK. It uses the installed transport. Send labels as shown under
+[Choose a transform](#choose-a-transform-for-each-http-request).
+After Ctrl+C, use `python3 "$pool/run.py" --resume ./label-pool`.
+
+To build the sample guests locally, set `HEW_WASI_SDK` to the root of your
+WASI SDK and run `python3 "$pool/run.py" --jobs`. From a source checkout
+you can also run the stateful example with the same WASI SDK.
 
 ```sh
 make live-processor

@@ -268,6 +268,18 @@ if [ -n "$live_runtime" ]; then
         --runtime "$package_root/lib/hew/$runtime_name" \
         --output "$package_root/lib/hew/live-node" >/dev/null ||
         die "live transport preparation failed"
+    examples_dir="$package_root/share/hew/live/examples"
+    processor_dir="$examples_dir/processor"
+    mkdir -p "$processor_dir/contracts" "$examples_dir/labels"
+    for name in main.hew pool.hew portable.hew run.py; do
+        cp "$source_dir/hew-live/examples/processor/$name" "$processor_dir/"
+    done
+    cp "$source_dir"/hew-live/examples/labels/*.hew "$examples_dir/labels/"
+    for role in Control Processor; do
+        contract=$(printf '%s' "$role" | tr '[:upper:]' '[:lower:]')
+        "$package_root/bin/hew$bin_suffix" wire emit --actor "$role" \
+            "$package_root/lib/hew/live-node/node.hew" >"$processor_dir/contracts/$contract.hew"
+    done
 fi
 
 if [ -n "$debug_symbols" ]; then

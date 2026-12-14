@@ -54,6 +54,9 @@
 
 ### Fixed
 
+- Sending more than once through `mailbox(..)` over a lambda actor's
+  handle no longer aborts with "unowned actor identity release". Each
+  copy of a lambda actor's handle now keeps its own reference.
 - On Windows, cancelling a WebSocket write to a paused reader now lets the
   sending task stop. A partial frame closes that connection, and unrelated
   connections keep working.

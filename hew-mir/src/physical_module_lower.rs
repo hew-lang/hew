@@ -827,7 +827,7 @@ pub(crate) fn clone_action_for_type(
                     head: hew_types::TypeHead::Actor(_),
                     ..
                 }
-            ) =>
+            ) || ty.is_builtin(BuiltinType::ActorFn) =>
         {
             CloneAction::ActorRetain
         }
@@ -897,6 +897,7 @@ pub(crate) fn destroy_action_for_type(
             head: hew_types::TypeHead::Actor(_),
             ..
         } => Some(DestroyAction::ActorRelease),
+        _ if ty.is_builtin(BuiltinType::ActorFn) => Some(DestroyAction::ActorRelease),
         _ if ty.is_builtin(BuiltinType::SupervisorPool) => Some(DestroyAction::PoolRelease),
         _ if ty.is_builtin(BuiltinType::Rc) => {
             ids.shared.get(ty).copied().map(DestroyAction::RcRelease)

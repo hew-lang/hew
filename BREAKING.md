@@ -32,6 +32,16 @@ Old spellings and layouts quoted below are history, not current guidance.
 
 ## Unreleased
 
+### Source changes
+
+- A quoted file import such as `import "lib/base64.hew";` also answers to
+  its file name as a qualifier (`base64.encode`). Importing a module bound
+  to the same name, such as `import std.encoding.base64;`, used to let one
+  silently shadow the other. The second import is now refused with
+  `E_IMPORT_BINDING_COLLISION`. Give one of them its own qualifier, as in
+  `import std.encoding.base64 as std_base64;`. Two quoted files with the same
+  file name can still be imported together.
+
 ### Behaviour changes
 
 - The processor example can return HTTP 429 earlier when no connected
@@ -43,13 +53,6 @@ Old spellings and layouts quoted below are history, not current guidance.
 
 ### Source changes
 
-- A quoted file import such as `import "lib/base64.hew";` also answers to
-  its file name as a qualifier (`base64.encode`). Importing a module bound
-  to the same name, such as `import std.encoding.base64;`, used to let one
-  silently shadow the other. The second import is now refused with
-  `E_IMPORT_BINDING_COLLISION`. Give one of them its own qualifier, as in
-  `import std.encoding.base64 as std_base64;`. Two quoted files with the same
-  file name can still be imported together.
 - Replace `NodeConfig.bind`, `.local` and `.transport` with a `listen` list
   of URIs. Use `NodeConfig.at("tcp://127.0.0.1:9000")` for one listener.
   Replace `NodeTransport` selections with `unix:///run/hew/app.sock`,

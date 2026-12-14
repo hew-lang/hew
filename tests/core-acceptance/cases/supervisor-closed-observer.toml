@@ -2,6 +2,7 @@
 id = "supervisor-closed-observer"
 intent = "Wait-only closed observes a generic supervisor without stopping it, composes with concurrent close, and completes after child stop hooks."
 source = "cases/supervisor-closed-observer.hew"
+engines = ["threads", "wasi", "vm"]
 suites = ["acceptance", "safety"]
 timeout_seconds = 30
 

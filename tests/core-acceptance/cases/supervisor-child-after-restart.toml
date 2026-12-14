@@ -2,6 +2,7 @@
 id = "supervisor-child-after-restart"
 intent = "A supervisor slot lookup taken after the restart barrier resolves the replacement child Live, so a read through a freshly fetched handle answers with the restarted actor's state rather than trapping on a Transient slot."
 source = "cases/supervisor-child-after-restart.hew"
+engines = ["threads", "wasi", "vm"]
 suites = ["acceptance", "safety"]
 timeout_seconds = 20
 

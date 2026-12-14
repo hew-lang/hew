@@ -30,6 +30,15 @@ The [2026 specification](docs/specs/HEW-SPEC-2026.md) and the
 [language guide](docs/hew-language-guide.md) describe the current language.
 Old spellings and layouts quoted below are history, not current guidance.
 
+## Unreleased
+
+### Behaviour changes
+
+- The processor example can return HTTP 429 earlier when no connected
+  worker offers a job's profile. Movable jobs waiting for any unavailable
+  profile share one worker's allowance. Retry with the same sequence when
+  a matching worker joins.
+
 ## Hew 0.14.0
 
 ### Source changes

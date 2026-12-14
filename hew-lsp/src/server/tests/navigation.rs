@@ -794,3 +794,73 @@ fn cross_file_goto_multiple_imports_from_same_file_do_not_leak_seen() {
     let (uri, _range) = result.unwrap();
     assert_eq!(uri, middle_uri, "should still point to middle.hew");
 }
+
+#[tokio::test]
+async fn navigation_waits_for_open_and_changed_buffers() {
+    use tower_lsp_server::ls_types::{
+        DidChangeTextDocumentParams, DidOpenTextDocumentParams, ReferenceContext,
+        TextDocumentContentChangeEvent, TextDocumentItem, TextDocumentPositionParams,
+        VersionedTextDocumentIdentifier,
+    };
+    let (service, _socket) = tower_lsp_server::LspService::new(|client| {
+        HewLanguageServer::new_with_options(client, Vec::new())
+    });
+    let server = service.inner();
+    let uri = make_test_uri("/project/mission.hew");
+    let document = TextDocumentIdentifier { uri: uri.clone() };
+    let source = "fn decide() {}\nfn main() { /* 🌱 */ decide(); }";
+    server
+        .did_open(DidOpenTextDocumentParams {
+            text_document: TextDocumentItem {
+                uri: uri.clone(),
+                language_id: "hew".into(),
+                version: 1,
+                text: source.into(),
+            },
+        })
+        .await;
+    let call = TextDocumentPositionParams {
+        text_document: document,
+        position: Position::new(1, 22),
+    };
+    let definition = server
+        .goto_definition(GotoDefinitionParams {
+            text_document_position_params: call.clone(),
+            work_done_progress_params: WorkDoneProgressParams::default(),
+            partial_result_params: PartialResultParams::default(),
+        })
+        .await
+        .unwrap();
+    let Some(GotoDefinitionResponse::Scalar(found)) = definition else {
+        panic!("first lookup after open: {definition:?}");
+    };
+    assert_eq!(found.range.start.line, 0);
+
+    server
+        .did_change(DidChangeTextDocumentParams {
+            text_document: VersionedTextDocumentIdentifier { uri, version: 2 },
+            content_changes: vec![TextDocumentContentChangeEvent {
+                range: None,
+                range_length: None,
+                text: format!("\n{source}"),
+            }],
+        })
+        .await;
+    let mut call = call;
+    call.position.line += 1;
+    let locations = server
+        .references(ReferenceParams {
+            text_document_position: call,
+            context: ReferenceContext {
+                include_declaration: true,
+            },
+            work_done_progress_params: WorkDoneProgressParams::default(),
+            partial_result_params: PartialResultParams::default(),
+        })
+        .await
+        .unwrap()
+        .expect("references after edit");
+    let mut lines: Vec<_> = locations.iter().map(|loc| loc.range.start.line).collect();
+    lines.sort_unstable();
+    assert_eq!(lines, [1, 2]);
+}

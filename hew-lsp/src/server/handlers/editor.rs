@@ -169,22 +169,7 @@ pub(crate) async fn diagnostic(
     server: &HewLanguageServer,
     params: &DocumentDiagnosticParams,
 ) -> Result<DocumentDiagnosticReportResult> {
-    // A pull can follow didChange before the debounce expires. Wait for the
-    // whole dependency refresh, not merely insertion of the edited document.
-    let _analysis = loop {
-        let analysis = server.analysis_jobs.lock().await;
-        let pending = server.analysis_versions.iter().any(|entry| {
-            server
-                .completed_analysis_versions
-                .get(entry.key())
-                .is_none_or(|completed| *completed != *entry.value())
-        });
-        if !pending {
-            break analysis;
-        }
-        drop(analysis);
-        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
-    };
+    let _analysis = server.analyzed_snapshot().await;
     let uri = &params.text_document.uri;
     let mut items = super::super::analysis::collect_published_diagnostics(
         &server.documents,

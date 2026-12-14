@@ -281,7 +281,9 @@ def exercise_recovery(start, worker, ids):
         return caller, int(caller.expect("listening ").split()[1])
 
     def post(seq, name, label, status=202):
-        body = json.dumps(dict(seq=seq, label=label, target=ids[name])).encode()
+        body = json.dumps(
+            dict(seq=seq, label=label, target=ids[name] if name else "")
+        ).encode()
         request(port, "POST", "/jobs/normalize", status, body)
 
     def receipt(seq, name, digest, outcome, body=""):
@@ -400,6 +402,20 @@ def exercise_recovery(start, worker, ids):
     post(seq, "B", " SOUTH ")
     caller.expect(f"output {seq} ")
     receipt(seq, "B", second, "output", "south")
+    caller.stop()
+    b.stop()
+    # Reopen with no live offers. Movable work for the absent profile
+    # shares a backlog until a matching worker joins and takes the jobs.
+    caller, port = open_queue()
+    post(seq + 1, "", " FIRST ")
+    post(seq + 2, "", " SECOND ")
+    post(seq + 3, "", " RETRY ", 429)
+    b = worker("B", jobs=True)
+    for offset, body in [(1, "first"), (2, "second"), (3, "retry")]:
+        if offset == 3:
+            post(seq + offset, "", " RETRY ")
+        caller.expect(f"output {seq + offset} ")
+        receipt(seq + offset, "B", second, "output", body)
     caller.stop()
     b.stop()
     print("recovered queued jobs, publication and receipts", flush=True)

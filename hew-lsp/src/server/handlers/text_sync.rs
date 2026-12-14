@@ -222,8 +222,8 @@ pub(crate) async fn did_close(server: &HewLanguageServer, params: DidCloseTextDo
     if let Some(mut generation) = server.analysis_versions.get_mut(&params.text_document.uri) {
         *generation += 1;
         server
-            .completed_analysis_versions
-            .insert(params.text_document.uri.clone(), *generation);
+            .pending_analysis
+            .send_if_modified(|pending| pending.remove(&params.text_document.uri));
     }
     if let Ok(mut reports) = server.diagnostic_reports.write() {
         reports.remove(&params.text_document.uri);

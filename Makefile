@@ -1972,11 +1972,13 @@ coverage:
 	@echo "==> Open $(COV_DIR)/html/index.html"
 
 # Runtime FFI coverage via compiled-and-run Hew programs. Builds an
-# instrument-coverage libhew.a, links example programs with the profiler runtime
-# (HEW_COVERAGE=1, handled in hew-cli/src/link.rs), runs them, and reports the
-# runtime/stdlib surface. Pass HTML=1 for an HTML report.
+# instrument-coverage libhew.a, links the examples, tests/hew and the core
+# acceptance run cases with the profiler runtime (HEW_COVERAGE=1, handled in
+# hew-cli/src/link.rs), runs them, and reports the runtime/stdlib surface.
+# Pass HTML=1 for an HTML report, CORPUS="examples hew-suite" to measure only
+# some corpora.
 coverage-runtime:
-	bash scripts/coverage-runtime-e2e.sh $(if $(HTML),--html,)
+	bash scripts/coverage-runtime-e2e.sh $(if $(HTML),--html,) $(foreach c,$(CORPUS),--corpus $(c))
 
 # ── FFI declaration check ─────────────────────────────────────────────────
 # A `.hew` extern declaring `string` or `bytes` reaches its Rust definition

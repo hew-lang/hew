@@ -4,6 +4,7 @@ intent = "An idle pipe loses to the `after 20ms` arm, and the disarmed selection
 source = "cases/select-timer-arm.hew"
 suites = ["acceptance", "safety"]
 timeout_seconds = 30
+engines = ["threads", "wasi", "vm"]
 
 [case.expected]
 stdout = "timeout\nreceived late\nclosed\n"

@@ -2,6 +2,7 @@
 id = "supervisor-nested-stop-role"
 intent = "A declared nested stop timeout preserves the child spawn callable, role projection and ordinary native shutdown."
 source = "cases/supervisor-nested-stop-role.hew"
+engines = ["threads", "wasi", "vm"]
 suites = ["acceptance", "safety"]
 timeout_seconds = 15
 

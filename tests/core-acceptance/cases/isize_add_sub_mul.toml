@@ -5,8 +5,8 @@ source = "../vertical-slice/accept/isize_add_sub_mul.hew"
 suites = ["acceptance"]
 timeout_seconds = 30
 
-[case.env]
-HEW_WORKERS = "4"
+engines = ["threads", "wasi", "vm"]
+workers = [4]
 
 [case.expected]
 stdout = ""

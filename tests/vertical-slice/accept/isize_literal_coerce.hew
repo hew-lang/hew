@@ -5,5 +5,11 @@ fn main() -> i64 {
     assert(((a + 1) as i64) == 101);
     let b: usize = 256;
     assert(((b * 2) as i64) == 512);
+    // On wasm32 the positive magnitude cannot fit in isize. The signed
+    // literal must reach the minimum directly, without a checked negation.
+    let low: isize = -2147483648;
+    assert((low as i64) == -2147483648);
+    let high: usize = 4294967295;
+    assert((high as u64) == 4294967295);
     0
 }

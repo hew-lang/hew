@@ -2,6 +2,11 @@
 
 ## [Unreleased]
 
+### Fixed
+
+- `hew test --trace` preserves the failing test’s actor steps through
+  shutdown. Previously, the trace recorded only the failure.
+
 ### Changed (breaking)
 
 - The processor queue limits the combined backlog for unavailable profiles
@@ -59,8 +64,6 @@
 
 ### Fixed
 
-- `hew test --trace` traces record the failing test's actor steps. They
-  used to hold only the failure, because shutdown cleared the events first.
 - Sending more than once through `mailbox(..)` over a lambda actor's
   handle no longer aborts with "unowned actor identity release". Each
   copy of a lambda actor's handle now keeps its own reference.

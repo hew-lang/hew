@@ -1,0 +1,11 @@
+[[case]]
+id = "example-value_tools-preview"
+intent = "A trial reservation reports its next state without moving the original seat."
+source = "../../examples/value_tools/preview.hew"
+engines = ["threads", "wasi", "vm"]
+suites = ["acceptance"]
+timeout_seconds = 30
+
+[case.expected]
+stdout_file = "../../examples/value_tools/preview.expected"
+exit = 0

@@ -2706,7 +2706,7 @@ fn main() {}"#,
             );
             let expected: Option<(ValueClass, CloneKind)> = match info.kind {
                 // Expected class of ordinary retained actor descriptors.
-                BuiltinType::ActorHandle | BuiltinType::SupervisorPool => {
+                BuiltinType::ActorHandle | BuiltinType::SupervisorPool | BuiltinType::ActorFn => {
                     Some((ValueClass::PersistentShare, CloneKind::Retain))
                 }
                 BuiltinType::NodeId
@@ -2716,7 +2716,7 @@ fn main() {}"#,
                 | BuiltinType::DownReason
                 | BuiltinType::DownNotification
                 | BuiltinType::Instant
-            | BuiltinType::Timestamp
+                | BuiltinType::Timestamp
                 | BuiltinType::Unit
                 | BuiltinType::Duration
                 | BuiltinType::Range
@@ -2742,8 +2742,6 @@ fn main() {}"#,
                 | BuiltinType::F64
                 | BuiltinType::Bool
                 | BuiltinType::Char
-                // A lambda actor's handle is a pid under another spelling.
-                | BuiltinType::ActorFn
                 | BuiltinType::HewActor => Some((ValueClass::BitCopy, CloneKind::Bits)),
                 BuiltinType::String | BuiltinType::Bytes => {
                     Some((ValueClass::CowValue, CloneKind::Retain))
@@ -2773,7 +2771,9 @@ fn main() {}"#,
                 | BuiltinType::CancellationToken => {
                     Some((ValueClass::AffineResource, CloneKind::None))
                 }
-                BuiltinType::Task | BuiltinType::ActorCall => Some((ValueClass::AffineResource, CloneKind::None)),
+                BuiltinType::Task | BuiltinType::ActorCall => {
+                    Some((ValueClass::AffineResource, CloneKind::None))
+                }
                 // Never the type of a value.
                 BuiltinType::Iterator | BuiltinType::ActorState | BuiltinType::MachineState => None,
             };

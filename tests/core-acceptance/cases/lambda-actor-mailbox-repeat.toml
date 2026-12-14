@@ -1,0 +1,10 @@
+[[case]]
+id = "lambda-actor-mailbox-repeat"
+intent = "A `mailbox(..)` view over a lambda actor's handle submits repeatedly, through the view, copies of the handle and another actor, and releases each handle reference once."
+source = "cases/lambda-actor-mailbox-repeat.hew"
+suites = ["acceptance", "safety"]
+timeout_seconds = 30
+
+[case.expected]
+stdout = "a\nb\nc\ncopy 1\ncopy 2\ncopy 1\ncopy 2\nloop\nloop\nloop\nloop\nloop\nloop\nloop\nloop\nloop\nloop\nloop\nloop\nloop\nloop\nloop\nloop\nloop\nloop\nloop\nloop\nloop\nloop\nloop\nloop\nloop\nloop\nloop\nloop\nloop\nloop\nloop\nloop\nloop\nloop\nloop\nloop\nloop\nloop\nloop\nloop\nloop\nloop\nloop\nloop\nloop\nloop\nloop\nloop\nloop\nloop\nbarrier\nrelayed\ndone\n"
+exit = 0

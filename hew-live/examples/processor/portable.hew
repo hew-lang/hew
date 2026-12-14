@@ -7,9 +7,12 @@ pub type Transform {
     digest: string;
 }
 
+pub fn digest(data: bytes) -> string {
+    hex.encode(hash.sha256(data))
+}
+
 pub fn transform(artifact: bytes) -> Transform {
-    let digest = hex.encode(hash.sha256(artifact));
-    Transform { artifact, digest }
+    Transform { artifact, digest: digest(artifact) }
 }
 
 // The first request contains only the job input and the content identity.

@@ -526,9 +526,36 @@ does not guarantee a job will succeed.
 
 Send another label to the same HTTP path. Each accepted job keeps its
 original component even if its worker has yet to connect. To roll back,
-publish the previous file with the new digest as `expected`. Bindings last
-until the coordinator exits. Closing standard input ends operator updates
-and leaves the HTTP service running.
+publish the previous file with the new digest as `expected`. Closing standard input ends operator
+updates and leaves the HTTP service running.
+
+### Restart a processor queue
+
+By default the coordinator keeps jobs and publications in memory. To keep
+them across restarts, give the launcher a new directory on local storage.
+
+```sh
+make live-processor LIVE_PROCESSOR_ARGS="--jobs --state ./label-pool"
+```
+
+Stop the pool with Ctrl+C, then reopen it from the same directory.
+
+```sh
+make live-processor LIVE_PROCESSOR_ARGS="--resume ./label-pool"
+```
+
+Keep this directory private. It contains node credentials, job data and
+component bytes. One coordinator holds the lock. It prints the highest
+accepted sequence and the current names and digests on restart. Continue
+with the next sequence, using the new HTTP port.
+
+A 202 response means the queue has saved the job and its chosen transform.
+Waiting jobs keep their original bytes across updates and shutdown. If
+the coordinator stops after claiming a job but before saving its reply,
+the result is `unknown`. Reconcile it before submitting new work. The
+queue never sends it again. The last four results survive in completion
+order. A missing or damaged checkpoint or required component prevents
+startup. The stateful router uses a separate recovery protocol.
 
 ### Build a coordinator separately
 

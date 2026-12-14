@@ -1,6 +1,8 @@
 import portable.{self, Transform};
 import processor;
 import std.string;
+import std.fs;
+import std.encoding.json;
 import std.net;
 import std.net.cluster;
 import std.net.service;
@@ -95,6 +97,52 @@ pub enum Outcome {
     Unknown;
 }
 
+// Only the named processor has portable, independent jobs. The stateful
+// router has its own recovery protocol and never opens this store.
+pub type Binding {
+    name: string;
+    digest: string;
+}
+
+type PendingJob {
+    job: Job;
+    digest: string;
+}
+
+type Handoff {
+    worker: string;
+    seq: i64;
+    digest: string;
+}
+
+type Snapshot {
+    workers: Vec<string>;
+    bindings: Vec<Binding>;
+    pending: Vec<PendingJob>;
+    dispatched: Vec<Handoff>;
+    results: Vec<JobResult>;
+    highest: i64;
+    deferred: i64;
+    completed: i64;
+    uncertain: i64;
+    rejected: i64;
+}
+
+type Checkpoint {
+    payload: string;
+    checksum: string;
+}
+
+fn restore_module(root: string, digest: string) -> Transform {
+    assert(digest.byte_len() == 64 && valid_name(digest));
+    let data = fs.read_nofollow(f"{root}/components/{digest}", COMPONENT_LIMIT).expect("read saved transform");
+    let code = portable.transform(data);
+    if code.digest != digest {
+        panic("transform digest mismatch");
+    }
+    code
+}
+
 // The queue owns admission, including the executing slots. Notifications
 // only wake a waiting processor. It must still claim its job here.
 pub actor Queue {
@@ -116,6 +164,132 @@ pub actor Queue {
     var cancelled: i64 = 0;
     var rejected: i64 = 0;
     var closed: bool = false;
+
+    var directory: string = "";
+    var retained: Vec<string> = [];
+
+    // Commit bytes before references. Remove obsolete generations only
+    // after the replacement checkpoint is durable. A failed commit stops
+    // the queue before its caller can acknowledge or dispatch the job.
+    fn save_module(code: Transform) {
+        fs.write_atomic(f"{directory}/components/{code.digest}", code.artifact).expect("save transform");
+        if !retained.contains(code.digest) {
+            retained.push(code.digest);
+        }
+    }
+
+    fn commit() {
+        if directory.is_empty() {
+            return;
+        }
+        var needed: Vec<string> = [];
+        let bindings = catalogue();
+        for binding in bindings {
+            if !needed.contains(binding.digest) {
+                needed.push(binding.digest);
+            }
+        }
+        var pending: Vec<PendingJob> = [];
+        for work in waiting {
+            let digest = work.module.expect("queued transform").digest;
+            pending.push(PendingJob { job: work.job, digest });
+            if !needed.contains(digest) {
+                needed.push(digest);
+            }
+        }
+        var dispatched: Vec<Handoff> = [];
+        for worker in running.keys() {
+            let claim = running.get(worker).expect("worker claim");
+            dispatched.push(Handoff { worker, seq: claim.seq, digest: claim.digest.expect("claimed transform") });
+        }
+        let payload = json.encode(Snapshot {
+            workers,
+            bindings,
+            pending,
+            dispatched,
+            results,
+            highest,
+            deferred,
+            completed,
+            uncertain,
+            rejected,
+        });
+        let checksum = portable.digest(payload.to_bytes());
+        let data = json.encode(Checkpoint { payload, checksum });
+        fs.write_atomic(f"{directory}/queue.json", data.to_bytes()).expect("commit queue");
+        for digest in retained {
+            if !needed.contains(digest) && digest.byte_len() == 64 && valid_name(digest) {
+                let _ = fs.delete(f"{directory}/components/{digest}");
+            }
+        }
+        retained = needed;
+    }
+
+    receive fn persist(root: string) {
+        assert(directory.is_empty() && highest == 0 && !published.is_empty());
+        directory = root;
+        fs.mkdir_private(f"{root}/components").expect("create component store");
+        for code in published.values() {
+            save_module(code);
+        }
+        commit();
+    }
+
+    receive fn publications() -> Vec<Binding> {
+        catalogue()
+    }
+
+    fn catalogue() -> Vec<Binding> {
+        var entries: Vec<Binding> = [];
+        for name in published.keys() {
+            let digest = published.get(name).expect("published transform").digest;
+            entries.push(Binding { name, digest });
+        }
+        entries
+    }
+
+    receive fn recover(root: string) -> i64 {
+        assert(directory.is_empty() && highest == 0 && published.is_empty());
+        let text = fs.read(f"{root}/queue.json").expect("read queue");
+        let record = json.decode<Checkpoint>(text).expect("decode queue");
+        if portable.digest(record.payload.to_bytes()) != record.checksum {
+            panic("queue checksum mismatch");
+        }
+        let state = json.decode<Snapshot>(record.payload).expect("decode queue state");
+        assert(state.workers == workers && !state.bindings.is_empty());
+        assert(state.pending.len() + state.dispatched.len() <= capacity && state.results.len() <= capacity);
+        directory = root;
+        retained = fs.list_dir(f"{root}/components").expect("list saved transforms");
+        for binding in state.bindings {
+            published.insert(binding.name, restore_module(root, binding.digest));
+        }
+        for entry in state.pending {
+            let code = restore_module(root, entry.digest);
+            reserved += code.artifact.len();
+            waiting.push(Work { job: entry.job, module: .Some(code) });
+        }
+        assert(reserved <= byte_capacity);
+        highest = state.highest;
+        deferred = state.deferred;
+        completed = state.completed;
+        uncertain = state.uncertain;
+        rejected = state.rejected;
+        results = state.results;
+        // Dispatch might have reached the worker. Seal each lost reply
+        // once, before opening ingress or allowing another worker to join.
+        for lost in state.dispatched {
+            uncertain += 1;
+            remember(JobResult {
+                seq: lost.seq,
+                worker: lost.worker,
+                outcome: "unknown",
+                body: "",
+                digest: .Some(lost.digest),
+            });
+        }
+        commit();
+        highest
+    }
 
     receive fn subscribe(name: string, signal: stream.Sink<()>) {
         assert(workers.contains(name) && !signals.contains_key(name));
@@ -160,7 +334,11 @@ pub actor Queue {
             return .Err("stale digest");
         }
         let next = portable.transform(replacement);
+        if !directory.is_empty() {
+            save_module(next);
+        }
         published.insert(name, next);
+        commit();
         .Ok(next.digest)
     }
 
@@ -174,6 +352,9 @@ pub actor Queue {
     }
 
     receive fn submit(job: Job, module: Option<Transform>) -> Admission {
+        if !directory.is_empty() {
+            return .Invalid;
+        }
         admit(job, module)
     }
 
@@ -206,6 +387,7 @@ pub actor Queue {
         reserved += size;
         highest = job.seq;
         waiting.push(Work { job, module });
+        commit();
         wake();
         .Queued
     }
@@ -264,6 +446,10 @@ pub actor Queue {
                     pinned: !work.job.target.is_empty(),
                     digest,
                 });
+                commit();
+                if !directory.is_empty() {
+                    println(f"claimed {work.job.seq} {name}");
+                }
                 return .Some(work);
             }
         }
@@ -309,11 +495,16 @@ pub actor Queue {
             .Output(text) => text,
             _ => "",
         };
+        remember(JobResult { seq, worker: name, outcome: result, body, digest: finished.digest });
+        commit();
         println(f"{result} {seq} {name}");
+    }
+
+    fn remember(receipt: JobResult) {
         if results.len() == capacity {
             let _ = results.remove(0);
         }
-        results.push(JobResult { seq, worker: name, outcome: result, body, digest: finished.digest });
+        results.push(receipt);
     }
 
     // A lookup never consumes a result. Eviction follows completion order.
@@ -342,7 +533,7 @@ pub actor Queue {
 
     receive fn close() {
         closed = true;
-        while !waiting.is_empty() {
+        while directory.is_empty() && !waiting.is_empty() {
             let work = waiting.remove(0);
             reserved -= charge(work.module);
             let job = work.job;

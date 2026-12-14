@@ -139,6 +139,22 @@ fn load(filename: string) -> portable.Transform {
 fn main() {
     var workers = os.args_tail();
     assert(workers.len() >= 2);
+    if workers[0] == "--state" || workers[0] == "--resume" {
+        let resume = workers.remove(0) == "--resume";
+        let root = workers.remove(0);
+        let lock = fs.try_lock(f"{root}/queue.lock").expect("lock queue").expect("queue already open");
+        assert(!root.is_empty() && workers[0] == "--jobs");
+        assert(resume || !fs.exists(f"{root}/queue.json"));
+        run(workers, root, resume);
+        lock.close();
+    } else {
+        run(workers, "", false);
+    }
+}
+
+fn run(input: Vec<string>, root: string, resume: bool) {
+    var workers = input;
+    assert(workers.len() >= 2);
     let filename = workers.remove(0);
     var jobs: Vec<Publication> = [];
     let module: Option<portable.Transform> = if filename == "--jobs" {
@@ -148,7 +164,7 @@ fn main() {
             jobs.push(Publication { name, expected: "", path });
         }
         let separator = workers.remove(0);
-        assert(!jobs.is_empty() && separator == "--" && !workers.is_empty());
+        assert(jobs.is_empty() == resume && separator == "--" && !workers.is_empty());
         .None
     } else {
         .Some(load(filename))
@@ -156,8 +172,16 @@ fn main() {
     Node.start(NodeConfig.load().expect("node configuration")).expect("start coordinator");
     let queue = spawn Queue { workers, capacity: 4, byte_capacity: 64 * 1024 * 1024 };
     for update in jobs {
-        let digest = publish(queue, update).expect("initial publication");
-        println(f"published {update.name} {digest}");
+        let _ = publish(queue, update).expect("initial publication");
+    }
+    if resume {
+        let highest = queue.recover(root).expect("recover job queue");
+        println(f"recovered through {highest}");
+    } else if !root.is_empty() {
+        queue.persist(root).expect("create job queue");
+    }
+    for binding in queue.publications().expect("active publications") {
+        println(f"published {binding.name} {binding.digest}");
     }
     if module.is_some() {
         if let .Some(label) = os.env("HEW_FIRST_LABEL") {

@@ -172,7 +172,7 @@ fn checkpoint(reopen: bool) {
         }
         assert(queue.take("A", "").expect("no replay").is_none());
     } else {
-        fs.mkdir_private("combined").expect("checkpoint directory");
+        fs.mkdir("combined").expect("checkpoint directory");
         let digest = queue.publish("local", "", "x".to_bytes(), .None).expect("publish").expect("digest");
         queue.persist("combined").expect("save");
         for seq in 1..3 {

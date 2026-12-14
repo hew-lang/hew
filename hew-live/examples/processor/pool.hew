@@ -247,7 +247,9 @@ pub actor Queue {
     receive fn persist(root: string) {
         assert(directory.is_empty() && highest == 0 && !published.is_empty());
         directory = root;
-        fs.mkdir_private(f"{root}/components").expect("create component store");
+        // The launcher creates a private queue root. Child directories
+        // inherit its access controls on Windows.
+        fs.mkdir(f"{root}/components").expect("create component store");
         for code in published.values() {
             save_module(code);
         }

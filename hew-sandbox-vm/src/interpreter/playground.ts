@@ -56,6 +56,8 @@ export interface LessonVirtualFile {
 }
 
 export function buildPlaygroundState(trace: SandboxTrace): PlaygroundState {
+  if (trace.replay.replayable === false)
+    throw new Error("Live results have no playground replay");
   const snapshots = trace.events
     .filter(
       (event) =>

@@ -106,6 +106,8 @@ export interface TraceEvent {
 }
 
 export interface ReplayConfig {
+  /** Live results cannot be replayed from a scheduler seed. */
+  replayable?: false;
   // Decimal strings preserve the full u64 seed used by `hew test`.
   seed: number | string;
   step_budget: number;
@@ -206,6 +208,8 @@ export interface WasmBridgeOptions {
 }
 
 export interface RunOptions extends WasmBridgeOptions {
+  /** Allow host entropy and wall time for result-only execution. */
+  live?: boolean;
   /** Explicit browser filesystem authority; absent roots grant no access. */
   directoryRoots?: import("./v1/browser-directory.js").DirectoryRoots;
   signal?: AbortSignal;

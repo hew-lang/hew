@@ -4,6 +4,12 @@
 
 ### Added
 
+- Browser hosts can opt into live, non-replayable execution with
+  `runForResult`. Hew programs can generate UUIDs and random bytes,
+  sign and verify JWTs, and hash and verify passwords.
+- Hot observation in the sandbox VM counts completed actor turns and
+  guest bytes allocated and freed, including short-lived actor state.
+
 - Browser hosts can supply separate input and output directories for
   ordinary `std.fs` file opens, reads and writes. File streams use the
   same input directory. Hosts with file handle removal can delete files
@@ -56,6 +62,9 @@
   call is refused. A failed `main` now cuts outstanding work after cleanup.
 
 ### Changed (breaking)
+
+- `std.crypto.password.verify` reports unreadable password records as
+  `MalformedHash` even when the outer PHC format parses.
 
 - Configure node listeners, seeds and dials with endpoint URIs. Native
   executables infer transports or accept `--transports`. Replace the old

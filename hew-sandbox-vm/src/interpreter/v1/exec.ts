@@ -5,6 +5,7 @@ import {
   type BrowserIoError,
   type DirectoryOperation,
 } from "./browser-directory.js";
+import { wallTimeMillis } from "./crypto.js";
 import type { EncodingFormat } from "./encoding-values.js";
 import { encodingStorage, releaseEncoding } from "./encoding-storage.js";
 /// The `hew.sandbox.bytecode.v1` executor.
@@ -195,6 +196,8 @@ interface FrameContext {
   task?: boolean;
   retainsTransferableFrame?: boolean;
   fileError?: BrowserIoError | null;
+  jwtError?: number;
+  randomError?: number;
   parked?: boolean;
   waitingOnTasks?: TaskEntry[];
   rcOwner?: RcOwner | null;
@@ -693,7 +696,11 @@ export async function runPackageV1(
     // cannot replace it.
     options = { ...options, argv, directoryRoots: undefined };
   }
+  const live = options.live === true;
   const replay: ReplayConfig = {
+    ...(live || options.replay?.replayable === false
+      ? { replayable: false }
+      : {}),
     seed: options.replay?.seed ?? 0,
     step_budget:
       options.stepBudget ?? options.replay?.step_budget ?? DEFAULT_STEP_BUDGET,
@@ -711,6 +718,25 @@ export async function runPackageV1(
     options.sandboxVersion ?? "0.0.0-spec",
     resultOnly === undefined,
   );
+
+  if (
+    options.replay?.replayable === false ||
+    (live &&
+      (generator ||
+        !resultOnly ||
+        options.replay !== undefined ||
+        Object.hasOwn(options.env ?? {}, "HEW_DETERMINISTIC")))
+  ) {
+    trace.reject({
+      category: "not_implemented",
+      code: "sandbox.host.live",
+      capability: "live",
+      message:
+        "Live execution requires runForResult without replay, deterministic scheduling or generation.",
+      span: null,
+    });
+    return trace.finish();
+  }
 
   // Admission is a load-time decision: nothing runs when the package names a
   // capability the VM has no shim for.
@@ -883,7 +909,9 @@ class ExecutorV1 {
       inActorTurn: () => this.current.context.actor !== null,
       arenaInstanceId: () =>
         this.arenaIdentity === 0x7fffffffffffffffn ? 0n : ++this.arenaIdentity,
-      unixTimeMillis: () => this.trace.virtualTimeMs,
+      unixTimeMillis: () =>
+        options.live === true ? wallTimeMillis() : this.trace.virtualTimeMs,
+      errors: () => this.current.context,
       monotonicTimeNanos: () => {
         const millis = this.trace.virtualTimeMs;
         return (

@@ -57,6 +57,9 @@ struct Case {
     engines: Vec<Engine>,
     /// A test-only instruction ceiling, independent of driver scheduling.
     vm_step_budget: Option<std::num::NonZeroU32>,
+    /// Request live host services for a non-replayable VM run.
+    #[serde(default)]
+    vm_live: bool,
     /// Worker counts the `threads` engine runs; none means the default.
     #[serde(default)]
     workers: Vec<u32>,
@@ -933,6 +936,11 @@ fn validate_case(case: &Case, root: &Path) -> Result<()> {
 fn validate_engines(case: &Case) -> Result<()> {
     let id = &case.id;
     let reports_expected = case.expected.reports.is_some();
+    if case.vm_live
+        && (!case.engines.contains(&Engine::Vm) || case.engines.contains(&Engine::Driver))
+    {
+        return Err(format!("{id} requires vm without driver for vm_live"));
+    }
     if case.vm_step_budget.is_some() && !case.engines.contains(&Engine::Vm) {
         return Err(format!(
             "{id} declares vm_step_budget without the vm engine"
@@ -2316,6 +2324,7 @@ mod tests {
             argv: Vec::new(),
             engines: Vec::new(),
             vm_step_budget: None,
+            vm_live: false,
             workers: Vec::new(),
             deterministic: None,
             expected: ExpectedOutcome {
@@ -2840,6 +2849,10 @@ exit 1
     #[test]
     fn engines_refuse_what_the_runner_owns_or_cannot_run() {
         for (extra, refusal) in [
+            (
+                "engines = [\"threads\", \"vm\", \"driver\"]\nvm_live = true\n",
+                "requires vm without driver for vm_live",
+            ),
             (
                 "engines = [\"threads\"]\nvm_step_budget = 64\n",
                 "vm_step_budget without the vm engine",

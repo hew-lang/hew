@@ -588,7 +588,11 @@ function checkAdmission(
   // required host service even if a missing helper appears first.
   let firstMissingExtern: Refused | undefined;
   for (const entry of pkg.externs) {
-    const refusal = registrationRefusal(resolveExtern(entry), bridges);
+    const refusal = registrationRefusal(
+      resolveExtern(entry),
+      bridges,
+      entry.symbol,
+    );
     if (!refusal) continue;
     if (refusal.category === "native_only") return rejectRegistration(refusal);
     firstMissingExtern ??= refusal;

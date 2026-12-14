@@ -2012,3 +2012,64 @@ test("std.fs and std.net raw errno helpers classify errors inside confined actor
     "NotFound(2) AlreadyExists(183) Cancelled(89) ConnectionRefused(111) AddressInUse(10048)\n",
   );
 });
+
+test("live host services require explicit, non-replayable execution", async () => {
+  const { runForResult, runBytecode, buildPlaygroundState } =
+    await import("../dist/interpreter/index.js");
+  const source = `import std.uuid;
+import std.crypto.hash;
+fn main() {
+  println("running");
+  let a = uuid.v4();
+  let b = uuid.v7();
+  assert(a != uuid.v4() && b != uuid.v7());
+  assert(hash.random_bytes(0).expect("empty").len() == 0);
+  assert(hash.random_bytes(-1).is_err());
+  assert(hash.random_bytes(hash.max_random_bytes_len()+1).is_err());
+  assert(hash.random_bytes(65537).expect("two draws").len() == 65537);
+  println(a);
+  println(b);
+}`;
+  const { bytecode } = JSON.parse(
+    globalThis.__hewSandboxCompileToSandboxBytecode(
+      source,
+      "sandbox-vm-export",
+    ),
+  );
+  assert.ok(bytecode);
+  const live = { ...wasmBridges, live: true };
+  const before = Date.now();
+  const result = await runForResult(bytecode, live);
+  const after = Date.now();
+  assert.equal(result.result, "ok", JSON.stringify(result.final_state));
+  const [prefix, a, b] = result.final_state.stdout.join("").trim().split("\n");
+  assert.equal(prefix, "running");
+  assert.match(
+    a,
+    /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/,
+  );
+  assert.match(
+    b,
+    /^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/,
+  );
+  const ms = parseInt(b.replaceAll("-", "").slice(0, 12), 16);
+  assert.ok(ms >= before && ms <= after);
+  assert.equal(result.replay.replayable, false);
+  assert.deepEqual(result.replay.inputs, []);
+  assert.deepEqual(result.events, []);
+  assert.throws(() => buildPlaygroundState(result), /no playground replay/);
+  for (const refusal of [
+    await runForResult(bytecode, wasmBridges),
+    await runForResult(bytecode, { ...wasmBridges, replay: result.replay }),
+    await runForResult(bytecode, { ...live, replay: { seed: 42 } }),
+    await runForResult(bytecode, { ...live, env: { HEW_GENERATE_POLICY: "" } }),
+    await runForResult(bytecode, {
+      ...live,
+      env: { HEW_DETERMINISTIC: "schedule=fifo" },
+    }),
+    await runBytecode(bytecode, live),
+  ]) {
+    assert.equal(refusal.result, "sandbox_rejected");
+    assert.deepEqual(refusal.final_state.stdout, []);
+  }
+});

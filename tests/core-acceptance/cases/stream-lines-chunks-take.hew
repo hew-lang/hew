@@ -41,6 +41,9 @@ fn main() {
         }
     }
     assert(chunks == "alph|a\nbr|");
+    // Windows refuses to delete a file that a WASI host still holds open, so
+    // this also checks that closing the adaptor released the file underneath.
+    two_chunks.close();
     fs.delete(path).expect("remove input");
     println("stream adaptors");
 }

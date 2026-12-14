@@ -2,6 +2,7 @@
 id = "cleanup-ladder-cancelled-defer"
 intent = "A cancelled body runs its defer before releasing its closable binding, once each."
 source = "cases/cleanup-ladder-cancelled-defer.hew"
+engines = ["threads", "wasi", "vm"]
 suites = ["acceptance", "safety"]
 timeout_seconds = 60
 

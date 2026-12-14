@@ -2,6 +2,7 @@
 id = "supervisor-wired-spent-prerequisite"
 intent = "A spent prerequisite stays an ordinary dead sibling role; its dependent survives and can reconstruct without resurrecting it or inheriting a cleanup dependency."
 source = "cases/supervisor-wired-spent-prerequisite.hew"
+engines = ["threads", "wasi", "vm"]
 suites = ["acceptance", "safety"]
 timeout_seconds = 30
 

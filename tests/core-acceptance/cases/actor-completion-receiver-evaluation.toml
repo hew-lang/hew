@@ -2,6 +2,7 @@
 id = "actor-completion-receiver-evaluation"
 intent = "Completion calls borrow stable handle and projected receivers, preserve the addressed actor across effectful argument evaluation, and retain policy views through completion."
 source = "cases/actor-completion-receiver-evaluation.hew"
+engines = ["threads", "wasi", "vm"]
 suites = ["acceptance", "safety"]
 kind = "run"
 timeout_seconds = 60

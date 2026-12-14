@@ -276,3 +276,64 @@ fn test_finish_can_claim_once_while_the_session_stays_ready() {
     stop(queue);
     stopped(queue);
 }
+
+#[test]
+fn test_unavailable_profiles_share_a_bounded_backlog() {
+    let queue = spawn Queue { workers: ["A", "B"], capacity: 4, byte_capacity: 16 };
+    let code = "abcd".to_bytes();
+    for limit in [10, 20, 30] {
+        let spec = Descriptor {
+            operation: "test.normalize",
+            revision: 1,
+            profile: profile(limit as u64),
+            size: code.len(),
+            digest: portable.digest(code),
+        };
+        let _ = queue.publish(f"route{limit}", "", code, .Some(spec)).expect("publish").expect("bound");
+    }
+    queue.offer("A", profile(10)).expect("active profile");
+    assert(queue.take("A", "").expect("idle").is_none());
+    let one = Job { seq: 1, label: "first", target: "" };
+    let two = Job { seq: 2, label: "second", target: "" };
+    let three = Job { seq: 3, label: "third", target: "" };
+    let four = Job { seq: 4, label: "fourth", target: "" };
+    assert(queue.submit_named("route20", one).expect("submit").expect("route") == .Queued);
+    assert(queue.submit_named("route30", two).expect("submit").expect("route") == .Queued);
+    assert(queue.submit_named("route20", three).expect("backpressure").expect("route") == .Full);
+    assert(queue.submit_named("route10", three).expect("retry sequence").expect("route") == .Queued);
+    assert(queue.take("A", "").expect("take").expect("active").job.seq == 3);
+    assert(queue.submit_named("route10", four).expect("busy").expect("route") == .Queued);
+    let _ = queue.finish(3, "A", .Filtered, .None).expect("finish");
+    queue.offer("B", profile(20)).expect("new worker");
+    assert(queue.take("B", "").expect("take").expect("pending").job.seq == 1);
+    let _ = queue.finish(1, "B", .Filtered, .None).expect("finish");
+    queue.close().expect("close");
+    stop(queue);
+    stopped(queue);
+}
+
+#[test]
+fn test_profile_byte_limit_follows_the_session() {
+    let queue = spawn Queue { workers: ["A", "B"], capacity: 4, byte_capacity: 8 };
+    let code = "large".to_bytes();
+    let spec = Descriptor {
+        operation: "test.normalize",
+        revision: 1,
+        profile: profile(20),
+        size: code.len(),
+        digest: portable.digest(code),
+    };
+    let _ = queue.publish("normalize", "", code, .Some(spec)).expect("publish").expect("bound");
+    let job = Job { seq: 1, label: "work", target: "" };
+    queue.offer("B", profile(20)).expect("profile");
+    assert(queue.take("B", "").expect("cold").is_none());
+    queue.withdraw("B").expect("pause");
+    assert(queue.submit_named("normalize", job).expect("paused").expect("route") == .Full);
+    assert(queue.take("B", "").expect("resume").is_none());
+    assert(queue.submit_named("normalize", job).expect("retry").expect("route") == .Queued);
+    assert(queue.take("B", "").expect("claim").expect("work").job.seq == 1);
+    let _ = queue.finish(1, "B", .Filtered, .None).expect("finish");
+    queue.close().expect("close");
+    stop(queue);
+    stopped(queue);
+}

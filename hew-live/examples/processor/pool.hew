@@ -318,6 +318,24 @@ pub actor Queue {
         signals.insert(name, signal);
     }
 
+    // An empty target normally lets any peer pull. If nobody in the
+    // current pool can run the contract, share one backlog across all
+    // such profiles. Recompute it on admission so a join frees space
+    // immediately without rewriting a job or its checkpoint.
+    fn unavailable(module: Option<Transform>) -> bool {
+        if let .Some(code) = module {
+            if code.contract.is_some() {
+                for peer in workers {
+                    if (idle.contains_key(peer) || running.contains_key(peer)) && eligible(peer, module) {
+                        return false;
+                    }
+                }
+                return true;
+            }
+        }
+        false
+    }
+
     // A stopped peer must not hold every slot or every upload byte.
     // Count its claims here so finish and cancellation need no second ledger.
     fn target_full(target: string, size: i64, share: i64) -> bool {
@@ -331,7 +349,7 @@ pub actor Queue {
             }
         }
         for work in waiting {
-            if work.job.target == target {
+            if work.job.target == target && (!target.is_empty() || unavailable(work.module)) {
                 slots -= 1;
                 available -= charge(work.module);
             }
@@ -416,14 +434,14 @@ pub actor Queue {
         }
         let size = charge(module);
         let pinned = !job.target.is_empty();
-        let share = if pinned { byte_capacity / workers.len() } else { byte_capacity };
-        if size > share {
+        let share = byte_capacity / workers.len();
+        if size > byte_capacity || (pinned && size > share) {
             return .Invalid;
         }
         if waiting.len() + running.len() >= capacity || size > byte_capacity - reserved {
             return .Full;
         }
-        if pinned && target_full(job.target, size, share) {
+        if (pinned || unavailable(module)) && target_full(job.target, size, share) {
             return .Full;
         }
         reserved += size;
@@ -539,9 +557,8 @@ pub actor Queue {
                 return .Some(work);
             }
         }
-        if !recent.is_empty() {
-            idle.insert(name, recent);
-        }
+        // A cold session has an offer even before its first cache hit.
+        idle.insert(name, recent);
         .None
     }
 

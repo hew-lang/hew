@@ -351,7 +351,9 @@ fi
 
 if corpus_selected observe; then
     echo "==> Phase 6: run the Observe functional harness"
-    LLVM_PROFILE_FILE="$PROFRAW_DIR/observe-%m-%p.profraw" \
+    # Outside nextest the harness would rebuild libhew.a without
+    # instrumentation before its first program; Phase 1 already built it.
+    HEW_TEST_NO_BUILD=1 LLVM_PROFILE_FILE="$PROFRAW_DIR/observe-%m-%p.profraw" \
         cargo test -p hew-observe --test functional -- --ignored
     fold_profiles observe
 fi

@@ -403,6 +403,14 @@ pub(crate) fn link_executable_with_hew_lib(
     for lib in extra_libs {
         cmd.arg(lib);
     }
+    // The coverage harness names rustc's own profile writer here so every
+    // compile path (`hew build`, `hew test`, `hew tool compile`) links the
+    // writer that matches the instrumented runtime's counter format.
+    if coverage_instrument {
+        if let Some(profiler) = std::env::var_os("HEW_COVERAGE_PROFILER") {
+            cmd.arg(profiler);
+        }
+    }
 
     // ── Re-list the runtime archive after the consumer archives ───────
     // libhew.a appears once above (resolving the program object's *direct*

@@ -25,16 +25,18 @@ env:
   CARGO_TERM_COLOR: always
 
 jobs:
-  # Runtime FFI coverage is produced only by real compiled Hew programs. Keep
-  # it separate from cargo-llvm-cov: their covmaps are not merge-compatible,
-  # and fail if any curated program fails to build, run, or emit profile data.
+  # Runtime FFI coverage is produced only by real compiled Hew programs: the
+  # examples, tests/hew, the core acceptance run cases and the native hew-cli
+  # end-to-end tests. Keep it separate from cargo-llvm-cov: their covmaps are
+  # not merge-compatible. It fails if any program fails, emits no profile, or
+  # the share of runtime lines reached drops below the harness's floor.
   runtime-e2e-coverage:
     if: >-
       github.repository == 'hew-lang/hew' &&
       (github.ref == 'refs/heads/main' || github.event_name == 'workflow_dispatch')
     name: Runtime E2E coverage
     runs-on: ubuntu-24.04
-    timeout-minutes: 45
+    timeout-minutes: 180
     steps:
       - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
         with:
@@ -46,6 +48,7 @@ jobs:
       - uses: ./.github/actions/setup-rust-build
         with:
           components: llvm-tools
+          tools: nextest@0.9.120
           cache-shared-key: runtime-e2e-coverage
 
       - name: Free runner disk
@@ -65,7 +68,7 @@ jobs:
           CARGO_PROFILE_DEV_DEBUG: line-tables-only
         # `-k`: compiled Hew programs install a SIGTERM handler, so a plain
         # `timeout` waits forever on a wedged one instead of failing the step.
-        run: timeout -k 60 2400 make coverage-runtime
+        run: timeout -k 60 9600 make coverage-runtime
 
       - name: Publish runtime coverage summary
         if: always()

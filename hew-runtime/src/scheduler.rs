@@ -1250,6 +1250,11 @@ pub extern "C" fn hew_runtime_cleanup() {
     // Clear the name registry so no dangling pointers remain.
     crate::registry::hew_registry_clear();
 
+    // Cleanup itself can print, including from a live session's last close.
+    // An embedding host may exit immediately after releasing the runtime.
+    // Once all producers have stopped, wait for the independent output thread.
+    crate::output::flush();
+
     // FINAL step: detach the runtime from its slot and drop it. Workers are
     // already joined (above) and the runtime-owned sweep is complete, so nothing
     // can still reference it. Dropping it frees the scheduler (deques, parkers,

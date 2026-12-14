@@ -172,7 +172,7 @@ pub enum ResolveError {
     },
     /// A requirement on a workspace member does not admit its version.
     WorkspaceRequirement(crate::workspace::WorkspaceError),
-    /// Every registry version matching the requirements declares a compiler
+    /// Every package version matching the requirements declares a compiler
     /// range that excludes the running compiler.
     CompilerRange {
         /// The requested package.
@@ -840,12 +840,8 @@ impl<'a> ResolverPass<'a> {
     ) -> Result<Option<String>, ResolveError> {
         match source {
             PackageSource::Registry { registry } | PackageSource::Local { registry } => {
-                let version = select_highest_matching_version(
-                    registry,
-                    &request.name,
-                    requirements,
-                    &self.available_versions,
-                )?;
+                let version =
+                    self.registry_version(registry, &request.name, source, requirements)?;
                 if version.is_none() {
                     self.failures
                         .entry(request.name.clone())
@@ -869,6 +865,32 @@ impl<'a> ResolverPass<'a> {
                 .load_path_manifest(&request.name, path, requirements)
                 .map(Some),
         }
+    }
+
+    fn registry_version(
+        &mut self,
+        registry: &str,
+        package: &str,
+        source: &PackageSource,
+        requirements: &[String],
+    ) -> Result<Option<String>, ResolveError> {
+        // Read the manifest from the same pinned generation that will supply
+        // the package. A lock narrows the candidates, never the compiler check.
+        let versions = self
+            .available_versions
+            .get(&(registry.to_owned(), package.to_owned()))
+            .cloned()
+            .unwrap_or_default();
+        let selected = best_compatible(
+            package,
+            requirements,
+            versions.into_iter().map(|v| (v, ())),
+            |version, ()| {
+                let cached = self.load_manifest(package, &version.to_string(), source)?;
+                Ok(cached.manifest.package.hew.clone())
+            },
+        )?;
+        Ok(selected.map(|(version, ())| version.to_string()))
     }
 
     fn load_manifest(
@@ -945,10 +967,13 @@ impl<'a> ResolverPass<'a> {
                 source,
             }
         })?;
-        let parsed_requirements = parse_requirements(requirements)?;
-        if !parsed_requirements
-            .iter()
-            .all(|requirement| requirement.matches(&version))
+        if best_compatible(
+            package,
+            requirements,
+            std::iter::once((version.clone(), ())),
+            |_, ()| Ok(manifest.package.hew.clone()),
+        )?
+        .is_none()
         {
             return Err(ResolveError::PathVersionMismatch {
                 package: package.to_string(),
@@ -1032,22 +1057,38 @@ fn parse_requirements(requirements: &[String]) -> Result<Vec<VersionReq>, Resolv
         .collect()
 }
 
-fn select_highest_matching_version(
-    registry: &str,
-    package_name: &str,
+// All version sets, including a one-version lock, use the same ordering
+// and the same interpretation of the package's compiler requirement.
+fn best_compatible<T>(
+    package: &str,
     requirements: &[String],
-    versions_by_package: &BTreeMap<(String, String), Vec<semver::Version>>,
-) -> Result<Option<String>, ResolveError> {
+    candidates: impl Iterator<Item = (semver::Version, T)>,
+    mut compiler_range: impl FnMut(&semver::Version, &T) -> Result<Option<String>, ResolveError>,
+) -> Result<Option<(semver::Version, T)>, ResolveError> {
     let reqs = parse_requirements(requirements)?;
-    Ok(versions_by_package
-        .get(&(registry.to_string(), package_name.to_string()))
-        .and_then(|versions| {
-            versions
-                .iter()
-                .rev()
-                .find(|version| reqs.iter().all(|req| req.matches(version)))
+    let mut candidates: Vec<_> = candidates
+        .filter(|(v, _)| reqs.iter().all(|req| req.matches(v)))
+        .collect();
+    candidates.sort_by(|(a, _), (b, _)| a.cmp(b));
+    let mut excluded = Vec::new();
+    for (version, candidate) in candidates.into_iter().rev() {
+        if let Some(range) = compiler_range(&version, &candidate)? {
+            if !hew_compile::compiler_supports(&range).unwrap_or(false) {
+                excluded.push((version.to_string(), range));
+                continue;
+            }
+        }
+        return Ok(Some((version, candidate)));
+    }
+    if excluded.is_empty() {
+        Ok(None)
+    } else {
+        Err(ResolveError::CompilerRange {
+            package: package.to_owned(),
+            requirements: requirements.to_vec(),
+            excluded,
         })
-        .map(ToString::to_string))
+    }
 }
 
 fn root_requests(
@@ -1293,19 +1334,11 @@ pub fn resolve_version(
     requirement: &str,
     registry: &Registry,
 ) -> Result<String, ResolveError> {
-    validate_package_name(package_name)?;
-
-    let requirements = vec![requirement.to_string()];
-    let sources = RegistrySources::default_source();
-    select_highest_matching_version(
-        sources.default_registry(),
-        package_name,
-        &requirements,
-        &available_versions(registry, &sources, None),
-    )?
-    .ok_or_else(|| ResolveError::NoMatchingVersion {
-        package: package_name.to_string(),
-        requirement: requirement.to_string(),
+    resolve_cached_version(package_name, &[requirement.to_owned()], registry)?.ok_or_else(|| {
+        ResolveError::NoMatchingVersion {
+            package: package_name.to_string(),
+            requirement: requirement.to_string(),
+        }
     })
 }
 
@@ -1397,11 +1430,23 @@ pub fn resolve_cached_version(
 ) -> Result<Option<String>, ResolveError> {
     validate_package_name(package_name)?;
     let sources = RegistrySources::default_source();
-    select_highest_matching_version(
+    let source = PackageSource::Registry {
+        registry: sources.default_registry().to_owned(),
+    };
+    let mut pass = ResolverPass::with_seed(
+        registry,
+        &sources,
+        Path::new("."),
+        "",
+        None,
+        None,
+        BTreeMap::new(),
+    );
+    pass.registry_version(
         sources.default_registry(),
         package_name,
+        &source,
         requirements,
-        &available_versions(registry, &sources, None),
     )
 }
 
@@ -1440,38 +1485,16 @@ fn best_matching_entry<'a>(
     entries: &'a [IndexEntry],
     requirements: &[String],
 ) -> Result<Option<(semver::Version, &'a IndexEntry)>, ResolveError> {
-    let reqs = parse_requirements(requirements)?;
-
-    let (mut matching, excluded): (Vec<_>, Vec<_>) = entries
+    let candidates = entries
         .iter()
         .filter(|entry| !entry.yanked.is_yanked())
-        .filter_map(|entry| {
-            semver::Version::parse(&entry.vers)
-                .ok()
-                .filter(|version| reqs.iter().all(|req| req.matches(version)))
-                .map(|version| (version, entry))
-        })
-        .partition(|(_, entry)| {
-            entry
-                .hew
-                .as_deref()
-                .is_none_or(|range| hew_compile::compiler_supports(range).unwrap_or(false))
-        });
-    if matching.is_empty() && !excluded.is_empty() {
-        return Err(ResolveError::CompilerRange {
-            package: entries[0].name.clone(),
-            requirements: requirements.to_vec(),
-            excluded: excluded
-                .into_iter()
-                .map(|(version, entry)| {
-                    (version.to_string(), entry.hew.clone().unwrap_or_default())
-                })
-                .collect(),
-        });
-    }
-
-    matching.sort_by(|(left, _), (right, _)| left.cmp(right));
-    Ok(matching.pop())
+        .filter_map(|entry| semver::Version::parse(&entry.vers).ok().map(|v| (v, entry)));
+    best_compatible(
+        entries.first().map_or("", |entry| entry.name.as_str()),
+        requirements,
+        candidates,
+        |_, entry| Ok(entry.hew.clone()),
+    )
 }
 
 /// Find the highest non-yanked version from remote index entries that matches
@@ -1821,6 +1844,52 @@ mod tests {
     }
 
     // ── resolve_version ─────────────────────────────────────────────────
+
+    #[test]
+    fn cached_versions_respect_compiler_ranges_before_selecting_the_highest() {
+        let (_dir, registry) = test_registry();
+        let id = crate::config::default_registry_identity();
+        for (version, range) in [("1.9.0", ">=0.1"), ("1.10.0", ">=0.1"), ("1.11.0", ">=9.0")] {
+            install_fake(&registry, "calc", version);
+            let path = registry
+                .package_dir_for(&id, "calc", version)
+                .join("hew.toml");
+            std::fs::write(
+                path,
+                format!("[package]\nname = \"calc\"\nversion = \"{version}\"\nhew = \"{range}\"\n"),
+            )
+            .unwrap();
+        }
+        assert_eq!(resolve_version("calc", "^1", &registry).unwrap(), "1.10.0");
+        let error = resolve_cached_version("calc", &["=1.11.0".into()], &registry).unwrap_err();
+        assert!(matches!(error, ResolveError::CompilerRange { .. }));
+    }
+
+    #[test]
+    fn locked_version_uses_the_pinned_manifest_and_never_substitutes_a_cache_hit() {
+        let (_dir, registry) = test_registry();
+        let id = crate::config::default_registry_identity();
+        install_fake(&registry, "calc", "1.0.0");
+        install_fake(&registry, "calc", "1.1.0");
+        let project = tempfile::tempdir().unwrap();
+        let pinned = project.path().join("locked");
+        std::fs::create_dir(&pinned).unwrap();
+        std::fs::write(
+            pinned.join("hew.toml"),
+            "[package]\nname = \"calc\"\nversion = \"1.1.0\"\nhew = \">=9.0\"\n",
+        )
+        .unwrap();
+        let paths = BTreeMap::from([((id, "calc".into(), "1.1.0".into()), pinned)]);
+        let manifest = test_manifest(BTreeMap::from([(
+            "calc".into(),
+            DepSpec::Version("^1".into()),
+        )]));
+        let error = resolve_all_locked(&manifest, project.path(), &registry, &paths).unwrap_err();
+        assert!(matches!(error, ResolveError::CompilerRange { .. }));
+        assert!(error
+            .to_string()
+            .contains("calc@1.1.0 requires hew `>=9.0`"));
+    }
 
     #[test]
     fn resolve_exact_version() {

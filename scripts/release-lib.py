@@ -30,7 +30,6 @@ Usage:
 from __future__ import annotations
 
 import argparse
-import json
 import os
 import re
 import shutil
@@ -44,12 +43,10 @@ from pathlib import Path
 REPO_ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(REPO_ROOT / "scripts" / "lib"))
 import llvm_version  # noqa: E402
+import rust_flags  # noqa: E402
 
 # Archive members whose debug info is kept: the runtime's own code units.
 RUNTIME_MEMBER_PREFIX = "hew_runtime-"
-
-# Where the remapped prefixes appear in DWARF and panic locations.
-REMAPS = (("CARGO_HOME", ".cargo", "/cargo"), ("RUSTUP_HOME", ".rustup", "/rustup"))
 
 # Windows caps a command line near 32k characters; keep each batch well under.
 BATCH = 100
@@ -60,23 +57,8 @@ def die(message: str) -> "None":
     sys.exit(1)
 
 
-def toolchain_home(variable: str, default: str) -> Path:
-    value = os.environ.get(variable)
-    return Path(value) if value else Path.home() / default
-
-
 def archive_rustflags() -> list[str]:
-    flags = ["-Cforce-frame-pointers=yes"]
-    roots = [(toolchain_home(v, d), display) for v, d, display in REMAPS]
-    roots.append((REPO_ROOT, "/hew"))
-    for root, display in roots:
-        spellings = {str(root)}
-        if root.exists():
-            spellings.add(str(root.resolve()))
-        flags.extend(
-            f"--remap-path-prefix={path}={display}" for path in sorted(spellings)
-        )
-    return flags
+    return ["-Cforce-frame-pointers=yes", *rust_flags.remap_paths()]
 
 
 def target_triple(cargo_args: list[str]) -> str:
@@ -330,19 +312,8 @@ def build(archive: Path, cargo_args: list[str]) -> None:
         die("build needs a Cargo command after --")
     env = dict(os.environ)
     flags = archive_rustflags()
-    encoded = env.get("CARGO_ENCODED_RUSTFLAGS")
-    plain = env.get("RUSTFLAGS")
-    if encoded is not None or plain is not None:
-        # The caller's flags already outrank every config source; extend them.
-        caller = encoded.split("\x1f") if encoded is not None else plain.split()
-        env["CARGO_ENCODED_RUSTFLAGS"] = "\x1f".join([f for f in caller if f] + flags)
-        env.pop("RUSTFLAGS", None)
-    else:
-        # A `target.<cfg>` entry is joined with the `target.<triple>`
-        # rustflags a wrapper such as cargo-xwin or cargo-zigbuild injects,
-        # where an environment value would replace them.
-        value = "[" + ", ".join(json.dumps(flag) for flag in flags) + "]"
-        option = ["--config", f"target.'cfg(all())'.rustflags={value}"]
+    option = rust_flags.cargo_options(env, flags)
+    if option:
         split = cargo_args.index("--") if "--" in cargo_args else len(cargo_args)
         cargo_args = cargo_args[:split] + option + cargo_args[split:]
     # cl.exe rejects `-g0`; MSVC members rely on the strip alone.

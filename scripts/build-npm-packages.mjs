@@ -63,8 +63,8 @@ function buildWasmCrate({ crate, outName, version, source }) {
   rmSync(stagingDir, { recursive: true, force: true });
   mkdirSync(stagingDir, { recursive: true });
 
-  run("wasm-pack", [
-    "build",
+  run(process.env.PYTHON || (process.platform === "win32" ? "python" : "python3"), [
+    "scripts/build-wasm.py",
     crate,
     "--target", "web",
     "--scope", "hew-lang",

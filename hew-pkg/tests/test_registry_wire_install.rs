@@ -148,9 +148,16 @@ fn native_prebuilt_sqlite_without_cargo() {
             "key_fp": signers.publisher.fingerprint(), "dl": format!("{}{download}", server.origin),
         }));
     }
-    let identity = hew_pkg::native_prebuilt::NativeIdentity::current(
-        &hew_pkg::native::embedded_rustc_identity().host,
-    );
+    // HEW_BIN may be a packaged compiler built at a different revision
+    // from this harness. Serve exactly the identity it put in the archive.
+    let staged = tempfile::tempdir().unwrap();
+    tarball::unpack(&artifact, staged.path()).unwrap();
+    let descriptor: hew_pkg::native_prebuilt::NativeDescriptor =
+        serde_json::from_slice(&fs::read(staged.path().join("native.json")).unwrap()).unwrap();
+    assert_eq!(descriptor.name, "hew.db.sqlite");
+    assert_eq!(descriptor.version, sqlite_version);
+    assert_eq!(descriptor.source_checksum, package.checksum);
+    let identity = descriptor.identity;
     let native = format!(
         "/api/v1/packages/hew.db.sqlite/{sqlite_version}/native/{}/{}/{}/{}",
         identity.target, identity.hew, identity.rustc_release, identity.rustc_host
@@ -359,7 +366,7 @@ fn native_prebuilt_sqlite_without_cargo() {
     let mut wrong_identity = native_record.clone();
     wrong_identity["registry_sig"] = json!(signers.registry.sign(
         canonical
-            .replace(&identity.target, "aarch64-unknown-linux-gnu")
+            .replace(&identity.target, "different-target")
             .as_bytes()
     ));
     server.json(&native, &wrong_identity);

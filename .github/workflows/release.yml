@@ -1055,7 +1055,7 @@ jobs:
         uses: vmactions/freebsd-vm@c46abacb49f09938ca4e1702d15d836285d694cc # v1.5.9
         with:
           release: "15.1"
-          # Match the amd64 qualification guest for the full-LTO link.
+          # Match the amd64 qualification guest for the compiler link.
           mem: 14336
           prepare: |
             # Bound the ZFS cache before populating it with packages.
@@ -1104,7 +1104,7 @@ jobs:
             # ── Rust builds (release) ──────────────────────────────────────
             # The split debug asset is keyed by the GNU build-id.
             export CARGO_TARGET_X86_64_UNKNOWN_FREEBSD_RUSTFLAGS=-Clink-arg=-Wl,--build-id
-            if /usr/bin/time -l cargo build -p hew-cli --release; then
+            if /usr/bin/time -l gmake release-compiler PYTHON=python3.12; then
               :
             else
               build_status=$?

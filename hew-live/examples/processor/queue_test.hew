@@ -239,7 +239,11 @@ fn test_only_a_matching_offer_can_claim_a_contracted_job() {
         digest: portable.digest("x".to_bytes()),
     };
     let digest = queue.publish("local", "", "x".to_bytes(), .Some(contract)).expect("publish").expect("installed");
-    queue.offer("A", profile(10)).expect("A has another profile");
+    // A matching digest cannot change the operating limits of a bound route.
+    var changed = contract;
+    changed.profile.timeout_ms += 1;
+    assert(queue.publish("local", digest, "x".to_bytes(), .Some(changed)).expect("limits").is_err());
+    queue.offer("A", changed.profile).expect("A has another timeout");
     queue.offer("B", profile(20)).expect("B matches");
     let first = Job { seq: 1, label: "one", target: "" };
     let second = Job { seq: 2, label: "two", target: "" };

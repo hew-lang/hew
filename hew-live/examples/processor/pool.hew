@@ -172,7 +172,7 @@ pub actor Queue {
     var signals: HashMap<string, stream.Sink<()>> = HashMap.new();
     // A hint belongs to an idle session. Claims and receipts remain the
     // sole record of who owns a job, even if the hint is already stale.
-    var offers: HashMap<string, string> = HashMap.new();
+    var offers: HashMap<string, processor.JobProfile> = HashMap.new();
     var idle: HashMap<string, string> = HashMap.new();
     var highest: i64 = 0;
     var completed: i64 = 0;
@@ -382,7 +382,7 @@ pub actor Queue {
             contract = .Some(Contract { operation: spec.operation, revision: spec.revision, profile: spec.profile });
         }
         if let .Some(previous) = published.get(name) {
-            if json.encode(previous.contract) != json.encode(contract) {
+            if previous.contract != contract {
                 return .Err("different transform contract");
             }
         }
@@ -456,13 +456,13 @@ pub actor Queue {
     // an operator's JSON file does not affect this comparison.
     receive fn offer(name: string, profile: processor.JobProfile) {
         assert(workers.contains(name));
-        offers.insert(name, json.encode(profile));
+        offers.insert(name, profile);
     }
 
     fn eligible(name: string, module: Option<Transform>) -> bool {
         if let .Some(code) = module {
             if let .Some(contract) = code.contract {
-                return offers.get(name) == .Some(json.encode(contract.profile));
+                return offers.get(name) == .Some(contract.profile);
             }
         }
         true

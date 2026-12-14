@@ -208,10 +208,13 @@ fn restarts_by_child_counts_each_child_separately() {
                 "HEW_OBSERVE_CLUSTER",
                 fixture.dir.path().join("first.enrollment"),
             )
-            .env("HEW_OBSERVE_BIND", format!("127.0.0.1:{first_node_port}"))
+            .env(
+                "HEW_OBSERVE_BIND",
+                format!("tcp://127.0.0.1:{first_node_port}"),
+            )
             .env(
                 "HEW_OBSERVE_CONNECT",
-                format!("127.0.0.1:{second_node_port}"),
+                format!("tcp://127.0.0.1:{second_node_port}"),
             )
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
@@ -229,7 +232,10 @@ fn restarts_by_child_counts_each_child_separately() {
                 "HEW_OBSERVE_CLUSTER",
                 fixture.dir.path().join("second.enrollment"),
             )
-            .env("HEW_OBSERVE_BIND", format!("127.0.0.1:{second_node_port}"))
+            .env(
+                "HEW_OBSERVE_BIND",
+                format!("tcp://127.0.0.1:{second_node_port}"),
+            )
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .spawn()

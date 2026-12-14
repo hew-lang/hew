@@ -1838,12 +1838,10 @@ impl FunctionLowerer<'_> {
                 .ok_or_else(|| PhysicalError::new("Node::start has no NodeConfig argument"))?;
             let config_ty = &self.storage[self.value(config.operand.value)?.0 as usize].ty;
             let expected_fields = vec![
-                ResolvedTy::String,
-                ResolvedTy::named_head(hew_types::KnownDecl::NodeTransport.head(), Vec::new()),
+                ResolvedTy::named_builtin(BuiltinType::Vec, vec![ResolvedTy::String]),
                 ResolvedTy::String,
                 ResolvedTy::String,
                 ResolvedTy::named_builtin(BuiltinType::Vec, vec![ResolvedTy::String]),
-                ResolvedTy::String,
             ];
             let shape = self
                 .module
@@ -1859,7 +1857,7 @@ impl FunctionLowerer<'_> {
                     == expected_fields
             }) {
                 return Err(PhysicalError::new(
-                    "Node::start requires NodeConfig ABI fields bind, transport, key, cluster, seeds, local in source order",
+                    "Node::start requires NodeConfig ABI fields listen, key, cluster, seeds in source order",
                 ));
             }
         }

@@ -60,9 +60,9 @@ fn roll() {
     book.complete(retry.number).expect("confirm receipt");
     println(f"RESTORED {retry.number} left={balance}");
     while let .Some(query) = orders.recv() {
-        let receipt = prior.reserve(query.number, query.units).expect("read receipt");
+        let saved = prior.reserve(query.number, query.units).expect("read receipt");
         book.complete(query.number).expect("confirm receipt");
-        println(f"REPLAYED {query.number} left={receipt}");
+        println(f"REPLAYED {query.number} left={saved}");
     }
     await intake;
 }

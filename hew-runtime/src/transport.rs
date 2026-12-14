@@ -636,11 +636,52 @@ unsafe extern "C" fn tcp_connect(impl_ptr: *mut c_void, address: *const c_char) 
     let Ok(addr_str) = unsafe { CStr::from_ptr(address) }.to_str() else {
         return HEW_CONN_INVALID;
     };
-    let Some(sock_addr) = parse_host_port(addr_str) else {
-        return HEW_CONN_INVALID;
-    };
     // SAFETY: impl_ptr points to a valid StreamTransport.
-    unsafe { &*impl_ptr.cast::<StreamTransport>() }.connect(&SockAddr::from(sock_addr))
+    let stream = unsafe { &*impl_ptr.cast::<StreamTransport>() };
+    if let Some(addr) = parse_host_port(addr_str) {
+        return stream.connect(&SockAddr::from(addr));
+    }
+    with_connection_attempt_deadline(|| {
+        let Some(addresses) = resolve_node(addr_str) else {
+            return HEW_CONN_INVALID;
+        };
+        for addr in addresses {
+            let id = stream.connect(&SockAddr::from(addr));
+            if id != HEW_CONN_INVALID {
+                return id;
+            }
+        }
+        HEW_CONN_INVALID
+    })
+}
+
+/// A system lookup can outlive the attempt. Limit outstanding lookups and
+/// leave the permit with the resolver until the OS returns, even on timeout.
+fn resolve_node(target: &str) -> Option<Vec<SocketAddr>> {
+    use std::sync::atomic::AtomicUsize;
+    static ACTIVE: AtomicUsize = AtomicUsize::new(0);
+    struct Permit;
+    impl Drop for Permit {
+        fn drop(&mut self) {
+            ACTIVE.fetch_sub(1, Ordering::Release);
+        }
+    }
+    ACTIVE
+        .fetch_update(Ordering::AcqRel, Ordering::Relaxed, |n| {
+            (n < 8).then_some(n + 1)
+        })
+        .ok()?;
+    let permit = Permit;
+    let target = target.to_owned();
+    let (tx, rx) = std::sync::mpsc::sync_channel(1);
+    std::thread::Builder::new()
+        .name("hew-node-dns".into())
+        .spawn(move || {
+            let _permit = permit;
+            let _ = tx.send(resolve_addr(&target));
+        })
+        .ok()?;
+    rx.recv_timeout(connection_attempt_remaining()?).ok()?
 }
 
 unsafe extern "C" fn unix_connect(impl_ptr: *mut c_void, address: *const c_char) -> c_int {
@@ -820,13 +861,54 @@ static UNIX_OPS: HewTransportOps = HewTransportOps {
     destroy: Some(stream_destroy),
 };
 
+// Discover ops by identity without taking both drivers' addresses on
+// common admission and shutdown paths. Only constructors publish these.
+static TCP_ID: OnceLock<&HewTransportOps> = OnceLock::new();
+static UNIX_ID: OnceLock<&HewTransportOps> = OnceLock::new();
+
+fn owns(t: &HewTransport, id: &OnceLock<&HewTransportOps>) -> bool {
+    id.get().is_some_and(|ops| std::ptr::eq(t.ops, *ops))
+}
+
+/// Driver-specific operations outside the public C vtable. Keeping these
+/// references with the constructor lets stream-only images omit Quinn.
+#[cfg(feature = "quic")]
+pub(crate) struct MeshDriver {
+    pub install: unsafe fn(*mut HewTransport, &crate::peer_binding::PeerAuthSnapshot) -> c_int,
+    pub cancel: fn(&HewTransport),
+    pub finish: fn(&HewTransport, c_int),
+    pub bound_port: unsafe fn(*mut HewTransport) -> Option<u16>,
+    pub remote: unsafe fn(*mut HewTransport, c_int) -> Option<SocketAddr>,
+}
+
+#[cfg(feature = "quic")]
+static MESH_DRIVER: OnceLock<MeshDriver> = OnceLock::new();
+
+#[cfg(feature = "quic")]
+pub(crate) fn register_mesh_driver() {
+    use crate::quic_mesh as mesh;
+    MESH_DRIVER.get_or_init(|| MeshDriver {
+        install: mesh::hew_quic_mesh_transport_install_auth,
+        cancel: mesh::cancel_io,
+        finish: mesh::finish_departure,
+        bound_port: mesh::hew_transport_quic_mesh_bound_port,
+        remote: mesh::hew_quic_mesh_transport_conn_remote_addr,
+    });
+    crate::connection::register_mesh_evidence();
+}
+
+#[cfg(feature = "quic")]
+pub(crate) fn mesh_driver() -> Option<&'static MeshDriver> {
+    MESH_DRIVER.get()
+}
+
 /// Whether this is the native Unix socket transport.
 ///
 /// # Safety
 /// The transport pointer is null or valid for this call.
 pub(crate) unsafe fn hew_transport_is_unix(transport: *const HewTransport) -> bool {
     // SAFETY: the caller supplies a live transport or null.
-    unsafe { transport.as_ref() }.is_some_and(|t| std::ptr::eq(t.ops, &raw const UNIX_OPS))
+    unsafe { transport.as_ref() }.is_some_and(|t| owns(t, &UNIX_ID))
 }
 
 /// Whether `transport` is the native TCP transport, by ops identity.
@@ -838,7 +920,7 @@ pub(crate) unsafe fn hew_transport_is_tcp(transport: *const HewTransport) -> boo
         return false;
     }
     // SAFETY: caller guarantees `transport` is valid for the duration of this helper.
-    std::ptr::eq(unsafe { &*transport }.ops, &raw const TCP_OPS)
+    owns(unsafe { &*transport }, &TCP_ID)
 }
 
 /// A duplicate of the live socket for node TLS. Closing the transport slot
@@ -905,7 +987,7 @@ pub(crate) unsafe fn hew_transport_tcp_bound_port(transport: *mut HewTransport) 
     }
     // SAFETY: caller guarantees `transport` is valid for the duration of this helper.
     let transport = unsafe { &*transport };
-    if !std::ptr::eq(transport.ops, &raw const TCP_OPS) || transport.r#impl.is_null() {
+    if !owns(transport, &TCP_ID) || transport.r#impl.is_null() {
         return None;
     }
     // SAFETY: the TCP ops check above guarantees the impl pointer is a StreamTransport.
@@ -934,16 +1016,16 @@ pub(crate) unsafe fn hew_transport_cancel_io(transport: *mut HewTransport) {
     if transport.r#impl.is_null() {
         return;
     }
-    if std::ptr::eq(transport.ops, &raw const TCP_OPS)
-        || std::ptr::eq(transport.ops, &raw const UNIX_OPS)
-    {
+    if owns(transport, &TCP_ID) || owns(transport, &UNIX_ID) {
         // SAFETY: both vtables use StreamTransport.
         unsafe { &*transport.r#impl.cast::<StreamTransport>() }
             .slots
             .cancel_all();
     } else {
         #[cfg(feature = "quic")]
-        crate::quic_mesh::cancel_io(transport);
+        if let Some(driver) = mesh_driver() {
+            (driver.cancel)(transport);
+        }
     }
 }
 
@@ -966,21 +1048,17 @@ pub(crate) unsafe fn hew_transport_conn_remote_addr(
     }
     // SAFETY: caller guarantees `transport` is valid for this call.
     let t = unsafe { &*transport };
-    if std::ptr::eq(t.ops, &raw const TCP_OPS) && !t.r#impl.is_null() {
+    if owns(t, &TCP_ID) && !t.r#impl.is_null() {
         // SAFETY: the TCP ops check guarantees the impl pointer is a StreamTransport.
         let tcp = unsafe { &*t.r#impl.cast::<StreamTransport>() };
         return tcp.slots.peer_addr(conn_id);
     }
     #[cfg(feature = "quic")]
     {
-        // SAFETY: `transport` is valid per the caller contract.
-        if unsafe { crate::quic_mesh::hew_transport_is_quic_mesh(transport) } {
-            // SAFETY: the mesh ops check inside the accessor guards the impl cast.
-            return unsafe {
-                crate::quic_mesh::hew_quic_mesh_transport_conn_remote_addr(transport, conn_id)
-            };
-        }
+        // SAFETY: the driver checks its ops before inspecting the slot.
+        unsafe { (mesh_driver()?.remote)(transport, conn_id) }
     }
+    #[cfg(not(feature = "quic"))]
     None
 }
 
@@ -991,6 +1069,7 @@ pub(crate) unsafe fn hew_transport_conn_remote_addr(
 /// The returned pointer must be freed by calling the transport's `destroy` op.
 #[no_mangle]
 pub unsafe extern "C" fn hew_transport_tcp_new() -> *mut HewTransport {
+    TCP_ID.get_or_init(|| &TCP_OPS);
     new_stream("tcp", &TCP_OPS)
 }
 
@@ -1000,6 +1079,7 @@ pub unsafe extern "C" fn hew_transport_tcp_new() -> *mut HewTransport {
 /// The caller must destroy the driver and release the returned transport.
 #[no_mangle]
 pub unsafe extern "C" fn hew_transport_unix_new() -> *mut HewTransport {
+    UNIX_ID.get_or_init(|| &UNIX_OPS);
     new_stream("unix", &UNIX_OPS)
 }
 

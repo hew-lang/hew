@@ -20,7 +20,7 @@
 //! }
 //!
 //! fn main() {
-//!     var config = NodeConfig.at(os.env("HEW_BIND") ?? "127.0.0.1:9100");
+//!     var config = NodeConfig.at(os.env("HEW_LISTEN") ?? "tcp://127.0.0.1:9100");
 //!     config.key = "node.key";
 //!     config.cluster = "node.enrollment";
 //!     Node.start(config).expect("node starts");

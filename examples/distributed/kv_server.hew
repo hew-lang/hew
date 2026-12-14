@@ -36,8 +36,8 @@ fn main() {
         .Some(value) => value,
         .None => "9100",
     };
-    let bind = f"127.0.0.1:{port}";
-    let config = NodeConfig { bind: bind, transport: NodeTransport.Tcp, key: "kv-server.key", cluster: os.env("HEW_NODE_CLUSTER") ?? "", seeds: [], local: "" };
+    let bind = f"tcp://127.0.0.1:{port}";
+    let config = NodeConfig { listen: [bind], key: "kv-server.key", cluster: os.env("HEW_NODE_CLUSTER") ?? "", seeds: [] };
     Node.start(config).expect("KV server node starts");
     println(f"[kv-server] public credential: {Node.identity_key()}");
     if (os.env("HEW_NODE_CLUSTER") ?? "").is_empty() {

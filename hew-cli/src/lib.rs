@@ -1174,7 +1174,7 @@ fn validate_build_link(
     if a.linking.node_support != args::NodeSupport::Auto
         && (!a.export_c.is_empty() || !a.export_c_async.is_empty())
     {
-        return Err("Error: --node-support requires a process entry. C exports use their host's node support.".into());
+        return Err("Error: --transports requires a process entry. C exports use their host's node support.".into());
     }
     if a.emit_obj && (link.runtime != link::RuntimeLink::Static || link.rpath.is_some()) {
         return Err("Error: --link and --rpath apply to linked programs, not --emit-obj".into());

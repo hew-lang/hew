@@ -93,6 +93,7 @@ REFUSED fallible
 DONE upgraded 5 64
 DONE B 6 81
 READY next
+OFFERED next
 REFUSED B missing capacity
 DONE capacity=1 7 100
 DONE upgraded 8 121

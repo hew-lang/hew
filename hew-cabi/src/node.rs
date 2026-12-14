@@ -1,11 +1,38 @@
 //! Status codes for the native Node lifecycle boundary.
 
-/// Permission to open Unix domain node sockets.
-pub const LOCAL: u8 = 1;
-/// Permission to open TCP and QUIC node sockets.
-pub const NETWORK: u8 = 2;
-/// All native node carriers.
-pub const ALL: u8 = LOCAL | NETWORK;
+/// Unix domain sockets.
+pub const UNIX: u8 = 1;
+/// TCP streams.
+pub const TCP: u8 = 2;
+/// QUIC connections.
+pub const QUIC: u8 = 4;
+/// All supported native node carriers.
+pub const ALL: u8 = UNIX | TCP | QUIC;
+
+/// The native carrier selected by one concrete endpoint scheme.
+#[must_use]
+pub fn carrier(name: &str) -> Option<u8> {
+    match name {
+        "unix" => Some(UNIX),
+        "tcp" => Some(TCP),
+        "quic" => Some(QUIC),
+        _ => None,
+    }
+}
+
+/// Parse an explicit build ceiling or deployment restriction. Reject the
+/// whole set if any member is unknown, empty or repeated.
+#[must_use]
+pub fn transports(value: &str) -> Option<u8> {
+    match value {
+        "all" => Some(ALL),
+        "none" => Some(0),
+        list => list.split(',').try_fold(0, |mask, name| {
+            let bit = carrier(name)?;
+            (mask & bit == 0).then_some(mask | bit)
+        }),
+    }
+}
 
 /// Failure returned by a Node lifecycle operation; success is zero.
 #[repr(i32)]
@@ -19,4 +46,28 @@ pub enum NodeFailure {
     Unreachable = -3,
     /// The node or peer refused the operation.
     Refused = -4,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn transport_ceiling_is_an_exact_set() {
+        assert_eq!(transports("tcp,unix"), Some(TCP | UNIX));
+        assert_eq!(transports("quic,tcp,unix"), Some(ALL));
+        assert_eq!(transports("none"), Some(0));
+        for bad in [
+            "",
+            "auto",
+            "local",
+            "network",
+            "tcp,",
+            "tcp,tcp",
+            "all,tcp",
+            "unix,unknown",
+        ] {
+            assert_eq!(transports(bad), None);
+        }
+    }
 }

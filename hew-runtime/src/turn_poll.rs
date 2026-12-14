@@ -24,11 +24,13 @@ use crate::coro_state::HewCoroState;
 
 #[path = "turn_poll_wait.rs"]
 mod wait;
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) use wait::WorkerInbox;
 pub use wait::{
     hew_stackful_close_enter, hew_stackful_close_leave, hew_stackful_wait, hew_stackful_wait_begin,
     hew_stackful_wait_end,
 };
-pub(crate) use wait::{next_ticket, take_wait_park, wake_waiting_turn, WaitSignal, WorkerInbox};
+pub(crate) use wait::{next_ticket, take_wait_park, wake_waiting_turn, WaitSignal};
 
 #[cfg(not(any(target_arch = "wasm32", miri)))]
 unsafe extern "C" {

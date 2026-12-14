@@ -45,7 +45,7 @@ fn published(name: string) -> string {
 }
 
 fn configured() -> NodeConfig {
-    var config = NodeConfig.at("127.0.0.1:0");
+    var config = NodeConfig.at("tcp://127.0.0.1:0");
     config.key = f"{os.temp_dir()}/hew-actor-names-{os.pid()}.key";
     config
 }

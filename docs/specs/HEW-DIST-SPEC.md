@@ -130,23 +130,20 @@ message on stderr under a program that keeps running.
 
 ```text
 NodeConfig {
-    bind: string,          // listen address
-    transport: NodeTransport, // Tcp | QuicMesh | Unix
+    listen: Vec<string>,   // zero or more concrete endpoint URIs
     key: string,           // persistent path or ":ephemeral:" with SPIFFE
     cluster: string,       // enrolment path, SPIFFE policy or empty for isolation
-    seeds: Vec<string>,    // addresses discovered and rejoined while the node lives
-    local: string          // optional second listener for TCP or QUIC
+    seeds: Vec<string>     // peer URIs for persistent discovery
 }
 ```
 
-`NodeConfig.at(addr)` fills the defaults around a bind address.
+`NodeConfig.at(uri)` selects a single listener.
 Import `std.net` to use `NodeConfig.load() -> Result<NodeConfig, ConfigError>`.
-The loader reads `[cluster]` from `hew.toml` in the working directory, or the
-file selected by `HEW_NODE_CONFIG`, then applies `HEW_NODE_BIND`,
-`HEW_NODE_TRANSPORT`, `HEW_NODE_LOCAL`, `HEW_NODE_KEY`, `HEW_NODE_CLUSTER` and `HEW_NODE_SEEDS`.
-`bind` and `key` are required non-empty strings; `transport` defaults to `tcp`
-and also accepts `quic-mesh` and `unix`. The cluster path and seed list default to empty. Environment
-lists use TOML array syntax, so `HEW_NODE_SEEDS='[]'` clears the configured list.
+The loader reads `[cluster]` from `hew.toml` in the working directory or the
+file selected by `HEW_NODE_CONFIG`, then applies `HEW_LISTEN`, `HEW_NODE_KEY`,
+`HEW_NODE_CLUSTER` and `HEW_NODE_SEEDS`. The key is required. The cluster
+path and both lists default to empty. Environment lists use TOML array
+syntax. `HEW_LISTEN` also accepts one URI. Use `[]` to clear a list.
 An absent default file permits environment-only configuration; an explicitly
 selected file must exist. Malformed TOML, unknown cluster fields and wrong
 field types are errors even when an environment override replaces that field.
@@ -155,13 +152,21 @@ directory. Environment paths are relative to the process working directory.
 The `:ephemeral:` selector is preserved verbatim. A `spiffe:` policy path
 must be absolute regardless of its source.
 
-A Unix transport uses an absolute local socket pathname as `bind` and
-requires an empty `local`. For TCP or QUIC an optional absolute `local` path
-enables a second listener. A `unix:` target selects the local socket for an
-explicit connection or seed. A mixed node shares one signer, incarnation,
-membership and route table across both listeners. Both listeners MUST start
-together or fail together. Build and runtime permissions intersect as
-specified in [network security](../network-security.md#choose-which-processes-can-communicate).
+Concrete endpoints use `unix:///absolute/path`, `tcp://host:port` or
+`quic://host:port`. On Windows use `unix:///C:/Hew/node.sock`. Unix endpoints
+MUST have an empty authority. Use numeric IP addresses for listeners.
+The port MAY be zero for a listener. Dials MAY use a DNS name. A dial or
+seed MAY use a logical name such as `hew://production/orders`. Resolve it
+through `HEW_ROUTES` before applying transport policy. Each line maps one
+name to one concrete URI with `=`. Reject missing, duplicate or recursive
+routes. A route never establishes identity or grants access.
+
+All listeners MUST start together or fail together. An empty list permits
+outbound operation without an inbound listener. All endpoints share one
+signer, incarnation, membership and route table. The effective transport
+set is the intersection of the compiled carriers and `HEW_TRANSPORTS`.
+Validate every listener and seed before acquiring identity. Reject a dial
+outside the frozen set. See [network security](../network-security.md#choose-which-processes-can-communicate).
 
 Configuration errors carry ordinary Hew values:
 
@@ -180,11 +185,10 @@ continues to report `NodeError` through `Node.start` and `Node.connect`.
 
 ```toml
 [cluster]
-bind = "127.0.0.1:9000"
-transport = "tcp"
+listen = ["tcp://127.0.0.1:9000"]
 key = "node.key"
 cluster = "node.enrollment"
-seeds = ["127.0.0.1:9001"]
+seeds = ["tcp://127.0.0.1:9001"]
 ```
 
 Use `hew node identity --key node.key` to load or create a persistent
@@ -196,8 +200,8 @@ authority and the key are on the same machine. Admission allocates internal
 routing aliases separately from identity.
 
 `Node.start` acquires the signing identity and session, validates the
-configured membership policy and starts the selected carrier. It supervises
-each configured seed while skipping its own `bind` address and duplicate targets.
+configured membership policy and starts the selected listeners. It supervises
+each configured seed while skipping its own listeners and duplicate targets.
 Seed discovery retries initial absence, refused authentication and later
 connection loss with capped exponential backoff and jitter until shutdown.
 `Node.start` succeeds once the local node and seed supervision are running;
@@ -1028,8 +1032,7 @@ same root.
 import std.os;
 
 fn main() {
-    var config = NodeConfig.at("127.0.0.1:9000");
-    config.transport = NodeTransport.Tcp;
+    var config = NodeConfig.at("tcp://127.0.0.1:9000");
     config.key = "server.key";
     config.cluster = os.env("HEW_NODE_CLUSTER").expect("supply the cluster enrolment path");
     Node.start(config).expect("node starts");
@@ -1041,7 +1044,7 @@ fn main() {
 An enrolled client connects with:
 
 ```hew,ignore
-match Node.connect("127.0.0.1:9000") {
+match Node.connect("tcp://127.0.0.1:9000") {
     .Ok(_) => {},
     .Err(e) => println(f"dial refused: {e}"),
 }

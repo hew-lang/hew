@@ -93,7 +93,7 @@ actor ReplyProbe {
 fn main() {
     let kx = os.env("HEW_DIST_KX_DIR").expect("credentials");
     let scenario = os.env("HEW_DIST_SCENARIO").expect("scenario");
-    Node.start(NodeConfig { bind: "127.0.0.1:0", transport: NodeTransport.Tcp, key: f"{kx}/server.key", cluster: f"{kx}/server.enrollment", seeds: [], local: "" }).expect("server start");
+    Node.start(NodeConfig { listen: ["tcp://127.0.0.1:0"], key: f"{kx}/server.key", cluster: f"{kx}/server.enrollment", seeds: [] }).expect("server start");
     let ledger = spawn PrivateLedger;
     Node.register("server", ledger).expect("register server");
     fs.write(f"{kx}/server.ready", f"{unsafe { hew_dist_bound_port() }}").expect("publish port");

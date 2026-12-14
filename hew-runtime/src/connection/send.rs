@@ -57,7 +57,9 @@ impl SendClaim {
         unsafe {
             let (child, slot) =
                 crate::hew_node::listeners::carrier(self.transport.as_ptr(), self.conn_id);
-            crate::quic_mesh::finish_departure(&*child, slot);
+            if let Some(driver) = crate::transport::mesh_driver() {
+                (driver.finish)(&*child, slot);
+            }
         }
     }
 

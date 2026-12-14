@@ -23,7 +23,7 @@ fn command(expected: string) {
 
 fn main() {
     let address = os.env("COORDINATOR").expect("original client");
-    Node.start(NodeConfig { bind: "127.0.0.1:0", transport: NodeTransport.Tcp, key: "node.key", cluster: "node.enrollment", seeds: [], local: "" }).expect("provider start");
+    Node.start(NodeConfig { listen: ["tcp://127.0.0.1:0"], key: "node.key", cluster: "node.enrollment", seeds: [] }).expect("provider start");
     let worker = spawn engine.Engine { role: "upgraded" };
     let current = spawn Updated { worker };
     let (release, gate): (Sink<bool>, Stream<bool>) = stream.pipe(1).expect("job gate");

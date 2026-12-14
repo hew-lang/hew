@@ -730,6 +730,11 @@ pub mod tracing;
 pub mod node_tls;
 
 #[cfg(not(target_arch = "wasm32"))]
+pub mod endpoints;
+#[cfg(not(target_arch = "wasm32"))]
+mod node_hooks;
+
+#[cfg(not(target_arch = "wasm32"))]
 mod identity_file;
 
 #[cfg(not(target_arch = "wasm32"))]

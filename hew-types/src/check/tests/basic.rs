@@ -380,7 +380,7 @@ fn dotted_associated_calls_resolve_without_using_the_head_as_a_value() {
         r#"
 fn main() {
     let values: Vec<i64> = Vec.new();
-    let _ = Node.start(NodeConfig.at("127.0.0.1:0"));
+    let _ = Node.start(NodeConfig.at("tcp://127.0.0.1:0"));
 }
 "#,
     );

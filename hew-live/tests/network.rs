@@ -147,8 +147,7 @@ fn configure_node(
     address: &str,
 ) -> Command {
     command
-        .env("HEW_NODE_BIND", address)
-        .env("HEW_NODE_TRANSPORT", "quic-mesh")
+        .env("HEW_LISTEN", format!("quic://{address}"))
         .env("HEW_NODE_KEY", directory.join(format!("{name}.key")))
         .env(
             "HEW_NODE_CLUSTER",
@@ -214,7 +213,13 @@ fn spawn_server(command: &mut Command) -> (Process, mpsc::Receiver<String>) {
 fn editor(directory: &Path, module: &Path, server_id: &str, address: &str) -> Editor {
     let mut process = Process(
         node(directory, module, "client", "127.0.0.1:0")
-            .args(["attach", "--endpoint", address, "--node", server_id])
+            .args([
+                "attach",
+                "--endpoint",
+                &format!("quic://{address}"),
+                "--node",
+                server_id,
+            ])
             .stdout(Stdio::piped())
             .stderr(Stdio::inherit())
             .spawn()
@@ -652,7 +657,13 @@ fn exercise_batch(source: &str, conflict: &str, local: &str, first: [&str; 2], s
             "127.0.0.1:0",
         );
         command
-            .args(["--endpoint", &address, "--node", &server_id, "--component"])
+            .args([
+                "--endpoint",
+                &format!("quic://{address}"),
+                "--node",
+                &server_id,
+                "--component",
+            ])
             .arg(file);
         command
     };

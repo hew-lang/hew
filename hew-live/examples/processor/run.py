@@ -535,15 +535,14 @@ def cluster(cleanup, tools, *, check=False):
     ids = {name: enrol(name) for name in ("hub", "A", "B")}
     with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sock:
         sock.bind(("127.0.0.1", 0))
-        address = f"127.0.0.1:{sock.getsockname()[1]}"
+        address = f"quic://127.0.0.1:{sock.getsockname()[1]}"
 
     def start(name, command):
         hub = name == "hub"
         env = dict(
             os.environ,
             **tools,
-            HEW_NODE_BIND=address if hub else "127.0.0.1:0",
-            HEW_NODE_TRANSPORT="quic-mesh",
+            HEW_LISTEN=address if hub else "[]",
             HEW_NODE_KEY=f"{name}.key",
             HEW_NODE_CLUSTER=f"{name}.enrollment",
             HEW_FIRST_LABEL="  WEST  ",

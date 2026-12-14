@@ -20,7 +20,7 @@ Each node starts with its own key and enrolment:
 
 ```hew,no_run
 fn main() {
-    var config = NodeConfig.at("0.0.0.0:9000");
+    var config = NodeConfig.at("tcp://0.0.0.0:9000");
     config.key = "server.key";
     config.cluster = "server.enrollment";
     Node.start(config).expect("node starts");
@@ -47,49 +47,61 @@ certificate renewal does not rotate the node signer.
 
 ## Choose which processes can communicate
 
-A program that never starts a node needs no cluster configuration. The
-native linker can discard unused node startup code. The runtime creates
-peer tables on demand and opens listeners only when `Node.start` succeeds.
+A program without a reachable node start needs no cluster configuration.
+Use `hew build` or `hew run` to select the available node transports.
 
-| Build option                    | Node connections allowed                                     |
-| ------------------------------- | ------------------------------------------------------------ |
-| `--node-support auto` (default) | Keep the carriers available to reachable node startup code.  |
-| `--node-support none`           | Reject a reachable node start at build time.                 |
-| `--node-support local`          | Unix domain sockets only, including Windows AF_UNIX.         |
-| `--node-support network`        | TCP or QUIC mesh only.                                       |
-| `--node-support all`            | Local sockets, TCP and QUIC mesh, including mixed listeners. |
+| Build option                  | Effect                                                                                      |
+| ----------------------------- | ------------------------------------------------------------------------------------------- |
+| `--transports auto` (default) | Infer carriers from listener, seed and dial URIs. A dynamic selection permits all carriers. |
+| `--transports none`           | Reject a reachable node start at compile time.                                              |
+| `--transports unix,tcp`       | Include just the listed carriers. Any subset of `unix,tcp,quic` is valid.                   |
+| `--transports all`            | Allow the node to use every carrier.                                                        |
 
-Use the option with `hew build` or `hew run`. At startup, `HEW_NODE_SUPPORT`
-can restrict the build to `none`, `local`, `network` or `all`. Both settings
-must permit every requested listener. A denied start returns
-`NodeError.Config` before creating keys or contacting an agent. An invalid
-environment value denies startup. The setting applies to node communication.
-Ordinary sockets used directly by the application are independent.
+Static executables link the selected drivers through their entry point.
+A program with no node startup links no node drivers. The shared runtime
+contains every driver. A dynamically linked executable registers only its
+selection. Neither option restricts application sockets or independent
+standard library clients.
 
-For two processes sharing a machine, give each process its own key, enrolment
-and socket pathname. Use a private directory and a short absolute path.
-For example, build with `hew build --node-support local worker.hew` and load
-this configuration using `NodeConfig.load()`.
+Set `HEW_TRANSPORTS` to `none`, `all` or a comma-separated list to narrow
+the build selection at startup. Invalid values deny startup. Every listener
+and seed must be allowed before Hew opens keys or contacts a workload agent.
+The node keeps this selection for subsequent dials and reconnects.
+
+For example, build with `hew build --transports unix,tcp worker.hew` and
+load this configuration with `NodeConfig.load()`.
 
 ```toml
 [cluster]
-transport = "unix"
-bind = "/run/hew/worker.sock"
+listen = ["unix:///run/hew/worker.sock", "tcp://127.0.0.1:9000"]
 key = "worker.key"
 cluster = "worker.enrollment"
-seeds = ["unix:/run/hew/supervisor.sock"]
+seeds = ["hew://production/orders"]
 ```
 
-On Windows use a local drive path such as `C:/Hew/worker.sock` and dial
-`unix:C:/Hew/worker.sock`. The socket directory must already exist. A node
-refuses an occupied path and removes its socket on orderly shutdown. After
-a crash, verify that the old process has exited before removing a stale socket.
+Supply a route on the deployment host before launching the worker.
 
-To serve both kinds of peers in one process, select `tcp` or `quic-mesh`,
-set `bind` to a network address and `local` to a socket path. Dial local
-peers with the `unix:` prefix. Other addresses use the selected network
-transport. Both listeners share one identity, admission policy and set of
-actor grants. If either bind fails, neither listener stays active.
+```sh
+export HEW_ROUTES='hew://production/orders=tcp://orders.example:9000'
+```
+
+Use one `hew://domain/service=endpoint` per line. Use DNS-style labels in
+the domain and slash-separated service path. Set the target to a concrete
+URI. Missing, ambiguous or recursive routes fail. Hew resolves a name at
+seed setup or explicit dial and reconnects to that concrete endpoint.
+The name carries no authority. Hew checks cluster membership, node identity
+and actor grants independently of the route.
+
+Use numeric IP addresses for listeners, including bracketed IPv6. Port zero
+requests an ephemeral port. Dials accept DNS names and require a nonzero
+port. Use `quic://[::1]:9000` for QUIC. Use a short absolute socket path
+in a private directory, such as `unix:///C:/Hew/worker.sock` on Windows.
+Hew refuses an occupied path and removes its socket on orderly shutdown.
+After a crash, verify that the owner exited before removing a stale socket.
+
+All listeners share one identity and admission policy. A bind failure rolls
+back the entire set. Use `listen = []` for a node that only dials peers.
+A Unix socket, loopback address or gateway never grants additional trust.
 
 ## What is protected
 

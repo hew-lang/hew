@@ -249,6 +249,19 @@ impl Driver {
         let generation = unsafe { host.load(&module.path, &module.manifest)? };
         // SAFETY: canonical host signatures are fixed by the same build.
         let api = unsafe { Api::load(&host)? };
+        // This native host supplies the process entry for the deployment
+        // module. Its endpoints come from NodeConfig.load at runtime.
+        // SAFETY: these same-build registration exports take no arguments
+        // and initialize each driver only once in the loaded runtime.
+        unsafe {
+            for symbol in [
+                "hew_node_enable_unix",
+                "hew_node_enable_tcp",
+                "hew_node_enable_quic",
+            ] {
+                host.runtime_symbol::<unsafe extern "C" fn()>(symbol.as_bytes())?();
+            }
+        }
         // SAFETY: this thread becomes the runtime's one external lifecycle owner.
         let runtime = unsafe {
             host.runtime_symbol::<unsafe extern "C" fn() -> Pointer>(b"hew_runtime_new")?()

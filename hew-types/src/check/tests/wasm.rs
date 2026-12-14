@@ -1298,7 +1298,7 @@ fn register() {
 
     #[test]
     fn wasm_rejects_node_connect() {
-        let output = check_wasm(r#"fn main() { Node.connect("b@127.0.0.1:9001"); }"#);
+        let output = check_wasm(r#"fn main() { Node.connect("tcp://127.0.0.1:9001"); }"#);
         assert!(
             platform_error_contains(&output, "Distributed node"),
             "Node::connect should be a Distributed-node WASM error; got: {:?}",
@@ -1338,9 +1338,9 @@ fn register() {
     fn native_node_calls_no_platform_error() {
         let source = concat!(
             "fn main() {\n",
-            "    let config = NodeConfig.at(\"127.0.0.1:9000\");\n",
+            "    let config = NodeConfig.at(\"tcp://127.0.0.1:9000\");\n",
             "    let _ = Node.start(config);\n",
-            "    let _ = Node.connect(\"127.0.0.1:9001\");\n",
+            "    let _ = Node.connect(\"tcp://127.0.0.1:9001\");\n",
             "}\n",
         );
         let output = check_native(source);

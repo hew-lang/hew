@@ -68,7 +68,7 @@ fn wait_for_file(path: string) -> string {
 }
 
 fn start(kx: string, role: string, bind: string) {
-    let config = NodeConfig { bind: bind, transport: NodeTransport.Tcp, key: f"{kx}/{role}.key", cluster: f"{kx}/{role}.enrollment", seeds: [], local: "" };
+    let config = NodeConfig { listen: [bind], key: f"{kx}/{role}.key", cluster: f"{kx}/{role}.enrollment", seeds: [] };
     match Node.start(config) {
         .Ok(_) => {}
         .Err(_) => {
@@ -100,7 +100,7 @@ fn on_hub(scan: Scan) -> Thumb {
 }
 
 fn hub(kx: string, scenario: string) -> i64 {
-    start(kx, "server", "127.0.0.1:0");
+    start(kx, "server", "tcp://127.0.0.1:0");
     let port = f"{unsafe { hew_dist_bound_port() }}";
     publish(kx, "server.ready", port);
     println(f"READY {port}");
@@ -180,9 +180,9 @@ fn incompatible_reply(scan: Scan) -> Sketch {
 }
 
 fn helper(kx: string, scenario: string) -> i64 {
-    start(kx, "client", "127.0.0.1:0");
+    start(kx, "client", "tcp://127.0.0.1:0");
     let port = wait_for_file(f"{kx}/server.ready");
-    match Node.connect(f"127.0.0.1:{port}") {
+    match Node.connect(f"tcp://127.0.0.1:{port}") {
         .Ok(_) => {}
         .Err(_) => {
             println("FAIL work client connect");

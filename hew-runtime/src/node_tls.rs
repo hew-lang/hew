@@ -235,23 +235,19 @@ pub enum MeshError {
     Quic(String),
     /// The peer connection failed before its authenticated channel opened.
     #[cfg(feature = "quic")]
-    Connection(quinn::ConnectionError),
+    Connection(String),
     /// Stream operation error.
     Stream(String),
     /// Datagram send/receive error.
     Datagram(String),
     /// The connection is closing or already closed.
     Closed(String),
-    /// Control-stream handshake timeout (P1.3). The peer did not open or
-    /// accept the control stream within the handshake timeout.
+    /// The peer failed to establish the connection or control stream in time.
     HandshakeTimeout(String),
     /// Oversize-frame protocol violation (P1.2). The peer sent a frame
     /// length-prefix that exceeds the transport frame limit; the stream is closed
     /// rather than draining undefined bytes.
     OversizeFrame(String),
-    /// `connect` was called but no mesh endpoint is listening at the target
-    /// address; routing is not wired up.
-    RoutingNotWired,
     /// The supplied address is not valid UTF-8 (byte sequences from C callers
     /// may be malformed).  The inner string names the operation that failed.
     InvalidAddress(String),
@@ -275,9 +271,6 @@ impl std::fmt::Display for MeshError {
             }
             MeshError::OversizeFrame(s) => {
                 write!(f, "quic_mesh oversize frame: {s}")
-            }
-            MeshError::RoutingNotWired => {
-                write!(f, "quic_mesh connect: no listening mesh endpoint")
             }
             MeshError::InvalidAddress(op) => {
                 write!(f, "quic_mesh {op}: address is not valid UTF-8")

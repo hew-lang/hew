@@ -34,6 +34,13 @@ Old spellings and layouts quoted below are history, not current guidance.
 
 ### Source changes
 
+- Replace `NodeConfig.bind`, `.local` and `.transport` with a `listen` list
+  of URIs. Use `NodeConfig.at("tcp://127.0.0.1:9000")` for one listener.
+  Replace `NodeTransport` selections with `unix:///run/hew/app.sock`,
+  `tcp://host:port` or `quic://host:port`. Add the scheme to every seed and
+  `Node.connect` target. An empty listener list means outbound only.
+- Rust mesh users can remove `RoutingNotWired` matches. Connection failures
+  carry a message and handshake timeouts use `MeshError::HandshakeTimeout`.
 - **Rust profiler clients** can remove calls to
   `profiler::actor_registry::register` and `unregister`. The profiler
   reads the selected runtime's actor table directly. Without the profiler
@@ -60,6 +67,12 @@ Old spellings and layouts quoted below are history, not current guidance.
 
 ### Behaviour changes
 
+- In `[cluster]`, replace `bind`, `transport` and `local` with
+  `listen = ["tcp://127.0.0.1:9000", "unix:///run/hew/app.sock"]`.
+  Replace `HEW_NODE_BIND`, `HEW_NODE_TRANSPORT` and `HEW_NODE_LOCAL` with
+  `HEW_LISTEN`. Replace `--node-support` and `HEW_NODE_SUPPORT` with
+  `--transports` and `HEW_TRANSPORTS`. Use `unix` for the old `local`
+  restriction and `tcp,quic` for `network`. Update deployments before rollout.
 - **Browser generator runs.** If the host supplies
   `HEW_GENERATE_POLICY`, the guest clock stays at zero, argument zero
   reads `hew generate` and directory handles are unavailable. Omit the
@@ -116,6 +129,14 @@ Old spellings and layouts quoted below are history, not current guidance.
 - **Embedders draining actors** should retry IDs reported as still live.
   An actor held by another operation at the deadline now stays in that
   list until the runtime can finish releasing it.
+
+### Native, ABI and wire changes
+
+- Rebuild native programs and hosts. The consumed node record now holds
+  `listen`, `key`, `cluster` and `seeds` in that order. Hosts entering a
+  compiled module without a Hew executable entry must call the selected
+  `hew_node_enable_unix`, `hew_node_enable_tcp` and `hew_node_enable_quic`
+  functions before starting nodes. These replace `hew_node_set_build_support`.
 
 ## Hew 0.13.1
 

@@ -6,7 +6,7 @@ use support::{describe_output, hew_binary, repo_root};
 
 const START_NODE: &str = r#"
 fn start() {
-    var config = NodeConfig.at("127.0.0.1:0");
+    var config = NodeConfig.at("tcp://127.0.0.1:0");
     config.key = "probe.key";
     match Node.start(config) {
         .Ok(_) => {
@@ -27,7 +27,7 @@ fn single_process_checks_reachable_node_startup_before_emitting_an_object() {
             [
                 "build",
                 "--emit-obj",
-                "--node-support=none",
+                "--transports=none",
                 "probe.hew",
                 "-o",
                 "probe.o",
@@ -40,7 +40,7 @@ fn single_process_checks_reachable_node_startup_before_emitting_an_object() {
     let denied = compile();
     assert!(!denied.status.success(), "{}", describe_output(&denied));
     assert!(
-        String::from_utf8_lossy(&denied.stderr).contains("--node-support=none"),
+        String::from_utf8_lossy(&denied.stderr).contains("--transports"),
         "{}",
         describe_output(&denied)
     );
@@ -49,26 +49,96 @@ fn single_process_checks_reachable_node_startup_before_emitting_an_object() {
     support::assert_success(&compile(), "an unused helper does not start a node");
 }
 
+/// Inspect the actual linked image. An object-only test would miss an
+/// indirect reference from common admission code to an unused driver.
+#[cfg(target_os = "linux")]
 #[test]
-fn node_support_restricts_runtime_selection_before_key_creation() {
+fn static_node_images_only_link_selected_drivers() {
+    use object::{Object, ObjectSymbol};
+    support::require_codegen();
+    let directory = support::tempdir();
+    let active = format!("{START_NODE}\nfn main() {{ start(); }}");
+    let actor = r#"actor Worker { receive fn answer() -> i64 { 42 } }
+        fn main() { let worker = spawn Worker; println(worker.answer().expect("reply")); }"#;
+    for (source, selection, drivers) in [
+        (actor, "auto", [false, false, false]),
+        (active.as_str(), "auto", [false, true, false]),
+        (active.as_str(), "unix", [true, false, false]),
+        (active.as_str(), "quic", [false, false, true]),
+        (active.as_str(), "all", [true, true, true]),
+    ] {
+        std::fs::write(directory.path().join("probe.hew"), source).unwrap();
+        let output = support::bounded_hew_command(
+            [
+                "build",
+                "--release",
+                "-g",
+                "--link",
+                "static",
+                "--transports",
+                selection,
+                "probe.hew",
+                "-o",
+                "probe",
+            ],
+            directory.path(),
+            "inspect linked transport selection",
+        );
+        support::assert_success(&output, "link node probe");
+        let bytes = std::fs::read(directory.path().join("probe")).unwrap();
+        let image = object::File::parse(bytes.as_slice()).unwrap();
+        let defines = |name: &str| {
+            image
+                .symbols()
+                .any(|s| s.is_definition() && s.name().ok() == Some(name))
+        };
+        assert!(defines("hew_image_register"), "probe lost its symbol table");
+        assert_eq!(
+            defines("hew_node_api_start_config"),
+            drivers.iter().any(|&v| v)
+        );
+        assert_eq!(
+            [
+                "hew_transport_unix_new",
+                "hew_transport_tcp_new",
+                "hew_transport_quic_mesh_new"
+            ]
+            .map(defines),
+            drivers,
+            "{selection}: {source}"
+        );
+    }
+}
+
+#[test]
+fn transports_restrict_runtime_selection_before_key_creation() {
     support::require_codegen();
     let directory = support::tempdir();
     let source = directory.path().join("probe.hew");
-    std::fs::write(source, format!("{START_NODE}\nfn main() {{ start(); }}")).unwrap();
+    let dynamic = START_NODE.replace(
+        "\"tcp://127.0.0.1:0\"",
+        "os.env(\"HEW_LISTEN\").expect(\"listen\")",
+    );
+    std::fs::write(
+        source,
+        format!("import std.os;\n{dynamic}\nfn main() {{ start(); }}"),
+    )
+    .unwrap();
     let run = |build, runtime| {
         let mut command = support::hew_command();
         command
-            .args(["run", "--node-support", build, "probe.hew"])
+            .args(["run", "--transports", build, "probe.hew"])
             .current_dir(directory.path())
-            .env("HEW_NODE_SUPPORT", runtime);
+            .env("HEW_LISTEN", "tcp://127.0.0.1:0")
+            .env("HEW_TRANSPORTS", runtime);
         let output = support::run_bounded_command(command, "node support policy");
         support::assert_success(&output, "run with node support");
         String::from_utf8(output.stdout).unwrap().trim().to_owned()
     };
-    assert_eq!(run("local", "all"), "refused");
-    assert_eq!(run("network", "none"), "refused");
+    assert_eq!(run("unix", "all"), "refused");
+    assert_eq!(run("tcp,quic", "none"), "refused");
     assert!(!directory.path().join("probe.key").exists());
-    assert_eq!(run("network", "network"), "started");
+    assert_eq!(run("tcp,quic", "tcp"), "started");
     assert_eq!(run("auto", "all"), "started");
 }
 
@@ -82,7 +152,7 @@ fn wasm_rejects_native_node_transport_requests() {
                 command,
                 "--target",
                 "wasm32-wasip1",
-                "--node-support=local",
+                "--transports=unix",
                 "probe.hew",
             ],
             directory.path(),
@@ -95,7 +165,7 @@ fn wasm_rejects_native_node_transport_requests() {
             describe_output(&output)
         );
         assert!(
-            String::from_utf8_lossy(&output.stderr).contains("--node-support"),
+            String::from_utf8_lossy(&output.stderr).contains("--transports"),
             "{}",
             describe_output(&output)
         );

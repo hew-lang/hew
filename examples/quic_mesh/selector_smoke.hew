@@ -1,11 +1,10 @@
 // Select the transport through the same configuration loader as a deployed node.
 //
-//   HEW_NODE_TRANSPORT=quic-mesh hew run examples/quic_mesh/selector_smoke.hew
+//   HEW_LISTEN=quic://127.0.0.1:0 hew run examples/quic_mesh/selector_smoke.hew
 import std.net;
 import std.os;
 
 fn main() {
-    os.set_env("HEW_NODE_BIND", "127.0.0.1:0").expect("set loopback bind");
     os.set_env("HEW_NODE_KEY", "selector-smoke.key").expect("set signing key");
     let config = NodeConfig.load().expect("load node configuration");
     println("[selector-smoke] starting node");

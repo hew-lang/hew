@@ -352,10 +352,13 @@ mod remote {
     }
 
     pub(super) fn demonitor_observation(entry: &ObservationEntry, ref_id: u64, target: Location) {
+        let Some(hooks) = crate::node_hooks::get() else {
+            return;
+        };
         if let Some(authority) = entry.remote.authority {
-            crate::hew_node::monitor_link::send_admitted_cleanup(target, authority, ref_id, false);
+            (hooks.cleanup)(target, authority, ref_id, false);
         } else if let WatcherAction::Monitor { watcher_actor_id } = entry.action {
-            crate::hew_node::send_remote_demonitor(ref_id, target, watcher_actor_id);
+            (hooks.demonitor)(ref_id, target, watcher_actor_id);
         }
     }
 

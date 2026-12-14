@@ -49,6 +49,8 @@ use channel::ChannelProtection;
 
 mod admission;
 mod channel;
+#[cfg(feature = "quic")]
+pub(crate) use channel::register_mesh_evidence;
 mod control;
 #[cfg(feature = "fuzzing")]
 pub(crate) mod fuzz_fixture;

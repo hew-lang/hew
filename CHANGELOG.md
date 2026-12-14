@@ -57,6 +57,10 @@
 
 ### Changed (breaking)
 
+- Configure node listeners, seeds and dials with endpoint URIs. Native
+  executables infer transports or accept `--transports`. Replace the old
+  node support flags, environment settings and native node record as
+  described in [the migration guide](BREAKING.md#unreleased).
 - Browser runs with `HEW_GENERATE_POLICY` use the generator clock and
   argument zero. Omit it when running with browser directory handles.
 - On WASI, calling `observe.barrier()` inside an actor now returns

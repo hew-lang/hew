@@ -14712,6 +14712,45 @@
         "native"
       ],
       "classification": "stable",
+      "extent": "not-applicable",
+      "nul": "not-applicable",
+      "ownership": "unmeasured",
+      "signature": {
+        "native": "fn hew_node_enable_quic()"
+      },
+      "symbol": "hew_node_enable_quic"
+    },
+    {
+      "availability": [
+        "native"
+      ],
+      "classification": "stable",
+      "extent": "not-applicable",
+      "nul": "not-applicable",
+      "ownership": "unmeasured",
+      "signature": {
+        "native": "fn hew_node_enable_tcp()"
+      },
+      "symbol": "hew_node_enable_tcp"
+    },
+    {
+      "availability": [
+        "native"
+      ],
+      "classification": "stable",
+      "extent": "not-applicable",
+      "nul": "not-applicable",
+      "ownership": "unmeasured",
+      "signature": {
+        "native": "fn hew_node_enable_unix()"
+      },
+      "symbol": "hew_node_enable_unix"
+    },
+    {
+      "availability": [
+        "native"
+      ],
+      "classification": "stable",
       "extent": "no-in-signature-extent",
       "nul": "not-applicable",
       "ownership": "unmeasured",
@@ -14838,19 +14877,6 @@
         "native": "fn hew_node_register( *mut HewNode, *const c_char, u64, ) -> c_int"
       },
       "symbol": "hew_node_register"
-    },
-    {
-      "availability": [
-        "native"
-      ],
-      "classification": "stable",
-      "extent": "not-applicable",
-      "nul": "not-applicable",
-      "ownership": "unmeasured",
-      "signature": {
-        "native": "fn hew_node_set_build_support( u8)"
-      },
-      "symbol": "hew_node_set_build_support"
     },
     {
       "availability": [

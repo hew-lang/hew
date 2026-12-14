@@ -16,10 +16,10 @@ struct hew_cabi_manifest_row {
   enum hew_cabi_manifest_ownership ownership;
 };
 
-#define HEW_CABI_MANIFEST_FUNCTION_COUNT 1836u
+#define HEW_CABI_MANIFEST_FUNCTION_COUNT 1838u
 #define HEW_CABI_MANIFEST_STATIC_COUNT 25u
 
-static const struct hew_cabi_manifest_row hew_cabi_manifest_functions[1836] = {
+static const struct hew_cabi_manifest_row hew_cabi_manifest_functions[1838] = {
     {"hew_actor_abort_construction",
      "{\"native\": \"fn hew_actor_abort_construction( HewLocalPidId, *mut "
      "HewCoroState, )\", \"wasm32-wasip1\": \"fn hew_actor_abort_construction( "
@@ -5926,6 +5926,15 @@ static const struct hew_cabi_manifest_row hew_cabi_manifest_functions[1836] = {
     {"hew_node_demonitor", "{\"native\": \"fn hew_node_demonitor( i64)\"}",
      "native", "stable", "not-applicable", "not-applicable",
      HEW_CABI_OWNERSHIP_UNMEASURED},
+    {"hew_node_enable_quic", "{\"native\": \"fn hew_node_enable_quic()\"}",
+     "native", "stable", "not-applicable", "not-applicable",
+     HEW_CABI_OWNERSHIP_UNMEASURED},
+    {"hew_node_enable_tcp", "{\"native\": \"fn hew_node_enable_tcp()\"}",
+     "native", "stable", "not-applicable", "not-applicable",
+     HEW_CABI_OWNERSHIP_UNMEASURED},
+    {"hew_node_enable_unix", "{\"native\": \"fn hew_node_enable_unix()\"}",
+     "native", "stable", "not-applicable", "not-applicable",
+     HEW_CABI_OWNERSHIP_UNMEASURED},
     {"hew_node_free", "{\"native\": \"fn hew_node_free( *mut HewNode)\"}",
      "native", "stable", "not-applicable", "no-in-signature-extent",
      HEW_CABI_OWNERSHIP_UNMEASURED},
@@ -5973,9 +5982,6 @@ static const struct hew_cabi_manifest_row hew_cabi_manifest_functions[1836] = {
      "-> c_int\"}",
      "native", "stable", "nul-terminated", "no-in-signature-extent",
      HEW_CABI_OWNERSHIP_UNMEASURED},
-    {"hew_node_set_build_support",
-     "{\"native\": \"fn hew_node_set_build_support( u8)\"}", "native", "stable",
-     "not-applicable", "not-applicable", HEW_CABI_OWNERSHIP_UNMEASURED},
     {"hew_node_snapshot_count",
      "{\"native\": \"fn hew_node_snapshot_count( *const HewNodeSnapshot, bool, "
      ") -> i64\"}",

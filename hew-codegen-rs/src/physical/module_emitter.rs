@@ -13,7 +13,7 @@ pub(super) fn build_module<'ctx>(
     name: &str,
     machine: &TargetMachine,
 ) -> CodegenResult<Module<'ctx>> {
-    assemble_module(ctx, physical, name, machine, None, None, None)
+    assemble_module(ctx, physical, name, machine, None, None, false)
 }
 
 pub(super) fn build_module_with_host<'ctx>(
@@ -23,17 +23,8 @@ pub(super) fn build_module_with_host<'ctx>(
     machine: &TargetMachine,
     host: Option<&HostExport<'_>>,
     debug_source: Option<DebugSource<'_>>,
-    executable: ExecutableOptions,
 ) -> CodegenResult<Module<'ctx>> {
-    assemble_module(
-        ctx,
-        physical,
-        name,
-        machine,
-        host,
-        debug_source,
-        Some(executable),
-    )
+    assemble_module(ctx, physical, name, machine, host, debug_source, true)
 }
 
 fn assemble_module<'ctx>(
@@ -43,7 +34,7 @@ fn assemble_module<'ctx>(
     machine: &TargetMachine,
     host: Option<&HostExport<'_>>,
     debug_source: Option<DebugSource<'_>>,
-    closed: Option<ExecutableOptions>,
+    closed: bool,
 ) -> CodegenResult<Module<'ctx>> {
     let triple = machine.get_triple();
     let triple_text = triple.as_str().to_string_lossy();
@@ -92,7 +83,7 @@ fn assemble_module<'ctx>(
     // this module calls its Hew bodies by symbol, so they are internal and
     // LLVM may drop, specialize and rewrite them freely. A host or live
     // image is linked against later generations that refer to its bodies.
-    let whole_program = closed.is_some()
+    let whole_program = closed
         && host.is_none()
         && (physical.entry_callable.is_some() || !physical.test_entries.is_empty());
     emitter.declare_functions(whole_program)?;
@@ -111,7 +102,7 @@ fn assemble_module<'ctx>(
     emitter.emit_actor_ingress_adapters()?;
     emitter.emit_functions(debug::optimizes(machine))?;
     c_export::emit(&emitter)?;
-    emitter.emit_entry(closed.and_then(|options| options.node_support))?;
+    emitter.emit_entry()?;
     for callable in &physical.callables {
         let body = if callable.is_resumable {
             emitter.ramps.get(&callable.id)
@@ -996,9 +987,9 @@ impl<'ctx> ModuleEmitter<'ctx, '_> {
         Ok(())
     }
 
-    fn emit_entry(&self, node_support: Option<u8>) -> CodegenResult<()> {
+    fn emit_entry(&self) -> CodegenResult<()> {
         if !self.module.test_entries.is_empty() {
-            return self.emit_test_dispatcher(node_support);
+            return self.emit_test_dispatcher();
         }
         let Some(entry_id) = self.module.entry_callable else {
             return Ok(());
@@ -1018,9 +1009,8 @@ impl<'ctx> ModuleEmitter<'ctx, '_> {
         let builder = self.ctx.create_builder();
         builder.position_at_end(entry);
         // Process settings apply before the first user instruction, even
-        // in a WASI command without a scheduler. Only native images set
-        // node transport support.
-        self.emit_image_registration(&builder, node_support.filter(|_| !wasm))?;
+        // in a WASI command without a scheduler.
+        self.emit_image_registration(&builder)?;
         self.emit_process_runtime_start(&builder, wrapper)?;
         self.emit_actor_observe_registration(&builder)?;
         self.emit_selected_entry_body(&builder, wrapper, entry_id, plan.action.clone())?;
@@ -1041,11 +1031,7 @@ impl<'ctx> ModuleEmitter<'ctx, '_> {
     /// link already bound. A runtime from another release exits the process
     /// inside the call, so the entry block stays unsplit and keeps its
     /// allocas.
-    fn emit_image_registration(
-        &self,
-        builder: &Builder<'ctx>,
-        node_support: Option<u8>,
-    ) -> CodegenResult<()> {
+    fn emit_image_registration(&self, builder: &Builder<'ctx>) -> CodegenResult<()> {
         let ptr = self.ctx.ptr_type(AddressSpace::default());
         let register = get_or_declare_external(
             &self.llvm,
@@ -1078,13 +1064,6 @@ impl<'ctx> ModuleEmitter<'ctx, '_> {
                 "",
             )
             .llvm_ctx("register image with the runtime")?;
-        if let Some(mask) = node_support {
-            let set = runtime_abi::declare(self.ctx, &self.llvm, "hew_node_set_build_support")?;
-            let value = self.ctx.i8_type().const_int(u64::from(mask), false);
-            builder
-                .build_call(set, &[value.into()], "")
-                .llvm_ctx("set node transport support before starting the runtime")?;
-        }
         Ok(())
     }
 
@@ -1208,7 +1187,7 @@ impl<'ctx> ModuleEmitter<'ctx, '_> {
     /// One native executable contains every selected test body, but enters
     /// exactly one of them per child process. An invalid ordinal never calls a
     /// source function.
-    fn emit_test_dispatcher(&self, node_support: Option<u8>) -> CodegenResult<()> {
+    fn emit_test_dispatcher(&self) -> CodegenResult<()> {
         if self.module.entry_callable.is_some() || self.module.entry_exit_plan.is_some() {
             return Err(CodegenError::FailClosed(
                 "test dispatcher conflicts with a process entry".into(),
@@ -1243,7 +1222,7 @@ impl<'ctx> ModuleEmitter<'ctx, '_> {
             .collect::<Vec<_>>();
         let builder = self.ctx.create_builder();
         builder.position_at_end(entry);
-        self.emit_image_registration(&builder, node_support)?;
+        self.emit_image_registration(&builder)?;
         self.emit_process_runtime_start(&builder, wrapper)?;
         self.emit_actor_observe_registration(&builder)?;
         let selected = self.llvm.add_function(

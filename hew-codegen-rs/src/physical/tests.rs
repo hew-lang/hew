@@ -1370,11 +1370,12 @@ fn build_info_record_survives_optimization_only_when_requested() {
 /// on a target whose runtime does not switch stacks.
 fn emitted_ir(source: &str, opt_level: OptLevel) -> String {
     let triple = native_emission_triple();
-    let target = physical_target_for_triple(&triple)
+    let semantic = lower_source(source);
+    let inventory = hew_mir::physical::physical_type_inventory(&semantic);
+    let target = physical_target_for_inventory(&triple, &inventory)
         .expect("target layout")
         .with_stackless_polls();
-    let verified =
-        hew_mir::lower_physical_module(&lower_source(source), target).expect("physical lowering");
+    let verified = hew_mir::lower_physical_module(&semantic, target).expect("physical lowering");
     let dir = tempfile::tempdir().expect("IR output directory");
     let artefacts = emit_physical_object(
         &verified,
@@ -2412,5 +2413,81 @@ fn mir_target_realization_matches_llvm_target_data_across_triples() {
             .expect("closure env");
         let env_llvm = llvm_type(&ctx, &env.repr).expect("env llvm type");
         assert_eq!((env.size, env.align), measure_layout(&data, env_llvm));
+    }
+}
+
+#[test]
+fn node_transport_inference_tracks_listeners_seeds_and_explicit_dials() {
+    use hew_cabi::node::{ALL, QUIC, TCP, UNIX};
+    for (program, want) in [
+        (r#"fn main() { println("quic://not-an-endpoint"); }"#, 0),
+        (
+            r#"fn main() {
+            let _ = Node.start(NodeConfig.at("unix:///run/service.sock"));
+        }"#,
+            UNIX,
+        ),
+        (
+            r#"fn base(endpoint: string) -> NodeConfig { NodeConfig.at(endpoint) }
+        fn main() {
+            var config = base("tcp://127.0.0.1:0");
+            config.cluster = "quic://unrelated";
+            config.seeds = ["tcp://127.0.0.1:1234"];
+            if timestamp.now().unix_secs_floor() > 0 {
+                config.seeds.push("unix:///run/one.sock");
+            }
+            let _ = Node.start(config);
+        }"#,
+            TCP | UNIX,
+        ),
+        (
+            r#"fn main() {
+            var config = NodeConfig.at("unix:///run/overwritten.sock");
+            config.listen = ["tcp://127.0.0.1:0", "quic://127.0.0.1:0"];
+            let _ = Node.start(config);
+        }"#,
+            TCP | QUIC,
+        ),
+        (
+            r#"fn main() {
+            let _ = Node.start(NodeConfig.at("unix:///run/app.sock"));
+            let _ = Node.connect("quic://example.org:9876");
+        }"#,
+            UNIX | QUIC,
+        ),
+        (
+            r#"fn main() {
+            let _ = Node.start(NodeConfig.at("tcp://127.0.0.1:0"));
+            let _ = Node.connect("hew://group/service");
+        }"#,
+            ALL,
+        ),
+        (
+            r#"fn main() {
+            let port = timestamp.now().unix_secs_floor();
+            let address = "tcp://example.org:" + to_string(port);
+            let _ = Node.start(NodeConfig.at(address));
+            let _ = Node.connect(f"unix:///run/{port}.sock");
+        }"#,
+            TCP | UNIX,
+        ),
+        (
+            r#"fn main() {
+            let scheme = to_string(timestamp.now().unix_secs_floor());
+            let _ = Node.start(NodeConfig.at(f"{scheme}://example.org:9876"));
+        }"#,
+            ALL,
+        ),
+    ] {
+        for level in [OptLevel::O0, OptLevel::O2] {
+            let ir = emitted_ir(program, level);
+            for (carrier, name) in [(UNIX, "unix"), (TCP, "tcp"), (QUIC, "quic")] {
+                assert_eq!(
+                    ir.contains(&format!("call void @hew_node_enable_{name}(")),
+                    want & carrier != 0,
+                    "{program} {level:?} {name}"
+                );
+            }
+        }
     }
 }

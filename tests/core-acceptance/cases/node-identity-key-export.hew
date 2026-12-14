@@ -12,7 +12,7 @@ fn main() -> i64 {
     if !Node.identity_key().is_empty() {
         return 1;
     }
-    Node.start(configured_at("127.0.0.1:0")).expect("identity node starts");
+    Node.start(configured_at("tcp://127.0.0.1:0")).expect("identity node starts");
     // A node exports its 32-byte Ed25519 signing key as
     // lowercase hex.
     let key = Node.identity_key();

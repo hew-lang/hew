@@ -29,7 +29,7 @@
 //! The §14.1 and §14.3 invariants are observable at the `HewTransportOps`
 //! boundary. A partition surfaces as a typed transport error, and FIFO is
 //! a property of the per-connection queue. The test-only simulator needs
-//! no public `NodeTransport` variant.
+//! no public endpoint scheme.
 //!
 //! ## Determinism reproducibility
 //!

@@ -8,7 +8,7 @@ actor Client {
 fn main() {
     let role = os.env("ROLE").expect("client name");
     let address = os.env("COORDINATOR").expect("client address");
-    Node.start(NodeConfig { bind: address, transport: NodeTransport.Tcp, key: "node.key", cluster: "node.enrollment", seeds: [], local: "" }).expect("client start");
+    Node.start(NodeConfig { listen: [address], key: "node.key", cluster: "node.enrollment", seeds: [] }).expect("client start");
     let client = spawn Client;
     Node.register(role, client).expect("register client");
     let id = Node.id().expect("local identity");

@@ -11,7 +11,7 @@ fn rejected(source: string, field: string) -> bool {
 }
 
 fn main() -> i64 {
-    for name in ["HEW_NODE_CONFIG", "HEW_NODE_LOCAL", "HEW_NODE_BIND", "HEW_NODE_KEY", "HEW_NODE_TRANSPORT", "HEW_NODE_CLUSTER", "HEW_NODE_SEEDS"] {
+    for name in ["HEW_NODE_CONFIG", "HEW_LISTEN", "HEW_NODE_KEY", "HEW_NODE_CLUSTER", "HEW_NODE_SEEDS"] {
         os.remove_env(name).expect("clear override");
     }
     let directory = path.combine(os.temp_dir(), f"node-config-load-{os.pid()}");
@@ -21,47 +21,37 @@ fn main() -> i64 {
     if !rejected(file, "") {
         return 1;
     }
-    fs.write(file, "[cluster]\nbind = '127.0.0.1:0'\nkey = 'node.key'\ncluster = 'node.enrollment'\nlocal = '/run/hew/test.sock'\nseeds = ['127.0.0.1:1']\n").expect("write config");
+    fs.write(file, "[cluster]\nlisten = ['tcp://127.0.0.1:0', 'unix:///run/hew/test.sock']\nkey = 'node.key'\ncluster = 'node.enrollment'\nseeds = ['tcp://127.0.0.1:1']\n").expect("write config");
     let original = NodeConfig.load().expect("load file");
-    if original.local != "/run/hew/test.sock" || original.bind != "127.0.0.1:0" || original.key != path.combine(directory, "node.key") || original.cluster != path.combine(directory, "node.enrollment") || original.seeds != ["127.0.0.1:1"] {
+    if original.listen != ["tcp://127.0.0.1:0", "unix:///run/hew/test.sock"] || original.key != path.combine(directory, "node.key") || original.cluster != path.combine(directory, "node.enrollment") || original.seeds != ["tcp://127.0.0.1:1"] {
         return 2;
-    }
-    match original.transport {
-        .Tcp => {}
-        _ => return 3,
     }
     if path.exists(original.key) {
         return 4;
     }
-    os.set_env("HEW_NODE_LOCAL", "").expect("disable secondary listener");
-    os.set_env("HEW_NODE_TRANSPORT", "unix").expect("local carrier");
+    os.set_env("HEW_LISTEN", "unix:///run/hew/test.sock").expect("single URI");
     let single = NodeConfig.load().expect("Unix selection");
-    match single.transport {
-        .Unix => {}
-        _ => return 41,
+    if single.listen != ["unix:///run/hew/test.sock"] {
+        return 41;
     }
-    if !single.local.is_empty() {
+    os.set_env("HEW_LISTEN", "[]").expect("disable all listeners");
+    let outbound = NodeConfig.load().expect("outbound only");
+    if !outbound.listen.is_empty() || outbound.seeds != original.seeds {
         return 42;
     }
-    os.remove_env("HEW_NODE_LOCAL").expect("remove local override");
-    os.set_env("HEW_NODE_BIND", "localhost:8888").expect("bind");
+    os.set_env("HEW_LISTEN", "['tcp://127.0.0.1:8888', 'quic://127.0.0.1:8888']").expect("listeners");
     os.set_env("HEW_NODE_KEY", "environment.key").expect("key");
-    os.set_env("HEW_NODE_TRANSPORT", "quic-mesh").expect("transport");
     os.set_env("HEW_NODE_CLUSTER", "environment.enrollment").expect("cluster");
-    os.set_env("HEW_NODE_SEEDS", "['localhost:9000']").expect("seeds");
+    os.set_env("HEW_NODE_SEEDS", "['quic://localhost:9000']").expect("seeds");
     let overridden = NodeConfig.load().expect("overrides");
-    if overridden.bind != "localhost:8888" || overridden.key != "environment.key" || overridden.cluster != "environment.enrollment" || overridden.seeds != ["localhost:9000"] {
+    if overridden.listen != ["tcp://127.0.0.1:8888", "quic://127.0.0.1:8888"] || overridden.key != "environment.key" || overridden.cluster != "environment.enrollment" || overridden.seeds != ["quic://localhost:9000"] {
         return 5;
     }
-    match overridden.transport {
-        .QuicMesh => {}
-        _ => return 6,
-    }
-    os.set_env("HEW_NODE_TRANSPORT", "udp").expect("invalid transport");
-    if !rejected("HEW_NODE_TRANSPORT", "cluster.transport") {
+    os.set_env("HEW_LISTEN", "[1]").expect("invalid listener");
+    if !rejected("HEW_LISTEN", "cluster.listen[0]") {
         return 7;
     }
-    os.set_env("HEW_NODE_TRANSPORT", "tcp").expect("transport");
+    os.set_env("HEW_LISTEN", "quic://127.0.0.1:8888").expect("listener");
     os.set_env("HEW_NODE_SEEDS", "[1]").expect("wrong seed type");
     if !rejected("HEW_NODE_SEEDS", "cluster.seeds[0]") {
         return 8;
@@ -75,8 +65,8 @@ fn main() -> i64 {
     if !rejected(file, "cluster.cluster") {
         return 19;
     }
-    fs.write(file, "[cluster]\nbind = 42\n").expect("invalid overridden field");
-    if !rejected(file, "cluster.bind") {
+    fs.write(file, "[cluster]\nlisten = 42\n").expect("invalid overridden field");
+    if !rejected(file, "cluster.listen") {
         return 10;
     }
     fs.write(file, "[cluster]\nunknown = true\n").expect("unknown field");
@@ -97,23 +87,22 @@ fn main() -> i64 {
     }
     os.remove_env("HEW_NODE_CONFIG").expect("use missing default file");
     let environment_only = NodeConfig.load().expect("environment-only configuration");
-    if environment_only.bind != "localhost:8888" || environment_only.key != "environment.key" {
+    if environment_only.listen != ["quic://127.0.0.1:8888"] || environment_only.key != "environment.key" {
         return 16;
     }
-    os.remove_env("HEW_NODE_BIND").expect("missing bind");
-    if !rejected("hew.toml", "cluster.bind") {
+    os.remove_env("HEW_LISTEN").expect("no listeners");
+    let implicit = NodeConfig.load().expect("implicit outbound mode");
+    if !implicit.listen.is_empty() {
         return 17;
     }
-    os.set_env("HEW_NODE_BIND", "127.0.0.1:0").expect("bind");
     os.remove_env("HEW_NODE_KEY").expect("missing key");
     if !rejected("hew.toml", "cluster.key") {
         return 18;
     }
     os.set_env("HEW_NODE_CONFIG", file).expect("restore file");
-    os.remove_env("HEW_NODE_BIND").expect("clear bind");
     os.remove_env("HEW_NODE_KEY").expect("clear key");
     os.remove_env("HEW_NODE_CLUSTER").expect("clear enrolment override");
-    fs.write(file, "[cluster]\nbind = '127.0.0.1:0'\nkey = ':ephemeral:'\ncluster = 'spiffe:/etc/hew/worker.json'\n").expect("workload config");
+    fs.write(file, "[cluster]\nlisten = ['tcp://127.0.0.1:0']\nkey = ':ephemeral:'\ncluster = 'spiffe:/etc/hew/worker.json'\n").expect("workload config");
     var replica = NodeConfig.load().expect("load workload selectors");
     if replica.key != ":ephemeral:" || replica.cluster != "spiffe:/etc/hew/worker.json" {
         return 20;
@@ -123,7 +112,7 @@ fn main() -> i64 {
         .Err(.Key) => {}
         _ => return 21,
     }
-    fs.write(file, "[cluster]\nbind = '127.0.0.1:0'\nkey = 'node.key'\n").expect("valid config");
+    fs.write(file, "[cluster]\nlisten = ['tcp://127.0.0.1:0']\nkey = 'node.key'\n").expect("valid config");
     let ready = NodeConfig.load().expect("ready config");
     Node.start(ready).expect("start loaded config");
     if Node.identity_key().is_empty() {

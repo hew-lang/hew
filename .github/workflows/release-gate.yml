@@ -971,6 +971,11 @@ jobs:
             mkdir -p /home/hew-ci/target
             chown hew-ci:hew-ci /home/hew-ci/target
             ln -s /home/hew-ci/target "$GITHUB_WORKSPACE/target"
+            # Repeated links of short-lived test programs grow the host's
+            # sparse VM image even after the guest removes the files.
+            mkdir /home/hew-ci/scratch
+            mount -t tmpfs -o size=2147483648 tmpfs /home/hew-ci/scratch
+            chown hew-ci:hew-ci /home/hew-ci/scratch
             stage_reports() {
               mkdir -p "$GITHUB_WORKSPACE/ci-reports"
               for report in \
@@ -1050,6 +1055,11 @@ jobs:
 
             # cargo-nextest is not in FreeBSD pkg yet; install once via cargo
             cargo install cargo-nextest --locked --version 0.9.120
+            # Keep permanent build products on disk. A single checkout
+            # needs neither incremental state nor Rust test debug sections.
+            export CARGO_INCREMENTAL=0 CARGO_PROFILE_DEV_DEBUG=0
+            export TMPDIR="$HOME/scratch"
+            df -h "$TMPDIR" target
 
             # A second gmake can rebuild hew and invalidate a warmed
             # fixture. Run the entire two-process binary in isolation,

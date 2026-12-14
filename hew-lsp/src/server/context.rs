@@ -146,11 +146,7 @@ impl HewLanguageServer {
             ..hew_compile::FrontendOptions::default()
         });
         for (uri, document) in &open {
-            let version = {
-                let mut version = self.analysis_versions.entry(uri.clone()).or_insert(0);
-                *version += 1;
-                *version
-            };
+            *self.analysis_versions.entry(uri.clone()).or_insert(0) += 1;
             let state = analyze_document_with_batch(
                 uri,
                 &document.source,
@@ -161,8 +157,8 @@ impl HewLanguageServer {
             publish.extend(state.diagnostics_by_uri.keys().cloned());
             publish.insert(uri.clone());
             self.documents.insert(uri.clone(), state);
-            self.completed_analysis_versions
-                .insert(uri.clone(), version);
+            self.pending_analysis
+                .send_if_modified(|pending| pending.remove(uri));
         }
         for (uri, diagnostics) in super::with_test_diagnostics(
             collect_published_diagnostics(&self.documents, publish),

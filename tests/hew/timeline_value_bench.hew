@@ -1,0 +1,13 @@
+import std.bench;
+import std.timeline;
+
+#[bench]
+fn timeline_cost(b: bench.Bencher) {
+    b.iter(|| {
+        var h = timeline.start(0, 16).expect("capacity");
+        for i in 0..32 {
+            _ = h.record(i).expect("record");
+        }
+        h.current()
+    });
+}

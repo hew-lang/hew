@@ -1,0 +1,27 @@
+import std.bench;
+import std.machine.preview;
+
+machine Seat {
+    events {
+        Reserve;
+        Release;
+    }
+    emits {
+        Confirm;
+    }
+    state Free;
+    state Held {
+        entry {
+            emit Confirm;
+        }
+    }
+    on Reserve: Free => Held;
+    on Release: Held => Free;
+    default { state }
+}
+
+#[bench]
+fn preview_cost(b: bench.Bencher) {
+    let seat: Seat = .Free;
+    b.iter(|| preview.run(seat, Seat.Event.Reserve));
+}

@@ -1,0 +1,118 @@
+//! Revision-checked proposals for one owner. Keep the owner inside a single
+//! actor turn. Always authorize events before commit, even for local plans.
+
+import std.uuid;
+import std.machines.toggle.{Toggle};
+
+pub type Proposal<M: Machine> {
+    private owner_id: string;
+    private revision: i64;
+    private event: M.Event;
+    private before: M;
+    private after: M;
+    private report: M.Step;
+}
+
+impl<M: Machine> Proposal<M> {
+    pub fn revision(self) -> i64 {
+        self.revision
+    }
+    pub fn event(self) -> M.Event {
+        self.event
+    }
+    pub fn before(self) -> M {
+        self.before
+    }
+    pub fn after(self) -> M {
+        self.after
+    }
+    pub fn report(self) -> M.Step {
+        self.report
+    }
+}
+
+pub enum CommitError {
+    Stale;
+    Exhausted;
+    Invalid;
+    Step(MachineStepError);
+}
+
+impl Display for CommitError {
+    fn fmt(self) -> string {
+        match self {
+            .Stale => "proposal belongs to another owner or revision",
+            .Exhausted => "revision exhausted",
+            .Invalid => "invariant rejected candidate",
+            .Step(error) => f"step failed: {error}",
+        }
+    }
+}
+
+pub type Owner<M: Machine> {
+    private current: M;
+    private owner_id: string;
+    private revision: i64;
+    private valid: fn(M) -> bool;
+    private limit: i64;
+}
+
+/// The validator runs on each candidate, including at commit.
+pub fn track<M: Machine>(initial: M, consume valid: fn(M) -> bool, limit: i64 = 1024) -> Owner<M> {
+    Owner { owner_id: uuid.v4(), current: initial, revision: 0, valid: valid, limit: limit }
+}
+
+impl<M: Machine> Owner<M> {
+    pub fn state(self) -> M {
+        self.current
+    }
+    pub fn version(self) -> i64 {
+        self.revision
+    }
+
+    /// Discard the returned value to reject a proposal.
+    pub fn propose(self, event: M.Event) -> Result<Proposal<M>, CommitError> {
+        var candidate = self.current;
+        let report = match candidate.step(event, self.limit) {
+            .Ok(value) => value,
+            .Err(error) => return .Err(.Step(error)),
+        };
+        if !self.valid(candidate) {
+            return .Err(.Invalid);
+        }
+        .Ok(Proposal { owner_id: self.owner_id, revision: self.revision, event: event, before: self.current, after: candidate, report: report })
+    }
+
+    /// Re-evaluate the event. Never install state or dispatch outputs from a caller.
+    pub fn commit(var self, proposal: Proposal<M>) -> Result<M.Step, CommitError> {
+        if proposal.owner_id != self.owner_id || proposal.revision != self.revision {
+            return .Err(.Stale);
+        }
+        if self.revision == 9223372036854775807 {
+            return .Err(.Exhausted);
+        }
+        match self.propose(proposal.event) {
+            .Err(error) => .Err(error),
+            .Ok(accepted) => {
+                self.current = accepted.after;
+                self.revision += 1;
+                .Ok(accepted.report)
+            }
+        }
+    }
+}
+
+#[test]
+fn revision_exhaustion_preserves_state() {
+    let initial: Toggle = .Off;
+    var owner = track(initial, |s: Toggle| true);
+    owner.revision = 9223372036854775806;
+    let last = owner.propose(.Flip).expect("last proposal");
+    _ = owner.commit(last).expect("last revision");
+    let overflow = owner.propose(.Flip).expect("preview");
+    match owner.commit(overflow) {
+        .Err(.Exhausted) => assert(owner.version() == 9223372036854775807),
+        _ => panic("expected revision exhaustion"),
+    }
+    assert(owner.state().state_name() == "On");
+}

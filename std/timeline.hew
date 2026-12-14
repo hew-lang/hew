@@ -1,0 +1,126 @@
+//! Bounded linear history. Recording after undo drops the redo branch.
+//! Copy a timeline before recording to keep both branches.
+
+pub type Checkpoint<T> {
+    revision: i64;
+    value: T;
+}
+
+pub type Timeline<T> {
+    private entries: Vec<Checkpoint<T>>;
+    private cursor: i64;
+    private capacity: i64;
+    private latest: i64;
+}
+
+pub enum TimelineError {
+    InvalidCapacity;
+    Exhausted;
+}
+
+impl Display for TimelineError {
+    fn fmt(self) -> string {
+        match self {
+            .InvalidCapacity => "capacity must be positive",
+            .Exhausted => "revision exhausted",
+        }
+    }
+}
+
+/// Capacity includes the initial value at revision zero.
+pub fn start<T>(initial: T, capacity: i64) -> Result<Timeline<T>, TimelineError> {
+    if capacity < 1 {
+        return .Err(.InvalidCapacity);
+    }
+    .Ok(Timeline { entries: [Checkpoint { revision: 0, value: initial }], cursor: 0, capacity: capacity, latest: 0 })
+}
+
+impl<T> Timeline<T> {
+    pub fn checkpoint(self) -> Checkpoint<T> {
+        self.entries[self.cursor]
+    }
+    pub fn current(self) -> T {
+        self.entries[self.cursor].value
+    }
+    pub fn revision(self) -> i64 {
+        self.entries[self.cursor].revision
+    }
+    pub fn previous(self) -> Option<T> {
+        if self.cursor == 0 {
+            return .None;
+        }
+        .Some(self.entries[self.cursor - 1].value)
+    }
+    pub fn at(self, revision: i64) -> Option<T> {
+        for entry in self.entries {
+            if entry.revision == revision {
+                return .Some(entry.value);
+            }
+        }
+        .None
+    }
+
+    /// Return retained checkpoints strictly after the baseline through the cursor.
+    /// None distinguishes an evicted, discarded or future baseline from no changes.
+    pub fn changes_since(self, baseline: i64) -> Option<Vec<Checkpoint<T>>> {
+        var found = false;
+        var changes: Vec<Checkpoint<T>> = [];
+        for i in 0 .. self.cursor + 1 {
+            let entry = self.entries[i];
+            if found {
+                changes.push(entry);
+            }
+            if entry.revision == baseline {
+                found = true;
+            }
+        }
+        if !found {
+            return .None;
+        }
+        .Some(changes)
+    }
+
+    /// Return the new revision. Discarded revision numbers are never reused.
+    pub fn record(var self, value: T) -> Result<i64, TimelineError> {
+        if self.latest == 9223372036854775807 {
+            return .Err(.Exhausted);
+        }
+        while self.entries.len() > self.cursor + 1 {
+            _ = self.entries.pop();
+        }
+        if self.entries.len() == self.capacity {
+            _ = self.entries.remove(0);
+        }
+        self.latest += 1;
+        self.entries.push(Checkpoint { revision: self.latest, value: value });
+        self.cursor = self.entries.len() - 1;
+        .Ok(self.latest)
+    }
+    pub fn undo(var self) -> bool {
+        if self.cursor == 0 {
+            return false;
+        }
+        self.cursor -= 1;
+        true
+    }
+    pub fn redo(var self) -> bool {
+        if self.cursor + 1 == self.entries.len() {
+            return false;
+        }
+        self.cursor += 1;
+        true
+    }
+}
+
+#[test]
+fn revision_exhaustion_preserves_redo() {
+    var history = start("draft", 2).expect("history");
+    history.latest = 9223372036854775806;
+    assert(history.record("final").expect("last revision") == 9223372036854775807);
+    assert(history.undo());
+    match history.record("overflow") {
+        .Err(.Exhausted) => assert(history.current() == "draft"),
+        _ => panic("expected revision exhaustion"),
+    }
+    assert(history.redo() && history.current() == "final");
+}

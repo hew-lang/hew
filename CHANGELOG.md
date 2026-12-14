@@ -15,6 +15,10 @@
   the target C library, so you can link a guest without installing Rust.
 - Browser programs can split strings into lines and use `std.deque`.
   Deques support both ends and close on scope exit.
+- Preview machine events with `std.machine.preview`, commit reviewed events
+  with `std.machine.plan` and search for counterexamples with
+  `std.machine.explore`. Keep bounded undo and redo history with
+  `std.timeline`. See the [value tools guide](docs/guides/value-tools.md).
 - WASI programs can combine paths, inspect files and expand glob patterns
   under directories preopened by the host.
 - Browser programs can wait for an absolute deadline with `sleep_until`.

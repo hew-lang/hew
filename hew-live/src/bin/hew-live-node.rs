@@ -1,7 +1,7 @@
 //! Native node adapter for the portable component host.
 
-use std::io::{BufRead, Write};
-use std::path::PathBuf;
+use std::io::{BufRead, Read, Write};
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use clap::{Args, Parser, Subcommand};
@@ -140,6 +140,15 @@ enum Operation {
         output: PathBuf,
         #[command(flatten)]
         tools: BuildTools,
+    },
+    /// Export a checked job contract for an independently built component.
+    Describe {
+        #[arg(long)]
+        component: PathBuf,
+        #[arg(long)]
+        operation: String,
+        #[arg(long)]
+        revision: std::num::NonZeroI64,
     },
     /// Host portable components behind an authenticated typed node grant.
     Serve {
@@ -305,6 +314,31 @@ async fn request(
     }
 }
 
+fn describe(component: &Path, operation: &str, revision: std::num::NonZeroI64) -> Result<Value> {
+    if revision.get() < 1
+        || !operation.contains('.')
+        || !operation.split('.').all(|part| {
+            part.starts_with(|c: char| c == '_' || c.is_ascii_alphabetic())
+                && part.bytes().all(|b| b == b'_' || b.is_ascii_alphanumeric())
+        })
+    {
+        return Err("expected a qualified operation and a positive revision".into());
+    }
+    let host = host::Host::jobs()?;
+    let mut bytes = Vec::new();
+    std::fs::File::open(component)?
+        .take((host.policy().max_component_bytes as u64).saturating_add(1))
+        .read_to_end(&mut bytes)?;
+    let module = host.prepare_job(&bytes)?;
+    Ok(json!({
+        "operation": operation,
+        "revision": revision.get(),
+        "digest": network::format_digest(module.digest()),
+        "size": bytes.len(),
+        "profile": host.job_profile(),
+    }))
+}
+
 #[tokio::main(flavor = "current_thread")]
 async fn main() -> Result<()> {
     match Options::parse().command {
@@ -327,6 +361,14 @@ async fn main() -> Result<()> {
             tools,
         } => {
             std::fs::write(output, build::build(&source, &tools.toolchain()?)?)?;
+        }
+        Operation::Describe {
+            component,
+            operation,
+            revision,
+        } => {
+            let contract = describe(&component, &operation, revision)?;
+            println!("{}", serde_json::to_string_pretty(&contract)?);
         }
         Operation::Serve {
             native,

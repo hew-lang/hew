@@ -1,5 +1,5 @@
 import portable.{self, Transform};
-import processor;
+import processor.{self, Contract};
 import std.string;
 import std.fs;
 import std.encoding.json;
@@ -10,6 +10,16 @@ import std.stream;
 import control.{Control, Event, Replacement, Status};
 
 pub const COMPONENT_LIMIT: i64 = 32 * 1024 * 1024;
+
+// The descriptor carries no paths. The artefact sits beside it under
+// the same name without the final .json suffix.
+pub type Descriptor {
+    operation: string;
+    revision: i64;
+    digest: string;
+    size: i64;
+    profile: processor.JobProfile;
+}
 
 fn valid_name(name: string) -> bool {
     if name.is_empty() || name == "--" {
@@ -44,6 +54,7 @@ type Claim {
     charge: i64;
     pinned: bool;
     digest: Option<string>;
+    contract: Option<Contract>;
 }
 
 fn charge(module: Option<Transform>) -> i64 {
@@ -60,6 +71,7 @@ pub type JobResult {
     outcome: string @3;
     body: string @4;
     digest: Option<string> @5;
+    contract: Option<Contract> @6;
 }
 
 pub enum Lookup {
@@ -102,17 +114,20 @@ pub enum Outcome {
 pub type Binding {
     name: string;
     digest: string;
+    contract: Option<Contract>;
 }
 
 type PendingJob {
     job: Job;
     digest: string;
+    contract: Option<Contract>;
 }
 
 type Handoff {
     worker: string;
     seq: i64;
     digest: string;
+    contract: Option<Contract>;
 }
 
 type Snapshot {
@@ -133,14 +148,13 @@ type Checkpoint {
     checksum: string;
 }
 
-fn restore_module(root: string, digest: string) -> Transform {
+fn restore_module(root: string, digest: string, contract: Option<Contract>) -> Transform {
     assert(digest.byte_len() == 64 && valid_name(digest));
     let data = fs.read_nofollow(f"{root}/components/{digest}", COMPONENT_LIMIT).expect("read saved transform");
-    let code = portable.transform(data);
-    if code.digest != digest {
+    if portable.digest(data) != digest {
         panic("transform digest mismatch");
     }
-    code
+    Transform { artifact: data, digest, contract }
 }
 
 // The queue owns admission, including the executing slots. Notifications
@@ -156,6 +170,10 @@ pub actor Queue {
     var results: Vec<JobResult> = [];
     var running: HashMap<string, Claim> = HashMap.new();
     var signals: HashMap<string, stream.Sink<()>> = HashMap.new();
+    // A hint belongs to an idle session. Claims and receipts remain the
+    // sole record of who owns a job, even if the hint is already stale.
+    var offers: HashMap<string, string> = HashMap.new();
+    var idle: HashMap<string, string> = HashMap.new();
     var highest: i64 = 0;
     var completed: i64 = 0;
     var uncertain: i64 = 0;
@@ -191,8 +209,9 @@ pub actor Queue {
         }
         var pending: Vec<PendingJob> = [];
         for work in waiting {
-            let digest = work.module.expect("queued transform").digest;
-            pending.push(PendingJob { job: work.job, digest });
+            let code = work.module.expect("queued transform");
+            let digest = code.digest;
+            pending.push(PendingJob { job: work.job, digest, contract: code.contract });
             if !needed.contains(digest) {
                 needed.push(digest);
             }
@@ -200,7 +219,7 @@ pub actor Queue {
         var dispatched: Vec<Handoff> = [];
         for worker in running.keys() {
             let claim = running.get(worker).expect("worker claim");
-            dispatched.push(Handoff { worker, seq: claim.seq, digest: claim.digest.expect("claimed transform") });
+            dispatched.push(Handoff { worker, seq: claim.seq, digest: claim.digest.expect("claimed transform"), contract: claim.contract });
         }
         let payload = json.encode(Snapshot {
             workers,
@@ -228,7 +247,9 @@ pub actor Queue {
     receive fn persist(root: string) {
         assert(directory.is_empty() && highest == 0 && !published.is_empty());
         directory = root;
-        fs.mkdir_private(f"{root}/components").expect("create component store");
+        // The launcher creates a private queue root. Child directories
+        // inherit its access controls on Windows.
+        fs.mkdir(f"{root}/components").expect("create component store");
         for code in published.values() {
             save_module(code);
         }
@@ -242,8 +263,8 @@ pub actor Queue {
     fn catalogue() -> Vec<Binding> {
         var entries: Vec<Binding> = [];
         for name in published.keys() {
-            let digest = published.get(name).expect("published transform").digest;
-            entries.push(Binding { name, digest });
+            let code = published.get(name).expect("published transform");
+            entries.push(Binding { name, digest: code.digest, contract: code.contract });
         }
         entries
     }
@@ -261,10 +282,10 @@ pub actor Queue {
         directory = root;
         retained = fs.list_dir(f"{root}/components").expect("list saved transforms");
         for binding in state.bindings {
-            published.insert(binding.name, restore_module(root, binding.digest));
+            published.insert(binding.name, restore_module(root, binding.digest, binding.contract));
         }
         for entry in state.pending {
-            let code = restore_module(root, entry.digest);
+            let code = restore_module(root, entry.digest, entry.contract);
             reserved += code.artifact.len();
             waiting.push(Work { job: entry.job, module: .Some(code) });
         }
@@ -285,6 +306,7 @@ pub actor Queue {
                 outcome: "unknown",
                 body: "",
                 digest: .Some(lost.digest),
+                contract: lost.contract,
             });
         }
         commit();
@@ -319,7 +341,7 @@ pub actor Queue {
 
     // An empty predecessor creates a name. Hash the actual bytes here so a
     // caller cannot publish different code under a previously accepted digest.
-    receive fn publish(name: string, expected: string, replacement: bytes) -> Result<string, string> {
+    receive fn publish(name: string, expected: string, replacement: bytes, descriptor: Option<Descriptor>) -> Result<string, string> {
         if closed {
             return .Err("queue closed");
         }
@@ -333,13 +355,33 @@ pub actor Queue {
         if current != expected {
             return .Err("stale digest");
         }
-        let next = portable.transform(replacement);
+        let digest = portable.digest(replacement);
+        var contract: Option<Contract> = .None;
+        if let .Some(spec) = descriptor {
+            if spec.size != replacement.len() || spec.digest != digest || (spec.size as u64) > spec.profile.component_bytes {
+                return .Err("component does not match descriptor");
+            }
+            contract = .Some(Contract { operation: spec.operation, revision: spec.revision, profile: spec.profile });
+        }
+        if let .Some(previous) = published.get(name) {
+            if json.encode(previous.contract) != json.encode(contract) {
+                return .Err("different transform contract");
+            }
+        }
+        let next = Transform { artifact: replacement, digest, contract };
         if !directory.is_empty() {
             save_module(next);
         }
         published.insert(name, next);
         commit();
         .Ok(next.digest)
+    }
+
+    receive fn describe(name: string) -> Option<Binding> {
+        if let .Some(code) = published.get(name) {
+            return .Some(Binding { name, digest: code.digest, contract: code.contract });
+        }
+        .None
     }
 
     // Lookup and admission share one actor turn. A later publication cannot
@@ -388,8 +430,50 @@ pub actor Queue {
         highest = job.seq;
         waiting.push(Work { job, module });
         commit();
-        wake();
+        notify(job.target, module);
         .Queued
+    }
+
+    // Compare the typed, decoded profile on both sides. Field order in
+    // an operator's JSON file does not affect this comparison.
+    receive fn offer(name: string, profile: processor.JobProfile) {
+        assert(workers.contains(name));
+        offers.insert(name, json.encode(profile));
+    }
+
+    fn eligible(name: string, module: Option<Transform>) -> bool {
+        if let .Some(code) = module {
+            if let .Some(contract) = code.contract {
+                return offers.get(name) == .Some(json.encode(contract.profile));
+            }
+        }
+        true
+    }
+
+    // For a single movable job, wake a matching idle worker first. As
+    // soon as there is a backlog, let every available worker pull again.
+    // This never reserves a job or waits for a busy worker to finish.
+    fn notify(target: string, module: Option<Transform>) {
+        if waiting.len() == 1 && target.is_empty() {
+            if let .Some(code) = module {
+                for peer in workers {
+                    if idle.get(peer) == .Some(code.digest) && eligible(peer, module) {
+                        if let .Some(signal) = signals.get(peer) {
+                            if signal.try_send(()).is_ok() {
+                                return;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        wake();
+    }
+
+    receive fn withdraw(name: string) {
+        if idle.remove(name).is_some() && !waiting.is_empty() {
+            wake();
+        }
     }
 
     fn wake() {
@@ -403,7 +487,7 @@ pub actor Queue {
     // Prefer the next movable job only when it matches this session's
     // last successful transform. The head can be passed once. No worker
     // waits for a match and targeted or stateful work keeps its order.
-    fn choose(index: i64, recent: string) -> i64 {
+    fn choose(index: i64, recent: string, name: string) -> i64 {
         if recent.is_empty() || index + 1 >= waiting.len() {
             return index;
         }
@@ -419,7 +503,7 @@ pub actor Queue {
             return index;
         }
         if let .Some(next) = waiting[index + 1].module {
-            if next.digest == recent {
+            if next.digest == recent && eligible(name, .Some(next)) {
                 deferred = head.job.seq;
                 return index + 1;
             }
@@ -427,41 +511,66 @@ pub actor Queue {
         index
     }
 
-    receive fn take(name: string, recent: string) -> Option<Work> {
+    fn claim_next(name: string, recent: string) -> Option<Work> {
         if closed || !workers.contains(name) || running.contains_key(name) {
             return .None;
         }
+        let _ = idle.remove(name);
         for index in 0..waiting.len() {
-            if waiting[index].job.target.is_empty() || waiting[index].job.target == name {
-                let selected = choose(index, recent);
+            if (waiting[index].job.target.is_empty() || waiting[index].job.target == name) && eligible(name, waiting[index].module) {
+                let selected = choose(index, recent, name);
                 let work = waiting.remove(selected);
                 // Keep only the accepted identity after handing off the bytes.
                 let digest: Option<string> = match work.module {
                     .Some(code) => .Some(code.digest),
                     .None => .None,
                 };
+                let contract: Option<Contract> = match work.module {
+                    .Some(code) => code.contract,
+                    .None => .None,
+                };
                 running.insert(name, Claim {
+                    contract,
                     seq: work.job.seq,
                     charge: charge(work.module),
                     pinned: !work.job.target.is_empty(),
                     digest,
                 });
-                commit();
-                if !directory.is_empty() {
-                    println(f"claimed {work.job.seq} {name}");
-                }
                 return .Some(work);
             }
+        }
+        if !recent.is_empty() {
+            idle.insert(name, recent);
         }
         .None
     }
 
-    receive fn finish(seq: i64, name: string, outcome: Outcome) {
+    fn announce(name: string, next: Option<Work>) {
+        if !directory.is_empty() {
+            if let .Some(work) = next {
+                println(f"claimed {work.job.seq} {name}");
+            }
+        }
+    }
+
+    receive fn take(name: string, recent: string) -> Option<Work> {
+        let next = claim_next(name, recent);
+        if next.is_some() {
+            commit();
+            announce(name, next);
+        }
+        next
+    }
+
+    // Persist the receipt and any next claim together. A crash can leave
+    // one uncertain delivery for this worker, never two. A late reply
+    // cannot release a newer claim or pull another job.
+    receive fn finish(seq: i64, name: string, outcome: Outcome, recent: Option<string>) -> Option<Work> {
         let claim = running.get(name);
         if claim.is_none() || claim.expect("worker claim").seq != seq {
             late += 1;
             println(f"late {seq} {name}");
-            return;
+            return .None;
         }
         let finished = running.remove(name).expect("finished claim");
         reserved -= finished.charge;
@@ -495,9 +604,15 @@ pub actor Queue {
             .Output(text) => text,
             _ => "",
         };
-        remember(JobResult { seq, worker: name, outcome: result, body, digest: finished.digest });
+        remember(JobResult { seq, worker: name, outcome: result, body, digest: finished.digest, contract: finished.contract });
+        let next: Option<Work> = match recent {
+            .Some(digest) => claim_next(name, digest),
+            .None => .None,
+        };
         commit();
         println(f"{result} {seq} {name}");
+        announce(name, next);
+        next
     }
 
     fn remember(receipt: JobResult) {
@@ -637,7 +752,7 @@ fn execute(ready: Ready, work: Work) -> Outcome {
     }
 }
 
-fn join(member: cluster.Member, router: Option<Transform>, name: string) -> Option<Ready> {
+fn join(queue: Queue, member: cluster.Member, router: Option<Transform>, name: string) -> Option<Ready> {
     let module = match router {
         .Some(value) => value,
         .None => {
@@ -645,6 +760,11 @@ fn join(member: cluster.Member, router: Option<Transform>, name: string) -> Opti
                 println(f"grant {name} {reason}");
                 return .None;
             };
+            let profile = worker.profile() handle reason {
+                println(f"profile {name} {reason}");
+                return .None;
+            };
+            queue.offer(name, profile).expect("register worker profile");
             println(f"ready {name} {member.session} isolated");
             return .Some(.Isolated(worker));
         }
@@ -677,6 +797,7 @@ pub fn attend(queue: Queue, name: string, module: Option<Transform>) {
         // keeps its handle but takes no jobs until it is alive again.
         if let .Some(previous) = last {
             if service.retired(snapshot, previous) {
+                queue.withdraw(name).expect("withdraw retired session");
                 println(f"left {name}");
                 current = .None;
                 last = .None;
@@ -688,7 +809,7 @@ pub fn attend(queue: Queue, name: string, module: Option<Transform>) {
             if last.is_none() {
                 last = .Some(live);
                 current = scope within 60s {
-                    join(live, module, name)
+                    join(queue, live, module, name)
                 } handle problem {
                     println(f"join failed {name} {problem}");
                     .None
@@ -703,11 +824,11 @@ pub fn attend(queue: Queue, name: string, module: Option<Transform>) {
                 paused = false;
             }
             if let .Some(ready) = current {
-                if let .Some(work) = queue.take(name, recent).expect("claim work") {
+                var next = queue.take(name, recent).expect("claim work");
+                while let .Some(work) = next {
                     let result = scope within 30s {
                         execute(ready, work)
                     } handle _ { .Unknown };
-                    queue.finish(work.job.seq, name, result).expect("record result");
                     match result {
                         .Output(_) | .Filtered => {
                             if let .Some(code) = work.module {
@@ -719,10 +840,18 @@ pub fn attend(queue: Queue, name: string, module: Option<Transform>) {
                         }
                         _ => {}
                     }
-                    continue;
+                    // A grant belongs to one session. Recheck membership
+                    // after every remote call, even with a full backlog.
+                    let now = peers.snapshot().expect("membership after job");
+                    let pull: Option<string> = match member_for(now, name) {
+                        .Some(peer) if peer.session == live.session && current.is_some() => .Some(recent),
+                        _ => .None,
+                    };
+                    next = queue.finish(work.job.seq, name, result, pull).expect("record result");
                 }
             }
         } else if last.is_some() && !paused {
+            queue.withdraw(name).expect("withdraw paused session");
             println(f"paused {name}");
             paused = true;
         }

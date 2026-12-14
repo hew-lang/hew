@@ -137,6 +137,13 @@ Old spellings and layouts quoted below are history, not current guidance.
 
 ### Native, ABI and wire changes
 
+- Rebuild the experimental live transport and re-emit the `Processor`
+  interface for both peers. The grant advertises a job profile and
+  `TransformJob` carries an optional contract. Set it to `.None` for a
+  local component. Result readers must accept the new `contract` field.
+  Drain development queues created before this change and start with a
+  new state directory.
+
 - Rebuild native programs and hosts. The consumed node record now holds
   `listen`, `key`, `cluster` and `seeds` in that order. Hosts entering a
   compiled module without a Hew executable entry must call the selected

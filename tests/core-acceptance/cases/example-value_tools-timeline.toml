@@ -1,0 +1,11 @@
+[[case]]
+id = "example-value_tools-timeline"
+intent = "Undo returns to the draft and a new edit discards the old future."
+source = "../../examples/value_tools/timeline.hew"
+engines = ["threads", "wasi", "vm"]
+suites = ["acceptance"]
+timeout_seconds = 30
+
+[case.expected]
+stdout_file = "../../examples/value_tools/timeline.expected"
+exit = 0

@@ -1,11 +1,11 @@
 # Preview, commit, search and retain Hew values
 
-| Task | Module | Runnable example | Expected result |
-| --- | --- | --- | --- |
-| Inspect one possible future | [std.machine.preview](../../std/machine/preview.hew) | [preview.hew](../../examples/value_tools/preview.hew) | The candidate is Held and the original remains Free |
-| Accept a reviewed event | [std.machine.plan](../../std/machine/plan.hew) | [plan.hew](../../examples/value_tools/plan.hew) | One committed confirmation |
-| Find a failing event sequence | [std.machine.explore](../../std/machine/explore.hew) | [explore.hew](../../examples/value_tools/explore.hew) | One event violates the property |
-| Keep undo history | [std.timeline](../../std/timeline.hew) | [timeline.hew](../../examples/value_tools/timeline.hew) | Undo restores draft |
+| Task                          | Module                                               | Runnable example                                        | Expected result                                     |
+| ----------------------------- | ---------------------------------------------------- | ------------------------------------------------------- | --------------------------------------------------- |
+| Inspect one possible future   | [std.machine.preview](../../std/machine/preview.hew) | [preview.hew](../../examples/value_tools/preview.hew)   | The candidate is Held and the original remains Free |
+| Accept a reviewed event       | [std.machine.plan](../../std/machine/plan.hew)       | [plan.hew](../../examples/value_tools/plan.hew)         | One committed confirmation                          |
+| Find a failing event sequence | [std.machine.explore](../../std/machine/explore.hew) | [explore.hew](../../examples/value_tools/explore.hew)   | One event violates the property                     |
+| Keep undo history             | [std.timeline](../../std/timeline.hew)               | [timeline.hew](../../examples/value_tools/timeline.hew) | Undo restores draft                                 |
 
 ## Set up the checkout
 
@@ -38,13 +38,13 @@ Handle `Stale` by reviewing a fresh proposal, `Invalid` by revising the action a
 
 `explore.run(initial, events, valid, depth, max_states)` checks the root and then explores breadth first. Supply deterministic predicates and an ordered, finite list of events for each state. The first violation has a shortest trace for this generator. Ties follow event order. Replay the returned events from the initial value with the same per-step limit.
 
-| Result | Meaning |
-| --- | --- |
-| `Complete` | All generated paths ended without a violation |
-| `Violation(trace)` | The property failed. An empty trace identifies the root |
-| `StepFailed(trace, error)` | The last event in the trace failed to evaluate |
-| `DepthLimit` | At least one path could continue past the requested depth |
-| `StateLimit` | The next node would exceed the budget |
+| Result                     | Meaning                                                   |
+| -------------------------- | --------------------------------------------------------- |
+| `Complete`                 | All generated paths ended without a violation             |
+| `Violation(trace)`         | The property failed. An empty trace identifies the root   |
+| `StepFailed(trace, error)` | The last event in the trace failed to evaluate            |
+| `DepthLimit`               | At least one path could continue past the requested depth |
+| `StateLimit`               | The next node would exceed the budget                     |
 
 The root consumes one state. Negative depth and nonpositive state budgets return their corresponding limit. Every path counts, including revisits and ignored events. There is no state deduplication, so cycles require bounds. Memory depends on two adjacent breadth-first frontiers, the machine values and their full paths. Budgets do not bound callback work or the size of the event lists. Search covers a single machine and the supplied event domain.
 

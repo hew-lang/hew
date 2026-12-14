@@ -126,9 +126,14 @@ impl Server {
             .lock()
             .map_err(|_| "job cache unavailable")?
             .insert(identity.clone(), std::sync::Arc::new(cache));
+        let grant = serde_json::json!({
+            "identity": identity,
+            "profile": self.control.host.job_profile(),
+        })
+        .to_string();
         self.control
             .worker
-            .execute(move |driver| driver.grant(&identity, Service::Processor))
+            .execute(move |driver| driver.grant(&grant, Service::Processor))
             .await
     }
 
@@ -448,7 +453,7 @@ pub fn prepare(
     }
     for name in [
         "grant",
-        "grant_processor",
+        "grant_jobs",
         "revoke",
         "close_server",
         "connect",

@@ -42,6 +42,49 @@ fn run_pkg(home: &Path, project: &Path, args: &[&str]) -> Output {
 }
 
 #[test]
+fn install_checks_the_project_and_the_locked_path_manifest_before_writing() {
+    let project = tempfile::tempdir().unwrap();
+    let home = tempfile::tempdir().unwrap();
+    let root = project.path();
+    let lock = root.join("hew.lock");
+    let install = |args: &[&str]| run_pkg(home.path(), root, args);
+    let refused = |args: &[&str]| {
+        let result = install(args);
+        assert!(!result.status.success(), "{}", describe_output(&result));
+        assert!(
+            String::from_utf8_lossy(&result.stderr).contains("E_PKG_COMPILER_RANGE"),
+            "{}",
+            describe_output(&result)
+        );
+    };
+    std::fs::write(
+        root.join("hew.toml"),
+        "[package]\nname = \"app\"\nversion = \"1.0.0\"\nhew = \">=9.0\"\n",
+    )
+    .unwrap();
+    refused(&["install", "--offline"]);
+    assert!(!lock.exists());
+
+    write_manifest(root, "calc = { path = \"calc\", version = \"1\" }\n");
+    std::fs::create_dir(root.join("calc")).unwrap();
+    let dependency = root.join("calc/hew.toml");
+    let manifest = "[package]\nname = \"calc\"\nversion = \"1.0.0\"\n";
+    std::fs::write(&dependency, manifest).unwrap();
+    std::fs::write(
+        root.join("calc/calc.hew"),
+        "pub fn answer() -> i64 { 42 }\n",
+    )
+    .unwrap();
+    let result = install(&["install", "--offline"]);
+    assert!(result.status.success(), "{}", describe_output(&result));
+    let before = std::fs::read(&lock).unwrap();
+    std::fs::write(&dependency, format!("{manifest}hew = \">=9.0\"\n")).unwrap();
+    refused(&["install", "--locked"]);
+    refused(&["install", "--offline"]);
+    assert_eq!(std::fs::read(lock).unwrap(), before);
+}
+
+#[test]
 fn pkg_path_dependency_adds_installs_and_builds() {
     require_codegen();
     let workspace = tempfile::Builder::new()

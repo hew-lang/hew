@@ -74,6 +74,8 @@
 
 ### Changed (breaking)
 
+- `hew install` now checks compiler requirements for the project, path
+  dependencies and cached packages, including locked and offline installs.
 - `std.crypto.password.verify` reports unreadable password records as
   `MalformedHash` even when the outer PHC format parses.
 - Configure node listeners, seeds and dials with endpoint URIs. Native

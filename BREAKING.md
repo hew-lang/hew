@@ -67,6 +67,12 @@ Old spellings and layouts quoted below are history, not current guidance.
 
 ### Behaviour changes
 
+- `hew install` checks each selected manifest’s `hew` range even when
+  the package is already cached. If a locked dependency excludes the
+  compiler, choose a compatible package version and run `hew install`
+  without `--locked` to refresh the lock. Offline installs can select
+  a compatible version already in the cache.
+
 - `std.crypto.password.verify` returns `.Err(.MalformedHash)` for an
   incomplete or unsupported password record, including a PHC string
   missing its salt or digest. Handle the error separately from

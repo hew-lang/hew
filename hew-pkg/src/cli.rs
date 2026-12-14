@@ -863,6 +863,7 @@ pub(crate) fn install_dependencies(
     mode: InstallMode,
     native_target: Option<&str>,
 ) -> Result<BTreeMap<PathBuf, PathBuf>, String> {
+    manifest::check_compiler_range(&m.package)?;
     let lock_path = root.join(crate::project::LOCK_FILE);
     // Native pins carry forward only where this install selects prebuilts.
     let previous_lockfile = native_target

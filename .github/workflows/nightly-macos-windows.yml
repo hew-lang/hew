@@ -6,7 +6,7 @@ name: Nightly macOS and Windows
 
 on:
   schedule:
-    # Offset from nightly-sanitizers (06:00) and coverage-nightly (07:00).
+    # Offset from nightly-sanitizers (06:00) and weekly coverage (Sun 07:00).
     - cron: "0 8 * * *"
   workflow_dispatch:
   # A change to this workflow proves itself before it merges.

@@ -1,0 +1,53 @@
+name: Dependency advisories
+
+# New security advisories are published against dependencies that have not
+# changed, so this runs on a schedule rather than only at release time.
+on:
+  schedule:
+    - cron: "30 5 * * *"
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - .github/workflows/advisories.yml
+      - deny.toml
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  advisories:
+    name: Rust and npm advisories
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
+        with:
+          persist-credentials: false
+
+      - uses: ./.github/actions/setup-rust-build
+        with:
+          tools: cargo-deny@0.19.6
+          cache-shared-key: advisories
+
+      - name: Rust workspace advisories
+        run: cargo deny --locked check advisories --deny warnings
+
+      - name: Set up Node.js
+        uses: actions/setup-node@48b55a011bda9f5d6aeb4c2d9c7362e8dae4041e # v6.4.0
+        with:
+          node-version: 24
+
+      - name: Published npm package advisories
+        run: |
+          set -euo pipefail
+          status=0
+          for dir in hew-sandbox-vm hew-live/typescript; do
+            echo "::group::${dir}"
+            (cd "${dir}" && npm audit --omit=dev --audit-level=moderate) || status=1
+            echo "::endgroup::"
+          done
+          exit "${status}"

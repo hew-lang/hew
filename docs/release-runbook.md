@@ -764,7 +764,8 @@ cause keyword-highlighting gaps that are invisible from this repo's CI.
 | Host and extern-byte safety           | nightly-sanitizers.yml (`test-host-safety`, `test-extern-bytes-safety`) | Blocks nightly result; review when relevant               |
 | Bounded parser fuzz smoke             | nightly-sanitizers.yml (`make fuzz-smoke`)                              | Blocks nightly result; review when relevant               |
 | Minimal runtime, link-race & lowering | nightly-extras.yml (daily / manual dispatch)                            | Blocks nightly result; dispatch before same-day cut       |
-| Runtime E2E and workspace coverage    | coverage-nightly.yml (daily / manual dispatch)                          | Informational; dispatch when coverage evidence needed     |
+| Runtime E2E and workspace coverage    | coverage.yml (weekly / manual dispatch)                                 | Informational; dispatch when coverage evidence needed     |
+| Rust and npm security advisories      | advisories.yml (daily / manual dispatch)                                | Fix or record before the cut; release-checks also gates   |
 | TSan (Rust runtime)                   | Local `make tsan`; no current workflow job                              | Assess gap when affected; prior decisions may apply       |
 | Miri                                  | Local `make miri`; no current workflow job                              | Assess gap when affected; prior decisions may apply       |
 | Codegen silent-failure lint           | codegen-lint.yml (PR)                                                   | Advisory                                                  |

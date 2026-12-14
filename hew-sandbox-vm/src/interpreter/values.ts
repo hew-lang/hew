@@ -38,6 +38,7 @@ export interface VmVector {
   /** Normal Vec live length; absent for materialized vectors and byte views. */
   length?: number;
   closed?: boolean;
+  storageChanged?: () => void;
   prepareMutation?: (
     capacity: number,
     detached: boolean,
@@ -101,6 +102,7 @@ export type VmValue =
       entries: Map<string, { key: VmValue; value: VmValue }>;
       capacity?: number;
       tombstones?: Set<number>;
+      storageChanged?: () => void;
       prepareInsert?: (
         staged: Extract<VmValue, { kind: "map" }>,
         slot: string,
@@ -367,7 +369,8 @@ export function mutableVector(
     (storage.bytes && capacity > 0xffffffff)
   )
     throw new Error("vector capacity overflow");
-  if (detached || capacity !== storage.capacity || appended?.length)
+  const changed = detached || capacity !== storage.capacity;
+  if (changed || appended?.length)
     value.prepareMutation?.(capacity, detached, appended);
   if (detached) {
     const items = vectorItems(value).map(cloneValue);
@@ -392,6 +395,7 @@ export function mutableVector(
   } else if (storage.bytes && (value.offset ?? 0) + needed > capacity) {
     value.offset = 0;
   }
+  if (changed) value.storageChanged?.();
   return value;
 }
 

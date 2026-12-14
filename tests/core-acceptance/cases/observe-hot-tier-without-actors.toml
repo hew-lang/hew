@@ -4,7 +4,7 @@ intent = "With HEW_OBSERVE=hot, a program that starts no actor reads the hot tie
 source = "cases/observe-hot-tier-without-actors.hew"
 suites = ["acceptance"]
 timeout_seconds = 30
-engines = ["threads", "wasi"]
+engines = ["threads", "wasi", "vm"]
 
 [case.env]
 HEW_OBSERVE = "hot"

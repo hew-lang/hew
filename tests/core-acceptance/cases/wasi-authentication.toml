@@ -2,7 +2,8 @@
 id = "wasi-authentication"
 intent = "JWT signing agrees byte for byte across hosts. The same issuer, audience and signature checks apply. Password hashes use independent salts and distinguish mismatches from invalid data."
 source = "cases/wasi-authentication.hew"
-engines = ["threads", "wasi"]
+engines = ["threads", "wasi", "vm"]
+vm_live = true
 suites = ["acceptance", "safety"]
 timeout_seconds = 90
 

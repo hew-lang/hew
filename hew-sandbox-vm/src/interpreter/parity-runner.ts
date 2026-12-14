@@ -12,6 +12,7 @@ import {
 interface CliArgs {
   bytecodePath: string;
   seed: number;
+  live: boolean;
   stepBudget: number;
   /// A file whose contents are the program's standard input.
   stdinPath: string | undefined;
@@ -29,12 +30,17 @@ const INSTRUCTION_LIMIT = 10_000_000;
 function parseArgs(argv: string[]): CliArgs {
   let bytecodePath: string | undefined;
   let seed = DEFAULT_SEED;
+  let live = false;
   let stepBudget = INSTRUCTION_LIMIT;
   let stdinPath: string | undefined;
   let contextPath: string | undefined;
 
   for (let index = 0; index < argv.length; index += 1) {
     const arg = argv[index];
+    if (arg === "--live") {
+      live = true;
+      continue;
+    }
     if (arg === "--step-budget") {
       stepBudget = Number(argv[++index]);
       if (!Number.isSafeInteger(stepBudget) || stepBudget <= 0) {
@@ -72,11 +78,11 @@ function parseArgs(argv: string[]): CliArgs {
 
   if (!bytecodePath) {
     throw new Error(
-      "usage: parity-runner <bytecode.json> [--seed <integer>] [--step-budget <integer>] [--stdin <file>] [--context <file>]",
+      "usage: parity-runner <bytecode.json> [--live] [--seed <integer>] [--step-budget <integer>] [--stdin <file>] [--context <file>]",
     );
   }
 
-  return { bytecodePath, seed, stepBudget, stdinPath, contextPath };
+  return { bytecodePath, live, seed, stepBudget, stdinPath, contextPath };
 }
 
 try {
@@ -103,6 +109,8 @@ try {
   if (picks !== undefined && (!Number.isSafeInteger(picks) || picks < 0)) {
     throw new Error("invalid scheduler budget");
   }
+  if (args.live && args.stdinPath && fs.statSync(args.stdinPath).size)
+    throw new Error("Live parity cases cannot supply replay input");
   const trace = await runForResult(
     bytecode,
     {
@@ -110,22 +118,30 @@ try {
       argv: context.argv,
       env: context.env,
       schedulerPolicy: random ? "chaos" : "round_robin",
-      replay: {
-        seed: driver.length
-          ? BigInt(seed?.slice(5) ?? "0").toString()
-          : args.seed,
-        step_budget: args.stepBudget,
-        virtual_clock: { epoch_ms: START_MS, tick_ms: 1, current_ms: START_MS },
-        inputs:
-          args.stdinPath === undefined
-            ? []
-            : [
-                {
-                  kind: "stdin",
-                  data: fs.readFileSync(args.stdinPath, "utf8"),
-                },
-              ],
-      },
+      live: args.live,
+      stepBudget: args.stepBudget,
+      replay: args.live
+        ? undefined
+        : {
+            seed: driver.length
+              ? BigInt(seed?.slice(5) ?? "0").toString()
+              : args.seed,
+
+            virtual_clock: {
+              epoch_ms: START_MS,
+              tick_ms: 1,
+              current_ms: START_MS,
+            },
+            inputs:
+              args.stdinPath === undefined
+                ? []
+                : [
+                    {
+                      kind: "stdin",
+                      data: fs.readFileSync(args.stdinPath, "utf8"),
+                    },
+                  ],
+          },
     },
     picks,
   );

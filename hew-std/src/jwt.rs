@@ -5,39 +5,11 @@
 //! strings from `str_to_malloc` (the header-aware C-string allocator),
 //! NUL-terminated; free them with [`hew_jwt_free`]. The Hew-facing `*_hew`
 //! entrypoints return managed strings, released with `hew_string_drop`.
+use hew_auth::jwt;
+pub use hew_auth::jwt::HewJwtError;
 use hew_cabi::cabi::{cstr_to_str, str_to_malloc};
 use hew_cabi::string::{string_as_str, string_from_str, HewString};
-use jsonwebtoken::{errors::ErrorKind, Algorithm, DecodingKey, EncodingKey, Header, Validation};
 use std::os::raw::c_char;
-
-#[cfg(target_os = "wasi")]
-mod wasi;
-
-/// Map an algorithm integer to a [`jsonwebtoken::Algorithm`].
-///
-/// 0 = HS256, 1 = HS384, 2 = HS512. Returns `None` for unknown values.
-fn algo_from_i32(algo: i32) -> Option<Algorithm> {
-    match algo {
-        0 => Some(Algorithm::HS256),
-        1 => Some(Algorithm::HS384),
-        2 => Some(Algorithm::HS512),
-        _ => None,
-    }
-}
-
-/// Tagged error code surfaced across the JWT C ABI.
-#[repr(C)]
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum HewJwtError {
-    None = 0,
-    AlgorithmUnsupported = 1,
-    InvalidKey = 2,
-    TokenMalformed = 3,
-    SignatureInvalid = 4,
-    ClaimsExpired = 5,
-    AllocationFailure = 6,
-    ClaimsInvalid = 7,
-}
 
 #[cfg(test)]
 use std::cell::Cell;
@@ -147,139 +119,6 @@ unsafe fn input_str<'a>(ptr: *const c_char, err: HewJwtError) -> Result<&'a str,
     unsafe { cstr_to_str(ptr) }.ok_or(err)
 }
 
-fn classify_jwt_error(kind: &ErrorKind) -> HewJwtError {
-    match kind {
-        ErrorKind::InvalidEcdsaKey
-        | ErrorKind::InvalidEddsaKey
-        | ErrorKind::InvalidRsaKey(_)
-        | ErrorKind::RsaFailedSigning
-        | ErrorKind::Signing(_)
-        | ErrorKind::InvalidKeyFormat
-        | ErrorKind::Provider(_) => HewJwtError::InvalidKey,
-        ErrorKind::InvalidAlgorithmName | ErrorKind::MissingAlgorithm => {
-            HewJwtError::AlgorithmUnsupported
-        }
-        ErrorKind::InvalidSignature | ErrorKind::InvalidAlgorithm => HewJwtError::SignatureInvalid,
-        ErrorKind::ExpiredSignature => HewJwtError::ClaimsExpired,
-        ErrorKind::MissingRequiredClaim(_)
-        | ErrorKind::InvalidClaimFormat(_)
-        | ErrorKind::InvalidIssuer
-        | ErrorKind::InvalidAudience
-        | ErrorKind::InvalidSubject
-        | ErrorKind::ImmatureSignature => HewJwtError::ClaimsInvalid,
-        _ => HewJwtError::TokenMalformed,
-    }
-}
-
-fn validate_hmac_secret(secret: &str, algorithm: Algorithm) -> Result<(), HewJwtError> {
-    let minimum = match algorithm {
-        Algorithm::HS256 => 32,
-        Algorithm::HS384 => 48,
-        Algorithm::HS512 => 64,
-        _ => return Err(HewJwtError::AlgorithmUnsupported),
-    };
-    if secret.len() < minimum {
-        return Err(HewJwtError::InvalidKey);
-    }
-    #[cfg(target_os = "wasi")]
-    wasi::install()?;
-    Ok(())
-}
-
-fn validation_for(
-    algorithm: Algorithm,
-    expected_issuer: Option<&str>,
-    expected_audience: Option<&str>,
-) -> Result<Validation, HewJwtError> {
-    let mut validation = Validation::new(algorithm);
-    validation.leeway = 0;
-    validation.validate_nbf = true;
-    match (expected_issuer, expected_audience) {
-        (None, None) => {}
-        (Some(issuer), Some(audience)) if !issuer.is_empty() && !audience.is_empty() => {
-            validation.set_required_spec_claims(&["exp", "iss", "aud"]);
-            validation.set_issuer(&[issuer]);
-            validation.set_audience(&[audience]);
-        }
-        _ => return Err(HewJwtError::ClaimsInvalid),
-    }
-    Ok(validation)
-}
-
-/// Shared encode logic once `payload_json` and `secret` are resolved to `&str`.
-fn encode_core(payload_str: &str, secret_str: &str, algo: i32) -> Result<String, HewJwtError> {
-    let algorithm = algo_from_i32(algo).ok_or(HewJwtError::AlgorithmUnsupported)?;
-    validate_hmac_secret(secret_str, algorithm)?;
-    let claims: serde_json::Value =
-        serde_json::from_str(payload_str).map_err(|_| HewJwtError::TokenMalformed)?;
-
-    jsonwebtoken::encode(
-        &Header::new(algorithm),
-        &claims,
-        &EncodingKey::from_secret(secret_str.as_bytes()),
-    )
-    .map_err(|err| classify_jwt_error(err.kind()))
-}
-
-/// Shared decode logic once `token` and `secret` are resolved to `&str`.
-fn decode_core(token_str: &str, secret_str: &str, algo: i32) -> Result<String, HewJwtError> {
-    decode_with_policy_core(token_str, secret_str, algo, None, None)
-}
-
-fn decode_with_policy_core(
-    token_str: &str,
-    secret_str: &str,
-    algo: i32,
-    expected_issuer: Option<&str>,
-    expected_audience: Option<&str>,
-) -> Result<String, HewJwtError> {
-    let claims = verify_core(
-        token_str,
-        secret_str,
-        algo,
-        expected_issuer,
-        expected_audience,
-    )?;
-    serde_json::to_string(&claims).map_err(|_| HewJwtError::TokenMalformed)
-}
-
-fn verify_core(
-    token_str: &str,
-    secret_str: &str,
-    algo: i32,
-    expected_issuer: Option<&str>,
-    expected_audience: Option<&str>,
-) -> Result<serde_json::Value, HewJwtError> {
-    let algorithm = algo_from_i32(algo).ok_or(HewJwtError::AlgorithmUnsupported)?;
-    validate_hmac_secret(secret_str, algorithm)?;
-    let key = DecodingKey::from_secret(secret_str.as_bytes());
-    let validation = validation_for(algorithm, expected_issuer, expected_audience)?;
-    let data = jsonwebtoken::decode::<serde_json::Value>(token_str, &key, &validation)
-        .map_err(|err| classify_jwt_error(err.kind()))?;
-    let claims = data.claims;
-    if claims.get("sub").is_some_and(|value| !value.is_string())
-        || claims.get("iss").is_some_and(|value| !value.is_string())
-        || claims.get("aud").is_some_and(|value| {
-            !value.is_string()
-                && !value
-                    .as_array()
-                    .is_some_and(|values| values.iter().all(serde_json::Value::is_string))
-        })
-    {
-        return Err(HewJwtError::ClaimsInvalid);
-    }
-    match (expected_issuer, expected_audience) {
-        (None, None) if claims.get("aud").is_some() => Err(HewJwtError::ClaimsInvalid),
-        (Some(issuer), Some(_))
-            if claims.get("iss").and_then(serde_json::Value::as_str) == Some(issuer) =>
-        {
-            Ok(claims)
-        }
-        (None, None) => Ok(claims),
-        _ => Err(HewJwtError::ClaimsInvalid),
-    }
-}
-
 unsafe fn encode_impl(
     payload_json: *const c_char,
     secret: *const c_char,
@@ -289,7 +128,7 @@ unsafe fn encode_impl(
     let payload_str = unsafe { input_str(payload_json, HewJwtError::TokenMalformed) }?;
     // SAFETY: `secret` is forwarded from the FFI caller under this function's contract.
     let secret_str = unsafe { input_str(secret, HewJwtError::InvalidKey) }?;
-    encode_core(payload_str, secret_str, algo)
+    jwt::encode(payload_str, secret_str, algo)
 }
 
 unsafe fn decode_impl(
@@ -301,7 +140,7 @@ unsafe fn decode_impl(
     let token_str = unsafe { input_str(token, HewJwtError::TokenMalformed) }?;
     // SAFETY: `secret` is forwarded from the FFI caller under this function's contract.
     let secret_str = unsafe { input_str(secret, HewJwtError::InvalidKey) }?;
-    decode_core(token_str, secret_str, algo)
+    jwt::decode(token_str, secret_str, algo, None)
 }
 
 fn malloc_or_allocation_failure(s: &str) -> Result<*mut c_char, HewJwtError> {
@@ -380,7 +219,7 @@ pub unsafe extern "C" fn hew_jwt_encode_hew(
     let payload_str = unsafe { string_as_str(payload_json) };
     // SAFETY: payload_json and secret are null (canonical empty) or live managed strings.
     let secret_str = unsafe { string_as_str(secret) };
-    match encode_core(payload_str, secret_str, algo) {
+    match jwt::encode(payload_str, secret_str, algo) {
         Ok(token) => {
             set_last_jwt_error(HewJwtError::None);
             string_from_str(&token)
@@ -447,7 +286,7 @@ pub unsafe extern "C" fn hew_jwt_decode_hew(
     let token_str = unsafe { string_as_str(token) };
     // SAFETY: token and secret are null (canonical empty) or live managed strings.
     let secret_str = unsafe { string_as_str(secret) };
-    match decode_core(token_str, secret_str, algo) {
+    match jwt::decode(token_str, secret_str, algo, None) {
         Ok(json) => {
             set_last_jwt_error(HewJwtError::None);
             string_from_str(&json)
@@ -485,7 +324,7 @@ pub unsafe extern "C" fn hew_jwt_decode_with_policy_hew(
             string_as_str(expected_audience),
         )
     };
-    match decode_with_policy_core(token_str, secret_str, algo, Some(issuer), Some(audience)) {
+    match jwt::decode(token_str, secret_str, algo, Some((issuer, audience))) {
         Ok(json) => {
             set_last_jwt_error(HewJwtError::None);
             string_from_str(&json)
@@ -512,12 +351,7 @@ pub unsafe extern "C" fn hew_jwt_decode_with_policy_hew(
 pub unsafe extern "C" fn hew_jwt_decode_insecure(token: *const HewString) -> *mut HewString {
     // SAFETY: token is null (canonical empty) or a live managed string.
     let token_str = unsafe { string_as_str(token) };
-    let decode_inner = || -> Option<String> {
-        let data = jsonwebtoken::dangerous::insecure_decode::<serde_json::Value>(token_str).ok()?;
-        serde_json::to_string(&data.claims).ok()
-    };
-
-    if let Some(json) = decode_inner() {
+    if let Ok(json) = jwt::decode_insecure(token_str) {
         let result = string_from_str(&json);
         set_last_jwt_error(if result.is_null() {
             HewJwtError::AllocationFailure
@@ -553,12 +387,7 @@ pub unsafe extern "C" fn hew_jwt_validate(
     let token_str = unsafe { string_as_str(token) };
     // SAFETY: token and secret are null (canonical empty) or live managed strings.
     let secret_str = unsafe { string_as_str(secret) };
-    match verify_core(token_str, secret_str, algo, None, None) {
-        Ok(_) => 1,
-        Err(HewJwtError::ClaimsExpired) => -1,
-        Err(HewJwtError::AlgorithmUnsupported) => -2,
-        Err(_) => 0,
-    }
+    jwt::validate(token_str, secret_str, algo, None).0
 }
 
 /// Validate a JWT while requiring an exact issuer and audience.
@@ -583,12 +412,7 @@ pub unsafe extern "C" fn hew_jwt_validate_with_policy(
             string_as_str(expected_audience),
         )
     };
-    match verify_core(token_str, secret_str, algo, Some(issuer), Some(audience)) {
-        Ok(_) => 1,
-        Err(HewJwtError::ClaimsExpired) => -1,
-        Err(HewJwtError::AlgorithmUnsupported) => -2,
-        Err(_) => 0,
-    }
+    jwt::validate(token_str, secret_str, algo, Some((issuer, audience))).0
 }
 
 /// Free a C string previously returned by [`hew_jwt_encode`],
@@ -904,12 +728,8 @@ mod tests {
         }
     }
 
-    /// Crypto parity gate: a token signed with one algorithm must be
-    /// rejected (not crash, not silently accepted) when decoded against a
-    /// different algorithm. `jsonwebtoken::Validation::new(algorithm)`
-    /// checks the token header's `alg` claim against the decode-side
-    /// algorithm; a mismatch classifies as `SignatureInvalid` via
-    /// `classify_jwt_error`'s `InvalidAlgorithm` arm.
+    /// The token header must match the algorithm requested by the caller.
+    /// A mismatch reports `SignatureInvalid` on every target.
     #[test]
     fn decode_rejects_token_signed_with_different_algorithm() {
         let payload = valid_payload();

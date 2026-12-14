@@ -1,9 +1,21 @@
-import { bytesValue, UNIT, vectorItems, type VmValue } from "../values.js";
+import {
+  stringValue,
+  bytesValue,
+  UNIT,
+  vectorItems,
+  type VmValue,
+} from "../values.js";
 
 export type CryptoBridge = (request: string) => string;
 
 type CryptoResult =
-  | { ok: true; bytes?: unknown; equal?: unknown }
+  | {
+      ok: true;
+      bytes?: unknown;
+      equal?: unknown;
+      value?: unknown;
+      code?: unknown;
+    }
   | { ok: false; error?: unknown };
 
 const UTF8_DECODER = new TextDecoder("utf-8");
@@ -113,3 +125,77 @@ export function executeConstantTimeEq(
 }
 
 export { UNIT };
+
+export function wallTimeMillis(): number {
+  const now = Date.now();
+  if (!Number.isSafeInteger(now) || now < 0 || now >= 2 ** 48)
+    throw new Error("Host wall clock unavailable");
+  return now;
+}
+
+export function entropy(length: number): Uint8Array {
+  const data = new Uint8Array(length);
+  // WebCrypto caps each draw at 65,536 bytes.
+  for (let start = 0; start < length; start += 65536)
+    globalThis.crypto.getRandomValues(data.subarray(start, start + 65536));
+  return data;
+}
+
+export function uuid(version: 4 | 7): string {
+  const data = entropy(16);
+  if (version === 7) {
+    let ms = wallTimeMillis();
+    for (let i = 5; i >= 0; --i) {
+      data[i] = ms % 256;
+      ms = Math.floor(ms / 256);
+    }
+  }
+  data[6] = (version << 4) | (data[6] & 15);
+  data[8] = 128 | (data[8] & 63);
+  const hex = encodeFixedWidthHex(Array.from(data));
+  return [
+    hex.slice(0, 8),
+    hex.slice(8, 12),
+    hex.slice(12, 16),
+    hex.slice(16, 20),
+    hex.slice(20),
+  ].join("-");
+}
+
+export function authenticate(
+  bridge: CryptoBridge | undefined,
+  operation: string,
+  args: VmValue[],
+  errors: { jwtError?: number },
+): VmValue {
+  const params = args.map((value) => {
+    if (value.kind === "string") return value.value;
+    if (value.kind === "i64") return Number(value.value);
+    throw new TypeError("expected text or an integer");
+  });
+  const hashing =
+    operation === "hew_password_hash" ||
+    operation === "hew_password_hash_custom";
+  let salt;
+  if (hashing) {
+    try {
+      salt = Array.from(entropy(16));
+    } catch {
+      return stringValue("");
+    }
+  }
+  const { value, code } = invokeCryptoRaw(
+    bridge,
+    JSON.stringify({ operation, params, salt }),
+  );
+  if (
+    operation.startsWith("hew_jwt_") &&
+    !operation.startsWith("hew_jwt_validate")
+  ) {
+    if (typeof code !== "number") throw new Error("missing JWT status");
+    errors.jwtError = code;
+  }
+  if (typeof value === "number") return { kind: "i64", value: BigInt(value) };
+  if (typeof value === "string") return stringValue(value);
+  throw new Error("invalid authentication result");
+}

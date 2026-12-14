@@ -131,12 +131,18 @@ fn runtime_role_name(role: SirRuntimeVariantRole) -> super::package::RuntimeVari
 
 /// The manifest label of the native-only capability `symbol` belongs to.
 fn native_capability(symbol: &str) -> Option<String> {
-    let endpoint = hew_types::DETERMINISTIC_ENDPOINT_REJECTIONS
+    // Host identity is available to the native deterministic driver but
+    // absent from generators. Only a target rejection makes a service
+    // native-only, regardless of which policy names its endpoint.
+    hew_types::DETERMINISTIC_ENDPOINT_REJECTIONS
         .iter()
-        .find(|endpoint| endpoint.identity == symbol)?;
-    hew_types::WasmUnsupportedFeature::ALL
-        .iter()
-        .find(|feature| feature.capability_id() == endpoint.capability)
+        .chain(hew_types::GENERATE_ENDPOINT_REJECTIONS)
+        .filter(|endpoint| endpoint.identity == symbol)
+        .find_map(|endpoint| {
+            hew_types::WasmUnsupportedFeature::ALL
+                .iter()
+                .find(|feature| feature.capability_id() == endpoint.capability)
+        })
         .map(|feature| feature.label().to_string())
 }
 

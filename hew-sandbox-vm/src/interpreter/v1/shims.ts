@@ -5,6 +5,10 @@ import {
 } from "./browser-directory.js";
 import { executeCalendar } from "./calendar.js";
 import {
+  authenticate,
+  entropy,
+  uuid,
+  wallTimeMillis,
   executeConstantTimeEq,
   executeHmacSha256,
   executeShaDigest,
@@ -81,6 +85,7 @@ export interface ShimHost extends WasmBridgeOptions {
   readonly observe: import("./observe.js").RuntimeObservation;
   inActorTurn(): boolean;
   unixTimeMillis(): number;
+  errors(): { jwtError?: number; randomError?: number };
   monotonicTimeNanos(): bigint;
   fileError(
     operation: "HasError" | "LastErrorKind" | "LastErrno" | "LastError",
@@ -132,7 +137,7 @@ export type RuntimeShim = (
 type BridgeRequirement = keyof WasmBridgeOptions;
 export type HostBridges = Pick<
   import("../types.js").RunOptions,
-  BridgeRequirement | "directoryRoots"
+  BridgeRequirement | "directoryRoots" | "live"
 >;
 type OpaqueConstructor = {
   kind: "opaque";
@@ -153,6 +158,7 @@ export type Refused = {
 type Ordinary = {
   kind: "ordinary";
   shim: RuntimeShim;
+  live?: "entropy" | "clock" | "both";
   bridge?: BridgeRequirement;
 };
 type EnvelopeRelease = { handler: "envelope_release" };
@@ -244,6 +250,16 @@ function markdownRenderer(safe: boolean): Ordinary {
   });
 }
 
+function auth(operation: string, live?: Ordinary["live"]): Ordinary {
+  return {
+    kind: "ordinary",
+    bridge: "cryptoBridge",
+    live,
+    shim: (host, args) =>
+      authenticate(host.cryptoBridge, operation, args, host.errors()),
+  };
+}
+
 function bridged(bridge: BridgeRequirement, shim: RuntimeShim): Ordinary {
   return { kind: "ordinary", bridge, shim };
 }
@@ -275,6 +291,7 @@ export function registrationRefusal(
     | ExternRegistration
     | { kind: "resumable"; bridge: BridgeRequirement },
   bridges: HostBridges,
+  capability = "live",
 ): Refused | null {
   if (registration.kind === "refused") return registration;
   if (
@@ -286,6 +303,24 @@ export function registrationRefusal(
       ...refused(`directoryRoots.${registration.operation.access}`),
       message: `This operation requires a host-supplied OPFS ${registration.operation.access} directory handle.`,
     };
+  if (registration.kind === "ordinary" && registration.live) {
+    const need = registration.live;
+    try {
+      if (bridges.live !== true) throw new Error();
+      if (need !== "entropy") wallTimeMillis();
+      if (
+        need !== "clock" &&
+        typeof globalThis.crypto?.getRandomValues !== "function"
+      )
+        throw new Error();
+    } catch {
+      return {
+        ...refused(capability),
+        message:
+          "This operation requires live execution with a host clock or entropy source.",
+      };
+    }
+  }
   if (!("bridge" in registration) || !registration.bridge) return null;
   const bridge = registration.bridge;
   const available =
@@ -2026,6 +2061,40 @@ const EXTERN_SHIMS: Record<string, RuntimeShim | Ordinary | undefined> = {
   },
   hew_markdown_to_html: markdownRenderer(false),
   hew_markdown_to_html_safe: markdownRenderer(true),
+  hew_uuid_v4: { kind: "ordinary", live: "entropy", shim: () => str(uuid(4)) },
+  hew_uuid_v7: { kind: "ordinary", live: "both", shim: () => str(uuid(7)) },
+  hew_random_bytes_hew: {
+    kind: "ordinary",
+    live: "entropy",
+    shim: (host, args) => {
+      const size = integer(args, 0);
+      const errors = host.errors();
+      errors.randomError = size < 0n ? 1 : size > 16777216n ? 2 : 0;
+      if (!errors.randomError) {
+        try {
+          return bytesValue(entropy(Number(size)));
+        } catch {
+          errors.randomError = 3;
+        }
+      }
+      return bytesValue([]);
+    },
+  },
+  hew_random_last_error_code: (host) =>
+    int(BigInt(host.errors().randomError ?? 0)),
+  hew_password_hash: auth("hew_password_hash", "entropy"),
+  hew_password_hash_custom: auth("hew_password_hash_custom", "entropy"),
+  hew_password_verify: auth("hew_password_verify"),
+  hew_jwt_encode_hew: auth("hew_jwt_encode_hew"),
+  hew_jwt_decode_hew: auth("hew_jwt_decode_hew", "clock"),
+  hew_jwt_decode_with_policy_hew: auth(
+    "hew_jwt_decode_with_policy_hew",
+    "clock",
+  ),
+  hew_jwt_decode_insecure: auth("hew_jwt_decode_insecure"),
+  hew_jwt_validate: auth("hew_jwt_validate", "clock"),
+  hew_jwt_validate_with_policy: auth("hew_jwt_validate_with_policy", "clock"),
+  hew_jwt_last_error_code: (host) => int(BigInt(host.errors().jwtError ?? 0)),
   hew_sha256_hew: bridged("cryptoBridge", (host, args) =>
     executeShaDigest(host.cryptoBridge, "sha256", args),
   ),

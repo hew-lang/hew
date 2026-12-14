@@ -29,5 +29,6 @@ fn main() {
     assert(password.verify(text, first).expect("matching input"));
     assert(!password.verify("another test input", second).expect("different input"));
     assert(password.verify(text, "invalid").is_err());
+    assert(password.verify(text, "$argon2id$v=19$m=19456,t=2,p=1").is_err());
     println("password checks passed");
 }

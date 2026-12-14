@@ -580,9 +580,11 @@ export function* collectionOperation(
       family === "Set" ? UNIT : args[2]!,
       family !== "Set" && !entry,
     );
+    const changed = receiver.entries !== staged.entries;
     receiver.entries = staged.entries;
     receiver.capacity = staged.capacity;
     receiver.tombstones = staged.tombstones;
+    if (changed) receiver.storageChanged?.();
     if (family === "Set") {
       if (!result.found)
         receiver.entries.set(result.slot, { key: args[1]!, value: UNIT });

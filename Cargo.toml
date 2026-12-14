@@ -4,6 +4,7 @@ members = [
   "hew-codec",
   "hew-debug-abi",
   "hew-calendar",
+  "hew-auth",
   "hew-expand",
   "hew-std",
   "hew-cli",

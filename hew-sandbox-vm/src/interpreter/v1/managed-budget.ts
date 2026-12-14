@@ -41,6 +41,31 @@ export interface ManagedLease {
 /** Compiler-authored widths and children describe payloads; VM backings supply
  * identity and capacity. No host-object or allocator size enters this graph. */
 export class ManagedLayouts {
+  // Observe only committed guest storage, never the speculative copies used
+  // for admission checks. Weak keys cannot keep a finished actor alive.
+  private seen?: WeakMap<object, bigint>;
+  private allocated = 0n;
+
+  enableCounters(): void {
+    this.seen = new WeakMap();
+  }
+
+  private account(identity: object, bytes: bigint): void {
+    const before = this.seen!.get(identity) ?? 0n;
+    if (bytes > before) this.allocated += bytes - before;
+    this.seen!.set(identity, bytes);
+  }
+
+  // Stop at each backing. Its children arrive as separate values, and a
+  // capacity change must not traverse the entire collection on every push.
+  produced(root: ManagedRoot): void {
+    if (!this.seen) return;
+    this.collectGuest(root, new Map(), (identity, bytes) => {
+      this.account(identity, bytes);
+      return false;
+    });
+  }
+
   private readonly types = new WeakMap<object, number>();
   private readonly retired = new WeakSet<object>();
   private readonly adoption = new Map<number, boolean>();
@@ -98,7 +123,11 @@ export class ManagedLayouts {
 
   // Opaque resources belong to the host. Include the guest storage they
   // reference only when the provider describes it to the VM.
-  private collectGuest(root: ManagedRoot, allocations: Allocations): void {
+  private collectGuest(
+    root: ManagedRoot,
+    allocations: Allocations,
+    visitor?: StorageVisitor,
+  ): void {
     this.collect(
       root,
       allocations,
@@ -113,6 +142,7 @@ export class ManagedLayouts {
           throw new Error("managed provider has no retained-value visitor");
         return this.retained(value, type);
       },
+      visitor,
     );
   }
 
@@ -294,10 +324,23 @@ export class ManagedLayouts {
     }
   }
 
-  liveBytes(roots: Iterable<ManagedRoot>): bigint {
+  measure(roots: Iterable<ManagedRoot>): {
+    live: bigint;
+    allocated: bigint;
+    freed: bigint;
+  } {
     const allocations: Allocations = new Map();
     for (const root of roots) this.collectGuest(root, allocations);
-    return total(allocations);
+    const live = total(allocations);
+    // The same reachability cut defines both live storage and releases.
+    // A backing carried through a move or shared by two roots is still one
+    // allocation. Include nested host projections first exposed by this cut.
+    if (this.seen) {
+      for (const [identity, bytes] of allocations)
+        this.account(identity, bytes);
+      this.seen = new WeakMap(allocations);
+    }
+    return { live, allocated: this.allocated, freed: this.allocated - live };
   }
 
   collect(

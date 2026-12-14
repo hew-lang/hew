@@ -67,6 +67,11 @@ Old spellings and layouts quoted below are history, not current guidance.
 
 ### Behaviour changes
 
+- `std.crypto.password.verify` returns `.Err(.MalformedHash)` for an
+  incomplete or unsupported password record, including a PHC string
+  missing its salt or digest. Handle the error separately from
+  `.Ok(false)`, which means a valid record did not match.
+
 - In `[cluster]`, replace `bind`, `transport` and `local` with
   `listen = ["tcp://127.0.0.1:9000", "unix:///run/hew/app.sock"]`.
   Replace `HEW_NODE_BIND`, `HEW_NODE_TRANSPORT` and `HEW_NODE_LOCAL` with

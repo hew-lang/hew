@@ -926,8 +926,8 @@ jobs:
         uses: vmactions/freebsd-vm@c46abacb49f09938ca4e1702d15d836285d694cc # v1.5.9
         with:
           release: "15.1"
-          # The guest killed rustc during full LTO at 12 GiB even with
-          # a bounded ARC. Leave 2 GiB for the runner and QEMU.
+          # Leave 2 GiB for the runner and QEMU. Both FreeBSD jobs use
+          # release-compiler to bound link-time memory in the guest.
           mem: 14336
           # Return JUnit reports without copying the guest's build tree.
           copyback: true

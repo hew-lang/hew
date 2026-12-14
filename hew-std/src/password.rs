@@ -3,7 +3,7 @@
 //! Provides C ABI functions for hashing passwords, verifying passwords
 //! against PHC-format hashes, and hashing with a custom cost parameter. All
 //! returned strings are managed strings, released with `hew_string_drop`.
-use argon2::{Algorithm, Argon2, Params, PasswordHash, PasswordHasher, PasswordVerifier, Version};
+use hew_auth::password::WorkLimit;
 use hew_cabi::string::{string_as_str, string_from_str, HewString};
 
 /// Hash `password` with Argon2id default parameters.
@@ -19,10 +19,17 @@ use hew_cabi::string::{string_as_str, string_from_str, HewString};
 pub unsafe extern "C" fn hew_password_hash(password: *const HewString) -> *mut HewString {
     // SAFETY: password is null (canonical empty) or a live managed string handle.
     let pw_str = unsafe { string_as_str(password) };
-    let Ok(hash) = Argon2::default().hash_password(pw_str.as_bytes()) else {
+    hash_with_fresh_salt(pw_str, None)
+}
+
+fn hash_with_fresh_salt(password: &str, cost: Option<i32>) -> *mut HewString {
+    let mut salt = [0_u8; 16];
+    if getrandom::fill(&mut salt).is_err() {
         return std::ptr::null_mut();
-    };
-    string_from_str(&hash.to_string())
+    }
+    WorkLimit::Host
+        .hash(password, &salt, cost)
+        .map_or_else(std::ptr::null_mut, |hash| string_from_str(&hash))
 }
 
 /// Verify `password` against a PHC-format `hash`.
@@ -43,14 +50,7 @@ pub unsafe extern "C" fn hew_password_verify(
     let pw_str = unsafe { string_as_str(password) };
     // SAFETY: password and hash are null (canonical empty) or live managed string handles.
     let hash_str = unsafe { string_as_str(hash) };
-    let Ok(parsed) = PasswordHash::new(hash_str) else {
-        return -1;
-    };
-    i32::from(
-        Argon2::default()
-            .verify_password(pw_str.as_bytes(), &parsed)
-            .is_ok(),
-    )
+    WorkLimit::Host.verify(pw_str, hash_str)
 }
 
 /// Hash `password` with Argon2id using a custom cost (iteration count).
@@ -70,25 +70,7 @@ pub unsafe extern "C" fn hew_password_hash_custom(
 ) -> *mut HewString {
     // SAFETY: password is null (canonical empty) or a live managed string handle.
     let pw_str = unsafe { string_as_str(password) };
-    let Ok(cost_u32) = u32::try_from(cost) else {
-        return std::ptr::null_mut();
-    };
-    if cost_u32 < 1 {
-        return std::ptr::null_mut();
-    }
-    let Ok(params) = Params::new(
-        Params::DEFAULT_M_COST,
-        cost_u32,
-        Params::DEFAULT_P_COST,
-        None,
-    ) else {
-        return std::ptr::null_mut();
-    };
-    let hasher = Argon2::new(Algorithm::Argon2id, Version::V0x13, params);
-    let Ok(hash) = hasher.hash_password(pw_str.as_bytes()) else {
-        return std::ptr::null_mut();
-    };
-    string_from_str(&hash.to_string())
+    hash_with_fresh_salt(pw_str, Some(cost))
 }
 
 #[cfg(test)]
@@ -173,9 +155,13 @@ mod tests {
         let verified = unsafe { hew_password_verify(std::ptr::null(), std::ptr::null()) };
         assert_eq!(verified, -1);
         // SAFETY: null is the canonical empty managed string.
-        assert!(!unsafe { hew_password_hash_custom(std::ptr::null(), 2) }.is_null());
-        // SAFETY: hash_ptr was returned by hew_password_hash.
-        unsafe { string_release(hash_ptr) };
+        let custom = unsafe { hew_password_hash_custom(std::ptr::null(), 2) };
+        assert!(!custom.is_null());
+        // SAFETY: both are owned handles returned by the hash functions.
+        unsafe {
+            string_release(hash_ptr);
+            string_release(custom);
+        }
     }
 
     #[test]
@@ -207,10 +193,12 @@ mod tests {
     #[test]
     fn verify_malformed_hash_returns_error() {
         let pw = ManagedString::new("password");
-        let bad_hash = ManagedString::new("not-a-phc-hash");
-        // SAFETY: both are live managed string handles.
-        let result = unsafe { hew_password_verify(pw.as_ptr(), bad_hash.as_ptr()) };
-        assert_eq!(result, -1, "malformed hash must return -1");
+        for invalid in ["not-a-phc-hash", "$argon2id$v=19$m=19456,t=2,p=1"] {
+            let bad_hash = ManagedString::new(invalid);
+            // SAFETY: both are live managed string handles.
+            let result = unsafe { hew_password_verify(pw.as_ptr(), bad_hash.as_ptr()) };
+            assert_eq!(result, -1, "malformed hash must return -1");
+        }
     }
 
     /// Two hashes of the same password differ (random salt).

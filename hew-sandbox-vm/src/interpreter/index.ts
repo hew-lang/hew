@@ -1,4 +1,4 @@
-export { runBytecode } from "./interpreter.js";
+export { runBytecode, runForResult } from "./interpreter.js";
 export { classifyHewFault, matchesExpectedFault } from "./expected-fault.js";
 export {
   BytecodeValidationError,

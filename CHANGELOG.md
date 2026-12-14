@@ -4,6 +4,12 @@
 
 ### Added
 
+- Browser hosts can opt into live, non-replayable execution with
+  `runForResult`. Hew programs can generate UUIDs and random bytes,
+  sign and verify JWTs, and hash and verify passwords.
+- Hot observation in the sandbox VM counts completed actor turns and
+  guest bytes allocated and freed, including short-lived actor state.
+
 - Browser hosts can supply separate input and output directories for
   ordinary `std.fs` file opens, reads and writes. File streams use the
   same input directory. Hosts with file handle removal can delete files
@@ -18,6 +24,10 @@
   the target C library, so you can link a guest without installing Rust.
 - Browser programs can split strings into lines and use `std.deque`.
   Deques support both ends and close on scope exit.
+- Preview machine events with `std.machine.preview`, commit reviewed events
+  with `std.machine.plan` and search for counterexamples with
+  `std.machine.explore`. Keep bounded undo and redo history with
+  `std.timeline`. See the [value tools guide](docs/guides/value-tools.md).
 - WASI programs can combine paths, inspect files and expand glob patterns
   under directories preopened by the host.
 - Browser programs can wait for an absolute deadline with `sleep_until`.
@@ -59,6 +69,9 @@
   call is refused. A failed `main` now cuts outstanding work after cleanup.
 
 ### Changed (breaking)
+
+- `std.crypto.password.verify` reports unreadable password records as
+  `MalformedHash` even when the outer PHC format parses.
 
 - Configure node listeners, seeds and dials with endpoint URIs. Native
   executables infer transports or accept `--transports`. Replace the old

@@ -1,0 +1,31 @@
+import std.bench;
+import std.machine.plan;
+
+machine Seat {
+    events {
+        Reserve;
+        Release;
+    }
+    emits {
+        Confirm;
+    }
+    state Free;
+    state Held {
+        entry {
+            emit Confirm;
+        }
+    }
+    on Reserve: Free => Held;
+    on Release: Held => Free;
+    default { state }
+}
+
+fn allowed(s: Seat) -> bool {
+    true
+}
+
+#[bench]
+fn plan_cost(b: bench.Bencher) {
+    let seat: Seat = .Free;
+    b.iter(|| plan.track(seat, allowed).propose(.Reserve));
+}

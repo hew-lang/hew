@@ -373,8 +373,7 @@ export async function runDirectoryHandleCases(compiler, vm, source) {
 // Run the same programs, binary inputs and expected outcomes as native
 // and WASI acceptance. Read their manifests with the compiler's TOML codec.
 async function checkSharedFileCases(compiler, compile, vm, root, put, assert) {
-  const { runForResult } =
-    await import("../../dist/interpreter/interpreter.js");
+  const { runForResult } = vm;
   const bridges = vm.bridgesFromWasmModule(compiler);
   const load = async (relative) => {
     const response = await fetch(
@@ -405,40 +404,12 @@ async function checkSharedFileCases(compiler, compile, vm, root, put, assert) {
     const response = await load(`fixtures/file-resources/${path}`);
     await put(root, path, new Uint8Array(await response.arrayBuffer()));
   }
-  const read = [
-    "file-resource-read-errors",
-    "error-edge-config-io",
-    "actor-init-deferred-resource",
-    "actor-lifecycle-hooks",
-    "actor-methods",
-    "actor-stop-hook-fault",
-    "affine-nested-resource",
-    "defer-resources",
-    "file-resource-lifetimes",
-    "file-stream-heap",
-    "path-inspection",
-    "pattern-let-else",
-    "resource-if-let-drop-explicit-close",
-    "resource-if-let-drop-if-let-resource-implicit-close",
-    "resource-param-trap-borrows",
-    "select-file-stream",
-    "stream_last_error_drops_cleanly",
-  ];
-  const write = [
-    "directory-capabilities-cancellation",
-    "directory-capabilities-copy",
-    "file-resource-cursors",
-    "stream-content-io",
-    "stream-lines-chunks-take",
-    "supervisor-wired-file-construction",
-    "std_panic_wrappers_success",
-  ];
-  const failures = new Map([
-    ["actor-init-deferred-fault-before", "UserPanic"],
-    ["actor-init-deferred-fault-after-first", "UserPanic"],
-    ["actor-init-deferred-fault-after-all", "UserPanic"],
-    ["file-resource-fault", "DivideByZero"],
-  ]);
+  const response = await fetch(
+    new URL("./directory-cases.json", import.meta.url),
+  );
+  assert(response.ok, "missing browser directory cases");
+  const { read, write, failures: faults } = await response.json();
+  const failures = new Map(Object.entries(faults));
   function field([type, entries], key) {
     assert(type === "object", `expected table with ${key}`);
     const entry = entries.find(([name]) => name === key);

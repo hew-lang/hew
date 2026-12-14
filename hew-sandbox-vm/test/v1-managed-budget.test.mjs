@@ -46,7 +46,7 @@ test("unbounded descriptor propagation does not acquire opaque payloads", () => 
     fields: [values, foreign],
   };
   layouts.stampGraph({ value, type: 5 });
-  assert.equal(layouts.liveBytes([{ value, type: 5 }]), 8n);
+  assert.equal(layouts.measure([{ value, type: 5 }]).live, 8n);
   assert.equal(layouts.type(values), 3);
   assert.equal(layouts.type(values.items[0]), 0);
   assert.equal(vectorStorage(values).shareOnCopy, true);
@@ -302,7 +302,7 @@ test("a deep shared payload has the same size in a gauge and an actor budget", (
     value = { kind: "vector", elementType: "", items: [value] };
   const root = { value, type: 0 };
   const bytes = 20_000n * 8n;
-  assert.equal(layouts.liveBytes([root, { ...root }]), bytes);
+  assert.equal(layouts.measure([root, { ...root }]).live, bytes);
   const budget = new ManagedBudget(layouts, bytes);
   const lease = budget.retain(root);
   assert.equal(budget.liveBytes, bytes);
@@ -312,4 +312,40 @@ test("a deep shared payload has the same size in a gauge and an actor budget", (
   );
   lease.release();
   assert.equal(budget.liveBytes, 0n);
+});
+
+test("hot heap counters follow backing identity, growth and final release", () => {
+  const layouts = new ManagedLayouts(rows);
+  layouts.enableCounters();
+  const root = {
+    value: { kind: "vector", elementType: "", items: [integer(1)] },
+    type: 3,
+  };
+  layouts.produced(root);
+  const other = { value: cloneValue(root.value), type: 3 };
+  layouts.produced(other);
+  assert.deepEqual(layouts.measure([root, other]), {
+    live: 8n,
+    allocated: 8n,
+    freed: 0n,
+  });
+  assert.deepEqual(layouts.measure([other]), {
+    live: 8n,
+    allocated: 8n,
+    freed: 0n,
+  });
+  vectorStorage(other.value).capacity = 4;
+  layouts.produced(other);
+  // A temporary can be born and die between two samples.
+  layouts.produced({ value: stringValue("abc"), type: 1 });
+  assert.deepEqual(layouts.measure([]), {
+    live: 0n,
+    allocated: 35n,
+    freed: 35n,
+  });
+  assert.deepEqual(layouts.measure([]), {
+    live: 0n,
+    allocated: 35n,
+    freed: 35n,
+  });
 });

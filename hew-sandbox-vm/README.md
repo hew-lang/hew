@@ -30,6 +30,33 @@ install `globalThis.compileToSandboxBytecode` first. Both entrypoints return a P
 `stdout`, `stderr`, `exit_code`, `diagnostics`, `status`, `runtime_failures`, `sandbox_rejections`,
 `compiler_version` and `hew_version`.
 
+For a result that needs fresh randomness or the current time, opt into a
+live run. For example, this runs a Hew program that calls `uuid.v7()`.
+
+```js
+import * as compiler from "@hew-lang/wasm";
+import { bridgesFromWasmModule, runForResult } from "@hew-lang/sandbox-vm";
+
+await compiler.default();
+const source = "import std.uuid; fn main() { println(uuid.v7()); }";
+const { bytecode } = JSON.parse(compiler.compileToSandboxBytecode(source));
+const result = await runForResult(bytecode, {
+  ...bridgesFromWasmModule(compiler),
+  live: true,
+});
+console.log(result.final_state.stdout.join(""));
+```
+
+A live run reads the host wall clock. Timers still use the virtual scheduler.
+Web Crypto supplies random bytes, UUID randomness and fresh password salts.
+The VM returns the program's output with `replay.replayable` set to `false`.
+It records no execution history or entropy draws. Keep secrets out of program
+output. Replays, generators and the deterministic driver refuse live mode.
+
+The authentication bridge shares JWT and Argon2id operations with native Hew
+and WASI. JWT verification needs the live clock. Browser password operations
+allow up to 64 MiB, ten passes and four lanes per call.
+
 To grant filesystem authority, pass only the directories the program needs:
 
 ```js

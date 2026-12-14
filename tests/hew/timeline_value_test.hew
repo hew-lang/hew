@@ -1,0 +1,45 @@
+import std.timeline;
+
+#[test]
+fn branching_history() {
+    var h = timeline.start("a", 3).expect("capacity");
+    assert(h.record("b").expect("record") == 1);
+    let saved = h.checkpoint();
+    assert(h.undo());
+    assert(!h.undo());
+    var branch = h;
+    assert(branch.redo());
+    assert(branch.current() == "b");
+    assert(h.record("c").expect("record") == 2);
+    assert(h.at(1).is_none());
+    assert(!h.redo());
+    assert(saved.value == "b");
+    assert(h.previous().expect("previous") == "a");
+    assert(branch.current() == "b");
+}
+
+#[test]
+fn eviction() {
+    assert(timeline.start(0, 0).is_err());
+    var h = timeline.start(1, 1).expect("capacity");
+    _ = h.record(9).expect("record");
+    assert(h.current() == 9);
+    assert(h.revision() == 1);
+    assert(!h.undo());
+    assert(h.at(0).is_none());
+}
+
+#[test]
+fn retained_changes_exclude_redo() {
+    var h = timeline.start(10, 3).expect("capacity");
+    for i in 1..4 {
+        _ = h.record(10 + i).expect("record");
+    }
+    assert(h.changes_since(0).is_none());
+    let all = h.changes_since(1).expect("retained");
+    assert(all.len() == 2 && all[1].value == 13);
+    assert(h.undo());
+    assert(h.changes_since(3).is_none());
+    assert(h.changes_since(2).expect("cursor").is_empty());
+    assert(h.changes_since(1).expect("retained").len() == 1);
+}

@@ -1,0 +1,13 @@
+import std.timeline;
+
+fn main() {
+    var history = timeline.start("draft", 3).expect("capacity");
+    _ = history.record("published").expect("record");
+    assert(history.undo());
+    assert(history.changes_since(0).expect("current").is_empty());
+    assert(history.changes_since(1).is_none());
+    println(history.current());
+    _ = history.record("revised").expect("branch");
+    assert(history.at(1).is_none());
+    assert(history.changes_since(0).expect("retained")[0].value == "revised");
+}

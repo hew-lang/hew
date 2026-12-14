@@ -92,4 +92,20 @@ for (const [name, source, stdout] of [
   console.log(`PASS staged npm ${name}: expected stdout and exit 0`);
 }
 
+// Verify the published entry point, including the boundary between a
+// replayable trace and a host that opts into live execution.
+const job = await readFile(join(sourceRoot, "tests/core-acceptance/cases/wasi-authentication.hew"), "utf8");
+const { bytecode } = JSON.parse(compiler.module.compileToSandboxBytecode(job, "sandbox-vm-export"));
+assert.ok(bytecode, "authentication program failed to compile");
+const bridges = vm.module.bridgesFromWasmModule(compiler.module);
+const denied = await vm.module.runForResult(bytecode, bridges);
+assert.equal(denied.result, "sandbox_rejected");
+assert.deepEqual(denied.final_state.stdout, []);
+const live = await vm.module.runForResult(bytecode, { ...bridges, live: true });
+assert.equal(live.result, "ok", JSON.stringify(live.final_state));
+assert.equal(live.final_state.exit_code, 0);
+assert.equal(live.replay.replayable, false);
+assert.deepEqual(live.replay.inputs, []);
+assert.match(live.final_state.stdout.join(""), /password checks passed\n$/);
+
 console.log(`PASS @hew-lang packages ${vm.version}: browser analysis and sandbox execution`);

@@ -1,0 +1,38 @@
+import std.bench;
+import std.machine.explore;
+
+machine Seat {
+    events {
+        Reserve;
+        Release;
+    }
+    emits {
+        Confirm;
+    }
+    state Free;
+    state Held {
+        entry {
+            emit Confirm;
+        }
+    }
+    on Reserve: Free => Held;
+    on Release: Held => Free;
+    default { state }
+}
+
+fn options(s: Seat) -> Vec<Seat.Event> {
+    if s.state_name() == "Held" {
+        return [];
+    }
+    [.Release, .Reserve]
+}
+
+fn free(s: Seat) -> bool {
+    s.state_name() == "Free"
+}
+
+#[bench]
+fn explore_cost(b: bench.Bencher) {
+    let seat: Seat = .Free;
+    b.iter(|| explore.run(seat, options, free, 3, 20));
+}

@@ -1,4 +1,4 @@
-//! JWT uses the HMAC primitives already built into the WASI library.
+//! JWT uses the HMAC primitives already available on WebAssembly.
 //! jsonwebtoken keeps the same token format, claim checks and clock as native.
 
 use std::sync::LazyLock;

@@ -663,8 +663,11 @@ struct ParityCase {
 #[cfg(unix)]
 #[derive(serde::Deserialize)]
 struct CaseEnvironment {
+    id: String,
     source: PathBuf,
     vm_step_budget: Option<std::num::NonZeroU32>,
+    #[serde(default)]
+    vm_live: bool,
     #[serde(default)]
     argv: Vec<String>,
     #[serde(default)]
@@ -761,6 +764,50 @@ fn fixture_environment(source_path: &Path) -> BTreeMap<String, String> {
     )
 }
 
+/// Every WASI case must run in the VM or in the real browser harness
+/// that supplies file handles. Read the harness inputs so stale entries
+/// fail here too, without pinning a count of programs.
+#[cfg(unix)]
+#[test]
+fn wasi_cases_have_a_browser_execution_path() {
+    #[derive(serde::Deserialize)]
+    struct Directories {
+        read: Vec<String>,
+        write: Vec<String>,
+        failures: BTreeMap<String, String>,
+    }
+
+    let root = repo_root();
+    let dirs: Directories = serde_json::from_str(
+        &std::fs::read_to_string(root.join("hew-sandbox-vm/test/browser/directory-cases.json"))
+            .expect("browser directory cases"),
+    )
+    .expect("browser directory manifest");
+    let mut browser = BTreeSet::new();
+    for name in dirs
+        .read
+        .into_iter()
+        .chain(dirs.write)
+        .chain(dirs.failures.into_keys())
+    {
+        assert!(
+            browser.insert(name.clone()),
+            "duplicate browser case {name}"
+        );
+    }
+    let ordinary: BTreeSet<_> = vm_cases()
+        .into_iter()
+        .map(|case| case.parity.test_name)
+        .collect();
+    let requires_handles: BTreeSet<_> = load_case_environments(&root.join("tests/core-acceptance"))
+        .into_iter()
+        .filter(|case| case.engines.iter().any(|engine| engine == "wasi"))
+        .map(|case| case.id)
+        .filter(|id| !ordinary.contains(id.as_str()))
+        .collect();
+    assert_eq!(requires_handles, browser);
+}
+
 #[cfg(unix)]
 #[test]
 fn manifest_environment_reaches_native_execution_and_preserves_unconfigured_values() {
@@ -778,12 +825,12 @@ fn main() {
     }
     std::fs::write(
         root.path().join("cases/configured.toml"),
-        "[[case]]\nsource = \"configured.hew\"\n[case.env]\nHEW_WORKERS = \"1\"\n",
+        "[[case]]\nid = \"configured\"\nsource = \"configured.hew\"\n[case.env]\nHEW_WORKERS = \"1\"\n",
     )
     .unwrap();
     std::fs::write(
         root.path().join("cases/unconfigured.toml"),
-        "[[case]]\nsource = \"unconfigured.hew\"\n",
+        "[[case]]\nid = \"unconfigured\"\nsource = \"unconfigured.hew\"\n",
     )
     .unwrap();
     let cases = load_case_environments(root.path());
@@ -880,6 +927,7 @@ fn language_cohort_semaphore_waits_match_native() {
 struct VmCase {
     parity: ParityCase,
     step_budget: Option<std::num::NonZeroU32>,
+    live: bool,
     environment: BTreeMap<String, String>,
     argv: Vec<String>,
     stdout: String,
@@ -1086,6 +1134,7 @@ fn vm_cases() -> Vec<VmCase> {
             },
             environment: native_environment(&environment),
             step_budget: environment.vm_step_budget,
+            live: environment.vm_live,
             argv: environment.argv,
             stdout: match expected.get("stdout_file") {
                 Some(file) => {
@@ -1169,6 +1218,7 @@ fn assert_vm_shard(shard: u64, shards: u64) {
                 &case.environment,
                 &case.argv,
                 case.step_budget,
+                case.live,
             );
             assert_exit_code_parity(&case.parity, &native, &sandbox);
             assert_stdout_parity(&case.parity, &native, &sandbox);
@@ -1956,7 +2006,7 @@ fn case_outputs_with_inputs(
     inputs: hew_compile::SourceSet,
 ) -> (Output, Output) {
     let environment = fixture_environment(&repo_root().join(case.source_rel));
-    case_outputs_in(case, stdin, inputs, &environment, &[], None)
+    case_outputs_in(case, stdin, inputs, &environment, &[], None, false)
 }
 
 #[cfg(unix)]
@@ -1967,6 +2017,7 @@ fn case_outputs_in(
     environment: &BTreeMap<String, String>,
     arguments: &[String],
     step_budget: Option<std::num::NonZeroU32>,
+    live: bool,
 ) -> (Output, Output) {
     let repo_root = repo_root();
     let source_path = repo_root.join(case.source_rel);
@@ -2007,6 +2058,7 @@ fn case_outputs_in(
         environment,
         arguments,
         step_budget,
+        live,
     );
     (native, sandbox)
 }
@@ -2323,6 +2375,7 @@ fn run_sandbox(
     environment: &BTreeMap<String, String>,
     arguments: &[String],
     step_budget: Option<std::num::NonZeroU32>,
+    live: bool,
 ) -> Output {
     let context = bytecode_path.with_file_name("context.json");
     let argv = std::iter::once("program")
@@ -2334,6 +2387,9 @@ fn run_sandbox(
     )
     .expect("write guest inputs");
     let mut runner = parity_runner::command();
+    if live {
+        runner.arg("--live");
+    }
     if let Some(steps) = step_budget {
         runner.arg("--step-budget").arg(steps.to_string());
     }
@@ -2595,7 +2651,7 @@ fn assert_inline_source_parity(test_name: &str, source: &str) {
     )
     .expect("write bytecode");
     std::fs::write(&stdin_path, "").expect("write stdin");
-    let sandbox = run_sandbox(&bytecode_path, &stdin_path, &env, &[], None);
+    let sandbox = run_sandbox(&bytecode_path, &stdin_path, &env, &[], None, false);
     assert_exit_code_parity(&case, &native, &sandbox);
     assert_stdout_parity(&case, &native, &sandbox);
     assert_stderr_parity(&case, &native, &sandbox);
@@ -2659,6 +2715,7 @@ fn restart_window_boundary_matches_native_deterministic_clock() {
             &env,
             &[],
             None,
+            false,
         );
         assert_exit_code_parity(&case, &native, &sandbox);
         assert_stdout_parity(&case, &native, &sandbox);

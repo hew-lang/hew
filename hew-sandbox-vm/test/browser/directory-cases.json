@@ -1,0 +1,36 @@
+{
+  "read": [
+    "file-resource-read-errors",
+    "error-edge-config-io",
+    "actor-init-deferred-resource",
+    "actor-lifecycle-hooks",
+    "actor-methods",
+    "actor-stop-hook-fault",
+    "affine-nested-resource",
+    "defer-resources",
+    "file-resource-lifetimes",
+    "file-stream-heap",
+    "path-inspection",
+    "pattern-let-else",
+    "resource-if-let-drop-explicit-close",
+    "resource-if-let-drop-if-let-resource-implicit-close",
+    "resource-param-trap-borrows",
+    "select-file-stream",
+    "stream_last_error_drops_cleanly"
+  ],
+  "write": [
+    "directory-capabilities-cancellation",
+    "directory-capabilities-copy",
+    "file-resource-cursors",
+    "stream-content-io",
+    "stream-lines-chunks-take",
+    "supervisor-wired-file-construction",
+    "std_panic_wrappers_success"
+  ],
+  "failures": {
+    "actor-init-deferred-fault-before": "UserPanic",
+    "actor-init-deferred-fault-after-first": "UserPanic",
+    "actor-init-deferred-fault-after-all": "UserPanic",
+    "file-resource-fault": "DivideByZero"
+  }
+}

@@ -48,7 +48,7 @@ aes-gcm = { version = "0.10.3", default-features = false, features = [
   "alloc",
   "zeroize",
 ] }
-argon2 = "0.6"
+hew-auth = { path = "../hew-auth" }
 ed25519-dalek = { version = "3", default-features = false, features = [
   "digest",
   "fast",
@@ -63,15 +63,9 @@ subtle.workspace = true
 uuid = { version = "1.23.3", features = ["v4", "v7"] }
 zeroize = { version = "1.9.0", features = ["zeroize_derive"] }
 
-# The WASI host supplies the clock and entropy. The JWT adapter uses the
-# HMAC implementation above without pulling in unrelated key algorithms.
-[target.'cfg(target_os = "wasi")'.dependencies]
-jsonwebtoken.workspace = true
-
 # Native-only module deps (union of the former per-module crates). Gated off the
 # wasm build, where their crates do not compile.
 [target.'cfg(not(target_family = "wasm"))'.dependencies]
-jsonwebtoken = { workspace = true, features = ["aws_lc_rs"] }
 lettre = { version = "0.11.26", default-features = false, features = [
   "builder",
   "smtp-transport",

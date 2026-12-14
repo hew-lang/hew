@@ -1,0 +1,104 @@
+import std.machine.explore;
+
+machine Seat {
+    events {
+        Reserve;
+        Release;
+    }
+    emits {
+        Confirm;
+    }
+    state Free;
+    state Held {
+        entry {
+            emit Confirm;
+        }
+    }
+    on Reserve: Free => Held;
+    on Release: Held => Free;
+    default { state }
+}
+
+fn options(s: Seat) -> Vec<Seat.Event> {
+    if s.state_name() == "Held" {
+        return [];
+    }
+    [.Release, .Reserve]
+}
+
+fn free(s: Seat) -> bool {
+    s.state_name() == "Free"
+}
+
+#[test]
+fn shortest_trace() {
+    let seat: Seat = .Free;
+    match explore.run(seat, options, free, 3, 20) {
+        .Violation(trace) => assert(trace.len() == 1),
+        _ => panic("missing trace"),
+    }
+    let held: Seat = .Held;
+    match explore.run(held, options, free, 0, 1) {
+        .Violation(trace) => assert(trace.is_empty()),
+        _ => panic("missed root"),
+    }
+}
+
+fn valid(s: Seat) -> bool {
+    true
+}
+
+#[test]
+fn explicit_bounds() {
+    let seat: Seat = .Free;
+    match explore.run(seat, options, valid, 2, 10) {
+        .DepthLimit => {}
+        _ => panic("depth"),
+    }
+    match explore.run(seat, options, valid, 3, 1) {
+        .StateLimit => {}
+        _ => panic("states"),
+    }
+    match explore.run(seat, options, valid, 3, 5, 0) {
+        .StepFailed(trace, _) => assert(trace.len() == 1),
+        _ => panic("step"),
+    }
+    let held: Seat = .Held;
+    match explore.run(held, options, valid, 0, 1) {
+        .Complete => {}
+        _ => panic("terminal"),
+    }
+}
+
+machine Meter {
+    events {
+        Add { n: i64; }
+    }
+    state Active { total: i64; }
+    on Add: Active => Active { total: state.total + event.n }
+}
+
+fn increments(s: Meter) -> Vec<Meter.Event> {
+    [.Add { n: 1 }, .Add { n: 2 }]
+}
+
+fn below_four(s: Meter) -> bool {
+    match s {
+        .Active { total } => total < 4,
+    }
+}
+
+#[test]
+fn payloads_survive_two_levels() {
+    var meter: Meter = .Active { total: 0 };
+    match explore.run(meter, increments, below_four, 3, 7) {
+        .Violation(trace) => {
+            assert(trace.len() == 2);
+            for event in trace {
+                _ = meter.step(event).expect("replay");
+            }
+            assert(!below_four(meter));
+        }
+        _ => panic("expected two increments of two"),
+    }
+}

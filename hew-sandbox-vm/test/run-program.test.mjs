@@ -5,12 +5,13 @@ import test from "node:test";
 import { fileURLToPath } from "node:url";
 import {
   bridgesFromWasmModule,
+  buildPlaygroundState,
+  runForResult,
   runBytecode,
   runProgram,
 } from "../dist/interpreter/index.js";
 import { packageNeedsWasmBridges } from "../dist/interpreter/wasm-bridges.js";
 import { HEW_TRAP_CODES } from "../dist/interpreter/v1/failure-limits.generated.js";
-import { runForResult } from "../dist/interpreter/interpreter.js";
 import { assertFixtureTrace } from "./support/fixture-trace.mjs";
 import { loadTestWasm } from "./support/wasm-test-module.mjs";
 
@@ -2011,4 +2012,136 @@ test("std.fs and std.net raw errno helpers classify errors inside confined actor
     result.stdout,
     "NotFound(2) AlreadyExists(183) Cancelled(89) ConnectionRefused(111) AddressInUse(10048)\n",
   );
+});
+
+test("live host services require explicit, non-replayable execution", async () => {
+  const source = `import std.uuid;
+import std.crypto.hash;
+fn main() {
+  println("running");
+  let a = uuid.v4();
+  let b = uuid.v7();
+  assert(a != uuid.v4() && b != uuid.v7());
+  assert(hash.random_bytes(0).expect("empty").len() == 0);
+  assert(hash.random_bytes(-1).is_err());
+  assert(hash.random_bytes(hash.max_random_bytes_len()+1).is_err());
+  assert(hash.random_bytes(65537).expect("two draws").len() == 65537);
+  println(a);
+  println(b);
+}`;
+  const { bytecode } = JSON.parse(
+    globalThis.__hewSandboxCompileToSandboxBytecode(
+      source,
+      "sandbox-vm-export",
+    ),
+  );
+  assert.ok(bytecode);
+  const live = { ...wasmBridges, live: true };
+  const before = Date.now();
+  const result = await runForResult(bytecode, live);
+  const after = Date.now();
+  assert.equal(result.result, "ok", JSON.stringify(result.final_state));
+  const [prefix, a, b] = result.final_state.stdout.join("").trim().split("\n");
+  assert.equal(prefix, "running");
+  assert.match(
+    a,
+    /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/,
+  );
+  assert.match(
+    b,
+    /^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/,
+  );
+  const ms = parseInt(b.replaceAll("-", "").slice(0, 12), 16);
+  assert.ok(ms >= before && ms <= after);
+  assert.equal(result.replay.replayable, false);
+  assert.deepEqual(result.replay.inputs, []);
+  assert.deepEqual(result.events, []);
+  assert.throws(() => buildPlaygroundState(result), /no playground replay/);
+  for (const refusal of [
+    await runForResult(bytecode, wasmBridges),
+    await runForResult(bytecode, { ...wasmBridges, replay: result.replay }),
+    await runForResult(bytecode, { ...live, replay: { seed: 42 } }),
+    await runForResult(bytecode, { ...live, env: { HEW_GENERATE_POLICY: "" } }),
+    await runForResult(bytecode, {
+      ...live,
+      env: { HEW_DETERMINISTIC: "schedule=fifo" },
+    }),
+    await runBytecode(bytecode, live),
+  ]) {
+    assert.equal(refusal.result, "sandbox_rejected");
+    assert.deepEqual(refusal.final_state.stdout, []);
+  }
+});
+
+test("live mode still names the native service before output or cleanup", async () => {
+  for (const [module, operation, capability] of [
+    ["os", "shutdown_signal()", "hew_shutdown_signal_stream"],
+    ["io", "watch_readable(0)", "hew_io_watch_readable"],
+    ["net.http.client", 'get("http://localhost/")', "NativeIo::HttpSend"],
+    ["net.smtp", 'connect("localhost", 25, "", "")', "NativeIo::SmtpConnect"],
+    ["net.websocket", 'listen("127.0.0.1:0")', "hew_ws_server_new"],
+    ["net.http.server", 'listen("127.0.0.1:0")', "hew_http_server_new"],
+    ["net", 'listen("127.0.0.1:0")', "Tcp::Listen"],
+    ["process", 'start(api.command("worker", []))', "hew_process_start"],
+    [
+      "net.tls",
+      'connect("localhost", 443, api.options())',
+      "NativeIo::TlsConnect",
+    ],
+    ["net.quic", "new_client()", "hew_quic_new_client"],
+    ["net.dns", 'resolve("localhost")', "hew_dns_resolve"],
+    ["os", "hostname()", "hew_hostname"],
+    ["os", "pid()", "hew_pid"],
+    ["net.cluster", "snapshot()", "hew_node_snapshot_current"],
+  ]) {
+    const source = `import std.${module} as api;
+        fn main() { println("before"); let _result = api.${operation}; }`;
+    const { bytecode, diagnostics } = JSON.parse(
+      globalThis.__hewSandboxCompileToSandboxBytecode(
+        source,
+        "sandbox-vm-export",
+      ),
+    );
+    assert.ok(bytecode, JSON.stringify(diagnostics));
+    const trace = await runForResult(bytecode, { ...wasmBridges, live: true });
+    assert.equal(trace.result, "sandbox_rejected", source);
+    assert.deepEqual(trace.final_state.stdout, []);
+    const [denied] = trace.final_state.sandbox_rejections;
+    assert.equal(denied.capability, capability, source);
+    assert.equal(denied.category, "native_only", source);
+  }
+});
+
+test("hot observations count completed messages once and reset between runs", async () => {
+  const source = `import std.observe;
+actor Echo {
+    receive fn reply(n: i64) -> i64 { n }
+}
+fn main() {
+    let echo = spawn Echo;
+    for n in 1..4 {
+        assert(echo.reply(n).expect("reply") == n);
+    }
+    println(f"{observe.read("actors.turns_total"):?}");
+    stop(echo);
+    stopped(echo);
+}`;
+  const { bytecode, diagnostics } = JSON.parse(
+    globalThis.__hewSandboxCompileToSandboxBytecode(
+      source,
+      "sandbox-vm-export",
+    ),
+  );
+  assert.ok(bytecode, JSON.stringify(diagnostics));
+  for (const setting of ["hot", "0", "1"]) {
+    const trace = await runForResult(bytecode, {
+      ...wasmBridges,
+      env: { HEW_OBSERVE: setting },
+    });
+    assert.equal(trace.result, "ok");
+    assert.equal(
+      trace.final_state.stdout.join(""),
+      setting === "0" ? "None\n" : "Some(3)\n",
+    );
+  }
 });

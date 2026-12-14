@@ -176,6 +176,13 @@
 //! lagging subscriber gets a typed lag error instead of silently skipping
 //! revisions. Outputs remain with the caller of `step`.
 //!
+//! [std.machine.preview](std.machine.preview.html) evaluates one event or a
+//! sequence on a copy. [std.machine.plan](std.machine.plan.html) rechecks
+//! proposals against an owner revision before commitment.
+//! [std.machine.explore](std.machine.explore.html) searches bounded event
+//! traces for a shortest property violation. [std.timeline](std.timeline.html)
+//! keeps an explicit bounded history of complete values.
+//!
 //! `#[wire] machine Name` applies the normal wire schema rules to generated
 //! states, events, outputs, reports, regions, history, scopes, and snapshots.
 //! Use `hew wire check` before publishing a schema change; see

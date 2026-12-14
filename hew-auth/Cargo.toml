@@ -1,0 +1,31 @@
+[package]
+name = "hew-auth"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Shared JWT and password operations for Hew hosts and the browser VM"
+repository = "https://github.com/hew-lang/hew"
+publish = false
+
+[dependencies]
+argon2 = { version = "0.6", default-features = false, features = [
+  "alloc",
+  "password-hash",
+] }
+serde_json.workspace = true
+
+[target.'cfg(not(target_family = "wasm"))'.dependencies]
+jsonwebtoken = { workspace = true, features = ["aws_lc_rs"] }
+
+[target.'cfg(target_family = "wasm")'.dependencies]
+hmac.workspace = true
+jsonwebtoken.workspace = true
+sha2.workspace = true
+
+# jsonwebtoken depends on getrandom 0.2 on wasm32. Its browser backend must
+# be enabled explicitly even when the only algorithms used are HMAC.
+[target.'cfg(all(target_family = "wasm", target_os = "unknown"))'.dependencies]
+getrandom = { version = "0.2", features = ["js"] }
+
+[lints]
+workspace = true

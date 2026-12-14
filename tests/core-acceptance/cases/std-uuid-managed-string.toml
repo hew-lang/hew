@@ -2,7 +2,8 @@
 id = "std-uuid-managed-string"
 intent = "A std extern that returns a string hands back one owned managed value: uuid.v4 is readable alone, as a concatenation operand and repeatedly in a loop, while ipnet, url, datetime and markdown carry managed strings in both directions across a borrowed argument, an opaque handle accessor and a text transform."
 source = "cases/std-uuid-managed-string.hew"
-engines = ["threads", "wasi"]
+engines = ["threads", "wasi", "vm"]
+vm_live = true
 suites = ["acceptance", "safety"]
 timeout_seconds = 30
 

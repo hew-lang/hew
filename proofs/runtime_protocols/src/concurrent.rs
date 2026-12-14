@@ -259,11 +259,12 @@ fn collected_sleep_teardown() {
             sleep,
             trace: &trace,
         };
-        // Head insertion matches a native wheel slot: both entries are
-        // collected before the first callback destroys the sleep creator.
+        // A tick fires its collected entries in deadline order. The earlier
+        // deadline runs this callback first, so it destroys the sleep creator
+        // after both entries are collected but before the sleep's own fires.
         timer_wheel_schedule_precise_handle(
             wheel,
-            crate::timer_deadline::Deadline::from_nanos(1_000_001),
+            crate::timer_deadline::Deadline::from_nanos(1_000_000),
             drop_collected,
             std::ptr::from_mut(&mut owner).cast(),
         );

@@ -1,0 +1,79 @@
+import std.machine.plan;
+
+machine Seat {
+    events {
+        Reserve;
+        Release;
+    }
+    emits {
+        Confirm;
+    }
+    state Free;
+    state Held {
+        entry {
+            emit Confirm;
+        }
+    }
+    on Reserve: Free => Held;
+    on Release: Held => Free;
+    default { state }
+}
+
+fn allowed(s: Seat) -> bool {
+    true
+}
+
+#[test]
+fn reject_stale_after_round_trip() {
+    let seat: Seat = .Free;
+    var owner = plan.track(seat, allowed);
+    let offer = owner.propose(.Reserve).expect("reserve");
+    assert(owner.state().state_name() == "Free");
+    assert(owner.commit(offer).expect("commit").outputs.len() == 1);
+    let cancel = owner.propose(.Release).expect("release");
+    assert(owner.commit(cancel).is_ok());
+    match owner.commit(offer) {
+        .Err(.Stale) => assert(owner.version() == 2),
+        _ => panic("accepted stale offer"),
+    }
+    assert(owner.state().state_name() == "Free");
+}
+
+#[test]
+fn reject_other_owner_at_same_revision() {
+    let seat: Seat = .Free;
+    let first = plan.track(seat, allowed);
+    let offer = first.propose(.Reserve).expect("offer");
+    var second = plan.track(seat, allowed);
+    match second.commit(offer) {
+        .Err(.Stale) => assert(second.version() == 0),
+        _ => panic("foreign proposal"),
+    }
+    assert(second.state().state_name() == "Free");
+    assert(plan.track(seat, allowed, 0).propose(.Reserve).is_err());
+    let strict = plan.track(seat, |s: Seat| s.state_name() == "Free");
+    match strict.propose(.Reserve) {
+        .Err(.Invalid) => assert(strict.version() == 0),
+        _ => panic("invalid proposal"),
+    }
+}
+
+#[test]
+fn review_returns_independent_values() {
+    let seat: Seat = .Free;
+    var owner = plan.track(seat, allowed);
+    let offer = owner.propose(.Reserve).expect("reserve");
+    assert(offer.revision() == owner.version());
+    assert(offer.before().state_name() == "Free");
+    assert(offer.after().state_name() == "Held");
+    match offer.event() {
+        .Reserve => {}
+        _ => panic("wrong event"),
+    }
+    var report = offer.report();
+    report.outputs.clear();
+    assert(offer.report().outputs.len() == 1);
+    let committed = owner.commit(offer).expect("commit");
+    assert(committed.outputs.len() == 1);
+    assert(owner.state().state_name() == "Held");
+}

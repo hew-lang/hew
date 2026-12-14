@@ -24,9 +24,12 @@ pub const DEFAULT_PROFILE_CANONICAL: &str = "sandbox.sandbox-vm-export.v0";
 ///
 /// # Errors
 /// Returns a diagnostic for an unknown target name.
-#[expect(
-    clippy::result_large_err,
-    reason = "the browser uses one diagnostic envelope"
+#[cfg_attr(
+    target_pointer_width = "64",
+    expect(
+        clippy::result_large_err,
+        reason = "the browser uses one diagnostic envelope"
+    )
 )]
 pub fn canonical_profile(profile: Option<&str>) -> Result<String, Diagnostic> {
     match profile.unwrap_or(DEFAULT_PROFILE_ALIAS).trim() {

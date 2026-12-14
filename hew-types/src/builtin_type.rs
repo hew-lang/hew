@@ -388,10 +388,9 @@ impl BuiltinType {
     /// Everything else with a release contract transfers, including handles
     /// that merely LOOK like references:
     ///
-    /// * `ActorFn` — a refcounted wrapper. The runtime
-    ///   exposes `hew_lambda_actor_clone`, which allocates a distinct owning
-    ///   wrapper precisely because a plain address copy is unsafe; two owners
-    ///   of one wrapper release it twice (observed: SIGSEGV).
+    /// * `ActorFn` — a lambda actor's handle. Each copy holds its own
+    ///   reference to the actor's identity, so sending one moves that
+    ///   reference to the receiver.
     /// * `MonitorRef` — a `#[resource]` standing for an ACTIVE registration
     ///   whose `close` demonitors. Two owners means one cancels the other's
     ///   registration.

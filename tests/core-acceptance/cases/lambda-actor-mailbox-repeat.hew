@@ -1,0 +1,55 @@
+// A `mailbox(..)` view over a lambda actor's handle submits as often as it is
+// called. Each submission carries its own reference to the handle, so the
+// view, every copy of the handle and the handle itself stay usable however
+// many messages go through them, and each reference is released once.
+type Holder {
+    sink: actor(string);
+}
+
+actor Relay {
+    receive fn forward(target: actor(string), line: string) {
+        let inbox = mailbox(target);
+        inbox(line).expect("the relay's submission was refused");
+    }
+}
+
+fn submit_twice(target: actor(string), line: string) {
+    let inbox = mailbox(target);
+    inbox(f"{line} 1").expect("the first submission was refused");
+    inbox(f"{line} 2").expect("the second submission was refused");
+}
+
+fn main() {
+    let log = actor |line: string| {
+        println(line);
+    };
+
+    // The same view, three times in a row.
+    let inbox = mailbox(log);
+    inbox("a").expect("submission a was refused");
+    inbox("b").expect("submission b was refused");
+    inbox("c").expect("submission c was refused");
+
+    // Copies of the handle in a record field, a `Vec` and a parameter.
+    let holder = Holder { sink: log };
+    let copies = [log, holder.sink];
+    for target in copies {
+        submit_twice(target, "copy");
+    }
+
+    // Many short-lived views over the same field.
+    var count = 0;
+    while count < 50 {
+        let view = mailbox(holder.sink);
+        view("loop").expect("a loop submission was refused");
+        count = count + 1;
+    }
+
+    // A completion call waits behind every submission ahead of it.
+    log("barrier").expect("the barrier call failed");
+
+    // The handle moves into another actor, which submits through its own view.
+    let relay = spawn Relay;
+    relay.forward(log, "relayed").expect("the relay call failed");
+    holder.sink("done").expect("the final call failed");
+}

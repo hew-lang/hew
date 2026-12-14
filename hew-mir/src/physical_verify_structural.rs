@@ -995,7 +995,9 @@ pub(crate) fn verify_clone_action(
             CloneAction::Bitwise => own == OwnKind::None,
             CloneAction::StringRetain => ty == &ResolvedTy::String && own == OwnKind::Owned,
             CloneAction::BytesRetain => ty == &ResolvedTy::Bytes && own == OwnKind::Owned,
-            CloneAction::ActorRetain => ty.is_actor() && own == OwnKind::Owned,
+            CloneAction::ActorRetain => {
+                (ty.is_actor() || ty.is_builtin(BuiltinType::ActorFn)) && own == OwnKind::Owned
+            }
             CloneAction::PoolRetain => owned_builtin(BuiltinType::SupervisorPool),
             CloneAction::RcRetain => owned_builtin(BuiltinType::Rc),
             CloneAction::WeakRetain => owned_builtin(BuiltinType::Weak),
@@ -1079,13 +1081,14 @@ pub(crate) fn verify_destroy_action(
             DestroyAction::StringRelease => ty == &ResolvedTy::String && own == OwnKind::Owned,
             DestroyAction::BytesRelease => ty == &ResolvedTy::Bytes && own == OwnKind::Owned,
             DestroyAction::ActorRelease => {
-                matches!(
+                (matches!(
                     ty,
                     ResolvedTy::Named {
                         head: hew_types::TypeHead::Actor(_),
                         ..
                     }
-                ) && own == OwnKind::Owned
+                ) || ty.is_builtin(BuiltinType::ActorFn))
+                    && own == OwnKind::Owned
             }
             DestroyAction::PoolRelease => {
                 ty.is_builtin(BuiltinType::SupervisorPool) && own == OwnKind::Owned

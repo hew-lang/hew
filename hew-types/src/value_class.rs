@@ -900,9 +900,13 @@ fn classify_uncached(
             args,
             ..
         } => match builtin {
-            // A pool view carries its owning supervisor's handle, so copying
-            // it shares that handle exactly as an actor value does.
-            BuiltinType::SupervisorPool => (ValueClass::PersistentShare, CloneKind::Retain),
+            // A pool view carries its owning supervisor's handle, and a lambda
+            // actor's handle names its identity, so copying either shares that
+            // handle exactly as an actor value does: each copy retains the
+            // identity and each drop releases it.
+            BuiltinType::SupervisorPool | BuiltinType::ActorFn => {
+                (ValueClass::PersistentShare, CloneKind::Retain)
+            }
             BuiltinType::NodeId
             | BuiltinType::Location
             | BuiltinType::MonitorId
@@ -940,9 +944,6 @@ fn classify_uncached(
             // the class table decision, overrides `marker() = Resource`: a pid never owns
             // the actor, so its drop frees nothing.
             | BuiltinType::ActorHandle
-            // A lambda actor's handle is a pid under another spelling, and
-            // owns the actor no more than `ActorHandle` does.
-            | BuiltinType::ActorFn
             | BuiltinType::HewActor => bits,
             BuiltinType::String | BuiltinType::Bytes => cow_retain,
             // Enums whose class is the join over their payload arguments.

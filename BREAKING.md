@@ -49,6 +49,25 @@ Old spellings and layouts quoted below are history, not current guidance.
   profile share one worker's allowance. Retry with the same sequence when
   a matching worker joins.
 
+### Native, ABI and wire changes
+
+- **C embedders** should rebuild against the current headers. These
+  removals affect direct runtime calls.
+  - Move shared state from `hew_arc_*`, `hew_weak_drop_arc` and
+    `hew_weak_upgrade_arc` into an actor or manage its lifetime in the host.
+  - Replace `hew_iter_*` with indexed access using `hew_vec_len` and the
+    getter for the element type.
+  - Track membership in the host instead of using `hew_actor_group_*`.
+    Use `stopped(actor)` in Hew to wait for each actor to exit in place
+    of `hew_actor_await` or `hew_actor_await_all`. Let the scheduler resume
+    suspended lifecycle hooks. There is no direct C replacement for
+    `hew_actor_park_lifecycle_cont`.
+  - The runtime no longer provides `hew_sched_metrics_snapshot` or
+    `HewSchedMetrics`. The `hew_sched_metrics_*` getters that remain are
+    `active_workers`, `worker_count`, `queue_depth` and `steals`. Track
+    message counts, tasks and scheduler activity in the host if you need
+    the removed counters.
+
 ## Hew 0.14.0
 
 ### Source changes

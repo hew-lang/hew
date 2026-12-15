@@ -93,8 +93,8 @@ its holder, so a `stable` constructor with a `non-declarable` release symbol is 
 leak factory. That is a test about tracking, not a reflex. `hew_actor_free`
 moved to `non-declarable` for the same destruction reason and the spawn family stayed
 `stable`, because a spawned actor is runtime-tracked — the live-actor registry,
-the scheduler and the supervision tree all hold it, and `hew_runtime_cleanup`,
-`hew_actor_group_destroy` and supervisor teardown reclaim it — so withholding
+the scheduler and the supervision tree all hold it, and `hew_runtime_cleanup`
+and supervisor teardown reclaim it — so withholding
 the raw destructor strands nothing.
 
 Validating that a caller picked one of the seven `HewSysMsg` kinds checks the

@@ -14,7 +14,9 @@
 //! - [`sched_enqueue`] — submit an actor for scheduling.
 //! - [`sched_try_wake`] — wake a parked worker thread.
 
-use std::ffi::{c_int, c_void};
+use std::ffi::c_int;
+#[cfg(test)]
+use std::ffi::c_void;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicU8, AtomicUsize, Ordering};
 // `AtomicPtr` is used only by test-only code: the `SCHED_TEST_DRAIN_PTR`
 // handshake and the in-module `HewActor` test literals. The default-runtime
@@ -32,6 +34,7 @@ use crate::actor::HEW_MSG_BUDGET;
 use crate::actor::{self, HewActor};
 use crate::deque::{GlobalQueue, WorkDeque, WorkStealer};
 use crate::deterministic::hew_deterministic_set_seed;
+#[cfg(test)]
 use crate::internal::types::HewActorState;
 use crate::lifetime::poison_safe::PoisonSafe;
 use crate::set_last_error;
@@ -1348,6 +1351,20 @@ pub(crate) fn publish_requeue_entry(mut entry: SchedulerQueueEntry) {
     wake_one_worker(&sched);
 }
 
+#[cfg(test)]
+pub(crate) fn sched_enqueue(actor: *mut HewActor) {
+    if actor.is_null() {
+        return;
+    }
+    let Some(sched) = get_scheduler() else {
+        return;
+    };
+    // SAFETY: test callers hold a live actor while transferring that lifetime
+    // to the scheduler queue entry.
+    let entry = unsafe { SchedulerQueueEntry::retain(actor) };
+    sched_enqueue_owned_inner(&sched, entry);
+}
+
 /// Publish ready work on the same worker pool as actor activations.
 pub(crate) fn enqueue_work(task: std::sync::Arc<dyn crate::wake::scheduled::ReadyWork>) {
     let Some(sched) = get_scheduler() else {
@@ -1356,19 +1373,6 @@ pub(crate) fn enqueue_work(task: std::sync::Arc<dyn crate::wake::scheduled::Read
     sched.pending_tasks.fetch_add(1, Ordering::SeqCst);
     sched.task_queue.push(task);
     sched_try_wake();
-}
-
-pub(crate) fn sched_enqueue(actor: *mut HewActor) {
-    if actor.is_null() {
-        return;
-    }
-    let Some(sched) = get_scheduler() else {
-        return;
-    };
-    // SAFETY: every production caller holds a live actor while transferring
-    // that lifetime to the scheduler queue entry.
-    let entry = unsafe { SchedulerQueueEntry::retain(actor) };
-    sched_enqueue_owned_inner(&sched, entry);
 }
 
 /// Maximum consecutive LIFO-slot activations before the oldest entry of the
@@ -2559,115 +2563,6 @@ fn try_steal_from_peers(
 
 // ── Slice-4 suspend/resume executor edges ───────────────────────────────
 
-/// Park a SUSPENDED lifecycle-hook continuation against a freshly spawned actor.
-///
-/// A `#[on(start)]` (or suspending `init()`) hook that contains a `sleep`/await
-/// lowers as a `presplitcoroutine`: calling its ramp runs the body to its first
-/// `coro.suspend` and returns the `coro.begin` handle. The spawn site
-/// (`emit_actor_spawn_lifecycle` / the supervised `emit_actor_lifecycle_wrapper`)
-/// runs that hook SYNCHRONOUSLY on the spawning thread — NOT inside a scheduler
-/// `activate_actor` frame — so it cannot use [`park_suspended_activation`] (which
-/// CASes `Running → Suspended`). The actor is `Idle` here: unreachable to any
-/// sender (its handle/slot is stored only AFTER lifecycle completes), so the
-/// `Idle → Suspended` transition is uncontended for the spawn path.
-///
-/// This is the lifecycle counterpart of the dispatch suspend edge. After the
-/// handle is parked the scheduler's existing resume re-entry
-/// ([`resume_suspended_activation`], reached via `activate_actor` ->
-/// `has_live_parked_cont`) drives the hook across every suspension to completion
-/// — the same machinery that drives a suspended `receive` handler. The hook's
-/// suspend codegen armed its readiness source (the sleep timer) against
-/// `hew_actor_self()` BEFORE returning the handle; the spawn site installs the
-/// actor's execution context as the current context across the ramp call so that
-/// `hew_actor_self()` resolves to THIS actor, and the timer's `enqueue_resume`
-/// therefore wakes it.
-///
-/// Returns `true` when the handle was parked (the actor is now `Suspended` or was
-/// re-enqueued for an immediate wake); `false` when the park was refused (the
-/// actor left `Idle` underneath us — e.g. a concurrent stop), in which case the
-/// handle is destroyed exactly once here so the coro frame is not leaked. The
-/// caller must NOT continue running later lifecycle hooks on a `false` return.
-///
-/// # Safety
-///
-/// `actor` must be a live `HewActor` in the `Idle` spawn window (lifecycle hooks
-/// run before the actor is made reachable). `cont` is the live, suspended
-/// continuation handle the lifecycle ramp produced; the caller must have released
-/// the actor state lock before this call (a suspended actor must not hold its lock
-/// against senders — FG2 / R2 P0), exactly as the dispatch suspend edge requires.
-#[no_mangle]
-pub unsafe extern "C" fn hew_actor_park_lifecycle_cont(
-    actor: *mut HewActor,
-    cont: *mut c_void,
-) -> bool {
-    if actor.is_null() {
-        // No actor to park against: destroy the orphan frame rather than leak it.
-        // SAFETY: `cont` (if non-null) is the live, not-yet-parked frame; no other
-        // owner exists. `hew_cont_destroy` is null-safe.
-        unsafe { crate::cont::hew_cont_destroy(cont) };
-        return false;
-    }
-    // SAFETY: caller guarantees `actor` is the live, Idle, freshly-spawned actor.
-    let a = unsafe { &*actor };
-
-    // FG3 phase 1: publish the park intent before storing the handle, so a timer
-    // wake firing in the park window is recorded rather than lost.
-    if !crate::coro_exec::begin_park(a).is_ok() {
-        // The tag was not Empty/Resuming (a corrupt or already-parked tag). We
-        // still OWN `cont` (never stored), so destroy it here rather than leak the
-        // frame + any frame-owned heap values.
-        // SAFETY: `cont` is the live, not-yet-parked, not-yet-destroyed frame this
-        // lifecycle ramp produced; no other owner exists.
-        unsafe { crate::cont::hew_cont_destroy(cont) };
-        return false;
-    }
-    // FG3 phase 2: store the handle.
-    // SAFETY: `cont` is a live suspended continuation per the fn contract.
-    unsafe { crate::coro_exec::finish_park(a, cont) };
-
-    // Publish `Suspended` so the timer wake can find us. CAS from Idle (the spawn
-    // window state); if it fails the actor was concurrently stopped — undo the
-    // park by destroying the frame exactly once.
-    if a.actor_state
-        .compare_exchange(
-            HewActorState::Idle as i32,
-            HewActorState::Suspended as i32,
-            Ordering::AcqRel,
-            Ordering::Acquire,
-        )
-        .is_err()
-    {
-        // SAFETY: we still own the parked handle (no concurrent resume could have
-        // started — the actor never reached Suspended).
-        let _ = unsafe { crate::coro_exec::destroy_parked(a) };
-        return false;
-    }
-
-    // FG3: drain a wake that fired in the park window. The sleep timer's
-    // `enqueue_resume` saw a null `suspended_cont` (or a not-yet-`Suspended`
-    // actor) and `mark_pending_wake`d; deliver it now by re-enqueuing so the
-    // resume re-entry runs. Without this drain a sub-park-window timer would be
-    // lost and the hook would never resume.
-    if crate::coro_exec::take_pending_wake(a)
-        && a.actor_state
-            .compare_exchange(
-                HewActorState::Suspended as i32,
-                HewActorState::Runnable as i32,
-                Ordering::AcqRel,
-                Ordering::Acquire,
-            )
-            .is_ok()
-    {
-        sched_enqueue(actor);
-    }
-    crate::observe::record_coroutine_suspend();
-    crate::observe::hew_observe_probe_suspend(
-        a.dispatch
-            .map_or(std::ptr::null(), |f| f as *const std::ffi::c_void),
-    );
-    true
-}
-
 // ── Actor activation ────────────────────────────────────────────────────
 
 /// Execute the production activation-ownership release seam for a test actor
@@ -3141,34 +3036,10 @@ impl Drop for NoWorkerSchedulerForTest {
 
 // ── Metrics query API ───────────────────────────────────────────────────
 
-/// Return the total number of tasks spawned (enqueued) since startup or last reset.
-#[no_mangle]
-pub extern "C" fn hew_sched_metrics_tasks_spawned() -> u64 {
-    TASKS_SPAWNED.load(Ordering::Relaxed)
-}
-
-/// Return the total number of actor message-batch completions since startup or last reset.
-#[no_mangle]
-pub extern "C" fn hew_sched_metrics_tasks_completed() -> u64 {
-    crate::activation::ACTIVATIONS_COMPLETED.load(Ordering::Relaxed)
-}
-
 /// Return the total number of work-steals from peer deques since startup or last reset.
 #[no_mangle]
 pub extern "C" fn hew_sched_metrics_steals() -> u64 {
     STEALS_TOTAL.load(Ordering::Relaxed)
-}
-
-/// Return the total number of messages sent to mailboxes since startup or last reset.
-#[no_mangle]
-pub extern "C" fn hew_sched_metrics_messages_sent() -> u64 {
-    MESSAGES_SENT.load(Ordering::Relaxed)
-}
-
-/// Return the total number of messages received from mailboxes since startup or last reset.
-#[no_mangle]
-pub extern "C" fn hew_sched_metrics_messages_received() -> u64 {
-    MESSAGES_RECEIVED.load(Ordering::Relaxed)
 }
 
 /// Return the number of workers currently processing actors.
@@ -3199,41 +3070,11 @@ pub extern "C" fn hew_sched_metrics_worker_count() -> u64 {
     get_scheduler().map_or(0, |s| s.worker_count as u64)
 }
 
-/// Return the approximate length of the global run queue.
-#[no_mangle]
-pub extern "C" fn hew_sched_metrics_global_queue_len() -> u64 {
-    get_scheduler().map_or(0, |s| s.global_queue.len() as u64)
-}
-
 /// Return the aggregate approximate depth across the global queue, per-worker
 /// queues and LIFO slots.
 #[no_mangle]
 pub extern "C" fn hew_sched_metrics_queue_depth() -> u64 {
     scheduler_queue_depth()
-}
-
-/// Return the number of actors observed in the Runnable state.
-#[no_mangle]
-pub extern "C" fn hew_sched_metrics_runnable_actors() -> u64 {
-    crate::profiler::actor_registry::state_count(HewActorState::Runnable as i32)
-}
-
-/// Return the number of runnable coroutine continuations.
-#[no_mangle]
-pub extern "C" fn hew_sched_metrics_runnable_coroutines() -> u64 {
-    crate::profiler::actor_registry::runnable_coroutine_count()
-}
-
-/// Return worker-thread park events; coroutine suspends are counted separately.
-#[no_mangle]
-pub extern "C" fn hew_sched_metrics_parks_total() -> u64 {
-    crate::observe::scheduler_parks_total()
-}
-
-/// Return worker wake notifications.
-#[no_mangle]
-pub extern "C" fn hew_sched_metrics_unparks_total() -> u64 {
-    crate::observe::scheduler_unparks_total()
 }
 
 #[must_use]
@@ -3250,73 +3091,6 @@ pub(crate) fn scheduler_queue_depth() -> u64 {
             .count();
         (s.global_queue.len() + local_depth + slot_depth) as u64
     })
-}
-
-/// Consolidated scheduler metrics snapshot.
-///
-/// All fields are captured at approximately the same instant.
-#[repr(C)]
-#[derive(Debug, Clone, Copy)]
-pub struct HewSchedMetrics {
-    /// Total tasks spawned (enqueued) since startup/reset.
-    pub tasks_spawned: u64,
-    /// Total message-batch activations completed since startup/reset.
-    pub tasks_completed: u64,
-    /// Total work-steals from peer deques since startup/reset.
-    pub steals: u64,
-    /// Total messages sent to mailboxes since startup/reset.
-    pub messages_sent: u64,
-    /// Total messages received from mailboxes since startup/reset.
-    pub messages_received: u64,
-    /// Workers currently processing actors.
-    pub active_workers: u64,
-    /// Total worker threads.
-    pub worker_count: u64,
-    /// Approximate global run queue depth.
-    pub global_queue_len: u64,
-    /// Approximate aggregate run queue depth.
-    pub queue_depth: u64,
-    /// Runnable actor count.
-    pub runnable_actors: u64,
-    /// Runnable coroutine count.
-    pub runnable_coroutines: u64,
-    /// Worker-thread park events.
-    pub parks_total: u64,
-    /// Worker wake notifications.
-    pub unparks_total: u64,
-}
-
-/// Fill a [`HewSchedMetrics`] snapshot struct.
-///
-/// # Safety
-///
-/// `out` must be a valid pointer to a [`HewSchedMetrics`] struct.
-#[no_mangle]
-pub unsafe extern "C" fn hew_sched_metrics_snapshot(out: *mut HewSchedMetrics) {
-    if out.is_null() {
-        return;
-    }
-    // SAFETY: caller guarantees `out` is valid.
-    let m = unsafe { &mut *out };
-    m.tasks_spawned = TASKS_SPAWNED.load(Ordering::Relaxed);
-    m.tasks_completed = crate::activation::ACTIVATIONS_COMPLETED.load(Ordering::Relaxed);
-    m.steals = STEALS_TOTAL.load(Ordering::Relaxed);
-    m.messages_sent = MESSAGES_SENT.load(Ordering::Relaxed);
-    m.messages_received = MESSAGES_RECEIVED.load(Ordering::Relaxed);
-    m.active_workers = crate::activation::ACTIVE_ACTIVATIONS.load(Ordering::Relaxed);
-    if let Some(s) = get_scheduler() {
-        m.worker_count = s.worker_count as u64;
-        m.global_queue_len = s.global_queue.len() as u64;
-    } else {
-        m.worker_count = 0;
-        m.global_queue_len = 0;
-    }
-    m.queue_depth = scheduler_queue_depth();
-    m.runnable_actors =
-        crate::profiler::actor_registry::state_count(HewActorState::Runnable as i32);
-    m.runnable_coroutines = crate::profiler::actor_registry::runnable_coroutine_count();
-    m.parks_total = crate::observe::scheduler_parks_total();
-    m.unparks_total = crate::observe::scheduler_unparks_total();
 }
 
 // ── Tests ───────────────────────────────────────────────────────────────
@@ -7014,6 +6788,34 @@ mod tests {
 
         // SAFETY: single-threaded test; mailbox unused afterwards.
         unsafe { mailbox::hew_mailbox_free(mailbox) };
+    }
+
+    #[test]
+    fn metrics_reset_zeroes_interval_counters_and_mailboxes_count_traffic() {
+        let _guard = SchedTestLock::acquire();
+        hew_sched_metrics_reset();
+        assert_eq!(TASKS_SPAWNED.load(Ordering::Relaxed), 0);
+        assert_eq!(STEALS_TOTAL.load(Ordering::Relaxed), 0);
+        assert_eq!(MESSAGES_SENT.load(Ordering::Relaxed), 0);
+        assert_eq!(MESSAGES_RECEIVED.load(Ordering::Relaxed), 0);
+
+        // SAFETY: the mailbox is created, used and freed on this thread.
+        unsafe {
+            let mailbox = mailbox::hew_mailbox_new();
+            let value: i32 = 7;
+            mailbox::hew_mailbox_send(
+                mailbox,
+                1,
+                std::ptr::addr_of!(value).cast::<c_void>().cast_mut(),
+                std::mem::size_of::<i32>(),
+            );
+            assert!(MESSAGES_SENT.load(Ordering::Relaxed) > 0);
+            let node = mailbox::hew_mailbox_try_recv(mailbox);
+            assert!(!node.is_null());
+            mailbox::hew_msg_node_free(node);
+            assert!(MESSAGES_RECEIVED.load(Ordering::Relaxed) > 0);
+            mailbox::hew_mailbox_free(mailbox);
+        }
     }
 
     #[test]

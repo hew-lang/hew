@@ -161,36 +161,6 @@
     },
     {
       "availability": [
-        "native",
-        "wasm32-wasip1"
-      ],
-      "classification": "stable",
-      "extent": "no-in-signature-extent",
-      "nul": "not-applicable",
-      "ownership": "unmeasured",
-      "signature": {
-        "native": "fn hew_actor_await( *mut HewActor) -> i32",
-        "wasm32-wasip1": "fn hew_actor_await( *mut HewActor) -> i32"
-      },
-      "symbol": "hew_actor_await"
-    },
-    {
-      "availability": [
-        "native",
-        "wasm32-wasip1"
-      ],
-      "classification": "stable",
-      "extent": "length-or-count",
-      "nul": "not-applicable",
-      "ownership": "unmeasured",
-      "signature": {
-        "native": "fn hew_actor_await_all( *const *mut HewActor, i64) -> i32",
-        "wasm32-wasip1": "fn hew_actor_await_all( *const *mut HewActor, i64) -> i32"
-      },
-      "symbol": "hew_actor_await_all"
-    },
-    {
-      "availability": [
         "native"
       ],
       "classification": "non-declarable",
@@ -578,96 +548,6 @@
         "native",
         "wasm32-wasip1"
       ],
-      "classification": "stable",
-      "extent": "no-in-signature-extent",
-      "nul": "not-applicable",
-      "ownership": "unmeasured",
-      "signature": {
-        "native": "fn hew_actor_group_add( *mut HewActorGroup, *mut c_void) -> i32",
-        "wasm32-wasip1": "fn hew_actor_group_add( *mut HewActorGroup, *mut c_void) -> i32"
-      },
-      "symbol": "hew_actor_group_add"
-    },
-    {
-      "availability": [
-        "native",
-        "wasm32-wasip1"
-      ],
-      "classification": "stable",
-      "extent": "no-in-signature-extent",
-      "nul": "not-applicable",
-      "ownership": "unmeasured",
-      "signature": {
-        "native": "fn hew_actor_group_destroy( *mut HewActorGroup)",
-        "wasm32-wasip1": "fn hew_actor_group_destroy( *mut HewActorGroup)"
-      },
-      "symbol": "hew_actor_group_destroy"
-    },
-    {
-      "availability": [
-        "native",
-        "wasm32-wasip1"
-      ],
-      "classification": "stable",
-      "extent": "no-in-signature-extent",
-      "nul": "not-applicable",
-      "ownership": "unmeasured",
-      "signature": {
-        "native": "fn hew_actor_group_new() -> *mut HewActorGroup",
-        "wasm32-wasip1": "fn hew_actor_group_new() -> *mut HewActorGroup"
-      },
-      "symbol": "hew_actor_group_new"
-    },
-    {
-      "availability": [
-        "native",
-        "wasm32-wasip1"
-      ],
-      "classification": "stable",
-      "extent": "no-in-signature-extent",
-      "nul": "not-applicable",
-      "ownership": "unmeasured",
-      "signature": {
-        "native": "fn hew_actor_group_stop_all( *mut HewActorGroup)",
-        "wasm32-wasip1": "fn hew_actor_group_stop_all( *mut HewActorGroup)"
-      },
-      "symbol": "hew_actor_group_stop_all"
-    },
-    {
-      "availability": [
-        "native",
-        "wasm32-wasip1"
-      ],
-      "classification": "stable",
-      "extent": "no-in-signature-extent",
-      "nul": "not-applicable",
-      "ownership": "unmeasured",
-      "signature": {
-        "native": "fn hew_actor_group_wait_all( *mut HewActorGroup)",
-        "wasm32-wasip1": "fn hew_actor_group_wait_all( *mut HewActorGroup)"
-      },
-      "symbol": "hew_actor_group_wait_all"
-    },
-    {
-      "availability": [
-        "native",
-        "wasm32-wasip1"
-      ],
-      "classification": "stable",
-      "extent": "no-in-signature-extent",
-      "nul": "not-applicable",
-      "ownership": "unmeasured",
-      "signature": {
-        "native": "fn hew_actor_group_wait_timeout( *mut HewActorGroup, i32, ) -> i32",
-        "wasm32-wasip1": "fn hew_actor_group_wait_timeout( *mut HewActorGroup, i32, ) -> i32"
-      },
-      "symbol": "hew_actor_group_wait_timeout"
-    },
-    {
-      "availability": [
-        "native",
-        "wasm32-wasip1"
-      ],
       "classification": "non-declarable",
       "extent": "not-applicable",
       "nul": "not-applicable",
@@ -752,19 +632,6 @@
         "wasm32-wasip1": "fn hew_actor_monitor( *mut HewActor, *mut HewActor, *mut u64, ) -> i32"
       },
       "symbol": "hew_actor_monitor"
-    },
-    {
-      "availability": [
-        "native"
-      ],
-      "classification": "non-declarable",
-      "extent": "no-in-signature-extent",
-      "nul": "not-applicable",
-      "ownership": "unmeasured",
-      "signature": {
-        "native": "fn hew_actor_park_lifecycle_cont( *mut HewActor, *mut c_void, ) -> bool"
-      },
-      "symbol": "hew_actor_park_lifecycle_cont"
     },
     {
       "availability": [
@@ -1874,111 +1741,6 @@
         "wasm32-wasip1": "fn hew_alloc( u64, u64) -> *mut u8"
       },
       "symbol": "hew_alloc"
-    },
-    {
-      "availability": [
-        "native",
-        "wasm32-wasip1"
-      ],
-      "classification": "stable",
-      "extent": "no-in-signature-extent",
-      "nul": "not-applicable",
-      "ownership": "unmeasured",
-      "signature": {
-        "native": "fn hew_arc_clone( *mut u8) -> *mut u8",
-        "wasm32-wasip1": "fn hew_arc_clone( *mut u8) -> *mut u8"
-      },
-      "symbol": "hew_arc_clone"
-    },
-    {
-      "availability": [
-        "native",
-        "wasm32-wasip1"
-      ],
-      "classification": "stable",
-      "extent": "no-in-signature-extent",
-      "nul": "not-applicable",
-      "ownership": "unmeasured",
-      "signature": {
-        "native": "fn hew_arc_count( *mut u8) -> u32",
-        "wasm32-wasip1": "fn hew_arc_count( *mut u8) -> u32"
-      },
-      "symbol": "hew_arc_count"
-    },
-    {
-      "availability": [
-        "native",
-        "wasm32-wasip1"
-      ],
-      "classification": "stable",
-      "extent": "no-in-signature-extent",
-      "nul": "not-applicable",
-      "ownership": "unmeasured",
-      "signature": {
-        "native": "fn hew_arc_downgrade( *mut u8) -> *mut u8",
-        "wasm32-wasip1": "fn hew_arc_downgrade( *mut u8) -> *mut u8"
-      },
-      "symbol": "hew_arc_downgrade"
-    },
-    {
-      "availability": [
-        "native",
-        "wasm32-wasip1"
-      ],
-      "classification": "stable",
-      "extent": "no-in-signature-extent",
-      "nul": "not-applicable",
-      "ownership": "unmeasured",
-      "signature": {
-        "native": "fn hew_arc_drop( *mut u8)",
-        "wasm32-wasip1": "fn hew_arc_drop( *mut u8)"
-      },
-      "symbol": "hew_arc_drop"
-    },
-    {
-      "availability": [
-        "native",
-        "wasm32-wasip1"
-      ],
-      "classification": "stable",
-      "extent": "no-in-signature-extent",
-      "nul": "not-applicable",
-      "ownership": "unmeasured",
-      "signature": {
-        "native": "fn hew_arc_get( *mut u8) -> *mut u8",
-        "wasm32-wasip1": "fn hew_arc_get( *mut u8) -> *mut u8"
-      },
-      "symbol": "hew_arc_get"
-    },
-    {
-      "availability": [
-        "native",
-        "wasm32-wasip1"
-      ],
-      "classification": "stable",
-      "extent": "length-or-count",
-      "nul": "not-applicable",
-      "ownership": "unmeasured",
-      "signature": {
-        "native": "fn hew_arc_new( *const u8, usize, usize, Option<unsafe extern \"C-unwind\" fn(*mut u8)>, ) -> *mut u8",
-        "wasm32-wasip1": "fn hew_arc_new( *const u8, usize, usize, Option<unsafe extern \"C-unwind\" fn(*mut u8)>, ) -> *mut u8"
-      },
-      "symbol": "hew_arc_new"
-    },
-    {
-      "availability": [
-        "native",
-        "wasm32-wasip1"
-      ],
-      "classification": "stable",
-      "extent": "no-in-signature-extent",
-      "nul": "not-applicable",
-      "ownership": "unmeasured",
-      "signature": {
-        "native": "fn hew_arc_strong_count( *mut u8) -> usize",
-        "wasm32-wasip1": "fn hew_arc_strong_count( *mut u8) -> usize"
-      },
-      "symbol": "hew_arc_strong_count"
     },
     {
       "availability": [
@@ -11641,123 +11403,6 @@
     },
     {
       "availability": [
-        "native"
-      ],
-      "classification": "stable",
-      "extent": "no-in-signature-extent",
-      "nul": "not-applicable",
-      "ownership": "unmeasured",
-      "signature": {
-        "native": "fn hew_iter_free( *mut HewIter)"
-      },
-      "symbol": "hew_iter_free"
-    },
-    {
-      "availability": [
-        "native"
-      ],
-      "classification": "stable",
-      "extent": "no-in-signature-extent",
-      "nul": "not-applicable",
-      "ownership": "unmeasured",
-      "signature": {
-        "native": "fn hew_iter_next( *mut HewIter) -> i32"
-      },
-      "symbol": "hew_iter_next"
-    },
-    {
-      "availability": [
-        "native"
-      ],
-      "classification": "stable",
-      "extent": "no-in-signature-extent",
-      "nul": "not-applicable",
-      "ownership": "unmeasured",
-      "signature": {
-        "native": "fn hew_iter_reset( *mut HewIter)"
-      },
-      "symbol": "hew_iter_reset"
-    },
-    {
-      "availability": [
-        "native"
-      ],
-      "classification": "stable",
-      "extent": "no-in-signature-extent",
-      "nul": "not-applicable",
-      "ownership": "unmeasured",
-      "signature": {
-        "native": "fn hew_iter_value_f64( *const HewIter) -> f64"
-      },
-      "symbol": "hew_iter_value_f64"
-    },
-    {
-      "availability": [
-        "native"
-      ],
-      "classification": "stable",
-      "extent": "no-in-signature-extent",
-      "nul": "not-applicable",
-      "ownership": "unmeasured",
-      "signature": {
-        "native": "fn hew_iter_value_i32( *const HewIter) -> i32"
-      },
-      "symbol": "hew_iter_value_i32"
-    },
-    {
-      "availability": [
-        "native"
-      ],
-      "classification": "stable",
-      "extent": "no-in-signature-extent",
-      "nul": "not-applicable",
-      "ownership": "unmeasured",
-      "signature": {
-        "native": "fn hew_iter_value_i64( *const HewIter) -> i64"
-      },
-      "symbol": "hew_iter_value_i64"
-    },
-    {
-      "availability": [
-        "native"
-      ],
-      "classification": "stable",
-      "extent": "no-in-signature-extent",
-      "nul": "not-applicable",
-      "ownership": "unmeasured",
-      "signature": {
-        "native": "fn hew_iter_value_ptr( *const HewIter) -> *const c_void"
-      },
-      "symbol": "hew_iter_value_ptr"
-    },
-    {
-      "availability": [
-        "native"
-      ],
-      "classification": "stable",
-      "extent": "no-in-signature-extent",
-      "nul": "not-applicable",
-      "ownership": "unmeasured",
-      "signature": {
-        "native": "fn hew_iter_value_str( *const HewIter, ) -> *const hew_cabi::string::HewString"
-      },
-      "symbol": "hew_iter_value_str"
-    },
-    {
-      "availability": [
-        "native"
-      ],
-      "classification": "stable",
-      "extent": "no-in-signature-extent",
-      "nul": "not-applicable",
-      "ownership": "unmeasured",
-      "signature": {
-        "native": "fn hew_iter_vec( *const HewVec) -> *mut HewIter"
-      },
-      "symbol": "hew_iter_vec"
-    },
-    {
-      "availability": [
         "native",
         "wasm32-wasip1"
       ],
@@ -18215,58 +17860,6 @@
       "nul": "not-applicable",
       "ownership": "unmeasured",
       "signature": {
-        "native": "fn hew_sched_metrics_global_queue_len() -> u64"
-      },
-      "symbol": "hew_sched_metrics_global_queue_len"
-    },
-    {
-      "availability": [
-        "native"
-      ],
-      "classification": "non-declarable",
-      "extent": "not-applicable",
-      "nul": "not-applicable",
-      "ownership": "unmeasured",
-      "signature": {
-        "native": "fn hew_sched_metrics_messages_received() -> u64"
-      },
-      "symbol": "hew_sched_metrics_messages_received"
-    },
-    {
-      "availability": [
-        "native"
-      ],
-      "classification": "non-declarable",
-      "extent": "not-applicable",
-      "nul": "not-applicable",
-      "ownership": "unmeasured",
-      "signature": {
-        "native": "fn hew_sched_metrics_messages_sent() -> u64"
-      },
-      "symbol": "hew_sched_metrics_messages_sent"
-    },
-    {
-      "availability": [
-        "native"
-      ],
-      "classification": "non-declarable",
-      "extent": "not-applicable",
-      "nul": "not-applicable",
-      "ownership": "unmeasured",
-      "signature": {
-        "native": "fn hew_sched_metrics_parks_total() -> u64"
-      },
-      "symbol": "hew_sched_metrics_parks_total"
-    },
-    {
-      "availability": [
-        "native"
-      ],
-      "classification": "non-declarable",
-      "extent": "not-applicable",
-      "nul": "not-applicable",
-      "ownership": "unmeasured",
-      "signature": {
         "native": "fn hew_sched_metrics_queue_depth() -> u64"
       },
       "symbol": "hew_sched_metrics_queue_depth"
@@ -18293,87 +17886,9 @@
       "nul": "not-applicable",
       "ownership": "unmeasured",
       "signature": {
-        "native": "fn hew_sched_metrics_runnable_actors() -> u64"
-      },
-      "symbol": "hew_sched_metrics_runnable_actors"
-    },
-    {
-      "availability": [
-        "native"
-      ],
-      "classification": "non-declarable",
-      "extent": "not-applicable",
-      "nul": "not-applicable",
-      "ownership": "unmeasured",
-      "signature": {
-        "native": "fn hew_sched_metrics_runnable_coroutines() -> u64"
-      },
-      "symbol": "hew_sched_metrics_runnable_coroutines"
-    },
-    {
-      "availability": [
-        "native"
-      ],
-      "classification": "non-declarable",
-      "extent": "no-in-signature-extent",
-      "nul": "not-applicable",
-      "ownership": "unmeasured",
-      "signature": {
-        "native": "fn hew_sched_metrics_snapshot( *mut HewSchedMetrics)"
-      },
-      "symbol": "hew_sched_metrics_snapshot"
-    },
-    {
-      "availability": [
-        "native"
-      ],
-      "classification": "non-declarable",
-      "extent": "not-applicable",
-      "nul": "not-applicable",
-      "ownership": "unmeasured",
-      "signature": {
         "native": "fn hew_sched_metrics_steals() -> u64"
       },
       "symbol": "hew_sched_metrics_steals"
-    },
-    {
-      "availability": [
-        "native"
-      ],
-      "classification": "non-declarable",
-      "extent": "not-applicable",
-      "nul": "not-applicable",
-      "ownership": "unmeasured",
-      "signature": {
-        "native": "fn hew_sched_metrics_tasks_completed() -> u64"
-      },
-      "symbol": "hew_sched_metrics_tasks_completed"
-    },
-    {
-      "availability": [
-        "native"
-      ],
-      "classification": "non-declarable",
-      "extent": "not-applicable",
-      "nul": "not-applicable",
-      "ownership": "unmeasured",
-      "signature": {
-        "native": "fn hew_sched_metrics_tasks_spawned() -> u64"
-      },
-      "symbol": "hew_sched_metrics_tasks_spawned"
-    },
-    {
-      "availability": [
-        "native"
-      ],
-      "classification": "non-declarable",
-      "extent": "not-applicable",
-      "nul": "not-applicable",
-      "ownership": "unmeasured",
-      "signature": {
-        "native": "fn hew_sched_metrics_unparks_total() -> u64"
-      },
-      "symbol": "hew_sched_metrics_unparks_total"
     },
     {
       "availability": [
@@ -25808,40 +25323,10 @@
       "nul": "not-applicable",
       "ownership": "unmeasured",
       "signature": {
-        "native": "fn hew_weak_drop_arc( *mut u8)",
-        "wasm32-wasip1": "fn hew_weak_drop_arc( *mut u8)"
-      },
-      "symbol": "hew_weak_drop_arc"
-    },
-    {
-      "availability": [
-        "native",
-        "wasm32-wasip1"
-      ],
-      "classification": "stable",
-      "extent": "no-in-signature-extent",
-      "nul": "not-applicable",
-      "ownership": "unmeasured",
-      "signature": {
         "native": "fn hew_weak_drop_rc( *mut u8)",
         "wasm32-wasip1": "fn hew_weak_drop_rc( *mut u8)"
       },
       "symbol": "hew_weak_drop_rc"
-    },
-    {
-      "availability": [
-        "native",
-        "wasm32-wasip1"
-      ],
-      "classification": "stable",
-      "extent": "no-in-signature-extent",
-      "nul": "not-applicable",
-      "ownership": "unmeasured",
-      "signature": {
-        "native": "fn hew_weak_upgrade_arc( *mut u8) -> *mut u8",
-        "wasm32-wasip1": "fn hew_weak_upgrade_arc( *mut u8) -> *mut u8"
-      },
-      "symbol": "hew_weak_upgrade_arc"
     },
     {
       "availability": [

@@ -27,9 +27,6 @@ use std::time::{Duration, Instant};
 // Re-export the C ABI functions under test.
 use hew_cabi::string::{string_as_str, string_from_str, string_release, HewString};
 use hew_runtime::actor::{hew_actor_free, hew_actor_send, hew_actor_spawn};
-use hew_runtime::iter::{
-    hew_iter_free, hew_iter_next, hew_iter_reset, hew_iter_value_i32, hew_iter_vec,
-};
 use hew_runtime::mailbox::{
     hew_mailbox_free, hew_mailbox_new, hew_mailbox_send, hew_mailbox_try_recv, hew_msg_node_free,
 };
@@ -44,10 +41,10 @@ use hew_runtime::string::{
 };
 use hew_runtime::vec::{
     hew_vec_clone, hew_vec_contains_i32, hew_vec_contains_str, hew_vec_contains_thunk,
-    hew_vec_free, hew_vec_get_generic, hew_vec_get_ptr, hew_vec_get_str, hew_vec_len, hew_vec_new,
+    hew_vec_free, hew_vec_get_generic, hew_vec_get_ptr, hew_vec_get_str, hew_vec_len,
     hew_vec_new_generic, hew_vec_new_str, hew_vec_new_with_layout, hew_vec_push_generic,
-    hew_vec_push_i32, hew_vec_push_layout, hew_vec_reverse_i32, hew_vec_sort_i32, hew_vec_swap,
-    hew_vec_truncate, ElemKind, HewTypeLayout, HewTypeOwnershipKind,
+    hew_vec_push_layout, hew_vec_reverse_i32, hew_vec_sort_i32, hew_vec_swap, hew_vec_truncate,
+    ElemKind, HewTypeLayout, HewTypeOwnershipKind,
 };
 use hew_runtime::{hew_clear_error, hew_last_error};
 
@@ -1636,68 +1633,6 @@ mod generic_vec_tests {
     }
 }
 
-// ── Iterator tests ─────────────────────────────────────────────────────
-
-mod iter_tests {
-    use super::*;
-
-    #[test]
-    fn iterate_i32_vec() {
-        unsafe {
-            let v = hew_vec_new();
-            hew_vec_push_i32(v, 10);
-            hew_vec_push_i32(v, 20);
-            hew_vec_push_i32(v, 30);
-
-            let iter = hew_iter_vec(v);
-            let mut collected = Vec::new();
-            while hew_iter_next(iter) == 1 {
-                collected.push(hew_iter_value_i32(iter));
-            }
-            assert_eq!(collected, vec![10, 20, 30]);
-            // next after done returns 0
-            assert_eq!(hew_iter_next(iter), 0);
-
-            hew_iter_free(iter);
-            hew_vec_free(v);
-        }
-    }
-
-    #[test]
-    fn iter_reset() {
-        unsafe {
-            let v = hew_vec_new();
-            hew_vec_push_i32(v, 1);
-            hew_vec_push_i32(v, 2);
-
-            let iter = hew_iter_vec(v);
-            // consume all
-            while hew_iter_next(iter) == 1 {}
-            // reset and re-iterate
-            hew_iter_reset(iter);
-            let mut collected = Vec::new();
-            while hew_iter_next(iter) == 1 {
-                collected.push(hew_iter_value_i32(iter));
-            }
-            assert_eq!(collected, vec![1, 2]);
-
-            hew_iter_free(iter);
-            hew_vec_free(v);
-        }
-    }
-
-    #[test]
-    fn iter_empty_vec() {
-        unsafe {
-            let v = hew_vec_new();
-            let iter = hew_iter_vec(v);
-            assert_eq!(hew_iter_next(iter), 0);
-            hew_iter_free(iter);
-            hew_vec_free(v);
-        }
-    }
-}
-
 // ═══════════════════════════════════════════════════════════════════════
 // UTF-8 string operations
 // ═══════════════════════════════════════════════════════════════════════
@@ -2080,128 +2015,9 @@ mod file_io_tests {
     }
 }
 
-// ── Scheduler metrics ──
+// ── Rc ───────────────────────────────────────────────────────────
 
-mod sched_metrics_tests {
-    use hew_runtime::mailbox::{
-        hew_mailbox_free, hew_mailbox_new, hew_mailbox_send, hew_mailbox_try_recv,
-        hew_msg_node_free,
-    };
-    use hew_runtime::scheduler::{
-        hew_sched_metrics_messages_received, hew_sched_metrics_messages_sent,
-        hew_sched_metrics_reset, hew_sched_metrics_steals, hew_sched_metrics_tasks_completed,
-        hew_sched_metrics_tasks_spawned,
-    };
-    use std::ffi::c_void;
-    use std::ptr;
-    use std::sync::Mutex;
-
-    // Scheduler interval counters are process-global, so reset-dependent
-    // assertions must not overlap with other tests in this module.  Other FFI
-    // tests intentionally keep the scheduler live, so these integration tests
-    // must not assume a reset can zero live gauges or concurrent counters.
-    static METRICS_LOCK: Mutex<()> = Mutex::new(());
-
-    #[test]
-    fn reset_zeroes_scheduler_interval_counters() {
-        let _guard = METRICS_LOCK
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-
-        // `METRICS_LOCK` serializes this module, but the counters are
-        // PROCESS-global: a test in another module of this binary can spawn a
-        // task or send a message between the reset and the read, and did once
-        // under a loaded machine (`tasks_spawned` read 1). That is interference,
-        // not a reset that failed to zero — so retry a bounded number of times
-        // and only fail when EVERY attempt was disturbed. Retrying keeps the
-        // contract intact: one clean attempt still has to observe all five
-        // counters at zero.
-        let mut disturbed = Vec::new();
-        for _ in 0..16 {
-            hew_sched_metrics_reset();
-            let sample = [
-                ("tasks_spawned", hew_sched_metrics_tasks_spawned()),
-                ("tasks_completed", hew_sched_metrics_tasks_completed()),
-                ("steals", hew_sched_metrics_steals()),
-                ("messages_sent", hew_sched_metrics_messages_sent()),
-                ("messages_received", hew_sched_metrics_messages_received()),
-            ];
-            if sample.iter().all(|(_, value)| *value == 0) {
-                return;
-            }
-            disturbed = sample
-                .iter()
-                .filter(|(_, value)| *value != 0)
-                .map(|(name, value)| format!("{name}={value}"))
-                .collect();
-        }
-        panic!(
-            "reset never zeroed the scheduler interval counters in 16 attempts; \
-             last non-zero: {}",
-            disturbed.join(", ")
-        );
-    }
-
-    #[test]
-    fn mailbox_send_increments_messages_sent() {
-        let _guard = METRICS_LOCK
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        hew_sched_metrics_reset();
-
-        // SAFETY: no preconditions for creating a new mailbox.
-        let mb = unsafe { hew_mailbox_new() };
-        let val: i32 = 42;
-        // SAFETY: mb is valid, val is a readable i32 pointer.
-        unsafe {
-            hew_mailbox_send(
-                mb,
-                1,
-                ptr::addr_of!(val).cast::<c_void>().cast_mut(),
-                size_of::<i32>(),
-            );
-        }
-
-        assert!(hew_sched_metrics_messages_sent() > 0);
-        // SAFETY: mb was allocated by hew_mailbox_new.
-        unsafe { hew_mailbox_free(mb) };
-    }
-
-    #[test]
-    fn mailbox_recv_increments_messages_received() {
-        let _guard = METRICS_LOCK
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        hew_sched_metrics_reset();
-
-        // SAFETY: no preconditions for creating a new mailbox.
-        let mb = unsafe { hew_mailbox_new() };
-        let val: i32 = 7;
-        // SAFETY: mb is valid, val is readable, msg is non-null before free.
-        unsafe {
-            hew_mailbox_send(
-                mb,
-                1,
-                ptr::addr_of!(val).cast::<c_void>().cast_mut(),
-                size_of::<i32>(),
-            );
-            let msg = hew_mailbox_try_recv(mb);
-            assert!(!msg.is_null());
-            hew_msg_node_free(msg);
-        }
-
-        assert!(hew_sched_metrics_messages_received() > 0);
-        // SAFETY: mb was allocated by hew_mailbox_new.
-        unsafe { hew_mailbox_free(mb) };
-    }
-}
-
-// ── Rc / Arc ───────────────────────────────────────────────────────────
-
-mod rc_arc_tests {
-    use hew_runtime::arc::{
-        hew_arc_clone, hew_arc_count, hew_arc_drop, hew_arc_get, hew_arc_new, hew_arc_strong_count,
-    };
+mod rc_tests {
     use hew_runtime::rc::{
         hew_rc_clone, hew_rc_downgrade, hew_rc_drop, hew_rc_get, hew_rc_is_unique, hew_rc_new,
         hew_rc_set, hew_rc_strong_count, hew_rc_weak_count, hew_weak_clone_rc, hew_weak_drop_rc,
@@ -2328,48 +2144,6 @@ mod rc_arc_tests {
             assert_eq!(hew_rc_is_unique(rc), 1);
 
             hew_rc_drop(rc);
-        }
-    }
-
-    #[test]
-    fn arc_create_clone_drop_threaded() {
-        unsafe {
-            let val: i32 = 100;
-            let arc = hew_arc_new(
-                (&raw const val).cast(),
-                size_of::<i32>(),
-                align_of::<i32>(),
-                None,
-            );
-            assert!(!arc.is_null());
-            assert_eq!(hew_arc_count(arc), 1);
-
-            // Read via hew_arc_get
-            let data = hew_arc_get(arc);
-            assert_eq!(data.cast::<i32>().read(), 100);
-
-            // Clone from multiple threads
-            let mut handles = Vec::new();
-            for _ in 0..4 {
-                let arc_addr = arc as usize;
-                handles.push(std::thread::spawn(move || {
-                    let arc_ptr = arc_addr as *mut u8;
-                    // SAFETY: arc_ptr is a valid Arc data pointer; the
-                    // original strong ref keeps the allocation alive.
-                    let cloned = hew_arc_clone(arc_ptr);
-                    assert_eq!(hew_arc_get(cloned).cast::<i32>().read(), 100);
-                    hew_arc_drop(cloned);
-                }));
-            }
-            for h in handles {
-                h.join().unwrap();
-            }
-
-            // After threads join, only original ref remains
-            assert_eq!(hew_arc_count(arc), 1);
-            assert_eq!(hew_arc_strong_count(arc), 1);
-
-            hew_arc_drop(arc);
         }
     }
 }

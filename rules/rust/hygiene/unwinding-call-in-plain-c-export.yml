@@ -44,7 +44,6 @@ rule:
           # Exports that invoke a value's drop thunk themselves. Each releases
           # a payload, task result or reply the program owns, so a user `close`
           # under one unwinds out through this frame (D516).
-          - pattern: hew_arc_drop($$$ARGS)
           - pattern: hew_rc_drop($$$ARGS)
           - pattern: hew_rc_set($$$ARGS)
           - pattern: hew_checked_scope_wait_status($$$ARGS)

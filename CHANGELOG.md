@@ -6,6 +6,9 @@
 
 - `hew test --trace` preserves the failing test’s actor steps through
   shutdown. Previously, the trace recorded only the failure.
+- The `monitor_dropped` warning no longer fires when a kept `MonitorRef` is
+  taken out of storage and dropped, as in `watches.remove(peer);` inside an
+  `#[on(down)]` handler. It still flags a reference dropped where it is made.
 
 ### Changed (breaking)
 
@@ -15,12 +18,9 @@
   `E_IMPORT_BINDING_COLLISION` instead of one silently shadowing the other.
 - The processor queue limits the combined backlog for unavailable profiles
   to keep space for runnable jobs.
-
-### Fixed
-
-- The `monitor_dropped` warning no longer fires when a kept `MonitorRef` is
-  taken out of storage and dropped, as in `watches.remove(peer);` inside an
-  `#[on(down)]` handler. It still flags a reference dropped where it is made.
+- The C runtime drops the Arc and vector iterator APIs, actor groups,
+  blocking actor waits, the lifecycle continuation and several scheduler
+  counters. See [the migration guide](BREAKING.md#unreleased).
 
 ## [0.14.0] - 2026-12-14
 

@@ -1812,8 +1812,7 @@ non-declarable = [
   # destructor is a user-declarable destruction of system state. Unlike
   # `hew_mailbox_new*`, the constructors do NOT move with it: a spawned actor is
   # runtime-TRACKED (live-actor registry, scheduler, supervision tree) and is
-  # reclaimed by `hew_runtime_cleanup`, `hew_actor_group_destroy` and supervisor
-  # teardown, so withholding the raw destructor strands nothing. A raw mailbox
+  # reclaimed by `hew_runtime_cleanup` and supervisor teardown, so withholding the raw destructor strands nothing. A raw mailbox
   # was untracked, which is why that constructor family was a leak factory and
   # this one is not.
   "hew_actor_free",
@@ -2096,8 +2095,8 @@ non-declarable = [
   # raw destruction, but ownership does not change what the call reaches, and
   # the transitive rule in docs/internal/runtime-export-classification.md is not conditioned on
   # who owns the object. Nothing is stranded: no codegen path emits it, no
-  # `.hew` source names it, and `hew_supervisor_stop`, `hew_actor_group_destroy`
-  # and `hew_runtime_cleanup` still reclaim supervised children.
+  # `.hew` source names it, and `hew_supervisor_stop` and `hew_runtime_cleanup`
+  # still reclaim supervised children.
   "hew_supervisor_remove_child",
   # std.testing is the public surface for these driver controls. The raw
   # process-level hooks are compiler/runtime protocol, not extern "rt" APIs.

@@ -1,0 +1,8 @@
+// `import "lib/base64.hew";` publishes `encode_label` bare and also answers
+// to `base64.`, so std's `base64` module cannot take that qualifier too.
+import "lib/base64.hew";
+import std.encoding.base64;
+
+fn main() {
+    println(encode_label(b"hi"));
+}

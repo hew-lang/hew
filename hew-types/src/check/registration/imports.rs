@@ -18,6 +18,14 @@ use hew_parser::ast::Ident;
 use hew_parser::ast::WireMetadata;
 use hew_parser::module::ModulePath;
 
+/// The source name a quoted file's stem claim carries. Two files with one
+/// stem do not collide with each other, only with a module bound to it.
+const FILE_STEM_CLAIM: &str = "<file stem>";
+
+fn is_file_stem_claim(identity: &str) -> bool {
+    identity.ends_with(&format!(".{FILE_STEM_CLAIM}"))
+}
+
 fn path_matches_skipped(path: &hew_parser::ast::Path, skipped: &HashSet<String>) -> bool {
     match path.segments.as_slice() {
         [(ident, _)] => skipped.contains(ident.name.as_str()),
@@ -444,6 +452,18 @@ impl Checker {
             return candidates;
         }
 
+        // A quoted file also answers to its stem as a qualifier
+        // (`import "util/base64.hew";` reaches `base64.encode`). A module
+        // import bound to the same name would make every `base64.name`
+        // ambiguous, so the stem is claimed too. Files that share a stem only
+        // ever publish their items bare and may sit side by side; see
+        // `FILE_STEM_CLAIM`.
+        let stem = decl
+            .file_path
+            .as_deref()
+            .and_then(|path| std::path::Path::new(path).file_stem())
+            .and_then(std::ffi::OsStr::to_str);
+
         let Some(items) = decl.resolved_items.as_ref() else {
             return candidates;
         };
@@ -463,6 +483,10 @@ impl Checker {
                 Item::Record(item) if item.visibility.is_pub() => push(item.name.name.as_str()),
                 _ => {}
             }
+        }
+        // A public item named like the file already claims the stem.
+        if let Some(stem) = stem.filter(|stem| !candidates.iter().any(|(name, _)| name == stem)) {
+            candidates.push((stem.to_string(), FILE_STEM_CLAIM.to_string()));
         }
         candidates
     }
@@ -518,7 +542,10 @@ impl Checker {
             if let Some((previous_span, previous_module, previous_identity)) =
                 self.import_binding_spans.get(&key).cloned()
             {
-                if previous_identity == source_identity {
+                if previous_identity == source_identity
+                    || (is_file_stem_claim(&previous_identity)
+                        && is_file_stem_claim(&source_identity))
+                {
                     continue;
                 }
                 self.errors.push(

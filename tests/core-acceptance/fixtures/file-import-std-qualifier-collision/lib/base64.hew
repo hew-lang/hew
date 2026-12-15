@@ -1,0 +1,3 @@
+pub fn encode_label(data: bytes) -> string {
+    f"{data.len()} bytes"
+}

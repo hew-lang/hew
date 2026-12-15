@@ -4210,3 +4210,83 @@ fn user_whole_module_import_records_type_alias_exports() {
         .get("whole_aliases")
         .is_some_and(|exports| exports.contains("WholeId")));
 }
+
+fn flat_file_import(file_path: &str, function: &str) -> ImportDecl {
+    let source = std::path::PathBuf::from(file_path);
+    ImportDecl {
+        path: hew_parser::ast::Path::from_spellings(&[]),
+        spec: None,
+        selection_trailing_comma: false,
+        module_alias: None,
+        file_path: Some(file_path.to_string()),
+        resolved_items: Some(
+            vec![(Item::Function(make_pub_fn(function, vec![], None)), 0..5)].into(),
+        ),
+        resolved_item_source_paths: vec![source.clone()],
+        resolved_source_paths: vec![source],
+    }
+}
+
+#[test]
+fn flat_file_imports_that_share_a_stem_sit_side_by_side() {
+    // Both files publish their items bare; neither claims `base64.` alone.
+    let output = check_items(vec![
+        (
+            Item::Import(flat_file_import("app/base64.hew", "encode")),
+            0..20,
+        ),
+        (
+            Item::Import(flat_file_import("vendor/base64.hew", "decode")),
+            30..50,
+        ),
+    ]);
+    assert!(
+        !output
+            .errors
+            .iter()
+            .any(|e| e.kind == TypeErrorKind::ImportBindingCollision),
+        "same-stem files are distinct and both usable: {:?}",
+        output.errors
+    );
+}
+
+#[test]
+fn flat_file_import_stem_collides_with_a_module_qualifier() {
+    // `import "app/base64.hew";` answers to `base64.`, and so does an aliased
+    // file import bound to `base64`, so `base64.name` would be ambiguous.
+    let mut aliased = flat_file_import("vendor/codec.hew", "decode");
+    aliased.module_alias = Some(hew_parser::ast::Ident::new("base64"));
+    let output = check_items(vec![
+        (Item::Import(aliased), 0..20),
+        (
+            Item::Import(flat_file_import("app/base64.hew", "encode")),
+            30..50,
+        ),
+    ]);
+    let error = output
+        .errors
+        .iter()
+        .find(|e| e.kind == TypeErrorKind::ImportBindingCollision)
+        .expect("a file stem must not silently take over a module qualifier");
+    assert!(
+        error.message.contains("`base64`"),
+        "the collision names the shared qualifier: {error:?}"
+    );
+    assert_eq!(error.span, 30..50, "the later import is the one refused");
+}
+
+#[test]
+fn flat_file_import_with_an_item_named_like_its_stem_is_one_binding() {
+    let output = check_items(vec![(
+        Item::Import(flat_file_import("lib/greet.hew", "greet")),
+        0..20,
+    )]);
+    assert!(
+        !output
+            .errors
+            .iter()
+            .any(|e| e.kind == TypeErrorKind::ImportBindingCollision),
+        "a file's own item named like the file is not a second claim: {:?}",
+        output.errors
+    );
+}

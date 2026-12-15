@@ -318,15 +318,21 @@ pub actor Queue {
         signals.insert(name, signal);
     }
 
-    // An empty target normally lets any peer pull. If nobody in the
-    // current pool can run the contract, share one backlog across all
-    // such profiles. Recompute it on admission so a join frees space
-    // immediately without rewriting a job or its checkpoint.
-    fn unavailable(module: Option<Transform>) -> bool {
+    // An offline target and a missing profile can block the same queue.
+    // Recompute the shared backlog on admission so a join frees space
+    // without rewriting accepted jobs or their checkpoints.
+    fn unavailable(target: string, module: Option<Transform>) -> bool {
+        if !target.is_empty() {
+            // Before anyone joins, each target has its own allowance.
+            if idle.is_empty() && running.is_empty() {
+                return false;
+            }
+            return !connected(target) || !eligible(target, module);
+        }
         if let .Some(code) = module {
             if code.contract.is_some() {
                 for peer in workers {
-                    if (idle.contains_key(peer) || running.contains_key(peer)) && eligible(peer, module) {
+                    if connected(peer) && eligible(peer, module) {
                         return false;
                     }
                 }
@@ -334,6 +340,10 @@ pub actor Queue {
             }
         }
         false
+    }
+
+    fn connected(name: string) -> bool {
+        idle.contains_key(name) || running.contains_key(name)
     }
 
     // A stopped peer must not hold every slot or every upload byte.
@@ -349,7 +359,12 @@ pub actor Queue {
             }
         }
         for work in waiting {
-            if work.job.target == target && (!target.is_empty() || unavailable(work.module)) {
+            let counts = if target.is_empty() {
+                unavailable(work.job.target, work.module)
+            } else {
+                work.job.target == target
+            };
+            if counts {
                 slots -= 1;
                 available -= charge(work.module);
             }
@@ -441,7 +456,10 @@ pub actor Queue {
         if waiting.len() + running.len() >= capacity || size > byte_capacity - reserved {
             return .Full;
         }
-        if (pinned || unavailable(module)) && target_full(job.target, size, share) {
+        if pinned && target_full(job.target, size, share) {
+            return .Full;
+        }
+        if unavailable(job.target, module) && target_full("", size, share) {
             return .Full;
         }
         reserved += size;

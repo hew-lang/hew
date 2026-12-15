@@ -195,16 +195,23 @@ fn test_idle_locality_yields_to_backlog_and_session_loss() {
     let _ = queue.finish(1, "A", .Filtered, .None).expect("finish");
     assert(queue.take("A", y.digest).expect("idle again").is_none());
     let _ = b.try_recv();
-    let second = Job { seq: 2, label: "two", target: "" };
+    // Work pinned to B cannot run until B returns. Only the two movable
+    // jobs should count towards the pressure that wakes both workers.
+    let second = Job { seq: 2, label: "two", target: "B" };
+    assert(queue.submit(second, .None).expect("wait for B") == .Queued);
+    assert(a.try_recv().is_none() && b.try_recv().is_none());
     let third = Job { seq: 3, label: "three", target: "" };
-    assert(queue.submit(second, .Some(y)).expect("prefer A") == .Queued);
+    let fourth = Job { seq: 4, label: "four", target: "" };
+    assert(queue.submit(third, .Some(y)).expect("prefer A") == .Queued);
     assert(a.try_recv().is_some() && b.try_recv().is_none());
-    assert(queue.submit(third, .Some(y)).expect("pressure") == .Queued);
+    assert(queue.submit(fourth, .Some(y)).expect("pressure") == .Queued);
     assert(b.try_recv().is_some());
     assert(queue.take("B", "").expect("cold worker").expect("available").job.seq == 2);
     assert(queue.take("A", y.digest).expect("warm worker").expect("available").job.seq == 3);
     let _ = queue.finish(2, "B", .Filtered, .None).expect("finish B");
     let _ = queue.finish(3, "A", .Filtered, .None).expect("finish A");
+    assert(queue.take("A", y.digest).expect("claim remaining").expect("work").job.seq == 4);
+    let _ = queue.finish(4, "A", .Filtered, .None).expect("finish last");
     queue.close().expect("close");
     stop(queue);
     stopped(queue);

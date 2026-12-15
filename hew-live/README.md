@@ -510,6 +510,11 @@ job, up to 64 MiB in total. A full queue returns 429 and leaves the
 sequence free for another attempt. This bounds potential uploads even
 when several jobs arrive before the first worker connects.
 
+For one runnable, movable job, the queue wakes an idle worker that
+recently used the transform first. Jobs waiting for a missing worker or
+profile leave that preference intact. A second runnable job wakes the
+pool so a cold worker can help.
+
 When two movable jobs are waiting, a worker can take the second one
 first if it uses the worker's most recent successful transform. The
 first job can be passed only once. A worker without a match takes the

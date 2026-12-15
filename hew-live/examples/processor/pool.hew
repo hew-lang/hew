@@ -459,14 +459,18 @@ pub actor Queue {
         if pinned && target_full(job.target, size, share) {
             return .Full;
         }
-        if unavailable(job.target, module) && target_full("", size, share) {
+        let blocked = unavailable(job.target, module);
+        if blocked && target_full("", size, share) {
             return .Full;
         }
         reserved += size;
         highest = job.seq;
         waiting.push(Work { job, module });
         commit();
-        notify(job.target, module);
+        // A joining worker checks the queue before waiting for a signal.
+        if !blocked {
+            notify(job.target, module);
+        }
         .Queued
     }
 
@@ -486,12 +490,18 @@ pub actor Queue {
         true
     }
 
-    // For a single movable job, wake a matching idle worker first. As
-    // soon as there is a backlog, let every available worker pull again.
-    // This never reserves a job or waits for a busy worker to finish.
+    // An older job waiting for a missing worker or profile creates no
+    // pressure on this pool. Only runnable work overrides a warm match.
     fn notify(target: string, module: Option<Transform>) {
-        if waiting.len() == 1 && target.is_empty() {
+        if target.is_empty() {
             if let .Some(code) = module {
+                for index in 0 .. (waiting.len() - 1) {
+                    let older = waiting[index];
+                    if !unavailable(older.job.target, older.module) {
+                        wake();
+                        return;
+                    }
+                }
                 for peer in workers {
                     if idle.get(peer) == .Some(code.digest) && eligible(peer, module) {
                         if let .Some(signal) = signals.get(peer) {

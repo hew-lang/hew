@@ -46,6 +46,11 @@ hew node admit --authority authority.key --credential PUBLIC_CREDENTIAL --output
 ```
 
 Set `cluster = "node.enrollment"` in `[cluster]` or set `HEW_NODE_CLUSTER`.
+Keep the key, enrolment and session journal private to the account that
+runs the node. On Unix, copy an issued enrolment as that account with
+`install -m 600 issued.enrollment node.enrollment`. A copy with group or
+other permissions prevents startup.
+
 The installed enrolment supplies the trusted cluster authority and binds the
 local signing key. Every peer proves possession of its enrolled key.
 An empty cluster path permits isolated local use, with peer admission refused.

@@ -5995,8 +5995,10 @@ whose key you hold, `hew node admit --authority authority.key --key node.key
 For a node that keeps its key elsewhere, run `hew node identity --key node.key`
 there and enrol the printed credential with `--credential HEX` in place of
 `--key`.
-Install each enrolment alongside its matching key; keep the authority key with
-the operator.
+Install each enrolment alongside its matching key. Keep the authority key with
+the operator. The account that runs the node must own the files and have
+exclusive access. On Unix, run `install -m 600 issued.enrollment node.enrollment`
+as that account when copying an issued enrolment.
 Add `--json` to `hew node identity` to get both the public `credential` for
 enrolment and the `node_id` to use for service grants. This reads the same
 key without starting a session.

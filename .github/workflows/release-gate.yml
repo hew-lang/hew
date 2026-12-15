@@ -230,13 +230,23 @@ jobs:
   # ─────────────────────────────────────────────────────────────────────────
   # Linux x86_64 — full build + codegen E2E + WASM (matches ci.yml)
   # ─────────────────────────────────────────────────────────────────────────
-  gate-linux:
+  gate-linux-suites:
     needs: gate-release-checks
     if: needs.gate-release-checks.outputs.platforms == 'all' || needs.gate-release-checks.outputs.platforms == 'linux-x86_64'
-    name: Release Gate — Linux x86_64
+    name: Linux x86_64 — ${{ matrix.suite }}
     runs-on: ubuntu-24.04
-    # Bound the complete cold-runner sequence: workspace, native corpus,
-    # documentation, MQTT and browser execution.
+    # The workspace and compiled programs each took 107 minutes on a
+    # cold runner. Keep their builds and reports independent.
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - suite: workspace
+            cache: build-test-linux
+            reports: "{target/nextest/ci/junit.xml,target/nextest/ci-cabi/junit.xml}"
+          - suite: programs
+            cache: compiled-hew-linux
+            reports: target/hew-test-reports/hew-suite-ratchet.xml
     timeout-minutes: 240
     steps:
       - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
@@ -287,14 +297,16 @@ jobs:
       - uses: ./.github/actions/setup-rust-build
         with:
           tools: nextest@0.9.120
-          cache-shared-key: build-test-linux
+          cache-shared-key: ${{ matrix.cache }}
 
       - name: Build WASM runtime
+        if: matrix.suite == 'workspace'
         run: |
           rustup target add wasm32-wasip1
           make wasm-runtime-release
 
       - name: Build and verify release binaries
+        if: matrix.suite == 'workspace'
         run: |
           make test-release-lib-link
           target/release/hew --version
@@ -302,6 +314,7 @@ jobs:
           target/release/hew observe --version
 
       - name: Smoke test — compile and run a .hew program
+        if: matrix.suite == 'workspace'
         run: |
           echo 'fn main() { println("smoke-ok") }' > _smoke.hew
           target/release/hew build _smoke.hew -o _smoke_bin
@@ -311,6 +324,7 @@ jobs:
           echo "$OUTPUT" | grep -q "smoke-ok" && echo "✅ Smoke test passed"
 
       - name: Trim release build intermediates
+        if: matrix.suite == 'workspace'
         # The release-profile deps/build/incremental trees are dead weight
         # once the release binaries are verified and smoke-tested above; the
         # debug test build below needs the disk far more than a re-link
@@ -318,6 +332,7 @@ jobs:
         run: rm -rf target/release/deps target/release/build target/release/incremental target/release/.fingerprint
 
       - name: Install WASI prerequisites
+        if: matrix.suite == 'workspace'
         env:
           GH_TOKEN: ${{ github.token }}
           WASMTIME_ARCH: x86_64
@@ -335,6 +350,7 @@ jobs:
           "./${WASMTIME_DIR}/wasmtime" --version
 
       - name: Run Rust workspace tests
+        if: matrix.suite == 'workspace'
         id: workspace-tests
         # line-tables-only: the release build + debug test workspace + WASM +
         # browser-analysis builds together leave the runner disk-marginal —
@@ -350,15 +366,12 @@ jobs:
         run: make test-cabi
 
       - name: Run foundational compiled-Hew gates
-        if: ${{ !cancelled() && steps.workspace-tests.outcome != 'skipped' }}
-        run: |
-          make -k core-acceptance test-doc-examples test-hew-ratchet
+        id: programs
+        if: matrix.suite == 'programs'
+        run: make -k core-acceptance test-doc-examples test-hew-ratchet
 
       - name: Run MQTT broker end-to-end oracle
-        if: ${{ !cancelled() && steps.workspace-tests.outcome != 'skipped' }}
-        # The Linux release lane has explicit mosquitto_pub/sub provisioning
-        # above, so this exercises a real external client against the shipped
-        # compiler's broker example before a release candidate is tagged.
+        if: ${{ !cancelled() && steps.programs.outcome != 'skipped' }}
         run: make mqtt-broker-e2e
 
       # Browser compiler/VM gate — Linux x86_64 only.
@@ -392,11 +405,29 @@ jobs:
         uses: mikepenz/action-junit-report@3a81627bfac62268172037048872e8ebd4207e6d # v6.4.1
         with:
           commit: ${{ needs.gate-release-checks.outputs.source_sha }}
-          report_paths: "{target/nextest/ci/junit.xml,target/nextest/ci-cabi/junit.xml,target/hew-test-reports/hew-suite-ratchet.xml}"
-          check_name: Release Gate Test Results (Linux x86_64)
+          report_paths: ${{ matrix.reports }}
+          check_name: Release Gate Test Results (Linux x86_64, ${{ matrix.suite }})
           fail_on_failure: true
           fail_on_parse_error: true
           require_tests: true
+
+  # The tag check consumes this stable name. A failed, skipped or
+  # cancelled suite cannot satisfy the qualification check.
+  gate-linux:
+    name: Release Gate — Linux x86_64
+    needs: [gate-release-checks, gate-linux-suites]
+    if: >-
+      always() &&
+      (needs.gate-release-checks.outputs.platforms == 'all' ||
+       needs.gate-release-checks.outputs.platforms == 'linux-x86_64')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Require both Linux suites
+        env:
+          RESULT: ${{ needs.gate-linux-suites.result }}
+        run: |
+          test "$RESULT" = success
 
   # ─────────────────────────────────────────────────────────────────────────
   # Linux aarch64 — full Rust build + workspace tests + WASM

@@ -45,6 +45,16 @@ def run_bash(
 
 
 class QualificationInputs(unittest.TestCase):
+    def test_linux_qualification_requires_the_complete_matrix(self) -> None:
+        guard = step_script("Require both Linux suites")
+        with tempfile.TemporaryDirectory() as tmp:
+            for result in ("success", "failure", "skipped", "cancelled", ""):
+                with self.subTest(result=result):
+                    run = run_bash(guard, Path(tmp), dict(os.environ, RESULT=result))
+                    self.assertEqual(
+                        run.returncode == 0, result == "success", run.stderr
+                    )
+
     def test_freebsd_amd64_packaging_matches_qualified_memory(self) -> None:
         def guest_memory(workflow: str, job: str) -> int:
             content = workflow.split(f"\n  {job}:\n", 1)[1]

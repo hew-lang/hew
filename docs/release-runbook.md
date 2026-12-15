@@ -417,6 +417,12 @@ release identity and `make release-checks`, then runs:
 | FreeBSD aarch64 | hew-cli, hew-lib (`release-lib`)  | Emulated compile+run smoke test                                   |
 | Sanitizers      | Rust runtime (ASan, Linux x86_64) | `make asan` (runs under `platforms=all`)                          |
 
+Linux x86-64 runs two suites in parallel. The workspace runner builds and
+checks the release binaries, runs Rust and C ABI tests and exercises the
+browser compiler and VM. The programs runner executes native acceptance,
+documentation examples, compiled Hew tests and the MQTT client. Both must
+pass for the Linux x86-64 result to succeed.
+
 Ordinary toolchains carry one executable, with language-server and Observe entry
 points at `hew lsp` and `hew observe`. The experimental Linux x86_64 live SDK
 also carries `hew-live-host`, `hew-live-node`, their matching shared runtime and

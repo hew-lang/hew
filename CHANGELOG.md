@@ -16,6 +16,12 @@
 - The processor queue limits the combined backlog for unavailable profiles
   to keep space for runnable jobs.
 
+### Fixed
+
+- The `monitor_dropped` warning no longer fires when a kept `MonitorRef` is
+  taken out of storage and dropped, as in `watches.remove(peer);` inside an
+  `#[on(down)]` handler. It still flags a reference dropped where it is made.
+
 ## [0.14.0] - 2026-12-14
 
 ### Added

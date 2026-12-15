@@ -885,7 +885,7 @@ checksum = "ed5909b6e89a2db4456e54cd5f673791d7eca6732202bbf2a9cc504fe2f9b84a"
 
 [[package]]
 name = "hew-auth"
-version = "0.14.0"
+version = "0.15.0"
 dependencies = [
  "argon2",
  "getrandom 0.2.17",
@@ -897,21 +897,21 @@ dependencies = [
 
 [[package]]
 name = "hew-cabi"
-version = "0.14.0"
+version = "0.15.0"
 dependencies = [
  "libc",
 ]
 
 [[package]]
 name = "hew-calendar"
-version = "0.14.0"
+version = "0.15.0"
 dependencies = [
  "time",
 ]
 
 [[package]]
 name = "hew-codec"
-version = "0.14.0"
+version = "0.15.0"
 dependencies = [
  "ayaml",
  "base64 0.22.1",
@@ -927,11 +927,11 @@ dependencies = [
 
 [[package]]
 name = "hew-debug-abi"
-version = "0.14.0"
+version = "0.15.0"
 
 [[package]]
 name = "hew-observe-protocol"
-version = "0.14.0"
+version = "0.15.0"
 dependencies = [
  "serde",
  "serde_json",
@@ -939,7 +939,7 @@ dependencies = [
 
 [[package]]
 name = "hew-runtime"
-version = "0.14.0"
+version = "0.15.0"
 dependencies = [
  "aws-lc-rs",
  "cap-std",
@@ -983,7 +983,7 @@ dependencies = [
 
 [[package]]
 name = "hew-std"
-version = "0.14.0"
+version = "0.15.0"
 dependencies = [
  "aes-gcm",
  "base64 0.22.1",

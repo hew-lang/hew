@@ -341,3 +341,46 @@ fn test_profile_byte_limit_follows_the_session() {
     stop(queue);
     stopped(queue);
 }
+
+#[test]
+fn test_missing_profile_and_offline_target_share_backpressure() {
+    for pinned_first in [true, false] {
+        // Isolate the slot limit in one order and the byte limit in the other.
+        let capacity = if pinned_first { 4 } else { 6 };
+        let byte_capacity = if pinned_first { 24 } else { 16 };
+        let queue = spawn Queue { workers: ["A", "B"], capacity, byte_capacity };
+        let code = "abcd".to_bytes();
+        let spec = Descriptor {
+            operation: "test.normalize",
+            revision: 1,
+            profile: profile(20),
+            size: code.len(),
+            digest: portable.digest(code),
+        };
+        let _ = queue.publish("cold", "", code, .Some(spec)).expect("publish").expect("route");
+        queue.offer("A", profile(10)).expect("offer");
+        assert(queue.take("A", "").expect("idle").is_none());
+        for seq in 1..4 {
+            let pinned = (seq != 2) == pinned_first;
+            let target = if pinned { "B" } else { "" };
+            let job = Job { seq, target, label: "blocked" };
+            let result = if pinned {
+                queue.submit(job, .Some(portable.transform(code))).expect("pinned")
+            } else {
+                queue.submit_named("cold", job).expect("submit").expect("route")
+            };
+            if seq == 3 {
+                assert(result == .Full);
+            } else {
+                assert(result == .Queued);
+            }
+        }
+        let ready = Job { seq: 3, label: "ready", target: "" };
+        assert(queue.submit(ready, .Some(portable.transform("12345678".to_bytes()))).expect("retry") == .Queued);
+        assert(queue.take("A", "").expect("claim").expect("ready").job.seq == 3);
+        let _ = queue.finish(3, "A", .Filtered, .None).expect("finish");
+        queue.close().expect("close");
+        stop(queue);
+        stopped(queue);
+    }
+}

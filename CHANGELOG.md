@@ -16,8 +16,8 @@
   qualifier, such as `import "lib/base64.hew";` with
   `import std.encoding.base64;`, are refused with
   `E_IMPORT_BINDING_COLLISION` instead of one silently shadowing the other.
-- The processor queue limits the combined backlog for unavailable profiles
-  to keep space for runnable jobs.
+- The processor queue reserves room for runnable jobs when a mix of
+  offline targets and missing profiles would fill the queue.
 - The C runtime drops the Arc and vector iterator APIs, actor groups,
   blocking actor waits, the lifecycle continuation and several scheduler
   counters. See [the migration guide](BREAKING.md#unreleased).

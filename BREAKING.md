@@ -45,9 +45,10 @@ Old spellings and layouts quoted below are history, not current guidance.
 ### Behaviour changes
 
 - The processor example can return HTTP 429 earlier when no connected
-  worker offers a job's profile. Movable jobs waiting for any unavailable
-  profile share one worker's allowance. Retry with the same sequence when
-  a matching worker joins.
+  worker offers a job's profile. Once a worker connects, jobs pinned to
+  unavailable workers share the same backlog as movable jobs with no
+  matching profile. Retry with the same sequence when a worker can run
+  the job.
 
 ### Native, ABI and wire changes
 

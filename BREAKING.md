@@ -49,6 +49,16 @@ Old spellings and layouts quoted below are history, not current guidance.
   profile share one worker's allowance. Retry with the same sequence when
   a matching worker joins.
 
+### Native, ABI and wire changes
+
+- **C embedders** lose runtime exports that no Hew program could reach:
+  the `hew_arc_*` reference counts, the `hew_vec_iter_*` vector iterator,
+  the `hew_actor_group_*` actor groups, `hew_actor_park_lifecycle_cont`,
+  and the scheduler metric getters other than
+  `hew_sched_metrics_active_workers` together with `HewSchedMetrics`.
+  Keep shared state in an actor, iterate a vector by index with
+  `hew_vec_len`, and track a set of actors in your own table.
+
 ## Hew 0.14.0
 
 ### Source changes

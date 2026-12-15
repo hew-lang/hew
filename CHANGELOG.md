@@ -15,6 +15,8 @@
   `E_IMPORT_BINDING_COLLISION` instead of one silently shadowing the other.
 - The processor queue limits the combined backlog for unavailable profiles
   to keep space for runnable jobs.
+- The runtime no longer exports the unused Arc, vector iterator, actor
+  group and scheduler metric getter C functions.
 
 ### Fixed
 

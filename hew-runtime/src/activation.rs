@@ -1419,7 +1419,6 @@ pub(crate) fn activate_queued_actor(actor: *mut HewActor) {
                     None,
                 );
             }
-            crate::actor_group::notify_actor_death(a.id);
             // SAFETY: actor just transitioned to Stopped; dispatch is finished.
             unsafe { crate::actor::call_terminate_fn(actor) };
         }
@@ -1536,7 +1535,6 @@ pub(crate) fn activate_queued_actor(actor: *mut HewActor) {
                     // SAFETY: this activation is the mailbox's sole consumer.
                     unsafe { mailbox::mailbox_reclaim_queued_terminal(mailbox) };
                     crate::tracing::hew_trace_lifecycle(a.id, crate::tracing::SPAN_STOP);
-                    crate::actor_group::notify_actor_death(a.id);
                     // SAFETY: actor just transitioned to Stopped; dispatch is finished.
                     unsafe { crate::actor::call_terminate_fn(actor) };
                 }
@@ -2026,7 +2024,6 @@ fn settle_after_activation(actor: *mut HewActor, msgs_processed: u32) {
                     None,
                 );
             }
-            crate::actor_group::notify_actor_death(a.id);
             // SAFETY: actor just transitioned to Stopped; dispatch is finished.
             unsafe { crate::actor::call_terminate_fn(actor) };
         }
@@ -2124,7 +2121,6 @@ fn settle_after_activation(actor: *mut HewActor, msgs_processed: u32) {
                 // remains live until the activation returns.
                 unsafe { mailbox::mailbox_reclaim_queued_terminal(mailbox) };
                 crate::tracing::hew_trace_lifecycle(a.id, crate::tracing::SPAN_STOP);
-                crate::actor_group::notify_actor_death(a.id);
                 // SAFETY: actor just transitioned to Stopped; dispatch is finished.
                 unsafe { crate::actor::call_terminate_fn(actor) };
             }

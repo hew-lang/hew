@@ -309,9 +309,8 @@ fn test_link_after_crash_delivers_exit_without_stale_registration() {
 ///
 /// Every consumer of an exit reason reads the same two fields in the same
 /// order: `actor_state` first, then `error_code`. `link::terminal_exit_reason`
-/// does it for a link registered after the crash, `monitor`'s terminal-reason
-/// lookup does it for a late monitor, and `hew_actor_await` does it for a
-/// caller blocked on the actor. That read is only sound when the crash code is
+/// does it for a link registered after the crash, and `monitor`'s
+/// terminal-reason lookup does it for a late monitor. That read is only sound when the crash code is
 /// already published by the time a terminal state can be observed.
 ///
 /// The crash teardown's first-wake event fires immediately after the terminal

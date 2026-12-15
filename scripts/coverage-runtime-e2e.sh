@@ -55,7 +55,7 @@ cd "$REPO_ROOT"
 # The share of runtime lines the full corpus set must reach. Raise it as
 # coverage climbs; a drop below it means a corpus or a subsystem stopped being
 # exercised.
-RUNTIME_LINE_FLOOR="${RUNTIME_LINE_FLOOR:-65}"
+RUNTIME_LINE_FLOOR="${RUNTIME_LINE_FLOOR:-68}"
 ALL_CORPORA="examples hew-suite acceptance cli-e2e observe"
 
 WANT_HTML=0

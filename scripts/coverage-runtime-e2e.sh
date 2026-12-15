@@ -41,6 +41,8 @@
 #   cli-e2e     the hew-cli end-to-end tests that build and run native
 #               programs: node meshes, TCP/QUIC services, work sharing and
 #               the other multi-process behaviour no single program reaches
+#   observe     the Observe functional harness: programs served by the
+#               profiler endpoint, checked through its HTTP API
 #
 # Usage: scripts/coverage-runtime-e2e.sh [--html] [--corpus NAME]...
 #   --corpus limits the run to the named corpora (repeatable). The line floor
@@ -53,8 +55,8 @@ cd "$REPO_ROOT"
 # The share of runtime lines the full corpus set must reach. Raise it as
 # coverage climbs; a drop below it means a corpus or a subsystem stopped being
 # exercised.
-RUNTIME_LINE_FLOOR="${RUNTIME_LINE_FLOOR:-65}"
-ALL_CORPORA="examples hew-suite acceptance cli-e2e"
+RUNTIME_LINE_FLOOR="${RUNTIME_LINE_FLOOR:-68}"
+ALL_CORPORA="examples hew-suite acceptance cli-e2e observe"
 
 WANT_HTML=0
 CORPORA=""
@@ -201,6 +203,9 @@ cargo build -p xtask
 if corpus_selected cli-e2e; then
     cargo nextest run -p hew-cli --no-run
 fi
+if corpus_selected observe; then
+    cargo test -p hew-observe --test functional --no-run
+fi
 
 # Every compile below links the profile writer; every run writes a raw profile.
 export HEW_COVERAGE=1
@@ -344,7 +349,16 @@ if corpus_selected cli-e2e; then
     fold_profiles cli-e2e
 fi
 
-echo "==> Phase 6: merge profiles + report runtime coverage"
+if corpus_selected observe; then
+    echo "==> Phase 6: run the Observe functional harness"
+    # Outside nextest the harness would rebuild libhew.a without
+    # instrumentation before its first program; Phase 1 already built it.
+    HEW_TEST_NO_BUILD=1 LLVM_PROFILE_FILE="$PROFRAW_DIR/observe-%m-%p.profraw" \
+        cargo test -p hew-observe --test functional -- --ignored
+    fold_profiles observe
+fi
+
+echo "==> Phase 7: merge profiles + report runtime coverage"
 "$LLVM_PROFDATA" merge -sparse "$PROFILE_DIR"/*.profdata -o "$PROFDATA"
 
 # Unpack the instrumented archive: its members carry the coverage map of every
@@ -355,7 +369,8 @@ OBJ_ARGS=()
 for o in "${OBJECTS[@]:1}"; do OBJ_ARGS+=(-object "$o"); done
 
 # Report only the runtime/stdlib source (drop the compiler crates, deps, std).
-IGNORE='(/\.cargo/|/rustc/|/usr/|registry|/tests/|hew-cli/|hew-types/|hew-hir/|hew-mir/|hew-codegen-rs/|hew-parser/|hew-lexer/|hew-compile/|hew-analysis/|hew-lsp/|hew-observe/|hew-wasm|hew-sandbox|hew-pkg/|xtask/|hew-testutil/|hew-capability-gen/)'
+# Vendored crates are third-party code, like the registry's.
+IGNORE='(/\.cargo/|/rustc/|/usr/|registry|^vendor/|/vendor/|/tests/|hew-cli/|hew-types/|hew-hir/|hew-mir/|hew-codegen-rs/|hew-parser/|hew-lexer/|hew-compile/|hew-analysis/|hew-lsp/|hew-observe/|hew-wasm|hew-sandbox|hew-pkg/|xtask/|hew-testutil/|hew-capability-gen/)'
 
 report() {
     "$LLVM_COV" report "${OBJECTS[0]}" "${OBJ_ARGS[@]}" \

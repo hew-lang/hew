@@ -2,6 +2,11 @@
 
 ## [Unreleased]
 
+### Fixed
+
+- `hew test --trace` preserves the failing test’s actor steps through
+  shutdown. Previously, the trace recorded only the failure.
+
 ### Changed (breaking)
 
 - A quoted file import and a module import that answer to the same

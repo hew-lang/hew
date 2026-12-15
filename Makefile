@@ -1972,9 +1972,10 @@ coverage:
 	@echo "==> Open $(COV_DIR)/html/index.html"
 
 # Runtime FFI coverage via compiled-and-run Hew programs. Builds an
-# instrument-coverage libhew.a, links the examples, tests/hew and the core
-# acceptance run cases with the profiler runtime (HEW_COVERAGE=1, handled in
-# hew-cli/src/link.rs), runs them, and reports the runtime/stdlib surface.
+# instrument-coverage libhew.a, links the examples, tests/hew, the core
+# acceptance run cases, the hew-cli end-to-end tests and the Observe harness
+# with the profiler runtime (HEW_COVERAGE=1, handled in hew-cli/src/link.rs),
+# runs them, and reports the runtime/stdlib surface.
 # Pass HTML=1 for an HTML report, CORPUS="examples hew-suite" to measure only
 # some corpora.
 coverage-runtime:

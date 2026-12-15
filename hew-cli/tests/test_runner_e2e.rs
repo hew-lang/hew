@@ -636,6 +636,82 @@ fn failing_suite_exits_non_zero() {
 }
 
 #[test]
+fn trace_of_a_failing_test_records_its_actor_steps() {
+    require_codegen();
+
+    let source = "actor Counter {\n\
+                  \x20   var total: i64 = 0;\n\
+                  \x20   receive fn add(n: i64) { total += n; }\n\
+                  \x20   receive fn get() -> i64 { total }\n\
+                  }\n\
+                  fn total_of(c: Counter) -> i64 {\n\
+                  \x20   match c.get() {\n\
+                  \x20       .Ok(n) => n,\n\
+                  \x20       .Err(_) => panic(\"get failed\"),\n\
+                  \x20   }\n\
+                  }\n\
+                  #[test]\nfn counts_wrongly() {\n\
+                  \x20   let c = spawn Counter;\n\
+                  \x20   let _ = c.add(2);\n\
+                  \x20   let _ = c.add(3);\n\
+                  \x20   assert(total_of(c) == 6);\n\
+                  }\n\
+                  #[test]\nfn counts() {\n\
+                  \x20   let c = spawn Counter;\n\
+                  \x20   let _ = c.add(1);\n\
+                  \x20   assert(total_of(c) == 1);\n\
+                  }\n";
+    let dir = support::tempdir();
+    write_file(dir.path(), "counter_test.hew", source);
+    let output = run_hew_in(
+        dir.path(),
+        &[
+            "test",
+            ".",
+            "--color=never",
+            "--jobs",
+            "1",
+            "--trace",
+            "traces",
+        ],
+    );
+    assert!(!output.status.success());
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(has_test_line(&stdout, "counts", "ok"), "{stdout}");
+    assert!(has_test_line(&stdout, "counts_wrongly", "FAIL"), "{stdout}");
+
+    // Only the failing run keeps a trace.
+    let traces: Vec<_> = std::fs::read_dir(dir.path().join("traces"))
+        .expect("read trace directory")
+        .map(|entry| entry.expect("read trace entry").path())
+        .collect();
+    assert_eq!(traces.len(), 1, "{traces:?}\n{stdout}");
+    let trace: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(&traces[0]).expect("read trace")).unwrap();
+    assert_eq!(trace["schema_version"], "hew.sandbox.trace.v0");
+    assert_eq!(trace["result"], "panic");
+    let events = trace["events"].as_array().expect("trace events");
+    let steps = |name: &str| {
+        events
+            .iter()
+            .filter(|event| event["type"] == "step.committed" && event["message"] == name)
+            .count()
+    };
+    // One spawn; two `add` sends and one `get` ask, each dispatched once.
+    assert_eq!(steps("spawn"), 1, "{events:#?}");
+    assert_eq!(steps("send"), 3, "{events:#?}");
+    assert_eq!(steps("begin"), 3, "{events:#?}");
+    assert_eq!(steps("end"), 3, "{events:#?}");
+    let failure = events
+        .iter()
+        .find(|event| event["type"] == "runtime.failure")
+        .expect("trace records the failure");
+    assert_eq!(failure["failure"]["kind"], "panic");
+    assert_eq!(failure["failure"]["assertion"]["left"], "5");
+    assert_eq!(events.last().unwrap()["type"], "trace.ended");
+}
+
+#[test]
 fn test_processes_get_isolated_scratch_and_keep_failed_run() {
     require_codegen();
 

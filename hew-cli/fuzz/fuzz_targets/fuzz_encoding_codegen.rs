@@ -8,6 +8,7 @@
 
 use std::fmt::Write as _;
 
+use hew_parser::fmt::string_literal;
 use libfuzzer_sys::fuzz_target;
 
 mod compiler;
@@ -21,7 +22,7 @@ fn program(data: &[u8]) -> String {
     let enabled = data.get(8).is_some_and(|byte| byte & 1 == 1);
     let label_bytes = data.get(9..41).unwrap_or(&[]);
     let label = String::from_utf8_lossy(label_bytes);
-    let label = serde_json::to_string(label.as_ref()).expect("string JSON encoding");
+    let label = string_literal(&label);
     let payload = data.get(41..105).unwrap_or(&[]);
     let mut payload_literal = String::new();
     for (index, byte) in payload.iter().enumerate() {
@@ -31,7 +32,7 @@ fn program(data: &[u8]) -> String {
         write!(&mut payload_literal, "{byte}").expect("write to string");
     }
     let text = String::from_utf8_lossy(data.get(105..233).unwrap_or(&[]));
-    let text = serde_json::to_string(text.as_ref()).expect("string JSON encoding");
+    let text = string_literal(&text);
     format!(
         r#"import std.encoding.cbor;
 import std.encoding.json;

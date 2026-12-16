@@ -54,7 +54,6 @@ pub unsafe extern "C" fn hew_actor_send(
 /// shares the same liveness contract as [`hew_actor_send`]. `dispatch` is an
 /// opaque codec key, never dereferenced.
 #[cfg(not(target_arch = "wasm32"))]
-#[no_mangle]
 pub unsafe extern "C" fn hew_actor_send_by_id(
     actor_id: u64,
     _dispatch: *const c_void,
@@ -118,7 +117,6 @@ pub unsafe extern "C" fn hew_actor_send_by_id(
 /// and `slot` is a live read slot whose creator ref remains with the caller.
 /// `out_id` must be a writable `*mut u64`, or null to discard the id.
 #[cfg(not(target_arch = "wasm32"))]
-#[no_mangle]
 pub unsafe extern "C" fn hew_actor_await_send_by_id(
     actor_id: u64,
     msg_type: i32,
@@ -192,7 +190,6 @@ pub(crate) unsafe fn actor_await_send_pinned(
 /// No pointer safety obligations beyond the ordinary ABI call convention;
 /// `registration_id` is an opaque scalar identity, not a pointer.
 #[cfg(not(target_arch = "wasm32"))]
-#[no_mangle]
 pub unsafe extern "C" fn hew_actor_detach_await_send_by_id(
     actor_id: u64,
     registration_id: mailbox::BlockedSenderId,
@@ -207,7 +204,6 @@ pub unsafe extern "C" fn hew_actor_detach_await_send_by_id(
 ///
 /// # Safety
 /// `out_actor_id` must be a valid writable pointer when non-null.
-#[no_mangle]
 pub unsafe extern "C" fn hew_local_pid_actor_id(
     token: crate::lifetime::local_handles::HewLocalPidId,
     out_actor_id: *mut u64,
@@ -228,7 +224,6 @@ pub unsafe extern "C" fn hew_local_pid_actor_id(
 /// # Safety
 /// `data` must be readable for `size` bytes, or null when `size` is zero.
 #[cfg(not(target_arch = "wasm32"))]
-#[no_mangle]
 pub unsafe extern "C" fn hew_local_pid_send(
     token: crate::lifetime::local_handles::HewLocalPidId,
     msg_type: i32,
@@ -250,7 +245,6 @@ pub unsafe extern "C" fn hew_local_pid_send(
 ///
 /// Same requirements as [`hew_actor_send`].
 #[cfg(not(target_arch = "wasm32"))]
-#[no_mangle]
 pub unsafe extern "C" fn hew_actor_try_send(
     actor: *mut HewActor,
     msg_type: i32,
@@ -512,7 +506,6 @@ pub(crate) unsafe fn request_turn_cancel(actor: *mut HewActor) -> bool {
 ///
 /// # Safety
 /// `actor` must be a live actor pointer returned by a spawn function.
-#[no_mangle]
 pub unsafe extern "C" fn hew_actor_stop(actor: *mut HewActor) {
     cabi_guard!(actor.is_null());
     // SAFETY: forwarded from this function's contract.
@@ -547,7 +540,6 @@ thread_local! {
 ///
 /// # Safety
 /// `actor` must be a live actor pointer returned by a spawn function.
-#[no_mangle]
 pub unsafe extern "C" fn hew_actor_terminate(actor: *mut HewActor) {
     cabi_guard!(actor.is_null());
     // SAFETY: forwarded from this function's contract.

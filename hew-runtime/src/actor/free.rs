@@ -935,7 +935,6 @@ unsafe fn run_terminate_fn(actor: *mut HewActor) {
 ///
 /// - `actor` must have been returned by a spawn function.
 /// - The actor must not be used after this call.
-#[no_mangle]
 pub unsafe extern "C" fn hew_actor_free(actor: *mut HewActor) -> c_int {
     // An explicit free takes the allocation from the runtime's terminal
     // reclamation, unless that has already claimed it.
@@ -1476,7 +1475,6 @@ pub unsafe extern "C" fn hew_actor_drain_set(
 /// # Safety
 ///
 /// `actor` must be a valid pointer returned by a spawn function.
-#[no_mangle]
 pub unsafe extern "C" fn hew_actor_set_budget(actor: *mut HewActor, budget: u32) {
     cabi_guard!(actor.is_null());
     // SAFETY: Caller guarantees `actor` is valid.
@@ -1497,7 +1495,6 @@ pub unsafe extern "C" fn hew_actor_set_budget(actor: *mut HewActor, budget: u32)
 /// # Safety
 ///
 /// `actor` must be a valid pointer returned by a spawn function.
-#[no_mangle]
 pub unsafe extern "C" fn hew_actor_get_budget(actor: *const HewActor) -> u32 {
     cabi_guard!(actor.is_null(), 0);
     // SAFETY: Caller guarantees `actor` is valid.
@@ -1529,7 +1526,6 @@ pub unsafe extern "C" fn hew_actor_get_budget(actor: *const HewActor) -> u32 {
 /// - `actor` may be null (no-op); if non-null it must be a valid pointer
 ///   returned by a spawn function.
 /// - `sys_dispatch` must match [`HewSysDispatchFn`] exactly.
-#[no_mangle]
 pub unsafe extern "C" fn hew_actor_set_sys_dispatch(
     actor: *mut HewActor,
     sys_dispatch: Option<HewSysDispatchFn>,
@@ -1554,7 +1550,6 @@ pub unsafe extern "C" fn hew_actor_set_sys_dispatch(
 /// - `actor` must be a valid pointer returned by a spawn function.
 /// - `terminate_fn` must point to a function with C ABI that accepts
 ///   a single `*mut c_void` (the actor state).
-#[no_mangle]
 pub unsafe extern "C" fn hew_actor_set_terminate(
     actor: *mut HewActor,
     terminate_fn: unsafe extern "C-unwind" fn(*mut c_void),
@@ -1611,7 +1606,6 @@ pub unsafe extern "C" fn hew_actor_set_terminate(
 ///   the same OOM path.
 ///   `hew_actor_set_terminate` has no equivalent at either layer — its codegen
 ///   emit site is unconditional and this function has no runtime null check.
-#[no_mangle]
 pub unsafe extern "C" fn hew_actor_set_state_drop(
     actor: *mut HewActor,
     state_drop_fn: unsafe extern "C" fn(*mut c_void),
@@ -1635,7 +1629,6 @@ pub unsafe extern "C" fn hew_actor_set_state_drop(
 /// `actor` must be a live actor pointer or null. `message_drop_fn` must match
 /// every handler payload layout for the actor and remain valid for its lifetime.
 #[cfg(not(target_arch = "wasm32"))]
-#[no_mangle]
 pub unsafe extern "C" fn hew_actor_set_message_drop(
     actor: *mut HewActor,
     message_drop_fn: unsafe extern "C" fn(i32, *mut c_void, usize),
@@ -1668,7 +1661,6 @@ pub unsafe extern "C" fn hew_actor_set_message_drop(
 ///   `malloc`-compatible heap-allocated wrapper with independent owned-field
 ///   clones, or null on allocation failure. The function pointer must remain
 ///   valid for the entire lifetime of the actor.
-#[no_mangle]
 pub unsafe extern "C" fn hew_actor_set_state_clone(
     actor: *mut HewActor,
     state_clone_fn: HewStateCloneFn,
@@ -1679,59 +1671,6 @@ pub unsafe extern "C" fn hew_actor_set_state_clone(
     // SAFETY: Caller guarantees `actor` is valid.
     let a = unsafe { &mut *actor };
     a.state_clone_fn = Some(state_clone_fn);
-}
-
-/// Enable hibernation for an actor.
-///
-/// When an actor goes through `threshold` consecutive activations with
-/// zero messages, it is marked as hibernating. A hibernating actor is
-/// skipped by the scheduler until a new message arrives.
-///
-/// Pass 0 to disable hibernation (default).
-///
-/// # Safety
-///
-/// `actor` must be a valid pointer returned by a spawn function.
-#[no_mangle]
-pub unsafe extern "C" fn hew_actor_set_hibernation(actor: *mut HewActor, threshold: c_int) {
-    cabi_guard!(actor.is_null());
-    // SAFETY: Caller guarantees `actor` is valid.
-    let a = unsafe { &*actor };
-    a.hibernation_threshold
-        .store(threshold.max(0), Ordering::Relaxed);
-    // Reset hibernation state when threshold changes.
-    a.idle_count.store(0, Ordering::Relaxed);
-    a.hibernating.store(0, Ordering::Relaxed);
-}
-
-/// Return 1 if the actor is currently hibernating, 0 otherwise.
-///
-/// # Safety
-///
-/// `actor` must be a valid pointer returned by a spawn function.
-#[no_mangle]
-pub unsafe extern "C" fn hew_actor_is_hibernating(actor: *const HewActor) -> c_int {
-    cabi_guard!(actor.is_null(), 0);
-    // SAFETY: Caller guarantees `actor` is valid.
-    let a = unsafe { &*actor };
-    a.hibernating.load(Ordering::Relaxed)
-}
-
-/// Wake an actor from hibernation.
-///
-/// This is automatically called when a message is sent to a hibernating
-/// actor, but can also be called explicitly.
-///
-/// # Safety
-///
-/// `actor` must be a valid pointer returned by a spawn function.
-#[no_mangle]
-pub unsafe extern "C" fn hew_actor_wake(actor: *mut HewActor) {
-    cabi_guard!(actor.is_null());
-    // SAFETY: Caller guarantees `actor` is valid.
-    let a = unsafe { &*actor };
-    a.idle_count.store(0, Ordering::Relaxed);
-    a.hibernating.store(0, Ordering::Relaxed);
 }
 
 /// Update hibernation tracking after an activation cycle.
@@ -1763,7 +1702,6 @@ pub(crate) fn update_hibernation_state(a: &HewActor, msgs_processed: u32) {
 /// # Safety
 ///
 /// `actor` must be a valid pointer returned by a spawn function.
-#[no_mangle]
 pub unsafe extern "C" fn hew_actor_set_priority(actor: *mut HewActor, priority: c_int) {
     cabi_guard!(actor.is_null());
     // SAFETY: Caller guarantees `actor` is valid.
@@ -1779,7 +1717,6 @@ pub unsafe extern "C" fn hew_actor_set_priority(actor: *mut HewActor, priority: 
 /// # Safety
 ///
 /// `actor` must be a valid pointer returned by a spawn function.
-#[no_mangle]
 pub unsafe extern "C" fn hew_actor_get_priority(actor: *const HewActor) -> c_int {
     cabi_guard!(actor.is_null(), HEW_PRIORITY_NORMAL);
     // SAFETY: Caller guarantees `actor` is valid.
@@ -1864,23 +1801,6 @@ pub(crate) unsafe fn actor_send_result_internal(
             crate::actor_caller::local_sender(),
         )
     }
-}
-
-/// Submit a tell while the caller holds an identity-verified actor send pin.
-///
-/// # Safety
-///
-/// `data` must point to `size` readable bytes.
-#[cfg(not(target_arch = "wasm32"))]
-pub(crate) unsafe fn actor_send_pinned(
-    pin: &crate::lifetime::live_actors::ActorPin,
-    msg_type: i32,
-    data: *mut c_void,
-    size: usize,
-) -> i32 {
-    // SAFETY: the typed pin proves the actor allocation remains live; the
-    // caller supplies the readable payload range.
-    unsafe { actor_send_result_internal(pin.as_ptr(), msg_type, data, size) }
 }
 
 /// Like [`actor_send_result_internal`] but with an explicit reply channel
@@ -2327,7 +2247,6 @@ pub(crate) unsafe fn ask_with_channel_pinned(
 /// - `data` must point to at least `size` readable bytes, or be null.
 ///
 #[cfg(not(target_arch = "wasm32"))]
-#[no_mangle]
 pub unsafe extern "C" fn hew_actor_ask(
     actor: *mut HewActor,
     msg_type: i32,
@@ -2391,7 +2310,6 @@ pub unsafe extern "C" fn hew_actor_ask(
 /// Same requirements as [`hew_actor_ask`].
 ///
 #[cfg(not(target_arch = "wasm32"))]
-#[no_mangle]
 pub unsafe extern "C" fn hew_actor_ask_timeout(
     actor: *mut HewActor,
     msg_type: i32,
@@ -2471,7 +2389,6 @@ pub unsafe extern "C" fn hew_actor_ask_timeout(
 /// instead of waiting on `ch`, because no reply will ever arrive in that case.
 ///
 #[cfg(not(target_arch = "wasm32"))]
-#[no_mangle]
 pub unsafe extern "C" fn hew_actor_ask_with_channel(
     actor: *mut HewActor,
     msg_type: i32,
@@ -2570,7 +2487,6 @@ pub(crate) unsafe fn ask_incarnation(
 /// # Safety
 /// `data` must be readable for `size` bytes, or null when `size` is zero.
 #[cfg(not(target_arch = "wasm32"))]
-#[no_mangle]
 pub unsafe extern "C" fn hew_local_pid_ask(
     token: crate::lifetime::local_handles::HewLocalPidId,
     msg_type: i32,
@@ -2589,7 +2505,6 @@ pub unsafe extern "C" fn hew_local_pid_ask(
 /// # Safety
 /// `data` and `ch` must satisfy [`hew_actor_ask_with_channel`]'s contract.
 #[cfg(not(target_arch = "wasm32"))]
-#[no_mangle]
 pub unsafe extern "C" fn hew_local_pid_ask_with_channel(
     token: crate::lifetime::local_handles::HewLocalPidId,
     msg_type: i32,
@@ -2643,7 +2558,6 @@ pub(crate) fn notify_monitors_on_death(
 /// # Safety
 ///
 /// `actor` must be a valid pointer returned by a spawn function.
-#[no_mangle]
 pub unsafe extern "C" fn hew_actor_trap(actor: *mut HewActor, error_code: i32) {
     // A checked turn owns its coroutine frame and state borrow while running
     // or parked. Drain it before publishing a terminal crash, so a
@@ -3272,7 +3186,7 @@ pub unsafe extern "C" fn hew_actor_get_error(actor: *const HewActor) -> i32 {
 /// Return the actor currently installed in the canonical execution context.
 ///
 /// Returns null if called outside of a dispatch context.
-#[no_mangle]
+#[must_use]
 pub extern "C" fn hew_actor_self() -> *mut HewActor {
     let ctx = crate::execution_context::require_current_context();
     if ctx.is_null() {
@@ -3281,30 +3195,6 @@ pub extern "C" fn hew_actor_self() -> *mut HewActor {
     // SAFETY: a non-null canonical context points to a live context slot owned
     // by the current dispatch/scope boundary.
     unsafe { (*ctx).actor }
-}
-
-/// Legacy native trap adapter for an unhandled link EXIT.
-///
-/// The carried reason becomes the actor's crash code; a clean peer exit still
-/// crashes a linked actor without an exit handler. This raw adapter uses the
-/// native trap boundary. Checked actor dispatch instead carries the fault
-/// through its completion edge on both native and WASI targets.
-#[cfg(not(target_arch = "wasm32"))]
-#[no_mangle]
-pub extern "C-unwind" fn hew_actor_exit_unhandled(reason: i32) {
-    // Coerce a zero (clean) reason to a logical fault code: an unhandled
-    // EXIT always crashes the non-trapping linked actor without ever stuffing
-    // `HewActorState` into a fault-code slot.
-    let crash_code = if reason == 0 {
-        crate::internal::types::HEW_TRAP_USER_PANIC
-    } else {
-        reason
-    };
-    // SAFETY: the native trap bridge uses the installed dispatch context or
-    // its process-fatal fallback when no recovery owner exists.
-    unsafe {
-        crate::supervisor::hew_trap_with_code(crash_code);
-    }
 }
 
 /// Return the current actor's id, or -1 outside a dispatch context.
@@ -3434,7 +3324,6 @@ pub unsafe extern "C-unwind" fn hew_panic_msg(msg: *const std::ffi::c_char) {
 /// # Safety
 ///
 /// `actor` must be a valid pointer to a [`HewActor`].
-#[no_mangle]
 pub unsafe extern "C" fn hew_actor_pid(actor: *mut HewActor) -> u64 {
     cabi_guard!(actor.is_null(), 0);
     // SAFETY: Caller guarantees `actor` is valid.
@@ -3445,7 +3334,7 @@ pub unsafe extern "C" fn hew_actor_pid(actor: *mut HewActor) -> u64 {
 /// context.
 ///
 /// Returns `0` if called outside of a dispatch context.
-#[no_mangle]
+#[must_use]
 pub extern "C" fn hew_actor_self_pid() -> u64 {
     let actor = hew_actor_self();
     if actor.is_null() {
@@ -3479,7 +3368,6 @@ pub unsafe extern "C" fn hew_actor_self_token(
 /// The scheduler will handle the final transition to `Stopped` after
 /// dispatch returns.
 #[cfg(not(target_arch = "wasm32"))]
-#[no_mangle]
 pub extern "C" fn hew_actor_self_stop() {
     let actor = hew_actor_self();
     if actor.is_null() {

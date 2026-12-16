@@ -27,7 +27,6 @@ pub(crate) fn current_task_scope() -> *mut HewTaskScope {
 /// # Safety
 ///
 /// `scope` must be a valid pointer returned by [`checked::hew_checked_scope_new`], or null.
-#[no_mangle]
 pub unsafe extern "C" fn hew_task_scope_set_current(scope: *mut HewTaskScope) -> *mut HewTaskScope {
     let ctx = crate::execution_context::require_current_context();
     if ctx.is_null() {

@@ -97,7 +97,7 @@ fn monotonic_ms() -> u64 {
 /// # Safety
 ///
 /// No preconditions.
-#[no_mangle]
+#[must_use]
 pub unsafe extern "C" fn hew_now_ms() -> u64 {
     if crate::generator::enabled() {
         return 0;

@@ -711,7 +711,6 @@ pub unsafe extern "C" fn hew_yaml_free(val: *mut HewYamlValue) {
 ///
 /// `s` must be null or one owned managed result from `hew_yaml_stringify`,
 /// `hew_yaml_get_string` or `hew_yaml_last_error`, not already released.
-#[no_mangle]
 pub unsafe extern "C" fn hew_yaml_string_free(s: *mut HewString) {
     // SAFETY: the caller transfers one managed owner, or canonical empty.
     unsafe { string_release(s) };
@@ -872,7 +871,7 @@ pub unsafe extern "C" fn hew_yaml_object_set_duration(
 /// # Safety
 ///
 /// `val` must be a valid pointer to a [`HewYamlValue`], or null.
-#[no_mangle]
+#[must_use]
 pub unsafe extern "C" fn hew_yaml_get_char(val: *const HewYamlValue) -> i64 {
     // SAFETY: delegates under the same null-or-valid-pointer contract.
     unsafe { hew_yaml_get_int(val) }
@@ -885,7 +884,7 @@ pub unsafe extern "C" fn hew_yaml_get_char(val: *const HewYamlValue) -> i64 {
 /// # Safety
 ///
 /// `val` must be a valid pointer to a [`HewYamlValue`], or null.
-#[no_mangle]
+#[must_use]
 pub unsafe extern "C" fn hew_yaml_get_duration(val: *const HewYamlValue) -> i64 {
     // SAFETY: delegates under the same null-or-valid-pointer contract.
     unsafe { hew_yaml_get_int(val) }

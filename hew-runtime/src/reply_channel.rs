@@ -312,7 +312,6 @@ pub(crate) unsafe fn native_request_state(
 /// if non-null, must reference the live `HewActor` whose continuation is being
 /// parked on this ask; it must outlive the reply (upheld by the suspend edge
 /// owning the parked continuation).
-#[no_mangle]
 pub unsafe extern "C" fn hew_reply_channel_set_parked_waiter(
     ch: *mut HewReplyChannel,
     actor: *mut HewActor,
@@ -358,7 +357,6 @@ unsafe fn retain_await_cancel(ch: *const HewReplyChannel) -> *mut HewAwaitCancel
 /// `ch` must be a live reply channel and `reg`, when non-null, must be a live
 /// await-cancellation registration. The channel retains the registration until
 /// final free or replacement.
-#[no_mangle]
 pub unsafe extern "C" fn hew_reply_channel_set_await_cancel(
     ch: *mut HewReplyChannel,
     reg: *mut HewAwaitCancel,
@@ -396,7 +394,6 @@ pub unsafe extern "C" fn hew_reply_channel_set_await_cancel(
 /// `ch` must be null or a live reply channel reference. `f`, when `Some`, must
 /// be a valid drop thunk for this channel's reply type that operates on the
 /// copied reply buffer passed to it (`value`).
-#[no_mangle]
 pub unsafe extern "C" fn hew_reply_channel_set_reply_drop_fn(
     ch: *mut HewReplyChannel,
     f: Option<HewReplyDropFn>,
@@ -414,7 +411,6 @@ pub unsafe extern "C" fn hew_reply_channel_set_reply_drop_fn(
 ///
 /// `source` must be a live reply-channel reference retained by the suspended ask
 /// source. The callback is invoked at most once by the common await CAS.
-#[no_mangle]
 pub unsafe extern "C" fn hew_reply_channel_cancel_cleanup(source: *mut c_void, _status: i32) {
     let ch = source.cast::<HewReplyChannel>();
     if ch.is_null() {
@@ -442,7 +438,6 @@ unsafe fn alloc_reply_buffer(size: usize) -> *mut c_void {
 /// # Safety
 ///
 /// `ch` must be a valid pointer returned by [`hew_reply_channel_new`].
-#[no_mangle]
 pub unsafe extern "C" fn hew_reply_channel_retain(ch: *mut HewReplyChannel) {
     if ch.is_null() {
         return;
@@ -688,7 +683,6 @@ pub(crate) unsafe fn published_failure(
 ///
 /// `ch` must be a valid pointer returned by [`hew_reply_channel_new`] that the
 /// caller still holds a reference to.
-#[no_mangle]
 pub unsafe extern "C" fn hew_reply_channel_failure_kind(ch: *mut HewReplyChannel) -> i32 {
     use crate::internal::types::{
         HEW_REPLY_FAIL_ACTOR_STOPPED, HEW_REPLY_FAIL_CANCELLED, HEW_REPLY_FAIL_NONE,
@@ -727,7 +721,6 @@ pub unsafe extern "C" fn hew_reply_channel_failure_kind(ch: *mut HewReplyChannel
 ///
 /// `ch` must be a valid pointer returned by [`hew_reply_channel_new`] that the
 /// caller still holds a reference to.
-#[no_mangle]
 pub unsafe extern "C" fn hew_join_branch_failed(
     ch: *mut HewReplyChannel,
     branch_index: i32,
@@ -808,7 +801,6 @@ pub(crate) unsafe fn hew_reply_channel_retire_orphaned_ask_sender_ref(ch: *mut H
               must free any deep-cloned heap payload in that case. \
               Internal Rust call sites that pass stack values or null \
               should bind the result to `_` to acknowledge the contract."]
-#[no_mangle]
 pub unsafe extern "C-unwind" fn hew_reply(
     ch: *mut HewReplyChannel,
     value: *mut c_void,
@@ -884,7 +876,6 @@ pub unsafe extern "C-unwind" fn hew_reply(
 /// `ch` must be either null or a retained `HewReplyChannel*` reference. When
 /// non-null, this function consumes exactly one reference. It must be called
 /// at most once for that retained reference.
-#[no_mangle]
 pub unsafe extern "C-unwind" fn hew_reply_channel_signal_ready(ch: *mut c_void) {
     let ch = ch.cast::<HewReplyChannel>();
     if ch.is_null() {
@@ -1012,7 +1003,6 @@ pub(crate) unsafe fn hew_reply_wait_with_size(
 /// # Safety
 ///
 /// Same requirements as [`hew_reply_wait`].
-#[no_mangle]
 pub unsafe extern "C" fn hew_reply_wait_timeout(
     ch: *mut HewReplyChannel,
     timeout_ms: i32,
@@ -1130,7 +1120,6 @@ pub unsafe extern "C" fn hew_reply_channel_cancel(ch: *mut HewReplyChannel) {
 /// # Safety
 ///
 /// `ch` must be null or the live sender-side reference for the current reply.
-#[no_mangle]
 pub unsafe extern "C-unwind" fn hew_reply_channel_publish_cancelled(ch: *mut HewReplyChannel) {
     if ch.is_null() {
         return;
@@ -1148,7 +1137,6 @@ pub unsafe extern "C-unwind" fn hew_reply_channel_publish_cancelled(ch: *mut Hew
 /// # Safety
 ///
 /// `ch` must be null or the live sender-side reference for the current reply.
-#[no_mangle]
 pub unsafe extern "C-unwind" fn hew_reply_channel_publish_task_failed(ch: *mut HewReplyChannel) {
     if ch.is_null() {
         return;
@@ -1169,7 +1157,6 @@ pub unsafe extern "C-unwind" fn hew_reply_channel_publish_task_failed(ch: *mut H
 /// # Safety
 ///
 /// `ch` must be null or a live reply channel reference.
-#[no_mangle]
 pub unsafe extern "C" fn hew_reply_channel_await_status(ch: *mut HewReplyChannel) -> i32 {
     if ch.is_null() {
         return AwaitCancelStatus::Cancelled as i32;
@@ -1229,7 +1216,6 @@ pub(crate) unsafe fn hew_reply_channel_is_ready(ch: *mut HewReplyChannel) -> boo
 ///
 /// `ch` must be a valid pointer returned by [`hew_reply_channel_new`] that the
 /// caller still holds a reference to.
-#[no_mangle]
 pub unsafe extern "C" fn hew_reply_channel_is_orphaned(ch: *mut HewReplyChannel) -> i32 {
     if ch.is_null() {
         return 0;
@@ -1308,7 +1294,6 @@ pub unsafe extern "C" fn hew_select_first(
 ///
 /// `channels` must point to a valid array of `count` valid
 /// `*mut HewReplyChannel` pointers.
-#[no_mangle]
 #[expect(clippy::cast_possible_wrap, reason = "C ABI: reply count fits in i32")]
 pub unsafe extern "C" fn hew_select_ready_index(
     channels: *mut *mut HewReplyChannel,

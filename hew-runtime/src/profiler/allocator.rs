@@ -236,32 +236,25 @@ pub extern "C" fn hew_memory_alloc_count() -> u64 {
 }
 
 /// Return retired allocation events, including reallocation, since startup.
-#[no_mangle]
+#[must_use]
 pub extern "C" fn hew_memory_dealloc_count() -> u64 {
     shard_sum(|c| &c.dealloc_count)
 }
 
 /// Return the approximate number of bytes currently live.
-#[no_mangle]
+#[must_use]
 pub extern "C" fn hew_memory_bytes_live() -> u64 {
     sample_peak()
 }
 
-/// Return the sampled peak number of bytes live at any point.
-#[no_mangle]
-pub extern "C" fn hew_memory_peak_bytes() -> u64 {
-    sample_peak();
-    PEAK_BYTES_LIVE.load(Ordering::Relaxed)
-}
-
 /// Return the cumulative bytes allocated since startup.
-#[no_mangle]
+#[must_use]
 pub extern "C" fn hew_memory_bytes_allocated() -> u64 {
     shard_sum(|c| &c.bytes_allocated)
 }
 
 /// Return the cumulative bytes freed since startup.
-#[no_mangle]
+#[must_use]
 pub extern "C" fn hew_memory_bytes_freed() -> u64 {
     shard_sum(|c| &c.bytes_freed)
 }

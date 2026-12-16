@@ -1,10 +1,11 @@
 use super::*;
 use std::ffi::c_void;
 use std::io::{Read, Write};
+use std::ptr;
 use std::sync::{Barrier, Condvar};
 use std::time::{Duration, Instant};
 
-use hew_cabi::string::{string_as_str, string_release};
+use hew_cabi::string::{string_as_str, string_from_str, string_release, HewString};
 
 #[derive(Default)]
 struct ReadySignal {

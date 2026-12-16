@@ -21,6 +21,10 @@
 - The C runtime drops the Arc and vector iterator APIs, actor groups,
   blocking actor waits, the lifecycle continuation and several scheduler
   counters. See [the migration guide](BREAKING.md#unreleased).
+- The runtime stops exporting about 400 C functions that compiled Hew
+  programs never call, including the raw actor, mailbox, supervisor,
+  cluster, timer-wheel and tracing APIs. See
+  [the migration guide](BREAKING.md#unreleased).
 
 ## [0.14.0] - 2026-12-14
 

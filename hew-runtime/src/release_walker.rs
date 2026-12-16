@@ -890,7 +890,6 @@ pub unsafe extern "C" fn hew_managed_visit_release_driver_slot(
 /// Visit the typed obligations still owned by one suspended cleanup driver.
 /// # Safety
 /// Its provider freezes execution and retains the driver throughout this walk.
-#[no_mangle]
 pub unsafe extern "C" fn hew_managed_visit_release_driver(
     driver: *mut c_void,
     visitor: *const hew_cabi::managed::HewManagedStorageVisitor,

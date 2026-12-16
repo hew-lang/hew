@@ -429,7 +429,6 @@ pub(crate) unsafe fn first_active_connection_for_test(
 /// # Safety
 ///
 /// `mgr` must be a valid pointer returned by [`hew_connmgr_new`](super::manager::hew_connmgr_new).
-#[no_mangle]
 pub unsafe extern "C" fn hew_connmgr_count(mgr: *mut HewConnMgr) -> c_int {
     if mgr.is_null() {
         set_last_error("hew_connmgr_count: manager is null");
@@ -455,7 +454,6 @@ pub unsafe extern "C" fn hew_connmgr_count(mgr: *mut HewConnMgr) -> c_int {
 /// # Safety
 ///
 /// `mgr` must be a valid pointer returned by [`hew_connmgr_new`](super::manager::hew_connmgr_new).
-#[no_mangle]
 pub unsafe extern "C" fn hew_connmgr_last_activity(mgr: *mut HewConnMgr, conn_id: c_int) -> u64 {
     cabi_guard!(mgr.is_null(), 0);
     // SAFETY: caller guarantees `mgr` is valid.
@@ -475,7 +473,6 @@ pub unsafe extern "C" fn hew_connmgr_last_activity(mgr: *mut HewConnMgr, conn_id
 /// # Safety
 ///
 /// `mgr` must be a valid pointer returned by [`hew_connmgr_new`](super::manager::hew_connmgr_new).
-#[no_mangle]
 pub unsafe extern "C" fn hew_connmgr_conn_state(mgr: *mut HewConnMgr, conn_id: c_int) -> c_int {
     cabi_guard!(mgr.is_null(), CONN_STATE_CLOSED);
     // SAFETY: caller guarantees `mgr` is valid.

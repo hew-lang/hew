@@ -110,7 +110,7 @@ fn wheel_removed(wheel: *mut HewTimerWheel) {
 ///
 /// FFI entry point. The returned pointer is owned by the runtime singleton and
 /// outlives every scheduled deadline; callers must not free it.
-#[no_mangle]
+#[must_use]
 pub unsafe extern "C" fn hew_global_timer_wheel() -> *mut HewTimerWheel {
     global_wheel()
 }
@@ -377,7 +377,6 @@ pub(crate) fn timer_count_for_actor(actor: *mut HewActor) -> usize {
 /// # Safety
 ///
 /// `actor` must be a valid pointer returned by a spawn function.
-#[no_mangle]
 pub unsafe extern "C" fn hew_actor_schedule_periodic(
     actor: *mut HewActor,
     msg_type: i32,
@@ -466,7 +465,6 @@ pub(crate) unsafe fn start_actor_periodic(
 /// # Safety
 ///
 /// `handle` must be a value returned by [`hew_actor_schedule_periodic`].
-#[no_mangle]
 pub unsafe extern "C" fn hew_actor_cancel_periodic(handle: *mut c_void) {
     if handle.is_null() {
         return;
@@ -505,7 +503,6 @@ pub(crate) static TICKER_TEST_MUTEX: Mutex<()> = Mutex::new(());
 ///
 /// Must be called at most once. No periodic timer APIs may be called after
 /// this.
-#[no_mangle]
 pub unsafe extern "C" fn hew_periodic_shutdown() {
     // Stop the reactor, which ticks the wheel. After this returns no callback
     // is executing, so the only remaining strong references to any

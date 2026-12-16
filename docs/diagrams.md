@@ -101,18 +101,18 @@ Shows the internal mechanics of sending a message between actors. Deep-copy sema
 ```mermaid
 sequenceDiagram
     participant Sender as Sender Actor<br/>(Running)
-    participant Runtime as Runtime<br/>(hew_actor_send_by_id)
+    participant Runtime as Runtime<br/>(actor send path)
     participant Mailbox as HewMailbox<br/>(dual-queue)
     participant MPSC as MpscQueue<br/>(lock-free)
     participant Scheduler as Scheduler<br/>(sched_enqueue)
     participant Worker as Worker Thread
     participant Receiver as Receiver Actor
 
-    Sender->>Runtime: hew_actor_send_by_id(target_id, msg_type, data, size)
+    Sender->>Runtime: send(target, msg_type, data, size)
     Runtime->>Runtime: deep copy data into HewMsgNode<br/>(msg_type, data, data_size)
 
     alt Mailbox has capacity
-        Runtime->>Mailbox: hew_mailbox_send(node)
+        Runtime->>Mailbox: enqueue user node
         Mailbox->>MPSC: push(node) — lock-free CAS
     else Mailbox full
         Runtime->>Runtime: apply HewOverflowPolicy<br/>(Block / DropNew / DropOld / Fail / Coalesce)
@@ -149,9 +149,8 @@ sequenceDiagram
   provenance: a receive returns the node together with an `Origin`, and a
   lifecycle signal is `Origin::Sys(kind)` because of the queue, never because
   its `msg_type` matched a reserved integer
-- The system queue is runtime-private. `hew_mailbox_has_user_messages` is the
-  actor's emptiness query; the queue-spanning `hew_mailbox_has_messages` and
-  every system-queue send, receive and length call are runtime-internal
+- The system queue is runtime-private. No mailbox operation is exported: every
+  send, receive, length and emptiness query is a runtime-internal function
 - Dual-path user queue: fast lock-free MPSC (Vyukov queue) + slow Mutex-guarded VecDeque
 - Configurable `HewOverflowPolicy`: Block, DropNew, DropOld, Fail, Coalesce
 - Optional `coalesce_key_fn` for in-place message replacement

@@ -1,7 +1,7 @@
 //! Connection manager construction, teardown and configuration.
 
 use std::collections::HashMap;
-use std::ffi::{c_char, c_int};
+use std::ffi::c_int;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::thread::JoinHandle;
@@ -35,7 +35,6 @@ use super::{
 /// - `transport` must be a valid, non-null pointer to a [`HewTransport`].
 /// - `router` (if non-null) must be a valid function pointer that
 ///   remains valid for the manager's lifetime.
-#[no_mangle]
 pub unsafe extern "C" fn hew_connmgr_new(
     transport: *mut HewTransport,
     router: Option<InboundRouter>,
@@ -138,7 +137,6 @@ pub(crate) unsafe fn connmgr_new(
 /// `mgr` must be a valid pointer returned by [`hew_connmgr_new`]. The caller
 /// surrenders exclusive ownership when this call begins: no concurrent call
 /// may still be using the manager, and it must not be used after this call.
-#[no_mangle]
 pub unsafe extern "C" fn hew_connmgr_free(mgr: *mut HewConnMgr) {
     if !mgr.is_null() {
         // SAFETY: caller guarantees `mgr` is valid and surrenders ownership.
@@ -312,82 +310,6 @@ pub(crate) unsafe fn hew_connmgr_inbound_ask_active(
     // SAFETY: caller guarantees `mgr` is valid for the duration of the call.
     let mgr_ref = unsafe { &*mgr };
     Some(Arc::clone(&mgr_ref.inbound_ask_active))
-}
-
-/// Configure manager-wide reconnect policy.
-///
-/// Reconnect is disabled by default; call with `enabled=1` to opt in.
-///
-/// # Safety
-///
-/// `mgr` must be a valid pointer returned by [`hew_connmgr_new`].
-#[no_mangle]
-pub unsafe extern "C" fn hew_connmgr_set_reconnect_policy(
-    mgr: *mut HewConnMgr,
-    enabled: c_int,
-    max_retries: c_int,
-) -> c_int {
-    if mgr.is_null() {
-        set_last_error("hew_connmgr_set_reconnect_policy: manager is null");
-        return -1;
-    }
-    // SAFETY: caller guarantees `mgr` is valid.
-    let mgr = unsafe { &*mgr };
-    mgr.reconnect_enabled.store(enabled != 0, Ordering::Release);
-    mgr.reconnect_max_retries
-        .store(normalize_max_retries(max_retries), Ordering::Release);
-    0
-}
-
-/// Configure per-connection reconnect target and retry policy.
-///
-/// Passing `enabled=0` disables reconnect for `conn_id`.
-///
-/// A reconnect must authenticate as the same peer that owns the connection.
-///
-/// # Safety
-///
-/// - `mgr` must be a valid pointer returned by [`hew_connmgr_new`].
-/// - `target_addr` must be a valid NUL-terminated C string when enabling.
-#[no_mangle]
-pub unsafe extern "C" fn hew_connmgr_configure_reconnect(
-    mgr: *mut HewConnMgr,
-    conn_id: c_int,
-    target_addr: *const c_char,
-    enabled: c_int,
-    max_retries: c_int,
-) -> c_int {
-    if mgr.is_null() {
-        set_last_error("hew_connmgr_configure_reconnect: manager is null");
-        return -1;
-    }
-    // SAFETY: caller guarantees `mgr` is valid.
-    let mgr = unsafe { &*mgr };
-
-    // Validate target_addr before acquiring the lock to avoid holding the
-    // connections lock while calling into C string parsing helpers.
-    let target_owned: Option<String> = if enabled != 0 {
-        // SAFETY: caller guarantees target_addr is a valid C string (or null).
-        let Some(target) =
-            (unsafe { crate::util::cstr_to_str(&target_addr, "hew_connmgr_configure_reconnect") })
-        else {
-            return -1;
-        };
-        if target.is_empty() {
-            set_last_error("hew_connmgr_configure_reconnect: target_addr is empty");
-            return -1;
-        }
-        Some(target.to_owned())
-    } else {
-        None
-    };
-
-    apply_reconnect(
-        mgr,
-        |conn| conn.conn_id == conn_id,
-        target_owned,
-        max_retries,
-    )
 }
 
 /// Set or clear reconnect on the one installed connection `selects` picks;

@@ -1200,7 +1200,6 @@ pub unsafe extern "C-unwind" fn hew_rc_set(ptr: *mut u8, replacement: *mut u8) {
 /// The replacement slot remains live until the returned cursor is consumed.
 /// # Panics
 /// Panics when either slot or its supplied layout violates that contract.
-#[no_mangle]
 pub unsafe extern "C-unwind" fn hew_rc_set_release(
     ptr: *mut u8,
     replacement: *mut u8,

@@ -49,7 +49,6 @@ pub unsafe extern "C" fn hew_proto_msg_set_varint(
 ///
 /// `msg` must be a valid pointer returned by [`hew_proto_msg_new`] or
 /// [`hew_proto_msg_decode`].
-#[no_mangle]
 pub unsafe extern "C" fn hew_proto_msg_set_fixed64(
     msg: *mut HewProtoMsg,
     field_number: u32,
@@ -69,7 +68,6 @@ pub unsafe extern "C" fn hew_proto_msg_set_fixed64(
 ///
 /// `msg` must be a valid pointer returned by [`hew_proto_msg_new`] or
 /// [`hew_proto_msg_decode`].
-#[no_mangle]
 pub unsafe extern "C" fn hew_proto_msg_set_fixed32(
     msg: *mut HewProtoMsg,
     field_number: u32,
@@ -90,7 +88,6 @@ pub unsafe extern "C" fn hew_proto_msg_set_fixed32(
 /// `msg` must be a valid pointer returned by [`hew_proto_msg_new`] or
 /// [`hew_proto_msg_decode`]. If `len > 0`, `data` must point to at least
 /// `len` readable bytes.
-#[no_mangle]
 pub unsafe extern "C" fn hew_proto_msg_set_bytes(
     msg: *mut HewProtoMsg,
     field_number: u32,
@@ -144,7 +141,6 @@ pub unsafe extern "C" fn hew_proto_msg_set_string(
 ///
 /// `msg` must be a valid pointer to a [`HewProtoMsg`].
 /// `out_len` must be a valid pointer to a `usize`.
-#[no_mangle]
 pub unsafe extern "C" fn hew_proto_msg_encode(
     msg: *const HewProtoMsg,
     out_len: *mut usize,
@@ -172,7 +168,7 @@ pub unsafe extern "C" fn hew_proto_msg_encode(
 /// # Safety
 ///
 /// If `len > 0`, `data` must point to at least `len` readable bytes.
-#[no_mangle]
+#[must_use]
 pub unsafe extern "C" fn hew_proto_msg_decode(data: *const u8, len: usize) -> *mut HewProtoMsg {
     if data.is_null() || len == 0 {
         return std::ptr::null_mut();
@@ -211,7 +207,7 @@ pub unsafe extern "C" fn hew_proto_msg_get_varint(
 /// # Safety
 ///
 /// `msg` must be a valid pointer to a [`HewProtoMsg`], or null.
-#[no_mangle]
+#[must_use]
 pub unsafe extern "C" fn hew_proto_msg_get_fixed64(
     msg: *const HewProtoMsg,
     field_number: u32,
@@ -234,7 +230,7 @@ pub unsafe extern "C" fn hew_proto_msg_get_fixed64(
 /// # Safety
 ///
 /// `msg` must be a valid pointer to a [`HewProtoMsg`], or null.
-#[no_mangle]
+#[must_use]
 pub unsafe extern "C" fn hew_proto_msg_get_fixed32(
     msg: *const HewProtoMsg,
     field_number: u32,
@@ -259,7 +255,6 @@ pub unsafe extern "C" fn hew_proto_msg_get_fixed32(
 ///
 /// `msg` must be a valid pointer to a [`HewProtoMsg`], or null.
 /// `out_len` must be a valid pointer to a `usize`.
-#[no_mangle]
 pub unsafe extern "C" fn hew_proto_msg_get_bytes(
     msg: *const HewProtoMsg,
     field_number: u32,

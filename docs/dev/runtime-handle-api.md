@@ -1,11 +1,16 @@
 # Runtime handle API design
 
-> **Status note:** The runtime-handle owner and `hew_runtime_new` /
-> `hew_runtime_retain` / `hew_runtime_release` / `*_with_runtime` C ABI are now
-> implemented in `hew-runtime/src/runtime.rs` and
-> `hew-runtime/src/runtime_handle.rs`. Treat the Stage 0 inventory and line
-> numbers below as historical design rationale; inspect those source files for
-> current field layout and lifecycle contracts.
+> **Status note:** The runtime-handle owner and the `hew_runtime_new` /
+> `hew_runtime_retain` / `hew_runtime_release` / `hew_runtime_shutdown` C ABI
+> are implemented in `hew-runtime/src/runtime.rs` and
+> `hew-runtime/src/runtime_handle.rs`. No `*_with_runtime` variants are
+> exported, and the scheduler-shutdown, runtime-cleanup, registry and
+> actor-send functions named below are runtime-internal: a compiled program
+> shuts the runtime down from its own close path, and an embedder that owns a
+> handle calls `hew_runtime_shutdown`. Treat the Stage 0
+> inventory, symbol names and line numbers below as historical design
+> rationale; inspect those source files for current field layout and lifecycle
+> contracts.
 
 Stage 0 records the runtime-handle shape needed by #1228 and the JIT/session
 work tracked by #1226. It is intentionally documentation-only: no runtime,
@@ -199,9 +204,9 @@ Posture:
 - `hew_sched_init()` and explicit `Runtime::new` / `hew_runtime_new()` are
   mutually exclusive for the default slot. A program that uses explicit handles
   must not call `hew_sched_init()` for those handles.
-- `hew_sched_shutdown()` and `hew_runtime_cleanup()` remain stable exported
-  symbols forever. They become wrappers that operate on `rt_default()` and do
-  not close over process-global subsystem state.
+- `hew_sched_shutdown()` and `hew_runtime_cleanup()` operate on
+  `rt_default()` and do not close over process-global subsystem state. They
+  are runtime-internal; the exported entry point is `hew_runtime_shutdown`.
 
 ## C ABI suffix convention
 

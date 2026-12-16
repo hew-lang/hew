@@ -11,7 +11,7 @@ use aes_gcm::{
     Aes256Gcm, Nonce,
 };
 use base64::{engine::general_purpose::STANDARD as BASE64_STANDARD, Engine as _};
-use hew_cabi::cabi::{cstr_to_str, str_to_malloc};
+use hew_cabi::cabi::cstr_to_str;
 use hew_cabi::string::{string_as_str, string_from_str, HewString};
 use hew_runtime::bytes::BytesTriple;
 use std::{cell::Cell, ffi::c_char, ptr};
@@ -85,13 +85,6 @@ fn set_last_seal_error(err: HewEncryptError) {
 
 fn last_open_error() -> HewEncryptError {
     LAST_OPEN_ERROR.with(Cell::get)
-}
-
-unsafe fn write_encrypt_err_out(err_out: *mut HewEncryptError, err: HewEncryptError) {
-    if !err_out.is_null() {
-        // SAFETY: caller provided a valid out-pointer when non-null.
-        unsafe { *err_out = err };
-    }
 }
 
 fn panic_with_message(message: &'static [u8]) -> ! {
@@ -288,103 +281,6 @@ pub unsafe extern "C" fn hew_encrypt_seal(
     }
 }
 
-/// Decrypt an AES-256-GCM `ciphertext`, writing a NUL-terminated UTF-8
-/// plaintext string into `out` when capacity is sufficient.
-///
-/// Returns the required output size including the trailing NUL. Returns `0` on
-/// invalid key/ciphertext input or authentication failure.
-///
-/// # Safety
-///
-/// - `key` must be valid for reading `key_len` bytes when non-null.
-/// - `ciphertext` must be valid for reading `ciphertext_len` bytes when non-null.
-/// - `out` must be valid for writing `out_len` bytes when non-null.
-#[no_mangle]
-pub unsafe extern "C" fn hew_encrypt_open(
-    key: *const u8,
-    key_len: usize,
-    ciphertext: *const u8,
-    ciphertext_len: usize,
-    out: *mut u8,
-    out_len: usize,
-) -> usize {
-    // SAFETY: validity is required by this function's FFI contract.
-    let Some(key_bytes) = (unsafe { input_bytes(key, key_len) }) else {
-        return 0;
-    };
-    // SAFETY: validity is required by this function's FFI contract.
-    let Some(ciphertext_bytes) = (unsafe { input_bytes(ciphertext, ciphertext_len) }) else {
-        return 0;
-    };
-    match open_impl(key_bytes, ciphertext_bytes) {
-        Ok(mut plaintext) => {
-            // Allocate the exact NUL-terminated buffer up front so pushing the
-            // terminator never reallocates and leaves an unzeroized plaintext copy.
-            let mut buf = Vec::with_capacity(plaintext.len() + 1);
-            buf.extend_from_slice(plaintext.as_bytes());
-            buf.push(0);
-            plaintext.zeroize();
-            // SAFETY: `out` is a caller-provided buffer under this function's contract.
-            let written = unsafe { copy_bytes_to_out(out, out_len, &buf) };
-            buf.zeroize();
-            written
-        }
-        Err(_) => 0,
-    }
-}
-
-/// Decrypt an AES-256-GCM `ciphertext` and return a malloc-owned plaintext.
-///
-/// Returns null on failure and writes a structured error discriminator to
-/// `err_out` when non-null.
-///
-/// # Safety
-///
-/// - `key` must be valid for reading `key_len` bytes when non-null.
-/// - `ciphertext` must be valid for reading `ciphertext_len` bytes when non-null.
-/// - `err_out` must be valid for writing when non-null.
-#[no_mangle]
-pub unsafe extern "C" fn hew_encrypt_try_open(
-    key: *const u8,
-    key_len: usize,
-    ciphertext: *const u8,
-    ciphertext_len: usize,
-    err_out: *mut HewEncryptError,
-) -> *mut c_char {
-    // SAFETY: `err_out` is an optional caller-provided out-pointer.
-    unsafe { write_encrypt_err_out(err_out, HewEncryptError::None) };
-
-    // SAFETY: validity is required by this function's FFI contract.
-    let Some(key_bytes) = (unsafe { input_bytes(key, key_len) }) else {
-        // SAFETY: `err_out` is an optional caller-provided out-pointer.
-        unsafe { write_encrypt_err_out(err_out, HewEncryptError::InvalidKey) };
-        return ptr::null_mut();
-    };
-    // SAFETY: validity is required by this function's FFI contract.
-    let Some(ciphertext_bytes) = (unsafe { input_bytes(ciphertext, ciphertext_len) }) else {
-        // SAFETY: `err_out` is an optional caller-provided out-pointer.
-        unsafe { write_encrypt_err_out(err_out, HewEncryptError::AuthFailed) };
-        return ptr::null_mut();
-    };
-
-    match open_impl(key_bytes, ciphertext_bytes) {
-        Ok(mut plaintext) => {
-            let ptr = str_to_malloc(&plaintext);
-            plaintext.zeroize();
-            if ptr.is_null() {
-                // SAFETY: `err_out` is an optional caller-provided out-pointer.
-                unsafe { write_encrypt_err_out(err_out, HewEncryptError::AllocationFailure) };
-            }
-            ptr
-        }
-        Err(err) => {
-            // SAFETY: `err_out` is an optional caller-provided out-pointer.
-            unsafe { write_encrypt_err_out(err_out, err.into()) };
-            ptr::null_mut()
-        }
-    }
-}
-
 /// Hew-facing fallible wrapper that opens directly to a managed string.
 ///
 /// Authentication failure and malformed ciphertext return a null string pointer
@@ -440,7 +336,7 @@ pub unsafe extern "C" fn hew_encrypt_try_open_hew(
 /// # Safety
 ///
 /// `key` and `ciphertext` must be valid `bytes` values.
-#[no_mangle]
+#[must_use]
 pub unsafe extern "C" fn hew_encrypt_open_hew(
     key: *const BytesTriple,
     ciphertext: *const BytesTriple,
@@ -458,7 +354,7 @@ pub unsafe extern "C" fn hew_encrypt_open_hew(
 /// # Safety
 ///
 /// `key` and `ciphertext` must be valid `bytes` values.
-#[no_mangle]
+#[must_use]
 pub unsafe extern "C" fn hew_encrypt_must_open_hew(
     key: *const BytesTriple,
     ciphertext: *const BytesTriple,
@@ -471,9 +367,8 @@ pub unsafe extern "C" fn hew_encrypt_must_open_hew(
 mod tests {
     use super::*;
     use crate::test_string::ManagedString;
-    use hew_cabi::cabi::free_cstring;
+
     use hew_cabi::string::string_release;
-    use std::ffi::{CStr, CString};
 
     const TEST_KEY: [u8; AES_256_KEY_LEN] = [
         0x00, 0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08, 0x09, 0x0A, 0x0B, 0x0C, 0x0D, 0x0E,
@@ -618,57 +513,6 @@ mod tests {
         assert_eq!(err, EncryptError::ShortCiphertext);
     }
 
-    #[test]
-    fn try_open_roundtrip_returns_plaintext() {
-        let ciphertext = seal_impl(&TEST_KEY, "hello").expect("seal should succeed");
-        let mut err = HewEncryptError::AuthFailed;
-        // SAFETY: pointers are valid for this test invocation.
-        let ptr = unsafe {
-            hew_encrypt_try_open(
-                TEST_KEY.as_ptr(),
-                TEST_KEY.len(),
-                ciphertext.as_ptr(),
-                ciphertext.len(),
-                &raw mut err,
-            )
-        };
-        assert_eq!(err, HewEncryptError::None);
-        assert!(!ptr.is_null());
-
-        // SAFETY: `ptr` is a non-null NUL-terminated C string allocated by the FFI.
-        let recovered = unsafe { CStr::from_ptr(ptr) }
-            .to_str()
-            .expect("plaintext must be UTF-8");
-        assert_eq!(recovered, "hello");
-        // SAFETY: `ptr` was allocated by `str_to_malloc` and is no longer used.
-        unsafe { free_cstring(ptr) };
-    }
-
-    #[test]
-    fn try_open_tampered_ciphertext_returns_err_without_aborting() {
-        let mut ciphertext = seal_impl(&TEST_KEY, "hello").expect("seal should succeed");
-        let last = ciphertext
-            .last_mut()
-            .expect("ciphertext must contain nonce and tag");
-        *last ^= 0x01;
-
-        let mut err = HewEncryptError::None;
-        // SAFETY: pointers are valid for this test invocation.
-        let ptr = unsafe {
-            hew_encrypt_try_open(
-                TEST_KEY.as_ptr(),
-                TEST_KEY.len(),
-                ciphertext.as_ptr(),
-                ciphertext.len(),
-                &raw mut err,
-            )
-        };
-
-        assert!(ptr.is_null());
-        assert_eq!(err, HewEncryptError::AuthFailed);
-        assert_eq!(2 + 2, 4, "process must continue after auth failure");
-    }
-
     /// Managed-string open path: a normal roundtrip through
     /// `hew_encrypt_try_open_hew`/`hew_encrypt_open_hew`/`hew_encrypt_must_open_hew`.
     #[test]
@@ -733,67 +577,6 @@ mod tests {
     // behaviour (null return, `AuthFailed` on the error slot) is covered by
     // `try_open_tampered_ciphertext_returns_err_without_aborting` above via
     // the raw ABI, which exercises the same `open_impl` error path.
-
-    #[test]
-    fn raw_abi_roundtrip_uses_two_pass_contract() {
-        let plaintext = CString::new("hello").expect("static string has no NUL");
-        // SAFETY: pointers are valid for this test invocation.
-        let required = unsafe {
-            hew_encrypt_seal(
-                TEST_KEY.as_ptr(),
-                TEST_KEY.len(),
-                plaintext.as_ptr(),
-                ptr::null_mut(),
-                0,
-            )
-        };
-        assert!(required > NONCE_LEN + TAG_LEN);
-
-        let mut ciphertext = vec![0u8; required];
-        // SAFETY: output buffer has the requested capacity.
-        let written = unsafe {
-            hew_encrypt_seal(
-                TEST_KEY.as_ptr(),
-                TEST_KEY.len(),
-                plaintext.as_ptr(),
-                ciphertext.as_mut_ptr(),
-                ciphertext.len(),
-            )
-        };
-        assert_eq!(written, required);
-
-        // SAFETY: pointers are valid for this test invocation.
-        let open_required = unsafe {
-            hew_encrypt_open(
-                TEST_KEY.as_ptr(),
-                TEST_KEY.len(),
-                ciphertext.as_ptr(),
-                ciphertext.len(),
-                ptr::null_mut(),
-                0,
-            )
-        };
-        assert_eq!(open_required, "hello".len() + 1);
-
-        let mut out = vec![0u8; open_required];
-        // SAFETY: output buffer has the requested capacity.
-        let open_written = unsafe {
-            hew_encrypt_open(
-                TEST_KEY.as_ptr(),
-                TEST_KEY.len(),
-                ciphertext.as_ptr(),
-                ciphertext.len(),
-                out.as_mut_ptr(),
-                out.len(),
-            )
-        };
-        assert_eq!(open_written, open_required);
-        let recovered = CStr::from_bytes_with_nul(&out)
-            .expect("open output must be NUL-terminated")
-            .to_str()
-            .expect("plaintext must be UTF-8");
-        assert_eq!(recovered, "hello");
-    }
 
     /// FFI signature-parity guard (`uuid.rs`-style scalar pin).
     ///

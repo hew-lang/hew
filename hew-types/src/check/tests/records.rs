@@ -1275,7 +1275,7 @@ fn caller() -> Option<i64> {
     fn extern_rt_accepted_symbols_and_extern_c_bypass() {
         for sym in [
             "hew_sleep_ns",
-            "hew_mailbox_has_user_messages",
+            "hew_args_count",
             "hew_stream_last_error",
             "hew_stream_last_errno",
         ] {

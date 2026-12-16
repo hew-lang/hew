@@ -2980,7 +2980,7 @@ const MAX_BURIED_MEMBERS: usize = MAX_GOSSIP_EVENTS;
 /// # Safety
 ///
 /// `config` must be a valid pointer to a [`ClusterConfig`].
-#[no_mangle]
+#[must_use]
 pub unsafe extern "C" fn hew_cluster_new(config: *const ClusterConfig) -> *mut HewCluster {
     if config.is_null() {
         return std::ptr::null_mut();
@@ -2996,7 +2996,6 @@ pub unsafe extern "C" fn hew_cluster_new(config: *const ClusterConfig) -> *mut H
 /// # Safety
 ///
 /// `cluster` must be a valid pointer returned by [`hew_cluster_new`].
-#[no_mangle]
 pub unsafe extern "C" fn hew_cluster_free(cluster: *mut HewCluster) {
     if !cluster.is_null() {
         // SAFETY: caller guarantees `cluster` is valid.
@@ -3015,7 +3014,6 @@ pub unsafe extern "C" fn hew_cluster_free(cluster: *mut HewCluster) {
 ///
 /// - `cluster` must be a valid pointer returned by [`hew_cluster_new`].
 /// - `addr` must be a valid null-terminated C string.
-#[no_mangle]
 pub unsafe extern "C" fn hew_cluster_join(
     cluster: *mut HewCluster,
     node_id: u16,
@@ -3039,7 +3037,6 @@ pub unsafe extern "C" fn hew_cluster_join(
 /// # Safety
 ///
 /// `cluster` must be a valid pointer returned by [`hew_cluster_new`].
-#[no_mangle]
 pub unsafe extern "C" fn hew_cluster_leave(cluster: *mut HewCluster) {
     if cluster.is_null() {
         return;
@@ -3056,7 +3053,6 @@ pub unsafe extern "C" fn hew_cluster_leave(cluster: *mut HewCluster) {
 /// # Safety
 ///
 /// `cluster` must be a valid pointer returned by [`hew_cluster_new`].
-#[no_mangle]
 pub unsafe extern "C" fn hew_cluster_member_count(cluster: *mut HewCluster) -> c_int {
     if cluster.is_null() {
         return 0;
@@ -3081,7 +3077,6 @@ pub unsafe extern "C" fn hew_cluster_member_count(cluster: *mut HewCluster) -> c
 /// # Safety
 ///
 /// `cluster` must be a valid pointer returned by [`hew_cluster_new`].
-#[no_mangle]
 pub unsafe extern "C" fn hew_cluster_process_message(
     cluster: *mut HewCluster,
     msg_type: i32,
@@ -3111,7 +3106,6 @@ pub unsafe extern "C" fn hew_cluster_process_message(
 /// # Safety
 ///
 /// `cluster` must be a valid pointer returned by [`hew_cluster_new`].
-#[no_mangle]
 pub unsafe extern "C" fn hew_cluster_tick(cluster: *mut HewCluster) -> u16 {
     if cluster.is_null() {
         return 0;
@@ -3134,7 +3128,6 @@ pub unsafe extern "C" fn hew_cluster_tick(cluster: *mut HewCluster) -> u16 {
 /// - `cluster` must be a valid pointer returned by [`hew_cluster_new`].
 /// - `callback` must be a valid function pointer that remains valid
 ///   for the cluster's lifetime (or null to clear).
-#[no_mangle]
 pub unsafe extern "C" fn hew_cluster_set_callback(
     cluster: *mut HewCluster,
     callback: Option<MemberChangeCallback>,
@@ -3164,7 +3157,6 @@ pub unsafe extern "C" fn hew_cluster_set_callback(
 ///   completes.
 /// - `user_data` must remain valid while callback is registered and until
 ///   replacement/unregistration returns.
-#[no_mangle]
 pub unsafe extern "C" fn hew_cluster_set_membership_callback(
     cluster: *mut HewCluster,
     callback: HewMembershipCallback,
@@ -3232,7 +3224,6 @@ pub(crate) unsafe fn hew_cluster_test_fire_membership_callback(
 ///   completes.
 /// - `user_data` must remain valid while callback is registered and until
 ///   replacement/unregistration returns.
-#[no_mangle]
 pub unsafe extern "C" fn hew_cluster_set_registry_callback(
     cluster: *mut HewCluster,
     callback: HewRegistryGossipCallback,
@@ -3254,7 +3245,6 @@ pub unsafe extern "C" fn hew_cluster_set_registry_callback(
 ///
 /// - `cluster` must be a valid pointer returned by [`hew_cluster_new`].
 /// - `name` must be a valid null-terminated C string.
-#[no_mangle]
 pub unsafe extern "C" fn hew_cluster_registry_add(
     cluster: *mut HewCluster,
     name: *const c_char,
@@ -3280,7 +3270,6 @@ pub unsafe extern "C" fn hew_cluster_registry_add(
 ///
 /// - `cluster` must be a valid pointer returned by [`hew_cluster_new`].
 /// - `name` must be a valid null-terminated C string.
-#[no_mangle]
 pub unsafe extern "C" fn hew_cluster_registry_remove(
     cluster: *mut HewCluster,
     name: *const c_char,
@@ -3305,7 +3294,6 @@ pub unsafe extern "C" fn hew_cluster_registry_remove(
 /// # Safety
 ///
 /// `cluster` must be a valid pointer returned by [`hew_cluster_new`].
-#[no_mangle]
 pub unsafe extern "C" fn hew_cluster_registry_gossip_count(cluster: *mut HewCluster) -> c_int {
     if cluster.is_null() {
         return 0;
@@ -3329,7 +3317,6 @@ pub unsafe extern "C" fn hew_cluster_registry_gossip_count(cluster: *mut HewClus
 /// # Safety
 ///
 /// `cluster` must be a valid pointer returned by [`hew_cluster_new`].
-#[no_mangle]
 pub unsafe extern "C" fn hew_cluster_notify_connection_lost(
     cluster: *mut HewCluster,
     node_id: u16,
@@ -3364,7 +3351,6 @@ pub(crate) unsafe fn hew_cluster_notify_connection_lost_if_current(
 /// # Safety
 ///
 /// `cluster` must be a valid pointer returned by [`hew_cluster_new`].
-#[no_mangle]
 pub unsafe extern "C" fn hew_cluster_notify_connection_established(
     cluster: *mut HewCluster,
     node_id: u16,
@@ -3514,7 +3500,6 @@ impl HewCluster {
 /// # Safety
 ///
 /// `cluster` must be a valid pointer returned by [`hew_cluster_new`].
-#[no_mangle]
 pub unsafe extern "C" fn hew_cluster_alive_count(cluster: *mut HewCluster) -> c_int {
     if cluster.is_null() {
         return 0;
@@ -3541,7 +3526,6 @@ pub unsafe extern "C" fn hew_cluster_alive_count(cluster: *mut HewCluster) -> c_
 /// # Safety
 ///
 /// `cluster` must be a valid pointer returned by [`hew_cluster_new`].
-#[no_mangle]
 pub unsafe extern "C" fn hew_cluster_member_state(cluster: *mut HewCluster, node_id: u16) -> i32 {
     if cluster.is_null() {
         return -1;
@@ -3621,7 +3605,6 @@ impl HewCluster {
 /// # Safety
 ///
 /// `cluster` must be a valid pointer returned by [`hew_cluster_new`].
-#[no_mangle]
 pub unsafe extern "C" fn hew_cluster_gossip_count(cluster: *mut HewCluster) -> c_int {
     if cluster.is_null() {
         return 0;

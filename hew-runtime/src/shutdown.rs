@@ -195,13 +195,13 @@ pub use crate::supervisor::roots::{
 /// - 1 = requested: admission is closed and accepted work is finishing
 /// - 2 = stopping
 /// - 3 = done
-#[no_mangle]
+#[must_use]
 pub extern "C" fn hew_shutdown_phase() -> c_int {
     shutdown_phase_load(Ordering::Acquire)
 }
 
 /// Return 1 if the runtime is in any shutdown phase (not running), else 0.
-#[no_mangle]
+#[must_use]
 pub extern "C" fn hew_is_shutting_down() -> c_int {
     i32::from(shutdown_phase_load(Ordering::Acquire) != PHASE_RUNNING)
 }

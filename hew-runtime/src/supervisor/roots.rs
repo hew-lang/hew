@@ -84,7 +84,6 @@ fn guest_supervisor_work(backoffs: bool) -> bool {
 ///
 /// `sup` must be a valid pointer to a [`HewSupervisor`] that remains
 /// valid until shutdown or until it is unregistered.
-#[no_mangle]
 pub unsafe extern "C" fn hew_shutdown_register_supervisor(sup: *mut HewSupervisor) {
     if sup.is_null() {
         return;
@@ -102,7 +101,6 @@ pub unsafe extern "C" fn hew_shutdown_register_supervisor(sup: *mut HewSuperviso
 ///
 /// `sup` must be a pointer previously passed to
 /// [`hew_shutdown_register_supervisor`].
-#[no_mangle]
 pub unsafe extern "C" fn hew_shutdown_unregister_supervisor(sup: *mut HewSupervisor) {
     if sup.is_null() {
         return;

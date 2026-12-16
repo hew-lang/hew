@@ -4,9 +4,7 @@
 //! They use only the Rust standard library (atomics, stderr, `SystemTime`)
 //! so they can be unconditionally linked without pulling in external crates.
 
-use crate::cabi::cstr_to_str;
 use hew_cabi::string::{string_as_str, string_from_str, HewString};
-use std::os::raw::c_char;
 use std::sync::atomic::{AtomicI32, Ordering};
 
 /// Global log level filter. 0=ERROR, 1=WARN, 2=INFO, 3=DEBUG, 4=TRACE.
@@ -507,19 +505,6 @@ fn json_escape(s: &str) -> String {
     out
 }
 
-/// Write a string directly to stderr.
-///
-/// # Safety
-///
-/// `s` must be a valid NUL-terminated C string (or null, which is a no-op).
-#[no_mangle]
-pub unsafe extern "C" fn hew_stderr_write(s: *const c_char) {
-    // SAFETY: s is a valid NUL-terminated C string per caller contract.
-    if let Some(msg) = unsafe { cstr_to_str(s) } {
-        crate::output::write(crate::output::Stream::Err, msg.as_bytes());
-    }
-}
-
 /// Encode a log field value for the wire format used by the slog logger.
 ///
 /// Called from the Hew stdlib (`log.field`, `log.field_int`, etc.) before
@@ -544,7 +529,6 @@ pub unsafe extern "C" fn hew_log_encode_field_value(v: *const HewString) -> *mut
 mod tests {
     use super::*;
     use crate::test_string::ManagedString;
-    use std::ffi::CString;
 
     #[test]
     fn level_default_is_uninitialized() {
@@ -621,19 +605,6 @@ mod tests {
         // SAFETY: msg is a live managed string handle.
         unsafe { hew_log_emit(0, msg.as_ptr()) };
         hew_log_set_level(2); // reset
-    }
-
-    #[test]
-    fn stderr_write_null_is_noop() {
-        // SAFETY: Passing null is the case under test; the function handles it.
-        unsafe { hew_stderr_write(std::ptr::null()) };
-    }
-
-    #[test]
-    fn stderr_write_valid_string() {
-        let msg = CString::new("test output\n").unwrap();
-        // SAFETY: msg is a valid CString.
-        unsafe { hew_stderr_write(msg.as_ptr()) };
     }
 
     #[test]

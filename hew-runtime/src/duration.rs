@@ -27,7 +27,7 @@ pub unsafe extern "C" fn hew_seconds(s: c_int) -> HewDuration {
 /// # Safety
 ///
 /// No preconditions — pure arithmetic.
-#[no_mangle]
+#[must_use]
 pub unsafe extern "C" fn hew_milliseconds(ms: c_int) -> HewDuration {
     HewDuration {
         ms: u64::from(ms.cast_unsigned()),

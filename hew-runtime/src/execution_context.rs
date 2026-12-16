@@ -279,14 +279,12 @@ pub(crate) fn require_current_context() -> *mut HewExecutionContext {
 /// `actor`/`actor_id` fields the lifecycle site populated). Reinterpreted as a
 /// `*mut HewExecutionContext`; only the fields the hook body reads
 /// (`actor` via `hew_actor_self`) are load-bearing across the install.
-#[no_mangle]
 pub extern "C" fn hew_context_install(ctx: *mut c_void) -> *mut c_void {
     set_current_context(ctx.cast::<HewExecutionContext>()).cast::<c_void>()
 }
 
 /// Restore a previously installed execution context (the value
 /// [`hew_context_install`] returned). Pairs 1:1 with each install.
-#[no_mangle]
 pub extern "C" fn hew_context_restore(prev: *mut c_void) {
     let _ = set_current_context(prev.cast::<HewExecutionContext>());
 }
@@ -381,7 +379,6 @@ fn restore_reply_channel_swap(swap: &ReplyChannelSwap) {
 /// per-worker swap stack for later restoration.
 ///
 /// No-op if no execution context is installed.
-#[no_mangle]
 pub extern "C" fn hew_context_reply_channel_swap_push(ch: *mut c_void) {
     let ctx = current_context();
     if ctx.is_null() {
@@ -411,7 +408,6 @@ pub extern "C" fn hew_context_reply_channel_swap_push(ch: *mut c_void) {
 /// driver-owned channel is left live for the codegen finish/abandon teardown.
 ///
 /// No-op if the stack is empty (defensive; the codegen brackets are balanced).
-#[no_mangle]
 pub extern "C" fn hew_context_reply_channel_swap_pop() {
     let swap = REPLY_CHANNEL_SWAP_STACK.with(|stack| stack.borrow_mut().pop());
     if let Some(swap) = swap {
@@ -515,7 +511,7 @@ pub(crate) fn mark_current_reply_channel_consumed(ch: *mut c_void) {
 /// Must be called from a codegen-emitted terminate trampoline invoked by
 /// `call_terminate_fn`. The returned pointer is valid for the duration of
 /// the terminate callback and must not be stored beyond that scope.
-#[no_mangle]
+#[must_use]
 pub unsafe extern "C" fn hew_require_execution_context() -> *mut HewExecutionContext {
     require_current_context()
 }

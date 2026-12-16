@@ -32,19 +32,6 @@ const MIN_CAPACITY: u32 = 16;
 
 use crate::trap_code::write_stderr;
 
-/// Emit a bytes bounds diagnostic and route through the trap seam.
-///
-/// # Safety
-///
-/// Call only from a fail-closed bytes bounds path.
-unsafe fn bytes_bounds_trap(message: &str) -> ! {
-    // SAFETY: writing the diagnostic and trapping is the terminal failure path.
-    unsafe {
-        write_stderr(message.as_bytes());
-        runtime_bounds_trap(HEW_TRAP_INDEX_OUT_OF_BOUNDS);
-    }
-}
-
 // ---------------------------------------------------------------------------
 // BytesTriple — the C-ABI value type
 // ---------------------------------------------------------------------------
@@ -658,7 +645,6 @@ pub unsafe extern "C-unwind" fn hew_bytes_push_owned(
 /// `source` must point to an initialized valid header and may alias `old`.
 /// `out` must point to distinct, aligned, uniquely writable uninitialized
 /// storage. All header pointers must remain valid throughout the call.
-#[no_mangle]
 pub unsafe extern "C-unwind" fn hew_bytes_append_owned(
     old: *mut BytesTriple,
     source: *const BytesTriple,
@@ -1074,9 +1060,9 @@ pub unsafe extern "C" fn hew_bytes_ends_with(
 /// # Safety
 ///
 /// `data` must be valid for `len` bytes (or null if `len == 0`).
-#[no_mangle]
 /// # Panics
 /// Panics if literal capacity no longer fits the runtime's u32 buffer ABI.
+#[must_use]
 pub unsafe extern "C" fn hew_bytes_from_static(data: *const u8, len: u32) -> BytesTriple {
     if len == 0 || data.is_null() {
         return BytesTriple {
@@ -1356,17 +1342,6 @@ pub unsafe extern "C" fn hew_bytes_len(triple: *const BytesTriple) -> i64 {
 // clamp. Codegen will pass the receiver as a `BytesTriple` (ptr/offset/len)
 // and the integer endpoints as i64.
 
-/// Trap with a bytes-indexing panic message (OOB / invalid bounds).
-///
-/// # Safety
-///
-/// Always aborts — safe to call from any context.
-#[no_mangle]
-pub unsafe extern "C-unwind" fn hew_bytes_abort_index_oob() -> ! {
-    // SAFETY: this exported fallback has no operand context.
-    unsafe { bytes_bounds_trap("PANIC: bytes index/slice out of bounds\n") }
-}
-
 unsafe fn bytes_index_oob_trap(operation: &str, index: i64, len: u32) -> ! {
     // SAFETY: this is a terminal index bounds path.
     unsafe {
@@ -1398,23 +1373,6 @@ unsafe fn bytes_slice_oob_trap(start: i64, end: i64, len: u32) -> ! {
         write_stderr(b")\n");
         runtime_bounds_trap(HEW_TRAP_INDEX_OUT_OF_BOUNDS);
     }
-}
-
-/// Trap with a bytes offset-arithmetic-overflow panic message.
-///
-/// Used by `hew_bytes_index` / `hew_bytes_slice` when `offset + N`
-/// would wrap past `u32::MAX`. A wrapped offset would silently shift
-/// the active region pointer (`offset` -> `ptr + offset_usize`) to a
-/// wrong place inside the underlying allocation — a memory-safety
-/// hazard. Fail closed (LESSONS row P0:49 boundary-fail-closed).
-///
-/// # Safety
-///
-/// Always aborts — safe to call from any context.
-#[no_mangle]
-pub unsafe extern "C-unwind" fn hew_bytes_abort_offset_overflow() -> ! {
-    // SAFETY: this exported fallback has no operation context.
-    unsafe { bytes_offset_overflow_trap("bytes slice/index") }
 }
 
 unsafe fn bytes_offset_overflow_trap(operation: &str) -> ! {

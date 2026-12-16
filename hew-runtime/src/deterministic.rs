@@ -36,7 +36,6 @@
 //! - [`hew_fault_clear_all`] — Remove all faults system-wide.
 
 use crate::lifetime::PoisonSafe;
-use std::ffi::c_int;
 use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU64, Ordering};
 use std::sync::OnceLock;
 
@@ -53,13 +52,11 @@ static GLOBAL_SEED: AtomicU64 = AtomicU64::new(0);
 ///
 /// **Must be called before `hew_sched_init`** for the seed to take
 /// effect on all workers from their first scheduling decision.
-#[no_mangle]
 pub extern "C" fn hew_deterministic_set_seed(seed: u64) {
     GLOBAL_SEED.store(seed, Ordering::Release);
 }
 
 /// Return the current global PRNG seed (0 = default/non-deterministic).
-#[no_mangle]
 pub extern "C" fn hew_deterministic_get_seed() -> u64 {
     GLOBAL_SEED.load(Ordering::Acquire)
 }
@@ -90,14 +87,12 @@ static SIMTIME_MS: AtomicI64 = AtomicI64::new(0);
 /// clock value instead of the real monotonic clock.
 ///
 /// Resets the simulated clock to `start_ms`.
-#[no_mangle]
 pub extern "C" fn hew_simtime_enable(start_ms: i64) {
     SIMTIME_MS.store(start_ms, Ordering::Release);
     SIMTIME_ENABLED.store(true, Ordering::Release);
 }
 
 /// Disable simulated time. `hew_now_ms()` reverts to the real clock.
-#[no_mangle]
 pub extern "C" fn hew_simtime_disable() {
     SIMTIME_ENABLED.store(false, Ordering::Release);
 }
@@ -105,7 +100,6 @@ pub extern "C" fn hew_simtime_disable() {
 /// Advance the simulated clock by `delta_ms` milliseconds.
 ///
 /// Returns the new clock value.
-#[no_mangle]
 pub extern "C" fn hew_simtime_advance_ms(delta_ms: i64) -> i64 {
     SIMTIME_MS.fetch_add(delta_ms, Ordering::AcqRel) + delta_ms
 }
@@ -113,21 +107,13 @@ pub extern "C" fn hew_simtime_advance_ms(delta_ms: i64) -> i64 {
 /// Set the simulated clock to an absolute value.
 ///
 /// Returns the previous clock value.
-#[no_mangle]
 pub extern "C" fn hew_simtime_set_ms(ms: i64) -> i64 {
     SIMTIME_MS.swap(ms, Ordering::AcqRel)
 }
 
 /// Read the current simulated clock value.
-#[no_mangle]
 pub extern "C" fn hew_simtime_now_ms() -> i64 {
     SIMTIME_MS.load(Ordering::Acquire)
-}
-
-/// Check if simulated time is enabled. Returns 1 if enabled, 0 if not.
-#[no_mangle]
-pub extern "C" fn hew_simtime_is_enabled() -> c_int {
-    c_int::from(SIMTIME_ENABLED.load(Ordering::Acquire))
 }
 
 /// Called by `hew_now_ms()` to check if simulated time should be used.
@@ -164,11 +150,6 @@ pub(crate) enum FaultKind {
         /// Number of dispatches to crash (0 = cleared).
         remaining: u32,
     },
-    /// Add artificial latency (milliseconds) to dispatch.
-    Delay {
-        /// Delay per dispatch in milliseconds.
-        ms: u32,
-    },
     /// Drop the next N messages to this actor's mailbox.
     Drop {
         /// Number of messages to drop (0 = cleared).
@@ -191,7 +172,6 @@ fn injected_faults() -> &'static PoisonSafe<Vec<ActorFault>> {
 /// simulate a crash (supervisor sees it as a SIGABRT-style failure).
 ///
 /// `actor_id` is the ID returned by `hew_actor_get_id()`.
-#[no_mangle]
 pub extern "C" fn hew_fault_inject_crash(actor_id: u64, count: u32) {
     injected_faults().access(|faults| {
         // Remove any existing crash fault for this actor.
@@ -205,28 +185,10 @@ pub extern "C" fn hew_fault_inject_crash(actor_id: u64, count: u32) {
     });
 }
 
-/// Inject a delay fault: add `ms` milliseconds of latency to every
-/// dispatch of this actor.
-///
-/// Set `ms = 0` to clear.
-#[no_mangle]
-pub extern "C" fn hew_fault_inject_delay(actor_id: u64, ms: u32) {
-    injected_faults().access(|faults| {
-        faults.retain(|f| !(f.actor_id == actor_id && matches!(f.kind, FaultKind::Delay { .. })));
-        if ms > 0 {
-            faults.push(ActorFault {
-                actor_id,
-                kind: FaultKind::Delay { ms },
-            });
-        }
-    });
-}
-
 /// Inject a drop fault: silently drop the next `count` messages sent
 /// to this actor's mailbox.
 ///
 /// Set `count = 0` to clear.
-#[no_mangle]
 pub extern "C" fn hew_fault_inject_drop(actor_id: u64, count: u32) {
     injected_faults().access(|faults| {
         faults.retain(|f| !(f.actor_id == actor_id && matches!(f.kind, FaultKind::Drop { .. })));
@@ -239,16 +201,7 @@ pub extern "C" fn hew_fault_inject_drop(actor_id: u64, count: u32) {
     });
 }
 
-/// Clear all faults for a specific actor.
-#[no_mangle]
-pub extern "C" fn hew_fault_clear(actor_id: u64) {
-    if let Some(faults) = FAULTS.get() {
-        faults.access(|faults| faults.retain(|f| f.actor_id != actor_id));
-    }
-}
-
 /// Clear all faults for all actors.
-#[no_mangle]
 pub extern "C" fn hew_fault_clear_all() {
     if let Some(faults) = FAULTS.get() {
         faults.access(Vec::clear);
@@ -256,7 +209,6 @@ pub extern "C" fn hew_fault_clear_all() {
 }
 
 /// Return the number of active faults (for testing).
-#[no_mangle]
 pub extern "C" fn hew_fault_count() -> u32 {
     FAULTS.get().map_or(0, |faults| {
         faults.access(|faults| {
@@ -304,25 +256,6 @@ pub(crate) fn check_crash_fault(actor_id: u64) -> bool {
     })
 }
 
-/// Check and apply a delay fault for the given actor.
-///
-/// Returns the delay in milliseconds (0 = no delay).
-pub(crate) fn check_delay_fault(actor_id: u64) -> u32 {
-    let Some(faults) = FAULTS.get() else {
-        return 0;
-    };
-    faults.access(|faults| {
-        for fault in faults.iter() {
-            if fault.actor_id == actor_id {
-                if let FaultKind::Delay { ms } = fault.kind {
-                    return ms;
-                }
-            }
-        }
-        0
-    })
-}
-
 /// Check and consume a drop fault for the given actor.
 ///
 /// Returns `true` if the message should be dropped.
@@ -361,7 +294,6 @@ pub(crate) fn check_drop_fault(actor_id: u64) -> bool {
 ///
 /// Clears the global seed, disables simulated time, and removes all
 /// faults. Intended for use in test teardown.
-#[no_mangle]
 pub extern "C" fn hew_deterministic_reset() {
     GLOBAL_SEED.store(0, Ordering::Release);
     SIMTIME_ENABLED.store(false, Ordering::Release);
@@ -395,29 +327,6 @@ mod tests {
     }
 
     #[test]
-    fn simulated_time() {
-        let _guard = crate::runtime_test_guard();
-        hew_simtime_enable(1000);
-        assert_eq!(hew_simtime_is_enabled(), 1);
-        assert_eq!(hew_simtime_now_ms(), 1000);
-
-        assert_eq!(simtime_now(), Some(1000));
-
-        // Advance by 500ms
-        let new_val = hew_simtime_advance_ms(500);
-        assert_eq!(new_val, 1500);
-        assert_eq!(hew_simtime_now_ms(), 1500);
-
-        // Set absolute
-        hew_simtime_set_ms(5000);
-        assert_eq!(hew_simtime_now_ms(), 5000);
-
-        hew_simtime_disable();
-        assert_eq!(hew_simtime_is_enabled(), 0);
-        assert_eq!(simtime_now(), None);
-    }
-
-    #[test]
     fn crash_fault_injection() {
         let _guard = crate::runtime_test_guard();
         hew_deterministic_reset();
@@ -440,22 +349,6 @@ mod tests {
     }
 
     #[test]
-    fn delay_fault_injection() {
-        let _guard = crate::runtime_test_guard();
-        hew_deterministic_reset();
-
-        hew_fault_inject_delay(100, 50);
-        assert_eq!(check_delay_fault(100), 50);
-        assert_eq!(check_delay_fault(200), 0);
-
-        // Clear
-        hew_fault_inject_delay(100, 0);
-        assert_eq!(check_delay_fault(100), 0);
-
-        hew_deterministic_reset();
-    }
-
-    #[test]
     fn drop_fault_injection() {
         let _guard = crate::runtime_test_guard();
         hew_deterministic_reset();
@@ -473,26 +366,26 @@ mod tests {
     }
 
     #[test]
-    fn clear_faults() {
+    fn simulated_time() {
         let _guard = crate::runtime_test_guard();
-        hew_deterministic_reset();
+        hew_simtime_enable(1000);
+        assert!(SIMTIME_ENABLED.load(Ordering::Acquire));
+        assert_eq!(hew_simtime_now_ms(), 1000);
 
-        hew_fault_inject_crash(100, 5);
-        hew_fault_inject_delay(100, 20);
-        hew_fault_inject_drop(100, 3);
-        hew_fault_inject_crash(200, 1);
+        assert_eq!(simtime_now(), Some(1000));
 
-        assert_eq!(hew_fault_count(), 4);
+        // Advance by 500ms
+        let new_val = hew_simtime_advance_ms(500);
+        assert_eq!(new_val, 1500);
+        assert_eq!(hew_simtime_now_ms(), 1500);
 
-        // Clear actor 100 only
-        hew_fault_clear(100);
-        assert_eq!(hew_fault_count(), 1);
+        // Set absolute
+        hew_simtime_set_ms(5000);
+        assert_eq!(hew_simtime_now_ms(), 5000);
 
-        // Clear all
-        hew_fault_clear_all();
-        assert_eq!(hew_fault_count(), 0);
-
-        hew_deterministic_reset();
+        hew_simtime_disable();
+        assert!(!SIMTIME_ENABLED.load(Ordering::Acquire));
+        assert_eq!(simtime_now(), None);
     }
 
     #[test]
@@ -505,7 +398,23 @@ mod tests {
         hew_deterministic_reset();
 
         assert_eq!(hew_deterministic_get_seed(), 0);
-        assert_eq!(hew_simtime_is_enabled(), 0);
+        assert!(!SIMTIME_ENABLED.load(Ordering::Acquire));
         assert_eq!(hew_fault_count(), 0);
+    }
+
+    #[test]
+    fn clear_faults() {
+        let _guard = crate::runtime_test_guard();
+        hew_deterministic_reset();
+
+        hew_fault_inject_crash(100, 5);
+        hew_fault_inject_drop(100, 3);
+        hew_fault_inject_crash(200, 1);
+        assert_eq!(hew_fault_count(), 3);
+
+        hew_fault_clear_all();
+        assert_eq!(hew_fault_count(), 0);
+
+        hew_deterministic_reset();
     }
 }

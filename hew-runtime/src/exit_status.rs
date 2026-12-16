@@ -679,7 +679,7 @@ pub fn reset_process_exit_status() {
 ///
 /// Safe to call on a runtime that was never initialized: no actor ever crashed,
 /// so the answer is the requested code or `0`.
-#[no_mangle]
+#[must_use]
 pub extern "C" fn hew_runtime_exit_status() -> c_int {
     to_process_exit_byte(final_exit_code(0))
 }

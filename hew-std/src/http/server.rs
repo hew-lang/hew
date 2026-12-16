@@ -884,7 +884,6 @@ pub unsafe extern "C" fn hew_http_request_has_header(
 ///
 /// `srv` must be a valid pointer to a [`HewHttpServer`] previously returned by
 /// [`hew_http_server_new`].
-#[no_mangle]
 pub unsafe extern "C" fn hew_http_server_set_max_body(
     srv: *mut HewHttpServer,
     max_bytes: i64,

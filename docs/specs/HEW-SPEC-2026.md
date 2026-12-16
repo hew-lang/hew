@@ -9850,7 +9850,7 @@ Running ───► Sleeping       actor parks in the cooperative WASM sleep qu
 Sleeping ──► Runnable       sleep timer fires
 Stopping ──► Stopped        cleanup finished, normal exit
 Running/Idle/Stopping ──► Crashing   unrecoverable trap caught; per-activation cleanup pending
-Crashing ──► Crashed        cleanup complete; terminal state published via hew_actor_trap
+Crashing ──► Crashed        cleanup complete; the crash path publishes the terminal state
 Crashed ───► Stopped        crash finalized, supervisor notified
 ```
 

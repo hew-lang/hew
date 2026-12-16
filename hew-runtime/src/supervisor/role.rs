@@ -907,40 +907,6 @@ fn role_ask_refuse_retired(
     crate::internal::types::HewError::ErrActorStopped as i32
 }
 
-/// Submit a tell through a stable `(supervisor token, child slot)` role.
-/// No actor pointer escapes the owner-scoped resolution and identity-pinned
-/// enqueue sequence. A restarting, stopped, or retired child returns
-/// `ErrActorStopped`; the caller retains its payload on every error.
-///
-/// # Safety
-///
-/// `data` must point to at least `size` readable bytes, or be null for zero size.
-#[cfg(not(target_arch = "wasm32"))]
-#[no_mangle]
-pub unsafe extern "C" fn hew_supervisor_role_send(
-    token: crate::lifetime::local_handles::HewLocalPidId,
-    key: u32,
-    msg_type: i32,
-    data: *mut c_void,
-    size: usize,
-) -> i32 {
-    let child = match role_resolve_current_child(token, key, false) {
-        Ok(child) => child,
-        Err(code) => return code,
-    };
-    crate::lifetime::live_actors::with_live_incarnation(child, |pin| {
-        // SAFETY: the identity pin keeps the resolved incarnation live and
-        // the caller supplies the readable payload range.
-        unsafe { crate::actor::actor_send_pinned(pin, msg_type, data, size) }
-    })
-    .unwrap_or_else(|| {
-        set_last_error(format!(
-            "stable-role tell refused: child slot {key} incarnation retired during submission"
-        ));
-        crate::internal::types::HewError::ErrActorStopped as i32
-    })
-}
-
 /// Submit an ask with a caller-owned reply channel through a fungible
 /// `(stable supervisor token, static slot)` role.
 ///
@@ -972,7 +938,6 @@ pub unsafe extern "C" fn hew_supervisor_role_send(
 /// `data` and `ch` must satisfy
 /// [`crate::actor::hew_actor_ask_with_channel`]'s contract.
 #[cfg(not(target_arch = "wasm32"))]
-#[no_mangle]
 pub unsafe extern "C" fn hew_supervisor_role_ask_with_channel(
     token: crate::lifetime::local_handles::HewLocalPidId,
     key: u32,
@@ -1019,7 +984,6 @@ pub unsafe extern "C" fn hew_supervisor_role_ask_with_channel(
 /// `data` must point to at least `size` readable bytes, or be null when
 /// `size` is 0.
 #[cfg(not(target_arch = "wasm32"))]
-#[no_mangle]
 pub unsafe extern "C" fn hew_supervisor_role_ask(
     token: crate::lifetime::local_handles::HewLocalPidId,
     key: u32,
@@ -1106,7 +1070,6 @@ unsafe fn nested_child(sup: *mut HewSupervisor, key: u32) -> *mut HewSupervisor 
 /// # Safety
 ///
 /// `sup` must be a valid pointer returned by [`hew_supervisor_new`].
-#[no_mangle]
 pub unsafe extern "C" fn hew_supervisor_is_running(sup: *mut HewSupervisor) -> c_int {
     cabi_guard!(sup.is_null(), 0);
     // SAFETY: caller guarantees sup is valid for this atomic load.
@@ -1121,7 +1084,6 @@ pub unsafe extern "C" fn hew_supervisor_is_running(sup: *mut HewSupervisor) -> c
 ///
 /// `sup` must be a valid pointer returned by [`hew_supervisor_new`].
 /// `child_index` must be within the range of added children.
-#[no_mangle]
 pub unsafe extern "C" fn hew_supervisor_set_circuit_breaker(
     sup: *mut HewSupervisor,
     child_index: c_int,
@@ -1168,7 +1130,6 @@ pub unsafe extern "C" fn hew_supervisor_set_circuit_breaker(
 ///
 /// `sup` must be a valid pointer returned by [`hew_supervisor_new`].
 /// `child_index` must be within the range of added children.
-#[no_mangle]
 pub unsafe extern "C" fn hew_supervisor_get_child_circuit_state(
     sup: *mut HewSupervisor,
     child_index: c_int,
@@ -1223,7 +1184,7 @@ impl std::fmt::Debug for HewNativeRestartWait {
 ///
 /// # Safety
 /// `waker` obeys the retained native wake contract.
-#[no_mangle]
+#[must_use]
 pub unsafe extern "C" fn hew_supervisor_native_restart_wait_new(
     owner: crate::lifetime::local_handles::HewLocalPidId,
     slot: u32,

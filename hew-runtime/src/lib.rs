@@ -48,7 +48,7 @@ pub(crate) fn set_last_error(msg: impl Into<String>) {
 
 /// Get a pointer to the last error message. Returns null if no error.
 /// The pointer is valid until the next error is set on this thread.
-#[no_mangle]
+#[must_use]
 pub extern "C" fn hew_last_error() -> *const c_char {
     LAST_ERROR.with(|e| match e.borrow().as_ref() {
         Some(s) => s.as_ptr(),

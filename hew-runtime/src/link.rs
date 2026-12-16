@@ -155,7 +155,7 @@ fn register_link(actor_a: &HewActor, actor_b: &HewActor) -> (LinkedEnd, LinkedEn
 /// cleanly answers with nothing, as if it had ended after the call.
 /// [`crate::monitor::HEW_OBSERVATION_NO_CONTEXT`] means no current actor; a
 /// negative status is a logical fault code.
-#[no_mangle]
+#[must_use]
 pub extern "C" fn hew_native_actor_link(target: HewLocalPidId) -> i32 {
     link_actor_for_observation(target).0
 }
@@ -316,7 +316,6 @@ pub(crate) fn unlink_by_ids(a: u64, b: u64) {
 }
 
 /// Create a bidirectional link between two stable local actor identities.
-#[no_mangle]
 pub extern "C" fn hew_local_pid_link(a: HewLocalPidId, b: HewLocalPidId) {
     let (Some(a), Some(b)) = (resolve_current_actor(a), resolve_current_actor(b)) else {
         return;
@@ -375,7 +374,6 @@ impl Drop for LocalPidLinkRegistrationHookGuard {
 }
 
 /// Remove a bidirectional link between two stable local actor identities.
-#[no_mangle]
 pub extern "C" fn hew_local_pid_unlink(a: HewLocalPidId, b: HewLocalPidId) {
     let (Some(a), Some(b)) = (resolve_current_actor(a), resolve_current_actor(b)) else {
         return;

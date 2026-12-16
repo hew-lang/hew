@@ -7,7 +7,6 @@
 //! the waiting task re-arms after its next syscall would block. Arming is
 //! thread-safe, so the task that met `WouldBlock` arms from its own worker.
 
-use hew_cabi::string::HewString;
 use std::ffi::c_int;
 
 // ---------------------------------------------------------------------------
@@ -19,20 +18,6 @@ pub use crate::duration::{hew_milliseconds, hew_seconds, HewDuration};
 // ---------------------------------------------------------------------------
 // File I/O
 // ---------------------------------------------------------------------------
-
-/// Read an entire file and return an owned managed string.
-///
-/// Returns a null pointer on failure.
-///
-/// # Safety
-///
-/// `path` must be a live managed string or canonical null/empty.
-/// Release the returned managed owner with `hew_string_drop`.
-#[no_mangle]
-pub unsafe extern "C" fn hew_read_file(path: *const HewString) -> *mut HewString {
-    // SAFETY: this alias shares the managed path and result contract.
-    unsafe { crate::file_io::hew_file_read(path) }
-}
 
 // ---------------------------------------------------------------------------
 // Readiness poller
@@ -1047,94 +1032,6 @@ impl Poller {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
-    use crate::test_string::ManagedString;
-    use hew_cabi::string::{string_as_str, string_release};
-
-    // -- File I/O -----------------------------------------------------------
-
-    /// Helper: read a managed string, assert non-null, free it.
-    ///
-    /// # Safety
-    ///
-    /// `ptr` must be a live managed string, including canonical null/empty.
-    unsafe fn read_and_free(ptr: *mut HewString) -> String {
-        // SAFETY: caller guarantees ptr is a live managed string.
-        let s = unsafe { string_as_str(ptr) }.to_owned();
-        // SAFETY: ptr was allocated by hew_read_file.
-        unsafe { string_release(ptr) };
-        s
-    }
-
-    #[test]
-    fn read_file_null_path_returns_null() {
-        // SAFETY: null is explicitly handled by cabi_guard.
-        let result = unsafe { hew_read_file(std::ptr::null()) };
-        assert!(result.is_null());
-    }
-
-    #[test]
-    fn read_file_nonexistent_path_returns_null() {
-        let path = ManagedString::new("/tmp/hew_test_nonexistent_file_XXXXXX");
-        // SAFETY: path is a live managed string.
-        let result = unsafe { hew_read_file(path.as_ptr()) };
-        assert!(result.is_null());
-    }
-
-    #[test]
-    fn read_file_valid_content_roundtrip() {
-        let tmp = std::env::temp_dir().join(std::format!("hew_iotime_read_{}", std::process::id()));
-        std::fs::write(&tmp, "hello from hew").unwrap();
-
-        let path = ManagedString::new(tmp.to_str().unwrap());
-        // SAFETY: path is a live managed owner borrowed by the call.
-        let text = unsafe { read_and_free(hew_read_file(path.as_ptr())) };
-        assert_eq!(text, "hello from hew");
-
-        let _ = std::fs::remove_file(&tmp);
-    }
-
-    #[test]
-    fn read_file_empty_returns_empty_string() {
-        let tmp =
-            std::env::temp_dir().join(std::format!("hew_iotime_empty_{}", std::process::id()));
-        std::fs::write(&tmp, "").unwrap();
-
-        let path = ManagedString::new(tmp.to_str().unwrap());
-        // SAFETY: path is a live managed string.
-        let text = unsafe { read_and_free(hew_read_file(path.as_ptr())) };
-        assert_eq!(text, "");
-
-        let _ = std::fs::remove_file(&tmp);
-    }
-
-    #[test]
-    fn read_file_nul_path_returns_null() {
-        let c_path = ManagedString::new("path\0suffix");
-        // SAFETY: the path is a live managed string.
-        let result = unsafe { hew_read_file(c_path.as_ptr()) };
-        assert!(result.is_null());
-    }
-
-    #[test]
-    fn read_file_embedded_nul_preserves_content() {
-        let tmp = std::env::temp_dir().join(std::format!("hew_iotime_nul_{}", std::process::id()));
-        std::fs::write(&tmp, "abc\0def").unwrap();
-
-        let path = ManagedString::new(tmp.to_str().unwrap());
-        // SAFETY: path is a live managed value.
-        let ptr = unsafe { hew_read_file(path.as_ptr()) };
-        assert!(!ptr.is_null());
-        // SAFETY: ptr is a live managed result.
-        let seen = unsafe { string_as_str(ptr) };
-        assert_eq!(seen, "abc\0def");
-        assert_eq!(seen.len(), 7);
-        // SAFETY: ptr was allocated by hew_read_file.
-        unsafe { string_release(ptr) };
-
-        let _ = std::fs::remove_file(&tmp);
-    }
-
     // -- Poller ----------------------------------------------------------------
 
     #[cfg(any(target_os = "linux", target_os = "freebsd", target_os = "macos"))]

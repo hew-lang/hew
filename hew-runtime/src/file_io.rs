@@ -115,7 +115,7 @@ pub unsafe extern "C" fn hew_file_read(path: *const HewString) -> *mut HewString
 /// # Safety
 ///
 /// Both `path` and `content` must be live managed string handles (null spells empty).
-#[no_mangle]
+#[must_use]
 pub unsafe extern "C" fn hew_file_write(path: *const HewString, content: *const HewString) -> i32 {
     // SAFETY: path is a borrowed managed handle.
     let Some(rust_path) = (unsafe { file_path(path, "hew_file_write", Access::Write) }) else {

@@ -1931,7 +1931,7 @@ mod file_io_tests {
             assert_eq!(hew_file_exists(c_path.as_ptr()), 0);
 
             // Create it.
-            hew_file_write(c_path.as_ptr(), content.as_ptr());
+            assert_eq!(hew_file_write(c_path.as_ptr(), content.as_ptr()), 0);
             assert_eq!(hew_file_exists(c_path.as_ptr()), 1);
 
             // Delete it.
@@ -1982,7 +1982,7 @@ mod file_io_tests {
         let content = cstr("12345");
 
         unsafe {
-            hew_file_write(c_path.as_ptr(), content.as_ptr());
+            assert_eq!(hew_file_write(c_path.as_ptr(), content.as_ptr()), 0);
             assert_eq!(hew_file_size(c_path.as_ptr()), 5);
 
             hew_file_delete(c_path.as_ptr());

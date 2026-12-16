@@ -86,7 +86,6 @@ pub(super) fn install_connection_actor(
 ///
 /// `mgr` must be a valid pointer returned by [`hew_connmgr_new`](super::manager::hew_connmgr_new).
 /// `conn_id` must be a valid connection ID from the transport.
-#[no_mangle]
 pub unsafe extern "C" fn hew_connmgr_add(mgr: *mut HewConnMgr, conn_id: c_int) -> c_int {
     // SAFETY: the caller provides a live manager, or null.
     let Some(manager) = (unsafe { mgr.as_ref() }) else {
@@ -736,7 +735,6 @@ fn resolve_admission_claim_before_join(
 /// # Safety
 ///
 /// `mgr` must be a valid pointer returned by [`hew_connmgr_new`](super::manager::hew_connmgr_new).
-#[no_mangle]
 pub unsafe extern "C" fn hew_connmgr_remove(mgr: *mut HewConnMgr, conn_id: c_int) -> c_int {
     if mgr.is_null() {
         set_last_error("hew_connmgr_remove: manager is null");

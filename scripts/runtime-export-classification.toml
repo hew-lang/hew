@@ -42,9 +42,8 @@
 # back again — produces a value the caller must not release, and that
 # difference is invisible on the `result` axis alone. It is a real difference
 # inside this runtime: hew_process_last_error copies its thread-local message
-# into a fresh header-aware allocation and keeps nothing, while hew_last_error
-# hands back the interior of the CString the runtime stores and keeps
-# everything.
+# into a fresh header-aware allocation and keeps nothing, while a getter that
+# hands back the interior of a CString the runtime stores keeps everything.
 #
 # "transferred" therefore means: the callee provably keeps no pointer into the
 # returned allocation, the caller holds the SOLE owner, and `release-symbol` is
@@ -187,40 +186,11 @@ non-declarable-stdlib = [
 # jit: stable — handle-oriented/user-visible runtime surface that JIT
 # modules may reference directly.
 stable = [
-  "hew_actor_ask",
-  "hew_actor_ask_take_last_error",
-  "hew_actor_ask_timeout",
-  "hew_actor_ask_with_channel",
-  "hew_actor_cancel_periodic",
-  "hew_actor_current_id",
   "hew_actor_demonitor",
-  "hew_actor_exit_unhandled",
-  "hew_actor_get_budget",
   "hew_actor_get_error",
-  "hew_actor_get_priority",
-  "hew_actor_is_hibernating",
-  "hew_actor_pid",
-  "hew_actor_schedule_periodic",
-  "hew_actor_self",
-  "hew_actor_self_pid",
-  "hew_actor_self_stop",
   "hew_actor_send",
-  "hew_actor_send_by_id",
-  "hew_actor_set_budget",
-  "hew_actor_set_hibernation",
-  "hew_actor_set_message_drop",
-  "hew_actor_set_priority",
-  "hew_actor_set_state_clone",
-  "hew_actor_set_state_drop",
-  "hew_actor_set_terminate",
   "hew_actor_spawn",
-  "hew_actor_spawn_bounded",
-  "hew_actor_spawn_opts",
-  "hew_actor_spawn_opts_adopt",
-  "hew_actor_stop",
-  "hew_actor_try_send",
   "hew_actor_unlink",
-  "hew_actor_wake",
   "hew_arena_instance_id_new",
   "hew_args_count",
   "hew_args_get",
@@ -228,18 +198,12 @@ stable = [
   "hew_array_free",
   "hew_array_free_walk",
   "hew_assert",
-  "hew_blocking_pool_new",
-  "hew_blocking_pool_stop",
-  "hew_blocking_pool_submit",
   "hew_bool_to_string",
-  "hew_bytes_abort_index_oob",
-  "hew_bytes_abort_offset_overflow",
   "hew_bytes_append",
   "hew_bytes_clear",
   "hew_bytes_clone_ref",
   "hew_bytes_drop",
   "hew_bytes_eq",
-  "hew_bytes_from_static",
   "hew_bytes_from_str",
   "hew_bytes_index",
   "hew_bytes_new",
@@ -248,51 +212,17 @@ stable = [
   "hew_bytes_set",
   "hew_bytes_slice",
   "hew_bytes_slice_owned",
-  "hew_cancel_token_cancel",
   "hew_context_actor_id",
   "hew_context_supervisor",
   "hew_context_trace_span",
   "hew_cancel_token_is_requested",
-  "hew_cancel_token_new_child",
   "hew_cancel_token_release",
   "hew_cancel_token_retain",
   "hew_char_to_string",
   "hew_clear_error",
-  "hew_cluster_alive_count",
-  "hew_cluster_free",
-  "hew_cluster_gossip_count",
-  "hew_cluster_join",
-  "hew_cluster_leave",
-  "hew_cluster_member_count",
-  "hew_cluster_member_state",
-  "hew_cluster_new",
-  "hew_cluster_notify_connection_established",
-  "hew_cluster_notify_connection_lost",
-  "hew_cluster_process_message",
-  "hew_cluster_registry_add",
-  "hew_cluster_registry_gossip_count",
-  "hew_cluster_registry_remove",
-  "hew_cluster_set_callback",
-  "hew_cluster_set_membership_callback",
-  "hew_cluster_set_registry_callback",
-  "hew_cluster_tick",
   "hew_connection_is_valid",
-  "hew_connmgr_add",
-  "hew_connmgr_configure_reconnect",
-  "hew_connmgr_conn_state",
-  "hew_connmgr_count",
-  "hew_connmgr_free",
-  "hew_connmgr_last_activity",
-  "hew_connmgr_new",
-  "hew_connmgr_remove",
-  "hew_connmgr_set_reconnect_policy",
-  "hew_crash_log_count",
   "hew_crash_log_last",
   "hew_crash_log_push",
-  "hew_crash_stats_free",
-  "hew_crash_stats_new",
-  "hew_crash_stats_recent_count",
-  "hew_crash_stats_record",
   "hew_cwd",
   "hew_deque_free",
   "hew_deque_is_empty",
@@ -333,7 +263,6 @@ stable = [
   "hew_file_read_stream_is_valid",
   "hew_file_read_stream_open",
   "hew_file_size",
-  "hew_file_write",
   "hew_file_write_atomic",
   "hew_file_write_bytes",
   "hew_file_write_close",
@@ -364,12 +293,8 @@ stable = [
   "hew_hashmap_entries_layout",
   "hew_hashmap_free_layout",
   "hew_hashmap_free_layout_walk",
-  "hew_hashmap_get_borrow_layout",
-  "hew_hashmap_get_clone_layout",
   "hew_hashmap_get_layout",
-  "hew_hashmap_insert_clone_layout",
   "hew_hashmap_insert_layout",
-  "hew_hashmap_insert_take_layout",
   "hew_hashmap_iter_free_layout",
   "hew_hashmap_iter_new_layout",
   "hew_hashmap_iter_next_layout",
@@ -384,9 +309,7 @@ stable = [
   "hew_hashset_contains_layout",
   "hew_hashset_free_layout",
   "hew_hashset_free_layout_walk",
-  "hew_hashset_insert_clone_layout",
   "hew_hashset_insert_layout",
-  "hew_hashset_insert_take_layout",
   "hew_hashset_is_empty_layout",
   "hew_hashset_iter_free_layout",
   "hew_hashset_iter_new_layout",
@@ -399,24 +322,14 @@ stable = [
   "hew_hostname",
   "hew_i64_to_string",
   "hew_int_to_string",
-  "hew_io_watch_check",
   "hew_io_watch_readable",
   "hew_io_watch_writable",
   "hew_io_write",
   "hew_io_write_err",
   "hew_report_stderr",
-  "hew_join_branch_failed",
-  "hew_last_error",
   "hew_listener_is_valid",
-  "hew_local_pid_actor_id",
-  "hew_local_pid_ask",
-  "hew_local_pid_ask_with_channel",
-  "hew_local_pid_send",
   "hew_local_pid_supervisor_child_get",
-  "hew_local_pid_supervisor_is_running",
   "hew_local_pid_supervisor_pool_child_ref_get",
-  "hew_local_pid_supervisor_stop",
-  "hew_local_pid_unlink",
   "hew_log_emit",
   "hew_log_emit_ex",
   "hew_log_encode_field_value",
@@ -424,20 +337,7 @@ stable = [
   "hew_log_get_level",
   "hew_log_set_format",
   "hew_log_set_level",
-  "hew_mailbox_capacity",
-  "hew_mailbox_has_user_messages",
-  "hew_mailbox_len",
-  "hew_mailbox_send",
-  "hew_mailbox_send_with_reply",
-  "hew_mailbox_set_coalesce_config",
-  "hew_mailbox_set_message_drop_fn",
-  "hew_mailbox_try_send",
   "hew_memory_alloc_count",
-  "hew_memory_bytes_allocated",
-  "hew_memory_bytes_freed",
-  "hew_memory_bytes_live",
-  "hew_memory_dealloc_count",
-  "hew_memory_peak_bytes",
   "hew_metric_counter_add",
   "hew_metric_counter_inc",
   "hew_metric_counter_register",
@@ -451,25 +351,15 @@ stable = [
   "hew_metric_histogram_register_simple",
   "hew_metric_vec_register",
   "hew_metric_vec_with",
-  "hew_milliseconds",
-  "hew_msg_envelope_new",
-  "hew_msg_envelope_payload_ptr",
   "hew_msg_envelope_release",
-  "hew_msg_node_free",
   "hew_node_api_connect",
   "hew_node_api_identity_key",
-  "hew_node_api_register_by_pid",
   "hew_node_name_register",
   "hew_node_name_unregister",
   "hew_node_name_whereis",
   "hew_node_api_shutdown",
   "hew_node_api_start_config",
   "hew_node_api_unregister",
-  "hew_node_connect",
-  "hew_node_demonitor",
-  "hew_node_free",
-  "hew_node_new",
-  "hew_node_register",
   "hew_node_enable_quic",
   "hew_node_enable_tcp",
   "hew_node_enable_unix",
@@ -481,14 +371,11 @@ stable = [
   "hew_node_snapshot_registration",
   "hew_node_snapshot_valid",
   "hew_node_start",
-  "hew_node_stop",
-  "hew_node_unregister",
   "hew_node_watch_changes",
   "hew_node_watch_free",
   "hew_node_watch_open",
   "hew_node_watch_snapshot",
   "hew_node_watch_status",
-  "hew_now_ms",
   "hew_observe_barrier",
   "hew_observe_read_u64",
   "hew_observe_scrape",
@@ -501,18 +388,6 @@ stable = [
   "hew_path_is_file",
   "hew_path_separator",
   "hew_pid",
-  "hew_pid_is_local",
-  "hew_pid_local_node",
-  "hew_pid_make",
-  "hew_pid_node",
-  "hew_pid_serial",
-  "hew_pool_add",
-  "hew_pool_free",
-  "hew_pool_get_at",
-  "hew_pool_new",
-  "hew_pool_remove",
-  "hew_pool_select",
-  "hew_pool_size",
   "hew_print_value",
   "hew_process_drop",
   "hew_process_exit_stream",
@@ -528,7 +403,6 @@ stable = [
   "hew_process_status",
   "hew_process_take_pipe",
   "hew_process_wait_error",
-  "hew_quic_mesh_local_spki",
   "hew_random_choices_vec",
   "hew_random_gauss",
   "hew_random_randint",
@@ -544,29 +418,13 @@ stable = [
   "hew_rc_set",
   "hew_rc_strong_count",
   "hew_rc_weak_count",
-  "hew_read_file",
-  "hew_registry_count",
-  "hew_registry_lookup",
-  "hew_registry_register",
-  "hew_registry_unregister",
-  "hew_reply",
   "hew_reply_channel_cancel",
-  "hew_reply_channel_failure_kind",
   "hew_reply_channel_free",
-  "hew_reply_channel_is_orphaned",
   "hew_reply_channel_new",
-  "hew_reply_channel_publish_cancelled",
-  "hew_reply_channel_publish_task_failed",
-  "hew_reply_channel_retain",
-  "hew_reply_channel_set_parked_waiter",
-  "hew_reply_channel_set_reply_drop_fn",
-  "hew_reply_channel_signal_ready",
   "hew_reply_payload_free",
   "hew_reply_wait",
-  "hew_reply_wait_timeout",
   "hew_seconds",
   "hew_select_first",
-  "hew_select_ready_index",
   "hew_semaphore_acquire",
   "hew_semaphore_acquire_timeout",
   "hew_semaphore_clone",
@@ -579,40 +437,28 @@ stable = [
   "hew_shutdown_signal_stream",
   "hew_sink_clone",
   "hew_sink_close",
-  "hew_sink_detach_await",
   "hew_sink_finish",
   "hew_sink_flush",
   "hew_sink_is_valid",
   "hew_sink_write",
-  "hew_sink_write_bytes",
   "hew_sink_write_string",
   "hew_sleep_ns",
   "hew_sleep_until_ns",
-  "hew_stderr_write",
-  "hew_stream_await_next",
   "hew_stream_channel",
   "hew_stream_close",
-  "hew_stream_collect_string",
-  "hew_stream_count",
-  "hew_stream_detach_await",
-  "hew_stream_from_bytes",
   "hew_stream_from_file_read",
   "hew_stream_has_error",
-  "hew_stream_is_closed",
   "hew_stream_is_valid",
   "hew_stream_last_errno",
   "hew_stream_last_error",
   "hew_stream_last_error_kind",
   "hew_stream_last_write_committed",
   "hew_stream_next_layout",
-  "hew_stream_next_sized",
-  "hew_stream_next_view",
   "hew_stream_pair_free",
   "hew_stream_pair_is_valid",
   "hew_stream_pair_sink",
   "hew_stream_pair_stream",
   "hew_stream_pop_layout",
-  "hew_stream_recv_cancel_cleanup",
   "hew_stream_send_layout",
   "hew_stream_take",
   "hew_stream_try_next_layout",
@@ -648,10 +494,8 @@ stable = [
   "hew_string_index",
   "hew_string_is_alpha",
   "hew_string_is_alphanumeric",
-  "hew_string_is_ascii",
   "hew_string_is_digit",
   "hew_string_is_empty",
-  "hew_string_join",
   "hew_string_length",
   "hew_string_lines",
   "hew_string_repeat",
@@ -664,38 +508,14 @@ stable = [
   "hew_string_starts_with",
   "hew_string_substring_utf8",
   "hew_string_to_bytes",
-  "hew_string_to_int",
   "hew_string_to_lowercase",
   "hew_string_to_uppercase",
   "hew_string_trim",
-  "hew_supervisor_add_child_supervisor",
-  "hew_supervisor_add_child_supervisor_with_init",
-  "hew_supervisor_child_count",
   "hew_supervisor_child_get",
   "hew_supervisor_direct_id",
-  "hew_supervisor_get_child",
-  "hew_supervisor_get_child_circuit_state",
-  "hew_supervisor_get_child_supervisor",
-  "hew_supervisor_get_child_wait",
-  "hew_supervisor_is_running",
   "hew_supervisor_nested_get",
-  "hew_supervisor_new",
-  "hew_supervisor_pool_add_slot",
   "hew_supervisor_pool_child_get",
   "hew_supervisor_pool_len",
-  "hew_supervisor_pool_member_add",
-  "hew_supervisor_pool_member_add_static",
-  "hew_supervisor_pool_member_remove",
-  "hew_supervisor_role_ask",
-  "hew_supervisor_role_ask_with_channel",
-  "hew_supervisor_role_send",
-  "hew_supervisor_set_child_init_fn",
-  "hew_supervisor_set_child_lifecycle",
-  "hew_supervisor_set_child_state_borrowed",
-  "hew_supervisor_set_child_state_clone",
-  "hew_supervisor_set_child_state_drop",
-  "hew_supervisor_set_circuit_breaker",
-  "hew_supervisor_set_config_drop_fn",
   "hew_supervisor_stop",
   "hew_task_free",
   "hew_task_scope_cancel_token",
@@ -703,7 +523,6 @@ stable = [
   "hew_tcp_broadcast_except",
   "hew_tcp_close",
   "hew_tcp_connect",
-  "hew_tcp_connect_timed",
   "hew_tcp_connect_timeout",
   "hew_tcp_incoming",
   "hew_tcp_listen",
@@ -716,28 +535,8 @@ stable = [
   "hew_tcp_stream_from_conn",
   "hew_tcp_write",
   "hew_temp_dir",
-  "hew_timer_wheel_cancel",
-  "hew_timer_wheel_free",
-  "hew_timer_wheel_new",
-  "hew_timer_wheel_next_deadline_ms",
-  "hew_timer_wheel_remove",
-  "hew_timer_wheel_schedule",
-  "hew_timer_wheel_schedule_handle",
-  "hew_timer_wheel_tick",
-  "hew_trace_begin",
-  "hew_trace_enable",
-  "hew_trace_end",
-  "hew_trace_event_count",
-  "hew_trace_get_context",
-  "hew_trace_is_enabled",
-  "hew_trace_lifecycle",
-  "hew_trace_new_id",
-  "hew_trace_new_span",
-  "hew_trace_set_context",
   "hew_transport_is_quic",
-  "hew_transport_is_quic_mesh",
   "hew_transport_quic_free",
-  "hew_transport_quic_mesh_free",
   "hew_transport_quic_mesh_new",
   "hew_transport_tcp_new",
   "hew_transport_unix_new",
@@ -755,16 +554,12 @@ stable = [
   "hew_unicode_to_lower",
   "hew_unicode_to_upper",
   "hew_variant_free_walk",
-  "hew_vec_abort_oob",
-  "hew_vec_abort_pop_empty",
   "hew_vec_append",
   "hew_vec_borrow_owned",
   "hew_vec_clear",
   "hew_vec_clone",
   "hew_vec_clone_layout",
   "hew_vec_clone_owned",
-  "hew_vec_closure_pair_drop_inplace",
-  "hew_vec_contains_checked",
   "hew_vec_contains_f64",
   "hew_vec_contains_i32",
   "hew_vec_contains_i64",
@@ -776,7 +571,6 @@ stable = [
   "hew_vec_free",
   "hew_vec_free_owned",
   "hew_vec_free_owned_walk",
-  "hew_vec_from_u8_data",
   "hew_vec_get_bool",
   "hew_vec_get_clone",
   "hew_vec_get_f32",
@@ -921,11 +715,8 @@ stable-stdlib = [
   "hew_ed25519_key_sign",
   "hew_ed25519_verify_hew",
   "hew_encrypt_last_open_error_code",
-  "hew_compress_last_error",
   "hew_compress_last_error_hew",
   "hew_encrypt_last_seal_error_code",
-  "hew_encrypt_open_hew",
-  "hew_encrypt_must_open_hew",
   "hew_encrypt_try_open_hew",
   "hew_encrypt_try_seal_base64_hew",
   "hew_gzip_compress_hew",
@@ -942,7 +733,6 @@ stable-stdlib = [
   "hew_http_request_path",
   "hew_http_respond_stream",
   "hew_http_response_body",
-  "hew_http_response_content_type",
   "hew_http_response_free",
   "hew_http_response_has_header",
   "hew_http_response_header",
@@ -1196,6 +986,8 @@ stable-stdlib = [
 # non-trivial actor programs. NOT user-callable via `extern "rt"` (the checker
 # enforces this). JIT hosts must expose these in the same symbol map as `stable`.
 non-declarable = [
+  "hew_actor_drain_outcome_free",
+  "hew_actor_drain_set",
   # Compiler-owned typed budget continuations and semantic cleanup. Hidden
   # descriptors and status outputs are never source-declarable extern APIs.
   "hew_actor_prepare_managed_state",
@@ -1262,7 +1054,6 @@ non-declarable = [
   "hew_managed_visit_map",
   "hew_managed_visit_opaque",
   "hew_trace_live_execution",
-  "hew_managed_visit_release_driver",
   "hew_managed_visit_release_driver_slot",
   "hew_managed_visit_scope_wait",
   "hew_managed_visit_set",
@@ -1408,12 +1199,7 @@ non-declarable = [
   "hew_ser_u64",
   "hew_ser_variant",
   "hew_ser_variant_end",
-  "hew_actor_ask_submit_native",
   "hew_actor_abort_construction",
-  "hew_actor_ask_wait_free",
-  "hew_actor_ask_wait_new",
-  "hew_actor_ask_wait_poll",
-  "hew_actor_ask_wait_resume",
   "hew_actor_ask_wait_take_request",
   "hew_actor_call_free",
   "hew_actor_call_cleanup_poll",
@@ -1448,13 +1234,11 @@ non-declarable = [
   "hew_actor_submit_native_inline",
   "hew_actor_submit_native_terminal",
   "hew_actor_submit_native_terminal_inline",
-  "hew_actor_terminate",
   "hew_actor_terminate_native",
   "hew_actor_timer_cancel",
   "hew_actor_timer_new",
   "hew_actor_timer_new_inline",
   "hew_actor_timer_release",
-  "hew_msg_envelope_new_inline",
   "hew_actor_turn_wait_pending",
   "hew_actor_turn_wait_prepare",
   "hew_actor_wait_edge_fault",
@@ -1514,7 +1298,6 @@ non-declarable = [
   "hew_checked_scope_wait_pending",
   "hew_checked_scope_wait_status",
   "hew_checked_scope_wait_join_fault",
-  "hew_checked_scope_wait_take_fault",
   "hew_checked_task_select_free",
   "hew_checked_task_select_new",
   "hew_checked_task_select_add_actor",
@@ -1545,7 +1328,6 @@ non-declarable = [
   "hew_coro_sleep_until_new",
   "hew_turn_sleeps",
   "hew_turn_waits",
-  "hew_coro_state_cancel",
   "hew_coro_state_cancel_code",
   "hew_coro_state_cleanup_child",
   "hew_coro_state_set_cleanup_fault",
@@ -1564,10 +1346,8 @@ non-declarable = [
   "hew_vec_set_owned_release",
   "hew_vec_set_owned_move_release",
   "hew_vec_clear_release",
-  "hew_vec_truncate_release",
   "hew_hashmap_clear_release",
   "hew_hashset_clear_release",
-  "hew_rc_set_release",
   "hew_stream_try_send_move_release",
   "hew_trait_object_release_begin",
   "hew_stream_release_begin",
@@ -1608,13 +1388,9 @@ non-declarable = [
   "hew_native_runtime_finish",
   "hew_local_sender",
   "hew_process_exit_byte",
-  "hew_reply_channel_new_native",
-  "hew_reply_channel_poll_native",
-  "hew_reply_channel_status_native",
   "hew_stream_cancel_native",
   "hew_stream_cleanup_status_native",
   "hew_stream_operation_fault_native",
-  "hew_stream_operation_free_native",
   "hew_stream_read_poll_native",
   "hew_stream_read_start_native",
   "hew_stream_read_take_native",
@@ -1622,8 +1398,6 @@ non-declarable = [
   "hew_stream_write_poll_native",
   "hew_stream_write_start_native",
   "hew_stream_pipe_native",
-  "hew_actor_await_send_by_id",
-  "hew_actor_detach_await_send_by_id",
   # SYSTEM-LANE PROVENANCE BOUNDARY (this entry and `hew_actor_monitor`).
   # Installing a link or a monitor on an ALREADY-TERMINAL peer synthesizes the
   # `Exit` / `Down` the contract owes on the spot, straight onto a system
@@ -1643,58 +1417,22 @@ non-declarable = [
   # lowering, so a future 2-arg surface has to delete a test to reappear.
   "hew_actor_link",
   "hew_actor_monitor",
-  # SYSTEM-LANE PROVENANCE BOUNDARY. Installs the actor's system dispatch
-  # entry point from a caller-supplied function pointer, with a non-atomic
-  # store whose safety contract requires exclusive post-spawn registration.
-  # Generated code is its only caller (hew-codegen-rs emits it right after
-  # `hew_actor_spawn`); a user `extern rt` declaration could write `None`
-  # after registration and silently drop every later lifecycle signal, or race
-  # a replacement against `scheduler::activate_actor` reading the pointer.
-  "hew_actor_set_sys_dispatch",
-  "hew_actor_state_lock_acquire",
-  "hew_actor_state_lock_release",
   "hew_alloc",
   "hew_auto_mutex_alloc",
   "hew_auto_mutex_free",
   "hew_auto_mutex_lock",
   "hew_auto_mutex_unlock",
-  "hew_await_cancel_cancel",
-  "hew_await_cancel_complete",
-  "hew_await_cancel_free",
-  "hew_await_cancel_new",
-  "hew_await_cancel_observe_token",
-  "hew_await_cancel_retain",
-  "hew_await_cancel_schedule_deadline_ms",
-  "hew_await_cancel_status",
   "hew_callable_clone",
   "hew_callable_drop",
   "hew_callable_env_alloc",
-  "hew_cont_crash_cleanup_arm",
-  "hew_cont_crash_cleanup_deactivate",
-  "hew_cont_crash_cleanup_retire",
   "hew_cont_destroy",
   "hew_cont_done",
   "hew_cont_frame_alloc",
   "hew_cont_frame_free",
-  "hew_cont_poll",
   "hew_cont_resume",
-  "hew_context_install",
-  "hew_context_reply_channel_swap_pop",
-  "hew_context_reply_channel_swap_push",
-  "hew_context_restore",
-  "hew_observe_hot_tier_enabled",
-  "hew_observe_probe_suspend",
-  "hew_observe_probe_turn",
   "hew_dealloc",
-  "hew_dispatch_state_cleanup_abort_invariant",
-  "hew_dispatch_state_cleanup_begin_replace",
-  "hew_dispatch_state_cleanup_clear",
-  "hew_dispatch_state_cleanup_prepare",
-  "hew_dispatch_state_cleanup_prepare_transfer",
   "hew_dyn_box_alloc",
   "hew_dyn_box_free",
-  "hew_dyn_trait_drop_boxed_in_place",
-  "hew_gen_coro_destroy",
   "hew_get_reply_channel",
   "hew_glob",
   "hew_glob_count",
@@ -1702,93 +1440,38 @@ non-declarable = [
   "hew_glob_free",
   "hew_glob_get",
   "hew_glob_is_valid",
-  "hew_global_timer_wheel",
   "hew_location_display",
-  "hew_location_format",
   "hew_location_incarnation",
   "hew_location_node_id",
-  "hew_machine_emit_push",
-  "hew_machine_emit_step_enter",
-  "hew_machine_emit_step_exit_keep",
-  "hew_machine_emit_take",
   "hew_node_api_id",
-  "hew_node_api_lookup_location",
   "hew_node_id_display",
-  "hew_node_id_format",
   "hew_remote_call_free",
   "hew_remote_call_poll",
   "hew_remote_call_take",
   "hew_remote_call_failure",
-  "hew_read_slot_cancel",
-  "hew_read_slot_cancel_cleanup",
-  "hew_read_slot_free",
-  "hew_read_slot_new",
-  "hew_read_slot_set_await_cancel",
-  "hew_read_slot_status",
-  "hew_read_slot_take",
   "hew_realloc",
-  "hew_require_execution_context",
-  "hew_reply_channel_await_status",
-  "hew_reply_channel_cancel_cleanup",
-  "hew_reply_channel_set_await_cancel",
-  # The process exit-status authority, read by the epilogue codegen emits on
-  # every native `main` return. A pure query of one runtime fact (did an actor
-  # fault go unrecovered), so it carries no capability.
-  "hew_runtime_exit_status",
   "hew_sched_init",
   "hew_ser_free_bytes",
-  # SYSTEM-LANE PROVENANCE BOUNDARY. Takes a `HewChildSpec` whose
-  # `sys_dispatch` field is installed on every supervised spawn and restart
-  # (`restart_child_from_spec` -> `hew_actor_set_sys_dispatch`), so this entry
-  # point transitively installs a caller-supplied system dispatch pointer. The
-  # spec literal is a compiler-emitted struct (`hew-codegen-rs/src/suspend.rs`
-  # emits the literal and the call); user code has no way to name it that is
-  # not a forged system-dispatch registration.
-  "hew_supervisor_add_child_spec",
   # SYSTEM-LANE PROVENANCE BOUNDARY. `hew_supervisor_native_spawn_new` adopts the config and its polling operation spawns
   # every declared child from compiler-emitted adapters, and the shared
   # restart path installs the runtime's own system dispatch on each
   # incarnation. It is the whole lowering of a `supervisor` declaration; user
   # code has no way to name it or the child table it reads.
-  "hew_supervisor_native_child",
   "hew_supervisor_native_pool_count",
   "hew_supervisor_native_restart_wait_free",
-  "hew_supervisor_native_restart_wait_new",
   "hew_supervisor_native_restart_wait_poll",
   "hew_supervisor_native_role_owner",
-  "hew_supervisor_native_role_request",
-  "hew_supervisor_native_role_wait_new",
   "hew_supervisor_native_spawn_free",
   "hew_supervisor_native_spawn_new",
   "hew_supervisor_native_spawn_poll",
   "hew_supervisor_native_spawn_take",
   "hew_supervisor_stop_native",
   "hew_supervisor_terminate_native",
-  # SYSTEM-LANE PROVENANCE BOUNDARY. Installs the runtime's own
-  # `supervisor_sys_dispatch` trampoline on the supervisor's not-yet-published
-  # `self_actor`. The installed value is a compile-time constant code address
-  # and the target is an object this call is in the middle of constructing, so
-  # no caller argument reaches the system dispatch slot — but the call IS a
-  # system-dispatch installation, so a user-declarable caller must not
-  # reach it. It belongs here regardless: `hew-codegen-rs/src/suspend.rs` emits
-  # `hew_supervisor_new` -> `hew_supervisor_add_child_spec` ->
-  # `hew_supervisor_start` as one lowering, and its sibling in that sequence
-  # is already `non-declarable`.
-  "hew_supervisor_start",
-  "hew_task_scope_set_current",
   "hew_test_selected",
   "hew_xnode_register_codec",
   "hew_xnode_register_reply_codec",
 
   # Verified native compiler/runtime protocol entry points.
-  "hew_async_io_errno",
-  "hew_async_io_error",
-  "hew_async_io_error_kind",
-  "hew_cancel_observe",
-  "hew_cancel_unobserve",
-  "hew_checked_tcp_connect",
-  "hew_checked_tcp_connect_timeout",
-  "hew_coro_run_callable",
   "hew_coro_safepoint",
   "hew_coro_safepoint_budget",
   "hew_coro_safepoint_suppress",
@@ -1801,46 +1484,9 @@ non-declarable = [
   "hew_stackful_wait_end",
   "hew_stackful_close_enter",
   "hew_stackful_close_leave",
-  "hew_coro_state_new",
-  "hew_coro_state_resume_yield",
-  "hew_fault_finish_cleanup",
   "hew_vec_make_unique",
-  "hew_actor_drain_outcome_free",
-  # `hew_actor_free` is the actor-side twin of `hew_mailbox_free`: it destroys
-  # the private system queue, four calls down, on an actor pointer the caller
-  # chooses at a moment the caller chooses. A user-declarable
-  # destructor is a user-declarable destruction of system state. Unlike
-  # `hew_mailbox_new*`, the constructors do NOT move with it: a spawned actor is
-  # runtime-TRACKED (live-actor registry, scheduler, supervision tree) and is
-  # reclaimed by `hew_runtime_cleanup` and supervisor teardown, so withholding the raw destructor strands nothing. A raw mailbox
-  # was untracked, which is why that constructor family was a leak factory and
-  # this one is not.
-  "hew_actor_free",
-  "hew_actor_drain_set",
-  "hew_actor_state_lock_poison_after_panic",
-  "hew_actor_state_lock_release_after_panic",
-  # `hew_actor_trap` is the runtime's crash entry point, and it took BOTH of a
-  # system signal's inputs from its arguments: `actor` chooses which actor goes
-  # terminal and whose links, monitors and parent supervisor are notified, and
-  # `error_code` chooses the terminal state (`Crashed` when nonzero, `Stopped`
-  # otherwise) and the reason the resulting `Exit` / `Down` / `ChildCrashed`
-  # carries. A user program that could declare this symbol in an `extern` rt
-  # block could therefore compose a lifecycle event for an actor it merely
-  # holds a handle to. The runtime's own crash paths still need the
-  # call, and no remaining caller is user-declarable.
-  #
-  # Nothing is stranded by the move. No codegen path emits it: a compiled trap
-  # lowers to `hew_trap_with_code` (`hew-codegen-rs/src/llvm.rs`), not to this,
-  # and no `.hew` source in the tree names it. The runtime reaches it from its
-  # own panic/fault/terminate-hook recovery, and an AOT embedder can still link
-  # it.
-  "hew_actor_trap",
   "hew_actor_register_type",
   "hew_actor_register_background",
-  "hew_machine_emit_step_exit",
-  "hew_deterministic_get_seed",
-  "hew_deterministic_reset",
-  "hew_deterministic_set_seed",
   # Test-introspection probe: returns the total RemoteWatcher count across the
   # target-side monitor table. Used by two-process fixtures to assert bounded
   # table growth after a watcher node dies. Not user-callable; not JIT-reachable.
@@ -1897,15 +1543,9 @@ non-declarable = [
   # keep running, so the two-process reconnect fixture can come back at the
   # same session. Inert unless HEW_DIST_TEST_PROBE=1; not JIT-reachable.
   "hew_dist_drop_peer_connection",
-  "hew_fault_clear",
-  "hew_fault_clear_all",
   "hew_fault_combine",
-  "hew_fault_count",
   "hew_fault_drop",
   "hew_fault_from_cancellation",
-  "hew_fault_inject_crash",
-  "hew_fault_inject_delay",
-  "hew_fault_inject_drop",
   "hew_fault_into_host_error",
   "hew_fault_new",
   "hew_fault_new_assertion",
@@ -1947,165 +1587,32 @@ non-declarable = [
   "hew_bytes_decode_utf8_lossy",
   "hew_bytes_literal_new",
   "hew_bytes_push_owned",
-  "hew_bytes_append_owned",
   "hew_bytes_concat_owned",
   "hew_string_literal_new",
   "hew_string_to_bytes_owned",
-  "hew_is_shutting_down",
-  # SYSTEM-LANE PROVENANCE BOUNDARY (both entries). These are the stable-pid
-  # forwarders to `hew_actor_link` / `hew_actor_monitor`: they resolve two
-  # caller-supplied local pids to actor pointers and call straight through, so
-  # they carry the same already-terminal-peer signal synthesis with the same
-  # caller-chosen destination. Leaving them user-declarable would reopen by
-  # forwarder exactly what withdrawing the raw symbols closes. Neither has a codegen caller or any caller at all in the
-  # tree, so they fail closed to `internal` per the ambiguity rule above. The
-  # sibling `hew_local_pid_unlink` / `_demonitor` stay `stable`: removing a
-  # registration produces no signal.
-  "hew_local_pid_link",
-  "hew_local_pid_monitor",
-  "hew_native_actor_link",
   "hew_native_actor_observe_new",
   "hew_native_actor_observe_poll",
   "hew_native_actor_observe_take",
   "hew_native_actor_observe_free",
-  "hew_native_actor_monitor",
   "hew_native_actor_unlink",
-  # SYSTEM-LANE PROVENANCE BOUNDARY (every `hew_mailbox_*` entry below). The
-  # system queue is a runtime-private lane: the only legitimate producers are
-  # runtime paths that derive the signal from authenticated actor state (a real
-  # terminal transition, a real link/monitor death, a real supervisor decision),
-  # and the only legitimate consumer is `scheduler::activate_actor`. The
-  # boundary is not `may not MINT a system node` — it is `may not PRODUCE,
-  # INSTALL, MUTATE, OBSERVE, or DESTROY system-lane state`. Observation and
-  # destruction are ingress too: a caller that can tell an empty mailbox from
-  # one holding a queued `Exit` has read privileged state, and a caller that can
-  # free the mailbox has discarded it. Checking that a caller picked one of the
-  # seven `HewSysMsg` kinds validates the VALUE, not the ORIGIN. No codegen path
-  # emits any of these and no user program has a legitimate need for them.
-  #
-  # What user code KEEPS (still `stable`): produce into the user lane
-  # (`hew_mailbox_send*`, `_try_send`, `_try_push`) and measure the user lane
-  # (`hew_mailbox_len`, `_capacity`, `_has_user_messages`). It may not CONSUME
-  # from any lane, OBSERVE the system lane, or CREATE/DESTROY the mailbox.
-  #
-  # `hew_mailbox_send_sys` mints an arbitrary system node on any mailbox.
-  # `hew_mailbox_try_recv_sys` pops one — it would also break the queue's
-  # single-consumer invariant against the scheduler.
-  # `hew_mailbox_sys_len` observes the private lane's depth.
-  # `hew_mailbox_has_messages` observes whether the private lane is non-empty;
-  # `hew_mailbox_has_user_messages` is its user-lane-only `stable` half.
-  # `hew_mailbox_try_recv` dequeues the SYSTEM queue first and returns the raw
-  # node with its provenance stripped — strictly more powerful than
-  # `hew_mailbox_try_recv_sys`, and it breaks the same single-consumer contract.
-  # `hew_mailbox_free` drains and frees the system queue, silently discarding
-  # every pending lifecycle signal. Destruction is not separable from the
-  # object, so unlike the has-messages query it cannot be split.
-  # `hew_mailbox_new*` construct the lane. They move with the destructor
-  # because a `stable` constructor whose release symbol is `non-declarable` is a leak
-  # factory; the supported user-facing lifecycle is the actor API.
-  "hew_mailbox_free",
-  "hew_mailbox_has_messages",
-  "hew_mailbox_new",
-  "hew_mailbox_new_bounded",
-  "hew_mailbox_new_with_policy",
-  "hew_mailbox_send_sys",
-  "hew_mailbox_sys_len",
-  "hew_mailbox_try_recv",
-  "hew_mailbox_try_recv_sys",
   "hew_node_api_connect_string",
   "hew_node_api_lookup_location_string",
-  "hew_node_api_register",
-  "hew_node_lookup_location",
-  "hew_periodic_shutdown",
-  "hew_pid_set_local_node",
   "hew_register_handler_name",
-  "hew_registry_clear",
-  # Tier-B explicit-runtime resolution seam (host/embedder, AOT-only): resolve a
-  # name against an explicit runtime handle instead of the ambient runtime. The
-  # safe-by-construction half of split-by-danger — returns a value the caller
-  # routes; a cross-runtime route is refused by the held-pointer send check.
-  "hew_registry_lookup_with_runtime",
-  "hew_runtime_cleanup",
-  "hew_runtime_cleanup_after_main",
   # Host/embedder runtime handle lifecycle (AOT-only, never JIT-reachable): the
   # external owner token for the runtime, refcounted, with leak-on-close
-  # teardown. Same lifecycle/bootstrap tier as hew_runtime_cleanup. `id_of` is
-  # the Tier-B id-resolution form (reads the runtime's discriminant).
-  "hew_runtime_id_of",
+  # teardown.
   "hew_runtime_new",
   "hew_runtime_release",
   "hew_runtime_retain",
   "hew_runtime_shutdown",
-  "hew_sched_metrics_active_workers",
-  "hew_sched_metrics_queue_depth",
-  "hew_sched_metrics_reset",
-  "hew_sched_metrics_steals",
-  "hew_sched_metrics_worker_count",
-  "hew_sched_shutdown",
-  "hew_shutdown_phase",
-  "hew_shutdown_register_supervisor",
-  "hew_shutdown_unregister_supervisor",
   "hew_shutdown_wait",
-  "hew_simtime_advance_ms",
-  "hew_simtime_disable",
-  "hew_simtime_enable",
-  "hew_simtime_is_enabled",
-  "hew_simtime_now_ms",
-  "hew_simtime_set_ms",
   "hew_stream_set_last_error",
   "hew_stream_set_last_error_with_errno",
-  # SYSTEM-LANE PROVENANCE BOUNDARY (the four entries below). Each one puts a
-  # caller-composed lifecycle event on a supervisor's SYSTEM queue, where
-  # `supervisor_sys_dispatch` acts on it by removing the named child slot and
-  # FREEING the live child before applying the restart strategy. None of them
-  # transitions the child itself, so the event they mint is not backed by any
-  # real terminal state:
-  #
-  # - `hew_supervisor_notify_child_actor_event` takes `child_index`,
-  #   `child_id`, `exit_state` and `crash_code` verbatim from the caller;
-  # - `hew_supervisor_notify_child_supervisor_escalation` is its escalation
-  #   sibling over `child_supervisors`;
-  # - `hew_supervisor_handle_crash` re-enters the first one after reading the
-  #   child's CURRENT state, so calling it on a live Running child mints a
-  #   ChildStopped for an actor that never stopped;
-  # - `hew_supervisor_add_child_dynamic` carries a caller-supplied
-  #   `HewChildSpec.sys_dispatch` into `hew_actor_set_sys_dispatch`. Its
-  #   compiler-emitted sibling `hew_supervisor_add_child_spec` is
-  #   `non-declarable`; this one has no codegen caller at all, so it fails
-  #   closed to `internal` per the ambiguity rule above.
-  #
-  # The legitimate producer is `hew_actor_trap`, which CAS-transitions the
-  # child terminal in the same call before notifying — its event is
-  # authenticated by the transition it just performed. It is `non-declarable` for
-  # the same reason the four below are: its own arguments choose the subject
-  # and the reason. What separates it is that no user-declarable caller
-  # remains, so every surviving call site reports a crash the runtime detected.
-  "hew_supervisor_add_child_dynamic",
-  "hew_supervisor_handle_crash",
-  "hew_supervisor_notify_child_actor_event",
-  "hew_supervisor_notify_child_supervisor_escalation",
-  # SYSTEM-LANE PROVENANCE BOUNDARY. `hew_supervisor_remove_child` takes a
-  # supervisor and a caller-selected child index and reaches
-  # `actor::hew_actor_free` on the named child — the same raw destructor that
-  # was itself withdrawn for destroying system-queue state on a caller-chosen
-  # actor at a caller-chosen moment. Removing a live child while its EXIT,
-  # DOWN or supervisor events are still queued destroys them; picking the
-  # index is picking which actor that happens to. The previous audit argued
-  # supervisor ownership made this a scoped lifecycle capability rather than a
-  # raw destruction, but ownership does not change what the call reaches, and
-  # the transitive rule in docs/internal/runtime-export-classification.md is not conditioned on
-  # who owns the object. Nothing is stranded: no codegen path emits it, no
-  # `.hew` source names it, and `hew_supervisor_stop` and `hew_runtime_cleanup`
-  # still reclaim supervised children.
-  "hew_supervisor_remove_child",
   # std.testing is the public surface for these driver controls. The raw
   # process-level hooks are compiler/runtime protocol, not extern "rt" APIs.
   "hew_test_driver_active",
   "hew_test_seed",
   "hew_test_settle",
-  "hew_trace_clear",
-  "hew_trace_drain",
-  "hew_trace_reset",
   # Compiler-private consumed-string normalization; absent from hew_host.h.
   "hew_host_text_from_owned",
   # Generated opaque-value wrappers own initialization, transfer and release.
@@ -2379,41 +1886,6 @@ discharge-depth = "none"
 # Output-slot addresses are borrowed. Callback status governs initialization
 # of presence and fault contents through the collection protocol.
 [[ownership.contracts]]
-symbol = "hew_hashmap_insert_clone_layout"
-result = "none"
-params = ["borrow", "borrow", "borrow", "borrow", "borrow"]
-release-symbol = ""
-discharge-depth = "none"
-
-# The key is copied in and the value owner transfers on a zero status; a
-# callback failure leaves the caller holding it.
-[[ownership.contracts]]
-symbol = "hew_hashmap_insert_take_layout"
-result = "none"
-params = ["borrow", "borrow", "consume", "borrow", "borrow"]
-release-symbol = ""
-discharge-depth = "none"
-
-[[ownership.contracts]]
-symbol = "hew_hashset_insert_clone_layout"
-result = "none"
-params = ["borrow", "borrow", "borrow", "borrow"]
-release-symbol = ""
-discharge-depth = "none"
-
-# The element owner transfers on a zero status, on the vacant path into the
-# slot and on the duplicate path through the element's own release; a callback
-# failure leaves the caller holding it.
-[[ownership.contracts]]
-symbol = "hew_hashset_insert_take_layout"
-result = "none"
-params = ["borrow", "consume", "borrow", "borrow"]
-release-symbol = ""
-discharge-depth = "none"
-
-# Scalar positive identity (or zero exhaustion sentinel); no owned value crosses
-# the boundary.
-[[ownership.contracts]]
 symbol = "hew_arena_instance_id_new"
 result = "none"
 params = []
@@ -2422,15 +1894,6 @@ discharge-depth = "none"
 
 # Scalar i32 exit-status query (hew-runtime/src/exit_status.rs); no parameters,
 # nothing owned crosses the boundary.
-[[ownership.contracts]]
-symbol = "hew_runtime_exit_status"
-result = "none"
-params = []
-release-symbol = ""
-discharge-depth = "none"
-
-# Benchmark samples copy two scalar values into the process report; no owner
-# crosses the std.bench FFI boundary.
 [[ownership.contracts]]
 symbol = "hew_bench_record"
 result = "none"
@@ -2486,22 +1949,6 @@ release-symbol = ""
 discharge-depth = "none"
 
 [[ownership.contracts]]
-symbol = "hew_node_id_format"
-result = "fresh"
-params = ["borrow"]
-release-symbol = "hew_string_drop"
-discharge-depth = "shallow"
-result-retention = "transferred"
-
-[[ownership.contracts]]
-symbol = "hew_location_format"
-result = "fresh"
-params = ["borrow"]
-release-symbol = "hew_string_drop"
-discharge-depth = "shallow"
-result-retention = "transferred"
-
-[[ownership.contracts]]
 symbol = "hew_node_id_display"
 result = "fresh"
 params = ["borrow"]
@@ -2554,14 +2001,6 @@ discharge-depth = "deep"
 # concrete value, `hew_dyn_box_free` releases the box with the vtable's exact
 # (size, align), and both slot words are nulled. Null slot / null data word
 # no-op (moved-from state).
-[[ownership.contracts]]
-symbol = "hew_dyn_trait_drop_boxed_in_place"
-result = "none"
-params = ["consume"]
-release-symbol = ""
-discharge-depth = "none"
-
-# hew-std/src/protobuf.rs:589-618 allocates a header-aware string copy.
 [[ownership.contracts]]
 symbol = "hew_proto_msg_get_string"
 result = "fresh"
@@ -2685,14 +2124,6 @@ release-symbol = "hew_vec_free"
 discharge-depth = "shallow"
 
 # hew-runtime/src/vec.rs:510-537 allocates an i32 vector from borrowed bytes.
-[[ownership.contracts]]
-symbol = "hew_vec_from_u8_data"
-result = "fresh"
-params = ["borrow", "borrow"]
-release-symbol = "hew_vec_free"
-discharge-depth = "shallow"
-
-# hew-runtime/src/vec.rs:540-570 copies a type descriptor into a fresh vector.
 [[ownership.contracts]]
 symbol = "hew_vec_new_with_layout"
 result = "fresh"
@@ -2995,13 +2426,6 @@ discharge-depth = "none"
 
 # stdio — hew-runtime/src/stdio.rs. write/write_err read their C-string operand
 # only. Standard input is the waiting hew_async_stdin_read_line operation.
-[[ownership.contracts]]
-symbol = "hew_io_watch_check"
-result = "none"
-params = ["borrow"]
-release-symbol = ""
-discharge-depth = "none"
-
 [[ownership.contracts]]
 symbol = "hew_io_watch_readable"
 result = "fresh"
@@ -3407,10 +2831,7 @@ discharge-depth = "none"
 # hew_tcp_stream_from_conn hand back a Box'd HewStreamPair whose free also
 # drops unextracted handles (deep). hew_stream_pair_sink/_stream (and _bytes
 # aliases) null-out the pair slot and MOVE the handle to the caller (fresh;
-# released via hew_sink_close / hew_stream_close). hew_stream_collect_string
-# consumes its stream and returns a fresh alloc_cstring string. The returned
-# string's transfer is measured in
-# hew-runtime/tests/os_io_string_result_retention.rs.
+# released via hew_sink_close / hew_stream_close).
 [[ownership.contracts]]
 symbol = "hew_sink_is_valid"
 result = "none"
@@ -3462,13 +2883,6 @@ release-symbol = ""
 discharge-depth = "none"
 
 [[ownership.contracts]]
-symbol = "hew_sink_write_bytes"
-result = "none"
-params = ["borrow", "borrow"]
-release-symbol = ""
-discharge-depth = "none"
-
-[[ownership.contracts]]
 symbol = "hew_sink_write_string"
 result = "none"
 params = ["borrow", "borrow"]
@@ -3487,14 +2901,6 @@ symbol = "hew_sink_clone"
 result = "fresh"
 params = ["borrow"]
 release-symbol = "hew_sink_close"
-discharge-depth = "shallow"
-result-retention = "transferred"
-
-[[ownership.contracts]]
-symbol = "hew_stream_collect_string"
-result = "fresh"
-params = ["consume"]
-release-symbol = "hew_string_drop"
 discharge-depth = "shallow"
 result-retention = "transferred"
 
@@ -3837,22 +3243,6 @@ params = ["borrow"]
 release-symbol = ""
 discharge-depth = "none"
 
-# hew_last_error (hew-runtime/src/lib.rs) is the slot hew_process_last_error
-# reads, and it is the member of the *_last_error family whose answer is the
-# OTHER one: it returns `LAST_ERROR.with(|e| s.as_ptr())` — the interior of the
-# thread-local CString the runtime keeps — so the pointer is valid only until
-# the next error mutation and is never the caller's to release. Two consecutive
-# calls hand back the SAME address, which is what
-# hew-runtime/tests/last_error_result_retention.rs measures. Recorded as a
-# borrow so the authority reads the answer instead of inferring one from the
-# name shape; `borrowed` is refused by every mint clause by construction.
-[[ownership.contracts]]
-symbol = "hew_last_error"
-result = "borrowed"
-params = []
-release-symbol = ""
-discharge-depth = "none"
-
 [[ownership.contracts]]
 symbol = "hew_process_last_error"
 result = "fresh"
@@ -4010,13 +3400,6 @@ discharge-depth = "shallow"
 symbol = "hew_file_size"
 result = "none"
 params = ["borrow"]
-release-symbol = ""
-discharge-depth = "none"
-
-[[ownership.contracts]]
-symbol = "hew_file_write"
-result = "none"
-params = ["borrow", "borrow"]
 release-symbol = ""
 discharge-depth = "none"
 
@@ -4201,41 +3584,6 @@ discharge-depth = "none"
 # Generated actor-state crash-escrow bookkeeping. These functions mutate only
 # runtime-owned metadata/snapshot bytes and never consume or return a Hew heap
 # owner; source/field pointers remain borrowed from the live dispatch frame.
-[[ownership.contracts]]
-symbol = "hew_dispatch_state_cleanup_clear"
-result = "none"
-params = ["borrow", "borrow"]
-release-symbol = ""
-discharge-depth = "none"
-
-[[ownership.contracts]]
-symbol = "hew_dispatch_state_cleanup_begin_replace"
-result = "none"
-params = ["borrow", "borrow"]
-release-symbol = ""
-discharge-depth = "none"
-
-[[ownership.contracts]]
-symbol = "hew_dispatch_state_cleanup_prepare"
-result = "none"
-params = ["borrow", "borrow", "borrow"]
-release-symbol = ""
-discharge-depth = "none"
-
-[[ownership.contracts]]
-symbol = "hew_dispatch_state_cleanup_prepare_transfer"
-result = "none"
-params = ["borrow", "borrow", "borrow", "borrow", "borrow"]
-release-symbol = ""
-discharge-depth = "none"
-
-[[ownership.contracts]]
-symbol = "hew_dispatch_state_cleanup_abort_invariant"
-result = "none"
-params = []
-release-symbol = ""
-discharge-depth = "none"
-
 [[ownership.contracts]]
 symbol = "hew_glob_get"
 result = "fresh"
@@ -4656,14 +4004,6 @@ discharge-depth = "none"
 # authenticated encryption — hew-std/src/encrypt.rs. Key/ciphertext are
 # borrowed; seal/open results are fresh strings.
 [[ownership.contracts]]
-symbol = "hew_encrypt_open_hew"
-result = "fresh"
-params = ["borrow", "borrow"]
-release-symbol = "hew_string_drop"
-discharge-depth = "shallow"
-result-retention = "transferred"
-
-[[ownership.contracts]]
 symbol = "hew_encrypt_last_open_error_code"
 result = "none"
 params = []
@@ -4683,14 +4023,6 @@ result = "none"
 params = []
 release-symbol = ""
 discharge-depth = "none"
-
-[[ownership.contracts]]
-symbol = "hew_encrypt_must_open_hew"
-result = "fresh"
-params = ["borrow", "borrow"]
-release-symbol = "hew_string_drop"
-discharge-depth = "shallow"
-result-retention = "transferred"
 
 [[ownership.contracts]]
 symbol = "hew_encrypt_try_seal_base64_hew"
@@ -5101,15 +4433,6 @@ result-retention-basis = "build_response returns one Box::into_raw(HewHttpRespon
 
 [[ownership.contracts]]
 symbol = "hew_http_response_body"
-result = "fresh"
-params = ["borrow"]
-resource-param-types = ["std.net.http.client.Response"]
-release-symbol = "hew_string_drop"
-discharge-depth = "shallow"
-result-retention = "transferred"
-
-[[ownership.contracts]]
-symbol = "hew_http_response_content_type"
 result = "fresh"
 params = ["borrow"]
 resource-param-types = ["std.net.http.client.Response"]
@@ -6802,103 +6125,6 @@ discharge-depth = "none"
 # hew-runtime/src/supervisor.rs: owner-scoped stable-role tell. The payload is
 # deep-copied by the mailbox before this call returns.
 [[ownership.contracts]]
-symbol = "hew_supervisor_role_send"
-result = "none"
-params = ["borrow", "borrow", "borrow", "borrow", "borrow"]
-release-symbol = ""
-discharge-depth = "none"
-
-# hew-runtime/src/supervisor.rs: owner-scoped stable-role ask. The payload is
-# deep-copied by the mailbox; the reply channel gains one queued sender ref
-# (retain), released internally on a failed submission — the caller's creator
-# ref survives either way.
-[[ownership.contracts]]
-symbol = "hew_supervisor_role_ask_with_channel"
-result = "none"
-params = ["borrow", "borrow", "borrow", "borrow", "borrow", "retain"]
-release-symbol = ""
-discharge-depth = "none"
-
-# hew-runtime/src/supervisor.rs: blocking owner-scoped stable-role ask. The
-# payload is deep-copied by the mailbox; the reply buffer transfers to the
-# caller (null on refusal/failure with the ask error recorded).
-[[ownership.contracts]]
-symbol = "hew_supervisor_role_ask"
-result = "fresh"
-params = ["borrow", "borrow", "borrow", "borrow", "borrow"]
-release-symbol = "hew_reply_payload_free"
-discharge-depth = "shallow"
-
-# hew-runtime/src/reply_channel.rs: reads classification flags only.
-[[ownership.contracts]]
-symbol = "hew_reply_channel_failure_kind"
-result = "none"
-params = ["borrow"]
-release-symbol = ""
-discharge-depth = "none"
-
-# hew-runtime/src/reply_channel.rs: reads classification flags, writes the
-# error slot, prints the diagnostic; the channel ref stays caller-owned.
-[[ownership.contracts]]
-symbol = "hew_join_branch_failed"
-result = "none"
-params = ["borrow", "borrow"]
-release-symbol = ""
-discharge-depth = "none"
-
-# hew-runtime/src/actor.rs: stores the caller's system dispatch function
-# pointer into the actor's `sys_dispatch` slot. The actor handle stays
-# caller-owned; the function pointer is a static code address with no
-# allocation behind it, so nothing is transferred and nothing is released.
-[[ownership.contracts]]
-symbol = "hew_actor_set_sys_dispatch"
-result = "none"
-params = ["borrow", "borrow"]
-release-symbol = ""
-discharge-depth = "none"
-
-# hew-runtime/src/actor.rs: copies the payload into a mailbox node. A queued
-# producer keeps an additional read-slot ref until admission, close, or detach;
-# the caller keeps its creator ref. The sender pointer names the suspended
-# continuation but transfers no actor ownership.
-[[ownership.contracts]]
-symbol = "hew_actor_await_send_by_id"
-result = "none"
-params = ["borrow", "borrow", "borrow", "borrow", "borrow", "retain", "borrow"]
-release-symbol = ""
-discharge-depth = "none"
-
-# hew-runtime/src/actor.rs: removes a pending waiter and balances only the
-# mailbox's retained read-slot ref. The caller's creator ref stays owned by the
-# caller, including when admission or close already removed the waiter.
-[[ownership.contracts]]
-symbol = "hew_actor_detach_await_send_by_id"
-result = "none"
-params = ["borrow", "borrow"]
-release-symbol = ""
-discharge-depth = "none"
-
-# hew-runtime/src/supervisor.rs: builds a ChildSupervisorEscalation on the
-# stack and copies it into a system-queue node; the supervisor handle stays
-# caller-owned and the scalar arguments carry no allocation.
-[[ownership.contracts]]
-symbol = "hew_supervisor_notify_child_supervisor_escalation"
-result = "none"
-params = ["borrow", "borrow", "borrow", "borrow", "borrow"]
-release-symbol = ""
-discharge-depth = "none"
-
-# hew-runtime/src/mailbox.rs: reads the user queue's emptiness. The mailbox
-# handle stays caller-owned, the result is a plain flag, and the system lane is
-# deliberately NOT consulted (see the system-lane provenance boundary above).
-[[ownership.contracts]]
-symbol = "hew_mailbox_has_user_messages"
-result = "none"
-params = ["borrow"]
-release-symbol = ""
-discharge-depth = "none"
-
-[[ownership.contracts]]
 symbol = "hew_http_last_listen_errno"
 result = "none"
 params = []
@@ -7183,13 +6409,6 @@ release-symbol = ""
 discharge-depth = "none"
 
 [[ownership.contracts]]
-symbol = "hew_bytes_append_owned"
-result = "none"
-params = ["borrow", "borrow", "borrow"]
-release-symbol = ""
-discharge-depth = "none"
-
-[[ownership.contracts]]
 symbol = "hew_bytes_concat_owned"
 result = "none"
 params = ["borrow", "borrow", "borrow"]
@@ -7204,17 +6423,6 @@ result = "none"
 params = ["borrow", "borrow"]
 release-symbol = ""
 discharge-depth = "none"
-
-[[ownership.contracts]]
-symbol = "hew_supervisor_set_child_state_borrowed"
-result = "none"
-params = ["borrow", "borrow"]
-release-symbol = ""
-discharge-depth = "none"
-
-# Public host outputs carry ownership through explicitly empty out-parameters.
-# The legacy result axis describes the scalar status only; header contracts
-# establish exactly one independent output or error owner, not a borrowed result.
 
 [[ownership.contracts]]
 symbol = "hew_host_text_from_utf8"

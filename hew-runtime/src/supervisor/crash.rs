@@ -83,7 +83,6 @@ pub(crate) unsafe fn free_supervisor_resources(sup: *mut HewSupervisor) -> bool 
 ///
 /// - `sup` must be a valid pointer returned by [`hew_supervisor_new`].
 /// - `child` must be a valid pointer to a [`HewActor`] that belongs to `sup`.
-#[no_mangle]
 pub unsafe extern "C" fn hew_supervisor_handle_crash(
     sup: *mut HewSupervisor,
     child: *mut HewActor,

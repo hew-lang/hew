@@ -68,6 +68,40 @@ Old spellings and layouts quoted below are history, not current guidance.
     `active_workers`, `worker_count`, `queue_depth` and `steals`. Track
     message counts, tasks and scheduler activity in the host if you need
     the removed counters.
+- **C embedders and `extern "rt"` declarations:** about 400 runtime and
+  standard-library functions that no compiled Hew program calls are no
+  longer exported. They remain inside the runtime, but a C caller can no
+  longer link against them and an `extern "rt"` block that names one is
+  refused as unclassified. The families affected are:
+  - the raw actor API (`hew_actor_ask*`, `hew_actor_send_by_id`,
+    `hew_actor_try_send`, `hew_actor_spawn_opts*`, `hew_actor_spawn_bounded`,
+    `hew_actor_stop`, `hew_actor_self*`, budget, priority, hibernation and
+    periodic-timer setters) and the `hew_local_pid_*` forwarders;
+  - mailboxes, message nodes and reply channels (`hew_mailbox_*`,
+    `hew_msg_*`, `hew_reply_wait_timeout` and the `hew_reply_channel_*`
+    setters);
+  - the C supervision API (`hew_supervisor_new`, `_start`, `_add_child_*`,
+    `_set_child_*`, `_get_child*`, pool members and role sends) and
+    `hew_pool_*`;
+  - the C cluster, connection-manager, node-registration and registry APIs
+    (`hew_cluster_*`, `hew_connmgr_*`, `hew_node_new`, `_connect`,
+    `_register`, `_stop`, `_free`, `hew_registry_*`, `hew_pid_*`);
+  - timer wheels, tracing spans, crash statistics, memory counters, blocking
+    pools and cancellation tokens (`hew_timer_wheel_*`, `hew_trace_*`,
+    `hew_crash_*`, `hew_memory_*`, `hew_blocking_pool_*`,
+    `hew_cancel_token_cancel`, `hew_cancel_token_new_child`);
+  - legacy C-string and layout helpers: `hew_jwt_encode`, `hew_jwt_decode`,
+    `hew_jwt_free`, `hew_encrypt_open*`, `hew_http_get_string` and its
+    siblings, `hew_read_file`, `hew_file_write`, `hew_stderr_write`,
+    `hew_string_join`, the `*_layout` hash map and hash set entry points,
+    and the stream, sink and vector helpers the compiler stopped emitting.
+
+  Use the Hew surface for these operations: actors, supervisors, `std.net`
+  nodes and the standard library modules. Embedders keep the runtime
+  handle (`hew_runtime_new`, `_retain`, `_release`, `_shutdown`), the
+  `hew_host_*` host API and `hew_actor_drain_set`.
+  `scripts/runtime-export-classification.toml` lists every symbol that is
+  still exported.
 
 ## Hew 0.14.0
 

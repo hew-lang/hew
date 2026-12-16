@@ -329,7 +329,6 @@ unsafe fn new_state(
 /// # Safety
 /// `waker` points to a live descriptor obeying `HewWaker`'s contract. `token` is
 /// null or a live parent token. Destroy the LLVM frame before freeing the state.
-#[no_mangle]
 pub unsafe extern "C" fn hew_coro_state_new(
     waker: *const HewWaker,
     token: *mut HewCancellationToken,
@@ -674,7 +673,6 @@ pub(crate) unsafe fn cleanup_abandons_io(state: *const HewCoroState) -> bool {
 /// `hew_coro_state_cleanup_child`, never an ordinary child invocation.
 /// The caller excludes concurrent execution and teardown, keeping its current
 /// lexical context stable. External cancellers use the retained token instead.
-#[no_mangle]
 pub unsafe extern "C" fn hew_coro_state_cancel(state: *const HewCoroState) {
     if !state.is_null() {
         // SAFETY: the caller keeps the state live through this call.
@@ -926,7 +924,6 @@ pub unsafe extern "C" fn hew_coro_state_publish(state: *mut HewCoroState, status
 /// # Safety
 /// `state` must be live, with exclusive execution ownership. Its yielded value
 /// must have been taken or destroyed before this call.
-#[no_mangle]
 pub unsafe extern "C" fn hew_coro_state_resume_yield(state: *mut HewCoroState) -> i32 {
     if state.is_null() {
         return 0;

@@ -401,7 +401,7 @@ unsafe fn request_from_c_parts(
 /// # Safety
 ///
 /// `url` must be a valid NUL-terminated C string.
-#[no_mangle]
+#[must_use]
 pub unsafe extern "C" fn hew_http_get(url: *const c_char) -> *mut HewHttpResponse {
     if url.is_null() {
         return error_response("invalid argument");
@@ -424,7 +424,7 @@ pub unsafe extern "C" fn hew_http_get(url: *const c_char) -> *mut HewHttpRespons
 ///
 /// `url`, `content_type`, and `body` must all be valid NUL-terminated C strings
 /// (or null, which is treated as an invalid argument).
-#[no_mangle]
+#[must_use]
 pub unsafe extern "C" fn hew_http_post(
     url: *const c_char,
     content_type: *const c_char,
@@ -469,7 +469,7 @@ pub unsafe extern "C" fn hew_http_post(
 /// - If `body` is non-null it must be a valid NUL-terminated C string.
 /// - If `headers` is non-null it must point to at least `header_count` valid
 ///   NUL-terminated C string pointers.
-#[no_mangle]
+#[must_use]
 pub unsafe extern "C" fn hew_http_request(
     method: *const c_char,
     url: *const c_char,
@@ -729,7 +729,7 @@ unsafe fn response_header(resp: *const HewHttpResponse, name: &str) -> *mut HewS
 /// # Safety
 ///
 /// `resp` must be a valid [`HewHttpResponse`] pointer, or null.
-#[no_mangle]
+#[must_use]
 pub unsafe extern "C" fn hew_http_response_content_type(
     resp: *const HewHttpResponse,
 ) -> *mut HewString {
@@ -798,107 +798,6 @@ pub unsafe extern "C" fn hew_http_response_headers(resp: *const HewHttpResponse)
         }
     }
     vec
-}
-
-/// Extract a response body string and release the response handle.
-///
-/// Returns null when the response pointer is null or represents a transport or
-/// validation error (`status_code < 0`).
-unsafe fn take_body_string(resp: *mut HewHttpResponse) -> *mut c_char {
-    clear_http_last_error();
-    if resp.is_null() {
-        return std::ptr::null_mut();
-    }
-    // SAFETY: resp was just allocated by one of the hew_http_* request functions.
-    let resp_ref = unsafe { &mut *resp };
-
-    if resp_ref.status_code < 0 {
-        // SAFETY: resp is a valid HewHttpResponse from one of the constructors.
-        unsafe { hew_http_response_free(resp) };
-        return std::ptr::null_mut();
-    }
-
-    if resp_ref.body_allocation_failed || resp_ref.body.is_null() {
-        http_allocation_failed("hew_http_request_string", "extracting response body");
-        // SAFETY: resp is valid and still owned here.
-        unsafe { hew_http_response_free(resp) };
-        return std::ptr::null_mut();
-    }
-
-    let body = resp_ref.body;
-    resp_ref.body = std::ptr::null_mut();
-
-    // SAFETY: resp is valid and body ownership was transferred to the caller.
-    unsafe { hew_http_response_free(resp) };
-
-    body
-}
-
-/// Convenience wrapper: make an HTTP GET request and return just the body
-/// string.
-///
-/// Returns a `malloc`-allocated, NUL-terminated C string. The caller must free
-/// it with `hew_cabi::cabi::free_cstring`. Returns null on transport or network failure.
-/// Non-2xx HTTP responses still return a non-null string (the body may be
-/// empty); use [`hew_http_get`] to inspect the status code.
-///
-/// # Safety
-///
-/// `url` must be a valid NUL-terminated C string.
-#[no_mangle]
-pub unsafe extern "C" fn hew_http_get_string(url: *const c_char) -> *mut c_char {
-    // SAFETY: url is forwarded with the same contract to hew_http_get.
-    let resp = unsafe { hew_http_get(url) };
-    // SAFETY: resp originates from hew_http_get.
-    unsafe { take_body_string(resp) }
-}
-
-/// Convenience wrapper: make an HTTP POST request and return just the response
-/// body string.
-///
-/// Returns a `malloc`-allocated, NUL-terminated C string. The caller must free
-/// it with `hew_cabi::cabi::free_cstring`. Returns null on transport or network failure
-/// (reported with a negative status code). Non-2xx HTTP responses still
-/// return a non-null string (the body may be empty); use [`hew_http_post`]
-/// to inspect the status code.
-///
-/// # Safety
-///
-/// `url`, `content_type`, and `body` must all be valid NUL-terminated C strings.
-#[no_mangle]
-pub unsafe extern "C" fn hew_http_post_string(
-    url: *const c_char,
-    content_type: *const c_char,
-    body: *const c_char,
-) -> *mut c_char {
-    // SAFETY: all pointers forwarded with the same contract to hew_http_post.
-    let resp = unsafe { hew_http_post(url, content_type, body) };
-    // SAFETY: resp originates from hew_http_post.
-    unsafe { take_body_string(resp) }
-}
-
-/// Convenience wrapper: make an HTTP request and return just the body string.
-///
-/// Returns a `malloc`-allocated, NUL-terminated C string. The caller must free
-/// it with `hew_cabi::cabi::free_cstring`. Returns null on transport or network failure.
-/// Non-2xx HTTP responses still return a non-null string (the body may be
-/// empty); use [`hew_http_request`] to inspect the status code.
-///
-/// # Safety
-///
-/// This shares the same pointer contracts as [`hew_http_request`].
-#[no_mangle]
-pub unsafe extern "C" fn hew_http_request_string(
-    method: *const c_char,
-    url: *const c_char,
-    body: *const c_char,
-    headers: *const *const c_char,
-    header_count: i32,
-) -> *mut c_char {
-    // SAFETY: all pointers are forwarded with the same contract to hew_http_request.
-    let resp = unsafe { hew_http_request(method, url, body, headers, header_count) };
-    // SAFETY: resp originates from hew_http_request.
-    unsafe { take_body_string(resp) }
 }
 
 #[cfg(test)]
@@ -1244,22 +1143,6 @@ mod tests {
         // SAFETY: resp is a valid error response.
         let (status, _) = unsafe { take_response(resp) };
         assert_eq!(status, -1);
-    }
-
-    #[test]
-    fn get_string_null_url_returns_null() {
-        // SAFETY: passing null is the tested scenario.
-        let result = unsafe { hew_http_get_string(ptr::null()) };
-        assert!(result.is_null());
-    }
-
-    #[test]
-    fn post_string_null_url_returns_null() {
-        let ct = CString::new("text/plain").unwrap();
-        let body = CString::new("data").unwrap();
-        // SAFETY: url is null (tested scenario); ct and body are valid.
-        let result = unsafe { hew_http_post_string(ptr::null(), ct.as_ptr(), body.as_ptr()) };
-        assert!(result.is_null());
     }
 
     // -- Response free ------------------------------------------------
@@ -1766,53 +1649,6 @@ mod tests {
         assert_eq!(status, 201);
         assert_eq!(resp_body, "accepted");
         handle.join().unwrap();
-    }
-
-    #[test]
-    fn loopback_get_string_returns_body_only() {
-        let (addr, handle) = start_echo_server(200, "body only");
-        let url = CString::new(format!("{addr}/string")).unwrap();
-        // SAFETY: url is a valid C string.
-        let result = unsafe { hew_http_get_string(url.as_ptr()) };
-        assert!(!result.is_null());
-        // SAFETY: result is a valid, header-aware C string.
-        let body = unsafe { CStr::from_ptr(result) }
-            .to_str()
-            .unwrap()
-            .to_owned();
-        // SAFETY: result came from hew_http_get_string's header-aware C-string allocation.
-        unsafe { free_cstring(result) }; // CSTRING-FREE: str-open
-        assert_eq!(body, "body only");
-        handle.join().unwrap();
-    }
-
-    #[test]
-    fn loopback_post_string_returns_body_only() {
-        let (addr, handle) = start_echo_server(200, "post body");
-        let url = CString::new(format!("{addr}/pstring")).unwrap();
-        let ct = CString::new("text/plain").unwrap();
-        let body = CString::new("data").unwrap();
-        // SAFETY: all pointers are valid C strings.
-        let result = unsafe { hew_http_post_string(url.as_ptr(), ct.as_ptr(), body.as_ptr()) };
-        assert!(!result.is_null());
-        // SAFETY: result is a valid, header-aware C string.
-        let s = unsafe { CStr::from_ptr(result) }
-            .to_str()
-            .unwrap()
-            .to_owned();
-        // SAFETY: result came from the header-aware C-string allocator.
-        unsafe { free_cstring(result) }; // CSTRING-FREE: str-open
-        assert_eq!(s, "post body");
-        handle.join().unwrap();
-    }
-
-    #[test]
-    fn loopback_get_string_error_returns_null() {
-        // hew_http_get_string returns null when the underlying request fails.
-        let url = CString::new("http://[::1]:0/will-fail").unwrap();
-        // SAFETY: url is a valid C string.
-        let result = unsafe { hew_http_get_string(url.as_ptr()) };
-        assert!(result.is_null(), "transport error should return null");
     }
 
     #[test]

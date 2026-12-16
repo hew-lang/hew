@@ -365,7 +365,6 @@ fn resolve_queue(queue: *mut EmitQueue) -> *mut EmitQueue {
 ///
 /// A non-null `queue` must point to a live [`EmitQueue`] owned by the current
 /// thread. The pointer must not be shared across threads.
-#[no_mangle]
 pub unsafe extern "C" fn hew_machine_emit_push(
     queue: *mut EmitQueue,
     machine_id: u64,
@@ -389,7 +388,6 @@ pub unsafe extern "C" fn hew_machine_emit_push(
 /// # Safety
 ///
 /// Same pointer contract as [`hew_machine_emit_push`].
-#[no_mangle]
 pub unsafe extern "C-unwind" fn hew_machine_emit_step_enter(queue: *mut EmitQueue) -> i32 {
     let queue = resolve_queue(queue);
     if queue.is_null() {
@@ -413,7 +411,6 @@ pub unsafe extern "C-unwind" fn hew_machine_emit_step_enter(queue: *mut EmitQueu
 /// # Safety
 ///
 /// Same pointer contract as [`hew_machine_emit_push`].
-#[no_mangle]
 pub unsafe extern "C-unwind" fn hew_machine_emit_step_exit(queue: *mut EmitQueue) -> i32 {
     let queue = resolve_queue(queue);
     if queue.is_null() {
@@ -438,7 +435,6 @@ pub unsafe extern "C-unwind" fn hew_machine_emit_step_exit(queue: *mut EmitQueue
 /// # Safety
 ///
 /// Same pointer contract as [`hew_machine_emit_push`].
-#[no_mangle]
 pub unsafe extern "C-unwind" fn hew_machine_emit_step_exit_keep(queue: *mut EmitQueue) -> i32 {
     let queue = resolve_queue(queue);
     if queue.is_null() {
@@ -464,7 +460,6 @@ pub unsafe extern "C-unwind" fn hew_machine_emit_step_exit_keep(queue: *mut Emit
 /// # Safety
 ///
 /// Same pointer contract as [`hew_machine_emit_push`].
-#[no_mangle]
 pub unsafe extern "C-unwind" fn hew_machine_emit_take(
     queue: *mut EmitQueue,
     machine_id: u64,

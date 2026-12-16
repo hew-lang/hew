@@ -645,7 +645,6 @@ pub extern "C" fn hew_tls_last_error() -> *mut HewString {
 /// * `stream` must be a valid pointer returned by [`hew_tls_connect`].
 /// * `data` and `data_len` must describe a valid byte buffer.
 /// * `out_status` must be a valid pointer to writable status storage.
-#[no_mangle]
 pub unsafe extern "C" fn hew_tls_write(
     stream: *mut HewTlsStream,
     data: *const u8,
@@ -694,7 +693,6 @@ pub unsafe extern "C" fn hew_tls_write(
 ///
 /// `stream` must be a valid pointer returned by [`hew_tls_connect`].
 /// `out_status` must be a valid pointer to writable status storage.
-#[no_mangle]
 pub unsafe extern "C" fn hew_tls_read(
     stream: *mut HewTlsStream,
     size: c_int,

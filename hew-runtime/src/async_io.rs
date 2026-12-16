@@ -13,10 +13,7 @@
 //! retained heap targets and run only after the state lock is released.
 
 use std::io;
-use std::ptr;
 use std::sync::{Arc, Mutex};
-
-use hew_cabi::string::{string_from_str, HewString};
 
 use crate::bytes::BytesTriple;
 use crate::util::MutexExt;
@@ -1100,7 +1097,6 @@ pub unsafe extern "C" fn hew_async_io_restore_error(operation: *const HewAsyncIo
 ///
 /// # Safety
 /// `operation` is null or a live operation reference.
-#[no_mangle]
 pub unsafe extern "C" fn hew_async_io_error_kind(operation: *const HewAsyncIo) -> i32 {
     // SAFETY: the caller provides a live operation, or null.
     unsafe { operation.as_ref() }.map_or(0, |operation| match &*operation.state.lock_or_recover() {
@@ -1113,7 +1109,6 @@ pub unsafe extern "C" fn hew_async_io_error_kind(operation: *const HewAsyncIo) -
 ///
 /// # Safety
 /// `operation` is null or a live operation reference.
-#[no_mangle]
 pub unsafe extern "C" fn hew_async_io_errno(operation: *const HewAsyncIo) -> i32 {
     // SAFETY: the caller provides a live operation, or null.
     unsafe { operation.as_ref() }.map_or(libc::EINVAL, |operation| {
@@ -1123,24 +1118,6 @@ pub unsafe extern "C" fn hew_async_io_errno(operation: *const HewAsyncIo) -> i32
             _ => 0,
         }
     })
-}
-
-/// Copy error text into a managed string owned by the caller. The copy remains
-/// valid after freeing the operation; release it with the ordinary string drop.
-///
-/// # Safety
-/// `operation` is null or a live operation reference.
-#[no_mangle]
-pub unsafe extern "C" fn hew_async_io_error(operation: *const HewAsyncIo) -> *mut HewString {
-    // SAFETY: the caller provides a live operation, or null.
-    unsafe { operation.as_ref() }.map_or_else(
-        || string_from_str("invalid asynchronous I/O operation"),
-        |operation| match &*operation.state.lock_or_recover() {
-            State::Ready(Err(error)) => string_from_str(&error.message),
-            State::Cancelled => string_from_str("asynchronous I/O cancelled"),
-            _ => ptr::null_mut(),
-        },
-    )
 }
 
 /// Suspend until Close. Releasing the operation withdraws its registration.

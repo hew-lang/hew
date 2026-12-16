@@ -309,7 +309,7 @@ fn remove_entry(w: &mut WheelInner, entry: *mut HewTimerEntry, generation: u64) 
 /// # Safety
 ///
 /// No preconditions.  The caller must eventually call [`hew_timer_wheel_free`].
-#[no_mangle]
+#[must_use]
 pub unsafe extern "C" fn hew_timer_wheel_new() -> *mut HewTimerWheel {
     let now = now_ms_for_wheel();
     let tw = Box::new(HewTimerWheel {
@@ -331,7 +331,6 @@ pub unsafe extern "C" fn hew_timer_wheel_new() -> *mut HewTimerWheel {
 ///
 /// `tw` must be a valid pointer returned by [`hew_timer_wheel_new`] and must
 /// not be used after this call.
-#[no_mangle]
 pub unsafe extern "C" fn hew_timer_wheel_free(tw: *mut HewTimerWheel) {
     cabi_guard!(tw.is_null());
     // SAFETY: caller guarantees `tw` is valid and surrenders ownership.
@@ -363,7 +362,6 @@ pub unsafe extern "C" fn hew_timer_wheel_free(tw: *mut HewTimerWheel) {
 ///
 /// `tw` must be a valid pointer returned by [`hew_timer_wheel_new`].  `cb`
 /// and `data` must remain valid until the timer fires or is cancelled.
-#[no_mangle]
 pub unsafe extern "C" fn hew_timer_wheel_schedule(
     tw: *mut HewTimerWheel,
     delay_ms: u64,
@@ -504,7 +502,6 @@ unsafe fn timer_wheel_schedule_handle_inner(
 ///
 /// `tw` must be a valid pointer returned by [`hew_timer_wheel_new`].  `cb`
 /// and `data` must remain valid until the timer fires or is cancelled.
-#[no_mangle]
 pub unsafe extern "C" fn hew_timer_wheel_schedule_handle(
     tw: *mut HewTimerWheel,
     delay_ms: u64,
@@ -558,7 +555,6 @@ pub(crate) unsafe fn timer_wheel_schedule_precise_handle(
 /// be the generation returned in the same handle.  Concurrent deadline firing
 /// may already have unlinked and freed `entry`; stale entries are ignored after
 /// validating liveness and identity under the wheel lock.
-#[no_mangle]
 pub unsafe extern "C" fn hew_timer_wheel_cancel(
     tw: *mut HewTimerWheel,
     entry: *mut HewTimerEntry,
@@ -592,7 +588,6 @@ pub unsafe extern "C" fn hew_timer_wheel_cancel(
 /// `tw` must be valid. `entry` must have been returned by
 /// [`hew_timer_wheel_schedule_handle`] on the same wheel and `generation` must
 /// be the generation returned in the same handle.
-#[no_mangle]
 pub unsafe extern "C" fn hew_timer_wheel_remove(
     tw: *mut HewTimerWheel,
     entry: *mut HewTimerEntry,
@@ -721,7 +716,6 @@ pub(crate) unsafe fn timer_wheel_tick_at(tw: *mut HewTimerWheel, now: Deadline) 
 ///
 /// `tw` must be a valid pointer returned by [`hew_timer_wheel_new`].  All
 /// callback/data pairs must still be valid.
-#[no_mangle]
 pub unsafe extern "C" fn hew_timer_wheel_tick(tw: *mut HewTimerWheel) -> c_int {
     let now = now_for_wheel();
     // SAFETY: upheld by this function's caller.
@@ -787,7 +781,6 @@ fn earliest_deadline(w: &WheelInner) -> Option<Deadline> {
 /// # Safety
 ///
 /// `tw` must be a valid pointer returned by [`hew_timer_wheel_new`].
-#[no_mangle]
 pub unsafe extern "C" fn hew_timer_wheel_next_deadline_ms(tw: *mut HewTimerWheel) -> i64 {
     cabi_guard!(tw.is_null(), -1);
     // SAFETY: caller guarantees `tw` is valid.

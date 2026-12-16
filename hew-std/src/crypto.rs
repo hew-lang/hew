@@ -146,7 +146,6 @@ unsafe fn hash_into<D: Digest>(data: *const u8, len: usize, out: *mut u8) {
 ///
 /// - `data` must be valid for reading `len` bytes (may be null only if `len == 0`).
 /// - `out` must be valid for writing 32 bytes.
-#[no_mangle]
 pub unsafe extern "C" fn hew_sha256(data: *const u8, len: usize, out: *mut u8) {
     // SAFETY: caller satisfies `data`/`len`/`out` requirements for 32-byte SHA-256.
     unsafe { hash_into::<Sha256>(data, len, out) };
@@ -158,7 +157,6 @@ pub unsafe extern "C" fn hew_sha256(data: *const u8, len: usize, out: *mut u8) {
 ///
 /// - `data` must be valid for reading `len` bytes (may be null only if `len == 0`).
 /// - `out` must be valid for writing 48 bytes.
-#[no_mangle]
 pub unsafe extern "C" fn hew_sha384(data: *const u8, len: usize, out: *mut u8) {
     // SAFETY: caller satisfies `data`/`len`/`out` requirements for 48-byte SHA-384.
     unsafe { hash_into::<Sha384>(data, len, out) };
@@ -170,7 +168,6 @@ pub unsafe extern "C" fn hew_sha384(data: *const u8, len: usize, out: *mut u8) {
 ///
 /// - `data` must be valid for reading `len` bytes (may be null only if `len == 0`).
 /// - `out` must be valid for writing 64 bytes.
-#[no_mangle]
 pub unsafe extern "C" fn hew_sha512(data: *const u8, len: usize, out: *mut u8) {
     // SAFETY: caller satisfies `data`/`len`/`out` requirements for 64-byte SHA-512.
     unsafe { hash_into::<Sha512>(data, len, out) };
@@ -184,7 +181,6 @@ pub unsafe extern "C" fn hew_sha512(data: *const u8, len: usize, out: *mut u8) {
 /// - `key` must be valid for reading `key_len` bytes.
 /// - `data` must be valid for reading `data_len` bytes (may be null only if `data_len == 0`).
 /// - `out` must be valid for writing 32 bytes.
-#[no_mangle]
 pub unsafe extern "C" fn hew_hmac_sha256(
     key: *const u8,
     key_len: usize,
@@ -239,7 +235,7 @@ pub unsafe extern "C" fn hew_random_bytes(buf: *mut u8, len: usize) {
 /// # Safety
 ///
 /// Both `a` and `b` must be valid for reading `len` bytes.
-#[no_mangle]
+#[must_use]
 pub unsafe extern "C" fn hew_constant_time_eq(a: *const u8, b: *const u8, len: usize) -> i32 {
     if a.is_null() || b.is_null() {
         return 0;

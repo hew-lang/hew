@@ -1,7 +1,6 @@
 // Compiler corpus fixture: nested fresh string temp drop.
 //
-// Exercises the MIR ownership/drop derivation in hew-mir/src/lower.rs:
-// `collect_nested_fresh_string_temp_drops` / `apply_nested_fresh_string_temp_drops`.
+// Exercises the compiler's release of a nested fresh string temporary.
 // `"hello, " + "world"` produces a fresh heap string temporary that is passed
 // by borrow to `measure` (which reads its length and never consumes it), so
 // the caller owns the temp and must release it. Because the temp is NOT bound

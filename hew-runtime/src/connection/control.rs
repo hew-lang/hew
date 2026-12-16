@@ -828,7 +828,7 @@ pub(super) fn handle_link_down_frame(
         }
     };
     // issue #2652: a link DOWN crashes the LOCAL linked actor, so it must be
-    // authorised by the exact handshake-authenticated owner of the peer's
+    // authorized by the exact handshake-authenticated owner of the peer's
     // published claim — NOT the posture-agnostic delivery id. Using
     // `peer_node_id_for_conn` here was a bypass: it returns the *self-declared*
     // node id even for an `Unverified` (delivery-only) or a superseded

@@ -216,7 +216,7 @@ struct ExpectedOutcome {
     /// severity and source provenance.
     #[serde(default)]
     diagnostics: Vec<ExpectedDiagnostic>,
-    /// `kind = "run"` only: the program-end reports on stderr, normalised by
+    /// `kind = "run"` only: the program-end reports on stderr, normalized by
     /// `hew_testutil::program_end_reports`. Absent, stderr is not compared; an empty string
     /// says the program ends without a report. Every engine compares it.
     #[serde(default)]

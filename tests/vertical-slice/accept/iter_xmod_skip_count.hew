@@ -1,10 +1,10 @@
-// Cross-module chained generic-adapter monomorphisation: `Skip` + `count`.
+// Cross-module chained generic-adapter monomorphization: `Skip` + `count`.
 //
 // `iter::skip` builds a `Skip<Countdown, i64>` adapter over the imported
 // iterator and `iter::count` drives it. `Skip` carries its item type as a
 // direct struct param so the projection-only `A` is pinned at the call site,
 // the burn-loop adapter method lowers per instantiation, and the count
-// terminal monomorphises across the import boundary.
+// terminal monomorphizes across the import boundary.
 //
 // Countdown{5} yields [5,4,3,2,1]; skip(3) discards [5,4,3] then yields [2,1];
 // count returns 2.

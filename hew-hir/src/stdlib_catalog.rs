@@ -69,7 +69,7 @@ pub enum BuiltinLinkage {
     ///
     /// **Not a callable**: codegen does not predeclare an LLVM function for
     /// this linkage, and MIR `module_fn_names` does not include the symbol —
-    /// the symbol is consulted at Stage C call-site materialisation, where
+    /// the symbol is consulted at Stage C call-site materialization, where
     /// codegen takes the address of the corresponding extern static through
     /// `hew-cabi::map`.
     ///
@@ -138,7 +138,7 @@ impl BuiltinLinkage {
     ///   ABI spelling may a call-site symbol be joined against" — the identity
     ///   join in `stdlib_shim_emitted_symbol`.  `PrintIntercept` is excluded
     ///   because its emitted symbol (`hew_print_value`) is never the MIR callee
-    ///   spelling; codegen synthesises the `(kind, bits, newline)` call from the
+    ///   spelling; codegen synthesizes the `(kind, bits, newline)` call from the
     ///   row's `kind`/`newline`, so there is no symbol to join.
     /// * This answers "does the call cross a compiler-owned runtime ABI whose
     ///   parameter-ownership contract is audited".  A print row does: it lands
@@ -919,7 +919,7 @@ const HANDWRITTEN_CATALOG: &[BuiltinEntry] = &[
     // authority drives the `Option<u8>` result type (read from `expr_types` at
     // the `RewriteToFunction` lowering site). `hew_bytes_get` carries no runtime
     // export: the MIR producer arm emits a `Terminator::Call` and codegen
-    // intercepts the callee, bounds-checks the `BytesTriple`, and materialises
+    // intercepts the callee, bounds-checks the `BytesTriple`, and materializes
     // `Some(byte)` / `None`. (`U8` below is the element class, not the wrapped
     // return — there is no `BuiltinTy::Option`.)
     direct(
@@ -1335,7 +1335,7 @@ const HANDWRITTEN_CATALOG: &[BuiltinEntry] = &[
     ),
     // Layout-backed Vec<T> methods are checker-only rewrite targets for
     // Copy record/tuple elements.  Codegen intercepts these callee names and
-    // synthesises the hidden `HewTypeLayout*` / data-pointer operands before
+    // synthesizes the hidden `HewTypeLayout*` / data-pointer operands before
     // calling the real runtime ABI.  They are intentionally not declared as
     // `RuntimeFfiShim` rows because their source-level arity differs from the
     // C ABI.
@@ -1385,7 +1385,7 @@ const HANDWRITTEN_CATALOG: &[BuiltinEntry] = &[
     // a codegen-supplied out slot (mirroring `pop_layout`) and shifts the tail;
     // the hidden `out` and `HewTypeLayout*` operands are synthesized by codegen
     // from the Vec element type. Arity: receiver Vec + explicit index = 2
-    // source-level parameters. The return is the removed element, materialised
+    // source-level parameters. The return is the removed element, materialized
     // by the codegen dispatch (`CalleeNameDispatchOnly`) exactly like
     // `pop_layout`.
     direct(
@@ -1411,7 +1411,7 @@ const HANDWRITTEN_CATALOG: &[BuiltinEntry] = &[
     // W3.041 sub-lane A: 7 layout HashMap rows for Copy named-record keys with
     // any admitted value type (scalar or layout).  All use
     // `CalleeNameDispatchOnly` because the runtime ABI takes hidden
-    // `HewMapKeyLayout*` / `HewValueLayout*` operands synthesised by codegen
+    // `HewMapKeyLayout*` / `HewValueLayout*` operands synthesized by codegen
     // from the checker-authoritative `HashMapLoweringFact`.  The `params` here
     // are placeholder shape metadata only — typecheck routes through
     // `check_hashmap_method` which performs full K/V validation; HIR/MIR/codegen
@@ -1551,7 +1551,7 @@ const HANDWRITTEN_CATALOG: &[BuiltinEntry] = &[
     // ABI surface from one place.
     //
     // Named-record descriptors are *not* listed: per plan §4 Stage C0b they
-    // are materialised on demand by the existing Named-record Layout
+    // are materialized on demand by the existing Named-record Layout
     // machinery (Stage C-1c), not shipped as fixed statics.
     direct(
         "hew_layout_key_i32",

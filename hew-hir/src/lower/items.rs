@@ -90,7 +90,7 @@ impl LowerCtx<'_> {
             .get(&impl_declaration)
             .map(|(_, _, parameters)| parameters.clone())
             .unwrap_or_default();
-        // For concrete specialised impls (`impl Describe for Wrapper<i64>`, i.e.
+        // For concrete specialized impls (`impl Describe for Wrapper<i64>`, i.e.
         // empty type_params with non-empty target type args), lower the target's
         // type args and compute a mangled self-type name for use in method symbols.
         // This prevents `impl Describe for Wrapper<i64>` and
@@ -99,7 +99,7 @@ impl LowerCtx<'_> {
         //
         // Generic impls (`impl<U> Describe for Wrapper<U>`, non-empty type_params)
         // are excluded: their method symbols stay bare (`"Wrapper::describe"`)
-        // and monomorphisation suffixes them at instantiation time.
+        // and monomorphization suffixes them at instantiation time.
         let self_type_args: Vec<hew_types::ResolvedTy> = target_type_args
             .as_deref()
             .unwrap_or(&[])
@@ -112,7 +112,7 @@ impl LowerCtx<'_> {
             &[]
         };
         // Symbol name for this impl's methods: mangled when the impl is a concrete
-        // specialisation of a generic type, bare otherwise.
+        // specialization of a generic type, bare otherwise.
         let base_symbol_self_name = imported
             .and_then(|context| context.symbol_self_name)
             .unwrap_or_else(|| {
@@ -136,7 +136,7 @@ impl LowerCtx<'_> {
         };
         // Blanket-impl guard: reject `impl<T> Trait for T` (target name is
         // itself one of the outer type parameters) — V0b does not handle the
-        // monomorphisation of blanket impls.
+        // monomorphization of blanket impls.
         if matches!(
             self.lower_type(&decl.target_type),
             ResolvedTy::TypeParam { .. }
@@ -215,7 +215,7 @@ impl LowerCtx<'_> {
         // HIR fns via the user-impl spine (see `is_builtin_duration_ctor_impl`).
         // It carries no `#[extern_symbol]`, so without this bypass the guard
         // below would reject `duration` as a builtin nominal once its canonical
-        // name became a recognised builtin lookup key.
+        // name became a recognized builtin lookup key.
         let duration_ctors = ["from_nanos", "from_micros", "from_millis", "from_secs"];
         let is_duration_ctor_block = builtin_impl_kind == Some(BuiltinType::Duration)
             && decl.methods.len() == duration_ctors.len()
@@ -330,7 +330,7 @@ impl LowerCtx<'_> {
         // always carries a `Block` body — there is no body-less / default-method
         // shape representable on the impl AST node itself.  Trait-decl default
         // methods are lowered below, after the explicitly-overridden methods,
-        // by synthesising a `FnDecl` from the trait's `TraitMethod` body.  This
+        // by synthesizing a `FnDecl` from the trait's `TraitMethod` body.  This
         // was previously skipped (out of scope for V0b) but is now required to
         // support `self.other_method()` dispatch inside a default body.
 
@@ -430,7 +430,7 @@ impl LowerCtx<'_> {
                 ) {
                     // This AST body is a second import-path view of the exact
                     // declaration already selected by the plan. Only the
-                    // selected spelling may materialise a HIR function.
+                    // selected spelling may materialize a HIR function.
                     continue;
                 }
             }
@@ -760,7 +760,7 @@ impl LowerCtx<'_> {
         // already checker-published under their emitted symbol; ordinary
         // functions use the exact defining-module context active while their
         // source body is lowered, never a reverse parse of the linker name.
-        // A materialised trait default has no source `fn` in the impl AST, so
+        // A materialized trait default has no source `fn` in the impl AST, so
         // the checker never inventoried one: its identity is minted at the
         // synthesis boundary and handed in here. Everything else resolves
         // through the checker's own tables.
@@ -803,7 +803,7 @@ impl LowerCtx<'_> {
         };
         self.push_scope();
         // Track this function's declared type parameters for the duration of
-        // its body so lowering can recognise abstract-`T` operands (the
+        // its body so lowering can recognize abstract-`T` operands (the
         // checker represents `T` as `ResolvedTy::Named { args: [] }`). Restored
         // on every return path below.
         type_parameters = self.associated_type_schemas.binders(&type_parameters);
@@ -991,7 +991,7 @@ impl LowerCtx<'_> {
     /// compatibility presentation and must never be used to rediscover an
     /// imported implementation.
     ///
-    /// The projection is populated only when HIR materialises the exact body.
+    /// The projection is populated only when HIR materializes the exact body.
     /// Registry presence is deliberately insufficient: the checker retains
     /// compatibility aliases for methods HIR can skip, and a same-spelling
     /// method may be owned by a different flattened-file or package module.
@@ -1008,7 +1008,7 @@ impl LowerCtx<'_> {
     }
 
     /// Verify that actual emission fulfils the declaration-keyed body plan.
-    /// This remains a release-mode boundary diagnostic: an optimised compiler
+    /// This remains a release-mode boundary diagnostic: an optimized compiler
     /// must fail closed rather than publish a wrong `DefId -> symbol` map.
     pub(super) fn validate_impl_body_plan(
         &mut self,

@@ -1,8 +1,8 @@
 //! Regression tests: functional-update syntax `{ ..base, field: new }` must
 //! drop the old owned value of the overridden field, not leak it.
 //!
-//! Before the fix (the functional-update overridden-owned-field leak in
-//! `hew-mir/src/lower.rs`), overriding a `string`, `bytes`, or `Vec<T>`
+//! Before the fix (the functional-update overridden-owned-field leak),
+//! overriding a `string`, `bytes`, or `Vec<T>`
 //! field in a functional-update expression never called `hew_string_drop`
 //! / `hew_bytes_drop` / `hew_vec_free*` for the REPLACED value. The new
 //! record owned the replacement; the old allocation leaked permanently —

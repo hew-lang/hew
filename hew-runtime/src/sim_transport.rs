@@ -106,7 +106,7 @@ const HEW_ERR_TRANSPORT: c_int = -14;
 // distinct typed outcomes through the `c_int` return channel without
 // conflating them under the single `HEW_ERR_TRANSPORT` bucket. Production
 // transports never return these codes; only the classifier helpers below
-// inspect them, and any unrecognised negative collapses to `InvalidConn`.
+// inspect them, and any unrecognized negative collapses to `InvalidConn`.
 //
 // Values are chosen to be far from any code already used by `transport.rs`
 // (`-1`, `-14`, `HEW_CONN_INVALID`) and from each other so a future raw

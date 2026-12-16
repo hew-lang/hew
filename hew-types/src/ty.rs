@@ -676,7 +676,7 @@ pub enum Ty {
     AssocType {
         /// Carrier of the type parameter (`Ty::Named { name: "I", args: [] }`
         /// at registration time; may become a concrete `Ty` after
-        /// monomorphisation substitutes the type-arg).
+        /// monomorphization substitutes the type-arg).
         base: Box<Ty>,
         /// Trait declaration that declares the associated type.
         trait_id: crate::DefId,

@@ -86,7 +86,7 @@ fn test_close_on_both_branches() {
 }
 
 // close-in-loop-body — a fresh resource per iteration, closed each time. The
-// drop-flag is zero-initialised at the loop-body `let`, so it re-arms every
+// drop-flag is zero-initialized at the loop-body `let`, so it re-arms every
 // iteration; a stale flag would skip a later iteration's release.
 #[test]
 fn test_close_in_loop_body() {

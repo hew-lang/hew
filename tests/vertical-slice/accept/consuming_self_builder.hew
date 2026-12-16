@@ -1,6 +1,6 @@
 // A builder-terminal `consume self` inherent method: the receiver is moved
 // into the call and the produced value returned. Demonstrates `consume self`
-// on a plain (non-`#[linear]`) inherent impl — the generalised single-consume
+// on a plain (non-`#[linear]`) inherent impl — the generalized single-consume
 // surface.
 //
 // Expected stdout:

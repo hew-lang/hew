@@ -117,7 +117,7 @@ fn ast_stmt_has_break(stmt: &Stmt, query: BreakQuery, depth: usize) -> bool {
             // loop: Hew reports "break used outside of a loop" for a bare break
             // in a header with no outer loop, and binds it to the OUTER loop when
             // one exists. So a break in a block-expr header targets the enclosing
-            // loop — analyse the header at the CURRENT depth; only the body gets
+            // loop — analyze the header at the CURRENT depth; only the body gets
             // `depth + 1`.
             ast_expr_has_break(&iterable.0, query, depth)
                 || ast_block_has_break(body, query, depth + 1)
@@ -215,7 +215,7 @@ fn ast_stmt_has_break(stmt: &Stmt, query: BreakQuery, depth: usize) -> bool {
             value: Some(val), ..
         } => ast_expr_has_break(&val.0, query, depth),
         // `continue` never exits a loop, so it is invisible to the
-        // break-targeting query; it DOES leave the analysed region, jumping to
+        // break-targeting query; it DOES leave the analyzed region, jumping to
         // an enclosing loop's next iteration.
         Stmt::Continue { label } => match query {
             BreakQuery::TargetsLoop(_) => false,

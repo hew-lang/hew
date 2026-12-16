@@ -211,7 +211,7 @@ pub(crate) unsafe fn reclaim_retired_actor(actor: *mut HewActor) {
 ///
 /// Destroying the frame is what makes the actor reachable by that decision
 /// again: `destroy_parked` wins the single `… → Destroyed` CAS (FG1), runs the
-/// `coro.destroy` cleanup outline, and nulls the slot (FG4); the CAS serialises
+/// `coro.destroy` cleanup outline, and nulls the slot (FG4); the CAS serializes
 /// against any concurrent resume waking the actor at the same instant (FG2).
 /// Only the winner of that CAS reaches the `Suspended → Stopped` latch, so the
 /// state transition cannot race a resume — a resume would have refused the
@@ -268,7 +268,7 @@ pub(crate) fn abandon_parked_activation(a: &HewActor) {
         return;
     }
     // SAFETY: `a` is the actor being torn down; `destroy_parked`'s CAS guards
-    // serialise against any concurrent resume (FG1/FG2).
+    // serialize against any concurrent resume (FG1/FG2).
     let destroyed = unsafe { crate::coro_exec::destroy_parked(a) };
     if !destroyed.is_ok() {
         // A concurrent resume holds the handle, or the frame was already
@@ -444,7 +444,7 @@ pub(crate) unsafe fn cleanup_all_actors() {
     crate::scheduler::release_late_global_queue_refs();
 
     // Close the publication gate and wait for every spawn that reserved a
-    // route to either publish a fully initialised actor or roll back. No actor
+    // route to either publish a fully initialized actor or roll back. No actor
     // in LIVE_ACTORS can therefore carry an invalid or uncommitted token.
     crate::lifetime::local_handles::begin_current_shutdown();
     let actors = live_actors::drain_all_for_cleanup();
@@ -1043,7 +1043,7 @@ unsafe fn hew_actor_free_inner(actor: *mut HewActor) -> c_int {
     // shutdown). Destroy the parked frame exactly once HERE, before the
     // quiescence wait: `destroy_parked` wins the single `… → Destroyed` CAS
     // (FG1), runs the `cleanup` outline, and nulls the slot (FG4); the CAS
-    // serialises against any concurrent resume waking the actor at the same
+    // serializes against any concurrent resume waking the actor at the same
     // instant (FG2). After the destroy the slot is `Empty`, so the actor can
     // reach a quiescent terminal state through the normal path below.
     //
@@ -1932,7 +1932,7 @@ unsafe fn reclaim_terminal_enqueue_if_unowned_inner(a: &HewActor, close_dispatch
     // already passed the mailbox-open check, completed its enqueue. Once the
     // wake CAS loses to terminal and no activation owns the consumer, this
     // producer is the only remaining site guaranteed to run. Help with a
-    // serialised terminal drain so the late node cannot remain stranded.
+    // serialized terminal drain so the late node cannot remain stranded.
     if !actor_send_is_terminal(a) {
         return;
     }
@@ -1951,7 +1951,7 @@ unsafe fn reclaim_terminal_enqueue_if_unowned_inner(a: &HewActor, close_dispatch
     //
     // SAFETY: terminal state prevents a new activation from winning. A false
     // dispatch-active predicate proves no existing activation consumes the
-    // mailbox. The lock serialises other terminal helpers. By-ID callers hold a
+    // mailbox. The lock serializes other terminal helpers. By-ID callers hold a
     // send pin through this point; held-pointer callers' public contract
     // requires the actor allocation to remain live for the call.
     unsafe {

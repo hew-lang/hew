@@ -13,7 +13,7 @@
 //
 // This mirrors how large Hew projects are typically structured: a top-level
 // module (e.g. `http`) provides the most common API, while sub-modules
-// (e.g. `http.headers`, `http.status`) hold specialised helpers that
+// (e.g. `http.headers`, `http.status`) hold specialized helpers that
 // callers opt into individually.
 //
 // Run:   hew run   examples/multifile/03_text_stats/main.hew

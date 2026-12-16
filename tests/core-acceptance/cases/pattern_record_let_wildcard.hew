@@ -1,6 +1,6 @@
 // Stage-0 irrefutable-record-let reconfirmation.
 //
-// HIR materialises both listed fields as projections, including `b: _`.
+// HIR materializes both listed fields as projections, including `b: _`.
 // Drop elaboration retains the record composite release while the projected
 // string aliases receive their existing balancing releases.
 type Pair {

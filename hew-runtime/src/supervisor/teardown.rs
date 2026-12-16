@@ -893,7 +893,7 @@ impl SupervisorTeardown {
             if let Some(drop_fn) = config_drop_fn {
                 // SAFETY: drop_fn is the codegen-emitted
                 // `__hew_record_drop_inplace_<ConfigTy>` for this buffer's
-                // config struct; config_buf points at a fully-initialised
+                // config struct; config_buf points at a fully-initialized
                 // instance of it. Runs exactly once (config_buf is freed below).
                 unsafe { drop_fn(config_buf) };
             }
@@ -1321,7 +1321,7 @@ pub(crate) unsafe fn restart_child_from_spec_expected(
     //    adopt OOM — strictly OOM-only, the same bounded leak as the clone
     //    path. Do NOT add a speculative `state_drop_fn` call on this leg: the
     //    wrapper layout the drop fn expects is only guaranteed once adopt has
-    //    fully initialised the actor, so dropping a half-adopted wrapper could
+    //    fully initialized the actor, so dropping a half-adopted wrapper could
     //    double-free. The bounded OOM leak is the correct fail-closed posture.
     let new_child = if let Some(init_fn) = init_fn {
         // SAFETY: `init_fn` is a codegen-emitted thunk matching the

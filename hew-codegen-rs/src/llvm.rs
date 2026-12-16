@@ -255,7 +255,7 @@ pub fn native_emission_triple() -> String {
     let default_str = default.as_str().to_string_lossy();
 
     // Determine the arch prefix from the system default triple so we don't
-    // hard-code it; fall back to the raw default when the arch is unrecognised.
+    // hard-code it; fall back to the raw default when the arch is unrecognized.
     let arch = if default_str.starts_with("x86_64") {
         "x86_64"
     } else if default_str.starts_with("aarch64") || default_str.starts_with("arm64") {

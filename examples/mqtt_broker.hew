@@ -368,7 +368,7 @@ actor ClientHandler {
                             let req_qos: i32 = buf[topic_off + tw] as i32;
                             if req_qos > 1 || stopic.contains("#") || stopic.contains("+") {
                                 // This compact broker implements exact-topic
-                                // matching only; reject filters it cannot honor.
+                                // matching only; reject filters it cannot honour.
                                 return_codes.push(0x80 as u8);
                             } else {
                                 let _ = router.subscribe(stopic, session_id.clone(), req_qos);

@@ -31,7 +31,7 @@ use super::patterns::{
 use super::*;
 use hew_parser::ast::{NominalPatternPayload, PatternField};
 
-/// The wildcard a specialised row borrows for a slot its pattern left open.
+/// The wildcard a specialized row borrows for a slot its pattern left open.
 static WILDCARD: Pattern = Pattern::Wildcard;
 
 /// One row of the pattern matrix: one pattern per live column.

@@ -208,12 +208,12 @@ impl Checker {
     }
 
     /// The declared type of an annotated `let`/`var`, given the annotation and
-    /// the type synthesised for the initialiser.
+    /// the type synthesized for the initializer.
     ///
-    /// For most annotations the initialiser's own (possibly more specific) type
+    /// For most annotations the initializer's own (possibly more specific) type
     /// is the better binding type — it survives unification and keeps literal
     /// widths and inferred generic arguments. A `dyn Trait` annotation is the
-    /// exception: the initialiser is a CONCRETE type that has been *erased* by
+    /// exception: the initializer is a CONCRETE type that has been *erased* by
     /// a recorded `T → dyn Trait` coercion, so its storage is a two-word fat
     /// pointer, not the concrete layout. Keeping the concrete type here makes
     /// the checker and HIR disagree about the binding — HIR lowers the slot
@@ -1464,11 +1464,11 @@ impl Checker {
                 // Forward-bind for actor-lambda RHS: when `let name = actor |params| { body }`,
                 // the body may reference `name` for recursive self-dispatch (architecture §5.9
                 // ratification 2). Pre-bind the name with the Duplex type computed from
-                // param/return annotations BEFORE synthesising the body so that the recursive
+                // param/return annotations BEFORE synthesizing the body so that the recursive
                 // call resolves during body synthesis. The real `define_with_span` call below
                 // overwrites this synthetic binding with the user-visible one.
                 //
-                // WHY: statement order synthesises the RHS before inserting the let-binding
+                // WHY: statement order synthesizes the RHS before inserting the let-binding
                 //   into scope; the actor body would see `fib` as undefined.
                 // WHEN-OBSOLETE: if a general "let-rec" deferred-binding pass is added.
                 // WHAT (real solution): a proper letrec/fix-point binder in the type checker.
@@ -1900,7 +1900,7 @@ impl Checker {
                 // `self.count = ...` in an actor body writes the state binding
                 // `count`. Rewrite the target to that bare name once, here, so
                 // the whole assignment rule below — target classification,
-                // mutability, place reinitialisation, RHS checking — runs the
+                // mutability, place reinitialization, RHS checking — runs the
                 // identical path the bare spelling runs, rather than each of
                 // those steps learning about the receiver separately.
                 let receiver_target;
@@ -1949,7 +1949,7 @@ impl Checker {
                 // mutation-observation bookkeeping ignores them.
                 let outer_mutation = self.assignment_root_binding_name(&target.0);
                 let outer_mutation = outer_mutation.map(|root| self.env.begin_mutation(root));
-                // Classify the assignment target for the side-table before synthesising
+                // Classify the assignment target for the side-table before synthesizing
                 // so that the entry is always emitted whenever the target is syntactically
                 // valid, regardless of whether subsequent type-checking finds errors.
                 let assign_target_kind: Option<AssignTargetKind> = match &target.0 {
@@ -1994,8 +1994,8 @@ impl Checker {
                     // A state-field target was rewritten to its bare name
                     // above, so a `self.` target still standing here names no
                     // state field. Its receiver is not a value and must not be
-                    // synthesised as one: `check_field_access` owns that
-                    // diagnostic, and synthesising `self` would stack a second
+                    // synthesized as one: `check_field_access` owns that
+                    // diagnostic, and synthesizing `self` would stack a second
                     // error on the same mistake.
                     if self.is_actor_self_receiver(&object.0) {
                         self.synthesize(&target.0, &target.1);
@@ -2045,12 +2045,12 @@ impl Checker {
                     }
                 }
 
-                // Index targets (`obj[k] = rhs`) synthesise in assignment
+                // Index targets (`obj[k] = rhs`) synthesize in assignment
                 // context so the target type is the element/value type the RHS
                 // must match — for `HashMap<K, V>` this is the bare `V` (a read
                 // would instead yield `Option<V>`), and the checker records the
                 // `hew_hashmap_insert_layout` runtime call at the index span.
-                // Synthesising the target must not read it as a value: an
+                // Synthesizing the target must not read it as a value: an
                 // assignment overwrites the place, so a moved-out place is
                 // exactly what a re-initialization is allowed to name.
                 self.place_write_depth += usize::from(op.is_none());
@@ -2078,7 +2078,7 @@ impl Checker {
                 }
                 self.reject_invalid_writable_projection(target);
                 // Record the type-shape metadata for every accepted target
-                // immediately after synthesising the target type so the codegen
+                // immediately after synthesizing the target type so the codegen
                 // compound-assignment paths can read signedness without
                 // falling back to the unreliable `resolvedTypeOf` path.
                 if self

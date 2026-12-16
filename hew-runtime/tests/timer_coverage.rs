@@ -3,7 +3,7 @@
 //! Duration helpers are pure functions — no global state needed.
 //! Timer-wheel tests use the simulated-time API so behaviour is deterministic
 //! regardless of CI load.  Because simulated time uses global atomics, tests
-//! that toggle it are serialised via `SIMTIME_LOCK`.
+//! that toggle it are serialized via `SIMTIME_LOCK`.
 
 // Many tests deliberately exercise raw FFI functions that are inherently unsafe.
 #![expect(

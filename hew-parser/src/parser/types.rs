@@ -425,7 +425,7 @@ impl Parser<'_> {
     /// Source position convention: all type parameters must appear before
     /// any const parameters in the parameter list (e.g. `<T, U, const N: usize>`).
     /// Mixed orderings such as `<const N: usize, T>` are rejected with a
-    /// typed diagnostic to keep the Phase 0 monomorphisation key shape
+    /// typed diagnostic to keep the Phase 0 monomorphization key shape
     /// (`type_args` then `const_args`) trivially derivable from source order.
     pub(crate) fn parse_machine_generic_params(
         &mut self,
@@ -959,12 +959,12 @@ impl Parser<'_> {
         }
     }
 
-    /// Recognise and consume a `consume self` receiver at the current
+    /// Recognize and consume a `consume self` receiver at the current
     /// (first-parameter) position, returning `true` when one was eaten.
     ///
     /// One receiver token carries every mode: `self` borrows, `var self`
     /// mutates and `consume self` consumes. The retired `consuming self`
-    /// spelling is recognised here only to refuse it with the fix-it, then
+    /// spelling is recognized here only to refuse it with the fix-it, then
     /// treated as the consuming receiver so the rest of the item still parses.
     /// The optional trailing comma is also consumed so the following ordinary
     /// parameters parse cleanly.

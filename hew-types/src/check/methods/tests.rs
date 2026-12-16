@@ -520,10 +520,8 @@ mod tests {
     // per-V helpers + dual-emit `MethodCallRewrite::RewriteToFunction`
     // arms retired. Resolver-authority via `record_resolved_collection_call`
     // is now the sole admission and dispatch path; coverage lives in
-    // `tests/resolved_call_hashmap_coverage.rs` and
-    // `tests/resolved_call_hashset_coverage.rs` (catalog-side) plus the
-    // C2 `resolved_impl_call_hashmap_layout_descriptor_materialisation`
-    // integration test (codegen-side).
+    // `tests/resolved_call/resolved_call_hashmap_coverage.rs` and
+    // `tests/resolved_call/resolved_call_hashset_coverage.rs`.
 
     // ── W4.048: descriptor-driven collection method resolver ─────────────────
     //

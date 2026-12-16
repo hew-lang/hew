@@ -44,7 +44,7 @@ pub enum CliEvalError {
         stderr: String,
         exit_code: i32,
         /// Terminating signal (e.g. `8` for `SIGFPE`) when the child was
-        /// killed by a signal rather than exiting normally. Used to synthesise
+        /// killed by a signal rather than exiting normally. Used to synthesize
         /// a message when the child produced no stderr of its own.
         signal: Option<i32>,
     },
@@ -158,7 +158,7 @@ enum CompiledEvalError {
     },
 }
 
-/// Synthesise a user-facing message for a runtime failure whose child produced
+/// Synthesize a user-facing message for a runtime failure whose child produced
 /// no stderr of its own.
 ///
 /// A signal-killed child (e.g. `1 / 0` raising `SIGFPE`) reports no exit code
@@ -231,11 +231,11 @@ pub(crate) fn emit_runtime_failure_output(
     }
     if stderr.is_empty() {
         // The child died silently (e.g. classic signal-killed arithmetic trap
-        // with no stderr). Synthesise an explanation.
+        // with no stderr). Synthesize an explanation.
         eprintln!("{}", describe_runtime_failure(exit_code, signal));
     } else if signal.is_some() {
         // The child was killed by a signal and still wrote something: emit the
-        // synthesised description first so the output names the cause, then
+        // synthesized description first so the output names the cause, then
         // forward the child's own stderr for context. A logical trap no longer
         // reaches here — it exits 1 with its own complete `hew: failure:` line,
         // which is the branch below.

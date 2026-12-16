@@ -29,7 +29,7 @@ struct Case {
     trap: Option<&'static str>,
 }
 
-/// Generate a program; `only` keeps a subset of the cases (for minimisation).
+/// Generate a program; `only` keeps a subset of the cases (for minimization).
 ///
 /// # Errors
 /// Never in practice: an exhausted input yields the smallest choices.

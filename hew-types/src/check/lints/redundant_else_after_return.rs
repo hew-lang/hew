@@ -182,7 +182,7 @@ fn stmt_always_diverges(ctx: &LintCtx, stmt: &Stmt, _span: &Span) -> bool {
 /// reachability/never-type analysis) for the call cases, descends structurally
 /// into a block / expression-position `return` so a then-branch that ends in a
 /// terminator *statement* (which carries no `Never` type of its own) is still
-/// recognised.
+/// recognized.
 fn expr_always_diverges(ctx: &LintCtx, expr: &Expr, span: &Span) -> bool {
     match expr {
         Expr::Return(_) | Expr::ReturnError(_) => true,

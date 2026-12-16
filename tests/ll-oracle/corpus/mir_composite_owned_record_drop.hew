@@ -1,9 +1,7 @@
 // Compiler corpus fixture: composite owned-record drop derivation.
 //
-// Exercises the MIR composite drop-allowed + double-free derivation in
-// hew-mir/src/lower.rs: `derive_owned_record_drop_allowed`,
-// `apply_escaped_record_sibling_field_drops`, and the aggregate handle
-// double-free gate. `Bundle` owns two heap fields of DIFFERENT release
+// Exercises the compiler's drop and double-free handling of a composite owned
+// record. `Bundle` owns two heap fields of DIFFERENT release
 // classes — a single-pointer `string` (`hew_string_drop`) and a fat
 // `Vec<string>` (`hew_vec_free_owned`). The record's drop glue
 // (`__hew_record_drop_inplace_Bundle`) must release BOTH members exactly

@@ -64,7 +64,7 @@ pub enum CallAbiHint {
 /// The resolver's caller is responsible for translating a `Ty` into a
 /// `TyPattern` for matching, and for evaluating bound-satisfaction on
 /// concrete `TyPattern`s. Storing `Ty` directly inside `ImplDef` is
-/// rejected because `Ty` is checker-internal and not serialisable.
+/// rejected because `Ty` is checker-internal and not serializable.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum TyPattern {
     /// Pattern variable bound to whatever concrete pattern appears at this
@@ -75,7 +75,7 @@ pub enum TyPattern {
     Parameter(crate::ParamHead),
     /// Match a concrete primitive named exactly (e.g. `"i64"`, `"bool"`,
     /// `"String"`). Names follow [`MarkerTrait::Display`]-style canonical
-    /// spellings (lowercase for primitives, capitalised for `String`).
+    /// spellings (lowercase for primitives, capitalized for `String`).
     Primitive(String),
     /// Match a named generic constructor: `HashMap<K, V>` →
     /// `App { ctor: "HashMap", args: [Var("K"), Var("V")] }`.

@@ -308,7 +308,7 @@ fn single_worker_message_budget_and_restart_budget_bound_execution() {
         // the mutex lock in `notify_restart` in the same supervisor thread).
         // `hew_supervisor_get_child_wait` then reads `children[0]` and, on
         // the slow (condvar) path, does so under the restart-notify mutex,
-        // which is the formally synchronised access.  On the fast path the
+        // which is the formally synchronized access.  On the fast path the
         // h-b chain from `test_wait_for_restart`'s mutex reacquire still
         // holds, but using `get_child_wait` makes the intended
         // synchronization explicit.

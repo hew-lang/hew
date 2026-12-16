@@ -18,7 +18,7 @@
 //!
 //! The rewrite yields the same boolean value in any context, so unlike the
 //! position-sensitive lints this one fires wherever the shape appears
-//! (statement, block tail, `let` initialiser, argument, …).
+//! (statement, block tail, `let` initializer, argument, …).
 
 use hew_parser::ast::{Block, Expr, Literal, Span, Stmt};
 

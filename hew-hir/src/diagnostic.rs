@@ -284,7 +284,7 @@ pub enum HirDiagnosticKind {
     },
     /// A generic-function call's recorded `call_type_args` failed the
     /// `ResolvedTy::from_ty` boundary conversion. Same shape as
-    /// `CheckerBoundaryViolation` but specific to the monomorphisation
+    /// `CheckerBoundaryViolation` but specific to the monomorphization
     /// side-table so the diagnostic message can point at the registry
     /// path. Fail-closed per `checker-authority` (P0) — never silently
     /// drop a poisoned `call_type_args` entry.
@@ -411,7 +411,7 @@ pub enum HirDiagnosticKind {
     /// `BindingRef { resolved: ResolvedRef::Item(_), name }` and `name`
     /// is not in the module's callable set
     /// (stdlib catalog + monomorphic + generic user functions + extern fns +
-    /// monomorphisation mangled names + recognised runtime-ABI bridges
+    /// monomorphization mangled names + recognized runtime-ABI bridges
     /// such as `supervisor_stop`). In practice this is
     /// defense-in-depth: source registration and the catalogue keep
     /// `Item`-resolved callees inside that set. A surface program that

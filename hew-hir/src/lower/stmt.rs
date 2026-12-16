@@ -57,7 +57,7 @@ impl LowerCtx<'_> {
     /// group, followed by another group for each nested aggregate field.
     #[expect(
         clippy::too_many_lines,
-        reason = "aggregate let validation and checker-plan materialisation stay together so \
+        reason = "aggregate let validation and checker-plan materialization stay together so \
                   every canonical field is represented in the ordered destructure group"
     )]
     pub(super) fn lower_stmt_multi(
@@ -225,7 +225,7 @@ impl LowerCtx<'_> {
                                             .into(),
                                     },
                                     field.span.clone(),
-                                    "record pattern plan cannot be materialised",
+                                    "record pattern plan cannot be materialized",
                                 ));
                                 return vec![HirStmt {
                                     node: self.ids.node(),
@@ -329,7 +329,7 @@ impl LowerCtx<'_> {
                             return stmt;
                         }
                     }
-                    // Fail-closed: a let-else with no initialiser, or whose
+                    // Fail-closed: a let-else with no initializer, or whose
                     // pattern could not be resolved, lowers to an unsupported
                     // marker (diagnostics already pushed by lower_let_else).
                     return HirStmt {
@@ -493,8 +493,8 @@ impl LowerCtx<'_> {
             } => {
                 // Lower a statement-position `if` to `HirStmtKind::Expr` so
                 // that sub-expression walkers (e.g. emit-cycle detection) can
-                // descend into the branches.  `else if` chains are not yet
-                // wired; they fall through to Unsupported to stay fail-closed.
+                // descend into the branches.  An `else if` chain lowers the
+                // nested `if` recursively.
                 let lowered_condition = self.lower_expr(condition, IntentKind::Read);
                 let then_hir_block = self.lower_block(then_block, &ResolvedTy::Unit);
                 let then_ty = then_hir_block.ty.clone();

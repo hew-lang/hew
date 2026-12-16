@@ -91,7 +91,7 @@ impl ExitStatusAuthority {
     pub(crate) const fn new() -> Self {
         #[allow(
             clippy::declare_interior_mutable_const,
-            reason = "array initialiser for atomics; each element is a distinct value"
+            reason = "array initializer for atomics; each element is a distinct value"
         )]
         const FREE: AtomicU64 = AtomicU64::new(0);
         Self {

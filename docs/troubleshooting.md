@@ -63,7 +63,7 @@ What to check:
 
 - `Error: cannot find libhew.a. Build with: make stdlib` only happens on a
   **source checkout**: `cargo build -p hew-cli --bin hew` builds the driver
-  alone, and `hew build` also need the combined runtime +
+  alone, but `hew run` and `hew build` also need the combined runtime +
   stdlib staticlib (`libhew_native.a` on Unix, `hew_native.lib` on Windows) in
   the Cargo output. Run
   `make stdlib` (equivalent to `cargo build -p hew-lib`) once, or use
@@ -221,8 +221,7 @@ module, and directory modules belong to a package`: run `hew init` in the
   hew doc std/ --output-dir doc/std
   ```
 
-  This is the recommended discovery workflow today; `hew doc --list` does not
-  exist.
+  There is no `hew doc --list`; browse the generated pages instead.
 
 See also:
 [`../examples/directory_module_demo/README.md`](../examples/directory_module_demo/README.md),

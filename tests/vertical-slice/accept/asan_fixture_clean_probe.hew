@@ -8,8 +8,7 @@
 // Shapes covered:
 //   Vec<string> index-into-compare — each `xs[i] == "..."` previously leaked
 //   one retained hew_vec_get_str node (a constant leak independent of any
-//   loop, invisible to slope oracles).  Fixed by the nested_fresh_string_temp_
-//   drop admission arm in hew-mir/src/lower.rs.
+//   loop, invisible to slope oracles).
 //
 //   Vec<string> local drop — a local Vec<string> that goes out of scope must
 //   have its backing buffer and all element strings freed.  Previously leaked

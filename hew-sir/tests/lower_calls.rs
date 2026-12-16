@@ -534,7 +534,7 @@ fn recursive_scalar_call_resolves_to_its_own_callable_id() {
 }
 
 /// Generic SIR instances are discovered from checked call-site facts rather
-/// than copied from HIR's legacy monomorphisation registry.  This exercises
+/// than copied from HIR's legacy monomorphization registry.  This exercises
 /// three core requirements together: nested generic forwarding, per-instance
 /// deduplication, and a header-first self-recursive instance.
 #[test]

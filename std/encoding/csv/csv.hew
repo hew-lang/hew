@@ -131,7 +131,7 @@ pub fn parse_file(path: string) -> Table fails CsvError {
 ///   2 = InQuoted      — inside a quoted field (newlines are data)
 ///   3 = AfterClosingQuote — just saw closing '"'; expect ',' or row terminator
 ///
-/// Row terminators: bare '\n' or '\r\n'. The '\r\n' case is recognised by
+/// Row terminators: bare '\n' or '\r\n'. The '\r\n' case is recognized by
 /// peeking at the character after '\r' inside the loop — both characters are
 /// consumed before advancing to the next field. Inside a quoted field
 /// (state 2), '\r\n' is preserved verbatim in the field value per RFC 4180 §2.6.

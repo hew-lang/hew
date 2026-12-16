@@ -9,7 +9,7 @@
 //
 // Before this fix, `lower_type` did not resolve `Hue` in annotation position,
 // `lookup_variant_constructor` did not resolve `Hue::Blue` through the alias,
-// and `resolve_named_type_ref` did not canonicalise `Hue` in type-annotation
+// and `resolve_named_type_ref` did not canonicalize `Hue` in type-annotation
 // position.
 //
 // Harness verb: hew run

@@ -103,7 +103,7 @@ struct DocumentState {
     parse_result: ParseResult,
     type_output: Option<TypeCheckOutput>,
     /// Files the resolved module graph reaches, so an edit to one of them
-    /// re-analyses this document. `None` when the frontend stopped before
+    /// re-analyzes this document. `None` when the frontend stopped before
     /// resolution completed, which leaves the dependency set unknown.
     dependency_uris: Option<Vec<Url>>,
     diagnostics_by_uri: DiagnosticMap,

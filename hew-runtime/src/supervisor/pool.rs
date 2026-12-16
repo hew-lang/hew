@@ -1377,7 +1377,7 @@ mod tests {
     /// `u64` ABI param specifically so a huge, never-legitimately-in-range
     /// index is rejected as `Dead(UnknownSlot)` on its own, with no
     /// dependence on codegen not truncating it upstream (belt-and-suspenders
-    /// with the codegen-side fix in `hew-codegen-rs/src/runtime_abi.rs`).
+    /// with the codegen side).
     #[test]
     fn pool_child_get_huge_index_returns_dead_unknown_slot_not_aliased_member() {
         let _rt = crate::runtime_test_guard();

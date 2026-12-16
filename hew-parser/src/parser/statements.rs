@@ -227,7 +227,7 @@ impl Parser<'_> {
                 // `if let`, `match`), promote it to the block's trailing expression.
                 // These forms produce a value — the HIR/MIR pipeline reads
                 // `block.trailing_expr` as the return value of the block; a
-                // `Stmt::If`/`Stmt::Match` leaves the return slot uninitialised.
+                // `Stmt::If`/`Stmt::Match` leaves the return slot uninitialized.
                 let at_tail = self.peek() == Some(&Token::RightBrace);
                 let is_value_bearing = matches!(
                     stmt.0,
@@ -575,7 +575,7 @@ impl Parser<'_> {
                 // WHY empty span: `Stmt::If` does not store individual block
                 // spans; they are consumed inside `parse_block` and not
                 // propagated.  Recovering them without modifying `Stmt::If`
-                // (which would cascade through HIR/MIR and serialisers) is out
+                // (which would cascade through HIR/MIR and serializers) is out
                 // of scope for this slice.
                 //
                 // CONSERVATIVE CORRECTNESS: `span_contains_offset` in
@@ -863,12 +863,12 @@ impl Parser<'_> {
                 // fallback clause, parsed AFTER the value and BEFORE the
                 // terminating `;`. The else block is carried structurally so
                 // the checker can enforce that it diverges; it is NOT desugared
-                // away here. An `else` with no initialiser (`let x else {…}`)
+                // away here. An `else` with no initializer (`let x else {…}`)
                 // has nothing to bind, so it is rejected.
                 let else_block = if self.eat(&Token::Else) {
                     if value.is_none() {
                         self.error(
-                            "`let … else { … }` requires an initialiser before the \
+                            "`let … else { … }` requires an initializer before the \
                              `else` clause"
                                 .to_string(),
                         );

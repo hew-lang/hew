@@ -286,10 +286,8 @@ pub unsafe extern "C" fn hew_supervisor_child_count(sup: *mut HewSupervisor) -> 
 ///
 /// # C ABI
 ///
-/// This function is part of the Hew v0.5 static-child lookup surface.
-/// It is added to the MIR runtime-ABI allowlist in `hew-mir/src/runtime_symbols.rs`.
-/// The MIR `CallRuntimeAbi` producer for dotted-access lowering is deferred
-/// until the `Instr::CallRuntimeAbi` emitter shape is established.
+/// This function is part of the static-child lookup surface; its runtime-call
+/// row lives in `hew-types/src/runtime_call/family_row.rs`.
 #[no_mangle]
 pub unsafe extern "C" fn hew_supervisor_child_get(
     sup: *mut HewSupervisor,
@@ -1095,7 +1093,7 @@ pub unsafe extern "C" fn hew_supervisor_set_child_init_fn(
 /// The config buffer is a flat snapshot of the moved-in config value and OWNS
 /// its inner owned fields (the init thunks only CLONE from them). Without this
 /// drop glue those fields leak at teardown. Codegen calls this once, after the
-/// config buffer is materialised, when the config struct has any owned field.
+/// config buffer is materialized, when the config struct has any owned field.
 /// An all-scalar config never calls it (`config_drop_fn` stays `None`).
 ///
 /// Idempotent: re-registration with the same fn is a no-op; a CONFLICTING fn is

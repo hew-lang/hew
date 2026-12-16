@@ -12,7 +12,7 @@
 # (absence is the fail-closed "no mint" default), and a handful of
 # runtime-call families look up rows by C symbol (see hew-sir/src/resource.rs,
 # hew-types/src/runtime_call.rs, hew-types/src/runtime_call/file_resources.rs,
-# hew-types/src/check/registration.rs). Do not add a row just to lower a count.
+# hew-types/src/check/registration/). Do not add a row just to lower a count.
 #
 #   result = "fresh" | "owned" | "retained" | "borrowed" | "none"
 #   params = ["borrow" | "consume" | "retain", ...]
@@ -72,10 +72,7 @@
 # identity_format_result_retention,os_io_string_result_retention}.rs,
 # hew-std/src/{last_error_retention,string_result_retention,
 # os_io_string_retention,websocket_string_result_retention}.rs, and
-# hew-std/src/http/string_result_retention.rs (hew-lang/hew#2828), and
-# hew-runtime/tests/stream_sink_result_retention.rs for the file-backed sink
-# handle, where the sole-owner reading is that releasing one result leaves a
-# concurrently live one fully usable rather than a refcount header read.
+# hew-std/src/http/string_result_retention.rs (hew-lang/hew#2828).
 #
 # Those criteria do not catch one shape: a callee that allocates fresh, hands
 # the caller a genuinely sole-owned buffer, and separately stashes a raw
@@ -1409,7 +1406,7 @@ non-declarable = [
   #
   # The 2-arg shape exists only to satisfy codegen. The user-facing surface is
   # 1-arg — `link(target)` / `monitor(target)` — and
-  # `hew-mir/src/lower/actor.rs` synthesizes `hew_actor_self()` as arg0 for
+  # the compiler synthesizes the calling actor as arg0 for
   # every call it emits, matching Erlang/OTP `link(Pid)`. Withdrawing the raw
   # symbols therefore makes the destination structurally the CALLING actor:
   # user code can only cause its own actor to receive the signal it just asked
@@ -6113,7 +6110,7 @@ params = ["borrow", "borrow", "borrow"]
 release-symbol = ""
 discharge-depth = "none"
 
-# hew-runtime/src/supervisor.rs: maps a stable pool index to a static child
+# hew-runtime/src/supervisor/pool.rs: maps a stable pool index to a static child
 # slot. The aggregate result carries only scalar words and owns no resource.
 [[ownership.contracts]]
 symbol = "hew_local_pid_supervisor_pool_child_ref_get"
@@ -6122,8 +6119,6 @@ params = ["borrow", "borrow", "borrow"]
 release-symbol = ""
 discharge-depth = "none"
 
-# hew-runtime/src/supervisor.rs: owner-scoped stable-role tell. The payload is
-# deep-copied by the mailbox before this call returns.
 [[ownership.contracts]]
 symbol = "hew_http_last_listen_errno"
 result = "none"

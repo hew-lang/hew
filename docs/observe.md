@@ -139,13 +139,13 @@ Expected useful output includes:
 - Scrape samples labelled with handlers such as `Counter.increment` and
   `Counter.total`.
 
-`observe.barrier()` is a current synchronization helper, not a metric API. It
+`observe.barrier()` is a synchronization helper, not a metric API. It
 waits until actor dispatches that started before the call have reached their
 observe-attribution point and returns `Result<(), ObserveError>`. It returns
 `ObserveError.ActorTurn` inside an actor dispatch and `ObserveError.TimedOut`
-when the native runtime's bounded 30-second wait expires. In WASI it is
-currently a no-op success because the WASI driver does not have the native
-attribution probe path.
+when the native runtime's bounded 30-second wait expires. In WASI it returns
+`Ok` at once: the single driver publishes attribution as each dispatch ends,
+so there is nothing to wait for.
 
 ## Metrics surface
 

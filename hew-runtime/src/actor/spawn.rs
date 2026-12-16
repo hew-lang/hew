@@ -314,13 +314,13 @@ unsafe fn finalize_spawned_actor(raw: *mut HewActor, identity: SpawnIdentity) ->
                     (*raw).native_completion().cloned(),
                 )
                 .expect("a fresh publication lease registers one actor");
-            // Initialise the complete semantic identity before publishing liveness.
-            // SAFETY: raw is owned by this unpublished spawn and fully initialised.
+            // Initialize the complete semantic identity before publishing liveness.
+            // SAFETY: raw is owned by this unpublished spawn and fully initialized.
             (*raw).local_pid_id = token;
             #[cfg(all(test, not(target_arch = "wasm32")))]
             run_spawn_publication_hook();
             // The reserved slot belongs to this spawn, so tracking cannot collide.
-            // SAFETY: caller guarantees raw is valid and fully initialised.
+            // SAFETY: caller guarantees raw is valid and fully initialized.
             let tracked = live_actors::track_actor(raw);
             debug_assert!(tracked, "a reserved identity tracks its own actor");
             true

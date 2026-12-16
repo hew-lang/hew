@@ -242,7 +242,7 @@ impl RuntimeCallFamily {
         }
     }
 
-    /// True for compiler-recognised MIR spellings with no runtime export.
+    /// True for compiler-recognized MIR spellings with no runtime export.
     #[must_use]
     pub const fn is_synthetic_mir_symbol(self) -> bool {
         matches!(
@@ -313,7 +313,7 @@ impl RuntimeCallFamily {
     ///
     /// LESSONS P0 `boundary-fail-closed`: a missed consume-mark leaks
     /// the handle (drop fires once on a still-live handle) — it never
-    /// double-frees. So the safe default for unrecognised cases is
+    /// double-frees. So the safe default for unrecognized cases is
     /// `false` (borrowing), preserved here by the explicit closed-set
     /// listing.
     #[must_use]
@@ -666,7 +666,7 @@ impl RuntimeCallFamily {
     /// Classify the family's async-suspending behaviour, if any.
     ///
     /// Source of truth: the HIR await-classifier at
-    /// `hew-hir/src/lower.rs` — `is_stream_send_await`
+    /// `hew-hir/src/lower/stmt.rs` — `is_stream_send_await`
     /// (`c_symbol == "hew_sink_write_bytes"`) and the duplex-close
     /// await arm (`c_symbol == "hew_duplex_close"`). The suspending
     /// channel/stream recv path rides the element-layout-witness

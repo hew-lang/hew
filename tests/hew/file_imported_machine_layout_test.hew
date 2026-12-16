@@ -1,5 +1,5 @@
 //! A machine flattened from a file import must be lowered exactly once so its
-//! monomorphisation and runtime layout retain one canonical key.
+//! monomorphization and runtime layout retain one canonical key.
 
 import "file_imported_machine_support/machine.hew";
 

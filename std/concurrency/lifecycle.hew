@@ -2,7 +2,7 @@
 
 /// Why a lifecycle-managed service faulted.
 pub enum LifecycleError {
-    /// Initialisation failed before the service started.
+    /// Initialization failed before the service started.
     StartFailed(string);
     /// The running service crashed.
     Crashed(string);

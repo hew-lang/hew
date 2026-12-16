@@ -1,5 +1,5 @@
 // Generic fn that uses T in an operation (Vec<T> element access) and returns
-// it, monomorphised at i64 AND string in one program. Proves the generic-fn
+// it, monomorphized at i64 AND string in one program. Proves the generic-fn
 // body lowers polymorphically through HIR -> MIR -> LLVM for an owned-type
 // instantiation (string) as well as a BitCopy one (i64).
 //

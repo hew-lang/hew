@@ -286,7 +286,7 @@ fn synth_fn_with_tail(name: &str, item_id: u32, tail: HirExpr) -> HirItem {
 fn item_callee_not_in_callable_set_emits_callable_unsupported_in_mir() {
     // Synthetic call to `phantom_callee` resolved as `Item(ItemId(42))` —
     // no `HirItem::Function` named `phantom_callee` exists in the module,
-    // no stdlib catalog entry by that name, no extern fn, no monomorphisation.
+    // no stdlib catalog entry by that name, no extern fn, no monomorphization.
     // The gate must surface `CallableUnsupportedInMir`.
     let main = synth_fn_with_tail("main", 0, synth_call_with_item_callee("phantom_callee", 42));
     let items = vec![main];

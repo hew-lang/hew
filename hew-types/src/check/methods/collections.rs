@@ -528,7 +528,7 @@ impl Checker {
                 );
             }
             Err(LookupError::NoImpl { .. } | LookupError::UnknownMethod { .. }) => {
-                // Unrecognised receiver shape or method — should not occur
+                // Unrecognized receiver shape or method — should not occur
                 // because callers gate by ctor/method names matching the
                 // registry. Emit a fail-closed `InvalidOperation` so any
                 // future drift surfaces loudly rather than silently
@@ -640,7 +640,7 @@ impl Checker {
 
     /// Record one Vec resolved call, selecting its symbol through the shared
     /// source-derived Vec authority. Abstract element methods retain the
-    /// registry's `_FAMILY` placeholder for MIR monomorphisation.
+    /// registry's `_FAMILY` placeholder for MIR monomorphization.
     pub(in crate::check) fn record_resolved_vec_call(
         &mut self,
         method: &str,
@@ -774,11 +774,11 @@ impl Checker {
     /// a bare `T`, or a composite that *contains* one (`W<T>`, `Option<T>`,
     /// `(T, i64)`, `Vec<T>`). Such an element cannot be classified to a concrete
     /// runtime symbol at check time: its owned-vs-plain / Copy-vs-heap verdict
-    /// depends on the monomorphised argument, so eager resolution on the generic
+    /// depends on the monomorphized argument, so eager resolution on the generic
     /// spine can pick a different ABI than the constructor codegen stamps for the
     /// concrete instantiation (the #2737 clone-thunk divergence — `W<T>`
     /// classified owned generically vs the plain all-scalar `W<i64>`). Marking it
-    /// abstract routes the method through the per-monomorphisation re-resolver
+    /// abstract routes the method through the per-monomorphization re-resolver
     /// (MIR `resolve_polymorphic_vec_element_symbol`), which classifies the
     /// substituted element and stays congruent with the constructor by
     /// construction (`dedup-semantic-boundary`).
@@ -950,7 +950,7 @@ impl Checker {
 
     /// Code-side hook dispatch for the genuinely divergent per-collection
     /// admission policy: element validation, the `HashSet` lowering fact, and
-    /// `ResolvedCall` recording.  This is the "do not centralise the decision"
+    /// `ResolvedCall` recording.  This is the "do not centralize the decision"
     /// half of the refactor — the validators/recorders stay as separate
     /// functions; this only selects which named hook each `(kind, method)` runs,
     /// in one place instead of three mirrored resolvers.

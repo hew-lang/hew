@@ -19,7 +19,7 @@
 //!
 //! - `hew_stream_next_layout` / `hew_stream_try_next_layout` /
 //!   `hew_stream_pop_layout` are the recv entries: an element-layout witness
-//!   selects the envelope decode (string elements materialise a refcount-1,
+//!   selects the envelope decode (string elements materialize a refcount-1,
 //!   managed `*mut HewString` via
 //!   [`crate::channel_common::decode_elem_envelope`] the MIR drop spine releases
 //!   through `hew_string_drop`; bytes elements a fresh refcounted
@@ -2551,7 +2551,7 @@ pub unsafe extern "C" fn hew_stream_await_next(
 // bytes elements stay content-encoded, so the witness path composes with
 // platform backings (TCP, file, lines/chunks adapters) that produce raw byte
 // envelopes natively. Layout-managed (heap-owning) elements exist only on
-// in-memory channel pipes — the typed-serialise send below fails closed on any
+// in-memory channel pipes — the typed-serialize send below fails closed on any
 // other sink kind.
 
 /// Send one element of any witness-describable type into a sink.
@@ -4510,7 +4510,7 @@ mod tests {
     }
 
     /// String elements ride the witness path content-encoded: the sink reads
-    /// the caller's string slot, the stream materialises a fresh managed
+    /// the caller's string slot, the stream materializes a fresh managed
     /// string. An empty string survives as `Some("")` (rc 1).
     #[test]
     fn layout_stream_string_roundtrip_preserves_empty() {
@@ -4559,7 +4559,7 @@ mod tests {
         }
     }
 
-    /// Bytes elements: the envelope is the content bytes; decode materialises
+    /// Bytes elements: the envelope is the content bytes; decode materializes
     /// an owned `BytesTriple`. A present zero-length item keeps the documented
     /// EOF narrowing (rc 0), matching `hew_stream_next_bytes`.
     #[test]

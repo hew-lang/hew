@@ -175,7 +175,7 @@ impl LowerCtx<'_> {
 
     /// Emit a `Display::fmt` static trait-dispatch over an abstract type
     /// parameter `type_param_name` (#1565). The concrete `Display` impl is
-    /// selected per monomorphisation, which fails closed if no impl is
+    /// selected per monomorphization, which fails closed if no impl is
     /// registered. Result is always `string`.
     pub(super) fn build_display_static_dispatch(
         &mut self,
@@ -285,7 +285,7 @@ impl LowerCtx<'_> {
         span: Span,
     ) -> Option<(String, hew_types::DefId, hew_types::DefId)> {
         // Resolve the Display method name through the lang-item registry.
-        // Missing entry is fail-closed: f-string lowering cannot synthesise
+        // Missing entry is fail-closed: f-string lowering cannot synthesize
         // dispatch without a method-name binding.
         let Some(display_binding) = self.lang_items.get(hew_types::LANG_ITEM_DISPLAY_FMT) else {
             self.diagnostics.push(HirDiagnostic::new(
@@ -359,7 +359,7 @@ impl LowerCtx<'_> {
             ResolvedTy::Duration => self.dispatch_display_to_named_impl(&ty, value, span),
             ResolvedTy::Named { head, .. } => {
                 // An abstract type parameter `T: Display` (the checker lowers
-                // `T` to a bare `Named`) defers to per-monomorphisation static
+                // `T` to a bare `Named`) defers to per-monomorphization static
                 // dispatch; a concrete user type calls its `impl Display` fmt
                 // symbol directly (byte-identical to the pre-#1565 path).
                 if let hew_types::TypeHead::Param(parameter) = head {
@@ -376,7 +376,7 @@ impl LowerCtx<'_> {
                 // Abstract type parameter `T` carrying a `Display` bound — the
                 // checker's `require_display_impl` / generic-bound gate already
                 // verified it. Defer the concrete `Display::fmt` selection to
-                // monomorphisation (#1565); the concrete type is never
+                // monomorphization (#1565); the concrete type is never
                 // re-derived here.
                 let type_param_name = *name;
                 self.build_display_static_dispatch(value, display_target, type_param_name, span)
@@ -510,7 +510,7 @@ impl LowerCtx<'_> {
     /// Interpolating a value whose `impl Display` block is generic
     /// (`impl<E> Display for ActorError<E>`) needs the same
     /// checked type arguments an ordinary `value.fmt()` call gets.
-    /// The f-string spine synthesises its own call site, so no checker
+    /// The f-string spine synthesizes its own call site, so no checker
     /// `call_type_args` entry exists for it; the concrete type's own arguments
     /// are the substitution, taken positionally against the impl block's
     /// declared parameters.

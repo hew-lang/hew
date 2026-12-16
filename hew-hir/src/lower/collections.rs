@@ -808,7 +808,7 @@ impl LowerCtx<'_> {
         // iteration (as `lower_array_literal` does per element): the already-sound
         // per-slot `push_owned`/`push_str` clone deep-copies each slot into an
         // independent owner and the source place drops exactly ONCE at its own
-        // enclosing scope. No second owner is ever materialised, and the source
+        // enclosing scope. No second owner is ever materialized, and the source
         // stays live (no accept-set regression to use-of-moved-value).
         //
         // A VALUE-PRODUCING source (call, constructor, literal, array/map

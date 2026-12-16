@@ -60,7 +60,7 @@ pub(in crate::check) struct PrimarySigScope {
 /// Every key one impl method's declaration identity is published under.
 ///
 /// Ownership is exclusive: a generic declaration holds `shared` + `canonical`
-/// and no mangled key; a concrete specialisation holds only `mangled`. The two
+/// and no mangled key; a concrete specialization holds only `mangled`. The two
 /// sets never overlap, so `impl Render for Box<i64>` cannot claim the identity
 /// `impl<T> Render for Box<T>` published.
 struct ImplMethodDeclarationKeys {
@@ -223,7 +223,7 @@ const FAILURE_HEW: &str = include_str!("../../../../std/failure.hew");
 ///   unsafe heap primitives; A605 keeps them compiler-internal-only — no user
 ///   surface may reach them. Codegen synthesizes their trampoline bodies from
 ///   the catalog id threaded on `RawMirFunction::intrinsic_id` (Decision 4
-///   Option A); an unrecognised id is fail-closed (D343), never a silent
+///   Option A); an unrecognized id is fail-closed (D343), never a silent
 ///   empty-body no-op.
 /// - `std.encoding.utf8` — validating and explicitly lossy byte decoding.
 ///   These are ordinary typed Hew declarations whose exact canonical source

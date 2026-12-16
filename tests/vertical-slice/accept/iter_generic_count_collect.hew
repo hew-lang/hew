@@ -1,10 +1,10 @@
-//! Runnable check for monomorphising a generic terminal whose type parameter
+//! Runnable check for monomorphizing a generic terminal whose type parameter
 //! is reachable only through a where-clause associated-type projection.
 //!
 //! `count_items<I, A>` and `collect_items<I, A>` carry a free `A` that never
 //! appears in a value parameter or the return position of `count_items` — it
 //! is bound solely by `where I: Iterator<Item = A>`. The collector pins `A`
-//! from `I`'s concrete associated type, so the call monomorphises and lowers
+//! from `I`'s concrete associated type, so the call monomorphizes and lowers
 //! through MIR. `std::iter::count`/`collect` carry `A` in exactly this
 //! position, which is what makes the generic free-function adapters usable.
 //!

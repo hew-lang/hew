@@ -852,14 +852,14 @@ impl Checker {
     /// Validates `record_init_type_args` at the checker output boundary.
     ///
     /// Mirrors `validate_call_type_args_output_contract` for the record-init
-    /// monomorphisation surface:
+    /// monomorphization surface:
     ///
     /// 1. **Orphaned span** — the `SpanKey` is absent from the post-validation
-    ///    `expr_types` map (the initialiser expression was pruned for leaked
+    ///    `expr_types` map (the initializer expression was pruned for leaked
     ///    inference vars or cascading errors). The associated type arguments
     ///    must not cross into HIR / MIR.
     /// 2. **Leaked inference variable** — any type argument still contains an
-    ///    unresolved `Ty::Var`.  Downstream HIR monomorphisation requires
+    ///    unresolved `Ty::Var`.  Downstream HIR monomorphization requires
     ///    every arg to be fully concrete.
     fn validate_record_init_type_args_output_contract(
         record_init_type_args: &mut HashMap<SpanKey, Vec<Ty>>,
@@ -1301,7 +1301,7 @@ impl Checker {
     ///
     /// Inside a generic template the element is not a concrete layout yet, so
     /// the copy mode must be *proven from the bound*: an unbounded parameter is
-    /// a resource at some monomorphisation, and the borrowed form is the one
+    /// a resource at some monomorphization, and the borrowed form is the one
     /// that is sound at every instantiation.
     ///
     /// `None` means the element is not iterable at all and a diagnostic was

@@ -2,7 +2,7 @@
 //!
 //! `clone <enum>` deep-clones a tagged-union value through the enum twin of the
 //! record-clone thunk (`__hew_enum_clone_inplace_<E>`), keyed by the
-//! monomorphised layout (`Maybe$$i64` for a generic instantiation). An
+//! monomorphized layout (`Maybe$$i64` for a generic instantiation). An
 //! owned-heap payload (a `string`) is duplicated into an INDEPENDENT owner, so
 //! the source and the clone can each be dropped without a double-free; an
 //! all-`BitCopy` payload (`i64`) is duplicated by the wholesale memcpy. An enum

@@ -1,5 +1,5 @@
 // Static trait dispatch through a where-clause bound: `area` and `label` are
-// selected per monomorphised instance from the concrete impl, not from the
+// selected per monomorphized instance from the concrete impl, not from the
 // trait declaration. The same two impls are reached dynamically through a
 // `dyn` value so the static and erased paths can be compared side by side.
 trait Shape {

@@ -78,7 +78,7 @@ pub mod cont {
         b.resumes += 1;
         // The compiler/runtime contract keeps storage live across resume. Do
         // not assume that outcome publication and the prefix agree: check the
-        // driver's behavior for every combination of these two observations.
+        // driver's behaviour for every combination of these two observations.
         (*b.state).status = b.next_status;
         (*b.state).private = b.next_private;
         (*frame.cast::<Frame>()).done = b.next_done;
@@ -111,7 +111,7 @@ enum Expected {
     Reject,
 }
 
-// Declarative boundary contract. Rows describe allowed observable behavior,
+// Declarative boundary contract. Rows describe allowed observable behaviour,
 // rather than executing or extracting the implementation's branches.
 fn expectation(status: u8, present: bool, done: bool, ready: bool) -> Expected {
     use Expected::*;

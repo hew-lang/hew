@@ -3,9 +3,9 @@
 //! `Bag { items: Vec::new() }` constructs a generic record whose `items` field
 //! type (`Vec<T>`) CONTAINS the type parameter without being the bare parameter.
 //! Inference now seeds that parameter from the field initializer, so the
-//! construction monomorphises to `Bag<i64>` (previously the initializer kept the
+//! construction monomorphizes to `Bag<i64>` (previously the initializer kept the
 //! raw `Vec<T>` and tripped `E_MIR: unknown type T` at the MIR boundary). The
-//! deep clone of the monomorphised record duplicates the `Vec` field into an
+//! deep clone of the monomorphized record duplicates the `Vec` field into an
 //! INDEPENDENT buffer: mutating the source after the clone leaves the clone
 //! untouched, and both owners drop their buffer without a double-free.
 //!

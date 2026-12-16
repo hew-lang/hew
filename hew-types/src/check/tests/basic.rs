@@ -1070,8 +1070,8 @@ fn literal_backed_binding_keeps_numeric_mismatch_diagnostic() {
 }
 
 /// `var` bindings with an untyped integer literal remain inferable (not
-/// immediately materialised to I64) so that use-site context can narrow them.
-/// Regression: if `var passed = 0` materialises to I64 before `passed +
+/// immediately materialized to I64) so that use-site context can narrow them.
+/// Regression: if `var passed = 0` materializes to I64 before `passed +
 /// fn_returning_i32()` constrains it, the arithmetic site gets
 /// IntArithChecked{I64, I32} in MIR.
 #[test]

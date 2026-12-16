@@ -307,7 +307,7 @@ impl<'ctx> DebugEmitter<'ctx> {
             /* is_definition */ true,
             // The declaration line is the scope line, so the function's first
             // row is its declaration, as in a compiled C function, and the
-            // argument spills sit on it. gdb, which analyses the frame setup
+            // argument spills sit on it. gdb, which analyzes the frame setup
             // itself for a producer it does not know, then skips to the next
             // line row and stops with the parameters stored. LLVM ends the
             // prologue on the first spill, so lldb stops there too.

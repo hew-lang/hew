@@ -3,7 +3,7 @@
 use super::*;
 
 /// Identify declarations whose old receiver-and-method linker spelling is
-/// shared by another authored or materialised implementation body. This is a
+/// shared by another authored or materialized implementation body. This is a
 /// physical symbol collision check over the checker's already-minted rows;
 /// declaration selection still comes from exact occurrences and `DefId`.
 pub(super) fn impl_method_symbol_collisions(
@@ -408,11 +408,11 @@ pub(super) fn plan_impl_block_symbols(
         ctx.register_impl_method_fn_entry_at(method, &impl_type_params, &symbol);
         planned.push((declaration, symbol));
     }
-    // A trait default the impl does NOT override is materialised as its own
+    // A trait default the impl does NOT override is materialized as its own
     // body by `lower_impl_block`, under the checker's materialized-default
     // row — the impl AST has no
     // method for the explicit-method loop above to reach. Plan those ids on the same authority: an imported module's
-    // bodies are emitted in the fourth pass, so a ROOT call to a materialised
+    // bodies are emitted in the fourth pass, so a ROOT call to a materialized
     // default (`d.greet()` on a type from `import gm;`) is lowered before its
     // body exists and otherwise fails closed with `CallableUnsupportedInMir`.
     planned.extend(materialized_default_body_plan(
@@ -435,7 +435,7 @@ pub(super) fn plan_impl_block_symbols(
 }
 
 /// The `(declaration, emitted symbol)` pairs for every trait default an impl
-/// block materialises rather than overrides.
+/// block materializes rather than overrides.
 ///
 /// Mirrors the synthesis in `lower_impl_block` exactly — same owner key, same
 /// non-overridden filter, same source impl and method slot,
@@ -762,7 +762,7 @@ impl BuiltinMethodDemands {
         }
         // An f-string calls Display implicitly. In a generic body such as
         // `Result<T, E: Display>::expect`, the concrete receiver is chosen at
-        // monomorphisation, so retain every implementation of the checked
+        // monomorphization, so retain every implementation of the checked
         // trait slot instead of looking for a source method-call rewrite.
         if !output.interpolation_display_types.is_empty() {
             if let Some(slot) = output.lang_items.display_method_identity() {

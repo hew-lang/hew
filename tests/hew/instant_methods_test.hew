@@ -10,7 +10,7 @@
 //! assert the load-bearing INVARIANTS (non-negative elapsed, strictly-positive
 //! span after a real sleep, interop with the `duration` methods), not a fixed
 //! number. The strict `> 0` after `sleep` is the test with teeth: it would
-//! fail if the call lowered to a garbage path returning 0 / uninitialised.
+//! fail if the call lowered to a garbage path returning 0 / uninitialized.
 
 // ── elapsed since an instant is never negative ───────────────────────
 #[test]

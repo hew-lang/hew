@@ -479,7 +479,7 @@ impl Checker {
                     //   • fn_visibility entry, access allowed → `package fn` accessed
                     //     from within the same package; fall through to the success path.
                     if let Some(&vis) = self.fn_visibility.get(&key) {
-                        // Materialise owned copies so the &self borrow from fn_def_spans
+                        // Materialize owned copies so the &self borrow from fn_def_spans
                         // is released before calling synthesize (&mut self).
                         let decl_module_owned =
                             self.fn_def_spans.get(&key).and_then(|(_, m)| m.clone());
@@ -2086,14 +2086,12 @@ impl Checker {
                     );
                     // Machine method dispatch: `.step()` and `.state_name()` on a
                     // machine-typed receiver are recorded in the checker-owned
-                    // `machine_method_dispatch` side-table so HIR lowering can
-                    // produce dedicated HIR nodes without falling through to the
-                    // generic `method_call_rewrites` path (which would emit
-                    // `MethodCallNoRewrite`).
+                    // `machine_method_dispatch` side-table, which marks the call
+                    // as dispatched for the missing-rewrite check below.
                     //
                     // `.step()` additionally requires a mutable binding receiver:
                     // the internal `<Name>__step` helper returns a new machine
-                    // value that must be stored back into the binding (slice 6).
+                    // value that must be stored back into the binding.
                     // R-value and immutable-binding receivers are rejected here
                     // with a typed diagnostic.
                     if self
@@ -2105,7 +2103,7 @@ impl Checker {
                                 // Enforce mutable-binding receiver requirement.
                                 // A bare identifier receiver is the common case;
                                 // r-value and non-identifier receivers are also
-                                // rejected because store-back (slice 6) cannot
+                                // rejected because store-back cannot
                                 // target them.
                                 let receiver_binding_name = match &receiver.0 {
                                     Expr::Ident(n) => Some(*n),
@@ -2130,7 +2128,7 @@ impl Checker {
                                     );
                                 } else if let Some(n) = &receiver_binding_name {
                                     // `.step()` semantically reassigns the binding via the
-                                    // synthesised store-back primitive (slice 6). Mark the
+                                    // synthesized store-back primitive. Mark the
                                     // binding as written so the unused-mut analysis does
                                     // not flag `var lc = ...; lc.step(...)` as a
                                     // never-reassigned mutable binding.
@@ -2278,10 +2276,9 @@ impl Checker {
                     //
                     // Skipped when an earlier helper above already recorded a
                     // rewrite (handle methods, monomorphic-extern symbols), or
-                    // when a dedicated dispatch side-table will be consulted
-                    // by HIR before `method_call_rewrites` (machine
-                    // `step`/`state_name`, actor send/ask, dyn-trait,
-                    // resolved-impl call kernel).
+                    // when a dedicated dispatch side-table already claimed the
+                    // call (machine `step`/`state_name`/`take_emits`, actor
+                    // send/ask, dyn-trait, resolved-impl call kernel).
                     let span_key = SpanKey::in_module(span, self.current_module_idx);
                     let already_rewritten = self.method_call_rewrites.contains_key(&span_key)
                         || self.machine_method_dispatch.contains_key(&span_key)
@@ -2302,7 +2299,7 @@ impl Checker {
                         if selected_declaration.is_some()
                             || self.impl_method_declaration_ids.contains_key(&method_key)
                             || (!type_args.is_empty() && {
-                                // Concrete-specialised-impl check (#2270): the
+                                // Concrete-specialized-impl check (#2270): the
                                 // type_args may resolve to a mangled key even
                                 // when the bare key is absent (e.g. after the
                                 // first concrete impl was registered and the bare
@@ -2325,7 +2322,7 @@ impl Checker {
                                     })
                             })
                         {
-                            // For concrete-specialised impls, use the mangled
+                            // For concrete-specialized impls, use the mangled
                             // c_symbol so HIR looks up the right `fn_registry`
                             // entry.  Falls back to the bare key for all other
                             // cases (generic impls, inherent methods, etc.).

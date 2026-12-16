@@ -139,7 +139,7 @@ trait ConnMethods {
     /// close remain valid.
     ///
     /// `handler` is the actor that will receive `on_message` and `on_close`.
-    /// The compiler synthesises both protocol message IDs from the concrete
+    /// The compiler synthesizes both protocol message IDs from the concrete
     /// actor type behind the handle.
     fn attach(self, handler: WebSocketHandler);
 }

@@ -284,7 +284,7 @@ fn certified_fault_cleanup_drains_tasks_without_admitting_ordinary_continuation(
         }],
         terminator: PhysicalTerminator::PropagateFault { handback: None },
     });
-    // Scope ancestry and fault availability have separate physical analyses.
+    // Scope ancestry and fault availability have separate physical analyzes.
     // This refinement must retain its incoming-fault obligation across a drain.
     let needs_fault = partial::verify_trap_cleanup_refinement(function).unwrap();
     assert!(needs_fault.contains(&BlockId(0)));

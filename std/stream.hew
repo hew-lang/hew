@@ -47,7 +47,7 @@ import std.encoding.binary;
 
 import std.encoding.utf8;
 
-/// The read half of a pipe, parameterised by element type.
+/// The read half of a pipe, parameterized by element type.
 pub type Stream<T> {
 }
 
@@ -58,7 +58,7 @@ impl<T> Iterator for Stream<T> {
     }
 }
 
-/// The write half of a pipe, parameterised by element type.
+/// The write half of a pipe, parameterized by element type.
 pub type Sink<T> {
 }
 

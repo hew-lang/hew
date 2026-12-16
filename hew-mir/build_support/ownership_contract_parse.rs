@@ -1,6 +1,6 @@
 // `[[ownership.contracts]]` hand parser, shared between `hew-types/build.rs`
 // (via `include!`) and the parser-hardening test in
-// `tests/ffi_contract_parse_hardening.rs` so the exact build-time code is
+// `hew-types/tests/ffi_contract_parse_hardening.rs` so the exact build-time code is
 // what the test exercises. Types are referred to fully-qualified (no `use`
 // items) because this file is textually included into hosts that carry their
 // own imports.

@@ -218,7 +218,7 @@ impl LowerCtx<'_> {
     ///
     /// Fail-closed per `checker-output-boundary` (LESSONS P0): a missing entry for
     /// this call site's span is a hard diagnostic — HIR never re-infers the runtime
-    /// symbol from the receiver type.  Only `RewriteToFunction` is recognised
+    /// symbol from the receiver type.  Only `RewriteToFunction` is recognized
     /// here; every other rewrite kind is handled by its own lowering path.
     #[allow(
         clippy::too_many_lines,
@@ -286,7 +286,7 @@ impl LowerCtx<'_> {
             // The callee names the pool runtime symbol so the HIR call-shape
             // gate (`build_callable_set` includes these names) accepts it. MIR
             // routes by SITE (`pool_accessor_sites`), never by this callee, so
-            // the name only has to be a recognised callable — the args carry the
+            // the name only has to be a recognized callable — the args carry the
             // real `sup.pool` receiver + index. The `Item` ref keeps the verifier
             // (which rejects only `Unresolved` BindingRefs) happy.
             let callee_symbol = match accessor.kind {

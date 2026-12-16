@@ -124,7 +124,7 @@ macro_rules! scalar_operations {
                 assert_eq!(
                     v.data.cast::<$ty>().add(1).read().bits(),
                     second.bits(),
-                    "vector: typed set damaged neighbor"
+                    "vector: typed set damaged neighbour"
                 );
                 assert_eq!(
                     $pop(&mut v).bits(),

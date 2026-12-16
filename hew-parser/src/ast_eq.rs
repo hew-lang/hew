@@ -5,7 +5,7 @@
 //! we want `parse(format(parse(src)))` to equal `parse(src)` *as programs*
 //! even though span offsets will differ between the two parses.
 //!
-//! [`program_eq_ignoring_spans`] serialises both programs into a compact byte
+//! [`program_eq_ignoring_spans`] serializes both programs into a compact byte
 //! fingerprint that leaves out every `Range` and compares the bytes. The
 //! fingerprint is one flat buffer, so a large program costs a few bytes per
 //! node rather than a tree of JSON values.
@@ -43,12 +43,12 @@ pub fn first_item_difference(a: &Program, b: &Program) -> Option<std::ops::Range
 /// The span-blind encoding of `value`.
 fn fingerprint(value: &(impl Serialize + ?Sized)) -> Vec<u8> {
     let mut out = Vec::new();
-    // Serialising into a byte buffer cannot fail.
+    // Serializing into a byte buffer cannot fail.
     let _ = value.serialize(&mut Fingerprint { out: &mut out });
     out
 }
 
-/// A serialiser writing a tagged, length-prefixed byte stream. Every serde
+/// A serializer writing a tagged, length-prefixed byte stream. Every serde
 /// shape gets its own tag and a variant is written by index, so two values
 /// encode equally exactly when they are equal; a struct named `Range` (a
 /// span) writes nothing.

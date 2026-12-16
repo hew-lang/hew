@@ -1,9 +1,9 @@
 // Regression guard: supervised actor with init() block (issue #382 Bug 1).
 //
 // Before the fix: restart_child_from_spec -> hew_actor_spawn_opts ->
-// build_spawned_actor (actor.rs) did not initialise the child actor's
+// build_spawned_actor (actor.rs) did not initialize the child actor's
 // mailbox. A supervised child with an `init()` block would SIGSEGV on
-// the first dispatch because the mailbox pointer was uninitialised.
+// the first dispatch because the mailbox pointer was uninitialized.
 //
 // After the fix: build_spawned_actor receives a fully-constructed mailbox
 // from hew_actor_spawn_opts before the actor enters the scheduler.

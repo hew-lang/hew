@@ -8,7 +8,7 @@
 // SECOND `Block` layer around that shape: the outer block's own tail is the
 // inner array-literal desugar block, not yet a bare `BindingRef`. Peeling
 // only one `Block` layer left the inner block intact as the `VecIter`
-// source, so MIR's CowShare place-source match still failed to recognise
+// source, so MIR's CowShare place-source match still failed to recognize
 // it, the cursor was wrongly treated as the sole owner, and its scope-exit
 // release double-freed the temp's buffer alongside the temp's own drop —
 // an invalid free the compiled native binary aborts on (SIGABRT via glibc

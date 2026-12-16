@@ -10,8 +10,8 @@
 // re-triggers their own transition). `Beacon`'s own `Trigger` step never
 // emits, so its report's outputs are always empty.
 //
-// `tests/exec/machine_exec.rs::run_emit_two_machines_fixture_executes` is
-// the end-to-end signal for this fixture.
+// The `example-machine-run_emit_two_machines` core-acceptance case is the
+// end-to-end signal for this fixture.
 machine Alarm {
     events {
         Trigger;

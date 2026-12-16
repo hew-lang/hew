@@ -59,7 +59,7 @@ runs:
           exit 1
         }
 
-        # ── Capture PATH before initialisation ────────────────────────────
+        # ── Capture PATH before initialization ────────────────────────────
         $pathBefore = $env:PATH
 
         # ── Run vcvarsall.bat and capture the resulting environment ─────────

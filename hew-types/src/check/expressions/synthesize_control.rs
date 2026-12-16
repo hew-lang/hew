@@ -275,7 +275,7 @@ impl Checker {
                 // declaration and its single receive handler against a
                 // resolver-owned `DefId` like every named actor.
                 self.declare_lambda_actor(span);
-                // Synthesise the body without propagating the return-type annotation as
+                // Synthesize the body without propagating the return-type annotation as
                 // a contextual hint.  This lets us extract the actual body return type
                 // and emit targeted diagnostics rather than generic Mismatch errors:
                 //   - E_LAMBDA_RETURN_TYPE_MISMATCH: body return type ≠ declared reply type.

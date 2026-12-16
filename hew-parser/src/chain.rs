@@ -4,7 +4,7 @@
 //! per link: each link owns its receiver. Built in a loop, it can be as deep as
 //! the source is long, so the derived traversals of the tree must not recurse
 //! natively once per link. A [`Chain`] edge drops its spine in a loop, and
-//! clones, compares, prints and serialises through the stack-growth helper.
+//! clones, compares, prints and serializes through the stack-growth helper.
 //! Edges the parser builds by recursion stay ordinary boxes: their depth is
 //! bounded by the nesting limit.
 

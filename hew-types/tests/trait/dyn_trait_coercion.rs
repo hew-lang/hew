@@ -564,7 +564,7 @@ fn main() {
 //
 // A `let`/`var` annotated `dyn Trait` stores a two-word fat pointer, exactly
 // as a `dyn Trait` parameter does. The checker must carry the trait-object
-// type on the binding: recording the initialiser's concrete type instead made
+// type on the binding: recording the initializer's concrete type instead made
 // every later checker-derived fact (method resolution, assignment, `clone`)
 // describe the concrete layout while the storage held a fat pointer, which put
 // raw memory into a value channel.
@@ -608,7 +608,7 @@ fn main() {
 }
 
 /// A `var` annotated `dyn Named` accepts a second, DIFFERENT concrete type.
-/// Binding the initialiser's concrete type rejected `d = Other { .. }` as a
+/// Binding the initializer's concrete type rejected `d = Other { .. }` as a
 /// `Widget`/`Other` mismatch, silently narrowing the declared type.
 #[test]
 fn dyn_annotated_var_accepts_a_second_concrete_impl() {

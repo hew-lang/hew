@@ -570,7 +570,7 @@ pub struct HewMsgNode {
     pub caller: crate::actor_caller::HewCallerStamp,
     /// Opaque handle for an associated `HewCancellationToken`.
     /// `CANCEL_TOKEN_NONE (0)` when no token is attached.
-    /// Cross-node serialisation of this field is deferred to a future lane.
+    /// Cross-node serialization of this field is deferred to a future lane.
     pub cancel_token_handle: u64,
 }
 
@@ -1022,7 +1022,7 @@ unsafe fn detach_user_locked(mailbox: &HewMailbox, detached: &mut DetachedTermin
 ///
 /// `mb` must be null or a valid mailbox pointer. The caller must still own a
 /// live actor/mailbox allocation and prove that no non-terminal activation can
-/// consume concurrently. The mailbox's terminal-reclaim lock serialises these
+/// consume concurrently. The mailbox's terminal-reclaim lock serializes these
 /// eligible terminal consumers:
 ///
 /// - the worker finalizing `Stopping -> Stopped`;
@@ -1040,7 +1040,7 @@ pub(crate) unsafe fn mailbox_reclaim_queued_terminal(mb: *mut HewMailbox) {
 
     // A sender that passed the mailbox's open check before close can publish
     // after the first terminal drain. Its failed wake CAS then helps with a
-    // second drain. Serialise those consumers so the lock-free MPSC queues
+    // second drain. Serialize those consumers so the lock-free MPSC queues
     // retain their single-consumer contract; waiting (rather than try-locking)
     // guarantees a producer whose enqueue already completed gets a pass after
     // an earlier drainer that may just have observed the queue empty.
@@ -1616,7 +1616,7 @@ pub struct HewMailbox {
     /// requested or taken. The actor goes on. See
     /// [`mailbox_request_turn_cancel`].
     turn_cancel: AtomicU8,
-    /// Serialises terminal drains across the terminal publisher, an active
+    /// Serializes terminal drains across the terminal publisher, an active
     /// scheduler owner, and a producer helping after its wake CAS loses.
     terminal_reclaiming: Mutex<()>,
     /// Predicate mutex for senders parked on `not_full`.
@@ -2416,7 +2416,7 @@ unsafe fn send_with_overflow(
     SendOutcome::Enqueued
 }
 
-/// Enqueue an owned, fully-initialised user message node into the
+/// Enqueue an owned, fully-initialized user message node into the
 /// mailbox's user queue and update the shared counters.
 ///
 /// Routes to the slow-path mutex queue or the lock-free fast queue
@@ -6127,7 +6127,7 @@ mod tests {
     /// Drop-glue probe used by envelope tests; bumps a counter so the
     /// test can assert that the final release fires `drop_glue` exactly
     /// once. The counter is process-wide, so each test that touches it holds
-    /// `runtime_test_guard`, which also serialises the runtime state the
+    /// `runtime_test_guard`, which also serializes the runtime state the
     /// submissions reach.
     static ENVELOPE_DROP_COUNT: AtomicUsize = AtomicUsize::new(0);
     static MESSAGE_DROP_COUNT: AtomicUsize = AtomicUsize::new(0);
@@ -6605,7 +6605,7 @@ mod tests {
         /// `buf_free`; this glue only runs the destructor.
         unsafe extern "C" fn arc_in_buf_drop_glue(payload: *mut c_void) {
             // SAFETY: caller (envelope release) guarantees the buffer
-            // holds an initialised `Arc<()>` constructed in-place via
+            // holds an initialized `Arc<()>` constructed in-place via
             // `ptr::write` below.
             unsafe { std::ptr::drop_in_place(payload.cast::<Arc<()>>()) };
         }

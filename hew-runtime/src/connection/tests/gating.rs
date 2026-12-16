@@ -244,7 +244,7 @@ fn outbound_ask_gate_authorizes_only_exact_owner() {
     drop(ops);
 }
 
-/// Issue #2652 (item 1): a `CTRL_LINK_DOWN` frame is authorised by the exact
+/// Issue #2652 (item 1): a `CTRL_LINK_DOWN` frame is authorized by the exact
 /// handshake-authenticated owner of the peer's published claim, NOT the
 /// self-declared delivery id. An unpublished peer and a **superseded** owner both resolve to `0`
 /// authenticated identity, so their link-DOWN is dropped with a diagnostic

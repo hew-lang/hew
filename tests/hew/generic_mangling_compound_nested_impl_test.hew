@@ -1,4 +1,4 @@
-//! Concrete specialised impls over a COMPOUND-NESTED type arg
+//! Concrete specialized impls over a COMPOUND-NESTED type arg
 //! (`Wrapper<Boxx<i64>>` vs `Wrapper<Boxx<string>>`). The checker registers
 //! the impl method under `hew_types::mangle_impl_self_name`; HIR emits the
 //! call symbol under `hew_hir::monomorph::mangle`. The two manglers must

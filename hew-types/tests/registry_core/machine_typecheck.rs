@@ -2434,7 +2434,7 @@ fn main() {
     // checker layer (the table is a private side structure). What is
     // observable, and what this test pins, is the surface contract:
     // the program type-checks and bound enforcement at the use site
-    // recognises the satisfied bound exactly once — no spurious
+    // recognizes the satisfied bound exactly once — no spurious
     // double diagnostic from the duplicated inline + where predicate.
 }
 

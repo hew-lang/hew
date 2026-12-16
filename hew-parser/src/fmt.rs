@@ -3355,7 +3355,7 @@ impl<'a> Formatter<'a> {
         }
         self.write("fn ");
         self.write_ident(decl.name);
-        // An inherent-impl `consume self` receiver is materialised as the
+        // An inherent-impl `consume self` receiver is materialized as the
         // leading `self: Self` parameter; emit the `consume self` spelling and
         // skip that synthetic first parameter, mirroring the type-body formatter.
         if decl.consumes_self {
@@ -5200,7 +5200,7 @@ impl<'a> Formatter<'a> {
                 // function call through a fn-typed field — formats as `(rec.f)(args)` and
                 // re-parses as `Call { FieldAccess }`, not as a `MethodCall`. The two forms
                 // are syntactically distinct (different AST nodes, different checker paths);
-                // normalising them would break the round-trip property.
+                // normalizing them would break the round-trip property.
                 let needs_callee_parens = (matches!(function.0, Expr::Lambda { .. })
                     || (type_args.is_none() && matches!(function.0, Expr::FieldAccess { .. })))
                     && self.chooses_parens(&function.1);
@@ -5938,7 +5938,7 @@ fn is_blank_looking(c: char) -> bool {
 /// Covers the full escape set the parser resolves:
 ///   `\n \t \r \\ \" \0 \xNN \u{...}`
 ///
-/// • Named escapes for the six ASCII control chars the parser recognises by
+/// • Named escapes for the six ASCII control chars the parser recognizes by
 ///   name (`\n`, `\t`, `\r`, `\\`, `\"`, `\0`).
 /// • `\xNN` (two lowercase hex digits) for any other non-printable ASCII byte
 ///   (code point < 0x20 or == 0x7F).

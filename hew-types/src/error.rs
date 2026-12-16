@@ -1393,7 +1393,7 @@ pub enum TypeErrorKind {
     /// outside of one.  The `operation` field names the specific unsafe
     /// construct (e.g. `"raw pointer dereference"`, `"extern fn call"`).
     ///
-    /// Envelope code: `E_M5_UNSAFE_BLOCK_REQUIRED`.
+    /// Envelope code: `E_UNSAFE_REQUIRED`.
     UnsafeOperationRequiresBlock {
         /// Short identifier for the unsafe operation, e.g. `"raw pointer dereference"`.
         operation: String,
@@ -1403,7 +1403,7 @@ pub enum TypeErrorKind {
     /// users get a deterministic, source-located rejection instead of a
     /// later "unsupported expression" failure deep in lowering.
     ///
-    /// Envelope code: `E_M5_RAW_POINTER_OP_NOT_LOWERED`.
+    /// Envelope code: `E_RAW_POINTER_OP`.
     RawPointerOpNotLowered {
         /// Short identifier for the raw-pointer operation, e.g.
         /// `"raw pointer dereference"`.
@@ -1463,7 +1463,7 @@ pub enum TypeErrorKind {
     },
     /// A dyn associated-type binding could not be projected from the concrete impl.
     ///
-    /// Envelope code: `E_ASSOC_TYPE_PROJECTION_FAILED`.
+    /// Envelope code: `E_ASSOC_TYPE_PROJECTION`.
     AssocTypeProjectionFailed {
         /// Concrete type being coerced into a dyn trait object.
         type_name: String,
@@ -1480,7 +1480,7 @@ pub enum TypeErrorKind {
     /// classification are legal `extern "rt"` targets; `non-declarable` symbols are
     /// scheduler/lifecycle-only and must not be named in user code.
     ///
-    /// Envelope code: `E_EXTERN_RT_SYMBOL_UNCLASSIFIED`.
+    /// Envelope code: `E_EXTERN_RT_SYMBOL`.
     ExternRtSymbolUnclassified {
         /// The symbol name from the `extern "rt"` declaration.
         symbol_name: String,
@@ -1490,7 +1490,7 @@ pub enum TypeErrorKind {
     /// Two source extern declarations bind the same concrete C symbol with
     /// different parameter/result types, variadic shape, or ownership modes.
     ///
-    /// Envelope code: `E_CONFLICTING_EXTERN_DECLARATION`.
+    /// Envelope code: `E_CONFLICTING_EXTERN`.
     ConflictingExternDeclaration {
         /// The concrete linker symbol named by both declarations.
         symbol_name: String,
@@ -1524,7 +1524,7 @@ pub enum TypeErrorKind {
     /// incorrect wildcard match; the checker rejects them with this diagnostic
     /// until the substrate lane adds full nested-predicate support.
     ///
-    /// Envelope code: `E_UNSUPPORTED_PAYLOAD_SUBPATTERN`.
+    /// Envelope code: `E_PAYLOAD_SUBPATTERN`.
     UnsupportedPayloadSubpattern {
         /// Variant constructor whose payload subpattern was rejected.
         variant_name: String,
@@ -1540,10 +1540,10 @@ pub enum TypeErrorKind {
     /// same engine the runtime uses, so syntactically invalid patterns are
     /// a hard error before any code is emitted.
     ///
-    /// Envelope code: `E_INVALID_REGEX_LITERAL`.
+    /// Envelope code: `E_INVALID_REGEX`.
     InvalidRegexLiteral {
         /// The offending pattern string (as it appears in source, after
-        /// delimiter normalisation).
+        /// delimiter normalization).
         pattern: String,
         /// The error message from `regex::Regex::new`.
         error: String,
@@ -1551,7 +1551,7 @@ pub enum TypeErrorKind {
     /// A regex pattern in a match arm is used against a non-`string`
     /// scrutinee.  Regex matching is defined only over `string` values.
     ///
-    /// Envelope code: `E_REGEX_PATTERN_NOT_STRING`.
+    /// Envelope code: `E_REGEX_NOT_STRING`.
     RegexPatternNotString {
         /// User-facing representation of the actual scrutinee type.
         actual_ty: String,
@@ -1567,7 +1567,7 @@ pub enum TypeErrorKind {
     /// `TemplateError::reason()` — Stage-5 diagnostic-precision tests
     /// pin against these exact spellings.
     ///
-    /// Envelope code (planned, wired in Stage 3): `E_W3_001_INVALID_EXTERN_SYMBOL_TEMPLATE`.
+    /// Envelope code: `E_EXTERN_SYMBOL_TEMPLATE`.
     InvalidExternSymbolTemplate {
         /// Short deterministic reason; safe to pin in tests.
         reason: String,
@@ -1581,7 +1581,7 @@ pub enum TypeErrorKind {
     /// downstream as a confusing "type does not satisfy trait" at a call site.
     /// See LESSONS row `diagnostic-trust` (P1).
     ///
-    /// Envelope code: `E_TRAIT_IMPL_SIGNATURE_MISMATCH`.
+    /// Envelope code: `E_TRAIT_IMPL_SIGNATURE`.
     TraitImplSignatureMismatch {
         /// Trait whose method declaration was violated.
         trait_name: String,
@@ -1598,7 +1598,7 @@ pub enum TypeErrorKind {
     /// a required method is rejected at the impl site rather than accepted and
     /// surfacing later as a confusing call-site failure.
     ///
-    /// Envelope code: `E_TRAIT_IMPL_MISSING_METHODS`.
+    /// Envelope code: `E_TRAIT_IMPL_MISSING_METHOD`.
     TraitImplMissingMethods {
         /// Trait whose required method(s) the impl failed to provide.
         trait_name: String,
@@ -1612,7 +1612,7 @@ pub enum TypeErrorKind {
     /// owner-qualified identity. Fail-closed: an extraneous method is a
     /// contract error rejected at the impl site.
     ///
-    /// Envelope code: `E_TRAIT_IMPL_EXTRA_METHODS`.
+    /// Envelope code: `E_TRAIT_IMPL_EXTRA_METHOD`.
     TraitImplExtraMethods {
         /// Trait the impl is for.
         trait_name: String,
@@ -1627,9 +1627,9 @@ pub enum TypeErrorKind {
     /// Builtin receivers additionally reject different `Self` shapes for one
     /// constructor and trait, because their dispatch side tables cannot
     /// represent multiple applicability proofs. This does not change the
-    /// accepted generic/concrete specialisations of user-record impls.
+    /// accepted generic/concrete specializations of user-record impls.
     ///
-    /// Envelope code: `E_CONFLICTING_TRAIT_IMPL`.
+    /// Envelope code: `E_CONFLICTING_IMPL`.
     ConflictingTraitImpl {
         /// Trait being implemented more than once for the same constructor.
         trait_name: String,

@@ -12,10 +12,8 @@
 //! - `checker-authority` (P0): the element type is read from the checker's
 //!   `expr_types` side-table, not re-derived from the container's type arg.
 //! - `exhaustive-coverage` (P0): one test per observable HIR property.
-//! - `parity-or-tracked-gap` (P1): MIR/codegen tests use hand-built pipelines
-//!   (see `hew-mir/tests/vec_index_oob.rs` and
-//!   `hew-codegen-rs/tests/vec_index_emission.rs`) because Vec params are not
-//!   yet wired through MIR's `binding_locals`.
+//! - `parity-or-tracked-gap` (P1): execution coverage lives in the
+//!   end-to-end suites, not here.
 
 use hew_hir::{lower_program, verify_hir, HirExprKind, ResolutionCtx};
 use hew_types::{module_registry::ModuleRegistry, Checker, ResolvedTy};

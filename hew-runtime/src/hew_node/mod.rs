@@ -1056,7 +1056,7 @@ enum AskRejectionReasonCode {
 #[derive(Debug, PartialEq)]
 enum AskRejectionDecodeError {
     InvalidLength,
-    /// The payload's first byte is not a recognised rejection-reason code.
+    /// The payload's first byte is not a recognized rejection-reason code.
     /// Decoders MUST reject rather than silently substitute a default reason.
     UnknownAskRejectionReason {
         code: u8,

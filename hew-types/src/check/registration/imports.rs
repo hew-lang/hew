@@ -834,7 +834,7 @@ impl Checker {
                     // module whose canonical owner has a different leaf
                     // (`codec.request` -> `codec`). The binding maps to the
                     // canonical owner below; it must not be renamed by
-                    // source canonicalisation.
+                    // source canonicalization.
                     let requested_short = module_path
                         .rsplit('.')
                         .next()
@@ -1536,7 +1536,7 @@ impl Checker {
                         // registration path publishes it. `register_impl_method`
                         // reads it to tell `impl Render for Box<i64>` from
                         // `impl<T> Render for Box<T>`: without it a flat-file
-                        // import's specialisation looks generic, so it claims the
+                        // import's specialization looks generic, so it claims the
                         // shared `Box::render` dispatch key the generic
                         // declaration owns instead of taking only its own
                         // mangled key.

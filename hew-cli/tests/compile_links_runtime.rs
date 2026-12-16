@@ -139,9 +139,8 @@ fn native_link_supplies_the_runtime_unwinder() {
 /// - The produced binary runs and exits with the expected non-zero code
 ///   (3 + 4 = 7 from the fixture).
 ///
-/// Before this change, `cmd_compile` used a raw `cc <obj> -o <bin>`
-/// invocation with no `-l` flags, so any program referencing runtime
-/// symbols would have produced undefined-symbol linker errors.
+/// A raw `cc <obj> -o <bin>` invocation with no `-l` flags would leave any
+/// program referencing runtime symbols with undefined-symbol linker errors.
 #[test]
 fn compile_native_link_produces_runnable_binary() {
     require_codegen();

@@ -766,7 +766,7 @@ pub extern "C" fn hew_sched_init() -> c_int {
     }
 
     // Phase 2: Spawn worker threads.
-    // If ANY worker fails to spawn, treat it as an initialisation failure:
+    // If ANY worker fails to spawn, treat it as an initialization failure:
     // clean up already-spawned workers and tear down the scheduler.
     let mut handles: Vec<Option<JoinHandle<()>>> = Vec::with_capacity(worker_count);
     let mut spawn_err: Option<std::io::Error> = None;
@@ -984,7 +984,7 @@ fn finalize_scheduler_shutdown(sched: &Scheduler) {
     crate::session::session_reset();
 }
 
-/// Clean up after a worker spawn failure during initialisation.
+/// Clean up after a worker spawn failure during initialization.
 ///
 /// Signals shutdown, joins all successfully-spawned workers, then detaches and
 /// drops the default runtime (freeing its scheduler). If a worker misses the
@@ -2680,7 +2680,7 @@ pub(crate) fn discard_queued_actor_for_test(actor: *mut HewActor) -> bool {
     removed
 }
 
-/// Serialises every test that reads or writes the module-level `SCHEDULER`
+/// Serializes every test that reads or writes the module-level `SCHEDULER`
 /// pointer or the `crate::activation::ACTIVE_ACTIVATIONS` counter. When `cargo test` runs these in
 /// parallel those globals race, producing intermittent SIGSEGV / SIGABRT.
 /// Both the in-module scheduler tests and the cross-module
@@ -5569,7 +5569,7 @@ mod tests {
         let _g = SCHED_TEST_MUTEX
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        // Also hold the tracing serialisation lock: this test calls
+        // Also hold the tracing serialization lock: this test calls
         // hew_trace_reset/enable/drain and must not race with tracing-module
         // tests that hold their own tracing lock.  Consistent lock order:
         // SCHED_TEST_MUTEX first, then TRACING_TEST_LOCK.
@@ -5831,7 +5831,7 @@ mod tests {
 
         // `runtime_test_guard` installs a worker-less default runtime (so
         // `track_actor` / `hew_actor_free` have runtime authority) and holds the
-        // shared scheduler-test lock for serialisation.
+        // shared scheduler-test lock for serialization.
         let _rt = crate::runtime_test_guard();
 
         GAP_TRAP_FIRED.store(false, Ordering::SeqCst);
@@ -5858,7 +5858,7 @@ mod tests {
         actor.actor_state = AtomicI32::new(HewActorState::Runnable as i32);
         actor.id = GAP_ID.fetch_add(1, Ordering::Relaxed);
         let actor_ptr: *mut HewActor = Box::into_raw(Box::new(actor));
-        // SAFETY: freshly-boxed, fully-initialised actor.
+        // SAFETY: freshly-boxed, fully-initialized actor.
         assert!(unsafe { crate::lifetime::live_actors::track_test_actor(actor_ptr) });
 
         // Freer thread: wait for the gap trap, then race `hew_actor_free` against
@@ -5999,7 +5999,7 @@ mod tests {
         );
 
         // Teardown: destroy the parked scratch frame exactly once (the abandoned
-        // path the C1 free wiring formalises in the next layer) + free mailbox.
+        // path the C1 free wiring formalizes in the next layer) + free mailbox.
         // SAFETY: the parked handle is live and not yet destroyed.
         assert!(unsafe { crate::coro_exec::destroy_parked(&actor) }.is_ok());
         // SAFETY: single-threaded test; mailbox unused afterwards.
@@ -6628,7 +6628,7 @@ mod tests {
         // Owned by `hew_actor_free` below, not by a `TrackedTestActor` guard --
         // the guard would free the box a second time.
         let actor_ptr: *mut HewActor = Box::into_raw(Box::new(stub));
-        // SAFETY: `actor_ptr` is a freshly-boxed, fully-initialised actor.
+        // SAFETY: `actor_ptr` is a freshly-boxed, fully-initialized actor.
         assert!(unsafe { crate::lifetime::live_actors::track_test_actor(actor_ptr) });
 
         // A REAL blocking ask from another thread, split at the public
@@ -6835,7 +6835,7 @@ mod tests {
     fn reactor_stops_during_runtime_cleanup() {
         use crate::timer_periodic::TICKER_TEST_MUTEX;
 
-        // Serialise against the actor/monitor/link test family (all of which hold
+        // Serialize against the actor/monitor/link test family (all of which hold
         // the shared scheduler-test lock via `runtime_test_guard`):
         // `hew_runtime_cleanup` → `cleanup_all_actors` frees EVERY registered
         // actor, so it must not run while a parallel test still has a live actor
@@ -7136,7 +7136,7 @@ mod tests {
     fn runtime_cleanup_joins_workers_and_drops_scheduler() {
         use std::sync::Arc;
 
-        // Serialise against the actor/monitor/link test family (all of which hold
+        // Serialize against the actor/monitor/link test family (all of which hold
         // the shared scheduler-test lock via `runtime_test_guard`): this test runs
         // the process-global `hew_runtime_cleanup` → `cleanup_all_actors`, which
         // frees EVERY actor in the registry. Without serialization it tears down
@@ -8183,7 +8183,7 @@ mod tests {
     #[test]
     fn catch_unwind_err_edge_unwinds_open_swap_and_frees_driver_channel() {
         // This test measures `active_channel_count()` deltas, so it must hold
-        // the crate-wide serialisation guard for its entire body (the
+        // the crate-wide serialization guard for its entire body (the
         // documented convention in `reply_channel::tests`) — a concurrent
         // test allocating or freeing a reply channel corrupts the deltas.
         // Acquired outermost, before the scheduler install, matching the

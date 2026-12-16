@@ -1030,7 +1030,7 @@ mod tests {
     /// retains one sender ref. A unit/never-returning closure body deposits
     /// nothing (it skips `hew_reply`), so the unit finish path must release BOTH
     /// the retained sender ref and the creator ref. Releasing only one — the
-    /// pre-fix behavior — leaks the channel. This pins the two-free rule the
+    /// pre-fix behaviour — leaks the channel. This pins the two-free rule the
     /// codegen unit finish path now emits.
     #[test]
     #[cfg(not(target_arch = "wasm32"))]

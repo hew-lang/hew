@@ -332,7 +332,7 @@ fn main() {
 
     #[test]
     fn construction_wrong_type_rejected() {
-        // A field initialised with the wrong type must produce a type-mismatch
+        // A field initialized with the wrong type must produce a type-mismatch
         // error.
         let output = check_source(
             r#"type Point {
@@ -450,7 +450,7 @@ fn main() {
     fn tuple_record_dot_zero_access_rejected() {
         // `.0` index-style access on a tuple record must be rejected (A-D2).
         // Fields map is empty; `check_field_access` will report an undefined-field
-        // error for the synthesised field name `"0"`.
+        // error for the synthesized field name `"0"`.
         let output = check_source(
             r"
             type UserId(i64);
@@ -1028,8 +1028,8 @@ impl<T: Display> Show for Container<T> {
 // `T::Bar` projections where `T` is a generic type parameter with a trait
 // bound that declares `Bar`. The parser already stringifies `T::Bar` into
 // `TypeExpr::Named { name: "T::Bar" }`; this slice teaches the resolver to
-// (a) materialise a deferred `Ty::AssocType` carrier, (b) collapse it at
-// call-site monomorphisation when `T` becomes concrete, and (c) reject
+// (a) materialize a deferred `Ty::AssocType` carrier, (b) collapse it at
+// call-site monomorphization when `T` becomes concrete, and (c) reject
 // surfaces where `T` has no bound declaring `Bar`.
 mod assoc_types_slice2 {
     use super::*;
@@ -1070,7 +1070,7 @@ mod assoc_types_slice2 {
     #[test]
     fn tbar_substitutes_at_call_site() {
         // Calling `make(counter)` where `Counter: Iterator<Item = i32>`
-        // must materialise the return type as `i32` (the impl's binding).
+        // must materialize the return type as `i32` (the impl's binding).
         let output = check_source(
             r"trait Iterator {
     type Item;
@@ -1098,7 +1098,7 @@ fn caller() -> Option<i64> {
 ",
         );
         // No type-mismatch error: caller's `Option<i64>` annotation must
-        // unify with `make`'s monomorphised return `Option<I::Item>` →
+        // unify with `make`'s monomorphized return `Option<I::Item>` →
         // `Option<i64>` once `I = Counter` collapses via the impl's
         // `type Item = i64` binding.
         let mismatches: Vec<_> = output
@@ -1145,7 +1145,7 @@ fn caller() -> Option<i64> {
     #[test]
     fn tbar_in_generic_position_collect() {
         // The canonical motivating example: `Vec<I::Item>` in a return type.
-        // The carrier nests inside Vec, and at call-site monomorphisation
+        // The carrier nests inside Vec, and at call-site monomorphization
         // the projection collapses to the impl's binding.
         let output = check_source(
             r"

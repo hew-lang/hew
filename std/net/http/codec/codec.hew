@@ -135,7 +135,7 @@ pub fn build_get(host: string, path: string) -> string fails BuildError {
 
 /// Build an HTTP/1.1 request: the request line, `Host`, `Connection: close`,
 /// and — for a non-empty body — `Content-Type` + `Content-Length`, then the
-/// body. `path` is normalised to `/` when empty.
+/// body. `path` is normalized to `/` when empty.
 ///
 /// FAILS CLOSED on header smuggling (F4): a `method`, `host`, `path`, or
 /// `content_type` carrying a `\r`/`\n` or other control character would inject

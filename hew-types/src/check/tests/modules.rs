@@ -217,7 +217,7 @@ fn canonical_std_module_binding_projects_bare_enum_identity_without_leaf_retry()
     );
 
     // A registration seed for a nearby module is not a declaration of
-    // `std.net.tls.NetError`. Finalising the TLS helper's branch result must
+    // `std.net.tls.NetError`. Finalizing the TLS helper's branch result must
     // still follow the exact `net` import owner, rather than leaving a bare
     // child that disagrees with its `net.NetError` join type.
     checker.source_type_defs.insert("NetError".to_string());

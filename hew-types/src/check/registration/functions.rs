@@ -69,7 +69,7 @@ impl Checker {
     /// (impl method, trait method, actor receive-fn) or free function — and
     /// `declared_nominal_type_names` with every declared NOMINAL type name
     /// (type / type-alias / record / trait / actor / supervisor / machine, plus
-    /// the synthesised `<Machine>Event` companion).
+    /// the synthesized `<Machine>Event` companion).
     ///
     /// The undefined-named-type guard consults both sets. A name declared as a
     /// type parameter somewhere is intentionally left opaque (`Ty::named`) by
@@ -704,7 +704,7 @@ impl Checker {
                                     }
                                     // A materialized default is keyed exactly
                                     // like an explicit impl method: the
-                                    // `Box<i64>` specialisation takes its own
+                                    // `Box<i64>` specialization takes its own
                                     // mangled keys and leaves the generic
                                     // `impl<T> … Box<T>` default owning the
                                     // shared dispatch key.
@@ -1673,7 +1673,7 @@ impl Checker {
                 );
             }
         }
-        // Concrete-specialised-impl dual registration (#2270).
+        // Concrete-specialized-impl dual registration (#2270).
         //
         // When two `impl Trait for Wrapper<i64>` and `impl Trait for Wrapper<string>`
         // blocks are present, both produce `method_key = "Wrapper::describe"`.  The
@@ -1681,7 +1681,7 @@ impl Checker {
         // LLVM functions under the same name → linkage crash.
         //
         // `impl_method_declaration_keys` owns the whole decision: a generic
-        // declaration keeps the shared dispatch key, a concrete specialisation
+        // declaration keeps the shared dispatch key, a concrete specialization
         // takes only its mangled `"Wrapper$$i64::describe"` keys.  The bare key
         // entry in `fn_sigs` is kept as a fallback for lookup paths that have
         // not yet been updated (e.g. method-set validation, external lookup).
@@ -1697,7 +1697,7 @@ impl Checker {
 
     /// File a source method in the dispatch table under the receiver its impl
     /// names: every instance for a generic impl or a plain type, one instance
-    /// for a concrete specialisation (`impl Show for Box<i64>`).
+    /// for a concrete specialization (`impl Show for Box<i64>`).
     pub(super) fn file_dispatch_method(
         &mut self,
         receiver: &Ty,
@@ -1772,16 +1772,16 @@ impl Checker {
     ///
     /// A generic declaration (`impl<T> Render for Box<T>`) owns the shared
     /// `Type::method` dispatch key and its module-canonical form. A concrete
-    /// specialisation (`impl Render for Box<i64>`) owns ONLY the mangled
+    /// specialization (`impl Render for Box<i64>`) owns ONLY the mangled
     /// `Type$$i64::method` keys, so it cannot overwrite the generic
     /// declaration's identity for a different receiver instance.
     ///
     /// Explicit impl methods and materialized trait defaults both publish
     /// through this one derivation. When the two producers keyed the same
-    /// declaration differently, a specialisation's materialized default
+    /// declaration differently, a specialization's materialized default
     /// overwrote the generic impl's entry under the shared key, HIR's impl
     /// block then advertised a declaration its emitted body did not carry, and
-    /// the generic default lost its monomorphisation entirely.
+    /// the generic default lost its monomorphization entirely.
     pub(super) fn impl_method_declaration_keys(
         &self,
         type_name: &str,
@@ -1817,7 +1817,7 @@ impl Checker {
         };
         let canonical = module_owned(&canonical_shared, type_name);
         // No impl-level type params means this impl block is concrete; it is a
-        // specialisation only when its self type also carries concrete args.
+        // specialization only when its self type also carries concrete args.
         let is_concrete_specialised_impl = impl_type_params.is_none_or(<[TypeParam]>::is_empty);
         let concrete_receiver_args = self
             .current_self_type
@@ -1835,7 +1835,7 @@ impl Checker {
         };
         // Resolve each type arg to a concrete `ResolvedTy` before mangling.
         // An arg carrying an inference variable or error node cannot appear for
-        // a concrete specialised impl; if one does, the specialisation
+        // a concrete specialized impl; if one does, the specialization
         // publishes nothing rather than falling back onto the generic
         // declaration's shared key.
         let mangled = self_type_args

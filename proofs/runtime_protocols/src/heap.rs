@@ -1,4 +1,4 @@
-//! Full-width layout validity and actual C ABI realloc ownership behavior.
+//! Full-width layout validity and actual C ABI realloc ownership behaviour.
 use super::*;
 use std::cell::UnsafeCell;
 

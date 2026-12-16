@@ -1634,7 +1634,7 @@ impl FunctionLowerer<'_> {
     /// Resolve one verified runtime operation into its physical action.
     ///
     /// The operation's row says which physical form it takes, so the shapes
-    /// below are selected by that fact rather than recognised again here.
+    /// below are selected by that fact rather than recognized again here.
     pub(crate) fn runtime_action(
         &self,
         family: RuntimeCallFamily,

@@ -666,7 +666,7 @@ pub(super) fn test_reserve_unverified(
 /// modelling a fully-admitted authenticated peer. Unit tests that construct a
 /// [`ConnectionActor`](super::ConnectionActor) by hand (bypassing `hew_connmgr_add`) must seed this so
 /// the issue #2652 exact-owner gate ([`authenticated_peer_node_id_for_conn`](super::peer::authenticated_peer_node_id_for_conn))
-/// recognises the connection as the current published owner of its `NodeId`.
+/// recognizes the connection as the current published owner of its `NodeId`.
 #[cfg(any(test, feature = "fuzzing"))]
 pub(super) fn test_publish_claim(mgr: &HewConnMgr, route_slot: u16, conn_id: c_int) -> u64 {
     let node_id = test_node_identity(route_slot);
@@ -682,7 +682,7 @@ pub(super) fn test_publish_claim(mgr: &HewConnMgr, route_slot: u16, conn_id: c_i
     drop(guard);
     condvar.notify_all();
     // Stamp the connection entry with the same publication token so the
-    // generation-bound waiting gate recognises the hand-built actor as this
+    // generation-bound waiting gate recognizes the hand-built actor as this
     // admission (production sets `actor.publication_token` before install).
     mgr.connections.access(|conns| {
         if let Some(conn) = conns.iter_mut().find(|c| c.conn_id == conn_id) {

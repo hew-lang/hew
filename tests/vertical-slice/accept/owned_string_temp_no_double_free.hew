@@ -15,8 +15,7 @@
 //! the refcount and free early; the runtime's `free_cstring` header-sentinel
 //! check aborts the process (SIGABRT) on a double-free, so a clean exit with
 //! `done` across every iteration is the behavioural proof that each owner is
-//! freed exactly once. The structural single-drop proofs live in
-//! `hew-mir/tests/owned_string_temp_drop_canary.rs`.
+//! freed exactly once.
 
 fn main() -> i64 {
     let xs = ["alpha", "beta", "gamma"];

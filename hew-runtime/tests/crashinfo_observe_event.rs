@@ -13,7 +13,7 @@
 //! produces for `lhs / 0`. The caught-unwind recovery seam catches the trap,
 //! `handle_crash_recovery_impl` builds a `FailureRecord` with
 //! `signal = HEW_TRAP_DIVIDE_BY_ZERO`, and pushes it to the global crash
-//! log that `snapshot_crashes_json` serialises.
+//! log that `snapshot_crashes_json` serializes.
 //!
 //! Gating: native actor unwind recovery is native-only. WASM has its own non-actor
 //! `hew_trap_with_code` path (no recovery context, no crash record).
@@ -91,7 +91,7 @@ unsafe fn wait_for_new_crash(log_before: i32, timeout: Duration) -> Option<(u64,
 /// Gate test: a Hew-canonical divide-by-zero trap inside actor dispatch
 /// surfaces on the profiler event surface with `trap_kind == "DivideByZero"`
 /// AND the typed downstream `CrashEntry` consumer (`hew_observe::client`)
-/// deserialises that field at the value level.
+/// deserializes that field at the value level.
 ///
 /// Steps:
 /// 1. Supervised actor spawns with `divide_by_zero_dispatch`.
@@ -99,11 +99,11 @@ unsafe fn wait_for_new_crash(log_before: i32, timeout: Duration) -> Option<(u64,
 ///    `hew_trap_with_code(HEW_TRAP_DIVIDE_BY_ZERO)`.
 /// 3. The caught-unwind seam recovers, pushes a `FailureRecord` with
 ///    `signal = HEW_TRAP_DIVIDE_BY_ZERO` (202).
-/// 4. `snapshot_crashes_json()` serialises the report; the new `trap_kind`
+/// 4. `snapshot_crashes_json()` serializes the report; the new `trap_kind`
 ///    field resolves to `"DivideByZero"` via
 ///    `ExitReason::from_error_code(202).trap_kind_name()`.
 /// 5. `serde_json::from_str::<Vec<CrashEntry>>` round-trips the body through
-///    the observe consumer — the same struct downstream visualisers parse —
+///    the observe consumer — the same struct downstream visualizers parse —
 ///    and the row that matches the actor's id has `trap_kind == "DivideByZero"`
 ///    and `signal == 202`.
 #[test]

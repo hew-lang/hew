@@ -32,8 +32,7 @@ import std.net;
 /// Use this when structured error handling with `?` is preferred over an
 /// empty-vector sentinel.
 ///
-/// Note: DNS has no OS errno channel; the errno payload is always 0.
-/// A follow-up issue will wire errno once hew_dns_resolve exposes it.
+/// Note: the resolver reports no OS errno, so the payload is always 0.
 pub fn resolve(hostname: string) -> Result<Vec<string>, net.NetError> {
     let addrs = unsafe {
         hew_dns_resolve(hostname)
@@ -47,8 +46,7 @@ pub fn resolve(hostname: string) -> Result<Vec<string>, net.NetError> {
 /// Use this when structured error handling with `?` is preferred over an
 /// empty-string sentinel.
 ///
-/// Note: DNS has no OS errno channel; the errno payload is always 0.
-/// A follow-up issue will wire errno once hew_dns_lookup_host exposes it.
+/// Note: the resolver reports no OS errno, so the payload is always 0.
 pub fn lookup_host(hostname: string) -> Result<string, net.NetError> {
     let ip = unsafe {
         hew_dns_lookup_host(hostname)

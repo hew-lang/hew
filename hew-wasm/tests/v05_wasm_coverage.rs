@@ -189,7 +189,7 @@ fn v05_wasm_coverage_type_check_clean_fixtures() {
 /// error-severity diagnostics and, in particular, no `CheckerBoundaryViolation`.
 ///
 /// Before the C7 closure work this fixture surfaced a `CheckerBoundaryViolation`
-/// at HIR lowering (the checker did not materialise capture metadata for the
+/// at HIR lowering (the checker did not materialize capture metadata for the
 /// nested `inc` call); that gap is now closed and the fixture is part of the
 /// clean set (covered by the zero-error loops, plus this dedicated assertion
 /// that the boundary violation specifically no longer fires).
@@ -232,7 +232,7 @@ fn v05_wasm_coverage_closures_analyze_clean() {
 }
 
 /// `impl<T> Holder<T> where T: Display` — generic `println` with a `T: Display`
-/// bound now lowers cleanly through static trait dispatch per monomorphisation.
+/// bound now lowers cleanly through static trait dispatch per monomorphization.
 /// The fixture must analyze with no error-severity diagnostics: the browser
 /// editor should show it as valid Hew, matching native `hew check` behaviour.
 #[test]

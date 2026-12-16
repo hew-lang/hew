@@ -1721,7 +1721,7 @@ fn draw_help_popup(f: &mut Frame) {
 
 /// Render a vertically centered, single-line muted empty-state message.
 ///
-/// Uses a 40%/1-line/60% vertical split so the text sits slightly above center.
+/// Uses a 40%/1-line/60% vertical split so the text sits slightly above centre.
 fn draw_empty_state(f: &mut Frame, area: Rect, msg: &str) {
     let chunks = Layout::default()
         .direction(Direction::Vertical)

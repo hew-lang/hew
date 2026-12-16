@@ -1118,7 +1118,7 @@ fn node_stop_wakes_pending_remote_ask() {
         pending_remote_ask(target, crate::request_deadline::RequestDeadline::default());
     assert!(!reply_table().pending.lock_or_recover().is_empty());
 
-    // SAFETY: node1 remains valid here and stopping it is the behavior under test.
+    // SAFETY: node1 remains valid here and stopping it is the behaviour under test.
     unsafe {
         assert_eq!(hew_node_stop(node1.as_ptr()), 0);
     }

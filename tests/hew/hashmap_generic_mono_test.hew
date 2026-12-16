@@ -1,4 +1,4 @@
-//! Generic HashMap operations must honor declared key bounds.
+//! Generic HashMap operations must honour declared key bounds.
 //!
 //! `fill`/`drop_key` return the mutated map alongside their result: a `var`
 //! parameter is the callee's own copy (value semantics — a mutation through

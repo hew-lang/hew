@@ -413,7 +413,7 @@ pub struct Binding {
     /// "shadows a synthetic binding" (hard error) — see `define_param_with_span`.
     pub shadow_span: Option<Span>,
     /// Where this binding came from: a parameter, a user-written local, or a
-    /// compiler-synthesised binding.
+    /// compiler-synthesized binding.
     ///
     /// Receiver parameters retain their distinct caller-visible write-back
     /// contract; ordinary mutable value parameters use private storage.
@@ -448,7 +448,7 @@ pub enum MutationState {
 /// exemptions rather than the binding's provenance.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum BindingOrigin {
-    /// A compiler-synthesised binding with no source declaration.
+    /// A compiler-synthesized binding with no source declaration.
     Synthetic,
     /// A user-written `let` / `var` local, or a pattern-bound name.
     Local,

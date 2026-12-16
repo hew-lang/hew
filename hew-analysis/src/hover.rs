@@ -2812,7 +2812,7 @@ trait Neat { /// Trait tidy.
             .unwrap()
             + "fn describe(self, ".len();
         let first_hover = hover(source, &pr, Some(&tc), first)
-            .expect("parameter hover inside first specialised impl must succeed");
+            .expect("parameter hover inside first specialized impl must succeed");
         assert!(
             first_hover.contents.contains("item: i64"),
             "{}",
@@ -2824,7 +2824,7 @@ trait Neat { /// Trait tidy.
             .unwrap()
             + "fn describe(self, ".len();
         let second_hover = hover(source, &pr, Some(&tc), second)
-            .expect("parameter hover inside second specialised impl must succeed");
+            .expect("parameter hover inside second specialized impl must succeed");
         assert!(
             second_hover.contents.contains("item: i64"),
             "{}",

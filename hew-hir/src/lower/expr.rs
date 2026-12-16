@@ -740,7 +740,7 @@ impl LowerCtx<'_> {
                                     field: field_name.clone(),
                                 },
                                 span.clone(),
-                                "enum struct-variant constructor must initialise every declared field",
+                                "enum struct-variant constructor must initialize every declared field",
                             ));
                         }
                     }
@@ -1335,7 +1335,7 @@ impl LowerCtx<'_> {
                     //
                     // An assignment target (`m[k] = v`, `IntentKind::Modify`)
                     // also falls through to the plain `Index` node, which the
-                    // MIR `assign` arm recognises and lowers to
+                    // MIR `assign` arm recognizes and lowers to
                     // `hew_hashmap_insert_layout`.
 
                     // C-2 single-element Vec indexing: result type is element type T.

@@ -504,15 +504,6 @@ fn the_pipe_handles_are_affine_resources_with_no_clone() {
 /// at its own instantiation, so the recursive occurrence is an owning edge and
 /// `Nest<i64>` keeps its payload class behind the heap box - `CowValue` with a
 /// `FieldWise` clone, never `BitCopy`, which the ownership-kind mapping would give no owner.
-///
-/// The program is inline rather than a `hew-types/tests/fixtures/value-class/` fixture because the
-/// corpus sweep's `hew check` runs codegen-front validation, which refuses a
-/// generic `indirect enum` today: the instantiation classifies
-/// `DropClass::IndirectEnum` in `hew-mir/src/ownership.rs` and still reaches
-/// codegen as `DropKind::Resource` with no drop function (#3298). The class
-/// verdict this test asserts is the checker's and is unaffected by that defect;
-/// the sweep has no exclusion for a checker-level accept fixture, and inventing
-/// one would be a second expected-failures list.
 #[test]
 fn a_generic_indirect_enum_publishes_over_the_owning_edge() {
     let output = typecheck(

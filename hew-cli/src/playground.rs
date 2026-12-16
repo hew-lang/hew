@@ -194,7 +194,7 @@ fn format_runtime_failure_message(
     stderr: &str,
 ) -> String {
     let header = if stderr.is_empty() {
-        // No child stderr to show — synthesise the cause (e.g. signal-killed
+        // No child stderr to show — synthesize the cause (e.g. signal-killed
         // arithmetic trap) so the failure is not reported as a bare status.
         crate::eval::repl::describe_runtime_failure(exit_code, signal)
     } else {

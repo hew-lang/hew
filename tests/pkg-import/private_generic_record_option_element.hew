@@ -1,6 +1,6 @@
 // The Arena acceptance shape (#2755): a module-PRIVATE generic `Slot<T>` whose
 // field is a nested `Option<T>`, used as the element of a pub `Arena<T>`'s
-// `Vec<Slot<T>>`, monomorphised across a module boundary to a `string` payload.
+// `Vec<Slot<T>>`, monomorphized across a module boundary to a `string` payload.
 //
 // Beyond the bare private-record discovery, this exercises the nested
 // `Option<T>` reached only through the private record's TYPE STRUCTURE (Bug A

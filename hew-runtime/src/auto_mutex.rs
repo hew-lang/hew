@@ -33,7 +33,7 @@
 //!
 //! Every `_alloc` must be paired with exactly one `_free`. The closure-
 //! env (or generator-state) constructor calls `_alloc` once per
-//! populated lock slot at env materialisation; the env destructor
+//! populated lock slot at env materialization; the env destructor
 //! calls `_free` once per slot at scope exit. RAII drop fires
 //! `_unlock` on cancel mid-bracket via the standard `DropKind::Resource`
 //! LIFO chain (auto-lock release runs in the same drop stream as
@@ -50,8 +50,7 @@
 //! within a single browser-VM worker is by definition a re-entry
 //! deadlock and we want it to surface immediately rather than silently
 //! pass. The `lock()` call on an already-poisoned mutex returns a
-//! `PoisonError` which we treat as a fail-closed trap (matching
-//! `.github/copilot-instructions.md` §2 fail-closed codegen).
+//! `PoisonError` which we treat as a fail-closed trap.
 
 use std::ffi::c_void;
 use std::sync::Mutex;

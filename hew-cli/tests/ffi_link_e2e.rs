@@ -286,7 +286,7 @@ fn assert_archive_symbol_is_undefined(archive: &Path, symbol: &str) {
             [_addr, ty, name] => (*ty, *name),
             _ => continue,
         };
-        // Normalise the Mach-O leading underscore; mangled Rust wrappers
+        // Normalize the Mach-O leading underscore; mangled Rust wrappers
         // (`_ZN8hew_cabi…`) never equal the bare C symbol, so they are ignored.
         if name.strip_prefix('_').unwrap_or(name) != symbol {
             continue;

@@ -310,7 +310,7 @@ impl Checker {
     }
 
     /// Record the resolved type arguments for a generic function call site so
-    /// HIR/MIR can mangle and dispatch the monomorphised symbol.
+    /// HIR/MIR can mangle and dispatch the monomorphized symbol.
     ///
     /// Snapshot through `subst.resolve` and store **unconditionally**, even when
     /// an argument still carries a `Ty::Var`. A return-type-polymorphic call
@@ -319,7 +319,7 @@ impl Checker {
     /// unifies in *after* `synthesize` already ran this recording inside
     /// `apply_instantiated_call_signature_with_assoc`. Dropping the entry here
     /// while `T` is still an inference var (the old eager guard) starved the
-    /// monomorphisation pipeline and tripped the function-call NYI arm — the
+    /// monomorphization pipeline and tripped the function-call NYI arm — the
     /// argument-driven case (`singleton(99)`) worked only because its `T` was
     /// already pinned by an argument at recording time.
     ///
@@ -342,10 +342,10 @@ impl Checker {
     }
 
     /// Record the resolved type arguments for a record (or enum-struct-variant)
-    /// initialiser site on a user-defined generic type.
+    /// initializer site on a user-defined generic type.
     ///
     /// Mirrors [`record_concrete_call_type_args`] for the record-init
-    /// monomorphisation surface, with one structural difference: a
+    /// monomorphization surface, with one structural difference: a
     /// record-init's type args may only become fully concrete *after*
     /// `check_struct_init` returns — via an outer annotation
     /// (`let x: Box<int> = Box { value: 1 }`) or an enclosing return-type
@@ -1286,7 +1286,7 @@ impl Checker {
                 // decided on the generic spine — the abstract `T` reads
                 // non-Copy AND non-owned-admissible for a builtin nominal, which
                 // would falsely reject `Vec<Option<T>>::new()`. Admit here and
-                // let the per-monomorphisation resolver classify the substituted
+                // let the per-monomorphization resolver classify the substituted
                 // element (fail-closed there if genuinely unsupported) — the
                 // same deferral the element-typed method resolution takes (#2737).
                 && !Self::vec_element_contains_abstract_type_param(&elem_ty)
@@ -2326,7 +2326,7 @@ impl Checker {
                     if let Expr::Ident(obj_name) = &object.0 {
                         // When the object identifier names a live value binding,
                         // the callee is a field access on a value — not a
-                        // module-qualified or type-namespaced name. Synthesise the
+                        // module-qualified or type-namespaced name. Synthesize the
                         // field type and delegate to the indirect-call path so that
                         // `(rec.f)(args)` where `f: fn(A)->B` reaches
                         // `check_call_with_type` instead of failing with
@@ -2914,7 +2914,7 @@ impl Checker {
                 // args (deferring any still-`Ty::Var` to the output-boundary
                 // re-resolve + fail-closed prune), so recording is always safe.
                 // HIR and MIR consume this side-table to emit and dispatch the
-                // monomorphised symbol; skipping these sites starved that
+                // monomorphized symbol; skipping these sites starved that
                 // pipeline and tripped the NYI function-call lowering arm.
                 true,
                 Some(GenericCallee::Function { declaration }),

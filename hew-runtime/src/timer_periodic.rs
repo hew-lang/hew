@@ -18,7 +18,7 @@ mod entry;
 use entry::{schedule_periodic_ns_on_wheel, PeriodicCtx};
 
 // ---------------------------------------------------------------------------
-// Global timer wheel (lazy-initialised singleton)
+// Global timer wheel (lazy-initialized singleton)
 // ---------------------------------------------------------------------------
 
 /// The process timer wheel, created on first use. The reactor thread reads it

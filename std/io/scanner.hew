@@ -73,7 +73,7 @@ import std.fs;
 import std.io;
 
 // ── Split mode ────────────────────────────────────────────────────────
-/// How the scanner tokenises its source.
+/// How the scanner tokenizes its source.
 pub enum SplitMode {
     /// Lines split on `\n`; a trailing `\r` before `\n` is stripped.
     SplitLines;

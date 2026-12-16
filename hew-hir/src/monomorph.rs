@@ -30,7 +30,7 @@ pub fn mangle(origin_name: &str, type_args: &[ResolvedTy]) -> String {
 /// This is intentionally distinct from [`mangle_layout_key`]: function
 /// linkage consumes the exact HIR body symbol, while record/enum layouts have
 /// their own nominal-layout key policy. SIR callable production and verification use this projection, so a call site cannot invent
-/// a second spelling for the same monomorphisation.
+/// a second spelling for the same monomorphization.
 #[must_use]
 pub fn function_monomorph_symbol(linker_symbol: &str, type_args: &[ResolvedTy]) -> String {
     let origin = if linker_symbol.contains("$$") {
@@ -47,7 +47,7 @@ pub fn function_monomorph_symbol(linker_symbol: &str, type_args: &[ResolvedTy]) 
 /// named type in its argument spine are significant.  Keep this authority next
 /// to the shared mangler so HIR registration, MIR lowering, and codegen lookup
 /// cannot independently decide whether to encode a dotted owner or transform a
-/// nested payload type.  The compatibility normaliser preserves canonical
+/// nested payload type.  The compatibility normalizer preserves canonical
 /// paths; it only removes `Closure` captures, which are not represented by the
 /// type mangle either.
 #[must_use]
@@ -60,7 +60,7 @@ pub fn mangle_layout_key(origin_name: &str, type_args: &[ResolvedTy]) -> String 
     mangle(&crate::mangle_dotted_name(origin_name), &canonical_args)
 }
 
-/// Build the class-discriminated registry key for a compiler-synthesised
+/// Build the class-discriminated registry key for a compiler-synthesized
 /// cursor record. The builtin discriminator is the authority; a user nominal
 /// named `VecIter` or `HashMapIter` cannot call this path.
 #[must_use]
@@ -140,7 +140,7 @@ pub fn layout_key_for_named(
 /// Recursively preserve canonical named identities throughout a type spine.
 ///
 /// Module qualification is declaration identity, not decoration. The old
-/// normaliser stripped it before later lookup stages, which made same-leaf
+/// normalizer stripped it before later lookup stages, which made same-leaf
 /// nominals collide. The compatibility function name remains while callers
 /// migrate, but it now preserves every canonical path exactly.
 ///
@@ -152,7 +152,7 @@ pub fn layout_key_for_named(
 /// name, never a qualifier-bearing nested type) pass through unchanged.
 /// Closure captures are not part of the call-type identity (see
 /// `mangle_resolved_ty`) and are dropped here exactly as they are dropped from
-/// the mangle, keeping this normaliser congruent with the key it feeds.
+/// the mangle, keeping this normalizer congruent with the key it feeds.
 #[must_use]
 pub fn shorten_named_arg_qualifiers(ty: ResolvedTy) -> ResolvedTy {
     fn shorten_boxed(ty: ResolvedTy) -> Box<ResolvedTy> {
@@ -211,7 +211,7 @@ pub fn shorten_named_arg_qualifiers(ty: ResolvedTy) -> ResolvedTy {
                 .collect(),
             ret: shorten_boxed(*ret),
             // Captures are not part of the call-type identity (see
-            // `mangle_resolved_ty`); drop them so the normalised form matches
+            // `mangle_resolved_ty`); drop them so the normalized form matches
             // what the mangle renders.
             captures: Vec::new(),
         },

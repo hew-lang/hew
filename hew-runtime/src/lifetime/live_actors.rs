@@ -533,10 +533,10 @@ impl LiveActors {
     ///
     /// # Safety
     ///
-    /// `actor` is fully initialised and its token names an identity this
+    /// `actor` is fully initialized and its token names an identity this
     /// registry has registered and not yet retired.
     unsafe fn track(&self, actor: *mut HewActor) -> bool {
-        // SAFETY: caller guarantees `actor` is valid and initialised.
+        // SAFETY: caller guarantees `actor` is valid and initialized.
         let (id, token) = unsafe { ((*actor).id, (*actor).local_pid_id) };
         let Some((position, generation)) = token.actor_address().and_then(layout::decode) else {
             return false;
@@ -872,7 +872,7 @@ pub(crate) fn reserve_identity() -> Option<Reservation> {
 ///
 /// # Safety
 ///
-/// `actor` must be a valid, fully initialised `HewActor` whose id names an
+/// `actor` must be a valid, fully initialized `HewActor` whose id names an
 /// identity registered in the current runtime.
 pub(crate) unsafe fn track_actor(actor: *mut HewActor) -> bool {
     // SAFETY: forwarded caller contract.
@@ -883,7 +883,7 @@ pub(crate) unsafe fn track_actor(actor: *mut HewActor) -> bool {
 ///
 /// # Safety
 ///
-/// `actor` must be a valid, fully initialised `HewActor` not already tracked.
+/// `actor` must be a valid, fully initialized `HewActor` not already tracked.
 #[cfg(test)]
 pub(crate) unsafe fn track_test_actor(actor: *mut HewActor) -> bool {
     let actors = crate::platform::executor::current_live_actors();

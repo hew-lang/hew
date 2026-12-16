@@ -15,9 +15,6 @@
 # with a committed output, so a compiler that emits a different-but-plausible
 # order on every invocation can still pass it. This gate fails closed on that.
 #
-# This assertion set was previously carried by scripts/sir-shadow-corpus.sh and
-# outlived the shadow lane it was bolted to; nothing here depends on SIR.
-#
 # The default corpus is tests/ll-oracle/corpus, whose fixtures are standalone
 # complete programs and library modules intended to reach the native backend.
 # Additional files and directories may be supplied to exercise a focused

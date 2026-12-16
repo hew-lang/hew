@@ -132,7 +132,7 @@ impl Checker {
         (!self.type_def_spans.contains_key(name)).then_some(candidate)
     }
 
-    /// Canonicalise a qualified lifecycle type through the current importer's
+    /// Canonicalize a qualified lifecycle type through the current importer's
     /// whole-module binding.  The returned binding is the lexical qualifier
     /// that must be marked used (`f` in `f.CrashNotification`); the canonical
     /// identity always retains the full std source owner
@@ -537,7 +537,7 @@ impl Checker {
                     return Some(qualified);
                 }
                 // Registration scopes can retain a bare source-name seed
-                // while finalising an expression authored in a sibling
+                // while finalizing an expression authored in a sibling
                 // module.  It is not authority for `{current_module}.{name}`
                 // unless that exact declaration exists; continue to the
                 // proven import/unique-owner paths below (for example
@@ -814,7 +814,7 @@ impl Checker {
         })
     }
 
-    /// Canonicalise a type spelling that uses the current module's *declared
+    /// Canonicalize a type spelling that uses the current module's *declared
     /// lexical leaf* as a qualifier.  Module graph identity is full-path, so
     /// while checking `hew.selfqualtype` the source spelling
     /// `selfqualtype.Meter` denotes `hew.selfqualtype.Meter` — not a separate
@@ -1792,7 +1792,7 @@ impl Checker {
                 }
                 Item::TypeAlias(type_alias) => {
                     // Fail closed only for user-written root `_` holes; nested holes
-                    // remain out of scope in this change.
+                    // are not checked here.
                     if !matches!(type_alias.ty.0, TypeExpr::Infer) {
                         continue;
                     }
@@ -2877,7 +2877,7 @@ impl Checker {
                         }
                     }
                     // Resolving a trait method's declared signature: the
-                    // `Self::Bar` projection must materialise as a deferred
+                    // `Self::Bar` projection must materialize as a deferred
                     // `Ty::AssocType` carrier so downstream call sites (where
                     // `Self` substitutes to a concrete type or a type param
                     // with an `Iterator<Item = …>` bound) can collapse it.
@@ -2948,9 +2948,9 @@ impl Checker {
                 // REPRESENTATION: `T::Bar` projections — the parser stringifies
                 // these as `Named { name: "T::Bar" }`. Split here, locate `T`
                 // as a generic type param in the current scope, scan its
-                // bounds for a trait that declares `Bar`, and materialise a
+                // bounds for a trait that declares `Bar`, and materialize a
                 // `Ty::AssocType` carrier that propagates through unification
-                // until monomorphisation collapses it.
+                // until monomorphization collapses it.
                 //
                 // Diagnostics: missing-bound (T not a known type param with
                 // bounds), missing-assoc (no bound declares `Bar`), and
@@ -3004,7 +3004,7 @@ impl Checker {
                 // `Task<T>` is a compiler-internal type produced exclusively by
                 // checking `fork` and `race`; source annotations cannot name it.
                 // Any occurrence of the name "Task" in a user-source type
-                // annotation is an error. Emit `E_TASK_NOT_NAMEABLE` and
+                // annotation is an error. Emit `E_TASK_TYPE` and
                 // return `Ty::Error` so downstream checks don't cascade.
                 //
                 // Guard: if the user declared their own `Task` type in scope,

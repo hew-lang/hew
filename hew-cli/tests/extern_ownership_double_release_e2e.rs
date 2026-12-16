@@ -997,7 +997,7 @@ fn a_hew_wrapper_around_an_extern_releases_once_per_frame() {
 ///
 /// `expr_is_materialized_owner` read the coarse freshness map with no
 /// opaque-extern veto at all, so a Hew wrapper over an extern was admitted as a
-/// materialised owner and `v.push(wrapHolder())` was routed to the MOVE-in
+/// materialized owner and `v.push(wrapHolder())` was routed to the MOVE-in
 /// `hew_vec_push_owned_move`. The element's heap — here a real header-aware
 /// `string` handle the host minted and still holds — was byte-transferred into
 /// the buffer with no retain, and the Vec's teardown then released it. That is

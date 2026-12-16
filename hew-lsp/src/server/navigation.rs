@@ -2480,7 +2480,7 @@ mod tests {
 
         assert!(
             is_local_or_param,
-            "expected x to be recognised as a local binding at its usage offset"
+            "expected x to be recognized as a local binding at its usage offset"
         );
         let (contamination_uri, _) = stdlib_result
             .expect("find_stdlib_definition should find pub fn x() in other.hew without the guard");

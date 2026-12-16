@@ -627,7 +627,7 @@ pub enum Expr {
     Yield(Option<Box<Spanned<Expr>>>),
     /// `return [expr]` in expression position — a divergent (`!`-typed) early
     /// exit usable anywhere an expression is expected (match arms, `let`
-    /// initialisers, `&&`/`||` operands, `if`-as-expression branches), not just
+    /// initializers, `&&`/`||` operands, `if`-as-expression branches), not just
     /// at statement position. The operand is the value returned from the
     /// enclosing function; `None` means `return` with no value (unit return).
     ///
@@ -1011,7 +1011,7 @@ pub enum Pattern {
     Or(Vec<Spanned<Pattern>>),
     /// A regex literal pattern in a match arm: `re"^Bearer\s+(.+)$"`.
     ///
-    /// `pattern` is the normalised regex string (delimiter escapes decoded,
+    /// `pattern` is the normalized regex string (delimiter escapes decoded,
     /// regex backslashes preserved verbatim — see `normalize_regex_literal`).
     /// Named groups retain their source occurrences for lexical binding and editor navigation.
     Regex {
@@ -1895,7 +1895,7 @@ pub struct TraitDecl {
     pub doc_comment: Option<String>,
     /// Lang-item key from `#[lang_item("key")]`, if present.
     ///
-    /// Tags this trait as a compiler-recognised "lang item" — e.g.
+    /// Tags this trait as a compiler-recognized "lang item" — e.g.
     /// `#[lang_item("display")]` marks the trait the f-string lowering
     /// pass dispatches through. The checker populates a side registry
     /// (`(key → trait name)`) from these tags; HIR lowering looks up
@@ -1935,7 +1935,7 @@ pub struct TraitMethod {
     pub doc_comment: Option<String>,
     /// Lang-item key from `#[lang_item("key")]`, if present.
     ///
-    /// Tags this method as a compiler-recognised "lang item" — e.g.
+    /// Tags this method as a compiler-recognized "lang item" — e.g.
     /// `#[lang_item("display_fmt")]` marks the method the f-string
     /// lowering pass dispatches through.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -2137,7 +2137,7 @@ pub struct ActorDecl {
     /// of `N` bytes; `Some(0)` admits no managed payload.
     ///
     /// Parse-time byte conversion: bare integer = bytes; `N kb` = N × 1024;
-    /// `N mb` = N × 1024²; `N b` = N. `gb` and larger are rejected in v0.5.
+    /// `N mb` = N × 1024²; `N b` = N. `gb` and larger are rejected.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub max_heap_bytes: Option<u64>,
 }

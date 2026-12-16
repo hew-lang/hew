@@ -3445,7 +3445,7 @@ impl Checker {
         // symbol ownership across `check_program` runs.
         self.extern_table = crate::extern_table::ExternTable::new();
         // Record concrete stdlib source provenance once, before registration
-        // manufactures any compiler-recognised carrier signatures. Module
+        // manufactures any compiler-recognized carrier signatures. Module
         // spelling is not authority: only the source selected by the stdlib
         // search-path resolver may receive Stream/Sink runtime identity.
         self.canonical_std_module_sources.clear();
@@ -4099,7 +4099,7 @@ impl Checker {
 
         // W4.047 P1.1 — build the typed `resolved_expr_types` handoff map.
         //
-        // Run the single authorised `Ty -> ResolvedTy` conversion over every
+        // Run the single authorized `Ty -> ResolvedTy` conversion over every
         // surviving (post-contract, post-prune) `expr_types` entry. A
         // successful conversion proves the type is concrete and admissible;
         // the entry is stored in the typed map. A conversion *failure* is only

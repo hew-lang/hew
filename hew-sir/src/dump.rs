@@ -11,7 +11,7 @@ use crate::{
 /// prints only bodies is silent about exactly the thing an inspector is
 /// looking for. This prints, ahead of the IR, one stanza per declaration that
 /// failed to lower — every one of them, with its reason — so the surface gap
-/// is visible in full rather than summarised, truncated, or omitted.
+/// is visible in full rather than summarized, truncated, or omitted.
 #[must_use]
 pub fn dump_lowering(lowered: &LoweredModule) -> String {
     let mut out = String::new();

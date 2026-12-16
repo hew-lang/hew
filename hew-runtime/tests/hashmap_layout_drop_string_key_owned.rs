@@ -41,7 +41,7 @@ use hew_runtime::hashmap::{
     hew_hashmap_free_layout, hew_hashmap_insert_layout, hew_hashmap_new_with_layout,
 };
 
-// Serialise tests within this binary — shared `extern "C"` thunk counter.
+// Serialize tests within this binary — shared `extern "C"` thunk counter.
 static TEST_MUTEX: Mutex<()> = Mutex::new(());
 
 static STRING_FREE_COUNT: AtomicUsize = AtomicUsize::new(0);

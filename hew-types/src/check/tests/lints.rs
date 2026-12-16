@@ -2798,8 +2798,8 @@ fn unused_lambda_param_is_not_warned() {
 fn unused_free_fn_param_is_not_warned() {
     // Parameters keep `def_span: None` (see `define_param_with_span`) even
     // though they now carry a `shadow_span` for the shadowing fix above, so
-    // they must stay exempt from the `UnusedVariable` scope-exit lint exactly
-    // as before this change — only the shadowing *classification* changed.
+    // they must stay exempt from the `UnusedVariable` scope-exit lint; only
+    // the shadowing *classification* reads `shadow_span`.
     let source = "fn f(unused: i64) -> i64 { return 5; }";
     let (errors, warnings) = parse_and_check(source);
     assert!(
@@ -3648,12 +3648,12 @@ fn ufcs_on_pub_type_receiver_does_not_record_primitive_trait_impl_metadata() {
     // When `Display::fmt(f)` is called and `f` is a `pub type` (non-primitive)
     // receiver, the UFCS helper must return `None` without recording
     // `PrimitiveTraitImpl` metadata.  Before the fix, the helper could
-    // still synthesise the first arg and — on a route that should belong
+    // still synthesize the first arg and — on a route that should belong
     // entirely to the existing type-def path — leave stale side-effects.
     //
     // The short-circuit added by this fix ensures that when `Display` has
     // no primitive impls registered (the trait is purely user-defined here),
-    // the helper exits before synthesising `first_arg`, preventing any
+    // the helper exits before synthesizing `first_arg`, preventing any
     // double-processing of the receiver expression.
     //
     // `UserDisplay` is declared without any primitive blanket impls, so

@@ -7,9 +7,9 @@
 // over-WRITE on the receive side too).
 //
 // The fix is on both ends: the sender now spills into a real 8-byte
-// zero-initialised i64 alloca with a typed store at the base (the
+// zero-initialized i64 alloca with a typed store at the base (the
 // source's bytes occupy the low end, zero padding occupies the high
-// end) and the body's msg-deserialise prologue copies exactly
+// end) and the body's msg-deserialize prologue copies exactly
 // `sizeof(user_ty)` bytes back. Wire format stays a uniform 8 bytes.
 //
 // Use ASK-shape so each send blocks for reply — stdout order is

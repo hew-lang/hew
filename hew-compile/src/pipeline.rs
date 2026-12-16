@@ -398,8 +398,6 @@ fn run_directory_module_frontend(
 /// Current consumers:
 /// - [`check_file`] — stops here; does not continue into enrichment.
 /// - [`compile_file`] — continues into enrichment and codegen-metadata assembly.
-/// - `lower_file_to_mir` (slice 2, v0.5 compile path) — will route through
-///   [`run_file_frontend_to_typecheck`] instead of duplicating the frontend.
 ///
 /// **Do not construct a divergent wrapper.** Frontend variants must route
 /// through the shared private driver used by
@@ -599,7 +597,7 @@ impl SourceAnalysisBatch {
         self.dependencies.cache_hits()
     }
 
-    /// Number of real roots analysed from a dependency checkpoint.
+    /// Number of real roots analyzed from a dependency checkpoint.
     #[must_use]
     pub fn reused_roots(&self) -> usize {
         self.dependencies.reused_roots()

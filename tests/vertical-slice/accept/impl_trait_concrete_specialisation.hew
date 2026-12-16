@@ -1,11 +1,11 @@
-// Accept fixture: concrete impl-Trait specialisations — two distinct impls
+// Accept fixture: concrete impl-Trait specializations — two distinct impls
 // for the same generic type (#2270).
 //
 // Two `impl Describe for Wrapper<i64>` and `impl Describe for Wrapper<string>`
 // blocks previously produced a mangled-symbol collision: both registered the
 // same `"Wrapper::describe"` symbol in fn_registry, the second clobbering the
 // first. Codegen then emitted two LLVM globals with the same name → linkage
-// error. The fix: concrete specialised impls mangle the self-type name with
+// error. The fix: concrete specialized impls mangle the self-type name with
 // the concrete type args (`"Wrapper$$i64"`, `"Wrapper$$string"`), producing
 // distinct symbols through the entire checker→HIR→MIR→codegen pipeline.
 trait Describe {

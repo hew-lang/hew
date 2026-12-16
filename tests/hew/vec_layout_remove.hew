@@ -2,7 +2,7 @@
 //!
 //! Exercises index-based remove on a Vec<Point> where Point is a Copy record
 //! with two i64 fields.  The checker rewrites the `remove` call to
-//! `hew_vec_remove_at_layout`; codegen synthesises the hidden HewTypeLayout*
+//! `hew_vec_remove_at_layout`; codegen synthesizes the hidden HewTypeLayout*
 //! operand; the runtime shifts subsequent elements left using memmove semantics.
 
 type Point {

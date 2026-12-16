@@ -876,7 +876,7 @@ fn f() {
 // These tests prove that the literal spellings `stream.Sink` and
 // `channel.Receiver` are valid type annotations in Hew source.  The
 // resolution path is: `canonical_named_builtin()` strips the module
-// prefix and normalises to the short canonical name ("Sink", "Receiver"),
+// prefix and normalizes to the short canonical name ("Sink", "Receiver"),
 // then the checker's built-in method table handles method calls.  The
 // `import` statements are required by the parser for qualified names to
 // be accepted but are decorative here — type resolution and method
@@ -1676,7 +1676,7 @@ fn actor_lambda_self_escape_rejected() {
         }
         ",
     );
-    // The outer actor's body synthesises to Duplex<i64, ()> because `inner` is a
+    // The outer actor's body synthesizes to Duplex<i64, ()> because `inner` is a
     // Duplex. That triggers E_LAMBDA_SELF_ESCAPE (InvalidOperation) before any
     // return-type-annotation check fires, so the fixture reliably exercises the path.
     let self_escape_errors: Vec<_> = output
@@ -2579,7 +2579,7 @@ fn native_only_handle_methods_rejected_on_wasm_and_allowed_natively() {
 
 /// Regression: the CLI injects a synthetic `import std::text::regex` when regex
 /// literals appear in source. The type checker must mark that import as used when
-/// synthesising the `regex.Pattern` type so no false-positive unused-import
+/// synthesizing the `regex.Pattern` type so no false-positive unused-import
 /// warning is emitted.
 #[test]
 fn regex_literal_no_false_positive_unused_import_warning() {

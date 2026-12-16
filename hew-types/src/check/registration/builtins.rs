@@ -376,7 +376,7 @@ impl Checker {
     ///   `T: Display`-bounded shape these helpers expose to user code.
     ///
     /// Pass 2 does not validate `trait_bound.name` against `trait_defs`; it
-    /// only requires the target type name to canonicalise to a primitive or
+    /// only requires the target type name to canonicalize to a primitive or
     /// builtin generic key.  All eleven impls (`i8`–`i64`, `u8`–`u64`,
     /// `bool`, `char`) target primitives that round-trip through
     /// `Ty::from_name` → `canonical_lowering_name`, so each one lands as a

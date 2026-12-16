@@ -3,10 +3,10 @@
 //! A `Vec<W<T>>` / `Vec<Option<T>>` inside a generic function had its element
 //! method (`push`/`get`) resolved on the generic spine, which classified the
 //! composite element `owned` (its abstract `T` reads non-`Copy`), while the
-//! constructor codegen classified the monomorphised all-scalar `W<i64>` as a
+//! constructor codegen classified the monomorphized all-scalar `W<i64>` as a
 //! plain layout element. The Vec was built plain but pushed owned, and the
 //! owned push read a null clone thunk → `PANIC: Vec owned descriptor is missing
-//! the clone thunk`. The element-typed method now DEFERS to per-monomorphisation
+//! the clone thunk`. The element-typed method now DEFERS to per-monomorphization
 //! re-resolution, which classifies the substituted element congruently with the
 //! constructor: an all-scalar `W<i64>` rides the plain `_layout` ops, a
 //! heap-owning `W<string>` rides the owned family.
@@ -49,7 +49,7 @@ fn count_options<T: Clone>(x: T) -> i64 {
     }
 }
 
-// Bug B: a generic `Vec<Option<T>>` element resolves per-monomorphisation to the
+// Bug B: a generic `Vec<Option<T>>` element resolves per-monomorphization to the
 // inline tagged-union layout ABI (was: `MethodCallNoRewrite` / NYI at check).
 #[test]
 fn test_generic_vec_option_element() {

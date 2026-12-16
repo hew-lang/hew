@@ -117,5 +117,5 @@ fn main() {
     let _ = carol.count();
     println("");
     println("Pub/sub complete. No channels, no mutexes, no select loops.");
-    println("The broker actor serialises all routing — data-race free.");
+    println("The broker actor serializes all routing — data-race free.");
 }

@@ -22,11 +22,11 @@
 //! *same* runtime (count 2), and teardown runs only when the last of them
 //! releases. A later milestone that mints a second concurrent runtime gives
 //! each runtime its own handle + per-runtime count; the per-runtime invariant
-//! is the same, the singleton is the single-runtime specialisation of it.
+//! is the same, the singleton is the single-runtime specialization of it.
 //!
 //! # Lifecycle ABI
 //!
-//! - [`hew_runtime_new`] — initialise the runtime (delegating to
+//! - [`hew_runtime_new`] — initialize the runtime (delegating to
 //!   `hew_sched_init`) and return the singleton handle, adding one strong
 //!   reference (the first `new` takes the count 0→1; a second `new` takes it
 //!   1→2 — two owners of the one runtime).
@@ -319,7 +319,7 @@ fn run_runtime_teardown() {
     tests::IN_TEARDOWN.fetch_sub(1, Ordering::SeqCst);
 }
 
-/// Initialise the Hew runtime and return an owning host handle.
+/// Initialize the Hew runtime and return an owning host handle.
 ///
 /// Delegates to `hew_sched_init` (idempotent: a second init against an
 /// already-installed default runtime is a harmless no-op), then returns the
@@ -574,7 +574,7 @@ mod tests {
     /// Number of teardown bodies currently executing. The `cfg(test)`
     /// `run_runtime_teardown` increments this on entry (asserting it was zero)
     /// and decrements on exit, so a second teardown body running concurrently —
-    /// the unserialized-revival bug this commit fixes — trips the entry assert.
+    /// an unserialized revival — trips the entry assert.
     /// With the [`LIFECYCLE`] lock held across each teardown it never exceeds
     /// one. Process-global rather than per-test because teardown runs off worker
     /// threads in the concurrency test.

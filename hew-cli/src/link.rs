@@ -316,7 +316,7 @@ pub(crate) fn link_executable_with_hew_lib(
     // resolves `__asan_init` and other ASan stubs before scanning libhew.a.
     // Must be present at both compile (via RUSTFLAGS for libhew.a, and here
     // for the object) and link; omitting either silently produces a binary
-    // where ASan is not initialised and reports nothing.
+    // where ASan is not initialized and reports nothing.
     if sanitize_address {
         cmd.arg("-fsanitize=address");
     }
@@ -1808,7 +1808,7 @@ pub(crate) fn diagnose_linker_errors(stderr: &str) -> Vec<String> {
             }
         }
         if let Some(sym) = extract_duplicate_symbol(line) {
-            // mach-o prefixes a leading underscore; normalise before classifying.
+            // mach-o prefixes a leading underscore; normalize before classifying.
             let norm = sym.strip_prefix('_').unwrap_or(sym);
             if norm.starts_with("hew_") {
                 dup_hew.insert(norm.to_string());
@@ -2035,7 +2035,7 @@ fn extract_undefined_hew_symbol(line: &str) -> Option<&str> {
 /// - Apple ld: `duplicate symbol 'SYM' in:`
 /// - GNU ld / gold: `multiple definition of SYM` (backtick + single-quote)
 ///
-/// The returned name may carry a mach-o leading underscore; callers normalise it.
+/// The returned name may carry a mach-o leading underscore; callers normalize it.
 fn extract_duplicate_symbol(line: &str) -> Option<&str> {
     // lld (mach-o and ELF): "duplicate symbol: <sym>"
     if let Some(pos) = line.find("duplicate symbol: ") {
@@ -2893,7 +2893,7 @@ mod tests {
         assert!(hints[0].contains("hew_stream_last_errno"));
         assert!(
             !hints[0].contains("'_hew"),
-            "leading underscore must be normalised"
+            "leading underscore must be normalized"
         );
     }
 
@@ -3021,7 +3021,7 @@ mod tests {
     }
 
     // ── HEW_COVERAGE env-var contract (value must be exactly "1") ────
-    // These tests mutate the process environment; serialise them with ENV_LOCK.
+    // These tests mutate the process environment; serialize them with ENV_LOCK.
     use std::sync::Mutex;
     static ENV_LOCK: Mutex<()> = Mutex::new(());
 
@@ -3829,7 +3829,7 @@ mod tests {
         }
     }
 
-    // ── output-path sanitisation (extracted from link_executable) ─────
+    // ── output-path sanitization (extracted from link_executable) ─────
 
     #[test]
     fn output_path_dash_prefix_is_sanitised() {

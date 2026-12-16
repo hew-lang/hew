@@ -813,11 +813,9 @@ pub unsafe extern "C" fn hew_vec_new_with_layout(layout: *const HewTypeLayout) -
 // and frees at zero). The single source of truth is the managed carrier in
 // `hew-cabi::string`.
 //
-// Because stored elements are now header-bearing, a Vec string element is safe
-// to reach `hew_string_drop` — which is exactly why the P1.5b container-domain
-// canary's Vec danger is retired (see
-// `hew-mir/tests/cstring_container_domain_canary.rs`). HashMap/HashSet elements
-// remain headerless until `W5.011-P2b-maps`.
+// Because stored elements are header-bearing, a Vec string element is safe
+// to reach `hew_string_drop`. HashMap/HashSet string keys are header-aware
+// too (`hew_layout_key_string`).
 
 /// Retain one managed string owner for vec ingress (`push`/`set`).
 ///
@@ -971,7 +969,7 @@ vec_push_primitive!(hew_vec_push_f32, f32);
 
 /// Push a pointer-sized element. Descriptor-backed pointer Vecs use this as a
 /// move-in operation (closure-pair boxes); plain pointer Vecs retain the legacy
-/// behavior.
+/// behaviour.
 ///
 /// # Safety
 ///
@@ -4839,7 +4837,7 @@ mod vec_owned_tests {
     }
 
     // The thunk counters are process-global, so the counter-using tests must run
-    // serially. This mutex serialises them; each test holds the guard for its
+    // serially. This mutex serializes them; each test holds the guard for its
     // duration. (The death tests run in subprocesses and need no guard.)
     static COUNTER_LOCK: Mutex<()> = Mutex::new(());
 
@@ -4853,7 +4851,7 @@ mod vec_owned_tests {
     static CLONE_CALLS: AtomicI64 = AtomicI64::new(0);
     static DROP_CALLS: AtomicI64 = AtomicI64::new(0);
 
-    /// Acquire the serialisation lock and zero every counter. The returned guard
+    /// Acquire the serialization lock and zero every counter. The returned guard
     /// must be held for the test's duration. Recovers from a poisoned lock so one
     /// failing test does not cascade.
     fn reset_counters() -> MutexGuard<'static, ()> {

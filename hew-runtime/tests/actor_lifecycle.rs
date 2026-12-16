@@ -98,7 +98,7 @@ unsafe extern "C-unwind" fn noop_dispatch(
 
 static SEND_RECV_SIGNAL: DispatchLog = DispatchLog::new();
 
-/// Serialisation lock for tests that share `SEND_RECV_SIGNAL`.
+/// Serialization lock for tests that share `SEND_RECV_SIGNAL`.
 static SEND_RECV_LOCK: Mutex<()> = Mutex::new(());
 
 unsafe extern "C-unwind" fn send_recv_dispatch(

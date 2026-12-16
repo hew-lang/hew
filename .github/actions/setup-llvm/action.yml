@@ -126,7 +126,7 @@ runs:
         fi
         # Windows runners hand back paths with backslashes via env vars;
         # subsequent tar/curl invocations under Git Bash mishandle the
-        # mixed separators. Normalise to POSIX whenever cygpath is around.
+        # mixed separators. Normalize to POSIX whenever cygpath is around.
         if command -v cygpath >/dev/null 2>&1; then
           install_root="$(cygpath -u "${install_root}")"
         fi

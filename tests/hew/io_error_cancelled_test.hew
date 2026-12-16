@@ -30,7 +30,7 @@ fn test_io_error_display_cancelled() {
 #[test]
 fn test_io_error_from_errno_windows_cancelled_and_timeout() {
     // ERROR_OPERATION_ABORTED and WSAECANCELLED are cancellations; WSAETIMEDOUT
-    // is a timeout. All three are recognised by the runtime's errno authority.
+    // is a timeout. All three are recognized by the runtime's errno authority.
     match fs.io_error_from_errno(995) {
         IoError.Cancelled(code) => assert(code == 995),
         _ => panic("expected IoError::Cancelled for errno 995"),

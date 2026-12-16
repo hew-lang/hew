@@ -565,7 +565,7 @@ candidate archive without rebuilding it locally. It also runs Cargo offline, so
 the Windows host must have a populated Cargo cache for the locked dependencies.
 
 The macOS validator requires an LLVM root of the series in `llvm-version.env`.
-It first honors `HEW_MACOS_LLVM_PREFIX` (or `MACOS_LLVM_PREFIX` in
+It first honours `HEW_MACOS_LLVM_PREFIX` (or `MACOS_LLVM_PREFIX` in
 `.env.pre-release`), then uses `brew --prefix llvm@<major>` when `brew` is
 available, and finally probes `/opt/homebrew/opt/llvm@<major>` and
 `/usr/local/opt/llvm@<major>` directly. Each candidate is accepted only when

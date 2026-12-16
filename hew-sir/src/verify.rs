@@ -564,7 +564,7 @@ impl CheckedFunction {
 }
 
 /// A module accepted by every semantic context and function check.
-/// The immutable input borrow keeps its analyses tied to the checked revision.
+/// The immutable input borrow keeps its analyzes tied to the checked revision.
 #[derive(Debug)]
 pub struct CheckedModule<'a> {
     module: &'a SemModule,
@@ -1257,7 +1257,7 @@ pub fn verify_function_in_module(module: &SemModule, function: &SemFunction) -> 
 /// Check one function and return cleanup dispositions from its lifetime flow.
 /// No producer flag or physical fault-carrier inference may replace this query.
 /// This query validates the module's release recipes and effects before
-/// analysing the body. Compiler stage boundaries should use [`check_module`]
+/// analyzing the body. Compiler stage boundaries should use [`check_module`]
 /// to retain the checked place plan and lifetime result alongside module facts.
 ///
 /// # Errors

@@ -9,7 +9,7 @@
 //
 // Order proof: the binding `(ra, rb)` must receive branch 0's reply in
 // `ra` and branch 1's reply in `rb`. `assert` pins each element, so a
-// transposed or mismatched tuple materialisation fails the run.
+// transposed or mismatched tuple materialization fails the run.
 //
 // Exit-code contract: main returns ra + rb = 42. POSIX exit is 8-bit, so
 // the value stays in 0..=255. 42 is the canonical fixture value.

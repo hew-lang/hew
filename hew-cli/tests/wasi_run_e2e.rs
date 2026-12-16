@@ -1088,12 +1088,9 @@ fn wasi_cases() -> Vec<WasiCase> {
     cases
 }
 
-/// Build and run every case of one shard under WASI at O0 and O2, and compare
-/// stdout, the exit status and the program-end reports with its manifest.
-/// Cases split into shards so each test keeps its own deadline and an
-/// aggregate run does not hide a slow case; every failure of a shard is
-/// reported together.
-fn assert_wasi_shard(shard: usize, shards: usize) {
+/// Check stdout, exit status and program-end reports for one shard at one
+/// optimization level. Report all mismatches together.
+fn assert_wasi_shard(shard: usize, shards: usize, level: &str) {
     require_codegen();
     require_wasi_runner();
     let output_dir = tempdir();
@@ -1107,63 +1104,60 @@ fn assert_wasi_shard(shard: usize, shards: usize) {
             continue;
         }
         ran += 1;
-        for level in ["0", "2"] {
-            let label = format!("{} wasm32-wasi O{level}", case.id);
-            let binary = output_dir.path().join(format!("{}-{level}.wasm", case.id));
-            let mut build = support::hew_command();
-            build.current_dir(repo_root()).args([
-                "build",
-                case.source.to_str().expect("source path"),
-                "--opt-level",
-                level,
-                "--target",
-                "wasm32-wasi",
-                "-o",
-                binary.to_str().expect("binary path"),
-            ]);
-            let compiled = support::run_bounded_command(build, format!("build {label}"));
-            support::assert_success(&compiled, &format!("build {label}"));
-            let mut run = support::wasmtime::run_command().expect("WASI runner");
-            for (key, value) in &case.env {
-                run.args(["--env", &format!("{key}={value}")]);
+        let label = format!("{} wasm32-wasi O{level}", case.id);
+        let binary = output_dir.path().join(format!("{}-{level}.wasm", case.id));
+        let mut build = support::hew_command();
+        build.current_dir(repo_root()).args([
+            "build",
+            case.source.to_str().expect("source path"),
+            "--opt-level",
+            level,
+            "--target",
+            "wasm32-wasi",
+            "-o",
+            binary.to_str().expect("binary path"),
+        ]);
+        let compiled = support::run_bounded_command(build, format!("build {label}"));
+        support::assert_success(&compiled, &format!("build {label}"));
+        let mut run = support::wasmtime::run_command().expect("WASI runner");
+        for (key, value) in &case.env {
+            run.args(["--env", &format!("{key}={value}")]);
+        }
+        // Match the native runner's fresh working directory for every
+        // execution. Only fixture cases receive a guest filesystem grant.
+        let inputs = tempdir();
+        if let Some(source) = &case.fixtures {
+            for entry in fs::read_dir(source).expect("read fixture directory") {
+                let entry = entry.expect("read fixture entry");
+                assert!(
+                    entry.file_type().expect("inspect fixture").is_file(),
+                    "expected a regular fixture file at {}",
+                    entry.path().display()
+                );
+                fs::copy(entry.path(), inputs.path().join(entry.file_name()))
+                    .expect("copy fixture into private working directory");
             }
-            // Match the native runner's fresh working directory for every
-            // execution. Only fixture cases receive a guest filesystem grant.
-            let inputs = tempdir();
-            if let Some(source) = &case.fixtures {
-                for entry in fs::read_dir(source).expect("read fixture directory") {
-                    let entry = entry.expect("read fixture entry");
-                    assert!(
-                        entry.file_type().expect("inspect fixture").is_file(),
-                        "expected a regular fixture file at {}",
-                        entry.path().display()
-                    );
-                    fs::copy(entry.path(), inputs.path().join(entry.file_name()))
-                        .expect("copy fixture into private working directory");
-                }
-                run.arg("--dir").arg(".");
-            }
-            run.arg(&binary).args(&case.argv).current_dir(inputs.path());
-            let output =
-                support::try_run_bounded_command(run, format!("run {label}"), case.timeout)
-                    .unwrap_or_else(|error| panic!("{error}"));
-            let stdout = String::from_utf8_lossy(&output.stdout);
-            let stderr = String::from_utf8_lossy(&output.stderr);
-            if output.status.code().map(i64::from) != Some(case.exit) {
-                failures.push(format!(
-                    "{label}: exit {:?}\n{stderr}",
-                    output.status.code()
-                ));
-            } else if stdout != case.stdout {
-                failures.push(format!(
-                    "{label}: stdout {stdout:?}, expected {:?}\n{stderr}",
-                    case.stdout
-                ));
-            } else if let Some(reports) = &case.reports {
-                let actual = hew_testutil::program_end_reports(&stderr);
-                if actual != *reports {
-                    failures.push(format!("{label}: reports {actual:?}, expected {reports:?}"));
-                }
+            run.arg("--dir").arg(".");
+        }
+        run.arg(&binary).args(&case.argv).current_dir(inputs.path());
+        let output = support::try_run_bounded_command(run, format!("run {label}"), case.timeout)
+            .unwrap_or_else(|error| panic!("{error}"));
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        if output.status.code().map(i64::from) != Some(case.exit) {
+            failures.push(format!(
+                "{label}: exit {:?}\n{stderr}",
+                output.status.code()
+            ));
+        } else if stdout != case.stdout {
+            failures.push(format!(
+                "{label}: stdout {stdout:?}, expected {:?}\n{stderr}",
+                case.stdout
+            ));
+        } else if let Some(reports) = &case.reports {
+            let actual = hew_testutil::program_end_reports(&stderr);
+            if actual != *reports {
+                failures.push(format!("{label}: reports {actual:?}, expected {reports:?}"));
             }
         }
     }
@@ -1175,20 +1169,31 @@ macro_rules! wasi_shards {
     ($($name:ident),* $(,)?) => {
         const WASI_SHARDS: &[&str] = &[$(stringify!($name)),*];
         $(
-            #[test]
-            fn $name() {
-                let index = WASI_SHARDS.iter().position(|name| *name == stringify!($name))
-                    .expect("registered WASI shard");
-                assert_wasi_shard(index, WASI_SHARDS.len());
+            mod $name {
+                fn check(level: &str) {
+                    let index = super::WASI_SHARDS.iter()
+                        .position(|name| *name == stringify!($name))
+                        .expect("registered WASI shard");
+                    super::assert_wasi_shard(index, super::WASI_SHARDS.len(), level);
+                }
+
+                #[test]
+                fn o0() {
+                    check("0");
+                }
+
+                #[test]
+                fn o2() {
+                    check("2");
+                }
             }
         )*
     };
 }
 
-// Each case builds and runs at both optimization levels. At 28 cases per
-// shard even Linux ran past the 300-second limit. Leave room for slower
-// hosts and transient load without extending the deadline. The list order
-// assigns every case to one shard, independent of the test name.
+// Both levels use the same case assignment. Give each its own nextest
+// deadline: running both in sequence can exhaust the 300-second watchdog
+// on a busy runner even when every program meets its own deadline.
 wasi_shards!(
     wasi_manifest_shard_0,
     wasi_manifest_shard_1,

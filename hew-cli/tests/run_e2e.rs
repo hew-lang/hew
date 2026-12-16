@@ -856,14 +856,11 @@ fn compile_generic_vec_for_in_resource_instantiation_fails_closed() {
         String::from_utf8_lossy(&output.stdout),
         String::from_utf8_lossy(&output.stderr)
     );
-    // `for item in items` binds the element as a borrow, so counting no longer
-    // makes a shallow clone and there is nothing to refuse there. The
-    // fail-closed property moved to the escape: a borrowed element whose type
-    // has no copy operation cannot be transferred out of the loop. Lowering
-    // stops at the first refusing instantiation, so the per-instantiation count
-    // the old wording asserted is no longer observable. The refusal still
-    // arrives wrapped in the semantic-lowering limitation channel rather than as
-    // a source diagnostic; that is #3377.
+    // `for item in items` binds the element as a borrow, so the fail-closed
+    // point is the escape: a borrowed element whose type has no copy
+    // operation cannot be transferred out of the loop. The refusal arrives
+    // through the semantic-lowering limitation channel rather than as a
+    // source diagnostic (#3377).
     assert!(
         combined.contains("E_OWN_CONSUME_BORROWED")
             && combined.contains("`item` is borrowed here")
@@ -1562,10 +1559,9 @@ fn check_closure_ownership_rejects_fail_closed() {
     }
 }
 
-/// Value-class capstone (RC-6) — a user record carrying an owned `string` field
-/// is constructed, returned by value across the MIR boundary, round-tripped
-/// through a `let` binding, field-read, and dropped at scope exit. Before this
-/// lane MIR rejected it with `UnsupportedUserRecordValueClass` (W3.029).
+/// A user record carrying an owned `string` field is constructed, returned by
+/// value across the MIR boundary, round-tripped through a `let` binding,
+/// field-read, and dropped at scope exit.
 #[test]
 fn owned_record_string_field_by_value_round_trips() {
     require_codegen();
@@ -1762,10 +1758,9 @@ fn run_imports_json_fluent_builders_round_trip() {
     );
 }
 
-/// W5.021 — a function returning a `(Sink<string>, Stream<string>)` tuple of
-/// owned handles compiles, links, and runs with exactly-once teardown. This is
-/// the exact `std::stream::pipe` / `Connection::into_stream_sink` shape that was
-/// fail-closed before the tuple/record-of-owned-handles drop spine.
+/// A function returning a `(Sink<string>, Stream<string>)` tuple of owned
+/// handles (the `std::stream::pipe` / `Connection::into_stream_sink` shape)
+/// compiles, links, and runs with exactly-once teardown.
 ///
 /// Exercises the full spine end-to-end through link + exec:
 /// - the callee (`make_pair` and `pipe`) returns a tuple literal of handle
@@ -1814,7 +1809,7 @@ fn run_tuple_of_owned_handles_returns_and_drops_exactly_once() {
     assert_eq!(String::from_utf8_lossy(&output.stdout), "pair-ok\n");
 }
 
-/// W5.021 — a `(Sink<string>, Stream<string>)` tuple bound WHOLE (not
+/// A `(Sink<string>, Stream<string>)` tuple bound WHOLE (not
 /// destructured) and dropped at scope exit exercises the `DropKind::TupleInPlace`
 /// per-element drop helper (`__hew_tuple_drop_inplace_<key>`), the genuine
 /// tuple-in-place path the destructure case bypasses. The helper must close both
@@ -1847,8 +1842,8 @@ fn run_whole_tuple_of_handles_drops_each_member_once() {
     assert_eq!(String::from_utf8_lossy(&output.stdout), "whole-ok\n");
 }
 
-/// Runtime negative-control: the let-bound-return shape (p7) must RUN to a clean
-/// exit. Before the fix this SIGSEGV'd (exit 139) on the callee's double-free.
+/// Runtime negative-control: the let-bound-return shape must RUN to a clean
+/// exit without a double-free in the callee.
 /// The caller destructures and explicitly closes both handles (the success
 /// path), so there is no leak either.
 #[test]
@@ -1883,8 +1878,8 @@ fn run_let_bound_tuple_return_no_double_free() {
     assert_eq!(String::from_utf8_lossy(&output.stdout), "bound-ok\n");
 }
 
-/// Runtime negative-control for the `if`-tail return shape (p7b). Before the fix
-/// this SIGSEGV'd; the `If` arm was never walked by the syntactic move-out.
+/// Runtime negative-control for the `if`-tail return shape: the syntactic
+/// move-out must walk the `If` arm.
 #[test]
 fn run_if_tail_tuple_return_no_double_free() {
     require_codegen();
@@ -1919,8 +1914,7 @@ fn run_if_tail_tuple_return_no_double_free() {
 /// Runtime: a RECORD of owned handles returned and run end-to-end, with the
 /// caller explicitly closing both fields (the record success path). Confirms the
 /// `RecordInit` return spine closes each handle exactly once — no double-free,
-/// no leak. (The `is_heap_owning_record_composite_return` + `RecordInPlace` path
-/// that the boundary admits but the lane never executed.)
+/// no leak.
 #[test]
 fn run_record_of_handles_return_drops_each_field_once() {
     require_codegen();

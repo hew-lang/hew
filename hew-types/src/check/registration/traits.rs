@@ -290,8 +290,8 @@ impl Checker {
             self.current_type_param_bounds.pop();
         }
         // A field without a default that init assigns is init's to
-        // initialize (D447). An init parameter sharing a field's name is
-        // refused outright (D458), so it never reaches this computation as
+        // initialize. An init parameter sharing a field's name is
+        // refused outright, so it never reaches this computation as
         // a legitimate source of the field's value.
         let deferred = ad.init.as_ref().map_or_else(Vec::new, |init| {
             let assigned = hew_parser::init_analysis::assigned_bare_names(&init.body);
@@ -1313,7 +1313,7 @@ impl Checker {
         }
         let method_set = trait_id.and_then(|id| self.trait_required_and_known_methods(id));
         let Some((required, known)) = method_set else {
-            // D429: no declaration in scope defines this trait, so there is no
+            // No declaration in scope defines this trait, so there is no
             // method set to check the impl against. Accepting it would register
             // the impl's methods under a contract that does not exist.
             self.report_error(
@@ -1422,8 +1422,8 @@ impl Checker {
 
     /// Enforce that an impl method's signature matches the declared trait
     /// method's signature, after substituting `Self`, trait type parameters,
-    /// and the impl's associated-type aliases. Q004 / LESSONS
-    /// `diagnostic-trust`: emits at the impl method's local span so the user
+    /// and the impl's associated-type aliases. Emits at the impl method's
+    /// local span so the user
     /// sees the actual divergence instead of a confusing
     /// "type does not satisfy trait" cascaded from a later call site.
     ///
@@ -1742,7 +1742,7 @@ impl Checker {
             return;
         }
 
-        // Receiver-mutability axis (Q297 Stage 1): when both sides declare a
+        // Receiver-mutability axis: when both sides declare a
         // receiver, the `is_mutable` flag must match. A trait declaring
         // `fn next(var self)` and an impl declaring `fn next(self)` (or vice
         // versa) is a hard reject — the receiver-mutability axis is part of

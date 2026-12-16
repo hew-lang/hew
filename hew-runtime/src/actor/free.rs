@@ -201,56 +201,21 @@ pub(crate) unsafe fn reclaim_retired_actor(actor: *mut HewActor) {
 /// discharge the reply that activation still owed, and latch the actor out of the
 /// non-quiescent `Suspended` window.
 ///
-/// C1 abandonment teardown (D-C1, R326/R327). A `Suspended` actor (`cont_tag`
-/// `Parked`) holds a live continuation frame in `suspended_cont`. That frame is
-/// a reference to the actor that outlives every ordinary teardown decision:
-/// `Suspended` is deliberately NOT quiescent
-/// (`actor_free_state_is_quiescent` excludes it), so a teardown path that only
-/// knows how to finalize quiescent actors cannot touch it and must leak both
-/// the frame and the actor box fail-closed.
+/// `Suspended` is not quiescent, so a teardown path that only finalizes
+/// quiescent actors would otherwise have to leak the frame and the box.
+/// Winning `destroy_parked`'s single `… → Destroyed` CAS serializes this
+/// against a concurrent resume, and also makes this teardown the owner of the
+/// unanswered `ask` reply the parked handler still holds, so the retire sits
+/// in the same branch. A resume that won the CAS answers its own reply.
 ///
-/// Destroying the frame is what makes the actor reachable by that decision
-/// again: `destroy_parked` wins the single `… → Destroyed` CAS (FG1), runs the
-/// `coro.destroy` cleanup outline, and nulls the slot (FG4); the CAS serializes
-/// against any concurrent resume waking the actor at the same instant (FG2).
-/// Only the winner of that CAS reaches the `Suspended → Stopped` latch, so the
-/// state transition cannot race a resume — a resume would have refused the
-/// destroy.
+/// Ordering is load-bearing: the `coro.destroy` outline re-enters the runtime
+/// (a frame parked on `sleep` cancels through the periodic timer wheel), so
+/// this may only run before `hew_periodic_shutdown` and `reactor_shutdown`,
+/// and after the workers are joined. [`retire_parked_activations`] runs in
+/// that window. `cleanup_all_actors` and `free_actor_resources` run after it
+/// and must never call this; they swap the reply slot directly instead.
 ///
-/// That same CAS decides the OTHER debt a parked activation carries. If the
-/// handler was serving an `ask`, its suspend edge moved the caller's
-/// reply-sender reference into `suspended_reply_channel`; destroying the frame
-/// means no resume will ever deposit a reply through it, and an asking thread is
-/// blocked in `hew_reply_wait` on a reply that can no longer arrive. Winning the
-/// CAS is what makes this teardown the owner of the abandoned activation, so it
-/// is also what makes that unanswered reply this teardown's to retire — which is
-/// why the retire sits in the same won-the-CAS branch as the destroy and not at
-/// the call sites. A resume that won the CAS instead still owns, and answers,
-/// its own reply.
-///
-/// Every teardown route that abandons an actor must call this, and for the same
-/// reason. `hew_actor_free_inner` calls it before its bounded quiescence wait,
-/// which would otherwise spin to the 2 s deadline and return `-2`.
-/// [`retire_parked_activations`] calls it for every still-parked actor at the
-/// head of runtime cleanup, so the shutdown sweep meets those actors quiescent
-/// instead of leaking them fail-closed.
-///
-/// ORDERING, and it is load-bearing: the `coro.destroy` cleanup outline this
-/// runs re-enters the runtime. A frame parked on `sleep` cancels its await
-/// registration, which cancels through the global periodic timer wheel. So this
-/// may only run while that machinery is still alive — before
-/// `hew_periodic_shutdown` frees the wheel and before `reactor_shutdown` joins
-/// the reactor. Running it later dereferences a freed wheel and crashes. It
-/// must equally run after the worker threads are joined, so no resume can be
-/// attempted concurrently. That leaves exactly one window during shutdown, and
-/// [`retire_parked_activations`] is called in it. The teardown routes that run
-/// OUTSIDE that window — `cleanup_all_actors` and
-/// `free_actor_resources`, both of which run after
-/// `hew_periodic_shutdown` — must therefore never call this. They sweep the
-/// reply slot directly instead, which is a bare atomic swap and re-enters
-/// nothing.
-///
-/// A no-op for the overwhelmingly common actor that never suspended.
+/// A no-op for an actor that never suspended.
 pub(crate) fn abandon_parked_activation(a: &HewActor) {
     if !a.checked_invocation.load(Ordering::Acquire).is_null() {
         // A checked turn owns scoped work that may still be cleaning up. Its
@@ -277,23 +242,9 @@ pub(crate) fn abandon_parked_activation(a: &HewActor) {
         return;
     }
     clear_suspended_cancel_token(a);
-    // The parked handler may have been serving an `ask`. Its suspend edge MOVED
-    // the caller's reply-sender reference into `suspended_reply_channel`, and
-    // destroying the frame above means nothing will ever resume to answer it, so
-    // the asking thread is blocked in `hew_reply_wait` on a reply that can no
-    // longer arrive. Retiring it belongs HERE, in the won-the-CAS branch,
-    // because winning the `… → Destroyed` CAS is exactly what makes this
-    // teardown the owner of the abandoned activation — and therefore the owner
-    // of the reply it still owes. A concurrent resume that won the CAS instead
-    // took the early return above and answers its own reply; this branch cannot
-    // be reached in that case, so the obligation is never discharged twice.
-    // Placing it inside the function rather than at each caller also releases
-    // the asker at the first instant abandonment commits — not after
-    // `hew_actor_free_inner`'s two-second quiescence wait — and makes it a
-    // property of abandonment rather than something every route has to
-    // remember. The swap inside `retire_suspended_reply_channel` keeps it
-    // exactly once even though `free_actor_resources` sweeps the
-    // same slot on the way out.
+    // Retiring here releases the asker as soon as abandonment commits, rather
+    // than after `hew_actor_free_inner`'s quiescence wait. The swap inside
+    // keeps it exactly once against `free_actor_resources`' later sweep.
     crate::activation::retire_suspended_reply_channel(a);
     let _ = a.actor_state.compare_exchange(
         HewActorState::Suspended as i32,
@@ -306,21 +257,13 @@ pub(crate) fn abandon_parked_activation(a: &HewActor) {
 /// Abandon every activation still parked at a suspend point, before the rest of
 /// runtime cleanup runs.
 ///
-/// Called once from `hew_runtime_cleanup`, at the head, and only from there.
-/// Shutdown IS abandonment: no worker survives to resume a parked activation,
-/// so every live continuation frame at this point is a reference that would
-/// otherwise outlive teardown and pin its actor in the non-quiescent
-/// `Suspended` state — where `cleanup_all_actors` can only leak both, fail
-/// closed. Releasing the frames here hands that sweep ordinary quiescent actors
-/// it can reclaim.
+/// Called once, at the head of `hew_runtime_cleanup`. No worker survives to
+/// resume a parked activation, so releasing the frames here hands
+/// `cleanup_all_actors` quiescent actors it can reclaim rather than leak.
 ///
-/// This is deliberately NOT folded into `cleanup_all_actors`, and the position
-/// is the whole point: see the ORDERING note on [`abandon_parked_activation`].
-/// By the time the sweep runs, `hew_periodic_shutdown` has freed the global
-/// timer wheel, and a frame parked on `sleep` cancels through that wheel as it
-/// unwinds. Iterating without draining also matters — the actors stay tracked so
-/// `cleanup_all_actors` still owns reclamation, and this pass owns only the
-/// frames.
+/// It is not folded into `cleanup_all_actors` because of the ordering note on
+/// [`abandon_parked_activation`]. The actors stay tracked, so
+/// `cleanup_all_actors` still owns reclamation; this pass owns only the frames.
 ///
 /// # Safety
 ///
@@ -341,17 +284,11 @@ pub(crate) unsafe fn retire_parked_activations() {
 /// Outcome of [`decide_finalize_by_latch`] — the canonical "is it safe to
 /// finalize this quiescent-but-possibly-re-enqueued actor?" decision.
 pub(crate) enum FinalizeDecision {
-    /// Safe to finalize. Carries the state to hand to
-    /// [`finalize_quiescent_actor_cleanup`]; that value drives only the
-    /// terminate-vs-skip choice (`Crashed` ⇒ skip terminate, every other value
-    /// ⇒ run terminate). It is NOT a stale liveness gate.
+    /// Safe to finalize. The state only selects whether terminate runs
+    /// (`Crashed` skips it).
     Finalize(i32),
-    /// The actor is neither `Idle` nor a quiescent terminal state. It is
-    /// `Runnable`/`Running` (re-enqueued or actively dispatching), `Suspended`
-    /// (a live continuation frame is parked against it), or another non-quiescent
-    /// state. A scheduler queue may hold its raw pointer, or a parked frame may
-    /// still own it, so freeing it would be a use-after-free or a frame leak. The
-    /// caller must leave this actor allocated.
+    /// Queued, dispatching or holding a parked frame; the caller must leave
+    /// the actor allocated.
     Skip,
 }
 
@@ -363,29 +300,15 @@ pub(crate) enum FinalizeDecision {
 /// can retry while time remains. The final shutdown sweep must skip any
 /// straggler. `hew_actor_free_inner` uses the same CAS discipline inline.
 ///
-/// Why a snapshot is unsafe: between loading `actor_state` and acting on it, a
-/// pinned by-ID sender can win `CAS Idle→Runnable` (+ `sched_enqueue`) and
-/// re-enqueue the actor. A decision that branches on the stale snapshot can then
-/// (a) believe the actor is still `Idle` and free it after a lost latch, or
-/// (b) observe the snapshot already `Runnable`,
-/// short-circuit the latch entirely, and finalize the queued actor. Both are
-/// use-after-frees. Latching and branching on the CAS result closes both:
+/// A snapshot is unsafe: between loading `actor_state` and acting on it, a
+/// pinned by-ID sender can win `CAS Idle→Runnable` and re-enqueue the actor.
+/// Branching on the CAS result instead:
 ///
-/// - `Ok(_)`                       ⇒ we latched it out of `Idle` into the
-///   terminal `Stopped` state; every waker's `CAS Idle→Runnable` now fails, so
-///   nothing can enqueue it. Finalize and run terminate (`Finalize(Idle)` — the
-///   pre-latch identity, so finalize treats it as a clean stop, not a crash).
-/// - `Err(s)` with `actor_free_state_is_quiescent(s)` ⇒ already terminal and
-///   wake-proof (necessarily `Stopped`/`Crashed`, since the CAS proved `s` was
-///   not `Idle`). Finalize under the observed terminal state (preserves the
-///   `Crashed ⇒ skip-terminate` path). No CAS needed.
-/// - `Err(s)` otherwise (`Runnable`/`Running`/`Suspended`/…) ⇒ re-enqueued,
-///   actively dispatching, or holding a parked continuation frame; a scheduler
-///   queue may hold its raw pointer, or a parked frame still owns it. `Skip` —
-///   never free a queued, active or parked actor. Gating on the
-///   shared `actor_free_state_is_quiescent` predicate (rather than an ad-hoc
-///   `Stopped || Crashed` test) keeps this decision consistent with the sibling
-///   free paths and keeps the actor allocated while its frame is parked.
+/// - `Ok(_)` ⇒ latched `Idle → Stopped`, so every waker's CAS now fails;
+///   finalize as a clean stop (`Finalize(Idle)`).
+/// - `Err(s)` with a quiescent `s` ⇒ already `Stopped`/`Crashed`; finalize
+///   under it.
+/// - `Err(s)` otherwise ⇒ `Skip`: never free a queued, active or parked actor.
 pub(crate) fn decide_finalize_by_latch(a: &HewActor) -> FinalizeDecision {
     if !a.checked_invocation.load(Ordering::Acquire).is_null()
         || a.native_completion()
@@ -400,15 +323,6 @@ pub(crate) fn decide_finalize_by_latch(a: &HewActor) -> FinalizeDecision {
         Ordering::Acquire,
     ) {
         Ok(_) => FinalizeDecision::Finalize(HewActorState::Idle as i32),
-        // CAS failed: the actor was not `Idle`. Decide from the ACTUAL observed
-        // state `s` using the SAME `actor_free_state_is_quiescent` predicate the
-        // sibling free paths gate on (`hew_actor_free_inner`'s quiescence wait,
-        // `drain_actors`). A quiescent `s` (here necessarily `Stopped`/`Crashed`,
-        // since the CAS proved it was not `Idle`) is already terminal and
-        // wake-proof ⇒ finalize under it. Any non-quiescent `s` — `Runnable`/
-        // `Running` (re-enqueued or actively dispatching), or `Suspended` (a live
-        // continuation frame is parked) — must NOT be finalized: a scheduler
-        // queue may hold its raw pointer, or a parked frame still owns it.
         Err(s) if actor_free_state_is_quiescent(s) => FinalizeDecision::Finalize(s),
         Err(_) => FinalizeDecision::Skip,
     }
@@ -448,11 +362,8 @@ pub(crate) unsafe fn cleanup_all_actors() {
     // in LIVE_ACTORS can therefore carry an invalid or uncommitted token.
     crate::lifetime::local_handles::begin_current_shutdown();
     let actors = live_actors::drain_all_for_cleanup();
-    // After drain_all_for_cleanup LIVE_ACTORS is empty: any subsequent
-    // `with_actor_send_by_id` for these actors returns None (map lookup
-    // fails), so no new send pins can be taken.  Drain any in-flight pins
-    // before finalizing each actor.  LIVE_ACTORS is not held here, so
-    // pinned senders can re-acquire it freely (e.g. enqueue_resume).
+    // After drain_all_for_cleanup no new send pins can be taken; in-flight
+    // pins are drained per actor below, without holding LIVE_ACTORS.
 
     for live_actors::ActorPtr(actor) in actors.into_values() {
         if actor.is_null() {
@@ -483,45 +394,18 @@ pub(crate) unsafe fn cleanup_all_actors() {
         // possible.
         unsafe { prepare_quiescent_actor_for_cleanup(actor) };
 
-        // Remove any pending WASM sleep timer entry for this actor before
-        // freeing it. This prevents a use-after-free if a timer tick
-        // is called after cleanup but before the timer fires naturally.
-        // SAFETY: scheduler is shut down; no concurrent timer-wheel access.
-
-        // Test-only rendezvous: fires after prepare, before the finalize
-        // decision. A test uses this to simulate a concurrent by-ID send
-        // CAS-ing Idle→Runnable in the wake-proofing window, verifying the
-        // skip fires.
+        // Test-only rendezvous before the finalize decision, where a test
+        // races a by-ID send's `Idle→Runnable` CAS.
         #[cfg(all(test, not(target_arch = "wasm32")))]
         run_cleanup_post_prepare_hook(actor);
 
-        // Wake-proof + finalize decision, by the CAS RESULT — never a stale
-        // snapshot (see `decide_finalize_by_latch`).
+        // A pinned by-ID sender can still re-enqueue the actor, so decide by
+        // the CAS result (see `decide_finalize_by_latch`) and leak rather than
+        // finalize a queued actor.
         //
-        // A pinned by-ID sender (that incremented `send_pin_count` before
-        // `drain_all_for_cleanup` removed the map entry) can still be running
-        // its send closure, which may CAS `Idle→Runnable` (+ `sched_enqueue`)
-        // to re-enqueue the actor. The latch `Idle→Stopped` wake-proofs a
-        // still-Idle actor (every waker's CAS then fails). If a waker already
-        // won — whether the wake landed BEFORE this sweep reached the actor
-        // (the snapshot-already-Runnable window) or AFTER, in the latch
-        // window — the CAS returns
-        // `Err(Runnable/Running/…)` and we leak fail-closed rather than
-        // finalize a queued actor (a dangling scheduler pointer → UAF). The
-        // decision uses the actual state at CAS time, so neither window can
-        // finalize a re-enqueued actor.
-        //
-        // A still-`Suspended` actor normally does NOT reach this decision on a
-        // canonical shutdown path. Native `retire_parked_activations` runs at
-        // the head of `hew_runtime_cleanup`; WASM
-        // `retire_parked_activations_wasm` runs after the cooperative run queue
-        // is empty and before timer teardown in `hew_sched_shutdown`. Both have
-        // already destroyed the parked frame and latched the actor to `Stopped`,
-        // so it arrives here quiescent and is reclaimed like any other. What
-        // still reaches the fail-closed branch is an actor whose frame could
-        // not be released, or a sweep reached by some other route than the
-        // target's canonical shutdown chain. Leaking those remains correct:
-        // the frame that survived still owns the actor.
+        // Parked actors were normally already released by
+        // `retire_parked_activations` (or its wasm counterpart); one whose
+        // frame survived still owns the actor, so leaking it is correct.
         let finalize_state = match decide_finalize_by_latch(a) {
             FinalizeDecision::Finalize(state) => Some(state),
             FinalizeDecision::Skip => {
@@ -532,29 +416,16 @@ pub(crate) unsafe fn cleanup_all_actors() {
                      point); actor leaked to avoid UAF",
                     crate::pid::hew_pid_serial(a.id)
                 );
-                // Leaking the box and the parked frame is the right fail-closed
-                // answer to a possible UAF -- but it is an answer about MEMORY,
-                // and a parked `ask` handler owes something else: a reply. Its
-                // suspend edge moved the asking thread's reply-sender reference
-                // into `suspended_reply_channel`, and this branch is the
-                // runtime deciding never to resume that activation. Leaking the
-                // reference too would leave a foreign thread blocked in
-                // `hew_reply_wait` for the rest of the process's life, which is
-                // strictly worse than the leak we accepted. Retiring is safe
-                // here in a way finalizing is not: it only swaps the slot and
-                // publishes the orphan failure, touching neither the frame nor
-                // the box the UAF concern is about.
+                // Leak the memory, but still answer a parked `ask`: otherwise
+                // its caller blocks in `hew_reply_wait` forever. Retiring only
+                // swaps the slot and touches neither the frame nor the box.
                 retire_parked_activation_reply(a);
                 None
             }
         };
 
-        // Drain send pins.  After drain_all_for_cleanup no new pins can be
-        // taken; after the Idle→Stopped latch (a `Finalize` decision means the
-        // actor is now terminal), any in-flight pin holder whose CAS
-        // Idle→Runnable is rejected cannot re-enqueue.  We still wait for
-        // existing pin holders to finish their send closures and drop the pin
-        // before finalizing.
+        // Existing pin holders can no longer re-enqueue, but must still finish
+        // their send closures before finalizing.
         // SAFETY: LIVE_ACTORS is not held here; no deadlock risk.
         {
             let pin_deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
@@ -596,10 +467,6 @@ pub(crate) unsafe fn cleanup_all_actors() {
             continue;
         };
 
-        // Run terminate for actors that never reached a terminal state (still
-        // IDLE at process exit; `Finalize(Idle)`). Skip crashed actors — their
-        // state may be corrupted. `finalize_quiescent_actor_cleanup` performs
-        // the terminate-or-skip dance plus the resource free.
         // SAFETY: actor is quiescent, no longer tracked, wake-proofed (latched
         // out of Idle, or already terminal), and all send pins have drained.
         unsafe { finalize_quiescent_actor_cleanup(actor, finalize_state) };
@@ -637,22 +504,12 @@ pub(crate) unsafe fn free_actor_resources(actor: *mut HewActor) {
         return;
     }
 
-    // Every route into this function is a route that abandons the actor: the
-    // box is about to go away. If it was parked mid-`ask`, its suspend edge
-    // moved the caller's reply-sender reference into `suspended_reply_channel`
-    // and no resume will ever consume it, so the asking thread is parked in
-    // `hew_reply_wait` on a reply that cannot arrive. Retire it FIRST -- ahead
-    // of the five-second terminate wait and its quarantine early-return below,
-    // both of which would otherwise hold the asker for the duration or forever.
-    // This is the sweep that covers the free routes which do not come through
-    // `hew_actor_free_inner` (`cleanup_all_actors`, `drain_actors`,
-    // supervisor child teardown); the swap makes it exactly once when they
-    // overlap.
+    // Answer a parked `ask` first, ahead of the terminate wait and its
+    // quarantine early return, which would hold the asker for the duration or
+    // forever. This covers free routes that bypass `hew_actor_free_inner`.
     crate::activation::retire_suspended_reply_channel(a);
 
-    // Wait for any in-progress terminate callback to complete. This
-    // prevents freeing state while another thread is running terminate.
-    // Bounded to 5 seconds to avoid hanging forever if terminate blocks.
+    // Bounded wait for an in-progress terminate callback on another thread.
     let terminate_deadline = std::time::Instant::now() + TERMINATE_WAIT_TIMEOUT;
     let mut terminate_timed_out = false;
     while a.terminate_called.load(Ordering::Acquire)
@@ -671,70 +528,31 @@ pub(crate) unsafe fn free_actor_resources(actor: *mut HewActor) {
         std::thread::sleep(TERMINATE_WAIT_POLL_INTERVAL.min(terminate_deadline - now));
     }
 
-    // If the terminate callback is still running, the state pointer is in
-    // use on another thread. Quarantine the actor (intentional leak) to
-    // avoid use-after-free. The memory cost is bounded because this only
-    // happens for actors whose terminate hangs.
+    // Terminate still running elsewhere: quarantine (leak) the actor rather
+    // than free state in use.
     if terminate_timed_out {
         return;
     }
 
-    // Run codegen-generated state-drop on the live state so types
-    // implementing `impl Drop` (Vec, String, HashMap, IO handles) release
-    // their resources before the underlying allocation goes away.
+    // Lifecycle state is not drop authority: an actor can be marked Crashed
+    // before any escrow touched its state, and in-dispatch recovery sets
+    // `state_drop_consumed` only after taking the escrow. That atomic bit is
+    // the once-only authority.
     //
-    // Lifecycle state is deliberately not used as drop authority. An actor can
-    // be marked Crashed before dispatch begins (or externally while idle), in
-    // which case no escrow ever touched its initialized state. Conversely, an
-    // in-dispatch recovery sets `state_drop_consumed` only after taking the
-    // typed escrow. The atomic bit is the exact once-only authority.
+    // `state_drop_fn` never runs on `a.init_state`: it is a byte copy of the
+    // same wrapper as `a.state`, so its field pointers alias `a.state`'s and
+    // walking them again would double-free. Only its wrapper bytes are freed.
+    // Supervisor restarts use their own independent copy in the child spec.
     //
-    // SAFETY rationale for NOT calling `state_drop_fn` on `a.init_state`:
-    //
-    // `deep_copy_state` (see line 967) is `ptr::copy_nonoverlapping` — a
-    // byte memcpy, not a semantic clone. At spawn time the runtime takes
-    // one wrapper buffer (already containing field-level deep copies made
-    // by codegen) and byte-copies it into two slots:
-    // `a.state` and `a.init_state`. Both wrappers therefore contain the
-    // same field pointers (Vec.ptr, String.ptr, IO handle ptrs) for every
-    // owned field of the actor's state struct.
-    //
-    // Consequences:
-    // 1. `state_drop_fn(a.state)` already releases each owned field via
-    //    its `impl Drop`. Calling `state_drop_fn(a.init_state)` afterward
-    //    would walk the same field pointers a second time and double-free.
-    //    The trailing `crate::mem::buf_free(a.init_state)` releases only the wrapper
-    //    bytes; it does not dereference the embedded pointers.
-    // 2. User code that overwrites a state field (`self.x = newHeap`) goes
-    //    through drop-on-assign on `a.state`, which frees the original
-    //    heap. The corresponding pointer inside `a.init_state` becomes
-    //    dangling, but is never dereferenced — only `buf_free` runs over
-    //    the wrapper bytes.
-    // 3. Supervisor restart never reads `a.init_state`. Each restart
-    //    allocates a fresh state buffer from `InternalChildSpec.init_state`,
-    //    which `hew_supervisor_add_child_spec` (supervisor.rs:1379) created
-    //    by an independent sized-block allocation + `ptr::copy_nonoverlapping`
-    //    from the caller's spec bytes at registration time.
     // A pipe sink among the state fields learns here whether its owner
     // crashed, so the consumer observes a fault rather than a clean EOF.
     let crashed = a.actor_state.load(Ordering::Acquire) == HewActorState::Crashed as i32;
     crate::fault::release_actor_state(a.id, crashed, || {
-        // C1 abandonment teardown (D-C1, R326/R327): a never-woken `Suspended`
-        // actor freed at shutdown still owns a live coroutine frame in
-        // `suspended_cont` (a `scope` whose child awaits, or an actor awaiting
-        // a reply that never arrives before shutdown). Destroy it exactly once
-        // BEFORE reclaiming the box, or the frame + any frame-owned heap values
-        // leak. `destroy_parked` wins the single `… → Destroyed` CAS (FG1), runs
-        // the `cleanup` outline (coro.free → hew_cont_frame_free), and nulls the
-        // slot in the same critical section (FG4); it refuses if a resume is in
-        // flight or it was already destroyed, so this is the safe
-        // single-teardown owner on the free path. It runs INSIDE the disclosure
-        // window because the frame's owners are the crashed actor's too: a sink
-        // in an abandoned frame released outside it would publish a clean EOF
-        // and the consumer would read `None` where the crash belongs. NOTE: the
-        // single-task cancellation FLOW (unregister-readiness +
-        // resume-with-cancel) is a separate concern; this is only the
-        // single-destroy plumbing.
+        // A never-woken `Suspended` actor still owns its coroutine frame;
+        // destroy it before reclaiming the box. This runs inside the
+        // disclosure window because the frame's owners are the crashed
+        // actor's too: a sink released outside it would publish a clean EOF
+        // where the crash belongs.
         if crate::coro_exec::has_live_parked_cont(a) {
             // SAFETY: `a` is the actor being freed; the caller guarantees
             // exclusive access (no concurrent dispatch), so no resume can
@@ -876,19 +694,10 @@ unsafe fn run_terminate_fn(actor: *mut HewActor) {
     let installed_prev = crate::execution_context::set_current_context(&raw mut execution_context);
     debug_assert_eq!(installed_prev, prev_context);
 
-    // Bind this thread to the owning runtime for the terminate body, beside the
-    // execution-context install and torn down on the same exit edge below. The
-    // terminate callback runs user `on(stop)` code that can touch runtime
-    // authorities (spawn/send), so it must resolve the right `RuntimeInner`
-    // through TLS rather than relying on the caller's binding. Worker-thread
-    // callers are already `enter()`-ed (this re-enters the same default); the
-    // install matters for any terminate path reached without a worker `enter()`.
-    // Single-runtime: the entered runtime equals the default, so behaviour is
-    // preserved. `None` when no runtime is installed (e.g. a bare terminate unit
-    // test) — the existing fallback covers that, and the guard drops as a no-op.
-    // The guard is held until the matching `set_current_context(prev_context)`
-    // restore at the end of this function, so it covers every normal/panic/trap
-    // exit edge (lifecycle-symmetry).
+    // User `on(stop)` code can spawn or send, so bind this thread to the
+    // owning runtime for the terminate body; this matters for terminate paths
+    // reached without a worker `enter()`. The guard lives until the context
+    // restore at the end, covering every exit edge.
     //
     // SAFETY: `rt_default()` borrows the installed default runtime, which is
     // process-lifetime once `install_default` has run (it is detached only by
@@ -986,34 +795,12 @@ unsafe fn hew_actor_free_inner(actor: *mut HewActor) -> c_int {
         return -2;
     }
 
-    // Drive the actor to a *wake-proof* terminal state, then free. There are two
-    // independent wake sources that can re-enqueue a freshly-Idle actor while we
-    // tear it down, and both gate on the wake CAS `Idle->Runnable`:
-    //
-    //   - The reactor: a delivery that published `DELIVERING_ACTOR` before its
-    //     registry scrub can run `hew_actor_try_send` (CAS Idle->Runnable +
-    //     sched_enqueue) *during* `reactor_detach_actor`.
-    //   - Non-reactor wakers: in-flight link/monitor exit/down propagation
-    //     (`send_exit_signal` / `send_down_notification`) and direct
-    //     actor-to-actor sends. Each snapshots the target under its own shard
-    //     lock, then later reaches `with_live_actor_by_id` and, if the target is
-    //     still tracked and `Idle`, does CAS Idle->Runnable + sched_enqueue
-    //     *inside* the `LIVE_ACTORS` lock. `remove_all_links_for_actor` /
-    //     `remove_all_monitors_for_actor` only scrub the tables; they do not
-    //     drain an already-snapshotted propagation, so scrubbing alone cannot
-    //     close this window.
-    //
-    // Detaching/scrubbing closes the reactor's ability to *start* a new wake, but
-    // an actor merely observed `Idle` after detach can still be enqueued by a
-    // non-reactor waker in the window before `untrack_actor`. Freeing under that
-    // leaves a dangling pointer in a worker/stealer queue → use-after-free in
-    // `activate_actor`.
-    //
-    // The fix mirrors why `hew_actor_stop` / `drain_actors` are immune: before
-    // untracking, latch the actor OUT of `Idle` into the `Stopped` terminal
-    // state. After that CAS succeeds, *every* waker's `CAS Idle->Runnable` fails
-    // and `activate_actor` early-returns on `Stopped`, so no wake — reactor or
-    // not — can enqueue the actor. Only then is untrack+free safe.
+    // Drive the actor to a wake-proof terminal state, then free. The reactor
+    // and non-reactor wakers (link/monitor propagation, direct sends) can
+    // re-enqueue an `Idle` actor via `CAS Idle->Runnable` until it is
+    // untracked, and scrubbing tables does not drain an already-snapshotted
+    // propagation. Latching `Idle -> Stopped` before untracking makes every
+    // waker's CAS fail.
     //
     //   1. Wait (bounded) until `actor_state` is quiescent (Idle/Stopped/Crashed).
     //   2. Quiesce pre-retirement producers. `reactor_detach_actor` waits out an
@@ -1029,28 +816,8 @@ unsafe fn hew_actor_free_inner(actor: *mut HewActor) -> c_int {
     //      A continuously-woken actor returns `-2` at the shared deadline
     //      (fail-closed; the caller leaks rather than frees a queued actor).
     //
-    // `state` carried out of the loop is the post-latch terminal state passed to
-    // `finalize_quiescent_actor_cleanup`, which runs the terminate
-    // callback exactly once for `Stopped` (== the old `Idle` behaviour) and skips
-    // it for `Crashed`.
-    //
-    // C1 abandonment teardown (D-C1, R326/R327): a `Suspended` actor (cont_tag
-    // `Parked`) holds a live continuation frame in `suspended_cont`. `Suspended`
-    // is non-quiescent (`actor_free_state_is_quiescent` excludes it), so without
-    // this the quiescence wait below would spin to the 2 s deadline, return `-2`,
-    // and LEAK the frame + the actor box for any actor abandoned mid-suspend
-    // (a `scope` whose child awaits, an actor awaiting a never-arriving reply at
-    // shutdown). Destroy the parked frame exactly once HERE, before the
-    // quiescence wait: `destroy_parked` wins the single `… → Destroyed` CAS
-    // (FG1), runs the `cleanup` outline, and nulls the slot (FG4); the CAS
-    // serializes against any concurrent resume waking the actor at the same
-    // instant (FG2). After the destroy the slot is `Empty`, so the actor can
-    // reach a quiescent terminal state through the normal path below.
-    //
-    // This is the single-DESTROY plumbing only. The single-task cancellation
-    // FLOW (unregister-readiness + resume-with-cancellation + the two-phase
-    // park lost-wake-vs-cancel race) is NEW-6; this teardown is the minimum that
-    // makes the live suspend edge non-leaking.
+    // A `Suspended` actor is not quiescent, so release its parked frame before
+    // the wait, which would otherwise spin to its deadline and leak both.
     abandon_parked_activation(a);
 
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
@@ -1058,23 +825,13 @@ unsafe fn hew_actor_free_inner(actor: *mut HewActor) -> c_int {
         // Step 1: wait until the actor first looks quiescent (bounded).
         loop {
             let state = a.actor_state.load(Ordering::Acquire);
-            // A terminal state alone is NOT enough: an external `hew_actor_trap`
-            // CAS-es a still-dispatching actor straight to `Crashed`/`Stopped`
-            // out from under its owning worker, which is still reading the actor
-            // box and mailbox in its post-dispatch settle. Freeing then
-            // is a use-after-free. `dispatch_active` (cleared by the scheduler's
-            // `ActivationOwnership` guard when the activation leaves) gates the
-            // quiescence decision so we wait the worker out. The `Acquire` load
-            // pairs with the guard's `Release` clear so we also observe every
-            // write the activation made before we proceed to free.
+            // A terminal state alone is not enough: an external trap can move
+            // a still-dispatching actor to `Crashed`/`Stopped` while its worker
+            // still reads it, so also wait for `dispatch_active` to clear
+            // (Acquire pairs with the guard's Release).
             //
-            // `send_pin_count` is NOT checked here.  Instead we untrack the actor
-            // first (so no new pins can be taken) and then drain any in-flight
-            // pins after the untrack — see below.  The untrack-first ordering
-            // makes the two operations mutually exclusive: either the sender pins
-            // before the freer's map removal (freer waits in the drain loop), or
-            // the freer removes the map entry before the sender's lookup (sender
-            // gets `None`, no pin, no UAF).
+            // Pins are not checked here: untracking first and draining pins
+            // afterward makes pin and free mutually exclusive.
             if actor_free_state_is_quiescent(state)
                 && !a.dispatch_active.load(Ordering::Acquire)
                 && a.checked_invocation.load(Ordering::Acquire).is_null()
@@ -1106,27 +863,16 @@ unsafe fn hew_actor_free_inner(actor: *mut HewActor) -> c_int {
         // SAFETY: the wait loop proved the actor was quiescent and still tracked.
         unsafe { prepare_quiescent_actor_for_cleanup(actor) };
 
-        // Deterministic proof hook: a stable-handle registration has acquired
-        // all pins but has not mutated its relationship table. The test lets it
-        // register while this actor is still live and Idle, then teardown must
-        // retire, drain, and remove that late entry in the final scrub.
+        // Test hook: a stable-handle registration holding its pins registers
+        // late, and the final scrub must remove it.
         #[cfg(all(test, not(target_arch = "wasm32")))]
         run_registration_retirement_hook(&FREE_PRE_LATCH_REGISTRATION_HOOK, a.id);
 
-        // Step 3: re-load after cleanup, then latch the actor out of `Idle`.
-        //
-        // Like `decide_finalize_by_latch` in `cleanup_all_actors` and
-        // `drain_actors`, branch on the CAS result. A lost latch means
-        // this explicit free must wait out the queued activation and retry.
+        // Step 3: re-load after cleanup, then latch the actor out of `Idle`,
+        // branching on the CAS result as `decide_finalize_by_latch` does.
         let state = a.actor_state.load(Ordering::Acquire);
         if state == HewActorState::Idle as i32 {
-            // Latch Idle->Stopped. This is the wake-proofing step: after it
-            // succeeds, every waker (reactor `hew_actor_try_send`, link/monitor
-            // `send_exit_signal`/`send_down_notification`, direct send) finds the
-            // actor non-Idle and its `CAS Idle->Runnable` fails, so nothing can
-            // enqueue the actor between here and `untrack_actor`. We do NOT emit a
-            // SPAN_STOP lifecycle event (unlike `hew_actor_stop`): this is a free,
-            // not a user-visible stop, and finalize already runs terminate.
+            // No SPAN_STOP event: this is a free, not a user-visible stop.
             if a.actor_state
                 .compare_exchange(
                     HewActorState::Idle as i32,
@@ -1138,16 +884,9 @@ unsafe fn hew_actor_free_inner(actor: *mut HewActor) -> c_int {
             {
                 break HewActorState::Stopped as i32;
             }
-            // Lost the latch to a concurrent wake: the actor is now
-            // Runnable/Running and queued in the scheduler. Do NOT free under it.
-            // Loop back; the queued activation drains it to Idle and the next pass
-            // latches+frees cleanly.
+            // Lost the latch to a concurrent wake: loop until the queued
+            // activation drains it back to Idle.
         } else if state == HewActorState::Stopped as i32 || state == HewActorState::Crashed as i32 {
-            // Already wake-proof: a prior stop/close (`Stopped`) or trap
-            // (`Crashed`) drove the actor out of `Idle`, so no waker's
-            // `CAS Idle->Runnable` can succeed. Free under the observed state
-            // (preserves the `Crashed` => skip-terminate path in finalize). No CAS
-            // needed.
             break state;
         }
 
@@ -1165,10 +904,8 @@ unsafe fn hew_actor_free_inner(actor: *mut HewActor) -> c_int {
         }
     };
 
-    // Test-only rendezvous: the actor is latched out of `Idle` (Stopped/Crashed)
-    // but not yet untracked. A test fires a non-reactor wake here to prove the
-    // producer-side `CAS Idle->Runnable` now fails (no enqueue) — the window the
-    // verdict reproduced as a UAF is closed.
+    // Test-only rendezvous after the latch and before untracking, where a test
+    // fires a non-reactor wake that must fail its CAS.
     #[cfg(all(test, not(target_arch = "wasm32")))]
     run_free_post_latch_hook(actor);
 
@@ -1188,17 +925,10 @@ unsafe fn hew_actor_free_inner(actor: *mut HewActor) -> c_int {
     #[cfg(all(test, not(target_arch = "wasm32")))]
     run_registration_retirement_hook(&FREE_POST_RETIRE_REGISTRATION_HOOK, a.id);
 
-    // After untrack_actor the map entry is removed: any subsequent
-    // `with_actor_send_by_id` for this actor gets `None` from the map
-    // lookup, so no new send pins can be taken.  Drain any in-flight pins
-    // that were incremented before the untrack (e.g. a concurrent by-ID
-    // send that pinned the actor just before the map entry was removed).
-    // LIVE_ACTORS is NOT held here, so pinned senders can freely re-acquire
-    // it (e.g. via `enqueue_resume` → `with_live_actor`) without deadlock.
-    // The `Release` in `SendPinGuard::drop` pairs with this `Acquire` load.
-    //
-    // Fresh deadline: the quiescence wait above may have consumed most of
-    // `deadline`; give the pin drain its own full budget.
+    // No new pins can be taken after untracking; drain those taken before it.
+    // LIVE_ACTORS is not held, so pinned senders can re-acquire it. The pin
+    // drain gets its own deadline, since the quiescence wait may have used
+    // most of `deadline`.
     let drain_deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
     loop {
         if lifetime_quiescent(a) {
@@ -1569,26 +1299,14 @@ pub unsafe extern "C" fn hew_actor_set_terminate(
 /// participate in RAII generate an empty body — calling state-drop is a
 /// no-op for actors with only value-type fields.
 ///
-/// State-drop runs after every `#[on(stop)]` hook has finished and before
-/// the state allocation is freed, so the field-level `Drop` callbacks
-/// see the same state pointer the runtime is about to release. State-drop
-/// is invoked on `a.state` only; the companion `a.init_state` is a byte
-/// memcpy of the same wrapper buffer (its embedded field pointers alias
-/// `a.state`'s) and is released with `buf_free` of just the wrapper
-/// bytes. Walking it through state-drop would double-free every owned field.
-/// The supervisor child spec holds its own independent deep copy used for
-/// restarts and never reads `a.init_state`.
+/// State-drop runs after every `#[on(stop)]` hook and only on `a.state`;
+/// `a.init_state` aliases the same field pointers and is freed as bare bytes.
 ///
-/// **Calling window**: safe to call any time between a successful spawn and the
-/// first message dispatch. Codegen emits the call immediately after spawn in
-/// the same basic block, satisfying this constraint. Calling after the actor
-/// has started processing messages is a data race on `state_drop_fn`.
+/// **Calling window**: between a successful spawn and the first message
+/// dispatch; calling later is a data race on `state_drop_fn`.
 ///
-/// **Supervisor back-fill**: [`hew_supervisor_set_child_state_drop`] calls this
-/// function on the already-spawned actor so that both the in-flight actor and
-/// every future restart see the same drop callback. The supervisor stores the
-/// pointer in its child spec and re-applies it to each newly spawned actor in
-/// `restart_child_from_spec`.
+/// [`hew_supervisor_set_child_state_drop`] calls this on the already-spawned
+/// actor and re-applies it to each restart.
 ///
 /// # Safety
 ///
@@ -1599,23 +1317,11 @@ pub unsafe extern "C" fn hew_actor_set_terminate(
 ///   must remain valid for the entire lifetime of the actor — it is stored
 ///   in the actor struct and invoked during teardown without further
 ///   lifetime checks.
-/// - This setter has a null guard (unlike [`hew_actor_set_terminate`]).
-///   Codegen wraps the `hew_actor_set_state_drop` call in an explicit null
-///   check so that an OOM spawn (which returns null) skips the FFI call
-///   entirely. This runtime guard is a second layer of defence-in-depth for
-///   the same OOM path.
-///   `hew_actor_set_terminate` has no equivalent at either layer — its codegen
-///   emit site is unconditional and this function has no runtime null check.
+/// - `actor` may be null (an OOM spawn); this is then a no-op.
 pub unsafe extern "C" fn hew_actor_set_state_drop(
     actor: *mut HewActor,
     state_drop_fn: unsafe extern "C" fn(*mut c_void),
 ) {
-    // Spawn paths return null on allocation failure (see hew_actor_spawn /
-    // hew_actor_spawn_opts). The codegen null-guard (an explicit null check
-    // before the hew_actor_set_state_drop call) already skips this function on
-    // OOM. This cabi_guard is defence-in-depth. The terminate path has neither
-    // guard: its codegen call is unconditional and hew_actor_set_terminate has
-    // no runtime null check.
     cabi_guard!(actor.is_null());
     // SAFETY: Caller guarantees `actor` is valid.
     let a = unsafe { &mut *actor };
@@ -1646,11 +1352,8 @@ pub unsafe extern "C" fn hew_actor_set_message_drop(
 
 /// Register the codegen-emitted deep-clone callback on a spawned actor.
 ///
-/// Symmetric to [`hew_actor_set_state_drop`]. Stored on the actor struct
-/// so future direct-spawn restart consumers can deep-clone the initial-state
-/// template without going through a supervisor; today the supervisor
-/// back-fills this slot from its child spec after every restart (mirror of
-/// `state_drop_fn` back-fill).
+/// Symmetric to [`hew_actor_set_state_drop`]; the supervisor back-fills this
+/// slot from its child spec after every restart.
 ///
 /// # Safety
 ///
@@ -1665,8 +1368,6 @@ pub unsafe extern "C" fn hew_actor_set_state_clone(
     actor: *mut HewActor,
     state_clone_fn: HewStateCloneFn,
 ) {
-    // Matches the cabi_guard / null-tolerance shape of hew_actor_set_state_drop;
-    // codegen (Lane A2) will null-guard the call site analogously for OOM spawn.
     cabi_guard!(actor.is_null());
     // SAFETY: Caller guarantees `actor` is valid.
     let a = unsafe { &mut *actor };
@@ -1739,8 +1440,7 @@ pub unsafe extern "C" fn hew_actor_get_priority(actor: *const HewActor) -> c_int
 /// and the target actor's stamped `runtime_id` disagree — a foreign pointer
 /// reached a send path. The caller refuses the operation (`ErrForeignRuntime`)
 /// rather than routing it: the runtime ids are compared as plain discriminants,
-/// so nothing in the foreign runtime is dereferenced to make the decision
-/// (`boundary-fail-closed`).
+/// so nothing in the foreign runtime is dereferenced to make the decision.
 ///
 /// In a single-runtime program every actor carries `RuntimeId::DEFAULT` and the
 /// thread resolves the same default runtime, so this always returns `true` and
@@ -1914,15 +1614,14 @@ pub(crate) unsafe fn actor_send_result_internal_reply(
 ///
 /// `a` must remain live through the terminal-state and dispatch-owner probes.
 pub(crate) unsafe fn reclaim_terminal_enqueue_if_unowned(a: &HewActor) {
-    // SAFETY: production always closes the dispatch-owner handoff. The
-    // test-only false branch below is the exact pre-fix omission oracle.
+    // SAFETY: production always closes the dispatch-owner handoff.
     unsafe { reclaim_terminal_enqueue_if_unowned_inner(a, true) };
 }
 
 /// Implementation seam for [`reclaim_terminal_enqueue_if_unowned`].
 ///
-/// `close_dispatch_handoff = false` exists only to execute the precise
-/// pre-fix counterfactual in the delayed-link regression.
+/// `close_dispatch_handoff = false` executes the omission counterfactual in
+/// the delayed-link test.
 ///
 /// # Safety
 ///
@@ -1941,13 +1640,10 @@ unsafe fn reclaim_terminal_enqueue_if_unowned_inner(a: &HewActor, close_dispatch
         return;
     }
 
-    // Test dispatch ownership while holding the same terminal-reclaim lock as
-    // the activation's final drain and Release-clear. If this producer gets the
-    // lock first and sees an owner, that owner must drain after the fully-linked
-    // enqueue. If it gets the lock after the owner, the cleared flag authorizes
-    // this producer to drain. Self-sends remain non-deadlocking: they take the
-    // lock, observe their own active frame, and defer to its eventual final
-    // drain.
+    // Test dispatch ownership under the activation's terminal-reclaim lock:
+    // either the owner drains after this enqueue, or its cleared flag
+    // authorizes this producer to drain. A self-send observes its own active
+    // frame and defers to its final drain, so it cannot deadlock.
     //
     // SAFETY: terminal state prevents a new activation from winning. A false
     // dispatch-active predicate proves no existing activation consumes the
@@ -2160,11 +1856,9 @@ where
 
     let send_result = send(ch);
     if send_result != HewError::Ok as i32 {
-        // Classify the failure in the TLS ask-error slot BEFORE returning the
-        // raw code: the suspending (with-channel) callers surface their Err
-        // through `hew_actor_ask_take_last_error`, and an unwritten slot
-        // misreports the failure as `AskError::None`. The blocking twins
-        // overwrite this with the same mapped value via `actor_ask_null`.
+        // Suspending callers surface their Err through
+        // `hew_actor_ask_take_last_error`; an unwritten slot would misreport
+        // the failure as `AskError::None`.
         record_ask_error(send_err_to_ask_err(send_result));
         if send_result == HewError::ErrOom as i32 {
             // Mirror `alloc_reply_buffer`: record allocation failure before the
@@ -2678,7 +2372,7 @@ pub(crate) enum TrapMailboxReclaim {
     OwnedActivation,
     /// Drain only if no scheduler frame owns the mailbox consumer.
     IfQuiescent,
-    /// Exact pre-fix counterfactual used by the ownership witness.
+    /// Omission counterfactual used by the ownership witness.
     #[cfg(test)]
     OmitForTest,
 }
@@ -2697,22 +2391,13 @@ pub(crate) unsafe fn hew_actor_trap_from_activation(actor: *mut HewActor, error_
 
 /// Put a crash on the exit-status authority BEFORE anything can observe it.
 ///
-/// Called from `hew_actor_trap_inner` the moment that thread wins the terminal
-/// CAS, and before any step that can release another thread — the mailbox close
-/// wakes blocked senders, and the queued-terminal reclaim retires pending asks,
-/// which is what completes a waiter's `await`. A thread woken there runs on
-/// immediately, and if the next thing it does is `exit(0)` it reads the exit
-/// status.
+/// Called the moment `hew_actor_trap_inner` wins the terminal CAS, before the
+/// mailbox close or queued-ask reclaim can wake another thread; a woken thread
+/// that immediately calls `exit(0)` must already see the crash.
 ///
-/// Recording after those wake-ups made a program's exit status a RACE between
-/// the crashing thread and the thread it had just woken. Linux and macOS
-/// happened to win it; Windows lost it, and `exit(0)` reported success over the
-/// very crash that had already woken `main`.
-///
-/// An UNSUPERVISED crash is unrecovered by construction — no authority exists to
-/// rule on it. A SUPERVISED one gets its record opened here, and the caller
-/// carries the id to the supervisor notification. Both are therefore accounted
-/// for before the crash is observable at all.
+/// An unsupervised crash is unrecovered by construction. A supervised one gets
+/// its record opened here, and the caller carries the id to the supervisor
+/// notification.
 fn publish_crash_fault_record(
     actor: live_actors::ActorIncarnation,
     terminal: i32,
@@ -2724,13 +2409,8 @@ fn publish_crash_fault_record(
         return crate::exit_status::FaultRecord::NONE;
     }
     if supervisor.is_null() {
-        // A cancellation reaching this unsupervised actor while a requested
-        // shutdown (SIGTERM/SIGINT or a program-exit drain) is in flight is
-        // expected termination, not a fault: nothing supervises it to rule
-        // on the crash, but shutdown itself is the authority that asked for
-        // it, so it must not fail the process the way a genuine unrecovered
-        // crash does. Any other error_code, including a cancellation outside
-        // shutdown, is still unrecovered.
+        // A cancellation during a requested shutdown is expected termination,
+        // not an unrecovered fault.
         let cancelled_by_shutdown = crate::fault::cancelled_by_shutdown(error_code);
         if !cancelled_by_shutdown {
             crate::crash::note_unrecovered_crash();
@@ -2840,15 +2520,9 @@ impl TerminalNotification {
         // to reinterpret.
         if !supervisor.is_null() {
             if let Ok(child_index) = u32::try_from(supervisor_child_index) {
-                // Hand the record opened at the terminal CAS to the supervisor on
-                // the event. It was opened before the first wake rather than here
-                // so no thread can observe this crash while it is unaccounted for;
-                // by the time the notification is queued the fault already counts
-                // as failing. Until the ruling arrives it stays that way: a
-                // supervisor that is already stopping, a closed mailbox, or an
-                // immediate `hew_sched_shutdown` joining the workers before the
-                // queued decision runs all leave it open rather than silently
-                // successful.
+                // The record opened at the terminal CAS counts as failing until
+                // the supervisor rules, so a stopping supervisor or an early
+                // shutdown leaves it failing rather than silently successful.
                 let record = fault_record;
                 // SAFETY: supervisor back-pointer was set by hew_supervisor_add_child.
                 let notified = unsafe {
@@ -2931,9 +2605,7 @@ unsafe fn publish_owned_crash_ruling(
 
 /// Implementation seam for [`hew_actor_trap`].
 ///
-/// Tests use `OmitForTest` to execute the precise pre-fix counterfactual: all
-/// crash publication remains intact, but the one queued-mailbox reclaim edge
-/// is omitted.
+/// Tests use `OmitForTest` to omit only the queued-mailbox reclaim edge.
 ///
 /// # Safety
 ///
@@ -2955,17 +2627,8 @@ pub(crate) unsafe fn hew_actor_trap_inner(
         deferred => deferred,
     };
 
-    // Choose terminal state: Crashed if error_code != 0, Stopped otherwise.
-    //
-    // `Stopped` here means "reached its own clean termination sequence"
-    // (`finish_native_terminal` additionally requires `terminate_finished`
-    // for it), which an abandoned/unwound frame never runs — so a
-    // shutdown-cancelled `accept()` still takes the mechanical `Crashed`
-    // path below. What changes is only whether that terminal counts as an
-    // UNRECOVERED FAULT for the exit-status authority: `publish_crash_fault_record`
-    // exempts a cancellation reaching here while a requested shutdown
-    // (SIGTERM/SIGINT or a program-exit drain) is in flight, since that is
-    // expected termination, not a fault the caller failed to handle.
+    // A shutdown-cancelled frame still takes `Crashed` here; whether it counts
+    // as an unrecovered fault is decided in `publish_crash_fault_record`.
     let terminal = if error_code != 0 {
         HewActorState::Crashed as i32
     } else {
@@ -2982,69 +2645,22 @@ pub(crate) unsafe fn hew_actor_trap_inner(
     let supervisor_child_index = a.supervisor_child_index;
     let actor_id = a.id;
 
-    // Claim the terminal transition BEFORE closing the mailbox.
+    // Claim the terminal transition before closing the mailbox. Closing first
+    // lets a concurrently dispatching worker observe the closed mailbox and
+    // self-stop the actor `Idle -> Stopped` without notifying the supervisor;
+    // this trap would then see it already terminal and the crash notification
+    // would be lost. Once terminal, the worker's settle CAS fails.
     //
-    // Ordering matters. Closing the mailbox first opens a lost-crash-notify
-    // race: a worker concurrently dispatching this actor reaches its
-    // post-dispatch settle, observes the now-closed mailbox, and drives the
-    // actor IDLE -> STOPPED via the "mailbox closed while draining" self-stop
-    // (scheduler `activate_actor`). That self-stop path is for graceful stop
-    // and does NOT notify the supervisor. If it wins the terminal CAS, this
-    // trap then reads STOPPED, treats the actor as already-terminal, bails out,
-    // and the child-crashed notification is never delivered — any observer
-    // blocked on the supervisor's restart counter blocks to its full timeout
-    // ceiling.
+    // The crash code is stored before the CAS: readers load `actor_state`
+    // first and then `error_code`, so the CAS's release publishes the code to
+    // every observer of the terminal state. The store sits after the
+    // already-terminal check so a settled actor's reason is never overwritten.
     //
-    // Taking the terminal CAS first makes the trap authoritative: once the
-    // actor is CRASHED/STOPPED, the worker's `Running -> Idle` / `Idle ->
-    // Stopped` settle CAS fails, so it cannot self-stop the actor out from
-    // under us, and the notify below always runs. The mailbox is closed
-    // immediately after to reject new sends and wake blocked senders — by then
-    // the actor is already terminal, so every sender's `Idle -> Runnable` CAS
-    // fails regardless.
-    //
-    // Publish the crash code BEFORE claiming the terminal state. Every reader
-    // of an exit reason loads `actor_state` first and only then `error_code`:
-    // `link::terminal_exit_reason` for a link registered after the crash,
-    // and `monitor`'s terminal-reason lookup for a late monitor. Those are
-    // two independent atomics, so the only thing that makes that pair sound is this store
-    // preceding the CAS below — the CAS's release then publishes the code to
-    // every acquire-observer of the terminal state. Storing it after the CAS
-    // left a window in which the actor was already CRASHED while `error_code`
-    // still held its `0` default, so a reader that won the race reported "no
-    // error" for an actor whose EXIT propagation carried the real code.
-    //
-    // A dispatch that trapped through `hew_panic` has already stamped its code
-    // here (`trap_code::stamp_current_actor_error_code`), so a non-zero
-    // `error_code` on a not-yet-terminal actor is the ordinary state of a
-    // crashing dispatch, not something this store introduces.
-    //
-    // The store sits INSIDE the loop, after the already-terminal check and
-    // before the exchange, rather than once ahead of the whole loop. An actor
-    // that is already Stopped or Crashed by the time this trap runs (a
-    // send-failure trap on a monitor whose target's mailbox is already
-    // closed, for example) takes the early `return` above the store: the
-    // recorded reason from whichever trap actually won the terminal race is
-    // left untouched. Storing ahead of that check would overwrite a settled
-    // actor's reason with this trap's code on every call, turning a clean
-    // Stopped exit into a spurious crash reason or zeroing a real crash code.
-    //
-    // WHY this is a store and not a claim: publishing ahead of the CAS means a
-    // trap that goes on to LOSE the CAS has also stored its code, so two traps
-    // racing the same actor with different codes leave whichever store landed
-    // last rather than the winner's. Only one trap per activation is
-    // reachable from dispatch; the external callers (`monitor`'s failed-DOWN
-    // trap) all pass `HEW_TRAP_ACTOR_SEND_FAILED`, so the codes agree in
-    // practice for the racing-writers case. The already-terminal case above
-    // is common (the monitor site hits it whenever the target already
-    // stopped or crashed) and is handled by the early return, not by this
-    // store's ordering.
-    // WHEN this stops being good enough: as soon as two distinct non-zero
-    // codes can race the CAS itself — a second external trap site with its
-    // own code. WHAT the real fix is: publish state and code in one atomic
-    // (pack the terminal state and the code into a single `AtomicI64` claimed
-    // by one compare_exchange), which makes the winner of the claim the only
-    // writer.
+    // Two traps racing the CAS with different codes leave the last store, not
+    // the winner's. Today the only external trap site passes
+    // `HEW_TRAP_ACTOR_SEND_FAILED`, so the codes agree; a second site with its
+    // own code would need state and code packed into one atomic claimed by a
+    // single compare_exchange.
     loop {
         let current = a.actor_state.load(Ordering::Acquire);
         if current == HewActorState::Stopped as i32 || current == HewActorState::Crashed as i32 {
@@ -3122,11 +2738,10 @@ pub(crate) unsafe fn hew_actor_trap_inner(
             unsafe { mailbox::mailbox_reclaim_queued_terminal(mb) };
         }
         TrapMailboxReclaim::IfQuiescent => {
-            // Test activation ownership under the same terminal-reclaim lock as
-            // ActivationOwnership's terminal-state test, final drain, and
-            // Release-clear. Therefore either this path sees quiescence and
-            // drains, or that activation must subsequently observe the terminal
-            // publication and drain before it clears ownership.
+            // Under the same terminal-reclaim lock as `ActivationOwnership`,
+            // either this path sees quiescence and drains, or the activation
+            // observes the terminal publication and drains before clearing
+            // ownership.
             //
             // SAFETY: a true predicate proves there is no active scheduler
             // consumer. The actor remains live through the notification tail.
@@ -3285,15 +2900,10 @@ pub extern "C-unwind" fn hew_panic() {
         if crate::execution_context::current_context_can_unwind() {
             std::panic::panic_any(HewPanic { code: 101 });
         }
-        // No catch boundary encloses this stack - a synchronous lifecycle hook
-        // runs on the spawning thread with no scheduler recovery frame beneath
-        // it. Starting a foreign exception would ask the platform unwinder to
-        // cross a frame that cannot catch it and can terminate with an unwinder
-        // initialization failure instead of Hew's documented panic status, so
-        // process termination is the ownership boundary here and the OS reclaims
-        // all remaining process resources. The status is `1`: an unrecovered
-        // panic is a fault under the one exit rule (HEW-SPEC-2026 5.8), and the
-        // panic's own text has already reached stderr.
+        // No catch boundary encloses this stack, and unwinding through a frame
+        // that cannot catch fails with an unwinder error instead of Hew's
+        // panic status. Exit with `1`: an unrecovered panic is a fault
+        // (HEW-SPEC-2026 5.8), and its text has already reached stderr.
         let _ = std::io::Write::flush(&mut std::io::stdout());
         let _ = std::io::Write::flush(&mut std::io::stderr());
         std::process::exit(1);

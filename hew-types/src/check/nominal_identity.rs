@@ -1,20 +1,10 @@
 //! The ONE `(context, spelling) → declaration` resolution the checker owns.
 //!
-//! Before rc1-F1 stage D, three producers minted their own owner spelling for
-//! the same declaration:
-//!
-//! * source resolution emitted the complete owner (`std.stream.Sink`);
-//! * registry-backed stdlib signatures emitted the loaded module's SHORT owner
-//!   (`stream.Sink`), canonicalized only at the few call sites that remembered
-//!   to ask;
-//! * peer assembly emitted a ROUTE-dependent owner — one declaration in
-//!   `pkg/aaa.hew` became `pkg.Tok` when the file was reached through
-//!   `import pkg` and `pkg.aaa.Tok` when reached through `import pkg::aaa`.
-//!
-//! Each disagreement then had to be repaired downstream by a spelling
-//! heuristic. This module holds the single ladder — the one stage B/C built for
-//! extern contracts — and every producer resolves through it, so a declaration
-//! has exactly one identity no matter who asks or how its module was reached.
+//! Source resolution, registry-backed stdlib signatures, peer assembly and
+//! extern contracts all resolve through this single ladder, so a declaration
+//! has exactly one identity no matter who asks or how its module was reached
+//! (a file reached through `import pkg` and through `import pkg::aaa` must not
+//! get two owners).
 //!
 //! The ladder is authority-ordered; every rung is DECLARATION-PROVEN (it names
 //! a source file or a loaded module that actually declares the leaf) and the
@@ -168,7 +158,7 @@ impl Checker {
     }
 
     /// Resolve EVERY nominal in a registry-extracted signature through the
-    /// shared ladder (rc1-F1 stage D, registry producer).
+    /// shared ladder.
     ///
     /// Extracted ABI signatures spell their owners with the loaded module's
     /// final path segment (`regex.Pattern`) while the same declaration's source
@@ -341,8 +331,8 @@ impl Checker {
     }
 
     /// The canonical identity of an extern signature's nominal type, resolved
-    /// AT REGISTRATION in the declaring item's own lexical context (rc1-F1
-    /// stage B/C). Thin wrapper over the shared ladder: extern contracts are
+    /// AT REGISTRATION in the declaring item's own lexical context. Thin
+    /// wrapper over the shared ladder: extern contracts are
     /// the lexical producer.
     pub(super) fn extern_signature_nominal_owner(&self, name: &str) -> Option<String> {
         self.resolve_nominal_declaration(NominalOrigin::Lexical, name)

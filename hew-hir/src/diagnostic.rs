@@ -144,9 +144,7 @@ pub enum HirDiagnosticKind {
         release: String,
         detail: String,
     },
-    /// `await` appeared outside a `scope{}` body or `select` arm. In v0.5,
-    /// `await` is a statement-only form inside `scope{}` bodies. Future
-    /// versions additionally permit it inside `select` arm source expressions.
+    /// `await` appeared outside a `scope{}` body or `select` arm.
     AwaitOutOfPosition,
     /// `await` was applied to an expression that does not have type
     /// `Task<T>`. Only task handles produced by `fork name = call(...)` are
@@ -158,9 +156,8 @@ pub enum HirDiagnosticKind {
     /// expression. Per the specification, the child form requires a call so
     /// the compiler can spawn a task.
     ForkChildNotACall,
-    /// The user wrote `Task<T>` as a type annotation in source code. In v0.5,
-    /// `Task<T>` is a compiler-internal value class with no surface syntax;
-    /// use `fork name = call(...)` to create a task handle instead.
+    /// The user wrote `Task<T>` as a type annotation. `Task<T>` has no surface
+    /// syntax; `fork name = call(...)` creates a task handle.
     TaskNotNameable,
     /// A `Task<T>` handle (inferred or explicit) was used in a `return`
     /// expression, causing it to escape the `scope{}` body. Task handles are
@@ -208,48 +205,29 @@ pub enum HirDiagnosticKind {
         machine_name: String,
         event_name: String,
     },
-    /// A method call expression has no entry in `TypeCheckOutput.method_call_rewrites`
-    /// AND no entry in `TypeCheckOutput.resolved_calls` for its span. Fail-closed
-    /// per the `checker-output-boundary` invariant: HIR lowering never re-infers
-    /// a runtime symbol from the receiver type; every lowerable method call must
-    /// be backed by a checker-produced rewrite entry (legacy path) or a
-    /// `ResolvedImplCall` (Stage C resolver-authority path, e.g. `HashMap` /
-    /// `HashSet` after the W4.001 DI-017 cutover).
-    ///
-    /// Post-Stage-C3 this diagnostic should be a boundary-violation signal only:
-    /// user-reachable `HashMap`/`HashSet` mistakes now surface as resolver-side
-    /// `TypeErrorKind::BoundsNotSatisfied` BEFORE lowering. Reaching this arm in
-    /// production traffic indicates the checker / HIR boundary contract was
-    /// broken — a regression worth investigating, not a missing user feature.
+    /// A method call has neither a `method_call_rewrites` nor a
+    /// `resolved_calls` entry. HIR never infers the target from the receiver
+    /// type, and user mistakes are reported by the checker first, so this
+    /// signals a broken checker/HIR contract rather than a user error.
     MethodCallNoRewrite {
         /// The method name the user wrote (e.g. `send`).
         method: String,
     },
-    /// An `impl` block whose shape the V0b lowering arm does not yet handle
-    /// (e.g. impl on a builtin nominal, where-clauses, default methods,
-    /// blanket impls). Fail-closed per the mission tenet: surface a named
-    /// diagnostic rather than dropping the block via the generic
-    /// `NotYetImplemented` catch-all.
+    /// An `impl` block shape HIR does not lower, such as an inherent impl on
+    /// a builtin nominal.
     ImplBlockShapeNotLowered {
         /// A short descriptor of the unsupported impl shape — used in the
         /// rendered diagnostic, e.g. `"impl on builtin nominal `Vec`"` or
         /// `"impl with where-clause"`.
         shape: String,
     },
-    /// A method-call expression whose receiver typed as `Ty::TraitObject`
-    /// has no entry in `TypeCheckOutput.dyn_trait_method_calls` for its
-    /// span. Fail-closed per `checker-output-boundary`: HIR lowering
-    /// never re-derives the trait/slot resolution. Surfaces compile-time,
-    /// not as a runtime panic.
+    /// A method call on a `dyn Trait` receiver has no
+    /// `dyn_trait_method_calls` entry.
     TraitObjectMethodNoSideTableEntry {
         /// The method name the user wrote.
         method: String,
     },
-    /// A `T → dyn Trait` coercion site has no entry in
-    /// `TypeCheckOutput.dyn_trait_coercions` for the argument expression
-    /// span — yet the destination type is `Ty::TraitObject`. Fail-closed
-    /// per `checker-output-boundary`: HIR/MIR never construct a fat
-    /// pointer without checker-authority resolution of the impl-fn keys.
+    /// A coercion to a `dyn Trait` type has no `dyn_trait_coercions` entry.
     TraitObjectCoercionMissing {
         /// Trait name targeted by the coercion (e.g. `"Display"`).
         trait_name: String,
@@ -269,12 +247,8 @@ pub enum HirDiagnosticKind {
         /// The captured binding that names the lambda's own handle.
         name: String,
     },
-    /// A checker-owned `expr_types` entry failed the `ResolvedTy::from_ty`
-    /// boundary conversion.  This means the checker left an unresolved
-    /// inference variable, a `Ty::Error` placeholder, or an unmaterialized
-    /// numeric literal in the side-table — all of which are fail-closed per
-    /// the `checker-output-boundary` invariant.  Never silently substitute
-    /// `Unit`; surface this diagnostic instead so the error is visible.
+    /// An `expr_types` entry failed `ResolvedTy::from_ty`: the checker left an
+    /// inference variable, a `Ty::Error` or an unmaterialized numeric literal.
     CheckerBoundaryViolation {
         /// The expression name or description at the failing site (e.g. the
         /// callee name for a call expression).
@@ -282,12 +256,7 @@ pub enum HirDiagnosticKind {
         /// Human-readable description of the `BoundaryError` discriminant.
         reason: String,
     },
-    /// A generic-function call's recorded `call_type_args` failed the
-    /// `ResolvedTy::from_ty` boundary conversion. Same shape as
-    /// `CheckerBoundaryViolation` but specific to the monomorphization
-    /// side-table so the diagnostic message can point at the registry
-    /// path. Fail-closed per `checker-authority` (P0) — never silently
-    /// drop a poisoned `call_type_args` entry.
+    /// `CheckerBoundaryViolation` for a generic call's `call_type_args`.
     MonomorphisationCallTypeArgsViolation {
         /// Callee name at the offending site.
         callee: String,
@@ -305,16 +274,9 @@ pub enum HirDiagnosticKind {
         /// The intrinsic key that was not found in the catalog.
         intrinsic_key: String,
     },
-    /// An imported item body (either an `impl` block's method body or a
-    /// `pub fn` free-function body) calls a private helper function defined
-    /// in the same module as the item. Private functions are not exported
-    /// across module boundaries, so the body cannot be lowered. The
-    /// dependency chain must be resolved (e.g. by making the helper `pub`,
-    /// moving the logic inline, or restructuring the module) before
-    /// cross-module dispatch on this item will work.
-    ///
-    /// Emitted instead of a bare `UnresolvedSymbol` so the diagnostic
-    /// identifies the root cause at the module boundary.
+    /// An imported method or `pub fn` body calls a private helper of its
+    /// module, which is not exported. Reported instead of `UnresolvedSymbol`
+    /// to name the cause at the module boundary.
     ImportedBodyMissingPrivateHelper {
         /// Short name of the module that owns the item (e.g. `"shapes"`).
         module: String,
@@ -325,17 +287,9 @@ pub enum HirDiagnosticKind {
         /// apart from free-function gaps without restoring a separate kind.
         item_kind: ImportedItemKind,
     },
-    /// An imported `pub fn` free-function body calls another `pub fn` from
-    /// the same imported module by its bare (unqualified) identifier. The
-    /// bare name does not resolve in the importer scope — only the
-    /// `module.callee` mangled spelling does — so the body cannot be
-    /// lowered as-written. The author should rewrite the call as
-    /// `module.callee(..)` (the `suggested_qualified` form) or wait for the
-    /// full imported-body dependency closure (Stage 2 of W4.018) to land.
-    ///
-    /// Emitted instead of a bare `UnresolvedSymbol` so the diagnostic
-    /// identifies the root cause at the module boundary and points at the
-    /// repair form.
+    /// An imported `pub fn` body calls a sibling `pub fn` by its bare name,
+    /// which does not resolve in the importer's scope. Reported instead of
+    /// `UnresolvedSymbol` so it can suggest `module.callee(..)`.
     ImportedFreeFnBodyUnresolvedBareCall {
         /// Short name of the module that owns the free-function body
         /// (e.g. `"path"`).
@@ -355,33 +309,25 @@ pub enum HirDiagnosticKind {
         /// User-visible construct name (e.g. `"actor decl"`, `"task spawn"`).
         construct: String,
     },
-    /// Spawned task/fork callee has non-unit signature. The spawned
-    /// function must have zero args and unit return type because task result
-    /// propagation is not yet wired. Fail-closed per FC-P1-A1 audit.
+    /// A spawned task or fork callee does not take zero arguments and
+    /// return unit.
     TaskSpawnSignatureUnsupported {
         /// Site identifier for error reporting.
         site: SiteId,
     },
-    /// Spawned task/fork callee is not a direct module function or supported
-    /// closure. The spawned expression must be a direct function call or
-    /// zero-arg unit closure. Fail-closed per FC-P1-A1 audit.
+    /// A spawned task or fork callee is neither a direct function call nor a
+    /// zero-argument unit closure.
     TaskSpawnCalleeUnsupported {
         /// Site identifier for error reporting.
         site: SiteId,
     },
-    /// Deadline has non-empty body. The `after(...)` deadline must have an
-    /// empty body in v0.5; deadline body execution is not yet wired.
-    /// Fail-closed per FC-P1-A1 audit.
+    /// An `after(...)` deadline has a non-empty body.
     DeadlineBodyUnsupported {
         /// Site identifier for error reporting.
         site: SiteId,
     },
-    /// Dead code: nested-supervisor field access (`root.sub`, including
-    /// chained `root.sub.worker`) now lowers end-to-end through the
-    /// `hew_supervisor_nested_get` ABI call and never constructs this
-    /// variant (`check_supervisor_child_accessor_gates`'s `ChildKind::Static`
-    /// arm no longer gates it). Retained as a [`HirDiagnosticSeverity::Fatal`]
-    /// variant for compatibility with existing callers.
+    /// Never constructed: nested-supervisor field access lowers through
+    /// `hew_supervisor_nested_get`. Kept for existing callers.
     NestedSupervisorAccessorUnsupported {
         /// Outer supervisor type name (e.g. `"RootSupervisor"`).
         supervisor: String,
@@ -401,79 +347,40 @@ pub enum HirDiagnosticKind {
         /// Checker-resolved result type.
         result_ty: String,
     },
-    /// Call expression resolves to an item that has no MIR body and no
-    /// runtime-ABI lowering. Lifted from MIR
-    /// per the FC-P1-B audit so the diagnostic surfaces during HIR lowering
-    /// instead of after the MIR producer has already begun emitting
-    /// instructions for the surrounding function.
-    ///
-    /// Fires when a `HirExprKind::Call` callee is
-    /// `BindingRef { resolved: ResolvedRef::Item(_), name }` and `name`
-    /// is not in the module's callable set
-    /// (stdlib catalog + monomorphic + generic user functions + extern fns +
-    /// monomorphization mangled names + recognized runtime-ABI bridges
-    /// such as `supervisor_stop`). In practice this is
-    /// defense-in-depth: source registration and the catalogue keep
-    /// `Item`-resolved callees inside that set. A surface program that
-    /// reaches this gate is one where the producer-bridge between checker
-    /// and MIR has drifted.
+    /// A call to an `Item` callee outside the module's callable set (catalog,
+    /// user and extern functions, instances, runtime bridges). Registration
+    /// keeps callees inside that set, so this indicates checker/HIR drift.
     CallableUnsupportedInMir {
         /// The unresolved callee name as it appeared at the call site.
         name: String,
     },
-    /// Call expression with an indirect / higher-order / unresolved callee
-    /// whose static type is callable (`ResolvedTy::Function` or
-    /// `ResolvedTy::Closure`) but for which no MIR dispatch path exists.
-    /// Lifted from MIR per the FC-P1-B audit.
-    ///
-    /// Predicate (intentionally narrow to avoid blocking valid programs
-    /// such as closure-binding invocations `let f = |x| x + 1; f(2)`):
-    /// callee is `BindingRef { resolved: ResolvedRef::Unresolved, .. }`
-    /// and `callee.ty` is `Function` / `Closure`. Valid closure-binding
-    /// calls reach `BindingRef { resolved: Binding(_), .. }` and are
-    /// lowered by MIR's `CallClosure` arm, so they do not trip this gate.
+    /// A call whose callee is an unresolved binding of function or closure
+    /// type. Closure bindings (`let f = |x| x + 1; f(2)`) resolve to
+    /// `Binding(_)` and do not reach this.
     IndirectCallUnsupported {
         /// User-visible callee description (e.g. `"unresolved binding `foo`"`).
         callee: String,
         /// Rendered callee type for the diagnostic message.
         callee_ty: String,
     },
-    /// `Vec<T>` scalar index (`xs[i]`) with an element type that the runtime
-    /// ABI does not (yet) implement a `hew_vec_get_T` for. Fail-closed per
-    /// slepp A222 / A228: surface the unsupported case at compile time
-    /// instead of letting MIR emit `NotYetImplemented` and codegen drop the
-    /// expression. Supported scalar element types are `bool`, `char`, `i32`,
-    /// `u32`, `i64`, `u64`, `f64`, `String` (retained/header-aware owner via
-    /// `hew_vec_get_str`, balanced by the caller's scope-exit `hew_string_drop`),
-    /// and any user-defined `Named` type (records, enums, `Duplex`,
-    /// `ActorFn`, etc., dispatched via `hew_vec_get_ptr` /
-    /// `hew_vec_get_layout` / `hew_vec_get_owned`).
+    /// `xs[i]` with an element type the runtime has no `hew_vec_get_*` for.
+    /// Supported: `bool`, `char`, `i32`, `u32`, `i64`, `u64`, `f64`, `String`
+    /// and any named type.
     VecIndexElementTypeUnsupported {
         /// User-facing rendering of the unsupported element type
         /// (e.g. `"i8"`, `"f32"`, `"u16"`).
         element_ty: String,
     },
-    /// `Vec<T>` range-slice (`xs[a..b]`, `xs[..b]`, `xs[a..]`, `xs[..]`,
-    /// `xs[a..=b]`) with an element type that the runtime ABI does not
-    /// (yet) implement a `hew_vec_slice_range_T` for. Fail-closed per
-    /// slepp A222 / A228. Supported range-slice element types are `i32`,
-    /// `u32`, `i64`, `u64`, `f64`, `String`, and any user-defined `Named`
-    /// type (dispatched via `hew_vec_slice_range_ptr`).
+    /// A `Vec<T>` range slice with an element type the runtime has no
+    /// `hew_vec_slice_range_*` for. Supported: `i32`, `u32`, `i64`, `u64`,
+    /// `f64`, `String` and any named type.
     VecSliceElementTypeUnsupported {
         /// User-facing rendering of the unsupported element type
         /// (e.g. `"bool"`, `"char"`, `"f32"`).
         element_ty: String,
     },
-    /// `.clone()` called on a value whose runtime copy path is not wired
-    /// to the HIR/MIR pipeline.
-    ///
-    /// Fail-closed per the no-silent-stub invariant (M-COW P0):
-    /// `.clone()` must NEVER be a silent no-op. `String`, `Vec`, `HashMap`,
-    /// `HashSet`, and records (via `RecordCloneInplace`/`CopyCloneNoop`) all
-    /// have wired copy paths and are resolved by the checker before this
-    /// gate is reached. This diagnostic is the fail-closed backstop for the
-    /// remaining unresolved cases — e.g. a type with no known clone method
-    /// at all.
+    /// `.clone()` on a value with no known copy path; a clone is never
+    /// allowed to be a silent no-op.
     CloneNotYetSupported {
         /// Human-readable rendering of the receiver's type.
         receiver_ty: String,
@@ -492,12 +399,8 @@ pub enum HirDiagnosticSeverity {
 }
 
 impl HirDiagnosticKind {
-    /// Whether this diagnostic kind is fail-closed at
-    /// [`crate::LowerOutput::into_result`].
-    ///
-    /// This match is intentionally exhaustive (no wildcard arm) so every new
-    /// [`HirDiagnosticKind`] variant must be explicitly classified here rather
-    /// than silently falling through.
+    /// Whether this kind is fatal at [`crate::LowerOutput::into_result`].
+    /// Exhaustive, so every new kind must be classified.
     #[must_use]
     pub const fn severity(&self) -> HirDiagnosticSeverity {
         match self {
@@ -556,16 +459,9 @@ impl HirDiagnosticKind {
         }
     }
 
-    /// Which of the three diagnostic channels this kind reports on.
-    ///
-    /// Internal: the checker/HIR boundary contract was violated — two
-    /// compiler facts disagree, never a fault in the user's program.
-    /// Every other variant is a user-authored
-    /// contract violation (`await` misuse, an
-    /// arity mismatch, an unresolved symbol, ...) and stays User.
-    ///
-    /// This is the single authority for HIR diagnostic channel classification;
-    /// every surface calls it rather than re-deriving the split.
+    /// Which diagnostic channel this kind reports on: Internal when two
+    /// compiler facts disagree, User otherwise. Every surface calls this
+    /// rather than re-deriving the split.
     #[must_use]
     pub const fn channel(&self) -> DiagChannel {
         match self {
@@ -624,12 +520,8 @@ impl HirDiagnosticKind {
         }
     }
 
-    /// Canonical, exhaustive public diagnostic code for this HIR diagnostic kind.
-    ///
-    /// One unique code per variant, shared by CLI text, CLI `--format=json`,
-    /// LSP, WASM playground, WASM sandbox, live frontend, and generated
-    /// diagnostic documentation. Explicit literals keep public codes decoupled
-    /// from internal Rust variant renames.
+    /// The public diagnostic code, unique per kind and shared by every
+    /// surface. Explicit literals keep codes independent of variant names.
     #[must_use]
     pub const fn code(&self) -> &'static str {
         match self {

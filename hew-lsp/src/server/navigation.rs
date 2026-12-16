@@ -15,8 +15,7 @@ use super::{offset_range_to_lsp, span_to_range, DocumentState};
 // ── Helpers ──────────────────────────────────────────────────────────
 
 /// Load source code from a URI, returning a `RenameError::Io` on any I/O or
-/// URI-conversion failure. Encapsulates the "could not convert URI to file path"
-/// and "could not read source file" error patterns.
+/// URI-conversion failure.
 fn read_source_or_io_error(uri: &Url) -> Result<String, hew_analysis::RenameError> {
     let path = uri
         .to_checked_file_path()
@@ -566,8 +565,7 @@ pub(super) fn find_named_import_match(
                 continue;
             }
 
-            // Check if the definition exists in the imported file.
-            // Try the open-documents path first (fast), then fall back to disk (slow).
+            // Open documents first, then disk.
             let has_definition = if let Some(target_doc) = documents.get(&imported_uri) {
                 hew_analysis::definition::find_definition(
                     &target_doc.source,
@@ -576,7 +574,7 @@ pub(super) fn find_named_import_match(
                 )
                 .is_some()
             } else {
-                // File not open; check on disk (degrades gracefully on I/O error).
+                // Not open in the editor: read it from disk, ignoring I/O errors.
                 if let Some(file_path) = imported_uri.to_checked_file_path() {
                     if let Ok(file_source) = std::fs::read_to_string(&file_path) {
                         let file_parse = hew_parser::parse(&file_source);
@@ -817,8 +815,7 @@ pub(super) fn workspace_edit_from_changes(
                 .map(|edit| rename_edit_to_text_edit(&target_doc, edit))
                 .collect()
         } else {
-            // File is not open; load from disk to generate edits.
-            // If disk read/parse fails, return an error to reject the rename entirely.
+            // A failed disk read or parse rejects the rename entirely.
             let target_source = read_source_or_io_error(&target_uri)?;
             let target_line_offsets = hew_analysis::util::compute_line_offsets(&target_source);
             edits
@@ -943,13 +940,10 @@ pub(super) fn build_reference_locations(
             }
         }
     } else {
-        // The name is not a top-level definition in this file.  It may be a
-        // stdlib builtin (e.g. `println`) that is always in scope without an
-        // explicit import.  Walk the whole workspace to collect occurrences —
-        // but only when the name is not locally bound or parameter-scoped.
-        // Locals and params are fully handled by collect_local_reference_locations
-        // above; workspace scan must not contaminate them with same-named tokens
-        // from other files.
+        // Not a top-level definition here; it may be a stdlib builtin (e.g.
+        // `println`) that is in scope without an import, so scan the whole
+        // workspace. Locals and parameters are skipped: they were handled
+        // above and must not pick up same-named tokens from other files.
         let is_local_or_param = hew_analysis::definition::find_local_binding_definition(
             &doc.source,
             &doc.parse_result,
@@ -1030,7 +1024,6 @@ pub(super) fn build_workspace_edit(
                     }
                 }
             } else {
-                // Definition file is closed; load from disk and compute edits.
                 let target_source = read_source_or_io_error(&import_match.imported_uri)?;
                 let target_parse = hew_parser::parse(&target_source);
                 if let Some(def_span) = find_definition_name_span(
@@ -1079,15 +1072,12 @@ pub(super) fn build_workspace_edit(
                 }
             }
 
-            // Include edits for unopened sibling importers (parallel to the conflict
-            // scan in plan_workspace_rename). For aliased imports we still rewrite
-            // the `import_name` token (matching the open-importer path) but leave the
-            // alias binding and its usages alone.
+            // Unopened sibling importers (parallel to the conflict scan in
+            // plan_workspace_rename). Aliased imports rewrite only the
+            // `import_name` token, not the alias or its usages.
             if let Some(root) = workspace_index.resolve_root_for_uri(&import_match.imported_uri) {
                 let open_uris: HashSet<Url> = documents.iter().map(|e| e.key().clone()).collect();
-                // Propagate I/O errors from unopened-importer discovery so the caller
-                // can refuse the rename if a disk scan fails, matching the policy
-                // used in plan_workspace_rename (#1288).
+                // A failed disk scan refuses the rename, as plan_workspace_rename does.
                 let unopened_importers = collect_unopened_sibling_importers_for_edits(
                     &import_match.imported_uri,
                     &import_match.imported_name,
@@ -1104,8 +1094,7 @@ pub(super) fn build_workspace_edit(
                             new_text: new_name.to_string(),
                         });
 
-                    // Load the unopened file and compute edits for import-binding references.
-                    // Skip reference walk for aliased imports (same constraint as open-importer loop at L715-717).
+                    // Aliased imports skip the reference walk, as for open importers.
                     let unopened_source = read_source_or_io_error(&unopened.importer_uri)?;
                     let unopened_parse = hew_parser::parse(&unopened_source);
                     let unopened_edits: Vec<_> =
@@ -1156,12 +1145,9 @@ pub(super) fn build_workspace_edit(
             }
         }
 
-        // Include edits for unopened sibling importers (symmetric to the
-        // import-originated path above). Definition-file renaming should also
-        // update unopened importers.
+        // Unopened sibling importers, symmetric to the import-originated path above.
         if let Some(root) = workspace_index.resolve_root_for_uri(uri) {
             let open_uris: HashSet<Url> = documents.iter().map(|e| e.key().clone()).collect();
-            // Propagate I/O errors from unopened-importer discovery (#1288).
             let unopened_importers = collect_unopened_sibling_importers_for_edits(
                 uri,
                 &name,
@@ -1178,8 +1164,7 @@ pub(super) fn build_workspace_edit(
                         new_text: new_name.to_string(),
                     });
 
-                // Load the unopened file and compute edits for import-binding references.
-                // Skip reference walk for aliased imports (same constraint as open-importer loop at L715-717).
+                // Aliased imports skip the reference walk, as for open importers.
                 let unopened_source = read_source_or_io_error(&unopened.importer_uri)?;
                 let unopened_parse = hew_parser::parse(&unopened_source);
                 let unopened_edits: Vec<_> =
@@ -1367,12 +1352,9 @@ fn dedup_cross_file_conflicts(
 ///   a keyword, is not a valid identifier, or would clash
 ///   with an existing binding in any file that would be edited.
 ///
-/// Unlike [`hew_analysis::rename::plan_rename`] (which validates a
-/// single file's own edits), this function additionally walks all files
-/// that would be modified across the workspace to check that `new_name`
-/// does not clash with top-level or imported names in any of them. For
-/// non-aliased imports, the check includes both the definition file and
-/// all other open files that import the same name.
+/// Unlike [`hew_analysis::rename::plan_rename`], which validates one file's
+/// edits, this checks every file the rename would modify for top-level or
+/// imported names that clash with `new_name`.
 pub(super) fn plan_workspace_rename(
     uri: &Url,
     doc: &DocumentState,
@@ -1612,9 +1594,8 @@ fn collect_cross_file_conflict(
     );
 }
 
-/// Core conflict-detection logic over raw `(source, parse_result)`.  Called
-/// from both `collect_cross_file_conflict` (open docs) and the disk-importer
-/// scanner (#1285).
+/// Core conflict detection over raw `(source, parse_result)`, shared by
+/// `collect_cross_file_conflict` (open docs) and the disk-importer scanner.
 fn collect_cross_file_conflict_raw(
     source: &str,
     parse_result: &ParseResult,
@@ -1706,16 +1687,16 @@ fn collect_cross_file_conflict_raw(
     }
 }
 
-// ── Indexed unopened-importer lookup (#1285, #1287, #1288, #1290) ────
+// ── Indexed unopened-importer lookup ────
 
 /// Query the cached [`WorkspaceIndex`] importer graph for unopened disk files
 /// under `root` that import `renamed_name` non-aliased from `definition_uri`,
 /// and run `collect_cross_file_conflict_raw` against only those matching
 /// importers.
 ///
-/// The index skips intra-tree symlinked directories (#1290), prunes `.git`,
-/// `target`, and worktree directories, and propagates filesystem I/O errors as
-/// `RenameError::Io` (#1288).
+/// The index skips intra-tree symlinked directories, prunes `.git`,
+/// `target`, and worktree directories, and propagates I/O errors as
+/// `RenameError::Io`.
 fn scan_disk_importers_for_conflicts(
     definition_uri: &Url,
     renamed_name: &str,
@@ -1744,7 +1725,7 @@ fn scan_disk_importers_for_conflicts(
 /// disk that import `renamed_name` from `definition_uri`.
 ///
 /// Used to extend the edit set in [`build_workspace_edit`] for unopened sibling
-/// importers. I/O errors propagate as `RenameError::Io` (#1288).
+/// importers. I/O errors propagate as `RenameError::Io`.
 fn collect_unopened_sibling_importers_for_edits(
     definition_uri: &Url,
     renamed_name: &str,
@@ -1763,8 +1744,6 @@ fn collect_unopened_sibling_importers_for_edits(
 /// Resolution order for each matching import:
 /// 1. Open documents already held by the server (no disk I/O).
 /// 2. The file on disk (parsed on demand).
-///
-/// Returns `(target_uri, range)` for the first match found, or `None`.
 pub(super) fn find_cross_file_definition(
     current_uri: &Url,
     imports: &[hew_parser::ast::ImportDecl],
@@ -2208,8 +2187,6 @@ mod tests {
 
     #[test]
     fn goto_def_stdlib_returns_location_in_builtins() {
-        // Workspace: main.hew uses println (no import needed — it's a stdlib builtin)
-        // std/builtins.hew defines println
         let main_src = "fn main() {\n    println(42);\n}\n";
         let builtins_src = "pub fn println(value: dyn Display) {}\n";
 
@@ -2220,7 +2197,6 @@ mod tests {
         let documents: DashMap<Url, DocumentState> = DashMap::new();
         documents.insert(main_uri.clone(), make_doc(main_src));
 
-        // offset of `println` in main_src: "fn main() {\n    " = 17 chars, then `println`
         let offset = main_src.find("println").expect("println in source");
         let word = "println";
         let imports: Vec<hew_parser::ast::ImportDecl> = Vec::new(); // no imports
@@ -2273,7 +2249,6 @@ mod tests {
         drop(main_doc);
         std::fs::remove_dir_all(&root).ok();
 
-        // Must have at least 2 cross-file locations (main.hew + other.hew)
         assert!(
             locations.len() >= 2,
             "expected >=2 locations for stdlib println, got {}: {locations:?}",
@@ -2293,9 +2268,7 @@ mod tests {
 
     #[test]
     fn references_local_variable_not_contaminated_by_workspace() {
-        // Two files each define a local `x`.  References on `x` in a.hew must
-        // return only locations inside a.hew — the workspace scan must not
-        // bleed into b.hew.
+        // References on a local `x` in a.hew must not include b.hew's `x`.
         let a_src = "fn a() -> i32 { let x = 1; x }\n";
         let b_src = "fn b() -> i32 { let x = 2; x }\n";
         let builtins_src = "pub fn println(value: dyn Display) {}\n";
@@ -2312,7 +2285,6 @@ mod tests {
         documents.insert(a_uri.clone(), make_doc(a_src));
         documents.insert(b_uri.clone(), make_doc(b_src));
 
-        // offset of the `x` usage (after the binding) in a_src
         let offset = a_src.rfind('x').expect("x usage in a_src");
         let a_doc = documents.get(a_uri).expect("a doc");
 
@@ -2328,7 +2300,6 @@ mod tests {
         drop(a_doc);
         std::fs::remove_dir_all(&root).ok();
 
-        // Every returned location must be inside a.hew — none in b.hew.
         for loc in &locations {
             assert!(
                 loc.uri == *a_uri,
@@ -2344,8 +2315,7 @@ mod tests {
 
     #[test]
     fn references_param_not_contaminated_by_workspace() {
-        // Two files each have a parameter named `x`.  References on the param
-        // usage in a.hew must not include b.hew locations.
+        // References on a parameter `x` in a.hew must not include b.hew's.
         let a_src = "fn a(x: i32) -> i32 { x }\n";
         let b_src = "fn b(x: i32) -> i32 { x }\n";
         let builtins_src = "pub fn println(value: dyn Display) {}\n";
@@ -2362,7 +2332,6 @@ mod tests {
         documents.insert(a_uri.clone(), make_doc(a_src));
         documents.insert(b_uri.clone(), make_doc(b_src));
 
-        // offset of the `x` usage (body) in a_src
         let offset = a_src.rfind('x').expect("x usage in a_src");
         let a_doc = documents.get(a_uri).expect("a doc");
 
@@ -2378,7 +2347,6 @@ mod tests {
         drop(a_doc);
         std::fs::remove_dir_all(&root).ok();
 
-        // Every returned location must be inside a.hew — none in b.hew.
         for loc in &locations {
             assert!(
                 loc.uri == *a_uri,
@@ -2430,14 +2398,8 @@ mod tests {
     #[test]
     fn goto_def_local_not_jumping_to_unrelated_top_level() {
         // main.hew has a local `x`; other.hew has a top-level `pub fn x()`.
-        // Without the guard, find_stdlib_definition returns the other.hew
-        // location.  The goto_definition handler must suppress that via the
-        // is_local_or_param check before calling find_stdlib_definition.
-        //
-        // This test verifies both legs of the guard:
-        //   (a) find_local_binding_definition returns Some for `x` → guard fires.
-        //   (b) find_stdlib_definition *would* find `x` in other.hew → confirming
-        //       the contamination is real and the guard is necessary.
+        // The goto_definition handler's is_local_or_param guard must fire, and
+        // without it find_stdlib_definition would resolve to other.hew.
         let main_src = "fn main() { let x = 1; x }\n";
         let other_src = "pub fn x() -> i32 { 99 }\n";
         let builtins_src = "pub fn println(value: dyn Display) {}\n";
@@ -2454,7 +2416,6 @@ mod tests {
         documents.insert(main_uri.clone(), make_doc(main_src));
         documents.insert(other_uri.clone(), make_doc(other_src));
 
-        // offset of the `x` usage (after `let x = 1;`) in main_src
         let offset = main_src.rfind('x').expect("x usage in main_src");
         let main_doc = documents.get(main_uri).expect("main doc");
 
@@ -2488,10 +2449,6 @@ mod tests {
             contamination_uri.as_str().contains("other"),
             "expected contamination target to be other.hew, got: {contamination_uri:?}"
         );
-        // The goto_definition handler's guard (is_local_or_param == true) would
-        // skip calling find_stdlib_definition, so no location in other.hew
-        // is returned.  This test documents that both the guard and the
-        // contamination path are real.
     }
 
     #[test]

@@ -42,7 +42,6 @@ fn render_methods_md(heading: &str, methods: &[DocMethod]) -> String {
     out
 }
 
-/// Render a function item as Markdown.
 fn render_function(f: &DocFunction) -> String {
     let mut out = format!("### `{}`\n\n", f.signature);
     if let Some(doc) = &f.doc {
@@ -97,7 +96,6 @@ fn render_type(t: &DocType, module_traits: &[DocTrait]) -> String {
     out
 }
 
-/// Render an actor item as Markdown.
 fn render_actor(a: &DocActor) -> String {
     let mut out = format!("### Actor `{}`\n\n", a.name);
     if let Some(doc) = &a.doc {
@@ -132,7 +130,6 @@ fn render_machine(machine: &DocMachine) -> String {
     out
 }
 
-/// Render a trait item as Markdown.
 fn render_trait(t: &DocTrait) -> String {
     let mut out = format!("### Trait `{}`\n\n", t.name);
     if let Some(doc) = &t.doc {
@@ -166,7 +163,6 @@ fn render_const(c: &DocConst) -> String {
     out
 }
 
-/// Render a type-alias item as Markdown.
 fn render_type_alias(ta: &DocTypeAlias) -> String {
     let mut out = format!("### `{}type {} = {}`\n\n", ta.visibility, ta.name, ta.ty);
     if let Some(doc) = &ta.doc {

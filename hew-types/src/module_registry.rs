@@ -541,8 +541,8 @@ pub fn filesystem_dir_listing(dir: &std::path::Path) -> Vec<PathBuf> {
 /// Return the canonical stdlib owner for an exact shipped source file below
 /// one of `std_roots`, the standard-library roots the compilation was given.
 ///
-/// A peer of a std directory module has the directory module as its owner
-/// (D461); see [`module_membership`].
+/// A peer of a std directory module has the directory module as its owner;
+/// see [`module_membership`].
 #[must_use]
 pub fn canonical_stdlib_module_for_source(
     source_file: &std::path::Path,

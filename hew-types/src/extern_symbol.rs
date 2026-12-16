@@ -1,17 +1,10 @@
 //! `#[extern_symbol("…")]` attribute: structured template parsing.
 //!
-//! Stage 1 (PR e66c0798) wired the attribute through the parser and
-//! validated attachment positions (extern `"C"` block fns, inherent
-//! impl fns, trait-impl fns). The captured payload is a raw string
-//! (`attr.args[0].as_str()`) — Stage 2 promotes it to a **structured
-//! template value** so downstream stages (call-site monomorphization,
-//! signature-match validator, collision detector) never re-parse the
-//! string at the boundary.
+//! The parser validates where the attribute may attach and captures its
+//! payload as a raw string; this module turns that string into a
+//! structured template so call-site expansion never re-parses it.
 //!
-//! This matches the `string-identifier-fragility` invariant: once a
-//! structured representation is available, callers must consume it.
-//!
-//! ## Grammar (W3.001 scope)
+//! ## Grammar
 //!
 //! ```text
 //! extern_symbol_value := '"' symbol_template '"'
@@ -21,28 +14,21 @@
 //! placeholder         := "{T}"
 //! ```
 //!
-//! W3.001 supports the single placeholder `{T}`. Multi-parameter
-//! templates (`{K}`, `{V}`) are explicit W3.002 work; this module's
-//! [`PlaceholderName`] enum is closed so adding a new placeholder
-//! requires a deliberate language-substrate edit.
+//! The only placeholder is `{T}`. [`PlaceholderName`] is closed so adding
+//! one (such as `{K}` / `{V}`) is a deliberate language change.
 //!
-//! ## Failure modes (Stage-2 diagnostics)
+//! ## Failure modes
 //!
 //! Every failure surfaces as
 //! [`crate::error::TypeErrorKind::InvalidExternSymbolTemplate`] with a
-//! short, deterministic `reason` string that downstream tests can pin
-//! exactly. Stage 2 fires the diagnostic at FnSig-ingest time; Stage 3
-//! wires the resolved template into call-site expansion.
+//! short, deterministic `reason` string, fired when the `FnSig` is ingested.
 
 use hew_parser::ast::Span;
 
 use crate::runtime_calling_convention::RuntimeCallingConvention;
 use crate::ty::Ty;
 
-/// The closed set of placeholders the W3.001 template grammar accepts.
-///
-/// Closed by design: adding a placeholder is a deliberate
-/// language-substrate change (W3.002 adds `{K}` / `{V}` for `HashMap`).
+/// The closed set of placeholders the template grammar accepts.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum PlaceholderName {
     /// `{T}` — element-type placeholder (Vec's case).
@@ -50,7 +36,6 @@ pub enum PlaceholderName {
 }
 
 impl PlaceholderName {
-    /// The source spelling of this placeholder (without braces).
     #[must_use]
     pub const fn surface(self) -> &'static str {
         match self {
@@ -76,17 +61,12 @@ impl PlaceholderName {
 /// A parsed `#[extern_symbol]` template — a sequence of literal runs
 /// interleaved with placeholders.
 ///
-/// `raw` is preserved (lossless) for diagnostic output. `segments` is
-/// the structured form that Stage-3 expansion consumes. `placeholders`
-/// is the de-duplicated set of placeholders that appear, in
-/// declaration order — Stage 3 uses this to know which `Ty` arguments
-/// it must look up at each monomorphization.
+/// `raw` is kept for diagnostics; `segments` is what expansion consumes.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct ExternSymbolTemplate {
     /// The original template string (as captured by the parser,
     /// without the surrounding `"…"` quotes).
     pub raw: String,
-    /// Structured segments in source order.
     pub segments: Vec<TemplateSegment>,
     /// De-duplicated placeholders that appear in the template, in
     /// first-occurrence order. Empty for a fully monomorphic symbol
@@ -107,7 +87,7 @@ pub enum TemplateSegment {
 ///
 /// The `reason` field becomes the body of the
 /// `InvalidExternSymbolTemplate` diagnostic; the variant
-/// discriminates programmatically for tests and Stage-3 routing.
+/// discriminates programmatically.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum TemplateError {
     /// The template was the empty string.
@@ -117,7 +97,6 @@ pub enum TemplateError {
     /// A `}` appeared without a preceding unmatched `{`.
     UnbalancedCloseBrace { byte_offset: usize },
     /// A `{` was nested inside another `{` (e.g. `{{T}}`).
-    /// W3.001 grammar is single-level.
     NestedPlaceholder { byte_offset: usize },
     /// A placeholder body was empty (`{}`).
     EmptyPlaceholder { byte_offset: usize },
@@ -126,7 +105,7 @@ pub enum TemplateError {
     UnknownPlaceholder { name: String, byte_offset: usize },
     /// A literal character outside the allowed identifier alphabet
     /// `[A-Za-z0-9_]` appeared in a literal run (e.g. `-`, `.`,
-    /// whitespace, `"`). The W3.001 grammar is deliberately narrow so
+    /// whitespace, `"`). The grammar is deliberately narrow so
     /// future hooks (e.g. dlsym, mangled names) require an explicit
     /// substrate widening.
     InvalidLiteralChar { ch: char, byte_offset: usize },
@@ -135,8 +114,7 @@ pub enum TemplateError {
 impl TemplateError {
     /// Short, deterministic, test-pinnable reason string.
     ///
-    /// Stable: downstream diagnostic-precision tests (Stage 5) pin
-    /// against these exact reasons.
+    /// Tests pin these exact strings.
     #[must_use]
     pub fn reason(&self) -> String {
         match self {
@@ -347,9 +325,8 @@ impl ExternSymbolTemplate {
     ///
     /// * [`TemplateExpansionError::UnsupportedCallingConvention`] —
     ///   the substituted type maps to a calling convention with no
-    ///   runtime entry point in W3.001 scope (today: `LayoutDescriptor`).
-    ///   The diagnostic carries the expected `*_layout` symbol name so
-    ///   Stage 5 negative tests can pin it exactly.
+    ///   runtime entry point (today: `LayoutDescriptor`). The diagnostic
+    ///   carries the expected `*_layout` symbol name.
     pub fn expand(
         &self,
         type_arg: &Ty,
@@ -360,11 +337,9 @@ impl ExternSymbolTemplate {
         }
         let cc = RuntimeCallingConvention::for_ty_with_layout(type_arg, types);
         if cc == RuntimeCallingConvention::LayoutDescriptor {
-            // W3.003 Stage 3a fail-closed: BitCopy runtime entry points
-            // exist, but codegen does not yet synthesize the layout
-            // descriptor pseudo-FFI operands needed to call them safely.
-            // Emit the *would-be* symbol name so negative tests can pin the
-            // diagnostic exactly.
+            // BitCopy runtime entry points exist, but codegen does not yet
+            // synthesize the layout-descriptor operands needed to call them
+            // safely, so fail closed and name the would-be symbol.
             let mut would_be = String::with_capacity(self.raw.len());
             for seg in &self.segments {
                 match seg {
@@ -394,23 +369,17 @@ impl ExternSymbolTemplate {
 /// Failure produced by [`ExternSymbolTemplate::expand`] when a
 /// monomorphization cannot resolve to a runtime entry point.
 ///
-/// W3.003 Stage 3a scope: the only failure mode today is
-/// [`Self::UnsupportedCallingConvention`] — the requested type maps to
-/// [`RuntimeCallingConvention::LayoutDescriptor`], for which codegen cannot
-/// yet synthesize safe layout descriptor pseudo-FFI operands. The
-/// `expected_symbol` field carries the would-be symbol name so negative tests
-/// can pin the diagnostic verbatim
-/// (`UnsupportedRuntimeCallingConvention { expected_symbol: "hew_vec_push_layout" }`).
+/// The only failure mode is [`Self::UnsupportedCallingConvention`]: the type
+/// maps to [`RuntimeCallingConvention::LayoutDescriptor`], for which codegen
+/// cannot yet synthesize safe layout-descriptor operands.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum TemplateExpansionError {
     /// The substituted type resolves to a calling convention that lacks
-    /// complete codegen pseudo-FFI lowering in W3.003 Stage 3a scope.
+    /// complete codegen pseudo-FFI lowering.
     UnsupportedCallingConvention {
         /// The fully-expanded would-be symbol (with the convention's
-        /// canonical token substituted). Used by negative-test
-        /// diagnostic pinning in Stage 5.
+        /// canonical token substituted).
         expected_symbol: String,
-        /// The calling convention the type resolved to.
         convention: RuntimeCallingConvention,
     },
 }
@@ -418,15 +387,12 @@ pub enum TemplateExpansionError {
 /// A parsed `#[extern_symbol]` attribute stored on a [`FnSig`].
 ///
 /// Carries the structured template plus the source span of the
-/// originating attribute. Stage 3 expansion consults `template` at
-/// each call-site monomorphization and threads `span` into any
-/// resulting diagnostic so the user is pointed at the attribute, not
-/// at the call site.
+/// originating attribute, so an expansion diagnostic points at the
+/// attribute rather than the call site.
 ///
 /// [`FnSig`]: crate::check::FnSig
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ExternSymbolSpec {
-    /// Structured template parsed from `attr.args[0]`.
     pub template: ExternSymbolTemplate,
     /// Source span of the `#[extern_symbol(...)]` attribute (from `#`
     /// through `]`), preserved for downstream diagnostics.
@@ -497,7 +463,7 @@ mod tests {
         );
     }
 
-    // ── failure paths (Stage-2 diagnostic gates) ────────────────────
+    // ── failure paths ───────────────────────────────────────────────
 
     #[test]
     fn empty_template_is_rejected_with_empty_reason() {
@@ -559,7 +525,6 @@ mod tests {
 
     #[test]
     fn k_and_v_placeholders_are_rejected_in_w3_001_scope() {
-        // W3.002 introduces {K}/{V}; W3.001 must fail closed.
         for name in ["K", "V"] {
             let raw = format!("hew_{{{name}}}");
             let err = ExternSymbolTemplate::parse(&raw).unwrap_err();
@@ -593,10 +558,7 @@ mod tests {
     // ── expand: substitution semantics ──────────────────────────────
 
     fn type_defs_with_vec_handle() -> HashMap<crate::NominalId, TypeDef> {
-        // W3.001 differential cutover: stand-in for the checker's
-        // resolved TypeDef table, populated with the heap-handle
-        // nominals the differential matrix exercises (Vec). Pointer
-        // discrimination flows through `TypeDef::is_indirect`, not
+        // Pointer discrimination flows through `TypeDef::is_indirect`, not
         // via name comparison.
         use crate::check::TypeDefKind;
         let mut m = HashMap::new();

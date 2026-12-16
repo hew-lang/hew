@@ -569,7 +569,6 @@ mod tests {
             0,
             "errno must be cleared after first read"
         );
-        // Clean up the message side.
         let ptr = hew_stream_last_error();
         if !ptr.is_null() {
             // SAFETY: ptr is a managed allocation.
@@ -588,7 +587,6 @@ mod tests {
             0,
             "plain set_last_error must clear errno to 0"
         );
-        // Clean up the message.
         let _ = take_last_error();
     }
 

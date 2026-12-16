@@ -245,10 +245,6 @@ pub unsafe extern "C" fn hew_jwt_validate_with_policy(
     jwt::validate(token_str, secret_str, algo, Some((issuer, audience))).0
 }
 
-// ---------------------------------------------------------------------------
-// Tests
-// ---------------------------------------------------------------------------
-
 #[cfg(test)]
 mod tests {
     use super::*;

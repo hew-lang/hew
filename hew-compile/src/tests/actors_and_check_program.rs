@@ -624,16 +624,8 @@ fn hir_diagnostic_source_map_miss_does_not_fallback_to_root() {
     }
 }
 
-/// `std::log` ships `pub const JSON: i64 = 1` and `pub const TEXT: i64 = 0`
-/// in its Hew source layer.  The stdlib registration path routes these through
-/// `register_stdlib_hew_items` registers these constants so `log.JSON` /
-/// `log.TEXT` are available to the type checker.
-///
-/// This test verifies the real stdlib const resolution works end-to-end: the
-/// source goes through import resolution (which populates `resolved_items` on
-/// the import decl) and type checking (which must find the const in env via
-/// `check_field_access`).  Regression guard for the
-/// `register_stdlib_hew_items` const arm.
+/// `std::log`'s Hew-source constants `JSON` and `TEXT` resolve end-to-end
+/// through import resolution and `register_stdlib_hew_items`.
 #[test]
 fn stdlib_log_module_consts_resolve() {
     // CARGO_MANIFEST_DIR is `hew-compile/`; the repo root is one level up.
@@ -666,37 +658,10 @@ fn stdlib_log_module_consts_resolve() {
     );
 }
 
-/// Importing `std::fs` and `std::path` together uses a per-module
-/// discriminator in `SpanKey`:
-///
-/// * Defect A — `hew check`: `unsupported unary - for operand i64 -> string`
-///   at `std/path.hew:227` (ordinary `return -1;`).  The negation was
-///   mis-typed as `-> string` because `std/fs.hew` has a string literal at
-///   the same byte offset as `path.hew`'s negation expression, and both
-///   shared the same `SpanKey` in the flat `expr_types` map.
-///
-/// * Defect B — `hew compile`: `Instr::StringLit dest is not a pointer type:
-///   dest_ty=i64` because the same collision made codegen see an i64 type
-///   where a pointer-to-string was required.
-///
-/// The fix adds `module_idx: u32` to `SpanKey` so each non-root module gets
-/// a distinct 1-based index and byte-offset collisions across files are
-/// impossible.
-///
-/// Regression guard: if this test starts failing, re-examine
-/// `SpanKey::in_module` stamping in the checker and HIR lowering.
-/// Cross-root std resolution: source file is inside a fake Hew checkout root
-/// (has its own `std/builtins.hew` and `std/fs.hew`), while the process cwd
-/// is the real repo root (also a Hew checkout).  Before the fix, the compiler
-/// built a cwd candidate pointing at the repo's `std/fs.hew` AND a Tier-2
-/// candidate pointing at the fake root's `std/fs.hew`, producing two distinct
-/// canonical paths → "import `std::fs` is ambiguous".
-///
-/// After the fix, `cwd_crosses_root` suppresses the cwd candidates when the
-/// source file's enclosing root differs from the cwd's root → single candidate
-/// from the source file's own root → no ambiguity.
-///
-/// This is the dogfood repro: `cd <main-checkout> && hew check <worktree>/…`
+/// Cross-root std resolution: the source file is inside a fake Hew checkout
+/// root (with its own `std/`) while the process cwd is the real repo root.
+/// The cwd's `std/fs.hew` must not be offered as a second candidate, or the
+/// import is reported as ambiguous (`cd <checkout> && hew check <worktree>/…`).
 #[test]
 fn cross_root_std_import_not_ambiguous() {
     // Cargo sets cwd to the workspace root during nextest, which is a real Hew
@@ -747,17 +712,9 @@ fn cross_root_std_import_not_ambiguous() {
     );
 }
 
-/// Gap regression: source is inside a Hew root, but the process cwd is
-/// OUTSIDE any Hew root yet contains its own `std/fs.hew`.
-///
-/// Before the widened guard, `cwd_hew_root = None` caused the old
-/// `(Some(sr), Some(cr)) if sr != cr` match to fail, so the cwd candidates
-/// were added on top of the Tier-2 candidates from the source root →
-/// "import `std::fs` is ambiguous".
-///
-/// After the fix the guard is `source_hew_root.is_some() && cwd_hew_root !=
-/// source_hew_root`, where `None != Some(x)` suppresses the cwd candidates
-/// → single candidate from the source root → no ambiguity.
+/// Source is inside a Hew root, but the process cwd is outside any Hew root
+/// yet contains its own `std/fs.hew`. A cwd with no root still differs from
+/// the source's root, so its candidates are suppressed.
 #[test]
 fn source_in_root_cwd_outside_any_root_with_std_not_ambiguous() {
     // Build a fake Hew checkout root that is the source's home.

@@ -35,7 +35,7 @@ impl Checker {
     }
 
     /// Why `ty` cannot cross to a remote actor: it is not data, or a record
-    /// or enum it reaches has no `#[wire]` tags (D524).
+    /// or enum it reaches has no `#[wire]` tags.
     pub(super) fn remote_payload_error(&self, ty: &ResolvedTy) -> Option<NotData> {
         self.data_error(ty, true)
     }

@@ -513,19 +513,13 @@ mod tests {
         );
     }
 
-    // ── HashMap/HashSet layout-symbol rewrite recording ──────────────────────
-    //
-    // W4.001 Stage C3 hard cutover: the legacy
-    // `resolve_hashmap_runtime_symbol` / `resolve_hashset_runtime_symbol`
-    // per-V helpers + dual-emit `MethodCallRewrite::RewriteToFunction`
-    // arms retired. Resolver-authority via `record_resolved_collection_call`
-    // is now the sole admission and dispatch path; coverage lives in
+    // HashMap/HashSet dispatch coverage lives in
     // `tests/resolved_call/resolved_call_hashmap_coverage.rs` and
     // `tests/resolved_call/resolved_call_hashset_coverage.rs`.
 
-    // ── W4.048: descriptor-driven collection method resolver ─────────────────
+    // ── descriptor-driven collection method resolver ─────────────────────────
     //
-    // Slice 1 isolation tests for the pure-data descriptor table. These pin the
+    // Isolation tests for the pure-data descriptor table. These pin the
     // arity / arg-shape / return-shape of every table-driven collection method
     // so a row edit that would silently drift the front-half admission contract
     // fails here before it reaches the behaviour-diff corpus.

@@ -504,13 +504,9 @@ impl Checker {
                 witness,
                 ..
             }) => {
-                // W4.001 Stage C3 hard cutover: the resolver is now the
-                // sole admission authority for HashMap/HashSet dispatch.
                 // An unsatisfied where-bound (e.g. `K: Hash` failing on
                 // `f64`) becomes a user-facing `BoundsNotSatisfied`
                 // diagnostic with attribution to the witness type.
-                // `MethodCallNoRewrite` is permanently demoted to a
-                // boundary-violation-only diagnostic.
                 let witness_ty = Self::dispatch_pattern_to_ty(&witness);
                 let bound_summary = unsatisfied
                     .iter()
@@ -776,7 +772,7 @@ impl Checker {
     /// runtime symbol at check time: its owned-vs-plain / Copy-vs-heap verdict
     /// depends on the monomorphized argument, so eager resolution on the generic
     /// spine can pick a different ABI than the constructor codegen stamps for the
-    /// concrete instantiation (the #2737 clone-thunk divergence — `W<T>`
+    /// concrete instantiation (a clone-thunk divergence — `W<T>`
     /// classified owned generically vs the plain all-scalar `W<i64>`). Marking it
     /// abstract routes the method through the per-monomorphization re-resolver
     /// (MIR `resolve_polymorphic_vec_element_symbol`), which classifies the
@@ -1149,10 +1145,7 @@ impl Checker {
     /// registry, populate `resolved_calls`, and surface user-facing
     /// diagnostics on resolver failure.
     ///
-    /// After W4.001 Stage C3 this is the sole admission authority for
-    /// HashMap/HashSet method dispatch — the per-V symbol-selection
-    /// helpers (`resolve_hashmap_runtime_symbol` / `_hashset_`) and the
-    /// dual-emit `MethodCallRewrite::RewriteToFunction` arms have retired.
+    /// The sole admission authority for HashMap/HashSet method dispatch.
     /// Unsatisfied `where`-bounds (e.g. `HashMap<f64, _>` failing
     /// `K: Hash`) emit `TypeErrorKind::BoundsNotSatisfied` with attribution
     /// to the witness type; missing impls emit `InvalidOperation`.
@@ -1178,7 +1171,7 @@ impl Checker {
         // `hew_hashmap_get_layout` resolved call, which codegen rewrites to
         // the SINGLE fresh-owner clone choke (`hew_hashmap_get_clone_layout`)
         // that writes a retained/cloned owner into the `Option` payload
-        // (drop-safe; `by-value-heap-params-are-borrows` P0). `get` is
+        // (drop-safe). `get` is
         // intentionally NOT in `collection_method_desc`: this explicit arm
         // keeps the accessor model uniform with `Vec`, while the trapping
         // `m[k]` read is the sibling `Index::at` (`-> V`).
@@ -1201,7 +1194,7 @@ impl Checker {
                     canonical_receiver: "HashMap".to_string(),
                 },
             );
-            // D432: a value with no clone is read as a loan of the slot the
+            // A value with no clone is read as a loan of the slot the
             // map still owns, so `Some` carries the loan and the owning
             // removal stays the way to move a value out.
             let resolved_val = self.subst.resolve(&val_ty);
@@ -1223,7 +1216,7 @@ impl Checker {
             }
             return Ty::option(val_ty);
         }
-        // `HashMap::remove(k) -> Option<V>` (A233): the removing twin of `get`.
+        // `HashMap::remove(k) -> Option<V>`: the removing twin of `get`.
         // Handled here (not in the descriptor table) for the same reason as
         // `get` — the `Option<V>` projection plus resolved-call recording is a
         // code hook. Records the `Map::remove` resolved call, which resolves to
@@ -1488,13 +1481,11 @@ impl Checker {
                 if crate::vec_authority::classify_element(&resolved_elem, self.type_def_view())
                     == Some(crate::vec_authority::VecElementToken::Layout)
                 {
-                    // W3.032 Slice 3e: lift the layout gate for equality-
-                    // eligible Copy records/tuples.  Authority chain: the
-                    // checker is the sole arbiter; HIR/MIR/codegen treat the
-                    // recorded `"hew_vec_contains_thunk"` symbol string as an
-                    // opaque eligibility certificate and do NOT re-derive
-                    // eligibility (see W3.032 plan §"Checker authority
-                    // carry").
+                    // Equality-eligible Copy records/tuples pass the layout
+                    // gate. The checker is the sole arbiter: HIR/MIR/codegen
+                    // treat the recorded `"hew_vec_contains_thunk"` symbol as
+                    // an opaque eligibility certificate and do NOT re-derive
+                    // eligibility.
                     let eligibility = crate::eq_eligibility::ty_is_eq_eligible(
                         &resolved_elem,
                         self.type_def_view(),

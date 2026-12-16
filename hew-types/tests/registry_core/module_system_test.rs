@@ -384,7 +384,7 @@ fn test_pub_type_accessible_qualified() {
 
 #[test]
 fn test_pub_type_import_coexists_with_local_same_name() {
-    // Per-module type namespacing (R313): a local `Config` and an imported
+    // Per-module type namespacing: a local `Config` and an imported
     // `config.Config` are distinct types keyed by their defining module, so
     // they coexist. The local def is reachable bare; the imported def is
     // reachable through its qualifier. This is NOT a duplicate definition —
@@ -460,7 +460,7 @@ fn test_pub_type_import_coexists_with_local_same_name() {
     assert!(output.type_def_at_path("config.Config").is_none());
 }
 
-// ── per-module type namespacing (R313) ────────────────────────────────────────
+// ── per-module type namespacing ───────────────────────────────────────────────
 
 fn pub_struct(name: &str) -> TypeDecl {
     TypeDecl {
@@ -594,7 +594,7 @@ fn qualified_same_name_types_resolve_to_own_module_def() {
 
 #[test]
 fn qualified_param_type_carries_module_into_resolved_sig() {
-    // Slice 4 (downstream identity): a parameter typed `alpha.Value` must
+    // A parameter typed `alpha.Value` must
     // resolve to `Ty::Named { name: "alpha.Value" }`, so the qualified name —
     // not the last-write-wins bare `Value` — is the identity carried into
     // HIR/MIR layout, mangle, and vtable keys. Two co-imported `Value`s would
@@ -752,7 +752,7 @@ fn pub_holder_with_named_field(name: &str, field: &str, member: &str) -> TypeDec
 
 #[test]
 fn same_bare_name_member_field_binds_to_own_module_identity() {
-    // #2208: two package-local (non-root module-graph) modules each declare a
+    // Two package-local (non-root module-graph) modules each declare a
     // bare `Wrap` with a DIVERGENT layout and a `Holder { w: Wrap }` whose field
     // references the bare local name. The bare `type_defs["Wrap"]` key is
     // last-write-wins across modules (documented in `pre_register_type_decl`),

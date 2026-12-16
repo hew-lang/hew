@@ -46,7 +46,7 @@ fn malformed_macro_interpolation_keeps_nested_diagnostics() {
     }
 }
 
-/// `=~` was removed in v0.5: regex matching now goes through `Pattern.is_match`
+/// `=~` was removed: regex matching goes through `Pattern.is_match`
 /// or a match arm with a regex literal pattern.  The parser emits
 /// `E_REGEX_OP_REMOVED` with a hint pointing at the match-arm form.
 #[test]
@@ -228,8 +228,8 @@ fn positional_after_named_arg_is_skipped() {
     }
 }
 
-/// The `<-` send operator was removed in v0.5. Because the lexer no longer
-/// emits a `LeftArrow` token, the character sequence is tokenized as `<`
+/// The `<-` send operator was removed. The lexer has no `LeftArrow` token,
+/// so the character sequence is tokenized as `<`
 /// followed by `-`. The parser detects adjacent `<` + `-` spans and emits
 /// `E_OPERATOR_REMOVED` instead of silently accepting a less-than comparison.
 #[test]
@@ -282,8 +282,8 @@ fn left_arrow_cascade_is_suppressed() {
     );
 }
 
-/// The legacy `spawn (params) => body` lambda-actor syntax was removed in v0.5.
-/// The parser now emits `E_SPAWN_LAMBDA_SYNTAX_REMOVED` with a fixit pointing
+/// The legacy `spawn (params) => body` lambda-actor syntax was removed.
+/// The parser emits `E_SPAWN_LAMBDA_SYNTAX_REMOVED` with a fixit pointing
 /// at `actor |params| { body }`.
 #[test]
 fn legacy_spawn_lambda_syntax_is_rejected() {
@@ -393,15 +393,8 @@ fn comparison_full_spaces_parses_normally() {
     );
 }
 
-/// F2 regression: `Point { x, .. }` is a deferred rest-pattern that the parser
-/// does not yet fully support. When `..` appears inside a struct pattern field
-/// list, `expect_ident` fails on the `..` token and returns `None`; the parser
-/// propagates errors and never panics.
-///
-/// This test asserts:
-///   1. Parsing never panics (a panic would kill the test process outright).
-///   2. At least one parse error is reported (the `..` is rejected cleanly).
-///
+/// `Point { x, .. }` (a struct rest-pattern) is not supported: the parser
+/// must report an error for the `..` rather than panic.
 #[test]
 fn struct_rest_pattern_does_not_panic() {
     let source = r"type Point {

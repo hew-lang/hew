@@ -203,21 +203,6 @@ fn for_await_recv_f64_drains_to_completion_under_single_worker() {
     run_for_await_surface_fixture("for_await_recv_f64");
 }
 
-// `channel_record_elements_roundtrip_and_early_exit_under_single_worker` was
-// deleted with `std.channel`: its `examples/v05/surfaces/channel_record_elements.hew`
-// fixture no longer exists (it was already retired, per the note below on the
-// sibling MIR-dump oracle), and no one-pipe-family fixture replaces it — the
-// record-element roundtrip and early-exit shapes it pinned are covered by the
-// `try_recv_stream_string`/`for_await_recv_f64` surface fixtures above.
-
-// A `for_await_mir_dump_contains_suspending_recv_terminators` MIR-dump oracle
-// used to live here (`--dump-mir checked`/`raw`, both retired). Physical MIR
-// has no channel-recv/stream-next terminator variant to look for yet, and
-// `await`ing a channel recv fails closed on this branch (see
-// `channel_recv_e2e.rs`'s file doc comment), so it was deleted with no
-// migration target. The suspend positive it duplicated is covered by the
-// `for_await_*_drains_to_completion_under_single_worker` tests above.
-
 enum WaitOutcome {
     Found,
     Timeout,
@@ -852,11 +837,8 @@ fn eval_large_stdout_completes_before_timeout() {
     )
     .unwrap();
 
-    // The --timeout here is a hang watchdog, not a performance gate.  20 000
-    // println calls complete in well under a second on any reasonable host.
-    // This is a hang watchdog, not a perf gate: 300 s is large enough that
-    // only a genuinely stuck program (not load/scheduler jitter, even under
-    // heavy concurrent build+test load) can ever trip it.
+    // A hang watchdog, not a perf gate: 20 000 println calls take well under a
+    // second, and only a stuck program trips 300 s.
     let output = Command::new(hew_binary())
         .arg("eval")
         .arg("--timeout")
@@ -891,11 +873,8 @@ fn eval_large_stderr_completes_before_timeout() {
     )
     .unwrap();
 
-    // The --timeout here is a hang watchdog, not a performance gate.  20 000
-    // write_err calls complete in well under a second on any reasonable host.
-    // This is a hang watchdog, not a perf gate: 300 s is large enough that
-    // only a genuinely stuck program (not load/scheduler jitter, even under
-    // heavy concurrent build+test load) can ever trip it.
+    // A hang watchdog, not a perf gate: 20 000 write_err calls take well under a
+    // second, and only a stuck program trips 300 s.
     let output = Command::new(hew_binary())
         .arg("eval")
         .arg("--timeout")
@@ -2333,26 +2312,9 @@ fn eval_json_file_ok() {
 // statement boundary) and a later chunk fails at runtime, the stdout produced
 // by earlier successful chunks must not be dropped.
 //
-// This is a regression guard for the buffered-accumulation path introduced in
-// `eval_source_file_cli`: the `?` short-circuit on RuntimeFailure used to
-// silently drop `collected` from prior chunks.  The fix prepends `collected`
-// into the RuntimeFailure stdout before propagating.
-//
-// File shape that actually exercises the prepend path:
-//   chunk 1 (bare expression): print("prior-chunk\n")   ← emits stdout, succeeds
-//   chunk 2 (bare expression): panic("boom")            ← fails, exit 1
-//
-// Chunk 1 runs in its own compiled binary and writes to stdout.  That output
-// is captured into `collected`.  When chunk 2's binary panics, the fix prepends
-// `collected` into the RuntimeFailure.stdout before re-raising, so the caller
-// (non-JSON print path, JSON stdout field) sees "prior-chunk\n".
-//
-// Without the fix the `?` would propagate RuntimeFailure { stdout: "", … }
-// and "prior-chunk\n" would be silently dropped — the tests would FAIL.
-//
-// `:load` coverage: `load_file` delegates directly to `eval_source_file_cli`
-// and forwards the RuntimeFailure stdout field unchanged.  The file-eval tests
-// below are a sufficient proxy; no separate interactive-REPL harness is needed.
+// Each chunk runs in its own binary; `eval_source_file_cli` prepends the
+// output collected from earlier chunks to the failing chunk's stdout.
+// `:load` goes through the same function, so these tests cover it.
 
 /// Write a two-chunk .hew file:
 ///   chunk 1 — bare `print("prior-chunk\n")` (complete expression, emits stdout)
@@ -2636,12 +2598,6 @@ fn eval_repl_quiet_flag_suppresses_startup_boilerplate() {
 /// `Stmt::Match` lowering arm so statement-position `match` reaches the
 /// match builder. We run the program end-to-end (not just inspect IR) and
 /// assert the byte-level stdout so codegen runs the right branch per match.
-///
-/// NOTE: This test originally used `Result<i64, string>` to exercise both
-/// Ok/Err arms. After the composite-return fail-closed boundary landed
-/// (W3.028), `Result<i64, string>` is rejected because `string` is
-/// heap-owning. The test now uses `Result<i64, i64>` and exercises the same
-/// ctor + match dispatch logic without hitting the boundary.
 #[test]
 fn run_result_ok_err_ctors_and_match_arms_dispatch_per_variant() {
     require_codegen();
@@ -2982,13 +2938,10 @@ fn var_self_concrete_receiver_trait_dispatch_option_abi_and_writeback() {
 }
 
 // ---------------------------------------------------------------------------
-// W4.047 P1.3: end-to-end totality probes for the high-risk Unit-coercion
-// seams that the HIR shadow asserts instrument (actor-ask reply, dyn-method
-// return, static trait-method dispatch). Each program returns a *concrete
-// non-Unit* type across the seam, so in a debug build (debug_assertions on)
-// the shadow asserts execute against real check_program output. A pass proves
-// both halves of the Phase-1 contract: (a) the typed handoff is total at these
-// seams (no assert fires) and (b) behaviour is unchanged (correct output).
+// Totality probes for the Unit-coercion seams the HIR shadow asserts
+// instrument (actor-ask reply, dyn-method return, static trait-method
+// dispatch). Each program returns a concrete non-Unit type across the seam,
+// so a debug build runs the asserts against real checker output.
 // ---------------------------------------------------------------------------
 
 fn run_hew_source(file_name: &str, src: &str) -> Output {

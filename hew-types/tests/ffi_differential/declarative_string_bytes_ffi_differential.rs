@@ -1,4 +1,4 @@
-//! W3.002 Stage 2 -- string and bytes declarative FFI cutover.
+//! String and bytes declarative FFI.
 //!
 //! Pins checker-owned receiver rewrites to the `#[extern_symbol]`
 //! annotations declared in `std/string.hew` and `std/io.hew`.

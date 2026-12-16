@@ -1,18 +1,8 @@
-//! Tests for FC-P1-E: `Vec<T>` index/slice element-type gates.
-//!
-//! The HIR pre-pass rejects `xs[i]` and `xs[a..b]` on `Vec<T>` when `T` is
-//! not in the runtime ABI's supported element-type allowlist. Fail-closed
-//! per slepp A222: surface the unsupported case as a compile-time
-//! diagnostic instead of letting MIR emit `NotYetImplemented` deep in
-//! lowering.
+//! Tests for the `Vec<T>` index and slice element-type gates, which reject
+//! element types the runtime has no operations for.
 //!
 //! Scalar-index allowlist: bool, char, i8/u8/i16/u16, i32/u32, i64/u64,
-//! isize/usize, f32/f64, `string`
-//! (retained/header-aware owner via `hew_vec_get_str`, balanced by the
-//! caller's scope-exit `hew_string_drop` — the same substrate the Vec
-//! for-in path uses), tuples, and `Named { .. }` (user-defined types
-//! dispatched via `hew_vec_get_ptr` for heap handles or
-//! `hew_vec_get_layout`/`hew_vec_get_owned` for value records).
+//! isize/usize, f32/f64, `string`, tuples, and named types.
 //! Range-slice allowlist: bool, char, i8/u8/i16/u16, i32/u32, i64/u64,
 //! isize/usize, f32/f64, `string`, tuples, type parameters, and user-defined
 //! named elements. Strings retain header-aware elements into the fresh vec;

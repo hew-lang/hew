@@ -961,7 +961,7 @@ impl Checker {
     }
 }
 
-/// The two places an error leaves a function (D547).
+/// The two places an error leaves a function.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub(super) enum FailureEdge {
     /// A postfix `?` on a `Result`.
@@ -1311,7 +1311,7 @@ impl Checker {
         ]
     }
 
-    /// A failure exit in a body with no failure edge (D578). The fix-it
+    /// A failure exit in a body with no failure edge. The fix-it
     /// declares the edge the body needs: a `-> Result<T, E>` value return
     /// becomes `-> T fails E`, any other return `T` gains `fails E` with the
     /// exit's own error type. A `gen {}` block has no edge to declare.

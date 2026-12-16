@@ -311,7 +311,7 @@ impl RuntimeCallFamily {
     /// generated FFI contract, because the runtime becomes the stream's sole
     /// close authority.
     ///
-    /// LESSONS P0 `boundary-fail-closed`: a missed consume-mark leaks
+    /// A missed consume-mark leaks
     /// the handle (drop fires once on a still-live handle) — it never
     /// double-frees. So the safe default for unrecognized cases is
     /// `false` (borrowing), preserved here by the explicit closed-set
@@ -373,8 +373,7 @@ impl RuntimeCallFamily {
     ///   exhaustive per-family, per-index classification (the `*Owned`/`*Move`
     ///   collection sinks moving their payload, the scalar-index args
     ///   borrowing), audited against each family's MIR emit intent. Nothing
-    ///   consumes this axis in the current lane (fact-carriage + pin only;
-    ///   codegen byte-identical), so the default is a carried label, never a
+    ///   consumes this axis yet, so the default is a carried label, never a
     ///   lowering decision.
     #[must_use]
     pub fn arg_consume_verdict(self, index: usize) -> ConsumeVerdict {
@@ -676,8 +675,7 @@ impl RuntimeCallFamily {
     ///
     /// The match is exhaustive over [`RuntimeCallFamily`] — there is
     /// no `_ =>` wildcard arm — so a future family variant cannot be
-    /// added without explicitly declaring its suspension behaviour
-    /// (LESSONS P0 `match-fail-closed` + `exhaustive-traversal-and-lowering`).
+    /// added without explicitly declaring its suspension behaviour.
     #[must_use]
     #[allow(
         clippy::too_many_lines,

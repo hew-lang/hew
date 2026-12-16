@@ -1,11 +1,6 @@
-//! `break` and `continue` as first-class expressions (v0.6 loop ergonomics).
-//!
-//! Before this slice, `break`/`continue` in expression position (a match-arm
-//! body, an `else` block tail, ...) errored with "expected expression, found
-//! `break`" even though the statement form `{ break; }` in the identical
-//! position compiled. The parser now desugars the expression-position
-//! spelling to the same one-statement-block AST the working `{ break; }`
-//! form already produces, mirroring how `return` was made expression-capable.
+//! `break` and `continue` as first-class expressions. In expression position
+//! (a match-arm body, an `else` block tail, ...) they desugar to the same
+//! one-statement-block AST as `{ break; }`.
 //!
 //! Where `break` may be *written* is separate from what it may *carry*: a
 //! `break` carries no operand in either position (`E_BREAK_VALUE`), and

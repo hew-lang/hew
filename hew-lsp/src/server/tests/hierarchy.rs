@@ -255,10 +255,8 @@ fn outgoing_calls_empty_for_leaf_function() {
     );
 }
 
-/// Regression: sibling `receive_fns` in an actor must not bleed into each
-/// other's outgoing call sets.  Before the fix, querying `on_msg` would
-/// walk *all* actor bodies and surface `target_b` (from `on_other`) as an
-/// outgoing call.
+/// Sibling `receive_fns` in an actor must not bleed into each other's
+/// outgoing call sets: `on_msg` must not surface `target_b` from `on_other`.
 #[test]
 fn outgoing_calls_actor_receive_fn_no_sibling_bleed() {
     let source = concat!(
@@ -284,7 +282,7 @@ fn outgoing_calls_actor_receive_fn_no_sibling_bleed() {
     );
 }
 
-/// Regression: sibling methods in an impl must not bleed into each other's
+/// Sibling methods in an impl must not bleed into each other's
 /// outgoing call sets.
 #[test]
 fn outgoing_calls_impl_method_no_sibling_bleed() {

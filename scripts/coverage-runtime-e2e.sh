@@ -1,12 +1,9 @@
 #!/usr/bin/env bash
 # Measure runtime (libhew) coverage exercised by compiled-and-run Hew programs.
 #
-# WHY this exists: `make coverage` (cargo-llvm-cov) measures only the Rust
-# crate unit/integration tests. It never sees the runtime `hew_*` C-ABI surface
-# (print/assert/vec/string/bytes/hashmap/actor/...), because that code is
-# exercised only by *compiled Hew programs* that link libhew.a and run as a
-# subprocess — never called directly from a Rust test. As a result FFI files
-# look ~0% covered when they are heavily e2e-covered.
+# `make coverage` measures only Rust tests, which never call the runtime's
+# `hew_*` C ABI directly: that surface is exercised by compiled Hew programs
+# that link libhew.a and run as subprocesses.
 #
 # HOW it works:
 #   1. libhew.a is rebuilt with `-C instrument-coverage`, so its object code
@@ -166,14 +163,12 @@ fi
 #  - long-running demos/UIs (observe/showcase/live/loop/bench) — they run to the
 #    per-program timeout, adding wall time without new coverage.
 # Each kept program still has a hard timeout, so an unexpected long-runner only
-# costs PER_PROG_TIMEOUT, never a hang. (Plain array append, not `mapfile` —
-# macOS ships bash 3.2.)
+# costs PER_PROG_TIMEOUT. (Plain array append, not `mapfile`: macOS ships
+# bash 3.2.)
 #
-# Enumerated up front, before the builds below: the report's meaning is
-# exactly "what this program set exercised", so a filter that stops matching or
-# a rename that drops half the examples turns a runtime-coverage number into a
-# much narrower one with nothing to say so. Better to hear about it in a second
-# than after an instrumented rebuild.
+# Enumerated before the builds, so a filter that stops matching fails in a
+# second rather than silently narrowing the coverage number after an
+# instrumented rebuild.
 PROGRAMS=()
 if corpus_selected examples; then
     for f in examples/*.hew; do

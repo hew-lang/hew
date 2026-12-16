@@ -29,7 +29,6 @@ use crate::profiler::allocator;
 
 // ── Protobuf wire-format helpers ────────────────────────────────────────
 
-/// Encode a varint into the buffer.
 fn encode_varint(buf: &mut Vec<u8>, mut val: u64) {
     loop {
         let byte = (val & 0x7F) as u8;

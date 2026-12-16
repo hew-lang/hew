@@ -478,7 +478,7 @@ fn typecheck_or_pattern_incompatible_binding_types_error() {
 
 #[test]
 fn typecheck_or_pattern_uppercase_binders_inconsistent_error() {
-    // #2116 closing blocker: the or-pattern binding-consistency check must be
+    // The or-pattern binding-consistency check must be
     // driven by the AUTHORITATIVE binding result (the env delta), not a casing
     // re-derivation.  `FOO` and `BAR` do not resolve as variants of `i64`, so
     // both are *binders*.  The two branches bind different names → inconsistent
@@ -514,10 +514,8 @@ fn typecheck_or_pattern_uppercase_binders_inconsistent_error() {
 #[test]
 fn typecheck_or_pattern_uppercase_binders_consistent_ok() {
     // The dual of the blocker: same uppercase binder on both sides is a
-    // *consistent* binding and must be accepted (any casing).  This is the case
-    // the old casing heuristic accepted only vacuously (by dropping both names);
-    // the resolution/env-delta path accepts it because both branches genuinely
-    // bind `FOO` at the same type.
+    // *consistent* binding and must be accepted (any casing): both branches
+    // genuinely bind `FOO` at the same type.
     let (errors, warnings) = parse_and_check(concat!(
         "fn main() -> i64 {\n",
         "    let x = 5;\n",
@@ -538,11 +536,8 @@ fn typecheck_or_pattern_uppercase_binders_consistent_ok() {
 
 #[test]
 fn typecheck_or_pattern_unit_variants_bind_nothing_ok() {
-    // Soundness guard against the false-hit the old `// JUSTIFIED` comment feared:
-    // two unit-variant constructors bind NOTHING on both sides, so the branches
-    // are consistent (empty == empty) and must be accepted.  Because constructor
-    // identifiers are no longer over-defined as env bindings, the env delta for
-    // each branch is empty and no spurious mismatch is raised.
+    // Two unit-variant constructors bind NOTHING on both sides, so the branches
+    // are consistent (empty == empty) and must be accepted.
     let (errors, _) = parse_and_check(concat!(
         "enum Color {\n    Red;\n    Green;\n    Blue;\n}\n",
         "fn f(c: Color) -> i64 {\n",
@@ -596,10 +591,8 @@ fn typecheck_or_pattern_constructor_vs_binder_inconsistent_error() {
 
 #[test]
 fn typecheck_or_pattern_regex_capture_inconsistent_error() {
-    // The env-delta consistency check sees regex capture binders, which the old
-    // `collect_pattern_bound_names` dropped for ALL `Pattern::Regex` (returning an
-    // empty set).  A capturing branch (`x`) versus a non-capturing branch is
-    // inconsistent and must error — previously this was silently accepted.
+    // The env-delta consistency check sees regex capture binders: a capturing
+    // branch (`x`) versus a non-capturing branch is inconsistent and must error.
     let (errors, _) = parse_and_check(concat!(
         "fn f(s: string) -> i64 {\n",
         "    match s {\n",
@@ -1223,7 +1216,7 @@ fn builtin_result_constructor_composite_output_type_fallbacks_materialize() {
     );
 }
 
-/// #2340: a non-empty tuple payload destructure with every element
+/// A non-empty tuple payload destructure with every element
 /// irrefutable (plain bindings) must be credited as covering the variant,
 /// not rejected as non-exhaustive.
 #[test]
@@ -1245,10 +1238,8 @@ fn main() {
     );
 }
 
-/// Sibling of the #2340 fix: a struct-variant field typed as a tuple, fully
-/// destructured with bindings, must also be credited as irrefutable via the
-/// same unified predicate (routed through the now-typed
-/// `VariantPayloadShape::Struct`).
+/// A struct-variant field typed as a tuple, fully destructured with bindings,
+/// must also be credited as irrefutable via the same unified predicate.
 #[test]
 fn typecheck_struct_variant_tuple_field_destructure_is_exhaustive() {
     let (errors, _) = parse_and_check(

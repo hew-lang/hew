@@ -262,17 +262,13 @@ fn supervisor_restart_count_is_identical_tracing_on_vs_off() {
 /// signal-handler-adjacent context with the crashing actor's execution context
 /// already torn down — so no execution context is installed, exactly the
 /// condition this test reproduces (a bare thread with tracing enabled and no
-/// installed context). If the system-send path minted (as the pre-fix
-/// `current_context()` seam did), the enqueued node would carry a non-zero,
-/// sampled root born under the trap call chain — the security violation. The
-/// fix routes system sends through the non-minting `system_context()` seam, so
-/// the node carries zero and minting is deferred to
-/// `ensure_supervisor_trace_root` in `supervisor_dispatch_impl`.
+/// installed context). System sends go through the non-minting
+/// `system_context()` seam, so the node carries zero and minting is deferred
+/// to `ensure_supervisor_trace_root` in `supervisor_dispatch_impl`; minting
+/// under the trap call chain would be a security violation.
 ///
-/// The contrast assertion proves the external-user-send minting seam (S3) is
-/// left intact: a normal `hew_mailbox_send` under identical conditions DOES mint
-/// a sampled root. So the fix separates the two seams rather than disabling
-/// minting wholesale.
+/// The contrast assertion shows a normal `hew_mailbox_send` under identical
+/// conditions still mints a sampled root.
 #[test]
 fn trap_originated_system_send_carries_zero_context_at_send_time() {
     let _guard = TEST_LOCK

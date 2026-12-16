@@ -497,8 +497,7 @@ mod non_root_module_inference_scope {
     ///
     /// This is the positive-path counterpart to `body_cast_infer_hole_fails_closed`:
     /// a deferred annotation hole that IS constrained by body-checking must not
-    /// produce a false diagnostic.  Before PR #756 added non-root body checking,
-    /// this would have left the type-var unresolved and erroneously fired.
+    /// produce a false diagnostic.
     #[test]
     fn body_let_annotation_infer_resolves_cleanly() {
         // fn bar() { let y: _ = 42; }  — `_` must resolve to i64 from the value

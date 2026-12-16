@@ -25,7 +25,6 @@ pub fn hover(
     type_output: Option<&TypeCheckOutput>,
     offset: usize,
 ) -> Option<HoverResult> {
-    // Find the word under the cursor for function/type lookup.
     let word = crate::util::word_at_offset(source, offset);
     let simple_word = crate::util::simple_word_at_offset(source, offset);
 
@@ -418,9 +417,7 @@ fn hover_field_declaration_at_offset(
                 }
             }
             Item::Record(record_decl) => {
-                // `record Foo { … }` produces Item::Record, not Item::TypeDecl.
-                // Named-form record fields are in RecordKind::Named; tuple-form
-                // records have no named fields and are intentionally skipped.
+                // Tuple-form records have no named fields.
                 if let RecordKind::Named(fields) = &record_decl.kind {
                     let mut search_from = item_span.start;
                     for field in fields {
@@ -580,7 +577,7 @@ fn hover_binding_in_item(
                 if let Some(result) = body_hover {
                     return Some(result);
                 }
-                // Also cover guard expressions, which may reference bound names.
+                // Guard expressions may reference bound names.
                 if let Some((Expr::Block(block), _)) = &transition.guard {
                     if let Some(result) =
                         hover_binding_in_block(block, type_output, word, word_span, offset)
@@ -626,13 +623,9 @@ fn hover_binding_in_block(
     None
 }
 
-/// Walk pattern-binding-introducing expression forms that may appear as
-/// `block.trailing_expr` after the parser fix that classifies tail-position
-/// `if` / `match` as expressions rather than statements.
-///
-/// Only `Expr::If`, `Expr::IfLet`, and `Expr::Match` introduce pattern
-/// bindings; all other expression forms are handled by the caller's
-/// expression-type fallback and do not need recursive descent here.
+/// Walk the tail-position expression forms that introduce pattern bindings:
+/// `Expr::If`, `Expr::IfLet` and `Expr::Match`. Other forms fall to the
+/// caller's expression-type fallback.
 fn hover_binding_in_expr(
     expr: &Expr,
     type_output: &TypeCheckOutput,
@@ -646,9 +639,6 @@ fn hover_binding_in_expr(
             else_block,
             ..
         } => {
-            // then_block / else_block are `Box<Spanned<Expr>>` whose inner
-            // expression is `Expr::Block(Block)` when the parser emits a
-            // braced body.
             if let Expr::Block(block) = &then_block.0 {
                 if let Some(result) =
                     hover_binding_in_block(block, type_output, word, word_span, offset)
@@ -661,7 +651,6 @@ fn hover_binding_in_expr(
                     Expr::Block(block) => {
                         return hover_binding_in_block(block, type_output, word, word_span, offset);
                     }
-                    // `else if` — recurse into the nested if expression.
                     nested_if @ Expr::If { .. } => {
                         return hover_binding_in_expr(
                             nested_if,
@@ -977,9 +966,7 @@ fn find_pattern_binding_type(
                 find_pattern_binding_type(pattern, &field_ty, types, word, offset)
             })
         }),
-        // For shorthand, look up field type from the scrutinee type directly.
         Pattern::RecordShorthand { fields, .. } => fields.iter().find_map(|field| {
-            // Derive field type from source_ty by name, same as bind_pattern does.
             let type_name = source_ty.type_name()?;
             let field_ty =
                 struct_pattern_field_ty(source_ty, type_name, field.name.name.as_str(), types)?;
@@ -2054,7 +2041,6 @@ trait Neat { /// Trait tidy.
     fn hover_falls_back_to_expr_type() {
         let source = "fn main() {\n    let x = 42;\n}";
         let pr = hew_parser::parse(source);
-        // Manually populate expr_types for the identifier "x"
         let x_offset = source.find("let x").unwrap() + 4;
         let mut expr_types = HashMap::new();
         expr_types.insert(
@@ -2504,8 +2490,6 @@ trait Neat { /// Trait tidy.
 
     #[test]
     fn hover_with_owned_checker_outputs_function_name() {
-        // A source with a function definition so hover has something to
-        // look up through fn_sigs.
         let source = "fn greet(name: string) -> string { name }\n";
         let parse_result = hew_parser::parse(source);
         assert!(
@@ -2519,13 +2503,10 @@ trait Neat { /// Trait tidy.
         let mut checker = hew_types::Checker::new(registry);
         let type_check = checker.check_program(&parse_result.program);
 
-        // Find the offset of `greet` at the declaration site.
         let greet_offset = source.find("greet").unwrap();
 
         let direct = super::hover(source, &parse_result, Some(&type_check), greet_offset)
             .expect("direct hover must produce a result for a known function name");
-        // The function signature for `greet` must appear in the rendered
-        // hover, so the test is not trivially satisfied by an empty string.
         assert!(
             direct.contents.contains("greet"),
             "expected function signature to mention the function name; got {}",
@@ -2550,12 +2531,8 @@ trait Neat { /// Trait tidy.
 
     #[test]
     fn hover_machine_declaration_name_shows_type_def() {
-        // Hovering over the machine name at its declaration site surfaces the
-        // machine's type-def hover through the lookup_type_def fallback path.
-        // The machine desugars to an enum before it reaches `types`, so the
-        // hover renders the enum form with the machine's states and its
-        // synthesized `step`/`state_name`; the assertion names the states rather
-        // than the declaration keyword.
+        // The machine desugars to an enum before it reaches `types`, so hover
+        // renders the enum form with the machine's states.
         let source = concat!(
             "machine Counter {\n",
             "    events {\n",
@@ -2627,8 +2604,7 @@ trait Neat { /// Trait tidy.
 
     #[test]
     fn hover_shows_let_binding_inside_machine_transition_body() {
-        // The Item::Machine arm in hover_binding_in_item must descend into
-        // transition bodies so that let-binding hover works inside them.
+        // Let-binding hover works inside transition bodies.
         let source = concat!(
             "fn compute() -> i64 { 42 }\n",
             "machine Counter {\n",
@@ -2644,7 +2620,6 @@ trait Neat { /// Trait tidy.
         );
         let pr = hew_parser::parse(source);
         let tc = type_check(&pr);
-        // Hover over `result` at its let-binding site inside the transition.
         let offset = source.find("let result").unwrap() + 4; // offset of 'r' in 'result'
 
         let result = hover(source, &pr, Some(&tc), offset);
@@ -2718,9 +2693,8 @@ trait Neat { /// Trait tidy.
 
     #[test]
     fn hover_supervisor_name_does_not_panic() {
-        // Hovering over a supervisor name must not panic and must return either
-        // a valid hover result or None gracefully.  Supervisors hold no type_def
-        // in the checker (no TypeDefKind::Supervisor), so None is acceptable.
+        // Supervisors have no type_def in the checker, so None is acceptable;
+        // hover must only not panic.
         let source = concat!(
             "actor Worker {\n",
             "    receive fn start() {}\n",
@@ -2733,7 +2707,6 @@ trait Neat { /// Trait tidy.
         let tc = type_check(&pr);
         let offset = source.find("Pool").unwrap();
 
-        // The call must complete without panicking; no assertion on the content.
         let _ = hover(source, &pr, Some(&tc), offset);
     }
 

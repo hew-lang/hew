@@ -1311,7 +1311,7 @@ fn imported_machine_exhaustiveness_runs() {
 }
 
 /// Generic machine in a non-root module: type params survive into `TypeDef`.
-/// Mirrors the Lifecycle<T> shape from the S8 stdlib.
+/// Mirrors the stdlib's `Lifecycle<T>` shape.
 #[test]
 fn imported_generic_machine_type_params_survive_registration() {
     let md = MachineDecl {
@@ -1800,8 +1800,8 @@ fn machine_state_entry_reads_the_selected_input_payload() {
 /// is refused rather than resolved against some other input.
 #[test]
 fn generic_machine_holds_handles_and_refuses_an_unstageable_payload() {
-    // Purity restricts what a transition does, not the types state holds
-    // (D530): an actor handle is an ordinary state payload. A direct
+    // Purity restricts what a transition does, not the types state holds:
+    // an actor handle is an ordinary state payload. A direct
     // `#[resource]` argument has no independent value copy for the staged
     // step, so that instantiation is refused naming the machine, state, field
     // and type at the transition that takes the payload.
@@ -2684,7 +2684,7 @@ fn build() -> Holder<Plain> {
 }
 
 // =====================================================================
-// Nested-position bound enforcement (F2 fix).
+// Nested-position bound enforcement.
 //
 // `resolve_type_expr` must enforce machine-trait bounds on every
 // nested `Ty::Named` inside an annotation, not only the outermost
@@ -3262,11 +3262,9 @@ fn machine_nested_composites_resolve_initial_descent() {
 
 /// A body-less transition (`on E: Src => Tgt;`) whose target is a bare
 /// (non-`.`-prefixed) state name must resolve against the machine's own
-/// `state` declarations and type-check cleanly. Regression for #3264: the
-/// desugared body — a bare `Expr::Ident(Tgt)` checked against the
-/// machine's own type — was wrongly routed through the general bare-variant
-/// fallback and rejected with `E_BARE_VARIANT_EXPR`, even though
-/// HEW-SPEC-2026 §3.11.3 states plainly that state names in target position
+/// `state` declarations and type-check cleanly: the desugared body (a bare
+/// `Expr::Ident(Tgt)` checked against the machine's own type) must not be
+/// rejected with `E_BARE_VARIANT_EXPR`, since HEW-SPEC-2026 §3.11.3 states plainly that state names in target position
 /// are not enum variants.
 #[test]
 fn machine_bare_transition_target_resolves_to_declared_state() {

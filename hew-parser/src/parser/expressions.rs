@@ -624,11 +624,8 @@ impl Parser<'_> {
                 break;
             }
 
-            // Detect the removed `<-` send operator: lexer now produces two tokens
-            // `<` (at pos) and `-` (at pos+1) adjacently.  Emit E_OPERATOR_REMOVED,
-            // then skip to the statement boundary (`;` or `}`) so that the caller
-            // does not produce cascading "unexpected token" diagnostics for the
-            // right-hand side tokens.
+            // The removed `<-` send operator lexes as adjacent `<` `-`. Report it
+            // and skip to the statement boundary to avoid cascading errors.
             if self.peek() == Some(&Token::Less) {
                 let less_end = self.peek_span().end;
                 if self.peek_at(self.pos + 1) == Some(&Token::Minus) {
@@ -1264,17 +1261,13 @@ impl Parser<'_> {
             }
             Token::Pipe | Token::PipePipe => self.parse_pipe_lambda(false, start)?,
             Token::LeftBrace => {
-                // Disambiguate: {"str": expr, ...} → MapLiteral, else → Block
-                // Note: bare {} remains a Block — empty HashMap coercion is
-                // handled in the type checker when expected type is HashMap.
-                // Use direct lookahead (no save/restore) for the common block path.
+                // `{"str": expr, ...}` is a map literal, anything else a block;
+                // bare `{}` stays a block and the checker coerces it to an empty
+                // HashMap where one is expected.
                 //
-                // A `{` reaching this arm is unambiguously a block (or map)
-                // expression — even in `if`/`while` condition or `match`
-                // scrutinee position (`if { let x = Foo { a: 1 }; x.a } {…}`).
-                // The `{` opens the block's body, so the enclosing condition's
-                // block is no longer ambiguous: lift `no_struct_literal` so a
-                // struct literal INSIDE this block parses. Restored on arm exit.
+                // A `{` reaching this arm opens a block (or map) even in
+                // condition position, so a struct literal inside it is
+                // unambiguous: lift `no_struct_literal` until the arm exits.
                 let _allow_struct = self.set_no_struct_literal(false);
                 if self.peek_opens_map_literal() {
                     self.advance(); // consume '{'
@@ -2218,7 +2211,6 @@ impl Parser<'_> {
             }
         }
 
-        // Check for method call
         if self.peek() == Some(&Token::LeftParen) {
             self.advance();
             let args = self.parse_call_args()?;
@@ -2412,11 +2404,8 @@ impl Parser<'_> {
         Some((fields, field_labels, base))
     }
 
-    /// Parse a comma-separated list of call arguments, supporting both
-    /// positional (`expr`) and named (`name: expr`) forms.
-    ///
-    /// Named args must come after all positional args.
-    /// Parse call arguments and their closing `)`. A list left open where its
+    /// Parse call arguments (positional, then named `name: expr`) and their
+    /// closing `)`. A list left open where its
     /// statement or block ends is reported once and keeps its arguments, so
     /// an unfinished call leaves the declarations around it in the tree.
     pub(crate) fn parse_call_args(&mut self) -> Option<Vec<CallArg>> {
@@ -2517,15 +2506,9 @@ impl Parser<'_> {
                         // unambiguous even in condition position (`if xs[Foo { a: 1 }.k] {…}`).
         let _allow_struct = self.set_no_struct_literal(false);
 
-        // C-3 range-slice support: detect the five range forms in index
-        // position and emit `Expr::Range` (with the inclusive flag) so the
-        // checker/HIR can route to slice lowering. Forms:
-        //   xs[..]      — both endpoints open
-        //   xs[..b]     — open start, closed end (also `..=b`)
-        //   xs[a..]     — closed start, open end
-        //   xs[a..b]    — both endpoints closed
-        //   xs[a..=b]   — closed start, inclusive end
-        // All other contents (e.g. `xs[i]`, `xs[f()]`) remain `Expr::Index`.
+        // Range forms in index position (`xs[..]`, `xs[..b]`, `xs[a..]`,
+        // `xs[a..b]`, `xs[a..=b]`) become `Expr::Range` so later stages can
+        // lower them as slices; anything else stays `Expr::Index`.
 
         let bracket_start_span = self.peek_span();
 

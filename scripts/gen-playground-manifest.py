@@ -59,9 +59,8 @@ EXAMPLE_ORDER = {
         "counter_actor",
         "supervisor",
     ),
-    # Construct-coverage snippets backing the sandbox parity ratchet: each
-    # exercises a profile-admitted language construct end-to-end so it cannot
-    # be admitted-but-unparited. See hew-wasm/tests/sandbox_parity.rs.
+    # Construct-coverage snippets backing the sandbox parity ratchet
+    # (hew-wasm/tests/sandbox_parity.rs).
     "language": (
         "arithmetic_operators",
         "array_indexing",
@@ -96,126 +95,61 @@ EXAMPLE_ORDER = {
 
 # Capability contract for the browser/sandbox/WASI manifest slice.
 #
-# browser: always "analysis-only" — hew-wasm (Tier 1) exposes lex/parse/typecheck
-#          only; no in-browser program execution exists today.
+# browser: always "analysis-only" — hew-wasm exposes lex/parse/typecheck only.
 # sandbox: "runnable"                — the example compiles to sandbox bytecode.
-#          "unsupported_native_only" — the example is native-only for the
-#                                      sandbox VM playground slice.
-# wasi:    "runnable"   — the example compiles and executes correctly under
-#                         hew build --target=wasm32-wasi (Tier 2).
-#          "unsupported" — the example triggers a known WASM32 diagnostic path;
-#                          it will fail to compile or produce a non-zero exit code
-#                          under WASI because one or more features are rejected or
-#                          warned at the type-checker level (see
-#                          docs/wasm-capability-matrix.md for the full table).
+#          "unsupported_native_only" — the example is native-only.
+# wasi:    "runnable"   — the example compiles and runs under
+#                         hew build --target=wasm32-wasi.
+#          "unsupported" — the example uses features the checker rejects or
+#                          warns about on WASM32 (see
+#                          docs/wasm-capability-matrix.md).
 #
 # Entries omitted from SANDBOX_CAPABILITY default to "unsupported_native_only".
 SANDBOX_CAPABILITY: dict[str, str] = {
     "basics/hello_world": "runnable",
     "basics/fibonacci": "runnable",
-    # Float and mixed numeric arithmetic lower to the type-directed i64/f64
-    # opcode families; the sandbox VM executes them at native parity.
     "basics/float_arithmetic": "runnable",
     "basics/float_division": "runnable",
-    # Non-finite f64 equality (NaN/±Infinity) executes at native parity because
-    # the sandbox VM compares f64 operands with IEEE OEQ/UNE semantics.
     "basics/float_nonfinite_compare": "runnable",
     "basics/mixed_numeric": "runnable",
-    # Statement-position if/match/if-let lower to branch terminators in sandbox
-    # bytecode; all branch bodies are sandbox-admitted side effects.
     "basics/stmt_control_flow": "runnable",
     "basics/stmt_if": "runnable",
     "basics/stmt_if_let": "runnable",
     "basics/stmt_match": "runnable",
     "basics/string_interpolation": "runnable",
-    # Value-position if-let: the matched arm value flows into a binding or
-    # trailing expression. The lowering declares a result local, binds the
-    # matched payload in the then-arm, joins arms on the result local, and yields
-    # it — identical to value-position if. The sandbox VM executes this at native
-    # parity.
     "basics/if_let_value": "runnable",
     "types/pattern_matching": "runnable",
-    # The sandbox VM supports actors, supervisors and machines; these compile
-    # to bytecode and execute in the educational browser sandbox.
     "concurrency/counter_actor": "runnable",
     "concurrency/actor_pipeline": "runnable",
-    # async_await uses actor+await, which the sandbox VM supports.
     "concurrency/async_await": "runnable",
-    # machines/traffic_light has a fn main() demonstration and the sandbox VM
-    # implements machine.new/step/state.
     "machines/traffic_light": "runnable",
-    # concurrency/supervisor: rewritten to remove supervisor_stop (native-only);
-    # spawn + child method calls are sandbox-admitted via the actor/supervisor
-    # profile extension.
     "concurrency/supervisor": "runnable",
-    # basics/higher_order_functions: rewritten from lambda-based to enum dispatch;
-    # unit-variant construction as call arguments is supported via enum.new.
     "basics/higher_order_functions": "runnable",
-    # types/collections: rewritten to use indexed for-loop (range-based) rather
-    # than for-in Vec; sandbox bytecode emission verified via parity test.
     "types/collections": "runnable",
-    # types/record_types: plain record types with enum dispatch (formerly
-    # misnamed wire_types); all constructs are sandbox-admitted.
     "types/record_types": "runnable",
-    # types/field_shorthand: the parser desugars `name` to `name: name`, so
-    # the sandbox emitter sees ordinary record and variant literals.
     "types/field_shorthand": "runnable",
-    # types/wire_types: #[wire] struct declarations emit sandbox bytecode
-    # (the playground consistency test proves it both ways); the example's
-    # body is declaration + prints, all sandbox-admitted.
     "types/wire_types": "runnable",
-    # types/structural_bounds: rewritten from trait/impl/generic (profile-rejected)
-    # to plain record types with conditional dispatch.
     "types/structural_bounds": "runnable",
-    # language/*: construct-coverage snippets that back the sandbox parity
-    # ratchet — each runs at native↔sandbox parity (verified by hew-wasm/tests/sandbox_parity.rs).
     "language/arithmetic_operators": "runnable",
     "language/array_indexing": "runnable",
     "language/string_slicing": "runnable",
     "language/while_loop": "runnable",
     "language/wildcard_match": "runnable",
     "language/match_guard": "runnable",
-    # Compound assignment (+=, -=, *=, /=, %=) for i64 and f64.
     "language/compound_assign": "runnable",
-    # Non-finite f64 rendering: inf, -inf, nan match native printf %g.
     "language/f64_nonfinite_render": "runnable",
-    # Finite f64 rendering: negative zero, %g thresholds, 6-sig-fig rounding.
     "language/f64_finite_render": "runnable",
-    # basics/clone_value: `clone expr` produces an independent deep copy.
     "basics/clone_value": "runnable",
-    # types/record_equality: structural == / != on records and payload enums.
     "types/record_equality": "runnable",
-    # types/tuple_values: tuple construction and positional let-destructure;
-    # lowered as anonymous records with _0/_1/… fields — sandbox-runnable.
     "types/tuple_values": "runnable",
-    # types/generic_aggregate_eq: structural == on generic records and aggregates
-    # containing Vec<T>; the emitter routes through cmp.eq and the VM's
-    # canonicalComparable handles records and vectors recursively.
     "types/generic_aggregate_eq": "runnable",
-    # types/option_result_methods: is_some/is_none/is_ok/is_err/unwrap/??/handle
-    # lower via enum.tag/enum.payload bytecode sequences.
     "types/option_result_methods": "runnable",
-    # basics/display_scalars: f-string interpolation for all canonical integer
-    # and char primitives that gained Display impls in #2137.
     "basics/display_scalars": "runnable",
-    # types/vec_operations: Vec<T>::contains and v[start..end] range slice.
-    # Both map to new sandbox VM opcodes `vector.contains` / `vector.range_slice`.
     "types/vec_operations": "runnable",
-    # types/vec_f64_nonfinite_contains: Vec<f64>::contains for NaN and +-Infinity
-    # follows native fcmp-OEQ semantics via the shared valuesEqual helper.
     "types/vec_f64_nonfinite_contains": "runnable",
-    # types/vec_inclusive_slice: v[start..=end] inclusive range slice.  The
-    # emitter computes exclusive end = end + 1 and delegates to vector.range_slice.
     "types/vec_inclusive_slice": "runnable",
-    # types/record_clone: `rec.clone()` deep-copies a user-defined record via
-    # local.set → cloneValue in the VM.  No field aliasing post-clone.
     "types/record_clone": "runnable",
-    # types/fn_field_call: `(rec.f)(args)` fn-field call via call.indirect.
-    # Functions are materialized as function-kind values via const.function.
     "types/fn_field_call": "runnable",
-    # types/method_clone: `.clone()` method-call syntax on Vec/String/Array/
-    # Slice/Regex lowers via the same local.set → cloneValue path as the
-    # `clone expr` prefix form and user-defined record `.clone()`.
     "types/method_clone": "runnable",
 }
 

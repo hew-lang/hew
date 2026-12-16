@@ -231,7 +231,7 @@ impl Checker {
                         if !selected(span) {
                             continue;
                         }
-                        // Per-item defining-file identity (rc1-F1 stage C):
+                        // Per-item defining-file identity:
                         // registration-time facts (extern contracts, their
                         // conflict diagnostics) attribute to the item's own
                         // source file, not the assembled module's primary.
@@ -403,7 +403,7 @@ impl Checker {
                     // callable has: `call_target_for_signature` reads
                     // `fn_def_spans` to publish `CallTarget::User`, and without a
                     // row the checker admits `Counter.helper()` and then hands
-                    // HIR an `Unsupported` target (#3285). The key is the same
+                    // HIR an `Unsupported` target. The key is the same
                     // `{owner}::{name}` string the identity table mints
                     // (`Kind::ActorMethod`), so `user_call_target_for_declared_fn`
                     // resolves it by path under both the bare and the module
@@ -436,7 +436,6 @@ impl Checker {
                     self.report_unsupported_impl_drop(span);
                     return;
                 }
-                // Register impl methods with Type::method naming
                 if matches!(&id.target_type.0, TypeExpr::Named { .. }) {
                     // Do NOT push generic_ctx here — type params like T should remain
                     // as Ty::Named so that substitute_type_param can replace them
@@ -478,10 +477,10 @@ impl Checker {
                             id.where_clause.as_ref(),
                             id.trait_bound.as_ref(),
                         );
-                        // Q004: enforce impl-vs-trait signature equivalence at
+                        // Enforce impl-vs-trait signature equivalence at
                         // the impl site so mismatches surface where the user
                         // wrote them, not as a confusing "type does not satisfy
-                        // trait" downstream. See LESSONS row `diagnostic-trust`.
+                        // trait" downstream.
                         if let (Some(tb), Some(trait_ref)) =
                             (id.trait_bound.as_ref(), impl_trait.as_ref())
                         {
@@ -729,7 +728,6 @@ impl Checker {
                         }
                     }
 
-                    // Restore previous self type
                     self.current_self_type = prev_self_type;
                     if scope_pushed {
                         self.exit_impl_scope();
@@ -1147,12 +1145,9 @@ impl Checker {
     /// in a stdlib-floor module **and** is a top-level free function, record
     /// the name→key mapping consumed by HIR lowering.
     ///
-    /// P0 surface-immutability gate (A605, plan §7 risk 4): the `#[intrinsic]`
-    /// surface is compiler-internal-only. Any declaration outside the
-    /// designated stdlib-floor modules — including the root/user module — is a
-    /// hard `E_INTRINSIC_OUTSIDE_FLOOR` error so a user program (or any
-    /// non-floor module) cannot wire itself to a compiler intrinsic. Fail-closed:
-    /// every non-allowlisted module path is rejected, never silently allowed.
+    /// The `#[intrinsic]` surface is compiler-internal-only: any declaration
+    /// outside the stdlib-floor modules, including the root module, is a hard
+    /// `E_INTRINSIC_OUTSIDE_FLOOR` error.
     ///
     /// **Two-axis gate** — this is the single complete enforcement point:
     ///
@@ -1673,7 +1668,7 @@ impl Checker {
                 );
             }
         }
-        // Concrete-specialized-impl dual registration (#2270).
+        // Concrete-specialized-impl dual registration.
         //
         // When two `impl Trait for Wrapper<i64>` and `impl Trait for Wrapper<string>`
         // blocks are present, both produce `method_key = "Wrapper::describe"`.  The

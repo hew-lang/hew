@@ -154,10 +154,6 @@ fn show_stack_hints_omits_imported_module_bindings() {
 /// source-span diagnostics (with `^^^` underlines and `file:line:col` attribution)
 /// rather than silently swallowing them and emitting only the bare failure
 /// summary.
-///
-/// Regression guard for the `cmd_check` failure branch: before the fix, the
-/// `--show-stack-hints` path discarded `failure.diagnostics` and only printed
-/// `failure.message`, so the user never saw which line caused the error.
 #[test]
 fn show_stack_hints_check_failure_renders_span_diagnostics() {
     // Use a type mismatch rather than a temporary compiler limitation. The

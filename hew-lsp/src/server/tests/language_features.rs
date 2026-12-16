@@ -120,7 +120,6 @@ fn hover_on_builtin_type_name() {
 
 #[test]
 fn folding_ranges_basic_invocation() {
-    // Verify folding ranges can be computed without errors
     let source = "fn main() { 0 }";
     let parse_result = hew_parser::parse(source);
     let ranges = hew_analysis::folding::build_folding_ranges(source, &parse_result);

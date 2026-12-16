@@ -12,12 +12,6 @@
 //! `schemas/envelope.cddl` and `schemas/node-controls.generated.cddl` describe
 //! the wire contract. Checked Hew declarations own generated control structure;
 //! this module owns domain validation and the remaining frame codecs.
-//!
-//! # Wire format history
-//!
-//! The HBF (Hew Binary Format) era closed when the CBOR-native wire format landed. This module is the
-//! CBOR-native replacement: `EnvelopeFrame` owns the payload as a `Vec<u8>`,
-//! CDDL documents its structure, and there is no fallback HBF path.
 
 use std::collections::BTreeMap;
 
@@ -442,7 +436,7 @@ pub struct SwimGossipEntry {
 ///   self-refutation).
 /// - `target` is the probe subject and durable session for indirect probing;
 ///   absent for direct PING / ACK.
-/// - `gossip` is the bounded piggybacked membership batch (C6).
+/// - `gossip` is the bounded piggybacked membership batch.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SwimControlPayload {
     /// SWIM message type (`SWIM_MSG_PING` / `_ACK` / `_PING_REQ`).
@@ -492,7 +486,7 @@ pub struct MonitorReqPayload {
 /// - `ref_id` echoes the watcher's monitor-registration id from the request, so
 ///   the watcher matches the DOWN to its `MonitorRef`.
 /// - `reason` is the carried terminal reason: the target's terminal
-///   `HewActorState` value for a clean exit / crash (verbatim, R4 fidelity).
+///   `HewActorState` value for a clean exit / crash, verbatim.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct MonitorDownPayload {
     /// Watcher's monitor-registration id (echoed from the request).

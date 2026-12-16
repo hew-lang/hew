@@ -348,7 +348,7 @@ impl TeardownRace {
 ///
 /// Counterfactual: with the close announced rather than acquired
 /// (`transport_closed.store(true)` followed by an unconditional
-/// `close_transport_conn`, as on main), the remove that arrives while the
+/// `close_transport_conn`), the remove that arrives while the
 /// refusal is inside the close stores a flag nobody reads and frees the
 /// handle a second time — this asserts 2 closes instead of 1.
 #[test]
@@ -602,8 +602,8 @@ fn refusal_during_manager_free_closes_the_transport_exactly_once() {
 /// would report if it ever escaped.
 ///
 /// Counterfactual: with the guard's verdict treated as final (publishing
-/// the peer visible at the guard and emitting unconditionally afterwards,
-/// as before), the parked transition announces the peer joined AFTER the
+/// the peer visible at the guard and emitting unconditionally afterwards),
+/// the parked transition announces the peer joined AFTER the
 /// refusal retired it — this observes `(slot, NODE_JOINED)` instead of no
 /// event at all.
 #[test]
@@ -747,7 +747,7 @@ fn refusal_retires_a_queued_alive_before_it_can_be_observed() {
 /// rather than being refused before it.
 ///
 /// Counterfactual: with an absent actor read as "then nobody has closed
-/// this yet" (the raw fallback this replaces), the completing publication
+/// this yet", the completing publication
 /// frees the removed connection's handle a second time — this observes 2
 /// closes of the superseded connection instead of 1.
 #[test]
@@ -849,10 +849,9 @@ fn supersede_after_removal_leaves_the_closed_transport_alone() {
 /// the deadlock this design exists to avoid; the positive-timing assertion
 /// below pins that the refusal returns while the delivery is still parked.
 ///
-/// The seam this parks on sits AFTER the claim and BEFORE the first
-/// observable delivery, which is where this race lives. Test (d)'s seam
-/// sits before the claim and cannot see it — a seam placed where the bug is
-/// not cannot fail.
+/// The seam this parks on sits after the claim and before the first
+/// observable delivery; test (d)'s seam sits before the claim and cannot
+/// see this race.
 ///
 /// Counterfactual: with the claim treated as the end of the story (no
 /// per-step re-read of the in-flight registration), the released delivery
@@ -1060,7 +1059,7 @@ fn refusal_cancels_a_claimed_alive_before_it_returns() {
 ///
 /// The blocker keeps the cluster's single transition drainer occupied
 /// while the publisher runs. The test-only route-add seam and post-gate
-/// callback seam make the old ordering deterministic:
+/// callback seam make the unsafe ordering deterministic:
 ///
 /// 1. publication queues ALIVE, then parks on the doomed route add;
 /// 2. the drainer reaches ALIVE's successful callback gate and parks;

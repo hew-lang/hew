@@ -3,7 +3,7 @@ use hew_parser::ast::Ident;
 
 use hew_types::Ty;
 
-// ── An actor is the type of its handle (D489): spawn returns the actor's own
+// ── An actor is the type of its handle: spawn returns the actor's own
 // type ──────────────────────────────────────────────────────────────────────
 
 #[test]
@@ -88,7 +88,7 @@ fn actor_handle_is_send_sync_copy() {
 // ── builtin_names registration ────────────────────────────────────────────────
 
 // Negative controls: `LocalPid`, `Pid` and `LambdaPid` are retired surface
-// spellings (D489) and must not resolve through the builtin-name registry —
+// spellings and must not resolve through the builtin-name registry —
 // an actor's handle is named by the actor itself, so there is no longer one
 // canonical name to register.
 #[test]

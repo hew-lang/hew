@@ -982,7 +982,7 @@ fn disagreeing_producers_record_conflict_instead_of_selecting_a_release() {
 
 // ── machine-state resource payload staging: a step stages a copy of its
 // machine until it commits, and a direct `#[resource]` payload has none, so
-// it is refused until a step can take an affine receiver (D530) ──────────
+// it is refused until a step can take an affine receiver ──────────
 
 #[test]
 fn machine_state_resource_payload_rejects() {
@@ -1081,7 +1081,7 @@ fn machine_state_phantom_generic_resource_arg_is_admitted() {
     );
 }
 
-// Borrowing reads and whole destructures stay available for a D528 wrapper.
+// Borrowing reads and whole destructures stay available for a resource wrapper.
 #[test]
 fn resource_handle_fields_allow_borrows_and_whole_destructures() {
     let prelude = r#"#[opaque]

@@ -307,10 +307,6 @@ pub unsafe extern "C" fn hew_ed25519_verify_hew(
     i32::from(verifying_key.verify_strict(message, &sig).is_ok())
 }
 
-// ---------------------------------------------------------------------------
-// Tests
-// ---------------------------------------------------------------------------
-
 #[cfg(test)]
 #[allow(
     clippy::undocumented_unsafe_blocks,

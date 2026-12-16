@@ -692,8 +692,8 @@ mod tests {
         }
     }
 
-    /// Regression: before this fix, `user=John Doe` split on the space and
-    /// produced `user=John` with a stray `Doe`.  Prove the bug is gone.
+    /// A quoted value containing a space must not split into `user=John` and a
+    /// stray `Doe`.
     #[test]
     fn split_msg_fields_value_with_space_roundtrips() {
         // Wire string as produced by encode_field_value("John Doe") → `user="John Doe"`

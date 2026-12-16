@@ -896,7 +896,7 @@ fn type_name(ty: &TypeExpr) -> String {
 /// Collect the named prelude imports of the manifest.
 ///
 /// A whole-module prelude import would put a module binding in every file
-/// without an import, which A409 retires: `std.math` and `std.random` are
+/// without an import: `std.math` and `std.random` are
 /// reached through `import std.math`. The form is rejected rather than
 /// silently ignored.
 fn collect_prelude_export(

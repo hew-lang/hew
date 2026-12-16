@@ -446,7 +446,7 @@ fn ordinary_builtin_declarations_remain_shadowable() {
 }
 
 /// Check a root program that binds `helper` as an imported module. No module
-/// is in scope without its import (A409), so a module-shaped diagnostic needs
+/// is in scope without its import, so a module-shaped diagnostic needs
 /// a real binding.
 fn check_source_importing_helper(source: &str) -> TypeCheckOutput {
     let mut root = hew_parser::parse(&format!("import helper;\n{source}"));
@@ -1094,9 +1094,8 @@ fn var_bound_literal_unifies_to_i32_when_added_to_i32_result() {
 
 #[test]
 fn full_range_unsigned_literals_are_admitted() {
-    // D421: the literal carrier is exact, so every integer type's extremes are
-    // writable in source. `u64::MAX` used to be rejected as an invalid literal
-    // before the checker ever saw it.
+    // The literal carrier is exact, so every integer type's extremes are
+    // writable in source.
     let output = check_source(
         r"
         fn main() -> i64 {
@@ -1487,7 +1486,7 @@ fn for_range_step_by_and_compose_accepted() {
     );
 }
 
-/// #1857 interaction guard: `.rev()` on a range whose bound element type is
+/// `.rev()` on a range whose bound element type is
 /// still an open literal at method dispatch must default to `i64`, never leave
 /// a hole that breaks the loop-body arithmetic.  Mirrors
 /// `for_range_loop_var_infers_i32_from_i32_bound` for the descending adapter.

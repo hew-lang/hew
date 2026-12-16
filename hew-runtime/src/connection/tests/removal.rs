@@ -93,15 +93,15 @@ fn connmgr_free_sets_reader_stop_before_transport_close() {
 #[test]
 #[expect(
     clippy::too_many_lines,
-    reason = "single-place staging of the route-gone-before-conn-leaves ordering, now including the issue #2652 claim reservation"
+    reason = "single-place staging of the route-gone-before-conn-leaves ordering, including the claim reservation"
 )]
 fn connmgr_remove_route_gone_before_conn_leaves_list() {
     use std::sync::atomic::Ordering;
 
     // A close_conn callback that, at the moment the transport close fires,
     // checks whether the route for peer node 2 is still present AND whether
-    // the connection is still in the manager's list. After the fix the route
-    // must already be absent while the conn may or may not be gone yet.
+    // the connection is still in the manager's list. The route must already
+    // be absent while the conn may or may not be gone yet.
     extern "C" fn check_route_on_close(impl_ptr: *mut std::ffi::c_void, _conn_id: c_int) {
         // SAFETY: impl_ptr points at a Box<(*mut HewRoutingTable, *mut HewConnMgr, Sender<(i32, usize)>)>.
         let triple = unsafe {

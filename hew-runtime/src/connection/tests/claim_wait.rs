@@ -108,7 +108,7 @@ fn reserved_claim_same_conn_wait_denies_after_abort() {
 
 /// The wait applies ONLY to this connection's own in-flight admission: a
 /// claim `Reserved` by a DIFFERENT connection (a superseding admission) is
-/// denied immediately — no blocking, no authority (D3 point 2 preserved).
+/// denied immediately — no blocking, no authority.
 #[test]
 fn reserved_claim_other_conn_denied_without_wait() {
     with_reserved_strict_conn(7, 50, 99, |mgr| {
@@ -277,7 +277,7 @@ fn remove_during_admission_wait_resolves_promptly_and_cleans_claim() {
 }
 
 /// The remove-side abort restores the same-credential claim this admission
-/// superseded (D3): when a reconnect's admission is removed before its
+/// superseded: when a reconnect's admission is removed before its
 /// publication, the PREVIOUS owner's `Published` claim returns to the map
 /// — authority falls back to the still-live prior connection instead of
 /// evaporating.
@@ -327,7 +327,7 @@ fn remove_before_publication_restores_superseded_claim() {
     });
 }
 
-/// Issue #2655: a connection's monitor/link retirement fan-out must honour
+/// A connection's monitor/link retirement fan-out must honour
 /// the publication token. `retire_connection_publication` fires
 /// `fan_out_monitor_lost_for_publication` (arming `MonitorLost` for pending
 /// cross-node watchers owned by that publication) ONLY when the retiring connection is the

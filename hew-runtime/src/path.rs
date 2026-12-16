@@ -652,8 +652,7 @@ mod tests {
         unsafe { hew_glob_free(res) };
     }
 
-    // #22: an aborted walk used to be indistinguishable from "no matches".
-    // A directory with no read permission is the portable POSIX reproducer:
+    // An aborted walk must be distinguishable from "no matches". A directory with no read permission is the portable POSIX reproducer:
     // GLOB_ERR makes glob(3) return GLOB_ABORTED with zero paths collected.
     #[cfg(target_family = "unix")]
     #[test]

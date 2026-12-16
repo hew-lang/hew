@@ -1,16 +1,10 @@
 //! Rename analysis: validate rename sites and compute text edits.
 //!
-//! The headline entry point is [`plan_rename`], which returns either a
-//! batch of [`RenameEdit`]s or a [`RenameError`] describing why the
-//! rename was refused before any text edit was produced. Failure modes
-//! are intentionally kept small — a keyword, an invalid
-//! identifier, or a conflict with an existing binding in scope at one
-//! of the rename sites.
-//!
-//! The legacy [`rename`] wrapper returns `Option<Vec<RenameEdit>>` and
-//! is retained because existing callers (LSP handler, WASM tooling)
-//! treat any failure as "no edits" and do not need to distinguish
-//! causes. New callers should prefer [`plan_rename`].
+//! [`plan_rename`] returns either a batch of [`RenameEdit`]s or a
+//! [`RenameError`]: a keyword, an invalid identifier, or a conflict with an
+//! existing binding in scope at one of the rename sites. The [`rename`]
+//! wrapper collapses every failure to `None` for callers that do not need
+//! the cause.
 
 use hew_parser::ast::{Expr, FnDecl, Item, Param, Pattern, Span, Stmt, TypeBodyItem, TypeExpr};
 use hew_parser::ParseResult;
@@ -38,7 +32,7 @@ pub(crate) fn is_valid_identifier(name: &str) -> bool {
 }
 
 /// Return `true` if `name` is a language keyword. Prelude functions are
-/// ordinary lexical bindings and may be shadowed by user code (D554).
+/// ordinary lexical bindings and may be shadowed by user code.
 #[must_use]
 pub fn is_builtin_name(name: &str) -> bool {
     hew_lexer::ALL_KEYWORDS.contains(&name)
@@ -390,14 +384,7 @@ impl<'ast> AstVisitor<'ast> for LocalNonFunctionRoles<'_> {
 
 /// Compute rename edits for the symbol at `offset`, replaced with `new_name`.
 ///
-/// Legacy entry point that silently returns `None` for every failure
-/// mode — invalid name, no symbol at offset, no references or
-/// definition found, conflict with an existing binding. It does not
-/// distinguish causes.
-///
-/// New callers should prefer [`plan_rename`], which surfaces the
-/// reason for failure and checks that `new_name` does not clash with
-/// an existing binding.
+/// Returns `None` for every failure mode; use [`plan_rename`] to learn why.
 #[must_use]
 pub fn rename(
     source: &str,
@@ -529,10 +516,9 @@ pub fn plan_rename_with_output(
 /// existing binding named `new_name`.
 ///
 /// For local renames, a conflict is any in-scope local/param named
-/// `new_name` at any rename site. For top-level renames, a conflict is
-/// an existing top-level item or import named `new_name` in the same
-/// file (the top-level check is position-independent, so we report it
-/// once against the first site).
+/// `new_name` at any rename site. For top-level renames, it is an existing
+/// top-level item or import named `new_name` in the file, reported once
+/// against the first site.
 fn detect_conflicts(
     source: &str,
     parse_result: &ParseResult,
@@ -589,12 +575,8 @@ fn detect_conflicts(
         );
     }
 
-    // For top-level renames the file-level checks above handle structural
-    // collisions. But each individual call site may sit inside a function
-    // body where a local variable or parameter named `new_name` is in scope.
-    // If the call is rewritten there the local would shadow the renamed
-    // top-level symbol at that site — detect that per-site even when the
-    // symbol itself is not a local binding.
+    // A call site of a top-level symbol may sit where a local or parameter
+    // named `new_name` is in scope and would shadow the renamed symbol.
     if !is_local {
         for site in sites {
             if let Some(existing) =
@@ -699,9 +681,8 @@ fn push_conflict(
     offending: OffsetSpan,
     message: String,
 ) {
-    // Deduplicate on (existing, offending) — iterating sites in a local
-    // rename will otherwise report the same pre-existing binding many
-    // times when the cursor moves across its usages.
+    // Deduplicate on (existing, offending): a local rename visits the same
+    // pre-existing binding once per usage.
     if conflicts
         .iter()
         .any(|c| c.existing_span == existing && c.offending_span == offending)
@@ -1117,7 +1098,6 @@ fn main() { println(tidy(1)); }
             !is_valid_identifier("Ångström"),
             "non-ASCII first char must be rejected"
         );
-        // ASCII identifiers must still be accepted.
         assert!(is_valid_identifier("hello"), "ASCII ident must be accepted");
         assert!(
             is_valid_identifier("_foo"),
@@ -1145,7 +1125,6 @@ fn main() { println(tidy(1)); }
 
     #[test]
     fn plan_rename_local_shadow_returns_conflict() {
-        // Rename `x` to `y` but `y` is already declared in the same scope.
         let source = "fn main() {\n    let x = 1;\n    let y = 2;\n    x + y\n}";
         let pr = parse(source);
         let offset = source.find("let x").unwrap() + 4;
@@ -1180,8 +1159,6 @@ fn main() { println(tidy(1)); }
         let edits =
             plan_rename(source, &pr, offset, "y").expect("should succeed: different scopes");
         let applied = apply_edits(source, &edits);
-        // `fn a`'s `let x` and sole usage should be renamed; `fn b`'s
-        // binding must be entirely untouched.
         assert!(
             applied.starts_with("fn a() { let y"),
             "fn a's let should be renamed: {applied}"
@@ -1228,8 +1205,7 @@ fn main() { println(tidy(1)); }
 
     #[test]
     fn plan_rename_same_file_shadows_import_returns_conflict() {
-        // Rename the top-level `foo` to `bar`, but `bar` is already imported
-        // in the same file.  Detect before producing any edit.
+        // `bar` is already imported in the same file.
         let source = "import other.{ bar };\nfn foo() -> i32 { 1 }\nfn main() { foo() }";
         let pr = parse(source);
         let offset = source.find("fn foo").unwrap() + 3;
@@ -1251,10 +1227,7 @@ fn main() { println(tidy(1)); }
 
     #[test]
     fn plan_rename_conflicts_with_actor_field_name() {
-        // Renaming a top-level function to a name that is already used as an
-        // actor field must be rejected with ShadowsTopLevel.  Prior to the
-        // fix, find_definition skipped Actor.fields so detect_conflicts
-        // silently bypassed the conflict check.
+        // A top-level function renamed to an actor field's name is ShadowsTopLevel.
         let source = "actor Counter {\n    let count: i64;\n    receive fn inc() {}\n}\n\nfn foo() -> i64 {\n    0\n}\n";
         let pr = parse(source);
         let offset = source.find("fn foo").unwrap() + 3;

@@ -260,21 +260,3 @@ fn nested_returned_string_scope_exit_is_discharged_exactly_once() {
     // this arm.
     assert_branch_fixture_exit_code("resolve_path_fallthrough", STATIC_SERVER_SHAPED_SOURCE, 10);
 }
-
-// `normal_goto_prevents_later_loop_cancellation_from_releasing_index_twice`
-// used to live here: an oracle golden-comparing `hew compile --dump-mir
-// elab` drop-plan text (`goto[...]`/`cancel[...]` sections) to prove a later
-// loop-cancellation cleanup edge does not duplicate a release the normal
-// scope-closing `Goto` already performed. `--dump-mir elab` no longer
-// exists, and physical MIR's `{:#?}` `Debug` dump of `PhysicalModule` has no
-// comparable block-by-block text form to migrate the parser to. There is
-// also no `hew run` execution that reaches this fixture's cancellation
-// edges: its busy-loops resolve immediately, and nothing external cancels
-// the actor's `resolve()` call, so no runtime oracle can trigger the path
-// either. The test was deleted rather than left asserting on a text shape
-// that cannot exist. Lost coverage: exactly-once release of a scope-closed
-// `string` local on a later cancellation edge that bypasses (rather than
-// follows) a normal `Goto` release of the same local — a double-release
-// specifically on that cancel path is not pinned anywhere else in this
-// repository (grepped `hew-mir/tests` and `hew-sir/tests` for the shape;
-// no hit).

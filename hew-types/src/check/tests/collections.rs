@@ -479,11 +479,10 @@ fn vec_new_with_error_element_remains_error_typed() {
 
 #[test]
 fn vec_owned_record_new_admitted_via_owned_abi() {
-    // W5.016: an owned record element (`Person { name: string }`) carries a
+    // An owned record element (`Person { name: string }`) carries a
     // synthesizable clone/drop thunk path, so `Vec<Person>::new()` constructs
     // through the owned-element ABI (`hew_vec_new_with_elem_layout`) instead of
-    // failing closed. The construction no longer emits the layout-managed
-    // Copy-gate diagnostic.
+    // failing closed with the layout-managed Copy-gate diagnostic.
     let output = check_source(
         r"type Person {
     name: string;
@@ -1737,12 +1736,10 @@ fn main() {
 
 #[test]
 fn recursive_collection_admission_borrows_a_nested_resource_element() {
-    // D432: `for value in vec` no longer requires a semantic clone. An
+    // `for value in vec` does not require a semantic clone. An
     // element with none — here a `#[resource]` type reached through nested
     // heap indirection — is bound as a borrowed loan of the slot instead of
-    // being refused. The premise this test pinned before D432 (that
-    // recursive nesting must still refuse resource cloning) died: cloning
-    // is no longer what direct iteration does at all.
+    // being refused.
     let output = check_source(
         r"#[resource]
 type Token {
@@ -1919,7 +1916,7 @@ fn main() {
 
 #[test]
 fn array_repeat_collection_bearing_record_is_admitted() {
-    // With the aliasing repeat-value temp eliminated (#2724), array-repeat
+    // With the aliasing repeat-value temp eliminated, array-repeat
     // clonability is identical to Vec-storage admissibility: both route the
     // per-slot clone through the same `hew_vec_push_owned` deep copy-in. A
     // collection-bearing record `[Bag; N]` is therefore admitted exactly like
@@ -2129,11 +2126,9 @@ fn bare_vec_iter_annotation_matches_the_compiler_cursor_without_a_source_shadow(
 
 #[test]
 fn vec_iter_borrows_direct_function_element() {
-    // D432: a function/closure element has no semantic clone, so direct
+    // A function/closure element has no semantic clone, so direct
     // `for` iteration binds it as a borrowed loan instead of refusing at a
-    // clone-totality boundary. The old refusal this test pinned applied to
-    // the pre-D432 design, where `for` always cloned; that premise died
-    // with the borrowed-iteration mode.
+    // clone-totality boundary.
     let output = check_source(
         r"
         fn scan(callbacks: Vec<fn(i64) -> i64>) {
@@ -3098,11 +3093,10 @@ fn hashset_len_method_records_lowering_fact() {
 
 #[test]
 fn concrete_hashset_validation_reaches_pointer_wrapped_hashset() {
-    // W4.001 Stage C3: per-element allowlist retired. `HashSet<bool>` is
-    // admitted (bool implements Hash + Eq). The traversal still reaches
-    // the wrapped HashSet — exercised here by verifying the pointer wrapper
-    // walks into the element type without panicking. Behaviour-shape tests
-    // for unsupported elements now live at the resolver site
+    // `HashSet<bool>` is admitted (bool implements Hash + Eq). The traversal
+    // still reaches the wrapped HashSet — exercised here by verifying the
+    // pointer wrapper walks into the element type without panicking. Tests
+    // for unsupported elements live at the resolver site
     // (`record_resolved_hashset_call` emitting `BoundsNotSatisfied`).
     let mut checker = Checker::new(ModuleRegistry::new(vec![]));
     let ty = Ty::Pointer {
@@ -3123,9 +3117,9 @@ fn concrete_hashset_validation_reaches_pointer_wrapped_hashset() {
 
 #[test]
 fn concrete_hashmap_validation_reaches_tuple_wrapped_hashmap() {
-    // W4.001 Stage C3: per-K/V allowlist retired. `HashMap<i64, String>` is
-    // admitted (i64 implements Hash + Eq). Verifies the traversal still
-    // walks into the tuple-wrapped HashMap; rejection-shape tests now live
+    // `HashMap<i64, String>` is admitted (i64 implements Hash + Eq). Verifies
+    // the traversal still walks into the tuple-wrapped HashMap; rejection-shape
+    // tests live
     // at the resolver site (BoundsNotSatisfied with witness attribution).
     let mut checker = Checker::new(ModuleRegistry::new(vec![]));
     let ty = Ty::Tuple(vec![
@@ -3261,10 +3255,9 @@ fn same_bare_name_imported_replies_derive_send_per_module() {
     // name `Reply` collides across the two modules — the trait registry's
     // `type_fields` is last-write-wins — so a Send lookup on the bare name reads
     // whichever module won the race: a non-Send reply could derive `Send` from
-    // the other module's fields and slip the gate, reaching codegen where it
-    // trips the D10 named-`Rc` fail-closed. The fix seeds the marker tables
-    // under each type's module-qualified key (`badpkg.Reply`, `goodpkg.Reply`)
-    // so the derivation is collision-free. Assert the registry derives the
+    // the other module's fields and slip the gate. The marker tables are
+    // seeded under each type's module-qualified key (`badpkg.Reply`,
+    // `goodpkg.Reply`) so the derivation is collision-free. Assert the registry derives the
     // qualified identities correctly: non-Send for the `Rc` module, Send for the
     // `i64` module — the load-bearing negative case the bare key cannot express.
     let bad = hew_parser::parse(
@@ -3564,11 +3557,9 @@ fn map_constructor_against_a_non_map_expectation_is_rejected() {
 
 /// `finalize_hashmap_admission` replays deferred `HashMap` key admission
 /// after inference settles, on a scope it rebuilds from the type parameters
-/// recorded at the deferred site. That rebuild used to carry only the
-/// parameter *names*, dropping their declared bounds, so a generic actor's
-/// `K: Hash + Eq` field key was checked against an empty bound set and
-/// spuriously rejected. The declared bounds must survive to the deferred
-/// check.
+/// recorded at the deferred site. The declared bounds must survive to the
+/// deferred check, or a generic actor's `K: Hash + Eq` field key is checked
+/// against an empty bound set and spuriously rejected.
 #[test]
 fn generic_actor_hashmap_field_key_bounds_survive_deferred_admission() {
     let output = check_source(

@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Build and execute a native program with the release compiler.
 #
-# This guard exists to catch ABI-mismatch aborts (see issue #1606): bugs
+# This guard exists to catch ABI-mismatch aborts: bugs
 # where the release binary silently crashes at process exit, which debug
 # builds and unit tests do not exercise because they use different C++ runtime
 # linkage.

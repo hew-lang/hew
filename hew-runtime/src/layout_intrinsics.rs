@@ -271,17 +271,9 @@ unsafe extern "C" fn hew_layout_key_bytes_eq(
 // Drop thunks
 // ---------------------------------------------------------------------------
 //
-// Per the C0a ownership contract (hew-cabi/src/map.rs §"Acquisition /
-// ownership contract"), the kernel invokes drop_fn on stored K + V at
-// remove / free (and on stored V at insert-overwrite). The thunks here
-// release the heap allocation owned by the K / V blob *without* freeing the
-// blob storage itself — the kernel owns the slot bytes.
-//
-// `String` drops the inner managed handle via `hew_string_drop` (which
-// treats null as the canonical empty value).
-//
-// `Bytes` drops the inner triple's `ptr` via `hew_bytes_drop` (which decrements
-// the refcount and frees the buffer when the count hits zero).
+// The kernel invokes drop_fn on stored K + V at remove / free (and on stored V
+// at insert-overwrite). These thunks release what the blob owns without
+// freeing the slot bytes, which the kernel owns.
 
 extern "C-unwind" fn hew_layout_string_drop(blob: *mut c_void) {
     // SAFETY: blob is non-null and points to a managed-string handle slot owned by

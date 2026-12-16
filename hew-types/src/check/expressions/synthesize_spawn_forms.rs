@@ -626,7 +626,7 @@ impl Checker {
         // body's exit must stay out of the join no matter what the body does.
         //
         // An arm whose value is a contextual variant (`.None`, `.Err(e)`) takes
-        // the match's type from the arms that have one (A448). Until a typed
+        // the match's type from the arms that have one. Until a typed
         // arm has been checked, such an arm's pattern and guard run in source
         // order but its body waits, with its scope suspended, and is checked
         // against the join of the typed arms after the loop.
@@ -1232,7 +1232,6 @@ impl Checker {
         // The callable payload and its guarantees come from the same resolved captures.
         let captures: Vec<Ty> = capture_facts.iter().map(|fact| fact.ty.clone()).collect();
 
-        // Restore outer capture tracking state
         self.lambda_captures = prev_captures;
         self.lambda_capture_facts = prev_capture_facts;
         if let Some(depth) = prev_capture_depth {
@@ -1842,7 +1841,6 @@ impl Checker {
                     }
                 }
             }
-            // Build type args from inferred bindings
             let type_args: Vec<Ty> = td
                 .type_params
                 .iter()
@@ -2072,7 +2070,7 @@ impl Checker {
                 self.enforce_actor_boundary_send(arg, as_, as_, &ty_raw);
                 continue;
             }
-            // A field init initializes has no spawn value (D447): one init
+            // A field init initializes has no spawn value: one init
             // body cannot be a first store at one spawn site and a
             // replacement at another.
             if self
@@ -2127,7 +2125,7 @@ impl Checker {
             // Substitute the spawn site's type arguments into the declared
             // type before checking, so a generic field/init param (`value: T`)
             // is compared against the instantiated type (`i64`) rather than
-            // the unbound generic `T` (#2447). Non-generic actors and
+            // the unbound generic `T`. Non-generic actors and
             // arity-mismatched spawns pass `None` and check against the raw
             // declared type unchanged.
             let declared_owned: Option<Ty> = match (declared, type_subst) {
@@ -2359,7 +2357,7 @@ impl Checker {
                         );
                         return Err(());
                     }
-                    // A name that resolves to nothing is unresolved (#3623).
+                    // A name that resolves to nothing is unresolved.
                     super::types::BareActorResolution::Unknown => {
                         let similar = crate::error::find_similar(
                             name.name.as_str(),

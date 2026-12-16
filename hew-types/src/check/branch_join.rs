@@ -143,7 +143,7 @@ impl Checker {
     }
 }
 
-/// How a branch's value position stands toward its join's type (A448).
+/// How a branch's value position stands toward its join's type.
 ///
 /// A contextual variant (`.None`, `.Ok(v)`) has no type of its own; it takes
 /// the type the context expects. At a join with no expectation, the typed

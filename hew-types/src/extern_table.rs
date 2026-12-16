@@ -1,4 +1,4 @@
-//! Single-owner extern contract table (rc1-F1 stage B).
+//! Single-owner extern contract table.
 //!
 //! One C symbol resolves under exactly ONE contract per compile. The table is
 //! the checker's single authority for extern symbol identity: every
@@ -73,7 +73,7 @@ pub struct ExternContract {
     pub span: Span,
     pub declaring_module: Option<String>,
     /// Minting declaration's own source file, when its module recorded
-    /// per-item attribution (rc1-F1 stage C). Item spans carry no file
+    /// per-item attribution. Item spans carry no file
     /// identity, so this is what lets a conflict note name the actual peer
     /// file of a directory module instead of the module's primary file.
     pub declaring_source: Option<std::path::PathBuf>,

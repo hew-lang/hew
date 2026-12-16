@@ -623,7 +623,7 @@ impl ReplyRoutingTable {
     ///
     /// Test-only helper: the production reply-arrival path completes through
     /// [`ReplyRoutingTable::complete_from_connection`] so a peer cannot resolve
-    /// another peer's ask (issue #2652, D12). Tests that don't exercise the
+    /// another peer's ask. Tests that don't exercise the
     /// connection binding use this request-id-only shortcut.
     #[cfg(test)]
     fn complete(&self, request_id: u64, payload: Vec<u8>) -> bool {
@@ -817,7 +817,7 @@ impl ReplyRoutingTable {
     }
 
     /// Remove `request_id` **only if** it was registered against `expected`
-    /// connection (issue #2652, D12). A reply that arrives on a different
+    /// connection. A reply that arrives on a different
     /// `(conn_mgr, conn_id)` than the ask was sent on must not resolve it — a
     /// peer cannot complete (or reject) another peer's ask. A mismatch leaves
     /// the pending ask intact (it resolves via its real reply or times out).
@@ -959,7 +959,7 @@ static REMOTE_VOID_REPLY_SENTINEL: u8 = 0;
 ///
 /// Called by the reader thread when a reply envelope arrives. Returns
 /// `true` if the request ID was matched **and** the reply arrived on the same
-/// `(conn_mgr, conn_id)` the ask was issued on (issue #2652, D12) — a peer
+/// `(conn_mgr, conn_id)` the ask was issued on — a peer
 /// cannot complete another peer's ask.
 pub(crate) fn complete_remote_reply(
     conn_mgr: *const HewConnMgr,
@@ -1125,7 +1125,7 @@ fn decode_rejection_reason(reason_payload: &[u8]) -> Result<AskError, AskRejecti
 /// Called by the reader thread when a **rejection** reply envelope arrives
 /// (one with explicit [`crate::envelope::EnvelopeMessage::Rejected`] status).
 /// The rejection resolves the ask only when it arrives on the same
-/// `(conn_mgr, conn_id)` the ask was issued on (issue #2652, D12).
+/// `(conn_mgr, conn_id)` the ask was issued on.
 pub(crate) fn fail_remote_reply(
     conn_mgr: *const HewConnMgr,
     conn_id: c_int,
@@ -1725,7 +1725,7 @@ pub unsafe extern "C" fn hew_node_new(route_slot: u16, bind_addr: *const c_char)
     crate::node_hooks::install();
 
     // SAFETY: caller guarantees bind_addr points to a valid C string.
-    // Portable strdup: libc::strdup does not link on Windows-MSVC (#2505).
+    // Portable strdup: libc::strdup does not link on Windows-MSVC.
     let bind_copy = unsafe { crate::cabi::cstr_strdup(bind_addr) };
     if bind_copy.is_null() {
         return ptr::null_mut();
@@ -2177,8 +2177,7 @@ pub unsafe extern "C" fn hew_node_stop(node: *mut HewNode) -> c_int {
             // Stop and JOIN the SWIM ticker before freeing the cluster / conn_mgr
             // it dereferences each period. The join is the lifetime barrier: once
             // it returns, the ticker thread has fully exited and cannot race the
-            // teardown of node resources below (LESSONS: cleanup-all-exits, the
-            // reactor's ticker-joined-before-free ordering).
+            // teardown of node resources below.
             crate::swim_driver::stop_swim_driver(node_ptr);
 
             // Remove this node's published names from the local registry before the

@@ -204,10 +204,8 @@ fn source_contains_regex_literal(source: &str) -> bool {
 /// modules, and a loose directory first needs a package. Otherwise the fix is
 /// a shared module both sides import.
 ///
-/// Falls back to the bare chain message (former behaviour) if a cycle member
-/// is missing from `graph` or its source file cannot be re-read; both should
-/// be unreachable since every cycle member was inserted into `graph` before
-/// `compute_topo_order` ran and its source was just parsed.
+/// Falls back to the bare chain message if a cycle member is missing from
+/// `graph` or its source cannot be re-read; both should be unreachable.
 fn cycle_error_to_frontend_failure(
     graph: &hew_parser::module::ModuleGraph,
     cycle_err: &hew_parser::module::CycleError,
@@ -417,15 +415,6 @@ fn build_module_graph_with_diagnostics(
         return Err(FrontendFailure::message_only(msg));
     }
 
-    // Reject a single module declaring two actors with one name.  Cross-module
-    // duplicates are LEGAL: actor identity is the qualified (defining-module,
-    // name) pair end-to-end — the checker emits `bank.Account`'s own
-    // actor-handle type, MIR
-    // layouts key on the dotted name, and native symbols mangle through
-    // `bank$Account` — so `spawn bank.Account { ... }` and `spawn
-    // store.Account(...)` bind their own handlers/state/drop glue.  Within one
-    // module there is no qualifier left to tell two same-named actors apart,
-    // so that case stays a hard error.
     if let Err(msg) = check_duplicate_actor_layout_names(&graph) {
         return Err(FrontendFailure::message_only(msg));
     }

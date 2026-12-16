@@ -1,19 +1,6 @@
-//! HIR-shape tests for C-2: `Vec<T>` integer-indexed `xs[i]` lowering.
-//!
-//! These tests verify that `Expr::Index { object, index }` lowers to
-//! `HirExprKind::Index { container, index }` (not `HirExprKind::Unsupported`)
-//! when the container is a `Vec<T>` and the index is an integer.
-//!
-//! Vec literal construction (`[1,2,3]` or `hew_vec_new`) is not yet lowered
-//! in MIR/codegen; these tests use functions that accept a `Vec<i64>` as a
-//! parameter so the HIR lowering runs without needing construction support.
-//!
-//! LESSONS applied:
-//! - `checker-authority` (P0): the element type is read from the checker's
-//!   `expr_types` side-table, not re-derived from the container's type arg.
-//! - `exhaustive-coverage` (P0): one test per observable HIR property.
-//! - `parity-or-tracked-gap` (P1): execution coverage lives in the
-//!   end-to-end suites, not here.
+//! HIR-shape tests for `Vec<T>` indexing (`xs[i]`), which lowers to
+//! `HirExprKind::Index` with the checker's element type. Execution coverage
+//! lives in the end-to-end suites.
 
 use hew_hir::{lower_program, verify_hir, HirExprKind, ResolutionCtx};
 use hew_types::{module_registry::ModuleRegistry, Checker, ResolvedTy};

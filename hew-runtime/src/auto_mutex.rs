@@ -39,7 +39,7 @@
 //! LIFO chain (auto-lock release runs in the same drop stream as
 //! resource close, ordered AFTER the close per the release-before-free invariant).
 //!
-//! ## WASM parity (Tenet 5 / Copilot §4)
+//! ## WASM parity
 //!
 //! Both the native and WASM scheduler land here. On native, the
 //! backing primitive is `std::sync::Mutex<()>` (the standard library
@@ -125,7 +125,7 @@ pub extern "C" fn hew_auto_mutex_alloc() -> *mut HewAutoMutex {
 ///
 /// # Panics
 ///
-/// Panics on a null `mtx` pointer (boundary-fail-closed: the compiler
+/// Panics on a null `mtx` pointer (the compiler
 /// must not emit a `lock` call against an unallocated slot) or on a
 /// poisoned mutex (a prior holder panicked while holding the lock —
 /// the lane has already failed; surfacing the poison preserves the

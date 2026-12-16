@@ -252,7 +252,6 @@ mod tests {
         global.push(20_usize as *mut ());
         global.push(30_usize as *mut ());
 
-        // Steal batch into local deque.
         let first = global.steal_batch_and_pop(&deque);
         assert!(first.is_some());
 

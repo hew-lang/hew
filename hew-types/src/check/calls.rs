@@ -32,7 +32,7 @@ pub(super) enum SignatureArgApplication<'a> {
 
 /// Suggest the module-qualified spelling for a bare name that a stdlib
 /// intrinsic declares. The math functions live in `std.math` and have no bare
-/// spelling (A409), so `sqrt(x)` is offered `math.sqrt` with its import. The
+/// spelling, so `sqrt(x)` is offered `math.sqrt` with its import. The
 /// intrinsic key is the authority; there is no table of retired names.
 fn module_qualified_intrinsic_spellings(name: &str) -> Vec<String> {
     use strum::IntoEnumIterator;
@@ -317,11 +317,8 @@ impl Checker {
     /// (`let s: Stack<i64> = new_stack()` / `Stack::new()`) determines its type
     /// parameters from the *expected return type*, which `check_against` only
     /// unifies in *after* `synthesize` already ran this recording inside
-    /// `apply_instantiated_call_signature_with_assoc`. Dropping the entry here
-    /// while `T` is still an inference var (the old eager guard) starved the
-    /// monomorphization pipeline and tripped the function-call NYI arm — the
-    /// argument-driven case (`singleton(99)`) worked only because its `T` was
-    /// already pinned by an argument at recording time.
+    /// `apply_instantiated_call_signature_with_assoc`, so dropping the entry
+    /// while `T` is still an inference var would starve monomorphization.
     ///
     /// Discipline mirrors [`Self::record_concrete_record_init_type_args`]: the
     /// snapshot stores the substitution representative, so a later binding of
@@ -945,8 +942,7 @@ impl Checker {
         // THE recording point for generic applications. Every application shape
         // funnels through here, so structural-equality obligations are observed
         // for methods and trait-impl methods exactly as they are for free
-        // functions — recording at individual dispatch sites is what previously
-        // left the method surface unchecked.
+        // functions.
         if let Some(mut callee) = callee {
             if let GenericCallee::Method { declaration, .. } = &mut callee {
                 if declaration.is_none() {
@@ -1288,7 +1284,7 @@ impl Checker {
                 // would falsely reject `Vec<Option<T>>::new()`. Admit here and
                 // let the per-monomorphization resolver classify the substituted
                 // element (fail-closed there if genuinely unsupported) — the
-                // same deferral the element-typed method resolution takes (#2737).
+                // same deferral the element-typed method resolution takes.
                 && !Self::vec_element_contains_abstract_type_param(&elem_ty)
             {
                 // The element's value class decides: a `BitCopy` element takes
@@ -2171,7 +2167,7 @@ impl Checker {
                 };
             }
         }
-        // rc1-F1 stage A: a bare spelling that reaches this rung re-anchors
+        // A bare spelling that reaches this rung re-anchors
         // through the CANONICAL owner (current module, or the root unit's
         // minted identity) — `fn_def_spans` is canonically keyed, so the
         // bare-for-root probe would silently miss. The publication render is
@@ -2815,7 +2811,7 @@ impl Checker {
                 );
             } else if self.checking_actor_init {
                 // A method reads the whole state, so `init` may call one only
-                // once every deferred field holds a value (D447).
+                // once every deferred field holds a value.
                 self.require_deferred_fields_initialized_for_call(&resolved_fn_name, span);
             }
         }
@@ -3386,7 +3382,7 @@ impl Checker {
         if name.contains('.') || name.contains("::") {
             return false;
         }
-        // rc1-F1 stage A: the local-declaration probe resolves through the
+        // The local-declaration probe resolves through the
         // CANONICAL owner — root declarations live under `{root}.{name}` in
         // `fn_def_spans` now.
         let current_local = scoped_module_item_name(self.canonical_fn_owner(), name)

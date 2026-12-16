@@ -26,7 +26,6 @@ fn diagnostic_data_encodes_kind_and_suggestions() {
 
 #[test]
 fn diagnostic_data_all_error_kinds() {
-    // Verify that all error kinds produce a non-empty string
     let kinds = [
         TypeErrorKind::UndefinedVariable,
         TypeErrorKind::UndefinedType,
@@ -142,7 +141,6 @@ fn diagnostics_include_suggestions_in_message() {
         !diags.is_empty(),
         "expected diagnostics for misspelled variable"
     );
-    // Verify that data field is populated for type errors
     let type_diags: Vec<_> = diags
         .iter()
         .filter(|d| d.source.as_deref() == Some("hew-types"))

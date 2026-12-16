@@ -43,7 +43,7 @@ fn main() {
         output.errors
     );
 
-    // Stage C3 cutover: HashSet dual-emit retired; resolved_calls is the sole authority.
+    // `resolved_calls` is the sole authority for HashSet runtime symbols.
     let symbols = rewrite_symbols(&output);
     for legacy in [
         "hew_hashset_insert_layout",

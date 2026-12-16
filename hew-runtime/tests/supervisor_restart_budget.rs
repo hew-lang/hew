@@ -135,7 +135,6 @@ fn concurrent_crashes_decrement_budget_correctly() {
         }
         assert_eq!(sup.start(), 0);
 
-        // Wait for all 3 children to be spawned.
         let mut children = Vec::new();
         for i in 0..3 {
             let (child, _id) = wait_for_child(sup.as_ptr(), i);
@@ -147,7 +146,6 @@ fn concurrent_crashes_decrement_budget_correctly() {
             crash_child(child);
         }
 
-        // Wait for 3 restart cycles.
         let count = test_wait_for_restart(sup.as_ptr(), 3, 5000);
         assert!(
             count >= 3,
@@ -216,7 +214,6 @@ fn budget_exhaustion_stops_supervisor() {
             let (child, _) = wait_for_child(sup.as_ptr(), 0);
             crash_child(child);
 
-            // Wait for this restart cycle to complete.
             let count = test_wait_for_restart(sup.as_ptr(), round + 1, 5000);
             assert!(
                 count > round,
@@ -255,7 +252,6 @@ fn repeated_restarts_without_backoff_budget_consistent() {
     let sup = TestSupervisor::new(STRATEGY_ONE_FOR_ONE, 20, 60);
     // SAFETY: live supervisor used for child-management FFI.
     unsafe {
-        // Spawn 3 children.
         let names: Vec<CString> = (0..3).map(|i| cstr(&format!("multi-{i}"))).collect();
         let mut states = [0i32; 3];
         for i in 0..3 {

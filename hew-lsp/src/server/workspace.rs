@@ -474,13 +474,13 @@ pub(super) fn find_workspace_root_for_uri(uri: &Url) -> Option<PathBuf> {
 /// - The workspace `root` itself is allowed to be a symlink (the entry
 ///   point) and will be traversed; `root` is canonicalized once at entry
 ///   to detect cycles by canonical inode. Any symlinks encountered *within*
-///   the traversal are skipped to prevent directory cycles (issue #1290).
+///   the traversal are skipped to prevent directory cycles.
 /// - Applies `should_skip_workspace_dir` to prune `.git`, `target`,
 ///   `.worktree`, `.worktrees`, and `worktrees` directories.
 /// - I/O errors on `read_dir` or `symlink_metadata` are propagated as
 ///   `E` via `From<(PathBuf, io::Error)>`, carrying the path that
 ///   triggered the error so the caller can include it in the user-visible
-///   message (#1288).
+///   message.
 ///
 /// Returns `Ok(())` when all reachable files have been visited without
 /// error, or `Err(e)` on the first I/O or visitor error.

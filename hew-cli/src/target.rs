@@ -396,7 +396,6 @@ impl TargetSpec {
         self.arch
     }
 
-    /// Returns the target OS.
     pub fn os(&self) -> TargetOs {
         self.os
     }

@@ -570,17 +570,10 @@ pub(crate) fn stop_for_runtime(rt: &crate::runtime::RuntimeInner) {
 
 /// Return the calling runtime's blocking pool, creating it on first use.
 ///
-/// Resolves the pool through the current runtime (`rt_current().blocking_pool()`)
-/// and is therefore an init/mutate site: it spawns worker threads and requires a
-/// runtime to be installed (`deglobalize-reads-stay-tolerant` — this is not a
-/// tolerant read/sweep caller, so the fail-closed `rt_current()` is correct).
-/// The returned pointer is valid for that runtime's lifetime and is shared
-/// across its transport callers (DNS, TCP, HTTP, etc.) that offload blocking
-/// syscalls with a deadline. Callers MUST NOT pass this pointer to
-/// [`hew_blocking_pool_stop`] — the owning runtime stops it on drop.
-///
-/// Idempotent within a runtime: subsequent calls under the same runtime return
-/// the same pointer.
+/// Requires an installed runtime, since it may spawn worker threads. The
+/// pointer is valid for that runtime's lifetime and shared by its transport
+/// callers. Callers must not pass it to [`hew_blocking_pool_stop`]: the owning
+/// runtime stops it on drop.
 #[must_use]
 pub fn shared_blocking_pool() -> *mut HewBlockingPool {
     crate::runtime::rt_current().blocking_pool()
@@ -589,15 +582,9 @@ pub fn shared_blocking_pool() -> *mut HewBlockingPool {
 /// Return the calling runtime's blocking pool, or `None` when no runtime is
 /// installed.
 ///
-/// This is the fail-closed sibling of [`shared_blocking_pool`]: it resolves
-/// through the non-panicking [`crate::runtime::rt_current_opt`] instead of the
-/// trapping `rt_current()`. C-ABI entrypoints that offload blocking syscalls
-/// (DNS resolve, TCP connect) call this so a request issued before
-/// `hew_sched_init` installs a runtime — or after teardown drops it — returns a
-/// defined error to the C caller instead of aborting across the ABI boundary.
-///
-/// Reaching a blocking-pool offload with no runtime installed is a programming
-/// error, but it must surface as a clean error return, never a SIGABRT.
+/// C-ABI entry points that offload blocking syscalls use this so a request
+/// issued before a runtime is installed, or after teardown, returns a defined
+/// error instead of aborting across the ABI boundary.
 #[must_use]
 pub fn shared_blocking_pool_opt() -> Option<*mut HewBlockingPool> {
     crate::runtime::rt_current_opt().and_then(|rt| {
@@ -1333,13 +1320,9 @@ mod tests {
     /// resolves `rt_current()` through the `DEFAULT_RUNTIME` fallback, NOT a TLS
     /// install.
     ///
-    /// The pool worker never calls `enter()` (its `CURRENT_RUNTIME` slot stays
-    /// null), so a submitted closure that touches a runtime authority must fall
-    /// through to the installed default rather than trap. This is the
-    /// blocking-pool arm of the off-dispatch inventory: the only production
-    /// job (an `#[offload]` extern call) reads no authority today, but were
-    /// one to, the fallback must carry it. A TLS-only
-    /// `rt_current()` would panic here on the pool thread.
+    /// The pool worker never calls `enter()`, so a submitted closure that
+    /// touches a runtime authority must fall through to the installed default
+    /// rather than trap.
     #[test]
     fn pool_closure_resolves_runtime_via_default_fallback() {
         // Install a worker-less default `RuntimeInner` (serialized on the
@@ -1468,10 +1451,7 @@ mod tests {
 
     /// `shared_blocking_pool()` is an init/mutate site (it spawns threads), so it
     /// resolves through the fail-closed `rt_current()`. With no runtime installed
-    /// it panics rather than fabricating a process-global pool — pinning the
-    /// `deglobalize-reads-stay-tolerant` / `no-fail-open-fallback-after-authority`
-    /// classification. If this panic is ever seen from a production path, that is
-    /// scope-guard condition 1 (a no-runtime caller).
+    /// it panics rather than fabricating a process-global pool.
     #[test]
     fn shared_blocking_pool_without_runtime_fails_closed() {
         let _lock = crate::scheduler::SchedTestLock::acquire();

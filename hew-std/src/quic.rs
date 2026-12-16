@@ -1739,9 +1739,6 @@ pub unsafe extern "C" fn hew_quic_event_free(event: *mut HewQuicEvent) {
 // string results admitted by the ownership table.
 #[cfg(test)]
 mod string_result_retention;
-
-// ── Unit tests ────────────────────────────────────────────────────────────────
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2679,7 +2676,7 @@ mod tests {
 
     /// `recv_timeout` with `deadline_ms=0` behaves like `recv` (no deadline).
     ///
-    /// Verifies the zero-deadline path of the new entrypoint by exchanging
+    /// Verifies the zero-deadline path by exchanging
     /// a single payload through it. The server echoes one byte; the client
     /// reads it via `recv_timeout(stream, 0, &out)` and must observe
     /// `status=0` with a non-empty out vec.

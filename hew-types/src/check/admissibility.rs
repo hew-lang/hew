@@ -896,7 +896,7 @@ impl Checker {
                 // etc.) is rejected at record time by `record_actor_method_dispatch`
                 // (methods.rs, `E_DUPLEX_NON_SEND`), and any reply the codegen
                 // reply-drop classifier cannot prove safe to drop fails closed
-                // there (#1739). Do not add a Send/handle rejection here; this
+                // there. Do not add a Send/handle rejection here; this
                 // pass runs after type-checking and only graduates the
                 // side-table to a validated contract.
                 ActorMethodKind::Ask { reply_ty, .. } => {
@@ -978,10 +978,8 @@ impl Checker {
             } => {
                 // Retain only when the trait still exists and the canonical
                 // receiver key still matches one we'd produce today (i.e.
-                // the registration helper would still accept it).  This
-                // mirrors the producer discipline added in Stage A1 and
-                // prevents stale entries from leaking past the checker
-                // output boundary.
+                // the registration helper would still accept it), so stale
+                // entries do not leak past the checker output boundary.
                 let trait_known = known_trait_names.contains(trait_name);
                 let receiver_known =
                     Self::is_known_primitive_or_builtin_canonical_key(canonical_receiver);
@@ -1289,7 +1287,7 @@ impl Checker {
         );
     }
 
-    /// How `for value in vec` binds each element (D432).
+    /// How `for value in vec` binds each element.
     ///
     /// An element with a semantic clone is copied out per iteration.
     /// An element without one — a
@@ -2326,7 +2324,7 @@ mod tests {
         ));
     }
 
-    /// Regression guard for issue #789: `validate_checker_output_contract` must
+    /// `validate_checker_output_contract` must
     /// remove `fn_sigs` entries whose parameter or return types contain
     /// `Ty::Error` so they cannot propagate into serialization/codegen.
     #[test]
@@ -3016,8 +3014,6 @@ mod tests {
     /// AND has non-empty `TypeDef.fields` must be rejected and pruned from
     /// `type_defs` so the incompatible representations (opaque-handle path
     /// vs struct-layout path) can never both reach codegen.
-    ///
-    /// Regression guard for hew-lang/hew#1252.
     #[test]
     fn validate_handle_types_no_field_overlap_rejects_overlap() {
         let mut module_registry = ModuleRegistry::new(vec![]);
@@ -3073,8 +3069,6 @@ mod tests {
     /// (e.g. `"TlsStream"`).
     ///
     /// A fieldless qualified entry for the same type must survive as well.
-    ///
-    /// Regression guard for hew-lang/hew#1252 false-positive risk.
     #[test]
     fn validate_handle_types_no_field_overlap_survives_unqualified_user_type() {
         let mut module_registry = ModuleRegistry::new(vec![]);

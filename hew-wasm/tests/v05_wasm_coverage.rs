@@ -184,15 +184,9 @@ fn v05_wasm_coverage_type_check_clean_fixtures() {
 
 /// Nested closure captures (a closure that captures another closure binding —
 /// `let twice = |x: i32| -> i32 { inc(inc(x)) }` where `inc` is itself a
-/// closure variable) now lower cleanly through HIR.  The browser editor must
+/// closure variable) lower cleanly through HIR.  The browser editor must
 /// show this well-formed program as green: `analyze` produces no
 /// error-severity diagnostics and, in particular, no `CheckerBoundaryViolation`.
-///
-/// Before the C7 closure work this fixture surfaced a `CheckerBoundaryViolation`
-/// at HIR lowering (the checker did not materialize capture metadata for the
-/// nested `inc` call); that gap is now closed and the fixture is part of the
-/// clean set (covered by the zero-error loops, plus this dedicated assertion
-/// that the boundary violation specifically no longer fires).
 #[test]
 fn v05_wasm_coverage_closures_analyze_clean() {
     const FIXTURE: &str = "v05_closures";
@@ -232,7 +226,7 @@ fn v05_wasm_coverage_closures_analyze_clean() {
 }
 
 /// `impl<T> Holder<T> where T: Display` — generic `println` with a `T: Display`
-/// bound now lowers cleanly through static trait dispatch per monomorphization.
+/// bound lowers through static trait dispatch per monomorphization.
 /// The fixture must analyze with no error-severity diagnostics: the browser
 /// editor should show it as valid Hew, matching native `hew check` behaviour.
 #[test]

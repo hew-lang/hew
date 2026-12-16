@@ -517,7 +517,7 @@ pub unsafe extern "C" fn hew_supervisor_add_child_spec(
     // SAFETY: caller guarantees `spec` is a valid, aligned, initialized `HewChildSpec` pointer.
     let sp = unsafe { &*spec };
 
-    // The v0.6 init-closure restart model: when the spec carries an `init_fn`,
+    // The init-closure restart model: when the spec carries an `init_fn`,
     // the thunk is THE state source on the initial spawn and every restart.
     // Skip the byte-copy state template entirely — `restart_child_from_spec`
     // ignores `init_state` on the thunk path, and capturing a template here
@@ -550,7 +550,7 @@ pub unsafe extern "C" fn hew_supervisor_add_child_spec(
         ptr::null_mut()
     } else {
         // SAFETY: caller guarantees name is a valid C string.
-        // Portable strdup (libc::strdup unavailable on Windows-MSVC, #2505).
+        // Portable strdup (libc::strdup unavailable on Windows-MSVC).
         unsafe { crate::cabi::cstr_strdup(sp.name) }
     };
 
@@ -717,10 +717,8 @@ pub unsafe extern "C" fn hew_supervisor_start(sup: *mut HewSupervisor) -> c_int 
 
 /// Notify the supervisor that a supervised child ACTOR has stopped or crashed.
 ///
-/// `child_index` is `u32`: the escalation case that formerly rode this same
-/// symbol with `child_index = -1` is now
-/// [`hew_supervisor_notify_child_supervisor_escalation`], so no caller —
-/// external, JIT, or generated — can express the retagging value.
+/// `child_index` is `u32`; child-supervisor escalation uses
+/// [`hew_supervisor_notify_child_supervisor_escalation`].
 ///
 /// # Safety
 ///
@@ -4255,7 +4253,7 @@ pub(crate) mod tests {
         }
     }
 
-    // ── state_clone_fn tests (Lane A1) ─────────────────────────────────────
+    // ── state_clone_fn tests ───────────────────────────────────────────────
     //
     // These tests exercise the supervisor-restart deep-clone path. The shape
     // mirrors the production C1 scenario: an actor holds a heap-allocated
@@ -5046,7 +5044,7 @@ pub(crate) mod tests {
         // spec template for a restart. Byte-copying it would alias those
         // owned heap pointers between the template and the restarted actor
         // (double-free at teardown). The restart must refuse rather than
-        // silently fall back to that unsound byte-copy (#1893).
+        // silently fall back to that unsound byte-copy.
         let _serial = CLONE_TEST_SERIAL
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
@@ -5197,12 +5195,8 @@ pub(crate) mod tests {
     }
 
     unsafe fn run_forced_bytecopy_freed_spec_payload_probe() -> ! {
-        // Install a runtime so spawn/track resolve. Before #1893 this
-        // subprocess faulted intentionally (GuardMalloc SIGSEGV) by forcing
-        // the legacy byte-copy path to alias a freed spec payload. That
-        // path is no longer reachable: a `state_drop_fn` registered without
-        // a `state_clone_fn` now refuses the restart outright, so this
-        // probe proves the refusal instead of the fault.
+        // A `state_drop_fn` registered without a `state_clone_fn` refuses the
+        // restart rather than byte-copying a freed spec payload.
         let _rt = crate::runtime_test_guard();
         // SAFETY: test subprocess owns `sup` until exit.
         unsafe {

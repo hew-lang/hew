@@ -39,9 +39,7 @@ pub unsafe extern "C" fn hew_actor_send(
 /// `-2` (`ErrActorStopped`) if the actor is gone (not tracked locally,
 /// stopped, or crashed), `-5` (`ErrOom`) on allocation failure, `-6`
 /// (`ErrForeignRuntime`) for a cross-runtime pointer. Callers must trap on any
-/// non-zero result rather than special-casing `-1` — see
-/// `hew_mailbox_send_fire_and_forget` for why the two failure shapes are no
-/// longer conflated.
+/// non-zero result rather than special-casing `-1`.
 ///
 /// `dispatch` is reserved and unused. This host entry point accepts local actor
 /// ids only; checked actor operations retain their own target authority.
@@ -68,12 +66,9 @@ pub unsafe extern "C" fn hew_actor_send_by_id(
     // this send either pins before the untrack (the free waits for it) or
     // finds the actor gone (no pin, no UAF).
     //
-    // The closure returns the actual `HewError` code from
-    // `actor_send_result_internal` — NOT a collapsed bool. Every genuine
-    // failure (actor gone/stopped, OOM, foreign-runtime, a `Fail`-policy
-    // overflow) keeps its own distinct negative code; declared loss under
-    // `DropNew`/`DropOld`/`Coalesce` uses a dedicated positive code. Keeping
-    // those classes distinct lets checked sends report the exact outcome.
+    // Genuine failures keep their distinct negative `HewError` codes and
+    // declared policy loss a dedicated positive code, so checked sends can
+    // report the exact outcome.
     let send_result = live_actors::with_actor_send_by_id(actor_id, |actor| {
         // SAFETY: `actor` is pinned live by `with_actor_send_by_id`;
         // the allocation is guaranteed valid for the duration of this
@@ -109,7 +104,7 @@ pub unsafe extern "C" fn hew_actor_send_by_id(
 /// registration (`0` when the send was admitted immediately, since there is
 /// then no registration to detach). The caller passes it back to
 /// [`hew_actor_detach_await_send_by_id`] to withdraw the registration by
-/// identity rather than by the read-slot address, which is recycled (#3147).
+/// identity rather than by the read-slot address, which is recycled.
 ///
 /// # Safety
 ///
@@ -296,9 +291,8 @@ pub unsafe extern "C" fn hew_actor_try_send(
 /// this path must retire queued nodes before returning; no later activation can
 /// do it.
 ///
-/// `reclaim_queued` exists solely to make the pre-fix omission executable in a
-/// unit counterfactual. Production callers always pass `true`; the false branch
-/// differs by exactly the missing reclaim edge.
+/// `reclaim_queued = false` omits only the reclaim edge, for a unit
+/// counterfactual; production callers always pass `true`.
 ///
 /// # Safety
 ///
@@ -603,16 +597,11 @@ unsafe fn request_terminate(actor: *mut HewActor) {
         return;
     }
 
-    // Latch-then-recheck. Between the state load above and the flag store a `Running`
-    // continuation can have hit another await and re-parked itself
-    // `Suspended`, passing both latch checks on the resume path. Nothing
-    // consults the flag again until something wakes the actor, so if the
-    // awaited operation never completes the stop is stranded and the terminate
-    // callback never runs. Re-read here and, when the actor is now (or already
-    // was) parked, wake it: that activation takes the resume path, observes the
-    // latch, and cancels the park. Fail-closed — losing the CAS means another
-    // delivery is already in flight and will drive the same path. A turn that
-    // waits in an ordinary function is woken to observe the latch itself.
+    // Latch-then-recheck: a `Running` continuation can have re-parked
+    // `Suspended` between the state load and the flag store, and nothing
+    // consults the flag again until a wake. If it is parked now, wake it so
+    // the resume path observes the latch and cancels the park; losing the CAS
+    // means another delivery will drive the same path.
     crate::turn_poll::wake_waiting_turn(a);
     if a.actor_state.load(Ordering::Acquire) == HewActorState::Suspended as i32
         && a.actor_state

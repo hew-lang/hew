@@ -203,7 +203,7 @@ pub fn classify_element_with(
         // heap-owning payload (`Option<string>`) stays fail-closed (no owned
         // thunk path for a builtin nominal). Without this arm `Vec<Option<T>>`
         // fell through to the user-nominal lookup, which has no `Option`
-        // `TypeDef`, and the element was rejected as unclassifiable (#2737).
+        // `TypeDef`, and the element was rejected as unclassifiable.
         Ty::Named {
             head:
                 crate::TypeHead::Builtin(
@@ -549,7 +549,7 @@ mod tests {
     use super::*;
     use crate::builtin_type::BuiltinType;
 
-    /// #2737 agreement pin: the SHARED element-token classifier
+    /// Agreement pin: the SHARED element-token classifier
     /// [`classify_element_with`] — the single seam the checker (over its
     /// `TypeDef` table) and the MIR monomorphization resolver (over its
     /// record/enum layout registries) both consult — classifies a composite
@@ -580,7 +580,7 @@ mod tests {
         // `Option<T>` / `Result<T, E>` are inline tagged-union layout elements
         // independent of the nominal lookup (they carry a builtin tag and are
         // classified before the user-nominal arm). Was: `None` → the element
-        // rejected as unclassifiable, `Vec<Option<T>>` NYI (#2737 Bug B).
+        // rejected as unclassifiable, `Vec<Option<T>>` NYI.
         for builtin in [BuiltinType::Option, BuiltinType::Result] {
             let ty = Ty::Named {
                 head: crate::TypeHead::Builtin(builtin),
@@ -594,7 +594,7 @@ mod tests {
         }
     }
 
-    /// #2737: given the shared classifier's `Layout` verdict, a `Copy` composite
+    /// Given the shared classifier's `Layout` verdict, a `Copy` composite
     /// selects the plain `_layout` push while a heap-owning composite selects the
     /// owned push — the two ABI families the constructor codegen stamps for the
     /// all-scalar vs heap-owning monomorphization. Pinning both off ONE resolver
@@ -820,8 +820,7 @@ mod tests {
         // Coverage retained: a genuine owned layout record (no `abi` token —
         // e.g. a heap-owning record with a `string` field) still selects the
         // owned family across the same method matrix. The `Ptr` exclusion
-        // above must not regress the W5.016 owned-element path it coexists
-        // with.
+        // above must not regress the owned-element path.
         let owned_record = VecElementProfile {
             abi: None,
             is_owned: true,

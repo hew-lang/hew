@@ -8,7 +8,7 @@
 //! - **file-read** — file opened for reading, chunks returned on demand
 //! - **file-write** — file opened for writing, bytes flushed on demand
 //! - **vec** — drains an existing byte buffer
-//! - **tcp** — wraps a TCP socket (Phase 5: net.connect integration)
+//! - **tcp** — wraps a TCP socket
 //!
 //! ## ABI conventions
 //!
@@ -221,7 +221,7 @@ pub struct HewStream {
     closed: bool,
     // This counts future deliveries, not bytes addressable by the host.
     remaining: Option<u64>,
-    /// The suspending channel core (NEW-7) when this stream is the read half of
+    /// The suspending channel core when this stream is the read half of
     /// an in-memory pipe; `None` for every other backing. Shared by `Arc` with
     /// the paired sink so `await stream.recv()` can park + be woken by the
     /// producer's `await sink.send()`. Non-channel backings keep the blocking
@@ -1619,7 +1619,7 @@ use native_backings::{
 /// clone failure.  On either clone failure the original connection is fully
 /// closed and released from the table before the null pair is returned — the
 /// source-level `Connection` is dead-by-move regardless, so the runtime is the
-/// sole releaser and no fd/table slot can leak (#2650).  The last-error errno
+/// sole releaser and no fd/table slot can leak.  The last-error errno
 /// distinguishes the cause: **EBADF (9)** when `conn` is not a registered
 /// handle, otherwise the **real `dup(2)` errno** (e.g. `EMFILE`/`ENFILE` under
 /// fd pressure) so a resource-exhaustion failure is not mislabeled.
@@ -1983,7 +1983,7 @@ pub unsafe extern "C" fn hew_stream_next_view(
     }
 }
 
-// ── Deadline-cancel cleanup callback (NEW-6b) ───────────────────────────────
+// ── Deadline-cancel cleanup callback ────────────────────────────────────────
 
 /// Per-suspend cancel context for `await stream.recv()`: holds both the read
 /// slot and the stream handle so the cleanup callback can cancel + detach.
@@ -2501,7 +2501,7 @@ pub unsafe extern "C" fn hew_sink_write_bytes(
     }
 }
 
-// ── Suspending stream consumer / producer (NEW-7) ─────────────────────────────
+// ── Suspending stream consumer / producer ─────────────────────────────────────
 //
 // These entries flip `await stream.recv()` / `await sink.send(x)` from a
 // worker-blocking call onto the read-slot / `enqueue_resume` substrate when the
@@ -2781,7 +2781,7 @@ pub unsafe extern "C" fn hew_sink_detach_await(
 
 // ── Non-blocking stream read / sink write ─────────────────────────────────────
 
-/// If `sink` is a channel-backed (NEW-7) sink, return a borrow of its core.
+/// If `sink` is a channel-backed sink, return a borrow of its core.
 ///
 /// # Safety
 ///

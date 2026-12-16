@@ -17,8 +17,8 @@
 # pipeline (the env FLOOR that raises O0->O2 without a per-subcommand flag). The
 # two complete per-test outcome sets must be identical.
 #
-# This gate is re-run by every future optimization lane (PGO, LTO, target-cpu)
-# as the permanent guard that the optimization did not change behaviour.
+# Optimization work (PGO, LTO, target-cpu) relies on this gate to show
+# behaviour did not change.
 #
 # Usage:
 #   scripts/o2-differential.sh            # uses Cargo's resolved debug output (or HEW_BIN)
@@ -26,23 +26,14 @@
 #   scripts/o2-differential.sh --tests-dir <dir>
 #   scripts/o2-differential.sh --o0-outcomes <path>
 #
-# --o0-outcomes <path> skips this gate's own O0 pass and reuses a pre-captured
-# outcome file instead (produced by scripts/corpus-ratchet.sh hew-suite's
-# --emit-o0-outcomes, which runs the same corpus and compiler at O0 one step
-# earlier in the same CI job). This is the CI-only
-# fast path; a
-# standalone invocation (no flag) always runs its own O0 pass so the gate
-# behaves identically when run outside the ratchet→differential handoff. The
-# file must exist and be non-empty when the flag is given — a missing/empty
-# handoff file is a wiring bug, not a reason to silently fall back and mask it.
+# --o0-outcomes <path> reuses an O0 outcome file captured earlier in the same
+# CI job by scripts/corpus-ratchet.sh hew-suite --emit-o0-outcomes, instead of
+# running this gate's own O0 pass. The file must exist and be non-empty: a
+# missing handoff is a wiring bug, not a reason to fall back silently.
 #
-# NONEMPTY OUTCOMES: the comparison above is `[[ "$O0_OUTCOMES" == "$O2_OUTCOMES" ]]`,
-# and TWO EMPTY SETS MATCH. A wrong directory, a renamed fixture set or a build
-# that produced no tests would otherwise print "PASSED (0 tests)" and stay green
-# forever while proving nothing about miscompiles. The default corpus rejects
-# an empty outcome set, and custom corpora accept a caller-supplied minimum. A
-# caller that points the
-# gate somewhere else must say how big that somewhere else is.
+# Two empty outcome sets compare equal, so a wrong directory or a build that
+# produced no tests would pass while proving nothing. The default corpus
+# rejects an empty set; a custom corpus must state its minimum:
 #
 #   scripts/o2-differential.sh --tests-dir <dir> --min-outcomes <n>
 

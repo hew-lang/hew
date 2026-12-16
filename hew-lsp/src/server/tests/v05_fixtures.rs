@@ -1,7 +1,6 @@
 use super::*;
 
 // ── Hew v0.5 syntax coverage fixtures ────────────────────────────────
-//
 fn v05_fixture_path(name: &str) -> String {
     format!("file:///v05/{name}.hew")
 }
@@ -19,8 +18,6 @@ fn flatten_symbol_names<'a>(symbols: &'a [DocumentSymbol], names: &mut Vec<&'a s
 ///
 /// Parses `source`, builds the document-symbol tree, and asserts that every
 /// name in `expected` appears somewhere in the flattened tree.
-///
-/// Failure messages identify: surface, fixture name, and the missing symbol.
 fn assert_v05_document_symbols(fixture_name: &str, source: &str, expected: &[&str]) {
     let doc = make_typed_doc(source);
     assert!(
@@ -49,9 +46,6 @@ fn assert_v05_document_symbols(fixture_name: &str, source: &str, expected: &[&st
 /// Uses the last occurrence of `probe_name` in `source` as the request
 /// offset and checks either the checker identity or a source declaration
 /// that predates its remaining generated/builtin rows.
-///
-/// Failure messages identify: surface, fixture name, probe name, and byte
-/// offset.
 fn assert_v05_goto_definition(fixture_name: &str, source: &str, probe_name: &str) {
     let uri = Url::parse(&v05_fixture_path(fixture_name)).unwrap();
     let doc = make_typed_doc(source);
@@ -83,9 +77,6 @@ fn assert_v05_goto_definition(fixture_name: &str, source: &str, probe_name: &str
 /// Uses the last occurrence of `probe_name` in `source` as the request
 /// offset.  Asserts that the reference list has at least `min_count`
 /// entries (typically 2: definition site + one use site).
-///
-/// Failure messages identify: surface, fixture name, probe name, byte
-/// offset, and the actual reference list.
 fn assert_v05_find_references(
     fixture_name: &str,
     source: &str,
@@ -114,9 +105,6 @@ fn assert_v05_find_references(
 /// Finds the semantic token whose `start` equals `offset` and asserts that
 /// its `token_type` matches `expected_type`.  Use `hew_analysis::token_types`
 /// constants for the expected type.
-///
-/// Failure messages identify: surface, fixture name, offset, expected type,
-/// and the actual type returned.
 fn assert_v05_semantic_token_at(
     fixture_name: &str,
     source: &str,
@@ -145,30 +133,18 @@ fn assert_v05_semantic_token_at(
 /// Smoke-test all four LSP surfaces (documentSymbols, hover, gotoDefinition,
 /// findReferences) for a v0.5 fixture in a single call.
 ///
-/// This is the thin orchestration wrapper used by the majority of v0.5
-/// fixture tests.  For targeted precision assertions use the individual
-/// surface helpers above.
-///
-/// Delegates to:
-/// - [`assert_v05_document_symbols`] for the symbol-table surface
-/// - inline hover check (probe name must appear in hover text; does not
-///   require zero type errors so fixtures with intentional type errors are
-///   accepted at this tier)
-/// - [`assert_v05_goto_definition`] for the definition-jump surface
-/// - [`assert_v05_find_references`] for the reference-list surface
+/// Individual surface helpers above give targeted assertions. Hover only
+/// requires the probe name in the hover text, not zero type errors, so
+/// fixtures with intentional type errors pass.
 fn assert_v05_lsp_fixture(
     fixture_name: &str,
     source: &str,
     probe_name: &str,
     expected_symbols: &[&str],
 ) {
-    // documentSymbols surface (also validates parse-level correctness)
     assert_v05_document_symbols(fixture_name, source, expected_symbols);
 
-    // hover surface — probe name must appear in hover text at its call-site
-    // offset.  No hard-type-error guard here so that fixtures with intentional
-    // type errors (machine lifecycle variants, index-trait error recovery, …)
-    // still pass this smoke check.
+    // No hard-type-error guard: some fixtures carry intentional type errors.
     let doc = make_typed_doc(source);
     let probe_offset = source
         .rfind(probe_name)
@@ -192,10 +168,9 @@ fn assert_v05_lsp_fixture(
         hover.contents
     );
 
-    // gotoDefinition surface
     assert_v05_goto_definition(fixture_name, source, probe_name);
 
-    // findReferences surface — expect definition site + at least one use site
+    // Definition site plus at least one use site.
     assert_v05_find_references(fixture_name, source, probe_name, 2);
 }
 
@@ -393,19 +368,14 @@ fn v05_is_operator_lsp_coverage() {
     );
 }
 
-/// An `is` whose RHS names a user declaration. No such program type-checks
-/// after #3134: the only identity-bearing user `TypeDef` is an actor, and
-/// an actor's values are actor handles, so `handle is Actor` is a
-/// type-pattern mismatch and every other declaration is a value type. The
-/// LSP still has to resolve the RHS as a type — jump-to-definition,
-/// semantic tokens and completion serve the buffer the user is typing,
-/// which is broken most of the time — so the surfaces are asserted on a
-/// program the checker refuses.
+/// An `is` whose RHS names a user declaration. No such program type-checks:
+/// the only identity-bearing user `TypeDef` is an actor, whose values are
+/// handles. The LSP must still resolve the RHS as a type for the buffer the
+/// user is typing, so the surfaces are asserted on a refused program.
 ///
-/// This source is inline rather than a `tests/fixtures/*.hew` file because
-/// the hew-corpus gate compiles every tracked `.hew` in the tree, and a
-/// refused program there would need a ratchet row it has not earned. The
-/// accepted `Worker` actor-handle value form lives in the fixture instead.
+/// Inline rather than a `tests/fixtures/*.hew` file because the hew-corpus
+/// gate compiles every tracked `.hew`, and a refused program there would need
+/// a ratchet row.
 const IS_RHS_TYPE_PATTERN_SOURCE: &str = "enum Payload {\n    First;\n    Second;\n}\n\nfn is_probe() -> i32 {\n    7\n}\n\nfn is_operator(value: Payload) -> i32 {\n    if value is Payload {\n        is_probe()\n    } else {\n        0\n    }\n}\n";
 
 #[test]
@@ -423,11 +393,9 @@ fn v05_is_operator_rhs_type_pattern_lsp_surfaces_are_correct() {
     let source = IS_RHS_TYPE_PATTERN_SOURCE;
     let doc = make_typed_doc(source);
 
-    // `value is Payload` is rejected: an enum is a value with no identity
-    // to compare, `indirect` included (#3134). That rejection is the only
-    // hard error this program may carry — the LSP surfaces below are about
-    // how the RHS *resolves*, not about whether the checker admits the
-    // comparison, and they must keep working on a refused program.
+    // `value is Payload` is rejected: an enum is a value with no identity to
+    // compare. That must be the only hard error; the surfaces below test how
+    // the RHS resolves on a refused program.
     let errors = doc
         .type_output
         .as_ref()
@@ -891,9 +859,7 @@ fn v05_link_monitor_lsp_coverage() {
     );
 }
 
-// `actor |params| { body }` is the landed lambda-actor syntax.
-// The earlier `spawn |…| { … }` form was removed before v0.5.0; the
-// fixture now uses the correct `actor` keyword so the parser accepts it.
+// `actor |params| { body }` is the lambda-actor syntax.
 #[test]
 fn v05_spawn_lambda_actor_lsp_coverage() {
     assert_v05_lsp_fixture(
@@ -1026,19 +992,7 @@ fn v05_display_fstring_lsp_coverage() {
     );
 }
 
-// ── W4.023 Stage 2 — targeted accepted-surface assertions ────────────────
-//
-// Each test below extends beyond the Stage 0/1 smoke tier.  They pin a
-// specific LSP surface on an accepted fixture using Stage 1 helpers.
-// Organization mirrors the Stage 2 scope:
-//
-//   Group A — Field-access hover:        record field-access hover in call sites / impl bodies
-//   Group B — Records / wires:           field-declaration hover
-//   Group C — Static trait dispatch:     goto-definition + find-references
-//   Group D — Match enum:                pattern-binding hover
-//   Group E — Machines:                  precision document-symbol assertions
-//   Group F — Canonical primitives:      integer-literal hover
-//   Group G — Result/Option constructors: enum-variant goto-definition
+// ── Targeted accepted-surface assertions ───────────────────────────────
 
 // ── Group A: Field-access hover — call sites and impl bodies ─────────────
 
@@ -1057,17 +1011,12 @@ fn v05_record_decl_field_access_hover_pins_count_type() {
 /// `p.x` field access inside the `Display` impl body must surface
 /// `x: i64` via the field-access hover path.
 ///
-/// Note: the only occurrence of `p.x` in the fixture is inside the
-/// f-string interpolation `f"Point({p.x})"`.  The field-access hover
-/// path does not currently route through f-string contents — the
-/// surrounding string expression type wins at that offset.  The
-/// assertion below therefore uses the field-*declaration* hover path
-/// on `type Point { x: i64; }`, which IS a `TypeDecl` and is handled
-/// by `hover_field_declaration_at_offset`.
+/// The only `p.x` in the fixture is inside `f"Point({p.x})"`, where the
+/// string expression's type wins, so this uses the field-declaration hover
+/// on `type Point { x: i64; }` instead.
 #[test]
 fn v05_display_fstring_type_decl_field_declaration_hover_pins_type() {
     let source = include_str!("../../../tests/fixtures/v05_display_fstring.hew");
-    // offset of `x` inside the `type Point { x: i64; }` declaration
     let offset = source.find("x: i64").expect("x: i64 field declaration");
     assert_v05_hover_contains("v05_display_fstring", source, offset, "x: i64");
 }
@@ -1085,16 +1034,11 @@ fn v05_trait_bounds_impl_field_access_hover_pins_type() {
 
 /// Hovering on the field name tokens inside a nominal `type` declaration
 /// must surface the declared field type via `hover_field_declaration_at_offset`.
-///
-/// `type AutoRecord { … }` is parsed as `Item::TypeDecl` and the hover
-/// walk resolves its field declarations.
 #[test]
 fn v05_record_decl_field_declaration_hover_pins_types() {
     let source = include_str!("../../../tests/fixtures/v05_record_decl.hew");
-    // `count` in `count: i64,` → `count: i64`
     let count_offset = source.find("count: i64").expect("count field decl");
     assert_v05_hover_contains("v05_record_decl", source, count_offset, "count: i64");
-    // `name` in `name: string,` → `name: string`
     let name_offset = source.find("name: string").expect("name field decl");
     assert_v05_hover_contains("v05_record_decl", source, name_offset, "name: string");
 }
@@ -1105,10 +1049,8 @@ fn v05_record_decl_field_declaration_hover_pins_types() {
 #[test]
 fn v05_record_literals_type_decl_field_declaration_hover_pins_types() {
     let source = include_str!("../../../tests/fixtures/v05_record_literals.hew");
-    // `x` in `x: i32;` field declaration
     let x_offset = source.find("x: i32").expect("x: i32 field decl");
     assert_v05_hover_contains("v05_record_literals", source, x_offset, "x: i32");
-    // `y` in `y: i32;` field declaration
     let y_offset = source.find("y: i32").expect("y: i32 field decl");
     assert_v05_hover_contains("v05_record_literals", source, y_offset, "y: i32");
 }
@@ -1126,12 +1068,9 @@ fn v05_trait_bounds_static_dispatch_method_has_goto_definition() {
 
 /// `Describable` in `<T: Describable>` (the last occurrence) must navigate
 /// back to the `trait Describable { … }` declaration via goto-definition.
-/// Uses `rfind("Describable")` which resolves the type-bound usage site;
-/// the AST-walk locates `Item::Trait("Describable")` as the definition.
 #[test]
 fn v05_trait_bounds_trait_name_has_goto_definition_from_type_bound() {
     let source = include_str!("../../../tests/fixtures/v05_trait_bounds.hew");
-    // rfind finds <T: Describable>; assert navigation reaches the declaration.
     assert_v05_goto_definition("v05_trait_bounds", source, "Describable");
 }
 
@@ -1162,12 +1101,8 @@ fn v05_match_enum_variant_pattern_binding_hover_pins_payload_type() {
 
 // ── Group E: Machines — precision document-symbol assertions ─────────────
 
-/// The smoke test for `v05_machine_states` only checks Start / Stop / Idle /
-/// Running.  Stage 2 pins the full event list, including the two events that
-/// the smoke tier omits: `Started` and `Stopped`.
-///
-/// Note: non-exhaustive transition coverage is intentional in this fixture;
-/// `assert_v05_document_symbols` does not require zero type errors.
+/// Pins the full event list, including `Started` and `Stopped`. Transition
+/// coverage is intentionally non-exhaustive in this fixture.
 #[test]
 fn v05_machine_states_document_symbols_include_all_events() {
     let source = include_str!("../../../tests/fixtures/v05_machine_states.hew");
@@ -1180,11 +1115,7 @@ fn v05_machine_states_document_symbols_include_all_events() {
     );
 }
 
-/// Pin the complete machine-level symbol tree for `Turnstile`.  The smoke
-/// test only checks symbols that appear in `expected_symbols`; Stage 2 pins
-/// every event and state name.
-///
-/// Note: the fixture is a valid program; the pins below check symbols only.
+/// Pin the complete machine-level symbol tree for `Turnstile`.
 #[test]
 fn v05_machine_methods_document_symbols_include_machine_and_all_events() {
     let source = include_str!("../../../tests/fixtures/v05_machine_methods.hew");
@@ -1199,8 +1130,6 @@ fn v05_machine_methods_document_symbols_include_machine_and_all_events() {
 
 /// An untyped integer literal (`7` in `AutoRecord { count: 7, … }`) must
 /// materialize to `i64` — the default integer width — when hovered.
-/// This exercises `ResolvedTy::materialize_literal_defaults` through the
-/// `hover_type_display` → `ResolvedTy::user_facing()` chain.
 #[test]
 fn v05_record_decl_integer_literal_hover_materializes_to_i64() {
     let source = include_str!("../../../tests/fixtures/v05_record_decl.hew");
@@ -1214,25 +1143,14 @@ fn v05_record_decl_integer_literal_hover_materializes_to_i64() {
 
 // ── Group G: generic enum constructors — enum-variant goto-definition ────
 //
-// Stage 2 targeted coverage for the `v05_result_option_ctors` fixture.
-// The Stage 0/1 smoke test (`v05_result_option_ctors_lsp_coverage`) only
-// probes the sentinel function `result_option_probe`.  These tests prove
-// that enum variant constructors at their call sites are navigable via
-// goto-definition.
-//
-// Substrate note: `enum Outcome<T, E>` and `enum Maybe<T>` are both parsed
-// as `Item::TypeDecl(TypeDeclKind::Enum)`; their variant names are
-// `TypeBodyItem::Variant` nodes that `find_definition_in_ast` (via
-// `hew_analysis::definition::find_definition`) locates by name.
-// `rfind` therefore navigates from the last call-site occurrence of each
-// variant name to the variant declaration in the enum body.
+// Variant constructors at their call sites navigate to the variant
+// declaration in the enum body.
 
 /// `Outcome::Ok(…)` call site (last "Ok") must navigate to the `Ok(T);`
 /// variant declaration in `enum Outcome`.
 #[test]
 fn v05_result_option_ctors_ok_constructor_has_goto_definition() {
     let source = include_str!("../../../tests/fixtures/v05_result_option_ctors.hew");
-    // rfind("Ok") = Outcome::Ok(result_option_probe()) constructor call site
     assert_v05_goto_definition("v05_result_option_ctors", source, "Ok");
 }
 
@@ -1257,6 +1175,5 @@ fn v05_result_option_ctors_some_constructor_has_goto_definition() {
 #[test]
 fn v05_result_option_ctors_none_unit_variant_has_goto_definition() {
     let source = include_str!("../../../tests/fixtures/v05_result_option_ctors.hew");
-    // rfind("None") = Maybe::None; unit variant — no payload, still navigable
     assert_v05_goto_definition("v05_result_option_ctors", source, "None");
 }

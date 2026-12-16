@@ -1575,7 +1575,7 @@ mod tests {
 
     #[test]
     fn rc_drop_fn_may_reach_allocation() {
-        // FND-01 regression: the destructor is an opaque callback that may
+        // The destructor is an opaque callback that may
         // read the very allocation being dropped. `hew_rc_drop` must NOT hold
         // a live `&mut *header` across `drop_fn(ptr)` — doing so is aliasing
         // UB that Miri (Stacked/Tree Borrows) flags. This drop_fn reads its
@@ -1595,7 +1595,7 @@ mod tests {
             // this aliasing write pops the Unique tag (Stacked Borrows) /
             // disables the mutable borrow (Tree Borrows), so the drop's own
             // post-call read of `weak`/`data_size` would be flagged as UB by
-            // Miri. This is the exact window FND-01 closes.
+            // Miri.
             // SAFETY: `data` is a valid Rc data pointer for this allocation.
             let header = unsafe { header_from_data(data) };
             // SAFETY: this callback consumes the one explicit weak owner;

@@ -335,7 +335,7 @@ mod tests {
         );
         assert_eq!(classify(":show"), InputKind::Command(ReplCommand::Session));
         assert_eq!(classify(":items"), InputKind::Command(ReplCommand::Items));
-        // :bindings is no longer a command; routes through Unknown.
+        // :bindings is not a command; it routes through Unknown.
         assert_eq!(
             classify(":bindings"),
             InputKind::Command(ReplCommand::Unknown("bindings".to_string()))

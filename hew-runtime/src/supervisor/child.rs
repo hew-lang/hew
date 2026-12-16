@@ -420,7 +420,7 @@ pub unsafe extern "C" fn hew_supervisor_add_child_dynamic(
     // SAFETY: caller guarantees `spec` is valid.
     let sp = unsafe { &*spec };
 
-    // The v0.6 init-closure restart model: a dynamic child carrying an init_fn
+    // The init-closure restart model: a dynamic child carrying an init_fn
     // produces its state via the thunk; skip the byte-copy template (mirror
     // hew_supervisor_add_child_spec).
     let has_init_fn = sp.init_fn.is_some();
@@ -450,7 +450,7 @@ pub unsafe extern "C" fn hew_supervisor_add_child_dynamic(
         ptr::null_mut()
     } else {
         // SAFETY: caller guarantees name is a valid C string.
-        // Portable strdup (libc::strdup unavailable on Windows-MSVC, #2505).
+        // Portable strdup (libc::strdup unavailable on Windows-MSVC).
         unsafe { crate::cabi::cstr_strdup(sp.name) }
     };
 
@@ -543,7 +543,6 @@ pub unsafe extern "C" fn hew_supervisor_add_child_dynamic(
 
     run_dynamic_child_reserved_hook_for_test();
 
-    // Spawn the child if the supervisor is running.
     if should_spawn {
         // SAFETY: spec is valid.
         unsafe { restart_child_from_spec(sup, i) };
@@ -782,19 +781,11 @@ pub unsafe extern "C" fn hew_supervisor_set_child_state_drop(
 
 /// Register the lifecycle wrapper for a child actor spec.
 ///
-/// Codegen emits this call after [`hew_supervisor_add_child_spec`] for parity
-/// with the state setters. It stores the wrapper pointer on the spec so it is
-/// available to symmetry consumers and to any future code path that rebuilds a
-/// spec without the literal carrier.
-///
-/// **It does NOT fire the wrapper on the already-spawned child.** UNLIKE
-/// [`hew_supervisor_set_child_state_drop`] (which back-fills the running
-/// actor), the initial supervised spawn's lifecycle fire already happened
-/// inside `add_child_spec` → `restart_child_from_spec`, reading the
-/// `lifecycle_fn` carried IN the `HewChildSpec` literal (copied at spec
-/// registration). Firing here too would run `init()` / `#[on(start)]` a SECOND
-/// time on the initial incarnation. The literal field is the load-bearing
-/// carrier for the initial fire; this setter is back-fill symmetry only.
+/// Stores the wrapper on the spec only. Unlike
+/// [`hew_supervisor_set_child_state_drop`] it does NOT back-fill the running
+/// child: the initial spawn already fired the `lifecycle_fn` carried in the
+/// `HewChildSpec` literal, and firing again would run `init()` /
+/// `#[on(start)]` twice.
 ///
 /// `child_index` is the zero-based index of the child whose spec should be
 /// updated. Indices are stable until [`hew_supervisor_remove_child`] is called.
@@ -829,8 +820,6 @@ pub unsafe extern "C" fn hew_supervisor_set_child_lifecycle(
         return;
     }
 
-    // Store only. The initial-spawn fire already ran inside add_child_spec
-    // (reading the literal-carried pointer); do NOT re-fire here.
     let Some(next_revision) = s.child_specs[idx].revision.checked_add(1) else {
         set_last_error("hew_supervisor_set_child_lifecycle: child-spec revision exhausted");
         return;
@@ -843,25 +832,16 @@ pub unsafe extern "C" fn hew_supervisor_set_child_lifecycle(
 /// initial-spawn byte-alias between the spec's `init_state` template and the
 /// running actor's `state` allocation.
 ///
-/// Called by codegen (Lane A2) immediately after [`hew_supervisor_add_child_spec`]
-/// (or [`hew_supervisor_add_child_dynamic`]). Stores the clone fn on the spec so
-/// future restart paths use it (see `restart_child_from_spec`), back-fills it
-/// on the already-spawned child actor for symmetry, **and** — critically —
-/// re-clones `spec.init_state` in place using the freshly-registered
-/// `state_clone_fn`, replacing the byte-copy template that
-/// `hew_supervisor_add_child_spec` installed.
+/// Called by codegen immediately after [`hew_supervisor_add_child_spec`] (or
+/// [`hew_supervisor_add_child_dynamic`]). Stores the clone fn for restarts,
+/// back-fills it on the spawned child, and re-clones `spec.init_state` in
+/// place.
 ///
-/// **Why the in-place re-clone**: prior to this setter, the spec's
-/// `init_state` is a `memcpy` of the user-supplied template, and the initial
-/// actor's `state` is a `memcpy` of *that* — meaning all three wrappers
-/// share identical byte patterns including embedded heap pointers
-/// (`Vec.ptr`, `String.ptr`, IO handles). When the actor first mutates or
-/// reallocates an owned field, the spec's wrapper carries a dangling pointer
-/// (root cause of audit C1 UAF). Re-cloning the spec at registration time —
-/// while the actor is still idle in its mailbox queue and has not yet
-/// dispatched a message — converts `spec.init_state` into an independently-
-/// owned deep clone. Subsequent restarts then deep-clone *that* clean
-/// template via the same `state_clone_fn`.
+/// **Why the in-place re-clone**: until now the spec's `init_state` and the
+/// initial actor's `state` are byte copies of the same template, sharing
+/// embedded heap pointers. Once the actor reallocates an owned field the
+/// spec's copy dangles. Re-cloning while the actor has not yet dispatched
+/// gives the spec an independently owned template for later restarts.
 ///
 /// **Race window**: codegen emits this setter call back-to-back with
 /// `hew_supervisor_add_child_spec` in the same basic block; the spawned
@@ -993,7 +973,7 @@ pub unsafe extern "C" fn hew_supervisor_set_child_state_clone(
     }
 }
 
-/// Register the per-child init thunk for the v0.6 init-closure restart model.
+/// Register the per-child init thunk for the init-closure restart model.
 ///
 /// The thunk PRODUCES a fresh, independently-owned actor state on the initial
 /// spawn AND every restart by re-running the child's init-arg expressions
@@ -1001,17 +981,12 @@ pub unsafe extern "C" fn hew_supervisor_set_child_state_clone(
 /// REPLACES the byte-copy state template, making owned (`string`/`Vec`) init
 /// args sound under restart — each incarnation gets unaliased owned values.
 ///
-/// **The load-bearing carrier is the `HewChildSpec` literal, not this setter.**
-/// Codegen rides `init_fn` + `config` + `config_size` IN the spec literal so the
-/// INITIAL supervised spawn — which fires inside `hew_supervisor_add_child_spec`
-/// before any post-hoc setter runs — already uses the thunk. This setter is
-/// back-fill / symbol-stability symmetry (mirroring
-/// `hew_supervisor_set_child_state_clone`), and is also the additive ABI entry
-/// point out-of-tree C callers use to install a thunk after `add_child_spec`.
+/// Codegen carries `init_fn` + `config` in the `HewChildSpec` literal so the
+/// initial spawn inside `hew_supervisor_add_child_spec` already uses the thunk;
+/// this setter is for C callers installing a thunk afterwards.
 ///
 /// Config-buffer ownership: the supervisor adopts `config` ONCE (the first
-/// non-null registration) and frees it EXACTLY ONCE at teardown
-/// (its published teardown). Subsequent registrations with the same pointer are
+/// non-null registration) and frees it EXACTLY ONCE at teardown. Subsequent registrations with the same pointer are
 /// idempotent; a conflicting non-null pointer is a codegen ABI error (one config
 /// buffer per supervisor). The thunk only ever READS `config`.
 ///

@@ -798,14 +798,9 @@ pub fn stale_outputs(root: &Path, manifest: &Manifest) -> Result<Vec<PathBuf>, S
     for output in manifest.generated_outputs() {
         let path = root.join(output.path);
         match std::fs::read_to_string(&path) {
-            // A checkout with core.autocrlf enabled (the Windows CI
-            // default) rewrites `\n` to `\r\n` for any tracked file
-            // without an `eol=lf` rule. Neither generated output has one,
-            // so the checked-in bytes carry `\r\n` on Windows while the
-            // freshly rendered content is always `\n`-terminated. Compare
-            // normalized text so the gate asserts semantic freshness, not
-            // checkout line-ending encoding — the same choice made for
-            // the matrix BEGIN/END markers (see replace_delimited_section).
+            // core.autocrlf (the Windows CI default) checks these files out
+            // with `\r\n`; compare normalized text so the gate checks
+            // content, not checkout line endings.
             Ok(existing)
                 if normalize_line_endings(&existing)
                     == normalize_line_endings(&output.contents) => {}
@@ -1085,12 +1080,8 @@ mod tests {
         }
     }
 
-    // A checkout with core.autocrlf enabled (the default on Windows CI
-    // runners) rewrites `\n` to `\r\n` in any tracked file without an
-    // `eol=lf` .gitattributes rule. docs/wasm-capability-matrix.md had no
-    // such rule, so the BEGIN/END markers arrive as `\r\n`-terminated on
-    // Windows. The parser must treat `\r\n` and `\n` identically rather
-    // than asserting a specific checkout line ending.
+    // core.autocrlf checks the matrix out with `\r\n` markers on Windows;
+    // the parser treats `\r\n` and `\n` identically.
     const BEGIN: &str = "<!-- BEGIN -->";
     const END: &str = "<!-- END -->";
 

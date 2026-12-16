@@ -260,12 +260,7 @@ impl LowerCtx<'_> {
             }
             return self.lower_expr(&(target.0.clone(), span), intent);
         }
-        // Pre-allocate the SiteId for this expression so call-site
-        // side-tables (e.g. `call_site_type_args`) can be keyed
-        // by the eventual HirExpr.site before the wrapping struct is
-        // built. Allocation order: site before node so existing
-        // SiteId counts in tests stay stable (lower_expr previously
-        // allocated node before site at the same call).
+        // Allocated first so side tables can key on it before the node exists.
         let site = self.source_site(&span);
         if let Some(operations) = self
             .checked_indexed_place_operations
@@ -441,13 +436,9 @@ impl LowerCtx<'_> {
             }
             Expr::Literal(lit) => {
                 let (kind, default_ty) = Self::lower_literal(lit);
-                // Apply checker authority for integer literals: the checker may have
-                // recorded a concrete width (e.g. `I32`) via `check_against` when the
-                // literal appears in a comparison with a fixed-width integer
-                // (e.g. `register("w", pid) == 0`). Without this override the literal
-                // always defaults to `I64`, causing `IntCmp` to see mismatched widths.
-                // A literal the checker did not type (compiler-made source) takes the
-                // `lower_literal` default.
+                // The checker may have typed an integer literal narrower than
+                // the `i64` default (`pid == 0` with an `i32` pid). A literal
+                // it did not type keeps the default.
                 let ty = {
                     let checker_key = self.mk_key(&span);
                     if let Some(checker_ty) = self.checked_expr_type(&checker_key) {
@@ -482,15 +473,9 @@ impl LowerCtx<'_> {
                         Some(Resolution::Local(_))
                     ) =>
             {
-                // Bare `self` inside an actor `receive fn` — the actor's own
-                // handle, whose type is the actor. The checker records it in
-                // `expr_types`, but ONLY inside an actor; elsewhere it reports
-                // an undefined variable and records nothing usable. HIR is
-                // checker-authoritative here: it READS that recorded type, it
-                // does NOT re-derive the actor identity from the AST. A
-                // `self.field` access is intercepted earlier and never reaches
-                // here, and an impl/trait method's `self` receiver is a real
-                // binding, so `lookup` resolves it before this arm applies.
+                // Bare `self` in an actor: the actor's own handle, typed only
+                // by the checker. A method's `self` is a real binding and is
+                // resolved by `lookup` before this.
                 let checker_key = self.mk_key(&span);
                 match self.checked_expr_type(&checker_key).map(Cow::into_owned) {
                     Some(ty) => match ResolvedTy::from_ty(&ty) {
@@ -500,11 +485,7 @@ impl LowerCtx<'_> {
                                 ..
                             },
                         ) => (HirExprKind::ActorSelf, resolved),
-                        // The checker recorded a type for `self` that is not an
-                        // actor handle. The only authoritative producer is the
-                        // actor-handler synthesis (`Self` is the actor type);
-                        // anything else is a boundary violation — fail closed,
-                        // never fabricate a self-handle.
+                        // Never fabricate a self-handle.
                         Ok(other) => {
                             self.diagnostics.push(HirDiagnostic::new(
                                 HirDiagnosticKind::CheckerBoundaryViolation {
@@ -543,18 +524,7 @@ impl LowerCtx<'_> {
                     }
                 }
             }
-            Expr::Ident(name) => {
-                // Inside a machine body, check if the identifier names one of the
-                // enclosing machine's states (unit state ctor, e.g. `Green`).
-                // If so, produce `MachineVariantCtor` rather than going through
-                // `lower_identifier` (which would emit `UnresolvedSymbol` because
-                // state names are not in the HIR scope).
-                //
-                // HIR-side authority: the type checker does not record a side-table
-                // entry for this expression; the result type is derived from the
-                // machine declaration context held in `current_machine_states`.
-                self.lower_identifier(name.name.as_str(), span.clone(), site)
-            }
+            Expr::Ident(name) => self.lower_identifier(name.name.as_str(), span.clone(), site),
             Expr::ContextVariant(context) if context.record.is_none() => {
                 unreachable!("unit context variants are lowered before site allocation")
             }
@@ -613,11 +583,6 @@ impl LowerCtx<'_> {
                 let else_expr = else_block
                     .as_ref()
                     .map(|expr| Box::new(self.lower_expr(expr, IntentKind::Read)));
-                // Mirror the checker's `unify_branches`: a diverging branch
-                // (`Never`) must not set the construct's value type, so the
-                // construct takes the value branch's type. Without this an
-                // unannotated `let x = if c { v } else { return … }` would carry
-                // the else's `Never` and break a later `x + 1` at MIR lowering.
                 let ty = if_branch_result_ty(&then_expr.ty, else_expr.as_ref().map(|e| &e.ty));
                 let ty = self.callable_join_type(&span, ty);
                 (
@@ -716,13 +681,8 @@ impl LowerCtx<'_> {
                             "enum variant constructors do not support `..base` syntax",
                         ));
                     }
-                    // Validate source-declared field names against the
-                    // variant's declared field set (mirrors the
-                    // assignment-target-authority LESSONS row: HIR does not
-                    // re-derive type identity from the AST, but it does
-                    // validate field-name coverage against the lowered
-                    // descriptor). MIR stores by `field_idx`, so we reorder
-                    // source fields into declaration order.
+                    // Validate the written field names and reorder them into
+                    // declaration order.
                     let mut hir_payload: Vec<(String, HirExpr)> =
                         Vec::with_capacity(field_decls.len());
                     for (field_name, _field_ty) in &field_decls {
@@ -798,10 +758,6 @@ impl LowerCtx<'_> {
                             (fname.to_string(), self.lower_expr(expr, IntentKind::Read))
                         })
                         .collect();
-                    // Lower the functional-update base if present. The checker has
-                    // already validated type-compatibility and field coverage; HIR
-                    // carries it verbatim so MIR lowering (A-7) can read the
-                    // un-overridden fields from the base value.
                     let hir_base =
                         base.as_deref().map(|(base_expr, base_span)| {
                             Box::new(self.lower_expr(
@@ -936,26 +892,12 @@ impl LowerCtx<'_> {
                 )
             }
             Expr::Await(inner) => {
-                // TCP methods retain their authored wrapper and checked return
-                // type. Their canonical extern call owns native I/O suspension.
-                // NEW-7: `await stream.recv()` over a `Stream<T>` — the
-                // checker wired the inner method call to the layout-witness
-                // `hew_stream_next_layout` entry (one symbol for every
-                // describable element type). Strip the `await` and lower the
-                // inner recv directly; its `Option<T>` result is bound on the
-                // resume edge of the MIR `SuspendingStreamNext` (the
-                // suspendable-caller flip in `lower_direct_call`), or the
-                // blocking call for a context-free caller. Mirrors the
-                // actor-ask / conn-read bindable-await paths.
+                // `await stream.recv()` and `await sink.send(x)` lower as the
+                // inner call; suspension belongs to that call.
                 if self.is_stream_recv_await(&self.mk_key(&inner.1)) {
                     let source = self.lower_expr(inner, intent);
                     return self.subsumed_value(site, &span, intent, source);
                 }
-                // NEW-7: `await sink.send(x)` over a `Sink<bytes>` — the checker
-                // wired the inner method call to `hew_sink_write_bytes`. Strip the
-                // `await` and lower the inner send directly (unit); the MIR
-                // `SuspendingStreamSend` suspends on a full ring. Statement
-                // position only (unit value), like `actor.close()`.
                 if self.is_stream_send_await(&self.mk_key(&inner.1)) {
                     let source = self.lower_expr(inner, intent);
                     return self.subsumed_value(site, &span, intent, source);
@@ -1065,12 +1007,6 @@ impl LowerCtx<'_> {
                 (HirExprKind::Yield { value, yield_ty }, ResolvedTy::Unit)
             }
             Expr::Return(value) => {
-                // `return [expr]` in expression position. Lower the operand with
-                // `Consume` intent — exactly as the statement form
-                // (`Stmt::Return`) — since the value leaves the function. The
-                // construct is `Never`-typed (it diverges); MIR seals it with
-                // `Terminator::Return` via the same shell as `HirStmtKind::Return`
-                // (LESSONS `one-construct-one-lowering-shell`).
                 let value = value
                     .as_deref()
                     .map(|value| Box::new(self.lower_expr(value, IntentKind::Consume)));
@@ -1174,19 +1110,12 @@ impl LowerCtx<'_> {
                     )
                 }
             }
-            // `clone <operand>` reuses the `.clone()` lowering: the checker
-            // recorded the method resolution / rewrite at this span (see
-            // `synthesize` `Expr::Clone`), so this routes through the same
-            // copy-path selection and fail-closed `CloneNotYetSupported`
-            // diagnostic as `<operand>.clone()`.
+            // `clone x` lowers exactly as `x.clone()`.
             Expr::Clone(operand) => {
                 self.lower_method_call(operand, "clone", &[], span.clone(), site)
             }
             Expr::UnsafeBlock(block) => {
-                // Unsafe clearance is a checker-only concept; the HIR represents the
-                // body as a plain block.  The `in_unsafe` flag pushed by the type
-                // checker is not carried into HIR or MIR — pointer and FFI safety
-                // obligations are enforced by the checker before lowering.
+                // `unsafe` is checker-only; HIR sees a plain block.
                 let hir_block = self.lower_block(block, &ResolvedTy::Unit);
                 let ty = hir_block.ty.clone();
                 (HirExprKind::Block(hir_block), ty)
@@ -1209,10 +1138,6 @@ impl LowerCtx<'_> {
                         span,
                     };
                 }
-                // The checker records the element/result type at the whole
-                // index expression's span. LESSONS: `checker-authority` P0 —
-                // we never re-derive the element type from the container;
-                // the checker is the sole owner.
                 let checker_key = self.mk_key(&span);
                 let result_ty = if let Some(ty) =
                     self.checked_expr_type(&checker_key).map(Cow::into_owned)
@@ -1232,18 +1157,10 @@ impl LowerCtx<'_> {
                         }
                     }
                 } else {
-                    // Fall through: no checker entry. This can happen when the
-                    // checker emitted an error for this expression (e.g.
-                    // indexing into a non-Vec) and skipped recording the
-                    // type. The diagnostic from the checker covers the
-                    // user-facing error; emit Unit to stay well-formed.
+                    // The checker reported an error here and recorded no type.
                     ResolvedTy::Unit
                 };
 
-                // Distinguish range-slice (`xs[a..b]` and the four open-end
-                // forms) from single-element indexing (`xs[i]`). The parser
-                // emits `Expr::Range` only when the bracket contents are a
-                // range; all other expressions remain as `Expr::Index`.
                 let container = self.lower_expr(object, IntentKind::Read);
                 if let Expr::Range {
                     start,
@@ -1323,20 +1240,9 @@ impl LowerCtx<'_> {
                         };
                     }
 
-                    // `m[k]` over a `HashMap<K, V>` in READ position is the
-                    // trapping `Index::at` accessor (`-> V`): a missing key
-                    // aborts with IndexOutOfBounds (the map analogue of `v[i]`
-                    // OOB), mirroring `Vec`. It falls through to the plain
-                    // `HirExprKind::Index` node below, which the MIR rvalue
-                    // `Index` match lowers to `lower_hashmap_index_trap`
-                    // (`hew_hashmap_get_clone_layout` + trap-on-miss). The
-                    // non-aborting `Option<V>` outcome is `m.get(k)`, which
-                    // takes the `ResolvedImplCall` get path above.
-                    //
-                    // An assignment target (`m[k] = v`, `IntentKind::Modify`)
-                    // also falls through to the plain `Index` node, which the
-                    // MIR `assign` arm recognizes and lowers to
-                    // `hew_hashmap_insert_layout`.
+                    // `m[k]` on a `HashMap` falls through to a plain `Index`:
+                    // read, it traps on a missing key like `v[i]` out of bounds;
+                    // as an assignment target it inserts.
 
                     // C-2 single-element Vec indexing: result type is element type T.
                     // D432: the checker records the reads whose element has no
@@ -1366,11 +1272,6 @@ impl LowerCtx<'_> {
                         ResolvedTy::Bool,
                     )
                 } else {
-                    // Identity comparison: `lhs is rhs`. The checker (D-2) has already
-                    // validated that both operands carry identity-bearing types and
-                    // that neither is a scalar/String/record. The result is `bool`.
-                    // LESSONS: `checker-authority` P0 — we do not re-validate the
-                    // allowance set here; that is the checker's sole responsibility.
                     let left = self.lower_expr(lhs, IntentKind::Read);
                     let right = self.lower_expr(rhs, IntentKind::Read);
                     (
@@ -1425,11 +1326,7 @@ impl LowerCtx<'_> {
                         }
                     }
                 }
-                // Dotted module-qualified unit constructor:
-                // `module.Type.Variant`. The checker has already resolved
-                // this nested field-access surface to the exact tagged-union
-                // owner. Consume that fact before lowering `module.Type` as a
-                // runtime projection (it is a namespace path, not a value).
+                // `module.Type.Variant` is a constructor path, not field reads.
                 if let Expr::FieldAccess {
                     object: module,
                     field: type_name,
@@ -1584,12 +1481,6 @@ impl LowerCtx<'_> {
                         ResolvedTy::Unit,
                     )
                 } else {
-                    // Named-field read on a record or struct type, or numeric
-                    // projection on a tuple type (`t.0`). The checker has already
-                    // resolved the field and recorded the result type in
-                    // `expr_types`. LESSONS: `checker-authority` P0 — the type of
-                    // the field read comes exclusively from the checker side-table,
-                    // never re-derived here.
                     let hir_object = self.lower_expr(object, IntentKind::Read);
                     let tuple_index =
                         match &hir_object.ty {
@@ -1666,15 +1557,9 @@ impl LowerCtx<'_> {
                             self.checked_expr_type(&checker_key).map(Cow::into_owned)
                         {
                             match ResolvedTy::from_ty(&ty) {
-                                // `Ty::Named` does not carry HIR's opacity bit.
-                                // Normalize the checker-authored field result
-                                // through the same module-identity funnel used
-                                // by other checker→HIR reads. This is
-                                // load-bearing for an imported resource wrapper
-                                // reading its private opaque handle field:
-                                // `regex.Pattern.handle` must remain
-                                // `regex.PatternHandle`, not a bare user
-                                // `PatternHandle` that reaches D10.
+                                // `Ty::Named` lacks HIR's opacity bit; restore
+                                // it, so `regex.Pattern.handle` stays
+                                // `regex.PatternHandle`.
                                 Ok(resolved) => self.restore_type_declaration_facts(resolved),
                                 Err(err) => {
                                     let diagnostic = HirDiagnostic::new(
@@ -1701,12 +1586,6 @@ impl LowerCtx<'_> {
                             ));
                             ResolvedTy::Unit
                         };
-                        // Checker-authority: if the checker recorded a supervisor
-                        // child-slot for this field-access span, propagate it into
-                        // the accumulator keyed by the pre-allocated SiteId. MIR
-                        // (S2) reads `HirModule.supervisor_child_slots` to intercept
-                        // these sites before the `record_field_orders` path.
-                        // Mirrors the `call_site_type_args` pattern (lower.rs line 1127).
                         if let Some(slot) = self.supervisor_child_slots_checker.get(&checker_key) {
                             self.supervisor_child_slots.insert(site, slot.clone());
                         }
@@ -1762,10 +1641,6 @@ impl LowerCtx<'_> {
                 body,
                 else_body,
             } => {
-                // Expression-position pattern condition — delegates to the
-                // shared chain lowering.
-                // The result type is looked up from the checker's `resolved_expr_types`
-                // side-table, mirroring `Expr::If` (same authority path).
                 let result_ty = self
                     .checked_resolved_type(&self.mk_key(&span))
                     .map_or(ResolvedTy::Unit, Cow::into_owned);
@@ -1842,21 +1717,10 @@ impl LowerCtx<'_> {
             span: span.clone(),
         };
         self.supply_actor_method_fields(&mut inner);
-        // Checker-authority: if the checker recorded a static-pool accessor for
-        // this expression span (`sup.pool[i]` / `.get(i)` / `.len()`), propagate
-        // it into the SiteId-keyed accumulator. MIR reads
-        // `HirModule.pool_accessor_sites` to emit the pool ABI call.
         let pool_accessor_key = self.mk_key(&span);
         if let Some(accessor) = self.pool_accessor_sites_checker.get(&pool_accessor_key) {
             self.pool_accessor_sites.insert(site, accessor.clone());
         }
-        // Checker-authority coercion: if the just-lowered expression sits at
-        // a `T → dyn Trait` coercion site (recorded by the type checker at
-        // the *argument* expression span), wrap the result in
-        // `HirExprKind::CoerceToDynTrait`. MIR lowers this 1:1 to
-        // `Instr::CoerceToDynTrait`. The wrapping ResolvedTy is the
-        // destination trait-object type, which the wrapping HirExpr
-        // carries; the inner expression keeps its concrete type.
         let coercion_key = self.mk_key(&span);
         if let Some(coercion) = self.dyn_trait_coercions.get(&coercion_key).cloned() {
             return self.wrap_dyn_coercion(inner, &coercion, intent, span);
@@ -1873,14 +1737,9 @@ impl LowerCtx<'_> {
         span: Span,
     ) -> HirExpr {
         let dyn_ty = coercion.target.clone();
-        // The checker side table is keyed by source span and may preserve
-        // the original concrete provenance when an already-erased value is
-        // passed to the same `dyn Trait` type. Re-wrapping that value would
-        // make MIR box the two-word fat pointer as though it were the
-        // concrete payload, while the vtable still describes the original
-        // concrete allocation. Identical dyn-to-dyn adaptation is a no-op;
-        // a genuine trait-object upcast needs an explicit vtable-adjusting
-        // ABI and remains fail-closed.
+        // The checker may record a coercion for a value that is already the
+        // same `dyn Trait`; re-wrapping would box the fat pointer as if it
+        // were the payload. A real trait-object upcast stays unsupported.
         if matches!(inner.ty, ResolvedTy::TraitObject { .. }) {
             if inner.ty == dyn_ty {
                 return inner;

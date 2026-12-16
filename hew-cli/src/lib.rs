@@ -85,23 +85,15 @@ pub(crate) use hew_compile::COMPILER_STACK_SIZE;
 /// Panics when the main compiler thread cannot be spawned, and resumes any
 /// panic that thread raises.
 pub fn main() {
-    // Spawn the real entry point on a thread with a large stack so deeply
-    // nested ASTs (e.g. thousands of chained binary operators) don't cause
-    // a stack overflow in the parser, type checker, or serializer.
-    // A closed output pipe must not be able to abort the compiler. Rust
-    // installs SIG_IGN for SIGPIPE before `main`, so a write to a pipe whose
-    // reader has gone away returns EPIPE and the print macros panic on it —
-    // and this workspace builds with `panic = "abort"`, so that panic is a
-    // SIGABRT. `hew check f.hew 2>&1 | head -3` (what the stdlib ratchet does
-    // when it reports a failure) then exits 134 with a core dump instead of
-    // printing the three lines its consumer asked for. Restoring the default
-    // disposition here, once, before any output is produced, covers every
-    // subcommand and every write site rather than one stream at a time.
+    // Rust ignores SIGPIPE, so a write to a closed pipe panics, and with
+    // `panic = "abort"` `hew check f.hew | head -3` would dump core. Restore
+    // the default disposition once, before any output.
     #[cfg(unix)]
     {
         signal::reset_sigpipe_to_default();
     }
 
+    // A large stack keeps deeply nested ASTs from overflowing.
     let builder = std::thread::Builder::new()
         .name("hew-main".into())
         .stack_size(COMPILER_STACK_SIZE);
@@ -1426,20 +1418,9 @@ fn cmd_compile_run(a: &args::CompileArgs) -> i32 {
         Err(channel) => return channel.exit_code(),
     };
 
-    // Link the native object into an executable using the shared
-    // `link::link_executable` path. This resolves `libhew.a` (the
-    // combined runtime + stdlib staticlib built by `make stdlib` / `cargo
-    // build -p hew-lib`) via `find_hew_lib`, applies the per-platform
-    // link plan (dead-strip, strip, system libs including `-lpthread
-    // -ldl -lm -lrt` on Linux, platform frameworks on macOS), and
-    // routes through lld when available, so compile binaries use the same
-    // linker behaviour as release builds.
     if let Some(obj) = &artefacts.native_obj_path {
-        // Name the executable through the same authority `hew build` uses
-        // (`resolve_output` → `TargetSpec::executable_suffix`).
-        // `hew tool compile` links for the host, and on Windows the linker writes
-        // `<stem>.exe` whatever stem it is given — so a suffixless name made
-        // the reported `native:` path name a file that does not exist.
+        // On Windows the linker writes `<stem>.exe` whatever stem it is
+        // given, so the reported path must carry the target's suffix.
         let bin_path = target.executable_path(emit_dir, module_name);
         let native = match link_program_native(&inputs, &target, false, opt_level) {
             Ok(native) => native,
@@ -2324,7 +2305,6 @@ fn resolve_debugger_invocation(
     }
 
     if which_exists("gdb") {
-        // Load the Hew GDB helper script if it exists
         let gdb_script = find_debug_script("hew-gdb.py");
         let mut gdb_args = Vec::new();
         if let Some(script) = &gdb_script {
@@ -2942,8 +2922,8 @@ fn cmd_env() {
         if registry_set { "" } else { " (default)" }
     );
 
-    // HEW_CC has no reader yet (V060-FD-3): report the raw env value, with
-    // no resolved default to fall back to.
+    // The C driver is probed at link time, so there is no resolved default
+    // to report here.
     match std::env::var("HEW_CC") {
         Ok(value) => println!("HEW_CC={value}"),
         Err(_) => println!("HEW_CC= (default)"),

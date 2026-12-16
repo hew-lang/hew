@@ -156,7 +156,7 @@ fn private_imported_result_cannot_rename_the_builtin_in_another_module() {
 
 #[test]
 fn aliased_and_full_stdlib_builtin_spellings_normalize_to_one_nominal() {
-    // The F4 identity split: an actor field declared through the module alias
+    // An actor field declared through the module alias
     // (`stream.Stream<string>` after `import std::stream`) compared at spawn
     // against a factory value spelled with the full source owner
     // (`std.stream.Stream<string>`). Two dotted spellings are DISTINCT to
@@ -830,7 +830,7 @@ fn module_graph_body_prefers_same_module_private_helper_over_global_bare_name() 
     );
 }
 
-/// Regression pin (rc1-F1 stage B revision): adoption shares the ABI
+/// Regression pin: adoption shares the ABI
 /// contract, never provenance. An agreeing re-declaration in a second module
 /// resolves to the minter's contract while its declaration record keeps its
 /// OWN declaring module — call-site authority derivation
@@ -934,7 +934,7 @@ fn adopting_declaration_keeps_its_own_provenance() {
     );
 }
 
-/// Regression pin (rc1-F1 stage B revision): a byte-offset span carries no
+/// Regression pin: a byte-offset span carries no
 /// file identity, and one directory module assembles many peer files, so two
 /// DIFFERENT declarations of one symbol inside one module can carry
 /// byte-identical spans. The ABI compare must run regardless — a span-based
@@ -1136,7 +1136,7 @@ fn module_graph_body_prefers_same_module_private_extern_over_global_bare_name() 
     let mut checker = Checker::new(ModuleRegistry::new(vec![]));
     let output = checker.check_program(&program);
 
-    // Single-owner extern identity (rc1-F1 stage B): one C symbol carries ONE
+    // Single-owner extern identity: one C symbol carries ONE
     // contract program-wide, so beta's drifting re-declaration of alpha's
     // symbol is a conflict — the linker binds both call sites to one
     // implementation, and a second signature is an ABI hazard, not a private
@@ -2420,10 +2420,8 @@ mod warning_source_attribution {
     fn error_return_type_does_not_suppress_trailing_expr_mismatch() {
         // fn foo() -> UnknownType { let x: i32 = "bad"; x }
         // The `let x: i32 = "bad"` is a type mismatch inside the body.
-        // When the fn return annotation is Ty::Error the body was previously
-        // checked with check_against(_, Ty::Error), masking the let-binding error.
-        // After the fix the body is synthesized (expected=None), so the let
-        // mismatch is still reported.
+        // A Ty::Error return annotation must not mask the let-binding error:
+        // the body is synthesized (expected=None) rather than checked against it.
         let source = r#"fn foo() -> UnknownType { let x: i32 = "bad"; x }"#;
         let result = hew_parser::parse(source);
         assert!(
@@ -2659,7 +2657,7 @@ fn bad(r: Result<i64, string>) -> i64 fails i64 {
     fn builtin_named_return_type_still_reports_question_mark_context_error() {
         // fn foo() -> Vec<i32> { let r: Result<i64, string> = Ok(1); let x: i64 = r?; Vec::new() }
         //
-        // PR #923 bypasses the `?` context diagnostic for genuinely unknown named
+        // The checker bypasses the `?` context diagnostic for genuinely unknown named
         // return annotations. Builtin named types like Vec must still report the
         // context error even though they are not registered in type_defs/type_aliases.
         let source = r"fn foo() -> Vec<i32> { let r: Result<i64, string> = .Ok(1); let x: i64 = r?; Vec.new() }";
@@ -2749,13 +2747,8 @@ fn bad(r: Result<i64, string>) -> i64 fails i64 {
     // `fn_sig_inference_holes` is scoped as `"mymod.extfn"` (set by
     // `register_extern_block` → `scoped_module_item_name`).
     //
-    // Before the fix, `report_unresolved_inference_in_items` used a bare-name
-    // lookup (`fn_sig_inference_holes.get("extfn")`), so the inference hole was
-    // never detected and no `InferenceFailed` error was emitted for non-root
-    // extern functions with `_`-typed parameters.
-    //
-    // After the fix the arm uses `lookup_scoped_item(…, module_name, "extfn")`
-    // which resolves the scoped key and the error is emitted + tagged correctly.
+    // A bare-name lookup would miss it, so a non-root extern function with
+    // `_`-typed parameters must still report `InferenceFailed`.
 
     fn make_extern_block_with_infer_param(fn_name: &str) -> Item {
         Item::ExternBlock(ExternBlock {
@@ -2932,13 +2925,8 @@ fn bad(r: Result<i64, string>) -> i64 fails i64 {
     }
 }
 
-/// rc1-F1 stage A oracle — the fn-sig ROOT AXIS.
-///
 /// One source file must mint ONE fn-sig identity whether it is checked as
-/// the root compilation unit or reached through an import. Before stage A,
-/// the root compile registered `shared_helper` under the BARE key while an
-/// import registered `oracle_mod.shared_helper` — the same declaration had
-/// two identities depending on how the file was handed to the compiler.
+/// the root compilation unit or reached through an import.
 #[test]
 #[allow(
     clippy::too_many_lines,

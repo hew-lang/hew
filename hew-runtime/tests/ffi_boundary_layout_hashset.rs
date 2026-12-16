@@ -1,8 +1,8 @@
 //! FFI boundary integration tests for the layout-backed `HewLayoutHashSet`
-//! C ABI (W3.003 slice C-1c).
+//! C ABI.
 //!
 //! Each test drives the runtime through the same `#[no_mangle] extern "C"`
-//! entry points that C-3 codegen will emit. Synthetic element layouts and
+//! entry points codegen emits. Synthetic element layouts and
 //! hash/eq thunks stand in for codegen-synthesized identity.
 //!
 //! # `should_panic` pattern
@@ -114,7 +114,6 @@ fn elem_layout_point() -> HewMapKeyLayout {
 // Happy-path tests
 // ---------------------------------------------------------------------------
 
-/// `hew_hashset_free_layout(null)` is a documented no-op.
 #[test]
 fn layout_hashset_free_null_is_noop() {
     // SAFETY: null is explicitly handled by hew_hashset_free_layout.
@@ -124,12 +123,8 @@ fn layout_hashset_free_null_is_noop() {
 /// `hew_hashset_clone_layout` deep-copies a non-empty set: the clone observes
 /// every original element, and the two handles are independent storage (freed
 /// separately, with no double-free / use-after-free).
-///
-/// W4.045 regression: pre-fix the codegen emitted the legacy
-/// `hew_hashset_clone` against a `HewLayoutHashSet*`, reinterpreting the
-/// 16-byte layout entries as 48-byte map entries. This drives the corrected
-/// layout clone over a populated set so a sanitizer build (`make asan`) flags
-/// any invalid free or out-of-bounds read.
+/// A sanitizer build (`make asan`) flags any invalid free or out-of-bounds
+/// read.
 #[test]
 fn layout_hashset_clone_deep_copies_non_empty() {
     let kl = elem_layout_point();
@@ -228,9 +223,7 @@ fn layout_hashset_null_elem_layout_aborts() {
 }
 
 /// A `LayoutManaged` element ownership kind without a `drop_fn` panics
-/// fail-closed at the constructor (W4.001 Stage C0a; the old
-/// `"LayoutManaged out of scope"` panic was relaxed and replaced by the
-/// more precise descriptor-consistency gate).
+/// fail-closed at the constructor.
 ///
 /// We drive `validate_descriptor_ownership` directly rather than
 /// `hew_hashset_new_with_layout`: the latter is `extern "C"` and panics

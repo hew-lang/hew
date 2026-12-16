@@ -34,17 +34,12 @@ pub(crate) fn offset_to_line(line_offsets: &[usize], offset: usize) -> usize {
 /// Convert byte offset to (line, character) — both 0-based, character in UTF-16 code units.
 #[must_use]
 pub fn offset_to_line_col(source: &str, line_offsets: &[usize], offset: usize) -> (usize, usize) {
-    // Defensive clamp: a diagnostic span computed against a different (larger)
-    // source unit must never index past this source. Saturating to the source
-    // length degrades a mis-attributed offset to end-of-file instead of
-    // panicking the analysis pipeline. The authoritative fix is correct span
-    // attribution at the diagnostic's origin; this clamp is the last line of
-    // defense so one bad span can never take down the LSP.
+    // A span computed against a different (larger) source unit degrades to
+    // end-of-file instead of panicking the LSP.
     let offset = offset.min(source.len());
     let line = offset_to_line(line_offsets, offset);
     let line_start = line_offsets[line];
     let byte_col = offset - line_start;
-    // Count UTF-16 code units from line start to offset
     let col_utf16 = source[line_start..line_start + byte_col]
         .chars()
         .map(char::len_utf16)
@@ -75,7 +70,6 @@ pub fn position_to_offset(source: &str, lo: &[usize], line: u32, character: u32)
                 utf16_count += ch.len_utf16() as u32;
             }
         }
-        // If we've consumed all chars, return end of line text
         line_end
     } else {
         source.len()
@@ -107,7 +101,6 @@ pub fn word_at_offset(source: &str, offset: usize) -> Option<String> {
     if let Some(w) = word_at_offset_exact(source, offset) {
         return Some(w);
     }
-    // Cursor may be right after the identifier end — try one position back.
     if offset > 0 {
         return word_at_offset_exact(source, offset - 1);
     }
@@ -142,7 +135,6 @@ fn word_at_offset_exact(source: &str, offset: usize) -> Option<String> {
         return None;
     }
 
-    // Check for dot-qualified prefix (e.g. `http.listen`).
     if word_start >= 2 && bytes[word_start - 1] == b'.' {
         let prefix_end = word_start - 1;
         let prefix_len = source[..prefix_end]
@@ -174,13 +166,11 @@ pub fn find_name_span(source: &str, search_from: usize, name: &str) -> OffsetSpa
     let mut i = 0;
     while i + name_bytes.len() <= search_region.len() {
         if search_region.as_bytes()[i..i + name_bytes.len()] == *name_bytes {
-            // Check left word boundary
             let left_ok = if i == 0 {
                 true
             } else {
                 !is_ident(search_region.as_bytes()[i - 1])
             };
-            // Check right word boundary
             let right_ok = match search_region.as_bytes().get(i + name_bytes.len()) {
                 None => true,
                 Some(&b) => !is_ident(b),

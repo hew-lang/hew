@@ -413,7 +413,7 @@ pub(crate) fn send_remote_demonitor(ref_id: u64, target: Location, watcher_actor
 /// `ref_id` and the terminal `reason`. This is the clean-exit AND crash path —
 /// both route through the trap.
 ///
-/// Fail-closed and reentrancy-tolerant (R7): if no runtime / current node /
+/// Fail-closed and reentrancy-tolerant: if no runtime / current node /
 /// connection manager is installed (the trap can run with none — e.g. the
 /// supervisor-cascade unit tests), it no-ops without sending or panicking,
 /// exactly as the local sweep does. The remote watchers are still removed so a

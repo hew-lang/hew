@@ -1305,8 +1305,8 @@ mod tests {
             free_bytes_triple(&triple);
         }
 
-        // Step 3: LAST_ERRNO must be 0 — the success path cleared it.
-        // If the fix is missing, this will be non-zero (ENOENT from step 1).
+        // Step 3: LAST_ERRNO must be 0 — the success path cleared it,
+        // rather than leaving ENOENT from step 1.
         let errno_after_success = hew_stream_last_errno();
         assert_eq!(
             errno_after_success, 0,
@@ -1321,11 +1321,9 @@ mod tests {
     fn read_bytes_success_clears_both_last_errors_after_prior_failure() {
         // Regression: hew_file_read_bytes on its success path must clear both
         // the runtime LAST_ERROR (hew_last_error) and the cabi LAST_ERROR
-        // (hew_stream_last_error). Previously, set_last_error_with_errno("", 0)
-        // left the cabi LAST_ERROR as Some("") — causing hew_stream_last_error()
-        // to return a sized-block-allocated empty string instead of NULL, violating the
-        // "NULL if none" contract. And hew_last_error() retained the stale
-        // message because the runtime LAST_ERROR was not cleared at all.
+        // (hew_stream_last_error), so hew_stream_last_error() returns NULL
+        // rather than an empty string and hew_last_error() holds no stale
+        // message.
         use hew_cabi::sink::hew_stream_last_error;
 
         let dir = test_dir("bytes_both_errors_clear");
@@ -1372,7 +1370,6 @@ mod tests {
 
     #[test]
     fn read_bytes_failure_message_survives_a_standalone_errno_read() {
-        // Regression (std/fs.hew try_read_bytes leak, hew-lang/hew#1728-class):
         // hew_stream_last_errno() and hew_stream_last_error() are independent
         // thread-local reads (see stream_error.rs's own doc comment) — reading
         // one does not clear the other. try_read_bytes in std/fs.hew reads only
@@ -1381,7 +1378,7 @@ mod tests {
         // message from this failed read stays parked in the thread-local and
         // can leak into a later, unrelated hew_last_error() /
         // hew_stream_last_error() read (e.g. a subsequent fs.read() panic
-        // message). This test pins the FFI-layer precondition for that fix:
+        // message). This test pins the FFI-layer precondition for draining it:
         // after hew_file_read_bytes fails and only the errno is consumed, the
         // message must still be present and draining it must yield the
         // *current* failure's own text, not an empty/stale value.
@@ -1402,7 +1399,7 @@ mod tests {
         assert_ne!(errno, 0, "expected a non-zero errno from the missing file");
 
         // The message must still be there for a caller that goes on to drain
-        // it (the fix), and it must be this call's own message, not empty.
+        // it, and it must be this call's own message, not empty.
         // SAFETY: hew_stream_last_error() transfers a managed string owner or
         // null; we only read it and then free it via the documented path.
         unsafe {

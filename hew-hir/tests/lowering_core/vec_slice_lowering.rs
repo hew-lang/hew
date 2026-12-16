@@ -1,5 +1,5 @@
-//! HIR-shape tests for C-3: `Vec<T>` range-slice (`xs[a..b]` and four
-//! open-end forms) lowering.
+//! HIR-shape tests for `Vec<T>` range slices (`xs[a..b]` and the open-ended
+//! forms).
 //!
 //! `Expr::Index { object, index: Expr::Range { .. } }` lowers to
 //! `HirExprKind::Slice { container, start, end }`, distinct from C-2's
@@ -8,8 +8,7 @@
 //! (open `start := 0`, open `end := the container's open-ended operation`).
 //! The end bound is always exclusive: `xs[a..=b]` lowers to `xs[a..b + 1]`.
 //!
-//! Result type is `Vec<T>` (a freshly-allocated copy), read from the
-//! checker's `expr_types` side-table. LESSONS: `checker-authority` (P0).
+//! The result type is the checker's `Vec<T>`.
 
 use hew_hir::{lower_program, verify_hir, HirExprKind, ResolutionCtx};
 use hew_types::{module_registry::ModuleRegistry, Checker, ResolvedTy};

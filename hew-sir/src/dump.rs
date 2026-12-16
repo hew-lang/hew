@@ -129,8 +129,8 @@ fn dump_op(out: &mut String, op: &crate::SemOp) {
         [result] => {
             write!(out, "%{}{} = ", result.id.0, own_suffix(result.own)).expect("write to String");
         }
-        // The verifier rejects multi-result operations in this initial slice,
-        // but a dump must remain total for malformed IR used in diagnostics.
+        // The verifier rejects multi-result operations, but a dump must remain
+        // total for malformed IR used in diagnostics.
         results => {
             for (index, result) in results.iter().enumerate() {
                 if index != 0 {

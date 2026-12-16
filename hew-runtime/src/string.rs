@@ -1004,7 +1004,7 @@ pub unsafe extern "C" fn hew_string_repeat(s: *const HewString, count: i64) -> *
     string_from_str(&text.repeat(count))
 }
 
-/// Release one owner of a string. `String` is refcounted (P2a): this decrements
+/// Release one owner of a string. `String` is refcounted: this decrements
 /// the refcount and frees the allocation only when the last owner drops it.
 /// Null is the canonical empty value and is a no-op.
 ///
@@ -1342,10 +1342,6 @@ pub unsafe extern "C-unwind" fn hew_string_slice_codepoints_from(
 // as `i32`, matching the Hew `i64` ABI after Hew's widening cast. They back
 // `unicode.is_upper`, `unicode.is_lower`, `unicode.is_space`, `unicode.is_digit`,
 // `unicode.is_letter`, `unicode.is_alnum`, `unicode.to_upper`, `unicode.to_lower`.
-//
-// Rust's `char` type directly implements the Unicode-derived predicates we need
-// (via the `unicode_core` tables baked into stdlib), so no additional crates are
-// required.
 //
 // The `-1` input is used as an "invalid codepoint" sentinel by the Hew caller
 // (e.g. from `char_at_utf8` returning -1 on OOB). All functions return

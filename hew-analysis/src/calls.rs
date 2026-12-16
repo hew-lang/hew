@@ -590,7 +590,7 @@ mod tests {
         assert!(calls.is_empty());
     }
 
-    /// Regression: actor `receive_fn` must not bleed into sibling `receive_fn` bodies.
+    /// Actor `receive_fn` must not bleed into sibling `receive_fn` bodies.
     #[test]
     fn named_body_actor_receive_fn_no_sibling_bleed() {
         let source =
@@ -610,7 +610,7 @@ mod tests {
         );
     }
 
-    /// Regression: actor method must not bleed into sibling method bodies.
+    /// Actor method must not bleed into sibling method bodies.
     #[test]
     fn named_body_actor_method_no_sibling_bleed() {
         let source = "actor A { fn do_work() { work_fn(); } fn idle() { idle_fn(); } }";
@@ -626,7 +626,7 @@ mod tests {
         );
     }
 
-    /// Regression: impl method must not bleed into sibling methods.
+    /// Impl method must not bleed into sibling methods.
     #[test]
     fn named_body_impl_method_no_sibling_bleed() {
         let source = "impl Foo { fn alpha() { foo_a(); } fn beta() { foo_b(); } }";

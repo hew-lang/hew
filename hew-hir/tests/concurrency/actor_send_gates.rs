@@ -1,17 +1,10 @@
 //! Tests for actor `.send(msg)` dispatch semantics.
 //!
-//! The FC-P1-A2 HIR pre-pass gate (`check_actor_send_gates`) was retired when
-//! anonymous-payload `.send(payload)` on named actors without a `receive fn
-//! send` handler was formally rejected at the type-checker layer (issue #2122).
-//! The type-checker now owns the single authority for this shape:
-//! - No `receive fn send` handler → `UndefinedMethod` at check time.
-//! - Non-unit `receive fn send` without `await` → `InvalidOperation` ("ask
-//!   requires await") at check time.
+//! The checker owns these rejections, before HIR:
+//! - No `receive fn send` handler → `UndefinedMethod`.
+//! - Non-unit `receive fn send` without `await` → `InvalidOperation`.
 //!
-//! Both cases abort compilation before HIR runs, so the HIR gate is no longer
-//! reachable for those shapes and has been removed.
-//!
-//! What remains here:
+//! Covered:
 //! - Type-checker rejects anonymous `.send()` on actors with no `send` handler.
 //! - Type-checker rejects anonymous `.send()` on actors with only a non-send handler.
 //! - `actor.compute(msg)` (ask form, user-named handler) compiles clean.

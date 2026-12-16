@@ -1113,18 +1113,15 @@ fn read_back(
     Ok(())
 }
 
-/// Publish a packed archive into the local registry only, under the same
+/// Publish a packed archive into the local registry only, under the
 /// namespaced cache slot that `--locked` and `--offline` resolution read
-/// from (`Registry::package_slot_for`). `--local` never combines with
-/// `--registry` (`conflicts_with` in `PkgCommand::Publish`), so every local
-/// publish targets the default registry's identity — see hew-lang/hew#3233.
-/// Refuses, rather than silently overwrites, when that slot already holds a
-/// *verified* registry fetch (one `write_cache_metadata` populated) whose
-/// tree checksum differs: a local test build must never shadow a package a
-/// real registry actually served at the same name and version. When the
-/// incoming content matches the verified fetch exactly, this is a no-op that
-/// leaves the existing generation (and its cache metadata and retained
-/// archive) untouched, rather than restaging an identical tree.
+/// (`Registry::package_slot_for`). `--local` excludes `--registry`, so every
+/// local publish targets the default registry's identity.
+/// Refuses when the slot holds a *verified* registry fetch whose tree
+/// checksum differs: a local build must never shadow a package a real
+/// registry served at the same name and version. Identical content is a
+/// no-op that keeps the existing generation, its cache metadata and its
+/// retained archive.
 pub(crate) fn publish_local_package(
     registry: &registry::Registry,
     name: &str,
@@ -1160,12 +1157,8 @@ pub(crate) fn publish_local_package(
                      version to publish a different build)"
                 )));
             }
-            // Identical content: leave the verified generation in place rather
-            // than restaging it. `StagedDir::publish_pinned` always swaps in a
-            // fresh generation holding only the unpacked tree, which would
-            // drop this generation's cache metadata and retained archive even
-            // though nothing actually changed — silently turning the next
-            // publish (any content) into an unverified, unguarded overwrite.
+            // Restaging would swap in a generation holding only the unpacked
+            // tree, dropping the cache metadata that guards later publishes.
             return Ok(existing);
         }
     }

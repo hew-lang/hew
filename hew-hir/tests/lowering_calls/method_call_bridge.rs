@@ -8,14 +8,8 @@
 //!   3. A `RewriteToFunction` entry for a non-Unit-returning method (e.g. `len`)
 //!      preserves the return type from the checker's `expr_types` table.
 //!
-//! Post-W4.001 Stage C3 (DI-017): `HashMap` / `HashSet` method calls are no longer
-//! covered by `method_call_rewrites`; they flow through the parallel
-//! `resolved_calls` channel as `HirExprKind::ResolvedImplCall`. The bridge
-//! tests below intentionally exercise non-collection methods (Sink, string)
-//! that still use the legacy rewrite path. The `_fails_closed` test asserts
-//! the boundary-violation contract — `MethodCallNoRewrite` after Stage C3 is
-//! a fail-closed compiler-bug signal, not a user-reachable diagnostic for
-//! `HashMap`/`HashSet` (those now surface as `BoundsNotSatisfied` at the checker).
+//! `HashMap` and `HashSet` calls go through `resolved_calls` instead, so these
+//! tests use `Sink` and `string` methods.
 
 use hew_hir::{lower_program, HirDiagnosticKind, HirExprKind, HirStmtKind, ResolutionCtx};
 use hew_types::module_registry::ModuleRegistry;
@@ -416,7 +410,7 @@ fn method_call_without_rewrite_fails_closed() {
         parsed.errors
     );
 
-    // W4.015: behaviour pin — empty method_call_rewrites must fail closed
+    // Behaviour pin: empty method_call_rewrites must fail closed
     // with MethodCallNoRewrite instead of silently lowering a method call.
     let mut empty_tc = Checker::new(ModuleRegistry::new(vec![])).check_program(&parsed.program);
     empty_tc.method_call_rewrites.clear();

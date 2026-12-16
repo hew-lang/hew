@@ -1,14 +1,13 @@
 //! Non-vacuous refcount-ladder tests for the header-aware `String`-element
 //! ownership contract of `HewLayoutHashMap` / `HewLayoutHashSet`.
 //!
-//! These tests pin the W5.011 P2b-maps decision: map string ingress is an
+//! Map string ingress is an
 //! ownership-transfer **MOVE** of an already-header-aware string (no copy-in,
 //! no retain on insert), and the matched release side is
 //! `*_clone_layout` (retain via `hew_string_clone`) /
 //! `*_free_layout` / `*_remove_layout` (release via the descriptor `drop_fn`).
 //!
-//! They are deliberately **non-vacuous** (LESSONS
-//! `static-classification-vacuates-refcount-and-sanitizer`): every case asserts
+//! They are deliberately **non-vacuous**: every case asserts
 //! the *visible* header refcount transition (`1→2→1→0`) read directly from the
 //! C-string header at `data - CSTRING_HEADER_SIZE + 8`. A test that only
 //! checked "no crash" would pass even if clone/drop were inert (the

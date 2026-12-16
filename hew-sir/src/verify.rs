@@ -250,10 +250,9 @@ pub enum SirDiagnosticKind {
 
 /// The fail-closed reasons a CFG rewrite may not discard a reachable region.
 ///
-/// The initial SIR domain is no-drop, but the ownership cases remain explicit
-/// here so widening that domain cannot silently make an existing CFG rewrite
-/// unsound. Each violation is a concrete verifier-ledger row rather than a
-/// prose-only precondition on the optimizer.
+/// Each reason is a concrete verifier row rather than a prose precondition on
+/// the optimizer, so widening the ownership domain cannot silently make an
+/// existing CFG rewrite unsound.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum CfgDiscardSafetyReason {
     /// An operation in the discarded region may transfer control to a
@@ -1308,8 +1307,8 @@ pub fn place_lifetimes(
 /// Verify one semantic SSA function before it crosses into another SIR pass
 /// or the ownership/layout MIR boundary.
 ///
-/// Keeping this public lets every consumer fail closed rather than relying on
-/// a particular CLI lane to have run whole-module verification first. Without a
+/// Public so every consumer can fail closed without relying on whole-module
+/// verification having run first. Without a
 /// module it carries neither the callable table nor the §6.2 fact table, so it
 /// refuses a parameter, whose §1.2 kind is its ABI slot, and a value whose type
 /// §1.1 cannot class without declaration facts. Use

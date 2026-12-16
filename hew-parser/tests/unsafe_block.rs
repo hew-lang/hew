@@ -77,8 +77,7 @@ fn unsafe_block_with_trailing_value_parses() {
 
 #[test]
 fn nested_unsafe_blocks_parse_silently() {
-    // Per Q-M5-D4: nested unsafe blocks are silent in v0.5 — no warning,
-    // no rejection.
+    // Nested unsafe blocks are silent: no warning, no rejection.
     let expr = parse_expr_in_fn("unsafe { unsafe { inner() } }");
     assert!(
         matches!(expr, Expr::UnsafeBlock(_)),

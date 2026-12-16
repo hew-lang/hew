@@ -258,7 +258,6 @@ mod tests {
         assert!(contents.contains("\"started\":"));
         assert!(contents.contains("\"program\":"));
 
-        // Verify mode 0600.
         let mode = fs::metadata(&path).unwrap().permissions().mode() & 0o777;
         assert_eq!(mode, 0o600);
 

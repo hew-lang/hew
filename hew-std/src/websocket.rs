@@ -3593,13 +3593,9 @@ mod tests {
                 "server inner allocation must be reclaimed after each close"
             );
         }
-        // No wall-clock bound: every iteration already asserts the deterministic
-        // facts this test exists to prove — the accept authority is drained
-        // (count == 0) and the handshake count is zero the instant close
-        // returns, the accept thread joins, and the server allocation is
-        // reclaimed. A close that fails to make progress cannot pass those
-        // asserts, and a hang is caught by the harness per-test timeout, so a
-        // duration assert only added a contended-runner failure mode.
+        // No wall-clock bound: the per-iteration asserts are deterministic and
+        // the harness timeout catches a hang; a duration assert would only fail
+        // on contended runners.
     }
 
     #[test]

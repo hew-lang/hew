@@ -1,10 +1,9 @@
-//! Stage 1 of the iteration-foundation lane: pin the `Iterator` and
-//! `IntoIterator` trait surfaces as they appear in `std/builtins.hew`.
+//! Pin the `Iterator` and `IntoIterator` trait surfaces as they appear in `std/builtins.hew`.
 //!
 //! These tests parse and type-check the trait declarations through the real
 //! parser and checker, confirm a user-defined `impl Iterator for FakeCounter`
-//! type-checks against the locked shape (`fn next(self) -> Option<Self::Item>`
-//! — Q001), and confirm that a mismatched `next` signature is rejected loudly
+//! type-checks against the locked shape (`fn next(self) -> Option<Self::Item>`),
+//! and confirm that a mismatched `next` signature is rejected loudly
 //! rather than silently accepted.
 //!
 //! The `IntoIterator` surface adds the locked associated-type bound
@@ -62,8 +61,7 @@ fn iterator_trait_surface_parses_and_typechecks() {
 fn iterator_trait_locks_next_signature_shape() {
     // Pin the AST shape so a future drive-by edit to `std/builtins.hew` that
     // (for example) flips `self` to `&mut self` or drops the trailing
-    // `Option<Self::Item>` return type fails CI loudly. Q001 locks the by-move
-    // shape.
+    // `Option<Self::Item>` return type fails CI loudly.
     let parsed = hew_parser::parse(ITER_TRAIT_PRELUDE);
     assert!(
         parsed.errors.is_empty(),
@@ -114,8 +112,7 @@ fn iterator_trait_locks_next_signature_shape() {
                     m.body.is_none(),
                     "trait `next` is abstract in v0.5; impls provide the body"
                 );
-                // First param is the `self` receiver. Q001 locks it as by-move
-                // `self`, not `&mut self`. The parser models `self` as a Param
+                // First param is the by-move `self`, not `&mut self`. The parser models `self` as a Param
                 // named "self" with `is_mutable: false` for the by-move form.
                 let recv = m.params.first().expect("next must have a receiver");
                 assert_eq!(
@@ -227,10 +224,7 @@ impl Iterator for FakeCounter {{
 fn impl_iterator_missing_associated_type_errors_loudly() {
     // The locked Iterator trait declares `type Item;` — an impl that drops the
     // `type Item = ...` alias must be rejected with a clear diagnostic, not
-    // silently accepted. The negative case is anchored on the assoc-type
-    // surface (which the checker DOES verify); full method-signature-vs-trait
-    // shape matching is tracked separately (see Q### in handoff) and out of
-    // scope for Stage 1.
+    // silently accepted.
     let src = format!(
         "{ITER_TRAIT_PRELUDE}
 

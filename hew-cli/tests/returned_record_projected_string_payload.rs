@@ -299,15 +299,6 @@ fn main() {{
     )
 }
 
-// Lost coverage: `nested_payload_return_retains_only_additional_owners` used
-// `--dump-mir raw` (retired) to count `string.retain` occurrences per
-// function section across several owner/alias/overwrite shapes (0, 1, 2 or
-// 3 expected retains depending on shape). Physical MIR's structured
-// (Debug) dump has no equivalent single-line text to grep or count per
-// function, so this MIR-emission coverage has no direct replacement. The
-// same exactly-once-release / no-per-iteration-leak behaviour for the same
-// shapes is still proven end to end below by the leak-slope and
-// poisoned-allocator oracles in this file.
 fn compile_and_run(source: &str, name: &str) {
     let dir = tempfile::Builder::new()
         .prefix("returned-record-projected-string-run-")

@@ -2,8 +2,7 @@
 //!
 //! Encodes a 16-bit node ID and 48-bit serial number into a single `u64`
 //! actor identifier. Distributed identity is carried by
-//! [`crate::node_identity::Location`]; these values are receiver-local aliases
-//! retained until the Stage 3b compiler aggregate migration.
+//! [`crate::node_identity::Location`]; these values are receiver-local aliases.
 //!
 //! # Encoding
 //!
@@ -84,11 +83,9 @@ pub extern "C" fn hew_pid_serial(pid: u64) -> u64 {
 ///
 /// Returns 1 if local, 0 if remote.
 ///
-/// When no runtime is installed the local node ID is treated as 0 (the
-/// standalone/default node), matching the behaviour of the old process-global
-/// `LOCAL_NODE_ID` which defaulted to 0. This preserves the always-available
-/// semantics for callers that check locality before `hew_sched_init` or after
-/// teardown. The mutate path (`hew_pid_set_local_node`) stays fail-closed.
+/// When no runtime is installed the local node ID is treated as 0, so callers
+/// may check locality before `hew_sched_init` or after teardown. The mutate
+/// path (`hew_pid_set_local_node`) stays fail-closed.
 ///
 /// # Why route slot 0 answers local unconditionally
 ///

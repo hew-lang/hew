@@ -1,8 +1,6 @@
 /// Parser tests for module-qualified struct literal syntax:
-/// `module.Type.Variant { fields }` in the dot-postfix tail.
-///
-/// Slice I-a: parser-only substrate.  Checker resolution (Slice I-b) is a
-/// separate lane; tests here verify AST shape, not type correctness.
+/// `module.Type.Variant { fields }` in the dot-postfix tail. These check AST
+/// shape only, not type correctness.
 use hew_parser::ast::Ident;
 use hew_parser::ast::{Expr, Item, Stmt};
 

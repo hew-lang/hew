@@ -1,10 +1,9 @@
-//! Suspending channel core for typed streams (NEW-7).
+//! Suspending channel core for typed streams.
 //!
-//! The shared state behind an in-memory `(Sink<T>, Stream<T>)` pipe. Replaces
-//! the old `mpsc::sync_channel` backing so a consumer that `await stream.recv()`
-//! / a producer that `await sink.send(x)` can PARK its coroutine continuation
-//! over the read-slot / `enqueue_resume` substrate (NEW-1) instead of blocking a
-//! scheduler worker.
+//! The shared state behind an in-memory `(Sink<T>, Stream<T>)` pipe. A
+//! consumer that `await stream.recv()` or a producer that `await sink.send(x)`
+//! parks its coroutine continuation over the read-slot / `enqueue_resume`
+//! substrate instead of blocking a scheduler worker.
 //!
 //! ## Value routing
 //!
@@ -16,7 +15,7 @@
 //! dead/cancelled consumer simply never pops, and the item remains queued for
 //! the next consumer (or is dropped when the pipe is torn down).
 //!
-//! ## Wake discipline (`bg-thread-mailbox-delivery-toctou`)
+//! ## Wake discipline
 //!
 //! A parked peer is recorded as a `Waiter { actor, slot }`; the core holds an
 //! independent in-flight ref on the slot (`read_slot_retain`) for as long as the
@@ -923,18 +922,11 @@ impl ChannelCore {
                 inner.foreign_waiters += foreign_waiter;
                 #[cfg(test)]
                 self.rendezvous_before_wait();
-                // SHORTCUT: poll the shutdown phase instead of being woken by
-                // it.
-                // WHY: shutdown publishes a phase, not a wake edge, and no
-                //   readiness source outside this core can notify this condvar.
-                // WHEN OBSOLETE: once `channel.send` has a suspending ramp of
-                //   its own (the `await_send` park already on this core) a
-                //   producer no longer holds a worker and the drain converges
-                //   without any phase probe.
-                // WHAT THE REAL FIX IS: lower `channel.Sender.send` in an
-                //   execution context through `await_send`, the way
-                //   `channel.Receiver.recv` already lowers through
-                //   `hew_channel_await_recv`.
+                // Poll the shutdown phase: shutdown publishes a phase, not a
+                // wake edge, and nothing outside this core can notify this
+                // condvar. Lowering `channel.Sender.send` through `await_send`
+                // (as `recv` lowers through `hew_channel_await_recv`) would
+                // remove the need.
                 inner = crate::wake::wait_for_peer(
                     &self.inner,
                     &self.cv,

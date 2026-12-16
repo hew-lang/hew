@@ -1,4 +1,4 @@
-//! The failure-edge rule (D547): `?` and `return error` carry an error into
+//! The failure-edge rule: `?` and `return error` carry an error into
 //! the enclosing function's error type by the first rule that holds - the
 //! same type, erasure into a trait object, or a declared `impl From<E> for F`
 //! - and the checker records that choice for lowering at the edge's span.

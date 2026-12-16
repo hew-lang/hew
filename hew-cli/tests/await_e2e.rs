@@ -1,4 +1,4 @@
-//! Executed regression for the live non-blocking actor `await` (W6.010).
+//! Executed regression for the live non-blocking actor `await`.
 //!
 //! Each `examples/actor/await_*.hew` fixture is COMPILED AND RUN, and its
 //! stdout is asserted — under both the default worker pool AND `HEW_WORKERS=1`.
@@ -162,16 +162,11 @@ fn await_then_read_state_reads_live_resume_context_under_both_pools() {
 
 #[test]
 fn fork_after_await_spawns_through_live_resume_context_under_both_pools() {
-    // W6.010: a `scope { fork ... }` placed AFTER an await. The spawn site
-    // (`SpawnTaskDirect`) snapshots supervisor/trace/cancel by dereferencing the
-    // parent execution context. Before the fix the spawn passed the unwound
-    // spilled `ctx` param, so the post-resume fork dereferenced the freed
-    // dispatch frame — a deterministic misaligned-pointer crash in
-    // `hew_cancel_token_new_child`. Routed through the resume-installed live
-    // context, the spawn reads a valid context whose cancel/trace are fail-safe
-    // null, so the child inherits no token (no deref) and the fork runs. The
-    // structured scope joins the fork before the handler returns, so a correct
-    // run prints the background line then the result under both pools.
+    // A `scope { fork ... }` placed after an await. The spawn site
+    // (`SpawnTaskDirect`) dereferences the parent execution context, which
+    // must be the resume-installed live context, not the spilled `ctx` of the
+    // freed dispatch frame. The scope joins the fork before the handler
+    // returns, so a correct run prints the background line then the result.
     run_await_example_both_pools("await_then_fork", "background-ran\nresult=142\n");
 }
 
@@ -183,7 +178,7 @@ fn crash_after_sleep_resume_routes_reply_to_outer_under_both_pools() {
     // fresh-dispatch frame). The resume edge must install the same `sigsetjmp`
     // crash-recovery frame the fresh dispatch does — otherwise the trap unwinds
     // past the worker frame and downs the whole process instead of crashing only
-    // this actor. Post-fix the crash routes to the actor, the outer
+    // this actor. The crash routes to the actor, the outer
     // `await reader.go(0)` resolves to `Err` (the empty crash fallback), and the
     // program completes under both pools. The crash remains unrecovered, so the
     // completed program must still report status 1.
@@ -207,9 +202,7 @@ fn multiple_awaits_in_one_handler_resume_correctly_under_both_pools() {
     // Multi-suspend support: a single handler body may `await` more than once.
     // `Coordinator.two` awaits twice (84), `three` awaits three times (126), and
     // `loop_sum` awaits inside a `for` loop (168). Each yield-back-to-executor
-    // resumes at the right point — the second-and-later await no longer runs off
-    // into undefined code (the prior crash the single-fallthrough `coro.end`
-    // epilogue fixes). The single-worker run is the worker-freeing edge: a
+    // resumes at the right point. The single-worker run is the worker-freeing edge: a
     // mis-resumed second await or a lost wake would crash or hang the lone
     // worker; correct totals under HEW_WORKERS=1 prove every park is matched by
     // exactly one resume across all suspends in the body.
@@ -218,7 +211,7 @@ fn multiple_awaits_in_one_handler_resume_correctly_under_both_pools() {
 
 #[test]
 fn select_in_handler_binds_first_ready_arm_under_both_pools() {
-    // cut-select-waitset: a `select{}` inside an actor handler suspends the
+    // A `select{}` inside an actor handler suspends the
     // racing continuation on a readiness waitset instead of busy-polling the
     // worker in `hew_select_first`. `Fast.compute(7)` (7 + 100) replies
     // immediately and wins; the `Slow` arm (parked on a gate that stays shut)
@@ -232,7 +225,7 @@ fn select_in_handler_binds_first_ready_arm_under_both_pools() {
 
 #[test]
 fn select_after_deadline_fires_timeout_branch_under_both_pools() {
-    // cut-select-waitset: the `after` deadline arm fires the timeout branch. The
+    // The `after` deadline arm fires the timeout branch. The
     // only ask arm is `Slow` (sleeps 200ms); the 20ms deadline wins. The
     // suspending select arms the deadline on the global timer wheel, suspends,
     // and the timer-fired wake resumes the coordinator into the AfterTimer
@@ -245,7 +238,7 @@ fn select_after_deadline_fires_timeout_branch_under_both_pools() {
 
 #[test]
 fn scope_deadline_runs_or_skips_the_timeout_body_under_both_pools() {
-    // cut-task-sleep: `scope { } after(d) { body }` with a NON-EMPTY timeout body
+    // `scope { } after(d) { body }` with a NON-EMPTY timeout body
     // races the scope's child join against the deadline. `timeout_wins` has a
     // 100ms child + a 20ms deadline (the deadline wins, the recovery body runs →
     // `timeout=7`); `work_wins` has a 10ms child + a 200ms deadline (the scope
@@ -329,8 +322,8 @@ fn closure_suspend_with_outer_crash_routes_the_fault_to_the_caller_under_both_po
 
 #[test]
 fn async_http_roundtrip_serves_and_fetches_under_both_pools() {
-    // NEW-2 end-to-end oracle: a `Server` actor `await`s `listener.accept()`
-    // (the new SuspendingAccept carrier) then `await`s the request bytes, and a
+    // A `Server` actor `await`s `listener.accept()`
+    // (the SuspendingAccept carrier) then `await`s the request bytes, and a
     // `Client` actor `await`s the response. The single-worker run is the
     // worker-freeing proof: one worker serves AND fetches only because every
     // `await` (accept + both read loops) suspends its handler — a blocking
@@ -343,18 +336,18 @@ fn async_http_roundtrip_serves_and_fetches_under_both_pools() {
 
 #[test]
 fn async_http_codec_hardening_fails_closed() {
-    // NEW-2 security revision regression: the async HTTP/1.1 codecs must fail
-    // closed against DoS + smuggling inputs (no sockets — pure codec drive).
-    // F2: oversized/over-declared requests/responses are rejected (413 / -1).
-    // F3: malformed framing (bad request line / version / target, duplicate or
-    // non-numeric Content-Length, Transfer-Encoding) is rejected with 400.
-    // F4: CRLF/control chars in caller-provided builder fields are rejected so no
-    // header is injected.
-    // SF1: an overflowing numeric Content-Length fails closed (413 server / -1
-    // client) instead of saturating to 0 and bypassing the body cap.
-    // SF2: a malformed response status line (bad HTTP version, non-3-digit or
-    // out-of-range status, missing CRLF-CRLF terminator) yields client status -1.
-    // SF3: a request header line lacking a ':' separator is rejected with 400.
+    // The async HTTP/1.1 codecs must fail closed against DoS and smuggling
+    // inputs (no sockets, pure codec drive):
+    // - oversized/over-declared requests/responses are rejected (413 / -1);
+    // - malformed framing (bad request line / version / target, duplicate or
+    //   non-numeric Content-Length, Transfer-Encoding) is rejected with 400;
+    // - CRLF/control chars in caller-provided builder fields are rejected so no
+    //   header is injected;
+    // - an overflowing numeric Content-Length fails closed (413 server / -1
+    //   client) instead of saturating to 0 and bypassing the body cap;
+    // - a malformed response status line (bad HTTP version, non-3-digit or
+    //   out-of-range status, missing CRLF-CRLF terminator) yields client -1;
+    // - a request header line lacking a ':' separator is rejected with 400.
     // Any unrejected input panics an assertion mid-run, so a clean
     // `codec-hardening-ok` is the proof every bound held.
     run_net_example_both_pools("await_http_codec_hardening", "codec-hardening-ok\n");

@@ -348,7 +348,7 @@ fn main() {
     );
 }
 
-// D458: an `init` parameter may not share a state field's name, so a spawn
+// An `init` parameter may not share a state field's name, so a spawn
 // key always names exactly one of them.
 #[test]
 fn init_parameter_named_like_a_state_field_is_refused() {

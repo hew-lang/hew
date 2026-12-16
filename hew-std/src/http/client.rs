@@ -1358,10 +1358,6 @@ mod tests {
         unsafe { hew_http_response_free(resp) };
     }
 
-    // -- Timeout ------------------------------------------------------
-    // (consolidated into set_timeout_stores_value above to avoid
-    // parallel test races on the global HTTP_TIMEOUT_MS atomic)
-
     // -- build_response -----------------------------------------------
 
     #[test]

@@ -1373,7 +1373,7 @@ fn dyn_filler_keeps_suspending_cleanup_in_a_generic_erasure() {
 #[test]
 fn dyn_slot_effect_follows_the_trait_method_declaration() {
     // A plain trait method is a written boundary that never suspends, so a
-    // dispatch through it may run in a deferred body (A421).
+    // dispatch through it may run in a deferred body.
     assert_call_effect(DYN_TICKER, "t.tick()", SuspensionEffect::Never);
     let source = "enum E { Bad; }\nimpl Display for E { fn fmt(self) -> string { \"Bad\" } }\nimpl Error for E {}\nfn run(e: dyn Error) { defer { println(e.fmt()); } println(\"body\"); }\nfn main() { let e: dyn Error = E.Bad; run(e); }\n";
     assert_call_effect(source, "e.fmt()", SuspensionEffect::Never);

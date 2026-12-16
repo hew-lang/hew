@@ -2,25 +2,10 @@
 
 use super::*;
 
-// ── FC-P1-E: Vec<T> index/slice element-type gates ──────────────────────────
-//
-// MIR `lower_vec_index` (sites :7265) and `lower_vec_slice` (site :7384)
-// already reject unsupported element types via `MirDiagnosticKind::NotYetImplemented`,
-// but the diagnostic surfaces deep in MIR and codegen has historically been
-// liable to drop downstream expressions when a sub-expression fails to lower.
-// Fail-closed per slepp A222 ("compile-time diagnostic, not runtime surprise")
-// and A228 ("no silent no-op stubs"): catch the unsupported case at the HIR
-// boundary so the user sees a clean diagnostic before any lowering work runs.
-//
-// Walker shape mirrors `check_wasm_blocking_recv_gate` (above), with the
-// difference that we walk `Spanned<Expr>` instead of bare `Expr` because the
-// gate needs the object's span (to query the checker's `expr_types`
-// side-table) and the surrounding `Expr::Index` span (for the diagnostic
-// location).
-//
-// The gate is target-independent: the runtime ABI lacks
-// `hew_vec_get_T` / `hew_vec_slice_range_T` for the rejected element types
-// on every target.
+// Reject `Vec<T>` index and slice element types the runtime has no
+// operations for, before lowering, so the user gets one clean diagnostic.
+// The walk is over `Spanned<Expr>` because the gate needs the object's span
+// for its checked type and the index span for the diagnostic.
 
 pub(super) fn check_vec_index_element_type_gates(ctx: &mut LowerCtx, program: &Program) {
     // This whole-program gate runs before trait-default body specialization.

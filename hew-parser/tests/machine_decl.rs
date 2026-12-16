@@ -1388,7 +1388,7 @@ machine Combined<T: Resource> where T: Display {
     );
 }
 
-// ── W3.039 Stage 1: const-generic machine parameters ───────────────────
+// ── Const-generic machine parameters ───────────────────────────────────
 
 fn first_machine_named<'a>(
     program: &'a hew_parser::ast::Program,

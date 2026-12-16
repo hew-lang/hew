@@ -1,8 +1,7 @@
 //! End-to-end tests for linking native Rust FFI staticlibs into Hew binaries
 //! via `hew build --link-lib <archive>`.
 //!
-//! These cover the supported native-package link path (the fix for the
-//! "cannot link a Rust FFI native staticlib" blocker):
+//! These cover the supported native-package link path:
 //!
 //!   * a minimal `extern "C"` symbol resolves and runs when its staticlib is
 //!     supplied via `--link-lib`;
@@ -13,12 +12,9 @@
 //!     with NO duplicate-symbol error;
 //!   * the REAL ecosystem-module shape — a `staticlib` that depends on the
 //!     `hew-cabi` crate and calls `hew_cabi::sink::set_last_error` — links
-//!     cleanly with NO duplicate symbol. This is the load-bearing regression
-//!     guard for the substrate fix: before it, hew-cabi's `#[no_mangle]`
-//!     `hew_stream_*` exports were bundled into every package archive and
-//!     collided with libhew.a's copy. After it, hew-cabi declares those symbols
-//!     as imports, so the package references them as undefined and resolves them
-//!     at final link; and
+//!     cleanly with NO duplicate symbol: hew-cabi declares the `hew_stream_*`
+//!     symbols as imports, so the package references them as undefined and
+//!     resolves them against libhew.a at final link; and
 //!   * a mis-shaped module that re-defines a runtime-owned `#[no_mangle]` symbol
 //!     fails the link with an actionable fail-closed diagnostic.
 //!
@@ -340,11 +336,9 @@ fn resolve_tool(name: &str) -> Option<PathBuf> {
 /// The native link line must carry `libhew.a` as the ONLY runtime/stdlib
 /// archive: the `--link-lib` fixture appears exactly once and NO
 /// `libhew_std.a` token appears — even when a stray dev-build
-/// `target/{debug,release}/libhew_std.a` exists. Before the fix,
-/// `link_executable` probed for that archive best-effort and dev layouts
-/// carried a second full runtime copy on the line; an FFI consumer archive
-/// then died on duplicate `hew_*` symbols against the fat-LTO release
-/// `libhew.a`. The compiler argv is captured with a PATH shim that logs one
+/// `target/{debug,release}/libhew_std.a` exists, since a second runtime copy
+/// makes an FFI consumer archive fail on duplicate `hew_*` symbols. The
+/// compiler argv is captured with a PATH shim that logs one
 /// argument per line, then execs the real driver.
 #[test]
 fn link_line_carries_single_runtime_archive() {
@@ -534,10 +528,7 @@ fn main() {
 }
 
 /// `hew run --link-lib <archive>` must thread the archive into the native link
-/// step exactly like `hew build --link-lib` does. Before the fix,
-/// `compile_temp_artifact` passed a literal `&[]` to `compile_build_binary`,
-/// silently dropping the flag — the link then failed with an undefined
-/// `hew_fixture_value` reference.
+/// step exactly like `hew build --link-lib` does.
 #[test]
 fn run_link_lib_links_and_executes() {
     require_codegen();
@@ -628,8 +619,7 @@ fn run_wasi_link_lib_rejected() {
 }
 
 /// `hew build --target wasm32-unknown-unknown --link-lib …` must be rejected
-/// loudly (exit 2) — the wasm branch of the build path used to silently ignore
-/// the archives.
+/// loudly (exit 2) rather than ignoring the archives.
 #[test]
 fn build_wasm_link_lib_rejected() {
     let dir = tempdir();
@@ -902,20 +892,16 @@ fn main() {
 /// crate and calls `hew_cabi::sink::set_last_error`. It must link cleanly with
 /// NO duplicate symbol.
 ///
-/// This is the load-bearing regression guard. Before the fix, hew-cabi defined
-/// `hew_stream_last_error` / `hew_stream_last_errno` as `#[no_mangle]` exports,
-/// so every package that linked hew-cabi (i.e. every native ecosystem module)
-/// bundled its own copy, which collided with libhew.a's copy at final link.
-/// After the fix, hew-cabi declares those symbols as `extern "C"` imports and
-/// forwards through mangled (per-crate-hash, non-colliding) Rust wrappers, so
-/// the package references the C ABI as undefined and resolves it against
-/// libhew.a — proving a real `hew-cabi`-dependent package now links.
+/// hew-cabi declares `hew_stream_last_error` / `hew_stream_last_errno` as
+/// `extern "C"` imports and forwards through mangled Rust wrappers, so a
+/// package that links hew-cabi references the C ABI as undefined and resolves
+/// it against libhew.a instead of bundling a colliding copy.
 #[test]
 fn ffi_link_hew_cabi_wrapper_links_clean() {
     require_codegen();
     let dir = tempdir();
 
-    // The wrapper calls hew-cabi's safe forwarder, which (post-fix) references
+    // The wrapper calls hew-cabi's safe forwarder, which references
     // the runtime-owned `hew_stream_set_last_error` as an undefined import.
     let Some(lib) = build_cabi_wrapper_staticlib(
         dir.path(),

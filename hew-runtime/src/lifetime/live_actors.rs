@@ -581,7 +581,6 @@ impl LiveActors {
         });
     }
 
-    /// Tracked (live) actors.
     fn live_count(&self) -> usize {
         self.live.access(|live| live.len())
     }
@@ -1228,7 +1227,6 @@ impl Drop for ActorPin {
 }
 
 impl ActorPin {
-    /// Borrow the pinned actor allocation.
     #[inline]
     #[must_use]
     pub(crate) fn actor(&self) -> &HewActor {

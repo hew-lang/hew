@@ -49,7 +49,7 @@ fn the_publication_token_never_wraps_back_onto_a_live_token() {
     free_claim_test_mgr(mgr_ptr, transport);
 }
 
-// ---- issue #2652 · Slice 4 · NodeId claim state machine ----------------
+// ---- NodeId claim state machine ----------------------------------------
 
 /// Build a minimal manager for claim-machine unit tests: a stub transport
 /// with all-`None` ops (its `close_conn` is a no-op) and no routing/cluster.
@@ -443,7 +443,7 @@ fn claim_reserve_waits_on_reserved_then_checks_predecessor() {
     }
 }
 
-/// Concurrent restoration of BLOCK-3: many admissions race for the same
+/// Many admissions race for the same
 /// `NodeId`; exactly one may hold a Published claim at a time.
 #[test]
 fn claim_concurrent_reserve_publish_yields_exactly_one_owner() {
@@ -545,7 +545,7 @@ fn waiting_admission_reselects_an_alias_after_an_abort() {
         });
         waiting.recv_timeout(Duration::from_secs(2)).unwrap();
         // Model abort and reassignment in one lock interval so the test
-        // always exercises the ordering that formerly duplicated slot 2.
+        // always exercises the ordering that could duplicate slot 2.
         {
             let mut claims = mgr.claims.0.lock_or_recover();
             let mut replacement = claims.remove(&test_node_identity(2)).unwrap();

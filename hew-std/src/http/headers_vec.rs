@@ -111,9 +111,6 @@ mod tests {
     /// Build a `Vec<(string,string)>` owned-pair vector with a single element,
     /// then free it.  Verifies that both strings are freed exactly once:
     /// no abort, no double-free, 0 leaks.
-    ///
-    /// This is the regression gate for the P0: before the fix this call chain
-    /// aborted via `abort_owned_descriptor_missing` when the vec was freed.
     #[test]
     fn drop_without_consume_does_not_abort() {
         let layout = string_pair_elem_layout();

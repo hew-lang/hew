@@ -1216,7 +1216,7 @@ fn main() {}
     );
 }
 
-// ── E1: `#[on(crash)]` recognition / `#[on(upgrade)]` removed ─────────
+// ── `#[on(crash)]` recognition / `#[on(upgrade)]` removed ─────────────
 //
 // `#[on(crash)]` remains a live lifecycle hook. `upgrade` left the hook-kind
 // list (HEW-SPEC-2026 §12.6): `#[on(upgrade)]` is now an ordinary unrecognized
@@ -1342,13 +1342,10 @@ fn reject_on_upgrade_with_extra_args() {
     );
 }
 
-// ── E1b: `#[on(crash)]` returns a CrashAction value (M-4) ────────────
+// ── `#[on(crash)]` returns a CrashAction value ───────────────────────
 //
-// The `CrashAction` enum-variant return is now wired end-to-end: the checker
-// accepts a CrashAction-returning hook body (the former
-// `CrashActionReturnNotYetWired` fail-closed gate is removed), MIR returns the
-// CrashAction value by its natural enum-return ABI, and the supervisor honours
-// the returned variant. Every return position — tail expression, explicit
+// MIR returns the CrashAction value by its natural enum-return ABI and the
+// supervisor honours the returned variant. Every return position — tail expression, explicit
 // `return`, non-final return, in-branch return — type-checks identically.
 
 #[test]
@@ -1530,7 +1527,7 @@ fn main() {}
     );
 }
 
-// ── M-7-R: `#[on(link)]` linked-actor exit hook ──────────────────────
+// ── `#[on(link)]` linked-actor exit hook ────────────────────────────
 //
 // The exit hook fires when an actor THIS actor is linked to crashes/exits,
 // delivering a typed `CrashNotification { target, kind }`. Signature:
@@ -1604,9 +1601,9 @@ fn reject_on_exit_hook_nonunit_return() {
     );
 }
 
-// ── E2: `#[on(crash)]` signature pinning ─────────────────────────────
+// ── `#[on(crash)]` signature pinning ─────────────────────────────────
 //
-// Failure-philosophy slice E2 pins the crash hook signature shape:
+// The crash hook signature shape is
 // `fn on_crash(info: CrashInfo) -> CrashAction`.  `CrashInfo` and
 // `CrashAction` come from `std/failure.hew` and are pre-registered for
 // inline tests via `register_builtin_failure_surface`.  Each rejection
@@ -1737,9 +1734,9 @@ fn reject_on_crash_wrong_return_type() {
 
 #[test]
 fn crash_action_variants_recognised_by_type_checker() {
-    // The `CrashAction` enum carries three variants per Q46/A23:
+    // The `CrashAction` enum carries three variants:
     // `Restart | Escalate | GiveUp`. The type-checker recognizes each variant as
-    // a valid `CrashAction` expression and (M-4) accepts it as the hook return
+    // a valid `CrashAction` expression and accepts it as the hook return
     // — no signature mismatch, no fail-closed gate, no error at all.
     for variant in ["Restart", "Escalate", "GiveUp"] {
         let src = format!(

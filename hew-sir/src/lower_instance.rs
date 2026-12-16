@@ -769,13 +769,6 @@ impl<'a> InstanceService<'a> {
         }
     }
 
-    /// Intern the dispatch table for one `(dyn Trait, concrete type)` erasure.
-    ///
-    /// The slots are the checker's layout of `layout_ty` (the erasure's type
-    /// as the checker named it); each is filled by the implementation a
-    /// static call of the slot's method on `concrete_ty` reaches, so a
-    /// nominal impl, a default method, a generic impl and a structural
-    /// witness fill a slot exactly as they serve a bounded generic call.
     /// The module-local identity of one `#[offload]` extern declaration.
     pub(super) fn request_offload(
         &mut self,

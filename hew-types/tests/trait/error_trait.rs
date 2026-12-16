@@ -4,7 +4,7 @@
 //! an error is a value that can say what went wrong. Two checker facts follow
 //! and are pinned here.
 //!
-//! * `impl Error for X {}` supplies X's Display when X declares none (D577);
+//! * `impl Error for X {}` supplies X's Display when X declares none;
 //!   a declared Display, in either order, is the one used.
 //! * A type that implements `Error` coerces to `dyn Error` at every error
 //!   position - `return error e`, `?` into a `fails dyn Error` caller and

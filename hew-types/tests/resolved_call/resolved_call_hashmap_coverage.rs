@@ -44,8 +44,8 @@ fn main() {
         output.errors
     );
 
-    // Stage C3 cutover: dual-emit is retired. The legacy `method_call_rewrites` channel no longer
-    // receives HashMap runtime symbols; authority lives entirely in `resolved_calls`.
+    // `method_call_rewrites` must not receive HashMap runtime symbols;
+    // authority lives entirely in `resolved_calls`.
     let symbols = rewrite_symbols(&output);
     for legacy in [
         "hew_hashmap_insert_layout",

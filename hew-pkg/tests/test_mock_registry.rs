@@ -191,10 +191,8 @@ impl MockRegistry {
             let method = request.method().as_str().to_uppercase();
             let url = request.url().to_string();
 
-            // Determine the response.
             let result = Self::route(&method, &url, &packages, &overrides);
 
-            // Send the response.
             match result {
                 RouteResult::Json { status, body } => {
                     let response = tiny_http::Response::from_string(body)
@@ -325,7 +323,6 @@ impl MockRegistry {
 
     /// `GET /api/v1/search?q=...&page=...&per_page=...`
     fn route_search(path: &str, packages: &Mutex<HashMap<String, Vec<IndexEntry>>>) -> RouteResult {
-        // Parse query string.
         let query_str = path.split_once('?').map_or("", |(_, q)| q);
         let mut q = String::new();
         let mut page: u32 = 1;

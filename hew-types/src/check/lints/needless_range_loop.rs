@@ -5,7 +5,7 @@
 //! exactly equivalent to iterating the collection directly
 //! (`for x in xs { ... }`).
 //!
-//! A clone-free element iterates by borrow (D432), which is what `xs[i]` reads
+//! A clone-free element iterates by borrow, which is what `xs[i]` reads
 //! anyway, so the suggestion holds for it too. A `Vec<dyn Trait>` is the one
 //! exclusion: direct `for` over it is refused in favour of `into_iter()`.
 //!
@@ -297,7 +297,7 @@ fn try_flag(
     };
     // `coll` must be a collection where direct iteration is executable and
     // yields exactly the elements that `coll[i]` / `coll.get(i)` produce.
-    // Since D432 that is every Vec element except a trait object: a clone-free
+    // That is every Vec element except a trait object: a clone-free
     // element iterates by borrow, exactly as `coll[i]` reads it.
     let Some(coll_ty) = ctx.resolved_type_at(&receiver.1) else {
         return;
@@ -332,9 +332,8 @@ fn try_flag(
 }
 
 /// Collections for which `for x in coll` is exactly equivalent to indexing
-/// `coll[0..coll.len()]`. Restricted to `Vec<_>` for M1 (precision over
-/// recall); extend here once another type's iteration/index parity is
-/// confirmed.
+/// `coll[0..coll.len()]`. Restricted to `Vec<_>` (precision over recall);
+/// extend once another type's iteration/index parity is confirmed.
 fn is_lintable_collection(ty: &Ty) -> bool {
     matches!(
         ty,

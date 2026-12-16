@@ -175,7 +175,7 @@ fn let_field_assignment_in_actor_method_is_rejected() {
 // `pid.method(...)` may only reach a `receive fn` handler — MIR's actor
 // handler layout is built from `receive_fns` only, so a plain `fn` has no
 // dispatchable shape through a pid. The checker rejects this before HIR/MIR
-// ever sees the call (#2366).
+// ever sees the call.
 
 #[test]
 fn pid_call_to_plain_actor_method_is_rejected() {
@@ -277,7 +277,7 @@ fn pid_call_to_receive_fn_still_dispatches() {
 fn plain_method_self_call_from_receive_fn_does_not_gain_undefined_method() {
     // Bare-name self-dispatch (`bump()` with no receiver) never reaches the
     // actor-handle match arm — it resolves through call-expression lookup
-    // (`hew-types/src/check/calls.rs`), a distinct path, which since #3285
+    // (`hew-types/src/check/calls.rs`), a distinct path, which
     // resolves it to the enclosing actor's own method. This test pins the
     // regression boundary for the pid-dispatch guard: the guard in the
     // actor-handle arm must not additionally fire `UndefinedMethod` on a
@@ -305,7 +305,7 @@ fn plain_method_self_call_from_receive_fn_does_not_gain_undefined_method() {
     );
 }
 
-// ── An actor-body plain `fn` is a callable inside its own actor (#3285) ────
+// ── An actor-body plain `fn` is a callable inside its own actor ────
 //
 // A bare call names the enclosing actor's method before any module item of
 // the spelling. Outside the actor the same declaration is refused.
@@ -750,7 +750,7 @@ fn main() {}
     }
 
     // -----------------------------------------------------------------------
-    // t2-let-destructure Stage 1: refutable-let gate + irrefutable acceptance
+    // refutable-let gate + irrefutable acceptance
     // -----------------------------------------------------------------------
 
     #[test]
@@ -1776,7 +1776,7 @@ fn main() {
     }
 }
 
-// ── Deferred init fields (D447) ──────────────────────────────────────────
+// ── Deferred init fields ──────────────────────────────────────────
 //
 // A field without a default that `init` assigns is init's to initialize: it
 // is uninitialized on entry, must be stored on every path before init
@@ -2014,8 +2014,8 @@ fn main() {
         "a defaulted field is never deferred to init"
     );
 
-    // D458: an init parameter sharing a field's name is refused outright,
-    // not treated as the field's initializer (D447's retired carve-out).
+    // An init parameter sharing a field's name is refused outright,
+    // not treated as the field's initializer.
     let shadowed = check_source(
         r"actor Bag {
     var count: i64;
@@ -2072,8 +2072,8 @@ fn main() {
 
 #[test]
 fn spawn_plus_init_parameter_of_the_same_name_is_refused() {
-    // D458: a spawn-supplied field plus an init parameter of the same name
-    // used to feed both from one label (D447); now the parameter's name
+    // A spawn-supplied field plus an init parameter of the same name
+    // used to feed both from one label; now the parameter's name
     // collides with the field the moment `init` declares it, and the
     // actor is refused rather than accepted with the ambiguous binding.
     let output = check_source(
@@ -2208,9 +2208,8 @@ fn main() {
 fn an_unshadowed_immutable_field_write_keeps_the_field_diagnostic() {
     // With no parameter in the way, a write to an immutable field outside
     // `init` still reports the field and still suggests `var`. (An init
-    // parameter sharing the field's name is refused outright under D458 —
-    // see `defaulted_or_parameter_shadowed_fields_are_not_deferred` — so it
-    // no longer reaches an assignment-target diagnostic at all.)
+    // parameter sharing the field's name is refused outright; see
+    // `defaulted_or_parameter_shadowed_fields_are_not_deferred`.)
     let output = check_source(
         r"actor Bag {
     let items: i64 = 0;

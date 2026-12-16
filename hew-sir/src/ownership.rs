@@ -495,21 +495,16 @@ pub struct TaskScopeId(pub u32);
 
 /// Which runtime operation a `Suspend` terminator parks on (§1.5).
 ///
-/// One variant per spelling in the **SIR `SuspendKind`** column of §1.5's kind
-/// table. Closed and matched with no wildcard arm anywhere, so a kind added by
-/// a later phase is a compile error. The payload fields the Raw MIR carriers
-/// hold, and the abandon-op ordering rules, arrive with P3 and P4.
+/// One variant per spelling in the SIR `SuspendKind` column of §1.5's kind
+/// table, matched with no wildcard arm, so a new kind is a compile error.
 ///
-/// Two spellings in that column are recorded questions rather than settled
-/// collapses, and are landed here as one variant each:
+/// Two spellings are open questions, kept as one variant each:
 ///
-/// - `Yield` appears on **two** §1.5 rows - a `gen fn` body, whose value input
-///   is `Move`, and a `receive gen fn` body, whose value input is `Snapshot`
-///   because the pump sends it across an actor boundary. One kind cannot carry
-///   both input modes; the phase that lowers them decides whether it splits.
-/// - `Select` and `Timeout` share one row while §1.5's prose says "the deadline
-///   form is a second arm, not a second kind". Both spellings are landed so
-///   neither reading is foreclosed.
+/// - `Yield` is on two §1.5 rows: a `gen fn` body yields by `Move`, a
+///   `receive gen fn` body by `Snapshot` (the pump sends it across an actor
+///   boundary). One kind cannot carry both modes.
+/// - `Select` and `Timeout` share a row although §1.5 says "the deadline form
+///   is a second arm, not a second kind".
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum SuspendKind {
     /// An owned permit acquisition over the semaphore's shared state.

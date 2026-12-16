@@ -572,15 +572,12 @@ fn cmd_init(dir: &Path, template: manifest::ManifestTemplate, cfg: &config::PkgC
     let project = template.manifest(&name, cfg.defaults.as_ref());
     match manifest::save_manifest(&manifest_path, &project) {
         Ok(()) => {
-            // Write template source file (skip-if-exists).
             write_template_source(dir, &name, template);
 
-            // Write .gitignore with target/ and .hew/ (merged, never replaced).
             write_init_gitignore(dir);
             let source = template.scaffold_source(&name);
             let follow_up = init_follow_up_hint(template, &name, dir);
 
-            // Parse back to verify and display the confirmed package name.
             match manifest::parse_manifest(&manifest_path) {
                 Ok(m) => println!("Created hew.toml: {}", m.summary()),
                 Err(e) => {
@@ -629,14 +626,11 @@ fn write_template_source(dir: &Path, name: &str, template: manifest::ManifestTem
 }
 
 /// Write a starter `<stem>_test.hew` beside the scaffolded source file so
-/// `hew test` is green immediately after `hew new`/`hew init`, skip-if-exists
+/// `hew test` passes immediately after `hew new`/`hew init`, skip-if-exists
 /// like every other scaffold file.
 ///
-/// Self-contained (asserts an arithmetic fact rather than calling into the
-/// sibling source file): the discovered test file is compiled as its own
-/// isolated program (`compile_test`, `hew-cli/src/test_runner/runner.rs`),
-/// and peer compilation — a test file calling functions declared in
-/// `main.hew` — is D17, tracked separately (V060-FD-6).
+/// The test asserts an arithmetic fact rather than calling into the sibling
+/// source: each discovered test file compiles as its own isolated program.
 fn write_template_test(dir: &Path, source_filename: &str) {
     let Some(stem) = Path::new(source_filename)
         .file_stem()
@@ -871,7 +865,6 @@ pub(crate) fn install_dependencies(
         .filter(|lockfile| lockfile::validate_lockfile(lockfile).is_ok());
 
     let (locked_lockfile, pinned_locked_registry) = if mode.locked {
-        // --locked: read existing lock and validate against manifest.
         let lf = lockfile::read_lockfile(&lock_path).map_err(|error| match error {
             lockfile::LockError::Missing => {
                 "--locked requires an hew.lock file, but none was found".to_string()
@@ -898,7 +891,6 @@ pub(crate) fn install_dependencies(
     };
 
     if m.dependencies.is_empty() && locked_lockfile.is_none() {
-        // Write an empty lockfile for consistency.
         let lf = lockfile::LockFile {
             packages: Vec::new(),
         };
@@ -1042,7 +1034,6 @@ pub(crate) fn install_dependencies(
 
     let mut local_sources = BTreeMap::new();
 
-    // Build lockfile entries from resolved versions.
     let mut lock_packages: Vec<lockfile::LockedPackage> = Vec::new();
 
     for (name, package) in &resolved {
@@ -1165,7 +1156,6 @@ pub(crate) fn install_dependencies(
             path: locked_path,
         });
 
-        // Build the local symlink path: replace :: with / separators.
         let link = crate::paths::package_link(&local_packages, name)?;
         if let Some(parent) = link.parent() {
             std::fs::create_dir_all(parent)
@@ -1197,13 +1187,10 @@ pub(crate) fn install_dependencies(
     if locked_lockfile.is_some() {
         println!("Used locked dependency graph");
     } else if mode.write_lock {
-        // Skip the write when the resolved graph didn't change: `hew
-        // install` (online or `--offline`) always resolves fresh, but
-        // rewriting an already-current hew.lock on every run makes it look
-        // like a mutating command even when nothing moved (#3233). Compare
-        // structurally (both sides sorted by name, matching how
-        // `write_lockfile` orders its output) rather than by serialized
-        // bytes, so formatting alone never forces a write.
+        // Skip the write when the resolved graph didn't change, so an
+        // up-to-date `hew install` does not rewrite hew.lock. Compare
+        // structurally (both sides sorted by name, as `write_lockfile`
+        // orders them) so formatting alone never forces a write.
         let mut lf = lockfile::LockFile {
             packages: lock_packages,
         };
@@ -1534,7 +1521,6 @@ fn fetch_missing_packages(
             }
         };
 
-        // Find the best matching version.
         let matched = match resolver::resolve_version_from_entries_with_requirements(
             &entries,
             requirements,
@@ -1571,7 +1557,6 @@ fn fetch_missing_packages(
             continue;
         }
 
-        // Get the download URL from the registry response.
         let Some(ref dl_url) = resolved.dl else {
             eprintln!("failed");
             return Err(format!(
@@ -1579,7 +1564,6 @@ fn fetch_missing_packages(
             ));
         };
 
-        // Download the tarball.
         let tarball_data = match api_client.download_package_tarball(name, version, dl_url) {
             Ok(data) => data,
             Err(e) => {
@@ -1590,7 +1574,6 @@ fn fetch_missing_packages(
             }
         };
 
-        // Verify checksum of downloaded tarball.
         let actual_checksum = tarball::checksum_bytes(&tarball_data);
         if actual_checksum != resolved.checksum {
             eprintln!("CHECKSUM MISMATCH");
@@ -1839,12 +1822,10 @@ pub(crate) fn verify_package_signature(
 ) -> Result<(), String> {
     use base64::Engine as _;
 
-    // Fetch the public key from the registry.
     let key_record = api_client
         .get_public_key(key_fingerprint)
         .map_err(|e| format!("could not fetch signing key {key_fingerprint}: {e}"))?;
 
-    // Decode the base64 public key to raw bytes.
     let pub_bytes = base64::engine::general_purpose::STANDARD
         .decode(&key_record.public_key)
         .map_err(|e| format!("invalid public key encoding: {e}"))?;
@@ -1853,15 +1834,11 @@ pub(crate) fn verify_package_signature(
         .try_into()
         .map_err(|_| "public key is not 32 bytes".to_string())?;
 
-    // Verify the signature.
     signing::verify(checksum.as_bytes(), signature, &pub_arr)
         .map_err(|e| format!("signature invalid: {e}"))
 }
 
 /// Verify the registry's counter-signature over a published package.
-///
-/// Reconstructs the canonical message and verifies against the registry's
-/// public key. Returns `Ok(())` on success.
 fn verify_registry_signature(
     api_client: &client::RegistryClient,
     name: &str,
@@ -2254,8 +2231,6 @@ fn cmd_list(registry: &registry::Registry) {
     }
 }
 
-// ── new commands ─────────────────────────────────────────────────────────────
-
 fn cmd_search(
     query: &str,
     category: Option<&str>,
@@ -2264,7 +2239,6 @@ fn cmd_search(
     registry: &registry::Registry,
     registry_name: Option<&str>,
 ) {
-    // Try remote registry search first.
     let api_client = make_client(registry_name);
     match api_client.search(query, category, page, per_page) {
         Ok(result) => {
@@ -2395,7 +2369,6 @@ fn cmd_info(package: &str, registry: &registry::Registry, registry_name: Option<
         std::process::exit(1);
     }
 
-    // Find the latest version by semver.
     let latest = versions
         .iter()
         .filter_map(|p| {
@@ -2486,7 +2459,6 @@ fn cmd_tree(registry: &registry::Registry) {
         };
         println!("{prefix}{name}@{resolved}");
 
-        // Check if this dep itself has dependencies.
         let dep_toml = registry
             .package_dir_for(&config::default_registry_identity(), name, &resolved)
             .join("hew.toml");
@@ -2576,7 +2548,6 @@ fn cmd_remove(package: &str) {
 
     match manifest::remove_dependency(&manifest_path, package) {
         Ok(true) => {
-            // Remove local project package materialization if it exists.
             let link = match crate::paths::package_link(&project_packages_path(&cwd), package) {
                 Ok(link) => link,
                 Err(e) => {
@@ -2689,8 +2660,6 @@ fn cmd_outdated(registry: &registry::Registry) {
         println!("{name:<30} {current:<15} {latest:<15} {status}");
     }
 }
-
-// ── new registry commands ────────────────────────────────────────────────────
 
 fn cmd_login() {
     let api_client = client::RegistryClient::new();
@@ -2832,9 +2801,8 @@ fn register_signing_key(
 /// Register the signing key already on disk with the registry.
 ///
 /// Publishing signs with `~/.hew/keys/id_ed25519`, and the registry rejects a
-/// signature from a key it does not know. Before this command the only way to
-/// register an existing key was to delete it and generate another, which
-/// invalidates every signature the old key ever made.
+/// signature from a key it does not know; generating a new key instead would
+/// invalidate every signature the old key made.
 fn cmd_key_register(registry_name: Option<&str>) {
     let key_dir = signing::default_key_dir();
     let keypair = match signing::load_keypair(&key_dir) {
@@ -3063,7 +3031,6 @@ fn cmd_index_sync() {
     let index_dir = config::local_index_path();
 
     if index_dir.join(".git").exists() {
-        // Pull latest changes.
         eprintln!("Updating local index...");
         let status = std::process::Command::new("git")
             .args(["pull", "--ff-only"])
@@ -3084,7 +3051,6 @@ fn cmd_index_sync() {
             }
         }
     } else {
-        // Clone the index.
         eprintln!("Cloning registry index...");
         if let Some(parent) = index_dir.parent() {
             let _ = std::fs::create_dir_all(parent);
@@ -3157,7 +3123,6 @@ fn cmd_index_list(package: &str) {
         std::process::exit(1);
     }
 
-    // Check for deprecation metadata alongside the package index file.
     let deprecation_path = index_dir.join(index::deprecation_path(package));
     if let Ok(content) = std::fs::read_to_string(&deprecation_path) {
         if let Ok(info) = serde_json::from_str::<index::DeprecationInfo>(&content) {
@@ -4596,7 +4561,6 @@ mod tests {
         std::fs::create_dir_all(&pkg_dir).unwrap();
         std::fs::write(pkg_dir.join("marker"), "x").unwrap();
 
-        // Remove the dependency from manifest directly.
         let removed = manifest::remove_dependency(&path, "std.net.http").unwrap();
         assert!(removed);
         let m = manifest::parse_manifest(&path).unwrap();

@@ -1620,7 +1620,6 @@ mod tests {
         )
     }
 
-    /// Helper to run tests from inline source.
     fn run_inline(source: &str) -> TestSummary {
         run_inline_with_timeout(source, DEFAULT_TEST_TIMEOUT)
     }

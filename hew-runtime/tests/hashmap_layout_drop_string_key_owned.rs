@@ -1,7 +1,4 @@
-//! W4.001 Stage C0a — String-key ownership witness test.
-//!
-//! Plan rev6 §4 "Mapping to the equivalent legacy semantics": the layout
-//! kernel only moves bytes; the caller is responsible for producing owned
+//! String-key ownership witness: the layout kernel only moves bytes; the caller is responsible for producing owned
 //! K + V bytes (via `strdup`/Box-into-raw/Layout-record clone) BEFORE
 //! calling `hew_hashmap_insert_layout`.
 //!
@@ -217,8 +214,7 @@ fn string_key_caller_owns_duplicate_on_insert_overwrite() {
         });
         assert_eq!(STRING_FREE_COUNT.load(Ordering::SeqCst), 0);
 
-        // Overwrite with a fresh equal-content K_in. Per plan rev6 §4
-        // contract-table occupied-slot row + invariant 5: kernel does NOT
+        // Overwrite with a fresh equal-content K_in. The kernel does NOT
         // drop the stored K (it stays in the slot); it also does NOT drop
         // K_in (caller's responsibility). So STRING_FREE_COUNT stays 0
         // until the caller explicitly frees K_in.

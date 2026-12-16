@@ -282,14 +282,14 @@ fn from_name_all_aliases() {
     // `Char` is a retired alias; it must not resolve.
     assert_eq!(Ty::from_name("Char"), None);
     assert_eq!(Ty::from_name("string"), Some(Ty::String));
-    assert_eq!(Ty::from_name("String"), None); // uppercase removed per Q57/R14
-                                               // `str` is a retired alias; it must not resolve.
+    assert_eq!(Ty::from_name("String"), None);
+    // `str` is a retired alias; it must not resolve.
     assert_eq!(Ty::from_name("str"), None);
     assert_eq!(Ty::from_name("bytes"), Some(Ty::Bytes));
     // `Bytes` is a retired alias; it must not resolve.
     assert_eq!(Ty::from_name("Bytes"), None);
     assert_eq!(Ty::from_name("duration"), Some(Ty::Duration));
-    assert_eq!(Ty::from_name("Duration"), None); // uppercase removed per Q57/R14
+    assert_eq!(Ty::from_name("Duration"), None);
     assert_eq!(Ty::from_name("()"), Some(Ty::Unit));
     assert_eq!(Ty::from_name("!"), Some(Ty::Never));
 }
@@ -300,8 +300,8 @@ fn from_name_unknown_returns_none() {
     assert_eq!(Ty::from_name("HashMap"), None);
     assert_eq!(Ty::from_name("NonExistent"), None);
     assert_eq!(Ty::from_name(""), None);
-    assert_eq!(Ty::from_name("String"), None); // uppercase removed per Q57/R14
-    assert_eq!(Ty::from_name("Duration"), None); // uppercase removed per Q57/R14
+    assert_eq!(Ty::from_name("String"), None);
+    assert_eq!(Ty::from_name("Duration"), None);
 }
 
 #[test]
@@ -369,8 +369,8 @@ fn canonical_lowering_name_round_trips_through_from_name() {
 
 #[test]
 fn actor_handle_accessor() {
-    // An actor handle carries the actor's own name and type args directly
-    // (D489: an actor is the type of its handle).
+    // An actor is the type of its handle: it carries the actor's own name
+    // and type args directly.
     let ty = Ty::actor_for_test("Counter", vec![]);
     assert_eq!(ty.as_actor_handle(), Some(&ty));
     assert_eq!(

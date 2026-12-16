@@ -1,8 +1,5 @@
-//! W4.001 Stage C0a — drop-on-free contract test.
-//!
-//! Plan rev6 §4 "Acquisition / ownership contract" (free row) +
-//! invariant 4: "Free drops every occupied K+V. Tombstoned slots already
-//! dropped at remove-time and must not be re-dropped."
+//! Drop-on-free contract: free drops every occupied K+V. Tombstoned slots
+//! were already dropped at remove time and must not be dropped again.
 
 #![expect(
     clippy::undocumented_unsafe_blocks,

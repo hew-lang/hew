@@ -13,7 +13,7 @@ pub use scalar::{eval_scalar_const_expr, integer_literal_as_float};
 
 /// Module-level constexpr environment threaded into the integer evaluators.
 ///
-/// Values use the same `i128` carrier as parser literals (D421), which holds
+/// Values use the same `i128` carrier as parser literals, which holds
 /// every Hew integer type exactly and lets arithmetic distinguish a typed
 /// overflow from a literal that is simply outside its declaration.
 /// The machine-const wrapper below still exposes its historical `u64`/`usize`
@@ -215,7 +215,7 @@ fn eval_inner_inner(
     }
     #[allow(
         clippy::match_same_arms,
-        reason = "explicit variants preserve exhaustive-traversal posture (LESSONS)"
+        reason = "explicit variants keep the traversal exhaustive"
     )]
     match &expr.0 {
         Expr::Literal(Literal::Integer { value, .. }) => Ok(*value),
@@ -341,9 +341,8 @@ fn eval_binary(
         BinaryOp::WrappingAdd => target.wrap(l.wrapping_add(r)),
         BinaryOp::WrappingSub => target.wrap(l.wrapping_sub(r)),
         BinaryOp::WrappingMul => target.wrap(l.wrapping_mul(r)),
-        // All other binary operators (comparison, boolean, bitwise,
-        // wrapping arithmetic, ranges) are NotConstant for Phase 0:
-        // the constexpr surface is intentionally arithmetic-only.
+        // Comparisons, boolean operators and ranges are not constant: the
+        // constexpr surface is intentionally arithmetic-only.
         BinaryOp::Equal
         | BinaryOp::NotEqual
         | BinaryOp::Less
@@ -443,7 +442,7 @@ mod tests {
             span(Expr::Ident(hew_parser::ast::Ident::new("MAX_SIZE"))),
             int(4),
         );
-        // `MAX_SIZE * 4` per R268=B — the FOO * 4 acceptance case.
+        // `MAX_SIZE * 4`.
         assert_eq!(eval_const_expr(&expr, &env), Ok(256));
     }
 

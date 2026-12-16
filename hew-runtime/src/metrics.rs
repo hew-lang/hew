@@ -549,7 +549,7 @@ fn with_slot<R>(handle: i64, f: impl FnOnce(&AtomicI64) -> R) -> Option<R> {
     })
 }
 
-// --- Public register-or-get entry points (called by the FFI ABI in slice 2). -
+// --- Public register-or-get entry points ----------------------------------
 
 /// Register (or get) an unlabelled counter. Idempotent on name+kind.
 #[must_use]
@@ -1772,8 +1772,7 @@ mod tests {
     /// `read_u64` is a pure read and must tolerate a missing runtime, returning
     /// `None` rather than aborting "no runtime installed". `observe::read_u64`
     /// reaches it for any unknown name with no runtime guard installed (the
-    /// observe read tests), which is the path that aborted before the fix. With
-    /// no runtime there is no registry, so any name reads as absent.
+    /// observe read tests). With no runtime, any name reads as absent.
     #[test]
     fn read_u64_tolerates_no_runtime() {
         // Exclude every test that installs a runtime, and install none.

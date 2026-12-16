@@ -21,10 +21,8 @@ use strum::EnumIter;
 /// alphabetical by C-symbol leaf to ease diffing against the allowlist.
 ///
 /// `non_exhaustive` is INTENTIONALLY OMITTED — this enum's whole purpose
-/// is fail-closed exhaustiveness across consumer match sites (LESSONS P0
-/// `match-fail-closed`). A future contributor cannot silently extend it
-/// behind a wildcard arm; every consumer must add the new arm at the
-/// next slice.
+/// is fail-closed exhaustiveness across consumer match sites: every
+/// consumer must add an arm for a new variant.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, EnumIter, Serialize, Deserialize)]
 #[cfg_attr(feature = "sandbox-schema", derive(schemars::JsonSchema, ts_rs::TS))]
 pub enum RuntimeCallFamily {
@@ -201,7 +199,7 @@ pub enum RuntimeCallFamily {
     NodeShutdown,
     NodeStart,
 
-    // --- User metrics (#1862) -----------------------------------------------
+    // --- User metrics -----------------------------------------------
     // `std::metrics` emit path: register-or-get + mutate developer-defined
     // counters/gauges/histograms (and their labelled `*Vec` forms). Non-
     // suspending, non-consuming (handles are Copy index IDs).

@@ -483,11 +483,9 @@ impl LowerCtx<'_> {
                 self.source_declaration(&span, hew_types::DeclarationKind::ActorMethod, index)
             })
             .collect::<Option<Vec<_>>>()?;
-        // An actor-body plain `fn` is callable from the actor's own handlers,
-        // hooks, `init`, and sibling methods (#3285). The checker files its
-        // signature under the actor method declaration. Register its emitted
-        // body under that exact declaration before any caller is lowered.
-        // `#[on(...)]` hooks are excluded: the runtime enters them.
+        // An actor's plain `fn` is called from its own handlers, hooks, `init`
+        // and sibling methods, so register its body before any caller is
+        // lowered. `#[on(...)]` hooks are excluded: the runtime enters them.
         let registry_owner = decl_module.map_or_else(
             || decl.name.to_string(),
             |module| format!("{module}.{}", decl.name),

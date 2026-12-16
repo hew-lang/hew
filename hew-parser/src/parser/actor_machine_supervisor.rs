@@ -1320,9 +1320,8 @@ impl Parser<'_> {
         };
 
         // Optional construction-time config params: `supervisor App(config: T)`.
-        // Mirrors the actor `init(params)` shape; the child init-arg exprs in the
-        // body reference these bindings, so a child's init value can derive from
-        // runtime config (the v0.6 init-closure restart model's dynamic source).
+        // Child init-arg exprs may reference these, so a child's init value can
+        // derive from runtime config.
         let params = if self.eat(&Token::LeftParen) {
             let params = self.parse_params();
             self.expect(&Token::RightParen)?;

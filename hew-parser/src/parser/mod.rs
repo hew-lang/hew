@@ -100,7 +100,6 @@ pub(crate) enum TypeParseContext {
 /// Parse an integer literal string, returning both value and radix.
 ///
 /// Handles hex (`0x`), octal (`0o`), binary (`0b`) prefixes and underscore separators.
-/// Merges the old `parse_int_literal` + `detect_int_radix` to avoid scanning twice.
 ///
 /// The value is the exact mathematical magnitude in an `i128` carrier (D421),
 /// so every Hew integer type -- including `u64::MAX` and `i64::MIN` -- is
@@ -242,8 +241,8 @@ pub(crate) fn unquote_str(s: &str) -> &str {
 ///
 /// The parameterized form `#[on(<event>)]` uses a single attribute name
 /// `on` with the hook kind as a positional argument. Recognized events
-/// are `start`, `stop`, `crash`, `exit`, and `down` (`upgrade` left this
-/// list at HEW-SPEC-2026 §12.6). Validation of the event identifier and
+/// are `start`, `stop`, `crash`, `exit`, and `down` (HEW-SPEC-2026 §12.6).
+/// Validation of the event identifier and
 /// per-event signature shape lives in the type-checker
 /// (`hew-types::check::items`).
 pub(crate) fn is_lifecycle_hook_attr(name: &str) -> bool {
@@ -660,9 +659,7 @@ fn split_string_parts(
             continue;
         }
 
-        // Check for expression opening marker
         if inner[byte_pos..].starts_with(expr_open) {
-            // Flush accumulated literal text
             if !literal_buf.is_empty() {
                 parts.push(StringPart::Literal(std::mem::take(&mut literal_buf)));
             }

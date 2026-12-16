@@ -3,12 +3,8 @@
 //! associated/return types eagerly — exactly as the user-record concrete
 //! receiver path already does.
 //!
-//! Before the fix, `try_dispatch_primitive_trait_method` keyed on the
-//! type-erased canonical key (`"Vec"`, element discarded) and returned the raw
-//! signature's return type, leaving `Self::Output` / `Option<T>` returns as an
-//! unresolved inference var that escaped to the checker output boundary
-//! (`InferenceFailed`). The user-record (`Ty::Named`) path bound and projected
-//! correctly, so the asymmetry only bit builtin receivers (Vec/HashMap/...).
+//! Keying on the type-erased canonical key (`"Vec"`) alone would leave
+//! `Self::Output` / `Option<T>` returns as an unresolved inference var.
 //!
 //! Each positive test co-asserts projection by feeding the projected element
 //! into a type-constrained position (a `fn` that requires the concrete type) —

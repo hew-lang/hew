@@ -1,8 +1,8 @@
 //! Match exhaustiveness: one column-wise coverage authority.
 //!
 //! A `match` is exhaustive when its arms leave no value of the scrutinee type
-//! uncovered, and a non-exhaustive `match` is an error for every scrutinee
-//! (D464): a run-time fallthrough reaches no arm at all.
+//! uncovered, and a non-exhaustive `match` is an error for every scrutinee:
+//! a run-time fallthrough reaches no arm at all.
 //!
 //! Coverage is decided on a pattern matrix — one row per unguarded arm leaf
 //! (or-patterns flattened), one column per live slot. Column zero is split

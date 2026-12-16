@@ -315,11 +315,7 @@ mod tests {
 
     #[test]
     fn substitute_replaces_structural_type_param_variant() {
-        // `ResolvedTy::TypeParam` is the encoding `from_ty_with_type_params`
-        // produces for a bare parameter reference (e.g. an impl method's
-        // `-> Option<T>` return type); it is a distinct enum variant from
-        // the legacy `Named { args: [] }` form and must substitute the
-        // same way.
+        // `ResolvedTy::TypeParam` must substitute like a bare `Named` parameter.
         let params = vec![hew_types::ParamHead::for_test("T")];
         let args = vec![ResolvedTy::I64];
         let ty = ResolvedTy::TypeParam {

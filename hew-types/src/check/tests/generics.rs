@@ -186,11 +186,8 @@ fn main() {
     }
 }
 
-/// F4 regression: an explicit-turbofish generic call (`id<i64>(5)`) must
-/// record its resolved type arguments in `call_type_args`. Before the fix
-/// the checker only recorded inferred sites (`type_args.is_none()`), so the
-/// turbofish entry was missing — HIR/MIR then found no monomorphization
-/// data and MIR fell through to the "function call NYI" diagnostic.
+/// An explicit-turbofish generic call (`id<i64>(5)`) must record its resolved
+/// type arguments in `call_type_args`, or MIR finds no monomorphization data.
 #[test]
 fn turbofish_generic_call_records_call_type_args() {
     let source = r"
@@ -240,7 +237,7 @@ fn turbofish_generic_call_records_call_type_args() {
     );
 }
 
-/// F4 regression: multi-parameter turbofish records every resolved arg in
+/// Multi-parameter turbofish records every resolved arg in
 /// declaration order.
 #[test]
 fn multi_param_turbofish_records_all_call_type_args() {
@@ -277,7 +274,7 @@ fn multi_param_turbofish_records_all_call_type_args() {
     );
 }
 
-/// F7: a return-type-polymorphic generic constructor call records its resolved
+/// A return-type-polymorphic generic constructor call records its resolved
 /// type argument in `call_type_args` even though `T` is determined by the
 /// EXPECTED RETURN TYPE (here the `let` annotation), not by any argument. The
 /// recorder runs inside `synthesize` while `T` is still an unbound inference
@@ -363,7 +360,7 @@ fn main() {
     );
 }
 
-/// F7 boundary: the call-type-arg recorder now **defers** instead of dropping.
+/// The call-type-arg recorder **defers** instead of dropping.
 /// A type argument that is still an unbound inference var at recording time is
 /// snapshotted so a later binding — via the expected return type, which
 /// `check_against` unifies in only *after* `synthesize` already ran this
@@ -2517,10 +2514,7 @@ fn out_of_scope_type_param_rejected_in_every_item_signature_path() {
     // The scope-aware exemption must hold at EVERY primary item-signature
     // registration path, not just free functions. Each case below declares a
     // decoy `fn id<T>` so `T` IS in the program-wide `declared_type_param_names`
-    // set — the exact condition under which the old program-wide fallback
-    // silently exempted an out-of-scope `T`, admitting an opaque `Ty::named`
-    // that only aborted later as `E_MIR: unknown type` at the MIR boundary.
-    // Every case must instead reject AT the annotation with `unknown type `T``.
+    // set. Every case must still reject AT the annotation with `unknown type `T``.
     let cases = [
         (
             "actor non-receive method",
@@ -2738,7 +2732,7 @@ fn struct_init_overflow_in_expected_type() {
     );
 }
 
-// ── Explicit type args at struct init site (F1 fix) ────────────────────────
+// ── Explicit type args at struct init site ─────────────────────────────────
 
 #[test]
 fn struct_init_explicit_type_arg_seeds_substitution() {
@@ -3484,8 +3478,7 @@ fn error_return_type_does_not_suppress_match_arm_diagnostics() {
     let mut checker = Checker::new(ModuleRegistry::new(vec![]));
     let output = checker.check_program(&result.program);
     // We expect at least two errors: one for UnknownType and one for the
-    // arm type mismatch (string vs i64). Before the fix only the
-    // UnknownType error appeared.
+    // arm type mismatch (string vs i64).
     let arm_mismatch = output.errors.iter().any(|e| {
         let msg = format!("{e:?}");
         msg.contains("TypeMismatch") || msg.contains("mismatch")
@@ -3499,11 +3492,8 @@ fn error_return_type_does_not_suppress_match_arm_diagnostics() {
 }
 
 // -------------------------------------------------------------------------
-// Structural-bounds scaffold tests (E1)
-//
-// These tests verify the `type_structurally_satisfies` scaffold and the
-// updated `type_satisfies_trait_bound` fallback without changing any
-// existing program behaviour.
+// Structural-bounds tests: `type_structurally_satisfies` and the
+// `type_satisfies_trait_bound` fallback.
 // -------------------------------------------------------------------------
 
 // -------------------------------------------------------------------------

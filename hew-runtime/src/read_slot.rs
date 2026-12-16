@@ -93,8 +93,7 @@ pub enum ReadStatus {
     /// convention: an empty triple).
     Eof = 2,
     /// A hard read error / HUP occurred. The resume edge binds an empty `bytes`
-    /// (the error variant is the empty-buffer signal the blocking path also
-    /// uses; NEW-6 layers a typed-error surface on top of this).
+    /// (the same empty-buffer signal the blocking path uses).
     Error = 3,
     /// The suspended read was explicitly cancelled before readiness completed.
     Cancelled = 4,

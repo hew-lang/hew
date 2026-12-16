@@ -1,7 +1,5 @@
 //! Checker resolution for module-qualified value-constructor references.
 //!
-//! Slice I-b lands the semantic-resolution side of the
-//! `module.Type::Variant` substrate (parser side I-a landed at 24c951f5).
 //! These tests verify:
 //!   - positive: struct-variant initializer (`m.E::V { fields }`)
 //!   - positive: unit-variant reference (`m.E::V`)

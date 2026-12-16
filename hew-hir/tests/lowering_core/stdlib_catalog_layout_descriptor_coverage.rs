@@ -1,16 +1,7 @@
-//! W4.001 Stage C0b — stdlib catalog layout-descriptor coverage gate.
-//!
-//! Every scalar / string / bytes / unit type in C0a's scope must have a
-//! `BuiltinLinkage::LayoutDescriptorSymbol` catalog entry naming the
-//! `#[no_mangle] pub static` runtime symbol that exports its descriptor.
-//! Coverage gap = test fail.
-//!
-//! Named-record descriptors are intentionally *not* enumerated here.
-//! Per plan §4 Stage C0b ("descriptors materialized on demand via the
-//! existing Named-record Layout machinery"), they are not shipped as
-//! fixed statics — Stage C-1c synthesizes per-record descriptors at
-//! call-site materialization time. The coverage check is therefore
-//! restricted to the fixed-set primitive types.
+//! Every scalar, string, bytes and unit type must have a
+//! `BuiltinLinkage::LayoutDescriptorSymbol` catalog entry naming the runtime
+//! static that exports its descriptor. Named-record descriptors are
+//! synthesized on demand and are not listed.
 
 use std::collections::BTreeSet;
 

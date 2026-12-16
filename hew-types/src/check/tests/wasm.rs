@@ -743,7 +743,7 @@ fn main() {
         );
     }
 
-    /// Regression for PR #920: a user-defined bare function named
+    /// A user-defined bare function named
     /// `random_bytes` must never trigger any `PlatformLimitation` diagnostic.
     #[test]
     fn wasm_user_defined_random_bytes_does_not_reject() {
@@ -761,7 +761,7 @@ fn main() {
         );
     }
 
-    // ── Issue #2135: value-position (first-class fn reference) wasm checks ─
+    // ── value-position (first-class fn reference) wasm checks ──────────────
 
     #[test]
     fn wasm_admits_crypto_random_bytes_value_position() {
@@ -804,7 +804,7 @@ fn main() {
 
     // ── Native sibling tests: no platform error on non-wasm target ────────
 
-    // ── Additional value-position coverage: net, http_client, encrypt (#2135) ─
+    // ── Additional value-position coverage: net, http_client, encrypt ─
     // These tests verify that the manifest-generated module rejection slice
     // covers representative native-only modules in the value-position path.
 
@@ -1380,7 +1380,6 @@ fn register() {
         // `s.nonexistent_method(undefined_arg)` must report BOTH:
         //   - "no method `nonexistent_method` on string"
         //   - "undefined variable `undefined_arg`"
-        // Before the fix, only the first error was reported.
         let kinds =
             check_error_cascade(r"fn foo(s: string) { s.nonexistent_method(undefined_arg) }");
         assert!(

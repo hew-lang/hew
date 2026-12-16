@@ -105,9 +105,9 @@ impl Checker {
         relate(&mut sig.return_type, &declared.return_type);
     }
 
-    /// Stage A2: dispatch a method call on a primitive or compiler-builtin
+    /// Dispatch a method call on a primitive or compiler-builtin
     /// generic receiver to a user `impl Trait for <kind>` body via the
-    /// `primitive_trait_impls` side table populated in Stage A1.
+    /// `primitive_trait_impls` side table.
     ///
     /// Receiver-keyed (NOT trait-name-keyed): the lookup goes through
     /// `lookup_primitive_trait_method`, which keys on the canonical receiver
@@ -502,7 +502,7 @@ impl Checker {
         }
     }
 
-    /// Stage A3: UFCS form of [`Self::try_dispatch_primitive_trait_method`].
+    /// UFCS form of [`Self::try_dispatch_primitive_trait_method`].
     ///
     /// `Display::fmt(x)` registers `Display::fmt` in `fn_sigs` with the
     /// receiver param stripped (the `Trait::method` key triggers the

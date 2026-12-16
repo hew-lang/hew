@@ -629,8 +629,8 @@ fn consume(s: Stream<bytes>) {
 
 #[test]
 fn method_call_stream_map_fails_closed_with_honest_diagnostic() {
-    // The callback adapters (`map`/`filter`) are not part of the pipe surface
-    // (D506): there is no type-erased runtime entry for a user callback over
+    // The callback adapters (`map`/`filter`) are not part of the pipe surface:
+    // there is no type-erased runtime entry for a user callback over
     // a `Stream<T>`. They fail closed at the checker with exactly one
     // ordinary `UndefinedMethod` diagnostic and record no receiver-kind
     // metadata — no special adapter carve-out.
@@ -1096,7 +1096,7 @@ fn for_receive_generator_int_stream_typechecks() {
 /// A `gen fn` return type that spells the generator handle
 /// `Generator<Y, R>` instead of the yield type `Y` is `E_GEN_RETURN_SPELLING`
 /// (HEW-SPEC-2026 §4.12), not a fallthrough type mismatch on the first
-/// `yield`. #3265.
+/// `yield`.
 #[test]
 fn gen_fn_return_type_spelling_generator_handle_rejected() {
     let output = typecheck_inline(
@@ -1533,13 +1533,10 @@ fn lambda_actor_non_send_param_rejected() {
 
 #[test]
 fn actor_ref_send_method_requires_send_payload() {
-    // Previously this test asserted `InvalidSend` for a non-Send `Rc<i64>`
-    // payload.  After the anonymous-payload send surface was formally retired
-    // (issue #2122), `sink.send(rc)` is rejected *earlier* — at the
-    // `UndefinedMethod` gate that fires when the actor has no `receive fn send`
-    // handler — so the `InvalidSend` check never runs.  The payload-Send bound
-    // no longer matters for this shape; the whole call is rejected.  Confirm
-    // that the call is indeed rejected with `UndefinedMethod` (actionable
+    // With no anonymous-payload send surface, `sink.send(rc)` is rejected at
+    // the `UndefinedMethod` gate (the actor has no `receive fn send`), before
+    // any payload-Send check. Confirm that the call is rejected with
+    // `UndefinedMethod` (actionable
     // diagnostic: "add `receive fn send(...)` or use a named handler").
     let output = typecheck_inline(
         r"actor Sink {
@@ -1565,10 +1562,8 @@ fn main() {
     );
 }
 
-/// Regression test for F-02: `receive fn -> Option<i64>` must typecheck without
-/// `E_DUPLEX_NON_SEND`. Before the fix, `Option` fell through the marker-derivation
-/// arms to `type_fields.get("Option") → None → false`, so every ask-shaped receive fn
-/// returning `Option<T>` was incorrectly rejected.
+/// `receive fn -> Option<i64>` must typecheck without `E_DUPLEX_NON_SEND`:
+/// `Option` derives Send from its argument.
 #[test]
 fn actor_receive_fn_option_reply_accepted() {
     let output = typecheck_inline(
@@ -1694,7 +1689,7 @@ fn actor_lambda_self_escape_rejected() {
 }
 
 /// Lambda actor recursive self-call via let-binding name typechecks clean.
-/// The let-binding name is the recursion handle (architecture §5.9 ratification 2).
+/// The let-binding name is the recursion handle.
 #[test]
 fn lambda_actor_recursive_self_call_typechecks() {
     let output = typecheck_inline(
@@ -2603,7 +2598,7 @@ fn main() {
     );
 }
 
-// ── Range literal inference (PR #628 follow-up) ──────────────────────────────
+// ── Range literal inference ──────────────────────────────────────────────────
 
 /// Range bounds recorded with the correct element type when the for-loop body
 /// constrains the induction variable to i32.
@@ -3113,9 +3108,8 @@ fn slice_param_annotation_accepted_as_vec_alias() {
 
 #[test]
 fn loader_registered_module_slice_signature_accepted_as_vec_alias() {
-    // Regression test for issue #856. Originally a module exporting `[T]`-typed
-    // signatures was rejected at import. Since `[T]` is now an alias for `Vec<T>`,
-    // such a module must import cleanly — the slice annotation is lowered to Vec<i32>
+    // `[T]` is an alias for `Vec<T>`, so a module exporting `[T]`-typed
+    // signatures must import cleanly — the slice annotation is lowered to Vec<i32>
     // in the registry loader before any error path is reached.
     let unique = SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -3952,7 +3946,7 @@ fn native_allows_crypto_encrypt_and_sign_module_calls() {
 }
 
 // ===========================================================================
-// Machine pipe elements (transition-watch lane, stage-0 pin)
+// Machine pipe elements
 // ===========================================================================
 
 /// A monomorphic machine value as a pipe element typechecks clean —

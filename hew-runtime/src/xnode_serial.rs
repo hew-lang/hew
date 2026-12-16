@@ -399,7 +399,7 @@ mod tests {
     // function pointer disambiguates colliding `msg_type` integers. A frame for
     // actor B can only ever select B's codec; A's codec is keyed under A's
     // dispatch pointer and is unreachable from B's identity. Without the
-    // dispatch key (the pre-fix `msg_type`-only registry) the second
+    // dispatch key the second
     // registration overwrites the first, so one actor's frames are silently
     // decoded by the other actor's codec — remote type-confusion.
     //

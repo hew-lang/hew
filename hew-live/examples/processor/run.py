@@ -55,14 +55,19 @@ def enrol(name, directory, resume):
     return public["node_id"]
 
 
+def stage_caller(contracts, project):
+    """Give the operator and its tests the same public interfaces and sources."""
+    for module in ("control.hew", "processor.hew"):
+        shutil.copyfile(contracts / module, project / module)
+    for module in ("main.hew", "pool.hew", "portable.hew"):
+        shutil.copyfile(HERE / module, project / module)
+
+
 def build_coordinator(contracts, output):
     """Build a caller from a provider's public interfaces in a fresh project."""
     with tempfile.TemporaryDirectory(prefix="hew-caller-") as scratch:
         project = Path(scratch)
-        for module in ("control.hew", "processor.hew"):
-            shutil.copyfile(contracts / module, project / module)
-        for module in ("main.hew", "pool.hew", "portable.hew"):
-            shutil.copyfile(HERE / module, project / module)
+        stage_caller(contracts, project)
         subprocess.run(
             [HEW, "build", "main.hew", "-o", output.resolve()],
             cwd=project,
@@ -111,10 +116,9 @@ def build(root, check, actor, jobs, *, resume=False):
     if check:
         caller = root / "caller"
         caller.mkdir()
-        for source in HERE.glob("*.hew"):
-            shutil.copy(source, caller)
-        for source in contracts.glob("*.hew"):
-            shutil.copy(source, caller)
+        stage_caller(contracts, caller)
+        for module in ("queue_test.hew", "jobs.hew"):
+            shutil.copyfile(HERE / module, caller / module)
         run(HEW, "test", caller / "queue_test.hew")
         # A leftover object in the launch directory must not participate
         # in the operator's private native and portable build.

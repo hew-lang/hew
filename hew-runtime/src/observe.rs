@@ -270,11 +270,6 @@ pub(crate) fn record_actor_restart() {
     ACTORS_RESTARTS_TOTAL.fetch_add(1, Ordering::Relaxed);
 }
 
-#[no_mangle]
-pub extern "C" fn hew_observe_hot_tier_enabled() -> i32 {
-    i32::from(observe_hot_tier_enabled())
-}
-
 /// A turn cannot wait for its own attribution, even on a single worker.
 #[no_mangle]
 pub extern "C" fn hew_observe_barrier() -> i64 {
@@ -400,7 +395,6 @@ pub(crate) fn observe_dispatch_abandon(ticket: ObserveDispatchTicket) {
     observe_dispatch_close(ticket);
 }
 
-#[no_mangle]
 pub extern "C" fn hew_observe_probe_turn(
     dispatch_ptr: *const c_void,
     msg_type: i32,
@@ -419,7 +413,6 @@ pub extern "C" fn hew_observe_probe_turn(
     });
 }
 
-#[no_mangle]
 pub extern "C" fn hew_observe_probe_suspend(dispatch_ptr: *const c_void) {
     if !observe_hot_tier_enabled() || dispatch_ptr.is_null() {
         return;

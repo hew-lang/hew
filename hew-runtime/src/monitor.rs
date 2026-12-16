@@ -1784,7 +1784,6 @@ unsafe fn register_local_monitor(
 ///
 /// # Safety
 /// `out_monitor_id` must be writable.
-#[no_mangle]
 pub unsafe extern "C" fn hew_native_actor_monitor(
     target: HewLocalPidId,
     out_monitor_id: *mut u64,
@@ -1877,7 +1876,6 @@ pub unsafe extern "C" fn hew_native_actor_monitor(
 ///
 /// # Safety
 /// `out_monitor_id` must be writable when non-null.
-#[no_mangle]
 pub unsafe extern "C" fn hew_local_pid_monitor(
     watcher: HewLocalPidId,
     target: HewLocalPidId,

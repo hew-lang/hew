@@ -48,7 +48,7 @@ fn get_last_error() -> String {
 /// separates a valid empty codec result from a failed one: both produce zero
 /// bytes, only the failure leaves a reason here.
 /// The returned legacy C string is released with [`hew_cabi::cabi::free_cstring`].
-#[no_mangle]
+#[must_use]
 pub extern "C" fn hew_compress_last_error() -> *mut c_char {
     let message = LAST_ERROR.with(|error| error.borrow_mut().take());
     str_to_malloc(&message.unwrap_or_default())
@@ -295,7 +295,6 @@ unsafe fn hew_zlib_decompress_with_limit(
 ///
 /// `data` must point to at least `len` readable bytes, or be null when `len`
 /// is 0. `out_len` must point to a writable `usize`.
-#[no_mangle]
 pub unsafe extern "C" fn hew_gzip_compress(
     data: *const u8,
     len: usize,
@@ -315,7 +314,6 @@ pub unsafe extern "C" fn hew_gzip_compress(
 ///
 /// `data` must point to at least `len` readable bytes, or be null when `len`
 /// is 0. `out_len` must point to a writable `usize`.
-#[no_mangle]
 pub unsafe extern "C" fn hew_gzip_decompress(
     data: *const u8,
     len: usize,
@@ -336,7 +334,6 @@ pub unsafe extern "C" fn hew_gzip_decompress(
 ///
 /// `data` must point to at least `len` readable bytes, or be null when `len`
 /// is 0. `out_len` must point to a writable `usize`.
-#[no_mangle]
 pub unsafe extern "C" fn hew_deflate_compress(
     data: *const u8,
     len: usize,
@@ -357,7 +354,6 @@ pub unsafe extern "C" fn hew_deflate_compress(
 /// `data` must point to at least `len` readable bytes, or be null when `len`
 /// is 0. `out_len` must point to a writable `usize`. `max_output_len` is the
 /// caller-chosen decompression cap.
-#[no_mangle]
 pub unsafe extern "C" fn hew_deflate_decompress(
     data: *const u8,
     len: usize,
@@ -378,7 +374,6 @@ pub unsafe extern "C" fn hew_deflate_decompress(
 ///
 /// `data` must point to at least `len` readable bytes, or be null when `len`
 /// is 0. `out_len` must point to a writable `usize`.
-#[no_mangle]
 pub unsafe extern "C" fn hew_zlib_compress(
     data: *const u8,
     len: usize,
@@ -399,7 +394,6 @@ pub unsafe extern "C" fn hew_zlib_compress(
 /// `data` must point to at least `len` readable bytes, or be null when `len`
 /// is 0. `out_len` must point to a writable `usize`. `max_output_len` is the
 /// caller-chosen decompression cap.
-#[no_mangle]
 pub unsafe extern "C" fn hew_zlib_decompress(
     data: *const u8,
     len: usize,
@@ -418,7 +412,6 @@ pub unsafe extern "C" fn hew_zlib_decompress(
 /// `ptr` must be a pointer previously returned by one of the compression
 /// functions in this module, and must not have been freed already. Null is
 /// accepted (no-op).
-#[no_mangle]
 pub unsafe extern "C" fn hew_compress_free(ptr: *mut u8) {
     if ptr.is_null() {
         return;

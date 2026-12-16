@@ -185,7 +185,7 @@ pub(super) unsafe fn drop_reply_value(channel: *mut HewReplyChannel, value: *mut
 /// # Safety
 /// `waker` is a live descriptor. `drop_reply` destroys exactly the embedded
 /// resources of the reply type, without freeing the supplied wrapper.
-#[no_mangle]
+#[must_use]
 pub unsafe extern "C" fn hew_reply_channel_new_native(
     waker: *const HewWaker,
     drop_reply: Option<HewReplyDropFn>,
@@ -229,7 +229,6 @@ pub unsafe extern "C" fn hew_reply_channel_new_native(
 /// `channel` is the unique live receiver reference. `output` has `expected_size`
 /// writable bytes. After a terminal result, release the channel without polling
 /// again. The expected size and destructor describe the same reply type.
-#[no_mangle]
 pub unsafe extern "C" fn hew_reply_channel_poll_native(
     channel: *mut HewReplyChannel,
     expected_size: usize,
@@ -282,7 +281,6 @@ pub unsafe extern "C" fn hew_reply_channel_poll_native(
 ///
 /// # Safety
 /// `channel` is a live receiver, with no concurrent consuming observer.
-#[no_mangle]
 pub unsafe extern "C" fn hew_reply_channel_status_native(
     channel: *mut HewReplyChannel,
     expected_size: usize,
@@ -401,7 +399,6 @@ unsafe fn fail_native_request(channel: *mut HewReplyChannel, failure: i32) {
 /// `payload` is a malloc wrapper whose initialized fields belong to this call.
 /// `drop_payload` releases those fields without freeing the wrapper. `channel` is a live
 /// receiver reference with its wake target and reply destructor already set.
-#[no_mangle]
 pub unsafe extern "C-unwind" fn hew_actor_ask_submit_native(
     token: crate::lifetime::local_handles::HewLocalPidId,
     message: i32,

@@ -1857,7 +1857,6 @@ pub unsafe extern "C" fn hew_file_read_stream_open(path: *const HewString) -> *m
 /// # Safety
 ///
 /// `data` must point to at least `len` readable bytes.
-#[no_mangle]
 pub unsafe extern "C" fn hew_stream_from_bytes(
     data: *const u8,
     len: usize,
@@ -1883,7 +1882,6 @@ pub unsafe extern "C" fn hew_stream_from_bytes(
 ///
 /// `stream` must be a valid stream pointer. `out_size` must be a valid pointer
 /// to a `usize`.
-#[no_mangle]
 pub unsafe extern "C" fn hew_stream_next_sized(
     stream: *mut HewStream,
     out_size: *mut usize,
@@ -1937,7 +1935,6 @@ pub unsafe extern "C" fn hew_stream_next_sized(
 ///
 /// `stream` must be a valid stream pointer.  `buf` and `buf_cap` must point
 /// to valid, writable memory.
-#[no_mangle]
 pub unsafe extern "C" fn hew_stream_next_view(
     stream: *mut HewStream,
     buf: *mut *mut u8,
@@ -2025,7 +2022,6 @@ impl std::fmt::Debug for HewStreamRecvCancelCtx {
 ///
 /// `source` must be a `*mut HewStreamRecvCancelCtx` allocated in the caller's
 /// coroutine frame.  The underlying slot and stream must still be alive.
-#[no_mangle]
 pub unsafe extern "C" fn hew_stream_recv_cancel_cleanup(
     source: *mut std::ffi::c_void,
     _status: i32,
@@ -2309,7 +2305,6 @@ pub unsafe extern "C" fn hew_sink_finish(sink: *mut HewSink) {
 /// # Safety
 ///
 /// `stream` must be a valid `HewStream` pointer or null.
-#[no_mangle]
 pub unsafe extern "C" fn hew_stream_collect_string(stream: *mut HewStream) -> *mut HewString {
     let _ = take_last_error();
     if stream.is_null() {
@@ -2390,7 +2385,6 @@ pub unsafe extern "C" fn hew_file_read_stream_collect_string(
 /// # Safety
 ///
 /// `stream` must be a valid `HewStream` pointer or null.
-#[no_mangle]
 pub unsafe extern "C" fn hew_stream_count(stream: *mut HewStream) -> i64 {
     cabi_guard!(stream.is_null(), 0);
 
@@ -2428,7 +2422,6 @@ pub unsafe extern "C" fn hew_sink_write_string(sink: *mut HewSink, data: *const 
 /// # Safety
 ///
 /// `stream` must be a valid stream pointer.
-#[no_mangle]
 pub unsafe extern "C" fn hew_stream_is_closed(stream: *mut HewStream) -> i32 {
     cabi_guard!(stream.is_null(), 1);
 
@@ -2481,7 +2474,6 @@ pub unsafe extern "C" fn hew_stream_take(stream: *mut HewStream, n: i64) -> *mut
 /// `BytesTriple` (either its `ptr` null with `len == 0`, or `ptr` pointing to a
 /// `hew_bytes_*` allocation whose active region `[offset, offset + len)` is in
 /// bounds).
-#[no_mangle]
 pub unsafe extern "C" fn hew_sink_write_bytes(
     sink: *mut HewSink,
     data: *const crate::bytes::BytesTriple,
@@ -2532,7 +2524,6 @@ pub unsafe extern "C" fn hew_sink_write_bytes(
 ///
 /// `stream` is a live stream handle; `actor` is the awaiting actor
 /// (`hew_actor_self`); `slot` is a live read slot the caller created.
-#[no_mangle]
 pub unsafe extern "C" fn hew_stream_await_next(
     stream: *mut HewStream,
     actor: *mut crate::actor::HewActor,
@@ -2749,7 +2740,6 @@ pub unsafe extern "C" fn hew_stream_try_next_layout(
 /// # Safety
 ///
 /// `stream` is a valid stream handle; `slot` is the consumer's read slot.
-#[no_mangle]
 pub unsafe extern "C" fn hew_stream_detach_await(
     stream: *mut HewStream,
     slot: *mut crate::read_slot::HewReadSlot,
@@ -2771,7 +2761,6 @@ pub unsafe extern "C" fn hew_stream_detach_await(
 /// # Safety
 ///
 /// `sink` is a valid sink handle; `slot` is the producer's read slot.
-#[no_mangle]
 pub unsafe extern "C" fn hew_sink_detach_await(
     sink: *mut HewSink,
     slot: *mut crate::read_slot::HewReadSlot,

@@ -1794,8 +1794,6 @@ mod native_test_hooks {
 #[cfg(any(not(test), target_arch = "wasm32"))]
 mod native_test_hooks {
     #[inline]
-    pub(super) fn run_supervisor_access_hook_for_test() {}
-    #[inline]
     pub(super) fn run_supervisor_close_hook_for_test() {}
     #[inline]
     pub(super) fn run_supervisor_teardown_hook_for_test() {}
@@ -1814,6 +1812,8 @@ mod native_test_hooks {
 }
 
 #[cfg(all(test, not(target_arch = "wasm32")))]
+use native_test_hooks::run_supervisor_access_hook_for_test;
+#[cfg(all(test, not(target_arch = "wasm32")))]
 use native_test_hooks::{
     install_dynamic_child_reserved_hook_for_test, install_restart_spec_snapshot_hook_for_test,
     install_supervisor_access_hook_for_test, install_supervisor_close_hook_for_test,
@@ -1822,9 +1822,8 @@ use native_test_hooks::{
 };
 use native_test_hooks::{
     run_dynamic_child_reserved_hook_for_test, run_restart_spec_snapshot_hook_for_test,
-    run_supervisor_access_hook_for_test, run_supervisor_close_hook_for_test,
-    run_supervisor_teardown_hook_for_test, should_fail_delayed_restart_arm,
-    take_fail_next_supervisor_access_close,
+    run_supervisor_close_hook_for_test, run_supervisor_teardown_hook_for_test,
+    should_fail_delayed_restart_arm, take_fail_next_supervisor_access_close,
 };
 
 /// Close admission immediately; the teardown claim retains allocation ownership

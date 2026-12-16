@@ -114,7 +114,6 @@ pub unsafe extern "C" fn hew_cancel_token_release(token: *mut HewCancellationTok
 /// If `parent` is non-null, it must be a valid pointer returned by
 /// [`hew_cancel_token_new_child`] or borrowed from
 /// [`hew_task_scope_cancel_token`].
-#[no_mangle]
 pub unsafe extern "C" fn hew_cancel_token_new_child(
     parent: *mut HewCancellationToken,
 ) -> *mut HewCancellationToken {
@@ -162,7 +161,6 @@ pub(crate) unsafe fn token_deadline(
 ///
 /// `token` must be a valid pointer returned by [`hew_cancel_token_new_child`]
 /// or borrowed from [`hew_task_scope_cancel_token`].
-#[no_mangle]
 pub unsafe extern "C" fn hew_cancel_token_cancel(token: *mut HewCancellationToken, reason: i32) {
     cabi_guard!(token.is_null());
     // SAFETY: caller guarantees `token` is valid.

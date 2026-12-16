@@ -228,7 +228,6 @@ fn check_depth(slice: &[u8]) -> Result<(), String> {
 ///
 /// `json_str` must be a valid NUL-terminated C string.
 /// `out_len` must be a valid pointer to a `usize`.
-#[no_mangle]
 pub unsafe extern "C" fn hew_msgpack_from_json(
     json_str: *const c_char,
     out_len: *mut usize,
@@ -277,7 +276,7 @@ pub unsafe extern "C" fn hew_msgpack_from_json(
 /// # Safety
 ///
 /// `data` must point to at least `len` readable bytes.
-#[no_mangle]
+#[must_use]
 pub unsafe extern "C" fn hew_msgpack_to_json(data: *const u8, len: usize) -> *mut c_char {
     if data.is_null() || len == 0 {
         set_msgpack_last_error("msgpack: invalid input buffer");
@@ -330,7 +329,6 @@ pub extern "C" fn hew_msgpack_last_error() -> *mut HewString {
 ///
 /// `ptr` must be a pointer previously returned by a `hew_msgpack_*` byte-buffer
 /// (encode) function, and must not have been freed already.
-#[no_mangle]
 pub unsafe extern "C" fn hew_msgpack_free(ptr: *mut u8) {
     if ptr.is_null() {
         return;

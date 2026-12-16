@@ -112,7 +112,7 @@ pub extern "C" fn hew_after_private() {}
 
     generator.function_source.cache_clear()
     exports = generator.function_source()
-    for symbol in ("hew_gen_coro_destroy", "hew_pid_set_local_node"):
+    for symbol in ("hew_pid", "hew_checked_tcp_listen"):
         assert symbol in exports["native"], symbol
         assert symbol not in exports["wasm32-wasip1"], symbol
     print("PASS outer attributes determine WASI export availability")

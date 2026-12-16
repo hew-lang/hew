@@ -1,22 +1,11 @@
 //! Hew runtime: JWT (JSON Web Token) creation and validation.
 //!
 //! Provides HMAC-based JWT encoding, decoding, and validation for compiled Hew
-//! programs. The raw `hew_jwt_encode`/`hew_jwt_decode` entrypoints return
-//! strings from `str_to_malloc` (the header-aware C-string allocator),
-//! NUL-terminated; free them with [`hew_jwt_free`]. The Hew-facing `*_hew`
-//! entrypoints return managed strings, released with `hew_string_drop`.
+//! programs. The entry points return managed strings, released with
+//! `hew_string_drop`.
 use hew_auth::jwt;
 pub use hew_auth::jwt::HewJwtError;
-use hew_cabi::cabi::{cstr_to_str, str_to_malloc};
 use hew_cabi::string::{string_as_str, string_from_str, HewString};
-use std::os::raw::c_char;
-
-#[cfg(test)]
-use std::cell::Cell;
-#[cfg(test)]
-std::thread_local! {
-    static FAIL_NEXT_JWT_ALLOCATIONS: Cell<Option<usize>> = const { Cell::new(None) };
-}
 
 /// Store `err` in the per-actor slot by encoding its discriminant as a string.
 ///
@@ -73,137 +62,17 @@ fn last_jwt_error() -> HewJwtError {
     }
 }
 
-#[cfg(test)]
-fn fail_jwt_allocations_after(successes_before_failure: usize) {
-    FAIL_NEXT_JWT_ALLOCATIONS.with(|remaining| remaining.set(Some(successes_before_failure)));
-}
-
-#[cfg(test)]
-fn reset_jwt_allocation_failures() {
-    FAIL_NEXT_JWT_ALLOCATIONS.with(|remaining| remaining.set(None));
-}
-
-#[cfg(test)]
-fn should_fail_jwt_allocation() -> bool {
-    FAIL_NEXT_JWT_ALLOCATIONS.with(|remaining| match remaining.get() {
-        Some(0) => true,
-        Some(count) => {
-            remaining.set(Some(count - 1));
-            false
-        }
-        None => false,
-    })
-}
-
-#[cfg(not(test))]
-fn should_fail_jwt_allocation() -> bool {
-    false
-}
-
-fn jwt_str_to_malloc(s: &str) -> *mut c_char {
-    if should_fail_jwt_allocation() {
-        return std::ptr::null_mut();
-    }
-    str_to_malloc(s)
-}
-
-unsafe fn write_err_out(err_out: *mut HewJwtError, err: HewJwtError) {
-    if !err_out.is_null() {
-        // SAFETY: caller provided a valid out-pointer when non-null.
-        unsafe { *err_out = err };
-    }
-}
-
-unsafe fn input_str<'a>(ptr: *const c_char, err: HewJwtError) -> Result<&'a str, HewJwtError> {
-    // SAFETY: caller guarantees `ptr` is either null or a valid NUL-terminated C string.
-    unsafe { cstr_to_str(ptr) }.ok_or(err)
-}
-
-unsafe fn encode_impl(
-    payload_json: *const c_char,
-    secret: *const c_char,
-    algo: i32,
-) -> Result<String, HewJwtError> {
-    // SAFETY: `payload_json` is forwarded from the FFI caller under this function's contract.
-    let payload_str = unsafe { input_str(payload_json, HewJwtError::TokenMalformed) }?;
-    // SAFETY: `secret` is forwarded from the FFI caller under this function's contract.
-    let secret_str = unsafe { input_str(secret, HewJwtError::InvalidKey) }?;
-    jwt::encode(payload_str, secret_str, algo)
-}
-
-unsafe fn decode_impl(
-    token: *const c_char,
-    secret: *const c_char,
-    algo: i32,
-) -> Result<String, HewJwtError> {
-    // SAFETY: `token` is forwarded from the FFI caller under this function's contract.
-    let token_str = unsafe { input_str(token, HewJwtError::TokenMalformed) }?;
-    // SAFETY: `secret` is forwarded from the FFI caller under this function's contract.
-    let secret_str = unsafe { input_str(secret, HewJwtError::InvalidKey) }?;
-    jwt::decode(token_str, secret_str, algo, None)
-}
-
-fn malloc_or_allocation_failure(s: &str) -> Result<*mut c_char, HewJwtError> {
-    let ptr = jwt_str_to_malloc(s);
-    if ptr.is_null() {
-        Err(HewJwtError::AllocationFailure)
-    } else {
-        Ok(ptr)
-    }
-}
-
 // ---------------------------------------------------------------------------
 // C ABI exports
 // ---------------------------------------------------------------------------
 
-/// Return the last JWT error observed through the Hew compatibility wrappers.
+/// Return the last JWT error recorded by the entry points below.
 #[no_mangle]
 pub extern "C" fn hew_jwt_last_error_code() -> i32 {
     last_jwt_error() as i32
 }
 
-/// Create a signed JWT from a JSON payload string.
-///
-/// `payload_json` is a JSON object string containing the claims. `algo`
-/// selects the HMAC algorithm: 0 = HS256, 1 = HS384, 2 = HS512.
-///
-/// Returns a `malloc`-allocated, NUL-terminated JWT string, or null on error.
-/// On failure, writes a discriminator to `err_out` when non-null. The caller
-/// must free the returned string with [`hew_jwt_free`].
-///
-/// # Safety
-///
-/// `payload_json`, `secret`, and `err_out` (when non-null) must be valid.
-#[no_mangle]
-pub unsafe extern "C" fn hew_jwt_encode(
-    payload_json: *const c_char,
-    secret: *const c_char,
-    algo: i32,
-    err_out: *mut HewJwtError,
-) -> *mut c_char {
-    // SAFETY: `err_out` is an optional caller-provided out-pointer.
-    unsafe { write_err_out(err_out, HewJwtError::None) };
-
-    // SAFETY: arguments satisfy this function's FFI contract.
-    match unsafe { encode_impl(payload_json, secret, algo) } {
-        Ok(token) => match malloc_or_allocation_failure(&token) {
-            Ok(ptr) => ptr,
-            Err(err) => {
-                // SAFETY: `err_out` is an optional caller-provided out-pointer.
-                unsafe { write_err_out(err_out, err) };
-                std::ptr::null_mut()
-            }
-        },
-        Err(err) => {
-            // SAFETY: `err_out` is an optional caller-provided out-pointer.
-            unsafe { write_err_out(err_out, err) };
-            std::ptr::null_mut()
-        }
-    }
-}
-
-/// Hew-facing compatibility wrapper for [`hew_jwt_encode`], returning a
-/// managed string.
+/// Encode a JWT, returning the token as a managed string.
 ///
 /// # Safety
 ///
@@ -231,46 +100,7 @@ pub unsafe extern "C" fn hew_jwt_encode_hew(
     }
 }
 
-/// Decode and validate a JWT, returning the payload as a JSON string.
-///
-/// Returns a `malloc`-allocated, NUL-terminated JSON string, or null if the
-/// token is invalid or expired. On failure, writes a discriminator to `err_out`
-/// when non-null. The caller must free the returned string with
-/// [`hew_jwt_free`].
-///
-/// # Safety
-///
-/// `token`, `secret`, and `err_out` (when non-null) must be valid.
-#[no_mangle]
-pub unsafe extern "C" fn hew_jwt_decode(
-    token: *const c_char,
-    secret: *const c_char,
-    algo: i32,
-    err_out: *mut HewJwtError,
-) -> *mut c_char {
-    // SAFETY: `err_out` is an optional caller-provided out-pointer.
-    unsafe { write_err_out(err_out, HewJwtError::None) };
-
-    // SAFETY: arguments satisfy this function's FFI contract.
-    match unsafe { decode_impl(token, secret, algo) } {
-        Ok(json) => match malloc_or_allocation_failure(&json) {
-            Ok(ptr) => ptr,
-            Err(err) => {
-                // SAFETY: `err_out` is an optional caller-provided out-pointer.
-                unsafe { write_err_out(err_out, err) };
-                std::ptr::null_mut()
-            }
-        },
-        Err(err) => {
-            // SAFETY: `err_out` is an optional caller-provided out-pointer.
-            unsafe { write_err_out(err_out, err) };
-            std::ptr::null_mut()
-        }
-    }
-}
-
-/// Hew-facing compatibility wrapper for [`hew_jwt_decode`], returning a
-/// managed string.
+/// Decode and verify a JWT, returning its claims as a managed string.
 ///
 /// # Safety
 ///
@@ -415,22 +245,6 @@ pub unsafe extern "C" fn hew_jwt_validate_with_policy(
     jwt::validate(token_str, secret_str, algo, Some((issuer, audience))).0
 }
 
-/// Free a C string previously returned by [`hew_jwt_encode`],
-/// [`hew_jwt_decode`], or [`hew_jwt_decode_insecure`].
-///
-/// # Safety
-///
-/// `s` must be a pointer previously returned by a `hew_jwt_*` function,
-/// and must not have been freed already.
-#[no_mangle]
-pub unsafe extern "C" fn hew_jwt_free(s: *mut c_char) {
-    if s.is_null() {
-        return;
-    }
-    // SAFETY: s came from the header-aware C-string allocator and has not been freed.
-    unsafe { hew_cabi::cabi::free_cstring(s) }; // CSTRING-FREE: str-open (frees str_to_malloc output)
-}
-
 // ---------------------------------------------------------------------------
 // Tests
 // ---------------------------------------------------------------------------
@@ -440,312 +254,132 @@ mod tests {
     use super::*;
     use crate::test_string::ManagedString;
     use hew_cabi::string::string_release;
-    use std::ffi::{CStr, CString};
 
-    struct AllocationFailureGuard;
+    const PAYLOAD: &str = r#"{"sub":"user1","role":"admin","exp":4102444800}"#;
+    const EXPIRED_PAYLOAD: &str = r#"{"sub":"user1","exp":1}"#;
+    const SECRET: &str = "this secret is only for Hew tests and must never be used in production";
+    const WRONG_SECRET: &str =
+        "this different secret is only for tests and must never be used live";
 
-    impl AllocationFailureGuard {
-        fn after(successes_before_failure: usize) -> Self {
-            fail_jwt_allocations_after(successes_before_failure);
-            Self
+    /// Copy and release a managed result, or `None` for a null result.
+    unsafe fn take(ptr: *mut HewString) -> Option<String> {
+        if ptr.is_null() {
+            return None;
         }
+        // SAFETY: the caller passes a live owned managed string.
+        let text = unsafe { string_as_str(ptr) }.to_owned();
+        // SAFETY: the caller transfers this owner.
+        unsafe { string_release(ptr) };
+        Some(text)
     }
 
-    impl Drop for AllocationFailureGuard {
-        fn drop(&mut self) {
-            reset_jwt_allocation_failures();
-        }
+    /// Encode through the Hew wrapper and report the recorded error.
+    fn encode(payload: &str, secret: &str, algo: i32) -> (Option<String>, HewJwtError) {
+        let (payload, secret) = (ManagedString::new(payload), ManagedString::new(secret));
+        // SAFETY: both managed strings are live for the call.
+        let token = unsafe { take(hew_jwt_encode_hew(payload.as_ptr(), secret.as_ptr(), algo)) };
+        (token, last_jwt_error())
     }
 
-    /// Helper: read a C string pointer and free it.
-    unsafe fn read_and_free(ptr: *mut c_char) -> String {
-        assert!(!ptr.is_null(), "expected non-null C string");
-        // SAFETY: ptr is a valid NUL-terminated C string from malloc.
-        let s = unsafe { CStr::from_ptr(ptr) }.to_str().unwrap().to_owned();
-        // SAFETY: ptr was allocated with malloc.
-        unsafe { hew_jwt_free(ptr) };
-        s
+    /// Decode through the Hew wrapper and report the recorded error.
+    fn decode(token: &str, secret: &str, algo: i32) -> (Option<String>, HewJwtError) {
+        let (token, secret) = (ManagedString::new(token), ManagedString::new(secret));
+        // SAFETY: both managed strings are live for the call.
+        let claims = unsafe { take(hew_jwt_decode_hew(token.as_ptr(), secret.as_ptr(), algo)) };
+        (claims, last_jwt_error())
     }
 
-    unsafe fn encode_err(
-        payload: *const c_char,
-        secret: *const c_char,
-        algo: i32,
-    ) -> (*mut c_char, HewJwtError) {
-        let mut err = HewJwtError::AllocationFailure;
-        // SAFETY: test helpers pass valid arguments for the selected scenario.
-        let ptr = unsafe { hew_jwt_encode(payload, secret, algo, &raw mut err) };
-        (ptr, err)
+    fn mint_token(payload: &str, algo: i32) -> String {
+        let (token, err) = encode(payload, SECRET, algo);
+        assert_eq!(err, HewJwtError::None);
+        token.expect("token")
     }
 
-    unsafe fn decode_err(
-        token: *const c_char,
-        secret: *const c_char,
-        algo: i32,
-    ) -> (*mut c_char, HewJwtError) {
-        let mut err = HewJwtError::AllocationFailure;
-        // SAFETY: test helpers pass valid arguments for the selected scenario.
-        let ptr = unsafe { hew_jwt_decode(token, secret, algo, &raw mut err) };
-        (ptr, err)
-    }
-
-    fn valid_payload() -> CString {
-        CString::new(r#"{"sub":"user1","role":"admin","exp":4102444800}"#).unwrap()
-    }
-
-    fn valid_secret() -> CString {
-        CString::new("this secret is only for Hew tests and must never be used in production")
-            .unwrap()
-    }
-
-    fn mint_token(payload: &CString, secret: &CString, algo: i32) -> String {
-        // SAFETY: CStrings are valid NUL-terminated C strings.
-        unsafe {
-            let (token_ptr, err) = encode_err(payload.as_ptr(), secret.as_ptr(), algo);
-            assert_eq!(err, HewJwtError::None);
-            read_and_free(token_ptr)
-        }
-    }
-
+    /// Each supported algorithm round-trips its own tokens.
     #[test]
-    fn encode_success_sets_none() {
-        let payload = valid_payload();
-        let secret = valid_secret();
-
-        // SAFETY: CStrings are valid NUL-terminated C strings.
-        unsafe {
-            let (token_ptr, err) = encode_err(payload.as_ptr(), secret.as_ptr(), 0);
-            assert_eq!(err, HewJwtError::None);
-            let token = read_and_free(token_ptr);
-            assert!(token.contains('.'));
+    fn every_algorithm_round_trips_encode_and_decode() {
+        for algo in 0..=2 {
+            let token = mint_token(PAYLOAD, algo);
+            let (claims, err) = decode(&token, SECRET, algo);
+            assert_eq!(err, HewJwtError::None, "algo {algo}");
+            let claims: serde_json::Value = serde_json::from_str(&claims.unwrap()).unwrap();
+            assert_eq!(claims["sub"], "user1");
+            assert_eq!(claims["role"], "admin");
         }
     }
 
     #[test]
     fn encode_reports_algorithm_unsupported() {
-        let payload = valid_payload();
-        let secret = valid_secret();
-
-        // SAFETY: CStrings are valid NUL-terminated C strings.
-        unsafe {
-            let (token_ptr, err) = encode_err(payload.as_ptr(), secret.as_ptr(), 99);
-            assert!(token_ptr.is_null());
-            assert_eq!(err, HewJwtError::AlgorithmUnsupported);
-        }
-    }
-
-    #[test]
-    fn encode_reports_invalid_key_for_bad_secret_utf8() {
-        let payload = valid_payload();
-        let bad_secret = CString::new(vec![0xff]).unwrap();
-
-        // SAFETY: pointers are valid NUL-terminated byte sequences.
-        unsafe {
-            let (token_ptr, err) = encode_err(payload.as_ptr(), bad_secret.as_ptr(), 0);
-            assert!(token_ptr.is_null());
-            assert_eq!(err, HewJwtError::InvalidKey);
-        }
+        assert_eq!(
+            encode(PAYLOAD, SECRET, 99),
+            (None, HewJwtError::AlgorithmUnsupported)
+        );
     }
 
     #[test]
     fn encode_reports_token_malformed_for_bad_payload() {
-        let secret = valid_secret();
-        let bad_payload = CString::new("not valid json").unwrap();
-
-        // SAFETY: CStrings are valid NUL-terminated C strings.
-        unsafe {
-            let (token_ptr, err) = encode_err(bad_payload.as_ptr(), secret.as_ptr(), 0);
-            assert!(token_ptr.is_null());
-            assert_eq!(err, HewJwtError::TokenMalformed);
-        }
+        assert_eq!(
+            encode("not json", SECRET, 0),
+            (None, HewJwtError::TokenMalformed)
+        );
     }
 
     #[test]
-    fn encode_reports_allocation_failure() {
-        let payload = valid_payload();
-        let secret = valid_secret();
-        let _guard = AllocationFailureGuard::after(0);
-
-        // SAFETY: CStrings are valid NUL-terminated C strings.
-        unsafe {
-            let (token_ptr, err) = encode_err(payload.as_ptr(), secret.as_ptr(), 0);
-            assert!(token_ptr.is_null());
-            assert_eq!(err, HewJwtError::AllocationFailure);
-        }
-    }
-
-    #[test]
-    fn decode_success_sets_none() {
-        let payload = valid_payload();
-        let secret = valid_secret();
-        let token = mint_token(&payload, &secret, 0);
-        let token_c = CString::new(token).unwrap();
-
-        // SAFETY: CStrings are valid NUL-terminated C strings.
-        unsafe {
-            let (decoded_ptr, err) = decode_err(token_c.as_ptr(), secret.as_ptr(), 0);
-            assert_eq!(err, HewJwtError::None);
-            let decoded = read_and_free(decoded_ptr);
-            let claims: serde_json::Value = serde_json::from_str(&decoded).unwrap();
-            assert_eq!(claims["sub"], "user1");
-            assert_eq!(claims["role"], "admin");
-        }
-    }
-
-    #[test]
-    fn decode_reports_algorithm_unsupported() {
-        let payload = valid_payload();
-        let secret = valid_secret();
-        let token = mint_token(&payload, &secret, 0);
-        let token_c = CString::new(token).unwrap();
-
-        // SAFETY: CStrings are valid NUL-terminated C strings.
-        unsafe {
-            let (decoded_ptr, err) = decode_err(token_c.as_ptr(), secret.as_ptr(), 99);
-            assert!(decoded_ptr.is_null());
-            assert_eq!(err, HewJwtError::AlgorithmUnsupported);
-        }
-    }
-
-    #[test]
-    fn decode_reports_invalid_key_for_null_secret() {
-        let payload = valid_payload();
-        let secret = valid_secret();
-        let token = mint_token(&payload, &secret, 0);
-        let token_c = CString::new(token).unwrap();
-
-        // SAFETY: null secret is explicitly classified.
-        unsafe {
-            let (decoded_ptr, err) = decode_err(token_c.as_ptr(), std::ptr::null(), 0);
-            assert!(decoded_ptr.is_null());
-            assert_eq!(err, HewJwtError::InvalidKey);
-        }
-    }
-
-    #[test]
-    fn decode_reports_token_malformed_for_bad_token_utf8() {
-        let secret = valid_secret();
-        let bad_token = CString::new(vec![0xff]).unwrap();
-
-        // SAFETY: pointers are valid NUL-terminated byte sequences.
-        unsafe {
-            let (decoded_ptr, err) = decode_err(bad_token.as_ptr(), secret.as_ptr(), 0);
-            assert!(decoded_ptr.is_null());
-            assert_eq!(err, HewJwtError::TokenMalformed);
-        }
-    }
-
-    #[test]
-    fn decode_reports_signature_invalid_for_wrong_secret() {
-        let payload = valid_payload();
-        let secret = valid_secret();
-        let wrong_secret =
-            CString::new("this different secret is only for tests and must never be used live")
-                .unwrap();
-        let token = mint_token(&payload, &secret, 0);
-        let token_c = CString::new(token).unwrap();
-
-        // SAFETY: CStrings are valid NUL-terminated C strings.
-        unsafe {
-            let (decoded_ptr, err) = decode_err(token_c.as_ptr(), wrong_secret.as_ptr(), 0);
-            assert!(decoded_ptr.is_null());
-            assert_eq!(err, HewJwtError::SignatureInvalid);
-        }
-    }
-
-    #[test]
-    fn decode_reports_claims_expired() {
-        let payload = CString::new(r#"{"sub":"user1","exp":1}"#).unwrap();
-        let secret =
-            CString::new("this secret is only for Hew tests and must never be used in production")
-                .unwrap();
-        let token = mint_token(&payload, &secret, 0);
-        let token_c = CString::new(token).unwrap();
-
-        // SAFETY: CStrings are valid NUL-terminated C strings.
-        unsafe {
-            let (decoded_ptr, err) = decode_err(token_c.as_ptr(), secret.as_ptr(), 0);
-            assert!(decoded_ptr.is_null());
-            assert_eq!(err, HewJwtError::ClaimsExpired);
-        }
-    }
-
-    #[test]
-    fn decode_reports_allocation_failure() {
-        let payload = valid_payload();
-        let secret = valid_secret();
-        let token = mint_token(&payload, &secret, 0);
-        let token_c = CString::new(token).unwrap();
-        let _guard = AllocationFailureGuard::after(0);
-
-        // SAFETY: CStrings are valid NUL-terminated C strings.
-        unsafe {
-            let (decoded_ptr, err) = decode_err(token_c.as_ptr(), secret.as_ptr(), 0);
-            assert!(decoded_ptr.is_null());
-            assert_eq!(err, HewJwtError::AllocationFailure);
-        }
-    }
-
-    /// Crypto parity gate: HS384 round-trips (encode with algo=1, decode with
-    /// algo=1) just like the existing HS256 (algo=0) coverage above. Every
-    /// prior round-trip test in this module used `"HS256"`/`algo=0`
-    /// literally; HS384/HS512 had zero coverage before this test.
-    #[test]
-    fn hs384_round_trips_encode_and_decode() {
-        let payload = valid_payload();
-        let secret = valid_secret();
-        let token = mint_token(&payload, &secret, 1);
-        let token_c = CString::new(token).unwrap();
-
-        // SAFETY: CStrings are valid NUL-terminated C strings.
-        unsafe {
-            let (decoded_ptr, err) = decode_err(token_c.as_ptr(), secret.as_ptr(), 1);
-            assert_eq!(err, HewJwtError::None);
-            let decoded = read_and_free(decoded_ptr);
-            let claims: serde_json::Value = serde_json::from_str(&decoded).unwrap();
-            assert_eq!(claims["sub"], "user1");
-            assert_eq!(claims["role"], "admin");
-        }
-    }
-
-    /// Crypto parity gate: HS512 round-trips (encode with algo=2, decode with
-    /// algo=2). See `hs384_round_trips_encode_and_decode`.
-    #[test]
-    fn hs512_round_trips_encode_and_decode() {
-        let payload = valid_payload();
-        let secret = valid_secret();
-        let token = mint_token(&payload, &secret, 2);
-        let token_c = CString::new(token).unwrap();
-
-        // SAFETY: CStrings are valid NUL-terminated C strings.
-        unsafe {
-            let (decoded_ptr, err) = decode_err(token_c.as_ptr(), secret.as_ptr(), 2);
-            assert_eq!(err, HewJwtError::None);
-            let decoded = read_and_free(decoded_ptr);
-            let claims: serde_json::Value = serde_json::from_str(&decoded).unwrap();
-            assert_eq!(claims["sub"], "user1");
-            assert_eq!(claims["role"], "admin");
-        }
+    fn decode_classifies_each_failure() {
+        let token = mint_token(PAYLOAD, 0);
+        assert_eq!(
+            decode(&token, SECRET, 99),
+            (None, HewJwtError::AlgorithmUnsupported)
+        );
+        assert_eq!(
+            decode("not-a-token", SECRET, 0),
+            (None, HewJwtError::TokenMalformed)
+        );
+        assert_eq!(
+            decode(&token, WRONG_SECRET, 0),
+            (None, HewJwtError::SignatureInvalid)
+        );
+        let expired = mint_token(EXPIRED_PAYLOAD, 0);
+        assert_eq!(
+            decode(&expired, SECRET, 0),
+            (None, HewJwtError::ClaimsExpired)
+        );
     }
 
     /// The token header must match the algorithm requested by the caller.
-    /// A mismatch reports `SignatureInvalid` on every target.
     #[test]
     fn decode_rejects_token_signed_with_different_algorithm() {
-        let payload = valid_payload();
-        let secret = valid_secret();
-        // Sign with HS384 (algo=1), attempt to decode as HS256 (algo=0).
-        let token = mint_token(&payload, &secret, 1);
-        let token_c = CString::new(token).unwrap();
+        let token = mint_token(PAYLOAD, 1);
+        assert_eq!(
+            decode(&token, SECRET, 0),
+            (None, HewJwtError::SignatureInvalid)
+        );
+    }
 
-        // SAFETY: CStrings are valid NUL-terminated C strings.
+    #[test]
+    fn insecure_decode_skips_verification() {
+        let token = ManagedString::new(mint_token(r#"{"sub":"user1","data":"hello"}"#, 0));
+        // SAFETY: the token is a live managed string.
+        let claims = unsafe { take(hew_jwt_decode_insecure(token.as_ptr())) }.unwrap();
+        let claims: serde_json::Value = serde_json::from_str(&claims).unwrap();
+        assert_eq!(claims["sub"], "user1");
+        assert_eq!(claims["data"], "hello");
+    }
+
+    #[test]
+    fn validate_distinguishes_valid_invalid_and_expired() {
+        let token = ManagedString::new(mint_token(PAYLOAD, 0));
+        let expired = ManagedString::new(mint_token(EXPIRED_PAYLOAD, 0));
+        let secret = ManagedString::new(SECRET);
+        let wrong_secret = ManagedString::new(WRONG_SECRET);
+        // SAFETY: all managed strings are live for the calls below.
         unsafe {
-            let (decoded_ptr, err) = decode_err(token_c.as_ptr(), secret.as_ptr(), 0);
-            assert!(
-                decoded_ptr.is_null(),
-                "cross-algorithm decode must not silently succeed"
+            assert_eq!(hew_jwt_validate(token.as_ptr(), secret.as_ptr(), 0), 1);
+            assert_eq!(
+                hew_jwt_validate(token.as_ptr(), wrong_secret.as_ptr(), 0),
+                0
             );
-            assert_eq!(err, HewJwtError::SignatureInvalid);
+            assert_eq!(hew_jwt_validate(expired.as_ptr(), secret.as_ptr(), 0), -1);
         }
     }
 
@@ -783,70 +417,6 @@ mod tests {
             assert!(null_decoded_ptr.is_null());
             assert_ne!(hew_jwt_last_error_code(), HewJwtError::None as i32);
         }
-    }
-
-    #[test]
-    fn insecure_decode_skips_verification() {
-        let payload = CString::new(r#"{"sub":"user1","data":"hello"}"#).unwrap();
-        let secret =
-            CString::new("this secret is only for Hew tests and must never be used in production")
-                .unwrap();
-        let token = mint_token(&payload, &secret, 0);
-        let token_m = ManagedString::new(&token);
-
-        // SAFETY: token_m is a live managed string handle.
-        unsafe {
-            let decoded_ptr = hew_jwt_decode_insecure(token_m.as_ptr());
-            assert!(!decoded_ptr.is_null());
-            let decoded = string_as_str(decoded_ptr).to_owned();
-            string_release(decoded_ptr);
-            let claims: serde_json::Value = serde_json::from_str(&decoded).unwrap();
-            assert_eq!(claims["sub"], "user1");
-            assert_eq!(claims["data"], "hello");
-        }
-    }
-
-    #[test]
-    fn validate_distinguishes_valid_invalid_and_expired() {
-        let payload = valid_payload();
-        let secret = valid_secret();
-        let token = mint_token(&payload, &secret, 0);
-        let token_m = ManagedString::new(&token);
-        let secret_m = ManagedString::new(
-            "this secret is only for Hew tests and must never be used in production",
-        );
-        let wrong_secret_m = ManagedString::new(
-            "this different secret is only for tests and must never be used live",
-        );
-
-        let expired_payload = CString::new(r#"{"sub":"user1","exp":1}"#).unwrap();
-        let expired_secret =
-            CString::new("this secret is only for Hew tests and must never be used in production")
-                .unwrap();
-        let expired_token = mint_token(&expired_payload, &expired_secret, 0);
-        let expired_token_m = ManagedString::new(&expired_token);
-        let expired_secret_m = ManagedString::new(
-            "this secret is only for Hew tests and must never be used in production",
-        );
-
-        // SAFETY: all managed strings are live for the duration of the calls below.
-        unsafe {
-            assert_eq!(hew_jwt_validate(token_m.as_ptr(), secret_m.as_ptr(), 0), 1);
-            assert_eq!(
-                hew_jwt_validate(token_m.as_ptr(), wrong_secret_m.as_ptr(), 0),
-                0
-            );
-            assert_eq!(
-                hew_jwt_validate(expired_token_m.as_ptr(), expired_secret_m.as_ptr(), 0),
-                -1
-            );
-        }
-    }
-
-    #[test]
-    fn free_null_is_noop() {
-        // SAFETY: null is explicitly handled.
-        unsafe { hew_jwt_free(std::ptr::null_mut()) };
     }
 
     #[test]

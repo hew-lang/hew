@@ -1208,7 +1208,6 @@ pub unsafe extern "C-unwind" fn hew_checked_scope_wait_status(
 /// # Safety
 /// The caller retains the wait and supplies an empty writable output slot.
 /// A pending drain leaves the output untouched.
-#[no_mangle]
 pub unsafe extern "C-unwind" fn hew_checked_scope_wait_take_fault(
     wait: *const HewCheckedScopeWait,
     fault: *mut *mut HewFault,

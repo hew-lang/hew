@@ -92,24 +92,6 @@ fn watchable_descriptor(
     Ok(())
 }
 
-/// Probe whether a descriptor can be watched for reading. The returned status
-/// describes this instantaneous probe; opening a watch independently pins its descriptor.
-#[cfg(not(target_arch = "wasm32"))]
-#[no_mangle]
-pub extern "C" fn hew_io_watch_check(fd: i32) -> i32 {
-    #[cfg(unix)]
-    return match watchable_descriptor(fd, crate::reactor::Direction::Read) {
-        Ok(()) => 0,
-        Err(error) if error.raw_os_error() == Some(libc::EBADF) => 1,
-        Err(_) => 2,
-    };
-    #[cfg(not(unix))]
-    {
-        let _ = fd;
-        2
-    }
-}
-
 #[cfg(unix)]
 fn open_watch(
     fd: i32,

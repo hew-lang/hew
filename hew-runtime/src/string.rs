@@ -403,7 +403,7 @@ fn parse_strict_i64(bytes: &[u8]) -> i64 {
 /// # Safety
 ///
 /// `s` must be null or a live managed string handle. Empty returns 0.
-#[no_mangle]
+#[must_use]
 pub unsafe extern "C" fn hew_string_to_int(s: *const HewString) -> i64 {
     // SAFETY: `s` is a live managed handle; null is empty.
     parse_strict_i64(unsafe { string_as_bytes(s) })
@@ -1074,7 +1074,7 @@ pub unsafe extern "C" fn hew_string_byte_length(s: *const HewString) -> i64 {
 /// # Safety
 ///
 /// `s` must be null or a live managed string handle.
-#[no_mangle]
+#[must_use]
 pub unsafe extern "C" fn hew_string_is_ascii(s: *const HewString) -> i32 {
     // SAFETY: `s` is a live managed handle; null is empty.
     i32::from(unsafe { string_as_bytes(s) }.is_ascii())
@@ -1120,24 +1120,6 @@ pub unsafe extern "C" fn hew_string_to_bytes_owned(
     // SAFETY: the caller supplies a valid borrowed string and unique output
     // storage. The conversion transfers its sole result owner into that storage.
     unsafe { out.write(hew_string_to_bytes(value)) };
-}
-
-/// Join a `Vec<String>` into a single string with `sep` between elements.
-///
-/// Convenience alias for [`hew_vec_join_str`] used by the `string_join` builtin.
-/// Caller must free the result with `hew_string_drop`.
-///
-/// # Safety
-///
-/// `v` must be a valid `HewVec` of managed string handles. `sep` must be null
-/// or a live managed string handle.
-#[no_mangle]
-pub unsafe extern "C" fn hew_string_join(
-    v: *mut crate::vec::HewVec,
-    sep: *const HewString,
-) -> *mut HewString {
-    // SAFETY: forwarding identical contract to hew_vec_join_str.
-    unsafe { hew_vec_join_str(v, sep) }
 }
 
 /// Return the selected scalar range as a fresh, non-null string, or null on invalid bounds.
@@ -1861,22 +1843,6 @@ mod tests {
         assert_eq!(unsafe { read_and_free(part.cast_mut()) }, "line1");
         // SAFETY: v is a valid HewVec.
         unsafe { crate::vec::hew_vec_free(v) };
-    }
-
-    #[test]
-    fn test_string_join_basic() {
-        let s = ManagedString::new("a,b,c");
-        let sep = ManagedString::new(",");
-        // SAFETY: Both handles are live managed strings.
-        let v = unsafe { hew_string_split(s.as_ptr(), sep.as_ptr()) };
-        // SAFETY: v is a valid HewVec from hew_string_split; sep is a live managed string.
-        let joined = unsafe { hew_string_join(v, sep.as_ptr()) };
-        assert!(!joined.is_null());
-        // SAFETY: join returned one managed string owner.
-        let result = unsafe { read_and_free(joined) };
-        // SAFETY: v is a valid HewVec.
-        unsafe { crate::vec::hew_vec_free(v) };
-        assert_eq!(result, "a,b,c");
     }
 
     #[test]

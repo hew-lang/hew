@@ -525,7 +525,7 @@ fn send_err_to_ask_err(code: i32) -> AskError {
 ///   down before the handler called `hew_reply`.
 /// - `12` (`NoRunnableWork`): WASM cooperative path only — no runnable work
 ///   remains, so the ask loop cannot make further progress.
-#[no_mangle]
+#[must_use]
 pub extern "C" fn hew_actor_ask_take_last_error() -> i32 {
     actor_ask_take_last_error_raw()
 }
@@ -741,7 +741,6 @@ pub(crate) fn actor_state_lock_is_held_for_test(actor: *mut HewActor) -> Option<
 ///
 /// `actor` must be a valid pointer returned by a Hew actor spawn function.
 #[cfg(not(target_arch = "wasm32"))]
-#[no_mangle]
 pub unsafe extern "C" fn hew_actor_state_lock_acquire(actor: *mut HewActor) -> c_int {
     cabi_guard!(actor.is_null(), HEW_ACTOR_STATE_LOCK_ERR);
     // SAFETY: caller guarantees `actor` is a valid live actor pointer.
@@ -754,7 +753,6 @@ pub unsafe extern "C" fn hew_actor_state_lock_acquire(actor: *mut HewActor) -> c
 ///
 /// `actor` must be valid and the current thread must hold its actor-state lock.
 #[cfg(not(target_arch = "wasm32"))]
-#[no_mangle]
 pub unsafe extern "C" fn hew_actor_state_lock_release(actor: *mut HewActor) -> c_int {
     cabi_guard!(actor.is_null(), HEW_ACTOR_STATE_LOCK_ERR);
     // SAFETY: caller guarantees `actor` is a valid live actor pointer.
@@ -841,7 +839,6 @@ unsafe fn actor_state_lock_release_after_panic_impl(actor: *mut HewActor, poison
 /// # Safety
 ///
 /// `actor` may be null. If non-null, it must be a valid actor pointer.
-#[no_mangle]
 pub unsafe extern "C" fn hew_actor_state_lock_release_after_panic(actor: *mut HewActor) -> c_int {
     // SAFETY: this extern entry point forwards its documented raw-pointer
     // contract to the shared implementation.
@@ -855,7 +852,6 @@ pub unsafe extern "C" fn hew_actor_state_lock_release_after_panic(actor: *mut He
 ///
 /// `actor` may be null. If non-null, it must be a valid actor pointer.
 #[cfg(not(target_arch = "wasm32"))]
-#[no_mangle]
 pub unsafe extern "C" fn hew_actor_state_lock_poison_after_panic(actor: *mut HewActor) -> c_int {
     // SAFETY: this extern entry point forwards its documented raw-pointer
     // contract to the shared implementation.
@@ -949,7 +945,7 @@ fn actor_id_from_context(ctx: *mut crate::execution_context::HewExecutionContext
 /// When no execution context is installed, records the diagnostic
 /// `EXECUTION_CONTEXT_NOT_INSTALLED` in the generic last-error slot — callers
 /// treating an absent context as a failure rely on that write.
-#[no_mangle]
+#[must_use]
 pub extern "C" fn hew_actor_current_id() -> i64 {
     let ctx = crate::execution_context::require_current_context();
     actor_id_from_context(ctx)

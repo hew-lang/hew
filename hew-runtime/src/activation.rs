@@ -12,7 +12,6 @@ use std::panic::{catch_unwind, AssertUnwindSafe};
 #[cfg(any(test, debug_assertions))]
 use std::sync::atomic::AtomicBool;
 use std::sync::atomic::Ordering;
-use std::time::Duration;
 
 #[cfg(test)]
 use crate::lifetime::poison_safe::PoisonSafe;
@@ -902,9 +901,6 @@ pub(crate) fn activate_queued_actor(actor: *mut HewActor) {
                     break;
                 }
 
-                // Check for injected delay fault (testing only).
-                let delay_ms = crate::deterministic::check_delay_fault(a.id);
-
                 // The reply channel travels with the dispatch carrier
                 // (`execution_context.reply_channel` below) so that
                 // `hew_get_reply_channel` reads sole-authoritatively from
@@ -1329,11 +1325,6 @@ pub(crate) fn activate_queued_actor(actor: *mut HewActor) {
                     // so resolve it here. Fall through to the standard settle
                     // so the terminal state is honoured.
                     retire_suspended_reply_channel(a);
-                }
-
-                // Apply injected delay after dispatch (testing only).
-                if delay_ms > 0 {
-                    std::thread::sleep(Duration::from_millis(u64::from(delay_ms)));
                 }
             }
 

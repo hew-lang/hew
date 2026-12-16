@@ -1231,7 +1231,6 @@ pub unsafe extern "C" fn hew_trace_live_execution(json: *const u8, length: usize
 /// # Safety
 ///
 /// `hi` and `lo` must be valid, non-null pointers.
-#[no_mangle]
 pub unsafe extern "C" fn hew_trace_new_id(hi: *mut u64, lo: *mut u64) {
     cabi_guard!(hi.is_null() || lo.is_null());
     // SAFETY: caller guarantees hi and lo are valid.
@@ -1242,7 +1241,7 @@ pub unsafe extern "C" fn hew_trace_new_id(hi: *mut u64, lo: *mut u64) {
 }
 
 /// Generate a new 64-bit span ID.
-#[no_mangle]
+#[must_use]
 pub extern "C" fn hew_trace_new_span() -> u64 {
     next_random_id()
 }
@@ -1251,7 +1250,6 @@ pub extern "C" fn hew_trace_new_span() -> u64 {
 ///
 /// Creates a child span under the current context and records a
 /// `SPAN_BEGIN` event.
-#[no_mangle]
 pub extern "C" fn hew_trace_begin(actor_id: u64, msg_type: i32) {
     let Some(generation) = recording_generation() else {
         return;
@@ -1297,7 +1295,6 @@ pub extern "C" fn hew_trace_begin(actor_id: u64, msg_type: i32) {
 }
 
 /// End the current span and record a `SPAN_END` event.
-#[no_mangle]
 pub extern "C" fn hew_trace_end(actor_id: u64, msg_type: i32) {
     let Some(generation) = recording_generation() else {
         return;
@@ -1331,7 +1328,6 @@ pub extern "C" fn hew_trace_end(actor_id: u64, msg_type: i32) {
 }
 
 /// Record a lifecycle event (spawn, crash, stop).
-#[no_mangle]
 pub extern "C" fn hew_trace_lifecycle(actor_id: u64, event_type: i32) {
     if !TRACING_ENABLED.load(Ordering::Acquire) {
         return;
@@ -1347,7 +1343,6 @@ pub extern "C" fn hew_trace_lifecycle(actor_id: u64, event_type: i32) {
 /// # Safety
 ///
 /// `ctx` must be a valid pointer to a [`HewTraceContext`].
-#[no_mangle]
 pub unsafe extern "C" fn hew_trace_set_context(ctx: *const HewTraceContext) {
     cabi_guard!(ctx.is_null());
     // SAFETY: caller guarantees `ctx` is valid.
@@ -1360,7 +1355,6 @@ pub unsafe extern "C" fn hew_trace_set_context(ctx: *const HewTraceContext) {
 /// # Safety
 ///
 /// `out` must be a valid pointer to a [`HewTraceContext`].
-#[no_mangle]
 pub unsafe extern "C" fn hew_trace_get_context(out: *mut HewTraceContext) {
     cabi_guard!(out.is_null());
     let ctx = trace_context().unwrap_or_default();
@@ -1763,7 +1757,6 @@ pub(crate) use native::{producer_instance_id, trace_stream_is_current};
 ///
 /// When disabled, all tracing functions are near-zero-cost no-ops
 /// (a single atomic load).
-#[no_mangle]
 pub extern "C" fn hew_trace_enable(enable: c_int) {
     let enable = enable != 0;
     with_trace_store(|store| {
@@ -1776,13 +1769,11 @@ pub extern "C" fn hew_trace_enable(enable: c_int) {
 }
 
 /// Check if tracing is enabled. Returns 1 if enabled, 0 if not.
-#[no_mangle]
 pub extern "C" fn hew_trace_is_enabled() -> c_int {
     c_int::from(TRACING_ENABLED.load(Ordering::Acquire))
 }
 
 /// Return the number of recorded trace events.
-#[no_mangle]
 pub extern "C" fn hew_trace_event_count() -> u64 {
     C_DRAIN_CONSUMER.pending_count()
 }
@@ -1794,7 +1785,6 @@ pub extern "C" fn hew_trace_event_count() -> u64 {
 /// # Safety
 ///
 /// `out` must point to an array of at least `max_count` [`HewTraceEvent`]s.
-#[no_mangle]
 pub unsafe extern "C" fn hew_trace_drain(out: *mut HewTraceEvent, max_count: u32) -> u32 {
     cabi_guard!(out.is_null() || max_count == 0, 0);
     let batch = C_DRAIN_CONSUMER.read_events(max_count as usize);
@@ -1813,13 +1803,11 @@ pub unsafe extern "C" fn hew_trace_drain(out: *mut HewTraceEvent, max_count: u32
 }
 
 /// Clear all recorded trace events.
-#[no_mangle]
 pub extern "C" fn hew_trace_clear() {
     with_trace_store(TraceStore::begin_new_stream);
 }
 
 /// Reset all tracing state (disable + clear events + reset context).
-#[no_mangle]
 pub extern "C" fn hew_trace_reset() {
     TRACE_EVENTS.access(|store| {
         TRACING_ENABLED.store(false, Ordering::Release);

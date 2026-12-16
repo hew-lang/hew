@@ -478,7 +478,7 @@ pub unsafe extern "C" fn hew_actor_spawn(
 ///
 /// - `opts` must be a valid pointer to a [`HewActorOpts`].
 /// - Same state/dispatch requirements as [`hew_actor_spawn`].
-#[no_mangle]
+#[must_use]
 pub unsafe extern "C" fn hew_actor_spawn_opts(opts: *const HewActorOpts) -> *mut HewActor {
     if opts.is_null() {
         return ptr::null_mut();
@@ -592,7 +592,6 @@ pub unsafe extern "C" fn hew_actor_spawn_opts(opts: *const HewActorOpts) -> *mut
 ///   [`HewStateCloneFn`] contract).
 /// - After this call returns, the caller MUST NOT free or otherwise touch
 ///   `cloned_state`; ownership has transferred.
-#[no_mangle]
 pub unsafe extern "C" fn hew_actor_spawn_opts_adopt(
     opts: *const HewActorOpts,
     cloned_state: *mut c_void,
@@ -1414,7 +1413,6 @@ unsafe fn admit_bound_native_request(
 ///
 /// Same requirements as [`hew_actor_spawn`].
 #[cfg(not(target_arch = "wasm32"))]
-#[no_mangle]
 pub unsafe extern "C" fn hew_actor_spawn_bounded(
     state: *mut c_void,
     state_size: usize,

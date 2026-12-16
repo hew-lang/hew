@@ -63,19 +63,19 @@ pub(crate) const fn actor_slot_fits_internal_alias(slot: u64) -> bool {
 /// invalid-actor sentinel. Runtime composition therefore goes through
 /// [`next_actor_id`], which refuses an unrepresentable serial
 /// ([`actor_slot_fits_internal_alias`]) before it can reach this mask.
-#[no_mangle]
+#[must_use]
 pub extern "C" fn hew_pid_make(node_id: u16, serial: u64) -> u64 {
     (u64::from(node_id) << SERIAL_BITS) | (serial & SERIAL_MASK)
 }
 
 /// Extract the node ID from a PID.
-#[no_mangle]
+#[must_use]
 pub extern "C" fn hew_pid_node(pid: u64) -> u16 {
     (pid >> SERIAL_BITS) as u16
 }
 
 /// Extract the serial number from a PID.
-#[no_mangle]
+#[must_use]
 pub extern "C" fn hew_pid_serial(pid: u64) -> u64 {
     pid & SERIAL_MASK
 }
@@ -108,7 +108,7 @@ pub extern "C" fn hew_pid_serial(pid: u64) -> u64 {
 /// this receiver's canonical actor/role authority and pins the exact worker.
 /// Native route publication separately refuses both `0` and this process's
 /// slot, so a remote transport cannot acquire a local reservation.
-#[no_mangle]
+#[must_use]
 pub extern "C" fn hew_pid_is_local(pid: u64) -> c_int {
     let pid_node = hew_pid_node(pid);
     let local = local_route_slot();
@@ -128,7 +128,6 @@ fn local_route_slot() -> u16 {
 ///
 /// Should be called once at startup before any actors are spawned.
 /// Node ID 0 means "local/standalone" (the default).
-#[no_mangle]
 #[cfg(not(target_arch = "wasm32"))]
 pub extern "C" fn hew_pid_set_local_node(node_id: u16) {
     crate::runtime::rt_current()
@@ -143,7 +142,7 @@ pub extern "C" fn hew_pid_set_local_node(node_id: u16) {
 /// defaulted to 0. This preserves the always-available semantics for callers
 /// that query the node ID before `hew_sched_init` or after teardown.
 /// The mutate path (`hew_pid_set_local_node`) stays fail-closed.
-#[no_mangle]
+#[must_use]
 pub extern "C" fn hew_pid_local_node() -> u16 {
     local_route_slot()
 }

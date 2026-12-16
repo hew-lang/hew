@@ -598,7 +598,6 @@ const _: () = {
 /// `payload` must be a sized-block allocation of `payload_size` bytes from
 /// the sized-block allocator (or null for zero bytes). Ownership transfers
 /// to the returned envelope.
-#[no_mangle]
 pub unsafe extern "C" fn hew_msg_envelope_new(
     payload: *mut c_void,
     payload_size: usize,
@@ -615,7 +614,6 @@ pub unsafe extern "C" fn hew_msg_envelope_new(
 ///
 /// `src` must be null (when `payload_size == 0`) or point to at least
 /// `payload_size` readable bytes for the duration of this call.
-#[no_mangle]
 pub unsafe extern "C" fn hew_msg_envelope_new_inline(
     src: *const c_void,
     payload_size: usize,
@@ -643,7 +641,6 @@ pub unsafe extern "C-unwind" fn hew_msg_envelope_release(env: *mut HewMsgEnvelop
 ///
 /// `env` must be null or live. The result remains valid only while the caller
 /// owns a reference and must not be used to mutate or free the payload.
-#[no_mangle]
 pub unsafe extern "C" fn hew_msg_envelope_payload_ptr(env: *mut HewMsgEnvelope) -> *mut c_void {
     cabi_guard!(env.is_null(), ptr::null_mut());
     // SAFETY: a non-null C ABI argument must be a live envelope.
@@ -1159,7 +1156,6 @@ where
 /// `node` is a message node the caller exclusively owns, from
 /// [`msg_node_alloc`] or [`msg_node_init_owned`], and is not used after this
 /// call. A node whose envelope was already taken releases nothing.
-#[no_mangle]
 pub unsafe extern "C" fn hew_msg_node_free(node: *mut HewMsgNode) {
     cabi_guard!(node.is_null());
     #[cfg(test)]
@@ -1922,7 +1918,7 @@ fn release_fast_path_capacity(mb: &HewMailbox) {
 /// # Safety
 ///
 /// Returned pointer must be freed with [`hew_mailbox_free`].
-#[no_mangle]
+#[must_use]
 pub unsafe extern "C" fn hew_mailbox_new() -> *mut HewMailbox {
     let Some(user_fast) = MpscQueue::new() else {
         return ptr::null_mut();
@@ -1970,7 +1966,7 @@ pub unsafe extern "C" fn hew_mailbox_new() -> *mut HewMailbox {
 /// # Safety
 ///
 /// Returned pointer must be freed with [`hew_mailbox_free`].
-#[no_mangle]
+#[must_use]
 pub unsafe extern "C" fn hew_mailbox_new_bounded(capacity: i32) -> *mut HewMailbox {
     let Some(user_fast) = MpscQueue::new() else {
         return ptr::null_mut();
@@ -2021,7 +2017,7 @@ pub unsafe extern "C" fn hew_mailbox_new_bounded(capacity: i32) -> *mut HewMailb
 /// # Safety
 ///
 /// Returned pointer must be freed with [`hew_mailbox_free`].
-#[no_mangle]
+#[must_use]
 pub unsafe extern "C" fn hew_mailbox_new_with_policy(
     capacity: usize,
     policy: OverflowPolicy,
@@ -2085,7 +2081,6 @@ pub unsafe extern "C" fn hew_mailbox_new_with_policy(
 /// `match_fn`, when `Some`, must be a pure, non-reentrant equality comparison
 /// of the typed key in both payloads and remain valid for the mailbox's
 /// lifetime.
-#[no_mangle]
 pub unsafe extern "C" fn hew_mailbox_set_coalesce_config(
     mb: *mut HewMailbox,
     match_fn: Option<HewCoalesceMatchFn>,
@@ -2113,7 +2108,6 @@ pub unsafe extern "C" fn hew_mailbox_set_coalesce_config(
 /// `mb` must be null (no-op) or a valid, live [`HewMailbox`] pointer.
 /// `drop_fn`, when `Some`, must match every user-message payload shape routed to
 /// this actor and remain valid for the mailbox's lifetime.
-#[no_mangle]
 pub unsafe extern "C" fn hew_mailbox_set_message_drop_fn(
     mb: *mut HewMailbox,
     drop_fn: Option<HewMessageDropFn>,
@@ -2914,7 +2908,6 @@ unsafe fn admit_native_request(
 ///   [`hew_mailbox_new_bounded`].
 /// - `data` must point to at least `size` readable bytes, or be null
 ///   when `size` is 0.
-#[no_mangle]
 pub unsafe extern "C-unwind" fn hew_mailbox_send(
     mb: *mut HewMailbox,
     msg_type: i32,
@@ -3250,7 +3243,6 @@ unsafe fn wake_blocked_sender(waiter: &BlockedSender, status: ReadStatus) {
 /// - `data` must point to at least `size` readable bytes, or be null
 ///   when `size` is 0.
 /// - `reply_channel` must be a valid reply channel pointer (or null).
-#[no_mangle]
 pub unsafe extern "C-unwind" fn hew_mailbox_send_with_reply(
     mb: *mut HewMailbox,
     msg_type: i32,
@@ -3318,7 +3310,6 @@ unsafe fn mailbox_send_with_reply(
 /// # Safety
 ///
 /// Same requirements as [`hew_mailbox_send`].
-#[no_mangle]
 pub unsafe extern "C-unwind" fn hew_mailbox_try_send(
     mb: *mut HewMailbox,
     msg_type: i32,
@@ -3363,7 +3354,6 @@ pub unsafe extern "C-unwind" fn hew_mailbox_try_send(
 /// # Safety
 ///
 /// Same requirements as [`hew_mailbox_send`].
-#[no_mangle]
 pub unsafe extern "C" fn hew_mailbox_send_sys(
     mb: *mut HewMailbox,
     sys_msg: i32,
@@ -3743,7 +3733,6 @@ pub(crate) unsafe fn mailbox_admissions_drained(mb: *mut HewMailbox) -> bool {
 ///
 /// `mb` must be a valid mailbox pointer. Only one thread may call recv
 /// functions at a time (single-consumer invariant).
-#[no_mangle]
 pub unsafe extern "C" fn hew_mailbox_try_recv(mb: *mut HewMailbox) -> *mut HewMsgNode {
     cabi_guard!(mb.is_null(), ptr::null_mut());
     // SAFETY: caller upholds the `mb`-valid + single-consumer contract.
@@ -3896,7 +3885,6 @@ pub(crate) unsafe fn mailbox_try_recv_with_origin(mb: *mut HewMailbox) -> RecvNo
 /// # Safety
 ///
 /// Same requirements as [`hew_mailbox_try_recv`].
-#[no_mangle]
 pub unsafe extern "C" fn hew_mailbox_try_recv_sys(mb: *mut HewMailbox) -> *mut HewMsgNode {
     cabi_guard!(mb.is_null(), ptr::null_mut());
     // SAFETY: Caller guarantees `mb` is valid and single-consumer.
@@ -3923,7 +3911,6 @@ pub unsafe extern "C" fn hew_mailbox_try_recv_sys(mb: *mut HewMailbox) -> *mut H
 /// # Safety
 ///
 /// `mb` must be a valid mailbox pointer.
-#[no_mangle]
 pub unsafe extern "C" fn hew_mailbox_has_user_messages(mb: *mut HewMailbox) -> i32 {
     cabi_guard!(mb.is_null(), 0);
     // SAFETY: Caller guarantees `mb` is valid.
@@ -3949,7 +3936,6 @@ pub unsafe extern "C" fn hew_mailbox_has_user_messages(mb: *mut HewMailbox) -> i
 /// # Safety
 ///
 /// `mb` must be a valid mailbox pointer.
-#[no_mangle]
 pub unsafe extern "C" fn hew_mailbox_has_messages(mb: *mut HewMailbox) -> i32 {
     cabi_guard!(mb.is_null(), 0);
     // SAFETY: Caller guarantees `mb` is valid.
@@ -3967,7 +3953,6 @@ pub unsafe extern "C" fn hew_mailbox_has_messages(mb: *mut HewMailbox) -> i32 {
 /// # Safety
 ///
 /// `mb` must be a valid mailbox pointer.
-#[no_mangle]
 pub unsafe extern "C" fn hew_mailbox_len(mb: *const HewMailbox) -> usize {
     cabi_guard!(mb.is_null(), 0);
     // SAFETY: Caller guarantees `mb` is valid.
@@ -3980,7 +3965,6 @@ pub unsafe extern "C" fn hew_mailbox_len(mb: *const HewMailbox) -> usize {
 /// # Safety
 ///
 /// `mb` must be a valid mailbox pointer.
-#[no_mangle]
 pub unsafe extern "C" fn hew_mailbox_sys_len(mb: *const HewMailbox) -> usize {
     cabi_guard!(mb.is_null(), 0);
     // SAFETY: Caller guarantees `mb` is valid.
@@ -3992,7 +3976,6 @@ pub unsafe extern "C" fn hew_mailbox_sys_len(mb: *const HewMailbox) -> usize {
 /// # Safety
 ///
 /// `mb` must be a valid mailbox pointer.
-#[no_mangle]
 pub unsafe extern "C" fn hew_mailbox_capacity(mb: *const HewMailbox) -> usize {
     cabi_guard!(mb.is_null(), 0);
     // SAFETY: Caller guarantees `mb` is valid.
@@ -4082,7 +4065,6 @@ unsafe fn retire_pending_sys_lane(mailbox: &HewMailbox) -> usize {
 /// existing users to release ownership. A terminal-reclaim owner may still be
 /// unlocking after publishing its release; this call waits for that tail.
 /// `mb` must not be used after this call.
-#[no_mangle]
 pub unsafe extern "C" fn hew_mailbox_free(mb: *mut HewMailbox) {
     cabi_guard!(mb.is_null());
 

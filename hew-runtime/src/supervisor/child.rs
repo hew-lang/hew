@@ -32,7 +32,6 @@ unsafe fn can_register(parent: *mut HewSupervisor, child: *mut HewSupervisor) ->
 /// - `child` must be a valid pointer returned by [`hew_supervisor_new`].
 /// - `child` must not already be registered as a child of another supervisor
 ///   (no cycles).
-#[no_mangle]
 pub unsafe extern "C" fn hew_supervisor_add_child_supervisor(
     parent: *mut HewSupervisor,
     child: *mut HewSupervisor,
@@ -73,7 +72,6 @@ pub unsafe extern "C" fn hew_supervisor_add_child_supervisor(
 /// - `parent` must be a valid pointer returned by [`hew_supervisor_new`].
 /// - `child` must be a valid pointer returned by [`hew_supervisor_new`].
 /// - `init_fn` must be a valid function pointer that returns a new supervisor.
-#[no_mangle]
 pub unsafe extern "C" fn hew_supervisor_add_child_supervisor_with_init(
     parent: *mut HewSupervisor,
     child: *mut HewSupervisor,
@@ -124,7 +122,6 @@ pub unsafe extern "C" fn hew_supervisor_add_child_supervisor_with_init(
 /// # Safety
 ///
 /// `sup` must be a valid pointer returned by [`hew_supervisor_new`].
-#[no_mangle]
 pub unsafe extern "C" fn hew_supervisor_get_child_supervisor(
     sup: *mut HewSupervisor,
     index: c_int,
@@ -164,7 +161,6 @@ pub unsafe extern "C" fn hew_supervisor_get_child_supervisor(
 /// # Safety
 ///
 /// `sup` must be a valid pointer returned by [`hew_supervisor_new`].
-#[no_mangle]
 pub unsafe extern "C" fn hew_supervisor_get_child(
     sup: *mut HewSupervisor,
     index: c_int,
@@ -186,7 +182,6 @@ pub unsafe extern "C" fn hew_supervisor_get_child(
 /// # Safety
 ///
 /// `sup` must be a valid pointer returned by [`hew_supervisor_new`].
-#[no_mangle]
 pub unsafe extern "C" fn hew_supervisor_get_child_wait(
     sup: *mut HewSupervisor,
     index: c_int,
@@ -242,7 +237,6 @@ pub unsafe extern "C" fn hew_supervisor_get_child_wait(
 /// # Safety
 ///
 /// `sup` must be a valid pointer returned by [`hew_supervisor_new`].
-#[no_mangle]
 #[expect(
     clippy::cast_possible_truncation,
     clippy::cast_possible_wrap,
@@ -416,7 +410,6 @@ pub(crate) static ROLE_ASK_SUBMIT_GAP_HOOK: Mutex<Option<Arc<dyn Fn() + Send + S
 /// - `spec` must be a valid pointer to a [`HewChildSpec`].
 /// - `spec.init_state` must be valid for `spec.init_state_size` bytes
 ///   (or null when `init_state_size` is 0).
-#[no_mangle]
 #[allow(
     clippy::too_many_lines,
     reason = "dynamic child admission initializes the complete ABI descriptor"
@@ -579,7 +572,6 @@ pub unsafe extern "C" fn hew_supervisor_add_child_dynamic(
 /// # Safety
 ///
 /// `sup` must be a valid pointer returned by [`hew_supervisor_new`].
-#[no_mangle]
 pub unsafe extern "C" fn hew_supervisor_remove_child(
     sup: *mut HewSupervisor,
     child_index: c_int,
@@ -684,7 +676,6 @@ pub unsafe extern "C" fn hew_supervisor_remove_child(
 /// consume, or replace these borrowed fields with owning values. Shared data
 /// may only be mutated through synchronization appropriate for every alias.
 /// The initial wrapper itself is copied at registration and need not survive.
-#[no_mangle]
 pub unsafe extern "C" fn hew_supervisor_set_child_state_borrowed(
     sup: *mut HewSupervisor,
     child_index: c_int,
@@ -750,7 +741,6 @@ pub unsafe extern "C" fn hew_supervisor_set_child_state_borrowed(
 /// - `state_drop_fn` must be a valid function pointer with C ABI that accepts
 ///   a `*mut c_void` pointing to the actor's state struct and frees every
 ///   heap-allocated field inside it without freeing the struct itself.
-#[no_mangle]
 pub unsafe extern "C" fn hew_supervisor_set_child_state_drop(
     sup: *mut HewSupervisor,
     child_index: c_int,
@@ -818,7 +808,6 @@ pub unsafe extern "C" fn hew_supervisor_set_child_state_drop(
 /// - `lifecycle_fn` must be a valid C-ABI function pointer matching the
 ///   [`HewLifecycleFn`] contract (takes the actor pointer, runs `init` /
 ///   `on_start` under the actor state lock, registers the terminate hook).
-#[no_mangle]
 pub unsafe extern "C" fn hew_supervisor_set_child_lifecycle(
     sup: *mut HewSupervisor,
     child_index: c_int,
@@ -896,7 +885,6 @@ pub unsafe extern "C" fn hew_supervisor_set_child_lifecycle(
 /// - `child_index` must be a valid index (0 ≤ index < `child_count`).
 /// - `state_clone_fn` must satisfy the [`actor::HewStateCloneFn`] contract
 ///   (deep-cloning, `malloc`-compatible output, null on OOM).
-#[no_mangle]
 pub unsafe extern "C" fn hew_supervisor_set_child_state_clone(
     sup: *mut HewSupervisor,
     child_index: c_int,
@@ -1038,7 +1026,6 @@ pub unsafe extern "C" fn hew_supervisor_set_child_state_clone(
 /// - `config` must be null, or a `malloc`-compatible heap allocation of
 ///   `config_size` bytes whose ownership transfers to the supervisor on the
 ///   first registration.
-#[no_mangle]
 pub unsafe extern "C" fn hew_supervisor_set_child_init_fn(
     sup: *mut HewSupervisor,
     child_index: c_int,
@@ -1121,7 +1108,6 @@ pub unsafe extern "C" fn hew_supervisor_set_child_init_fn(
 /// - `sup` must be a valid pointer returned by [`hew_supervisor_new`].
 /// - `drop_fn` must be the `__hew_record_drop_inplace_<T>` for the config
 ///   struct type whose instance backs `config_buf`.
-#[no_mangle]
 pub unsafe extern "C" fn hew_supervisor_set_config_drop_fn(
     sup: *mut HewSupervisor,
     drop_fn: unsafe extern "C" fn(*mut c_void),

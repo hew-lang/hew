@@ -506,13 +506,13 @@ mod tests {
             ("wasm32-wasip1", ctx.i32_type()),
         ] {
             let module = target_module(&ctx, triple);
-            let sig = signature(&ctx, &module, "hew_actor_ask_submit_native")
+            let sig = signature(&ctx, &module, "hew_actor_send_wait_new")
                 .unwrap()
                 .unwrap();
             assert_eq!(sig.ty.get_param_types()[0], word.into());
             assert_eq!(sig.ty.get_param_types()[3], word.into());
-            assert_eq!(sig.ty.get_return_type(), Some(ctx.i32_type().into()));
-            assert!(!sig.nounwind);
+            assert_eq!(sig.ty.get_return_type(), Some(ptr.into()));
+            assert!(sig.nounwind);
             let timestamp = signature(&ctx, &module, "hew_timestamp_now")
                 .unwrap()
                 .unwrap();
@@ -527,7 +527,7 @@ mod tests {
             );
             assert!(!vector_get.nounwind);
 
-            module.add_function("hew_actor_ask_submit_native", ptr.fn_type(&[], false), None);
+            module.add_function("hew_actor_send_wait_new", ptr.fn_type(&[], false), None);
             assert!(verify_imports(&ctx, &module)
                 .unwrap_err()
                 .to_string()
@@ -535,7 +535,7 @@ mod tests {
         }
 
         let wasi = target_module(&ctx, "wasm32-wasip1");
-        assert!(signature(&ctx, &wasi, "hew_actor_ask")
+        assert!(signature(&ctx, &wasi, "hew_pid")
             .err()
             .unwrap()
             .to_string()

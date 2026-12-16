@@ -297,7 +297,6 @@ fn root_segment<R>(
 /// The invocation adapter, environment, argument pointers and output slots must
 /// obey `HewCallableInvoke`'s exact typed ownership contract. As with the process
 /// root driver, this function must not run on an actor worker.
-#[no_mangle]
 pub unsafe extern "C" fn hew_coro_run_callable(
     invoke: hew_cabi::callable::HewCallableInvoke,
     environment: *mut c_void,

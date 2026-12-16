@@ -73,42 +73,34 @@ precedence over the rest of the flowchart:
 > No `stable` symbol may produce, install, mutate, observe, or destroy
 > system-lane state.
 
-The first audit of this table used the narrower property "mints a system node,
-drains one, or installs a system dispatch pointer" and missed three symbols
-because of it. OBSERVATION and DESTRUCTION are ingress in the same sense as
-production: a caller that can distinguish an empty mailbox from one holding a
-queued `Exit` has read privileged state (`hew_mailbox_has_messages`), and a
-caller that can free the mailbox has silently discarded every pending lifecycle
-signal before the scheduler dispatched it (`hew_mailbox_free`). A general
-receive that happens to pop the system queue first is a drain even though its
-name says nothing about the lane (`hew_mailbox_try_recv`).
+OBSERVATION and DESTRUCTION are ingress in the same sense as production: a
+caller that can distinguish an empty mailbox from one holding a queued `Exit`
+has read privileged state, and a caller that can free a mailbox has silently
+discarded every pending lifecycle signal before the scheduler dispatched it. A
+general receive that happens to pop the system queue first is a drain even
+though its name says nothing about the lane.
 
-Where the privileged and the legitimate question are separable, SPLIT rather
-than remove: `hew_mailbox_has_user_messages` answers "is there work for me"
-from the `stable` tier while the system-aware `hew_mailbox_has_messages` stays
-`non-declarable`. Where they are not separable — destruction is not — the whole
-symbol moves, and its constructors move with it *when the object would
-otherwise be stranded*: a raw `hew_mailbox_new` mailbox is owned by nobody but
-its holder, so a `stable` constructor with a `non-declarable` release symbol is a
-leak factory. That is a test about tracking, not a reflex. `hew_actor_free`
-moved to `non-declarable` for the same destruction reason and the spawn family stayed
-`stable`, because a spawned actor is runtime-tracked — the live-actor registry,
-the scheduler and the supervision tree all hold it, and `hew_runtime_cleanup`
-and supervisor teardown reclaim it — so withholding
-the raw destructor strands nothing.
+The simplest way to meet the rule is not to export the operation at all. The
+mailbox family, the raw actor destructor, the crash trap, the scheduler and
+runtime teardown entry points and the stable-pid forwarders are ordinary Rust
+functions inside the runtime, with no C symbol: the compiler never emits calls
+to them, so there is nothing for a declaration to name. The same applies to
+any helper that only the runtime's own tests used to reach.
+
+Two exported symbols reach the lane by design and are listed as audited
+exceptions in `SYSTEM_LANE_ALLOWLIST`. `hew_actor_spawn` allocates a mailbox,
+but the actor it returns is runtime-tracked (the live-actor registry, the
+scheduler and the supervision tree all hold it), so the mailbox is never
+stranded. `hew_supervisor_stop` frees its children, but it does so through the
+supervisor's own ownership of them, after it has stopped them.
 
 Validating that a caller picked one of the seven `HewSysMsg` kinds checks the
 VALUE, not the ORIGIN, and is not a substitute. The legitimate producers are
 runtime paths whose event is authenticated by a transition they perform
-themselves — `hew_actor_trap` CAS-transitions the child terminal before
-notifying its supervisor — not entry points that accept a composed event.
-`hew_actor_trap` is itself `non-declarable` for that reason: it took the subject
-(`actor`) and the reason (`error_code`) from its own arguments, so as a
-`stable` symbol it *was* an entry point that accepts a composed event. What
-makes the remaining call sites authenticated is that none of them is
-user-declarable.
+themselves (the crash path CAS-transitions the child terminal before notifying
+its supervisor), not entry points that accept a composed event.
 
-Capability-scoped requests are NOT ingress: `hew_actor_stop` latches a stop
+Capability-scoped requests are NOT ingress: stopping an actor latches a stop
 flag on an actor the caller already holds, and `link` / `monitor` install a
 watcher whose `Exit` / `Down` is minted later by the runtime from a real death.
 That is the general case, but not the whole of it. When the peer is ALREADY
@@ -119,10 +111,6 @@ therefore `non-declarable`, not `stable`: the user surface is 1-arg, and the
 compiler's runtime-call lowering (`hew-types/src/runtime_call/family_row.rs`,
 `ActorLink` / `ActorMonitor`) synthesizes the calling actor handle as arg0 so
 a program can only cause its own actor to receive a signal it requested.
-The stable-pid forwarders `hew_local_pid_link` /
-`hew_local_pid_monitor` moved to `non-declarable` with them; the `_unlink` /
-`_demonitor` siblings stay `stable`, because removing a registration produces
-no signal.
 
 The test is whether the caller can put the system channel into a state the runtime
 did not derive from an authenticated event, read it, or destroy it.
@@ -130,9 +118,9 @@ did not derive from an authenticated event, read it, or destroy it.
 ### The property is transitive
 
 A symbol does not have to touch the lane itself to breach the invariant; it
-only has to *call* something that does. `hew_actor_free` names no lane state
-in its body, yet it reaches `hew_mailbox_free` four calls down and destroys the
-lane there. A symbol is therefore disqualified from `stable` if it, or
+only has to *call* something that does. `hew_supervisor_stop` names no lane
+state in its body, yet it reaches the actor destructor and, below it, the
+mailbox release that destroys the lane. A symbol is therefore disqualified from `stable` if it, or
 **anything it can reach**, produces, installs, mutates, observes, or destroys
 system-lane state. `make architecture-contracts`
 (`scripts/check-architecture-contracts.py --only system-lane-provenance`)

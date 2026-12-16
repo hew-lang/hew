@@ -784,7 +784,6 @@ pub unsafe extern "C" fn hew_fault_combine(
 ///
 /// # Safety
 /// A non-null pointer transfers one unique fault owner without borrowers.
-#[no_mangle]
 #[must_use]
 pub unsafe extern "C" fn hew_fault_finish_cleanup(fault: *mut HewFault) -> *mut HewFault {
     if fault.is_null() {
@@ -1413,27 +1412,6 @@ fn note_terminal(fault: &HewFault) {
         primary.message.as_deref(),
         primary.assertion.as_ref(),
     );
-}
-
-/// Report a `fails` error that escaped the program entry and return the
-/// process status. The record has kind `Failed`, the error's display text and
-/// the site of the propagation that let it escape.
-///
-/// # Safety
-/// `message` is null or a live managed string for this call.
-#[no_mangle]
-pub unsafe extern "C" fn hew_fault_report_entry_error(message: *const HewString, site: u32) -> i32 {
-    // SAFETY: the caller supplies a live length-carrying UTF-8 string borrow.
-    let message = unsafe { string_as_str(message) };
-    let fault = HewFault::new(
-        crate::internal::types::HEW_TRAP_FAILED,
-        Some(message.into()),
-    );
-    // SAFETY: `fault` is a live unique local owner.
-    unsafe { hew_fault_set_site((&raw const fault).cast_mut(), site) };
-    let mut report = crate::output::Report::new(crate::output::Stream::Err);
-    let _ = write_unreported(&fault, &mut report);
-    1
 }
 
 fn fault_reason(code: i32) -> &'static str {

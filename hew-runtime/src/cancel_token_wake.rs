@@ -64,7 +64,6 @@ impl Drop for HewCancelObserver {
 /// # Safety
 /// `token` must be null or a live token. `waker` must point to a valid retained
 /// descriptor obeying [`HewWaker`]'s contract throughout this call.
-#[no_mangle]
 pub unsafe extern "C" fn hew_cancel_observe(
     token: *mut HewCancellationToken,
     waker: *const HewWaker,
@@ -135,7 +134,6 @@ pub unsafe extern "C" fn hew_cancel_observe(
 /// # Safety
 /// `observer` must be null or an owned observer returned by
 /// [`hew_cancel_observe`], released exactly once without concurrent access.
-#[no_mangle]
 pub unsafe extern "C" fn hew_cancel_unobserve(observer: *mut HewCancelObserver) {
     if observer.is_null() {
         return;

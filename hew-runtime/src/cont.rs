@@ -684,7 +684,6 @@ unsafe fn copy_crash_cleanup_snapshot(entry: &mut CrashCleanupEntry, slot: *mut 
 /// represented by `size`, `align`, and `thunk`. A non-zero `token` must have
 /// been returned by an earlier arm of the currently active dispatch scope and
 /// must not have been retired.
-#[no_mangle]
 pub unsafe extern "C" fn hew_cont_crash_cleanup_arm(
     token: u64,
     slot: *mut c_void,
@@ -806,7 +805,7 @@ pub unsafe extern "C" fn hew_cont_crash_cleanup_arm(
 /// A non-zero `token` must have been returned by
 /// [`hew_cont_crash_cleanup_arm`] for the currently active dispatch scope and
 /// must still name an active, unretired entry.
-#[no_mangle]
+#[must_use]
 pub unsafe extern "C" fn hew_cont_crash_cleanup_deactivate(token: u64) -> bool {
     if token == 0 {
         return true;
@@ -844,7 +843,7 @@ pub unsafe extern "C" fn hew_cont_crash_cleanup_deactivate(token: u64) -> bool {
 /// A non-zero `token` must have been returned by
 /// [`hew_cont_crash_cleanup_arm`] for the currently active dispatch scope and
 /// must not already have been retired.
-#[no_mangle]
+#[must_use]
 pub unsafe extern "C" fn hew_cont_crash_cleanup_retire(token: u64) -> bool {
     if token == 0 {
         return true;
@@ -1107,7 +1106,6 @@ unsafe fn reset_state_finalizer_critical(registry: *mut CrashCleanupRegistry) {
 /// # Safety
 ///
 /// `field..field+size` must be a live field range in the current actor state.
-#[no_mangle]
 pub unsafe extern "C" fn hew_dispatch_state_cleanup_begin_replace(
     field: *mut c_void,
     size: u64,
@@ -1146,7 +1144,6 @@ pub unsafe extern "C" fn hew_dispatch_state_cleanup_begin_replace(
 ///
 /// `field..field+size` must be a live field range within the actor state named
 /// by the current dispatch cleanup scope.
-#[no_mangle]
 pub unsafe extern "C" fn hew_dispatch_state_cleanup_clear(field: *mut c_void, size: u64) -> bool {
     let Some((registry, _source, snapshot, size)) = dispatch_state_snapshot_range(field, size)
     else {
@@ -1174,7 +1171,6 @@ pub unsafe extern "C" fn hew_dispatch_state_cleanup_clear(field: *mut c_void, si
 /// `replacement..replacement+size` must contain the exact initialized bytes
 /// that generated code will subsequently store into `field`; the field range
 /// must belong to the current dispatch cleanup scope.
-#[no_mangle]
 pub unsafe extern "C" fn hew_dispatch_state_cleanup_prepare(
     replacement: *const c_void,
     field: *mut c_void,
@@ -1212,7 +1208,6 @@ pub unsafe extern "C" fn hew_dispatch_state_cleanup_prepare(
 /// Actor recovery would leak an untracked materialized replacement on the
 /// no-source path, so this boundary must never degrade to cooperative panic.
 #[cold]
-#[no_mangle]
 pub extern "C" fn hew_dispatch_state_cleanup_abort_invariant() -> ! {
     eprintln!("hew: actor-state cleanup preparation invariant failed");
     std::process::abort();
@@ -1233,7 +1228,6 @@ pub extern "C" fn hew_dispatch_state_cleanup_abort_invariant() -> ! {
 /// consumed. `replacement..replacement+size` must contain the exact bytes
 /// generated code will subsequently store into `field`; it may differ from
 /// `owner_source` after borrow-gated materialization.
-#[no_mangle]
 pub unsafe extern "C" fn hew_dispatch_state_cleanup_prepare_transfer(
     token: u64,
     owner_source: *mut c_void,
@@ -1359,7 +1353,6 @@ pub unsafe extern "C" fn hew_cont_done(handle: *mut c_void) -> bool {
 /// `handle` must be a live continuation frame. `out_value`,
 /// if non-null, must point to writable storage of the continuation's value type
 /// (reserved; not written today).
-#[no_mangle]
 pub unsafe extern "C" fn hew_cont_poll(handle: *mut c_void, out_value: *mut c_void) -> ResumePoll {
     let _ = out_value; // reserved for slice-4 value routing; see doc comment.
                        // SAFETY: handle is a live coroutine frame per the fn contract.
@@ -1445,7 +1438,6 @@ pub unsafe extern "C-unwind" fn hew_cont_destroy(handle: *mut c_void) {
 /// `void(ptr companion)` typed out-drop thunk (or null), followed by the
 /// `started` / `pending` flag bytes — not yet destroyed. Called exactly once
 /// per generator value.
-#[no_mangle]
 #[cfg(not(target_arch = "wasm32"))]
 pub unsafe extern "C-unwind" fn hew_gen_coro_destroy(companion: *mut c_void) {
     struct CompanionFreeGuard(*mut c_void);

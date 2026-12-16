@@ -175,7 +175,7 @@ fn new_pool(max_threads: usize, idle_timeout: Duration) -> *mut HewBlockingPool 
 ///
 /// No preconditions. The caller must eventually call [`hew_blocking_pool_stop`]
 /// to free the pool.
-#[no_mangle]
+#[must_use]
 pub unsafe extern "C" fn hew_blocking_pool_new() -> *mut HewBlockingPool {
     new_pool(HEW_BLOCKING_POOL_MAX, idle_timeout_from_env())
 }
@@ -264,7 +264,6 @@ impl HewBlockingPool {
 /// `pool` must be a valid pointer returned by [`hew_blocking_pool_new`].
 /// `func` must be a valid function pointer. `arg` must remain valid until
 /// `func` completes.
-#[no_mangle]
 pub unsafe extern "C" fn hew_blocking_pool_submit(
     pool: *mut HewBlockingPool,
     func: HewBlockingFn,
@@ -632,7 +631,6 @@ pub(crate) fn runtime_has_jobs() -> bool {
 ///
 /// `pool` must be a valid pointer returned by [`hew_blocking_pool_new`] and
 /// must not be used after this call.
-#[no_mangle]
 pub unsafe extern "C" fn hew_blocking_pool_stop(pool: *mut HewBlockingPool) {
     if pool.is_null() {
         return;

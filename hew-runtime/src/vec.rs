@@ -389,17 +389,6 @@ unsafe fn require_index(index: i64, len: usize, operation: &str) -> usize {
     })
 }
 
-/// C-ABI abort for out-of-bounds access, called by inline codegen bounds checks.
-///
-/// # Safety
-///
-/// Always aborts — safe to call from any context.
-#[no_mangle]
-pub unsafe extern "C-unwind" fn hew_vec_abort_oob(index: i64, len: i64) -> ! {
-    // SAFETY: abort_oob writes to stderr and traps; always safe to call.
-    unsafe { abort_oob("Vec index", index as usize, len as usize) }
-}
-
 /// Abort on pop of empty vec.
 unsafe fn abort_pop_empty() -> ! {
     // SAFETY: writing to stderr and trapping is always safe on this failure path.
@@ -408,17 +397,6 @@ unsafe fn abort_pop_empty() -> ! {
         write_stderr(msg);
         runtime_bounds_trap(HEW_TRAP_INDEX_OUT_OF_BOUNDS);
     }
-}
-
-/// Abort on pop of empty vec.
-///
-/// # Safety
-///
-/// Always aborts — safe to call from any context.
-#[no_mangle]
-pub unsafe extern "C-unwind" fn hew_vec_abort_pop_empty() -> ! {
-    // SAFETY: abort_pop_empty writes to stderr and traps; always safe to call.
-    unsafe { abort_pop_empty() }
 }
 
 /// Abort when a non-null layout descriptor reaches an operation whose
@@ -739,7 +717,7 @@ pub unsafe extern "C" fn hew_vec_new_ptr() -> *mut HewVec {
 ///
 /// `data` must be valid for `len` bytes (or null if `len == 0`).
 /// The returned pointer must eventually be freed with [`hew_vec_free`].
-#[no_mangle]
+#[must_use]
 pub unsafe extern "C" fn hew_vec_from_u8_data(data: *const u8, len: u32) -> *mut HewVec {
     // SAFETY: Creates an i32-element vec.
     let v = unsafe { hew_vec_new() };
@@ -1880,44 +1858,6 @@ pub unsafe extern "C-unwind" fn hew_array_clone(value: *const HewVec) -> *mut He
     unsafe { clone_vec_descriptor(value) }
 }
 
-/// Drop one boxed closure pair in place.
-///
-/// Element contract (planted by codegen's closure-pair vec marshalling):
-/// the slot holds a `hew_dyn_box_alloc(16, 8)` box containing a copy
-/// of the closure pair `{ fn_ptr, env_ptr }`. A non-null `env_ptr` points at
-/// the captures region of a heap env box whose slot at `env_ptr - 8` holds
-/// the per-closure free thunk (`void (*)(env_ptr)`) the compiler synthesised
-/// with the box's static size/align. Null `env_ptr` (named-fn pairs,
-/// capture-free closures) owns nothing.
-///
-/// # Safety
-///
-/// `slot` must point to one closure-pair pointer slot.
-#[no_mangle]
-pub unsafe extern "C" fn hew_vec_closure_pair_drop_inplace(slot: *mut c_void) {
-    const PAIR_BOX_SIZE: usize = 16;
-    const PAIR_BOX_ALIGN: usize = 8;
-    // SAFETY: caller guarantees the closure-pair slot contract.
-    unsafe {
-        if slot.is_null() {
-            return;
-        }
-        let elem = *slot.cast::<*mut u8>();
-        if elem.is_null() {
-            return;
-        }
-        let env = *elem.add(8).cast::<*mut u8>();
-        if !env.is_null() {
-            let thunk = *env.sub(8).cast::<Option<unsafe extern "C" fn(*mut u8)>>();
-            if let Some(thunk) = thunk {
-                thunk(env);
-            }
-        }
-        crate::trait_object::hew_dyn_box_free(elem, PAIR_BOX_SIZE, PAIR_BOX_ALIGN);
-        *slot.cast::<*mut u8>() = ptr::null_mut();
-    }
-}
-
 // ---------------------------------------------------------------------------
 // Sort
 // ---------------------------------------------------------------------------
@@ -2596,7 +2536,6 @@ pub unsafe extern "C-unwind" fn hew_vec_truncate(v: *mut HewVec, new_len: i64) {
 /// Truncate before exposing displaced owners for cooperative release.
 /// # Safety
 /// `v` is null or an exclusively borrowed vector. The returned cursor is owned.
-#[no_mangle]
 pub unsafe extern "C" fn hew_vec_truncate_release(
     v: *mut HewVec,
     new_len: i64,
@@ -3799,60 +3738,6 @@ pub unsafe extern "C" fn hew_vec_contains_owned(
                 return 1;
             }
         }
-        0
-    }
-}
-
-/// Test membership using the selected element equality without taking either
-/// input's ownership. Equality may fail; its exact status and fault propagate
-/// without reading its output or publishing a membership result.
-///
-/// # Safety
-///
-/// `v` must be a live descriptor-backed vector and `val` must point to a value
-/// of its element type. `eq_fn` must compare borrowed elements using the checked
-/// equality ABI. Neither input may be mutated during the call. Result and fault
-/// outputs must be non-null, aligned, writable and disjoint from all inputs.
-/// Status zero initializes `present_out` and clears `fault_out`; nonzero status
-/// leaves `present_out` untouched and transfers the callback's fault owner.
-#[no_mangle]
-pub unsafe extern "C" fn hew_vec_contains_checked(
-    v: *const HewVec,
-    val: *const c_void,
-    eq_fn: hew_cabi::map::HewMapKeyEqThunk,
-    present_out: *mut bool,
-    fault_out: *mut *mut c_void,
-) -> i32 {
-    cabi_guard!(
-        v.is_null() || val.is_null() || present_out.is_null() || fault_out.is_null(),
-        hew_cabi::managed::UNDESCRIBED
-    );
-    // SAFETY: the caller provides a live vector and readable element storage.
-    unsafe {
-        let layout = owned_descriptor(v);
-        let len = (*v).len;
-        if (*v).elem_size != layout.size
-            || (*v).front > (*v).cap
-            || len > (*v).cap - (*v).front
-            || (len > 0 && (*v).data.is_null())
-        {
-            abort_layout_aware_operation();
-        }
-        for index in 0..len {
-            let element = (*v).data.add(index * layout.size).cast::<c_void>();
-            let mut equal = false;
-            let status = eq_fn(element, val, &raw mut equal, fault_out);
-            if status != 0 {
-                return status;
-            }
-            if equal {
-                *present_out = true;
-                *fault_out = ptr::null_mut();
-                return 0;
-            }
-        }
-        *present_out = false;
-        *fault_out = ptr::null_mut();
         0
     }
 }

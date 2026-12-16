@@ -155,11 +155,7 @@ SYSTEM_LANE_PRIMITIVES: set[str] = {
 # - Authenticated supervisor teardown reclaims child actors through runtime ownership.
 SYSTEM_LANE_ALLOWLIST: dict[str, set[str]] = {
     "hew_actor_spawn": {"hew_mailbox_new"},
-    "hew_actor_spawn_bounded": {"hew_mailbox_new_bounded"},
-    "hew_actor_spawn_opts": {"hew_mailbox_new"},
-    "hew_actor_spawn_opts_adopt": {"hew_mailbox_new"},
     "hew_supervisor_stop": {"hew_actor_free"},
-    "hew_local_pid_supervisor_stop": {"hew_actor_free"},
 }
 
 AUDITED_REFERENCE_DOCS: tuple[str, ...] = (

@@ -54,28 +54,6 @@ impl CrashStats {
         self.recent_timestamps[idx] = timestamp_ns;
         self.recent_head = self.recent_head.wrapping_add(1);
     }
-
-    /// Count crashes within a time window (in nanoseconds).
-    fn recent_crash_count(&self, window_ns: u64, now_ns: u64) -> u32 {
-        let cutoff_time = now_ns.saturating_sub(window_ns);
-        let valid_entries = (self.total_crashes as usize).min(self.recent_timestamps.len());
-        let mut count = 0;
-
-        // Only examine slots that have been written to. The circular buffer
-        // is zero-initialized, and zero timestamps would be spuriously
-        // counted when the monotonic epoch is younger than the window.
-        for i in 0..valid_entries {
-            // Walk backwards from the most recent entry.
-            let idx = (self.recent_head as usize + self.recent_timestamps.len() - 1 - i)
-                % self.recent_timestamps.len();
-            let timestamp = self.recent_timestamps[idx];
-            if timestamp >= cutoff_time && timestamp <= now_ns {
-                count += 1;
-            }
-        }
-
-        count
-    }
 }
 
 // ── Crash ring ──────────────────────────────────────────────────────────
@@ -360,7 +338,7 @@ pub fn recent_crashes() -> Vec<StoredCrash> {
 /// # Safety
 ///
 /// No preconditions.
-#[no_mangle]
+#[must_use]
 pub unsafe extern "C" fn hew_crash_stats_new() -> *mut CrashStats {
     let stats = Box::new(CrashStats::new());
     Box::into_raw(stats) // ALLOCATOR-PAIRING: GlobalAlloc
@@ -372,7 +350,6 @@ pub unsafe extern "C" fn hew_crash_stats_new() -> *mut CrashStats {
 ///
 /// `stats` must be a valid pointer returned by [`hew_crash_stats_new`]
 /// and must not be used concurrently from multiple threads.
-#[no_mangle]
 pub unsafe extern "C" fn hew_crash_stats_record(
     stats: *mut CrashStats,
     signal: i32,
@@ -387,40 +364,12 @@ pub unsafe extern "C" fn hew_crash_stats_record(
     stats_ref.record_crash(signal, timestamp_ns);
 }
 
-/// Count crashes within a time window ending at `now_ns`.
-///
-/// Returns the number of recorded crashes whose timestamp falls in
-/// `[now_ns - window_ns, now_ns]`. `now_ns` MUST come from the **same monotonic
-/// clock** that produced the timestamps passed to [`hew_crash_stats_record`]:
-/// counting against a second epoch reads a fresh timestamp as "in the future"
-/// and undercounts, leaving the circuit breaker closed when it should open.
-///
-/// # Safety
-///
-/// `stats` must be a valid pointer returned by [`hew_crash_stats_new`]
-/// and must not be used concurrently from multiple threads.
-#[no_mangle]
-pub unsafe extern "C" fn hew_crash_stats_recent_count(
-    stats: *mut CrashStats,
-    window_ns: u64,
-    now_ns: u64,
-) -> u32 {
-    if stats.is_null() {
-        return 0;
-    }
-
-    // SAFETY: Caller guarantees stats is valid and non-null.
-    let stats_ref = unsafe { &*stats };
-    stats_ref.recent_crash_count(window_ns, now_ns)
-}
-
 /// Free a crash statistics structure.
 ///
 /// # Safety
 ///
 /// `stats` must be a valid pointer returned by [`hew_crash_stats_new`]
 /// and must not be used after this call.
-#[no_mangle]
 pub unsafe extern "C" fn hew_crash_stats_free(stats: *mut CrashStats) {
     if stats.is_null() {
         return;
@@ -435,7 +384,7 @@ pub unsafe extern "C" fn hew_crash_stats_free(stats: *mut CrashStats) {
 /// # Safety
 ///
 /// No preconditions.
-#[no_mangle]
+#[must_use]
 pub unsafe extern "C" fn hew_crash_log_count() -> i32 {
     crash_count_of(&RECENT_CRASHES)
 }
@@ -534,26 +483,6 @@ mod tests {
             assert_eq!((*stats).recent_timestamps[0], 1008);
             assert_eq!((*stats).recent_timestamps[1], 1009);
 
-            hew_crash_stats_free(stats);
-        }
-    }
-
-    #[test]
-    fn recent_count_uses_caller_clock_not_a_second_epoch() {
-        // SAFETY: stats is valid, single-threaded test.
-        let stats = unsafe { hew_crash_stats_new() };
-        // SAFETY: stats is the valid pointer from hew_crash_stats_new above;
-        // all record/recent_count/free calls are single-threaded in this test.
-        unsafe {
-            let t0: u64 = 5_000_000_000;
-            let t1: u64 = t0 + 1_000;
-            hew_crash_stats_record(stats, -1, t0);
-            hew_crash_stats_record(stats, -1, t1);
-            let window_ns: u64 = 60 * 1_000_000_000;
-            assert_eq!(hew_crash_stats_recent_count(stats, window_ns, t1), 2);
-            // Timestamps after a stale now_ns are excluded: the skew failure mode.
-            assert_eq!(hew_crash_stats_recent_count(stats, window_ns, t0 - 1), 0);
-            assert_eq!(hew_crash_stats_recent_count(stats, window_ns, t0), 1);
             hew_crash_stats_free(stats);
         }
     }

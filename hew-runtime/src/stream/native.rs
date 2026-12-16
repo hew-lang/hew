@@ -810,7 +810,6 @@ pub unsafe extern "C" fn hew_stream_cleanup_status_native(
 
 /// # Safety
 /// Operation is uniquely owned and its producer cleanup status is ready.
-#[no_mangle]
 pub unsafe extern "C" fn hew_stream_operation_free_native(operation: *mut HewNativeStream) {
     cabi_guard!(operation.is_null());
     // SAFETY: caller transfers the drained operation's unique creator reference.

@@ -647,7 +647,6 @@ pub unsafe extern "C" fn hew_json_free(val: *mut HewJsonValue) {
 ///
 /// `s` must be null or one owned managed result from `hew_json_stringify`,
 /// `hew_json_get_string` or `hew_json_last_error`, not already released.
-#[no_mangle]
 pub unsafe extern "C" fn hew_json_string_free(s: *mut HewString) {
     // SAFETY: the caller transfers one managed owner, or canonical empty.
     unsafe { string_release(s) };
@@ -810,7 +809,7 @@ pub unsafe extern "C" fn hew_json_object_set_duration(
 /// # Safety
 ///
 /// `val` must be a valid pointer to a [`HewJsonValue`], or null.
-#[no_mangle]
+#[must_use]
 pub unsafe extern "C" fn hew_json_get_char(val: *const HewJsonValue) -> i64 {
     // SAFETY: delegates under the same null-or-valid-pointer contract.
     unsafe { hew_json_get_int(val) }
@@ -823,7 +822,7 @@ pub unsafe extern "C" fn hew_json_get_char(val: *const HewJsonValue) -> i64 {
 /// # Safety
 ///
 /// `val` must be a valid pointer to a [`HewJsonValue`], or null.
-#[no_mangle]
+#[must_use]
 pub unsafe extern "C" fn hew_json_get_duration(val: *const HewJsonValue) -> i64 {
     // SAFETY: delegates under the same null-or-valid-pointer contract.
     unsafe { hew_json_get_int(val) }

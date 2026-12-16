@@ -35,8 +35,8 @@ ENCODING_PREFIXES = ("hew_json_", "hew_yaml_", "hew_toml_")
 # direct call to the named symbol, with the adapter that owns the conversion.
 ADAPTED = {
     "hew_tcp_listen": "hew_checked_tcp_listen",
-    "hew_tcp_connect": "hew_checked_tcp_connect / hew_async_tcp_connect",
-    "hew_tcp_connect_timeout": "hew_checked_tcp_connect_timeout / hew_async_tcp_connect_timeout",
+    "hew_tcp_connect": "hew_async_tcp_connect",
+    "hew_tcp_connect_timeout": "hew_async_tcp_connect_timeout",
     "hew_stdin_read_line": "hew_async_stdin_read_line / hew_async_io_take_bytes",
 }
 

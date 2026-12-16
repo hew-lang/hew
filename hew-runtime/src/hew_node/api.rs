@@ -1,9 +1,9 @@
 //! Process-wide node API: connect, start/shutdown, registry and identity FFI.
 
 use super::{
-    hew_node_free, hew_node_lookup_location, hew_node_new, hew_node_register,
-    hew_node_set_auth_snapshot, hew_node_unregister, start_node, with_current_node,
-    with_current_node_read, with_current_node_snapshot, HewNode,
+    hew_node_free, hew_node_lookup_location, hew_node_new, hew_node_set_auth_snapshot,
+    hew_node_unregister, start_node, with_current_node, with_current_node_read,
+    with_current_node_snapshot, HewNode,
 };
 use crate::node_identity::{HewLocation, HewNodeId, Location};
 use crate::peer_binding::{PeerAuthConfig, PeerAuthSnapshot, TransportSelection as PeerTransport};
@@ -50,7 +50,6 @@ unsafe fn parse_connect_target(node: &HewNode, addr: *const c_char) -> Option<CS
 ///
 /// - `node` must be valid.
 /// - `addr` must be a valid NUL-terminated C string.
-#[no_mangle]
 pub unsafe extern "C" fn hew_node_connect(node: *mut HewNode, addr: *const c_char) -> c_int {
     crate::transport::with_connection_attempt_deadline(|| {
         // SAFETY: caller's node and address contracts extend through admission.
@@ -532,86 +531,6 @@ pub unsafe extern "C" fn hew_node_api_connect_string(addr: *const HewString) -> 
     unsafe { hew_node_api_connect(addr.as_ptr()) }
 }
 
-/// `Node::register(name, actor_ptr)` — Register a named actor.
-///
-/// # Safety
-///
-/// `name` must be a valid null-terminated C string. `actor` must be a valid
-/// pointer to a live [`crate::actor::HewActor`].
-#[no_mangle]
-pub unsafe extern "C" fn hew_node_api_register(
-    name: *const c_char,
-    actor: *mut crate::actor::HewActor,
-) -> c_int {
-    if name.is_null() || actor.is_null() {
-        return -1;
-    }
-    // SAFETY: actor was null-checked above and is a valid HewActor pointer.
-    let actor_id = unsafe { (*actor).id };
-    with_current_node_read(|guard| {
-        let node = *guard as *mut HewNode;
-        if node.is_null() {
-            set_last_error("Node::register: no active node");
-            return -1;
-        }
-        // SAFETY: node, name, and actor_id are validated above.
-        unsafe { hew_node_register(node, name, actor_id) }
-    })
-}
-
-/// Native direct-actor registration adapter for an already-known packed ID.
-///
-/// Source `Node.register` binds its ordinary actor handle through
-/// [`super::names::hew_node_name_register`], preserving direct and role identity.
-/// This native adapter accepts only an exact direct actor ID.
-///
-/// Returns 0 on success, -1 on any of the fail-closed conditions:
-/// - `name` is null
-/// - `pid` is 0 (sentinel for an invalid actor)
-/// - The actor is not found in the live-actor table
-/// - No node has been started
-/// - Internal name-string allocation fails
-///
-/// On failure, the last error is set via `set_last_error` so callers can
-/// retrieve a diagnostic string.
-///
-/// # Safety
-///
-/// `name` must be a valid null-terminated C string that remains live for
-/// the duration of this call.
-#[no_mangle]
-pub unsafe extern "C" fn hew_node_api_register_by_pid(name: *const c_char, pid: u64) -> c_int {
-    if name.is_null() {
-        set_last_error("Node::register: name pointer is null");
-        return -1;
-    }
-    if pid == 0 {
-        set_last_error("Node::register: pid is zero (invalid actor)");
-        return -1;
-    }
-    // Verify the actor is currently live in the actor table before attempting
-    // to register it.  This prevents dangling registrations after an actor
-    // stops between spawn and register.
-    let is_live = crate::lifetime::live_actors::get_actor_ptr_by_id(pid).is_some();
-    if !is_live {
-        set_last_error(format!(
-            "Node::register: actor {} is not live",
-            crate::pid::hew_pid_serial(pid)
-        ));
-        return -1;
-    }
-    with_current_node_read(|guard| {
-        let node = *guard as *mut HewNode;
-        if node.is_null() {
-            set_last_error("Node::register: no active node (call Node::start first)");
-            return -1;
-        }
-        // SAFETY: node is non-null; name is non-null and caller guarantees a
-        // valid C string; pid was validated above.
-        unsafe { hew_node_register(node, name, pid) }
-    })
-}
-
 /// `Node::unregister(name)` — remove a name registration from the active node.
 ///
 /// The symmetric counterpart of [`hew_node_api_register_by_pid`]: it clears the
@@ -648,7 +567,6 @@ pub unsafe extern "C" fn hew_node_api_unregister(name: *const c_char) -> c_int {
 /// # Safety
 ///
 /// `name` must be a valid null-terminated C string and `out` must be writable.
-#[no_mangle]
 pub unsafe extern "C" fn hew_node_api_lookup_location(
     name: *const c_char,
     out: *mut HewLocation,
@@ -736,7 +654,7 @@ unsafe fn owned_identity_string(value: &str) -> *mut c_char {
 /// # Safety
 ///
 /// `node` must point to a readable `HewNodeId`.
-#[no_mangle]
+#[must_use]
 pub unsafe extern "C" fn hew_node_id_format(node: *const HewNodeId) -> *mut c_char {
     if node.is_null() {
         return ptr::null_mut();
@@ -752,7 +670,7 @@ pub unsafe extern "C" fn hew_node_id_format(node: *const HewNodeId) -> *mut c_ch
 /// # Safety
 ///
 /// `location` must point to a readable `HewLocation`.
-#[no_mangle]
+#[must_use]
 pub unsafe extern "C" fn hew_location_format(location: *const HewLocation) -> *mut c_char {
     if location.is_null() {
         return ptr::null_mut();

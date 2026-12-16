@@ -62,7 +62,7 @@ fn pool_is_freed(pool: &HewActorPool) -> bool {
 ///
 /// `name` must be a valid C string pointer for the lifetime of the pool.
 /// Returned pointer must be freed with [`hew_pool_free`].
-#[no_mangle]
+#[must_use]
 pub unsafe extern "C" fn hew_pool_new(name: *const c_char, strategy: c_int) -> *mut HewActorPool {
     if name.is_null() {
         return std::ptr::null_mut();
@@ -88,7 +88,6 @@ pub unsafe extern "C" fn hew_pool_new(name: *const c_char, strategy: c_int) -> *
 /// # Safety
 ///
 /// `pool` must be a valid pointer returned by [`hew_pool_new`].
-#[no_mangle]
 pub unsafe extern "C" fn hew_pool_add(pool: *mut HewActorPool, actor_id: u64) -> c_int {
     if pool.is_null() {
         return -1;
@@ -112,7 +111,6 @@ pub unsafe extern "C" fn hew_pool_add(pool: *mut HewActorPool, actor_id: u64) ->
 /// # Safety
 ///
 /// `pool` must be a valid pointer returned by [`hew_pool_new`].
-#[no_mangle]
 pub unsafe extern "C" fn hew_pool_remove(pool: *mut HewActorPool, actor_id: u64) -> c_int {
     if pool.is_null() {
         return -1;
@@ -137,7 +135,6 @@ pub unsafe extern "C" fn hew_pool_remove(pool: *mut HewActorPool, actor_id: u64)
 /// # Safety
 ///
 /// `pool` must be a valid pointer returned by [`hew_pool_new`].
-#[no_mangle]
 pub unsafe extern "C" fn hew_pool_size(pool: *const HewActorPool) -> usize {
     if pool.is_null() {
         return 0;
@@ -163,7 +160,6 @@ pub unsafe extern "C" fn hew_pool_size(pool: *const HewActorPool) -> usize {
 /// # Safety
 ///
 /// `pool` must be a valid pointer returned by [`hew_pool_new`].
-#[no_mangle]
 pub unsafe extern "C" fn hew_pool_get_at(pool: *const HewActorPool, index: usize) -> u64 {
     if pool.is_null() {
         return 0;
@@ -186,7 +182,6 @@ pub unsafe extern "C" fn hew_pool_get_at(pool: *const HewActorPool, index: usize
 /// # Safety
 ///
 /// `pool` must be a valid pointer returned by [`hew_pool_new`].
-#[no_mangle]
 pub unsafe extern "C" fn hew_pool_select(pool: *mut HewActorPool) -> u64 {
     if pool.is_null() {
         return 0;
@@ -224,7 +219,6 @@ pub unsafe extern "C" fn hew_pool_select(pool: *mut HewActorPool) -> u64 {
 /// `pool` must be a valid pointer returned by [`hew_pool_new`].
 /// Callers must ensure no concurrent pool operations are in-flight when this
 /// is invoked.
-#[no_mangle]
 pub unsafe extern "C" fn hew_pool_free(pool: *mut HewActorPool) {
     if pool.is_null() {
         return;

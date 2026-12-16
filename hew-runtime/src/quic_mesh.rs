@@ -1110,7 +1110,7 @@ pub(crate) fn cancel_io(transport: &HewTransport) {
 /// # Safety
 ///
 /// `transport` must be a valid, non-null pointer to a [`HewTransport`].
-#[no_mangle]
+#[must_use]
 pub unsafe extern "C" fn hew_transport_is_quic_mesh(transport: *const HewTransport) -> bool {
     if transport.is_null() {
         return false;
@@ -1154,7 +1154,6 @@ pub unsafe extern "C" fn hew_transport_quic_mesh_new() -> *mut HewTransport {
 ///
 /// `transport` must have been returned by [`hew_transport_quic_mesh_new`] and
 /// must not have been freed already.
-#[no_mangle]
 pub unsafe extern "C" fn hew_transport_quic_mesh_free(transport: *mut HewTransport) {
     if transport.is_null() {
         return;
@@ -1349,7 +1348,6 @@ pub unsafe fn hew_quic_mesh_transport_install_auth(
 ///
 /// `impl_ptr` must be a valid `QuicMeshTransport` pointer; `out_buf`, if
 /// non-null, must be writable for `out_buf_len` bytes.
-#[no_mangle]
 pub unsafe extern "C" fn hew_quic_mesh_local_spki(
     transport: *mut HewTransport,
     out_buf: *mut u8,

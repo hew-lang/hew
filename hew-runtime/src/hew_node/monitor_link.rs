@@ -404,16 +404,6 @@ pub(crate) fn send_remote_demonitor(ref_id: u64, target: Location, watcher_actor
     });
 }
 
-/// Retract a monitor regardless of whether its target is local or remote.
-#[no_mangle]
-pub extern "C" fn hew_node_demonitor(ref_id: i64) {
-    #[expect(
-        clippy::cast_sign_loss,
-        reason = "the Hew monitor id is the bit-preserving form of a runtime u64"
-    )]
-    crate::monitor::hew_actor_demonitor(ref_id as u64);
-}
-
 /// Fan out a `CTRL_MONITOR_DOWN` to every remote node monitoring a locally-dying
 /// actor (terminal sweep).
 ///

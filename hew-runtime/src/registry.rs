@@ -87,7 +87,6 @@ mod native {
     ///
     /// - If `name` is non-null, it must be a valid, NUL-terminated C string.
     /// - `actor` must be a valid pointer (or null — but that is the caller's choice).
-    #[no_mangle]
     pub unsafe extern "C" fn hew_registry_register(name: *const c_char, actor: *mut c_void) -> i32 {
         // SAFETY: caller guarantees `name` is a live C string when non-null.
         let Some(key) = (unsafe { crate::util::cstr_to_str(&name, "hew_registry_register") })
@@ -126,7 +125,7 @@ mod native {
     /// # Safety
     ///
     /// If `name` is non-null, it must be a valid, NUL-terminated C string.
-    #[no_mangle]
+    #[must_use]
     pub unsafe extern "C" fn hew_registry_lookup(name: *const c_char) -> *mut c_void {
         // SAFETY: caller guarantees `name` is a live C string when non-null.
         let Some(key) = (unsafe { crate::util::cstr_to_str(&name, "hew_registry_lookup") }) else {
@@ -147,7 +146,7 @@ mod native {
     /// # Safety
     ///
     /// If `name` is non-null, it must be a valid, NUL-terminated C string.
-    #[no_mangle]
+    #[must_use]
     pub unsafe extern "C" fn hew_registry_unregister(name: *const c_char) -> i32 {
         // SAFETY: caller guarantees `name` is a live C string when non-null.
         let Some(key) = (unsafe { crate::util::cstr_to_str(&name, "hew_registry_unregister") })
@@ -165,7 +164,7 @@ mod native {
     }
 
     /// Return the number of registered actors.
-    #[no_mangle]
+    #[must_use]
     pub extern "C" fn hew_registry_count() -> i32 {
         let mut total_count = 0usize;
         let Some(registry) = registry_opt() else {
@@ -192,7 +191,6 @@ mod native {
     /// Called during `hew_runtime_cleanup` while the runtime is still installed —
     /// after the worker join, before the final detach+drop — so [`rt_current`]
     /// resolves the draining runtime's own registry.
-    #[no_mangle]
     pub extern "C" fn hew_registry_clear() {
         let Some(registry) = registry_opt() else {
             return;
@@ -344,7 +342,6 @@ mod wasm {
     ///
     /// - If `name` is non-null, it must be a valid, NUL-terminated C string.
     /// - `actor` must be a valid pointer (or null — but that is the caller's choice).
-    #[no_mangle]
     pub unsafe extern "C" fn hew_registry_register(name: *const c_char, actor: *mut c_void) -> i32 {
         let Some(key) = (unsafe { cstr_key(name, "hew_registry_register") }) else {
             return -1;
@@ -369,7 +366,6 @@ mod wasm {
     /// # Safety
     ///
     /// If `name` is non-null, it must be a valid, NUL-terminated C string.
-    #[no_mangle]
     pub unsafe extern "C" fn hew_registry_lookup(name: *const c_char) -> *mut c_void {
         let Some(key) = (unsafe { cstr_key(name, "hew_registry_lookup") }) else {
             return std::ptr::null_mut();
@@ -388,7 +384,6 @@ mod wasm {
     /// # Safety
     ///
     /// If `name` is non-null, it must be a valid, NUL-terminated C string.
-    #[no_mangle]
     pub unsafe extern "C" fn hew_registry_unregister(name: *const c_char) -> i32 {
         let Some(key) = (unsafe { cstr_key(name, "hew_registry_unregister") }) else {
             return -1;
@@ -397,13 +392,11 @@ mod wasm {
     }
 
     /// Return the number of registered actors.
-    #[no_mangle]
     pub extern "C" fn hew_registry_count() -> i32 {
         with_registry(|reg| reg.len() as i32)
     }
 
     /// Remove all entries from the registry.
-    #[no_mangle]
     pub extern "C" fn hew_registry_clear() {
         with_registry(|reg| reg.clear());
     }

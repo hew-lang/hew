@@ -1423,7 +1423,7 @@ pub unsafe extern "C" fn hew_tcp_connect(addr: *const c_char) -> c_int {
 /// # Safety
 ///
 /// `addr` must be a valid, NUL-terminated C string.
-#[no_mangle]
+#[must_use]
 pub unsafe extern "C" fn hew_tcp_connect_timed(addr: *const c_char, deadline_ms: i64) -> c_int {
     cabi_guard!(addr.is_null(), -1);
     // SAFETY: caller guarantees `addr` is a valid C string.

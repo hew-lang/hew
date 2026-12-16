@@ -857,7 +857,6 @@ pub unsafe extern "C" fn hew_hashmap_clone_layout(
 /// `m` must be a live map. `key` and `val` must borrow initialized slots matching
 /// its descriptors. A zero-sized plain value may use a null `val`; a value
 /// requiring a clone callback must supply a non-null slot even when zero-sized.
-#[no_mangle]
 pub unsafe extern "C-unwind" fn hew_hashmap_insert_clone_layout(
     m: *mut HewLayoutHashMap,
     key: *const c_void,
@@ -917,7 +916,6 @@ pub unsafe extern "C-unwind" fn hew_hashmap_insert_clone_layout(
 /// `m` must be a live map. `key` must borrow an initialized slot matching its
 /// descriptor. `val` must be an independent owner of a value blob matching the
 /// value descriptor; the caller must not release it after a zero status.
-#[no_mangle]
 pub unsafe extern "C-unwind" fn hew_hashmap_insert_take_layout(
     m: *mut HewLayoutHashMap,
     key: *const c_void,
@@ -1093,7 +1091,6 @@ pub unsafe extern "C" fn hew_hashmap_get_layout(
 /// `m` must be a valid `HewLayoutHashMap`. `key` must point to a valid key
 /// blob. When the map's value size is non-zero, `out` must point to writable
 /// storage for exactly `val_layout.size` bytes at `val_layout.align`.
-#[no_mangle]
 pub unsafe extern "C" fn hew_hashmap_get_clone_layout(
     m: *const HewLayoutHashMap,
     key: *const c_void,
@@ -1145,7 +1142,6 @@ pub unsafe extern "C" fn hew_hashmap_get_clone_layout(
 /// `m` must be a valid `HewLayoutHashMap`. `key` must point to a valid key
 /// blob. When the map's value size is non-zero, `out` must point to writable
 /// storage for exactly `val_layout.size` bytes at `val_layout.align`.
-#[no_mangle]
 pub unsafe extern "C" fn hew_hashmap_get_borrow_layout(
     m: *const HewLayoutHashMap,
     key: *const c_void,

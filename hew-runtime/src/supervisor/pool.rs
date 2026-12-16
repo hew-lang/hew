@@ -20,7 +20,6 @@ use super::*;
 /// - `sup` must be a valid pointer returned by [`hew_supervisor_new`].
 /// - `name` must be a valid, null-terminated C string pointer; it is copied
 ///   internally and the caller retains ownership.
-#[no_mangle]
 pub unsafe extern "C" fn hew_supervisor_pool_add_slot(
     sup: *mut HewSupervisor,
     name: *const c_char,
@@ -91,7 +90,6 @@ pub unsafe extern "C" fn hew_supervisor_pool_add_slot(
 /// # Safety
 ///
 /// `sup` must be a valid pointer returned by [`hew_supervisor_new`].
-#[no_mangle]
 pub unsafe extern "C" fn hew_supervisor_pool_member_add(
     sup: *mut HewSupervisor,
     pool_key: u32,
@@ -143,7 +141,6 @@ pub unsafe extern "C" fn hew_supervisor_pool_member_add(
 /// # Safety
 ///
 /// `sup` must be a valid pointer returned by [`hew_supervisor_new`].
-#[no_mangle]
 pub unsafe extern "C" fn hew_supervisor_pool_member_add_static(
     sup: *mut HewSupervisor,
     pool_key: u32,
@@ -185,7 +182,6 @@ pub unsafe extern "C" fn hew_supervisor_pool_member_add_static(
 /// # Safety
 ///
 /// `sup` must be a valid pointer returned by [`hew_supervisor_new`].
-#[no_mangle]
 pub unsafe extern "C" fn hew_supervisor_pool_member_remove(
     sup: *mut HewSupervisor,
     pool_key: u32,
@@ -693,7 +689,6 @@ pub unsafe extern "C" fn hew_supervisor_native_pool_count(
 /// # Safety
 ///
 /// `out_tag` is writable or null.
-#[no_mangle]
 pub unsafe extern "C" fn hew_supervisor_native_child(
     token: crate::lifetime::local_handles::HewLocalPidId,
     slot: u32,
@@ -747,7 +742,6 @@ pub(crate) unsafe fn record_pool_extent(supervisor: *mut HewSupervisor) {
 
 /// Request the end of the nested supervisor role `slot` under `owner`,
 /// addressed to the role (spec 5.10.3, rule 5).
-#[no_mangle]
 pub extern "C" fn hew_supervisor_native_role_request(
     owner: crate::lifetime::local_handles::HewLocalPidId,
     slot: u32,
@@ -767,7 +761,7 @@ pub extern "C" fn hew_supervisor_native_role_request(
 ///
 /// # Safety
 /// `waker` describes a live wake target for registration.
-#[no_mangle]
+#[must_use]
 pub unsafe extern "C" fn hew_supervisor_native_role_wait_new(
     owner: crate::lifetime::local_handles::HewLocalPidId,
     slot: u32,

@@ -1013,7 +1013,6 @@ fn teardown_after_spawn_failure(handles: Vec<Option<JoinHandle<()>>>) {
 /// worker that has not exited by the deadline remains scheduler-owned and is
 /// retried by later shutdown or cleanup calls. Safe to call if the scheduler was
 /// never initialized.
-#[no_mangle]
 pub extern "C" fn hew_sched_shutdown() {
     let Some(sched) = get_scheduler() else {
         return;
@@ -1150,7 +1149,6 @@ pub(crate) fn actor_progress_available() -> bool {
 /// return. A supervisor pin or lease never outlives the call that took it, so
 /// the thread that runs cleanup holds none, and each release is the edge the
 /// wait sleeps on; there is no deadline.
-#[no_mangle]
 pub extern "C" fn hew_runtime_cleanup() {
     crate::shutdown_signal::disarm_runtime_handlers();
     if !crate::shutdown::finish_for_cleanup() {
@@ -1283,7 +1281,6 @@ pub extern "C" fn hew_runtime_cleanup() {
 ///
 /// This guard keeps the codegen cleanup tail shared across both shells without
 /// weakening the existing timed-out shutdown policy.
-#[no_mangle]
 pub extern "C" fn hew_runtime_cleanup_after_main() {
     let is_shut = get_scheduler().is_some_and(|sched| sched.shutdown.load(Ordering::Acquire));
     if !is_shut {
@@ -3037,13 +3034,11 @@ impl Drop for NoWorkerSchedulerForTest {
 // ── Metrics query API ───────────────────────────────────────────────────
 
 /// Return the total number of work-steals from peer deques since startup or last reset.
-#[no_mangle]
 pub extern "C" fn hew_sched_metrics_steals() -> u64 {
     STEALS_TOTAL.load(Ordering::Relaxed)
 }
 
 /// Return the number of workers currently processing actors.
-#[no_mangle]
 pub extern "C" fn hew_sched_metrics_active_workers() -> u64 {
     crate::activation::ACTIVE_ACTIVATIONS.load(Ordering::Relaxed)
 }
@@ -3054,7 +3049,6 @@ pub extern "C" fn hew_sched_metrics_active_workers() -> u64 {
 /// `active_workers`) and observe dispatch-ticket/barrier state deliberately
 /// retain their values: resetting either while a worker owns it can underflow a
 /// later decrement or make the worker close a ticket that no longer exists.
-#[no_mangle]
 pub extern "C" fn hew_sched_metrics_reset() {
     TASKS_SPAWNED.store(0, Ordering::Relaxed);
     crate::activation::ACTIVATIONS_COMPLETED.store(0, Ordering::Relaxed);
@@ -3065,14 +3059,14 @@ pub extern "C" fn hew_sched_metrics_reset() {
 }
 
 /// Return the total number of worker threads.
-#[no_mangle]
+#[must_use]
 pub extern "C" fn hew_sched_metrics_worker_count() -> u64 {
     get_scheduler().map_or(0, |s| s.worker_count as u64)
 }
 
 /// Return the aggregate approximate depth across the global queue, per-worker
 /// queues and LIFO slots.
-#[no_mangle]
+#[must_use]
 pub extern "C" fn hew_sched_metrics_queue_depth() -> u64 {
     scheduler_queue_depth()
 }

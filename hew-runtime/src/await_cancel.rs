@@ -150,7 +150,6 @@ unsafe fn await_cancel_finish(
 /// `cleanup`, when present, must be valid for the lifetime of `source`. `source`
 /// must remain valid until the registration completes/cancels or the source
 /// detaches the registration.
-#[no_mangle]
 pub unsafe extern "C" fn hew_await_cancel_new(
     actor: *mut HewActor,
     cleanup: HewAwaitCleanup,
@@ -187,7 +186,6 @@ pub unsafe extern "C" fn hew_await_cancel_new(
 /// # Safety
 ///
 /// `reg` must be null or a live registration pointer.
-#[no_mangle]
 pub unsafe extern "C" fn hew_await_cancel_retain(reg: *mut HewAwaitCancel) {
     // SAFETY: upheld by this function's caller.
     unsafe { await_cancel_retain(reg) };
@@ -199,7 +197,6 @@ pub unsafe extern "C" fn hew_await_cancel_retain(reg: *mut HewAwaitCancel) {
 ///
 /// `reg` must be null or a live registration pointer. The pointer must not be
 /// used after releasing the caller's last reference.
-#[no_mangle]
 pub unsafe extern "C" fn hew_await_cancel_free(reg: *mut HewAwaitCancel) {
     if reg.is_null() {
         return;
@@ -221,7 +218,6 @@ pub unsafe extern "C" fn hew_await_cancel_free(reg: *mut HewAwaitCancel) {
 /// # Safety
 ///
 /// `reg` must be null or a live registration pointer.
-#[no_mangle]
 pub unsafe extern "C" fn hew_await_cancel_status(reg: *mut HewAwaitCancel) -> i32 {
     if reg.is_null() {
         return AwaitCancelStatus::Cancelled as i32;
@@ -235,7 +231,6 @@ pub unsafe extern "C" fn hew_await_cancel_status(reg: *mut HewAwaitCancel) -> i3
 /// # Safety
 ///
 /// `reg` must be null or a live registration pointer.
-#[no_mangle]
 pub unsafe extern "C" fn hew_await_cancel_complete(reg: *mut HewAwaitCancel) -> i32 {
     // SAFETY: upheld by this function's caller.
     let finished = unsafe { await_cancel_finish(reg, AwaitCancelStatus::Completed, false) };
@@ -249,7 +244,6 @@ pub unsafe extern "C" fn hew_await_cancel_complete(reg: *mut HewAwaitCancel) -> 
 /// # Safety
 ///
 /// `reg` must be null or a live registration pointer.
-#[no_mangle]
 pub unsafe extern "C" fn hew_await_cancel_cancel(
     reg: *mut HewAwaitCancel,
     status: i32,
@@ -270,7 +264,6 @@ pub unsafe extern "C" fn hew_await_cancel_cancel(
 ///
 /// `reg` and `tw` must be live. `tw` must outlive either timer firing or
 /// cancellation through this registration.
-#[no_mangle]
 pub unsafe extern "C" fn hew_await_cancel_schedule_deadline_ms(
     reg: *mut HewAwaitCancel,
     tw: *mut HewTimerWheel,
@@ -307,7 +300,6 @@ pub unsafe extern "C" fn hew_await_cancel_schedule_deadline_ms(
 /// # Safety
 ///
 /// `reg` must be null or a live registration pointer.
-#[no_mangle]
 pub unsafe extern "C" fn hew_await_cancel_observe_token(reg: *mut HewAwaitCancel) -> i32 {
     if reg.is_null() {
         return 0;

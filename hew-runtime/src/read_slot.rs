@@ -174,7 +174,7 @@ unsafe impl Sync for HewReadSlot {}
 /// # Safety
 ///
 /// The returned pointer must eventually be released with [`hew_read_slot_free`].
-#[no_mangle]
+#[must_use]
 pub extern "C" fn hew_read_slot_new() -> *mut HewReadSlot {
     Box::into_raw(Box::new(HewReadSlot {
         refs: AtomicUsize::new(1),
@@ -228,7 +228,6 @@ pub(crate) unsafe fn read_slot_retain(slot: *mut HewReadSlot) {
 ///
 /// `slot` may be null (no-op). Otherwise it must be a valid `HewReadSlot` the
 /// caller holds a ref to; the caller must not use `slot` after this returns.
-#[no_mangle]
 pub unsafe extern "C" fn hew_read_slot_free(slot: *mut HewReadSlot) {
     if slot.is_null() {
         return;
@@ -274,7 +273,6 @@ pub unsafe extern "C" fn hew_read_slot_free(slot: *mut HewReadSlot) {
 ///
 /// `slot` may be null (no-op). Otherwise it must be a valid `HewReadSlot` the
 /// caller holds a ref to.
-#[no_mangle]
 pub unsafe extern "C" fn hew_read_slot_cancel(slot: *mut HewReadSlot) {
     if slot.is_null() {
         return;
@@ -314,7 +312,6 @@ unsafe fn read_slot_cancel_with_status(slot: *mut HewReadSlot, status: ReadStatu
 /// `slot` must be a live read slot and `reg`, when non-null, must be a live
 /// await-cancellation registration. The slot retains the registration until the
 /// slot's final free or replacement.
-#[no_mangle]
 pub unsafe extern "C" fn hew_read_slot_set_await_cancel(
     slot: *mut HewReadSlot,
     reg: *mut HewAwaitCancel,
@@ -339,7 +336,6 @@ pub unsafe extern "C" fn hew_read_slot_set_await_cancel(
 /// # Safety
 ///
 /// `source` must be a live `HewReadSlot` reference held by the read-slot source.
-#[no_mangle]
 pub unsafe extern "C" fn hew_read_slot_cancel_cleanup(source: *mut std::ffi::c_void, status: i32) {
     let slot = source.cast::<HewReadSlot>();
     if slot.is_null() {
@@ -362,7 +358,6 @@ pub unsafe extern "C" fn hew_read_slot_cancel_cleanup(source: *mut std::ffi::c_v
 /// # Safety
 ///
 /// `slot` must be a valid `HewReadSlot` the caller holds a ref to.
-#[no_mangle]
 pub unsafe extern "C" fn hew_read_slot_status(slot: *mut HewReadSlot) -> i32 {
     if slot.is_null() {
         return ReadStatus::Error as i32;
@@ -381,7 +376,6 @@ pub unsafe extern "C" fn hew_read_slot_status(slot: *mut HewReadSlot) -> i32 {
 /// `slot` must be a valid `HewReadSlot` the caller holds a ref to; called on the
 /// resume edge after `enqueue_resume`, so the reactor's `Release` deposit
 /// happens-before this `Acquire` read.
-#[no_mangle]
 pub unsafe extern "C" fn hew_read_slot_take(slot: *mut HewReadSlot) -> BytesTriple {
     let empty = BytesTriple {
         ptr: std::ptr::null_mut(),

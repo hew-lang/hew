@@ -1719,7 +1719,7 @@ extern "C" fn node_membership_callback(node_id: u16, event: u8, user_data: *mut 
 /// # Safety
 ///
 /// `bind_addr` must be a valid NUL-terminated C string.
-#[no_mangle]
+#[must_use]
 pub unsafe extern "C" fn hew_node_new(route_slot: u16, bind_addr: *const c_char) -> *mut HewNode {
     cabi_guard!(bind_addr.is_null(), ptr::null_mut());
     crate::node_hooks::install();
@@ -2102,7 +2102,6 @@ fn announce_leave(node: &HewNode) -> Option<JoinHandle<()>> {
 /// # Safety
 ///
 /// `node` must be a valid pointer returned by [`hew_node_new`].
-#[no_mangle]
 pub unsafe extern "C" fn hew_node_stop(node: *mut HewNode) -> c_int {
     if node.is_null() {
         set_last_error("hew_node_stop: node is null");
@@ -2238,7 +2237,6 @@ pub unsafe extern "C" fn hew_node_stop(node: *mut HewNode) -> c_int {
 /// # Safety
 ///
 /// `node` must be a valid pointer returned by [`hew_node_new`].
-#[no_mangle]
 pub unsafe extern "C" fn hew_node_free(node: *mut HewNode) {
     cabi_guard!(node.is_null());
 
@@ -2268,7 +2266,6 @@ pub unsafe extern "C" fn hew_node_free(node: *mut HewNode) {
 ///
 /// - `node` must be valid.
 /// - `name` must be a valid NUL-terminated C string.
-#[no_mangle]
 pub unsafe extern "C" fn hew_node_register(
     node: *mut HewNode,
     name: *const c_char,
@@ -2358,7 +2355,6 @@ unsafe fn register_location(
 ///
 /// - `node` must be valid.
 /// - `name` must be a valid NUL-terminated C string.
-#[no_mangle]
 pub unsafe extern "C" fn hew_node_unregister(node: *mut HewNode, name: *const c_char) -> c_int {
     cabi_guard!(node.is_null() || name.is_null(), -1);
     // SAFETY: caller guarantees node pointer validity.
@@ -2412,7 +2408,6 @@ pub unsafe extern "C" fn hew_node_unregister(node: *mut HewNode, name: *const c_
 /// - `node` must be valid.
 /// - `name` must be a valid NUL-terminated C string.
 /// - `out` must be writable when non-null. It is written only on success.
-#[no_mangle]
 pub unsafe extern "C" fn hew_node_lookup_location(
     node: *mut HewNode,
     name: *const c_char,

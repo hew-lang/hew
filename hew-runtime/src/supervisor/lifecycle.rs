@@ -411,7 +411,7 @@ fn drop_held_stop(token: crate::lifetime::local_handles::HewLocalPidId) {
 /// # Safety
 ///
 /// No preconditions.
-#[no_mangle]
+#[must_use]
 pub unsafe extern "C" fn hew_supervisor_new(
     strategy: c_int,
     max_restarts: u32,
@@ -509,7 +509,6 @@ pub unsafe extern "C" fn hew_supervisor_new(
 /// - `spec` must be a valid pointer to a [`HewChildSpec`].
 /// - `spec.init_state` must be valid for `spec.init_state_size` bytes
 ///   (or null when `init_state_size` is 0).
-#[no_mangle]
 pub unsafe extern "C" fn hew_supervisor_add_child_spec(
     sup: *mut HewSupervisor,
     spec: *const HewChildSpec,
@@ -652,7 +651,6 @@ pub unsafe extern "C" fn hew_supervisor_add_child_spec(
 /// # Safety
 ///
 /// `sup` must be a valid pointer returned by [`hew_supervisor_new`].
-#[no_mangle]
 pub unsafe extern "C" fn hew_supervisor_start(sup: *mut HewSupervisor) -> c_int {
     cabi_guard!(sup.is_null(), -1);
     // Cancellation that wins before this publication point refuses start.
@@ -728,7 +726,6 @@ pub unsafe extern "C" fn hew_supervisor_start(sup: *mut HewSupervisor) -> c_int 
 ///
 /// - `sup` must be a valid pointer returned by [`hew_supervisor_new`].
 /// - The supervisor must have been started with [`hew_supervisor_start`].
-#[no_mangle]
 pub unsafe extern "C" fn hew_supervisor_notify_child_actor_event(
     sup: *mut HewSupervisor,
     child_index: u32,
@@ -838,7 +835,6 @@ unsafe fn crash_is_declared(sup: *mut HewSupervisor, index: u32, child_id: u64) 
 ///
 /// - `sup` must be a valid pointer returned by [`hew_supervisor_new`].
 /// - The supervisor must have been started with [`hew_supervisor_start`].
-#[no_mangle]
 pub unsafe extern "C" fn hew_supervisor_notify_child_supervisor_escalation(
     sup: *mut HewSupervisor,
     supervisor_index: u32,
@@ -979,24 +975,8 @@ pub unsafe extern "C" fn hew_supervisor_direct_id(
     unsafe { (*sup).local_pid_id }
 }
 
-/// Query a supervisor through its stable local identity.
-#[no_mangle]
-pub extern "C" fn hew_local_pid_supervisor_is_running(
-    token: crate::lifetime::local_handles::HewLocalPidId,
-) -> c_int {
-    let Some(pin) = crate::lifetime::local_handles::pin_current_supervisor(token) else {
-        return 0;
-    };
-    run_supervisor_access_hook_for_test();
-    let sup = pin.supervisor();
-    // SAFETY: the pin prevents reclamation through these atomic loads.
-    c_int::from(unsafe {
-        (*sup).running.load(Ordering::Acquire) != 0 && !(*sup).cancelled.load(Ordering::Acquire)
-    })
-}
-
 /// Stop a supervisor through its stable local identity.
-#[no_mangle]
+#[must_use]
 pub extern "C" fn hew_local_pid_supervisor_stop(
     token: crate::lifetime::local_handles::HewLocalPidId,
 ) -> c_int {
@@ -2236,6 +2216,20 @@ pub(crate) mod tests {
         assert_cleanup_waits_for_synchronous_stop_owner(false);
     }
 
+    /// Resolve a supervisor route through a pin, as a live caller does, and
+    /// report whether it is running. The access hook runs while the pin is held.
+    fn resolve_supervisor_running(token: crate::lifetime::local_handles::HewLocalPidId) -> c_int {
+        let Some(pin) = crate::lifetime::local_handles::pin_current_supervisor(token) else {
+            return 0;
+        };
+        run_supervisor_access_hook_for_test();
+        let sup = pin.supervisor();
+        // SAFETY: the pin keeps the supervisor allocation live.
+        c_int::from(unsafe {
+            (*sup).running.load(Ordering::Acquire) != 0 && !(*sup).cancelled.load(Ordering::Acquire)
+        })
+    }
+
     /// The stop request returns at once; the published teardown reclaims the
     /// tree only once the operation that pinned it has finished.
     #[test]
@@ -2258,7 +2252,7 @@ pub(crate) mod tests {
             entered_hook.wait();
             release_hook.wait();
         }));
-        let resolver = std::thread::spawn(move || hew_local_pid_supervisor_is_running(token));
+        let resolver = std::thread::spawn(move || resolve_supervisor_running(token));
         entered.wait();
 
         assert_eq!(hew_local_pid_supervisor_stop(token), 0);
@@ -2308,7 +2302,7 @@ pub(crate) mod tests {
 
         let stop = std::thread::spawn(move || hew_local_pid_supervisor_stop(token));
         close_entered.wait();
-        assert_eq!(hew_local_pid_supervisor_is_running(token), 0);
+        assert_eq!(resolve_supervisor_running(token), 0);
         assert!(!access_ran.load(Ordering::Acquire));
         close_release.wait();
         assert_eq!(stop.join().expect("stop thread"), 0);
@@ -2340,7 +2334,7 @@ pub(crate) mod tests {
         // The resolver stands in for a running thread that holds the pin:
         // cleanup waits for it rather than finding the program stalled.
         let resolving = crate::shutdown::HostSource::register();
-        let resolver = std::thread::spawn(move || hew_local_pid_supervisor_is_running(token));
+        let resolver = std::thread::spawn(move || resolve_supervisor_running(token));
         entered.wait();
 
         let (done_tx, done_rx) = std::sync::mpsc::channel();

@@ -298,11 +298,11 @@ fn emit_json(level: i32, text: &str) {
 ///     quoted-value tokens the full `key="..."` span is walked as a unit.
 #[allow(
     clippy::too_many_lines,
-    reason = "tokeniser state machine; extraction would harm readability"
+    reason = "tokenizer state machine; extraction would harm readability"
 )]
 fn split_msg_fields(text: &str) -> (&str, String) {
     // ── Phase 1: find where the field block starts ──────────────────────
-    // We tokenise backwards, respecting quoted values, until we see a token
+    // We tokenize backwards, respecting quoted values, until we see a token
     // without `=` (which must be a word of the message).
     let bytes = text.as_bytes();
     let mut pos = text.len(); // exclusive end of un-examined prefix

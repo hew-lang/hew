@@ -130,7 +130,7 @@ pub(crate) fn take_selftest_free_omission() -> bool {
 }
 
 /// Arm one real shutdown-sweep free omission for the allocation-oracle
-/// self-test. The runtime test guard serialises its sole caller.
+/// self-test. The runtime test guard serializes its sole caller.
 #[cfg(all(test, target_arch = "wasm32"))]
 pub(crate) fn omit_next_shutdown_free_for_test() {
     OMIT_NEXT_SHUTDOWN_FREE_FOR_TEST.store(true, Ordering::Release);

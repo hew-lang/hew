@@ -109,7 +109,7 @@ fn prepare_unix_listener() -> Result<(std::os::unix::net::UnixListener, PathBuf,
         .ok_or_else(|| "could not resolve a safe discovery directory".to_owned())?;
     let sock_path = discovery::socket_path(&disc_dir);
 
-    // Preserve the existing cleanup behavior for a stale socket from a
+    // Preserve the existing cleanup behaviour for a stale socket from a
     // previous crashed run. An entry that `remove_file` cannot remove (for
     // example, a directory) makes the fail-closed bind below return an error.
     let _ = std::fs::remove_file(&sock_path);

@@ -44,7 +44,7 @@ use hew_runtime::hashmap::{
     hew_hashmap_free_layout, hew_hashmap_insert_layout, hew_hashmap_new_with_layout,
 };
 
-// Serialise tests within this binary — they share `K_DROP_COUNT` /
+// Serialize tests within this binary — they share `K_DROP_COUNT` /
 // `V_DROP_COUNT` statics for the bare `extern "C"` thunks (Q281=A; no
 // closures). Parallel execution would race the counter reads.
 static TEST_MUTEX: Mutex<()> = Mutex::new(());

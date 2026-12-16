@@ -150,7 +150,7 @@ fn int_literal(expr: &Expr) -> Option<i128> {
 
 /// Interpret a `len`-versus-literal comparison.
 ///
-/// Canonicalises to `len <op> value` (flipping the operator when `len` is the
+/// Canonicalizes to `len <op> value` (flipping the operator when `len` is the
 /// right operand) and returns `Some(true)` when the predicate is an emptiness
 /// test (`is_empty()`), `Some(false)` when it is a non-emptiness test
 /// (`!is_empty()`), and `None` for any operator/literal pairing that is not a

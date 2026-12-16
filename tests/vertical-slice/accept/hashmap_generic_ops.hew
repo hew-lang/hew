@@ -1,4 +1,4 @@
-// Accept fixture: HashMap<K, V> methods inside a generic function honor K bounds.
+// Accept fixture: HashMap<K, V> methods inside a generic function honour K bounds.
 fn put<K: Hash + Eq, V>(var m: HashMap<K, V>, k: K, v: V) -> HashMap<K, V> {
     m.insert(k, v);
     m

@@ -74,7 +74,7 @@ fn secondary_node_stop_does_not_fail_current_node_pending_asks() {
         conn_id: 0,
     });
 
-    // SAFETY: node2 remains valid here and stopping it is the behavior under test.
+    // SAFETY: node2 remains valid here and stopping it is the behaviour under test.
     unsafe {
         assert_eq!(hew_node_stop(node2.as_ptr()), 0);
     }

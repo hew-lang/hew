@@ -130,7 +130,7 @@ impl IntrusiveRcList {
     /// the owning `RcAllocations` lock.
     #[inline]
     unsafe fn remove(&mut self, header: *mut HewRcInner) {
-        // SAFETY: `header` and its neighbors are live members protected by the lock.
+        // SAFETY: `header` and its neighbours are live members protected by the lock.
         unsafe {
             assert_eq!(
                 (*header).list_generation.get(),
@@ -733,7 +733,7 @@ unsafe fn visit_managed_inner(
     }
 }
 
-/// Normalise the caller-supplied payload alignment into a valid `Layout`
+/// Normalize the caller-supplied payload alignment into a valid `Layout`
 /// alignment (a non-zero power of two).
 ///
 /// Codegen knows the payload type's ABI alignment and threads it in via

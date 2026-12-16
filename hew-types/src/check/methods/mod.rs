@@ -139,7 +139,7 @@ pub(in crate::check) enum RecordCloneAdmissibility {
     AbstractParamClone,
     /// The receiver is a user enum, clone-eligible via the enum twin of the
     /// record thunk (`__hew_enum_clone_inplace_<E>`). `enum_name` is the bare
-    /// declared name; MIR keys the synthesised helper by the monomorphised
+    /// declared name; MIR keys the synthesized helper by the monomorphized
     /// tagged-union layout (`Maybe$$i64` for a generic instantiation).
     EnumClone { enum_name: String },
     /// The named type is not a clone-eligible record kind (actor, machine).
@@ -203,7 +203,7 @@ pub(in crate::check) enum RetTemplate {
 /// shape, and return shape.  This is the single source of truth for the shared
 /// arity → arg → return *walk*; the per-collection element validation, lowering
 /// facts and recording remain code-side hooks
-/// (`dedup-semantic-boundary`: centralise the walk, not the decision).
+/// (`dedup-semantic-boundary`: centralize the walk, not the decision).
 #[derive(Clone, Copy, Debug)]
 pub(in crate::check) struct CollectionMethodDesc {
     /// `Some(n)` checks arity against `n`; `None` deliberately skips the arity

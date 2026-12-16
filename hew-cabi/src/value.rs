@@ -72,17 +72,17 @@ pub type HewValueReleaseStart = unsafe extern "C" fn(
     invocation_state: *mut c_void,
 ) -> *mut c_void;
 
-// Rust guarantees fn pointers are non-null, so `Option<fn>` niche-optimises to
+// Rust guarantees fn pointers are non-null, so `Option<fn>` niche-optimizes to
 // the underlying fn-pointer width — the null value is the `None` discriminant.
 // These asserts lock the invariant so a future Rust change breaks loudly here
 // rather than silently at the C boundary.
 const _: () = assert!(
     size_of::<Option<HewValueCloneThunk>>() == size_of::<HewValueCloneThunk>(),
-    "Option<HewValueCloneThunk> must be niche-optimised to the same size as HewValueCloneThunk",
+    "Option<HewValueCloneThunk> must be niche-optimized to the same size as HewValueCloneThunk",
 );
 const _: () = assert!(
     size_of::<Option<HewValueDropThunk>>() == size_of::<HewValueDropThunk>(),
-    "Option<HewValueDropThunk> must be niche-optimised to the same size as HewValueDropThunk",
+    "Option<HewValueDropThunk> must be niche-optimized to the same size as HewValueDropThunk",
 );
 
 /// Shared layout and ownership protocol for a concrete Hew value type.

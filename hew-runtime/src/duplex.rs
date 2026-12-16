@@ -158,7 +158,7 @@ pub enum RecvError {
 /// aliases the surface produces.
 #[derive(Debug)]
 pub struct Queue {
-    /// Backing buffer + capacity. The `Mutex` is the linearisation
+    /// Backing buffer + capacity. The `Mutex` is the linearization
     /// point for every state transition.
     state: Mutex<QueueState>,
     /// Signalled when the queue transitions empty → non-empty, or
@@ -176,7 +176,7 @@ pub struct Queue {
     /// when this reaches zero.
     receivers: AtomicUsize,
     /// Snapshot flag used by `try_*` paths to short-circuit without
-    /// acquiring the mutex. Lazily synchronised with the refcounts;
+    /// acquiring the mutex. Lazily synchronized with the refcounts;
     /// authoritative state is recomputed under the mutex.
     closed_for_send: AtomicBool,
     closed_for_recv: AtomicBool,
@@ -884,7 +884,7 @@ mod tests {
     //
     // Stress the queue's locking discipline using a `Barrier` to launch
     // every thread simultaneously. No `thread::sleep`. Use `join` for
-    // termination; close-during-blocking-recv synchronises through the
+    // termination; close-during-blocking-recv synchronizes through the
     // queue itself (the recv thread blocks; the producer thread drops
     // the send-side, which wakes the recv via the not_empty Condvar
     // signal in `release_sender`).

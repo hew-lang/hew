@@ -5,7 +5,7 @@
 // so the cursor-escape drop-safety it needs is provided by making `iter()` clone
 // its backing buffer. But one escape route is closed earlier and more strongly:
 // a `VecIter<T>` is not `Send`, so it cannot cross a spawn/message/reply
-// boundary. An actor field is initialised from a spawn argument, so a cursor can
+// boundary. An actor field is initialized from a spawn argument, so a cursor can
 // never be installed into actor state in the first place — the "store a cursor
 // in actor state, use it after the constructing message returns" escape is
 // statically impossible rather than fixed at runtime.

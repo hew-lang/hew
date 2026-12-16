@@ -102,7 +102,7 @@ pub fn layout_init_capacity_for_link_anchor() -> u64 {
 ///
 /// # Concurrency
 ///
-/// This type contains **no internal synchronisation**. Every operation
+/// This type contains **no internal synchronization**. Every operation
 /// (`insert_layout` / `get_layout` / `contains_key_layout` / `remove_layout`
 /// / `len_layout` / `free_layout`) requires the caller to guarantee exclusive
 /// access for the duration of the call. Borrowed value pointers returned by
@@ -296,7 +296,7 @@ pub fn compute_slot_layout(
 }
 
 /// Allocate the entries byte array for a layout map with `cap` slots of size
-/// `stride`, zero-initialised. Aborts on overflow or allocation failure.
+/// `stride`, zero-initialized. Aborts on overflow or allocation failure.
 ///
 /// # Safety
 ///
@@ -563,7 +563,7 @@ pub unsafe fn validate_and_compute_slot_layout(
 }
 
 /// Fail-closed gate for operational entry points (`insert`/`get`/`contains`/
-/// `remove`). Centralises the null checks so both the `extern "C"` boundary
+/// `remove`). Centralizes the null checks so both the `extern "C"` boundary
 /// and `should_panic` tests drive the same code path — under `panic = "abort"`
 /// the panics on this path abort the process (matching the precedent set by
 /// `hew_vtable_dispatch_panic_on_oob` in `trait_object.rs`), while under the
@@ -1331,7 +1331,7 @@ pub unsafe extern "C" fn hew_hashmap_len_layout(m: *const HewLayoutHashMap) -> i
 /// # Concurrency contract
 ///
 /// All `HewLayoutHashMap` operations — including `free_layout` — require
-/// **external synchronisation by the caller**. The type does *not* contain
+/// **external synchronization by the caller**. The type does *not* contain
 /// internal locking. Specifically, when this function is called:
 ///
 /// * No other thread may hold a reference to (or pointer into) `*m`.
@@ -1345,7 +1345,7 @@ pub unsafe extern "C" fn hew_hashmap_len_layout(m: *const HewLayoutHashMap) -> i
 ///
 /// Violating any of these requirements is undefined behaviour. The map ABI is
 /// designed for single-owner / single-threaded use at the boundary; callers
-/// that need shared ownership must layer their own synchronisation
+/// that need shared ownership must layer their own synchronization
 /// (`Mutex<*mut HewLayoutHashMap>` or equivalent) above this surface.
 ///
 /// # Safety
@@ -1643,7 +1643,7 @@ pub unsafe extern "C" fn hew_hashmap_keys_layout(m: *const HewLayoutHashMap) -> 
 
 /// Collect every occupied `(K, V)` pair into an independently owned Vec.
 ///
-/// `pair_layout` is the codegen-synthesised tuple element descriptor, including
+/// `pair_layout` is the codegen-synthesized tuple element descriptor, including
 /// its composite clone/drop thunks. `v_offset` is the target ABI offset of the
 /// tuple's V field; the runtime deliberately does not reproduce tuple layout.
 /// Each map element is cloned once into aligned scratch storage, then moved
@@ -1704,11 +1704,11 @@ pub unsafe extern "C" fn hew_hashmap_entries_layout(
             std::alloc::handle_alloc_error(scratch_layout);
         }
         // SAFETY: idx addresses an OCCUPIED slot, so its key field is live and
-        // initialised at the map's recorded key offset.
+        // initialized at the map's recorded key offset.
         let key = unsafe { slot_key(map.entries, idx, map.stride, map.key_offset) };
         // SAFETY: as above for the value field at the recorded value offset.
         let val = unsafe { slot_val(map.entries, idx, map.stride, map.val_offset) };
-        // SAFETY: key/val point at live initialised blobs; scratch is a fresh
+        // SAFETY: key/val point at live initialized blobs; scratch is a fresh
         // zeroed allocation of pair.size with v_offset..v_end validated to lie
         // inside it, so both clones write within bounds. The push then moves
         // that single owned copy into the Vec, after which the scratch storage

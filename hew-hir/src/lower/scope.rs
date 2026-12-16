@@ -340,7 +340,7 @@ impl LowerCtx<'_> {
         match ResolvedTy::from_ty(&checker_ty) {
             // `Ty::Named` does not carry source-declaration opacity. Route
             // checker-authored expression types through the same identity
-            // normalisation funnel as other checker→HIR boundaries so an
+            // normalization funnel as other checker→HIR boundaries so an
             // opaque Result/Option payload remains pointer-shaped, including
             // when nested inside another generic carrier.
             Ok(resolved) => Some(self.restore_type_declaration_facts(resolved)),

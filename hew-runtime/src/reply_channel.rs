@@ -1,6 +1,6 @@
 //! Hew runtime: reply channel for the actor ask pattern.
 //!
-//! A reply channel provides a one-shot synchronisation primitive: the
+//! A reply channel provides a one-shot synchronization primitive: the
 //! sender calls [`hew_reply`] to deposit a value, and the receiver
 //! blocks in [`hew_reply_wait`] (or [`hew_reply_wait_timeout`]) until
 //! the value is ready.
@@ -131,7 +131,7 @@ pub struct HewReplyChannel {
 // `ready` flag provides the release/acquire barrier between writer and
 // reader. Raw pointers are only accessed after the barrier.
 unsafe impl Send for HewReplyChannel {}
-// SAFETY: Concurrent access is synchronised through atomics + condvar.
+// SAFETY: Concurrent access is synchronized through atomics + condvar.
 unsafe impl Sync for HewReplyChannel {}
 
 impl std::fmt::Debug for HewReplyChannel {
@@ -1367,7 +1367,7 @@ mod tests {
     // `ACTIVE_CHANNELS` counter is process-wide; any concurrent
     // allocation or free in another test (including actor::tests) shifts
     // the counter and corrupts delta measurements.  `runtime_test_guard`
-    // is the crate-wide serialisation primitive — shared by actor::tests
+    // is the crate-wide serialization primitive — shared by actor::tests
     // — so holding it here excludes all other allocating tests across
     // every module.  The only exempt test is
     // `select_first_null_returns_negative_one`, which never allocates.
@@ -1765,7 +1765,7 @@ mod tests {
         // single `new` increments it by 1, and the matching `free`
         // must decrement it by 1 once the last reference drops.
         //
-        // COUNTER_LOCK serialises the measurement window. Without it,
+        // COUNTER_LOCK serializes the measurement window. Without it,
         // a concurrent test allocating or freeing a channel between the
         // pre/post observations can shift the counter and produce a
         // spurious failure.
@@ -2246,7 +2246,7 @@ mod tests {
 
     /// Counts invocations of [`test_reply_string_dtor`] so the exactly-once
     /// contract is observable without a sanitizer (the ASan/LSan leak is the
-    /// second barrel). Serialised with the rest of the module by
+    /// second barrel). Serialized with the rest of the module by
     /// `runtime_test_guard`, so a plain reset-at-start is race-free.
     static REPLY_DTOR_CALLS: AtomicUsize = AtomicUsize::new(0);
 

@@ -16,8 +16,8 @@
 // emitted `__on_crash` never executes; this fixture proves only that the
 // return-shape compiles end-to-end. A REAL crash that runs `__on_crash` (reads
 // `info.message`, returns Restart, clean restart) is exercised by
-// on_crash_action_restart_real_crash; runtime honouring of each variant
-// (Restart/Escalate/Kill) is covered by hew-runtime/tests/on_crash_invocation.rs.
+// on_crash_action_restart_real_crash, and on_crash_escalate_root covers the
+// Escalate variant.
 import std.failure;
 
 actor Worker {

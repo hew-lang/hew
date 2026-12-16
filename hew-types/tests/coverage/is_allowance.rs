@@ -5,7 +5,7 @@
 //! `is_identity_capable` currently implements its actor-handle row (actors
 //! and their handles) — the counted/opaque/resource handle rows (`Rc`, `Weak`,
 //! `#[opaque]`/`#[resource]` wrappers) are still refused pending the codegen
-//! support their identity words need, tracked outside this PR.
+//! support their identity words need.
 //!
 //! * Allowed: actors/actor refs (the actor's own type).
 //! * Rejected with `E_IS_VALUE_TYPE`: scalars (`i64`, `bool`, `char`, floats),
@@ -96,9 +96,7 @@ fn main() {
 // D340 narrows the admission set to the pid handle row only: collections and
 // `bytes` are copy-on-write values with structural `==` (HEW-SPEC-2026
 // §3.4.3's value row), so `a is b` on them is `E_IS_VALUE_TYPE` exactly like
-// an enum or record — the codegen support this PR's predecessor added for
-// `bytes` identity (`BytesTriple` field-0 `ptrtoint`) is unreachable now and
-// was deleted with it.
+// an enum or record.
 // ---------------------------------------------------------------------------
 
 #[test]
@@ -158,10 +156,9 @@ fn bytes_is_bytes_rejected() {
 // types above must not disturb any other operand's existing answer.
 // ---------------------------------------------------------------------------
 
-/// `Rc` is HEW-SPEC-2026 §3.4.3's counted-handle row, not yet wired into
-/// `is_identity_capable` (its identity word needs codegen support this PR
-/// does not add) — still refused as a value type, unchanged by this PR's
-/// narrowing edit.
+/// `Rc` is HEW-SPEC-2026 §3.4.3's counted-handle row, which
+/// `is_identity_capable` does not admit (its identity word has no codegen
+/// support), so it is still refused as a value type.
 #[test]
 fn negative_control_rc_still_rejected() {
     assert_has_e_is_value_type(
@@ -175,8 +172,7 @@ fn negative_control_rc_still_rejected() {
     );
 }
 
-/// `dyn Trait` is HEW-SPEC-2026 §3.4.3's value row — refused before this PR
-/// and unchanged by it.
+/// `dyn Trait` is HEW-SPEC-2026 §3.4.3's value row, so `is` refuses it.
 #[test]
 fn negative_control_dyn_trait_still_rejected() {
     assert_has_e_is_value_type(
@@ -203,8 +199,7 @@ fn main() {
     );
 }
 
-/// Closures are HEW-SPEC-2026 §3.4.3's callable row — refused before this PR
-/// and unchanged by it.
+/// Closures are HEW-SPEC-2026 §3.4.3's callable row, so `is` refuses them.
 #[test]
 fn negative_control_closures_still_rejected() {
     assert_has_e_is_value_type(

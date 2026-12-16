@@ -20,7 +20,7 @@ rule:
         any:
           - pattern: { selector: assignment_statement, context: "fn f() { $I = $I + 1; }" }
           - pattern: { selector: assignment_statement, context: "fn f() { $I += 1; }" }
-    # ...and is initialised by a `var` declaration immediately before the loop.
+    # ...and is initialized by a `var` declaration immediately before the loop.
     - follows:
         stopBy: neighbor
         pattern: { selector: var_statement, context: "fn f() { var $I = $START; }" }

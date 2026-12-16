@@ -134,9 +134,9 @@ pub struct HirModule {
     /// this `Vec`) as `literal_id`, so MIR/codegen can use the index directly
     /// as the global-slot reference without scanning the table.
     ///
-    /// MIR lowering (slice 4) will emit a module-init call that compiles
-    /// each entry and stores the `*HewRegex` handle in a global slot indexed
-    /// by `literal_id`. Codegen (slice 5) wires the global-slot reference.
+    /// SIR lowering (`hew-sir`, `lower_instance.rs`) carries these patterns
+    /// into the semantic module, and regex match arms refer to them by
+    /// `literal_id`.
     pub regex_literals: Vec<HirRegexLiteral>,
     /// The compilation's declaration table: every `DefId` in the module
     /// indexes it, and it is the only renderer of a declaration path.
@@ -232,7 +232,7 @@ pub enum ExternProvenance {
     Root,
     /// The `extern` block was declared in a named module, carried as that
     /// module's dotted path (`std.io`, `std.crypto.jwt`, `hew.testffi`,
-    /// `subpkg.helper`). The standard library is recognised by the `std` path
+    /// `subpkg.helper`). The standard library is recognized by the `std` path
     /// prefix (see [`ExternProvenance::is_stdlib`]).
     Module(String),
 }
@@ -240,7 +240,7 @@ pub enum ExternProvenance {
 impl ExternProvenance {
     /// Whether this provenance names a standard-library module.
     ///
-    /// The standard library is recognised by the `std` dotted/`::`-scoped path
+    /// The standard library is recognized by the `std` dotted/`::`-scoped path
     /// prefix — the same spelling `hew-compile` resolves `std::…` imports under
     /// and `record_source_modules_for_items` stamps into
     /// `diagnostic_source_modules` (`mod_id.path.join(".")`).
@@ -540,7 +540,7 @@ pub struct HirLifecycleHook {
     pub span: Span,
 }
 
-/// The lifecycle-hook kinds recognised by HEW-SPEC-2026 §9.1.2.
+/// The lifecycle-hook kinds recognized by HEW-SPEC-2026 §9.1.2.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum HirLifecycleHookKind {
     /// `#[on(start)]` — runs once after the actor is spawned and its
@@ -594,10 +594,6 @@ pub enum WhereOrigin {
 /// `Expr::Call` → `fn_registry`, not via `StructInit`. Methods and `@resource`
 /// / `@linear` markers are not permitted on records by the parser; the field
 /// guard (below) rejects `@linear`-typed fields at HIR lowering time.
-///
-/// MIR lowering for record construction, field access, and functional-update
-/// is deferred to slice A-7 (codegen-rs layer); this HIR node provides the
-/// structural substrate that A-7 will consume.
 #[derive(Debug, Clone, PartialEq)]
 pub struct HirRecordDecl {
     pub id: ItemId,
@@ -649,9 +645,7 @@ impl HirRecordDecl {
 /// Lowered supervisor declaration.
 ///
 /// Carries the structural shape of a `supervisor` item — strategy, restart
-/// budget, time window, and child/pool specifications. Bodies (MIR producer
-/// wiring, codegen) are deferred to slices S-C/S-D. The Rust MIR producer
-/// treats `HirItem::Supervisor` as a no-op tier alongside `Record`/`Actor`.
+/// budget, time window, and child/pool specifications.
 #[derive(Debug, Clone, PartialEq)]
 pub struct HirSupervisorDecl {
     /// Owning supervisor handle supplied to each incarnation constructor.
@@ -804,7 +798,7 @@ pub struct HirTypeDecl {
     /// `#[opaque]` — this type is a pointer-width opaque runtime handle.
     /// Distinct from `marker` (which carries `BitCopy` for opaque-only
     /// handles): downstream stages (construction gate, MIR ptr-layout) need
-    /// to recognise opacity specifically, since `BitCopy` is also used by
+    /// to recognize opacity specifically, since `BitCopy` is also used by
     /// non-opaque substrate records.
     pub is_opaque: bool,
     /// `indirect enum` — this enum is heap-allocated; every variable of this
@@ -982,7 +976,7 @@ pub struct HirFn {
     /// the catalog key. The key is threaded HIR → MIR
     /// (`RawMirFunction::intrinsic_id`) → codegen (`lower_fn`), where a
     /// central authority dispatches it to a real lowering. Fail-closed
-    /// (D343): an id codegen does not recognise is a hard `CodegenError`,
+    /// (D343): an id codegen does not recognize is a hard `CodegenError`,
     /// never a silent empty-body no-op.
     ///
     /// Only the callable memory-intrinsic floor (`mem.*`, catalog linkage
@@ -1078,7 +1072,7 @@ pub enum HirStmtKind {
     ///
     /// `scope_id` identifies the HIR scope that owns this defer — the
     /// scope whose exit triggers execution. MIR lowering collects all
-    /// defers per scope and materialises them in LIFO order at every
+    /// defers per scope and materializes them in LIFO order at every
     /// exit from that scope.
     Defer {
         body: Box<HirExpr>,
@@ -1863,7 +1857,7 @@ pub enum HirExprKind {
     /// `captures` lists the body's free variables — for a `gen fn` these are
     /// the generator's own formal parameters; for a `gen { }` block they are
     /// the captured outer locals. Both are bindings that live in the enclosing
-    /// MIR frame and must be threaded into the synthesised generator-body
+    /// MIR frame and must be threaded into the synthesized generator-body
     /// coro ramp through the runtime env channel (`Terminator::MakeGenerator`'s
     /// heap-copied env). Empty for a capture-free generator. This is the
     /// substrate-independent "which variables are free" front-half; where the
@@ -2002,7 +1996,7 @@ pub enum HirExprKind {
     /// concrete impl function is determined from the substituted receiver type.
     ///
     /// Produced from `MethodCallRewrite::StaticTraitDispatch`. HIR
-    /// monomorphisation and SIR substitute the receiver type, select the impl
+    /// monomorphization and SIR substitute the receiver type, select the impl
     /// through `(declaring_trait, receiver nominal, method)` identities, and
     /// enter the ordinary direct-call boundary. The impl is unknown until the
     /// receiver is substituted, so `ResolvedImplCall` cannot carry this call.
@@ -2364,12 +2358,12 @@ pub struct HirRegexLiteral {
 /// `variant_match: Option<VariantMatch>` and `variant_idx: Option<u32>`.
 /// `Literal` is the scalar literal arm for top-level i64 / bool / char matches.
 /// `RecordProject` / `TupleProject` are irrefutable aggregate destructures whose
-/// bindings are materialised from the scrutinee at arm-body entry.
+/// bindings are materialized from the scrutinee at arm-body entry.
 /// `Regex` is the regex-pattern arm added for string-scrutinee matches.
 ///
-/// MIR lowering (slice 4) dispatches on this enum; codegen (slice 5) drives
-/// the predicate to the runtime ABI. Paths that are not yet wired must
-/// `todo!("MIR regex predicate — slice 4")` — never silently no-op.
+/// SIR match lowering (`hew-sir`, `lower_match.rs`) dispatches on this enum;
+/// a `Regex` arm lowers to the runtime regex calls. A predicate a backend
+/// cannot lower must fail closed with a diagnostic, never silently no-op.
 #[derive(Debug, Clone, PartialEq)]
 pub enum HirMatchArmPredicate {
     /// `_` wildcard — matches any scrutinee value. At most one per match
@@ -2437,7 +2431,7 @@ pub enum HirMatchArmPredicate {
 /// constructor tag or record/tuple project shape matches.
 ///
 /// HIR records these predicates so MIR can emit the actual field comparison
-/// before materialising bindings or evaluating the arm body.
+/// before materializing bindings or evaluating the arm body.
 #[derive(Debug, Clone, PartialEq)]
 pub struct HirPayloadPredicate {
     /// 0-based payload slot within the matched variant.
@@ -2705,7 +2699,7 @@ pub struct HirSelectArm {
     pub body: HirExpr,
 }
 
-/// The sealed arm forms recognised by HIR lowering. The variants
+/// The sealed arm forms recognized by HIR lowering. The variants
 /// are intentionally minimal — they carry the discriminator plus the
 /// expression slots a future MIR / codegen pass needs to know about.
 /// The full runtime contracts for each form are documented at the
@@ -2715,7 +2709,7 @@ pub enum HirSelectArmKind {
     /// `pat from <stream>.recv() => body`. The arm waits for a queued item
     /// on a pipe `Stream<T>`; the binding receives `Option<T>` (`None`
     /// once every sink finished). The element type is carried by the
-    /// checker-resolved `Stream<T>` type; the winner edge materialises it
+    /// checker-resolved `Stream<T>` type; the winner edge materializes it
     /// through the element-layout witness.
     StreamNext { stream: Box<HirExpr> },
     /// `pat from <actor-expr>.<method>(<args>) => body`. The arm

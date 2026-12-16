@@ -43,7 +43,7 @@ pub const HEW_MSG_ENVELOPE_MUST_BE_ZERO_MASK: u32 = !((1u32 << 6) - 1);
 /// across the C ABI as the `i32` argument of `HewSysDispatchFn`, always
 /// produced by [`HewSysMsg::as_i32`] and always validated back through
 /// [`HewSysMsg::from_raw`] at the mailbox boundary; there is no fallthrough
-/// decode, so an unrecognised raw value is refused rather than dispatched.
+/// decode, so an unrecognized raw value is refused rather than dispatched.
 ///
 /// Lives here — the target-independent header module compiled on BOTH native
 /// and wasm32 — so the native (`mailbox.rs`) and WASM (`mailbox_wasm.rs`) paths
@@ -81,7 +81,7 @@ impl HewSysMsg {
     /// Decode a raw discriminant. `None` for anything outside the closed set —
     /// fail-closed, no catch-all arm.
     ///
-    /// `0` is deliberately NOT a member: it is what zeroed or uninitialised
+    /// `0` is deliberately NOT a member: it is what zeroed or uninitialized
     /// memory reads as, so refusing it means a zeroed `i32` arriving at the
     /// system boundary is rejected instead of decoding to a real signal. There
     /// is likewise no shutdown discriminant — a stop is latched out of band on
@@ -204,7 +204,7 @@ mod tests {
             assert_eq!(HewSysMsg::from_raw(kind.as_i32()), Some(kind));
         }
         // Fail-closed decode: no fallthrough arm. `0` — what zeroed or
-        // uninitialised memory reads as — is not a member. Neither is the
+        // uninitialized memory reads as — is not a member. Neither is the
         // former shutdown sentinel (-1): a stop is latched out of band on the
         // mailbox and has no wire representation at all. The former reserved
         // application block (100..=105) and the extremes of the application tag

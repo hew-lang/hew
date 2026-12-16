@@ -345,7 +345,7 @@ pub struct EnvelopeFrame {
     /// Granted request, reply status or withdrawal (CDDL key 5).
     pub message: EnvelopeMessage,
 
-    /// Serialised message body. May be empty for zero-payload messages.
+    /// Serialized message body. May be empty for zero-payload messages.
     ///
     /// Collapses the legacy `(payload_size: u32, payload: *mut u8)` C-FFI
     /// pair into a single owned byte string. See `schemas/README.md`.
@@ -1035,7 +1035,7 @@ impl EnvelopeFrame {
 ///
 /// # Errors
 ///
-/// Returns [`EncodeError::Cbor`] when ciborium fails to serialise the frame.
+/// Returns [`EncodeError::Cbor`] when ciborium fails to serialize the frame.
 pub fn encode_control_frame(frame: &ControlFrame) -> Result<Vec<u8>, EncodeError> {
     let mut bytes = Vec::new();
     ciborium::ser::into_writer(frame, &mut bytes)?;
@@ -1046,7 +1046,7 @@ pub fn encode_control_frame(frame: &ControlFrame) -> Result<Vec<u8>, EncodeError
 ///
 /// # Errors
 ///
-/// Returns [`EncodeError::Cbor`] when ciborium fails to serialise the frame.
+/// Returns [`EncodeError::Cbor`] when ciborium fails to serialize the frame.
 pub fn encode_envelope_frame(frame: &EnvelopeFrame) -> Result<Vec<u8>, EncodeError> {
     frame
         .validate()
@@ -1194,7 +1194,7 @@ pub fn decode_service_retract_payload(bytes: &[u8]) -> Result<ServiceRetractPayl
 /// # Errors
 ///
 /// Returns [`RegistryGossipPayloadError`] if `payload` is not schema-valid, is
-/// too large, or CBOR serialisation fails.
+/// too large, or CBOR serialization fails.
 pub fn encode_registry_gossip_payload(
     payload: &RegistryGossipPayload,
 ) -> Result<Vec<u8>, RegistryGossipPayloadError> {
@@ -1395,7 +1395,7 @@ pub fn decode_registry_gossip_payload(
 ///
 /// Returns [`SwimPayloadError`] if the gossip batch exceeds
 /// [`MAX_SWIM_GOSSIP_ENTRIES`], the encoded payload exceeds
-/// [`MAX_SWIM_PAYLOAD_BYTES`], or CBOR serialisation fails.
+/// [`MAX_SWIM_PAYLOAD_BYTES`], or CBOR serialization fails.
 pub fn encode_swim_payload(payload: &SwimControlPayload) -> Result<Vec<u8>, SwimPayloadError> {
     if payload.gossip.len() > MAX_SWIM_GOSSIP_ENTRIES {
         return Err(SwimPayloadError::TooManyGossipEntries {
@@ -1479,7 +1479,7 @@ pub fn decode_swim_payload(bytes: &[u8]) -> Result<SwimControlPayload, SwimPaylo
 ///
 /// # Errors
 ///
-/// Returns [`MonitorPayloadError`] if CBOR serialisation fails or the encoded
+/// Returns [`MonitorPayloadError`] if CBOR serialization fails or the encoded
 /// payload exceeds [`MAX_MONITOR_PAYLOAD_BYTES`].
 pub fn encode_monitor_req_payload(
     payload: &MonitorReqPayload,
@@ -1546,7 +1546,7 @@ pub fn decode_monitor_req_payload(bytes: &[u8]) -> Result<MonitorReqPayload, Mon
 ///
 /// # Errors
 ///
-/// Returns [`MonitorPayloadError`] if CBOR serialisation fails or the encoded
+/// Returns [`MonitorPayloadError`] if CBOR serialization fails or the encoded
 /// payload exceeds [`MAX_TERMINAL_PAYLOAD_BYTES`], or its cleanup fault has a
 /// zero code or diagnostic exceeding [`MAX_TERMINAL_FAULT_MESSAGE_BYTES`].
 pub fn encode_monitor_down_payload(
@@ -1671,7 +1671,7 @@ fn validate_terminal_fault(end_reason: u8, fault_code: Option<i32>) -> Result<()
 ///
 /// # Errors
 ///
-/// Returns [`MonitorPayloadError`] if CBOR serialisation fails or the encoded
+/// Returns [`MonitorPayloadError`] if CBOR serialization fails or the encoded
 /// payload exceeds [`MAX_LINK_PAYLOAD_BYTES`].
 pub fn encode_link_req_payload(payload: &LinkReqPayload) -> Result<Vec<u8>, MonitorPayloadError> {
     let value = Value::Map(vec![
@@ -1753,7 +1753,7 @@ pub fn decode_link_req_payload(bytes: &[u8]) -> Result<LinkReqPayload, MonitorPa
 ///
 /// # Errors
 ///
-/// Returns [`MonitorPayloadError`] if CBOR serialisation fails or the encoded
+/// Returns [`MonitorPayloadError`] if CBOR serialization fails or the encoded
 /// payload exceeds [`MAX_LINK_PAYLOAD_BYTES`].
 pub fn encode_setup_result_payload(
     payload: &SetupResultPayload,

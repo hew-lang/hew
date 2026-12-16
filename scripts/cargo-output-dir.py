@@ -78,7 +78,7 @@ def target_root() -> Path:
     if env:
         # Cargo resolves a relative CARGO_TARGET_DIR against its own working
         # directory, and every Cargo invocation in the build runs from the
-        # repository root. Normalise without resolving symlinks so the path is
+        # repository root. Normalize without resolving symlinks so the path is
         # spelled the way the caller and Cargo spell it.
         return Path(os.path.abspath(REPO_ROOT / env))
 

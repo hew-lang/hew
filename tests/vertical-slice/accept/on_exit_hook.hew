@@ -3,7 +3,7 @@
 //
 // Exercises the full pipeline:
 //   - the checker accepts `#[on(link)] fn on_peer_exit(note: CrashNotification)`
-//     (a recognised lifecycle hook returning `()`)
+//     (a recognized lifecycle hook returning `()`)
 //   - HIR lowers it as HirLifecycleHookKind::Exit
 //   - MIR emits `Watcher__on_exit` with the two-field ABI (actor_id, kind_tag)
 //     and a prologue that rebuilds `note = CrashNotification { target, kind }`

@@ -82,7 +82,7 @@ pub enum RuntimeCallFamily {
     /// own length, so the receiver expression is evaluated once.
     BytesSliceFrom,
     BytesStartsWith,
-    /// `bytes::new` constructor callee identity. Codegen materialises the
+    /// `bytes::new` constructor callee identity. Codegen materializes the
     /// runtime `hew_bytes_new` call from the destination type.
     BytesNew,
 
@@ -251,7 +251,7 @@ pub enum RuntimeCallFamily {
     RegexGroupText,
     RegexCompile,
     RegexFreeCapture,
-    /// Value-position regex literal materialisation (`let pat = re"..."`).
+    /// Value-position regex literal materialization (`let pat = re"..."`).
     /// Operand zero is the literal's slot index; the result is the handle SIR
     /// wraps in a `std.text.regex.Pattern`, exactly as `regex.new` wraps the
     /// handle `hew_regex_new` returns. Codegen GEP-loads the compiled

@@ -188,7 +188,7 @@ fn parse_xml(xml: &str) -> Result<XmlNodeKind, ParseXmlError> {
     // quick-xml 0.39 does not expose an external-entity-resolution toggle:
     // general/entity references are surfaced as `Event::GeneralRef` and are not
     // expanded against external resources by default. Preserve that fail-closed
-    // behavior here rather than attempting any custom resolution.
+    // behaviour here rather than attempting any custom resolution.
     let mut stack: Vec<Frame> = Vec::new();
     let mut top_level: Vec<XmlNodeKind> = Vec::new();
 

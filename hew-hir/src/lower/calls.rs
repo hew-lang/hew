@@ -221,7 +221,7 @@ impl LowerCtx<'_> {
     }
 
     /// Build a HIR `String` literal expression for the given content.  Used by
-    /// the f-string interpolation lowering to materialise the static segments
+    /// the f-string interpolation lowering to materialize the static segments
     /// between `{ … }` placeholders.
     pub(super) fn build_string_literal_expr(&mut self, value: String, span: Span) -> HirExpr {
         HirExpr {
@@ -574,7 +574,7 @@ impl LowerCtx<'_> {
         {
             return (
                 HirExprKind::Unsupported(
-                    "ordinary call has poisoned monomorphisation arguments".to_string(),
+                    "ordinary call has poisoned monomorphization arguments".to_string(),
                 ),
                 ResolvedTy::Unit,
             );
@@ -762,7 +762,7 @@ impl LowerCtx<'_> {
     }
 
     /// Return the checker-owned declaration selected for a direct source call
-    /// that can own a generic body monomorphisation. Runtime, FFI, and
+    /// that can own a generic body monomorphization. Runtime, FFI, and
     /// indirect targets deliberately have no source-body declaration.
     pub(super) fn direct_monomorph_declaration(&self, span: &Span) -> Option<hew_types::DefId> {
         match self.ordinary_call_target(span)? {
@@ -833,7 +833,7 @@ impl LowerCtx<'_> {
         false
     }
 
-    /// Return the checker-owned target for a compiler-synthesised call to a
+    /// Return the checker-owned target for a compiler-synthesized call to a
     /// registered implementation symbol.  Synthetic lowering is not allowed to
     /// turn that presentation string back into a declaration ID: either the
     /// registry supplies a typed impl target or the call is explicit

@@ -951,7 +951,7 @@ fn lsp_exported_function_rename_updates_closed_import_forms_by_identity() {
         "import util.{ greet as greet };\nfn main() { println(greet()); }\n",
     );
     // Equal declaration offsets and spellings in another physical module must
-    // not merge symbol identities across separate analyses.
+    // not merge symbol identities across separate analyzes.
     let other_source = "pub fn greet() -> i32 { 2 }\n";
     let other = project.write("other.hew", other_source);
     let other_consumer_source = "import other;\nfn main() { println(other.greet()); }\n";
@@ -1021,7 +1021,7 @@ fn lsp_exported_function_rename_updates_closed_import_forms_by_identity() {
     assert_eq!(session.source(&worktree), excluded_source);
     assert_eq!(session.source(&outside_file), outside_source);
 
-    // Apply the returned edits, then analyse the resulting programs through a
+    // Apply the returned edits, then analyze the resulting programs through a
     // fresh protocol session with the definition's unsaved buffer first.
     let mut verification = RenameSession::new(Some(&project), &[]);
     assert_clean(&verification.open(&util, &session.source(&util), 2));
@@ -1802,7 +1802,7 @@ fn lsp_shared_dependency_rename_rechecks_capture_errors_and_changed_consumers() 
     assert_clean(&session.change(&util));
 
     // A later request sees new closed-consumer text and its different aliases,
-    // even though this server has already analysed the same dependency paths.
+    // even though this server has already analyzed the same dependency paths.
     let changed_alias = "// edited unopened consumer\nimport app.util as utility;\nimport app.util.{ salute as invoke };\npub fn use_alias() -> i32 { invoke() + utility.salute() }\n";
     std::fs::write(&alias, changed_alias).expect("change closed consumer aliases");
     let subsequent = session.rename(&util, renamed_util, "salute", "done");

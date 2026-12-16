@@ -33,7 +33,7 @@ impl Checker {
     // without escape filtering. False-positive suppression lands in subsequent
     // slices (A.1: return-path; A.2: capture/container; A.3: field/send).
     //
-    // Conservative bias: when the RHS form is not recognised, classify as
+    // Conservative bias: when the RHS form is not recognized, classify as
     // `Indeterminate` (no hint emitted). False negatives are safe; false
     // positives are user-trust defects. This rule already applies in A.0
     // because some well-formed RHS expressions lack populated `expr_types`
@@ -250,8 +250,8 @@ impl Checker {
         }
     }
 
-    /// Classify a binding's RHS expression by looking up its synthesised type
-    /// in `expr_types`. Phase A.0 recognises the named heap types
+    /// Classify a binding's RHS expression by looking up its synthesized type
+    /// in `expr_types`. Phase A.0 recognizes the named heap types
     /// (`Vec`, `String`, `HashMap`, `HashSet`, `Rc`) plus closure literals
     /// (`Expr::Lambda`). Everything else maps to `Stack` (already
     /// stack-shaped) or `Indeterminate` (unknown form, no hint).

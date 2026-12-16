@@ -4,10 +4,11 @@
 //! User is exercised here from the CLI. No `.hew` program on `main` reaches
 //! the Internal channel through the CLI (it requires a
 //! compiler-invariant failure, not a legal program), so Internal is asserted
-//! at unit level instead: see `hew-mir/src/model.rs`'s
-//! `mir_diagnostic_channel_*` tests for `channel()` classification, and
-//! `hew-cli/src/diagnostic.rs`'s `internal_channel_exit_code_and_prefix` for
-//! the exit code and rendered bug-report note.
+//! at unit level instead: see `hew-types/src/error.rs`'s
+//! `every_type_error_kind_has_canonical_code_channel_and_doc_summary` for
+//! channel classification, and `hew-cli/src/diagnostic.rs`'s
+//! `type_diagnostic_channel_prefix_renders_user_limitation_and_internal` for
+//! the rendered prefix.
 
 mod support;
 

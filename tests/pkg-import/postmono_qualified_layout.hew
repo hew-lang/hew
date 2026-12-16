@@ -6,7 +6,7 @@
 // type-arg `lmonobox.Box`. At the factory origin the type is abstract
 // (`Holder<T>` / `Slot<T>`), so no concrete layout is registered there; the
 // concrete `Holder<Box>` / `Slot<Box>` layouts become observable only after
-// `hold` / `fill` are monomorphised — the `layout_mono` pass.
+// `hold` / `fill` are monomorphized — the `layout_mono` pass.
 //
 // That pass must shorten the whole type-arg spine to bare names when it builds
 // the registration key and mangled name (`Holder$$Box`, `Slot$$Box`), identical

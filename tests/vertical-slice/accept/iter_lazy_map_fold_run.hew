@@ -3,9 +3,8 @@
 //! surface smoke), this fixture is *compiled and executed* — it asserts the
 //! runtime values of a lazy iterator chain.
 //!
-//! Inlined and fully monomorphised on purpose: cross-module generic
-//! instantiation of `std::iter` does not yet lower through MIR (a separate
-//! backend lane), so the chain is built from a concrete `Countdown` source
+//! Inlined and fully monomorphized on purpose, independently of `std.iter`:
+//! the chain is built from a concrete `Countdown` source
 //! plus a `Map<Countdown, i64, i64>` adapter so every type parameter pins to
 //! a concrete type at the call site.
 //!

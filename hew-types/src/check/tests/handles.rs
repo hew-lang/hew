@@ -409,7 +409,7 @@ fn handle_bearing_refresh_deferred_to_single_fixpoint_pass() {
 //     expression's type is inferred to `Ty::Task(T)` (§4.3).
 //   - `await` consumes the handle and yields `T` (§4.4).
 //   - Any explicit `Task<T>` in a user-written type annotation is rejected with
-//     `E_TASK_NOT_NAMEABLE` (= `TypeErrorKind::TaskNotNameable`).
+//     `E_TASK_TYPE` (= `TypeErrorKind::TaskNotNameable`).
 //
 // Diagnostic-surface coverage: BOTH paths must be covered:
 //   1. `Task<T>` written in an annotation → `TaskNotNameable` error (no infer).

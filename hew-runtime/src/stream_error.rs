@@ -680,7 +680,7 @@ mod tests {
     }
 
     /// The WASI preview1 errno space is disjoint from the POSIX one the native
-    /// table recognises, so a WASI module must classify only its own codes.
+    /// table recognizes, so a WASI module must classify only its own codes.
     #[test]
     #[cfg(target_os = "wasi")]
     fn errno_kind_tag_uses_the_wasi_errno_space() {

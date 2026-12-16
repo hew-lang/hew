@@ -123,7 +123,7 @@ pub type SysDispatchFn = unsafe extern "C-unwind" fn(
     usize,
 ) -> *mut c_void;
 
-/// Initialise the runtime scheduler exactly once across all tests in the
+/// Initialize the runtime scheduler exactly once across all tests in the
 /// process.
 ///
 /// The scheduler is global state in `hew-runtime`; calling

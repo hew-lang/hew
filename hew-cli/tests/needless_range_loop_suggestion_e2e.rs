@@ -2,7 +2,7 @@
 //!
 //! `needless_range_loop` tells a user to replace `for i in 0..xs.len()` with
 //! `for x in xs`. Both `for x in xs` and `xs[i]` borrow each element for
-//! every `T` (D444), so the rewrite compiles at every monomorphisation
+//! every `T` (D444), so the rewrite compiles at every monomorphization
 //! without needing a `Clone` bound; the lint fires for unbounded and
 //! `T: Clone` generic templates alike.
 

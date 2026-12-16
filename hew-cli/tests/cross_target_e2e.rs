@@ -559,8 +559,8 @@ fn run_and_debug_reject_foreign_targets_before_execution() {
 ///   1. The build exits 0.
 ///   2. The output is a Mach-O arm64 binary.
 ///   3. The binary executes without error on this host.
-///   4. No deployment-target mismatch linker warning is emitted (completing
-///      the fix started in PR #771 for the debug/`hew build` code path).
+///   4. No deployment-target mismatch linker warning is emitted (as on the
+///      debug/`hew build` code path).
 #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
 #[test]
 fn native_link_same_arch_explicit_target_produces_runnable_binary() {

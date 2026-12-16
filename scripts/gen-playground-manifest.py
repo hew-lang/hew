@@ -61,7 +61,7 @@ EXAMPLE_ORDER = {
     ),
     # Construct-coverage snippets backing the sandbox parity ratchet: each
     # exercises a profile-admitted language construct end-to-end so it cannot
-    # be admitted-but-unparited (the G7 hole). See hew-sandbox-wasm/tests.
+    # be admitted-but-unparited. See hew-wasm/tests/sandbox_parity.rs.
     "language": (
         "arithmetic_operators",
         "array_indexing",
@@ -117,7 +117,7 @@ SANDBOX_CAPABILITY: dict[str, str] = {
     # opcode families; the sandbox VM executes them at native parity.
     "basics/float_arithmetic": "runnable",
     "basics/float_division": "runnable",
-    # Non-finite f64 equality (NaN/±Infinity) executes at native parity now that
+    # Non-finite f64 equality (NaN/±Infinity) executes at native parity because
     # the sandbox VM compares f64 operands with IEEE OEQ/UNE semantics.
     "basics/float_nonfinite_compare": "runnable",
     "basics/mixed_numeric": "runnable",
@@ -129,27 +129,27 @@ SANDBOX_CAPABILITY: dict[str, str] = {
     "basics/stmt_match": "runnable",
     "basics/string_interpolation": "runnable",
     # Value-position if-let: the matched arm value flows into a binding or
-    # trailing expression. The lowering now declares a result local, binds the
+    # trailing expression. The lowering declares a result local, binds the
     # matched payload in the then-arm, joins arms on the result local, and yields
     # it — identical to value-position if. The sandbox VM executes this at native
-    # parity following the fix in this PR.
+    # parity.
     "basics/if_let_value": "runnable",
     "types/pattern_matching": "runnable",
-    # Actor/supervisor/machine support was added in the sandbox VM; these now compile
+    # The sandbox VM supports actors, supervisors and machines; these compile
     # to bytecode and execute in the educational browser sandbox.
     "concurrency/counter_actor": "runnable",
     "concurrency/actor_pipeline": "runnable",
-    # async_await uses actor+await which is now supported in the sandbox VM.
+    # async_await uses actor+await, which the sandbox VM supports.
     "concurrency/async_await": "runnable",
     # machines/traffic_light has a fn main() demonstration and the sandbox VM
     # implements machine.new/step/state.
     "machines/traffic_light": "runnable",
     # concurrency/supervisor: rewritten to remove supervisor_stop (native-only);
     # spawn + child method calls are sandbox-admitted via the actor/supervisor
-    # profile extension added in this release.
+    # profile extension.
     "concurrency/supervisor": "runnable",
     # basics/higher_order_functions: rewritten from lambda-based to enum dispatch;
-    # unit-variant construction as call arguments is now supported via enum.new.
+    # unit-variant construction as call arguments is supported via enum.new.
     "basics/higher_order_functions": "runnable",
     # types/collections: rewritten to use indexed for-loop (range-based) rather
     # than for-in Vec; sandbox bytecode emission verified via parity test.
@@ -168,7 +168,7 @@ SANDBOX_CAPABILITY: dict[str, str] = {
     # to plain record types with conditional dispatch.
     "types/structural_bounds": "runnable",
     # language/*: construct-coverage snippets that back the sandbox parity
-    # ratchet — each runs at native↔sandbox parity (verified by tests/parity.rs).
+    # ratchet — each runs at native↔sandbox parity (verified by hew-wasm/tests/sandbox_parity.rs).
     "language/arithmetic_operators": "runnable",
     "language/array_indexing": "runnable",
     "language/string_slicing": "runnable",
@@ -193,7 +193,7 @@ SANDBOX_CAPABILITY: dict[str, str] = {
     # canonicalComparable handles records and vectors recursively.
     "types/generic_aggregate_eq": "runnable",
     # types/option_result_methods: is_some/is_none/is_ok/is_err/unwrap/??/handle
-    # now lower via enum.tag/enum.payload bytecode sequences.
+    # lower via enum.tag/enum.payload bytecode sequences.
     "types/option_result_methods": "runnable",
     # basics/display_scalars: f-string interpolation for all canonical integer
     # and char primitives that gained Display impls in #2137.
@@ -211,10 +211,10 @@ SANDBOX_CAPABILITY: dict[str, str] = {
     # local.set → cloneValue in the VM.  No field aliasing post-clone.
     "types/record_clone": "runnable",
     # types/fn_field_call: `(rec.f)(args)` fn-field call via call.indirect.
-    # Functions are materialised as function-kind values via const.function.
+    # Functions are materialized as function-kind values via const.function.
     "types/fn_field_call": "runnable",
     # types/method_clone: `.clone()` method-call syntax on Vec/String/Array/
-    # Slice/Regex now lowers via the same local.set → cloneValue path as the
+    # Slice/Regex lowers via the same local.set → cloneValue path as the
     # `clone expr` prefix form and user-defined record `.clone()`.
     "types/method_clone": "runnable",
 }

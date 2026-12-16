@@ -79,7 +79,7 @@ fixtures=(
     # the codegen fail-closed.
     postmono_qualified_layout
     # An IMPORTED generic pure-value record (`keyed.Key<T>`, two i64, no owned or
-    # Option field) monomorphised to `Key$$string` across the module boundary
+    # Option field) monomorphized to `Key$$string` across the module boundary
     # (#2744). Its BitCopy value-class marker registers under the bare-origin
     # mangling (`Key$$string`) the declaration produces, but the importer's
     # use-site carries the qualified name `keyed.Key<string>`. The MIR value-class
@@ -95,7 +95,7 @@ fixtures=(
     # that the two declarations also remain distinct source types.
     two_module_same_generic_valueclass_accept
     # A module-PRIVATE generic record (`Slot<T>`) used only as the element of a
-    # pub `Store<T>`'s `Vec<Slot<T>>`, monomorphised across the module boundary to
+    # pub `Store<T>`'s `Vec<Slot<T>>`, monomorphized across the module boundary to
     # a `string` payload (#2755). The private generic record never becomes an
     # emitted HIR item, so before the fix the consumer had no `RecordLayout` for
     # it: the `Slot { .. }` construction dropped its type args and `Vec::push` on
@@ -149,7 +149,7 @@ fixtures=(
     # The same owner module ALSO exports a DISTINCT `Other` record. Aliasing
     # `Payload as Other` must bind the SOURCE `aliassrc.Payload`, never the
     # same-named export `aliassrc.Other`: the construction `Other { code: … }`
-    # initialises `Payload`'s sole field, and HIR keys the StructInit off the
+    # initializes `Payload`'s sole field, and HIR keys the StructInit off the
     # resolved source identity rather than the bare alias binding so the field-order
     # lookup hits `Payload`, not the unregistered `Other` alias key.
     alias_import_does_not_conflate_with_same_named_export
@@ -164,7 +164,7 @@ fixtures=(
     # variant construction, and match-arm pattern dispatch. `import
     # hew::aliassrc::{ Color as Hue }` then `let h: Hue = Hue::Blue(42)` and
     # `match h { Hue::Red => 1, Hue::Blue(n) => n }` must all resolve through
-    # the alias. Before this fix the annotation `Hue` was not canonicalised in
+    # the alias. Before this fix the annotation `Hue` was not canonicalized in
     # `lower_type`, the constructor `Hue::Blue(42)` was not found in
     # `lookup_variant_constructor`, and the HIR `lookup_variant_ctor` missed the
     # aliased path `Hue::Blue` → `aliassrc.Color::Blue`.
@@ -292,7 +292,7 @@ fixtures=(
     # CAP-02 slice 2: a DIRECT call to an imported generic free fn with inferred
     # type args (`genhelpers.first([1, 2, 3])`). This parses as a method-call and
     # lowers through the module-qualified rewrite arm, which previously registered
-    # no monomorphisation — so MIR found neither the mangled name in
+    # no monomorphization — so MIR found neither the mangled name in
     # `module_fn_names` nor a `call_site_type_args` entry and fell through to the
     # "function call" E_NOT_YET_IMPLEMENTED. Two instantiations of the SAME fn at
     # distinct concrete types (i64, string) prove the per-instantiation mangling
@@ -301,13 +301,13 @@ fixtures=(
     generic_freefn_direct_call
     # CAP-02 slice 2: a lambda whose body wraps the same imported-generic direct
     # call, then invoked. Reproduced the IDENTICAL "function call" NYI at the same
-    # MIR site; the monomorphisation recording walks the lambda body's call sites
+    # MIR site; the monomorphization recording walks the lambda body's call sites
     # the same way, so the single fix closes both.
     generic_freefn_lambda_wrap
     # CAP-02 slice 2: a `Vec<owned-record>` arg crossing the imported-generic
     # `first` call. The element `Boxed` owns a heap array, so the Vec arg and the
     # returned element exercise the owned-element drop ABI at the cross-module
-    # mono boundary — caller and emitted specialised body must agree on
+    # mono boundary — caller and emitted specialized body must agree on
     # owned-vs-BitCopy or the drop falls through the codegen fail-closed
     # (`container-abi-ctor-op-agreement`). Reading `b.payload[0]` back proves the
     # element survived the call end-to-end.

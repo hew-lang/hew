@@ -83,7 +83,7 @@ pub fn named_argument_completions(
 /// Build signature help at the given byte offset within `source`.
 ///
 /// Returns a `SignatureHelpResult` with parameter label offsets, or `None` if the
-/// cursor is not inside a recognised function call.
+/// cursor is not inside a recognized function call.
 #[expect(
     clippy::cast_possible_truncation,
     reason = "active parameter index and label offsets fit in u32"

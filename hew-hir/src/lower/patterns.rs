@@ -434,7 +434,7 @@ fn payload_aggregate_subpattern(pattern: &Pattern) -> bool {
 /// `Pattern::Tuple`), but the payload-binding side-table only records a
 /// `PayloadBinding` for plain-identifier field binders. Aggregate field
 /// sub-patterns therefore produce no arm binding on their own and must be
-/// materialised the same way the tuple-variant path is
+/// materialized the same way the tuple-variant path is
 /// (`lower_struct_variant_payload_aggregates`). Mirrors
 /// `constructor_payload_aggregate_subpatterns` for the struct-variant shape.
 pub(super) fn struct_variant_payload_aggregate_subpatterns(pattern: &Pattern) -> bool {
@@ -689,7 +689,7 @@ impl LowerCtx<'_> {
     ) {
         // Consume the checker's canonical `PatternPlan` — the SAME field-list
         // source the top-level record-let desugar reads — so a nested rest
-        // (`Outer { inner: Inner { a, .. } }`) materialises a wildcard
+        // (`Outer { inner: Inner { a, .. } }`) materializes a wildcard
         // projection for every omitted field, byte-identical to the explicit
         // `Inner { a, b: _ }`. Without this the loop iterated the AST field
         // list and omitted-field projections silently disappeared: a second
@@ -757,7 +757,7 @@ impl LowerCtx<'_> {
                                 reason: "nested PatternPlan field has no source subpattern".into(),
                             },
                             field.span.clone(),
-                            "nested record pattern plan cannot be materialised",
+                            "nested record pattern plan cannot be materialized",
                         ));
                         let name = format!("__unsupported_{}", stmts.len());
                         self.push_pattern_binding_stmt(
@@ -943,14 +943,14 @@ impl LowerCtx<'_> {
         (prelude, had_error)
     }
 
-    /// Materialise aggregate field sub-patterns of an enum struct-variant match
+    /// Materialize aggregate field sub-patterns of an enum struct-variant match
     /// arm (`Variant { field: (a, b) }`, `Variant { field: Inner { x } }`).
     ///
     /// The struct-variant sibling of `lower_constructor_payload_aggregates`.
     /// The checker accepts a tuple/struct sub-pattern in struct-variant field
     /// position but records no `PayloadBinding` for it (only plain-identifier
     /// field binders get one), so the inner binders (`a`, `b`) are never
-    /// materialised and later fail closed with `E_HIR: identifier has no
+    /// materialized and later fail closed with `E_HIR: identifier has no
     /// binding`. This mirrors the tuple-variant path: for each aggregate field
     /// it binds a synthetic `__payload_*` temp to the field slot (so MIR
     /// projects the field into it) and then reuses the `let`-binding destructure
@@ -1051,7 +1051,7 @@ impl LowerCtx<'_> {
 
     /// Lower a surface `match` expression to `HirExprKind::Match`.
     ///
-    /// **Substrate scope (v0.5 match-expression slice)**: this change lowers
+    /// **Scope**: this lowers
     /// variant constructor arms (unit, tuple-payload, and struct-payload with
     /// plain binding / wildcard subpatterns), wildcard arms (`_`), plain
     /// binding arms (`x => ...`), literal arms (`0`, `"hello"`), or-pattern
@@ -1514,7 +1514,7 @@ impl LowerCtx<'_> {
             // Open scope for payload bindings + guard + body.
             // Binding patterns also need a scope (the scrutinee is bound
             // there), as do nested constructor subpatterns (their inner
-            // bindings are materialised below).
+            // bindings are materialized below).
             let needs_scope = !binding_specs.is_empty()
                 || !resolution.payload_variant_patterns.is_empty()
                 || has_payload_aggregate_subpatterns
@@ -1544,7 +1544,7 @@ impl LowerCtx<'_> {
                 );
             }
 
-            // Materialise payload bindings (constructor payload fields).
+            // Materialize payload bindings (constructor payload fields).
             let mut bindings = Vec::with_capacity(binding_specs.len());
             for (field_idx, name, ty, binding_span) in binding_specs {
                 let bound = self.bind_checked(name.clone(), ty.clone(), false, binding_span);
@@ -1596,7 +1596,7 @@ impl LowerCtx<'_> {
                 rejected = true;
                 continue;
             }
-            // Materialise nested constructor predicate trees. Their inner
+            // Materialize nested constructor predicate trees. Their inner
             // bindings are registered in the same arm scope as the payload
             // bindings above, so guard/body references resolve through them.
             let mut payload_variant_predicates =

@@ -11,7 +11,7 @@ trait Tagged {
 }
 
 // `describe` is deliberately left to the trait default: a default must
-// materialise for a foreign target the same way it does for a local one.
+// materialize for a foreign target the same way it does for a local one.
 impl Tagged for json.Value {
     fn tag(self) -> string {
         "json"
@@ -34,6 +34,6 @@ fn main() {
     println(value.describe());
     let local = Local { n: 1 };
     println(local.tag());
-    // A trait default the impl does not override still materialises.
+    // A trait default the impl does not override still materializes.
     println(local.describe());
 }

@@ -495,11 +495,9 @@ pub(super) fn check_vec_index_element_type(
 
     let is_range_slice = matches!(&index.0, Expr::Range { .. });
 
-    // Allowlists track the runtime ABI dispatch arms in
-    // `hew-mir/src/lower.rs::lower_vec_index` (scalar) and
-    // `lower_vec_slice` (range). Keep these in sync with any new
-    // `hew_vec_get_T` / `hew_vec_slice_range_T` symbol added to the
-    // runtime.
+    // Allowlists track the runtime ABI's Vec index (scalar) and slice
+    // (range) symbols. Keep these in sync with any new `hew_vec_get_T` /
+    // `hew_vec_slice_range_T` symbol added to the runtime.
     let is_supported = if is_range_slice {
         matches!(
             elem_ty,
@@ -585,7 +583,7 @@ pub(super) fn check_vec_index_element_type(
 /// element type. Trait-object elements get a dedicated message naming the
 /// supported alternative (`into_iter()` / pop / remove), matching the
 /// quality of the reachable checker-level trait-object refusals
-/// (`hew-types/src/check/methods.rs`); every other unsupported element type
+/// (`hew-types/src/check/methods/`); every other unsupported element type
 /// gets the generic supported-set listing.
 pub(super) fn vec_index_unsupported_note(
     rendered: &str,

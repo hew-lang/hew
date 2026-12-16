@@ -1,4 +1,4 @@
-// Generic record constructed inside a generic fn body, monomorphised at two
+// Generic record constructed inside a generic fn body, monomorphized at two
 // distinct concrete BitCopy types (i64 and bool) in one program. Proves the
 // post-function-mono record-layout discovery is genuinely polymorphic, not a
 // single-type special case. The `Box<T>` layout is registered only after

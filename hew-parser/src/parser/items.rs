@@ -7,7 +7,7 @@
 )]
 use super::*;
 
-/// Identifiers [`Parser::foreign_keyword_redirect`] recognises as
+/// Identifiers [`Parser::foreign_keyword_redirect`] recognizes as
 /// foreign-language keywords at item position (`struct`, `class`, bare
 /// `wire`, and friends). [`Parser::top_level_attr_position`] skips
 /// closed-table validation ahead of these — the redirect emits its own
@@ -274,7 +274,7 @@ impl Parser<'_> {
 
     /// Parse a visibility modifier.
     ///
-    /// Recognises two standalone-keyword forms:
+    /// Recognizes two standalone-keyword forms:
     /// - `pub`     → [`Visibility::Pub`]
     /// - `package` → [`Visibility::Package`]
     ///
@@ -397,7 +397,7 @@ impl Parser<'_> {
     /// table lists no attribute for.
     ///
     /// Returns `None` when the upcoming token is one [`Self::foreign_keyword_redirect`]
-    /// recognises (`struct`, `class`, `func`, bare `wire`, `foreign`, and
+    /// recognizes (`struct`, `class`, `func`, bare `wire`, `foreign`, and
     /// friends): these paths never construct an item — they
     /// emit their own targeted diagnostic (e.g. "write `#[wire] type Name {
     /// .. }` instead") and return `None` from [`Self::parse_item`] — so the
@@ -696,7 +696,7 @@ impl Parser<'_> {
             .map_or_else(|| consuming_self_span.clone(), |(_, span)| span.clone());
         let consumes_self = self.allow_implicit_self_params && self.eat_consume_self_receiver();
         let mut params = self.parse_params_with_implicit_self(self.allow_implicit_self_params);
-        // A `consume self` receiver is materialised as a leading by-value
+        // A `consume self` receiver is materialized as a leading by-value
         // `self: Self` parameter so the checker's receiver binding and HIR's
         // method-symbol minting treat it identically to a bare `self` receiver;
         // the move (consume) semantics ride on `consumes_self`, not on the
@@ -1775,7 +1775,7 @@ impl Parser<'_> {
                         kind: ParseDiagnosticKind::ImportGlobRemoved,
                     });
                 }
-                // Never materialise a removed glob AST node.
+                // Never materialize a removed glob AST node.
                 None
             } else if self.eat(&Token::LeftBrace) {
                 if self.peek() == Some(&Token::RightBrace) {

@@ -1,4 +1,4 @@
-// CFG smoke fixture: an `if` expression as the initialiser of a
+// CFG smoke fixture: an `if` expression as the initializer of a
 // `let`-binding lowers to a four-block CFG (entry/branch +
 // then/Goto + else/Goto + join/Return). Each arm Move's its tail
 // value into the result local; the join block's value Place is

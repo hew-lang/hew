@@ -1,5 +1,5 @@
 // bytes mutators (push/set/clear/append) in match-arm (value) position. Each
-// op types as unit; bound as the match result, MIR must materialise a fresh
+// op types as unit; bound as the match result, MIR must materialize a fresh
 // () rather than fail closed, while the buffer write-back stays identical to
 // statement position. Returns 0 only when every read-back assertion holds.
 fn main() -> i64 {

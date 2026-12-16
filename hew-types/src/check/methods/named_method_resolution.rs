@@ -404,7 +404,7 @@ impl Checker {
     }
 
     /// The key a named type's source method is published under in
-    /// `impl_method_declaration_ids`.  A concrete specialisation takes its own
+    /// `impl_method_declaration_ids`.  A concrete specialization takes its own
     /// mangled receiver key; every other receiver keeps the plain one.
     pub(in crate::check) fn named_source_method_dispatch_key(
         &self,
@@ -592,7 +592,7 @@ impl Checker {
                         // Seed for codegen's `emit_state_clone_drop_synthesis`.
                         // Bare-seed MONOMORPHIC records only: a generic
                         // instantiation (`type_args` present) is keyed by its
-                        // monomorphised layout (`Pair$$i64$i64`) in MIR and
+                        // monomorphized layout (`Pair$$i64$i64`) in MIR and
                         // seeded from the `RecordCloneInplace` walk in codegen
                         // (`collect_record_clone_inplace_seeds`). The bare name
                         // names no monomorphic layout, so seeding it here would
@@ -663,7 +663,7 @@ impl Checker {
                         // Bare type param `x: T` with `T: Clone`. Record the
                         // clone rewrite but DO NOT seed `user_clone_record_seeds`
                         // — `T` names no monomorphic record layout; codegen
-                        // would synthesise a dead `__hew_record_clone_inplace_T`.
+                        // would synthesize a dead `__hew_record_clone_inplace_T`.
                         // The concrete copy path is selected per-mono in MIR
                         // (`subst_ty(T)` → value-class dispatch).
                         let param_ty = receiver_ty.clone();
@@ -678,12 +678,12 @@ impl Checker {
                     RecordCloneAdmissibility::EnumClone { enum_name } => {
                         // A user enum routes through the SAME rewrite + HIR node
                         // as a record clone; MIR demuxes record-vs-enum by the
-                        // resolved monomorphised layout (`enum_clone_layout_key`)
+                        // resolved monomorphized layout (`enum_clone_layout_key`)
                         // and emits `EnumCloneInplace`, lowered to
                         // `__hew_enum_clone_inplace_<E>`. No bare-name seed: the
                         // enum clone-site is seeded from the `EnumCloneInplace`
                         // walk in the MIR thunk registry (`collect_enum_clone_inplace_seeds`),
-                        // keyed by the monomorphised layout, so a generic
+                        // keyed by the monomorphized layout, so a generic
                         // instantiation never registers a dead bare key.
                         let enum_ty = receiver_ty.clone();
                         self.record_method_call_rewrite(
@@ -717,7 +717,7 @@ impl Checker {
         Ty::Error
     }
 
-    /// Recognise `receiver.field(args)` where `field` resolves to a record
+    /// Recognize `receiver.field(args)` where `field` resolves to a record
     /// field of function/closure type. Returns the call's type (the field
     /// signature's return type) after checking arity and arguments, or
     /// `None` when the receiver is not a record, the field does not exist,

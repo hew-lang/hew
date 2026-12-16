@@ -927,7 +927,7 @@ fn try_spawn_completions(
 /// `TypeCheckOutput::type_defs` stores the canonical declaration identity, but
 /// source code must use the import binding selected in
 /// `module_import_bindings`. Keeping that conversion here makes completion
-/// behavior follow the same exact owner/binding relation as type resolution:
+/// behaviour follow the same exact owner/binding relation as type resolution:
 /// same-leaf package modules and explicit aliases cannot collapse into one
 /// candidate or produce an unspellable fully canonical label.
 fn imported_actor_spawn_labels(output: &TypeCheckOutput) -> Vec<String> {
@@ -2481,7 +2481,7 @@ impl Box {
     // WHY empty spans: `Stmt::If` does not store individual block spans; they
     // are consumed inside `parse_block`.  Recovering them would require adding
     // span fields to the `Stmt::If` AST node, which propagates through HIR/MIR
-    // and serialisers — out of scope for this fix.
+    // and serializers — out of scope for this fix.
     // WHEN obsolete: once `Stmt::If { then_block_span, else_block_span }` are
     // added to the AST and `promote_stmt_to_trailing_expr` can thread the real
     // spans through.

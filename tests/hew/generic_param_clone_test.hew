@@ -6,7 +6,7 @@
 //! abstract-`T: Clone` clone gap. The checker now admits the clone through the
 //! `Clone` marker bound (the same `type_param_has_marker_bound` spine the
 //! abstract `K: Hash + Eq` dispatch uses), and MIR dispatches each concrete
-//! monomorphisation by value class: a `BitCopy` scalar duplicates on use; a
+//! monomorphization by value class: a `BitCopy` scalar duplicates on use; a
 //! `string` is cloned with `hew_string_clone` (a `+1` owner) and dropped with
 //! the symmetric `hew_string_drop`.
 //!
@@ -44,7 +44,7 @@ fn test_generic_param_clone_bool() {
 
 // `T = string`: clone is a `hew_string_clone` `+1` owner. The source stays
 // live and usable after the clone; both are dropped exactly once (verified
-// drop-balanced — no double-free under the ratchet sanitiser).
+// drop-balanced — no double-free under the ratchet sanitizer).
 #[test]
 fn test_generic_param_clone_string() {
     let s = "hello";
@@ -54,7 +54,7 @@ fn test_generic_param_clone_string() {
 }
 
 // Two distinct instantiations of the same generic clone in one program
-// (`dup$$i64` and `dup$$string`) must monomorphise to distinct dispatch arms
+// (`dup$$i64` and `dup$$string`) must monomorphize to distinct dispatch arms
 // with no symbol collision.
 #[test]
 fn test_generic_param_clone_multi_instantiation() {

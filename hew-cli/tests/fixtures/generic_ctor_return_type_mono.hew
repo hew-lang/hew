@@ -5,7 +5,7 @@
 // fn (`new_stack()`) hit this. Until the checker deferred call-type-arg
 // recording to the output boundary, `T` was still an unbound inference var when
 // the recorder ran inside `synthesize` (the expected type is unified in only
-// afterwards, by `check_against`), so no monomorphisation was registered and
+// afterwards, by `check_against`), so no monomorphization was registered and
 // MIR failed closed with "MIR lowering for function call is not implemented
 // yet". Instantiating at i64 and string proves genuine polymorphism through the
 // return-type surface (string also exercises the owned-element drop spine), and

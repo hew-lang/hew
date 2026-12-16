@@ -370,7 +370,7 @@ fn rewrite_to_function_preserves_return_type() {
         .expect("main function must be present");
 
     // Walk all statements and find the `let n = s.len()` assignment.
-    // Its initialiser must be a Call whose `ty` is `ResolvedTy::I64`.
+    // Its initializer must be a Call whose `ty` is `ResolvedTy::I64`.
     let len_call_ty = fn_item.body.statements.iter().find_map(|stmt| {
         if let HirStmtKind::Let(_binding, Some(expr)) = &stmt.kind {
             if let HirExprKind::Call { callee, .. } = &expr.kind {
@@ -416,7 +416,7 @@ fn method_call_without_rewrite_fails_closed() {
         parsed.errors
     );
 
-    // W4.015: behavior pin — empty method_call_rewrites must fail closed
+    // W4.015: behaviour pin — empty method_call_rewrites must fail closed
     // with MethodCallNoRewrite instead of silently lowering a method call.
     let mut empty_tc = Checker::new(ModuleRegistry::new(vec![])).check_program(&parsed.program);
     empty_tc.method_call_rewrites.clear();

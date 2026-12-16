@@ -152,7 +152,7 @@ impl VecMethod {
 }
 
 /// Classify a concrete Vec element using the same typed verdict for
-/// constructor selection, checker method resolution, and MIR monomorphisation.
+/// constructor selection, checker method resolution, and MIR monomorphization.
 #[must_use]
 pub fn classify_element(ty: &Ty, types: crate::check::TypeDefView<'_>) -> Option<VecElementToken> {
     classify_element_with(ty, &|head, _args| types.of(head).map(|td| td.is_indirect))
@@ -160,13 +160,13 @@ pub fn classify_element(ty: &Ty, types: crate::check::TypeDefView<'_>) -> Option
 
 /// Classify a concrete Vec element token over an abstract nominal-indirection
 /// lookup, so the checker (which resolves user nominals through its `TypeDef`
-/// table) and the MIR monomorphisation re-resolver (which resolves them through
+/// table) and the MIR monomorphization re-resolver (which resolves them through
 /// its record/enum layout registries) share ONE element-token classifier
 /// (`dedup-semantic-boundary`). `nominal_indirect(name)` returns `Some(true)`
 /// for a registered indirect enum, `Some(false)` for a registered inline
 /// record/enum, and `None` when the name resolves to no user layout in scope.
 /// The lookup receives the nominal's type ARGUMENTS as well as its name so a
-/// consumer keying its layout registry by the monomorphised mangle (`W$$i64`)
+/// consumer keying its layout registry by the monomorphized mangle (`W$$i64`)
 /// can form the concrete key; a consumer keying by base name (the checker's
 /// `TypeDef` table) ignores them.
 #[must_use]
@@ -434,7 +434,7 @@ fn available(symbol: String) -> VecSymbolResolution {
 /// Resolve one Vec method to its concrete runtime symbol.
 ///
 /// `Deferred` is reserved for an abstract type parameter whose method can be
-/// re-resolved after monomorphisation. `Unavailable` means the template expands
+/// re-resolved after monomorphization. `Unavailable` means the template expands
 /// to an ABI family the runtime does not export. `Unsupported` carries the
 /// precise ownership/layout reason the checker turns into a diagnostic.
 #[must_use]
@@ -551,7 +551,7 @@ mod tests {
 
     /// #2737 agreement pin: the SHARED element-token classifier
     /// [`classify_element_with`] — the single seam the checker (over its
-    /// `TypeDef` table) and the MIR monomorphisation resolver (over its
+    /// `TypeDef` table) and the MIR monomorphization resolver (over its
     /// record/enum layout registries) both consult — classifies a composite
     /// type-parameter instantiation the SAME way regardless of which side's
     /// nominal lookup backs it. A record/enum nominal is `Layout` when inline,
@@ -597,7 +597,7 @@ mod tests {
     /// #2737: given the shared classifier's `Layout` verdict, a `Copy` composite
     /// selects the plain `_layout` push while a heap-owning composite selects the
     /// owned push — the two ABI families the constructor codegen stamps for the
-    /// all-scalar vs heap-owning monomorphisation. Pinning both off ONE resolver
+    /// all-scalar vs heap-owning monomorphization. Pinning both off ONE resolver
     /// is the congruence the constructor/push divergence broke.
     #[test]
     fn copy_composite_pushes_layout_owned_composite_pushes_owned() {

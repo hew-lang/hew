@@ -51,8 +51,8 @@ use crate::vec::HewVec;
 //     `hew_hashset_new_with_layout` and must be freed with
 //     `hew_hashset_free_layout`. No other allocator is permissible.
 //   - The set is single-owner / single-threaded at the boundary; the type
-//     contains no internal synchronisation. Callers needing shared access
-//     must add external synchronisation above this surface.
+//     contains no internal synchronization. Callers needing shared access
+//     must add external synchronization above this surface.
 //
 // Fail-closed contract (LESSONS `boundary-fail-closed` P0):
 //   - `hew_hashset_new_with_layout`: null `elem_layout` → `abort()`.
@@ -106,7 +106,7 @@ static VALUE_LAYOUT: HewValueLayout = HewValueLayout {
 ///
 /// # Concurrency
 ///
-/// No internal synchronisation. All operations require exclusive access by the
+/// No internal synchronization. All operations require exclusive access by the
 /// caller for the duration of the call.
 #[repr(C)]
 #[derive(Debug)]

@@ -11,10 +11,7 @@
 //!
 //! Observable contract: the program prints `done` and exits 0 with no
 //! abort. The runtime's `free_cstring` header-sentinel check would abort
-//! the process on a double-free, so a clean exit is the proof. The
-//! structural single-drop proof lives in the
-//! `call_arg_source_excluded_so_call_result_is_freed_once` unit test
-//! (hew-mir/tests/elaborate.rs).
+//! the process on a double-free, so a clean exit is the proof.
 
 fn id(x: string) -> string {
     return x;

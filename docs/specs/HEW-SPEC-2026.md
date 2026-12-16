@@ -883,7 +883,7 @@ enter an interceptor.
   `let _ = call();` to record a deliberate discard. This applies to every
   Result, including actor delivery and standard-library calls. A Result used
   as a block tail or passed to another expression is not discarded.
-- Unrecoverable failure is modeled as **trap** (panic). A trap:
+- Unrecoverable failure is modelled as **trap** (panic). A trap:
   - terminates the current actor
   - is observed by its supervisor
   - may trigger restart per policy
@@ -1286,7 +1286,7 @@ writes `error: {e}` to stderr using the error's `Display` text and exits with
 #### Product type declaration
 
 `type` is Hew's sole product-type declaration keyword. A named product uses
-`type Name { field: Type, ... }`; a positional product uses
+`type Name { field: Type; ... }`; a positional product uses
 `type Name(Type, ...);`. Product values are immutable after construction
 unless their binding is declared with `var`, and retain the structural
 equality, hashing, construction, pattern, and tuple-constructor capabilities
@@ -4356,22 +4356,11 @@ fn main() {
 
 When inference fails, the compiler provides clear, actionable errors:
 
-```
-error[E0282]: type annotations needed for lambda parameters
-  --> src/main.hew:5:15
-   |
-5  |     let f = |x, y| x + y;
-   |               ^^^^^^^^^^^^^ cannot infer types for `x` and `y`
-   |
-help: consider annotating the lambda variable type
-   |
-5  |     let f: fn(i64, i64) -> i64 = |x, y| x + y;
-   |            ++++++++++++++++++
-   |
-help: or annotate the lambda parameters directly
-   |
-5  |     let f = |x: i64, y: i64| x + y;
-   |                +++     +++
+```text
+main.hew:2:20: error[E_TYPE_ANNOTATION_NEEDED]: this operation does not determine a unique generic parameter type
+ 2 |     let f = |x, y| x + y;
+   |                    ^^^^^
+  = help: annotate the closure parameter with the intended concrete type
 ```
 
 **Practical elegance**: This system achieves the design goal of "elegant simplicity" — minimal annotations paired with maximum type safety. Types propagate naturally from function signatures and calling contexts, while the monomorphization backend generates specialized, optimized code for each concrete instantiation.
@@ -4688,8 +4677,9 @@ status-returning host interface in §8.3.1.
 
 #### 3.9.5 Safety Rules
 
-> Unsafe foreign calls are shipped. The C-string helper (`to_c_string`) and
-> the complete `#[resource]` safe-wrapper pattern shown below remain planned.
+> Unsafe foreign calls and `#[resource]` wrappers (§3.7.8) are shipped. The
+> C-string helper (`to_c_string`) used by the safe-wrapper pattern below is
+> planned.
 
 **All FFI calls are `unsafe`:**
 
@@ -4723,7 +4713,7 @@ fn safe_read(fd: i32, buf: *mut u8, count: usize) -> Result<usize, string> {
 ```hew,ignore
 // Raw FFI (internal, unsafe)
 extern "C" {
-    fn open(path: *u8, flags: i32) -> i32;
+    fn open(path: *const u8, flags: i32) -> i32;
     fn close(fd: i32) -> i32;
 }
 
@@ -5483,7 +5473,11 @@ literal in a module compiles once, in that module's entry prologue, into a
 private compiled-pattern table; a match arm tests the scrutinee — a borrowed
 `string` — against its compiled handle. A module using a regex-literal arm
 must have an entry callable (`main` or an exported entry point) to host that
-prologue. Capture bindings in a regex arm are not yet admitted.
+prologue. Each named group `(?P<name>...)` binds `name` in its arm, guard
+included. The binding is a `string` when every match fills the group, and
+`Option<string>` when an enclosing alternative or repetition can skip it; a
+present but empty capture is `""`. A group name must be a Hew identifier that
+does not shadow a binding already in scope.
 
 ```hew
 fn classify(s: string) -> i64 {
@@ -7027,7 +7021,7 @@ captured snapshots.
 
 ## 5. Supervision (fault tolerance)
 
-Hew's supervision is modeled after OTP concepts with first-class language syntax:
+Hew's supervision is modelled after OTP concepts with first-class language syntax:
 
 - Supervisor owns children; children fail independently.
 - Restart classification: `permanent`, `transient`, `temporary`. ([Erlang.org][2])
@@ -7538,7 +7532,6 @@ answer each state of an ending incarnation gives is the table of §5.10.3.
 Completion and submission retain their distinct envelopes (§2.1.1). Ordinary
 `Err` recovery does not turn a dead target into a live one. Accidental Result
 discard is rejected for both forms; `let _ = ...;` is the deliberate discard.
-The current sealed-request limitation remains as recorded in §2.1.1.
 
 ### 5.7 Crash Isolation
 
@@ -9039,10 +9032,10 @@ program that compiles today and changes the meaning of none.
 
 `trait Codec<T>` frames bytes into items and back:
 
-```
+```hew,ignore
 enum Decoded<T> {
-    Frame(T, bytes),
-    Incomplete(bytes),
+    Frame(T, bytes);
+    Incomplete(bytes);
 }
 
 trait Codec<T> {
@@ -9057,7 +9050,8 @@ buffer unchanged unless the codec discarded a malformed record); `encode`
 returns one item's frame. The shape follows value semantics: a `var`
 parameter is the callee's own copy, so a codec hands the remaining bytes
 back instead of advancing the caller's buffer in place. `std.stream` ships
-`Lines` (`Codec<string>`) and two `Codec<bytes>` framings:
+`Lines` (`Codec<string>`) and three `Codec<bytes>` framings:
+`FixedWidth.new(width)`, records of exactly `width` bytes;
 `LengthPrefixed { width, order, max }`, a 1-, 2- or 4-byte length in
 either byte order whose declared length above `max` is `Malformed` (a
 length-prefixed stream cannot resynchronize), and `Slip { max }` (RFC
@@ -9841,7 +9835,7 @@ The actor state machine governs the lifecycle of an actor instance within the ru
 Idle ──────► Runnable       message arrives in mailbox or timer fires
 Runnable ──► Running        scheduler picks actor for execution on a worker thread
 Running ───► Idle           message budget exhausted or no more messages; yields to scheduler
-Running ───► Suspended      dispatch suspends at a non-final coro.suspend (slice-4 executor)
+Running ───► Suspended      dispatch suspends at a non-final coro.suspend
 Suspended ─► Running        readiness source fires; executor resumes the continuation
                             (a turn parked on its stack stays Running; the
                             program-end census counts it as Suspended)

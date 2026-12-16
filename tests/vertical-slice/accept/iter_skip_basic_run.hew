@@ -7,7 +7,7 @@
 //! and the adapter is transparent to the inner stream.
 //!
 //! The fixture-local `Skip<I, A>` carries `A` as a direct type parameter
-//! (matching `std/iter.hew`'s `Skip<I, A>`) so the monomorphisation site
+//! (matching `std/iter.hew`'s `Skip<I, A>`) so the monomorphization site
 //! can pin `A = i64` directly: a type parameter appearing ONLY in a
 //! where-clause projection cannot be pinned by the collector. The body
 //! logic is identical to `std/iter.hew::Skip::next`.

@@ -164,9 +164,9 @@ pub struct HewReadSlot {
 // SAFETY: `HewReadSlot` is designed for cross-thread use. `status` is the
 // release/acquire barrier between the reactor writer and the resume-edge reader;
 // `value` is only read after the `status` acquire load observes a non-Pending
-// deposit. The refcount serialises the free.
+// deposit. The refcount serializes the free.
 unsafe impl Send for HewReadSlot {}
-// SAFETY: concurrent access is synchronised through the atomics + the refcount.
+// SAFETY: concurrent access is synchronized through the atomics + the refcount.
 unsafe impl Sync for HewReadSlot {}
 
 /// Allocate a new read slot. Returns a pointer with one creator ref.

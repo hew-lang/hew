@@ -23,7 +23,7 @@ pub type TypeDescriptor = ResolvedTy;
 
 impl ResolvedTy {
     /// Canonical string representation — the single source of truth for
-    /// monomorphisation mangling, `PrimitiveWireKind::Nested(name)` carriage,
+    /// monomorphization mangling, `PrimitiveWireKind::Nested(name)` carriage,
     /// and IR dump identity.
     ///
     /// The output is deterministic, stable across whitespace and binding
@@ -199,12 +199,12 @@ impl ResolvedTy {
                     .collect();
                 format!("dyn({})", bound_strs.join("+"))
             }
-            // Task<T> is compiler-internal and not wire-serialisable; the
+            // Task<T> is compiler-internal and not wire-serializable; the
             // canonical string uses the same `<task<T>>` spelling as `Display`
             // so diagnostic output is consistent.
             ResolvedTy::Task(inner) => format!("<task<{}>>", render(inner)),
             // An abstract parameter mangles to its bare name. A `TypeParam`
-            // only appears in pre-monomorphisation (polymorphic) form; once
+            // only appears in pre-monomorphization (polymorphic) form; once
             // substituted it becomes a concrete `ResolvedTy` with its own
             // canonical string, so this never feeds a final linkable symbol.
             ResolvedTy::TypeParam { name } => binders

@@ -296,7 +296,7 @@ pub fn lower_module_with_demand(
     facts: &TypeCheckOutput,
     demand: SirLoweringDemand,
 ) -> LoweredModule {
-    // The HIR monomorphisation registry remains deliberately unused here.
+    // The HIR monomorphization registry remains deliberately unused here.
     // SIR discovers concrete direct-user instances from each resolved call's
     // `SiteId -> call_site_type_args` fact, applies the enclosing semantic
     // substitution, and creates its own closed instance worklist.

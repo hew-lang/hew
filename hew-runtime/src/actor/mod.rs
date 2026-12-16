@@ -485,7 +485,7 @@ pub(crate) fn actor_ask_take_last_error_raw() -> i32 {
 ///
 /// Only `ErrMailboxFull` has a dedicated ask-error discriminant.  All other
 /// failure codes mean the actor is unreachable and map to `ActorStopped`.
-/// The WASM ask path normalises `ErrClosed` → `ErrActorStopped` before
+/// The WASM ask path normalizes `ErrClosed` → `ErrActorStopped` before
 /// calling this function, so `ErrClosed` never reaches the `_` arm in
 /// practice.
 #[inline]
@@ -497,7 +497,7 @@ fn send_err_to_ask_err(code: i32) -> AskError {
         // JUSTIFIED: `ErrActorStopped` (-2) is the normal "unreachable" code.
         // `ErrOom` (-5) has no dedicated ask-error discriminant — OOM is a
         // fatal system condition and callers cannot usefully retry.  `ErrClosed`
-        // (-4) is normalised to `ErrActorStopped` by the WASM ask path before
+        // (-4) is normalized to `ErrActorStopped` by the WASM ask path before
         // reaching here, but would also be correctly subsumed.  Any future
         // unknown code is similarly "actor unreachable" — the only actionable
         // send-side distinction for callers is `MailboxFull` vs `ActorStopped`.

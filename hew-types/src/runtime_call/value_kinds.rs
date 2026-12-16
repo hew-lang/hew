@@ -899,7 +899,7 @@ fn runtime_receiver_builtin(ty: &ResolvedTy) -> Option<BuiltinType> {
 }
 
 /// The payload of a canonical `Rc<T>`/`Weak<T>` handle, and the one place a
-/// shared handle is recognised from its type.
+/// shared handle is recognized from its type.
 #[must_use]
 pub fn shared_handle_payload(ty: &ResolvedTy) -> Option<&ResolvedTy> {
     match ty {

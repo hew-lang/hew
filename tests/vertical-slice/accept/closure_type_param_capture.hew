@@ -1,15 +1,15 @@
 // Type-parameterized closure capture (#6). A closure inside a generic function
 // captures a value whose type is the function's type parameter `T`, and the
-// closure's return type is also `T`. Each monomorphisation substitutes `T` to
+// closure's return type is also `T`. Each monomorphization substitutes `T` to
 // the concrete argument type in BOTH the closure env record layout and the
 // invoke shim's ABI.
 //
 // Previously failed with E_MIR UnknownType `T`: the env field type and the
 // shim return ABI were left as the bare type-parameter symbol, which the
-// codegen-readiness walk (which has no per-monomorphisation subst map of its
+// codegen-readiness walk (which has no per-monomorphization subst map of its
 // own) rejected at the MIR boundary.
 //
-// Instantiated at two concrete types so two distinct monomorphised invoke
+// Instantiated at two concrete types so two distinct monomorphized invoke
 // shims are emitted: `i64` (a `BitCopy` capture, copied into the env) and
 // `string` (an OWNED capture, whose heap buffer the escaping env free thunk
 // must release — see the `closure-env-drop-*` safety cases).

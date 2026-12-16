@@ -162,7 +162,7 @@ pub enum HewActorState {
     /// `Stopping → Stopped` two-step: the worker that owns the activation
     /// transitions `Running → Crashing` (or `Stopping → Crashing` when the
     /// handler self-stopped before panicking — crash dominates the pending
-    /// stop) immediately after the crash signal is caught, finalises
+    /// stop) immediately after the crash signal is caught, finalizes
     /// per-activation cleanup (msg-node free, late crash-reply), and only
     /// then publishes the terminal `Crashed` state
     /// via `hew_actor_trap`.

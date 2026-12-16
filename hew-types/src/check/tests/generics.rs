@@ -189,7 +189,7 @@ fn main() {
 /// F4 regression: an explicit-turbofish generic call (`id<i64>(5)`) must
 /// record its resolved type arguments in `call_type_args`. Before the fix
 /// the checker only recorded inferred sites (`type_args.is_none()`), so the
-/// turbofish entry was missing — HIR/MIR then found no monomorphisation
+/// turbofish entry was missing — HIR/MIR then found no monomorphization
 /// data and MIR fell through to the "function call NYI" diagnostic.
 #[test]
 fn turbofish_generic_call_records_call_type_args() {
@@ -283,7 +283,7 @@ fn multi_param_turbofish_records_all_call_type_args() {
 /// recorder runs inside `synthesize` while `T` is still an unbound inference
 /// var; deferring the snapshot to the output boundary — where it is re-resolved
 /// after `check_against` unifies the annotation in — is what makes the entry
-/// concrete. Without it, HIR/MIR find no monomorphisation data and MIR falls
+/// concrete. Without it, HIR/MIR find no monomorphization data and MIR falls
 /// through to the "function call NYI" diagnostic. Covers both the inherent-impl
 /// associated fn (`Stack.new()`) and the free fn (`new_stack()`).
 #[test]
@@ -2832,7 +2832,7 @@ fn struct_init_explicit_type_arg_arity_mismatch_errors() {
 #[test]
 fn struct_init_explicit_type_arg_roundtrip_via_parse() {
     // Parser + checker integration: `Wrapper<string> { value: "hello" }` must
-    // parse *and* type-check with the synthesised type `Wrapper<string>`.
+    // parse *and* type-check with the synthesized type `Wrapper<string>`.
     let mut checker = Checker::new(ModuleRegistry::new(vec![]));
     register_generic_wrapper(&mut checker);
 
@@ -2958,7 +2958,7 @@ fn make() -> Keeper<RESULT> {
 // These tests verify that `check_struct_init` populates
 // `TypeCheckOutput.record_init_type_args` with the resolved concrete `Ty`
 // arguments for every user-defined generic record / enum-struct-variant
-// initialiser site. Mirrors the `call_type_args` contract for generic free
+// initializer site. Mirrors the `call_type_args` contract for generic free
 // function calls (`record_concrete_call_type_args`).
 
 fn collect_record_init_args(tco: &TypeCheckOutput) -> Vec<Vec<Ty>> {
@@ -3997,7 +3997,7 @@ fn generic_instantiation_chain_within_the_hop_budget_still_checks_eq() {
 #[test]
 fn generic_instantiation_chain_past_the_hop_budget_fails_closed_naming_the_chain() {
     // Past the budget the obligation cannot be discharged. Dropping it would
-    // hand the un-analysed instantiation to codegen, so the checker refuses and
+    // hand the un-analyzed instantiation to codegen, so the checker refuses and
     // names the chain that hit the limit.
     let output = check_source(&generic_forwarder_chain(70));
     let depth_error = output.errors.iter().find(|e| {

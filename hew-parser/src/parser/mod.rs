@@ -214,7 +214,7 @@ pub(crate) fn resolve_max_heap_args(args: &[AttributeArg]) -> Result<u64, String
                     .ok_or_else(|| format!("`#[max_heap]` value overflows u64: {n} mb")),
                 other => Err(format!(
                     "unsupported unit `{other}` in `#[max_heap]`; accepted suffixes: b, kb, mb \
-                     (gb and larger are not supported in v0.5)"
+                     (gb and larger are not supported)"
                 )),
             }
         }
@@ -241,7 +241,7 @@ pub(crate) fn unquote_str(s: &str) -> &str {
 /// actor body; all other attributes on such fns are rejected.
 ///
 /// The parameterized form `#[on(<event>)]` uses a single attribute name
-/// `on` with the hook kind as a positional argument. Recognised events
+/// `on` with the hook kind as a positional argument. Recognized events
 /// are `start`, `stop`, `crash`, `exit`, and `down` (`upgrade` left this
 /// list at HEW-SPEC-2026 §12.6). Validation of the event identifier and
 /// per-event signature shape lives in the type-checker
@@ -570,7 +570,7 @@ pub(crate) fn decode_char(
     None
 }
 
-/// Normalise a `re"..."` token into the regex pattern string.
+/// Normalize a `re"..."` token into the regex pattern string.
 ///
 /// Regex literals use different escape semantics from Hew string literals:
 /// backslashes are passed through verbatim to the regex engine (so `re"\s+"`
@@ -995,7 +995,7 @@ pub struct Parser<'src> {
     /// End byte of the most recently consumed token (absolute).
     ///
     /// For a full-program parse this starts at 0.  For an f-string sub-parser
-    /// it is initialised to the byte offset of the extracted expression in the
+    /// it is initialized to the byte offset of the extracted expression in the
     /// original source — so token spans are already absolute at construction —
     /// and then updated on every `advance()`.
     ///

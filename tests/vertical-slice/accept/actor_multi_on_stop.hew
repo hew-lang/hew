@@ -4,7 +4,7 @@
 // Two hooks on the same actor previously triggered a collision at MIR
 // lowering and were rejected. After the fix, each hook is emitted as a
 // distinct indexed MIR symbol (<Actor>__on_stop__<i>), and codegen
-// synthesises a fan-out terminate trampoline that calls them in lexical order.
+// synthesizes a fan-out terminate trampoline that calls them in lexical order.
 //
 // This fixture proves the fix at the compile+run level. The MIR and codegen
 // unit tests prove lexical ordering and per-symbol emission separately.

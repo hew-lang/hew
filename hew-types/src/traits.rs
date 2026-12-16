@@ -1418,7 +1418,7 @@ mod tests {
 
     /// RI-01: the `TraitRegistry` is the single source of truth for the
     /// user-declared `#[resource]` fact. After the unify the checker keeps no
-    /// parallel allowlist — a resource type is recognised ONLY because it was
+    /// parallel allowlist — a resource type is recognized ONLY because it was
     /// registered here, via the registry's own `is_resource` query.
     #[test]
     fn registry_is_sole_authority_for_resource_types() {
@@ -1547,7 +1547,7 @@ mod tests {
     // =========================================================================
 
     /// `dyn Trait + Send` carries an explicit Send bound: the marker derivation
-    /// must recognise it and return true for Send.
+    /// must recognize it and return true for Send.
     #[test]
     fn dyn_trait_plus_send_is_send() {
         let registry = TraitRegistry::new();

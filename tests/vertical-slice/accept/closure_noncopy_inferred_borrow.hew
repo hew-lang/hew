@@ -1,6 +1,6 @@
 // Substrate gain: a closure that captures a non-Copy `string` binding WITHOUT
 // the `move` keyword is ACCEPTED. The closure only reads `name`, so the checker
-// infers a read-only Borrow capture and the lowerer materialises a reference —
+// infers a read-only Borrow capture and the lowerer materializes a reference —
 // the legacy `ClosureExplicitMoveRequired` diagnostic is dead for this site.
 //
 // Because the capture is a borrow (not a move), the outer binding still owns the

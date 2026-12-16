@@ -1153,7 +1153,7 @@ pub struct PhysicalVariantArm {
 
 /// The physical carriers one runtime action's result needs, resolved against
 /// this module's glue tables. Which shape an operation takes is its row's
-/// `physical` form, so lowering never has to recognise the operation twice.
+/// `physical` form, so lowering never has to recognize the operation twice.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum PhysicalRuntimeCarrier {
     /// Nothing beyond the call's own storage.

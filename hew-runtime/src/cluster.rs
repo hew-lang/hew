@@ -763,7 +763,7 @@ pub struct StateChange {
 /// *membership-state bookkeeping* held by [`HewCluster`].  The cluster
 /// calls these methods, receives decisions, and applies them — so
 /// alternative protocol implementations (e.g. SWIM-Lifeguard with
-/// phi-accrual in v0.6) can be swapped behind this trait without
+/// phi-accrual) can be swapped behind this trait without
 /// touching the FFI surface or the `MembershipCallback` semantics.
 ///
 /// # Design
@@ -791,8 +791,7 @@ pub trait ClusterProtocol: Send + Sync + std::fmt::Debug {
 
     /// Handle an inbound `SWIM_MSG_GOSSIP` from `from_node`.
     ///
-    /// Default: no-op — v0.5 gossip is piggybacked on other messages;
-    /// a dedicated GOSSIP frame handler arrives in v0.6 / C3.
+    /// Default: no-op — gossip is piggybacked on other messages.
     fn handle_gossip(&self, _from_node: u16, _incarnation: u64) -> ProtocolDecision {
         ProtocolDecision::default()
     }

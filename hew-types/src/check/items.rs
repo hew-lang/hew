@@ -844,7 +844,7 @@ impl Checker {
                 continue;
             };
 
-            // The count expr must type as an integer. Synthesise (not
+            // The count expr must type as an integer. Synthesize (not
             // check_against a single width) so `config.workers` resolves and an
             // integer literal stays open; reject a non-integer result.
             let count_ty = self.synthesize(&count_expr.0, &count_expr.1);
@@ -1902,7 +1902,7 @@ impl Checker {
                     TypeErrorKind::InvalidOperation,
                     hook_attr.span.clone(),
                     format!(
-                        "`#[on({unknown})]` on `{actor_name}.{method_name}` is not a recognised \
+                        "`#[on({unknown})]` on `{actor_name}.{method_name}` is not a recognized \
                          lifecycle hook; valid hook kinds are: start, stop, crash, link, down"
                     ),
                 ));

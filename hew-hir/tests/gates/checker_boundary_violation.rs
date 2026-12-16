@@ -67,7 +67,7 @@ fn poisoned_expr_types_emits_checker_boundary_violation() {
         end: call_span.end,
         module_idx: 0,
     };
-    // W4.015: behavior pin — hand-poison expr_types with an unresolved
+    // W4.015: behaviour pin — hand-poison expr_types with an unresolved
     // TypeVar to cover the permanent CheckerBoundaryViolation path.
     let mut tc = Checker::new(ModuleRegistry::new(vec![])).check_program(&parsed.program);
     assert!(tc.errors.is_empty(), "{:?}", tc.errors);

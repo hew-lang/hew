@@ -4,7 +4,7 @@
 // `copy_all<T>` drives the generic for-in (the Stage 2 target) and re-collects
 // each yielded element into a fresh `Vec<T>` with `out.push(x)` (the Stage 1
 // generic element write). The synthetic `VecIter<elem>` record layout is
-// registered per monomorphisation, so the desugared iterator's `idx`/`vec`
+// registered per monomorphization, so the desugared iterator's `idx`/`vec`
 // field access and its `VecIter` struct-init resolve for each concrete element.
 //
 // Proven for a scalar element (`i64`) and a Copy value-record element

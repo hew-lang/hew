@@ -1,6 +1,6 @@
 #![no_main]
 
-//! Grows and minimises the parity oracle's corpus. Each input renders through
+//! Grows and minimizes the parity oracle's corpus. Each input renders through
 //! the parity generator, which must always produce a program the frontend
 //! accepts; compile and execution stay in `scripts/fuzz/run-parity.py`.
 

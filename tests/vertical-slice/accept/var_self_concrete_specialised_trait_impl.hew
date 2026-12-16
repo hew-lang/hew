@@ -1,5 +1,5 @@
-// A `var self` method on a concrete specialisation of a generic type already
-// has a fully specialised HIR symbol (`Vec$$i64::bump`). MIR must call that
+// A `var self` method on a concrete specialization of a generic type already
+// has a fully specialized HIR symbol (`Vec$$i64::bump`). MIR must call that
 // exact symbol instead of attempting to append the receiver type arguments a
 // second time.
 trait Bump {

@@ -1030,7 +1030,7 @@ fn v05_display_fstring_lsp_coverage() {
 //
 // Each test below extends beyond the Stage 0/1 smoke tier.  They pin a
 // specific LSP surface on an accepted fixture using Stage 1 helpers.
-// Organisation mirrors the Stage 2 scope:
+// Organization mirrors the Stage 2 scope:
 //
 //   Group A — Field-access hover:        record field-access hover in call sites / impl bodies
 //   Group B — Records / wires:           field-declaration hover
@@ -1198,7 +1198,7 @@ fn v05_machine_methods_document_symbols_include_machine_and_all_events() {
 // ── Group F: Canonical primitives — integer-literal hover ────────────────
 
 /// An untyped integer literal (`7` in `AutoRecord { count: 7, … }`) must
-/// materialise to `i64` — the default integer width — when hovered.
+/// materialize to `i64` — the default integer width — when hovered.
 /// This exercises `ResolvedTy::materialize_literal_defaults` through the
 /// `hover_type_display` → `ResolvedTy::user_facing()` chain.
 #[test]

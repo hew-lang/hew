@@ -518,7 +518,7 @@ unsafe fn free_dispatch_state_snapshot(registry: &mut CrashCleanupRegistry, run:
             registry.state_run_state = CrashCleanupRunState::Running;
             // This catch remains defensive for a callback that can genuinely
             // cross C-unwind. Current generated state-drop thunks call plain-C
-            // runtime symbols and therefore have process-fatal panic behavior.
+            // runtime symbols and therefore have process-fatal panic behaviour.
             faulted = run_quarantined_crash_cleanup(|| match drop {
                 // SAFETY: the state snapshot and generated descriptor remain
                 // live for this detached registry's exclusive drain.

@@ -45,7 +45,7 @@ pub(crate) enum AttrPosition {
 }
 
 /// Returns the positions `name` is legal in, or `None` if `name` is not a
-/// recognised attribute at all.
+/// recognized attribute at all.
 fn legal_positions(name: &str) -> Option<&'static [AttrPosition]> {
     use AttrPosition::{
         ActorDecl, ActorMemberFn, ActorReceiveFn, ExternFn, Field, FreeFn, ImplMethod,
@@ -200,7 +200,7 @@ impl Parser<'_> {
             }
             let in_table = legal_positions(&attr.name).is_some_and(|p| p.contains(&position));
             // `#[ignore]`, `#[should_panic]`, `#[serial]` and `#[real_time]` sit
-            // at `FreeFn` like `#[test]` itself, but §12.6 only legalises them
+            // at `FreeFn` like `#[test]` itself, but §12.6 only legalizes them
             // on a function that also carries `#[test]` — a misspelled
             // `#[test]` must not leave them silently accepted either.
             let requires_test = matches!(
@@ -240,7 +240,7 @@ impl Parser<'_> {
             if !legal {
                 self.error_at(
                     format!(
-                        "unrecognised attribute `#[{}]` in this position [E_UNKNOWN_ATTRIBUTE]",
+                        "unrecognized attribute `#[{}]` in this position [E_UNKNOWN_ATTRIBUTE]",
                         attr.name
                     ),
                     attr.span.clone(),

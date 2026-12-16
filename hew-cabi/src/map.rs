@@ -237,7 +237,7 @@ mod tests {
 
     #[test]
     fn hashmap_key_layout_ownership_kind_plain_discriminant() {
-        // Plain must be 0: the C runtime default-initialises structs to zero;
+        // Plain must be 0: the C runtime default-initializes structs to zero;
         // a zero ownership_kind must mean "plain scalar / POD".
         // Convention confirmed from vec.rs HewTypeOwnershipKind definition.
         assert_eq!(

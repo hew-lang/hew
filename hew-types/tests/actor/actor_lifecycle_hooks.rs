@@ -1,7 +1,7 @@
 //! Type-checker fixtures for actor lifecycle hooks
 //! (`#[on(start)]` / `#[on(stop)]` / `#[on(crash)]` / `#[on(link)]` /
 //! `#[on(down)]`). `upgrade` is no longer a hook kind (HEW-SPEC-2026 §12.6);
-//! `#[on(upgrade)]` is exercised here only as an unrecognised-kind case.
+//! `#[on(upgrade)]` is exercised here only as an unrecognized-kind case.
 //!
 //! These exercise the §9.1.2 surface defined in
 //! `docs/specs/HEW-SPEC-2026.md`. The accept fixtures pin the
@@ -1185,7 +1185,7 @@ fn main() {}
 
 #[test]
 fn reject_unknown_hook_kind() {
-    // `#[on(restart)]` is not a recognised lifecycle hook in this edition;
+    // `#[on(restart)]` is not a recognized lifecycle hook in this edition;
     // the checker emits a diagnostic listing the valid kinds (start, stop).
     // Uses a plain identifier that is not a reserved keyword.
     let output = typecheck(
@@ -1219,7 +1219,7 @@ fn main() {}
 // ── E1: `#[on(crash)]` recognition / `#[on(upgrade)]` removed ─────────
 //
 // `#[on(crash)]` remains a live lifecycle hook. `upgrade` left the hook-kind
-// list (HEW-SPEC-2026 §12.6): `#[on(upgrade)]` is now an ordinary unrecognised
+// list (HEW-SPEC-2026 §12.6): `#[on(upgrade)]` is now an ordinary unrecognized
 // hook kind, the same as any other misspelling.
 
 #[test]
@@ -1251,7 +1251,7 @@ fn main() {}
 #[test]
 fn on_upgrade_attribute_compile_errors() {
     // `upgrade` left the `#[on(..)]` hook-kind list (HEW-SPEC-2026 §12.6):
-    // `#[on(upgrade)]` is rejected the same way as any other unrecognised
+    // `#[on(upgrade)]` is rejected the same way as any other unrecognized
     // hook kind, not through a bespoke reserved-attribute diagnostic.
     let source = r"actor Worker {
     let count: i32;
@@ -1271,7 +1271,7 @@ fn main() {}
         .find(|e| {
             matches!(&e.kind, TypeErrorKind::InvalidOperation) && e.message.contains("on(upgrade)")
         })
-        .expect("`#[on(upgrade)]` should be rejected as an unrecognised lifecycle hook");
+        .expect("`#[on(upgrade)]` should be rejected as an unrecognized lifecycle hook");
     let attr_start = source
         .find("#[on(upgrade)]")
         .expect("fixture should contain upgrade attribute");
@@ -1281,10 +1281,10 @@ fn main() {}
         "diagnostic should point at the `#[on(upgrade)]` attribute"
     );
     assert!(
-        error.message.contains("not a recognised")
+        error.message.contains("not a recognized")
             && error.message.contains("start")
             && error.message.contains("stop"),
-        "diagnostic should explain the hook kind is unrecognised and list the valid kinds: {:?}",
+        "diagnostic should explain the hook kind is unrecognized and list the valid kinds: {:?}",
         output.errors
     );
 }
@@ -1316,9 +1316,9 @@ fn reject_on_crash_with_extra_args() {
 
 #[test]
 fn reject_on_upgrade_with_extra_args() {
-    // `upgrade` is no longer a recognised hook kind at all (HEW-SPEC-2026
+    // `upgrade` is no longer a recognized hook kind at all (HEW-SPEC-2026
     // §12.6), so `#[on(upgrade, v2)]` fails the same way `#[on(upgrade)]`
-    // does — the unrecognised-kind check runs before any extra-args check.
+    // does — the unrecognized-kind check runs before any extra-args check.
     let output = typecheck(
         r"
         actor Worker {
@@ -1336,7 +1336,7 @@ fn reject_on_upgrade_with_extra_args() {
             .iter()
             .any(|e| matches!(&e.kind, TypeErrorKind::InvalidOperation)
                 && e.message.contains("on(upgrade)")
-                && e.message.contains("not a recognised")),
+                && e.message.contains("not a recognized")),
         "`#[on(upgrade, …)]` should be rejected as an unrecognised hook kind: {:?}",
         output.errors
     );
@@ -1738,7 +1738,7 @@ fn reject_on_crash_wrong_return_type() {
 #[test]
 fn crash_action_variants_recognised_by_type_checker() {
     // The `CrashAction` enum carries three variants per Q46/A23:
-    // `Restart | Escalate | GiveUp`. The type-checker recognises each variant as
+    // `Restart | Escalate | GiveUp`. The type-checker recognizes each variant as
     // a valid `CrashAction` expression and (M-4) accepts it as the hook return
     // — no signature mismatch, no fail-closed gate, no error at all.
     for variant in ["Restart", "Escalate", "GiveUp"] {

@@ -229,7 +229,7 @@ fn positional_after_named_arg_is_skipped() {
 }
 
 /// The `<-` send operator was removed in v0.5. Because the lexer no longer
-/// emits a `LeftArrow` token, the character sequence is tokenised as `<`
+/// emits a `LeftArrow` token, the character sequence is tokenized as `<`
 /// followed by `-`. The parser detects adjacent `<` + `-` spans and emits
 /// `E_OPERATOR_REMOVED` instead of silently accepting a less-than comparison.
 #[test]

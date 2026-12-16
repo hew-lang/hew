@@ -127,7 +127,7 @@ pub struct HewTransport {
 // SAFETY: Transport handles are passed between threads in the node layer.
 // The implementations use `Mutex` or fd-based I/O which is thread-safe.
 unsafe impl Send for HewTransport {}
-// SAFETY: Concurrent access is serialised by the node's mutex.
+// SAFETY: Concurrent access is serialized by the node's mutex.
 unsafe impl Sync for HewTransport {}
 
 // ===========================================================================
@@ -1657,7 +1657,7 @@ pub unsafe extern "C" fn hew_tcp_connect_timeout(
 /// Read up to 8192 bytes from a TCP connection into a fresh `bytes` value.
 ///
 /// Returns a by-value [`crate::bytes::BytesTriple`] — the canonical `bytes`
-/// representation codegen materialises for a `bytes`-typed return (a 16-byte
+/// representation codegen materializes for a `bytes`-typed return (a 16-byte
 /// `{ptr, offset, len}` struct passed in `rax:rdx`). The triple OWNS a freshly
 /// allocated, refcount-1 buffer holding exactly the bytes read (mirrors
 /// `hew_bytes_from_static`'s construction + ownership). On EOF or error an
@@ -1844,7 +1844,7 @@ pub unsafe extern "C" fn hew_tcp_write(
 }
 
 // W4.039 — the native Vec-backed `hew_bytes_to_string(*mut HewVec)` export
-// was deleted when `Bytes -> String` conversion was canonicalised onto the
+// was deleted when `Bytes -> String` conversion was canonicalized onto the
 // `BytesTriple` ABI. The canonical entry point now lives in
 // `hew-runtime/src/bytes.rs::hew_bytes_to_string` and consumes a single
 // `#[repr(C)] BytesTriple` argument cross-target.

@@ -314,7 +314,7 @@ fn cross_file_prepare_rename_on_named_import_binding_returns_import_range() {
 
     // `prepare_rename` internally calls `find_all_references` (line 152 of
     // rename.rs), so the #1283 fix to `find_all_references_raw` propagates
-    // here: the import-binding cursor is now recognised, `find_all_references`
+    // here: the import-binding cursor is now recognized, `find_all_references`
     // returns Some, and `prepare_rename` no longer falls through to None.
     assert!(
         hew_analysis::rename::prepare_rename(&main_doc.source, &main_doc.parse_result, offset)

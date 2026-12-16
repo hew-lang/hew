@@ -2856,9 +2856,9 @@ fn trait_bound_probe1_bounded_machine_runs() {
 /// `<A: Display, B: Display>` runs end-to-end.  Instantiated as
 /// `Pair<i64, string>`, this exercises the multi-type-param generics surface
 /// on machines: state fields, event fields, and state-name dispatch all work
-/// across different concrete monomorphisations.  Uses only machine dispatch
+/// across different concrete monomorphizations.  Uses only machine dispatch
 /// (`.step()` / `.state_name()`) so the probe is not blocked by the L1
-/// generic monomorphisation gap in MIR codegen.
+/// generic monomorphization gap in MIR codegen.
 #[test]
 fn trait_bound_probe2_multi_bound_machine_runs() {
     require_codegen();
@@ -2895,7 +2895,7 @@ fn trait_bound_probe2_multi_bound_machine_runs() {
 /// dispatched by dot-syntax on a concrete generic receiver runs end-to-end.
 /// `p.next()` on a `Pair<i64>` resolves through the inherent-method table to
 /// the qualified `Pair::next` symbol, registers the `Pair::next$$i64`
-/// monomorphisation, and dispatches to a concrete MIR body. The `where T:
+/// monomorphization, and dispatches to a concrete MIR body. The `where T:
 /// Display` predicate on the impl's own type parameter is admitted; the
 /// `type Item = T` associated-type binding is checker-only metadata and does
 /// not block this projection-free method (the method's return type is the
@@ -2904,7 +2904,7 @@ fn trait_bound_probe2_multi_bound_machine_runs() {
 /// `Iterator::next` takes `var self`, so the impl receiver is `var p:
 /// Pair<T>` (a concretely-typed spelling of `var self`) and the call-site
 /// binding is `var` — the dual-return `(Option<T>, Pair<T>)` write-back ABI
-/// must agree between the dispatch site and the monomorphised body.
+/// must agree between the dispatch site and the monomorphized body.
 #[test]
 fn trait_bound_probe3_where_clause_impl_dispatch_runs() {
     require_codegen();
@@ -2940,9 +2940,9 @@ fn trait_bound_probe3_where_clause_impl_dispatch_runs() {
 /// Pinned ABI regression — a `var self` receiver spelled as the impl's own
 /// concrete type (`var c: Counter<T>`, not literal `Self`) behind where-clause
 /// trait dispatch must use the dual-return `(Option<T>, Counter<T>)` ABI on
-/// BOTH sides of the call. The registry/checker recognise the concretely-typed
+/// BOTH sides of the call. The registry/checker recognize the concretely-typed
 /// spelling; when body lowering used a narrower Self-only predicate the
-/// monomorphised body returned a plain `Option$$i64` against a call dest of
+/// monomorphized body returned a plain `Option$$i64` against a call dest of
 /// `{ Option$$i64, Counter$$i64 }` — a fail-closed struct-type mismatch at
 /// every dispatch site. Two `next()` calls pin both tuple fields: field 0 (the
 /// `Option` payload, `77`) and field 1 (the written-back receiver — the second

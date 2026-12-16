@@ -105,7 +105,7 @@ pub fn input_completeness(input: &str) -> InputCompleteness {
 ///
 /// This is a token-level check, deliberately independent of
 /// HEW-SPEC-2026 §12.6's closed attribute table: whether `name` turns out to
-/// be a recognised attribute (and legal in whatever position the item the
+/// be a recognized attribute (and legal in whatever position the item the
 /// user is about to type would put it in) is the parser's job once the item
 /// arrives. The REPL only needs to know "is this shape still waiting for an
 /// item", and a misspelled or invented attribute name is exactly the input a
@@ -301,7 +301,7 @@ mod tests {
         assert_eq!(classify("pub fn bar() {}"), InputKind::Item);
         assert_eq!(classify("/// Adds numbers.\nfn add() {}"), InputKind::Item);
         // `#[export(..)]` (not `#[memo]`, which HEW-SPEC-2026 §12.6's closed
-        // attribute table does not recognise) exercises classification of an
+        // attribute table does not recognize) exercises classification of an
         // attribute-decorated item.
         assert_eq!(
             classify("#[export(\"cached\")]\nfn cached() -> i64 { 42 }"),

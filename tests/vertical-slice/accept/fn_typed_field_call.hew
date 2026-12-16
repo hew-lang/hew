@@ -5,7 +5,7 @@
 // name `rec::f` instead of routing to the indirect-call path.
 //
 // After the fix: when the object identifier names a live value binding,
-// `check_call` synthesises the field type and delegates to
+// `check_call` synthesizes the field type and delegates to
 // `check_call_with_type`, reaching the `Ty::Function`/`Ty::Closure` arm
 // and verifying argument types against the function signature.
 type Holder {

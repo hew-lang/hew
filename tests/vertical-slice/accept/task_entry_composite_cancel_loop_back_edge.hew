@@ -1,10 +1,8 @@
-// #2437 Validation candidate #5: the composite-arm fix in
-// emit_cancel_trap_or_return is arm-level, not cooperate-site-level — it
-// must apply uniformly whether the FunctionEntry or LoopBackEdge cooperate
-// site is what reaches the cancel_exit branch. `compute()` contains a loop
-// (a LoopBackEdge cooperate site, hew-mir/src/dataflow.rs), so this fixture
-// locks in that the fix generalizes beyond the FunctionEntry-only instance
-// the primary probe exercises.
+// The composite cancel-exit handling is per arm, not per cooperate site: it
+// must apply uniformly whether the function-entry or the loop back-edge
+// cooperate site reaches the cancel exit. `compute()` contains a loop, so this
+// fixture locks in that the handling generalizes beyond the function-entry
+// instance.
 type Sum {
     total: i64;
     count: i64;

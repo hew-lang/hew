@@ -107,7 +107,7 @@ fn floor_layout(size: usize, align: usize) -> Option<Layout> {
 
 /// Allocate `size` bytes aligned to `align` from the general heap.
 ///
-/// Returns a pointer to uninitialised storage, or null when the request is
+/// Returns a pointer to uninitialized storage, or null when the request is
 /// degenerate (`size == 0`, an invalid `(size, align)` layout, or a
 /// size/align that does not fit the host `usize` — see the module fail-closed
 /// contract). On genuine allocation failure (OOM) this aborts via

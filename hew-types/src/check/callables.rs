@@ -229,7 +229,7 @@ impl Checker {
     }
 
     /// Resolve the enclosing impl independently of the associated function's
-    /// own parameters. Both groups belong to the emitted monomorphisation.
+    /// own parameters. Both groups belong to the emitted monomorphization.
     fn instantiate_function_value_receiver(
         &mut self,
         mut sig: FnSig,

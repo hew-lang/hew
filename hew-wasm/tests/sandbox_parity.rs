@@ -362,7 +362,7 @@ const PARITY_CASES: &[ParityCase] = &[
     ParityCase {
         // Fieldless-enum `==`/`!=`: `BinaryOp::Equal`/`NotEqual` on a fieldless
         // enum emits `cmp.eq`/`cmp.ne`; the VM's `compare` handler uses
-        // `canonicalComparable` which serialises `{ type, tag, payload: [] }` to
+        // `canonicalComparable` which serializes `{ type, tag, payload: [] }` to
         // JSON, making same-tag variants equal and different-tag variants unequal.
         // Admitted by the checker in #1987. Source lives outside the curated
         // playground set so the playground manifest is not affected.
@@ -373,7 +373,7 @@ const PARITY_CASES: &[ParityCase] = &[
         // Structural `==`/`!=` on records (user-defined struct types) and
         // payload enums (enums with data-carrying variants). The profile now
         // admits these; `lower_binary` already emits `cmp.eq`/`cmp.ne` for all
-        // types; the VM's `canonicalComparable` serialises record fields and
+        // types; the VM's `canonicalComparable` serializes record fields and
         // enum payloads recursively to a canonical JSON string, giving
         // structural field-by-field equality that mirrors native Hew semantics.
         test_name: "record_equality",
@@ -482,7 +482,7 @@ const PARITY_CASES: &[ParityCase] = &[
         source_rel: "examples/playground/types/record_clone.hew",
     },
     ParityCase {
-        // `(rec.f)(args)` fn-field call. The emitter materialises the function
+        // `(rec.f)(args)` fn-field call. The emitter materializes the function
         // value stored in the record field via `const.function` / `record.get`
         // and invokes it via `call.indirect`. Pins the indirect-call routing
         // against direct `call.direct` results for the same function.

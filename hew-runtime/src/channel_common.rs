@@ -12,7 +12,7 @@ use hew_cabi::vec::{HewTypeOwnershipKind, HewValueLayout};
 // The channel and stream queue cores carry opaque `Vec<u8>` envelopes; the
 // `*_layout` runtime entries use a `HewValueLayout` witness (the same
 // descriptor W5.016 production-proved for `Vec<owned-T>`) to decide how a
-// typed element is serialised into and decoded out of that envelope:
+// typed element is serialized into and decoded out of that envelope:
 //
 // | ownership_kind  | envelope contents                       | thunks      |
 // |-----------------|-----------------------------------------|-------------|
@@ -145,7 +145,7 @@ pub(crate) unsafe fn move_elem_envelope(
 
 pub(crate) use crate::channel_envelope::drop_elem_envelope;
 
-/// Serialise one typed element into a queue envelope (the send side).
+/// Serialize one typed element into a queue envelope (the send side).
 ///
 /// `LayoutManaged` elements are deep-copied in (memcpy + `clone_fn`), so the
 /// caller keeps its value and the envelope owns an independent copy.

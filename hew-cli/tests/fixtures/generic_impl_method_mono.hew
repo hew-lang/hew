@@ -1,9 +1,9 @@
 // A generic inherent impl method dispatched by dot-syntax on a concrete generic
-// receiver, monomorphised at two distinct BitCopy types (i64 and bool) in one
+// receiver, monomorphized at two distinct BitCopy types (i64 and bool) in one
 // program. `p.first()` / `p.pick(..)` on a `Pair<i64>` resolve to the qualified
 // `Pair::first` / `Pair::pick` symbols and register the `Pair::first$$i64` /
-// `Pair::pick$$bool` monomorphisations so MIR has a concrete body to dispatch
-// to. Passing at *both* types proves the impl-method monomorphisation is
+// `Pair::pick$$bool` monomorphizations so MIR has a concrete body to dispatch
+// to. Passing at *both* types proves the impl-method monomorphization is
 // genuinely polymorphic, not a single-instantiation special case.
 pub type Pair<T> {
     left: T;

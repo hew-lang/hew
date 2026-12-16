@@ -1,9 +1,9 @@
-// Cross-module chained generic-adapter monomorphisation: `Take` + `fold`.
+// Cross-module chained generic-adapter monomorphization: `Take` + `fold`.
 //
 // `iter::take` builds a `Take<Countdown, i64>` adapter over the imported
 // iterator and `iter::fold` reduces it to a single accumulated value. The
 // projection-only item param pins from the struct args, so the generic fold
-// terminal monomorphises and lowers across the import boundary.
+// terminal monomorphizes and lowers across the import boundary.
 //
 // Countdown{5} yields [5,4,3,2,1]; take(3) yields [5,4,3]; fold (+) = 12.
 import std.iter;

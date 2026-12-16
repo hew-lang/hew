@@ -323,7 +323,7 @@ impl LowerCtx<'_> {
             };
             ty
         } else {
-            // Direct-call callee references may be synthesised from the
+            // Direct-call callee references may be synthesized from the
             // declaration without a separate value expression in the checker.
             ResolvedTy::Function {
                 capabilities: hew_types::CallableCapabilities::FUNCTION_ITEM,
@@ -517,7 +517,7 @@ impl LowerCtx<'_> {
         // `machine M { state Red }` where the checker's `type_defs` map
         // iteration order picked one of them). When the checker has no
         // entry — pure HIR-side resolution at a span the checker did not
-        // type (rare; mostly synthesised code) — we accept the registry
+        // type (rare; mostly synthesized code) — we accept the registry
         // hit unconditionally.
         // Checker-authoritative qualified-name fallback: when the bare-name
         // registry entry disagrees with the checker (e.g. a user `state Closed`

@@ -5,7 +5,7 @@
 //! (`CopyCloneNoop`) — the build SUCCEEDS and the value is produced unchanged.
 //! This fixture pins that a scalar `clone` still
 //! yields the correct value (the warning itself is pinned in
-//! `hew-hir/tests/clone_not_yet_supported.rs`).
+//! `hew-hir/tests/gates/clone_not_yet_supported.rs`).
 
 // Clone on a scalar is a redundant no-op that still produces the value.
 #[test]

@@ -1880,10 +1880,10 @@ mod tests {
         serde_json::from_str(&format!(
             r#"{{"sequence":"1","trace_id":"00000000000000000000000000000000","span_id":"1","parent_span_id":"0","subject":{{"kind":"actor","id":"12345678","actor":{{"actor_id":"12345678","spawn_serial":"12345678","actor_type":null}}}},"source_attribution":"not_applicable","source_actor":null,"destination_attribution":"not_applicable","destination_actor":null,"event_type":"{event_type}","msg_type":0,"timestamp_ns":"9999","handler_name":null}}"#
         ))
-        .expect("TraceEvent JSON must deserialise")
+        .expect("TraceEvent JSON must deserialize")
     }
 
-    /// Each new channel `event_type` string deserialises into a `TraceEvent`
+    /// Each new channel `event_type` string deserializes into a `TraceEvent`
     /// with the `event_type` field populated (wire-contract-test-presence).
     #[test]
     fn channel_event_types_deserialise_with_populated_fields() {

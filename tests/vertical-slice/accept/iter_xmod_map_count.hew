@@ -1,4 +1,4 @@
-// Cross-module chained generic-adapter monomorphisation.
+// Cross-module chained generic-adapter monomorphization.
 //
 // Calling the `std::iter` free-function combinators from an importing module
 // composes through the import boundary: `iter::map` builds a `Map` adapter and

@@ -605,7 +605,7 @@ fn symlinked_open_import_preserves_related_locations_and_refreshes_dependents() 
 /// way back to A, not just to B (the direct importer).
 ///
 /// Before the BFS fix, `refresh_open_importers` was single-hop: saving C
-/// re-analysed B but left A with stale diagnostics.
+/// re-analyzed B but left A with stale diagnostics.
 #[test]
 fn typecheck_transitive_importer_chain_a_b_c_all_refreshed() {
     // C exports `provided`.
@@ -629,7 +629,7 @@ fn typecheck_transitive_importer_chain_a_b_c_all_refreshed() {
         "A should have UnresolvedImport before B is open"
     );
 
-    // Open B — C is still missing, but A should now be re-analysed.
+    // Open B — C is still missing, but A should now be re-analyzed.
     refresh_document_and_dependents(&b_url, b_source, &documents, &[]);
     // B itself will have an UnresolvedImport (c.hew not open yet).
     assert!(

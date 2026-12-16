@@ -1,5 +1,5 @@
 // #3266 — a write through a record-typed actor state field names the actor's
-// own storage, so it must survive the handler. Lowering materialises the state
+// own storage, so it must survive the handler. Lowering materializes the state
 // field into a frame local before projecting into it, so the mutated value has
 // to be published back through the actor-state store; before that write-back
 // the handler mutated a copy and the assignment was silently discarded.

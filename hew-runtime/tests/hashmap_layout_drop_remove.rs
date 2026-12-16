@@ -32,7 +32,7 @@ use hew_runtime::hashmap::{
     hew_hashmap_remove_layout,
 };
 
-// Serialise tests within this binary — shared `extern "C"` thunk counters.
+// Serialize tests within this binary — shared `extern "C"` thunk counters.
 static TEST_MUTEX: Mutex<()> = Mutex::new(());
 
 static K_DROP_COUNT: AtomicUsize = AtomicUsize::new(0);

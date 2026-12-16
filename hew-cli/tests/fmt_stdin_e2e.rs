@@ -282,7 +282,7 @@ fn fmt_file_parse_errors_render_cli_diagnostics() {
 }
 
 // ---------------------------------------------------------------------------
-// Multi-file --check batch behavior
+// Multi-file --check batch behaviour
 // ---------------------------------------------------------------------------
 
 /// All files already formatted → exit 0, no output on stdout or stderr.

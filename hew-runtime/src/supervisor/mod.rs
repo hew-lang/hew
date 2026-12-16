@@ -2,7 +2,7 @@
 //!
 //! Implements event-driven supervision with three restart strategies
 //! (one-for-one, one-for-all, rest-for-one) and sliding-window restart
-//! tracking. Mirrors the C implementation in `hew-codegen/runtime/src/supervisor.c`.
+//! tracking.
 
 use std::ffi::{c_char, c_int, c_void};
 use std::ptr;

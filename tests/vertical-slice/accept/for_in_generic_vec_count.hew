@@ -63,7 +63,7 @@ fn generic_positional_record_via_count(items: Vec<Slot<string>>) -> i64 {
 
 // Rc/Weak are terminal retainable owners: VecIter clone-out retains the outer
 // shared allocation and does not recursively clone its payload. These
-// compile-only wrappers force concrete monomorphisations without changing the
+// compile-only wrappers force concrete monomorphizations without changing the
 // fixture's stdout.
 fn count_rc_strings(items: Vec<Rc<string>>) -> i64 {
     count(items)

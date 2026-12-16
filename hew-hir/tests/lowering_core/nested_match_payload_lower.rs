@@ -342,7 +342,7 @@ fn sum(pair: Pair) -> i64 {
 // lowering with `E_HIR: identifier has no binding` because the aggregate
 // destructure lowering ran only for tuple-variant (`Pattern::Constructor`)
 // arms, never for struct-variant (`Pattern::Struct`) arms. The inner binders
-// must materialise in a typed destructure of the resolved payload binding.
+// must materialize in a typed destructure of the resolved payload binding.
 #[test]
 fn struct_variant_tuple_field_destructure_binds_inner_names() {
     let output = lower_checked(
@@ -405,7 +405,7 @@ fn sum(v: P) -> i64 {
 
 // Generic enum struct-variant: the field's declared type mentions a type param
 // that must be substituted from the scrutinee's type args before the tuple
-// sub-pattern's inner binders are typed and materialised. The synthetic field
+// sub-pattern's inner binders are typed and materialized. The synthetic field
 // temp carries the substituted concrete field type (`(i64, i64)`).
 #[test]
 fn generic_struct_variant_tuple_field_destructure_binds_inner_names() {

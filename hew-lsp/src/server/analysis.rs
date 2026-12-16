@@ -353,7 +353,7 @@ pub(super) fn refresh_open_importers(
     extra_pkg_paths: &[std::path::PathBuf],
 ) {
     // BFS over the open-document importer graph so that transitive importers
-    // (e.g. A -> B -> C when C changes) are also re-analysed.
+    // (e.g. A -> B -> C when C changes) are also re-analyzed.
     // `visited` tracks every URI we have already queued or processed so that
     // diamond imports and import cycles don't cause infinite loops.
     let reverse_importer_index = build_reverse_importer_index(documents);
@@ -1357,7 +1357,7 @@ pub(super) mod tests {
     /// belong to (HEW-SPEC-2026 §3.5.1).
     const PACKAGE: &str = "[package]\nname = \"app\"\n";
 
-    /// An open peer of a directory module is analysed with its entry and
+    /// An open peer of a directory module is analyzed with its entry and
     /// siblings, so names they declare resolve, and an error in the open
     /// buffer still reaches that buffer. Outside a package the same file is a
     /// module of its own, exactly as `hew check` sees it.
@@ -1409,7 +1409,7 @@ pub(super) mod tests {
     }
 
     /// Position queries on an open module entry still read that file's own
-    /// checker facts once the module is analysed as a whole.
+    /// checker facts once the module is analyzed as a whole.
     #[test]
     fn hover_on_a_directory_module_entry_reads_its_own_facts() {
         const ENTRY: &str = "pub type Config {\n    timeout: i64;\n}\n\npub fn describe(config: Config) -> i64 {\n    let limit = config.timeout;\n    limit + doubled(config)\n}\n";

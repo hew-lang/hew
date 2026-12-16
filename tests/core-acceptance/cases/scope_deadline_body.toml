@@ -1,6 +1,6 @@
 [[case]]
 id = "scope_deadline_body"
-intent = "Reject fixture: scope_deadline_body — non-empty `after(duration) { ..."
+intent = "Reject fixture: scope_deadline_body — the retired `after(duration) { ... }` deadline clause."
 source = "../vertical-slice/reject/scope_deadline_body.hew"
 suites = ["acceptance"]
 timeout_seconds = 30

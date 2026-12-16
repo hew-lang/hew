@@ -903,7 +903,7 @@ impl Checker {
                 // - Inside `unsafe { ... }` we still reject with
                 //   `RawPointerOpNotLowered` because the compiler has no
                 //   HIR/MIR/codegen lowering for raw-pointer operations.
-                //   Envelope code: `E_M5_RAW_POINTER_OP_NOT_LOWERED`.
+                //   Envelope code: `E_RAW_POINTER_OP`.
                 //
                 // We still synthesize the operand so a malformed
                 // sub-expression still produces a useful diagnostic.

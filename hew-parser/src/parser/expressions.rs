@@ -1,5 +1,5 @@
 //! Expression parsing (Pratt precedence), postfix chains, lambdas, and
-//! struct-literal initialisation.
+//! struct-literal initialization.
 
 #[allow(
     clippy::wildcard_imports,
@@ -372,10 +372,10 @@ impl Parser<'_> {
                     (Expr::Await(Box::new(operand)), start..end)
                 }
                 Token::Star => {
-                    // Raw pointer dereference (`*expr`).  v0.5 parses but
-                    // the type checker rejects with either
-                    // `UnsafeOperationRequiresBlock` (outside unsafe) or a
-                    // "not lowered in v0.5" diagnostic (inside unsafe).
+                    // Raw pointer dereference (`*expr`).  The parser accepts
+                    // it; the type checker rejects it with either
+                    // `UnsafeOperationRequiresBlock` (outside unsafe) or
+                    // `RawPointerOpNotLowered` (inside unsafe).
                     let operand = self.parse_prefix_operand(rbp)?;
                     let end = operand.1.end;
                     (
@@ -511,7 +511,7 @@ impl Parser<'_> {
 
             // Detect removed `=~` and `!~` regex operators.  The lexer never
             // produced `EqTilde`/`BangTilde` tokens, so the character sequences
-            // tokenise as adjacent `=`+`~` or `!`+`~`.  Neither `=` nor `!` has
+            // tokenize as adjacent `=`+`~` or `!`+`~`.  Neither `=` nor `!` has
             // infix binding power, so the loop would break and leave a confusing
             // "expected `;`" error — check here before the infix break.
             {
@@ -857,7 +857,7 @@ impl Parser<'_> {
                 Expr::InterpolatedString(parts)
             }
             Token::RegexLiteral(s) => {
-                // Normalise the token: strip delimiters and decode only the
+                // Normalize the token: strip delimiters and decode only the
                 // delimiter escape `\"`. Regex backslashes are passed through
                 // verbatim so `re"\s+"` reaches the engine as `\s+`.
                 let pattern = normalize_regex_literal(s);
@@ -1135,7 +1135,7 @@ impl Parser<'_> {
                     }
                     self.error_closure_pipe_syntax(
                         "E_CLOSURE_PIPE_SYNTAX: `<T>(params) => body` has been removed; \
-                         type-parameterized closures are not supported in v0.5"
+                         type-parameterized closures are not supported"
                             .to_string(),
                         start..self.peek_span().start,
                         "use `|params| body` — omit type parameters on closure expressions",

@@ -3,7 +3,7 @@
 //! The else block of a let-else runs on the failure path, where the Ok binder
 //! is not bound. It must diverge (return/break/continue/`!`-typed). An else
 //! that produces a value (here `0`) would fall through to an unbound binder, so
-//! the checker rejects it with E_LET_ELSE_DOES_NOT_DIVERGE.
+//! the checker rejects it with E_LET_ELSE_FALLTHROUGH.
 
 fn validate(s: string) -> Result<i64, string> {
     if s == "good" { .Ok(1) } else { .Err("bad") }

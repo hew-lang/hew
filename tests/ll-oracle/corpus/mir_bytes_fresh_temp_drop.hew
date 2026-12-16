@@ -1,7 +1,6 @@
 // Compiler corpus fixture: nested fresh bytes temp drop.
 //
-// Exercises the MIR ownership/drop derivation in hew-mir/src/lower.rs:
-// `collect_nested_fresh_bytes_temp_drops` / `apply_nested_fresh_bytes_temp_drops`.
+// Exercises the compiler's release of a nested fresh bytes temporary.
 // `"payload".to_bytes()` produces a fresh `{ ptr, len, cap }` bytes temporary
 // passed by borrow to `byte_count` (which reads its length and never consumes
 // it), so the caller owns the temp and must release it via `hew_bytes_drop`.

@@ -135,9 +135,8 @@ fn test_field_bool_result_starts_with_key() {
 
 // ── Logger construction via accessors ────────────────────────────────────────
 //
-// Direct field reads on imported stdlib record types are not yet supported
-// by the MIR.  `log.logger_level` / `log.logger_format` are the accessors
-// that provide equivalent observable coverage.
+// `log.logger_level` / `log.logger_format` are the public accessors for a
+// logger's level and format.
 #[test]
 fn test_new_logger_stores_debug_level_and_json_format() {
     let lg = log.new_logger(log.DEBUG, log.JSON);

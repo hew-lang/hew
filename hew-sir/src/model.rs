@@ -285,7 +285,7 @@ pub struct SemBlock {
 
 impl SemBlock {
     /// Static operation inventory, including an operation executed only on
-    /// checked acquisition success. Execution and availability analyses must
+    /// checked acquisition success. Execution and availability analyzes must
     /// continue to honour the terminator's separate success and failure paths.
     #[must_use]
     pub fn operations(&self) -> impl DoubleEndedIterator<Item = &SemOp> {
@@ -1310,7 +1310,7 @@ pub struct SemOp {
 
 impl SemOp {
     /// Visit this operation's semantic operands in deterministic operand-slot
-    /// order. Analyses and rewrites must use this rather than matching every
+    /// order. Analyzes and rewrites must use this rather than matching every
     /// [`SemOpKind`] variant themselves.
     pub fn visit_operands(&self, visit: impl FnMut(OperandSlot, &Operand)) {
         self.kind.visit_operands(visit);
@@ -3585,7 +3585,7 @@ impl SemTerminator {
     /// Visit CFG successors without exposing terminator shape to each caller.
     ///
     /// This compatibility visitor deliberately delegates to
-    /// [`Self::visit_successors_with_slots`]. New CFG analyses should retain
+    /// [`Self::visit_successors_with_slots`]. New CFG analyzes should retain
     /// the slot so they can distinguish duplicate edges.
     pub fn visit_successors(&self, mut visit: impl FnMut(&Edge)) {
         self.visit_successors_with_slots(|_, edge| visit(edge));

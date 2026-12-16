@@ -212,7 +212,7 @@ mod tests {
             "reset_sigpipe_to_default must succeed"
         );
 
-        // SAFETY: an all-zero `libc::sigaction` is a valid initialised value (a
+        // SAFETY: an all-zero `libc::sigaction` is a valid initialized value (a
         // plain C struct); it is immediately overwritten by the query below.
         let mut cur: libc::sigaction = unsafe { std::mem::zeroed() };
         // SAFETY: a null `act` makes `sigaction` a pure query into the valid

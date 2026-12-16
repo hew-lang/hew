@@ -163,12 +163,11 @@ pub unsafe fn cstr_to_string_lossy(ptr: *const c_char) -> String {
 // string still starts at `rc == 1`, so a producer→single-drop round trip is
 // behaviour-identical to the inert-header era.
 //
-// Container string *elements*: `vec<string>` elements are now header-aware and
-// refcounted (W5.011 P2b-vec — `hew_vec_push_str`/`set_str` copy in a
-// header-bearing element via `malloc_cstring`), so they MAY ride this refcounted
-// path. `hashmap`/`hashset` elements remain bare-`strdup` **headerless** until
-// the P2b-maps migration and MUST NOT reach this refcounted path — see
-// `hew-mir/tests/cstring_container_domain_canary.rs`.
+// Container string *elements*: `vec<string>` elements are header-aware and
+// refcounted (`hew_vec_push_str`/`set_str` copy in a header-bearing element
+// via `malloc_cstring`), and `hashmap`/`hashset` string keys use the
+// header-aware `hew_layout_key_string` descriptor, so both MAY ride this
+// refcounted path.
 //
 // ## Heap layout
 //

@@ -227,7 +227,7 @@ fn setup_remote_ask(
     })
 }
 
-/// Materialise a completed [`ReplyOutcome`] into this node's address space:
+/// Materialize a completed [`ReplyOutcome`] into this node's address space:
 /// the void sentinel, or a sized-block value the caller owns.
 fn remote_reply_value(
     dispatch: *const c_void,

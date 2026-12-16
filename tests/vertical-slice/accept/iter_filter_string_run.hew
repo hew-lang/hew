@@ -10,9 +10,9 @@
 //! the discard path: double-free or use-after-free would manifest as an
 //! abort when scribbled bytes are re-read.
 //!
-//! Inlined and fully monomorphised: cross-module generic instantiation
-//! of `std::iter` does not yet lower through MIR (a separate backend
-//! lane), so the adapter types are defined locally.
+//! Inlined and fully monomorphized: the adapter types are defined locally
+//! so this fixture pins same-module generic lowering independently of
+//! `std.iter`.
 //!
 //! Expected exit code: 2 — count of strings passing the predicate
 //! `s != "skip_me"` from a three-element sequence ["keep", "keep2",

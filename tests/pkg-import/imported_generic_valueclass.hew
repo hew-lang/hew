@@ -1,9 +1,9 @@
-// Imported generic pure-value record monomorphised across a module boundary
+// Imported generic pure-value record monomorphized across a module boundary
 // (#2744). `hew::keyed` exports a generic BitCopy record `Key<T>` (two `i64`
 // fields, no owned/Option payload). The importer instantiates `Key<string>`
 // through the module-qualified use-site name and reads a field.
 //
-// The monomorphised `Key$$string` layout registers its BitCopy value-class
+// The monomorphized `Key$$string` layout registers its BitCopy value-class
 // marker under the bare-origin mangling (`Key$$string`), but this use-site
 // carries the qualified name `keyed.Key<string>`. The MIR value-class probe
 // must shorten the qualified origin before mangling; otherwise the qualified

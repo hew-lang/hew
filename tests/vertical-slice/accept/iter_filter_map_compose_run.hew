@@ -6,9 +6,9 @@
 //! the Map cursor. Each adapter keeps its receiver whole, so a failing
 //! inner call hands it back intact.
 //!
-//! Inlined and fully monomorphised: cross-module generic instantiation
-//! of `std::iter` does not yet lower through MIR (a separate backend
-//! lane), so the adapter types are defined locally.
+//! Inlined and fully monomorphized: the adapter types are defined locally
+//! so this fixture pins same-module generic lowering independently of
+//! `std.iter`.
 //!
 //! Expected exit code: 18 — sum of items in Countdown{n:5} mapped
 //! through `x * 2` then filtered by `x > 6`: [10, 8]. Any internal

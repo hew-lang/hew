@@ -1,8 +1,8 @@
 //! Imported-generic value-class fixture (owner module) for #2744.
 //!
 //! Exports a GENERIC pure-value record `Key<T>` — two `i64` fields, no owned
-//! or `Option` field, so every monomorphisation is BitCopy. The importer
-//! instantiates `Key<string>` across the module boundary, which monomorphises
+//! or `Option` field, so every monomorphization is BitCopy. The importer
+//! instantiates `Key<string>` across the module boundary, which monomorphizes
 //! to `Key$$string` and reads a field.
 //!
 //! `Key$$string`'s value-class marker is registered under the bare-origin

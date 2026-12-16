@@ -527,7 +527,7 @@ impl Checker {
             // param `I` is concrete here, so the projection `I::Item` is known;
             // unifying it into the still-unbound binding target resolves `A` so
             // the call's resolved type args become fully concrete and the
-            // monomorphisation registry can mint a key for it.
+            // monomorphization registry can mint a key for it.
             self.pin_projection_only_assoc_bindings(&param_bounds, &resolved_arg);
             // A literal's type can still settle on a narrower width, so its
             // bounds are decided with it.
@@ -790,7 +790,7 @@ impl Checker {
     /// and unify it into the target. This pins the otherwise free param in
     /// the substitution so the call's resolved type args are fully concrete at
     /// `record_concrete_call_type_args`, which is what lets the
-    /// monomorphisation registry observe the instantiation.
+    /// monomorphization registry observe the instantiation.
     ///
     /// Only the unbound case unifies; a binding with a concrete target is left
     /// to `report_unsatisfied_assoc_type_bindings` to validate. The unify is
@@ -1605,7 +1605,7 @@ impl Checker {
             } else {
                 0
             };
-            // Activate `Self::Bar` projection so the resolver materialises
+            // Activate `Self::Bar` projection so the resolver materializes
             // a `Ty::AssocType` carrier for the trait method's signature.
             let prev_trait_self = self.current_trait_for_self_projection.replace(trait_id);
             // The declaration's types and bounds name what its own module sees.

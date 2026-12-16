@@ -8,8 +8,7 @@
 //! (an unguarded drop would double-free, since the whole-value move does
 //! not null the source slot). A double-free aborts the run, so a test that
 //! reaches its assertion proves the release fired no more than once on the
-//! exercised path; the leak direction is pinned by the MIR drop-plan tests
-//! in `hew-mir/tests/lowering_expr/conditional_move_drop.rs` and by the
+//! exercised path; the leak direction is pinned by the
 //! `conditional-move-drop-*` core-acceptance safety cases.
 
 fn make_vec() -> Vec<i64> {

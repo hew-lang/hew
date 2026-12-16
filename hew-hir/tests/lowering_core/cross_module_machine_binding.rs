@@ -112,7 +112,7 @@ fn cross_module_machine_ctor_resolves_to_machine_variant_ctor() {
     // The root `main` body should contain a `MachineVariantCtor` for
     // `Toggle::Off` — i.e. the qualified cross-module reference resolved
     // through `machine_ctor_registry` populated by the §4a module_graph
-    // walk in `hew-hir/src/lower.rs`.
+    // walk in `hew-hir/src/lower/`.
     let main_fn = output
         .module
         .items

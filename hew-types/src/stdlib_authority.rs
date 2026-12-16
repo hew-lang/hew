@@ -526,13 +526,13 @@ pub fn authority() -> &'static StdlibAuthority {
 
 /// Parse and validate a set of authority sources.
 ///
-/// Recognised authority attributes on an [`AuthoritySource::external`] input
+/// Recognized authority attributes on an [`AuthoritySource::external`] input
 /// are rejected before their payload is considered.
 ///
 /// # Errors
 ///
 /// Returns an [`AuthorityError`] when a source does not parse, an authority
-/// attribute is outside the known stdlib roots, or a recognised key/value is
+/// attribute is outside the known stdlib roots, or a recognized key/value is
 /// malformed, unknown, misplaced, or duplicated.
 pub fn load_stdlib_authority(
     sources: &[AuthoritySource<'_>],

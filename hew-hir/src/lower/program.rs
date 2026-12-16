@@ -229,7 +229,7 @@ pub fn lower_program(
                         continue;
                     };
                     let impl_type_params = impl_type_parameters(&mut ctx, impl_decl);
-                    // For concrete specialised impls (empty impl type-params,
+                    // For concrete specialized impls (empty impl type-params,
                     // non-empty target type args), compute the mangled self-type
                     // name so the fn_registry key is distinct per instantiation.
                     // Mirrors the identical logic in `lower_impl_block` (#2270).
@@ -914,7 +914,7 @@ pub fn lower_program(
         }
         // Mirror the machine_ctor_registry fill over `program.module_graph`
         // non-root modules. The checker's `register_machine_decl` walk in
-        // `hew-types/src/check/registration.rs` already populates `type_defs`
+        // `hew-types/src/check/registration/` already populates `type_defs`
         // for imported machines and enums regardless of visibility; this loop
         // is the HIR-side symmetric producer.  Visibility is NOT used as a
         // filter here: private machines and enums in imported modules are
@@ -1165,7 +1165,7 @@ pub fn lower_program(
             if let Some(module) = mg.modules.get(mod_id) {
                 let source_module = mod_id.dotted();
                 let diag_start = ctx.diagnostics.len();
-                // #2202: canonicalise this module's imported enum-payload and
+                // #2202: canonicalize this module's imported enum-payload and
                 // machine state/event member aliases under its own context.
                 let saved_module_name = ctx.current_module_name.replace(source_module.clone());
                 let saved_module_idx = ctx.current_module_idx;

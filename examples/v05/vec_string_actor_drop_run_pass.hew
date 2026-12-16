@@ -8,7 +8,7 @@
 // runtime ABI families (the W4.045 UAF class).
 //
 // This fixture pins a NON-TRIVIAL element type: `Vec<string>` owns one heap
-// `strdup` per slot. On actor teardown the synthesised `state_drop_fn` calls
+// `strdup` per slot. On actor teardown the synthesized `state_drop_fn` calls
 // `hew_vec_free_managed`, which must free each owned string EXACTLY once. The
 // legacy `hew_vec_clone` aborts on any layout-aware Vec, and a mismatched free
 // would double-free or leak the per-slot strings — so a clean exit 0 is the

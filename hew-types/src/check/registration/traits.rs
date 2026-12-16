@@ -574,7 +574,7 @@ impl Checker {
         let implemented_trait = self.impl_trait_ref_in_scope(id);
         // Populate AssociatedTypeSchemas on every enter (not gated on
         // `enforce`) so projection collapse can find bindings during
-        // call-site monomorphisation even when this scope was entered by
+        // call-site monomorphization even when this scope was entered by
         // a non-enforcing registration sweep. The first writer wins;
         // subsequent calls with the same impl idempotently re-resolve.
         if let (Some(trait_ref), Some(key)) = (
@@ -1583,7 +1583,7 @@ impl Checker {
             &method.fn_span,
         );
 
-        // Materialise the expected impl-side signature.
+        // Materialize the expected impl-side signature.
         let expected_params: Vec<crate::CallableParameter<Ty>> = trait_sig
             .params
             .iter()

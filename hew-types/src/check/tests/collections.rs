@@ -651,7 +651,7 @@ fn vec_contains_eq_eligibility_classifies_layout_elements() {
 #[test]
 fn generic_record_clone_concrete_instantiation_is_admissible() {
     // A generic record whose type params resolve to concrete,
-    // clonable types is admissible — the per-mono clone thunk is synthesised
+    // clonable types is admissible — the per-mono clone thunk is synthesized
     // per instantiation.
     let mut checker = Checker::new(ModuleRegistry::new(vec![]));
     let __id = checker.test_declaration("Pair");
@@ -2408,7 +2408,7 @@ fn vec_trait_object_clone_dependent_surfaces_remain_refused() {
 fn dyn_trait_function_parameter_still_admitted() {
     // Control case for `vec_trait_object_element_is_admitted_at_checker_boundary`:
     // `dyn Trait` as a bare function parameter (not wrapped in `Vec`) is a
-    // supported, monomorphised-per-call-site shape and must not be caught by
+    // supported, monomorphized-per-call-site shape and must not be caught by
     // the `Vec`-scoped trait-object reject.
     let output = check_source(
         r#"trait Speaker {

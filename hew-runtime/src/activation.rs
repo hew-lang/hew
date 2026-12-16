@@ -322,7 +322,7 @@ unsafe fn unobserved_stop(a: &HewActor) -> bool {
 /// The caller must already have published `Stopping` (from `Running` or
 /// `Suspended`) so no other worker can drive this actor, and must own the
 /// activation. Destroys the parked frame exactly once (FG1 — the `… →
-/// Destroyed` CAS also serialises against a concurrent resume, FG2), re-arms
+/// Destroyed` CAS also serializes against a concurrent resume, FG2), re-arms
 /// the tag so a later park is still possible, RESOLVES the `ask` reply channel
 /// the cancelled handler still owed its caller (publishing the orphaned failure
 /// so the asking thread is not left blocked in `hew_reply_wait`), drops the
@@ -2333,8 +2333,8 @@ fn restore_current_context_after_dispatch() {
 /// That is enforced by visibility, not by this comment: the function is private
 /// to this module, so the only callers it can ever have are
 /// `enqueue_resume_by_incarnation` and the tests below. A readiness source in
-/// another module cannot name it, and so cannot reintroduce the address-keyed
-/// wake this change removed.
+/// another module cannot name it, and so cannot reintroduce an address-keyed
+/// wake.
 ///
 /// # Safety
 ///

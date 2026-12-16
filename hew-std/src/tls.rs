@@ -1466,7 +1466,7 @@ pub(crate) mod tests {
     }
 
     /// Teeth for #2392: the read producer must return an owning `BytesTriple`
-    /// with the exact length and content read — not a garbage/uninitialised
+    /// with the exact length and content read — not a garbage/uninitialized
     /// slot (an `> 0` length check alone would pass on that). Also confirms
     /// the EOF path returns a null triple, matching the ownership contract
     /// `hew_bytes_drop` relies on.
@@ -2484,7 +2484,7 @@ pub(crate) mod tests {
 
                 // JOIN-PROOF: `reader_exited` is set (Release) by the reader immediately
                 // before it returns. `hew_tls_close` calls `join.join()` before returning,
-                // so the join synchronises this write — meaning the flag MUST be true the
+                // so the join synchronizes this write — meaning the flag MUST be true the
                 // instant `hew_tls_close` returns. If `join.join()` is replaced with
                 // `drop(join)` (detaching the reader), `hew_tls_close` can return before
                 // the reader sets the flag and this assertion fails.

@@ -129,7 +129,7 @@ impl Checker {
         // Dotted module-qualified unit constructor:
         // `module.Type.Variant`. The parser represents this as nested field
         // access, but neither `module` nor `module.Type` is a runtime value.
-        // Resolve the complete constructor before synthesising the inner
+        // Resolve the complete constructor before synthesizing the inner
         // projection so it shares the exact export and variant authority of
         // the existing `module.Type::Variant` surface.
         if let Expr::FieldAccess {
@@ -1496,7 +1496,7 @@ impl Checker {
         // refusal, then resolve a lexical module binding through the same
         // export table as annotation-position qualified types. The lexical
         // alias is never a nominal identity: carry the declaration's full
-        // source owner into the shared record-initialiser path.
+        // source owner into the shared record-initializer path.
         let module_record_name = if !resolved
             && dotted_struct_variant.is_none()
             && !name.contains("::")
@@ -1756,7 +1756,7 @@ impl Checker {
             // exactly as a field whose type IS the bare parameter (`val: T`)
             // already does. Without this the nested parameter stays the raw
             // type-def symbol `T` in the initializer's own type and never
-            // monomorphises (`E_MIR: unknown type T` at the MIR boundary). The
+            // monomorphizes (`E_MIR: unknown type T` at the MIR boundary). The
             // vars unify during field checking below and are resolved back to
             // concrete types before the result type is built.
             for tp in &td.type_params {
@@ -1853,7 +1853,7 @@ impl Checker {
                     )
                 })
                 .collect();
-            // Record the resolved type arguments for downstream monomorphisation
+            // Record the resolved type arguments for downstream monomorphization
             // (HIR registry, MIR per-instantiation RecordLayout).
             //
             // Emit unconditionally: a record-init's type args may only become

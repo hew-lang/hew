@@ -9,7 +9,7 @@
 //
 // Semantics (Option B): the env OWNS the mutable scalar. Mutations accumulate
 // across calls through the persistent env, and the caller's original `total`
-// binding is independent — captures are materialised through the env, never a
+// binding is independent — captures are materialized through the env, never a
 // surface reference. So `acc` accumulates 0 -> 5 -> 8 while the outer `total`
 // stays 0.
 fn main() {

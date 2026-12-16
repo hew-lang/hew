@@ -1,6 +1,6 @@
 // A self-recursive enum is a first-class `Vec` element. `RedisReply` models a
 // Redis/RESP-style reply tree: the `Array` variant carries a `[RedisReply]`, so
-// a reply nests arbitrarily. The compiler synthesises the recursive owned
+// a reply nests arbitrarily. The compiler synthesizes the recursive owned
 // clone/drop thunks for the enum, so pushing a reply into a `[RedisReply]`
 // deep-clones the whole subtree (copy-in) and the outer Vec becomes its sole
 // owner — every nested buffer is released exactly once at scope exit, with no

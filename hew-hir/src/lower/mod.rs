@@ -210,7 +210,7 @@ fn literal_match_supported(lit: &HirLiteral, ty: &ResolvedTy) -> bool {
 
 impl TargetArch {
     /// Returns the target architecture of the host running the compiler.
-    /// Used for tests that don't need to test cross-compilation behavior.
+    /// Used for tests that don't need to test cross-compilation behaviour.
     #[must_use]
     pub fn host() -> Self {
         #[cfg(target_arch = "x86_64")]
@@ -537,7 +537,7 @@ struct FnEntry {
     /// Source-declared generic type parameter names, in order. Empty for
     /// non-generic functions. Consulted at `Expr::Call` lowering sites to
     /// decide whether the callee is a generic top-level user fn that
-    /// requires a monomorphisation-registry entry.
+    /// requires a monomorphization-registry entry.
     type_params: Vec<hew_types::ParamHead>,
 }
 
@@ -742,9 +742,6 @@ struct LowerCtx<'checked> {
     /// receiver types.
     actor_method_dispatch: HashMap<SpanKey, ActorMethodKind>,
     actor_delivery_calls: HashMap<SpanKey, hew_types::actor_delivery::ActorDeliveryCall>,
-    /// Checker-owned machine method dispatch decisions keyed by method-call span.
-    /// HIR checks this before `method_call_rewrites` to produce `MachineStep` /
-    /// `MachineStateName` nodes rather than falling through to `MethodCallNoRewrite`.
     /// Checker-owned function-tail Ok-coercion sites keyed by the tail
     /// expression's span. Each entry marks a `Result<Ok, Err>`-returning
     /// function tail whose value is the `Ok` payload; `lower_expr` wraps the
@@ -869,7 +866,7 @@ struct LowerCtx<'checked> {
     /// value expression to lower through lexical bindings.
     is_type_patterns: HashMap<SpanKey, Ty>,
     /// Checker-authoritative general-closure capture facts keyed by closure
-    /// literal span. HIR consumes this ledger fail-closed when materialising
+    /// literal span. HIR consumes this ledger fail-closed when materializing
     /// `HirExprKind::Closure`; it does not infer capture legality from syntax.
     closure_capture_facts: HashMap<SpanKey, Vec<ClosureCaptureFact>>,
     /// Checker-authoritative escape classification keyed by closure literal
@@ -889,7 +886,7 @@ struct LowerCtx<'checked> {
     /// The `ScopeId` of the innermost lexical block currently being lowered.
     /// Updated by `lower_block` immediately after `self.ids.scope()` allocates
     /// the block's identity. Read by `Stmt::Defer` lowering to tag the deferred
-    /// body with the owning scope so MIR can materialise it at scope exits.
+    /// body with the owning scope so MIR can materialize it at scope exits.
     current_scope_id: ScopeId,
     /// Return type of the innermost function-like body currently being lowered.
     /// Used by `Expr::PostfixTry` to synthesize `return Err(e)` / `return None`
@@ -1072,7 +1069,7 @@ struct LowerCtx<'checked> {
     /// Checker-authored canonical record-pattern plans keyed by pattern span.
     pattern_plans: HashMap<SpanKey, hew_types::PatternPlan>,
     variant_constructor_plans: HashMap<SpanKey, hew_types::VariantConstructorPlan>,
-    /// Compiler-recognised lang-item registry surfaced by the checker.
+    /// Compiler-recognized lang-item registry surfaced by the checker.
     ///
     /// HIR f-string lowering looks up the `Display` trait method here
     /// (`LANG_ITEM_DISPLAY_FMT` → method name) instead of hard-coding
@@ -1095,10 +1092,10 @@ struct LowerCtx<'checked> {
     /// Declared generic type-parameter names of the function whose body is
     /// currently being lowered (impl-level params concatenated with the
     /// method's own). Set by `lower_fn_with_name_and_impl_params` around the
-    /// body, restored after. Lets lowering recognise a bare `Named { name,
+    /// body, restored after. Lets lowering recognize a bare `Named { name,
     /// args: [] }` operand as an abstract type parameter (the checker lowers
     /// `T` to `ResolvedTy::Named`, not `ResolvedTy::TypeParam`) so generic
-    /// `Display` dispatch can defer to monomorphisation. Empty outside a
+    /// `Display` dispatch can defer to monomorphization. Empty outside a
     /// function body.
     current_fn_type_params: HashSet<hew_types::ParamHead>,
     /// Checker-selected trait bindings and default source bodies.

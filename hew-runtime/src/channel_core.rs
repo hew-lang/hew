@@ -213,7 +213,7 @@ pub struct ChannelCore {
 // its raw `*mut HewReadSlot` is only ever touched through the atomic read-slot
 // API. The contained `Vec<u8>` items are owned.
 unsafe impl Send for ChannelCore {}
-// SAFETY: as above — all shared mutation is serialised by the `Mutex`.
+// SAFETY: as above — all shared mutation is serialized by the `Mutex`.
 unsafe impl Sync for ChannelCore {}
 
 impl std::fmt::Debug for ChannelCore {
@@ -1856,7 +1856,7 @@ mod tests {
     use std::sync::atomic::{AtomicUsize, Ordering};
     use std::sync::Mutex as StdMutex;
 
-    /// Serialises the owned-element tests so the global thunk counters stay
+    /// Serializes the owned-element tests so the global thunk counters stay
     /// attributable to one test at a time.
     static OWNED_TEST_LOCK: StdMutex<()> = StdMutex::new(());
     static OWNED_CLONES: AtomicUsize = AtomicUsize::new(0);

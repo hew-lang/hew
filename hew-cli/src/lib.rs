@@ -378,7 +378,7 @@ pub(crate) fn session_target(target: &target::TargetSpec) -> hew_compile::Sessio
 }
 
 /// `true` when `input` is a compiler-owned, import-only stdlib substrate in a
-/// Hew source checkout. Recognised by canonical path shape plus an enclosing
+/// Hew source checkout. Recognized by canonical path shape plus an enclosing
 /// checkout root, so lookalike external paths cannot skip deep gates.
 fn is_embedded_stdlib_substrate(input: &str, source: &str) -> bool {
     let Ok(path) = std::path::Path::new(input).canonicalize() else {
@@ -1478,7 +1478,7 @@ fn cmd_compile_run(a: &args::CompileArgs) -> i32 {
     0
 }
 
-/// Summarise a `--dump-sir` inspection.
+/// Summarize a `--dump-sir` inspection.
 ///
 /// Per-declaration failure reasons belong to the dump itself
 /// ([`hew_sir::dump_lowering`]), which prints every one of them. This line

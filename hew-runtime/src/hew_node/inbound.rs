@@ -336,7 +336,7 @@ pub(super) fn handle_inbound_ask(
 ///
 /// Rejection replies carry explicit [`crate::envelope::EnvelopeMessage::Rejected`]
 /// status plus a 1-byte [`AskError`] reason payload. The connection reader on
-/// the receiving node recognises the sentinel and calls
+/// the receiving node recognizes the sentinel and calls
 /// [`fail_remote_reply`] instead of [`complete_remote_reply`], preserving the
 /// remote rejection reason for the originating granted actor call.
 pub(super) fn send_rejection_reply(

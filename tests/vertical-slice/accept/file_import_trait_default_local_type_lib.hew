@@ -2,7 +2,7 @@
 //
 // `Badge` and `badge_tag` are declared HERE, beside the trait. The default
 // body below constructs a Badge, reads its field through a free function,
-// and dispatches back through the required method — so the materialised
+// and dispatches back through the required method — so the materialized
 // copy of this body must name-resolve trait-file-local declarations even
 // though it is lowered at an impl site in the importing file.
 type Badge {

@@ -103,7 +103,7 @@ fn buffer_allocation_size(capacity: usize) -> Option<usize> {
 }
 
 /// Allocate a new buffer with the given capacity. Returns a pointer to `data[0]`.
-/// The refcount is initialised to 1.
+/// The refcount is initialized to 1.
 ///
 /// # Safety
 ///
@@ -1322,7 +1322,7 @@ pub unsafe extern "C" fn hew_bytes_len(triple: *const BytesTriple) -> i64 {
 }
 
 // W4.039 — the wasm-gated Vec-backed `hew_bytes_to_string` was deleted
-// when `hew_bytes_to_string` was canonicalised onto the `BytesTriple`
+// when `hew_bytes_to_string` was canonicalized onto the `BytesTriple`
 // ABI (single `#[repr(C)] BytesTriple` argument). The canonical
 // definition above is target-agnostic; no wasm-specific override is
 // needed.

@@ -6,9 +6,9 @@
 //! to `i64` via the where-clause bound so every type parameter pins
 //! to a concrete type at the call site.
 //!
-//! Inlined and fully monomorphised: cross-module generic instantiation
-//! of `std::iter` does not yet lower through MIR (a separate backend
-//! lane), so the adapter types are defined locally.
+//! Inlined and fully monomorphized: the adapter types are defined locally
+//! so this fixture pins same-module generic lowering independently of
+//! `std.iter`.
 //!
 //! Expected exit code: 7 — sum of items in Countdown{n:4} passing
 //! the predicate `x > 2`: [4, 3]. Any internal mismatch returns a

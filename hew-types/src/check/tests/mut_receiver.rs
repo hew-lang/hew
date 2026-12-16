@@ -271,7 +271,7 @@ fn main() {
 #[test]
 fn concrete_specialised_builtin_var_self_preserves_vec_dispatch_authority() {
     // A receiver binding reconstructed from `current_self_type` must retain
-    // the builtin discriminator on parameterised builtins. Without
+    // the builtin discriminator on parameterized builtins. Without
     // `BuiltinType::Vec`, `self[0] = 99` type-checks as a generic Index
     // operation but publishes no resolved `Vec::set` call for HIR/MIR.
     let output = check_source(

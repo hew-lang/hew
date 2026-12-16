@@ -116,7 +116,7 @@ pub(super) unsafe fn install_test_auth(node: *mut HewNode, route_slot: u16) {
     assert_eq!(unsafe { hew_node_set_auth_snapshot(node, snapshot) }, 0);
 }
 
-/// Initialise a real, worker-backed scheduler for a node test (delegates to
+/// Initialize a real, worker-backed scheduler for a node test (delegates to
 /// the scheduler-side helper, which sees the module-private `stealers` and
 /// safely retires a `runtime_test_guard()` placeholder before init).
 #[must_use]
@@ -807,7 +807,7 @@ unsafe fn wait_for_handshake(node1: *mut HewNode, node2: *mut HewNode) {
 /// `min_state`, where membership states are ordered
 /// `MEMBER_ALIVE` (0) < `MEMBER_SUSPECT` (1) < `MEMBER_DEAD` (2).
 ///
-/// This synchronises on an asynchronous SWIM transition instead of racing
+/// This synchronizes on an asynchronous SWIM transition instead of racing
 /// it; the test runner's timeout is the hang guard for a transition that
 /// never happens.
 unsafe fn wait_for_member_state_at_least(observer: *mut HewNode, subject: u16, min_state: i32) {

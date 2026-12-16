@@ -117,7 +117,7 @@ pub enum RuntimeCallAbiShape {
 }
 
 /// Async-suspending behaviour classification. One variant per HIR
-/// await-classifier flavour in `hew-hir/src/lower.rs` that still flows
+/// await-classifier flavour in `hew-hir/src/lower/` that still flows
 /// through `RuntimeCallFamily`: `is_stream_send_await` and the
 /// duplex-close await arm. The channel/stream recv awaits ride the
 /// element-layout-witness `*_layout` symbols outside this enum.

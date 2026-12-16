@@ -2,7 +2,7 @@
 //!
 //! Before this slice, `return` in expression position errored with "return
 //! statement in expression context". It now parses to `Expr::Return`, usable
-//! anywhere an expression is expected (match arms, `let` initialisers, `&&`/`||`
+//! anywhere an expression is expected (match arms, `let` initializers, `&&`/`||`
 //! operands). The operand has no trailing `;` in expression position; it ends
 //! where the surrounding expression ends.
 

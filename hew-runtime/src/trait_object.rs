@@ -187,7 +187,7 @@ pub fn vtable_dispatch_oob_message(slot: u32, max: u32) -> String {
 /// codegen or producer bug rather than a recoverable runtime
 /// condition, so the helper diverges (`-> !`).
 ///
-/// Registered in `hew-mir/src/runtime_symbols.rs`'s allowlist and in
+/// Registered in `hew-types/src/runtime_call/family_row.rs` and in
 /// `scripts/runtime-export-classification.toml`'s `stable` list, per
 /// LESSONS row P0 `boundary-fail-closed`: every codegen-named
 /// symbol must be declared by the runtime ahead of any emission.
@@ -210,7 +210,7 @@ pub fn vtable_dispatch_oob_message(slot: u32, max: u32) -> String {
 #[no_mangle]
 pub extern "C" fn hew_vtable_dispatch_panic_on_oob(slot: u32, max: u32) -> ! {
     // The format! happens on the Rust side of the FFI boundary so
-    // the producer (codegen) does not have to materialise the
+    // the producer (codegen) does not have to materialize the
     // message itself.
     panic!("{}", vtable_dispatch_oob_message(slot, max));
 }
@@ -229,8 +229,8 @@ pub extern "C" fn hew_vtable_dispatch_panic_on_oob(slot: u32, max: u32) -> ! {
 // `hew_dyn_box_free` with the same `(size, align)` triple to release
 // the buffer.
 //
-// Two ABI symbols, mirrored in `hew-mir/src/runtime_symbols.rs`'s
-// allowlist and `scripts/runtime-export-classification.toml`'s `stable`
+// Two ABI symbols, mirrored in `hew-types/src/runtime_call/family_row.rs`
+// and `scripts/runtime-export-classification.toml`'s `stable`
 // list — same wire path as `hew_vtable_dispatch_panic_on_oob`.
 //
 // FAIL-CLOSED DISCIPLINE
@@ -301,7 +301,7 @@ fn dyn_box_layout(size: usize, align: usize) -> Result<Layout, std::alloc::Layou
 /// # Returns
 ///
 /// A non-null pointer to a buffer of at least `size` bytes aligned to
-/// `align`. The buffer is uninitialised; the caller is responsible for
+/// `align`. The buffer is uninitialized; the caller is responsible for
 /// memcpy'ing the concrete value into it before constructing the
 /// fat pointer.
 ///

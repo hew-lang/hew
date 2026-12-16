@@ -1,4 +1,4 @@
-//! Target-triple parsing and target-driven CLI behavior.
+//! Target-triple parsing and target-driven CLI behaviour.
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TargetArch {

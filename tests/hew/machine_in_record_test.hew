@@ -48,7 +48,7 @@ fn payload_free_machine_field_carries_scalar_and_tag() {
 #[test]
 fn payload_free_machine_field_preserves_non_zero_tag() {
     // F::S2 is variant 1, not the zero tag — proves the record carries the
-    // live machine tag, not a default-initialised slot.
+    // live machine tag, not a default-initialized slot.
     let p = P { f: F.S2, x: 42 };
     assert(p.x == 42);
     assert(state_tag(p) == 2);

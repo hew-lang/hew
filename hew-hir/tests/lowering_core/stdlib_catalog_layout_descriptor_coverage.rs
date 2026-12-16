@@ -8,8 +8,8 @@
 //! Named-record descriptors are intentionally *not* enumerated here.
 //! Per plan §4 Stage C0b ("descriptors materialized on demand via the
 //! existing Named-record Layout machinery"), they are not shipped as
-//! fixed statics — Stage C-1c synthesises per-record descriptors at
-//! call-site materialisation time. The coverage check is therefore
+//! fixed statics — Stage C-1c synthesizes per-record descriptors at
+//! call-site materialization time. The coverage check is therefore
 //! restricted to the fixed-set primitive types.
 
 use std::collections::BTreeSet;
@@ -101,7 +101,7 @@ fn descriptor_entries_have_the_expected_total_count() {
     // Lower-bound guard: 10 key + 11 value = 21 descriptor rows in C0b's
     // fixed scope. A drift below this means a row was silently removed;
     // the gate forces an explicit reckoning. (Above is fine — Stage C
-    // may add named-record materialiser rows or further fixed types.)
+    // may add named-record materializer rows or further fixed types.)
     let total = entries()
         .iter()
         .filter(|e| matches!(e.linkage, BuiltinLinkage::LayoutDescriptorSymbol { .. }))

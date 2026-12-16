@@ -1081,7 +1081,7 @@ pub unsafe extern "C" fn hew_string_is_ascii(s: *const HewString) -> i32 {
 }
 
 /// Convert a string to a `bytes` value (the canonical by-value
-/// [`crate::bytes::BytesTriple`] codegen materialises for a `bytes` return).
+/// [`crate::bytes::BytesTriple`] codegen materializes for a `bytes` return).
 ///
 /// The string's complete byte range, including any embedded NUL, is copied into a fresh,
 /// refcount-1 buffer the caller owns; the Hew drop spine releases it via

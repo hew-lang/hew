@@ -277,7 +277,7 @@ fn dyn_box_alloc_and_free_round_trip_for_scalar_layouts() {
             0,
             "alloc must return a buffer aligned to {align}; got ptr={ptr:p}"
         );
-        // The buffer is uninitialised; codegen would memcpy the
+        // The buffer is uninitialized; codegen would memcpy the
         // concrete value in here. We model that by writing the entire
         // buffer to a known pattern and reading it back — the
         // round-trip pins that the alloc honoured `size`.

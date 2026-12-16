@@ -2543,7 +2543,7 @@ description: a language runtime
 
     #[test]
     fn yaml_null_variants_all_type_zero() {
-        // YAML recognises multiple null representations.
+        // YAML recognizes multiple null representations.
         // SAFETY: all pointers from parse.
         unsafe {
             let tilde = parse("~");

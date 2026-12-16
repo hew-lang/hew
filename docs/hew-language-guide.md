@@ -3081,22 +3081,20 @@ a no-op stay.
 > **Why `default` is a blanket catch-all, and what that costs you.** Without
 > `default`, every `(state, event)` pair not covered by an explicit `on`
 > rule is a compile error — this is what makes a machine an exhaustive
-> state/event matrix instead of an ad-hoc set of handlers. `default { state
-}` exists because most machines have far more legal no-op transitions
+> state/event matrix instead of an ad-hoc set of handlers. `default { state }`
+> exists because most machines have far more legal no-op transitions
 > (an `Ajar` door ignoring a second `Open`) than meaningful ones, and
 > writing every one of those out by hand is pure noise. The trade-off:
 > `default` is all-or-nothing per machine, not per state. Adding it makes
 > every currently-unlisted `(state, event)` pair a silent stay — including
 > ones you meant to leave unhandled as a genuine error (a `Withdraw` event
-> reaching a `Closed` account, say). There is no middle ground today between
-> "enumerate every single cell by hand, so the compiler's exhaustiveness
-> check catches anything you forgot" and "add `default`, so every gap —
-> intentional or not — silently becomes a no-op stay". If some unhandled
-> transitions in a machine should be hard errors and others should be
-> silent no-ops, the only current option is to omit `default` and write out
-> every cell explicitly, including the no-op ones (`on Bump: Dead => Dead
-reenter,`), so the compiler forces you to make each one a deliberate
-> decision.
+> reaching a `Closed` account, say). To silence one event rather than every
+> gap, write a wildcard-source rule instead of `default`:
+> `on Bump: _ => _ { state }` keeps the state for `Bump` in every state
+> (reporting `Taken`, not `Ignored`), while every other event stays
+> exhaustive. A rule for a specific source state takes priority over the
+> wildcard, so `on Bump: Dead => ...` can still give one state its own
+> behaviour.
 
 ### Transition heads: the source is a pattern, the target is a state name
 
@@ -3818,16 +3816,11 @@ pub fn square(x: i64) -> i64 { x * x }
 pub fn identity<T>(x: T) -> T { x }
 ```
 
-> **Generic functions are not usable as values.** Capturing a _generic_
-> function as a value fails in both directions. From another module
-> (`let id: fn(i64) -> i64 = math_utils.identity;`) it is rejected with
-> ``E_NOT_YET_IMPLEMENTED: MIR lowering for named function
-`math_utils$identity` used as a value (only non-generic named functions are
-currently supported)``. From the current module it is rejected earlier, as a
-> type mismatch (``expected `fn(i64) -> i64`, found `fn(T) -> T` ``). Calling
-> an imported generic directly (`math_utils.identity(5)`) works normally —
-> only the value position is closed. Write a monomorphic wrapper when you need
-> one as a value.
+> **Generic functions as values.** A generic function becomes a value once
+> its type arguments are fixed, by the expected type
+> (`let id: fn(i64) -> i64 = math_utils.identity;`) or explicitly
+> (`let id = math_utils.identity<i64>;`). A generic function of the current
+> module works the same way.
 
 ### Generic Display and println
 
@@ -5014,9 +5007,8 @@ fn main() {
 `const NAME: Type = expr;` declares a module-level constant; `pub const`
 exports it. A const is evaluated once and is immutable — there is no `var
 const`. Read a `pub const` from another module via dotted access on the
-imported module (`reasons.MAX_RETRIES`) — selective import of a `const`
-(`import src.reasons.reasons.{MAX_RETRIES};`, then bare `MAX_RETRIES`)
-currently fails to resolve; dotted access is the only working form today.
+imported module (`reasons.MAX_RETRIES`), or import it by name
+(`import src.reasons.reasons.{MAX_RETRIES};`) and use it bare.
 Prefer a `pub const` over a zero-argument wrapper function
 (`pub fn max_retries() -> i64 { 3 }`) for a fixed value — the const form is
 shorter, makes the value's constancy visible at the call site, and avoids a
@@ -5066,13 +5058,11 @@ fn main() {
 
 `hew check`/`hew build`/`hew test` run a lint sweep after type-checking.
 `dead_code` (an unreachable, never-called function) is the one most projects
-hit first — it fires on **every** unreferenced function, `pub` included.
-This is deliberate, not a bug: Hew has no package/library manifest yet to
-mark a crate's public API surface as "used by design", so until that lands,
-a `pub` function with no caller inside the program you're compiling is
-indistinguishable from genuinely dead code, and the lint stays honest about
-that rather than special-casing `pub` and going quiet on real dead code in
-library-shaped files.
+hit first. In a program (a root file with `main`) it fires on **every**
+unreferenced function in that file, `pub` included, because nothing outside
+the program can call it. A root file without `main` is a library: its `pub`
+functions, and everything they call, count as used. Functions in imported
+modules are not checked.
 
 Suppress a finding in-source with `// hew:allow(<lint-name>)` (or
 `// hew:allow(all)`) directly above the flagged item — this wins even under
@@ -5245,24 +5235,27 @@ fn main() {
 Float ordering (`<`, `<=`, `>`, `>=`) is unaffected: it stays IEEE-partial. Only
 equality (`==`/`!=`) and hashing use the bitwise/total form.
 
-### bytes field restriction
+### bytes fields
 
-Equality is rejected at compile time for any record or enum type that
-contains a `bytes` field. The checker emits a diagnostic rather than
-comparing raw buffer bytes, which would produce unreliable results for
-refcounted heap handles:
+A `bytes` field takes part in derived equality and hashing like any other
+field. Two `bytes` values are equal when they hold the same bytes in the same
+order, whatever buffers back them:
 
-```hew,ignore
+```hew
 type Packet {
     data: bytes;
 }
-// Packet { data: bytes } == Packet { data: bytes }
-// ^^^ rejected: `==` on record type `Packet` is not supported because a
-//     field or payload contains layout-managed/non-Copy data `bytes`
-```
 
-Compare individual eligible fields or use a method that extracts the
-comparable portion instead.
+fn main() {
+    var buf = b"x";
+    buf.push(121);
+    println(Packet { data: b"xy" } == Packet { data: buf });
+    println(Packet { data: b"xy" } == Packet { data: b"xz" });
+}
+// Output:
+// true
+// false
+```
 
 ## Shipped surfaces
 
@@ -6511,8 +6504,9 @@ hew test . --format junit
 </testsuites>
 ```
 
-`--no-color` drops ANSI colour codes from the default text output (useful
-for log capture that doesn't strip escape codes on its own).
+`--color never` drops ANSI colour codes from the default text output (useful
+for log capture that doesn't strip escape codes on its own); `--color always`
+keeps them when output is not a terminal.
 
 ### Timeouts
 

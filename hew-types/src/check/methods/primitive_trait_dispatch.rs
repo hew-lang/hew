@@ -527,9 +527,9 @@ impl Checker {
         span: &Span,
     ) -> Option<Ty> {
         let first_arg = args.first()?;
-        // Short-circuit before synthesising first_arg: if trait_name has no
+        // Short-circuit before synthesizing first_arg: if trait_name has no
         // primitive impls registered at all, return immediately.  This
-        // prevents the fallback trait-qualified path from synthesising
+        // prevents the fallback trait-qualified path from synthesizing
         // first_arg a second time when the helper was never going to handle
         // the dispatch.  Synthesis of first_arg is deferred to after this
         // guard so it only happens when there is a real chance we will own

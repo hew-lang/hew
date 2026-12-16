@@ -6,7 +6,7 @@ The program's entry function is called by the runtime with no arguments.
 Its return value becomes the process exit status: `()` exits with 0, an
 integer is the status itself, and `Result<(), E>` exits with 0 on `Ok` and
 reports the error on `Err`. Command-line arguments are read with
-`std.env.args()`.
+`os.args()` from `std.os`.
 
 ## Example
 

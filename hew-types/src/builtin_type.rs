@@ -20,7 +20,7 @@ pub enum BuiltinType {
     Vec,
     HashMap,
     HashSet,
-    /// Compiler-synthesised owned snapshot cursor for `Vec<T>` iteration.
+    /// Compiler-synthesized owned snapshot cursor for `Vec<T>` iteration.
     VecIter,
     /// Standard-library snapshot cursor for `HashMap<K, V>`.
     HashMapIter,

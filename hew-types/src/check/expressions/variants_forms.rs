@@ -38,7 +38,7 @@ impl Checker {
         if matches!(resolved, Ty::Var(_) | Ty::Error) {
             return false;
         }
-        // `instant` is a monotonic timestamp that canonicalises to a bare i64 at
+        // `instant` is a monotonic timestamp that canonicalizes to a bare i64 at
         // the MIR boundary; HIR's Display dispatch routes it through the i64
         // catalog arm (raw-nanos rendering), so it is Display-able without a
         // dedicated `impl Display for instant` body. A monotonic timestamp has
@@ -88,7 +88,7 @@ impl Checker {
         // carries no registered impl of its own, but the enclosing item's
         // where-clause may declare a `Display` bound that satisfies the
         // obligation abstractly. The concrete `Display` impl is selected per
-        // monomorphisation by HIR's static trait-dispatch lowering.
+        // monomorphization by HIR's static trait-dispatch lowering.
         if let Some(param) = self.bound_parameter(resolved) {
             if self.param_carries_trait(param.id, display) {
                 return true;
@@ -761,7 +761,7 @@ else needs `impl Display for {rendered}`)"
                 }
             }
             VariantDef::Struct(_) => {
-                // Struct variants require the braced initialiser; parse never
+                // Struct variants require the braced initializer; parse never
                 // reaches this arm in the StructInit shape (that goes through
                 // `check_struct_init`).  A naked `m.E::V` for a struct variant
                 // is a user error — emit a hint rather than silently typing it.
@@ -925,7 +925,7 @@ else needs `impl Display for {rendered}`)"
             self.record_type(&rhs.1, &rhs_resolved);
             // Static-tautology warning: the LHS type already equals the RHS
             // type pattern, so the comparison lowers to `Bool(true)` (see
-            // `hew-hir/src/lower.rs` Expr::Is branch) and any `else` branch
+            // `hew-hir/src/lower/expr.rs` `Expr::Is` arm) and any `else` branch
             // gated on the negation is silently dead. Surface this as a
             // `RedundantIs` warning so the user is told before they wonder
             // why their else-branch never runs.

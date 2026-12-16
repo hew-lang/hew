@@ -338,7 +338,7 @@ fn get_second_of_swapped<A, B>(p: Pair<B, A>) -> A {
 // `apply_trait_object_bound_substitutions` (generics.rs) substitutes the
 // trait's declared type params into the method signature using the concrete
 // args from the `dyn Trait<...>` bound.  When a generic function is
-// parameterised `<A, B>` and accepts `dyn Mapper<B, A>` (swapped), the
+// parameterized `<A, B>` and accepts `dyn Mapper<B, A>` (swapped), the
 // bound.args are [Named("B"), Named("A")] while type_params are ["A", "B"].
 // Sequential substitution: A→B over the method sig, then B→A aliases the
 // just-renamed B back to A — so `val: A` is expected for the arg instead

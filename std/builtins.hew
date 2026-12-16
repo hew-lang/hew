@@ -1364,7 +1364,7 @@ impl instant {
 // Render a duration exactly in its largest unit, with integer arithmetic
 // only: `999ns`, `1.5us`, `10ms`, `1.156299313s`, `1m30s`, `1h2m5.5s`,
 // `-1.5s`, and `0s` for zero. `instant` has no Display body — it
-// canonicalises to i64 and renders as raw nanos through HIR's i64 dispatch
+// canonicalizes to i64 and renders as raw nanos through HIR's i64 dispatch
 // arm (see `require_display_impl`).
 impl Display for duration {
     fn fmt(self) -> string {

@@ -158,9 +158,9 @@ struct QuicMeshConn {
     /// mutexes hold the streams stably and callers can lock just the
     /// direction they need. Required to avoid deadlock between the reader
     /// loop (holding `recv` across `read_exact`) and a concurrent sender
-    /// that would otherwise try to lock `recv` to verify initialisation.
+    /// that would otherwise try to lock `recv` to verify initialization.
     streams_ready: AtomicBool,
-    /// Serialises lazy first-time initialisation of the control stream.
+    /// Serializes lazy first-time initialization of the control stream.
     /// Held only during `open_bi`/`accept_bi`; never while doing I/O on
     /// the streams.
     init_lock: std::sync::Mutex<()>,
@@ -211,7 +211,7 @@ impl QuicMeshConn {
         if self.streams_ready.load(Ordering::Acquire) {
             return Ok(());
         }
-        // Serialise the first-time setup; do NOT touch send/recv mutexes
+        // Serialize the first-time setup; do NOT touch send/recv mutexes
         // until after the streams are populated.
         let _init_guard = self
             .init_lock

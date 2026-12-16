@@ -27,10 +27,10 @@ pub enum MailboxPayloadClass {
     InlineValue = 1,
     /// Heap-boxed fat pointer (e.g. a `dyn Trait` continuation).
     /// The receiving actor owns the box after dequeue. Must not cross node
-    /// boundaries without serialisation — Gate 1 in [`validate_cross_node_send_params`]
+    /// boundaries without serialization — Gate 1 in [`validate_cross_node_send_params`]
     /// rejects this class on cross-node sends.
     HeapBoxedFatPointer = 2,
-    /// CBOR-serialised payload; safe to transport across node boundaries.
+    /// CBOR-serialized payload; safe to transport across node boundaries.
     /// Only this class is accepted by the cross-node send path.
     SerializedCrossNode = 3,
 }
@@ -52,7 +52,7 @@ pub const CANCEL_TOKEN_NONE: CancellationTokenHandle = 0;
 /// - **Gate 1** — `payload_class` must equal
 ///   [`MailboxPayloadClass::SerializedCrossNode`] (`3`).  Local-heap types
 ///   (`HeapBoxedFatPointer`) and bare scalars (`InlineValue`) cannot survive
-///   cross-node transport without prior serialisation.
+///   cross-node transport without prior serialization.
 /// - **Gate 2** — `cancel_token_handle` must be [`CANCEL_TOKEN_NONE`] (`0`).
 ///   Cross-node cancel-token propagation is deferred to a future lane.
 ///
@@ -68,7 +68,7 @@ pub fn validate_cross_node_send_params(
     payload_class: u8,
     cancel_token_handle: CancellationTokenHandle,
 ) -> Option<()> {
-    // Gate 1: only serialised payloads may cross node boundaries.
+    // Gate 1: only serialized payloads may cross node boundaries.
     if payload_class != MailboxPayloadClass::SerializedCrossNode as u8 {
         crate::set_last_error(format!(
             "cross-node send rejected: payload_class={payload_class} is not \
@@ -77,7 +77,7 @@ pub fn validate_cross_node_send_params(
         ));
         return None;
     }
-    // Gate 2: cross-node cancel-token serialisation is not yet implemented.
+    // Gate 2: cross-node cancel-token serialization is not yet implemented.
     if cancel_token_handle != CANCEL_TOKEN_NONE {
         crate::set_last_error(format!(
             "cross-node send rejected: cancel_token_handle={cancel_token_handle} is \

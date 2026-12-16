@@ -1,4 +1,4 @@
-//! Tests for the integer-width canonicalisation (B-1).
+//! Tests for the integer-width canonicalization (B-1).
 //!
 //! Covers:
 //! - All 8 explicit integer widths + 2 floats admitted as types.

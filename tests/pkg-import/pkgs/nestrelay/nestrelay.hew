@@ -1,7 +1,7 @@
 //! Re-imports `hew::nestbox` and re-exposes its factory, so the SAME `Box`
 //! type is reachable through two import paths: directly via `nestbox` and
 //! transitively via this relay. The nested qualified payload `Vec<nestbox.Box>`
-//! in the relayed `Result` must key its layout on the bare-normalised spine.
+//! in the relayed `Result` must key its layout on the bare-normalized spine.
 
 import hew.nestbox;
 

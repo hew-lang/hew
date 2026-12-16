@@ -429,7 +429,7 @@ pub fn compile_tests_to_sandbox_bytecode_js(source: &str, file: &str) -> String 
 /// JSON-parses the result as a `CompileOutput` object.
 ///
 /// `profile` should be `"sandbox-vm-export"` for the educational sandbox VM.
-/// An unrecognised profile is reported as a diagnostic with `bytecode: null`.
+/// An unrecognized profile is reported as a diagnostic with `bytecode: null`.
 ///
 /// # Panics
 ///

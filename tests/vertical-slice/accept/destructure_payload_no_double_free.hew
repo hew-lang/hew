@@ -6,22 +6,15 @@
 //! would free a buffer the parent still owns (and the sibling destructure
 //! also aliases) — a double-free.
 //!
-//! The fail-closed sole-owner derivation (`derive_cow_sole_owner`,
-//! hew-mir/src/lower.rs) seeds projection-alias taint on the destination of
-//! any `Move` whose source is an interior projection
-//! (`Place::MachineVariant` / `EnumVariant` / `GenState` — the payload-load
-//! shape emitted by `lower_match_enum_tag` / `lower_while_let`), so each
-//! binder is excluded from the drop plan. The buffer is freed exactly once
+//! A binder that aliases an interior projection of its parent (the
+//! payload-load shape of a `match` or `while let` destructure) is excluded
+//! from the drop plan. The buffer is freed exactly once
 //! by its true owner (or held live), never twice.
 //!
 //! Observable contract: the program prints `done` and exits 0 with no abort.
 //! The runtime's `free_cstring` header-sentinel check aborts the process
 //! (SIGABRT) on a double-free, so a clean exit across many iterations is the
-//! behavioural proof. The STRUCTURAL proof that each binder is excluded from
-//! the allow-set lives in the `cow_sole_owner_derivation` unit tests
-//! (hew-mir/src/lower.rs) — those assert directly on `derive_cow_sole_owner`,
-//! which a pure-runtime fixture cannot reach because the independent
-//! liveness layer also excludes the (arm-scoped, dead-at-exit) binders.
+//! behavioural proof.
 
 enum Box<T> {
     Full(T);

@@ -1,10 +1,10 @@
 //! Behavioural tests for generic record (`type R<T> { … }`) `clone`.
 //!
-//! `clone` on a *monomorphic* record already synthesises a structural
+//! `clone` on a *monomorphic* record already synthesizes a structural
 //! `__hew_record_clone_inplace_<R>` thunk and deep-copies every owned field.
-//! For a *generic* record the clone thunk must be synthesised **per concrete
+//! For a *generic* record the clone thunk must be synthesized **per concrete
 //! instantiation** (`Pair$$i64$i64`, `Pair$$string$string`, …), mirroring the
-//! `make$$i64` monomorphisation key — otherwise the clone call resolves a
+//! `make$$i64` monomorphization key — otherwise the clone call resolves a
 //! declared-but-undefined external thunk and the module fails LLVM verify.
 //!
 //! Each test asserts EXACT cloned values (a behavioural-green `exit 0` is
@@ -57,7 +57,7 @@ fn test_generic_record_clone_nested() {
 }
 
 // Two distinct instantiations of the same generic record in one program
-// (`Pair<i64, i64>` and `Pair<string, string>`) must synthesise distinct mono
+// (`Pair<i64, i64>` and `Pair<string, string>`) must synthesize distinct mono
 // thunks with no symbol collision, both producing correct clones.
 #[test]
 fn test_generic_record_clone_multi_instantiation() {

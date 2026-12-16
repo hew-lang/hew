@@ -6,8 +6,10 @@ suites = ["acceptance", "safety"]
 # The instrumented workload can take over three minutes under contention.
 timeout_seconds = 360
 # Keep the leak workload independent of the host CPU count.
-engines = ["threads"]
+engines = ["threads", "wasi", "vm"]
 workers = [2]
+# Run all 200,000 actor replies with the same test allowance as actor-reclaim-finished.
+vm_step_budget = 20_000_000
 
 [case.expected]
 stdout = "done\n"

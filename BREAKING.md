@@ -34,6 +34,11 @@ Old spellings and layouts quoted below are history, not current guidance.
 
 ### Source changes
 
+- A variadic `extern` function is declared with C's `...` after a comma,
+  as in `fn printf(fmt: *const u8, ...) -> i32;`. The old marker, a bare
+  `..` written directly after the parameters (`fmt: *const u8 ..`), is a
+  parse error whose fix writes `, ...`. A call could not pass variadic
+  arguments before, so only the declaration changes.
 - A quoted file import such as `import "lib/base64.hew";` also answers to
   its file name as a qualifier (`base64.encode`). Importing a module bound
   to the same name, such as `import std.encoding.base64;`, used to let one
@@ -52,6 +57,8 @@ Old spellings and layouts quoted below are history, not current guidance.
 
 ### Native, ABI and wire changes
 
+- **Rust crates using Hew's libraries:** `hew_types::TypeErrorKind` has a
+  new `VariadicArgument` variant (`E_VARIADIC_ARGUMENT`).
 - **C embedders** should rebuild against the current headers. These
   removals affect direct runtime calls.
   - Move shared state from `hew_arc_*`, `hew_weak_drop_arc` and

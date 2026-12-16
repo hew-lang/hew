@@ -315,6 +315,7 @@ a terminal with `hew explain <CODE>`, or online at
 | [`E_UNSAFE_REQUIRED`](E_UNSAFE_REQUIRED.md)                                         | An operation that the compiler cannot check for safety was used outside an `unsafe` block.                                |
 | [`E_UNSUPPORTED_EDITION`](E_UNSUPPORTED_EDITION.md)                                 | `hew.toml` names a language edition this compiler does not support.                                                       |
 | [`E_USE_AFTER_CONSUME`](E_USE_AFTER_CONSUME.md)                                     | A resource or linear value was used after it had been consumed.                                                           |
+| [`E_VARIADIC_ARGUMENT`](E_VARIADIC_ARGUMENT.md)                                     | A value passed through the `...` of a variadic `extern` function has no C representation there.                           |
 | [`E_VISIBILITY_PACKAGE`](E_VISIBILITY_PACKAGE.md)                                   | A declaration marked `package` was used from outside its package.                                                         |
 | [`E_VISIBILITY_PRIVATE`](E_VISIBILITY_PRIVATE.md)                                   | A declaration that is private to its module was used from another module.                                                 |
 | [`E_WILDCARD_VALUE`](E_WILDCARD_VALUE.md)                                           | `_` was used as a value.                                                                                                  |

@@ -1119,7 +1119,7 @@ impl Checker {
 
     /// Opaque declarations are nominal. Imported uses must carry the exact
     /// owner, so a same-leaf foreign type cannot inherit opacity.
-    fn is_user_opaque_type(&self, head: crate::TypeHead) -> bool {
+    pub(super) fn is_user_opaque_type(&self, head: crate::TypeHead) -> bool {
         head.nominal()
             .is_some_and(|id| self.opaque_type_ids.contains(&id))
     }
@@ -2874,6 +2874,7 @@ mod tests {
                 consumes_receiver: false,
                 returns_receiver_identity: false,
                 is_builtin_variant: false,
+                variadic: false,
             },
         )]);
         let mut type_defs = HashMap::new(); // "T" is not a user-defined type

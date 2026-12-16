@@ -121,6 +121,7 @@ impl<'ctx> FunctionEmitter<'_, 'ctx> {
             &[],
             foreign_result,
             &result_abi,
+            None,
         )?;
         let status = self
             .builder
@@ -176,7 +177,7 @@ impl<'ctx> FunctionEmitter<'_, 'ctx> {
                 .target
                 .extern_result_abi(&self.storage(result)?.ty)
                 .map_err(|error| CodegenError::FailClosed(error.to_string()))?;
-            return self.emit_c_call(symbol, &values, transfers, Some(result), &result_abi);
+            return self.emit_c_call(symbol, &values, transfers, Some(result), &result_abi, None);
         }
         let parameters = values
             .iter()
@@ -252,7 +253,7 @@ impl<'ctx> FunctionEmitter<'_, 'ctx> {
         symbol: &str,
         arguments: &PhysicalArguments,
         result: Option<StorageId>,
-        result_abi: &PhysicalExternResultAbi,
+        (result_abi, c_variadic): (&PhysicalExternResultAbi, Option<usize>),
         normal: &PhysicalEdge,
     ) -> CodegenResult<()> {
         let transfers: &[ArgumentTransfer] = arguments;
@@ -265,7 +266,7 @@ impl<'ctx> FunctionEmitter<'_, 'ctx> {
                     .c_scalar_argument(value, &self.storage(argument_source(transfer))?.ty)
             })
             .collect::<CodegenResult<Vec<_>>>()?;
-        self.emit_c_call(symbol, &values, transfers, result, result_abi)?;
+        self.emit_c_call(symbol, &values, transfers, result, result_abi, c_variadic)?;
         self.emit_result_edge(result, normal)
     }
 
@@ -308,7 +309,8 @@ impl<'ctx> FunctionEmitter<'_, 'ctx> {
 
     /// Call a C symbol with prepared arguments, initializing `result` under
     /// the target-classified result ABI. Moved arguments discharge their
-    /// obligation at the call.
+    /// obligation at the call. `c_variadic` is the declared parameter count
+    /// of a C variadic callee.
     fn emit_c_call(
         &self,
         symbol: &str,
@@ -316,6 +318,7 @@ impl<'ctx> FunctionEmitter<'_, 'ctx> {
         transfers: &[ArgumentTransfer],
         result: Option<StorageId>,
         result_abi: &PhysicalExternResultAbi,
+        c_variadic: Option<usize>,
     ) -> CodegenResult<()> {
         let destination = result
             .map(|id| {
@@ -342,6 +345,7 @@ impl<'ctx> FunctionEmitter<'_, 'ctx> {
                 .collect::<CodegenResult<Vec<_>>>()?,
             destination,
             result_abi,
+            c_variadic,
         )?;
         if let Some(result) = result {
             // Mark the result initialized through the ordinary storage
@@ -386,6 +390,15 @@ impl<'ctx> ValueEmitter<'_, 'ctx> {
     /// writing its result to `result`. This is the one realization of the
     /// extern call ABI, shared by direct calls and offloaded call thunks.
     /// `widen` names each narrow argument of `values` by position.
+    ///
+    /// `c_variadic` is `Some(n)` for a C variadic callee: the symbol is
+    /// declared with its `n` fixed parameters and `...`, and the remaining
+    /// values, already given C's default argument promotions, follow them
+    /// in the call.
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "one C call realization: symbol, arguments and their C types, result and arity"
+    )]
     pub(super) fn call_foreign(
         &self,
         symbol: &str,
@@ -394,11 +407,24 @@ impl<'ctx> ValueEmitter<'_, 'ctx> {
         source_types: &[&ResolvedTy],
         result: Option<ForeignResult<'ctx>>,
         result_abi: &PhysicalExternResultAbi,
+        c_variadic: Option<usize>,
     ) -> CodegenResult<()> {
-        let (values, mut widen, mut attrs) =
-            self.c_arguments(values, widen, source_types, result_abi)?;
+        let fixed = c_variadic.unwrap_or(values.len());
+        if fixed > values.len() || widen.iter().any(|(index, _)| *index as usize >= fixed) {
+            return Err(CodegenError::FailClosed(format!(
+                "variadic C call `{symbol}` passes an unpromoted argument through `...`"
+            )));
+        }
+        let variadic_tail = &values[fixed..];
+        let (mut values, mut widen, mut attrs) = self.c_arguments(
+            &values[..fixed],
+            widen,
+            source_types.get(..fixed).unwrap_or(source_types),
+            result_abi,
+        )?;
         let mut parameters: Vec<BasicMetadataTypeEnum> =
             values.iter().map(|v| v.get_type().into()).collect();
+        values.extend_from_slice(variadic_tail);
         let return_type = match result_abi {
             PhysicalExternResultAbi::Direct => result.as_ref().map(|result| result.storage),
             PhysicalExternResultAbi::Coerce(repr) => Some(llvm_type(self.ctx, repr)?),
@@ -410,9 +436,10 @@ impl<'ctx> ValueEmitter<'_, 'ctx> {
                 None
             }
         };
+        let is_var_arg = c_variadic.is_some();
         let signature = return_type.map_or_else(
-            || self.ctx.void_type().fn_type(&parameters, false),
-            |ty| ty.fn_type(&parameters, false),
+            || self.ctx.void_type().fn_type(&parameters, is_var_arg),
+            |ty| ty.fn_type(&parameters, is_var_arg),
         );
         let function = c_abi::declare_c_import(self.llvm, symbol, signature, &widen)?;
         let mut arguments: Vec<BasicMetadataValueEnum> =

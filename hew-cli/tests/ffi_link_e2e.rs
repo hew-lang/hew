@@ -1084,3 +1084,117 @@ fn main() {
         "expected the fail-closed duplicate-symbol diagnostic naming the symbol:\n{stderr}",
     );
 }
+
+/// C variadic externs: `printf` and `snprintf` from the C library receive
+/// their fixed arguments and every argument passed through `...` under C's
+/// default argument promotions (`bool`, `i8` and `u16` as `int`, `f32` as
+/// `double`) at both optimization levels. The format comes from a fixture
+/// archive, since a Hew program has no C string literal.
+#[test]
+fn ffi_variadic_extern_calls_c_library_with_promoted_arguments() {
+    require_codegen();
+    let dir = tempdir();
+
+    let Some(lib) = build_staticlib(
+        dir.path(),
+        "variadic_ffi",
+        r#"use core::ffi::{c_char, c_void};
+
+extern "C" {
+    fn fflush(stream: *mut c_void) -> i32;
+}
+
+#[no_mangle]
+pub extern "C" fn variadic_format() -> *const c_char {
+    c"small=%d unit=%d ratio=%.2f big=%.3f wide=%lld word=%u flag=%d label=%s\n".as_ptr()
+}
+
+#[no_mangle]
+pub extern "C" fn variadic_label() -> *const c_char {
+    c"done".as_ptr()
+}
+
+#[no_mangle]
+pub extern "C" fn variadic_flush() {
+    // SAFETY: a null stream flushes every open output stream.
+    unsafe { fflush(core::ptr::null_mut()) };
+}
+"#,
+    ) else {
+        return;
+    };
+
+    let prog = write_program(
+        dir.path(),
+        "variadic_prog",
+        r#"extern "C" {
+    fn printf(fmt: *const u8, ...) -> i32;
+    fn snprintf(buf: *mut u8, size: usize, fmt: *const u8, ...) -> i32;
+    fn puts(s: *mut u8) -> i32;
+    fn malloc(size: usize) -> *mut u8;
+    fn free(ptr: *mut u8);
+    fn variadic_format() -> *const u8;
+    fn variadic_label() -> *const u8;
+    fn variadic_flush();
+}
+
+fn main() {
+    let small: i8 = -5;
+    let unit: u16 = 65535;
+    let ratio: f32 = 1.5;
+    let big = 2.25;
+    let wide: i64 = 1234567890123;
+    let word: u32 = 4000000000;
+    let flag = true;
+    let fmt = unsafe { variadic_format() };
+    let label = unsafe { variadic_label() };
+    let printed = unsafe { printf(fmt, small, unit, ratio, big, wide, word, flag, label) };
+    let buf = unsafe { malloc(128) };
+    let formatted = unsafe { snprintf(buf, 128, fmt, small, unit, ratio, big, wide, word, flag, label) };
+    unsafe { puts(buf) };
+    unsafe { free(buf) };
+    unsafe { variadic_flush() };
+    println(f"printed={printed} formatted={formatted}");
+}
+"#,
+    );
+
+    let line = "small=-5 unit=65535 ratio=1.50 big=2.250 wide=1234567890123 word=4000000000 flag=1 label=done";
+    let expected = format!(
+        "{line}\n{line}\n\nprinted={} formatted={}\n",
+        line.len() + 1,
+        line.len() + 1
+    );
+    for opt_level in ["0", "2"] {
+        let out_bin =
+            hew_testutil::compiled_binary_path(dir.path(), &format!("variadic_o{opt_level}"));
+        let mut cmd = Command::new(hew_binary());
+        cmd.arg("build")
+            .arg("--opt-level")
+            .arg(opt_level)
+            .arg("--link-lib")
+            .arg(&lib)
+            .arg(&prog)
+            .arg("-o")
+            .arg(&out_bin)
+            .current_dir(dir.path());
+        let build = run_bounded_command(cmd, "hew build variadic extern");
+        assert!(
+            build.status.success(),
+            "variadic extern program must build at O{opt_level}:\n{}",
+            describe_output(&build),
+        );
+        let run = run_bounded_command(Command::new(&out_bin), "run variadic extern program");
+        assert!(
+            run.status.success(),
+            "variadic extern program must run at O{opt_level}:\n{}",
+            describe_output(&run),
+        );
+        assert_eq!(
+            String::from_utf8_lossy(&run.stdout),
+            expected,
+            "exact C formatting of promoted variadic arguments at O{opt_level}:\n{}",
+            describe_output(&run),
+        );
+    }
+}

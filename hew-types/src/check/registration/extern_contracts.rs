@@ -545,6 +545,7 @@ impl Checker {
                     .collect(),
                 return_type,
                 extern_symbol: self.ingest_extern_symbol_attrs(&f.attributes),
+                variadic: f.is_variadic,
                 ..FnSig::default()
             };
             let source_symbol = sig.extern_symbol.as_ref().map_or_else(

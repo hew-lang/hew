@@ -3366,6 +3366,11 @@ pub struct FnSig {
     ///
     /// Default `false` for every non-builtin-variant signature.
     pub is_builtin_variant: bool,
+    /// `true` for a C variadic `extern` declaration (`fn printf(fmt: *const
+    /// u8, ...) -> i32;`). A call supplies `params` and then any number of
+    /// C scalar or pointer arguments, which take C's default argument
+    /// promotions.
+    pub variadic: bool,
 }
 
 /// An ordinary function body checked in the parameter declaration's scope.
@@ -3414,6 +3419,7 @@ impl Default for FnSig {
             consumes_receiver: false,
             returns_receiver_identity: false,
             is_builtin_variant: false,
+            variadic: false,
         }
     }
 }
@@ -4249,6 +4255,10 @@ pub struct Checker {
         (SpanKey, super::coerce::ConversionSite),
         super::coerce::DeferredLiteralConversion,
     >,
+    /// Arguments passed through the `...` of a C variadic extern, checked
+    /// once numeric inference has settled their types.
+    pub(super) deferred_variadic_arguments:
+        BTreeMap<SpanKey, super::calls::DeferredVariadicArgument>,
     /// Side-table populated during method-call type-checking on a `dyn Trait`
     /// receiver. Keyed by the `SpanKey` of the method-call expression. Moved
     /// into `TypeCheckOutput::dyn_trait_method_calls` at the end of
@@ -5064,6 +5074,7 @@ impl Checker {
             error_conversions: HashMap::new(),
             from_impls: Vec::new(),
             deferred_literal_conversions: BTreeMap::new(),
+            deferred_variadic_arguments: BTreeMap::new(),
             dyn_trait_method_calls: HashMap::new(),
             closure_capture_facts: HashMap::new(),
             generator_capture_facts: HashMap::new(),

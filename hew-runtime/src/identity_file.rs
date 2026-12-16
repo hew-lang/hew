@@ -45,7 +45,7 @@ fn validate(file: &File) -> io::Result<()> {
     let current_user = unsafe { libc::geteuid() };
     if !metadata.is_file() || metadata.uid() != current_user || metadata.mode() & 0o077 != 0 {
         return Err(invalid(
-            "identity must be a regular, current-owner-only file",
+            "use a regular file owned by the current user with no group or other permissions",
         ));
     }
     Ok(())

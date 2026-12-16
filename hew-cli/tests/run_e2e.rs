@@ -568,7 +568,7 @@ fn main() -> i64 {
 
 /// Invalid cluster enrolments return a typed error before the node starts.
 #[test]
-fn run_node_missing_enrolment_is_surfaced_and_start_fails_closed() {
+fn run_node_reports_unreadable_enrolment_and_refuses_start() {
     require_codegen();
 
     let dir = support::tempdir();
@@ -582,7 +582,7 @@ fn run_node_missing_enrolment_is_surfaced_and_start_fails_closed() {
             let config = NodeConfig {
                 listen: ["quic://127.0.0.1:0"],
                 key: "node.key",
-                cluster: "missing.enrollment",
+                cluster: "node.enrollment",
                 seeds: [],
             };
             match Node.start(config) {
@@ -602,6 +602,7 @@ fn run_node_missing_enrolment_is_surfaced_and_start_fails_closed() {
         output.status.success(),
         "typed refusal should complete: {stderr}"
     );
+    assert!(stderr.contains("cannot load cluster enrolment"), "{stderr}");
     assert!(
         stdout.contains("Key: the node identity or cluster enrolment is invalid"),
         "invalid cluster enrolments must return their typed reason; stdout: {stdout}"
@@ -610,6 +611,33 @@ fn run_node_missing_enrolment_is_surfaced_and_start_fails_closed() {
         stdout.contains("refused") && !stdout.contains("started"),
         "Node::start must refuse (fail-closed), never silently succeed; stdout: {stdout}"
     );
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+
+        // Copying a valid bundle can give the group read access.
+        let key = dir.path().join("node.key");
+        let signer = hew_runtime::node_signer::NodeSigner::load_or_create(&key).unwrap();
+        let authority = dir.path().join("authority.key");
+        hew_runtime::cluster_admission::authority_identity(&authority).unwrap();
+        let bundle = hew_runtime::cluster_admission::issue(&authority, &signer.public()).unwrap();
+        let file = dir.path().join("node.enrollment");
+        hew_runtime::cluster_admission::write_bundle(&file, &bundle).unwrap();
+        std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o640)).unwrap();
+        let refused = run_bounded_hew_run(&path, dir.path());
+        assert!(refused.status.success(), "{refused:?}");
+        let reason = String::from_utf8_lossy(&refused.stderr);
+        assert!(
+            reason.contains("cluster enrolment") && reason.contains("group or other"),
+            "{reason}"
+        );
+        assert_eq!(refused.stdout, output.stdout);
+
+        std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o600)).unwrap();
+        let accepted = run_bounded_hew_run(&path, dir.path());
+        assert!(accepted.status.success(), "{accepted:?}");
+        assert_eq!(String::from_utf8_lossy(&accepted.stdout).trim(), "started");
+    }
 }
 
 /// A corrupt signing key must stop startup before the node binds a listener.

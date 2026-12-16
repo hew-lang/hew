@@ -261,8 +261,8 @@ fn start_error(kind: NodeFailure, message: impl Into<String>) -> c_int {
     kind as c_int
 }
 
-fn key_load_error(error: impl std::fmt::Display) -> c_int {
-    let message = format!("Node.start: cannot load node identity: {error}");
+fn identity_load_error(subject: &str, error: impl std::fmt::Display) -> c_int {
+    let message = format!("Node.start: cannot load {subject}: {error}");
     eprintln!("hew: {message} (fail-closed)");
     start_error(NodeFailure::Key, message)
 }
@@ -345,13 +345,8 @@ fn start_snapshot(key: &str, cluster: &str) -> Result<PeerAuthSnapshot, c_int> {
         })?;
         auth.workload = Some(Arc::new(workload));
     } else if !cluster.is_empty() {
-        let admission =
-            crate::cluster_admission::Admission::load(Path::new(cluster)).map_err(|error| {
-                start_error(
-                    NodeFailure::Key,
-                    format!("Node::start: cluster enrolment: {error}"),
-                )
-            })?;
+        let admission = crate::cluster_admission::Admission::load(Path::new(cluster))
+            .map_err(|error| identity_load_error("cluster enrolment", error))?;
         auth.admission = Some(Arc::new(admission));
     }
     let signer = if key == ":ephemeral:" {
@@ -367,11 +362,14 @@ fn start_snapshot(key: &str, cluster: &str) -> Result<PeerAuthSnapshot, c_int> {
         auth.identity_path = Some(path.to_path_buf());
         crate::node_signer::NodeSigner::load_or_create(path)
     }
-    .map_err(key_load_error)?;
+    .map_err(|error| identity_load_error("node identity", error))?;
     auth.node_identity = Some(signer.node_id());
     auth.signer = Some(Arc::new(signer));
     if auth.workload.is_none() {
-        auth.mesh_identity = Some(crate::node_tls::fresh_identity().map_err(key_load_error)?);
+        auth.mesh_identity = Some(
+            crate::node_tls::fresh_identity()
+                .map_err(|error| identity_load_error("node identity", error))?,
+        );
     }
     auth.validate_public()
         .map_err(|message| start_error(NodeFailure::Key, message))?;

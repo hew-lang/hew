@@ -389,6 +389,11 @@ fn stdio_mode(stdio: Stdio) -> i32 {
     }
 }
 
+// Canonical error-kind tags mirrored from `hew-runtime/src/stream_error.rs`.
+const IO_ERROR_KIND_NOT_FOUND: i64 = 1;
+
+const IO_ERROR_KIND_PERMISSION_DENIED: i64 = 2;
+
 fn last_process_error(default_message: string) -> ProcessError {
     unsafe {
         // Read the canonical error kind before clearing the stream error slot,
@@ -399,9 +404,9 @@ fn last_process_error(default_message: string) -> ProcessError {
         let message = hew_process_last_error();
         hew_clear_error();
         let detail = if message == "" { default_message } else { message };
-        if kind == 1 {
+        if kind == IO_ERROR_KIND_NOT_FOUND {
             ProcessError.NotFound(detail)
-        } else if kind == 2 {
+        } else if kind == IO_ERROR_KIND_PERMISSION_DENIED {
             ProcessError.PermissionDenied(detail)
         } else {
             ProcessError.LaunchFailed(detail)

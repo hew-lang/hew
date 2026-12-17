@@ -486,6 +486,7 @@ pub(super) const FUNCTIONS: &[(&str, Option<Abi>, Option<Abi>)] = &[
     ("hew_glob", Some(Abi::Scalar("pp", "")), Some(Abi::Scalar("pp", ""))),
     ("hew_glob_count", Some(Abi::Scalar("pi", "")), Some(Abi::Scalar("pi", ""))),
     ("hew_glob_error", Some(Abi::Scalar("pp", "")), Some(Abi::Scalar("pp", ""))),
+    ("hew_glob_error_kind", Some(Abi::Scalar("pi", "")), Some(Abi::Scalar("pi", ""))),
     ("hew_glob_free", Some(Abi::Scalar("pv", "")), Some(Abi::Scalar("pv", ""))),
     ("hew_glob_get", Some(Abi::Scalar("pip", "")), Some(Abi::Scalar("pip", ""))),
     ("hew_glob_is_valid", Some(Abi::Scalar("pb", "")), Some(Abi::Scalar("pb", ""))),

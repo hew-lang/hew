@@ -8244,6 +8244,28 @@
       "ownership": {
         "discharge_depth": "none",
         "params": [
+          "borrow"
+        ],
+        "release_symbol": "",
+        "result": "none"
+      },
+      "signature": {
+        "native": "fn hew_glob_error_kind( *mut HewGlobResult) -> i32",
+        "wasm32-wasip1": "fn hew_glob_error_kind( *mut HewGlobResult) -> i32"
+      },
+      "symbol": "hew_glob_error_kind"
+    },
+    {
+      "availability": [
+        "native",
+        "wasm32-wasip1"
+      ],
+      "classification": "non-declarable",
+      "extent": "no-in-signature-extent",
+      "nul": "not-applicable",
+      "ownership": {
+        "discharge_depth": "none",
+        "params": [
           "consume"
         ],
         "release_symbol": "",

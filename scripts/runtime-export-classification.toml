@@ -1206,6 +1206,7 @@ non-declarable = [
   "hew_glob",
   "hew_glob_count",
   "hew_glob_error",
+  "hew_glob_error_kind",
   "hew_glob_free",
   "hew_glob_get",
   "hew_glob_is_valid",
@@ -3461,6 +3462,13 @@ params = ["borrow"]
 release-symbol = "hew_string_drop"
 discharge-depth = "shallow"
 result-retention = "transferred"
+
+[[ownership.contracts]]
+symbol = "hew_glob_error_kind"
+result = "none"
+params = ["borrow"]
+release-symbol = ""
+discharge-depth = "none"
 
 [[ownership.contracts]]
 symbol = "hew_glob_free"

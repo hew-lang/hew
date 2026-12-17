@@ -139,8 +139,20 @@ impl<'ctx> FunctionEmitter<'_, 'ctx> {
                 status,
                 ready,
                 &[
-                    (self.ctx.i32_type().const_all_ones(), pending),
-                    (self.ctx.i32_type().const_int((-2_i64) as u64, true), failed),
+                    (
+                        self.ctx.i32_type().const_int(
+                            (hew_cabi::poll::HewActorCallPollStatus::Pending as i32) as u64,
+                            true,
+                        ),
+                        pending,
+                    ),
+                    (
+                        self.ctx.i32_type().const_int(
+                            (hew_cabi::poll::HewActorCallPollStatus::Invalid as i32) as u64,
+                            true,
+                        ),
+                        failed,
+                    ),
                 ],
             )
             .llvm_ctx("inspect completion readiness")?;
@@ -688,7 +700,10 @@ impl<'ctx> FunctionEmitter<'_, 'ctx> {
             .ok_or_else(|| {
                 CodegenError::FailClosed("refused call lacks its exact variant recipe".into())
             })?;
-        let error_ty = &glue.variants[1].fields[0].ty;
+        let err_tag = glue
+            .runtime_tag(hew_mir::RuntimeVariantRole::ResultErr)
+            .ok_or_else(|| CodegenError::FailClosed("refused call lacks Result.Err role".into()))?;
+        let error_ty = &glue.variants[err_tag as usize].fields[0].ty;
         let error_glue = self
             .module
             .variant_glue
@@ -697,9 +712,14 @@ impl<'ctx> FunctionEmitter<'_, 'ctx> {
             .ok_or_else(|| {
                 CodegenError::FailClosed("the call envelope lacks its variant recipe".into())
             })?;
+        let rejected_tag = error_glue
+            .runtime_tag(hew_mir::RuntimeVariantRole::ActorErrorRejected)
+            .ok_or_else(|| {
+                CodegenError::FailClosed("ActorError lacks its Rejected runtime role".into())
+            })?;
         let failure_ty = error_glue
             .variants
-            .first()
+            .get(rejected_tag as usize)
             .and_then(|rejected| rejected.fields.first())
             .map(|field| field.ty.clone())
             .ok_or_else(|| {
@@ -751,12 +771,12 @@ impl<'ctx> FunctionEmitter<'_, 'ctx> {
             .builder
             .build_alloca(object_ty, "ask.refused")
             .llvm_ctx("allocate the refusal envelope")?;
-        self.write_variant_value(scratch, 0, &[failure], error_glue.id)?;
+        self.write_variant_value(scratch, rejected_tag, &[failure], error_glue.id)?;
         let envelope = self
             .builder
             .build_load(object_ty, scratch, "ask.refused.value")
             .llvm_ctx("take the refusal envelope")?;
-        self.write_variant_value(self.slots[result.0 as usize], 1, &[envelope], glue.id)
+        self.write_variant_value(self.slots[result.0 as usize], err_tag, &[envelope], glue.id)
     }
 
     pub(super) fn ask_record(
@@ -902,7 +922,13 @@ impl<'ctx> ValueEmitter<'_, 'ctx> {
         reply: Option<PointerValue<'ctx>>,
         failure: PointerValue<'ctx>,
     ) -> CodegenResult<()> {
-        let error_ty = &glue.variants[1].fields[0].ty;
+        let ok_tag = glue
+            .runtime_tag(hew_mir::RuntimeVariantRole::ResultOk)
+            .ok_or_else(|| CodegenError::FailClosed("ask result lacks Result.Ok role".into()))?;
+        let err_tag = glue
+            .runtime_tag(hew_mir::RuntimeVariantRole::ResultErr)
+            .ok_or_else(|| CodegenError::FailClosed("ask result lacks Result.Err role".into()))?;
+        let error_ty = &glue.variants[err_tag as usize].fields[0].ty;
         let error = self.ctx.append_basic_block(self.value, "ask.error");
         let done = self.ctx.append_basic_block(self.value, "ask.result");
         // A completion call on a void handler carries no reply payload: the
@@ -939,7 +965,7 @@ impl<'ctx> ValueEmitter<'_, 'ctx> {
             // A `fails` handler replies with its complete `Result<R, E>`: the
             // call's success arm is `R`, and the handler's own `Err(e)` becomes
             // `ActorError.Failed(e)` here, at the only site that owns both.
-            let call_reply_ty = glue.variants[0]
+            let call_reply_ty = glue.variants[ok_tag as usize]
                 .fields
                 .first()
                 .map(|field| field.ty.clone())
@@ -949,7 +975,7 @@ impl<'ctx> ValueEmitter<'_, 'ctx> {
                     CodegenError::FailClosed("reply lacks its target layout".into())
                 })?;
                 let value = self.load_value(reply, layout, "ask.reply.value")?;
-                self.write_variant_value(out, 0, &[value], glue.id)?;
+                self.write_variant_value(out, ok_tag, &[value], glue.id)?;
                 self.builder
                     .build_unconditional_branch(done)
                     .llvm_ctx("finish successful reply")?;
@@ -960,7 +986,7 @@ impl<'ctx> ValueEmitter<'_, 'ctx> {
             // `Ok(())` still carries the unit payload seat the recipe declares.
             let unit = glue
                 .variants
-                .first()
+                .get(ok_tag as usize)
                 .is_some_and(|case| !case.fields.is_empty())
                 .then(|| {
                     let layout = self
@@ -973,7 +999,7 @@ impl<'ctx> ValueEmitter<'_, 'ctx> {
                     Ok::<_, CodegenError>(llvm_type(self.ctx, &layout.repr)?.const_zero())
                 })
                 .transpose()?;
-            self.write_variant_value(out, 0, unit.as_slice(), glue.id)?;
+            self.write_variant_value(out, ok_tag, unit.as_slice(), glue.id)?;
             self.builder
                 .build_unconditional_branch(done)
                 .llvm_ctx("finish completed call")?;
@@ -1102,9 +1128,14 @@ impl<'ctx> ValueEmitter<'_, 'ctx> {
             .ok_or_else(|| CodegenError::FailClosed("ActorError lacks its layout".into()))?;
         let error_slot =
             self.entry_scratch(llvm_type(self.ctx, &error_layout.repr)?, "ask.crash.error")?;
+        let err_tag = self.module.variant_glue[glue_id.0 as usize]
+            .runtime_tag(hew_mir::RuntimeVariantRole::ResultErr)
+            .ok_or_else(|| {
+                CodegenError::FailClosed("ask error result lacks Result.Err role".into())
+            })?;
         self.write_variant_value(error_slot, trapped_tag, &[info], error_glue.id)?;
         let error_value = self.load_value(error_slot, error_layout, "ask.crash.error.value")?;
-        self.write_variant_value(out, 1, &[error_value], glue_id)?;
+        self.write_variant_value(out, err_tag, &[error_value], glue_id)?;
         self.builder
             .build_unconditional_branch(done)
             .llvm_ctx("finish trapped ask error")?;
@@ -1114,7 +1145,7 @@ impl<'ctx> ValueEmitter<'_, 'ctx> {
             .build_int_z_extend(tag, i32_ty, "ask.error.tag")
             .llvm_ctx("widen the ActorError tag")?;
         let error_value = self.actor_unit_variant(error_ty, tag)?;
-        self.write_variant_value(out, 1, &[error_value], glue_id)?;
+        self.write_variant_value(out, err_tag, &[error_value], glue_id)?;
         self.builder
             .build_unconditional_branch(done)
             .llvm_ctx("finish ask error")?;
@@ -1192,6 +1223,38 @@ impl<'ctx> ValueEmitter<'_, 'ctx> {
             .ok_or_else(|| {
                 CodegenError::FailClosed("the call envelope lacks its variant recipe".into())
             })?;
+        let wire_glue = self
+            .module
+            .variant_glue
+            .iter()
+            .find(|glue| glue.ty == *reply_ty)
+            .ok_or_else(|| {
+                CodegenError::FailClosed("declared reply lacks its Result variant recipe".into())
+            })?;
+        let wire_ok = wire_glue
+            .runtime_tag(hew_mir::RuntimeVariantRole::ResultOk)
+            .ok_or_else(|| {
+                CodegenError::FailClosed("declared reply lacks Result.Ok role".into())
+            })?;
+        let wire_err = wire_glue
+            .runtime_tag(hew_mir::RuntimeVariantRole::ResultErr)
+            .ok_or_else(|| {
+                CodegenError::FailClosed("declared reply lacks Result.Err role".into())
+            })?;
+        let call_glue = &self.module.variant_glue[glue_id.0 as usize];
+        let call_ok = call_glue
+            .runtime_tag(hew_mir::RuntimeVariantRole::ResultOk)
+            .ok_or_else(|| CodegenError::FailClosed("call envelope lacks Result.Ok role".into()))?;
+        let call_err = call_glue
+            .runtime_tag(hew_mir::RuntimeVariantRole::ResultErr)
+            .ok_or_else(|| {
+                CodegenError::FailClosed("call envelope lacks Result.Err role".into())
+            })?;
+        let failed_tag = error_glue
+            .runtime_tag(hew_mir::RuntimeVariantRole::ActorErrorFailed)
+            .ok_or_else(|| {
+                CodegenError::FailClosed("ActorError lacks its Failed runtime role".into())
+            })?;
         let wire_layout = self.variant_layout(reply_ty)?;
         let object = self.variant_object_ptr(reply, wire_layout)?;
         let tag = self.load_variant_tag(object, wire_layout)?;
@@ -1202,14 +1265,17 @@ impl<'ctx> ValueEmitter<'_, 'ctx> {
             .build_int_compare(
                 IntPredicate::EQ,
                 tag,
-                tag.get_type().const_zero(),
+                tag.get_type().const_int(u64::from(wire_ok), false),
                 "ask.reply.declared",
             )
             .llvm_ctx("classify a declared handler failure")?;
         self.builder
             .build_conditional_branch(is_ok, replied, failed)
             .llvm_ctx("select the declared reply arm")?;
-        for (block, wire_variant, call_variant) in [(replied, 0_usize, 0_u32), (failed, 1, 1)] {
+        for (block, wire_variant, call_variant, is_ok_arm) in [
+            (replied, wire_ok as usize, call_ok, true),
+            (failed, wire_err as usize, call_err, false),
+        ] {
             self.builder.position_at_end(block);
             let payload_ty =
                 llvm_type(self.ctx, &wire_layout.variants[wire_variant].repr)?.into_struct_type();
@@ -1226,7 +1292,7 @@ impl<'ctx> ValueEmitter<'_, 'ctx> {
                 .builder
                 .build_extract_value(payload, 0, "ask.reply.field")
                 .llvm_ctx("take the declared reply field")?;
-            let value = if call_variant == 0 {
+            let value = if is_ok_arm {
                 field
             } else {
                 let object_ty = llvm_type(self.ctx, &self.variant_layout(error_ty)?.object.repr)?
@@ -1235,7 +1301,7 @@ impl<'ctx> ValueEmitter<'_, 'ctx> {
                     .builder
                     .build_alloca(object_ty, "ask.failed")
                     .llvm_ctx("allocate the declared failure envelope")?;
-                self.write_variant_value(scratch, 1, &[field], error_glue.id)?;
+                self.write_variant_value(scratch, failed_tag, &[field], error_glue.id)?;
                 self.builder
                     .build_load(object_ty, scratch, "ask.failed.value")
                     .llvm_ctx("take the declared failure envelope")?

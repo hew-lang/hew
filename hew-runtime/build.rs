@@ -45,10 +45,18 @@ fn main() {
         .flag(if msvc { "/EHsc" } else { "-fexceptions" })
         .compile("hew_coro_llvm");
 
-    // The per-thread stack limit generated code reads on function entry.
+    // The per-thread stack limit and poll state generated code reads on
+    // function entry and safepoints. Share SAFEPOINT_BUDGET from hew-sir.
+    let safepoint_budget = read_safepoint_budget("../hew-sir/src/lib.rs");
+    println!("cargo:rustc-env=HEW_SAFEPOINT_BUDGET={safepoint_budget}");
+    println!("cargo:rerun-if-changed=../hew-sir/src/lib.rs");
     println!("cargo:rerun-if-changed=src/stack_limit.c");
     cc::Build::new()
         .compiler(clang.clone())
+        .define(
+            "HEW_SAFEPOINT_BUDGET",
+            safepoint_budget.to_string().as_str(),
+        )
         .file("src/stack_limit.c")
         .compile("hew_stack_limit");
 
@@ -81,6 +89,33 @@ fn main() {
         println!("cargo:rustc-link-lib=ws2_32");
         println!("cargo:rustc-link-lib=userenv");
     }
+}
+
+/// Read the single-source `SAFEPOINT_BUDGET` constant from `hew-sir/src/lib.rs`.
+fn read_safepoint_budget(path: &str) -> u32 {
+    let source = std::fs::read_to_string(path)
+        .unwrap_or_else(|error| panic!("failed to read {path} for SAFEPOINT_BUDGET: {error}"));
+    let mut found = None;
+    for line in source.lines() {
+        let trimmed = line.trim();
+        let Some(rest) = trimmed.strip_prefix("pub const SAFEPOINT_BUDGET: u32 = ") else {
+            continue;
+        };
+        let value = rest
+            .strip_suffix(';')
+            .unwrap_or_else(|| panic!("malformed SAFEPOINT_BUDGET line in {path}: {trimmed}"))
+            .trim()
+            .replace('_', "");
+        let parsed: u32 = value.parse().unwrap_or_else(|error| {
+            panic!("invalid SAFEPOINT_BUDGET `{value}` in {path}: {error}")
+        });
+        assert!(parsed > 0, "SAFEPOINT_BUDGET in {path} must be positive");
+        assert!(
+            found.replace(parsed).is_none(),
+            "duplicate SAFEPOINT_BUDGET definition in {path}"
+        );
+    }
+    found.unwrap_or_else(|| panic!("SAFEPOINT_BUDGET not found in {path}"))
 }
 
 /// Discover a clang executable matching LLVM 23 before falling back to bare `clang`.

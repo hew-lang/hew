@@ -1311,36 +1311,43 @@ impl<'a, 'ctx> FunctionEmitter<'a, 'ctx> {
         }
         let word = self.ctx.ptr_sized_int_type(self.target_data, None);
         let word_bytes = self.target_data.get_abi_size(&word);
-        let header_ty = self.ctx.struct_type(
-            &[
-                word.into(),
-                word.into(),
-                word.into(),
-                self.ctx.i32_type().into(),
-            ],
-            false,
-        );
+        let header_ty = runtime_abi::string_header::RECORD.llvm_type(self.ctx, self.target_data);
         let byte_len = text.len() as u64;
         let scalar_len = text.chars().count() as u64;
-        let header = header_ty.const_named_struct(&[
-            word.const_int(byte_len, false).into(),
-            word.const_int(byte_len, false).into(),
-            word.const_int(scalar_len, false).into(),
-            self.ctx
-                .i32_type()
-                .const_int(u64::from(hew_cabi::string::STRING_IMMORTAL_REFCOUNT), false)
-                .into(),
-        ]);
+        let header = runtime_abi::string_header::RECORD.constant(
+            header_ty,
+            &[
+                (
+                    runtime_abi::string_header::BYTE_LEN,
+                    word.const_int(byte_len, false).into(),
+                ),
+                (
+                    runtime_abi::string_header::CAPACITY,
+                    word.const_int(byte_len, false).into(),
+                ),
+                (
+                    runtime_abi::string_header::SCALAR_LEN,
+                    word.const_int(scalar_len, false).into(),
+                ),
+                (
+                    runtime_abi::string_header::RC,
+                    self.ctx
+                        .i32_type()
+                        .const_int(u64::from(hew_cabi::string::STRING_IMMORTAL_REFCOUNT), false)
+                        .into(),
+                ),
+            ],
+        );
         let bytes = self.ctx.const_string(text.as_bytes(), false);
         let mut fields = vec![header.into(), bytes.into()];
         if scalar_len != byte_len {
-            // A non-ASCII string keeps the byte offset of every 32nd scalar in
-            // a word table at the word-aligned end of its byte capacity.
-            const INDEX_STRIDE: usize = 32;
-            let mut table = vec![word.const_zero(); text.len().div_ceil(INDEX_STRIDE)];
+            // A non-ASCII string keeps the byte offset of every `INDEX_STRIDE`-th
+            // scalar in a word table at the word-aligned end of its byte capacity.
+            let stride = hew_cabi::string::INDEX_STRIDE;
+            let mut table = vec![word.const_zero(); text.len().div_ceil(stride)];
             for (scalar, (offset, _)) in text.char_indices().enumerate() {
-                if scalar % INDEX_STRIDE == 0 {
-                    table[scalar / INDEX_STRIDE] = word.const_int(offset as u64, false);
+                if scalar % stride == 0 {
+                    table[scalar / stride] = word.const_int(offset as u64, false);
                 }
             }
             fields.push(word.const_array(&table).into());

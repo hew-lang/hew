@@ -5055,9 +5055,27 @@ failure reports which files were updated and which remain.
 
 `semaphore_progress` warns about locally certain semaphore progress problems,
 including exhausting a fresh semaphore through nested acquisition while its
-leases remain held. It follows clone aliases and known permit counts, and
-stops drawing conclusions when calls, escapes or control flow make them
-uncertain. It is a local diagnostic, not a whole-program deadlock detector.
+leases remain held. It follows clone aliases and known permit counts (including
+`const` integers), and stops drawing conclusions when calls, escapes or control
+flow make them uncertain. It is a local diagnostic, not a whole-program deadlock
+detector.
+
+Two additional default-warn lints catch provably invalid or unreachable error
+paths before run time:
+
+- `invalid_stdlib_literal` warns when a fallible standard-library constructor or
+  parser (such as `regex.new`, `url.parse`, `cron.parse`, `semver.parse`,
+  `stream.pipe`, `metrics.counter`, `os.set_env`, `http.server.Request.respond`,
+  or `password.hash_custom`) receives a provably invalid constant argument.
+- `dead_error_handler` warns when `handle` or `?` operates on a `Result` whose
+  error type is uninhabited (`Never` or an empty enum).
+
+Unconditionally invalid constant operations — integer or duration division by
+zero (`E_DIVISION_BY_ZERO`), out-of-range shift counts (`E_SHIFT_OVERFLOW`),
+non-positive `scope within` or negative `after`/`overdue` durations
+(`E_INVALID_DURATION`), constant negative or out-of-bounds array indices
+(`E_INDEX_OUT_OF_RANGE`), and out-of-range protobuf field numbers
+(`E_INVALID_STDLIB_ARG`) — are hard compile-time errors.
 
 ```hew
 // hew:allow(dead_code)
@@ -5983,7 +6001,11 @@ the key for replicas that should start with a fresh identity each time.
 Receiver-local route slots are internal compact aliases allocated at admission.
 
 Starting a node is one call, and it returns `Result<(), NodeError>`, so a
-refused start stops the program instead of printing and carrying on:
+refused start stops the program instead of printing and carrying on.
+`NodeError` separates eight typed variants — `Config(string)`, `Key(string)`,
+`BindFailed(string)`, `Unreachable(string)`, `Refused(string)`,
+`TransportUnavailable(string)`, `AlreadyRunning(string)`, and
+`NotRunning(string)` — each carrying an actionable diagnostic message:
 
 ```hew,no_run
 fn main() {
@@ -6279,9 +6301,9 @@ useful for exactly the cases where you want shell features (pipes,
 redirects, globs), and `process.run_argv(command, args: Vec<string>)` is the
 no-shell alternative — it execs `command` directly with `args` as an argv
 array, so arguments containing spaces, quotes, or shell metacharacters pass
-through literally with no injection surface. Prefer `run_argv`/`try_run_argv`
+through literally with no injection surface. Prefer `process.run_argv`
 whenever any part of the command line comes from outside your source code;
-reach for `run`/`try_run` only when you deliberately want shell semantics.
+reach for `process.run` only when you deliberately want shell semantics.
 
 ## Testing — `hew test`
 

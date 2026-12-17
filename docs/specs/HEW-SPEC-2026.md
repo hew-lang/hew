@@ -1331,8 +1331,10 @@ Indexing with `v[i]` reads element `i` of a `Vec`, fixed array, `bytes` or
 and widens, as an operand does (§12.1, Numeric conversions). The same holds for each bound of a
 range selector `v[a..b]` and for the index argument of `get`, `set`, `remove`
 and `swap`. An unsigned index needs `as i64`. An index outside `0`
-to `len() - 1` faults with `IndexOutOfBounds` at run time; a literal index outside a fixed array's length is a compile
-error. On a `Vec`, `bytes` or `string`, `v.get(i)` is the non-faulting read
+to `len() - 1` faults with `IndexOutOfBounds` at run time; a constant negative
+index on a `Vec`, `string`, `bytes`, slice or fixed array, or a constant
+(`const` or literal) index outside a fixed array's length, is a compile-time
+error (`E_INDEX_OUT_OF_RANGE`). On a `Vec`, `bytes` or `string`, `v.get(i)` is the non-faulting read
 and returns an `Option`; check `i < a.len()` before indexing a fixed array.
 
 ```hew
@@ -5013,18 +5015,21 @@ recovery).
 User-authored functions fail through `fails E` or return `Option<T>`, and use
 `?` to propagate (§2.2.1). Any error type `E` may be a failure type. Each module defines its own structured error enum, as demonstrated by the canonical `std.fs.IoError`:
 
-```hew
+```hew,ignore
 pub enum IoError {
     NotFound(i64);
     PermissionDenied(i64);
     AlreadyExists(i64);
     TimedOut(i64);
     Cancelled(i64);
+    Unsupported(i64);
+    InvalidUtf8(utf8.Utf8Error);
+    Message(string);
     Other(i64);
 }
 ```
 
-Each stdlib module defines its own error type following this shape; there is no single cross-module error enum. A function that composes errors from several modules names `dyn Error` as its error type (§2.2.1) rather than declaring a union enum.
+Each stdlib module defines its own structured error enum following this shape (`std.io` and `std.io.scanner` share `std.fs.IoError`); OS errnos in `fs.IoError`, `net.NetError`, and `process.ProcessError.System` format human-readable OS descriptions via `hew_errno_message`. There is no single cross-module error enum. A function that composes errors from several modules names `dyn Error` as its error type (§2.2.1) rather than declaring a union enum.
 
 **Fallible means `Result` (normative).** A standard-library function reports
 failure in the type system or not at all. Three rules cover the whole surface:
@@ -5053,8 +5058,13 @@ Signatures the rules fix:
 | --- | --- |
 | `os.env(name)` | `-> Option<string>` |
 | `os.args()` | `-> Vec<string>` |
-| `os.set_env(name, value)` | `-> Result<(), EnvError>` |
-| `fs.read(path)` | `-> Result<string, IoError>` |
+| `os.set_env(name, value)` | `-> Result<(), EnvError>` (`InvalidName` / `InvalidValue`) |
+| `os.cwd()`, `os.hostname()` | `-> Result<string, fs.IoError>` |
+| `os.home_dir()` | `-> Option<string>` |
+| `fs.read(path)` | `-> Result<string, IoError>` (`InvalidUtf8` on bad UTF-8) |
+| `stream.pipe(capacity)` | `-> Result<(Sink<T>, Stream<T>), PipeError>` |
+| `stream.open(path)` | `-> Result<Stream<bytes>, fs.IoError>` |
+| `dns.resolve(host)`, `dns.resolve_timed(host, d)` | `-> Result<Vec<string>, NetError>` |
 | `observe.read(key)` | `-> Option<i64>` |
 | `observe.barrier()` | `-> Result<(), ObserveError>` |
 | `http.Server.accept()` | `-> Result<Request, NetError>` |
@@ -5442,8 +5452,8 @@ Every acquisition and every operation that can fail reports it as a `Result`
 | Type             | Created by                                 | Methods                                                                                                                              |
 | ---------------- | ------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------- |
 | `http.Server`    | `http.listen(addr)` or `http.listen_with(addr, limits)` → `Result<Server, NetError>` | `.accept()` → `Result<http.Request, NetError>`, `.stop_accepting()`, `.cancel_connections()`, `.close()` |
-| `http.Request` | `server.accept()` | `.path()`/`.method()` → `string`, `.body(encoding)` → `Result<string, NetError>`, `.header(name)` → `Result<Option<string>, NetError>`; `.respond*()` consumes the request; `.close()` abandons it |
-| `client.Response` | `client.request/get/post` → `Result<Response, HttpError>` | `.status()`, `.body()` → `Result<string, HttpError>`, `.header(name)`/`.content_type()` → `Result<Option<string>, HttpError>`, `.headers()`, `.close()` |
+| `http.Request` | `server.accept()` | `.path()`/`.method()` → `string`, `.body(encoding)` → `Result<string, NetError>`, `.header(name)` → `Result<Option<string>, NetError>`, `.headers()` → `Result<Vec<(string, string)>, NetError>`; `.respond*()` consumes the request; `.close()` abandons it |
+| `client.Response` | `client.request/get/post` → `Result<Response, HttpError>` | `.status()`, `.body()` → `Result<string, HttpError>`, `.header(name)`/`.content_type()` → `Result<Option<string>, HttpError>`, `.headers()` → `Result<Vec<(string, string)>, HttpError>`, `.close()` |
 | `net.Listener`   | `net.listen(addr) -> Result<Listener, NetError>` | `.accept()` → `Result<net.Connection, NetError>`, `.close()` |
 | `net.Connection` | `listener.accept()` or `net.connect(addr)` | `.recv()` → `Option<bytes>`, `.send(data)` → `Result<(), SendError>`, `.finish()`, `.split()` → `(Stream<bytes>, Sink<bytes>)`, `.set_read_timeout(timeout)`, `.set_write_timeout(timeout)`, `.close()` |
 | `process.Child`  | `process.start(command) -> Result<Child, ProcessError>` | `.id()`, `.stdin()` → `Result<Sink<bytes>, ProcessError>`, `.stdout()`/`.stderr()` → `Result<Stream<bytes>, ProcessError>`, `.wait()` → `Result<ExitStatus, ProcessError>`, `.try_wait()` → `Result<Option<ExitStatus>, ProcessError>`, `.terminate()`, `.kill()` → `Result<(), ProcessError>`, `.close()` (§6.4.7) |
@@ -9073,8 +9083,10 @@ parameter is the callee's own copy, so a codec hands the remaining bytes
 back instead of advancing the caller's buffer in place. `std.stream` ships
 `Lines` (`Codec<string>`) and two `Codec<bytes>` framings:
 `LengthPrefixed { width, order, max }`, a 1-, 2- or 4-byte length in
-either byte order whose declared length above `max` is `Malformed` (a
-length-prefixed stream cannot resynchronize), and `Slip { max }` (RFC
+either byte order whose declared length above `max` is
+`FrameTooLarge { declared, max }` (a length-prefixed stream cannot
+resynchronize; `CodecError` also distinguishes `InvalidConfig(string)`,
+`UnexpectedEof`, and `Malformed(string)`), and `Slip { max }` (RFC
 1055), which skips an empty, malformed or oversized record to the next
 END and never errors. Because `encode` returns `bytes`, an item past a
 codec's bound panics and names the codec. The `lines()` convenience
@@ -10074,10 +10086,15 @@ in the type system:
   For an absent seed, refused handshake or lost connection, the node retries
   with capped exponential backoff until shutdown. A node can start while
   seeds are unavailable. Rejoin never replays actor calls.
-- `NodeError.Config` reports invalid configuration. `Key` covers an invalid
-  identity, enrolment or workload policy. `Unreachable` reports a failed
-  explicit dial and `Refused` covers denied admission or an unavailable node
-  or transport.
+- `NodeError` carries eight distinct typed variants, each with an owned `string`
+  diagnostic detail (`Display` formats `<Variant>: <detail>`): `Config(string)`
+  (invalid configuration, URI syntax, or `HEW_ROUTES`), `Key(string)` (invalid
+  identity, journal, enrolment, or workload policy), `BindFailed(string)`
+  (listener bind failure), `Unreachable(string)` (failed dial or no active peer
+  session), `Refused(string)` (denied admission or refusal),
+  `TransportUnavailable(string)` (disabled or uncompiled carrier on `start` or
+  `connect`), `AlreadyRunning(string)` (`Node.start` while active), and
+  `NotRunning(string)` (`Node.connect`/`Node.peer` without an active node).
 - `Node.connect(addr) -> Result<(), NodeError>` makes an explicit dial.
   `Node.shutdown()` returns `()`.
 
@@ -10671,7 +10688,7 @@ The methods `.try_to_i8()`, `.try_to_i16()`, `.try_to_i32()`, `.try_to_i64()`, `
 
 > **Bool bitwise operators:** `&`, `^` and `|` take two integers that meet at one type (§12.1, Numeric conversions), or two `bool`s. On `bool` they are logical operators that always evaluate both operands and yield `bool`; `&&` and `||` are the short-circuiting forms. A `bool` mixed with an integer is refused.
 
-> **Overflow behaviour:** the plain `+`, `-`, `*` operators on integer types are checked — they lower to the `llvm.{s,u}{add,sub,mul}.with.overflow.iN` intrinsics and trap with `TrapKind.IntegerOverflow` on overflow. `&+`, `&-`, `&*` are the two's-complement **wrapping** versions of `+`, `-`, `*`: they lower directly to the plain `IntAdd`/`IntSub`/`IntMul` instructions (no overflow check; LLVM integers wrap by default) and exist as explicit source forms for opting into wraparound. All three wrapping operators have the same precedence as their plain counterparts. `.checked_*`/`.saturating_*`/`.wrapping_*` methods (see the language guide) provide the same three overflow policies as callable methods.
+> **Overflow behaviour and compile-time checks:** the plain `+`, `-`, `*` operators on integer types are checked — they lower to the `llvm.{s,u}{add,sub,mul}.with.overflow.iN` intrinsics and trap with `TrapKind.IntegerOverflow` on overflow. `&+`, `&-`, `&*` are the two's-complement **wrapping** versions of `+`, `-`, `*`: they lower directly to the plain `IntAdd`/`IntSub`/`IntMul` instructions (no overflow check; LLVM integers wrap by default) and exist as explicit source forms for opting into wraparound. All three wrapping operators have the same precedence as their plain counterparts. `.checked_*`/`.saturating_*`/`.wrapping_*` methods (see the language guide) provide the same three overflow policies as callable methods. Provably invalid constant operations are rejected at compile time: integer or duration division/remainder by zero (`E_DIVISION_BY_ZERO`, excluding IEEE 754 float `/ 0.0` and dead short-circuited branches), out-of-range shift counts (`E_SHIFT_OVERFLOW`), non-positive `scope within` or negative `select { after }` / `mailbox(self, after:, overdue:)` durations (`E_INVALID_DURATION`), constant negative or out-of-bounds array indices (`E_INDEX_OUT_OF_RANGE`), and out-of-range protobuf field numbers (`E_INVALID_STDLIB_ARG`). Provably invalid constant arguments to fallible stdlib APIs emit the `invalid_stdlib_literal` lint warning, and `handle` or `?` on an uninhabited error type (`Never` or an empty enum) emits `dead_error_handler`.
 
 > **Comparison associativity:** comparison operators are left-associative. `a < b < c` parses as `(a < b) < c`, which compares a bool against an integer and is almost certainly a bug. Use `a < b && b < c` for chained comparisons.
 

@@ -167,20 +167,23 @@ set is the intersection of the compiled carriers and `HEW_TRANSPORTS`.
 Validate every listener and seed before acquiring identity. Reject a dial
 outside the frozen set. See [network security](../network-security.md#choose-which-processes-can-communicate).
 
-Configuration errors carry ordinary Hew values:
+Configuration errors carry typed Hew enum variants (`std.net.config.ConfigError`):
 
-```hew
-pub type ConfigError {
-    source: string;
-    field: string;
-    message: string;
+```hew,ignore
+pub enum ConfigError {
+    Io { source: string; cause: fs.IoError; }
+    Parse { source: string; detail: string; }
+    UnknownField { source: string; field: string; }
+    InvalidValue { source: string; field: string; expected: string; }
+    MissingRequired { source: string; field: string; }
 }
 ```
 
 `ConfigError` implements `Display` and `Error`; for example,
 `hew.toml: cluster.seeds: expected an array of strings`. Loading configuration
 does not start a node, create keys or advance a session. Runtime admission
-continues to report `NodeError` through `Node.start` and `Node.connect`.
+continues to report `NodeError` through `Node.start`, `Node.connect` and
+`Node.peer`.
 
 ```toml
 [cluster]
@@ -211,9 +214,23 @@ retry waits and joins discovery workers. Dial and authenticated admission
 share a bounded attempt budget. A QUIC hostname lookup that outlives this
 budget retains the resolver permit until it finishes. The node can shut
 down while the platform resolver finishes the lookup.
-`NodeError.Config` reports invalid configuration and `Key` invalid identity or
-cluster enrolment. Explicit `Node.connect` still reports `Unreachable` for a
-failed dial and `Refused` for denied admission or an unavailable transport.
+`NodeError` carries eight distinct typed variants, each with an owned `string`
+diagnostic detail (`Display` formats `<Variant>: <detail>`):
+
+- `NodeError.Config(detail)` — invalid configuration, URI syntax, duplicate
+  listener, or invalid/unresolved `HEW_ROUTES` entry;
+- `NodeError.Key(detail)` — invalid signing key, session journal, cluster
+  enrolment, or SPIFFE workload policy;
+- `NodeError.BindFailed(detail)` — binding a configured listener endpoint failed;
+- `NodeError.Unreachable(detail)` — explicit dial failed or peer has no active
+  authenticated session;
+- `NodeError.Refused(detail)` — peer or local admission refused the operation;
+- `NodeError.TransportUnavailable(detail)` — requested transport carrier
+  (`unix`, `tcp`, or `quic`) is disabled or unavailable on this node;
+- `NodeError.AlreadyRunning(detail)` — `Node.start` called while a node is
+  already active in this process;
+- `NodeError.NotRunning(detail)` — `Node.connect` or `Node.peer` called with no
+  active node.
 
 `Node.identity_key()` returns the local public credential as lowercase
 hexadecimal for out-of-band exchange. There is no separate `Node.load_keys`,

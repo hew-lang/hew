@@ -115,8 +115,10 @@ library modules:
 - `cryptoBridge` (`executeCrypto`) backs deterministic `std.crypto.hash`
   operations (`sha256`, `sha384`, `sha512`, `hmac_sha256`,
   `constant_time_eq`), `std.crypto.password.verify`, and
-  `std.crypto.jwt.encode` / `decode_insecure`.
-- `urlBridge` (`executeUrl`) backs `std.net.url`.
+  `std.crypto.jwt.encode` / `decode_insecure` (using the typed
+  `jwt.Algorithm` enum and structured `JwtError` / `PasswordError` details).
+- `urlBridge` (`executeUrl`) backs `std.net.url` (surfacing structured
+  `UrlError` parse/resolve reasons).
 - `regexBridge` (`compileSandboxRegex`) backs `std.text.regex`.
 - `globBridge` (`compileSandboxGlob`) backs `std.fs.glob` (together with an
   OPFS `directoryRoots.read` handle).
@@ -125,9 +127,11 @@ library modules:
 
 ### Scoped OPFS filesystem and live host capabilities
 
-Scoped browser filesystem operations in `std.fs` (whole-file read/write,
-existence/type queries, `mkdir_all`, `delete`, directory/file handle
-traversal, and `glob`) execute through host-supplied Origin Private File System
+Scoped browser filesystem operations in `std.fs` and `std.path` (whole-file
+read/write, existence/type queries, `mkdir_all`, `delete`, directory/file
+handle traversal, and `glob` with structured `PathError` classification via
+`hew_glob_error_kind`, plus OS errno formatting via `hew_errno_message`)
+execute through host-supplied Origin Private File System
 (OPFS) `FileSystemDirectoryHandle` roots (`directoryRoots.read` and
 `directoryRoots.write`). Authority comes only from the embedding host, never
 from arbitrary paths or a working directory. If the host omits the required

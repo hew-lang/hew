@@ -6190,7 +6190,7 @@ static const struct hew_cabi_manifest_row hew_cabi_manifest_functions[1332] = {
      "-> *mut HewString\", \"wasm32-wasip1\": \"fn hew_string_append( *mut "
      "HewString, *const HewString, ) -> *mut HewString\"}",
      "native,wasm32-wasip1", "stable", "not-applicable",
-     "no-in-signature-extent", HEW_CABI_OWNERSHIP_UNMEASURED, NULL},
+     "no-in-signature-extent", HEW_CABI_OWNERSHIP_OWNED, "hew_string_drop"},
     {"hew_string_append_bool_checked",
      "{\"native\": \"fn hew_string_append_bool_checked( *mut HewString, u8, "
      "*mut i32, ) -> *mut HewString\", \"wasm32-wasip1\": \"fn "
@@ -6305,7 +6305,7 @@ static const struct hew_cabi_manifest_row hew_cabi_manifest_functions[1332] = {
      "\"wasm32-wasip1\": \"fn hew_string_clear( *mut HewString) -> *mut "
      "HewString\"}",
      "native,wasm32-wasip1", "stable", "not-applicable",
-     "no-in-signature-extent", HEW_CABI_OWNERSHIP_UNMEASURED, NULL},
+     "no-in-signature-extent", HEW_CABI_OWNERSHIP_OWNED, "hew_string_drop"},
     {"hew_string_clear_managed",
      "{\"native\": \"fn hew_string_clear_managed( *mut HewString) -> *mut "
      "HewString\", \"wasm32-wasip1\": \"fn hew_string_clear_managed( *mut "
@@ -6381,14 +6381,14 @@ static const struct hew_cabi_manifest_row hew_cabi_manifest_functions[1332] = {
      "{\"native\": \"fn hew_string_get( *const HewString, i64) -> i32\", "
      "\"wasm32-wasip1\": \"fn hew_string_get( *const HewString, i64) -> i32\"}",
      "native,wasm32-wasip1", "stable", "not-applicable",
-     "no-in-signature-extent", HEW_CABI_OWNERSHIP_UNMEASURED, NULL},
+     "no-in-signature-extent", HEW_CABI_OWNERSHIP_NONE, NULL},
     {"hew_string_get_range",
      "{\"native\": \"fn hew_string_get_range( *const HewString, i64, i64, "
      "bool, bool, ) -> *mut HewString\", \"wasm32-wasip1\": \"fn "
      "hew_string_get_range( *const HewString, i64, i64, bool, bool, ) -> *mut "
      "HewString\"}",
      "native,wasm32-wasip1", "stable", "not-applicable",
-     "no-in-signature-extent", HEW_CABI_OWNERSHIP_UNMEASURED, NULL},
+     "no-in-signature-extent", HEW_CABI_OWNERSHIP_FRESH, "hew_string_drop"},
     {"hew_string_hash_fnv1a",
      "{\"native\": \"fn hew_string_hash_fnv1a( *const HewString) -> u64\", "
      "\"wasm32-wasip1\": \"fn hew_string_hash_fnv1a( *const HewString) -> "
@@ -6429,7 +6429,7 @@ static const struct hew_cabi_manifest_row hew_cabi_manifest_functions[1332] = {
      "HewString\", \"wasm32-wasip1\": \"fn hew_string_push( *mut HewString, "
      "u32) -> *mut HewString\"}",
      "native,wasm32-wasip1", "stable", "not-applicable",
-     "no-in-signature-extent", HEW_CABI_OWNERSHIP_UNMEASURED, NULL},
+     "no-in-signature-extent", HEW_CABI_OWNERSHIP_OWNED, "hew_string_drop"},
     {"hew_string_push_checked",
      "{\"native\": \"fn hew_string_push_checked( *mut HewString, u32, *mut "
      "i32, ) -> *mut HewString\", \"wasm32-wasip1\": \"fn "
@@ -6470,7 +6470,7 @@ static const struct hew_cabi_manifest_row hew_cabi_manifest_functions[1332] = {
      "hew_string_slice_range( *const HewString, i64, i64, bool, bool, ) -> "
      "*mut HewString\"}",
      "native,wasm32-wasip1", "stable", "not-applicable",
-     "no-in-signature-extent", HEW_CABI_OWNERSHIP_UNMEASURED, NULL},
+     "no-in-signature-extent", HEW_CABI_OWNERSHIP_FRESH, "hew_string_drop"},
     {"hew_string_split",
      "{\"native\": \"fn hew_string_split( *const HewString, *const HewString, "
      ") -> *mut HewVec\", \"wasm32-wasip1\": \"fn hew_string_split( *const "

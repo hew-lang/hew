@@ -17774,6 +17774,7 @@
       "ownership": {
         "discharge_depth": "shallow",
         "params": [
+          "borrow",
           "borrow"
         ],
         "release_symbol": "hew_sink_close",
@@ -18927,7 +18928,16 @@
       "classification": "stable",
       "extent": "no-in-signature-extent",
       "nul": "not-applicable",
-      "ownership": "unmeasured",
+      "ownership": {
+        "discharge_depth": "shallow",
+        "params": [
+          "consume",
+          "borrow"
+        ],
+        "release_symbol": "hew_string_drop",
+        "result": "owned",
+        "result_retention": "transferred"
+      },
       "signature": {
         "native": "fn hew_string_append( *mut HewString, *const HewString, ) -> *mut HewString",
         "wasm32-wasip1": "fn hew_string_append( *mut HewString, *const HewString, ) -> *mut HewString"
@@ -19284,7 +19294,15 @@
       "classification": "stable",
       "extent": "no-in-signature-extent",
       "nul": "not-applicable",
-      "ownership": "unmeasured",
+      "ownership": {
+        "discharge_depth": "shallow",
+        "params": [
+          "consume"
+        ],
+        "release_symbol": "hew_string_drop",
+        "result": "owned",
+        "result_retention": "transferred"
+      },
       "signature": {
         "native": "fn hew_string_clear( *mut HewString) -> *mut HewString",
         "wasm32-wasip1": "fn hew_string_clear( *mut HewString) -> *mut HewString"
@@ -19526,7 +19544,15 @@
       "classification": "stable",
       "extent": "no-in-signature-extent",
       "nul": "not-applicable",
-      "ownership": "unmeasured",
+      "ownership": {
+        "discharge_depth": "none",
+        "params": [
+          "borrow",
+          "borrow"
+        ],
+        "release_symbol": "",
+        "result": "none"
+      },
       "signature": {
         "native": "fn hew_string_get( *const HewString, i64) -> i32",
         "wasm32-wasip1": "fn hew_string_get( *const HewString, i64) -> i32"
@@ -19541,7 +19567,19 @@
       "classification": "stable",
       "extent": "no-in-signature-extent",
       "nul": "not-applicable",
-      "ownership": "unmeasured",
+      "ownership": {
+        "discharge_depth": "shallow",
+        "params": [
+          "borrow",
+          "borrow",
+          "borrow",
+          "borrow",
+          "borrow"
+        ],
+        "release_symbol": "hew_string_drop",
+        "result": "fresh",
+        "result_retention": "transferred"
+      },
       "signature": {
         "native": "fn hew_string_get_range( *const HewString, i64, i64, bool, bool, ) -> *mut HewString",
         "wasm32-wasip1": "fn hew_string_get_range( *const HewString, i64, i64, bool, bool, ) -> *mut HewString"
@@ -19677,7 +19715,16 @@
       "classification": "stable",
       "extent": "no-in-signature-extent",
       "nul": "not-applicable",
-      "ownership": "unmeasured",
+      "ownership": {
+        "discharge_depth": "shallow",
+        "params": [
+          "consume",
+          "borrow"
+        ],
+        "release_symbol": "hew_string_drop",
+        "result": "owned",
+        "result_retention": "transferred"
+      },
       "signature": {
         "native": "fn hew_string_push( *mut HewString, u32) -> *mut HewString",
         "wasm32-wasip1": "fn hew_string_push( *mut HewString, u32) -> *mut HewString"
@@ -19786,7 +19833,19 @@
       "classification": "stable",
       "extent": "no-in-signature-extent",
       "nul": "not-applicable",
-      "ownership": "unmeasured",
+      "ownership": {
+        "discharge_depth": "shallow",
+        "params": [
+          "borrow",
+          "borrow",
+          "borrow",
+          "borrow",
+          "borrow"
+        ],
+        "release_symbol": "hew_string_drop",
+        "result": "fresh",
+        "result_retention": "transferred"
+      },
       "signature": {
         "native": "fn hew_string_slice_range( *const HewString, i64, i64, bool, bool, ) -> *mut HewString",
         "wasm32-wasip1": "fn hew_string_slice_range( *const HewString, i64, i64, bool, bool, ) -> *mut HewString"
@@ -22144,7 +22203,7 @@
         ],
         "release_symbol": "hew_string_drop",
         "result": "retained",
-        "result_retention": "transferred"
+        "result_retention": "shared-refcount"
       },
       "signature": {
         "native": "fn hew_vec_get_str( *mut HewVec, i64) -> *const HewString",

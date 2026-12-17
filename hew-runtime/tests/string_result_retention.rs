@@ -163,3 +163,77 @@ fn observe_string_results_are_transferred() {
         "heap.live_bytes",
     );
 }
+
+#[test]
+fn vector_string_get_retains_one_share_in_either_release_order() {
+    use hew_runtime::vec::{hew_vec_free, hew_vec_get_str, hew_vec_new_str, hew_vec_push_str};
+
+    for vector_first in [true, false] {
+        // SAFETY: the vector retains the inserted string. The getter and
+        // vector each own one share until their respective releases.
+        unsafe {
+            let vector = hew_vec_new_str();
+            let original = string_from_str("element");
+            hew_vec_push_str(vector, original);
+            hew_string_drop(original);
+            assert_eq!(string_owner_count(original), 1);
+            let share = hew_vec_get_str(vector, 0).cast_mut();
+            assert_eq!(share, original);
+            assert_eq!(string_owner_count(share), 2);
+            if vector_first {
+                hew_vec_free(vector);
+            } else {
+                hew_string_drop(share);
+            }
+            assert_eq!(string_owner_count(original), 1);
+            assert_eq!(string_as_str(original), "element");
+            if vector_first {
+                hew_string_drop(share);
+            } else {
+                hew_vec_free(vector);
+            }
+        }
+    }
+}
+
+#[test]
+fn string_updates_consume_one_owner_and_ranges_copy_their_input() {
+    use hew_runtime::string::{
+        hew_string_append, hew_string_clear, hew_string_get, hew_string_get_range, hew_string_push,
+        hew_string_slice_range,
+    };
+
+    // SAFETY: each update takes one owner. The suffix and range input are
+    // borrowed, and the test releases every remaining owner exactly once.
+    unsafe {
+        let source = string_from_str("café");
+        let suffix = string_from_str("s");
+        let updated = hew_string_append(hew_string_clone(source), suffix);
+        assert_eq!(string_as_str(source), "café");
+        assert_eq!(string_owner_count(source), 1);
+        assert_eq!(string_owner_count(suffix), 1);
+        hew_string_drop(suffix);
+        assert_eq!(string_owner_count(updated), 1);
+        let pushed = hew_string_push(updated, u32::from('!'));
+        assert_eq!(string_owner_count(pushed), 1);
+        assert_eq!(string_as_str(pushed), "cafés!");
+        assert_eq!(hew_string_get(pushed, 3), i32::from(b'\xe9'));
+        for range in [hew_string_get_range, hew_string_slice_range] {
+            let first = range(pushed, 2, 4, false, false);
+            let second = range(pushed, 2, 4, false, false);
+            assert_ne!(first, second);
+            for result in [first, second] {
+                assert_eq!(string_owner_count(result), 1);
+                assert_eq!(string_as_str(result), "fé");
+                hew_string_drop(result);
+            }
+            assert_eq!(string_as_str(pushed), "cafés!");
+        }
+        let empty = hew_string_clear(hew_string_clone(pushed));
+        assert!(empty.is_null());
+        assert_eq!(string_owner_count(pushed), 1);
+        hew_string_drop(empty);
+        hew_string_drop(pushed);
+        hew_string_drop(source);
+    }
+}

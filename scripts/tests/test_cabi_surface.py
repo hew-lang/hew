@@ -145,6 +145,30 @@ def test_manifest_projects_real_classification_and_ownership() -> None:
     assert trim_ownership["result"] == "fresh", trim_ownership
     assert trim_ownership["release_symbol"] == "hew_string_drop", trim_ownership
     assert trim_ownership["result_retention"] == "transferred", trim_ownership
+    for name, params in [
+        ("append", ["consume", "borrow"]),
+        ("push", ["consume", "borrow"]),
+        ("clear", ["consume"]),
+    ]:
+        update = by_symbol[f"hew_string_{name}"]["ownership"]
+        assert update["params"] == params, update
+        assert update["result"] == "owned", update
+        assert update["release_symbol"] == "hew_string_drop", update
+
+    scalar = by_symbol["hew_string_get"]["ownership"]
+    assert scalar["params"] == ["borrow", "borrow"], scalar
+    assert scalar["result"] == "none", scalar
+    for name in ["get_range", "slice_range"]:
+        span = by_symbol[f"hew_string_{name}"]["ownership"]
+        assert span["params"] == ["borrow"] * 5, span
+        assert span["result"] == "fresh", span
+        assert span["release_symbol"] == "hew_string_drop", span
+
+    sink = by_symbol["hew_sink_clone"]["ownership"]
+    assert sink["params"] == ["borrow", "borrow"], sink
+    element = by_symbol["hew_vec_get_str"]["ownership"]
+    assert element["result"] == "retained", element
+    assert element["result_retention"] == "shared-refcount", element
     print("PASS manifest classifies all live exports and projects ownership contracts")
 
 

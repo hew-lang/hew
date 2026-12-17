@@ -138,6 +138,7 @@ pub(crate) fn goto_definition(
                     &[import],
                     qualifier.name.as_str(),
                     &server.documents,
+                    &server.extra_pkg_paths,
                 )?;
                 return Some(GotoDefinitionResponse::Scalar(Location { uri, range }));
             }
@@ -180,9 +181,13 @@ pub(crate) fn goto_definition(
             .is_some();
     drop(doc);
 
-    if let Some((target_uri, range)) =
-        find_cross_file_definition(uri, &imports, &word, &server.documents)
-    {
+    if let Some((target_uri, range)) = find_cross_file_definition(
+        uri,
+        &imports,
+        &word,
+        &server.documents,
+        &server.extra_pkg_paths,
+    ) {
         return Some(GotoDefinitionResponse::Scalar(Location {
             uri: target_uri,
             range,
@@ -190,9 +195,13 @@ pub(crate) fn goto_definition(
     }
 
     if let Some((prefix, _)) = word.split_once('.') {
-        if let Some((target_uri, range)) =
-            find_cross_file_definition(uri, &imports, prefix, &server.documents)
-        {
+        if let Some((target_uri, range)) = find_cross_file_definition(
+            uri,
+            &imports,
+            prefix,
+            &server.documents,
+            &server.extra_pkg_paths,
+        ) {
             return Some(GotoDefinitionResponse::Scalar(Location {
                 uri: target_uri,
                 range,

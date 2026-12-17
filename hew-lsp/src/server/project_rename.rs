@@ -793,6 +793,7 @@ pub(super) fn prepare(
         &checked.doc,
         offset,
         &legacy_documents(&snapshot),
+        &server.extra_pkg_paths,
     )
 }
 
@@ -1104,7 +1105,8 @@ fn rename_snapshot(
     roots: Option<Vec<PathBuf>>,
     pkg_paths: &[PathBuf],
 ) -> Result<Option<PlannedRename>, RenameError> {
-    let workspace_index = super::workspace_index::WorkspaceIndex::new();
+    let workspace_index =
+        super::workspace_index::WorkspaceIndex::with_pkg_paths(pkg_paths.to_vec());
     if let Some(roots) = &roots {
         workspace_index.set_roots(roots);
     }

@@ -1060,6 +1060,15 @@ macro_rules! define_keywords {
                 }
             }
 
+            /// The keyword category of this token, or `None` when it is not a keyword.
+            #[must_use]
+            pub fn keyword_category(&self) -> Option<KeywordCategory> {
+                match self {
+                    $(Token::$variant => Some(KeywordCategory::$category),)*
+                    _ => None,
+                }
+            }
+
             /// Returns `true` if this token is a language keyword.
             #[must_use]
             pub fn is_keyword(&self) -> bool {
@@ -1969,5 +1978,16 @@ mod tests {
     #[test]
     fn struct_lexes_as_identifier() {
         assert_eq!(tokens("struct"), vec![Token::Identifier("struct")]);
+    }
+
+    #[test]
+    fn keyword_category_matches_keywords_table() {
+        for &(spelling, expected) in KEYWORDS {
+            let lexed = tokens(spelling);
+            assert_eq!(lexed.len(), 1, "keyword `{spelling}` must lex as one token");
+            assert_eq!(lexed[0].keyword_category(), Some(expected), "{spelling}");
+        }
+        assert_eq!(Token::Identifier("foo").keyword_category(), None);
+        assert_eq!(Token::Plus.keyword_category(), None);
     }
 }

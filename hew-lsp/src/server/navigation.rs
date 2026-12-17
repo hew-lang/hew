@@ -1,4 +1,5 @@
 use std::collections::{HashMap, HashSet};
+use std::path::PathBuf;
 
 use dashmap::DashMap;
 use hew_analysis::util::compute_line_offsets;
@@ -308,13 +309,17 @@ pub(super) fn compute_import_uri(
     uri: &Url,
     import: &ImportDecl,
     open: impl IntoIterator<Item = Url>,
+    extra_pkg_paths: &[PathBuf],
 ) -> Option<Url> {
     let importer = uri.to_checked_file_path()?;
     let open: Vec<_> = open.into_iter().collect();
     let resolved = if let Some(file) = &import.file_path {
         importer.parent()?.join(file)
     } else {
-        let mut options = hew_compile::FrontendOptions::default();
+        let mut options = hew_compile::FrontendOptions {
+            pkg_path: extra_pkg_paths.first().cloned(),
+            ..hew_compile::FrontendOptions::default()
+        };
         for uri in &open {
             if let Some(path) = uri.to_checked_file_path() {
                 // Resolution reads which files exist, never their text.
@@ -461,7 +466,10 @@ impl NamedImportMatch {
 
 type NamedImporterIndex = HashMap<(Url, String), Vec<NamedImportMatch>>;
 
-fn build_named_importer_index(documents: &DashMap<Url, DocumentState>) -> NamedImporterIndex {
+fn build_named_importer_index(
+    documents: &DashMap<Url, DocumentState>,
+    extra_pkg_paths: &[PathBuf],
+) -> NamedImporterIndex {
     let mut index: NamedImporterIndex = HashMap::new();
 
     for entry in documents {
@@ -476,6 +484,7 @@ fn build_named_importer_index(documents: &DashMap<Url, DocumentState>) -> NamedI
                 &importer_uri,
                 &import,
                 documents.iter().map(|entry| entry.key().clone()),
+                extra_pkg_paths,
             ) else {
                 continue;
             };
@@ -545,6 +554,7 @@ pub(super) fn find_named_import_match(
     parse_result: &ParseResult,
     word: &str,
     documents: &DashMap<Url, DocumentState>,
+    extra_pkg_paths: &[PathBuf],
 ) -> Option<NamedImportMatch> {
     for (import, item_span) in collect_import_items(parse_result) {
         let Some(spec) = &import.spec else {
@@ -554,6 +564,7 @@ pub(super) fn find_named_import_match(
             current_uri,
             &import,
             documents.iter().map(|entry| entry.key().clone()),
+            extra_pkg_paths,
         ) else {
             continue;
         };
@@ -628,9 +639,16 @@ pub(super) fn find_resolved_named_import_match(
     offset: usize,
     word: &str,
     documents: &DashMap<Url, DocumentState>,
+    extra_pkg_paths: &[PathBuf],
 ) -> Option<(NamedImportMatch, Vec<hew_analysis::OffsetSpan>)> {
-    let import_match =
-        find_named_import_match(current_uri, &doc.source, &doc.parse_result, word, documents)?;
+    let import_match = find_named_import_match(
+        current_uri,
+        &doc.source,
+        &doc.parse_result,
+        word,
+        documents,
+        extra_pkg_paths,
+    )?;
     let usage_spans = hew_analysis::references::find_import_binding_references(
         &doc.parse_result,
         &import_match.visible_name,
@@ -709,6 +727,7 @@ pub(super) fn build_prepare_rename_response(
     doc: &DocumentState,
     offset: usize,
     documents: &DashMap<Url, DocumentState>,
+    extra_pkg_paths: &[PathBuf],
 ) -> Option<PrepareRenameResponse> {
     if doc.type_output.is_some() {
         if let Some((span, hew_types::check::scope::Resolution::Field(_, _))) =
@@ -721,7 +740,9 @@ pub(super) fn build_prepare_rename_response(
     let span = if let Some((name, span)) =
         hew_analysis::util::simple_word_at_offset(&doc.source, offset)
     {
-        if find_resolved_named_import_match(uri, doc, offset, &name, documents).is_some() {
+        if find_resolved_named_import_match(uri, doc, offset, &name, documents, extra_pkg_paths)
+            .is_some()
+        {
             span
         } else {
             hew_analysis::rename::prepare_rename(&doc.source, &doc.parse_result, offset)?
@@ -860,14 +881,19 @@ pub(super) fn build_reference_locations(
     {
         return locations;
     }
-    let importer_index = build_named_importer_index(documents);
+    let importer_index = build_named_importer_index(documents, workspace_index.extra_pkg_paths());
     let Some((name, _)) = hew_analysis::util::simple_word_at_offset(&doc.source, offset) else {
         return Vec::new();
     };
 
-    if let Some((import_match, usage_spans)) =
-        find_resolved_named_import_match(uri, doc, offset, &name, documents)
-    {
+    if let Some((import_match, usage_spans)) = find_resolved_named_import_match(
+        uri,
+        doc,
+        offset,
+        &name,
+        documents,
+        workspace_index.extra_pkg_paths(),
+    ) {
         let mut locations = Vec::with_capacity(1 + usage_spans.len());
         push_location_for_span(
             &mut locations,
@@ -988,7 +1014,7 @@ pub(super) fn build_workspace_edit(
     documents: &DashMap<Url, DocumentState>,
     workspace_index: &WorkspaceIndex,
 ) -> Result<Option<WorkspaceEdit>, hew_analysis::RenameError> {
-    let importer_index = build_named_importer_index(documents);
+    let importer_index = build_named_importer_index(documents, workspace_index.extra_pkg_paths());
     let (name, _) = hew_analysis::util::simple_word_at_offset(&doc.source, offset).ok_or(
         hew_analysis::RenameError::InvalidIdentifier {
             name: String::new(),
@@ -996,9 +1022,14 @@ pub(super) fn build_workspace_edit(
         },
     )?;
 
-    if let Some((import_match, usage_spans)) =
-        find_resolved_named_import_match(uri, doc, offset, &name, documents)
-    {
+    if let Some((import_match, usage_spans)) = find_resolved_named_import_match(
+        uri,
+        doc,
+        offset,
+        &name,
+        documents,
+        workspace_index.extra_pkg_paths(),
+    ) {
         let mut changes: HashMap<Url, Vec<hew_analysis::RenameEdit>> = HashMap::new();
         let mut importer_edits: Vec<_> = usage_spans
             .into_iter()
@@ -1384,7 +1415,7 @@ pub(super) fn plan_workspace_rename(
     if let Some(result) = plan_checked_field_rename(uri, doc, offset, new_name, documents) {
         return result;
     }
-    let importer_index = build_named_importer_index(documents);
+    let importer_index = build_named_importer_index(documents, workspace_index.extra_pkg_paths());
 
     let edits = collect_local_rename_edits(doc, offset, new_name)?;
     let in_this_file = |resolution| {
@@ -1412,9 +1443,14 @@ pub(super) fn plan_workspace_rename(
         return Ok(None);
     }
 
-    if let Some((import_match, _)) =
-        find_resolved_named_import_match(uri, doc, offset, &name, documents)
-    {
+    if let Some((import_match, _)) = find_resolved_named_import_match(
+        uri,
+        doc,
+        offset,
+        &name,
+        documents,
+        workspace_index.extra_pkg_paths(),
+    ) {
         collect_import_originated_rename_conflicts(
             uri,
             &import_match,
@@ -1770,6 +1806,7 @@ pub(super) fn find_cross_file_definition(
     imports: &[hew_parser::ast::ImportDecl],
     word: &str,
     documents: &DashMap<Url, DocumentState>,
+    extra_pkg_paths: &[PathBuf],
 ) -> Option<(Url, Range)> {
     const MAX_TRANSITIVE_IMPORT_HOPS: usize = 1;
 
@@ -1779,6 +1816,7 @@ pub(super) fn find_cross_file_definition(
         imports,
         word,
         documents,
+        extra_pkg_paths,
         &mut seen,
         MAX_TRANSITIVE_IMPORT_HOPS,
     )
@@ -1789,6 +1827,7 @@ fn find_cross_file_definition_impl(
     imports: &[hew_parser::ast::ImportDecl],
     word: &str,
     documents: &DashMap<Url, DocumentState>,
+    extra_pkg_paths: &[PathBuf],
     seen: &mut HashSet<Url>,
     remaining_hops: usize,
 ) -> Option<(Url, Range)> {
@@ -1797,6 +1836,7 @@ fn find_cross_file_definition_impl(
             current_uri,
             import,
             documents.iter().map(|entry| entry.key().clone()),
+            extra_pkg_paths,
         ) else {
             continue;
         };
@@ -1842,6 +1882,7 @@ fn find_cross_file_definition_impl(
                     &nested_imports,
                     search_name,
                     documents,
+                    extra_pkg_paths,
                     seen,
                     remaining_hops - 1,
                 )
@@ -1868,6 +1909,7 @@ fn find_cross_file_definition_impl(
                     &nested_imports,
                     search_name,
                     documents,
+                    extra_pkg_paths,
                     seen,
                     remaining_hops - 1,
                 )
@@ -1919,8 +1961,12 @@ pub(super) fn find_stdlib_definition(
     // import-gated path so we do not return a duplicate target.
     let mut excluded_keys: HashSet<Url> = HashSet::from([source_file_key(current_uri)]);
     for import in imports {
-        if let Some(target_uri) = compute_import_uri(current_uri, import, open_uris.iter().cloned())
-        {
+        if let Some(target_uri) = compute_import_uri(
+            current_uri,
+            import,
+            open_uris.iter().cloned(),
+            workspace_index.extra_pkg_paths(),
+        ) {
             excluded_keys.insert(source_file_key(&target_uri));
         }
     }
@@ -2030,12 +2076,15 @@ pub(super) fn build_document_links(
     source: &str,
     lo: &[usize],
     parse_result: &ParseResult,
+    extra_pkg_paths: &[PathBuf],
 ) -> Vec<DocumentLink> {
     let mut links = Vec::new();
 
     for (item, span) in &parse_result.program.items {
         if let Item::Import(import) = item {
-            let Some(target_uri) = compute_import_uri(uri, import, std::iter::empty()) else {
+            let Some(target_uri) =
+                compute_import_uri(uri, import, std::iter::empty(), extra_pkg_paths)
+            else {
                 continue;
             };
             let Some(path) = target_uri.to_checked_file_path() else {
@@ -2156,9 +2205,10 @@ mod tests {
             main_source.find("greet").expect("import token"),
             "greet",
             &documents,
+            &[],
         )
         .expect("expected resolved import match");
-        let importer_index = build_named_importer_index(&documents);
+        let importer_index = build_named_importer_index(&documents, &[]);
         let workspace_index = WorkspaceIndex::new();
         let mut conflicts = Vec::new();
 
@@ -2406,7 +2456,7 @@ mod tests {
         documents.insert(main_uri.clone(), make_doc(main_source));
         documents.insert(other_uri, make_doc(other_source));
 
-        let importer_index = build_named_importer_index(&documents);
+        let importer_index = build_named_importer_index(&documents, &[]);
         let workspace_index = WorkspaceIndex::new();
         let mut conflicts = Vec::new();
         collect_definition_originated_rename_conflicts(

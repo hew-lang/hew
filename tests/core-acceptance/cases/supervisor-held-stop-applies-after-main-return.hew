@@ -13,7 +13,7 @@ actor Gate {
 actor Worker {
     init(gate: Gate) {
         if gate.attempt().expect("attempt") > 1 {
-            sleep(100ms);
+            stopped(gate);
             println("restart init done");
         }
     }
@@ -32,9 +32,11 @@ supervisor App(gate: Gate) {
 
 fn main() {
     let gate = spawn Gate;
+    // Release the replacement only as main returns with the stop pending.
+    defer { stop(gate); }
     let app = spawn App { gate: gate };
     let _ = app.worker.fail();
-    while gate.count().expect("count") < 2 { sleep(1ms); }
+    while gate.count().expect("count") < 2 {}
     stop(app);
     println("main returns with the stop held");
 }

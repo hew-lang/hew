@@ -37,7 +37,7 @@ execution.
 For CLI eval, `hew eval --target wasm32-wasi <expr>` and
 `hew eval --target wasm32-wasi -f <file>` run through Tier 2. Interactive REPL
 mode (`hew eval --target wasm32-wasi` with no file or expression) is rejected,
-and `--json` is supported only for those non-interactive eval modes.
+and `--format json` is supported only for those non-interactive eval modes.
 
 ---
 

@@ -161,6 +161,14 @@ Old spellings and layouts quoted below are history, not current guidance.
   Handle the cleanup failure even if the operation was cancelled.
   Programs that log node startup, WebSocket or TLS failures should log
   the returned diagnostic themselves.
+- **Command-line output flags are one `--format`.** Replace
+  `hew eval --json`, `hew node identity --json` and
+  `hew tool expand --json` with `--format json`; replace
+  `hew machine diagram --dot` and `--format graphviz` with `--format dot`;
+  replace `hew doc -f md` (or `-f markdown`) with `hew doc --format markdown`.
+  Every command whose output is text or JSON also reads `HEW_FORMAT`, so a
+  `HEW_FORMAT` left set to `json` in a shell now switches those commands to
+  JSON. `--format text` overrides it.
 - The processor example can return HTTP 429 earlier when no connected
   worker offers a job's profile. Once a worker connects, jobs pinned to
   unavailable workers share the same backlog as movable jobs with no

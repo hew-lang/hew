@@ -28,6 +28,7 @@
 //! hew lsp [args...]                 # Start the language server
 //! ```
 
+mod agent;
 mod args;
 mod compile;
 mod depfile;
@@ -1149,7 +1150,7 @@ fn emit_obj_only(
 }
 
 fn cmd_build(a: &args::BuildArgs) {
-    diagnostic_json::set_output_format(a.format.into());
+    diagnostic_json::set_output_format(a.format);
     let _path_scope = a.source_path_policy().enter();
     run_with_json_diagnostic_flush(|| cmd_build_run(a));
 }
@@ -1323,7 +1324,7 @@ fn display_relative_to_cwd(path: &Path) -> std::path::PathBuf {
 }
 
 fn cmd_compile(a: &args::CompileArgs) {
-    diagnostic_json::set_output_format(a.format.into());
+    diagnostic_json::set_output_format(a.format);
     run_with_json_diagnostic_flush(|| cmd_compile_run(a));
 }
 
@@ -1351,7 +1352,7 @@ fn cmd_dump_sir(a: &args::CompileArgs, json: bool) -> i32 {
 /// caller holds and would drop accumulated advisories). Every failure path is a
 /// `return <code>`, so the caller's single flush chokepoint runs regardless.
 fn cmd_compile_run(a: &args::CompileArgs) -> i32 {
-    let json = a.format == args::DiagnosticFormat::Json;
+    let json = a.format == args::OutputFormat::Json;
     if a.dump_sir {
         return cmd_dump_sir(a, json);
     }
@@ -1745,7 +1746,7 @@ fn cmd_run(a: &args::RunArgs) {
     // collected JSON array is flushed (in `compile_temp_artifact`); on a clean
     // compile the program runs normally and its own stdout is preserved — no
     // empty array is emitted so program output is never corrupted.
-    diagnostic_json::set_output_format(a.format.into());
+    diagnostic_json::set_output_format(a.format);
 
     // No input, or a directory: the manifest names the entry point. Resolution
     // happens before any path reaches the compiler, so a directory is never
@@ -1792,7 +1793,7 @@ fn cmd_run(a: &args::RunArgs) {
     // under --format=json so program output is not corrupted. The full compile
     // still runs below; this is an intentional double-frontend so the run path
     // does not need to thread hints through the compilation pipeline.
-    let json = a.format == args::DiagnosticFormat::Json;
+    let json = a.format == args::OutputFormat::Json;
     if a.show_stack_hints && !json {
         let target_spec = target::TargetSpec::from_requested(options.target.as_deref())
             .unwrap_or_else(|e| {
@@ -1977,7 +1978,7 @@ fn check_manifest(root: &Path) -> Result<(), i32> {
 }
 
 fn cmd_check(a: &args::CheckArgs) {
-    diagnostic_json::set_output_format(a.format.into());
+    diagnostic_json::set_output_format(a.format);
     // Every diagnostic in the checked file names it as the command line did,
     // including those raised after a loader resolved it to an absolute path.
     if let Some(input) = a.input.as_deref() {
@@ -2016,7 +2017,7 @@ fn cmd_expand(args: &args::ExpandArgs) {
                 eprintln!("no macro expansion at this position");
                 std::process::exit(1);
             };
-            if args.json {
+            if args.format.is_json() {
                 println!("{}", serde_json::json!(view));
             } else {
                 println!("{}", view.text);
@@ -2048,7 +2049,7 @@ fn render_fix_refusal(error: &str, json: bool) {
 /// Body of `hew check`. Returns the process exit code; MUST NOT call
 /// `std::process::exit` (bypasses the [`JsonDiagnosticFlush`] guard).
 fn cmd_check_run(a: &args::CheckArgs) -> i32 {
-    let json = a.format == args::DiagnosticFormat::Json;
+    let json = a.format == args::OutputFormat::Json;
 
     // No input, or a directory: the manifest names the entry point. A package
     // is checked manifest-first — an unresolvable dependency or a malformed

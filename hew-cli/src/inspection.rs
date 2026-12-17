@@ -5,7 +5,7 @@ use std::path::Path;
 
 use hew_parser::ast::Program;
 
-use crate::args::{CompileArgs, DiagnosticFormat};
+use crate::args::{CompileArgs, OutputFormat};
 use crate::{compile, target};
 use hew_types::error::DiagChannel;
 
@@ -36,7 +36,7 @@ pub(crate) fn run(args: &CompileArgs) -> i32 {
         }
     };
     compile::render_frontend_diagnostics(&state.diagnostics);
-    let json = args.format == DiagnosticFormat::Json;
+    let json = args.format == OutputFormat::Json;
     if args.dump_ast {
         print_dump(&dump_ast(&state.program, &args.input), json);
         return 0;

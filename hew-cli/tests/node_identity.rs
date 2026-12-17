@@ -25,7 +25,7 @@ fn identity_is_stable_and_does_not_create_session_state() {
     let expected = hew_runtime::peer_binding::hex_lower(&signer.public());
     assert_eq!(first.stdout, format!("{expected}\n").as_bytes());
     let report = Command::new(env!("CARGO_BIN_EXE_hew"))
-        .args(["node", "identity", "--json", "--key"])
+        .args(["node", "identity", "--format", "json", "--key"])
         .arg(&key)
         .output()
         .expect("machine-readable identity");

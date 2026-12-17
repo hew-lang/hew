@@ -26,7 +26,7 @@ use std::ops::Range;
 
 use serde::Serialize;
 
-use crate::args::DiagnosticFormat;
+use crate::args::OutputFormat;
 use crate::diagnostic::{offset_to_line_col, source_hash};
 use hew_types::error::DiagChannel;
 
@@ -41,24 +41,6 @@ thread_local! {
 
     /// Accumulator for structured diagnostics when JSON output is active.
     static JSON_DIAGNOSTICS: RefCell<Vec<JsonDiagnostic>> = const { RefCell::new(Vec::new()) };
-}
-
-/// The diagnostic output mode for a command invocation.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum OutputFormat {
-    /// Human-readable rendering with source context (the default).
-    Text,
-    /// Machine-readable JSON array on stdout.
-    Json,
-}
-
-impl From<DiagnosticFormat> for OutputFormat {
-    fn from(format: DiagnosticFormat) -> Self {
-        match format {
-            DiagnosticFormat::Text => OutputFormat::Text,
-            DiagnosticFormat::Json => OutputFormat::Json,
-        }
-    }
 }
 
 /// Set the active output format for the current thread.

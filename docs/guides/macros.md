@@ -66,7 +66,7 @@ Use `hew tool expand file.hew` to read the complete expanded document, or
 `hew tool expand file.hew --at 20:5` to select the innermost invocation at a
 one-based line and character column. Both views expand nested invocations.
 Redirect the output to a file when you want to compare it or keep it beside the
-original source. Add `--json` to receive `text`, `inspectionOnly` and `origins`;
+original source. Add `--format json` to receive `text`, `inspectionOnly` and `origins`;
 each origin names the macro and gives its invocation and selected rule as an
 original file path and UTF-8 byte span (`start`, inclusive; `end`, exclusive).
 These spans refer to original files, not positions in the rendered text.
@@ -94,7 +94,7 @@ Other language-server clients can send `hew/expandMacro` with
 `{ "textDocument": { "uri": "file:///path/to/file.hew" } }`. Add a zero-based LSP
 `position` for one invocation. The default result is text or `null` when no view
 is available. Add `"includeMetadata": true` for the same object returned by CLI
-`--json`. Browser clients use the shared `expand_macro(source, offset)` renderer;
+`--format json`. Browser clients use the shared `expand_macro(source, offset)` renderer;
 omitting the UTF-8 byte offset requests the whole document.
 
 Test a macro by invoking it from an ordinary Hew test. A separate test file can

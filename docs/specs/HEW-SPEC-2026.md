@@ -77,7 +77,8 @@ of them, and a proposed rule that breaks one is a defect in the proposal.
    its tasks and their cleanup have finished (§4.2). Inside an actor turn,
    cancellation is cooperative. Cancellation crosses an actor boundary only as
    data: a callee receives the caller's deadline as its incoming expiry, and
-   its later waits and I/O fail with a visible deadline error. A handler that
+   its later calls, sends, stream reads and I/O fail with a visible deadline
+   error. A handler that
    has claimed a message is never unwound by its caller (§4.5).
 4. **Services upgrade one node at a time.** Old and new versions of a service
    exchange messages during a rolling upgrade. A change to a message type is
@@ -151,13 +152,15 @@ holder, and a shared buffer is detached one level before it is written.
 | `s = s + t` or `s += t` when the old `s` is not used again | O(length of `t`), amortized |
 | Send a value the sender still uses | one retain per buffer; no element is copied |
 | Send a value at its last use | O(1) transfer |
+| Arm or cancel a timer: a one-shot timer, a `sleep`, a `scope within` deadline or a `select` timer arm | O(1) in the number of pending timers |
 
 A retain or release is one atomic update of a reference count.
 
-These costs are checked in CI. Each shape in the table runs at `N` and `4N`
-elements with deterministic counters of detaches and copied elements, and the
-check fails when a cost stated as independent of `N` grows, or a cost stated as
-O(N) grows faster than linearly.
+These costs are checked in CI. Each value shape in the table runs at `N` and
+`4N` elements with deterministic counters of detaches and copied elements,
+and each timer operation runs with `N` and `4N` timers pending. The check fails
+when a cost stated as independent of `N` grows, or a cost stated as O(N) grows
+faster than linearly.
 
 ### 1.4 Non-goals
 
@@ -495,8 +498,9 @@ Once dispatch claims a request, the actor owns the handler and its effects.
 Caller cancellation or expiry abandons the reply and does not cancel that
 handler, and nothing outside the actor unwinds it. Its ordinary and forked
 nested calls and its waiting I/O still inherit the incoming expiry; once the
-budget is exhausted, each later wait fails with its visible deadline error —
-`ActorError.TimedOut` for a call — through the ordinary `Result` (§4.5.1).
+budget is exhausted, each later call, send, stream read or I/O operation fails
+with its visible deadline error — `ActorError.TimedOut` for a call — through
+the ordinary `Result`, while a `sleep` still waits its full time (§4.5.1).
 It does not cancel the handler's own scope. A reply that
 already won completion remains selected; an unclaimed late reply is released
 with its typed ownership. Required ownership cleanup does not inherit the
@@ -743,6 +747,10 @@ actor HealthChecker {
 - Periodic handlers have unit success; the timer submits their turns without a reply consumer
 - The timer starts when the actor is spawned and repeats until the actor stops
 - Periodic handlers run within the actor's message loop, preserving single-threaded semantics
+- At most one tick of a handler waits in the mailbox. When a handler runs
+  longer than its period, a tick that comes due while another is still queued
+  is dropped, and later ticks keep the original phase: they come due at whole
+  periods after the spawn
 
 Periodic handlers keep ticking after `main` returns for as long as other work
 holds the program open (§5.9). A tick between firings is not work, so an actor
@@ -751,6 +759,37 @@ request closes admission (§5.9.3), pending periodic entries are cancelled,
 including entries that are due but not yet claimed; those entries are not
 delivered. A tick becomes live work only when it is claimed for callback
 delivery, and a callback already claimed runs to completion.
+
+**One-shot timers.** `mailbox(self, after: d).handler(args)` submits a message
+to the actor itself once `d` has elapsed, and returns a `Timer`. A timer
+targets only `self`: arming one for another actor is `E_TIMER_TARGET`, and a
+handler that must reach another actor forwards the message from its own timer
+handler. `timer.cancel()` before the timer fires withdraws the message.
+Dropping the `Timer` releases the handle without cancelling the delivery, so
+implicit cleanup never acts on a timer. Stopping or restarting the owning
+actor cancels its pending timers. A re-armed one-shot timer serves a period
+that is not a literal, a backoff or a debounce:
+
+```hew
+actor Debounce {
+    var fired: i64 = 0;
+    var pending: Option<Timer> = .None;
+
+    receive fn poke() {
+        if let .Some(timer) = pending {
+            timer.cancel();
+        }
+        pending = .Some(mailbox(self, after: 500ms).flush());
+    }
+
+    receive fn flush() { fired = fired + 1; }
+}
+```
+
+**Timers outlive the request.** A one-shot timer, an `#[every]` handler and a
+one-way send armed or submitted inside a handler belong to the actor, not to
+the request being handled. They do not inherit the request's incoming
+deadline (§4.5.1) and are not cancelled when it passes.
 
 **Implementation:** The runtime uses a global timer wheel to schedule periodic self-sends. Each tick fires a zero-payload message to the actor's dispatch function at the handler's message index.
 
@@ -6760,11 +6799,23 @@ reaches a supported safepoint.
 
 A deadline is ambient. The deadline in force at any point is the earliest of
 the enclosing `scope within` expiries and, inside a receive handler, the
-incoming expiry of the request being handled. Every waiting operation draws on
-it: actor calls, timers, and the standard library's I/O — HTTP, TCP and TLS
-connect, read and write, DNS, WebSocket and `#[offload]` calls. A function
-does not take a deadline or cancellation parameter, and the standard library
-has no process-wide timeout setter.
+incoming expiry of the request being handled. The waiting operations whose
+result is already a typed outcome draw on it: actor calls, one-way sends, stream
+reads and the standard library's I/O — HTTP, TCP and TLS connect, read and
+write, DNS, WebSocket and `#[offload]` calls. A function does not take a
+deadline or cancellation parameter, and the standard library has no
+process-wide timeout setter.
+
+- **A sleep does not observe the incoming deadline.** `sleep(d)` and
+  `sleep_until(t)` cannot fail and wait their full time; the next call, send,
+  read or I/O after the deadline reports it. A lexical deadline still ends a
+  sleep: a `scope within` cancels the region that contains it, and a `select`
+  ends at its `after` arm. A handler that should stop sleeping at its
+  incoming deadline bounds the sleep itself, with `sleep_until` the earlier of
+  its wake time and the deadline, or with a `select`.
+- **The deadline stays with the request.** It does not follow a one-shot
+  timer, an `#[every]` handler, a one-way send or a `spawn` made inside the
+  handler; those outlive the request (§2.1.2).
 
 - **Per-call `timeout:` only shortens.** An operation that takes a `timeout:`
   argument ends at the earlier of that timeout and the ambient deadline. A
@@ -6776,7 +6827,7 @@ has no process-wide timeout setter.
 - **The caller's deadline is data to the callee.** A completion call carries
   the caller's deadline with the request. The callee's handler receives it as
   its incoming expiry (§2.1.1). The handler is not cancelled when that expiry
-  passes; its later waits and I/O fail instead, each with its operation's
+  passes; its later calls, sends, stream reads and I/O fail instead, each with its operation's
   visible deadline error — `ActorError.TimedOut` for a nested call, the
   `TimedOut` variant of an I/O error type — returned through the ordinary
   `Result`, so the handler decides what to do.
@@ -7400,7 +7451,8 @@ let total = scope within 1s {
 let value = total handle error { 0 };
 ```
 
-`scope within d { ... }` cancels affected work when `d` elapses. Its attached
+`scope within d { ... }` cancels affected work when `d` elapses, including a
+`sleep` inside the region. Its attached
 `handle failure` runs after structured cleanup and must produce the scope's
 ordinary value type or diverge. An application `Err` remains an ordinary
 result and is handled separately. A socket operation's own timeout is a
@@ -8736,6 +8788,12 @@ stops being ready therefore holds a virtual clock: the program ends when the
 step budget is spent, with the held-open report and exit 1, on the driver and
 in the sandbox alike. On a real clock the same program runs its timers and
 finishes.
+
+Virtual time moves both clocks. Under the deterministic driver, which `hew
+test` uses unless a test is marked `#[real_time]` (§12.6), and in the
+sandbox, `instant.now()` and `timestamp.now()` advance together, so code that
+schedules by the calendar, such as a cron-style job, runs under a virtual
+clock exactly as code that schedules by `instant` does.
 
 **Report format.** Every report goes to stderr. Each line, a continuation line
 included, begins `hew: `, and a continuation line adds two further spaces after
@@ -11478,8 +11536,9 @@ exactly, in its largest unit, as `999ns`, `1.5us`, `10ms`, `1.156299313s`,
 `duration` since an earlier stamp.
 
 **`timestamp`:** a wall-clock value represented by signed `i64` Unix seconds
-and a normalized `u32` nanosecond fraction less than one billion. Read the host
-wall clock with `timestamp.now()`. Construct values with
+and a normalized `u32` nanosecond fraction less than one billion. Read the
+wall clock with `timestamp.now()`; under a virtual clock it reads virtual wall
+time (§5.9.5). Construct values with
 `timestamp.from_unix_parts(seconds, nanos)` (which can fail with
 `TimestampError.InvalidNanoseconds`), or with `from_unix_secs`,
 `from_unix_millis`, `from_unix_micros` and `from_unix_nanos` taking an explicit
@@ -11502,7 +11561,9 @@ never implicitly convert to integers, durations or monotonic instants. Use
 **Suspension:** `sleep(d)` waits a span and `sleep_until(t)` waits until a
 monotonic deadline; both suspend the calling task or actor handler instead of
 blocking its worker, so sibling work continues while the timer runs and a
-deadline already in the past returns immediately.
+deadline already in the past returns immediately. Neither can fail, and
+neither observes a handler's incoming deadline; a lexical `scope within` or a
+`select` `after` arm still ends one (§4.5.1).
 
 **Deadlines:**
 
@@ -12375,6 +12436,9 @@ A row is removed when the toolchain enforces its rule.
 | A generator that never waits fills `dyn Iterator`; `stream.from_generator` is public | [§4.12](#412-generators), [§6.4.1](#641-constructors-stdstream) | A `Generator` is refused by `dyn Iterator` (`E_TYPE_MISMATCH`), and `stream.from_generator` is private to `std.stream`. |
 | A `receive gen fn` may declare `fails E`, and every failing stream yields `Result` items | [§4.12](#412-generators), [§6.4.4](#644-failure-disclosure-normative) | `fails` on a `receive gen fn` is refused. |
 | An actor stream holds its actor until the consumer closes it or reads its end, and its waits take part in wait-cycle detection | [§4.12](#412-generators), [§5.7](#57-crash-isolation) | The producer releases its actor when its body finishes, which a fixed 16-item buffer decides, and a wait on an actor stream is not part of cycle detection: calling the producer from inside the loop works for a short stream and stalls the program for a long one. |
+| `#[every]` keeps at most one tick queued and keeps its phase | [§2.1.2](#212-periodic-receive-handlers) | Every tick is queued, so a handler slower than its period builds an unbounded backlog, a call waits behind it, and the program does not end after `main` returns. |
+| Arming and cancelling a timer is O(1) in the number of pending timers | [§1.3](#13-performance-budgets) | Cancelling walks the pending timers: with 50,000 pending, one arm and cancel takes about a millisecond, and stopping the actor that owns them takes about 12 seconds. |
+| A virtual clock moves `timestamp.now()` with `instant.now()` | [§5.9.5](#595-stuck-programs-and-reports), [§12.3](#123-duration-literals) | Under the deterministic driver `instant.now()` follows virtual time, while `timestamp.now()` reads the host clock. |
 | Runtime-called hooks (`Hash`, `Eq`, ordering, `Display`, `Clone`, codec encode and decode) never suspend | [§3.6](#36-trait-system), [§6.4.6](#646-codecs) | A suspending body in these impls is accepted; only `framed` requires a non-suspending encoder. |
 | Arithmetic traits `Add`, `Sub`, `Neg`, `Mul`, `Div`, `Rem`, `MulBy<N>`, `DivBy<N>` | [§3.6](#36-trait-system), [§12.2](#122-operator-precedence-highest-to-lowest) | The traits do not exist; `+` on a user type is `E_BINARY_OPERAND_TYPES`. |
 | `#[open]` enums, and the standard library's open and closed enums | [Open enums](#open-enums-normative) | `#[open]` is `E_UNKNOWN_ATTRIBUTE`; every enum is closed, and `IoError` still has an `Other(i64)` variant. |

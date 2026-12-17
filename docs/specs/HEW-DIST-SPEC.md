@@ -3,9 +3,8 @@
 > Actor-call surface: ordinary calls wait for completion; `fork` creates a task
 > and `await` joins it. Protocol operations below do not introduce a public
 > send keyword or actor-specific await. See [the actor guide](../hew-language-guide.md#actors)
-> for completion, mailbox and admission views, including the pending typed
-> request-recovery contract. Protocol descriptions are not native cutover
-> acceptance evidence.
+> for completion, mailbox, admission and sealed request-recovery views. Protocol
+> descriptions are not native cutover acceptance evidence.
 
 
 **Status:** normative for edition 2026. For a released compiler, read this
@@ -313,6 +312,14 @@ peer session and retracts closed grants (§7.1). Nodes act on it only when both
 records set it. It does not change the schema hash, so peers without bit `5`
 can still complete the required bit `4` handshake.
 
+Optional feature bit `6` (terminal fault, `HEW_FEATURE_SUPPORTS_TERMINAL_FAULT`)
+selects the extended `MonitorDownWithFault` payload on monitor and link `DOWN`
+frames (`HEW-WIRE-FORMAT-DOCTRINE.md` §1), carrying an optional nonzero actor
+fault code alongside the base `MonitorDown` fields for crashed actors. Nodes
+exchange the extended payload only when both records set bit `6`; it does not
+change the schema hash, and peers without bit `6` exchange the base
+`MonitorDown` payload.
+
 Optional feature bit `7` (wait probes) lets a node send wait probes (§8.1) on
 the connection. A node sends one only when the peer's record sets the bit; it
 does not change the schema hash, and a peer without it never receives one.
@@ -365,9 +372,11 @@ connection the other still owns. The initiator never waits on the network
 while holding a reservation, so the two ends cannot wait on each other. The
 step costs the initiator half a round trip and the responder a round trip.
 
-The records are bound into the channel transcript, so the bit cannot be
-removed without failing the handshake. Feature bit `2` is reserved; bit `3` is
-retired and is not reused.
+The records are bound into the channel transcript, so feature bits cannot be
+altered without failing the handshake. Feature bit `1` advertises gossip, bit
+`2` is reserved, bit `3` is retired and is not reused, bit `4` is required
+(responder commit), and bits `5`–`7` are optional (service sessions, terminal
+fault, wait probes).
 
 ## 5. Wire framing and schema
 
@@ -388,7 +397,9 @@ malformed or trailing input. Other frame and handshake structures remain separat
 pending the next protocol cutover.
 
 Envelope key `5` carries the operation identity (§7.1) for a request,
-or carries reply status `0` (success) / `1` (rejection), or withdrawal tag `2`. Local dispatch indices
+reply status `0` (success), `1` (failure after admission or unknown admission),
+or `3` (definitely not admitted), withdrawal tag `2`, or a wait probe
+`[1, probe, hops]` (§8.1). Local dispatch indices
 do not cross the wire. A receiver resolves the handler within the target actor
 type before decoding the payload. Root declarations have no portable module
 prefix; shared protocols use their declared module/package path.
@@ -396,7 +407,9 @@ prefix; shared protocols use their declared module/package path.
 Envelope key `8` is a remaining request budget in nanoseconds in
 `0..=i64::MAX`, or `nil` for an untimed request. One-way frames and replies
 MUST carry `nil`. A withdrawal has an exact target, positive request id, nil
-source and budget, and an empty payload. Other combinations are rejected.
+source and budget, and an empty payload; a wait probe has the same envelope
+shape with key `5` set to `[1, probe, hops]` (§8.1). Other combinations are
+rejected.
 
 A wire `location` is a CBOR map containing:
 
@@ -760,16 +773,17 @@ Watcher-side monitor and link registrations share one `MonitorState`
 observation authority. Target-side remote watcher entries exist only to fan
 terminal control frames back to the owning watcher.
 
-`monitor(remote_pid)` returns `Result<MonitorRef, MonitorError>`.
-`MonitorRef::id()` borrows the resource and returns its stable `MonitorId`;
-`MonitorRef::close()` removes the registration. Observation identifiers are
+`monitor(remote_pid)` returns `Result<MonitorRef, LinkError>`.
+`MonitorRef.id()` borrows the resource and returns its stable `MonitorId`;
+`MonitorRef.close()` removes the registration. Observation identifiers are
 non-zero `u64` values, never reused, and exhaust only after issuing
 `u64::MAX`.
 
 Monitor and link notifications share `std.failure.DownTarget`: `.Local(u64)`
-for a process-local actor and `.Remote(Location)` for the complete remote
-identity. `CrashNotification.target` replaces the earlier `actor_id` field;
-imports of `DownTarget` move from `std.link_monitor` to `std.failure`.
+for a process-local actor, `.Remote(Location)` for the complete remote
+identity, and `.Role(u64)` for a stable local supervised role with no current
+actor incarnation. `CrashNotification.target` replaces the earlier `actor_id`
+field; imports of `DownTarget` move from `std.link_monitor` to `std.failure`.
 
 An actor receives monitor termination through one typed hook:
 
@@ -803,7 +817,7 @@ actor Watcher {
 ```
 
 The delivered `DownNotification.monitor` MUST equal the originating
-`MonitorRef::id()`. Clean exit, crash, partition, SWIM death, and local shutdown
+`MonitorRef.id()`. Clean exit, crash, partition, SWIM death, and local shutdown
 each produce at most one terminal claim. The first valid terminal claim removes
 the observation before mailbox delivery, so duplicate frames and close-versus-
 DOWN races cannot produce a second notification.

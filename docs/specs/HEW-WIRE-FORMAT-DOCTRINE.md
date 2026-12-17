@@ -82,15 +82,21 @@ reject other versions before dispatch. Communicating peers must upgrade
 together.
 
 Monitor and link DOWN payloads retain the terminal actor state, semantic end
-reason and crash class independently. Required key 6 carries `null` when cleanup
-succeeded, or `{1: code, 2: message}` for a cleanup fault. The code is a nonzero
-signed 32-bit integer and the diagnostic is text. Cleanup failure does not replace
-the original terminal reason. These notifications go only to authenticated peers
-with an established monitor or link for that actor. The complete payload remains
-bounded to 8192 bytes, with at most 4096 UTF-8 bytes of diagnostic text. Producers
-truncate longer diagnostics at a UTF-8 boundary with an explicit ` [truncated]`
-suffix inside that limit. Decoders reject missing, duplicate or unknown
-keys, malformed values and trailing bytes.
+reason and crash class independently. Required key 6 of `MonitorDown` carries
+`null` when cleanup succeeded, or `{1: code, 2: message}` for a cleanup fault.
+The code is a nonzero signed 32-bit integer and the diagnostic is text. Cleanup
+failure does not replace the original terminal reason. When both peers
+advertise handshake feature bit `6` (`HEW_FEATURE_SUPPORTS_TERMINAL_FAULT`),
+monitor and link DOWN frames carry the extended `MonitorDownWithFault` wrapper
+(`{1: down, 2: fault_code}`), where `fault_code` is `null` or a nonzero signed
+32-bit actor fault code present only when `end_reason` is `Crashed`; peers that
+do not both set bit `6` exchange the base `MonitorDown` payload. These
+notifications go only to authenticated peers with an established monitor or
+link for that actor. The complete payload remains bounded to 8192 bytes, with
+at most 4096 UTF-8 bytes of diagnostic text. Producers truncate longer
+diagnostics at a UTF-8 boundary with an explicit ` [truncated]` suffix inside
+that limit. Decoders reject missing, duplicate or unknown keys, malformed
+values and trailing bytes.
 
 ### The message body — CDDL-described tagged CBOR
 

@@ -102,7 +102,7 @@ A rule has the form:
 on Input: Source => Target reenter when condition { field: value }
 ```
 
-`reenter` and `when condition` are optional. A rule with no body ends in `,`
+`reenter` and `when condition` are optional. A rule with no body ends in `;`
 and constructs a unit target; a rule to a fielded target writes the field list
 with the target name elided (`=> Opened { token: event.token }`). An expression
 body remains for a computed target, a rule that also emits, and the identity
@@ -151,19 +151,21 @@ Guards, hooks, transition bodies and their transitive source helpers are
 synchronous value computations. Local mutation and allocation are allowed.
 I/O, actor interaction, spawning, suspension, unsafe access and
 execution-context reads are not admitted. Purity restricts what a transition
-does, not the types its state holds: an `Rc`, an actor handle or a
-`#[resource]` payload moves through transitions as an ordinary value. The
-checker proves each selected call through its declaration identity or a closed
-pure runtime operation; unknown and indirect calls have no such proof and are
-rejected. Releasing a `#[resource]` runs its `close`, so the checker proves the
-`close` of every resource a transition's values, its helpers' values or a
-concrete instantiation's states and events can reach, the same way. The
-compiler does not infer purity from function names.
+does: `Rc` and actor handles can be carried in state payloads, and the checker
+proves each selected call through its declaration identity or a closed pure
+runtime operation; unknown and indirect calls have no such proof and are
+rejected. Releasing a `#[resource]` runs its `close` and abandoning a
+`#[linear]` value runs its `#[on(abandon)]` hook, so the checker proves the
+purity of every `close` or `#[on(abandon)]` hook that a transition's values,
+its helpers' values or a concrete instantiation's states and events can reach,
+the same way. The compiler does not infer purity from function names.
 
 A step stages an independent copy of its machine, so a state payload must
-support one. A `#[resource]` held directly has none and is refused at the
-transition that takes it, naming the machine, state, field and type; holding
-it through `Rc` shares it across the staged copy and releases it once.
+support one. A `#[resource]` or `#[linear]` type held directly in a state
+payload has no independent copy and is refused at the transition that takes it,
+naming the machine, state, field and type; holding a value through `Rc` shares
+it across the staged copy and releases it once (machines are intended to hold
+data rather than own resources directly).
 Computation can still fail with an ordinary checked fault, such as division by
 zero. Evaluation stages the receiver, candidate and outputs; it commits only
 after the complete report is constructed. A fault before commit leaves the
@@ -589,9 +591,8 @@ the published source to check the expanded schemas before deploying a change.
 The native evaluator supports ordinary machines, owning value payloads,
 guarded fallback, source wildcards, dynamic targets, hooks and typed outputs.
 A generic machine is admitted; each concrete instantiation must support the
-staged copy, so an argument with none is refused at the transition that takes
-it. A direct `#[resource]` payload waits for a step that takes an affine
-receiver and hands it back on a pre-commit fault. `usize` const parameters and
+staged copy, so an argument with none (such as a direct `#[resource]` payload)
+is refused at the transition that takes it. `usize` const parameters and
 nested composite states are admitted: a const parameter's declared default is
 its value. Compound parentage, initial descent and transition domains are
 checked before generating ordinary state declarations. Additional

@@ -1839,7 +1839,7 @@ The compiler automatically determines `Send` for user-defined types. Users do NO
 > promise stack allocation. `[seed; N]` evaluates `seed` once, even when `N` is
 > zero, and requires a cloneable element when `N` exceeds one.
 
-> **Soundness requirement:** The compiler MUST reject as non-`Send` any type whose `Send` status cannot be determined (e.g., opaque foreign types). Foreign types are non-`Send` by default. The runtime/ABI has internal escape hatches, but there is currently **no surfaced Hew `#[send]` attribute** for user code.
+> **Soundness requirement:** The compiler MUST reject as non-`Send` any type whose `Send` status cannot be determined. Foreign types are non-`Send`. A user `#[opaque]` handle has one owner at a time (§3.9.6): it may move into an actor at `spawn`, but it is not `Send`. No attribute or marker declares a foreign type `Send`.
 
 ### 3.3.2 The `bytes` Type
 
@@ -4124,10 +4124,12 @@ the trait's instance methods dispatch through the runtime vtable. See
 [`examples/types_and_traits.hew`](../../examples/types_and_traits.hew) for a
 runnable example.
 
-Dynamic dispatch preserves the method's checked suspension effects. A method
-may suspend, or yield during computation, through a trait object just as it
-does through a concrete receiver. Mutable receiver handback remains intact on
-success, failure and cancellation.
+Through a trait object a method may wait only when the trait declares it
+`fn[suspends]` (§4.0). An implementation that does not wait fills either kind
+of slot; one that waits cannot fill a slot the trait declares non-waiting,
+even though the same implementation may wait when it is called directly or
+through a generic bound. Mutable receiver handback remains intact on success,
+failure and cancellation.
 
 Associated types are specified at the object boundary, for example
 `dyn Index<string, Output = i64>`. Combined bounds use parentheses:
@@ -4483,29 +4485,46 @@ Written function types specify invocation and duplication guarantees:
 | `fn[once](...) -> T` | Consumes the callable | Not guaranteed |
 | `fn[once, clone](...) -> T` | Each copy is consumed by its call | Guaranteed |
 
-`suspends` is the fourth qualifier and occupies the same bracket. A written
-callable type is non-suspending unless it carries it: `fn[suspends](...) -> T`
-accepts a callable whose body may suspend, and `fn[once, suspends](...) -> T`
-combines the two. Suspension is the one qualifier that is inferred rather than
-declared on a named function or a closure literal; the bracket exists so a data
-boundary — a parameter, a return type, a field, an element type, an annotated
-binding — can state the fact. The rules are §4.0.
+`suspends`, `nowait` and `send` occupy the same bracket. A stored callable
+type is non-waiting unless it carries `suspends`: `fn[suspends](...) -> T`
+accepts a callable whose body may wait, and `fn[once, suspends](...) -> T`
+combines the two. Waiting is inferred, never declared, on a named function or
+a closure literal; the bracket exists so a data boundary — a return type, a
+field, an element type, an annotated binding — can state the fact. On a
+parameter, waiting is transparent: `suspends` is optional there, and
+`fn[nowait](...) -> T` forbids a waiting argument. `suspends` and `nowait`
+cannot be combined. The rules are §4.0.
 
 **Sendability is part of a callable's type.** A closure is `Send` exactly when
 every value it captures is `Send`, and the compiler infers this from its
 captures; nothing is written on the closure. A function value with no
-captures is `Send`. A closure that captures a non-`Send` value, such as an
-`Rc`, is refused wherever a `Send` value is required: as a message argument,
-an actor field, or a `T: Send` type argument.
+captures is `Send`. A written callable type is `Send` only when it says so
+with the `send` qualifier: `fn[send](...) -> T`, `fn[send, suspends](...) -> T`,
+in the same way as `dyn (Trait + Send)` and `T: Send`. A `fn[send]` slot
+accepts only a sendable callable; coercion may forget `send` but never invents
+it. Forking a callable or sending it to an actor requires a sendable type, so
+a helper that forks its callable parameter declares that parameter
+`fn[send]`, and a closure that captures a non-`Send` value, such as an `Rc`,
+is refused at the caller, where the closure is written, rather than inside the
+helper. The same closure is refused wherever else a `Send` value is required:
+as a message argument, an actor field or a `T: Send` type argument.
+
+```hew,ignore
+fn first_ok<T: Send, E: Send>(calls: Vec<fn[send, suspends]() -> Result<T, E>>) -> Result<T, Vec<E>> {
+    // forks each call; accepted because every element is `fn[send]`
+}
+```
 
 Qualifiers are lowercase. `clone` refers to independent logical duplication,
 not bitwise copying or shared mutable state. Resource-bearing captures cannot
 claim it. Value coercion may weaken read-only invocation to mutable invocation
 to consuming invocation, and may forget `clone`; it cannot invent guarantees.
-A non-suspending callable coerces into a `fn[suspends]` slot; a callable whose
-body suspends does not coerce into a slot written without the qualifier, and
-the error is reported at the site that supplies the value, naming the call in
-the body that suspends.
+A non-suspending callable coerces into a `fn[suspends]` slot. A callable whose
+body suspends does not coerce into a stored slot written without the
+qualifier, nor into a `fn[nowait]` parameter; a parameter written without
+either qualifier is transparent and accepts it (§4.0). The error is reported
+at the site that supplies the value, naming the call in the body that
+suspends.
 Parameter and result signatures remain invariant, and coercion cannot erase
 linear ownership duties. Unannotated expressions retain proved guarantees.
 Explicit annotations, assignments, arguments, returns and conditional joins
@@ -5123,6 +5142,16 @@ tuple, is `E_OPAQUE_MESSAGE_PAYLOAD` (User), for local and remote sends alike:
 a handle has no message transfer layout and no serializable one. Open or
 construct the handle inside the handler, or keep it in the actor that owns it
 and send that actor messages.
+
+**One owner at a time (normative).** Declaring a type `#[opaque]` asserts that
+the foreign object it names may be used from another thread by one owner at a
+time, which happens whenever the actor that owns it moves between worker
+threads. A user `#[opaque]` handle, or a value holding one, may therefore move
+into an actor at `spawn`, and across no other concurrent boundary: it is not
+`Send`, so `fork` cannot capture it, a message cannot carry it, it does not
+satisfy `T: Send`, and two concurrent tasks never hold it at once. No marker
+declares a handle `Send`. A foreign library that must always be called from
+the same thread is outside this contract.
 
 **A handle a resource holds is affine outside `close` (normative).** A
 marker-free `#[opaque]` handle passes to a borrowing `extern "C"` parameter as
@@ -6465,14 +6494,81 @@ Suspension is an inferred callable effect. A named function or closure that
 reaches a suspending operation suspends; the call is still written `f(x)`.
 There is no `async fn` declaration or `await` on an ordinary call.
 
-A written callable type specifies its effect at a data boundary. `fn(...) -> T`
-is non-suspending; `fn[suspends](...) -> T` permits suspension. This qualifier
-composes with the callable capabilities in §3.8.6. A non-suspending callable
-can fill a suspending slot, but the reverse is rejected.
+**Callable parameters are transparent.** A call to a function that takes a
+callable parameter waits only when the argument passed for it waits. The
+compiler infers this at each call site: `apply(x, |v| v + 1)` does not wait,
+and `apply(x, |v| cache.get(v).expect("cache"))` does, because its argument
+asks an actor. A plain `fn(...) -> T` parameter accepts either argument.
+Writing `fn[suspends](...) -> T` on a parameter is optional and states that
+waiting arguments are expected; it does not make the call wait when the
+argument does not. When the body stores the parameter in a non-waiting slot,
+returns it as one or forks it, that use constrains the argument, and a waiting
+argument is refused.
 
-Parameters, return types, fields and explicitly annotated bindings carry these
-contracts. A function calling a `fn[suspends]` parameter itself suspends; it
-does not become effect-polymorphic.
+```hew,ignore
+fn retry<T>(times: i64, attempt: fn() -> Option<T>) -> Option<T> {
+    for _ in 0..times {
+        if let .Some(value) = attempt() { return .Some(value); }
+    }
+    .None
+}
+
+impl Hash for Key {
+    fn hash(self) -> u64 {
+        // The argument does not wait, so neither does this call, and a
+        // runtime-called hook may make it.
+        retry(1, || .Some(self.id)).unwrap_or(0)
+    }
+}
+```
+
+**Stored callables state their effect.** A callable type written at a data
+boundary that holds the value — a field, an element type, a return type or an
+annotated binding — specifies its effect. `fn(...) -> T` there is non-waiting
+and `fn[suspends](...) -> T` may wait. The qualifier composes with the callable
+capabilities in §3.8.6. A non-waiting callable can fill a waiting slot, but the
+reverse is rejected.
+
+**Code that must not wait.** Two forms state that code never waits:
+
+- `#[nowait]` on a function declaration: the body and everything it calls,
+  callbacks included, never wait. A call to it never waits, and an argument
+  that waits is refused.
+- `fn[nowait](...) -> T` on a parameter: that callback may not wait, even
+  when the function that takes it waits elsewhere.
+
+A deferred body (§4.5), a runtime-called hook (§3.6), a resource's `close`
+(§3.7.8) and an interceptor (§2.1.4) never wait either. Each constraint is
+checked in both directions: a waiting call inside code that must not wait, and
+a waiting argument passed where no wait is allowed. The error is reported at
+the call where the constraint originated, the waiting call or the argument
+that waits, with a note naming the other end.
+
+```hew,ignore
+#[nowait]
+fn checksum(items: Vec<i64>, weigh: fn(i64) -> i64) -> i64 {
+    var sum = 0;
+    for item in items { sum += weigh(item); }
+    sum
+}
+
+fn with_cleanup(work: fn(), cleanup: fn[nowait]()) {
+    defer cleanup();     // a deferred body never waits
+    work();              // waits when the caller's `work` waits
+}
+```
+
+**Generics and trait methods.** Called directly or through a generic bound, a
+trait method waits per instantiation: with `fn total<S: Source>(s: S)`,
+`total(local)` need not wait while `total(remote)` does. An error that an
+instantiation causes is reported where the caller supplies the type or value,
+with a note into the generic body, never as a bare error inside the generic
+code. Through `dyn Trait` the implementation is not known, so a method may
+wait only when the trait declares it `fn[suspends]`, as in
+`trait Source { fn[suspends] read(self) -> i64; }`; an implementation that
+waits cannot fill a slot the trait declares non-waiting (§3.8.2). The traits
+whose methods the runtime calls never wait, whatever the instantiation
+(§3.6).
 
 Waiting for actor completion, task results, pipe input, timers
 and suspending I/O uses the caller's execution context. For example,
@@ -10901,7 +10997,7 @@ an ordinary name is legal everywhere else:
 | `block`, `drop_new`, `drop_old`, `fail`, `coalesce`, `fallback` | mailbox overflow policies (§6.2, §6.3) |
 | `from` | a `select` arm's source (§4.11) |
 | `policy`, `on_full` | a sender's mailbox-policy view (§2.1.1) |
-| `suspends`, `once` | qualifiers in a written callable type, as in `fn[suspends](T) -> U` and `fn[once]() -> T` (§4.0) |
+| `suspends`, `once`, `nowait`, `send` | qualifiers in a written callable type, as in `fn[suspends](T) -> U`, `fn[once]() -> T`, `fn[nowait](T)` and `fn[send]() -> T` (§3.8.6, §4.0) |
 | `self`, `consume` | receiver and transfer positions (§3.6, §3.9) |
 | `clone` | the prefix-clone expression (§3.4.4) |
 | `resource`, `linear`, `opaque`, `wire`, `json`, `yaml` | attribute names (§12.6) |
@@ -10939,7 +11035,9 @@ replacement rather than a bare parse error.
 carrying the `var` fix-it, not a parse cascade. Mutable bindings are `var`
 (§3.2).
 
-`send` has no keyword role, `this` has no receiver role, and neither `join` nor
+`send` is reserved nowhere: it is a qualifier only inside the brackets of a
+written callable type (§3.8.6) and an ordinary identifier everywhere else, so
+a method may still be named `send`. `this` has no receiver role, and neither `join` nor
 `for await` is a language construct. `for await` is `E_FOR_AWAIT` (User) with
 a fix-it that deletes `await` (§4.12). Parser diagnostics for old spellings do
 not make them recommended alternatives.
@@ -11664,6 +11762,7 @@ refuses the name it does not know rather than dropping it.
 | `#[on(abandon)]` | inherent `impl` method of a `#[linear]` type | The type's abandonment action, `fn name(consume self)`, run on implicit release (§3.7.8.2). |
 | `#[every(<duration>)]` | actor `receive fn` | Periodic receive handler (§2.1.2). |
 | `#[intercept]` | actor or supervisor method | Typed receive interceptor (§2.1.4). |
+| `#[nowait]` | `fn` or `gen fn` declaration | The function, and everything it calls including callbacks, never waits (§4.0, §4.12). Takes no arguments. |
 | `#[confined]` | actor declaration, free function | Rejects transitive ambient authority acquisition and opaque raw escapes; supplied-service operations remain permitted (§4.7.1). |
 | `#[max_heap(N)]` | actor declaration | Actor-owned managed-payload budget in bytes; excess faults with `HeapExceeded` (§2.2). |
 | `#[background]` | actor declaration | The actor's turns, waits and timers are not work; it is cancelled quietly when the program is done (§5.9.1). Takes no arguments. |
@@ -12192,6 +12291,10 @@ A row is removed when the toolchain enforces its rule.
 | Every collection is one shared buffer: a copy retains it, and a write detaches one level only when it is shared | [§3.4.3](#343-binding-vs-ownership), [§3.7.5](#375-reference-counting-rc-and-weak) | Only a `Vec` of plain elements shares its buffer, and each copy still allocates a header; a `Vec` of heap elements, a `HashMap` and a `HashSet` are copied one level on every copy, send, `for` loop and capture, at O(n). |
 | The passing convention of each parameter is inferred on direct calls | [§3.4.3](#343-binding-vs-ownership) | A parameter not declared `consume` is always borrowed, so `v = f(v)` copies `v` on every call, and `s = s + t` copies `s`. |
 | A loop that keeps two versions of a value alive and writes one is warned about, with a fix | [§3.4.3](#343-binding-vs-ownership) | No such warning exists. |
+| A callable parameter is transparent: a call waits only when its argument waits | [§4.0](#40-suspension-normative) | A plain `fn(...)` parameter refuses a waiting argument with "write `fn[suspends]`", and whether a call through a `fn[suspends]` parameter counts as waiting depends on how the argument is written, not on whether it waits. |
+| `#[nowait]` and `fn[nowait]` | [§4.0](#40-suspension-normative), [§12.6](#126-attributes) | `#[nowait]` is `E_UNKNOWN_ATTRIBUTE`, and `nowait` is not a callable qualifier. |
+| `fn[send]` states that a callable type is `Send`; the error for a non-`Send` capture is reported at the caller | [§3.8.6](#386-type-inference) | `send` is not a callable qualifier. A callable's sendability is proved from where it was created, so a closure read back from a collection is refused, and the error is reported inside the helper that forks it. |
+| A user `#[opaque]` handle has one owner at a time and is not `Send` | [§3.9.6](#396-opaque-handle-types) | A user `#[opaque]` handle satisfies `T: Send` and can be captured by `fork`, by two concurrent tasks at once. |
 | Runtime-called hooks (`Hash`, `Eq`, ordering, `Display`, `Clone`, codec encode and decode) never suspend | [§3.6](#36-trait-system), [§6.4.6](#646-codecs) | A suspending body in these impls is accepted; only `framed` requires a non-suspending encoder. |
 | Arithmetic traits `Add`, `Sub`, `Neg`, `Mul`, `Div`, `Rem`, `MulBy<N>`, `DivBy<N>` | [§3.6](#36-trait-system), [§12.2](#122-operator-precedence-highest-to-lowest) | The traits do not exist; `+` on a user type is `E_BINARY_OPERAND_TYPES`. |
 | `#[open]` enums, and the standard library's open and closed enums | [Open enums](#open-enums-normative) | `#[open]` is `E_UNKNOWN_ATTRIBUTE`; every enum is closed, and `IoError` still has an `Other(i64)` variant. |

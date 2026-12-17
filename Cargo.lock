@@ -6667,6 +6667,7 @@ dependencies = [
 name = "xtask"
 version = "0.15.0"
 dependencies = [
+ "hew-cabi",
  "hew-compile",
  "hew-hir",
  "hew-lexer",
@@ -6681,6 +6682,7 @@ dependencies = [
  "quick-xml",
  "serde",
  "serde_json",
+ "sha2 0.11.0",
  "syn 2.0.119",
  "tempfile",
  "toml",

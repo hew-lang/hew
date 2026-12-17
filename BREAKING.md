@@ -187,6 +187,15 @@ Old spellings and layouts quoted below are history, not current guidance.
   matching profile. Retry with the same sequence when a worker can run
   the job.
 
+- A slow `#[every]` handler has at most one tick waiting while it runs;
+  ticks that fall due while one waits are dropped, and the next tick stays on
+  the phase set at spawn. Pending periodic ticks no longer keep a program
+  running after `main` returns. Code that counted every elapsed interval
+  should compute the count from `instant.now()`.
+- Under the deterministic driver, `timestamp.now()` starts at the Unix
+  epoch and advances with `instant.now()`. Tests that need the host's date
+  use `#[real_time]`.
+
 ### Native, ABI and wire changes
 
 - Rust code that matches `hew_runtime::parse_error_slot::ErrorSlotKind`

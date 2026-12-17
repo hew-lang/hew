@@ -7466,11 +7466,35 @@ stopped. A fault in the producer still faults the consumer's pull; it is never
 an `.Err`. `gen fn f() -> Result<Y, E>` yields `Result` values as data and has
 no edge. A `gen { ... }` block has no edge either: a `?` on a `Result` or a
 `return error` in it is `E_NO_FAILURE_EDGE`, and a failing sequence is written
-as a `gen fn ... fails E`. A `receive gen fn` cannot declare `fails` yet: its
-stream would carry `Result` items, which a stream does not.
+as a `gen fn ... fails E`. A `receive gen fn` may declare `fails E` as well.
+Every stream that can fail reports through `for` in this same shape: `Ok`
+items, then at most one `Err`, then the end. The `Err` is a transport read
+error, the producer's declared failure `E`, or the reader's deadline
+(§4.5.1).
 
-There is no `async gen fn`. A plain `gen fn` body may suspend and is consumed
-by `for` wherever its producer lives, so the word marked nothing; `async` is
+```hew,ignore
+actor Export {
+    let db: Connection;
+
+    receive gen fn rows(table: string) -> Row fails DbError {
+        for row in db.scan(table)? { yield row; }
+    }
+}
+
+fn copy(source: Export, out: Sink<Row>) -> Result<i64, DbError> {
+    var n = 0;
+    for item in source.rows("orders") {   // item: Result<Row, DbError>
+        out.send(item?).expect("sink");
+        n += 1;
+    }
+    .Ok(n)
+}
+```
+
+There is no `async gen fn`. A plain `gen fn` body may wait between yields —
+sleep, call an actor, read a pipe — and whether it does is inferred like any
+other function's suspension; `#[nowait]` on a `gen fn` forbids it (§4.0). It
+is consumed by `for` wherever its producer lives, so the word marked nothing; `async` is
 not a keyword (§12) and `async gen fn` does not parse. `gen.next()` and `for x in gen` are plain calls:
 pulling from a generator you own is a call into your own frame, and it carries
 the generator's inferred suspension effect like any other call (§4.0). The
@@ -7498,9 +7522,53 @@ Each yielded owning value transfers to the consumer. The producer retains
 its other captures and any state needed for its next resume; an affine value
 cannot be used again after its owner transfers.
 
+**Sendability (normative).** A generator is `Send` exactly when everything it
+captures, and everything its frame holds across a `yield`, is `Send`. Like a
+closure's (§3.8.6), this is part of the generator's type and is inferred, so a
+generator stays `Send` after it is bound, returned from a helper or partly
+consumed, and a generator that captures an `Rc` is refused wherever a `Send`
+value is required.
+
+**Erasing a generator's type (normative).** A generator that never waits
+fills a plain `dyn Iterator<Item = Y>`, the owned box of §3.8.2; a generator
+is affine, so it never fills `dyn (Iterator + Clone)`. A generator that waits
+cannot fill `dyn Iterator`, whose `next` does not wait. Such a sequence is
+erased as a `Stream<Y>` with `stream.from_generator(g)` (§6.4.1): an owned
+stream, `Send` when `Y` is, and usable as a `select` source.
+
+```hew,ignore
+import std.stream;
+
+gen fn counter(n: i64) -> i64 { for i in 0..n { yield i; } }
+
+fn pages(client: Api) -> Stream<Page> {
+    stream.from_generator(gen { /* asks the client for each page */ })
+}
+
+fn main() {
+    let numbers: Vec<dyn Iterator<Item = i64>> = [counter(3), counter(5)];
+    let sources: Vec<Stream<Page>> = [pages(primary()), pages(replica())];
+}
+```
+
+**Leaving early (normative).** Dropping or closing a generator or a stream
+before its end cancels the producer at its current wait and drains it: its
+deferred actions run and the child tasks it started are cancelled and joined.
+The drain never waits on an outside event, as no implicit cleanup does
+(§1.1); a deferred body cannot wait (§4.5), and joining a cancelled task is
+bounded by how soon it observes cancellation.
+
 An actor's `receive gen fn` runs as one exclusive producer turn over live
-actor state. It keeps that turn while yielding or waiting, so another handler
-cannot observe partial execution. Closing the consumer discards its buffered
+actor state. It holds its actor from the consumer's first pull until the
+consumer closes the stream or reads its end, while yielding or waiting, so
+another handler cannot observe partial execution. A buffer between producer
+and consumer only decides how far ahead the producer runs; its size never
+decides whether a program finishes. A consumer waiting on an actor stream takes
+part in wait-cycle detection (§5.7): calling the producing actor from inside
+the loop that reads its stream is a wait cycle, reported as a crash, never a
+hang. A stream whose producer should stay free between items is a
+subscription instead: the actor keeps a `Sink<T>` in its state and sends to
+it. Closing the consumer discards its buffered
 output and requests cancellation of the producer, including a pending wait.
 The next handler waits until the producer has released its pending output and
 local owners; closing the consumer does not itself join that cleanup. Writes
@@ -8136,9 +8204,10 @@ actors' turns and the tasks they started, on a turn that waits on it can never
 finish. The turn whose wait closes such a cycle crashes with the crash kind
 `CrashKind.WaitCycle`; its message names the actors on the cycle by their
 `ActorId` (§2.1.4). Its caller receives `ActorError.Trapped` with that kind,
-and its supervisor rules on it like any other crash. A wait on a timer, a
-channel, a stream or I/O does not take part in a cycle, since something else
-can wake it. A cycle through an imported actor on another node is detected
+and its supervisor rules on it like any other crash. A wait on a timer, a pipe
+or I/O does not take part in a cycle, since something else can wake it. A wait
+on an actor stream does: only its producer can wake the consumer, and only the
+consumer can release the producer's actor (§4.12). A cycle through an imported actor on another node is detected
 when that node supports it, and the turn whose wait closes it crashes the same way
 (distributed spec §8.1).
 
@@ -9457,6 +9526,7 @@ one is not cloneable.
 stream.pipe<T>(capacity: i64) -> Result<(Sink<T>, Stream<T>), string>
 stream.open(path: string)     -> Result<Stream<bytes>, string>
 stream.forward<T>(consume from: Stream<T>, consume to: Sink<T>)
+stream.from_generator<T>(consume g: Generator<T, ()>) -> Stream<T>
 conn.split()                  -> (Stream<bytes>, Sink<bytes>)   // std.net
 ```
 
@@ -9467,7 +9537,8 @@ no more. Bytes already read are forwarded even if Close takes effect while
 either end is waiting. A deadline cut still aborts an unfinished transfer.
 
 `split` consumes a `Connection` and gives its two directions
-separate owners.
+separate owners. `from_generator` erases a generator, including one that
+waits, as a stream whose items it produces on demand (§4.12).
 
 #### 6.4.2 Operations
 
@@ -9534,6 +9605,9 @@ returns `Option<T>`, where `None` means end of data only. A read from a
 socket, a file or a child process pipe can also fail in transport — a reset,
 an I/O error after `open` — and that failure is returned to the reader as a
 typed error value, as a write failure is; it never traps the reading actor.
+A `for` loop over a stream that can fail binds `Result` items: `Ok` items,
+then at most one `Err` with the transport error, the producer's declared
+failure or the reader's deadline, then the end (§4.12).
 Traps remain for broken invariants and for a producer that crashed: a sink
 released because its owning actor crashed marks the pipe faulted, and the
 consumer's next `recv` traps instead of reading a clean end.
@@ -9736,7 +9810,9 @@ running kills and reaps it.
 
 `receive gen fn` produces a `Stream<Y>` through the actor's producer turn.
 That stream is an owned value with the same read and close contract as
-every other `Stream`. Plain `for` waits per item. The producer's actor
+every other `Stream`. Plain `for` waits per item. The producer holds its actor
+until the consumer closes the stream or reads its end, and the consumer's wait
+takes part in wait-cycle detection (§4.12, §5.7). The producer's actor
 remains a separate failure domain: its crash faults the stream (§6.4.4),
 and closing the stream does not promise rollback of work the producer has
 already performed.
@@ -12295,6 +12371,10 @@ A row is removed when the toolchain enforces its rule.
 | `#[nowait]` and `fn[nowait]` | [§4.0](#40-suspension-normative), [§12.6](#126-attributes) | `#[nowait]` is `E_UNKNOWN_ATTRIBUTE`, and `nowait` is not a callable qualifier. |
 | `fn[send]` states that a callable type is `Send`; the error for a non-`Send` capture is reported at the caller | [§3.8.6](#386-type-inference) | `send` is not a callable qualifier. A callable's sendability is proved from where it was created, so a closure read back from a collection is refused, and the error is reported inside the helper that forks it. |
 | A user `#[opaque]` handle has one owner at a time and is not `Send` | [§3.9.6](#396-opaque-handle-types) | A user `#[opaque]` handle satisfies `T: Send` and can be captured by `fork`, by two concurrent tasks at once. |
+| A generator's `Send` is part of its type | [§4.12](#412-generators) | Sendability is proved from the construction site, so a generator returned from a helper or pulled once is refused with `E_NOT_SEND`. |
+| A generator that never waits fills `dyn Iterator`; `stream.from_generator` is public | [§4.12](#412-generators), [§6.4.1](#641-constructors-stdstream) | A `Generator` is refused by `dyn Iterator` (`E_TYPE_MISMATCH`), and `stream.from_generator` is private to `std.stream`. |
+| A `receive gen fn` may declare `fails E`, and every failing stream yields `Result` items | [§4.12](#412-generators), [§6.4.4](#644-failure-disclosure-normative) | `fails` on a `receive gen fn` is refused. |
+| An actor stream holds its actor until the consumer closes it or reads its end, and its waits take part in wait-cycle detection | [§4.12](#412-generators), [§5.7](#57-crash-isolation) | The producer releases its actor when its body finishes, which a fixed 16-item buffer decides, and a wait on an actor stream is not part of cycle detection: calling the producer from inside the loop works for a short stream and stalls the program for a long one. |
 | Runtime-called hooks (`Hash`, `Eq`, ordering, `Display`, `Clone`, codec encode and decode) never suspend | [§3.6](#36-trait-system), [§6.4.6](#646-codecs) | A suspending body in these impls is accepted; only `framed` requires a non-suspending encoder. |
 | Arithmetic traits `Add`, `Sub`, `Neg`, `Mul`, `Div`, `Rem`, `MulBy<N>`, `DivBy<N>` | [§3.6](#36-trait-system), [§12.2](#122-operator-precedence-highest-to-lowest) | The traits do not exist; `+` on a user type is `E_BINARY_OPERAND_TYPES`. |
 | `#[open]` enums, and the standard library's open and closed enums | [Open enums](#open-enums-normative) | `#[open]` is `E_UNKNOWN_ATTRIBUTE`; every enum is closed, and `IoError` still has an `Other(i64)` variant. |

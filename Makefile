@@ -1468,7 +1468,9 @@ test-cabi: ## Test: C-ABI crate tests (excluded from the workspace run)
 # (libhew_runtime.a for wasm32-wasip1) is needed by wasm32-wasi eval tests
 # even when they are expected to fail before codegen (the linker search runs
 # before the fast typecheck path reports its diagnostic).
-test-compiler-pipeline: test-artifacts ## Test: lexer through CLI and package consumers
+# The CLI live tests launch a sibling executable from the hew-live package,
+# which the selected pipeline packages do not build.
+test-compiler-pipeline: test-artifacts $(if $(filter Linux Darwin,$(UNAME_S)),live-host) ## Test: lexer through CLI and package consumers
 	$(TEST_RUN_ENV) cargo nextest run --profile ci \
 		-p hew-lexer \
 		-p hew-parser \

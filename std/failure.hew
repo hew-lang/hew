@@ -120,6 +120,7 @@ pub type CrashNotification {
     kind: CrashKind;
 }
 
+// BEGIN GENERATED CRASH KIND
 /// Class of an actor crash, observed by crash and link hooks.
 ///
 /// These variants are the crash classes exposed at the link boundary; more
@@ -142,3 +143,4 @@ pub enum CrashKind {
     /// A turn's wait closed a cycle of actor waits that can never finish.
     WaitCycle;
 }
+// END GENERATED CRASH KIND

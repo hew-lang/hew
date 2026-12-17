@@ -122,3 +122,24 @@ fn test_encode_query_skips_invalid_lines_and_uses_first_equals() {
 fn test_encode_query_matches_existing_pair_encoding() {
     assert(url.encode_query("name=hello world\r\npage=1&2\nother=a+b") == "name=hello%20world&page=1%262&other=a%2Bb");
 }
+
+#[test]
+fn test_parse_and_resolve_surface_error_reasons() {
+    match url.parse("not a url") {
+        .Err(.Invalid { input, reason }) => {
+            assert(input == "not a url");
+            assert(reason.contains("relative URL without a base"));
+        }
+        _ => panic("expected UrlError.Invalid with parse reason"),
+    }
+    let base_url = url.parse("https://example.com/a/b").expect("valid URL");
+    match base_url.resolve("http://[::1") {
+        .Err(.Resolve { path, base, reason }) => {
+            assert(path == "http://[::1");
+            assert(base == "https://example.com/a/b");
+            assert(!reason.is_empty());
+        }
+        _ => panic("expected UrlError.Resolve with parse reason"),
+    }
+    base_url.close();
+}

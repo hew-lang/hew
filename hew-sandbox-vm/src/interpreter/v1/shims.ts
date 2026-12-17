@@ -15,7 +15,13 @@ import {
 } from "./crypto.js";
 import { executeEncoding, type EncodingFormat } from "./encoding-values.js";
 import { UrlHandleTable } from "./url.js";
-import { charProperty, charCase } from "../unicode.js";
+import {
+  charProperty,
+  charCase,
+  stringToUpper,
+  stringToLower,
+  stringTrim,
+} from "../unicode.js";
 import type { Pipes } from "./pipes.js";
 import type { ProtoMessage, WasmOwners } from "./wasm-owners.js";
 import type { CompiledRegex, WasmBridgeOptions } from "../types.js";
@@ -85,7 +91,13 @@ export interface ShimHost extends WasmBridgeOptions {
   readonly observe: import("./observe.js").RuntimeObservation;
   inActorTurn(): boolean;
   unixTimeMillis(): number;
-  errors(): { jwtError?: number; randomError?: number };
+  errors(): {
+    jwtError?: number;
+    jwtErrorDetail?: string;
+    passwordErrorKind?: number;
+    passwordErrorDetail?: string;
+    randomError?: number;
+  };
   monotonicTimeNanos(): bigint;
   fileError(
     operation: "HasError" | "LastErrorKind" | "LastErrno" | "LastError",
@@ -270,9 +282,23 @@ function hasUnicodeBridge(
     typeof bridge?.charProperties === "function" &&
     typeof bridge?.charToUpper === "function" &&
     typeof bridge?.charToLower === "function" &&
-    typeof bridge?.charToTitle === "function"
+    typeof bridge?.charToTitle === "function" &&
+    typeof bridge?.stringToUpper === "function" &&
+    typeof bridge?.stringToLower === "function" &&
+    typeof bridge?.stringTrim === "function"
   );
 }
+
+// VM programs always run on the deterministic scheduler. Its replay
+// seed is independent of the guest's mutable random generator.
+// Attribution is synchronous on the single driver. A turn still
+// cannot wait for its own completion.
+const observeReadU64: RuntimeShim = (host, args) =>
+  int(host.observe.read(text(args, 0)));
+const observeScrape: RuntimeShim = (host) => str(host.observe.scrape());
+const observeSeries: RuntimeShim = (host) => str(host.observe.series());
+const observeBarrier: RuntimeShim = (host) =>
+  int(host.inActorTurn() ? -1n : 0n);
 function refused(capability: string, native = false): Refused {
   return {
     kind: "refused",
@@ -672,8 +698,12 @@ const UNIT_FAMILIES = {
     return UNIT;
   },
   StringToBytes: (_host, args) => bytesValue(indexed(args, 0).encoded()),
-  StringToUppercase: (_host, args) => str(text(args, 0).toUpperCase()),
-  StringToLowercase: (_host, args) => str(text(args, 0).toLowerCase()),
+  StringToUppercase: bridged("unicodeBridge", (host, args) =>
+    str(stringToUpper(host.unicodeBridge, text(args, 0))),
+  ),
+  StringToLowercase: bridged("unicodeBridge", (host, args) =>
+    str(stringToLower(host.unicodeBridge, text(args, 0))),
+  ),
   StreamPipe: (host, args) => {
     const pair = host.newPipe!(Number(integer(args, 0)));
     const fields = [
@@ -709,8 +739,9 @@ const UNIT_FAMILIES = {
   StringEndsWith: (_host, args) => bool(text(args, 0).endsWith(text(args, 1))),
   StringContains: (_host, args) =>
     bool(indexed(args, 0).find(indexed(args, 1)) !== undefined),
-  StringTrim: (_host, args) =>
-    str(text(args, 0).replace(/^\p{White_Space}+|\p{White_Space}+$/gu, "")),
+  StringTrim: bridged("unicodeBridge", (host, args) =>
+    str(stringTrim(host.unicodeBridge, text(args, 0))),
+  ),
   StringLen: (_host, args) => int(BigInt(indexed(args, 0).scalarLength)),
   StringByteLen: (_host, args) => int(BigInt(indexed(args, 0).byteLength)),
   StringCursorStep: (_host, args) => {
@@ -1131,10 +1162,10 @@ const UNIT_FAMILIES = {
   MetricHistogramRecord: refused("MetricHistogramRecord"),
   MetricVecRegister: refused("MetricVecRegister"),
   MetricVecWith: refused("MetricVecWith"),
-  ObserveReadU64: refused("ObserveReadU64"),
-  ObserveScrape: refused("ObserveScrape"),
-  ObserveSeries: refused("ObserveSeries"),
-  ObserveBarrier: refused("ObserveBarrier"),
+  ObserveReadU64: observeReadU64,
+  ObserveScrape: observeScrape,
+  ObserveSeries: observeSeries,
+  ObserveBarrier: observeBarrier,
   RcClone: resumable({ handler: "shared", operation: "RcClone" }),
   RcDowngrade: resumable({ handler: "shared", operation: "RcDowngrade" }),
   RcDrop: refused("RcDrop"),
@@ -1901,7 +1932,8 @@ const EXTERN_SHIMS: Record<string, RuntimeShim | Ordinary | undefined> = {
   hew_env_set: (host, args) => {
     const name = text(args, 0);
     const value = text(args, 1);
-    if (!validEnvName(name) || value.includes("\0")) return int(-1n);
+    if (!validEnvName(name)) return int(-1n);
+    if (value.includes("\0")) return int(-2n);
     host.env.set(name, value);
     return int(0n);
   },
@@ -1911,7 +1943,10 @@ const EXTERN_SHIMS: Record<string, RuntimeShim | Ordinary | undefined> = {
     host.env.delete(name);
     return int(0n);
   },
-  hew_cwd: () => str("/"),
+  hew_cwd: (host) => {
+    host.setFileError(null);
+    return str("/");
+  },
   hew_path_absolute: (_, args) => {
     const path = text(args, 0);
     if (!path || path.includes("\0")) return str("");
@@ -1955,6 +1990,34 @@ const EXTERN_SHIMS: Record<string, RuntimeShim | Ordinary | undefined> = {
     return UNIT;
   },
   hew_stream_last_error: (host) => host.fileError("LastError"),
+  hew_errno_message: (_, args) => {
+    const code = Number(integer(args, 0));
+    if (code <= 0) return str("");
+    const messages: Record<number, string> = {
+      1: "operation not permitted",
+      2: "no such file or directory",
+      4: "interrupted system call",
+      5: "input/output error",
+      9: "bad file descriptor",
+      11: "resource temporarily unavailable",
+      12: "cannot allocate memory",
+      13: "permission denied",
+      17: "file exists",
+      20: "not a directory",
+      21: "is a directory",
+      22: "invalid argument",
+      28: "no space left on device",
+      32: "broken pipe",
+      36: "file name too long",
+      39: "directory not empty",
+      98: "address already in use",
+      99: "cannot assign requested address",
+      104: "connection reset by peer",
+      110: "connection timed out",
+      111: "connection refused",
+    };
+    return str(messages[code] ?? `OS error ${code}`);
+  },
   hew_io_write: (host, args) => checkedWrite(host, text(args, 0), false),
   hew_io_write_err: (host, args) => checkedWrite(host, text(args, 0), true),
 
@@ -2010,14 +2073,10 @@ const EXTERN_SHIMS: Record<string, RuntimeShim | Ordinary | undefined> = {
   hew_regex_replace: bridged("regexBridge", (_host, args) =>
     str(regexHandle(args)?.replace(text(args, 1), text(args, 2)) ?? ""),
   ),
-  // VM programs always run on the deterministic scheduler. Its replay
-  // seed is independent of the guest's mutable random generator.
-  // Attribution is synchronous on the single driver. A turn still
-  // cannot wait for its own completion.
-  hew_observe_read_u64: (host, args) => int(host.observe.read(text(args, 0))),
-  hew_observe_scrape: (host) => str(host.observe.scrape()),
-  hew_observe_series: (host) => str(host.observe.series()),
-  hew_observe_barrier: (host) => int(host.inActorTurn() ? -1n : 0n),
+  hew_observe_read_u64: observeReadU64,
+  hew_observe_scrape: observeScrape,
+  hew_observe_series: observeSeries,
+  hew_observe_barrier: observeBarrier,
   hew_test_driver_active: () => bool(true),
   hew_test_seed: (host) => int(host.driverSeed),
   hew_random_seed: (host, args) => {
@@ -2056,6 +2115,10 @@ const EXTERN_SHIMS: Record<string, RuntimeShim | Ordinary | undefined> = {
   hew_password_hash: auth("hew_password_hash", "entropy"),
   hew_password_hash_custom: auth("hew_password_hash_custom", "entropy"),
   hew_password_verify: auth("hew_password_verify"),
+  hew_password_last_error_kind: (host) =>
+    int(BigInt(host.errors().passwordErrorKind ?? 0)),
+  hew_password_last_error: (host) =>
+    str(host.errors().passwordErrorDetail ?? ""),
   hew_jwt_encode_hew: auth("hew_jwt_encode_hew"),
   hew_jwt_decode_hew: auth("hew_jwt_decode_hew", "clock"),
   hew_jwt_decode_with_policy_hew: auth(
@@ -2066,6 +2129,7 @@ const EXTERN_SHIMS: Record<string, RuntimeShim | Ordinary | undefined> = {
   hew_jwt_validate: auth("hew_jwt_validate", "clock"),
   hew_jwt_validate_with_policy: auth("hew_jwt_validate_with_policy", "clock"),
   hew_jwt_last_error_code: (host) => int(BigInt(host.errors().jwtError ?? 0)),
+  hew_jwt_last_error: (host) => str(host.errors().jwtErrorDetail ?? ""),
   hew_sha256_hew: bridged("cryptoBridge", (host, args) =>
     executeShaDigest(host.cryptoBridge, "sha256", args),
   ),
@@ -2153,6 +2217,9 @@ const EXTERN_SHIMS: Record<string, RuntimeShim | Ordinary | undefined> = {
   }),
   hew_url_parse: bridged("urlBridge", (host, args) =>
     host.urls!.parse(host.urlBridge, args),
+  ),
+  hew_url_last_error: bridged("urlBridge", (host) =>
+    host.urls!.lastErrorValue(),
   ),
   hew_url_is_valid: bridged("urlBridge", (host, args) =>
     host.urls!.isValid(args),

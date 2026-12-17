@@ -102,7 +102,7 @@ A rule has the form:
 on Input: Source => Target reenter when condition { field: value }
 ```
 
-`reenter` and `when condition` are optional. A rule with no body ends in `,`
+`reenter` and `when condition` are optional. A rule with no body ends in `;`
 and constructs a unit target; a rule to a fielded target writes the field list
 with the target name elided (`=> Opened { token: event.token }`). An expression
 body remains for a computed target, a rule that also emits, and the identity
@@ -153,7 +153,11 @@ I/O, actor interaction, spawning, suspension, unsafe access and
 execution-context reads are not admitted. The
 checker proves each selected call through its declaration identity or a closed
 pure runtime operation; unknown and indirect calls have no such proof and are
-rejected. The compiler does not infer purity from function names.
+rejected. Releasing a `#[resource]` runs its `close` and abandoning a
+`#[linear]` value runs its `#[on(abandon)]` hook, so the checker proves the
+purity of every `close` or `#[on(abandon)]` hook that a transition or its
+helpers can reach, the same way. The compiler does not infer purity from
+function names.
 
 A machine holds only data; the code that steps it owns resources. A state,
 event or output type that reaches a `#[resource]`, `#[linear]` or `#[opaque]`

@@ -3736,7 +3736,7 @@ fn run_client(scenario: string) -> i64 {
         connect_service_peer(port);
     } else if route == "connect" {
         match Node.connect("hew://production/disabled") {
-            .Err(.Config) => {}
+            .Err(.TransportUnavailable(_)) => {}
             _ => panic("route bypassed the transport policy"),
         }
         Node.connect("hew://production/orders").expect("connect by service name");

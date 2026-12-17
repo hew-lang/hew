@@ -3,11 +3,11 @@ import std.stream;
 fn choose(c: bool) -> (Sink<string>, Stream<string>) {
     let (s1, r1) = match stream.pipe(8) {
         .Ok(pair) => pair,
-        .Err(error) => panic(error),
+        .Err(error) => panic(to_string(error)),
     };
     let (s2, r2) = match stream.pipe(8) {
         .Ok(pair) => pair,
-        .Err(error) => panic(error),
+        .Err(error) => panic(to_string(error)),
     };
     if c {
         (s1, r1)

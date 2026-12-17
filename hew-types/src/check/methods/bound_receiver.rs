@@ -209,7 +209,6 @@ impl Checker {
                 trait_args,
                 requires_mutable_receiver: signature.requires_mutable_receiver,
                 consumes_receiver: signature.consumes_receiver,
-                returns_receiver_identity: signature.returns_receiver_identity,
             },
         );
     }

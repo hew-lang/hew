@@ -335,12 +335,12 @@ fn respond(
 ) -> impl Future<Output = io::Result<Response<Body>>> {
     let (sender, response) = oneshot::channel();
     let readable = match text_headers(request.headers()) {
-        Some(headers) => {
+        Ok(headers) => {
             let request = HewHttpRequest::received(request, headers, sender, Arc::clone(&wire));
             queue.push(Arrival::Request(Box::new(request)));
             true
         }
-        None => false,
+        Err(_) => false,
     };
     async move {
         if !readable {
@@ -366,15 +366,18 @@ fn respond(
     }
 }
 
-/// A request's headers, unless a value is not text a program could read.
-fn text_headers(headers: &hyper::HeaderMap) -> Option<Vec<(String, String)>> {
-    headers
-        .iter()
-        .map(|(name, value)| {
-            let value = std::str::from_utf8(value.as_bytes()).ok()?;
-            Some((name.to_string(), value.to_owned()))
-        })
-        .collect()
+/// Extract a request's headers as UTF-8 `(name, value)` pairs, returning an
+/// error naming the offending header if any value contains non-UTF-8 bytes
+/// rather than silently dropping it.
+pub(super) fn text_headers(headers: &hyper::HeaderMap) -> Result<Vec<(String, String)>, String> {
+    let mut pairs = Vec::with_capacity(headers.len());
+    for (name, value) in headers {
+        let value = std::str::from_utf8(value.as_bytes()).map_err(|_| {
+            format!("http.request.headers: header `{name}` contains invalid UTF-8 bytes")
+        })?;
+        pairs.push((name.to_string(), value.to_owned()));
+    }
+    Ok(pairs)
 }
 
 /// A whole response in plain text.

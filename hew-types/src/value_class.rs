@@ -923,7 +923,6 @@ fn classify_uncached(
             | BuiltinType::CrashAction
             | BuiltinType::CrashKind
             | BuiltinType::SendError
-            | BuiltinType::NodeError
             | BuiltinType::LookupError
             | BuiltinType::RegisterError
             | BuiltinType::LinkError
@@ -946,6 +945,8 @@ fn classify_uncached(
             | BuiltinType::ActorHandle
             | BuiltinType::HewActor => bits,
             BuiltinType::String | BuiltinType::Bytes => cow_retain,
+            // Each `NodeError` variant carries an owned diagnostic `string`.
+            BuiltinType::NodeError => (ValueClass::CowValue, CloneKind::FieldWise),
             // Enums whose class is the join over their payload arguments.
             BuiltinType::Option | BuiltinType::Result => {
                 aggregate_facts(&classify_all(args, decls, walk)?)

@@ -43,8 +43,8 @@ const BUILTIN_ENUM_ABI: &[BuiltinEnumAbi] = &[
     BuiltinEnumAbi {
         module: "std.builtins",
         name: "NodeError",
-        variant_count: 4,
-        order_fingerprint: 0x71e5_1619_5fbd_0372,
+        variant_count: 8,
+        order_fingerprint: 0xedcb_9d78_8c09_6090,
         suppress_from_sandbox_emit: true,
     },
     BuiltinEnumAbi {
@@ -299,7 +299,7 @@ fn impl_target_name(decl: &ImplDecl) -> Option<&str> {
 }
 
 /// One builtin enum variant with its payload. The layout catalog describes
-/// unit variants and tuple variants of `i64` fields.
+/// unit variants and tuple variants of `i64` or `string` fields.
 fn derive_variant(
     module: &str,
     enum_name: &str,
@@ -314,14 +314,14 @@ fn derive_variant(
             .ok_or_else(|| {
                 format!(
                     "{module}::{enum_name} variant `{}` carries a payload the builtin enum \
-                     layout catalog cannot describe; only `i64` fields are supported",
+                     layout catalog cannot describe; only `i64` and `string` fields are supported",
                     variant.name
                 )
             })?,
         hew_parser::ast::VariantKind::Struct(_) => {
             return Err(format!(
                 "{module}::{enum_name} has record variant `{}`; the builtin enum layout \
-                 catalog supports unit and `i64` tuple variants",
+                 catalog supports unit and `i64`/`string` tuple variants",
                 variant.name
             ));
         }
@@ -338,7 +338,11 @@ fn builtin_payload(field: &TypeExpr) -> Option<&'static str> {
         TypeExpr::Named {
             path,
             type_args: None,
-        } if path.as_single().map(|ident| ident.name.as_str()) == Some("i64") => Some("I64"),
+        } => match path.as_single().map(|ident| ident.name.as_str()) {
+            Some("i64") => Some("I64"),
+            Some("string") => Some("String"),
+            _ => None,
+        },
         _ => None,
     }
 }

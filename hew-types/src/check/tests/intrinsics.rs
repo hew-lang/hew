@@ -25,9 +25,46 @@ fn intrinsic_in_floor_module_is_accepted() {
 #[test]
 fn intrinsic_in_user_root_module_is_rejected() {
     // A user program declaring `#[intrinsic]` at the root module must be
-    // rejected: the root/user module is never a floor module (fail-closed).
+    // rejected with `E_UNKNOWN_ATTRIBUTE` per HEW-SPEC-2026 §12.6.
     let output = check_source_allowing_prelude_redeclaration(
         r#"#[intrinsic("math.sqrt")] pub fn sqrt(x: f64) -> f64;"#,
+    );
+    assert!(
+        output.errors.iter().any(|e| matches!(
+            &e.kind,
+            TypeErrorKind::UnknownAttribute { name } if name == "intrinsic"
+        ) && e.kind.as_kind_str() == "E_UNKNOWN_ATTRIBUTE"),
+        "root-module `#[intrinsic]` declaration must be rejected with E_UNKNOWN_ATTRIBUTE, got: {:?}",
+        output.errors
+    );
+    assert!(output.intrinsic_declarations.is_empty());
+}
+
+#[test]
+fn intrinsic_in_non_floor_module_is_rejected() {
+    // A non-stdlib user `app` module is rejected with `E_UNKNOWN_ATTRIBUTE`.
+    let output = check_source_in_module_allowing_prelude_redeclaration(
+        r#"#[intrinsic("math.sqrt")] pub fn sqrt(x: f64) -> f64;"#,
+        vec!["app".to_string()],
+    );
+    assert!(
+        output.errors.iter().any(|e| matches!(
+            &e.kind,
+            TypeErrorKind::UnknownAttribute { name } if name == "intrinsic"
+        ) && e.kind.as_kind_str() == "E_UNKNOWN_ATTRIBUTE"),
+        "user module `app` declaring `#[intrinsic]` must be rejected with E_UNKNOWN_ATTRIBUTE, got: {:?}",
+        output.errors
+    );
+    assert!(output.intrinsic_declarations.is_empty());
+}
+
+#[test]
+fn intrinsic_in_canonical_non_floor_std_module_is_rejected_as_outside_floor() {
+    // Inside canonical `std/`, substrate attributes are recognized, but a
+    // non-floor stdlib module (`std.io`) still triggers `E_INTRINSIC_OUTSIDE_FLOOR`.
+    let output = check_source_in_canonical_std_module(
+        r#"#[intrinsic("math.sqrt")] pub fn sqrt(x: f64) -> f64;"#,
+        &["std".to_string(), "io".to_string()],
     );
     let hit = output.errors.iter().find_map(|e| match &e.kind {
         TypeErrorKind::IntrinsicOutsideFloor {
@@ -37,32 +74,10 @@ fn intrinsic_in_user_root_module_is_rejected() {
         _ => None,
     });
     let (key, module) =
-        hit.expect("root-module `#[intrinsic]` declaration must be rejected as outside the floor");
-    assert_eq!(key, "math.sqrt", "diagnostic must name the intrinsic key");
-    assert_eq!(
-        module, "(root)",
-        "diagnostic must label the offending module as the root/user module"
-    );
-}
-
-#[test]
-fn intrinsic_in_non_floor_module_is_rejected() {
-    // A non-floor module (here a user `app` module) is likewise rejected,
-    // proving the gate is an explicit allowlist, not "any module with a path".
-    let output = check_source_in_module_allowing_prelude_redeclaration(
-        r#"#[intrinsic("math.sqrt")] pub fn sqrt(x: f64) -> f64;"#,
-        vec!["app".to_string()],
-    );
-    let hit = output.errors.iter().find_map(|e| match &e.kind {
-        TypeErrorKind::IntrinsicOutsideFloor { module, .. } => Some(module.clone()),
-        _ => None,
-    });
-    assert_eq!(
-        hit.as_deref(),
-        Some("app"),
-        "non-floor module `app` must be rejected with its path in the diagnostic, got: {:?}",
-        output.errors
-    );
+        hit.expect("non-floor canonical stdlib module must emit IntrinsicOutsideFloor");
+    assert_eq!(key, "math.sqrt");
+    assert_eq!(module, "std.io");
+    assert!(output.intrinsic_declarations.is_empty());
 }
 
 #[test]
@@ -72,11 +87,12 @@ fn std_math_spelling_without_canonical_source_is_rejected() {
         vec!["std".to_string(), "math".to_string()],
     );
     assert!(
-        output
-            .errors
-            .iter()
-            .any(|e| matches!(e.kind, TypeErrorKind::IntrinsicOutsideFloor { .. })),
-        "a user module merely named std.math must not acquire compiler-intrinsic authority"
+        output.errors.iter().any(|e| matches!(
+            &e.kind,
+            TypeErrorKind::UnknownAttribute { name } if name == "intrinsic"
+        )),
+        "a user module merely named std.math must not acquire compiler-intrinsic authority, got: {:?}",
+        output.errors
     );
     assert!(output.intrinsic_declarations.is_empty());
 }
@@ -113,7 +129,8 @@ impl MathHelper {
     #[intrinsic("math.sqrt")] pub fn sqrt(x: f64) -> f64;
 }
 "#;
-    let output = check_source_in_module(source, vec!["std".to_string(), "math".to_string()]);
+    let output =
+        check_source_in_canonical_std_module(source, &["std".to_string(), "math".to_string()]);
 
     // Leg 1: must NOT be in intrinsic_declarations.
     let method_key_present = output
@@ -196,27 +213,17 @@ fn mem_intrinsic_in_floor_module_is_accepted() {
 #[test]
 fn mem_intrinsic_in_user_root_module_is_rejected() {
     // A user program declaring a `mem.*` intrinsic at the root module must be
-    // rejected: the memory floor is compiler-internal-only, so no
-    // user-reachable module can wire itself to the allocator primitives. This
-    // is validation candidate 3 (the surface-immutability acceptance gate) as
-    // an executable assertion.
+    // rejected with `E_UNKNOWN_ATTRIBUTE` per HEW-SPEC-2026 §12.6.
     let output = check_source(
         r#"#[intrinsic("mem.alloc")] pub fn alloc(size: u64, align: u64) -> *mut u8;"#,
     );
-    let hit = output.errors.iter().find_map(|e| match &e.kind {
-        TypeErrorKind::IntrinsicOutsideFloor {
-            intrinsic_key,
-            module,
-        } => Some((intrinsic_key.clone(), module.clone())),
-        _ => None,
-    });
-    let (key, module) = hit.expect(
-        "root-module `#[intrinsic(\"mem.alloc\")]` declaration must be rejected outside the floor",
-    );
-    assert_eq!(key, "mem.alloc", "diagnostic must name the intrinsic key");
-    assert_eq!(
-        module, "(root)",
-        "diagnostic must label the offending module as the root/user module"
+    assert!(
+        output.errors.iter().any(|e| matches!(
+            &e.kind,
+            TypeErrorKind::UnknownAttribute { name } if name == "intrinsic"
+        ) && e.kind.as_kind_str() == "E_UNKNOWN_ATTRIBUTE"),
+        "root-module `#[intrinsic(\"mem.alloc\")]` declaration must be rejected with E_UNKNOWN_ATTRIBUTE, got: {:?}",
+        output.errors
     );
     // Fail-closed: a rejected declaration must NOT leak into the live
     // intrinsic dispatch table.
@@ -229,23 +236,20 @@ fn mem_intrinsic_in_user_root_module_is_rejected() {
 
 #[test]
 fn mem_intrinsic_in_non_floor_module_is_rejected() {
-    // A non-floor `app` module is likewise rejected — the allowlist is an
-    // explicit enumeration (`std.math`, `std.mem`), not a prefix/path match.
-    // Pins the gate-regression behaviour (validation candidate 7) for `std.mem`.
+    // A non-stdlib `app` module is rejected with `E_UNKNOWN_ATTRIBUTE`.
     let output = check_source_in_module(
         r#"#[intrinsic("mem.dealloc")] pub fn dealloc(ptr: *mut u8, size: u64, align: u64);"#,
         vec!["app".to_string()],
     );
-    let hit = output.errors.iter().find_map(|e| match &e.kind {
-        TypeErrorKind::IntrinsicOutsideFloor { module, .. } => Some(module.clone()),
-        _ => None,
-    });
-    assert_eq!(
-        hit.as_deref(),
-        Some("app"),
-        "non-floor module `app` must be rejected with its path in the diagnostic, got: {:?}",
+    assert!(
+        output.errors.iter().any(|e| matches!(
+            &e.kind,
+            TypeErrorKind::UnknownAttribute { name } if name == "intrinsic"
+        ) && e.kind.as_kind_str() == "E_UNKNOWN_ATTRIBUTE"),
+        "non-stdlib module `app` must be rejected with E_UNKNOWN_ATTRIBUTE, got: {:?}",
         output.errors
     );
+    assert!(output.intrinsic_declarations.is_empty());
 }
 
 #[test]
@@ -509,10 +513,10 @@ fn utf8_spelling_without_canonical_source_is_rejected() {
             check_source_in_module(source, module)
         };
         assert!(
-            output
-                .errors
-                .iter()
-                .any(|error| matches!(error.kind, TypeErrorKind::IntrinsicOutsideFloor { .. })),
+            output.errors.iter().any(|error| matches!(
+                &error.kind,
+                TypeErrorKind::UnknownAttribute { name } if name == "intrinsic"
+            )),
             "{:?}",
             output.errors
         );
@@ -573,14 +577,79 @@ fn utf8_module_with_another_floors_source_path_is_rejected() {
     };
     let output = Checker::new(test_registry()).check_program(&program);
     assert!(
-        output
-            .errors
-            .iter()
-            .any(|error| matches!(error.kind, TypeErrorKind::IntrinsicOutsideFloor { .. })),
+        output.errors.iter().any(|error| matches!(
+            &error.kind,
+            TypeErrorKind::UnknownAttribute { name } if name == "intrinsic"
+        )),
         "{:?}",
         output.errors
     );
     assert!(output.intrinsic_declarations.is_empty());
+}
+
+#[test]
+fn substrate_attributes_outside_std_are_rejected_with_unknown_attribute() {
+    let cases = [
+        (
+            "lang_item",
+            r#"#[lang_item("custom_item")] type FakeType { x: i64; }"#,
+        ),
+        (
+            "lang_item",
+            r#"#[lang_item("custom_trait")] trait FakeTrait { #[lang_item("custom_method")] fn f(self) -> i64; }"#,
+        ),
+        (
+            "intrinsic",
+            r#"#[intrinsic("math.sqrt")] pub fn my_sqrt(x: f64) -> f64;"#,
+        ),
+        (
+            "runtime_capability",
+            r#"extern "C" { #[runtime_capability(ambient)] fn my_ext(); }"#,
+        ),
+        (
+            "runtime",
+            "type Holder {} impl Holder { #[runtime(family = BytesLen)] fn measure(self) -> i64 { 0 } }",
+        ),
+    ];
+
+    for (expected_name, source) in cases {
+        let output = check_source(source);
+        assert!(
+            output.errors.iter().any(|error| matches!(
+                &error.kind,
+                TypeErrorKind::UnknownAttribute { name } if name == expected_name
+            ) && error.kind.as_kind_str() == "E_UNKNOWN_ATTRIBUTE"),
+            "root source `{source}` must emit E_UNKNOWN_ATTRIBUTE for `#[{expected_name}]`, got: {:?}",
+            output.errors
+        );
+        assert!(
+            output.lang_items.get("custom_item").is_none()
+                && output.lang_items.get("custom_trait").is_none()
+                && output.lang_items.get("custom_method").is_none(),
+            "non-std lang_item must not pollute lang_items registry"
+        );
+
+        let user_mod_output = check_source_in_module(source, vec!["app".to_string()]);
+        assert!(
+            user_mod_output.errors.iter().any(|error| matches!(
+                &error.kind,
+                TypeErrorKind::UnknownAttribute { name } if name == expected_name
+            ) && error.kind.as_kind_str() == "E_UNKNOWN_ATTRIBUTE"),
+            "user module source `{source}` must emit E_UNKNOWN_ATTRIBUTE for `#[{expected_name}]`, got: {:?}",
+            user_mod_output.errors
+        );
+
+        let fake_std_output =
+            check_source_in_module(source, vec!["std".to_string(), "builtins".to_string()]);
+        assert!(
+            fake_std_output.errors.iter().any(|error| matches!(
+                &error.kind,
+                TypeErrorKind::UnknownAttribute { name } if name == expected_name
+            ) && error.kind.as_kind_str() == "E_UNKNOWN_ATTRIBUTE"),
+            "spoofed std.builtins module `{source}` must emit E_UNKNOWN_ATTRIBUTE for `#[{expected_name}]`, got: {:?}",
+            fake_std_output.errors
+        );
+    }
 }
 
 #[test]

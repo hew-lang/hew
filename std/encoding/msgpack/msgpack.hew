@@ -25,49 +25,110 @@
 
 import std.encoding.wire;
 
-/// A conversion the codec refused, with its reason.
+/// Why a JSON↔MessagePack conversion failed.
 pub enum MsgpackError {
-    /// The JSON text was invalid or could not be encoded.
-    Encode(string);
-    /// The bytes were not valid MessagePack or could not become JSON.
-    Decode(string);
+    /// The input string was not valid JSON.
+    InvalidJson(string);
+    /// The value cannot be represented in the target format (for example a non-finite float, binary buffer, or non-string map key in JSON).
+    UnsupportedValue(string);
+    /// The bytes were not valid MessagePack, were truncated, or exceeded the nesting limit.
+    InvalidMsgpack(string);
+    /// Another codec failure occurred (for example an empty input buffer or allocation failure).
+    CodecFailed(string);
+}
+
+impl Display for MsgpackError {
+    fn fmt(self) -> string {
+        match self {
+            MsgpackError.InvalidJson(reason) => if reason.starts_with("msgpack:") {
+                reason
+            } else {
+                f"msgpack: invalid JSON: {reason}"
+            }
+            MsgpackError.UnsupportedValue(reason) => if reason.starts_with("msgpack:") {
+                reason
+            } else {
+                f"msgpack: unsupported value: {reason}"
+            }
+            MsgpackError.InvalidMsgpack(reason) => if reason.starts_with("msgpack:") {
+                reason
+            } else {
+                f"msgpack: invalid MessagePack: {reason}"
+            }
+            MsgpackError.CodecFailed(reason) => if reason.starts_with("msgpack:") {
+                reason
+            } else {
+                f"msgpack: codec failed: {reason}"
+            }
+        }
+    }
 }
 
 impl Error for MsgpackError {}
 
+// Structured error-kind tags mirrored from `hew-std/src/msgpack.rs`.
+const MSGPACK_ERROR_OK: i32 = 0;
+
+const MSGPACK_ERROR_INVALID_JSON: i32 = 1;
+
+const MSGPACK_ERROR_UNSUPPORTED_VALUE: i32 = 2;
+
+const MSGPACK_ERROR_INVALID_MSGPACK: i32 = 3;
+
+/// Read the structured error from the most recent codec call, if any.
+fn last_error() -> Option<MsgpackError> {
+    let kind = unsafe {
+        hew_msgpack_last_error_kind()
+    };
+    if kind == MSGPACK_ERROR_OK {
+        return .None;
+    }
+    let reason = unsafe {
+        hew_msgpack_last_error()
+    };
+    if kind == MSGPACK_ERROR_INVALID_JSON {
+        .Some(MsgpackError.InvalidJson(reason))
+    } else if kind == MSGPACK_ERROR_UNSUPPORTED_VALUE {
+        .Some(MsgpackError.UnsupportedValue(reason))
+    } else if kind == MSGPACK_ERROR_INVALID_MSGPACK {
+        .Some(MsgpackError.InvalidMsgpack(reason))
+    } else {
+        .Some(MsgpackError.CodecFailed(reason))
+    }
+}
+
 /// Encode a JSON string to MessagePack binary.
 ///
-/// Fails with `MsgpackError.Encode` on invalid JSON or serialization failure. The codec's
-/// own reason slot decides success, not the length of the result, so a
-/// legitimately short encoding is never mistaken for a failure.
+/// Fails with `MsgpackError.InvalidJson` on invalid JSON,
+/// `MsgpackError.UnsupportedValue` if a value cannot be encoded, or
+/// `MsgpackError.CodecFailed` on another codec failure. The codec's own error
+/// slot decides success, not the length of the result, so a legitimately short
+/// encoding is never mistaken for a failure.
 pub fn from_json(json: string) -> bytes fails MsgpackError {
     let data = unsafe {
         hew_msgpack_from_json_hew(json)
     };
-    let reason = unsafe {
-        hew_msgpack_last_error()
-    };
-    if reason.len() > 0 {
-        return error MsgpackError.Encode(reason);
+    match last_error() {
+        .Some(err) => return error err,
+        .None => data,
     }
-    data
 }
 
 /// Decode a MessagePack `bytes` buffer to a JSON string.
 ///
-/// Fails with `MsgpackError.Decode` on invalid input or deserialization
-/// failure.
+/// Fails with `MsgpackError.InvalidMsgpack` on malformed, truncated, or
+/// too-deep MessagePack input, `MsgpackError.UnsupportedValue` on values that
+/// have no JSON representation (such as non-finite floats, binary buffers, or
+/// non-string map keys), or `MsgpackError.CodecFailed` on empty input or
+/// allocation failure.
 pub fn to_json(data: bytes) -> string fails MsgpackError {
     let json = unsafe {
         hew_msgpack_to_json_hew(data)
     };
-    let reason = unsafe {
-        hew_msgpack_last_error()
-    };
-    if reason.len() > 0 {
-        return error MsgpackError.Decode(reason);
+    match last_error() {
+        .Some(err) => return error err,
+        .None => json,
     }
-    json
 }
 
 /// Encode any data value as MessagePack bytes. Records encode as objects keyed by
@@ -85,4 +146,5 @@ extern "C" {
     fn hew_msgpack_from_json_hew(json: string) -> bytes;
     fn hew_msgpack_to_json_hew(data: bytes) -> string;
     fn hew_msgpack_last_error() -> string;
+    fn hew_msgpack_last_error_kind() -> i32;
 }

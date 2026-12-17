@@ -71,7 +71,8 @@ pub unsafe fn string_is_immortal(value: *const HewString) -> bool {
     !value.is_null()
         && unsafe { (*header(value)).rc.load(Ordering::Relaxed) } == STRING_IMMORTAL_REFCOUNT
 }
-const INDEX_STRIDE: usize = 32;
+/// Scalar stride of the non-ASCII UTF-8 offset index appended to a string header.
+pub const INDEX_STRIDE: usize = 32;
 
 // Non-ASCII allocations keep a byte offset for every INDEX_STRIDE-th scalar
 // after the UTF-8 capacity. The table belongs to the same allocation and is

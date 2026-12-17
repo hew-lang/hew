@@ -245,6 +245,9 @@ pub(crate) const NATIVE_ONLY_WASM_RECEIVERS: &[(&str, WasmUnsupportedFeature)] =
     ("std.net.quic.QUICConnection", WasmUnsupportedFeature::Quic),
     ("std.net.quic.QUICStream", WasmUnsupportedFeature::Quic),
     ("std.net.quic.QUICEvent", WasmUnsupportedFeature::Quic),
+    ("std.net.PeerSession", WasmUnsupportedFeature::Distributed),
+    ("std.net.Export", WasmUnsupportedFeature::Distributed),
+    ("std.net.cluster.Subscription", WasmUnsupportedFeature::Distributed),
 ];
 
 /// Generated canonical native-only module identities for sandbox and checker consumers.
@@ -280,6 +283,7 @@ pub const DETERMINISTIC_FUNCTION_REJECTIONS: &[HostOperation] = &[
     HostOperation { identity: "std.process.run_argv", capability: WasmCapabilityId("process-execution") },
     HostOperation { identity: "std.process.start", capability: WasmCapabilityId("process-execution") },
     HostOperation { identity: "std.process.start_with_options", capability: WasmCapabilityId("process-execution") },
+    HostOperation { identity: "std.process.Command.output", capability: WasmCapabilityId("process-execution") },
     HostOperation { identity: "std.process.Command.output_with_options", capability: WasmCapabilityId("process-execution") },
     HostOperation { identity: "std.process.Child.wait", capability: WasmCapabilityId("process-execution") },
     HostOperation { identity: "std.process.Child.try_wait", capability: WasmCapabilityId("process-execution") },
@@ -378,6 +382,7 @@ pub const DETERMINISTIC_ENDPOINT_REJECTIONS: &[HostOperation] = &[
     HostOperation { identity: "hew_node_api_connect_string", capability: WasmCapabilityId("distributed") },
     HostOperation { identity: "hew_node_api_id", capability: WasmCapabilityId("distributed") },
     HostOperation { identity: "hew_node_api_identity_key", capability: WasmCapabilityId("distributed") },
+    HostOperation { identity: "hew_node_last_error", capability: WasmCapabilityId("distributed") },
     HostOperation { identity: "hew_node_name_register", capability: WasmCapabilityId("distributed") },
     HostOperation { identity: "hew_node_name_unregister", capability: WasmCapabilityId("distributed") },
     HostOperation { identity: "hew_node_name_whereis", capability: WasmCapabilityId("distributed") },
@@ -414,6 +419,7 @@ pub const GENERATE_FUNCTION_REJECTIONS: &[HostOperation] = &[
     HostOperation { identity: "std.process.run_argv", capability: WasmCapabilityId("process-execution") },
     HostOperation { identity: "std.process.start", capability: WasmCapabilityId("process-execution") },
     HostOperation { identity: "std.process.start_with_options", capability: WasmCapabilityId("process-execution") },
+    HostOperation { identity: "std.process.Command.output", capability: WasmCapabilityId("process-execution") },
     HostOperation { identity: "std.process.Command.output_with_options", capability: WasmCapabilityId("process-execution") },
     HostOperation { identity: "std.process.Child.wait", capability: WasmCapabilityId("process-execution") },
     HostOperation { identity: "std.process.Child.try_wait", capability: WasmCapabilityId("process-execution") },
@@ -543,6 +549,7 @@ pub const GENERATE_ENDPOINT_REJECTIONS: &[HostOperation] = &[
     HostOperation { identity: "hew_node_api_connect_string", capability: WasmCapabilityId("distributed") },
     HostOperation { identity: "hew_node_api_id", capability: WasmCapabilityId("distributed") },
     HostOperation { identity: "hew_node_api_identity_key", capability: WasmCapabilityId("distributed") },
+    HostOperation { identity: "hew_node_last_error", capability: WasmCapabilityId("distributed") },
     HostOperation { identity: "hew_node_name_register", capability: WasmCapabilityId("distributed") },
     HostOperation { identity: "hew_node_name_unregister", capability: WasmCapabilityId("distributed") },
     HostOperation { identity: "hew_node_name_whereis", capability: WasmCapabilityId("distributed") },

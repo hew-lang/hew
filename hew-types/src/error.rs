@@ -1111,6 +1111,14 @@ pub enum TypeErrorKind {
     NotIndexable,
     /// A constant index that is outside a fixed-size value.
     IndexOutOfRange,
+    /// Integer or duration division or remainder by a compile-time zero divisor.
+    DivisionByZero,
+    /// Constant shift count is negative or at least the bit width of the left operand.
+    ShiftOverflow,
+    /// Constant duration is invalid for a deadline or timer construct.
+    InvalidDuration,
+    /// Constant argument violates a panicking precondition of a standard-library call.
+    InvalidStdlibArgument,
     /// `for` over a value that cannot be iterated.
     NotIterable,
     /// `break` or `continue` outside a loop.
@@ -1720,6 +1728,18 @@ pub enum TypeErrorKind {
         /// The closed intrinsic catalogue key.
         intrinsic_key: String,
     },
+    /// A compiler-internal substrate attribute (e.g. `#[lang_item]`,
+    /// `#[intrinsic]`, `#[runtime_capability]`, `#[runtime]`) was used outside
+    /// the canonical standard library (`std/`).
+    ///
+    /// Per HEW-SPEC-2026 §12.6, substrate attributes outside `std/` report
+    /// `E_UNKNOWN_ATTRIBUTE` in the same way an invented attribute name does.
+    ///
+    /// Envelope code: `E_UNKNOWN_ATTRIBUTE`.
+    UnknownAttribute {
+        /// The attribute name (without `#[...]`).
+        name: String,
+    },
     /// A struct-init expression attempted to directly construct an `#[opaque]`
     /// handle type.
     ///
@@ -1824,6 +1844,10 @@ impl TypeErrorKind {
             Self::NotComparable => "E_NOT_COMPARABLE",
             Self::NotIndexable => "E_NOT_INDEXABLE",
             Self::IndexOutOfRange => "E_INDEX_OUT_OF_RANGE",
+            Self::DivisionByZero => "E_DIVISION_BY_ZERO",
+            Self::ShiftOverflow => "E_SHIFT_OVERFLOW",
+            Self::InvalidDuration => "E_INVALID_DURATION",
+            Self::InvalidStdlibArgument => "E_INVALID_STDLIB_ARG",
             Self::NotIterable => "E_NOT_ITERABLE",
             Self::BreakOutsideLoop => "E_BREAK_OUTSIDE_LOOP",
             Self::UnknownLoopLabel => "E_UNKNOWN_LOOP_LABEL",
@@ -1948,6 +1972,7 @@ impl TypeErrorKind {
             Self::IntrinsicOutsideFloor { .. } => "E_INTRINSIC_OUTSIDE_FLOOR",
             Self::IntrinsicOnMethod { .. } => "E_INTRINSIC_ON_METHOD",
             Self::IntrinsicSignatureMismatch { .. } => "E_INTRINSIC_SIGNATURE_MISMATCH",
+            Self::UnknownAttribute { .. } => "E_UNKNOWN_ATTRIBUTE",
             Self::RefutableLetPattern { .. } => "E_REFUTABLE_LET",
             Self::LetElseDoesNotDiverge => "E_LET_ELSE_FALLTHROUGH",
             Self::NamedArgUnknown => "E_NAMED_ARG_UNKNOWN",
@@ -1994,7 +2019,11 @@ impl TypeErrorKind {
             Self::InvalidOperator => "An operator is applied to operand types it does not support.",
             Self::NotComparable => "Equality or ordering comparison on a type with no `Eq` or `PartialOrd` implementation.",
             Self::NotIndexable => "`[]` is used on a value that does not support indexing.",
-            Self::IndexOutOfRange => "A constant index is outside the bounds of a fixed-size value.",
+            Self::IndexOutOfRange => "A constant index is negative or outside the bounds of a fixed-size value.",
+            Self::DivisionByZero => "Integer or duration division or remainder by a compile-time zero divisor.",
+            Self::ShiftOverflow => "Constant shift count is negative or at least the target integer bit width.",
+            Self::InvalidDuration => "Constant duration is invalid for a scope deadline, select timeout or actor timer.",
+            Self::InvalidStdlibArgument => "Constant argument violates an unconditionally-trapping standard-library precondition.",
             Self::NotIterable => "`for` loop over a value that cannot be iterated.",
             Self::BreakOutsideLoop => "`break` or `continue` is used outside a loop.",
             Self::UnknownLoopLabel => "`break` or `continue` names a label that no enclosing loop has.",
@@ -2269,6 +2298,7 @@ impl TypeErrorKind {
             Self::IntrinsicSignatureMismatch { .. } => {
                 "`#[intrinsic(\"...\")]` declaration signature disagrees with the runtime contract."
             }
+            Self::UnknownAttribute { .. } => "An attribute is not defined.",
             Self::RefutableLetPattern { .. } => {
                 "Refutable pattern used in a `let` binding without `else`; use `if let`, `let ... else`, or `match`."
             }
@@ -2324,6 +2354,10 @@ impl TypeErrorKind {
             Self::NotComparable,
             Self::NotIndexable,
             Self::IndexOutOfRange,
+            Self::DivisionByZero,
+            Self::ShiftOverflow,
+            Self::InvalidDuration,
+            Self::InvalidStdlibArgument,
             Self::NotIterable,
             Self::BreakOutsideLoop,
             Self::UnknownLoopLabel,
@@ -2517,6 +2551,9 @@ impl TypeErrorKind {
             },
             Self::IntrinsicSignatureMismatch {
                 intrinsic_key: "alloc".into(),
+            },
+            Self::UnknownAttribute {
+                name: "lang_item".into(),
             },
             Self::RefutableLetPattern {
                 kind_label: "literal".into(),

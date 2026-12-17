@@ -1353,8 +1353,7 @@ impl Parser<'_> {
         let doc_comment = self.collect_doc_comments();
         let attrs = self.parse_attributes();
         // Only a method signature carries a legal attribute (the substrate
-        // set and `#[returns_receiver]`); an associated `type` declaration
-        // carries none.
+        // set); an associated `type` declaration carries none.
         let trait_item_attr_position = if self.peek() == Some(&Token::Fn) {
             AttrPosition::TraitMethod
         } else {
@@ -1551,7 +1550,7 @@ impl Parser<'_> {
             let doc_comment = self.collect_doc_comments();
             let method_attrs = self.parse_attributes();
             // `fn` methods carry the impl-method attribute set
-            // (`#[extern_symbol]`, the substrate set, `#[returns_receiver]`);
+            // (`#[extern_symbol]`, `#[on(abandon)]`, and the substrate set);
             // a `type` alias inside an impl block carries none. Look past an
             // optional `pub`/`package` modifier without consuming it.
             let impl_item_probe = if matches!(self.peek(), Some(Token::Pub | Token::Package)) {

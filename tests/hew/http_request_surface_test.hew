@@ -17,29 +17,49 @@ actor RawPeer {
 
 #[test]
 #[real_time]
-fn test_unsupported_method_returns_request_error() {
+fn test_unsupported_method_returns_invalid_request_error() {
     match client.request("TRACE", "http://127.0.0.1/", "", []) {
-        .Err(client.HttpError.Request(detail)) => assert(detail.contains("unsupported HTTP method")),
-        _ => panic("unsupported method must return a request error"),
+        .Err(client.HttpError.InvalidRequest(detail)) => assert(detail.contains("unsupported HTTP method")),
+        _ => panic("unsupported method must return an InvalidRequest error"),
     }
     assert(client.request_string("TRACE", "http://127.0.0.1/", "", []).is_err());
+    match client.get("://not-a-valid-url") {
+        .Err(client.HttpError.InvalidRequest(detail)) => assert(!detail.is_empty()),
+        _ => panic("malformed URL must return an InvalidRequest error"),
+    }
 }
 
 #[test]
 #[real_time]
-fn test_transport_failure_is_not_an_empty_body() {
+fn test_transport_failure_returns_connect_error() {
     let listener = net.listen("127.0.0.1:0").expect("reserve port");
     let port = listener.local_port();
     listener.close();
     match client.get_string(f"http://127.0.0.1:{port}/") {
-        .Err(client.HttpError.Request(detail)) => assert(!detail.is_empty()),
-        _ => panic("closed port must return a transport error"),
+        .Err(client.HttpError.Connect(detail)) => assert(!detail.is_empty()),
+        _ => panic("closed port must return a Connect error"),
     }
 }
 
 #[test]
 #[real_time]
-fn test_absent_and_empty_headers_are_distinct() {
+fn test_malformed_response_returns_protocol_error() {
+    let listener = net.listen("127.0.0.1:0").expect("listen");
+    let port = listener.local_port();
+    let peer = spawn RawPeer { listener, response: b"NOT-HTTP GARBAGE\r\n\r\n" };
+    let serving = fork peer.serve();
+    match client.get_string(f"http://127.0.0.1:{port}/") {
+        .Err(client.HttpError.Protocol(detail)) => assert(!detail.is_empty()),
+        _ => panic("malformed HTTP reply must return a Protocol error"),
+    }
+    assert((await serving).is_ok());
+    stop(peer);
+    stopped(peer);
+}
+
+#[test]
+#[real_time]
+fn test_absent_empty_and_invalid_headers_are_distinct() {
     let listener = net.listen("127.0.0.1:0").expect("listen");
     let port = listener.local_port();
     let peer = spawn RawPeer { listener, response: b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\nX-Empty: \r\nConnection: close\r\n\r\n" };
@@ -49,6 +69,15 @@ fn test_absent_and_empty_headers_are_distinct() {
     assert(response.header("x-empty").expect("empty header") == .Some(""));
     assert(response.header("x-absent").expect("absent header") == .None);
     assert(response.content_type().expect("content type") == .None);
+    match response.header("") {
+        .Err(client.HttpError.InvalidRequest(detail)) => assert(detail.contains("empty")),
+        _ => panic("empty header name must return InvalidRequest"),
+    }
+    match response.header("bad header") {
+        .Err(client.HttpError.InvalidRequest(detail)) => assert(detail.contains("invalid header name")),
+        _ => panic("malformed header name must return InvalidRequest"),
+    }
+    assert(!response.headers().expect("headers").is_empty());
     assert((await serving).is_ok());
     stop(peer);
     stopped(peer);
@@ -56,15 +85,14 @@ fn test_absent_and_empty_headers_are_distinct() {
 
 #[test]
 #[real_time]
-fn test_invalid_utf8_body_returns_a_decoding_failure() {
+fn test_invalid_utf8_body_returns_invalid_utf8_error() {
     let listener = net.listen("127.0.0.1:0").expect("listen");
     let port = listener.local_port();
     let peer = spawn RawPeer { listener, response: b"HTTP/1.1 200 OK\r\nContent-Length: 1\r\nConnection: close\r\n\r\n\xff" };
     let serving = fork peer.serve();
     match client.get_string(f"http://127.0.0.1:{port}/") {
-        .Err(client.HttpError.Request(detail)) => assert(detail.contains("body")),
-        .Err(client.HttpError.Body(detail)) => assert(!detail.is_empty()),
-        _ => panic("invalid UTF-8 must not become a successful empty body"),
+        .Err(client.HttpError.InvalidUtf8(detail)) => assert(detail.contains("UTF-8")),
+        _ => panic("invalid UTF-8 must return InvalidUtf8"),
     }
     assert((await serving).is_ok());
     stop(peer);

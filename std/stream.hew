@@ -31,7 +31,7 @@
 //!
 //! fn main() {
 //!     let (sink, input): (stream.Sink<string>, stream.Stream<string>) =
-//!         match stream.pipe(16) { .Ok(pair) => pair, .Err(error) => panic(error), };
+//!         match stream.pipe(16) { .Ok(pair) => pair, .Err(error) => panic(to_string(error)), };
 //!
 //!     sink.send("hello").expect("send");
 //!     sink.send("world").expect("send");
@@ -46,6 +46,8 @@
 import std.encoding.binary;
 
 import std.encoding.utf8;
+
+import std.fs;
 
 /// The read half of a pipe, parameterized by element type.
 pub type Stream<T> {
@@ -63,21 +65,45 @@ pub type Sink<T> {
 }
 
 // ── Constructors ──────────────────────────────────────────────────────
+/// Why `stream.pipe` could not be constructed.
+pub enum PipeError {
+    /// The requested capacity was negative.
+    InvalidCapacity(i64);
+    /// The runtime could not allocate the pipe endpoints.
+    AllocationFailed(string);
+}
+
+impl Display for PipeError {
+    fn fmt(self) -> string {
+        match self {
+            PipeError.InvalidCapacity(capacity) => f"stream.pipe: invalid capacity {capacity} (must be >= 0)",
+            PipeError.AllocationFailed(detail) => f"stream.pipe: allocation failed: {detail}",
+        }
+    }
+}
+
+impl Error for PipeError {}
+
 /// Create a bounded in-memory pipe with the given capacity.
 ///
 /// The element type is inferred from use; write it at the binding when
 /// nothing else fixes it: `let (tx, rx): (stream.Sink<i64>, stream.Stream<i64>) = ...`.
-pub fn pipe<T>(capacity: i64) -> Result<(Sink<T>, Stream<T>), string> {
+pub fn pipe<T>(capacity: i64) -> Result<(Sink<T>, Stream<T>), PipeError> {
     if capacity < 0 {
-        return .Err(f"stream.pipe: invalid capacity {capacity} (must be >= 0)");
+        return .Err(PipeError.InvalidCapacity(capacity));
     }
     let (sink, input, valid): (Sink<T>, Stream<T>, bool) = pipe_halves(capacity);
     if !valid {
         // An endpoint that failed to open holds no element.
         abandon(input);
-        return .Err(unsafe {
+        let detail = unsafe {
             hew_stream_last_error()
-        });
+        };
+        return .Err(PipeError.AllocationFailed(if detail == "" {
+            "could not allocate pipe"
+        } else {
+            detail
+        }));
     }
     .Ok((sink, input))
 }
@@ -90,17 +116,17 @@ fn pipe_halves<T>(capacity: i64) -> (Sink<T>, Stream<T>, bool) {}
 ///
 /// Each item is one chunk of the file; `.lines()` re-frames the bytes into
 /// text lines. A read failure after open traps the reading actor.
-pub fn open(path: string) -> Result<Stream<bytes>, string> {
+pub fn open(path: string) -> Result<Stream<bytes>, fs.IoError> {
     unsafe {
         let input = hew_stream_from_file_read(path);
         if hew_stream_is_valid(input) {
             .Ok(input)
         } else {
+            let kind = hew_stream_last_error_kind() as i64;
+            let errno = hew_stream_last_errno() as i64;
             let detail = hew_stream_last_error();
-            if detail == "" {
-                return .Err(f"stream.open: could not open {path}");
-            }
-            .Err(detail)
+            let message = if detail == "" { f"stream.open: could not open {path}" } else { detail };
+            .Err(fs.io_error_from_detail(kind, errno, message))
         }
     }
 }
@@ -148,13 +174,23 @@ pub fn forward<T>(consume from: Stream<T>, consume to: Sink<T>) {
 // ── Codecs ────────────────────────────────────────────────────────────
 /// Why a frame could not be decoded.
 pub enum CodecError {
-    /// The bytes do not form a frame of this codec.
+    /// The codec configuration is invalid (for example, a non-positive fixed
+    /// width or an unsupported length-prefix width).
+    InvalidConfig(string);
+    /// The stream declared a frame larger than the codec's configured maximum.
+    FrameTooLarge { declared: i64; max: i64; }
+    /// The underlying byte stream ended with a partial frame still buffered.
+    UnexpectedEof;
+    /// The bytes do not form a valid frame of this codec.
     Malformed(string);
 }
 
 impl Display for CodecError {
     fn fmt(self) -> string {
         match self {
+            CodecError.InvalidConfig(detail) => f"invalid codec configuration: {detail}",
+            CodecError.FrameTooLarge { declared, max } => f"frame too large: declared {declared} bytes exceeds maximum {max}",
+            CodecError.UnexpectedEof => "unexpected end of stream: incomplete frame",
             CodecError.Malformed(detail) => f"malformed frame: {detail}",
         }
     }
@@ -216,7 +252,7 @@ fn decode_next<T, C: Codec<T>>(consume var state: DecodeState<C>) -> Result<Opti
                         if state.buffer.is_empty() {
                             return .Ok(.None);
                         }
-                        return .Err(CodecError.Malformed("incomplete frame at end of stream"));
+                        return .Err(CodecError.UnexpectedEof);
                     }
                 }
             }
@@ -434,7 +470,7 @@ impl FixedWidth {
     /// Create a fixed-width codec. Records must contain at least one byte.
     pub fn new(width: i64) -> Result<FixedWidth, CodecError> {
         if width <= 0 {
-            return .Err(CodecError.Malformed(f"fixed record width {width} must be positive"));
+            return .Err(CodecError.InvalidConfig(f"fixed record width {width} must be positive"));
         }
         .Ok(FixedWidth { width: width })
     }
@@ -443,7 +479,7 @@ impl FixedWidth {
 impl Codec<bytes> for FixedWidth {
     fn decode(self, buf: bytes) -> Result<Decoded<bytes>, CodecError> {
         if self.width <= 0 {
-            return .Err(CodecError.Malformed(f"fixed record width {self.width} must be positive"));
+            return .Err(CodecError.InvalidConfig(f"fixed record width {self.width} must be positive"));
         }
         if buf.len() < self.width {
             return .Ok(Decoded.Incomplete(buf));
@@ -478,7 +514,7 @@ pub type LengthPrefixed {
 impl Codec<bytes> for LengthPrefixed {
     fn decode(self, buf: bytes) -> Result<Decoded<bytes>, CodecError> {
         if self.width != 1 && self.width != 2 && self.width != 4 {
-            return .Err(CodecError.Malformed(f"length prefix width {self.width} is not 1, 2 or 4"));
+            return .Err(CodecError.InvalidConfig(f"length prefix width {self.width} is not 1, 2 or 4"));
         }
         let declared = match self.order {
             binary.ByteOrder.Big => binary.read_uint_be(buf, 0, self.width),
@@ -489,7 +525,7 @@ impl Codec<bytes> for LengthPrefixed {
             .Err(_) => return .Ok(Decoded.Incomplete(buf)),
         };
         if length > self.max {
-            return .Err(CodecError.Malformed(f"declared length {length} exceeds the maximum {self.max}"));
+            return .Err(CodecError.FrameTooLarge { declared: length, max: self.max });
         }
         if buf.len() - self.width < length {
             return .Ok(Decoded.Incomplete(buf));
@@ -627,6 +663,8 @@ extern "C" {
     fn hew_stream_from_file_read(path: string) -> Stream<bytes>;
     fn hew_stream_is_valid(stream: Stream<bytes>) -> bool;
     fn hew_stream_last_error() -> string;
+    fn hew_stream_last_errno() -> i32;
+    fn hew_stream_last_error_kind() -> i32;
     // hew_stream_next_layout / hew_stream_try_next_layout /
     // hew_stream_send_layout / hew_stream_try_send_layout carry an
     // out-parameter + element-layout witness ABI and are declared by codegen

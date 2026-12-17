@@ -1,13 +1,16 @@
 #!/usr/bin/env python3
-"""Refresh or verify tracked Cargo locks containing workspace packages."""
+"""Refresh or verify tracked Cargo and npm locks containing workspace packages."""
 
 import glob
+import json
 import subprocess
 import sys
 import tomllib
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
+SANDBOX_VM_PACKAGE = ROOT / "hew-sandbox-vm" / "package.json"
+SANDBOX_VM_LOCK = ROOT / "hew-sandbox-vm" / "package-lock.json"
 
 
 def load(path: Path) -> dict:
@@ -41,7 +44,13 @@ def main() -> None:
             continue
         if sys.argv[1] == "--update":
             subprocess.run(
-                ["cargo", "update", "--workspace", "--manifest-path", str(path.parent / "Cargo.toml")],
+                [
+                    "cargo",
+                    "update",
+                    "--workspace",
+                    "--manifest-path",
+                    str(path.parent / "Cargo.toml"),
+                ],
                 cwd=ROOT,
                 check=True,
             )
@@ -51,6 +60,53 @@ def main() -> None:
                 for package in packages
                 if package["version"] != version
             )
+
+    tracked_npm = set(
+        subprocess.check_output(
+            [
+                "git",
+                "ls-files",
+                "hew-sandbox-vm/package.json",
+                "hew-sandbox-vm/package-lock.json",
+            ],
+            cwd=ROOT,
+            text=True,
+        ).splitlines()
+    )
+    for rel, path, check_root_package in (
+        ("hew-sandbox-vm/package.json", SANDBOX_VM_PACKAGE, False),
+        ("hew-sandbox-vm/package-lock.json", SANDBOX_VM_LOCK, True),
+    ):
+        if rel not in tracked_npm:
+            continue
+        data = json.loads(path.read_text(encoding="utf-8"))
+        if sys.argv[1] == "--update":
+            changed = False
+            if data.get("version") != version:
+                data["version"] = version
+                changed = True
+            if check_root_package:
+                root_pkg = data.get("packages", {}).get("")
+                if isinstance(root_pkg, dict) and root_pkg.get("version") != version:
+                    root_pkg["version"] = version
+                    changed = True
+            if changed:
+                path.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
+        else:
+            if data.get("version") != version:
+                failures.append(
+                    f"{rel}: version is {data.get('version')!r}, expected {version!r}"
+                )
+            if check_root_package:
+                root_pkg = data.get("packages", {}).get("")
+                root_ver = (
+                    root_pkg.get("version") if isinstance(root_pkg, dict) else None
+                )
+                if root_ver != version:
+                    failures.append(
+                        f'{rel}: packages[""].version is {root_ver!r}, expected {version!r}'
+                    )
+
     if failures:
         raise SystemExit("\n".join(failures))
 

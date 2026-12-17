@@ -252,10 +252,11 @@ fn main() {
 ```
 
 Use `mailbox(target, on_full: ...)` for submission-only delivery and
-`policy(target, on_full: .Wait)` or the `.Reject` policy to choose completion-call admission.
-The intended rejected-call contract returns a sealed request for typed retry
-or redirection. That request recovery remains implementation work; the current
-reason-only rejection is not the final API.
+`policy(target, on_full: .Wait)` or `policy(target, on_full: .Reject)` to choose
+completion-call admission. Rejected calls and mailbox submissions return
+`ActorError.Rejected(SendFailure { reason, message })`, carrying a sealed
+request that can be resubmitted with `.retry()` or redirected with
+`.to(target)`.
 
 Distributed actors share the call contract, with transport and liveness errors
 visible to callers. The native cutover still needs distributed acceptance and
@@ -265,7 +266,7 @@ See the [actor guide](docs/hew-language-guide.md#actors) and
 
 ## Architecture
 
-The compiler is a Rust pipeline: **frontend** → **HIR/SIR/MIR** →
+The compiler is a Rust pipeline: **frontend** → **HIR → SIR → MIR** →
 **codegen-rs LLVM emission**. `hew-codegen-rs` is the sole backend and is
 linked into the `hew` binary as a normal Cargo dependency.
 
@@ -292,7 +293,7 @@ source.hew → Lexer → Parser → Macro expansion → Type Checker → HIR →
 - **hew-types/** — Bidirectional type checker with Hindley-Milner inference; warnings carry source-module attribution so diagnostics in multi-module programs identify which module triggered each warning
 - **hew-expand/** — Declarative macro expansion
 - **hew-hir/** — Resolved high-level IR of the typed program
-- **hew-sir/** — Value-oriented semantic SSA; ownership and resource effects
+- **hew-sir/** — Value-oriented semantic SSA with ownership and resource-effect verification
 - **hew-mir/** — Verified physical MIR
 - **hew-compile/** — Runs the frontend pipeline
 - **hew-codegen-rs/** — LLVM-backed code generation via inkwell (the compiler backend, embedded in the `hew` binary)

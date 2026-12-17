@@ -45,17 +45,29 @@ export class BudgetExceeded extends Error {
 }
 
 const encoder = new TextEncoder();
-const bytesOf = (value) => (typeof value === 'string' ? encoder.encode(value) : new Uint8Array(value));
+const bytesOf = (value) =>
+  typeof value === "string" ? encoder.encode(value) : new Uint8Array(value);
 
 let nextInode = 1n;
-const dir = () => ({ type: DIRECTORY, ino: nextInode++, entries: new Map(), mtime: EPOCH_NS });
-const file = (data) => ({ type: REGULAR_FILE, ino: nextInode++, data, size: data.length, mtime: EPOCH_NS });
+const dir = () => ({
+  type: DIRECTORY,
+  ino: nextInode++,
+  entries: new Map(),
+  mtime: EPOCH_NS,
+});
+const file = (data) => ({
+  type: REGULAR_FILE,
+  ino: nextInode++,
+  data,
+  size: data.length,
+  mtime: EPOCH_NS,
+});
 
 /** Build a directory tree from `{ "path/name": bytes-or-string }`. */
 function tree(files) {
   const root = dir();
   for (const [path, contents] of Object.entries(files)) {
-    const parts = path.split('/').filter((p) => p && p !== '.');
+    const parts = path.split("/").filter((p) => p && p !== ".");
     let node = root;
     for (const part of parts.slice(0, -1)) {
       if (!node.entries.has(part)) node.entries.set(part, dir());
@@ -67,7 +79,7 @@ function tree(files) {
 }
 
 /** Read a directory tree back as `{ "path/name": Uint8Array }`. */
-function flatten(node, prefix = '', out = {}) {
+function flatten(node, prefix = "", out = {}) {
   for (const [name, child] of node.entries) {
     const path = prefix + name;
     if (child.type === DIRECTORY) flatten(child, `${path}/`, out);
@@ -97,7 +109,7 @@ function ensureCapacity(node, size) {
  */
 export function createWasi(options = {}) {
   const {
-    args = ['main'],
+    args = ["main"],
     env = {},
     seed = 1,
     stdout = () => {},
@@ -111,7 +123,8 @@ export function createWasi(options = {}) {
   let memory = null;
   const view = () => new DataView(memory.buffer);
   const bytes = () => new Uint8Array(memory.buffer);
-  const text = (ptr, len) => new TextDecoder().decode(bytes().subarray(ptr, ptr + len));
+  const text = (ptr, len) =>
+    new TextDecoder().decode(bytes().subarray(ptr, ptr + len));
 
   // Time is virtual: a sleep returns at once with the clock moved to its
   // deadline, so timers behave as they would natively, only without waiting.
@@ -125,15 +138,11 @@ export function createWasi(options = {}) {
   let stdinPos = 0;
   let written = 0;
 
-  const fds = [
-    { stdio: 0 },
-    { stdio: 1 },
-    { stdio: 2 },
-  ];
-  if (root) fds.push({ node: root, preopen: '.' });
+  const fds = [{ stdio: 0 }, { stdio: 1 }, { stdio: 2 }];
+  if (root) fds.push({ node: root, preopen: "." });
 
   const checkDeadline = () => {
-    if (performance.now() > deadline) throw new BudgetExceeded('time');
+    if (performance.now() > deadline) throw new BudgetExceeded("time");
   };
 
   const envList = Object.entries(env).map(([k, v]) => `${k}=${v}`);
@@ -151,14 +160,22 @@ export function createWasi(options = {}) {
   const putSizes = (list, countPtr, sizePtr) => {
     const d = view();
     d.setUint32(countPtr, list.length, true);
-    d.setUint32(sizePtr, list.reduce((n, s) => n + encoder.encode(s).length + 1, 0), true);
+    d.setUint32(
+      sizePtr,
+      list.reduce((n, s) => n + encoder.encode(s).length + 1, 0),
+      true,
+    );
     return OK;
   };
 
   const iovecs = (ptr, count) => {
     const d = view();
     const out = [];
-    for (let i = 0; i < count; i++) out.push([d.getUint32(ptr + i * 8, true), d.getUint32(ptr + i * 8 + 4, true)]);
+    for (let i = 0; i < count; i++)
+      out.push([
+        d.getUint32(ptr + i * 8, true),
+        d.getUint32(ptr + i * 8 + 4, true),
+      ]);
     return out;
   };
 
@@ -166,12 +183,12 @@ export function createWasi(options = {}) {
   const resolve = (fd, path) => {
     const base = fds[fd];
     if (!base?.node || base.node.type !== DIRECTORY) return [ENOTDIR];
-    if (path.startsWith('/')) return [ENOTCAPABLE];
+    if (path.startsWith("/")) return [ENOTCAPABLE];
     const stack = [base.node];
-    const parts = path.split('/').filter((p) => p && p !== '.');
+    const parts = path.split("/").filter((p) => p && p !== ".");
     for (let i = 0; i < parts.length - 1; i++) {
       const part = parts[i];
-      if (part === '..') {
+      if (part === "..") {
         if (stack.length === 1) return [ENOTCAPABLE];
         stack.pop();
         continue;
@@ -183,7 +200,7 @@ export function createWasi(options = {}) {
     }
     let name = parts.at(-1);
     if (name === undefined) return [OK, null, null, stack.at(-1)];
-    if (name === '..') {
+    if (name === "..") {
       if (stack.length === 1) return [ENOTCAPABLE];
       stack.pop();
       return [OK, null, null, stack.at(-1)];
@@ -198,7 +215,11 @@ export function createWasi(options = {}) {
     d.setBigUint64(ptr + 8, node ? node.ino : 0n, true);
     d.setUint8(ptr + 16, node ? node.type : CHARACTER_DEVICE);
     d.setBigUint64(ptr + 24, 1n, true);
-    d.setBigUint64(ptr + 32, BigInt(node?.type === REGULAR_FILE ? node.size : 0), true);
+    d.setBigUint64(
+      ptr + 32,
+      BigInt(node?.type === REGULAR_FILE ? node.size : 0),
+      true,
+    );
     const t = node ? node.mtime : 0n;
     d.setBigUint64(ptr + 40, t, true);
     d.setBigUint64(ptr + 48, t, true);
@@ -207,7 +228,7 @@ export function createWasi(options = {}) {
 
   const emit = (sink, chunk) => {
     written += chunk.length;
-    if (written > maxOutputBytes) throw new BudgetExceeded('output');
+    if (written > maxOutputBytes) throw new BudgetExceeded("output");
     sink(chunk);
   };
 
@@ -264,7 +285,10 @@ export function createWasi(options = {}) {
         } else {
           const node = entry.node;
           if (node.type !== REGULAR_FILE) return EISDIR;
-          chunk = node.data.subarray(entry.pos, Math.min(node.size, entry.pos + len));
+          chunk = node.data.subarray(
+            entry.pos,
+            Math.min(node.size, entry.pos + len),
+          );
           entry.pos += chunk.length;
         }
         bytes().set(chunk, ptr);
@@ -331,9 +355,11 @@ export function createWasi(options = {}) {
       if (!entry) return EBADF;
       if (entry.node?.type !== DIRECTORY) return ENOTDIR;
       const listing = [
-        ['.', entry.node],
-        ['..', entry.node],
-        ...[...entry.node.entries].sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)),
+        [".", entry.node],
+        ["..", entry.node],
+        ...[...entry.node.entries].sort(([a], [b]) =>
+          a < b ? -1 : a > b ? 1 : 0,
+        ),
       ];
       const d = view();
       let used = 0;
@@ -355,7 +381,17 @@ export function createWasi(options = {}) {
       return OK;
     },
 
-    path_open: (fd, _lookup, pathPtr, pathLen, oflags, _rightsBase, _rightsInheriting, fdflags, fdPtr) => {
+    path_open: (
+      fd,
+      _lookup,
+      pathPtr,
+      pathLen,
+      oflags,
+      _rightsBase,
+      _rightsInheriting,
+      fdflags,
+      fdPtr,
+    ) => {
       checkDeadline();
       const [err, parent, name, existing] = resolve(fd, text(pathPtr, pathLen));
       if (err) return err;
@@ -401,13 +437,22 @@ export function createWasi(options = {}) {
       return OK;
     },
     path_rename: (fd, oldPtr, oldLen, newFd, newPtr, newLen) => {
-      const [errA, fromParent, fromName, node] = resolve(fd, text(oldPtr, oldLen));
+      const [errA, fromParent, fromName, node] = resolve(
+        fd,
+        text(oldPtr, oldLen),
+      );
       if (errA) return errA;
       if (!node || !fromParent) return ENOENT;
-      const [errB, toParent, toName, target] = resolve(newFd, text(newPtr, newLen));
+      const [errB, toParent, toName, target] = resolve(
+        newFd,
+        text(newPtr, newLen),
+      );
       if (errB) return errB;
       if (!toParent) return EINVAL;
-      if (target?.type === DIRECTORY && (node.type !== DIRECTORY || target.entries.size)) {
+      if (
+        target?.type === DIRECTORY &&
+        (node.type !== DIRECTORY || target.entries.size)
+      ) {
         return node.type === DIRECTORY ? ENOTEMPTY : EISDIR;
       }
       fromParent.entries.delete(fromName);
@@ -460,7 +505,9 @@ export function createWasi(options = {}) {
   };
 
   return {
-    imports: new Proxy(imports, { get: (target, name) => target[name] ?? (() => ENOSYS) }),
+    imports: new Proxy(imports, {
+      get: (target, name) => target[name] ?? (() => ENOSYS),
+    }),
     bind(mem) {
       memory = mem;
     },

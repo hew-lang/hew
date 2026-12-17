@@ -186,7 +186,8 @@ impl Checker {
                 }
                 if let Some(module) = mg.modules.get(mod_id) {
                     let module_name = mod_id.dotted();
-                    self.record_canonical_std_module_source(&module_name, &module.source_paths);
+                    self.current_module_is_canonical_std =
+                        self.record_canonical_std_module_source(&module_name, &module.source_paths);
                     self.current_module = Some(module_name.clone());
                     self.current_module_direct_imports = module
                         .imports
@@ -530,8 +531,6 @@ impl Checker {
                                     .collect();
                                 self.register_trait_method_sig(trait_id, &m, span);
                                 let consumes_receiver = m.consumes_self;
-                                let returns_receiver_identity =
-                                    Self::trait_receiver_identity_is_structurally_valid(&m);
                                 let concrete_self = target.clone();
                                 let registered = self
                                     .trait_method_ids_of(trait_id, m.name.name.as_str())
@@ -678,7 +677,6 @@ impl Checker {
                                     params,
                                     return_type,
                                     consumes_receiver,
-                                    returns_receiver_identity,
                                     ..FnSig::default()
                                 };
                                 self.inherit_default_parameters(&mut sig, Some(trait_id), &target);
@@ -1044,10 +1042,6 @@ impl Checker {
                 super::ReceiverUpdate::Replace
             },
             consumes_receiver: fd.consumes_self,
-            returns_receiver_identity: fd
-                .attributes
-                .iter()
-                .any(|attribute| attribute.name == "returns_receiver"),
             ..FnSig::default()
         };
 
@@ -1173,6 +1167,12 @@ impl Checker {
         name: &str,
         fd: &FnDecl,
     ) {
+        // Non-stdlib modules are rejected up-front with `E_UNKNOWN_ATTRIBUTE`
+        // by the unified substrate-attribute gate; never register them here or
+        // layer a duplicate intrinsic diagnostic on top.
+        if !self.current_module_is_canonical_std {
+            return;
+        }
         let key = self.defs.path(declaration).to_string();
         // Shape axis (b): a key containing `::` is a method (e.g. `"Type::method"`).
         // Impl methods, actor methods, and trait-impl methods all reach here with
@@ -1266,68 +1266,6 @@ impl Checker {
         });
         // Deliberately do NOT record the intrinsic mapping: a rejected
         // declaration must not become a live intrinsic dispatch target.
-    }
-
-    pub(super) fn validate_receiver_identity_method(
-        &mut self,
-        type_name: &str,
-        method: &FnDecl,
-        return_type: &Ty,
-    ) -> bool {
-        let identity_attributes: Vec<_> = method
-            .attributes
-            .iter()
-            .filter(|attribute| attribute.name == "returns_receiver")
-            .collect();
-        if identity_attributes.is_empty() {
-            return false;
-        }
-
-        let direct_self_tail = method.body.trailing_expr.as_deref().is_some_and(
-            |(expr, _)| matches!(expr, Expr::Ident(name) if name.name.as_str() == "self"),
-        );
-        let returns_self_type = match return_type {
-            Ty::Named { head, args }
-                if matches!(head, crate::TypeHead::Param(parameter) if parameter.is_receiver())
-                    || self.strict_names_same_owner(
-                        head.registry_key(),
-                        head.builtin(),
-                        type_name,
-                        None,
-                    ) =>
-            {
-                self.current_self_type
-                    .as_ref()
-                    .map(|(_, self_ty)| Self::impl_target_args(self_ty))
-                    .is_none_or(|self_args| {
-                        args.len() == self_args.len()
-                            && args.iter().zip(&self_args).all(|(actual, expected)| {
-                                self.subst.resolve(actual) == self.subst.resolve(expected)
-                            })
-                    })
-            }
-            _ => false,
-        };
-        let valid = identity_attributes.len() == 1
-            && identity_attributes[0].args.is_empty()
-            && method.consumes_self
-            && direct_self_tail
-            && returns_self_type
-            && !block_has_explicit_return(&method.body);
-        if !valid {
-            self.report_error(
-                TypeErrorKind::InvalidOperation,
-                &method.decl_span,
-                format!(
-                    "`#[returns_receiver]` on `{type_name}.{}` requires a zero-argument \
-                     attribute appearing exactly once, a `consume self` receiver, the same \
-                     receiver return type, one direct trailing `self`, and no alternate \
-                     `return` path",
-                    method.name
-                ),
-            );
-        }
-        valid
     }
 
     /// Bounds outside the immutable capability services need a live proof.
@@ -1616,8 +1554,6 @@ impl Checker {
             ..FnSig::default()
         };
         self.inherit_default_parameters(&mut sig, implemented_trait, &receiver);
-        sig.returns_receiver_identity =
-            self.validate_receiver_identity_method(type_name, method, &sig.return_type);
         // Keep the primary signature's tracked inference variables. In
         // particular, an impl return annotation `-> _` must share the same
         // `Ty::Var` with body checking and every method-table mirror. Rebuilding

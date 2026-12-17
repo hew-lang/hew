@@ -103,6 +103,90 @@ impl Checker {
         }
     }
 
+    fn report_substrate_attribute_outside_std(&mut self, name: &str, span: Span) {
+        self.errors.push(TypeError::new(
+            TypeErrorKind::UnknownAttribute {
+                name: name.to_string(),
+            },
+            span,
+            format!("unrecognized attribute `#[{name}]` in this position [E_UNKNOWN_ATTRIBUTE]"),
+        ));
+    }
+
+    fn reject_substrate_attributes_in_list(
+        &mut self,
+        attributes: &[hew_parser::ast::Attribute],
+    ) -> (bool, bool) {
+        let mut saw_lang_item = false;
+        let mut saw_intrinsic = false;
+        for attr in attributes {
+            if hew_parser::is_substrate_attribute(attr.name.as_str()) {
+                if attr.name == "lang_item" {
+                    saw_lang_item = true;
+                }
+                if attr.name == "intrinsic" {
+                    saw_intrinsic = true;
+                }
+                self.report_substrate_attribute_outside_std(&attr.name, attr.span.clone());
+            }
+        }
+        (saw_lang_item, saw_intrinsic)
+    }
+
+    /// Reject compiler-internal substrate attributes (`#[lang_item]`,
+    /// `#[intrinsic]`, `#[runtime_capability]`, `#[runtime]`) outside `std/`
+    /// with `E_UNKNOWN_ATTRIBUTE` per HEW-SPEC-2026 §12.6.
+    fn reject_substrate_attributes_on_item(&mut self, item: &Item, span: &Span) {
+        match item {
+            Item::TypeDecl(td) => {
+                if td.lang_item.is_some() {
+                    self.report_substrate_attribute_outside_std("lang_item", span.clone());
+                }
+            }
+            Item::Trait(td) => {
+                if td.lang_item.is_some() {
+                    self.report_substrate_attribute_outside_std("lang_item", span.clone());
+                }
+                for trait_item in &td.items {
+                    if let TraitItem::Method(method) = trait_item {
+                        let (saw_lang_item, _) =
+                            self.reject_substrate_attributes_in_list(&method.attributes);
+                        if method.lang_item.is_some() && !saw_lang_item {
+                            self.report_substrate_attribute_outside_std(
+                                "lang_item",
+                                method.span.clone(),
+                            );
+                        }
+                    }
+                }
+            }
+            Item::Function(fd) => {
+                let (_, saw_intrinsic) = self.reject_substrate_attributes_in_list(&fd.attributes);
+                if fd.intrinsic.is_some() && !saw_intrinsic {
+                    self.report_substrate_attribute_outside_std("intrinsic", fd.decl_span.clone());
+                }
+            }
+            Item::Impl(impl_decl) => {
+                for method in &impl_decl.methods {
+                    let (_, saw_intrinsic) =
+                        self.reject_substrate_attributes_in_list(&method.attributes);
+                    if method.intrinsic.is_some() && !saw_intrinsic {
+                        self.report_substrate_attribute_outside_std(
+                            "intrinsic",
+                            method.decl_span.clone(),
+                        );
+                    }
+                }
+            }
+            Item::ExternBlock(eb) => {
+                for ef in &eb.functions {
+                    self.reject_substrate_attributes_in_list(&ef.attributes);
+                }
+            }
+            _ => {}
+        }
+    }
+
     #[expect(
         clippy::too_many_lines,
         reason = "ordered multi-pass declaration registration per module and root"
@@ -122,6 +206,8 @@ impl Checker {
                 let module_name = mod_id.dotted();
                 self.record_canonical_std_module_source(&module_name, &module.source_paths);
                 self.current_module = Some(module_name.clone());
+                self.current_module_is_canonical_std =
+                    self.canonical_std_graph_modules.contains(mod_id);
                 self.seed_resolved_lifecycle_import_bindings(module, Some(&module_name), mg);
                 self.current_module_direct_imports = module
                     .imports
@@ -198,6 +284,12 @@ impl Checker {
                         .item_index(mod_id, item_idx)
                         .unwrap_or_default();
                 };
+                if !self.current_module_is_canonical_std {
+                    for (item_idx, (item, span)) in module.items.iter().enumerate() {
+                        set_ctx(self, item_idx);
+                        self.reject_substrate_attributes_on_item(item, span);
+                    }
+                }
                 // 1. Bind & register imports first so every imported type/trait is in Scope.
                 for (item_idx, (item, span)) in module.items.iter().enumerate() {
                     if matches!(item, Item::Import(_)) {
@@ -294,6 +386,7 @@ impl Checker {
         }
         self.current_module = None;
         self.current_module_idx = 0;
+        self.current_module_is_canonical_std = false;
 
         if let Some(ref mg) = program.module_graph {
             if let Some(root) = mg.modules.get(&mg.root) {
@@ -324,6 +417,11 @@ impl Checker {
             })
             .unwrap_or_default();
 
+        // Root 0: Reject compiler-internal substrate attributes outside `std/`.
+        for (item_ordinal, (item, span)) in program.items.iter().enumerate() {
+            self.current_item_ordinal = item_ordinal;
+            self.reject_substrate_attributes_on_item(item, span);
+        }
         // Root 1: Imports first.
         for (item_ordinal, (item, span)) in program.items.iter().enumerate() {
             if matches!(item, Item::Import(_)) {

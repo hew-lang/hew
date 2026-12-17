@@ -6,7 +6,7 @@ actor CarryStreamBytesEscape {
     receive fn run(unused: i64) {
         let (sink, input) = match stream.pipe(4) {
             .Ok(pair) => pair,
-            .Err(error) => panic(error),
+            .Err(error) => panic(to_string(error)),
         };
         let b = "escaped-bytes-payload".to_bytes();
         sink.send(b).expect("send");

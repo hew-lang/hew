@@ -27,7 +27,8 @@ fn main() {
         _ => panic("missing file must return NotFound"),
     }
     match stream.open("missing.bin") {
-        .Err(message) => assert(!message.is_empty()),
+        .Err(fs.IoError.NotFound(_)) => {}
+        .Err(other) => panic(f"expected NotFound, got {other}"),
         .Ok(_) => panic("unexpected stream"),
     }
 }

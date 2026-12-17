@@ -1944,11 +1944,7 @@ pub fn entries() -> &'static [BuiltinEntry] {
 
 #[must_use]
 pub fn missing_import_module(short_name: &str) -> Option<&'static str> {
-    match short_name {
-        "fs" => Some("std::fs"),
-        "json" => Some("std::encoding::json"),
-        _ => None,
-    }
+    hew_types::error::unimported_std_module(short_name)
 }
 
 #[must_use]
@@ -2275,5 +2271,21 @@ mod utf8_floor_tests {
                     || f.name == "std$encoding$utf8$decode_lossy"
             )));
         }
+    }
+
+    #[test]
+    fn missing_import_module_delegates_to_dotted_types_table() {
+        for short_name in ["fs", "json", "toml", "yaml", "uuid", "sort", "unknown"] {
+            assert_eq!(
+                super::missing_import_module(short_name),
+                hew_types::error::unimported_std_module(short_name),
+                "short name `{short_name}` must delegate to hew_types::error::unimported_std_module"
+            );
+        }
+        assert_eq!(super::missing_import_module("fs"), Some("std.fs"));
+        assert_eq!(
+            super::missing_import_module("json"),
+            Some("std.encoding.json")
+        );
     }
 }

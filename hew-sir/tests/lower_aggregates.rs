@@ -715,7 +715,7 @@ fn earlier_arguments_capture_owned_fields_only_before_later_writes() {
     for (later, captures) in [
         (r#"{ holder.items = ["new"]; 0 }"#, true),
         ("indices[99]", false),
-        ("indices[0] / 0", false),
+        ("indices[0] / zero", false),
     ] {
         let lowered = lower_source(&format!(
             r#"
@@ -724,6 +724,7 @@ fn earlier_arguments_capture_owned_fields_only_before_later_writes() {
             fn main() -> i64 {{
                 var holder = Holder {{ items: ["old"] }};
                 let indices = [0];
+                let zero = 0;
                 let kept = read(holder.items, {later});
                 kept.len() + holder.items[0].len()
             }}

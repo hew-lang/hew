@@ -34,6 +34,94 @@ Old spellings and layouts quoted below are history, not current guidance.
 
 ### Source changes
 
+- Remove `#[returns_receiver]`. Use `var self` for a method that mutates
+  its receiver in place. If the method consumes the receiver and returns
+  an updated value, assign it back explicitly, as in `b = b.push(x);`.
+- Outside `std/`, `#[lang_item]`, `#[intrinsic]`, `#[runtime_capability]` and
+  `#[runtime]` produce `E_UNKNOWN_ATTRIBUTE`. Remove these compiler-only
+  attributes from application and package code.
+- `#[resource]`, `#[linear]`, `#[opaque]` and `#[intercept]` take no
+  arguments. The same applies to `#[wire]` on a receive function.
+  Use `#[deprecated]` alone or give one quoted reason, as in
+  `#[deprecated("use Reader")]`. Other arguments produce
+  `E_ATTRIBUTE_ARGUMENT`.
+- The compiler rejects these operations when it can prove the error from
+  constants, including named constants.
+  - Use a nonzero divisor for integer and duration division and remainder
+    (`E_DIVISION_BY_ZERO`). Shift counts must be non-negative and less
+    than the width in bits of the left operand (`E_SHIFT_OVERFLOW`).
+  - Use a positive duration for `scope within`. A `select` timeout or a
+    mailbox timer's `after` or `overdue` duration can be zero but cannot be
+    negative (`E_INVALID_DURATION`).
+  - Indices into vectors, slices, strings, bytes and arrays must be
+    non-negative. A constant array index must also be less than the
+    array length, even when a `const` supplies the bound
+    (`E_INDEX_OUT_OF_RANGE`).
+  - Pass field numbers from 1 through 536870911 to `protobuf.Message`
+    (`E_INVALID_STDLIB_ARG`).
+- A machine that releases a `#[linear]` value must be able to run its
+  `#[on(abandon)]` hook without side effects. Move I/O out of the hook
+  even when the value reaches the machine through a helper or event.
+- The WASI checker rejects method calls on `std.net.PeerSession`,
+  `std.net.Export` and `std.net.cluster.Subscription`. Keep distributed
+  operations in a native host.
+- **Node startup and configuration.** All eight `std.builtins.NodeError`
+  variants carry a diagnostic string. Match `Config`, `Key`, `Unreachable`
+  and `Refused` with a payload, as in `NodeError.Unreachable(_)`, and
+  handle `TransportUnavailable`, `AlreadyRunning`, `NotRunning` and
+  `BindFailed`. Replace field access on the old `std.net.config.ConfigError`
+  record with a match on `Io`, `Parse`, `UnknownField`, `InvalidValue` or
+  `MissingRequired`. Each carries the source. `Io` also carries the
+  underlying `fs.IoError`.
+- **Streams and watches.** Replace the string error in `std.stream.pipe`
+  with `PipeError` (`InvalidCapacity` or `AllocationFailed`), in
+  `std.stream.open` with `fs.IoError` and in `std.machine.watch.observe`
+  with `WatchConfigError` (`InvalidCapacity` or `InvalidSubscriberLimit`).
+  Match `CodecError.InvalidConfig(detail)`, `FrameTooLarge { declared, max }`
+  and `UnexpectedEof` separately from `Malformed(detail)`.
+- **Metrics.** Replace `std.metrics.MetricsError.Rejected` with
+  `InvalidName`, `ReservedName`, `Collision` or `CapacityExceeded`. Each
+  carries the metric name.
+- **Files and standard I/O.** Replace `std.io.IoError` with
+  `std.fs.IoError`, including for `scanner.from_stdin()`. Match the cause
+  in place of `Read` or `Write`. Add arms for `InvalidUtf8(error)` and
+  `Message(detail)` to existing file error matches.
+- **Processes and paths.** Handle `NotFound`, `PermissionDenied` and
+  `Fault` in `std.process.ProcessError`, and `InvalidValue` in
+  `std.os.EnvError`. `os.cwd()` and `os.hostname()` return
+  `Result<string, fs.IoError>`. Match the `Option<string>` returned by
+  `os.home_dir()` on `Some` and `None`. In `std.path.PathError`,
+  remove `IndexOutOfRange` and replace `GlobFailed` with `InvalidPattern`,
+  `Io` or `Unsupported`.
+- **Networking.** Add `Closed(detail)` and `Message(detail)` to matches
+  on `std.net.NetError`. In `std.net.dns`, `resolve` and `resolve_timed`
+  return `Result<Vec<string>, net.NetError>`. `lookup_host` and
+  `lookup_host_timed` return `Result<string, net.NetError>`. Handle
+  `TimedOut` on a deadline and `AddressNotAvailable` on a missing host.
+  The timed calls no longer signal failure with an empty value.
+- **HTTP and SMTP.** Handle or propagate `net.NetError` from
+  `Request.headers()` and `HttpError` from `Response.headers()`.
+  In `std.net.http.client.HttpError`, replace `Request`, `Body` and `Header`
+  with `InvalidRequest`, `Connect`, `TimedOut`, `Protocol`, `BodyTooLarge`
+  or `InvalidUtf8`. In `std.net.smtp.SmtpError`, replace `Send` with
+  `InvalidInput`, `AuthFailed`, `TimedOut`, `Transient(code, detail)` or
+  `Permanent(code, detail)`. Only the last two carry an SMTP reply code.
+- **Compression and encoding.** The gzip, deflate and zlib functions in
+  `std.encoding.compress` return `Result<bytes, CompressError>`. Replace
+  `Compress` and `Decompress` with `InvalidLimit`, `OutputLimitExceeded`,
+  `CorruptInput` or `CodecFailed`. In `std.encoding.msgpack.MsgpackError`,
+  replace `Encode` and `Decode` with `InvalidJson`, `UnsupportedValue`,
+  `InvalidMsgpack` or `CodecFailed`. The `UnescapedQuote`, `TextAfterQuote`
+  and `UnterminatedQuote` variants of `std.encoding.csv.CsvError` now
+  carry `{ row, column }`. Both coordinates start at one.
+- **URLs and passwords.** Match `std.net.url.UrlError` as
+  `Invalid { input, reason }` or `Resolve { path, base, reason }`.
+  In `std.crypto.password.PasswordError`, bind the diagnostic string in
+  `MalformedHash` and `HashFailed` and handle `EntropyUnavailable(detail)`.
+- **JWTs.** Pass `jwt.Algorithm.Hs256`, `Hs384` or `Hs512` in place of an
+  algorithm string to `std.crypto.jwt` encoding, decoding and validation
+  calls, including the policy variants. Every `JwtError` except
+  `AllocationFailure` now carries a diagnostic string.
 - A variadic `extern` function is declared with C's `...` after a comma,
   as in `fn printf(fmt: *const u8, ...) -> i32;`. The old marker, a bare
   `..` written directly after the parameters (`fmt: *const u8 ..`), is a
@@ -49,6 +137,30 @@ Old spellings and layouts quoted below are history, not current guidance.
 
 ### Behaviour changes
 
+- `Request.header(name)` and `Response.header(name)` reject empty or
+  malformed HTTP header names. Pass a valid field name such as
+  `"Content-Type"`. Only a valid name absent from the message returns
+  `None`.
+- `msgpack.to_json` returns `MsgpackError.UnsupportedValue` for NaN and
+  positive or negative infinity. Encode finite numbers or choose an explicit
+  JSON representation for non-finite values before conversion.
+- Two warnings are on by default. `invalid_stdlib_literal` flags constant
+  arguments guaranteed to fail a fallible standard-library call.
+  `dead_error_handler` flags `handle` or `?` on a result whose error type
+  is `Never` or an empty enum. Fix the argument or remove the unreachable
+  handler before building with `--Werror`.
+- `fs.IoError`, `net.NetError` and `process.ProcessError.System` include the
+  OS description for positive error numbers, as in
+  `NotFound(2): No such file or directory`. Match the variant and code
+  in programs and tests. The description varies by host and language.
+- Check tight `#[max_heap]` budgets for streams of decoded frames. The
+  largest `CodecError` payload grew by eight bytes, so a generator's
+  `Result<i64, CodecError>` output slot now costs 24 bytes even before
+  the first frame arrives.
+- A failing `close()` during cancellation becomes the primary fault.
+  Handle the cleanup failure even if the operation was cancelled.
+  Programs that log node startup, WebSocket or TLS failures should log
+  the returned diagnostic themselves.
 - **Command-line output flags are one `--format`.** Replace
   `hew eval --json`, `hew node identity --json` and
   `hew tool expand --json` with `--format json`; replace
@@ -77,6 +189,34 @@ Old spellings and layouts quoted below are history, not current guidance.
 
 ### Native, ABI and wire changes
 
+- Rust code that matches `hew_runtime::parse_error_slot::ErrorSlotKind`
+  exhaustively must handle `Dns`, `TlsConnect` and `QuicWait`.
+- **Distributed peers** must send one complete CBOR value per frame or
+  setup payload. Remove trailing bytes and duplicate keys. Use integer
+  field keys, link policy tags 0 through 4, reciprocity flags 0 or 1 and
+  setup status codes 0 through 3.
+- **C embedders** reading `hew_cabi_manifest_row` must account for its
+  new `release_symbol` field and the ownership categories in
+  `hew_cabi_surface.h`. Use `hew_errno_message` for an OS description.
+  Test for negative status codes in place of checking only for `-1`.
+  Metric registration distinguishes invalid names (`-1`), reserved
+  names (`-2`), collisions (`-3`) and capacity limits (`-4`). `hew_env_set`
+  returns `-2` for a value containing a NUL. Node calls add
+  `TransportUnavailable` (`-5`), `AlreadyRunning` (`-6`), `NotRunning`
+  (`-7`) and `BindFailed` (`-8`) to `hew_cabi::node::NodeFailure`.
+- **Rust callers of `hew-auth`** receive `JwtErrorDetail` on JWT errors.
+  Read its `code` and `detail` fields. Validation returns the status
+  alongside that detail. `WorkLimit::hash` and `WorkLimit::verify` return
+  `Result` with `PasswordAuthError`. A password mismatch is `Ok(false)`.
+- **Compiler integrations** should remove `returns_receiver_identity`
+  from `FnSig` and `MethodCallRewrite` and
+  `method_call_preserves_receiver_identity` from `TypeCheckOutput`.
+  Handle `DivisionByZero`, `ShiftOverflow`, `InvalidDuration`,
+  `InvalidStdlibArgument` and `UnknownAttribute` in `TypeErrorKind`, and
+  `InvalidStdlibLiteral` and `DeadErrorHandler` in `LintId`.
+- **Browser hosts** supplying a custom `UnicodeBridge` must implement
+  `stringToUpper`, `stringToLower` and `stringTrim` alongside the character
+  operations. The matching WebAssembly package supplies all three.
 - **Rust crates using Hew's libraries:** `hew_types::TypeErrorKind` has a
   new `VariadicArgument` variant (`E_VARIADIC_ARGUMENT`).
 - **C embedders** should rebuild against the current headers. These
@@ -129,6 +269,7 @@ Old spellings and layouts quoted below are history, not current guidance.
   `hew_host_*` host API and `hew_actor_drain_set`.
   `scripts/runtime-export-classification.toml` lists every symbol that is
   still exported.
+
 - **C embedders and `extern "rt"` declarations:** the typed vector entry
   points are gone. The runtime no longer exports, and `hew-cabi` no longer
   declares, the per-element families (`hew_vec_push_i32`, `_get_f64`,

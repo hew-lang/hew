@@ -1346,7 +1346,7 @@ fn decode_wire_frame_rejects_missing_and_duplicate_frame_type() {
     ]);
     assert!(matches!(
         decode_wire_frame(&value_to_cbor(&duplicate)),
-        Err(DecodeError::DuplicateKey { key: 2 })
+        Err(DecodeError::Data(hew_codec::DecodeError::Syntax { .. }))
     ));
 }
 
@@ -1361,7 +1361,7 @@ fn variant_decoders_reject_duplicate_and_malformed_keys() {
     ]);
     assert!(matches!(
         decode_control_frame(&value_to_cbor(&duplicate_payload_key)),
-        Err(DecodeError::DuplicateKey { key: 4 })
+        Err(DecodeError::Data(hew_codec::DecodeError::Syntax { .. }))
     ));
 
     let text_key = Value::Map(vec![
@@ -1990,7 +1990,7 @@ fn monitor_down_rejects_incomplete_or_malformed_cleanup_faults() {
 
 #[test]
 fn monitor_req_payload_codec_rejects_malformed_payloads() {
-    // Unknown key beyond the required {1,2,3,4} set must be rejected.
+    // Unknown key beyond the required {1,2,3,4,5} set must be rejected.
     let unknown_key = Value::Map(vec![
         (int(1u64), location_value(location(53, 1, 197))),
         (int(2u64), int(2u64)),
@@ -2001,7 +2001,7 @@ fn monitor_req_payload_codec_rejects_malformed_payloads() {
     ]);
     assert!(matches!(
         decode_monitor_req_payload(&value_to_cbor(&unknown_key)),
-        Err(MonitorPayloadError::UnknownKey { key: 6 })
+        Err(MonitorPayloadError::Data(hew_codec::DecodeError::Invalid { path, .. })) if path.is_empty()
     ));
 
     // Missing required key 3 (target Location).
@@ -2013,7 +2013,7 @@ fn monitor_req_payload_codec_rejects_malformed_payloads() {
     ]);
     assert!(matches!(
         decode_monitor_req_payload(&value_to_cbor(&missing)),
-        Err(MonitorPayloadError::MissingKey { key: 3 })
+        Err(MonitorPayloadError::Data(hew_codec::DecodeError::Missing { path })) if path == ".target"
     ));
 
     // Wrong field type: watcher is text, not a Location map.
@@ -2026,7 +2026,7 @@ fn monitor_req_payload_codec_rejects_malformed_payloads() {
     ]);
     assert!(matches!(
         decode_monitor_req_payload(&value_to_cbor(&wrong_type)),
-        Err(MonitorPayloadError::MalformedField { key: 1, .. })
+        Err(MonitorPayloadError::Data(hew_codec::DecodeError::Type { path, .. })) if path == ".watcher"
     ));
 
     // Invalid node IDs, actor slots, and durable sessions fail closed.
@@ -2049,10 +2049,13 @@ fn monitor_req_payload_codec_rejects_malformed_payloads() {
             (int(4u64), int(4u64)),
             (int(5u64), int(17u64)),
         ]);
-        assert!(matches!(
-            decode_monitor_req_payload(&value_to_cbor(&malformed)),
-            Err(MonitorPayloadError::MalformedField { key: 1, .. })
-        ));
+        let error = decode_monitor_req_payload(&value_to_cbor(&malformed)).unwrap_err();
+        assert!(match error {
+            MonitorPayloadError::MalformedField { key: 1, .. } => true,
+            MonitorPayloadError::Data(hew_codec::DecodeError::Range { path, .. }) =>
+                path == ".watcher.incarnation",
+            _ => false,
+        });
     }
 
     let malformed_target = Value::Map(vec![
@@ -2064,7 +2067,7 @@ fn monitor_req_payload_codec_rejects_malformed_payloads() {
     ]);
     assert!(matches!(
         decode_monitor_req_payload(&value_to_cbor(&malformed_target)),
-        Err(MonitorPayloadError::MalformedField { key: 3, .. })
+        Err(MonitorPayloadError::Data(hew_codec::DecodeError::Type { path, .. })) if path == ".target"
     ));
 }
 
@@ -2192,7 +2195,7 @@ fn link_req_payload_round_trips_with_cddl_shape() {
 
 #[test]
 fn link_req_payload_codec_rejects_malformed_payloads() {
-    // Unknown key beyond the {1..6} set: a fabricated link request with an extra
+    // Unknown key beyond the {1..8} set: a fabricated link request with an extra
     // key must be rejected — a HIGHER-stakes bar than monitor because a forged
     // link can later crash a real actor.
     let unknown_key = Value::Map(vec![
@@ -2208,7 +2211,7 @@ fn link_req_payload_codec_rejects_malformed_payloads() {
     ]);
     assert!(matches!(
         decode_link_req_payload(&value_to_cbor(&unknown_key)),
-        Err(MonitorPayloadError::UnknownKey { key: 9 })
+        Err(MonitorPayloadError::Data(hew_codec::DecodeError::Invalid { path, .. })) if path.is_empty()
     ));
 
     // Missing required key 3 (target Location): the reverse-link half cannot be
@@ -2225,7 +2228,7 @@ fn link_req_payload_codec_rejects_malformed_payloads() {
     ]);
     assert!(matches!(
         decode_link_req_payload(&value_to_cbor(&missing)),
-        Err(MonitorPayloadError::MissingKey { key: 3 })
+        Err(MonitorPayloadError::Data(hew_codec::DecodeError::Missing { path })) if path == ".target"
     ));
 
     let malformed_linker = Value::Map(vec![
@@ -2240,7 +2243,7 @@ fn link_req_payload_codec_rejects_malformed_payloads() {
     ]);
     assert!(matches!(
         decode_link_req_payload(&value_to_cbor(&malformed_linker)),
-        Err(MonitorPayloadError::MalformedField { key: 1, .. })
+        Err(MonitorPayloadError::Data(hew_codec::DecodeError::Type { path, .. })) if path == ".linker"
     ));
 
     let malformed_target = Value::Map(vec![
@@ -2271,7 +2274,7 @@ fn link_req_payload_codec_rejects_malformed_payloads() {
     ]);
     assert!(matches!(
         decode_link_req_payload(&value_to_cbor(&oob_policy)),
-        Err(MonitorPayloadError::MalformedField { key: 4, .. })
+        Err(MonitorPayloadError::Data(hew_codec::DecodeError::Range { path, .. })) if path == ".policy_tag"
     ));
 
     let oob_reciprocate = Value::Map(vec![
@@ -2286,8 +2289,73 @@ fn link_req_payload_codec_rejects_malformed_payloads() {
     ]);
     assert!(matches!(
         decode_link_req_payload(&value_to_cbor(&oob_reciprocate)),
-        Err(MonitorPayloadError::MalformedField { key: 5, .. })
+        Err(MonitorPayloadError::Data(hew_codec::DecodeError::Range { path, .. })) if path == ".reciprocate"
     ));
+}
+
+#[test]
+fn link_req_payload_rejects_out_of_range_policy_and_reciprocate_tags() {
+    // In-u8-range but out-of-domain policy_tag (> 4) and reciprocate (> 1) must
+    // fail closed on both decode and encode.
+    for invalid_policy in [5u8, 6, 255] {
+        let bad_policy = Value::Map(vec![
+            (int(1u64), location_value(location(60, 1, 233))),
+            (int(2u64), int(2u64)),
+            (int(3u64), location_value(location(61, 3, 239))),
+            (int(4u64), int(invalid_policy)),
+            (int(5u64), int(1u64)),
+            (int(6u64), int(9u64)),
+            (int(7u64), int(17u64)),
+            (int(8u64), int(0u64)),
+        ]);
+        assert!(matches!(
+            decode_link_req_payload(&value_to_cbor(&bad_policy)),
+            Err(MonitorPayloadError::MalformedField { key: 4, .. })
+        ));
+        assert!(matches!(
+            encode_link_req_payload(&LinkReqPayload {
+                grant_id: 17,
+                reciprocal_ref: 0,
+                linker: location(60, 1, 233),
+                ref_id: 2,
+                target: location(61, 3, 239),
+                policy_tag: invalid_policy,
+                reciprocate: 1,
+                setup_id: 9,
+            }),
+            Err(MonitorPayloadError::MalformedField { key: 4, .. })
+        ));
+    }
+
+    for invalid_reciprocate in [2u8, 3, 255] {
+        let bad_reciprocate = Value::Map(vec![
+            (int(1u64), location_value(location(60, 1, 233))),
+            (int(2u64), int(2u64)),
+            (int(3u64), location_value(location(61, 3, 239))),
+            (int(4u64), int(3u64)),
+            (int(5u64), int(invalid_reciprocate)),
+            (int(6u64), int(9u64)),
+            (int(7u64), int(17u64)),
+            (int(8u64), int(0u64)),
+        ]);
+        assert!(matches!(
+            decode_link_req_payload(&value_to_cbor(&bad_reciprocate)),
+            Err(MonitorPayloadError::MalformedField { key: 5, .. })
+        ));
+        assert!(matches!(
+            encode_link_req_payload(&LinkReqPayload {
+                grant_id: 17,
+                reciprocal_ref: 0,
+                linker: location(60, 1, 233),
+                ref_id: 2,
+                target: location(61, 3, 239),
+                policy_tag: 3,
+                reciprocate: invalid_reciprocate,
+                setup_id: 9,
+            }),
+            Err(MonitorPayloadError::MalformedField { key: 5, .. })
+        ));
+    }
 }
 
 #[test]
@@ -2573,5 +2641,196 @@ fn membership_controls_refuse_invalid_integer_widths_and_sessions() {
             decode_swim_payload(&value_to_cbor(&invalid)).is_err(),
             "boundary at {path:?}/{key}"
         );
+    }
+}
+
+#[test]
+fn wire_frames_and_setup_controls_refuse_trailing_bytes() {
+    let control_bytes = encode_control_frame(&minimal_control()).unwrap();
+    let envelope_bytes = encode_envelope_frame(&minimal_envelope()).unwrap();
+    let monitor_req_bytes = encode_monitor_req_payload(&MonitorReqPayload {
+        grant_id: 17,
+        watcher: location(50, 55, 181),
+        ref_id: 4242,
+        target: location(51, 99, 191),
+        setup_id: 8080,
+    })
+    .unwrap();
+    let link_req_bytes = encode_link_req_payload(&LinkReqPayload {
+        grant_id: 17,
+        reciprocal_ref: 0,
+        linker: location(58, 55, 227),
+        ref_id: 4242,
+        target: location(59, 99, 229),
+        policy_tag: 3,
+        reciprocate: 1,
+        setup_id: 8081,
+    })
+    .unwrap();
+    let setup_result_bytes = encode_setup_result_payload(&SetupResultPayload {
+        setup_id: 8083,
+        ref_id: 4242,
+        target: location(66, 99, 269),
+        status: SETUP_STATUS_TARGET_GONE,
+    })
+    .unwrap();
+
+    for suffix in [&[0x00u8][..], &[0xf6][..], &[0xa0][..], &[0x01, 0x02][..]] {
+        let mut with_tail = control_bytes.clone();
+        with_tail.extend_from_slice(suffix);
+        assert!(matches!(
+            decode_control_frame(&with_tail),
+            Err(DecodeError::Data(hew_codec::DecodeError::Syntax { .. }))
+        ));
+        assert!(matches!(
+            decode_wire_frame(&with_tail),
+            Err(DecodeError::Data(hew_codec::DecodeError::Syntax { .. }))
+        ));
+
+        let mut with_tail = envelope_bytes.clone();
+        with_tail.extend_from_slice(suffix);
+        assert!(matches!(
+            decode_envelope_frame(&with_tail),
+            Err(DecodeError::Data(hew_codec::DecodeError::Syntax { .. }))
+        ));
+        assert!(matches!(
+            decode_wire_frame(&with_tail),
+            Err(DecodeError::Data(hew_codec::DecodeError::Syntax { .. }))
+        ));
+
+        let mut with_tail = monitor_req_bytes.clone();
+        with_tail.extend_from_slice(suffix);
+        assert!(matches!(
+            decode_monitor_req_payload(&with_tail),
+            Err(MonitorPayloadError::Data(
+                hew_codec::DecodeError::Syntax { .. }
+            ))
+        ));
+
+        let mut with_tail = link_req_bytes.clone();
+        with_tail.extend_from_slice(suffix);
+        assert!(matches!(
+            decode_link_req_payload(&with_tail),
+            Err(MonitorPayloadError::Data(
+                hew_codec::DecodeError::Syntax { .. }
+            ))
+        ));
+
+        let mut with_tail = setup_result_bytes.clone();
+        with_tail.extend_from_slice(suffix);
+        assert!(matches!(
+            decode_setup_result_payload(&with_tail),
+            Err(MonitorPayloadError::Data(
+                hew_codec::DecodeError::Syntax { .. }
+            ))
+        ));
+    }
+}
+
+#[test]
+fn setup_result_payload_rejects_out_of_range_status_and_nested_mutations() {
+    let valid = SetupResultPayload {
+        setup_id: 8083,
+        ref_id: 4242,
+        target: location(66, 99, 269),
+        status: SETUP_STATUS_TARGET_GONE,
+    };
+    let bytes = encode_setup_result_payload(&valid).unwrap();
+    assert_published_schema("setup-result-payload", &bytes);
+    let value = decode_value(&bytes);
+
+    for invalid_status in [4u8, 5, 255] {
+        let mut invalid = value.clone();
+        fields_at(&mut invalid, &[])
+            .iter_mut()
+            .find(|(key, _)| *key == int(4u64))
+            .unwrap()
+            .1 = int(invalid_status);
+        assert!(matches!(
+            decode_setup_result_payload(&value_to_cbor(&invalid)),
+            Err(MonitorPayloadError::MalformedField { key: 4, .. })
+        ));
+        assert!(matches!(
+            encode_setup_result_payload(&SetupResultPayload {
+                status: invalid_status,
+                ..valid.clone()
+            }),
+            Err(MonitorPayloadError::MalformedField { key: 4, .. })
+        ));
+    }
+
+    for path in [vec![], vec![3]] {
+        for mutation in 0..3 {
+            let mut invalid = value.clone();
+            let fields = fields_at(&mut invalid, &path);
+            match mutation {
+                0 => fields.push((int(99u64), int(0u64))),
+                1 => fields.push(fields[0].clone()),
+                _ => {
+                    fields.remove(0);
+                }
+            }
+            assert!(
+                decode_setup_result_payload(&value_to_cbor(&invalid)).is_err(),
+                "setup_result nested path {path:?}, mutation {mutation}"
+            );
+        }
+    }
+}
+
+#[test]
+fn monitor_and_link_req_refuse_nested_unknown_duplicate_and_missing_fields() {
+    let monitor = MonitorReqPayload {
+        grant_id: 17,
+        watcher: location(50, 55, 181),
+        ref_id: 4242,
+        target: location(51, 99, 191),
+        setup_id: 8080,
+    };
+    let monitor_bytes = encode_monitor_req_payload(&monitor).unwrap();
+    assert_published_schema("monitor-req-payload", &monitor_bytes);
+    let monitor_value = decode_value(&monitor_bytes);
+
+    let link = LinkReqPayload {
+        grant_id: 17,
+        reciprocal_ref: 0,
+        linker: location(58, 55, 227),
+        ref_id: 4242,
+        target: location(59, 99, 229),
+        policy_tag: 3,
+        reciprocate: 1,
+        setup_id: 8081,
+    };
+    let link_bytes = encode_link_req_payload(&link).unwrap();
+    assert_published_schema("link-req-payload", &link_bytes);
+    let link_value = decode_value(&link_bytes);
+
+    for (value, paths, is_link) in [
+        (monitor_value, vec![vec![], vec![1], vec![3]], false),
+        (link_value, vec![vec![], vec![1], vec![3]], true),
+    ] {
+        for path in paths {
+            for mutation in 0..3 {
+                let mut invalid = value.clone();
+                let fields = fields_at(&mut invalid, &path);
+                match mutation {
+                    0 => fields.push((int(99u64), int(0u64))),
+                    1 => fields.push(fields[0].clone()),
+                    _ => {
+                        fields.remove(0);
+                    }
+                }
+                let bytes = value_to_cbor(&invalid);
+                let refused = if is_link {
+                    decode_link_req_payload(&bytes).is_err()
+                } else {
+                    decode_monitor_req_payload(&bytes).is_err()
+                };
+                assert!(
+                    refused,
+                    "nested path {path:?}, mutation {mutation}, link {is_link}"
+                );
+            }
+        }
     }
 }

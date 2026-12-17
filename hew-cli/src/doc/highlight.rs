@@ -3,7 +3,7 @@
 //! Produces HTML `<span>` elements with inline styles matching the Shiki
 //! `dark-plus` theme.
 
-use hew_lexer::{Lexer, Span, Token};
+use hew_lexer::{KeywordCategory, Lexer, Span, Token};
 use hew_types::Ty;
 
 // ── Documentation syntax colours (dark theme) ────────────────────────────────
@@ -30,80 +30,27 @@ const PLAIN: &str = "#e2e8f0";
 const BG: &str = "#111827";
 
 /// Classify a token into a highlight colour.
-#[expect(clippy::too_many_lines, reason = "exhaustive token→colour match")]
 fn token_color(tok: &Token<'_>) -> &'static str {
+    if let Some(category) = tok.keyword_category() {
+        return match category {
+            KeywordCategory::RestartPolicy
+            | KeywordCategory::SupervisorStrategy
+            | KeywordCategory::Logical => CONST,
+            KeywordCategory::ControlFlow
+            | KeywordCategory::Declarations
+            | KeywordCategory::PointerMutability
+            | KeywordCategory::Actors
+            | KeywordCategory::Supervisor
+            | KeywordCategory::Wire
+            | KeywordCategory::WireField
+            | KeywordCategory::Machine
+            | KeywordCategory::Other => KW,
+        };
+    }
+    if tok.operator_category().is_some() {
+        return OP;
+    }
     match tok {
-        // ── Keywords ──────────────────────────────────────────────────
-        Token::Let
-        | Token::Var
-        | Token::Const
-        | Token::Mut
-        | Token::Fn
-        | Token::Macro
-        | Token::If
-        | Token::Else
-        | Token::Match
-        | Token::Loop
-        | Token::For
-        | Token::While
-        | Token::Break
-        | Token::Continue
-        | Token::Return
-        | Token::Import
-        | Token::Pub
-        | Token::Package
-        | Token::Indirect
-        | Token::Enum
-        | Token::Trait
-        | Token::Impl
-        | Token::Actor
-        | Token::Supervisor
-        | Token::Child
-        | Token::Restart
-        | Token::Strategy
-        | Token::Scope
-        | Token::Fork
-        | Token::Spawn
-        | Token::Await
-        | Token::Receive
-        | Token::Init
-        | Token::Type
-        | Token::Dyn
-        | Token::Move
-        | Token::Reserved
-        | Token::Optional
-        | Token::Deprecated
-        | Token::Unsafe
-        | Token::Extern
-        | Token::In
-        | Token::Select
-        | Token::Race
-        | Token::After
-        | Token::Gen
-        | Token::Yield
-        | Token::Where
-        | Token::Defer
-        | Token::As
-        | Token::Machine
-        | Token::State
-        | Token::Event
-        | Token::On
-        | Token::When
-        | Token::Entry
-        | Token::Exit
-        | Token::Is => KW,
-
-        // ── Constants (strategy values + booleans) ────────────────────
-        Token::Permanent
-        | Token::Transient
-        | Token::Temporary
-        | Token::OneForOne
-        | Token::OneForAll
-        | Token::RestForOne
-        | Token::SimpleOneForOne
-        | Token::True
-        | Token::False => CONST,
-
         // ── String literals ───────────────────────────────────────────
         Token::StringLit(_)
         | Token::RawString(_)
@@ -121,54 +68,6 @@ fn token_color(tok: &Token<'_>) -> &'static str {
         // ── Labels / lifetimes ────────────────────────────────────────
         Token::Label(_) => TY,
 
-        // ── Operators ─────────────────────────────────────────────────
-        Token::EqualEqual
-        | Token::NotEqual
-        | Token::FatArrow
-        | Token::Arrow
-        | Token::LessEqual
-        | Token::GreaterEqual
-        | Token::AmpAmp
-        | Token::PipePipe
-        | Token::DotDotEqual
-        | Token::DotDot
-        | Token::DoubleColon
-        | Token::HashBracket
-        | Token::PlusEqual
-        | Token::MinusEqual
-        | Token::StarEqual
-        | Token::SlashEqual
-        | Token::PercentEqual
-        | Token::Plus
-        | Token::Minus
-        | Token::Star
-        | Token::Slash
-        | Token::Percent
-        | Token::Equal
-        | Token::Bang
-        | Token::Less
-        | Token::Greater
-        | Token::Question
-        | Token::QuestionQuestion
-        | Token::QuestionDot
-        | Token::Pipe
-        | Token::Ampersand
-        | Token::Caret
-        | Token::Tilde
-        | Token::LessLess
-        | Token::GreaterGreater
-        | Token::AmpEqual
-        | Token::PipeEqual
-        | Token::CaretEqual
-        | Token::LessLessEqual
-        | Token::GreaterGreaterEqual
-        | Token::At
-        | Token::Dollar
-        | Token::Dot
-        | Token::AmpPlus
-        | Token::AmpMinus
-        | Token::AmpStar => OP,
-
         // ── Delimiters, punctuation, errors ──────────────────────────
         Token::LeftParen
         | Token::RightParen
@@ -185,6 +84,9 @@ fn token_color(tok: &Token<'_>) -> &'static str {
 
         // ── Identifiers ───────────────────────────────────────────────
         Token::Identifier(id) => classify_identifier(id),
+
+        // Every keyword and operator token was classified above via hew-lexer.
+        _ => unreachable!("keyword and operator tokens are classified by hew-lexer"),
     }
 }
 

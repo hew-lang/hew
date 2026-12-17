@@ -633,6 +633,10 @@ language contracts:
   scope's exit like every fork. Whether Hew needs a true fire-and-forget send
   is an open question: it would make resources, cleanup and control flow less
   deterministic, and nothing in this specification promises it.
+- Native supervision supports declared children and pools of them, with a checked
+  runtime `count:` expression.
+- Resource-close checking covers inherent methods; trait-method checking has
+  not yet established the same blanket close rule in every form (§3.7.8).
 - Captured WASI execution can still expose an internal trap tag as its exit
   status. This does not change the exit-1 rule for unrecovered faults (§5.8).
 
@@ -1146,7 +1150,8 @@ the cancelled frame's cleanup has ended, or at the end of terminal cleanup. They
 share the same reserve under the same cap.
 
 An operation that would exceed the budget faults the owning actor with
-`ExitReason::HeapExceeded` and the `HEW_TRAP_HEAP_EXCEEDED` trap discriminator.
+`CrashKind.HeapExceeded` (`TrapKind.HeapExceeded`) and the
+`HEW_TRAP_HEAP_EXCEEDED` trap discriminator.
 Restart, escalation and `#[on(crash)]` observation follow ordinary supervision.
 Mailbox admission reserves the recipient's budget before transferring ownership;
 a budget refusal faults the recipient and a waiting caller receives the existing
@@ -1550,8 +1555,10 @@ Indexing with `v[i]` reads element `i` of a `Vec`, fixed array, `bytes` or
 and widens, as an operand does (§12.1, Numeric conversions). The same holds for each bound of a
 range selector `v[a..b]` and for the index argument of `get`, `set`, `remove`
 and `swap`. An unsigned index needs `as i64`. An index outside `0`
-to `len() - 1` faults with `IndexOutOfBounds` at run time; a literal index outside a fixed array's length is a compile
-error. On a `Vec`, `bytes` or `string`, `v.get(i)` is the non-faulting read
+to `len() - 1` faults with `IndexOutOfBounds` at run time; a constant negative
+index on a `Vec`, `string`, `bytes`, slice or fixed array, or a constant
+(`const` or literal) index outside a fixed array's length, is a compile-time
+error (`E_INDEX_OUT_OF_RANGE`). On a `Vec`, `bytes` or `string`, `v.get(i)` is the non-faulting read
 and returns an `Option`; check `i < a.len()` before indexing a fixed array.
 
 ```hew
@@ -4227,9 +4234,10 @@ above, whose element loans keep their source borrowed.
 
 #### 3.8.2 Type-Erased Dispatch with `dyn Trait`
 
-Single-trait `dyn Trait` dispatch is implemented. A concrete value whose type
-implements the trait can be passed to a `dyn Trait` parameter, where calls to
-the trait's instance methods dispatch through the runtime vtable. See
+Trait-object dispatch supports single-trait `dyn Trait` and combined bounds
+`dyn (Trait1 + Trait2)`. A concrete value whose type implements the required
+trait(s) can be passed to a `dyn` parameter, where calls to the trait's
+instance methods dispatch through the runtime vtable. See
 [`examples/types_and_traits.hew`](../../examples/types_and_traits.hew) for a
 runnable example.
 
@@ -5398,9 +5406,11 @@ else.
 #### 3.10.2 Core Traits
 
 The language supports user-defined traits, associated types, and the three
-receivers of §3.6. The current stdlib does **not** ship a full generic
-iterator-trait hierarchy; modules such as `std.iter` expose concrete helper
-functions instead.
+receivers of §3.6. `std/builtins.hew` declares `Iterator`,
+`DoubleEndedIterator: Iterator`, and `IntoIterator`; built-in collections
+(`Vec`, `HashMap`, `HashSet`, `string`) implement them, and `std.iter` provides
+lazy `Iterator` combinators (`Map`, `Filter`, `Rev`, `Take`, `Skip`) and
+terminal helpers (`fold`, `count`, `collect`, `any`, `all`, `sum`, `product`).
 
 `Eq`, `Ord`, `PartialOrd`, and `Hash` are derived by default and may be
 overridden by a user `impl`, which `==`, the ordering operators, and hashing
@@ -5508,10 +5518,13 @@ pub enum IoError {
     AlreadyExists(i64);
     TimedOut(i64);
     Cancelled(i64);
+    Unsupported(i64);
+    InvalidUtf8(utf8.Utf8Error);
+    Message(string);
 }
 ```
 
-Each stdlib module defines its own error type following this shape: an `#[open]` enum (§3.1), so the module can report a new kind of failure without breaking its callers, and with no `Other` catch-all variant. There is no single cross-module error enum. A function that composes errors from several modules names `dyn Error` as its error type (§2.2.1) rather than declaring a union enum.
+Each stdlib module defines its own error type following this shape (`std.io` and `std.io.scanner` share `std.fs.IoError`): an `#[open]` enum (§3.1), so the module can report a new kind of failure without breaking its callers, and with no `Other` catch-all variant. OS errnos in `fs.IoError`, `net.NetError`, and `process.ProcessError.System` format human-readable OS descriptions via `hew_errno_message`. There is no single cross-module error enum. A function that composes errors from several modules names `dyn Error` as its error type (§2.2.1) rather than declaring a union enum.
 
 **Fallible means `Result` (normative).** A standard-library function reports
 failure in the type system or not at all. Three rules cover the whole surface:
@@ -5540,8 +5553,13 @@ Signatures the rules fix:
 | --- | --- |
 | `os.env(name)` | `-> Option<string>` |
 | `os.args()` | `-> Vec<string>` |
-| `os.set_env(name, value)` | `-> Result<(), EnvError>` |
-| `fs.read(path)` | `-> Result<string, IoError>` |
+| `os.set_env(name, value)` | `-> Result<(), EnvError>` (`InvalidName` / `InvalidValue`) |
+| `os.cwd()`, `os.hostname()` | `-> Result<string, fs.IoError>` |
+| `os.home_dir()` | `-> Option<string>` |
+| `fs.read(path)` | `-> Result<string, IoError>` (`InvalidUtf8` on bad UTF-8) |
+| `stream.pipe(capacity)` | `-> Result<(Sink<T>, Stream<T>), PipeError>` |
+| `stream.open(path)` | `-> Result<Stream<bytes>, fs.IoError>` |
+| `dns.resolve(host)`, `dns.resolve_timed(host, d)` | `-> Result<Vec<string>, NetError>` |
 | `observe.read(key)` | `-> Option<i64>` |
 | `observe.barrier()` | `-> Result<(), ObserveError>` |
 | `http.Server.accept()` | `-> Result<Request, NetError>` |
@@ -5886,24 +5904,34 @@ independent copy, so existing loops are unchanged.
 
 #### 3.10.6 Prelude (Automatically Imported)
 
-The following are automatically available in every Hew module:
+The following are automatically available in every Hew module (see
+`std/prelude.hew` and `std/builtins.hew`):
 
 ```text
-// Types
-Option, Some, None
-Result, Ok, Err
-string, Vec, Box
+// Built-in & prelude types (constructors via contextual `.Some`/`.None`, `.Ok`/`.Err`)
+Option, Result, Never
+string, bytes, Vec, HashMap, HashSet, Rc, Weak, Range
+Task, Generator, Stream, Sink
+NodeId, ActorId, Location, NodeConfig, SourceLocation
+ActorError, SendFailure, SendError, Delivery, OnFull
+LinkError, NodeError, LookupError, RegisterError, ScopeFailure
+MachineStepError, MachineStepInfo
+CrashInfo, CrashAction, CrashNotification, CrashKind, DownTarget
+LinkPartition, MonitorId, DownReason, DownNotification, MonitorRef
 
 // Traits
 Clone, Copy
 Send
-Debug, Display, Error
+Debug, Display, Error, From, Index
 Iterator, IntoIterator
-Eq, Ord, Hash
+Eq, PartialOrd, Ord, Hash, Machine
 
 // Functions
-print, println
-panic, assert, debug_assert
+print, println, to_string
+panic, assert, abandon
+sleep, sleep_until, exit, shutdown
+stop, terminate, stopped, restarted
+link, unlink, monitor, mailbox, policy
 ```
 
 #### 3.10.7 Typed Handles
@@ -5920,8 +5948,8 @@ Every acquisition and every operation that can fail reports it as a `Result`
 | Type             | Created by                                 | Methods                                                                                                                              |
 | ---------------- | ------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------- |
 | `http.Server`    | `http.listen(addr)` or `http.listen_with(addr, limits)` → `Result<Server, NetError>` | `.accept()` → `Result<http.Request, NetError>`, `.stop_accepting()`, `.cancel_connections()`, `.close()` |
-| `http.Request` | `server.accept()` | `.path()`/`.method()` → `string`, `.body(encoding)` → `Result<string, NetError>`, `.header(name)` → `Result<Option<string>, NetError>`; `.respond*()` consumes the request; `.close()` abandons it |
-| `client.Response` | `client.request/get/post` → `Result<Response, HttpError>` | `.status()`, `.body()` → `Result<string, HttpError>`, `.header(name)`/`.content_type()` → `Result<Option<string>, HttpError>`, `.headers()`, `.close()` |
+| `http.Request` | `server.accept()` | `.path()`/`.method()` → `string`, `.body(encoding)` → `Result<string, NetError>`, `.header(name)` → `Result<Option<string>, NetError>`, `.headers()` → `Result<Vec<(string, string)>, NetError>`; `.respond*()` consumes the request; `.close()` abandons it |
+| `client.Response` | `client.request/get/post` → `Result<Response, HttpError>` | `.status()`, `.body()` → `Result<string, HttpError>`, `.header(name)`/`.content_type()` → `Result<Option<string>, HttpError>`, `.headers()` → `Result<Vec<(string, string)>, HttpError>`, `.close()` |
 | `net.Listener`   | `net.listen(addr) -> Result<Listener, NetError>` | `.accept()` → `Result<net.Connection, NetError>`, `.close()` |
 | `net.Connection` | `listener.accept()` or `net.connect(addr)` | `.recv()` → `Option<bytes>`, `.send(data)` → `Result<(), SendError>`, `.finish()`, `.split()` → `(Stream<bytes>, Sink<bytes>)`, `.set_read_timeout(timeout)`, `.set_write_timeout(timeout)`, `.close()` |
 | `process.Child`  | `process.start(command) -> Result<Child, ProcessError>` | `.id()`, `.stdin()` → `Result<Sink<bytes>, ProcessError>`, `.stdout()`/`.stderr()` → `Result<Stream<bytes>, ProcessError>`, `.wait()` → `Result<ExitStatus, ProcessError>`, `.try_wait()` → `Result<Option<ExitStatus>, ProcessError>`, `.terminate()`, `.kill()` → `Result<(), ProcessError>`, `.close()` (§6.4.7) |
@@ -6064,7 +6092,7 @@ fn main() {
 ```
 
 `events` declares the input vocabulary; `emits` declares a separate output
-vocabulary. A state is a unit (`state Shut,`) or carries named fields, and a
+vocabulary. A state is a unit (`state Shut;`) or carries named fields, and a
 fielded state may declare `entry` and `exit` hooks (§3.11.5). A rule head is
 `on Event: Source => Target`, optionally with a payload head binding
 (`on Open { by }:`), `reenter`, and a `when` guard. The head binding names
@@ -6148,8 +6176,11 @@ initialized.
 Machine evaluation is synchronous and pure: guards, transition bodies, hooks
 and their transitive helpers may compute and mutate local value data, but
 cannot perform I/O, interact with actors, spawn, suspend or access unsafe
-memory. An unknown or indirect call has no purity proof and is rejected.
-Checked computation faults remain possible.
+memory. Releasing a `#[resource]` runs its `close` and abandoning a `#[linear]`
+value runs its `#[on(abandon)]` hook, so the `close` or `#[on(abandon)]` hook of
+every resource or linear value a transition or its helpers can reach is judged
+like any other call. An unknown or indirect call has no purity proof and is
+rejected. Checked computation faults remain possible.
 
 **A machine holds only data.** The code that steps a machine owns its
 resources; the machine itself does not. A state, event or output type that
@@ -6159,10 +6190,12 @@ declaration, naming the machine, the state, event or output, the field and
 the type. A machine that tracks a resource holds an identifier for it, and the
 actor that steps the machine holds the resource.
 
-The native evaluator admits ordinary concrete machines, const parameters and
-nested composite state blocks (§3.11.9). An unclassified generic payload
-parses but is not admitted by this execution path; parser or diagram support
-for a form is not evidence of executable support.
+The native evaluator admits ordinary concrete machines, generic machines (each
+concrete instantiation must support the staged copy, so an argument with none
+is refused at the transition that takes it), `usize` const parameters, and
+nested composite and parallel state blocks (§3.11.9). Additional source forms
+are not yet admitted by this execution path; parser or diagram support for a
+form is not evidence of executable support.
 
 ### 3.11.3 Transition Bodies
 
@@ -6179,7 +6212,7 @@ body — writing it is refused with `E_MACHINE_SELF`, which names `state`.
 A rule head already says which state the transition produces, so the body says
 only what the head cannot. There are three forms.
 
-**A unit target takes no body.** The rule ends with `,`:
+**A unit target takes no body.** The rule ends with `;`:
 
 ```hew
 machine Switch {
@@ -6308,7 +6341,7 @@ A body that is nothing but the target the head already named — `=> Ajar { Ajar
 head is a state name in the machine's own namespace, resolved against the
 machine's `state` declarations. It is not an enum variant in expression
 position, so the variant-spelling rule of §3.1 does not reach it and
-`on Toggle: Off => On,` is well formed as written. A machine's states desugar
+`on Toggle: Off => On;` is well formed as written. A machine's states desugar
 to an enum below the surface, and that desugar — not the source spelling — owns
 their identity. Outside the declaring machine, a state is written `Door.Shut`
 or, where the expected type is the machine, `.Shut` (§3.1).
@@ -6395,7 +6428,7 @@ companion types:
 | `Name.Event`          | Typed input variants from `events`                                   |
 | `NameOutput`          | Separate typed output variants from `emits`                          |
 | `NameStepDisposition` | `Taken` for an explicit rule; `Ignored` for the default fallback     |
-| `NameStep`            | Must-use report: `outputs: Vec<NameOutput>` and `disposition`        |
+| `NameStep`            | Must-use report: `outputs: Vec<NameOutput>`, `disposition`, `input: string`, and `rules: Vec<i64>` |
 | `m.step(event, limit: 1024)` | Returns `Result<NameStep, MachineStepError>`, committing `m` on success; `limit` defaults to 1024 |
 | `m.state_name()`      | Returns the current state tag as a string                            |
 
@@ -6489,7 +6522,7 @@ move the surrounding actor's effects into `step`.
 - A machine type is a nominal type; it does not implicitly unify with any
   `enum` or other machine.
 - Machines satisfy `Send` if all their state fields satisfy `Send`
-  (same rule as structs).
+  (same rule as records).
 - Machines can be used as type parameters wherever the bound permits.
 - A machine declaration may itself be generic (`machine Lifecycle<T> { ... }`);
   see §3.11.2 for the type arguments the evaluator admits.
@@ -7181,8 +7214,8 @@ To wait concurrently, `fork stopped(pid)` returns a `Task<DownReason>` that
 must be joined. These operations are idempotent once the actor is terminal.
 
 `stopped` returns how the actor ended, the same `DownReason` a monitor
-receives (§5.7.1): `Stopped` for a stop that finished, `Terminated` for a
-forced end, a cut or a stop of its own, and `Crashed(kind)` for a crash,
+receives (§5.7.1): `Stopped` for a stop that finished (including `stop(self)`),
+`Terminated` for a forced end or a cut, and `Crashed(kind)` for a crash,
 including a fault in its cleanup. A supervisor's end is `Stopped` for `stop`,
 `Terminated` for `terminate`, and `Crashed(CrashKind.Fault)` when it gave up
 (§5.9.2). An end whose record is gone reads as `Stopped`. A local wait never
@@ -8346,7 +8379,7 @@ call. A dropped connection alone ends neither while the peer may come back at
 the same session (HEW-DIST-SPEC §9.1). Setting up either one for a remote pid
 waits for the peer's acknowledgement, and a value of a local actor type can
 name a remote pid, so `link` and `monitor` may suspend and a deferred action
-cannot call them. `unlink` and `demonitor` return at once.
+cannot call them. `unlink` and `MonitorRef.close()` return at once.
 
 A `DOWN` reports every end. A link reports only a crash, and a remote link
 also a partition: a target that stops or is terminated, before or after the
@@ -9355,7 +9388,7 @@ answer is given in §5.6.
 | An `#[on(link)]` hook, or a linked actor with none | — | — | — | — | notified only of `Crashed(kind)`, whether the link was made before or after; nothing for `Stopped` or `Terminated` | as before | nothing |
 | Its report line (§5.9.5) | by its turn | `Type#id: stopping` while it drains; a hook that waits prints what it waits on, with no handler name | as before | `role: restart pending` once the slot is vacant | `Cache#4/cache: restart pending` | — | its last wait line, in the one stall report |
 
-Four rules make every answer independent of scheduling:
+Five rules make every answer independent of scheduling:
 
 1. **The ruling is settled before anything it explains is released.** When a
    supervised incarnation begins to end, its ruling is set before its mailbox
@@ -9651,8 +9684,8 @@ one is not cloneable.
 #### 6.4.1 Constructors (`std.stream`)
 
 ```
-stream.pipe<T>(capacity: i64) -> Result<(Sink<T>, Stream<T>), string>
-stream.open(path: string)     -> Result<Stream<bytes>, string>
+stream.pipe<T>(capacity: i64) -> Result<(Sink<T>, Stream<T>), PipeError>
+stream.open(path: string)     -> Result<Stream<bytes>, fs.IoError>
 stream.forward<T>(consume from: Stream<T>, consume to: Sink<T>)
 stream.from_generator<T>(consume g: Generator<T, ()>) -> Stream<T>
 conn.split()                  -> (Stream<bytes>, Sink<bytes>)   // std.net
@@ -9700,7 +9733,7 @@ type Order {
 fn main() {
     let (orders, input): (stream.Sink<Order>, stream.Stream<Order>) = match stream.pipe(4) {
         .Ok(pair) => pair,
-        .Err(error) => panic(error),
+        .Err(error) => panic(to_string(error)),
     };
     let more = orders.clone();
     orders.send(Order { id: 1, note: "first" }).expect("send");
@@ -9851,8 +9884,10 @@ back instead of advancing the caller's buffer in place. `std.stream` ships
 `Lines` (`Codec<string>`) and three `Codec<bytes>` framings:
 `FixedWidth.new(width)`, records of exactly `width` bytes;
 `LengthPrefixed { width, order, max }`, a 1-, 2- or 4-byte length in
-either byte order whose declared length above `max` is `Malformed` (a
-length-prefixed stream cannot resynchronize), and `Slip { max }` (RFC
+either byte order whose declared length above `max` is
+`FrameTooLarge { declared, max }` (a length-prefixed stream cannot
+resynchronize; `CodecError` also distinguishes `InvalidConfig(string)`,
+`UnexpectedEof`, and `Malformed(string)`), and `Slip { max }` (RFC
 1055), which skips an empty, malformed or oversized record to the next
 END and never errors. Because `encode` returns `bytes`, an item past a
 codec's bound panics and names the codec. The `lines()` convenience
@@ -10054,9 +10089,11 @@ Hew wire types map to CBOR values as follows:
 | `string` | text string | UTF-8 |
 | `bytes` | byte string | raw bytes |
 | `#[wire] type` | map | unsigned field-tag keys |
-| `#[wire] enum` | unsigned tag or map-of-one | payload variants carry an array |
+| `#[wire] enum` | unsigned tag or map-of-one | unit variant: bare tag `N`; payload variant: `{ N: value }` (one positional field), `{ N: [...] }` (several), or `{ N: { "field": ... } }` (named fields) |
 | `Option<T>` | null or `T` value | value shape only; field presence is separate |
 | `Vec<T>` | array | element-wise encoding |
+| `HashMap<K, V>` | map | recursively encoded keys and values in canonical key order |
+| `HashSet<T>` | array | elements in canonical order |
 
 ##### 7.3.1.2 Wire Type Map Encoding
 
@@ -10088,8 +10125,10 @@ type User {
 
 ##### 7.3.1.3 Wire Enum Encoding
 
-Unit wire enum variants are encoded as unsigned CBOR tags. Payload variants
-use a single-entry map from tag to positional payload array.
+Unit wire enum variants are encoded as bare unsigned CBOR tags. Payload
+variants use a single-entry map from the variant's tag to its payload: the
+value itself for one positional field, a CBOR array for several positional
+fields, or a text-keyed CBOR map for named fields.
 
 `#[wire] enum` codec lowering is fully implemented: encode and decode are
 emitted alongside the wire type codec path, unified on the CBOR body format.
@@ -10290,7 +10329,9 @@ enum Status {
 "Active"
 ```
 
-For enums with associated data (future extension), encode as object:
+Payload variants encode as a single-key JSON object mapping the variant name to
+its payload (the value itself for one positional field, a JSON array for
+several positional fields, or a JSON object for named fields):
 
 ```json
 { "Error": { "code": 500, "message": "Internal error" } }
@@ -10334,7 +10375,7 @@ Encoders select format based on context:
 
 | Context                 | Default Format |
 | ----------------------- | -------------- |
-| Actor-to-actor (local)  | CBOR           |
+| Actor-to-actor (local)  | Direct in-memory transfer (unserialized) |
 | Actor-to-actor (remote) | CBOR           |
 | HTTP API response       | JSON           |
 | File storage            | user choice (`std.encoding`) |
@@ -10567,8 +10608,8 @@ program. It provides:
   signature documented at §9.1.1.
 - Bounded mailboxes with configurable overflow policies.
 - Supervisor trees with restart strategies (§5).
-- Built-in collection runtimes for `string`, `Vec<T>`, and
-  `HashMap<string, V>`.
+- Built-in collection runtimes for `string`, `bytes`, `Vec<T>`, `HashMap<K, V>`,
+  and `HashSet<T>`.
 - Timer wheels and platform I/O integration (`epoll` / `kqueue` /
   `io_uring`).
 
@@ -10656,12 +10697,13 @@ The actor state machine governs the lifecycle of an actor instance within the ru
 
 **Actor states** (discriminants match `HewActorState` in `hew-runtime/src/internal/types.rs`):
 
-`Idle(0)`, `Runnable(1)`, `Running(2)`, `Suspended(3)`, `Stopping(4)`, `Crashed(5)`, `Stopped(6)`, `Sleeping(7)`, `Crashing(8)`
+`Idle(0)`, `Runnable(1)`, `Running(2)`, `Suspended(3)`, `Stopping(4)`, `Crashed(5)`, `Stopped(6)`, `Sleeping(7)`, `Crashing(8)`, `Constructing(9)`
 
 **Transitions:**
 
 ```
-(spawn) ───► Idle           actor created, mailbox allocated, state initialized
+(spawn) ───► Constructing   actor allocated; init and #[on(start)] run (messages queue without dispatch)
+Constructing ► Idle / Runnable   construction finished (Runnable if messages queued during init)
 Idle ──────► Runnable       message arrives in mailbox or timer fires
 Runnable ──► Running        scheduler picks actor for execution on a worker thread
 Running ───► Idle           message budget exhausted or no more messages; yields to scheduler
@@ -10678,9 +10720,11 @@ Crashing ──► Crashed        cleanup complete; the crash path publishes the
 Crashed ───► Stopped        crash finalized, supervisor notified
 ```
 
-Actors start `Idle` after spawn. There is no separate `Blocked` state — actors waiting
-for messages are `Idle` (or `Suspended` during a cooperative suspension) and become
-`Runnable` when a message arrives.
+Actors start in `Constructing` while `init` and `#[on(start)]` run, then enter
+`Idle` (or `Runnable` if messages arrived during construction). There is no
+separate `Blocked` state — actors waiting for messages are `Idle` (or
+`Suspended` during a cooperative suspension) and become `Runnable` when a
+message arrives.
 
 Cooperative termination is requested through `stop(pid)` or supervision.
 `stopped(pid)` waits for terminal cleanup without requesting termination. A
@@ -10764,7 +10808,7 @@ stops, and the program is asked to shut down (§5.9.2).
 
 **Signature rules (normative):**
 
-1. A hook is a plain `fn` declaration inside an actor body carrying exactly one `#[on(...)]` annotation whose kind is `start`, `stop`, `crash`, `exit`, or `down`.
+1. A hook is a plain `fn` declaration inside an actor body carrying exactly one `#[on(...)]` annotation whose kind is `start`, `stop`, `crash`, `link`, or `down`.
 2. `#[on(start)]` and `#[on(stop)]` hooks take **no parameters**. Actor fields are in scope by bare name (the same convention as `init(...) { ... }` and ordinary actor methods).
 3. `#[on(crash)]` hooks take exactly one `CrashInfo` parameter and declare `CrashAction` as the return type. The supervisor applies the returned action as described above. A crash hook may suspend, including through helpers. Its invocation is bounded by the child's `stop:` bound when it declares one (§5.1); without one it runs until it returns. Expiry or a hook failure drains the hook's cleanup and falls back to `Restart`; actor-state cleanup then runs with fresh, shielded cancellation state before restart-policy handling.
 4. `#[on(start)]` and `#[on(stop)]` hooks return `()`.
@@ -10876,10 +10920,15 @@ in the type system:
   For an absent seed, refused handshake or lost connection, the node retries
   with capped exponential backoff until shutdown. A node can start while
   seeds are unavailable. Rejoin never replays actor calls.
-- `NodeError.Config` reports invalid configuration. `Key` covers an invalid
-  identity, enrolment or workload policy. `Unreachable` reports a failed
-  explicit dial and `Refused` covers denied admission or an unavailable node
-  or transport.
+- `NodeError` carries eight distinct typed variants, each with an owned `string`
+  diagnostic detail (`Display` formats `<Variant>: <detail>`): `Config(string)`
+  (invalid configuration, URI syntax, or `HEW_ROUTES`), `Key(string)` (invalid
+  identity, journal, enrolment, or workload policy), `BindFailed(string)`
+  (listener bind failure), `Unreachable(string)` (failed dial or no active peer
+  session), `Refused(string)` (denied admission or refusal),
+  `TransportUnavailable(string)` (disabled or uncompiled carrier on `start` or
+  `connect`), `AlreadyRunning(string)` (`Node.start` while active), and
+  `NotRunning(string)` (`Node.connect`/`Node.peer` without an active node).
 - `Node.connect(addr) -> Result<(), NodeError>` makes an explicit dial.
   `Node.shutdown()` returns `()`.
 
@@ -10923,7 +10972,7 @@ publish.
 - Remote actor completion calls and explicit mailbox submissions use the
   envelopes of §2.1.1; there is no remote-only call operator. In a select,
   `reply from actor.method()` is a completion source.
-- Cross-node actor monitoring (`monitor` / `demonitor`) with exactly-once
+- Cross-node actor monitoring (`monitor` / `MonitorRef.close()`) with exactly-once
   `DOWN` delivery; pruning on watcher-node death.
 - Explicit cross-node links that crash together, with a per-link partition
   choice (`LinkPartition`).
@@ -10951,9 +11000,8 @@ are packages built on these primitives (§1.1).
 
 **Accepted syntax and intended semantics.** `hew-parser` defines the syntax
 accepted by the current compiler. This specification states the edition's
-intended contracts; explicitly labelled implementation limitations, such as
-supervisor close, remain pending even when their
-design is settled. A parser limitation is not permission to implement a
+intended contracts; explicitly labelled implementation limitations remain
+pending even when their design is settled. A parser limitation is not permission to implement a
 superseded spelling as the language's permanent public surface.
 
 Grammar fragments illustrate the source forms beside their semantic rules.
@@ -11195,7 +11243,7 @@ an ordinary name is legal everywhere else:
 | `pool` | none: the retired supervisor pool clause, replaced by `children` sets (§5.1) |
 | `events`, `emits`, `reenter`, `initial`, `always`, `completion`, `final`, `parallel`, `region`, `history` | machine declaration headers, state modifiers, and transition triggers and modifiers (§3.11) |
 | `interface` | a service interface declaration (§2.1.1) |
-| `mailbox`, `overflow`, `intensity`, `within`, `shutdown`, `infinity` | actor and supervisor configuration clauses, and `within` a scope deadline (§4.11.3) |
+| `mailbox`, `overflow`, `intensity`, `within` | actor and supervisor configuration clauses, and `within` a scope deadline (§4.11.3) |
 | `handle` | the error-recovery and scope-failure clause (§2.2.1, §4.11.3) |
 | `fails`, `error`, `err` | a function's failure clause, `return error`, and `defer err` (§2.2.1) |
 | `block`, `drop_new`, `drop_old`, `fail`, `coalesce`, `fallback` | mailbox overflow policies (§6.2, §6.3) |
@@ -11206,7 +11254,6 @@ an ordinary name is legal everywhere else:
 | `clone` | the prefix-clone expression (§3.4.4) |
 | `resource`, `linear`, `opaque`, `wire`, `json`, `yaml` | attribute names (§12.6) |
 | `wired_to` | a supervisor child spec's sibling-handle clause (§5.1) |
-| `export` | the `#[export]` attribute name (§3.9.4, §12.6) |
 | `expr`, `items`, `method` | macro rule categories and fragment kinds (§12.9) |
 | `private` | a module-private record field (§3.5) |
 | `repeated`, `since` | wire field qualifiers (§7) |
@@ -11508,7 +11555,7 @@ The methods `.try_to_i8()`, `.try_to_i16()`, `.try_to_i32()`, `.try_to_i64()`, `
 
 > **Bool bitwise operators:** `&`, `^` and `|` take two integers that meet at one type (§12.1, Numeric conversions), or two `bool`s. On `bool` they are logical operators that always evaluate both operands and yield `bool`; `&&` and `||` are the short-circuiting forms. A `bool` mixed with an integer is refused.
 
-> **Overflow behaviour:** the plain `+`, `-`, `*` operators on integer types are checked — they lower to the `llvm.{s,u}{add,sub,mul}.with.overflow.iN` intrinsics and trap with `TrapKind::IntegerOverflow` on overflow. `&+`, `&-`, `&*` are the two's-complement **wrapping** versions of `+`, `-`, `*`: they lower directly to the plain `IntAdd`/`IntSub`/`IntMul` instructions (no overflow check; LLVM integers wrap by default) and exist as explicit source forms for opting into wraparound. All three wrapping operators have the same precedence as their plain counterparts. `.checked_*`/`.saturating_*`/`.wrapping_*` methods (see the language guide) provide the same three overflow policies as callable methods.
+> **Overflow behaviour and compile-time checks:** the plain `+`, `-`, `*` operators on integer types are checked — they lower to the `llvm.{s,u}{add,sub,mul}.with.overflow.iN` intrinsics and trap with `TrapKind.IntegerOverflow` on overflow. `&+`, `&-`, `&*` are the two's-complement **wrapping** versions of `+`, `-`, `*`: they lower directly to the plain `IntAdd`/`IntSub`/`IntMul` instructions (no overflow check; LLVM integers wrap by default) and exist as explicit source forms for opting into wraparound. All three wrapping operators have the same precedence as their plain counterparts. `.checked_*`/`.saturating_*`/`.wrapping_*` methods (see the language guide) provide the same three overflow policies as callable methods. Provably invalid constant operations are rejected at compile time: integer or duration division/remainder by zero (`E_DIVISION_BY_ZERO`, excluding IEEE 754 float `/ 0.0` and dead short-circuited branches), out-of-range shift counts (`E_SHIFT_OVERFLOW`), non-positive `scope within` or negative `select { after }` / `mailbox(self, after:, overdue:)` durations (`E_INVALID_DURATION`), constant negative or out-of-bounds array indices (`E_INDEX_OUT_OF_RANGE`), and out-of-range protobuf field numbers (`E_INVALID_STDLIB_ARG`). Provably invalid constant arguments to fallible stdlib APIs emit the `invalid_stdlib_literal` lint warning, and `handle` or `?` on an uninhabited error type (`Never` or an empty enum) emits `dead_error_handler`.
 
 > **Comparison associativity:** comparison operators are left-associative. `a < b < c` parses as `(a < b) < c`, which compares a bool against an integer and is almost certainly a bug. Use `a < b && b < c` for chained comparisons.
 
@@ -11957,7 +12004,7 @@ refuses the name it does not know rather than dropping it.
 | `#[wire]`, `#[wire(...)]` | type declaration, enum, machine, field, actor receive handler, interface | Wire contract and per-field tag/naming metadata (§7.1, §7.3). An interface accepts only `#[wire(owner = "...")]` (§2.1.1). |
 | `#[serial(...)]` | type declaration, field | Text-key case (`case = ".."`) on a type; text key (`key = ".."`) or `skip` on a field (§7.3.2). On a `#[test]` fn, runs it alone. |
 | `#[open]` | enum declaration | The enum may gain variants: a `match` outside its package must end with `_`, and on the wire an unknown tag decodes to the unknown-variant value (§3.1, §7.3.1.3). |
-| `#[deprecated]` | type declaration | Accepted; no phase consumes it today. Wire field deprecation is the `deprecated` field modifier of §7.2, not this attribute. |
+| `#[deprecated]`, `#[deprecated("reason")]` | type declaration | Accepted (with an optional single quoted reason string; invalid or extra arguments produce `E_ATTRIBUTE_ARGUMENT`); no phase consumes it today. Wire field deprecation is the `deprecated` field modifier of §7.2, not this attribute. |
 | `#[test]` | free function | Test entry point (the language guide's Testing chapter). Exempt from the dead-code lint. |
 | `#[bench]` | free function | Optimized host-clock benchmark taking one `std.bench.Bencher`; run with `hew bench`. Exempt from the dead-code lint. |
 | `#[ignore]` | `#[test]` function | Discovered but not run; accepts an optional reason string. |
@@ -11993,7 +12040,7 @@ free function.
 **Substrate attributes** carry compiler-internal identity and are legal only
 inside `std/`. A program that names one outside the standard library gets
 `E_UNKNOWN_ATTRIBUTE` in the same way an invented name does:
-`#[lang_item(...)]`, `#[intrinsic(...)]`, `#[runtime_capability(...)]`.
+`#[lang_item(...)]`, `#[intrinsic(...)]`, `#[runtime_capability(...)]`, `#[runtime(...)]`.
 
 **Unsupported attributes:**
 

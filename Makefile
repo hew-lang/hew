@@ -885,7 +885,7 @@ playground-manifest: wasm-capability
 playground-manifest-check: wasm-capability-check ## Check: verify examples/playground/manifest.json is current
 	$(PYTHON) scripts/gen-playground-manifest.py --check
 
-.PHONY: syntax-data syntax-data-check editor-syntax diagnostics-docs diagnostics-docs-check
+.PHONY: syntax-data syntax-data-check editor-syntax editor-syntax-check diagnostics-docs diagnostics-docs-check
 syntax-data: $(XTASK_PREREQ)
 	$(XTASK) syntax-data --write
 
@@ -904,6 +904,11 @@ editor-syntax: syntax-data
 	HEW_TEXTMATE_TEMPLATE="$(MAKEFILE_ROOT)/editors/sublime/Hew.tmLanguage.json" node tools/downstream/generate-tmgrammar.mjs
 	cp dist/hew.nanorc editors/nano/hew.nanorc
 	cp dist/hew.tmLanguage.json editors/sublime/Hew.tmLanguage.json
+	$(PYTHON) scripts/gen-emacs-mode.py --write
+
+LINT_GATES += editor-syntax-check
+editor-syntax-check: ## Check: verify editor syntax definitions match docs/syntax-data.json
+	$(PYTHON) scripts/check-editor-syntax.py
 
 sandbox-fixtures: $(XTASK_PREREQ)
 	$(XTASK) sandbox-fixtures
@@ -944,7 +949,7 @@ release-checks: dependency-policy licenses-check test-install-version-resolution
 # a generic command from observed compiler output.
 baselines: node-protocol editor-syntax diagnostics-docs sandbox-bytecode wasm-capability playground-manifest licenses cabi-surface ## Generate: regenerate all deterministic generated metadata
 
-baselines-check: version-locks-check llvm-version-check node-protocol-check syntax-data-check diagnostics-docs-check sandbox-bytecode-check wasm-capability-check playground-manifest-check sandbox-fixtures-check licenses-check cabi-surface-check ## Check: verify deterministic generated artifacts are current
+baselines-check: version-locks-check llvm-version-check node-protocol-check syntax-data-check editor-syntax-check diagnostics-docs-check sandbox-bytecode-check wasm-capability-check playground-manifest-check sandbox-fixtures-check licenses-check cabi-surface-check ## Check: verify deterministic generated artifacts are current
 
 
 # Check every tracked lock containing a local workspace package.

@@ -247,3 +247,66 @@ fn http_last_error_result_is_transferred() {
         hew_runtime::string::hew_string_drop,
     );
 }
+
+#[test]
+fn url_last_error_result_is_transferred() {
+    let invalid = ManagedString::new("not a url");
+    let induce = || {
+        // SAFETY: `invalid` owns a live managed string for the call.
+        let handle = unsafe { crate::url::hew_url_parse(invalid.as_ptr()) };
+        assert!(handle.is_null(), "invalid URL must fail parse");
+    };
+    assert_result_is_transferred(
+        "hew_url_last_error",
+        &induce,
+        "relative URL without a base",
+        crate::url::hew_url_last_error,
+    );
+}
+
+#[test]
+fn password_last_error_result_is_transferred() {
+    let pw = ManagedString::new("password");
+    let induce = || {
+        // SAFETY: `pw` owns a live managed string for the call.
+        let handle = unsafe { crate::password::hew_password_hash_custom(pw.as_ptr(), -1) };
+        assert!(handle.is_null(), "negative cost must fail hash_custom");
+    };
+    assert_result_is_transferred(
+        "hew_password_last_error",
+        &induce,
+        "password cost -1 must be a positive integer",
+        crate::password::hew_password_last_error,
+    );
+}
+
+#[test]
+fn jwt_last_error_result_is_transferred() {
+    let induce = || {
+        set_error(
+            ErrorSlotKind::Jwt,
+            "3:hew-2828-oracle: hew_jwt_last_error".to_owned(),
+        );
+    };
+    assert_result_is_transferred(
+        "hew_jwt_last_error",
+        &induce,
+        "hew-2828-oracle: hew_jwt_last_error",
+        crate::jwt::hew_jwt_last_error,
+    );
+}
+
+#[test]
+fn dns_last_error_result_is_transferred() {
+    let induce = || {
+        // SAFETY: null is canonical empty host; rejected immediately with no I/O.
+        let result = unsafe { crate::dns::hew_dns_lookup_host(std::ptr::null()) };
+        assert!(result.is_null(), "empty host must fail lookup_host");
+    };
+    assert_result_is_transferred(
+        "hew_dns_last_error",
+        &induce,
+        "dns: hostname is empty",
+        crate::dns::hew_dns_last_error,
+    );
+}

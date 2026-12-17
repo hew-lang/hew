@@ -72,11 +72,6 @@ struct ImplMethodDeclarationKeys {
     mangled: Vec<String>,
 }
 
-#[derive(Default)]
-struct ExplicitReturnFinder {
-    saw_return: bool,
-}
-
 fn extern_signature_description(
     signature_params: &[crate::CallableParameter<Ty>],
     return_type: &Ty,
@@ -141,22 +136,6 @@ fn extern_contract_nominal_identity(checker: &Checker, ty: &Ty) -> Ty {
         }
         _ => ty.map_children_pub(&|child| extern_contract_nominal_identity(checker, child)),
     }
-}
-
-impl super::lints::NodeVisitor for ExplicitReturnFinder {
-    fn visit_stmt(&mut self, stmt: &Stmt, _span: &Span) {
-        self.saw_return |= matches!(stmt, Stmt::Return(_));
-    }
-
-    fn visit_expr(&mut self, expr: &Expr, _span: &Span) {
-        self.saw_return |= matches!(expr, Expr::Return(_) | Expr::ReturnError(_));
-    }
-}
-
-fn block_has_explicit_return(block: &hew_parser::ast::Block) -> bool {
-    let mut finder = ExplicitReturnFinder::default();
-    super::lints::walk_block(block, &mut finder);
-    finder.saw_return
 }
 
 impl StdlibBarePublication<'_> {

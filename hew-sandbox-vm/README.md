@@ -190,10 +190,12 @@ UTC calendar operations also require the initialized `executeCalendar`
 export as `calendarBridge`. Both hosts use the shared UTC calendar engine.
 The bridge preserves integer seconds and nanoseconds exactly.
 
-Unicode scalar classification and case-mapping operations (`char.is_*`,
-`char.to_upper`, `char.to_lower`, `char.to_title`) execute against the same
-Rust `char` + `finl_unicode` tables via `unicodeBridge` (`{ charProperties,
-charToUpper, charToLower, charToTitle }`).
+Unicode scalar classification, case-mapping and string case/trim operations
+(`char.is_*`, `char.to_upper`, `char.to_lower`, `char.to_title`,
+`string.to_upper`, `string.to_lower`, `string.trim`) execute against the same
+Rust `char`/`str` + `finl_unicode` tables via `unicodeBridge` (`{
+charProperties, charToUpper, charToLower, charToTitle, stringToUpper,
+stringToLower, stringTrim }`).
 
 Cryptographic digests, HMAC-SHA256, and constant-time equality in
 `std.crypto.hash` execute via `executeCrypto` (`cryptoBridge`), while

@@ -112,6 +112,16 @@ pub unsafe extern "C" fn hew_path_absolute(path: *const HewString) -> *mut HewSt
 /// Heap-owned result of a glob expansion.
 ///
 /// Opaque to the Hew compiler — always manipulated through the
+/// Structured glob error kind tags returned by [`hew_glob_error_kind`].
+/// Keep these values aligned with the `GLOB_ERR_*` constants in `std/path.hew`.
+pub const GLOB_ERR_OK: i32 = 0;
+/// The glob pattern was syntactically invalid or contained an illegal byte.
+pub const GLOB_ERR_INVALID_PATTERN: i32 = 1;
+/// An I/O error aborted directory traversal while expanding the pattern.
+pub const GLOB_ERR_IO: i32 = 2;
+/// Glob expansion is not supported in the current execution context.
+pub const GLOB_ERR_UNSUPPORTED: i32 = 3;
+
 /// `hew_glob_*` C ABI.
 #[derive(Debug)]
 pub struct HewGlobResult {
@@ -120,10 +130,19 @@ pub struct HewGlobResult {
     /// `Some(detail)` when the expansion did not complete.  A failed
     /// expansion has no meaningful match list.
     error: Option<String>,
+    /// Structured error tag (`GLOB_ERR_*`) set directly from `GlobFailure`.
+    error_kind: i32,
+}
+
+/// Classification of a glob expansion failure.
+enum GlobFailure {
+    InvalidPattern(String),
+    Io(String),
+    Unsupported(String),
 }
 
 /// Expand a glob pattern and return the matches, or the failure detail.
-type GlobExpansion = Result<Vec<String>, String>;
+type GlobExpansion = Result<Vec<String>, GlobFailure>;
 
 /// Expand `pattern` using POSIX `glob(3)` and return a `HewGlobResult`.
 ///
@@ -145,30 +164,63 @@ type GlobExpansion = Result<Vec<String>, String>;
 #[no_mangle]
 pub unsafe extern "C" fn hew_glob(pattern: *const HewString) -> *mut HewGlobResult {
     let expansion = if pattern.is_null() {
-        Err("hew_glob: pattern is null".to_owned())
+        Err(GlobFailure::InvalidPattern(
+            "hew_glob: pattern is null".to_owned(),
+        ))
     } else if crate::generator::enabled() {
         // A glob can enumerate names outside a generator's declared inputs.
-        Err("hew_glob: generators cannot expand path patterns".to_owned())
+        Err(GlobFailure::Unsupported(
+            "hew_glob: generators cannot expand path patterns".to_owned(),
+        ))
     } else {
         // SAFETY: the caller guarantees a live managed string.
         unsafe { hew_cabi::string::string_to_cstring(pattern) }
-            .map_err(|_| "hew_glob: pattern contains interior NUL".to_owned())
+            .map_err(|_| {
+                GlobFailure::InvalidPattern("hew_glob: pattern contains interior NUL".to_owned())
+            })
             .and_then(|pattern| glob_expand(&pattern))
     };
 
     match expansion {
         Ok(matches) => {
-            crate::hew_clear_error();
+            crate::file_io::clear_file_io_error();
             Box::into_raw(Box::new(HewGlobResult {
                 matches,
                 error: None,
+                error_kind: GLOB_ERR_OK,
             }))
         }
-        Err(detail) => {
+        Err(failure) => {
+            let (detail, error_kind, errno, stream_kind) = match failure {
+                GlobFailure::InvalidPattern(detail) => (
+                    detail,
+                    GLOB_ERR_INVALID_PATTERN,
+                    libc::EINVAL,
+                    crate::stream_error::IO_ERROR_KIND_UNCLASSIFIED,
+                ),
+                GlobFailure::Io(detail) => (
+                    detail,
+                    GLOB_ERR_IO,
+                    libc::EIO,
+                    crate::stream_error::IO_ERROR_KIND_UNCLASSIFIED,
+                ),
+                GlobFailure::Unsupported(detail) => (
+                    detail,
+                    GLOB_ERR_UNSUPPORTED,
+                    0,
+                    crate::stream_error::IO_ERROR_KIND_UNSUPPORTED,
+                ),
+            };
             crate::set_last_error(detail.clone());
+            crate::stream_error::set_last_error_with_errno_and_kind(
+                detail.clone(),
+                errno,
+                stream_kind,
+            );
             Box::into_raw(Box::new(HewGlobResult {
                 matches: vec![],
                 error: Some(detail),
+                error_kind,
             }))
         }
     }
@@ -215,9 +267,9 @@ fn glob_expand_portable(pattern: &CStr) -> GlobExpansion {
     let paths = match glob::glob(&pattern_text) {
         Ok(paths) => paths,
         Err(err) => {
-            return Err(format!(
+            return Err(GlobFailure::InvalidPattern(format!(
                 "hew_glob: expansion of '{pattern_text}' failed: invalid pattern: {err}"
-            ));
+            )));
         }
     };
 
@@ -227,15 +279,15 @@ fn glob_expand_portable(pattern: &CStr) -> GlobExpansion {
             Ok(path) => match path.to_str() {
                 Some(s) => results.push(s.replace(std::path::MAIN_SEPARATOR, "/")),
                 None => {
-                    return Err(format!(
+                    return Err(GlobFailure::Io(format!(
                         "hew_glob: expansion of '{pattern_text}' matched a non-UTF-8 path"
-                    ));
+                    )));
                 }
             },
             Err(err) => {
-                return Err(format!(
+                return Err(GlobFailure::Io(format!(
                     "hew_glob: expansion of '{pattern_text}' aborted: {err}"
-                ));
+                )));
             }
         }
     }
@@ -294,12 +346,12 @@ fn glob_expand_unix(pattern: &CStr) -> GlobExpansion {
     match rc {
         0 => Ok(results),
         GLOB_NOMATCH => Ok(Vec::new()),
-        GLOB_ABORTED => Err(format!(
+        GLOB_ABORTED => Err(GlobFailure::Io(format!(
             "hew_glob: expansion of '{pattern_text}' aborted: a matching directory could not be read"
-        )),
-        other => Err(format!(
+        ))),
+        other => Err(GlobFailure::Io(format!(
             "hew_glob: expansion of '{pattern_text}' failed with glob(3) status {other}"
-        )),
+        ))),
     }
 }
 
@@ -320,6 +372,24 @@ pub unsafe extern "C" fn hew_glob_is_valid(result: *mut HewGlobResult) -> bool {
     // SAFETY: caller guarantees `result` is a live HewGlobResult.
     let r = unsafe { &*result };
     r.error.is_none()
+}
+
+/// Return the structured error-kind tag (`GLOB_ERR_*`) recorded on `result`.
+///
+/// Returns [`GLOB_ERR_OK`] when the expansion completed and [`GLOB_ERR_IO`] on
+/// a null handle.
+///
+/// # Safety
+///
+/// `result` must be a pointer returned by [`hew_glob`] that has not yet been
+/// freed, or null.
+#[no_mangle]
+pub unsafe extern "C" fn hew_glob_error_kind(result: *mut HewGlobResult) -> i32 {
+    if result.is_null() {
+        return GLOB_ERR_IO;
+    }
+    // SAFETY: caller guarantees `result` is a live HewGlobResult.
+    unsafe { &*result }.error_kind
 }
 
 /// Return the failure detail recorded on `result` as an owned managed
@@ -701,9 +771,49 @@ mod tests {
         assert_eq!(count, 0);
         // SAFETY: res is a live HewGlobResult.
         assert!(!unsafe { hew_glob_is_valid(res) });
+        // SAFETY: res is a live HewGlobResult.
+        let error_kind = unsafe { hew_glob_error_kind(res) };
+        assert_eq!(error_kind, GLOB_ERR_INVALID_PATTERN);
         assert!(glob_error_text(res).contains("pattern is null"));
         // SAFETY: res is live.
         unsafe { hew_glob_free(res) };
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn glob_unreadable_dir_named_unsupported_still_reports_io_kind() {
+        use std::os::unix::fs::PermissionsExt as _;
+
+        let dir = test_dir("glob_denied_adversarial_name");
+        let denied = dir.join("unsupported invalid pattern");
+        std::fs::create_dir_all(&denied).unwrap();
+        std::fs::write(denied.join("present.txt"), "x").unwrap();
+        std::fs::set_permissions(&denied, std::fs::Permissions::from_mode(0o000)).unwrap();
+
+        let readable = std::fs::read_dir(&denied).is_ok();
+        if !readable {
+            let pattern = format!("{}/*", denied.to_str().unwrap());
+            let cp = ManagedString::new(pattern);
+            // SAFETY: cp is a live managed string.
+            let res = unsafe { hew_glob(cp.as_ptr()) };
+            assert!(!res.is_null());
+            // SAFETY: res is a live HewGlobResult.
+            assert!(!unsafe { hew_glob_is_valid(res) });
+            // SAFETY: res is a live HewGlobResult.
+            let error_kind = unsafe { hew_glob_error_kind(res) };
+            assert_eq!(
+                error_kind, GLOB_ERR_IO,
+                "user-controlled path text must never override GLOB_ERR_IO"
+            );
+            let detail = glob_error_text(res);
+            assert!(detail.contains("unsupported"));
+            assert!(detail.contains("invalid pattern"));
+            // SAFETY: res is live.
+            unsafe { hew_glob_free(res) };
+        }
+
+        std::fs::set_permissions(&denied, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

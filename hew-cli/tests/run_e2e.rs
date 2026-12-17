@@ -550,7 +550,7 @@ fn main() {
 fn main() -> i64 {
     let config = NodeConfig { listen: ["quic://127.0.0.1:0"], key: "other.key", cluster: "node.enrollment", seeds: [] };
     match Node.start(config) {
-        .Err(.Key) => 0,
+        .Err(.Key(_)) => 0,
         _ => 1,
     }
 }
@@ -602,10 +602,13 @@ fn run_node_reports_unreadable_enrolment_and_refuses_start() {
         output.status.success(),
         "typed refusal should complete: {stderr}"
     );
-    assert!(stderr.contains("cannot load cluster enrolment"), "{stderr}");
     assert!(
-        stdout.contains("Key: the node identity or cluster enrolment is invalid"),
-        "invalid cluster enrolments must return their typed reason; stdout: {stdout}"
+        !stderr.contains("fail-closed"),
+        "Node.start must return diagnostics via NodeError, not stderr: {stderr}"
+    );
+    assert!(
+        stdout.contains("Key:") && stdout.contains("cannot load cluster enrolment"),
+        "invalid cluster enrolments must surface their detail in NodeError.Key; stdout: {stdout}"
     );
     assert!(
         stdout.contains("refused") && !stdout.contains("started"),
@@ -626,12 +629,18 @@ fn run_node_reports_unreadable_enrolment_and_refuses_start() {
         std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o640)).unwrap();
         let refused = run_bounded_hew_run(&path, dir.path());
         assert!(refused.status.success(), "{refused:?}");
-        let reason = String::from_utf8_lossy(&refused.stderr);
+        let reason = String::from_utf8_lossy(&refused.stdout);
+        let refused_stderr = String::from_utf8_lossy(&refused.stderr);
         assert!(
-            reason.contains("cluster enrolment") && reason.contains("group or other"),
+            !refused_stderr.contains("fail-closed"),
+            "Node.start must not leak fail-closed lines to stderr: {refused_stderr}"
+        );
+        assert!(
+            reason.contains("Key:")
+                && reason.contains("cluster enrolment")
+                && reason.contains("group or other"),
             "{reason}"
         );
-        assert_eq!(refused.stdout, output.stdout);
 
         std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o600)).unwrap();
         let accepted = run_bounded_hew_run(&path, dir.path());
@@ -664,7 +673,7 @@ fn run_node_start_reports_a_corrupt_signing_key() {
             };
             match Node.start(config) {
                 .Ok(_) => println("started"),
-                .Err(_) => println("refused"),
+                .Err(error) => println(f"refused: {error}"),
             }
         }
         "#,
@@ -676,12 +685,15 @@ fn run_node_start_reports_a_corrupt_signing_key() {
     let stderr = strip_ansi(&String::from_utf8_lossy(&output.stderr));
 
     assert!(
-        stderr.contains("Node.start") && stderr.contains("fail-closed"),
-        "a corrupt keyfile must be surfaced on stderr, fail-closed; stderr: {stderr}"
+        !stderr.contains("fail-closed"),
+        "a corrupt keyfile must be returned in NodeError.Key rather than printed to stderr; stderr: {stderr}"
     );
     assert!(
-        stdout.contains("refused") && !stdout.contains("started"),
-        "Node::start must refuse (fail-closed), never silently succeed; stdout: {stdout}"
+        stdout.contains("refused: Key:")
+            && stdout.contains("cannot load node identity")
+            && stdout.contains("invalid node signing key")
+            && !stdout.contains("started"),
+        "Node::start must return actionable Key detail (fail-closed); stdout: {stdout}"
     );
 }
 
@@ -705,7 +717,7 @@ fn run_node_start_fails_closed_when_identity_cannot_be_established() {
             };
             match Node.start(config) {
                 .Ok(_) => println("started"),
-                .Err(_) => println("refused"),
+                .Err(error) => println(f"refused: {error}"),
             }
         }
         "#,
@@ -717,12 +729,14 @@ fn run_node_start_fails_closed_when_identity_cannot_be_established() {
     let stderr = strip_ansi(&String::from_utf8_lossy(&output.stderr));
 
     assert!(
-        stderr.contains("Node.start") && stderr.contains("fail-closed"),
-        "an unestablishable identity must be surfaced on stderr; stderr: {stderr}"
+        !stderr.contains("fail-closed"),
+        "an unestablishable identity must be returned in NodeError.Key rather than printed to stderr; stderr: {stderr}"
     );
     assert!(
-        stdout.contains("refused") && !stdout.contains("started"),
-        "Node::start must refuse (fail-closed), never silently succeed; stdout: {stdout}"
+        stdout.contains("refused: Key:")
+            && stdout.contains("cannot load node identity")
+            && !stdout.contains("started"),
+        "Node::start must return actionable Key detail (fail-closed); stdout: {stdout}"
     );
 }
 
@@ -1785,7 +1799,7 @@ fn run_tuple_of_owned_handles_returns_and_drops_exactly_once() {
         "import std.stream.{ Sink, Stream };\n\
          \n\
          fn make_pair() -> (Sink<string>, Stream<string>) {\n\
-         \x20   match stream.pipe(8) { .Ok(pair) => pair, .Err(error) => panic(error), }\n\
+         \x20   match stream.pipe(8) { .Ok(pair) => pair, .Err(error) => panic(to_string(error)), }\n\
          }\n\
          \n\
          fn main() {\n\
@@ -1825,7 +1839,7 @@ fn run_whole_tuple_of_handles_drops_each_member_once() {
         "import std.stream.{ Sink, Stream };\n\
          \n\
          fn main() {\n\
-         \x20   let pair: (Sink<string>, Stream<string>) = match stream.pipe(8) { .Ok(pair) => pair, .Err(error) => panic(error), };\n\
+         \x20   let pair: (Sink<string>, Stream<string>) = match stream.pipe(8) { .Ok(pair) => pair, .Err(error) => panic(to_string(error)), };\n\
          \x20   println(\"whole-ok\");\n\
          }\n",
     )
@@ -1855,7 +1869,7 @@ fn run_let_bound_tuple_return_no_double_free() {
         &hew_src,
         "import std.stream.{ Sink, Stream };\n\
          fn make_pair() -> (Sink<string>, Stream<string>) {\n\
-         \x20   let (s, r) = match stream.pipe(8) { .Ok(pair) => pair, .Err(error) => panic(error), };\n\
+         \x20   let (s, r) = match stream.pipe(8) { .Ok(pair) => pair, .Err(error) => panic(to_string(error)), };\n\
          \x20   let pair = (s, r);\n\
          \x20   pair\n\
          }\n\
@@ -1889,7 +1903,7 @@ fn run_if_tail_tuple_return_no_double_free() {
         &hew_src,
         "import std.stream.{ Sink, Stream };\n\
          fn make_pair(c: bool) -> (Sink<string>, Stream<string>) {\n\
-         \x20   let (s, r) = match stream.pipe(8) { .Ok(pair) => pair, .Err(error) => panic(error), };\n\
+         \x20   let (s, r) = match stream.pipe(8) { .Ok(pair) => pair, .Err(error) => panic(to_string(error)), };\n\
          \x20   if c { (s, r) } else { (s, r) }\n\
          }\n\
          fn main() {\n\
@@ -1922,7 +1936,7 @@ fn run_record_of_handles_return_drops_each_field_once() {
     let hew_src = dir.path().join("record_handle_return.hew");
     std::fs::write(
         &hew_src,
-        "import std.stream.{Sink, Stream};\n\ntype Pipe {\n    sink: Sink<string>;\n    input: Stream<string>;\n}\n\nfn make_pipe() -> Pipe {\n    let (s, r) = match stream.pipe(8) {\n        .Ok(pair) => pair,\n        .Err(error) => panic(error),\n    };\n    let p = Pipe { sink: s, input: r };\n    p\n}\n\nfn main() {\n    let p = make_pipe();\n    p.sink.send(\"alpha\").expect(\"send\");\n    p.sink.close();\n    p.input.close();\n    println(\"record-ok\");\n}\n",
+        "import std.stream.{Sink, Stream};\n\ntype Pipe {\n    sink: Sink<string>;\n    input: Stream<string>;\n}\n\nfn make_pipe() -> Pipe {\n    let (s, r) = match stream.pipe(8) {\n        .Ok(pair) => pair,\n        .Err(error) => panic(to_string(error)),\n    };\n    let p = Pipe { sink: s, input: r };\n    p\n}\n\nfn main() {\n    let p = make_pipe();\n    p.sink.send(\"alpha\").expect(\"send\");\n    p.sink.close();\n    p.input.close();\n    println(\"record-ok\");\n}\n",
     )
     .unwrap();
     let output = run_bounded_hew_run(&hew_src, repo_root());
@@ -1950,7 +1964,7 @@ fn run_record_of_handles_return_without_explicit_close_exits_clean() {
     let hew_src = dir.path().join("record_handle_return_noclose.hew");
     std::fs::write(
         &hew_src,
-        "import std.stream.{Sink, Stream};\n\ntype Pipe {\n    sink: Sink<string>;\n    input: Stream<string>;\n}\n\nfn make_pipe() -> Pipe {\n    let (s, r) = match stream.pipe(8) {\n        .Ok(pair) => pair,\n        .Err(error) => panic(error),\n    };\n    let p = Pipe { sink: s, input: r };\n    p\n}\n\nfn main() {\n    let p = make_pipe();\n    p.sink.send(\"alpha\").expect(\"send\");\n    println(\"record-noclose-ok\");\n}\n",
+        "import std.stream.{Sink, Stream};\n\ntype Pipe {\n    sink: Sink<string>;\n    input: Stream<string>;\n}\n\nfn make_pipe() -> Pipe {\n    let (s, r) = match stream.pipe(8) {\n        .Ok(pair) => pair,\n        .Err(error) => panic(to_string(error)),\n    };\n    let p = Pipe { sink: s, input: r };\n    p\n}\n\nfn main() {\n    let p = make_pipe();\n    p.sink.send(\"alpha\").expect(\"send\");\n    println(\"record-noclose-ok\");\n}\n",
     )
     .unwrap();
     let output = run_bounded_hew_run(&hew_src, repo_root());
@@ -1982,7 +1996,7 @@ fn run_bound_tuple_field_close_drops_each_handle_once() {
         &hew_src,
         "import std.stream.{ Sink, Stream };\n\
          fn make_pipe() -> (Sink<string>, Stream<string>) {\n\
-         \x20   let (s, r) = match stream.pipe(8) { .Ok(pair) => pair, .Err(error) => panic(error), };\n\
+         \x20   let (s, r) = match stream.pipe(8) { .Ok(pair) => pair, .Err(error) => panic(to_string(error)), };\n\
          \x20   (s, r)\n\
          }\n\
          fn main() {\n\

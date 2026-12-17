@@ -17,7 +17,7 @@ fn verify(token: string, secret: string) -> bool {
     jwt.validate_with_policy(
         token,
         secret,
-        "HS256",
+        jwt.Algorithm.Hs256,
         "https://issuer.example",
         "hew-service",
     )

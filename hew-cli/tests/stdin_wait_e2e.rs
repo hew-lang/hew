@@ -364,6 +364,13 @@ fn expecting_a_read_error_traps_instead_of_ending_input() {
         let stderr = String::from_utf8_lossy(&output.stderr);
         assert_eq!(output.status.code(), Some(1), "{opt}: {stderr}");
         assert!(output.stdout.is_empty(), "{opt}: {:?}", output.stdout);
-        assert!(stderr.contains("read standard input"), "{opt}: {stderr}");
+        let eisdir = std::fs::read(dir.path())
+            .expect_err("reading a directory fails with EISDIR")
+            .raw_os_error()
+            .expect("EISDIR raw os error");
+        assert!(
+            stderr.contains(&format!("standard I/O: Other({eisdir}): ")),
+            "{opt}: {stderr}"
+        );
     }
 }

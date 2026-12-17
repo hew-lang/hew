@@ -66,7 +66,7 @@ machine Parallel {
     on Finish: R0 => RightDone;
     on completion: Inner => LeftDone;
     on completion: Work => Done;
-    always: Work => Wrong when 1 / 0 == 0;
+    always: Work => Wrong when { let zero = 0; 1 / zero == 0 };
     default { state }
 }
 

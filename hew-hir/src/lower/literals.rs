@@ -162,6 +162,26 @@ impl LowerCtx<'_> {
         }
     }
 
+    pub(super) fn checker_resolved_expr_ty(
+        &mut self,
+        span: &Span,
+        label: &str,
+    ) -> Option<ResolvedTy> {
+        let key = self.mk_key(span);
+        let Some(ty) = self.checked_resolved_type(&key).map(Cow::into_owned) else {
+            self.diagnostics.push(HirDiagnostic::new(
+                HirDiagnosticKind::CheckerBoundaryViolation {
+                    name: label.to_string(),
+                    reason: "missing resolved_expr_types entry".to_string(),
+                },
+                span.clone(),
+                "checker-authoritative resolved expression type is required for lowering",
+            ));
+            return None;
+        };
+        Some(ty)
+    }
+
     pub(super) fn unary_shape_supported(
         op: UnaryOp,
         operand_ty: &ResolvedTy,

@@ -1647,7 +1647,6 @@ impl Checker {
                 .params
                 .first()
                 .is_some_and(|p| p.is_receiver && p.is_mutable);
-            let returns_receiver_identity = Self::trait_receiver_identity_is_structurally_valid(&m);
             return Some((
                 trait_id,
                 FnSig {
@@ -1668,7 +1667,6 @@ impl Checker {
                     requires_mutable_receiver,
                     consumes_receiver: m.consumes_self,
                     associated: !m.params.first().is_some_and(|p| p.is_receiver),
-                    returns_receiver_identity,
                     ..FnSig::default()
                 },
             ));

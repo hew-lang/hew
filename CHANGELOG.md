@@ -26,6 +26,33 @@
 
 ### Fixed
 
+- A stackful actor checks for cancellation as soon as it resumes at a
+  safepoint, before running another loop iteration.
+- If `close()` fails while a cancelled frame unwinds, the runtime reports
+  the first cleanup failure as the primary fault. Actor constructors also
+  drain surviving `Rc` allocations before reading the final fault, so a
+  cleanup failure reaches the caller.
+- CBOR frame and setup decoders reject trailing bytes, duplicate keys
+  and invalid field keys. Encoders and decoders check link policy,
+  reciprocity and setup status tags.
+- Machine purity checks follow `#[linear]` values through helpers and
+  events to their `#[on(abandon)]` hooks. Pure string operations such as
+  `to_lower()` work in machines.
+- A `dyn (Trait + Send)` value can cross a `Send` boundary when its
+  underlying value satisfies the bound.
+- Browser string case conversion and trimming follow the same Unicode
+  rules as native execution. Browser programs can call
+  `observe.scrape()`, `observe.series()` and `observe.barrier()` directly.
+- `Node.start` identity failures and WebSocket and TLS errors no longer
+  print unsolicited diagnostics to standard error. TLS and QUIC keep
+  the OS error code when one is available.
+- `fs.list_dir` reports failures even when the OS supplies no error
+  number. Confined code can format file, network and process errors.
+- The compiler checks reserved metric names against the same built-in
+  series as the runtime. Glob errors are classified by cause, independently
+  of the host's wording.
+- The language server honours `--pkg-path` for definitions, document
+  links, references and renames across files.
 - `hew test --trace` preserves the failing test’s actor steps through
   shutdown. Previously, the trace recorded only the failure.
 - The `monitor_dropped` warning no longer fires when a kept `MonitorRef` is
@@ -34,6 +61,49 @@
 
 ### Changed (breaking)
 
+- HTTP request and response header lookups reject empty or malformed names.
+  `msgpack.to_json` rejects non-finite floats with `MsgpackError.UnsupportedValue`.
+- The Rust runtime adds `Dns`, `TlsConnect` and `QuicWait` to `ErrorSlotKind`.
+- Replace `#[returns_receiver]` with `var self` or assign the returned
+  value explicitly. Compiler-only attributes outside `std/` and invalid
+  arguments to `#[resource]`, `#[linear]`, `#[opaque]`, `#[intercept]`,
+  receive-function `#[wire]` and `#[deprecated]` are refused.
+- The compiler rejects division and remainder by a constant zero for
+  integers and durations. It also checks constant shift counts, timer
+  durations, negative indices, fixed array bounds and protobuf field
+  numbers. Two new warnings flag invalid standard-library literals
+  (`invalid_stdlib_literal`) and unreachable error handling
+  (`dead_error_handler`).
+- Machines reject impure `#[on(abandon)]` hooks. WASI rejects method
+  calls on native peer sessions, exports and cluster subscriptions.
+- `NodeError` has eight variants with diagnostic strings.
+  `std.net.config.ConfigError` is now an enum with five causes.
+  `MetricsError.Rejected` splits into four registration errors.
+- `stream.pipe`, `stream.open` and `std.machine.watch.observe` report
+  `PipeError`, `fs.IoError` and `WatchConfigError`, respectively.
+  `CodecError` distinguishes invalid configuration, oversized frames,
+  unexpected EOF and malformed data. The larger payload can increase
+  the space a decoder needs under `#[max_heap]`.
+- `std.fs.IoError` replaces `std.io.IoError` and adds `InvalidUtf8` and
+  `Message`. File, network and process errors include OS descriptions
+  for positive error numbers.
+- `os.cwd()` and `os.hostname()` return `Result<string, fs.IoError>`.
+  `os.home_dir()` returns `Option<string>`. Update matches on
+  `ProcessError`, `EnvError` and `PathError` for the new failure causes.
+- All four DNS lookups return a `Result` with `net.NetError`, which adds
+  `Closed` and `Message`. HTTP request and response `headers()` calls
+  can fail. `HttpError` distinguishes connection, timeout and protocol
+  failures. `SmtpError` distinguishes transient and permanent replies.
+- `CompressError` and `MsgpackError` distinguish invalid inputs from
+  codec failures. CSV syntax errors carry a row and column. `UrlError`
+  includes the reason a URL could not be parsed or resolved.
+- JWT calls take `jwt.Algorithm` in place of a string. `JwtError` and
+  `PasswordError` carry diagnostic details, and password hashing can
+  report unavailable entropy.
+- Distributed peers must send a single well-formed CBOR value per
+  frame. C and Rust callers have new ownership metadata, status codes
+  and error types. Custom browser Unicode bridges need three string
+  operations. See [the migration guide](BREAKING.md#unreleased).
 - Machine-readable output is always `--format json`: `hew eval`,
   `hew node identity` and `hew tool expand` drop `--json`,
   `hew machine diagram` drops `--dot` and the `graphviz` name for

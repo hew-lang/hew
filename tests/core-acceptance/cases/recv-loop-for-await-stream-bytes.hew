@@ -4,7 +4,7 @@ actor ForAwaitStreamBytes {
     receive fn run(unused: i64) {
         let (sink, input) = match stream.pipe(1024) {
             .Ok(pair) => pair,
-            .Err(error) => panic(error),
+            .Err(error) => panic(to_string(error)),
         };
         let b = "frame-some-long-data".to_bytes();
         var i: i64 = 0;

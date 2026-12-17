@@ -128,7 +128,7 @@ fn chunk_boundaries() {
     frames.close();
 }
 
-fn terminal_error(data: bytes, no_progress: bool, detail: string) {
+fn terminal_error(data: bytes, no_progress: bool, detail: Option<string>) {
     let (closed, audit): (Sink<i64>, Stream<i64>) = stream.pipe(1).expect("audit");
     let (sink, input): (Sink<bytes>, Stream<bytes>) = stream.pipe(1).expect("bytes");
     sink.send(data).expect("malformed input");
@@ -136,7 +136,10 @@ fn terminal_error(data: bytes, no_progress: bool, detail: string) {
     let frames: Stream<Result<string, stream.CodecError>> = input.frames(TaggedCodec { closed, no_progress });
     match frames.recv().expect("one terminal error") {
         .Err(error) => match error {
-            stream.CodecError.Malformed(message) => assert(message == detail),
+            stream.CodecError.Malformed(message) => assert(message == detail.expect("expected a partial frame at EOF")),
+            stream.CodecError.UnexpectedEof => assert(detail.is_none()),
+            stream.CodecError.InvalidConfig(_) => panic("unexpected configuration error"),
+            stream.CodecError.FrameTooLarge { declared, max } => panic(f"unexpected frame size {declared} over {max}"),
         }
         _ => panic("malformed input must be a typed error"),
     }
@@ -351,10 +354,10 @@ fn encoder_fault() {
 
 fn main() {
     chunk_boundaries();
-    terminal_error([0], false, "bad tag");
-    terminal_error([165, 1, 255], false, "invalid UTF-8 at byte 0 (1-byte sequence)");
-    terminal_error([165, 2, 97], false, "incomplete frame at end of stream");
-    terminal_error([165], true, "decoder returned a frame without consuming bytes");
+    terminal_error([0], false, .Some("bad tag"));
+    terminal_error([165, 1, 255], false, .Some("invalid UTF-8 at byte 0 (1-byte sequence)"));
+    terminal_error([165, 2, 97], false, .None);
+    terminal_error([165], true, .Some("decoder returned a frame without consuming bytes"));
     early_close();
     cancellation();
     cloned_encoder();

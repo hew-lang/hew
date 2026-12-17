@@ -1700,8 +1700,8 @@ import std.os;
 fn main() {
     assert(!os.has_env("PATH"));
     assert(os.env("HOME").is_none());
-    assert(os.cwd() == "/");
-    assert(os.home_dir().is_empty());
+    assert(os.cwd().expect("guest working directory") == "/");
+    assert(os.home_dir().is_none());
     assert(os.temp_dir() == "/tmp");
     os.set_env("TMPDIR", "/guest/scratch/").expect("set temporary directory");
     assert(os.temp_dir() == "/guest/scratch");
@@ -1710,7 +1710,7 @@ fn main() {
     os.remove_env("TMPDIR").expect("restore default");
     assert(os.temp_dir() == "/tmp");
     os.set_env("HOME", "/guest").expect("guest home");
-    assert(os.home_dir() == "/guest");
+    assert(os.home_dir().expect("guest home") == "/guest");
     os.set_env("__proto__", "value").expect("ordinary name");
     println(os.env("__proto__").expect("stored"));
 }

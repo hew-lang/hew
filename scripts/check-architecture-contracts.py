@@ -19,24 +19,44 @@ sys.path.insert(0, str(ROOT / "scripts"))
 
 from lib.runtime_classification import load_document  # noqa: E402
 
-# Non-dev [dependencies] boundary table for the native compiler IR ladder and runtime.
+# Non-dev [dependencies] boundary table across workspace crates.
 # Each entry maps a workspace crate to the set of sibling `hew-*` crates it MUST NOT
 # depend on in production ([dependencies]).
+_COMPILER_AND_ABOVE = {
+    "hew-lexer",
+    "hew-parser",
+    "hew-expand",
+    "hew-types",
+    "hew-hir",
+    "hew-sir",
+    "hew-mir",
+    "hew-codegen-rs",
+    "hew-compile",
+    "hew-runtime",
+    "hew-std",
+    "hew-lib",
+    "hew-cli",
+    "hew-lsp",
+    "hew-analysis",
+    "hew-wasm",
+    "hew-pkg",
+}
+
 FORBIDDEN_CRATE_DEPS: dict[str, set[str]] = {
-    "hew-lexer": {
-        "hew-parser",
-        "hew-types",
-        "hew-hir",
-        "hew-sir",
-        "hew-mir",
-        "hew-codegen-rs",
-        "hew-compile",
-        "hew-runtime",
-        "hew-cli",
-        "hew-lsp",
-        "hew-analysis",
-    },
+    # Zero-internal-dep foundation crates
+    "hew-lexer": _COMPILER_AND_ABOVE - {"hew-lexer"},
+    "hew-cabi": _COMPILER_AND_ABOVE,
+    "hew-codec": _COMPILER_AND_ABOVE,
+    "hew-debug-abi": _COMPILER_AND_ABOVE,
+    "hew-auth": _COMPILER_AND_ABOVE,
+    "hew-calendar": _COMPILER_AND_ABOVE,
+    "hew-observe-protocol": _COMPILER_AND_ABOVE,
+    "hew-capability-gen": _COMPILER_AND_ABOVE,
+    "hew-parity-gen": _COMPILER_AND_ABOVE,
+    "hew-testutil": _COMPILER_AND_ABOVE,
+    # Compiler IR ladder
     "hew-parser": {
+        "hew-expand",
         "hew-types",
         "hew-hir",
         "hew-sir",
@@ -44,19 +64,42 @@ FORBIDDEN_CRATE_DEPS: dict[str, set[str]] = {
         "hew-codegen-rs",
         "hew-compile",
         "hew-runtime",
+        "hew-std",
+        "hew-lib",
         "hew-cli",
         "hew-lsp",
         "hew-analysis",
+        "hew-wasm",
+    },
+    "hew-expand": {
+        "hew-types",
+        "hew-hir",
+        "hew-sir",
+        "hew-mir",
+        "hew-codegen-rs",
+        "hew-compile",
+        "hew-runtime",
+        "hew-std",
+        "hew-lib",
+        "hew-cli",
+        "hew-lsp",
+        "hew-analysis",
+        "hew-wasm",
     },
     "hew-types": {
+        "hew-expand",
         "hew-hir",
         "hew-sir",
         "hew-mir",
         "hew-codegen-rs",
         "hew-compile",
         "hew-runtime",
+        "hew-std",
+        "hew-lib",
         "hew-cli",
         "hew-lsp",
+        "hew-analysis",
+        "hew-wasm",
     },
     "hew-hir": {
         "hew-sir",
@@ -64,48 +107,91 @@ FORBIDDEN_CRATE_DEPS: dict[str, set[str]] = {
         "hew-codegen-rs",
         "hew-compile",
         "hew-runtime",
+        "hew-std",
+        "hew-lib",
         "hew-cli",
         "hew-lsp",
+        "hew-wasm",
     },
     "hew-sir": {
         "hew-mir",
         "hew-codegen-rs",
         "hew-compile",
         "hew-runtime",
+        "hew-std",
+        "hew-lib",
         "hew-cli",
         "hew-lsp",
+        "hew-wasm",
     },
     "hew-mir": {
         "hew-hir",
         "hew-codegen-rs",
         "hew-compile",
         "hew-runtime",
+        "hew-std",
+        "hew-lib",
         "hew-cli",
         "hew-lsp",
+        "hew-wasm",
+    },
+    "hew-compile": {
+        "hew-codegen-rs",
+        "hew-runtime",
+        "hew-std",
+        "hew-lib",
+        "hew-cli",
+        "hew-lsp",
+        "hew-wasm",
     },
     "hew-codegen-rs": {
         "hew-hir",
         "hew-sir",
         "hew-compile",
+        "hew-std",
+        "hew-lib",
         "hew-cli",
         "hew-lsp",
+        "hew-wasm",
     },
-    "hew-cabi": {
-        "hew-lexer",
-        "hew-parser",
-        "hew-types",
-        "hew-hir",
-        "hew-sir",
-        "hew-mir",
-        "hew-codegen-rs",
-        "hew-compile",
-        "hew-runtime",
-        "hew-cli",
-        "hew-lsp",
-    },
+    # Runtime and stdlib boundary
     "hew-runtime": {
         "hew-lexer",
         "hew-parser",
+        "hew-expand",
+        "hew-types",
+        "hew-hir",
+        "hew-sir",
+        "hew-mir",
+        "hew-codegen-rs",
+        "hew-compile",
+        "hew-std",
+        "hew-lib",
+        "hew-cli",
+        "hew-lsp",
+        "hew-analysis",
+        "hew-wasm",
+    },
+    "hew-std": {
+        "hew-lexer",
+        "hew-parser",
+        "hew-expand",
+        "hew-types",
+        "hew-hir",
+        "hew-sir",
+        "hew-mir",
+        "hew-codegen-rs",
+        "hew-compile",
+        "hew-lib",
+        "hew-cli",
+        "hew-lsp",
+        "hew-analysis",
+        "hew-wasm",
+    },
+    "hew-lib": {
+        "hew-lexer",
+        "hew-parser",
+        "hew-expand",
         "hew-types",
         "hew-hir",
         "hew-sir",
@@ -114,7 +200,10 @@ FORBIDDEN_CRATE_DEPS: dict[str, set[str]] = {
         "hew-compile",
         "hew-cli",
         "hew-lsp",
+        "hew-analysis",
+        "hew-wasm",
     },
+    # Editor, browser, tooling and observability crates
     "hew-analysis": {
         "hew-lsp",
         "hew-hir",
@@ -123,7 +212,51 @@ FORBIDDEN_CRATE_DEPS: dict[str, set[str]] = {
         "hew-codegen-rs",
         "hew-compile",
         "hew-runtime",
+        "hew-std",
+        "hew-lib",
         "hew-cli",
+        "hew-wasm",
+    },
+    "hew-lsp": {
+        "hew-sir",
+        "hew-mir",
+        "hew-codegen-rs",
+        "hew-runtime",
+        "hew-std",
+        "hew-lib",
+        "hew-cli",
+        "hew-wasm",
+    },
+    "hew-pkg": {
+        "hew-hir",
+        "hew-sir",
+        "hew-mir",
+        "hew-codegen-rs",
+        "hew-runtime",
+        "hew-std",
+        "hew-lib",
+        "hew-cli",
+        "hew-lsp",
+        "hew-wasm",
+    },
+    "hew-wasm": {
+        "hew-codegen-rs",
+        "hew-runtime",
+        "hew-std",
+        "hew-lib",
+        "hew-cli",
+        "hew-lsp",
+    },
+    "hew-observe": _COMPILER_AND_ABOVE,
+    "hew-live": _COMPILER_AND_ABOVE,
+    "hew-symbolize": _COMPILER_AND_ABOVE,
+    "xtask": {
+        "hew-codegen-rs",
+        "hew-runtime",
+        "hew-std",
+        "hew-lib",
+        "hew-cli",
+        "hew-lsp",
     },
 }
 
@@ -189,13 +322,29 @@ def _strip_rust_comments_and_strings(src: str) -> str:
     return src
 
 
-def _extract_free_fn_calls(runtime_src: Path) -> dict[str, set[str]]:
-    """Build a static call graph of module-level free functions in hew-runtime/src."""
+def _balanced_brace_end(clean: str, open_pos: int) -> int:
+    depth = 0
+    for idx in range(open_pos, len(clean)):
+        if clean[idx] == "{":
+            depth += 1
+        elif clean[idx] == "}":
+            depth -= 1
+            if depth == 0:
+                return idx
+    return open_pos
+
+
+def _extract_fn_calls(runtime_src: Path) -> dict[str, set[str]]:
+    """Build a static call graph over free functions and `impl` methods in hew-runtime/src."""
     fn_bodies: dict[str, set[str]] = {}
+    impl_methods_by_name: dict[str, set[str]] = {}
     fn_re = re.compile(
-        r'^[ \t]*(?:pub(?:\([^)]*\))?\s+)?(?:unsafe\s+)?(?:extern\s+"[^"]*"\s+)?'
+        r'^[ \t]*(?:pub(?:\([^)]*\))?\s+)?(?:const\s+)?(?:unsafe\s+)?(?:extern\s+"[^"]*"\s+)?'
         r"fn\s+([a-zA-Z_][a-zA-Z0-9_]*)\s*(?:<[^>]*>)?\s*\(",
         re.M,
+    )
+    impl_re = re.compile(
+        r"\bimpl(?:\s*<[^>]*>)?\s+(?:[a-zA-Z0-9_:<>,\s]+\s+for\s+)?([A-Z][a-zA-Z0-9_]*)[^{;]*\{"
     )
 
     for path in sorted(runtime_src.rglob("*.rs")):
@@ -211,50 +360,76 @@ def _extract_free_fn_calls(runtime_src: Path) -> dict[str, set[str]]:
         if cfg_test:
             text = text[: cfg_test.start()]
         clean = _strip_rust_comments_and_strings(text)
-        n = len(clean)
 
-        impl_ranges: list[tuple[int, int]] = []
-        for match in re.finditer(r"\bimpl\b[^{;]*\{", clean):
+        impl_blocks: list[tuple[int, int, str]] = []
+        for match in impl_re.finditer(clean):
             start = match.end() - 1
-            depth = 0
-            for idx in range(start, n):
-                if clean[idx] == "{":
-                    depth += 1
-                elif clean[idx] == "}":
-                    depth -= 1
-                    if depth == 0:
-                        impl_ranges.append((start, idx))
-                        break
+            impl_blocks.append(
+                (start, _balanced_brace_end(clean, start), match.group(1))
+            )
 
-        def in_impl(pos: int) -> bool:
-            return any(start <= pos <= end for start, end in impl_ranges)
+        def enclosing_type(pos: int) -> str | None:
+            for start, end, ty in impl_blocks:
+                if start < pos < end:
+                    return ty
+            return None
 
         for match in fn_re.finditer(clean):
-            if in_impl(match.start()):
-                continue
-            name = match.group(1)
+            raw_name = match.group(1)
+            ty = enclosing_type(match.start())
+            key = f"{ty}::{raw_name}" if ty else raw_name
             brace = clean.find("{", match.end())
             semi = clean.find(";", match.end())
             if brace == -1 or (semi != -1 and semi < brace):
                 continue
-            depth = 0
-            end = brace
-            for idx in range(brace, n):
-                if clean[idx] == "{":
-                    depth += 1
-                elif clean[idx] == "}":
-                    depth -= 1
-                    if depth == 0:
-                        end = idx
-                        break
+            end = _balanced_brace_end(clean, brace)
             body = clean[brace : end + 1]
-            calls = set(
-                re.findall(
-                    r"(?<!\.)\b([a-zA-Z_][a-zA-Z0-9_]*)\s*(?:::<[^>]*>)?\s*\(",
-                    body,
-                )
-            )
-            fn_bodies.setdefault(name, set()).update(calls)
+            calls: set[str] = set()
+            # Associated calls: `Type::func(` or `Self::func(`.
+            for m in re.finditer(
+                r"\b([A-Z][a-zA-Z0-9_]*)::([a-zA-Z_][a-zA-Z0-9_]*)\s*(?:::<[^>]*>)?\s*\(",
+                body,
+            ):
+                target_ty, target_fn = m.group(1), m.group(2)
+                if target_ty == "Self" and ty:
+                    target_ty = ty
+                calls.add(f"{target_ty}::{target_fn}")
+            # Free calls not preceded by `.` or `::`.
+            for m in re.finditer(
+                r"(?<![.:])\b([a-z_][a-zA-Z0-9_]*)\s*(?:::<[^>]*>)?\s*\(", body
+            ):
+                calls.add(m.group(1))
+            # Module-qualified free calls: `mod::func(`.
+            for m in re.finditer(
+                r"\b[a-z_][a-zA-Z0-9_]*::([a-z_][a-zA-Z0-9_]*)\s*(?:::<[^>]*>)?\s*\(",
+                body,
+            ):
+                calls.add(m.group(1))
+            # Direct `self.method(` calls inside an `impl` block.
+            if ty:
+                for m in re.finditer(
+                    r"\bself\.([a-z_][a-zA-Z0-9_]*)\s*(?:::<[^>]*>)?\s*\(", body
+                ):
+                    calls.add(f"{ty}::{m.group(1)}")
+            # Receiver `.method(` calls resolved when unambiguously owned.
+            for m in re.finditer(
+                r"\.([a-z_][a-zA-Z0-9_]*)\s*(?:::<[^>]*>)?\s*\(", body
+            ):
+                calls.add(f".{m.group(1)}")
+            fn_bodies.setdefault(key, set()).update(calls)
+            if ty:
+                impl_methods_by_name.setdefault(raw_name, set()).add(key)
+
+    for key, calls in list(fn_bodies.items()):
+        resolved: set[str] = set()
+        for call in calls:
+            if call.startswith("."):
+                owners = impl_methods_by_name.get(call[1:], set())
+                if len(owners) == 1:
+                    resolved.update(owners)
+            else:
+                resolved.add(call)
+        fn_bodies[key] = resolved
 
     return fn_bodies
 
@@ -311,7 +486,7 @@ def check_system_lane_provenance(root: Path) -> list[str]:
     generated = root / "scripts/generated-runtime-declarations.toml"
     doc = load_document(classification, generated if generated.exists() else None)
     stable = set(doc.get("stable", [])) | set(doc.get("stable-stdlib", []))
-    fn_bodies = _extract_free_fn_calls(root / "hew-runtime/src")
+    fn_bodies = _extract_fn_calls(root / "hew-runtime/src")
 
     def shortest_path(start: str) -> list[str] | None:
         if start in SYSTEM_LANE_PRIMITIVES:
@@ -458,6 +633,56 @@ def _read_wire_version(root: Path) -> int | None:
     return int(match.group(1)) if match else None
 
 
+def _parse_rust_constant_value(text: str, const_name: str) -> tuple[str, int] | None:
+    """Return a normalized (unit, value) tuple for a Rust `const NAME: Ty = expr;`."""
+    m = re.search(rf"\bconst\s+{re.escape(const_name)}\s*:\s*[^=]+=\s*([^;]+);", text)
+    if not m:
+        return None
+    expr = m.group(1).strip()
+    dur_ms = re.fullmatch(r"Duration::from_millis\((\d[\d_]*)\)", expr)
+    if dur_ms:
+        return ("ms", int(dur_ms.group(1).replace("_", "")))
+    dur_s = re.fullmatch(r"Duration::from_secs\((\d[\d_]*)\)", expr)
+    if dur_s:
+        return ("ms", int(dur_s.group(1).replace("_", "")) * 1000)
+    parts = [part.strip().replace("_", "") for part in expr.split("*")]
+    if parts and all(re.fullmatch(r"\d+", part) for part in parts):
+        product = 1
+        for part in parts:
+            product *= int(part)
+        return ("int", product)
+    return None
+
+
+def _parse_diagram_constant_value(
+    diagrams_text: str, const_name: str
+) -> tuple[str, int] | None:
+    """Parse a markdown table cell `| `CONST_NAME` | <value> | ... |` from docs/diagrams.md."""
+    m = re.search(
+        rf"^\|\s*`{re.escape(const_name)}`\s*\|\s*([^|]+?)\s*\|",
+        diagrams_text,
+        re.M,
+    )
+    if not m:
+        return None
+    cell = m.group(1).strip()
+    if re.fullmatch(r"\d[\d_]*", cell):
+        return ("int", int(cell.replace("_", "")))
+    byte_m = re.fullmatch(r"(\d+)\s*(KiB|MiB|GiB)", cell)
+    if byte_m:
+        scale = {"KiB": 1024, "MiB": 1024 * 1024, "GiB": 1024 * 1024 * 1024}[
+            byte_m.group(2)
+        ]
+        return ("int", int(byte_m.group(1)) * scale)
+    ms_m = re.fullmatch(r"(\d+)\s*ms", cell)
+    if ms_m:
+        return ("ms", int(ms_m.group(1)))
+    s_m = re.fullmatch(r"(\d+)\s*s", cell)
+    if s_m:
+        return ("ms", int(s_m.group(1)) * 1000)
+    return None
+
+
 def check_doc_code_fidelity(root: Path) -> list[str]:
     """Verify tracked architecture/internal docs stay aligned with live source."""
     errors: list[str] = []
@@ -521,7 +746,13 @@ def check_doc_code_fidelity(root: Path) -> list[str]:
                         f"handshake protocol version {m.group(1)}, expected WIRE_VERSION={wire_version}"
                     )
 
-    # 2. Verify documented constants in docs/diagrams.md still exist at their cited source
+    # 2. Verify documented constants in docs/diagrams.md exist AND match their source values
+    diagrams_path = root / "docs/diagrams.md"
+    diagrams_text = (
+        diagrams_path.read_text(encoding="utf-8", errors="replace")
+        if diagrams_path.exists()
+        else None
+    )
     for const_name, rel_path in DIAGRAM_CONSTANTS:
         src_path = root / rel_path
         if not src_path.exists():
@@ -529,12 +760,23 @@ def check_doc_code_fidelity(root: Path) -> list[str]:
                 f"doc-code-fidelity: cited constant source missing: {rel_path}"
             )
             continue
-        if f"const {const_name}" not in src_path.read_text(
-            encoding="utf-8", errors="replace"
-        ):
+        src_text = src_path.read_text(encoding="utf-8", errors="replace")
+        src_val = _parse_rust_constant_value(src_text, const_name)
+        if src_val is None:
             errors.append(
-                f"doc-code-fidelity: constant `{const_name}` not found in `{rel_path}`"
+                f"doc-code-fidelity: constant `{const_name}` not found or unparseable in `{rel_path}`"
             )
+            continue
+        if diagrams_text is not None:
+            doc_val = _parse_diagram_constant_value(diagrams_text, const_name)
+            if doc_val is None:
+                errors.append(
+                    f"doc-code-fidelity: docs/diagrams.md missing table row or unparseable value for `{const_name}`"
+                )
+            elif doc_val != src_val:
+                errors.append(
+                    f"doc-code-fidelity: docs/diagrams.md `{const_name}` value {doc_val} disagrees with `{rel_path}` value {src_val}"
+                )
 
     # 3. Verify repo-relative links & backticked repo paths in audited tracked docs exist
     link_re = re.compile(r"\]\(([^)#\s]+)")
@@ -577,11 +819,17 @@ def _parse_rust_const_ints(text: str, prefix: str) -> dict[str, int]:
 
 
 def _parse_hew_const_ints(text: str, prefix: str) -> dict[str, int]:
-    """Extract integer constants matching `const PREFIX*: <ty> = <int>;`."""
+    """Extract integer constants matching `const PREFIX*: <ty> = <int | 0 - int>;`."""
     pat = re.compile(
-        rf"\bconst\s+({re.escape(prefix)}[A-Z0-9_]*)\s*:\s*[a-zA-Z0-9_]+\s*=\s*(-?\d+)\s*;"
+        rf"\bconst\s+({re.escape(prefix)}[A-Z0-9_]*)\s*:\s*[a-zA-Z0-9_]+\s*=\s*(?:(0\s*-\s*)?(-?\d+))\s*;"
     )
-    return {m.group(1): int(m.group(2)) for m in pat.finditer(text)}
+    result: dict[str, int] = {}
+    for m in pat.finditer(text):
+        value = int(m.group(3))
+        if m.group(2):
+            value = -value
+        result[m.group(1)] = value
+    return result
 
 
 def _parse_rust_enum_variants(text: str, enum_name: str) -> list[tuple[str, int]]:
@@ -664,6 +912,10 @@ def check_cross_lang_abi_tables(root: Path) -> list[str]:
                 r"^#define\s+(HEW_[A-Z0-9_]+)\s+INT32_C\((-?\d+)\)", h_text, re.M
             )
         }
+        if not rs_hs:
+            errors.append(
+                "cross-lang-abi-tables: could not parse HostStatus variants from hew-cabi/src/host_error.rs"
+            )
         for name, disc in rs_hs:
             macro = "HEW_" + re.sub(r"(?<!^)([A-Z])", r"_\1", name).upper()
             if c_macros.get(macro) != disc:
@@ -680,55 +932,128 @@ def check_cross_lang_abi_tables(root: Path) -> list[str]:
         for prefix in ("RECV_", "WS_"):
             rs_map = _parse_rust_const_ints(rs_text, prefix)
             hw_map = _parse_hew_const_ints(hw_text, prefix)
+            if not hw_map:
+                errors.append(
+                    f"cross-lang-abi-tables: std/net/websocket/websocket.hew declares no `{prefix}*` constants"
+                )
             for name, val in hw_map.items():
                 if rs_map.get(name) != val:
                     errors.append(
                         f"cross-lang-abi-tables: websocket.hew `{name}={val}` disagrees with hew-std/src/websocket.rs `{rs_map.get(name)}`"
                     )
 
-    # 5. TLS_STATUS_* constants: hew-std/src/tls.rs <-> std/net/tls/tls.hew
+    # 5. TLS_STATUS_* & TLS_CONNECT_* constants: hew-std/src/tls.rs <-> std/net/tls/tls.hew
     rs_tls = root / "hew-std/src/tls.rs"
     hw_tls = root / "std/net/tls/tls.hew"
     if rs_tls.exists() and hw_tls.exists():
-        rs_map = _parse_rust_const_ints(
-            rs_tls.read_text(encoding="utf-8"), "TLS_STATUS_"
-        )
-        hw_map = _parse_hew_const_ints(
-            hw_tls.read_text(encoding="utf-8"), "TLS_STATUS_"
-        )
-        for name, val in hw_map.items():
-            if rs_map.get(name) != val:
+        rs_text = rs_tls.read_text(encoding="utf-8")
+        hw_text = hw_tls.read_text(encoding="utf-8")
+        for prefix in ("TLS_STATUS_", "TLS_CONNECT_"):
+            rs_map = _parse_rust_const_ints(rs_text, prefix)
+            hw_map = _parse_hew_const_ints(hw_text, prefix)
+            if not hw_map:
                 errors.append(
-                    f"cross-lang-abi-tables: tls.hew `{name}={val}` disagrees with hew-std/src/tls.rs `{rs_map.get(name)}`"
+                    f"cross-lang-abi-tables: std/net/tls/tls.hew declares no `{prefix}*` constants"
                 )
+            for name, val in hw_map.items():
+                if rs_map.get(name) != val:
+                    errors.append(
+                        f"cross-lang-abi-tables: tls.hew `{name}={val}` disagrees with hew-std/src/tls.rs `{rs_map.get(name)}`"
+                    )
 
-    # 6. IO_ERROR_KIND_* tags: hew-runtime/src/stream_error.rs <-> std/fs.hew
+    # 6. IO_ERROR_KIND_* tags: hew-runtime/src/stream_error.rs <-> std/fs.hew & std/net/net.hew
     rs_se = root / "hew-runtime/src/stream_error.rs"
-    hw_fs = root / "std/fs.hew"
-    if rs_se.exists() and hw_fs.exists():
+    if rs_se.exists():
         rs_io = _parse_rust_const_ints(
             rs_se.read_text(encoding="utf-8"), "IO_ERROR_KIND_"
         )
-        fs_text = hw_fs.read_text(encoding="utf-8")
-        fs_mapping = {
-            "IO_ERROR_KIND_NOT_FOUND": "IoError.NotFound",
-            "IO_ERROR_KIND_PERMISSION_DENIED": "IoError.PermissionDenied",
-            "IO_ERROR_KIND_ALREADY_EXISTS": "IoError.AlreadyExists",
-            "IO_ERROR_KIND_TIMED_OUT": "IoError.TimedOut",
-            "IO_ERROR_KIND_UNSUPPORTED": "IoError.Unsupported",
-            "IO_ERROR_KIND_CANCELLED": "IoError.Cancelled",
-        }
-        for const_name, variant in fs_mapping.items():
-            if const_name in rs_io:
+        hw_fs = root / "std/fs.hew"
+        if hw_fs.exists():
+            fs_text = hw_fs.read_text(encoding="utf-8")
+            fs_consts = _parse_hew_const_ints(fs_text, "IO_ERROR_KIND_")
+            fs_mapping = {
+                "IO_ERROR_KIND_NOT_FOUND": "IoError.NotFound",
+                "IO_ERROR_KIND_PERMISSION_DENIED": "IoError.PermissionDenied",
+                "IO_ERROR_KIND_ALREADY_EXISTS": "IoError.AlreadyExists",
+                "IO_ERROR_KIND_TIMED_OUT": "IoError.TimedOut",
+                "IO_ERROR_KIND_UNSUPPORTED": "IoError.Unsupported",
+                "IO_ERROR_KIND_CANCELLED": "IoError.Cancelled",
+            }
+            for const_name, variant in fs_mapping.items():
+                if const_name not in rs_io:
+                    errors.append(
+                        f"cross-lang-abi-tables: hew-runtime/src/stream_error.rs missing `{const_name}`"
+                    )
+                    continue
                 expected_tag = rs_io[const_name]
+                if fs_consts.get(const_name) != expected_tag:
+                    errors.append(
+                        f"cross-lang-abi-tables: std/fs.hew `{const_name}={fs_consts.get(const_name)}` disagrees with hew-runtime/src/stream_error.rs `{expected_tag}`"
+                    )
                 if not re.search(
-                    rf"tag\s*==\s*{expected_tag}\s*\{{[^}}]*{re.escape(variant)}",
+                    rf"tag\s*==\s*{re.escape(const_name)}\s*\{{[^}}]*{re.escape(variant)}",
                     fs_text,
                     flags=re.S,
                 ):
                     errors.append(
-                        f"cross-lang-abi-tables: std/fs.hew does not map tag {expected_tag} ({const_name}) to {variant}"
+                        f"cross-lang-abi-tables: std/fs.hew does not map `{const_name}` to {variant}"
                     )
+
+        hw_net = root / "std/net/net.hew"
+        if hw_net.exists():
+            net_text = hw_net.read_text(encoding="utf-8")
+            net_consts = _parse_hew_const_ints(net_text, "IO_ERROR_KIND_")
+            if not net_consts:
+                errors.append(
+                    "cross-lang-abi-tables: std/net/net.hew declares no `IO_ERROR_KIND_*` constants"
+                )
+            for name, val in net_consts.items():
+                if rs_io.get(name) != val:
+                    errors.append(
+                        f"cross-lang-abi-tables: std/net/net.hew `{name}={val}` disagrees with hew-runtime/src/stream_error.rs `{rs_io.get(name)}`"
+                    )
+            net_mapping = {
+                "IO_ERROR_KIND_CONNECTION_REFUSED": "NetError.ConnectionRefused",
+                "IO_ERROR_KIND_ADDRESS_IN_USE": "NetError.AddressInUse",
+                "IO_ERROR_KIND_TIMED_OUT": "NetError.TimedOut",
+                "IO_ERROR_KIND_CANCELLED": "NetError.Cancelled",
+                "IO_ERROR_KIND_ADDRESS_NOT_AVAILABLE": "NetError.AddressNotAvailable",
+            }
+            for const_name, variant in net_mapping.items():
+                if const_name not in net_consts:
+                    errors.append(
+                        f"cross-lang-abi-tables: std/net/net.hew missing `{const_name}` constant"
+                    )
+                elif not re.search(
+                    rf"tag\s*==\s*{re.escape(const_name)}\s*\{{[^}}]*{re.escape(variant)}",
+                    net_text,
+                    flags=re.S,
+                ):
+                    errors.append(
+                        f"cross-lang-abi-tables: std/net/net.hew does not map `{const_name}` to {variant}"
+                    )
+
+    # 7. QUIC status constants: hew-std/src/quic.rs <-> std/net/quic/quic.hew
+    rs_quic = root / "hew-std/src/quic.rs"
+    hw_quic = root / "std/net/quic/quic.hew"
+    if rs_quic.exists() and hw_quic.exists():
+        rs_map = _parse_rust_const_ints(
+            rs_quic.read_text(encoding="utf-8"), "HEW_QUIC_ERR_"
+        )
+        hw_map = _parse_hew_const_ints(hw_quic.read_text(encoding="utf-8"), "QUIC_")
+        quic_pairs = (
+            ("QUIC_ABSENT_HANDLE", "HEW_QUIC_ERR_ABSENT_HANDLE"),
+            ("QUIC_CANCELLED", "HEW_QUIC_ERR_CANCELLED"),
+        )
+        for hw_name, rs_name in quic_pairs:
+            if hw_name not in hw_map or rs_name not in rs_map:
+                errors.append(
+                    f"cross-lang-abi-tables: missing QUIC status constant `{hw_name}` ({hw_map.get(hw_name)}) / `{rs_name}` ({rs_map.get(rs_name)})"
+                )
+            elif hw_map[hw_name] != rs_map[rs_name]:
+                errors.append(
+                    f"cross-lang-abi-tables: quic.hew `{hw_name}={hw_map[hw_name]}` disagrees with hew-std/src/quic.rs `{rs_name}={rs_map[rs_name]}`"
+                )
 
     return errors
 

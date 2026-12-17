@@ -86,7 +86,7 @@ id = "observe-counters"
 label = "Runtime counters and in-process scrapes (`std.observe`)"
 checker = "pass"
 runtime = "implemented"
-runtime_status = "WASI and the browser VM measure live storage, actors, ready work and mailbox depth. The VM counts compiler-described guest storage. HEW_OBSERVE=hot enables mailbox losses by actor and retirement by type. WASI also counts allocations and turns in hot mode. The profiler HTTP server requires native execution."
+runtime_status = "WASI and the browser VM measure live storage, actors, ready work and mailbox depth. The VM counts compiler-described guest storage. HEW_OBSERVE=hot enables heap byte totals, turns, mailbox losses by actor and retirement by type on both WASI and the browser VM; WASI also counts allocation/free events and turn duration. The profiler HTTP server requires native execution."
 categories = ["runtime"]
 
 [[feature]]
@@ -157,7 +157,7 @@ categories = ["runtime", "actors"]
 [[feature]]
 id = "supervision-trees"
 label = "Supervision tree operations"
-prose_label = "Supervision trees (`supervisor`, `supervisor_child`, `supervisor_stop`)"
+prose_label = "Supervision trees (`supervisor`, child role access, `stop(supervisor)`)"
 checker = "pass"
 runtime = "implemented"
 runtime_status = "Checked child construction, restart strategies, stable roles and cooperative teardown use the shared actor runtime"
@@ -166,7 +166,7 @@ categories = ["runtime", "supervision"]
 [[feature]]
 id = "link-monitor"
 label = "Link/monitor operations"
-prose_label = "Actor `link` / `unlink` / `monitor` / `demonitor`"
+prose_label = "Actor `link` / `unlink` / `monitor` / `MonitorRef.close`"
 checker = "pass"
 runtime = "implemented"
 runtime_status = "Local actor and role observations share typed LINK/DOWN delivery and owned subscription cleanup"
@@ -524,6 +524,7 @@ generate_functions = [
   "std.process.run_argv",
   "std.process.start",
   "std.process.start_with_options",
+  "std.process.Command.output",
   "std.process.Command.output_with_options",
   "std.process.Child.wait",
   "std.process.Child.try_wait",
@@ -544,6 +545,7 @@ deterministic_functions = [
   "std.process.run_argv",
   "std.process.start",
   "std.process.start_with_options",
+  "std.process.Command.output",
   "std.process.Command.output_with_options",
   "std.process.Child.wait",
   "std.process.Child.try_wait",
@@ -750,6 +752,7 @@ generate_endpoints = [
   "hew_node_api_connect_string",
   "hew_node_api_id",
   "hew_node_api_identity_key",
+  "hew_node_last_error",
   "hew_node_name_register",
   "hew_node_name_unregister",
   "hew_node_name_whereis",
@@ -796,6 +799,7 @@ deterministic_endpoints = [
   "hew_node_api_connect_string",
   "hew_node_api_id",
   "hew_node_api_identity_key",
+  "hew_node_last_error",
   "hew_node_name_register",
   "hew_node_name_unregister",
   "hew_node_name_whereis",
@@ -816,6 +820,11 @@ checker = "reject"
 runtime = "native-only"
 runtime_status = "Node signing identities, hybrid TLS connections, cluster admission, registry/SWIM and cross-node lifecycle are native-only"
 categories = ["stdlib", "distributed", "actor"]
+native_only_receivers = [
+  "std.net.PeerSession",
+  "std.net.Export",
+  "std.net.cluster.Subscription",
+]
 native_only_functions = [
   "std.net.cluster.snapshot",
   "std.net.cluster.watch",

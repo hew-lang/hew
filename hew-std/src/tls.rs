@@ -17,6 +17,7 @@ use std::time::{Duration, Instant};
 
 use hew_cabi::string::{string_as_str, string_from_str, HewString};
 use hew_runtime::bytes::{hew_bytes_from_static, BytesTriple};
+use hew_runtime::parse_error_slot::{self, ErrorMetadata, ErrorSlotKind};
 use hew_runtime::transport::{AttachCallback, NativeActorToken, NativeAttachment};
 use rustls::pki_types::ServerName;
 use rustls::RootCertStore;
@@ -184,12 +185,14 @@ pub(crate) const TLS_CONNECT_TIMED_OUT: c_int = 2;
 const TLS_CONNECT_OS: c_int = 3;
 const TLS_CONNECT_TLS: c_int = 4;
 
-/// Why a client connect failed: a class, an OS errno (0 when none) and the
-/// detail `last_error()` reports.
+/// Why a client connect failed: a class, an OS errno (0 when none), a canonical
+/// `IO_ERROR_KIND_*` tag (0 when unclassified) and the detail `last_error()`
+/// reports.
 #[derive(Debug)]
 pub(crate) struct ConnectFailure {
     pub(crate) class: c_int,
     pub(crate) errno: i64,
+    pub(crate) kind: i32,
     pub(crate) message: String,
 }
 
@@ -198,6 +201,7 @@ impl ConnectFailure {
         Self {
             class: TLS_CONNECT_INVALID_ARGUMENT,
             errno: 0,
+            kind: hew_runtime::stream_error::IO_ERROR_KIND_UNCLASSIFIED,
             message: message.into(),
         }
     }
@@ -206,6 +210,7 @@ impl ConnectFailure {
         Self {
             class: TLS_CONNECT_TIMED_OUT,
             errno: 0,
+            kind: hew_runtime::stream_error::IO_ERROR_KIND_TIMED_OUT,
             message: format!("{stage} timed out"),
         }
     }
@@ -214,27 +219,44 @@ impl ConnectFailure {
     /// reports protocol and verification failures as `InvalidData`.
     pub(crate) fn from_io(stage: &str, err: &io::Error) -> Self {
         match err.kind() {
-            io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut => Self::timed_out(stage),
+            io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut => Self {
+                class: TLS_CONNECT_TIMED_OUT,
+                errno: err.raw_os_error().map_or(0, i64::from),
+                kind: hew_runtime::stream_error::IO_ERROR_KIND_TIMED_OUT,
+                message: format!("{stage} timed out"),
+            },
             io::ErrorKind::InvalidData => Self {
                 class: TLS_CONNECT_TLS,
                 errno: 0,
+                kind: hew_runtime::stream_error::IO_ERROR_KIND_UNCLASSIFIED,
                 message: format!("{stage}: {err}"),
             },
             _ => Self {
                 class: TLS_CONNECT_OS,
                 errno: err.raw_os_error().map_or(0, i64::from),
+                kind: tls_io_error_kind(err),
                 message: format!("{stage}: {err}"),
             },
         }
     }
 }
 
-std::thread_local! {
-    /// Class and errno of this thread's last failed `hew_tls_connect`; the
-    /// detail rides the TLS error slot.
-    static LAST_CONNECT_FAILURE: std::cell::Cell<(c_int, i64)> = const {
-        std::cell::Cell::new((0, 0))
-    };
+// A later read or write replaces the I/O error but leaves the most recent
+// connect outcome available to the connect accessors.
+fn set_connect_failure(kind: i32, errno: i64) {
+    if kind == 0 {
+        parse_error_slot::clear_error(ErrorSlotKind::TlsConnect);
+    } else {
+        parse_error_slot::set_error_with_metadata(
+            ErrorSlotKind::TlsConnect,
+            ErrorMetadata {
+                kind,
+                errno,
+                limit: 0,
+            },
+            "",
+        );
+    }
 }
 
 /// Build the verified client configuration for raw TLS and secure WebSocket.
@@ -373,20 +395,69 @@ fn connect_tls(
     })
 }
 
+fn tls_io_error_kind(err: &io::Error) -> i32 {
+    use hew_runtime::stream_error::{
+        errno_kind_tag, io_error_kind_tag, IO_ERROR_KIND_ADDRESS_IN_USE,
+        IO_ERROR_KIND_ADDRESS_NOT_AVAILABLE, IO_ERROR_KIND_CONNECTION_CLOSED,
+        IO_ERROR_KIND_CONNECTION_REFUSED, IO_ERROR_KIND_TIMED_OUT, IO_ERROR_KIND_UNCLASSIFIED,
+    };
+    let kind = match err.kind() {
+        io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut => IO_ERROR_KIND_TIMED_OUT,
+        io::ErrorKind::UnexpectedEof
+        | io::ErrorKind::BrokenPipe
+        | io::ErrorKind::ConnectionReset
+        | io::ErrorKind::ConnectionAborted
+        | io::ErrorKind::NotConnected => IO_ERROR_KIND_CONNECTION_CLOSED,
+        io::ErrorKind::ConnectionRefused => IO_ERROR_KIND_CONNECTION_REFUSED,
+        io::ErrorKind::AddrInUse => IO_ERROR_KIND_ADDRESS_IN_USE,
+        io::ErrorKind::AddrNotAvailable => IO_ERROR_KIND_ADDRESS_NOT_AVAILABLE,
+        other => io_error_kind_tag(other),
+    };
+    if kind != IO_ERROR_KIND_UNCLASSIFIED {
+        kind
+    } else if let Some(raw) = err.raw_os_error() {
+        errno_kind_tag(raw)
+    } else {
+        IO_ERROR_KIND_UNCLASSIFIED
+    }
+}
+
 fn set_tls_last_error(msg: impl Into<String>) {
-    hew_runtime::parse_error_slot::set_error(
-        hew_runtime::parse_error_slot::ErrorSlotKind::Tls,
+    parse_error_slot::set_error(ErrorSlotKind::Tls, msg);
+}
+
+fn set_tls_last_error_full(errno: i64, kind: i32, msg: impl Into<String>) {
+    parse_error_slot::set_error_with_metadata(
+        ErrorSlotKind::Tls,
+        ErrorMetadata {
+            kind,
+            errno,
+            limit: 0,
+        },
         msg,
     );
 }
 
+fn set_tls_last_error_from_io(err: &io::Error, msg: impl Into<String>) {
+    let errno = err.raw_os_error().map_or(0, i64::from);
+    let kind = tls_io_error_kind(err);
+    set_tls_last_error_full(errno, kind, msg);
+}
+
 fn clear_tls_last_error() {
-    hew_runtime::parse_error_slot::clear_error(hew_runtime::parse_error_slot::ErrorSlotKind::Tls);
+    parse_error_slot::clear_error(ErrorSlotKind::Tls);
 }
 
 fn get_tls_last_error() -> String {
-    hew_runtime::parse_error_slot::get_error(hew_runtime::parse_error_slot::ErrorSlotKind::Tls)
-        .unwrap_or_default()
+    parse_error_slot::get_error(ErrorSlotKind::Tls).unwrap_or_default()
+}
+
+fn get_tls_last_errno() -> i64 {
+    parse_error_slot::get_errno(ErrorSlotKind::Tls)
+}
+
+fn get_tls_last_error_kind() -> i32 {
+    parse_error_slot::get_metadata(ErrorSlotKind::Tls).kind
 }
 
 /// An empty, non-owning `BytesTriple` — the TLS read EOF/error sentinel.
@@ -472,7 +543,7 @@ fn read_tls_vec<R: Read>(reader: &mut R, size: c_int) -> HewTlsReadResult {
         }
         Err(err) => {
             let (status, message) = classify_tls_error("hew_tls_read", &err);
-            set_tls_last_error(message);
+            set_tls_last_error_from_io(&err, message);
             HewTlsReadResult {
                 data: empty,
                 status,
@@ -493,7 +564,7 @@ fn write_tls_bytes<W: Write>(writer: &mut W, buf: &[u8]) -> HewTlsWriteResult {
             }
             Err(err) => {
                 let (status, message) = classify_tls_error("hew_tls_write", &err);
-                set_tls_last_error(message);
+                set_tls_last_error_from_io(&err, message);
                 HewTlsWriteResult {
                     written: -1,
                     status,
@@ -502,7 +573,7 @@ fn write_tls_bytes<W: Write>(writer: &mut W, buf: &[u8]) -> HewTlsWriteResult {
         },
         Err(err) => {
             let (status, message) = classify_tls_error("hew_tls_write", &err);
-            set_tls_last_error(message);
+            set_tls_last_error_from_io(&err, message);
             HewTlsWriteResult {
                 written: -1,
                 status,
@@ -514,8 +585,12 @@ fn write_tls_bytes<W: Write>(writer: &mut W, buf: &[u8]) -> HewTlsWriteResult {
 // ── FFI exports ───────────────────────────────────────────────────────────────
 
 fn record_connect_failure(failure: &ConnectFailure) {
-    LAST_CONNECT_FAILURE.with(|slot| slot.set((failure.class, failure.errno)));
-    set_tls_last_error(format!("tls.connect: {}", failure.message));
+    set_connect_failure(failure.class, failure.errno);
+    set_tls_last_error_full(
+        failure.errno,
+        failure.kind,
+        format!("tls.connect: {}", failure.message),
+    );
 }
 
 /// Open a verified TLS connection to `host:port` and complete its handshake.
@@ -546,7 +621,7 @@ pub unsafe extern "C" fn hew_tls_connect(
     let attempt = connect_validated(host_str, port, trust, pem_bytes, handshake_ms, io_ms, None);
     match attempt {
         Ok(stream) => {
-            LAST_CONNECT_FAILURE.with(|slot| slot.set((0, 0)));
+            set_connect_failure(0, 0);
             clear_tls_last_error();
             Box::into_raw(Box::new(stream))
         }
@@ -580,17 +655,17 @@ fn connect_validated(
     }
 }
 
-/// The failure class of this thread's last failed connect: `1` invalid
+/// The failure class of the caller's last failed connect: `1` invalid
 /// argument, `2` timed out, `3` OS error, `4` TLS (verification or protocol).
 #[no_mangle]
 pub extern "C" fn hew_tls_connect_failure() -> c_int {
-    LAST_CONNECT_FAILURE.with(|slot| slot.get().0)
+    parse_error_slot::get_metadata(ErrorSlotKind::TlsConnect).kind
 }
 
-/// The OS errno of this thread's last failed connect, or `0`.
+/// The OS errno of the caller's last failed connect, or `0`.
 #[no_mangle]
 pub extern "C" fn hew_tls_connect_errno() -> i64 {
-    LAST_CONNECT_FAILURE.with(|slot| slot.get().1)
+    parse_error_slot::get_errno(ErrorSlotKind::TlsConnect)
 }
 
 /// Whether `stream` is a live connection rather than a failed connect.
@@ -627,6 +702,20 @@ pub(crate) unsafe fn bytes_view<'a>(data: *const BytesTriple) -> &'a [u8] {
 #[no_mangle]
 pub extern "C" fn hew_tls_last_error() -> *mut HewString {
     string_from_str(&get_tls_last_error())
+}
+
+/// Return the raw OS errno of this actor's last TLS error, or `0` when none
+/// was recorded.
+#[no_mangle]
+pub extern "C" fn hew_tls_last_errno() -> i64 {
+    get_tls_last_errno()
+}
+
+/// Return the canonical `IO_ERROR_KIND_*` tag of the caller's last TLS error,
+/// or `0` (`IO_ERROR_KIND_UNCLASSIFIED`) when none applies.
+#[no_mangle]
+pub extern "C" fn hew_tls_last_error_kind() -> i32 {
+    get_tls_last_error_kind()
 }
 
 /// Write `data` to the TLS stream.
@@ -718,7 +807,11 @@ fn read_tls_shared(
 ) -> HewTlsReadResult {
     let mut guard = inner.stream.lock().unwrap_or_else(PoisonError::into_inner);
     let Some(stream) = guard.as_mut() else {
-        set_tls_last_error("hew_tls_read: stream is closed");
+        set_tls_last_error_full(
+            0,
+            hew_runtime::stream_error::IO_ERROR_KIND_CONNECTION_CLOSED,
+            "hew_tls_read: stream is closed",
+        );
         return HewTlsReadResult {
             data: empty_bytes_triple(),
             status: TLS_STATUS_IO_ERROR,
@@ -740,7 +833,11 @@ fn write_tls_shared(
         .as_mut()
         .filter(|_| !inner.closed.load(Ordering::Acquire))
     else {
-        set_tls_last_error("hew_tls_write: stream is closed");
+        set_tls_last_error_full(
+            0,
+            hew_runtime::stream_error::IO_ERROR_KIND_CONNECTION_CLOSED,
+            "hew_tls_write: stream is closed",
+        );
         return HewTlsWriteResult {
             written: -1,
             status: TLS_STATUS_IO_ERROR,
@@ -969,7 +1066,8 @@ fn run_tls_attach_reader(inner: &TlsInner, delivery: &NativeAttachment) {
             }
             Err(err) => {
                 if !inner.closed.load(Ordering::Acquire) {
-                    eprintln!("[tls-attach] read error: {err}; exiting");
+                    let (_, message) = classify_tls_error("tls.attach", &err);
+                    set_tls_last_error_from_io(&err, message);
                     notify_close = true;
                 }
                 break;
@@ -2545,81 +2643,103 @@ pub(crate) mod tests {
         }
     }
 
-    /// A TLS error recorded by the REAL `hew_tls_connect` failure path —
-    /// while a given actor is the installed dispatch context on OS thread A —
-    /// must be readable through the REAL public `hew_tls_last_error`
-    /// accessor when that SAME actor is the installed dispatch context on a
-    /// DIFFERENT OS thread B.
-    ///
-    /// This is the actual #2659 regression: an actor parked mid-connect and
-    /// resumed on another scheduler worker must not lose its recorded error.
-    /// Driving the module's own producer (`hew_tls_connect`) and public
-    /// accessor (`hew_tls_last_error`) — rather than poking the shared
-    /// `parse_error_slot` map directly — means this test is RED against the
-    /// predecessor `thread_local!` implementation: a plain `thread_local!`
-    /// slot is intrinsically per-OS-thread storage, so thread B's slot would
-    /// stay empty no matter which actor either thread believes is
-    /// dispatching. It is GREEN only because `set_/get_tls_last_error` now
-    /// key on actor identity via `parse_error_slot`.
-    ///
-    /// Run 3× to satisfy the flake gate.
     #[test]
-    fn tls_error_visible_across_worker_threads_regression_2659() {
-        crate::net_error_slot_test_support::run_in_isolated_test_process(
-            "tls::tests::tls_error_visible_across_worker_threads_regression_2659",
+    fn tls_error_visible_across_worker_threads() {
+        use crate::net_error_slot_test_support::{
+            across_workers, run_in_isolated_test_process, NetErrorSlotRuntimeGuard,
+        };
+        run_in_isolated_test_process(
+            "tls::tests::tls_error_visible_across_worker_threads",
             &[],
             || {
-                use crate::net_error_slot_test_support::{
-                    spawn_error_slot_test_actor, with_actor_context,
-                };
-
-                // hew_actor_spawn requires an installed runtime authority.
                 let _runtime = NetErrorSlotRuntimeGuard::new();
-
-                for run in 0..3_u32 {
-                    let test_actor = spawn_error_slot_test_actor();
-                    assert!(!test_actor.is_null(), "test actor should spawn");
-                    let actor_addr = test_actor as usize;
-
-                    let barrier = std::sync::Arc::new(std::sync::Barrier::new(2));
-                    let barrier2 = barrier.clone();
-
-                    let handle = thread::spawn(move || {
-                        // Simulate: the actor resumes on thread B, a different OS
-                        // thread than the one that recorded the error.
-                        barrier2.wait();
-                        let actor_ptr = actor_addr as *mut hew_runtime::actor::HewActor;
-                        with_actor_context(actor_ptr, last_error_string)
-                    });
-
-                    // Thread A: install the SAME actor as the dispatch context and
-                    // drive the real hew_tls_connect failure path — the actual
-                    // producer, not a direct slot poke.
-                    with_actor_context(test_actor, || {
-                        // SAFETY: null is the canonical empty managed string; the
-                        // documented failure path.
-                        let ptr = unsafe {
-                            hew_tls_connect(std::ptr::null(), 443, 0, std::ptr::null(), 0, 0)
-                        };
-                        assert!(ptr.is_null());
-                    });
-                    barrier.wait();
-
-                    let result = handle.join().expect("thread B panicked");
-                    assert_eq!(
-                result, "tls.connect: host is empty",
-                "run {run}: TLS error recorded on thread A must be visible on thread B for the same actor"
-            );
-
-                    // SAFETY: test_actor was spawned above and not yet stopped/freed.
-                    unsafe { actor::hew_actor_stop(test_actor) };
-                    // hew_actor_free reaps every actor-owned parse_errors slot via
-                    // prepare_quiescent_actor_for_cleanup — no manual clear needed.
-                    // SAFETY: test_actor is stopped immediately above; free reclaims
-                    // it exactly once.
-                    assert_eq!(unsafe { actor::hew_actor_free(test_actor) }, 0);
+                for _ in 0..3 {
+                    across_workers(
+                        || {
+                            // SAFETY: null denotes an empty hostname and no PEM input.
+                            assert!(unsafe {
+                                hew_tls_connect(std::ptr::null(), 443, 0, std::ptr::null(), 0, 0)
+                            }
+                            .is_null());
+                        },
+                        || {
+                            assert_eq!(hew_tls_connect_failure(), TLS_CONNECT_INVALID_ARGUMENT);
+                            assert_eq!(hew_tls_connect_errno(), 0);
+                            assert_eq!(last_error_string(), "tls.connect: host is empty");
+                        },
+                    );
+                    across_workers(
+                        || {
+                            record_connect_failure(&ConnectFailure {
+                                class: TLS_CONNECT_OS,
+                                kind: hew_runtime::stream_error::IO_ERROR_KIND_CONNECTION_REFUSED,
+                                errno: 111,
+                                message: "refused".into(),
+                            });
+                        },
+                        || {
+                            assert_eq!(hew_tls_connect_failure(), TLS_CONNECT_OS);
+                            assert_eq!(hew_tls_connect_errno(), 111);
+                            assert_eq!(
+                                hew_tls_last_error_kind(),
+                                hew_runtime::stream_error::IO_ERROR_KIND_CONNECTION_REFUSED
+                            );
+                            assert_eq!(hew_tls_last_errno(), 111);
+                            assert_eq!(last_error_string(), "tls.connect: refused");
+                        },
+                    );
                 }
             },
         );
+    }
+
+    #[test]
+    fn read_and_write_io_errors_preserve_errno_and_error_kind() {
+        use hew_runtime::stream_error::{
+            IO_ERROR_KIND_CONNECTION_CLOSED, IO_ERROR_KIND_CONNECTION_REFUSED,
+            IO_ERROR_KIND_TIMED_OUT, IO_ERROR_KIND_UNCLASSIFIED,
+        };
+
+        clear_tls_last_error();
+        let mut reset_reader = MockReader::error(ErrorKind::ConnectionReset, "peer reset");
+        let reset = read_tls_vec(&mut reset_reader, 32);
+        assert_eq!(reset.status, TLS_STATUS_IO_ERROR);
+        assert_eq!(hew_tls_last_error_kind(), IO_ERROR_KIND_CONNECTION_CLOSED);
+        assert_eq!(last_error_string(), "hew_tls_read: io error: peer reset");
+
+        let mut pipe_writer = MockWriter::write_error(ErrorKind::BrokenPipe, "broken pipe");
+        let pipe = write_tls_bytes(&mut pipe_writer, b"hi");
+        assert_eq!(pipe.status, TLS_STATUS_IO_ERROR);
+        assert_eq!(hew_tls_last_error_kind(), IO_ERROR_KIND_CONNECTION_CLOSED);
+
+        #[cfg(windows)]
+        let refused_errno: i32 = 10_061;
+        #[cfg(not(windows))]
+        let refused_errno: i32 = libc::ECONNREFUSED;
+        let raw_refused = io::Error::from_raw_os_error(refused_errno);
+        let (_, msg) = classify_tls_error("hew_tls_read", &raw_refused);
+        set_tls_last_error_from_io(&raw_refused, msg);
+        assert_eq!(hew_tls_last_errno(), i64::from(refused_errno));
+        assert_eq!(hew_tls_last_error_kind(), IO_ERROR_KIND_CONNECTION_REFUSED);
+
+        let mut timed_out_reader = MockReader::error(ErrorKind::TimedOut, "slow");
+        let timed = read_tls_vec(&mut timed_out_reader, 32);
+        assert_eq!(timed.status, TLS_STATUS_RETRYABLE);
+        assert_eq!(hew_tls_last_error_kind(), IO_ERROR_KIND_TIMED_OUT);
+
+        let mut alert_reader = MockReader::error(ErrorKind::InvalidData, "bad alert");
+        let alert = read_tls_vec(&mut alert_reader, 32);
+        assert_eq!(alert.status, TLS_STATUS_TLS_ERROR);
+        assert_eq!(hew_tls_last_errno(), 0);
+        assert_eq!(hew_tls_last_error_kind(), IO_ERROR_KIND_UNCLASSIFIED);
+
+        // Success clears errno and error kind alongside the error message.
+        let mut ok_reader = MockReader::bytes(b"ok");
+        let ok = read_tls_vec(&mut ok_reader, 32);
+        assert_eq!(ok.status, TLS_STATUS_SUCCESS);
+        assert_eq!(hew_tls_last_errno(), 0);
+        assert_eq!(hew_tls_last_error_kind(), IO_ERROR_KIND_UNCLASSIFIED);
+        assert!(last_error_string().is_empty());
+        free_vec(&ok.data);
     }
 }

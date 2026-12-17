@@ -541,13 +541,8 @@ impl LowerCtx<'_> {
         }
         // `dyn Trait` calls have no `method_call_rewrites` entry.
         if let Some(dyn_call) = self.dyn_trait_method_calls.get(&key).cloned() {
-            let preserves_receiver = dyn_call.signature.returns_receiver_identity
-                && self.method_call_preserves_receiver_identity.contains(&key);
-            let receiver_intent = self.method_receiver_intent(
-                &key,
-                dyn_call.signature.consumes_receiver,
-                preserves_receiver,
-            );
+            let receiver_intent =
+                self.method_receiver_intent(&key, dyn_call.signature.consumes_receiver);
             let lowered_receiver = self.lower_expr(receiver, receiver_intent);
             let lowered_args = self.lower_call_args(args, &span);
             // Result type comes from the checker's expr_types side-table
@@ -679,9 +674,15 @@ impl LowerCtx<'_> {
         }
         match rewrite {
             Some(MethodCallRewrite::RcIntrinsic { op, payload_ty }) => {
-                let result_ty = self
-                    .checked_resolved_type(&key)
-                    .map_or(ResolvedTy::Unit, Cow::into_owned);
+                let Some(result_ty) = self.checker_resolved_expr_ty(&span, "Rc intrinsic call")
+                else {
+                    return (
+                        HirExprKind::Unsupported(
+                            "Rc intrinsic call has no checker return type".to_string(),
+                        ),
+                        ResolvedTy::Unit,
+                    );
+                };
                 let receiver = (op != RcIntrinsicOp::New)
                     .then(|| Box::new(self.lower_expr(receiver, IntentKind::Read)));
                 let value = if matches!(op, RcIntrinsicOp::New | RcIntrinsicOp::Set) {
@@ -734,7 +735,6 @@ impl LowerCtx<'_> {
                 consumes_receiver,
                 requires_mutable_receiver,
                 receiver_update,
-                returns_receiver_identity,
                 ..
             }) => {
                 if descriptor.as_ref().is_some_and(|descriptor| {
@@ -786,17 +786,17 @@ impl LowerCtx<'_> {
                     );
                 }
 
-                // Read the actual return type from the checker's expr_types table.
-                // Unit-returning methods (e.g. channel send/recv) record Unit there,
-                // so the fallback is safe and this path remains correct for all callers.
+                // Read the actual return type from the checker's expr_types table
+                // (fail closed if absent or invalid).
                 // `params` is empty — the call arg list carries the real args.
-                let ret_ty = self
-                    .checked_expr_type(&key)
-                    .map(Cow::into_owned)
-                    .and_then(|ty| ResolvedTy::from_ty(&ty).ok())
-                    .map_or(ResolvedTy::Unit, |ty| {
-                        self.restore_type_declaration_facts(ty)
-                    });
+                let Some(ret_ty) = self.checker_expr_ty(&span, &c_symbol) else {
+                    return (
+                        HirExprKind::Unsupported(
+                            "method call has no checker return type".to_string(),
+                        ),
+                        ResolvedTy::Unit,
+                    );
+                };
                 if matches!(target, CallTarget::DeclaredRuntime { .. }) {
                     return self.lower_declared_runtime_invocation(
                         target,
@@ -859,10 +859,7 @@ impl LowerCtx<'_> {
                 }
                 // A consuming handle release (`.close()`) moves the receiver,
                 // so the scope-exit drop does not close it a second time.
-                let preserves_receiver = returns_receiver_identity
-                    && self.method_call_preserves_receiver_identity.contains(&key);
-                let receiver_intent =
-                    self.method_receiver_intent(&key, consumes_receiver, preserves_receiver);
+                let receiver_intent = self.method_receiver_intent(&key, consumes_receiver);
                 let lowered_receiver = self.lower_expr(receiver, receiver_intent);
                 // Never find an imported owner by matching receiver and method
                 // names: same-named types in sibling modules would select a
@@ -970,9 +967,15 @@ impl LowerCtx<'_> {
             }
             // `T.make(n)`: the receiver names the binder, not a value.
             Some(MethodCallRewrite::BinderStaticCall(call)) => {
-                let ret_ty = self
-                    .checked_resolved_type(&key)
-                    .map_or(ResolvedTy::Unit, Cow::into_owned);
+                let Some(ret_ty) = self.checker_resolved_expr_ty(&span, "binder static call")
+                else {
+                    return (
+                        HirExprKind::Unsupported(
+                            "binder static call has no checker return type".to_string(),
+                        ),
+                        ResolvedTy::Unit,
+                    );
+                };
                 self.record_call_type_args(&span, site);
                 let lowered_args = self.lower_call_args(args, &span);
                 (
@@ -986,13 +989,15 @@ impl LowerCtx<'_> {
                 trait_args,
                 requires_mutable_receiver,
                 consumes_receiver,
-                returns_receiver_identity,
             }) => {
-                let ret_ty = self
-                    .checked_expr_type(&key)
-                    .map(Cow::into_owned)
-                    .and_then(|ty| ResolvedTy::from_ty(&ty).ok())
-                    .unwrap_or(ResolvedTy::Unit);
+                let Some(ret_ty) = self.checker_expr_ty(&span, method) else {
+                    return (
+                        HirExprKind::Unsupported(
+                            "static trait dispatch call has no checker return type".to_string(),
+                        ),
+                        ResolvedTy::Unit,
+                    );
+                };
 
                 // In a trait default body lowered for a concrete impl, the
                 // checker recorded `self.sibling()` as static dispatch on
@@ -1053,12 +1058,9 @@ impl LowerCtx<'_> {
                             if matches!(concrete_target, CallTarget::ImplMethod(_)) {
                                 self.record_call_type_args(&span, site);
                             }
-                            let preserves_receiver = returns_receiver_identity
-                                && self.method_call_preserves_receiver_identity.contains(&key);
                             let receiver_intent = self.method_receiver_intent(
                                 &key,
                                 requires_mutable_receiver || consumes_receiver,
-                                preserves_receiver,
                             );
                             let lowered_receiver = self.lower_expr(receiver, receiver_intent);
                             let method_args = self.lower_call_args(args, &span);
@@ -1144,10 +1146,7 @@ impl LowerCtx<'_> {
                 // Static trait dispatch: emit `CallTraitMethodStatic` carrying
                 // the structured metadata. MIR resolves the concrete callee from
                 // the monomorphization substitution map.
-                let preserves_receiver = returns_receiver_identity
-                    && self.method_call_preserves_receiver_identity.contains(&key);
-                let receiver_intent =
-                    self.method_receiver_intent(&key, consumes_receiver, preserves_receiver);
+                let receiver_intent = self.method_receiver_intent(&key, consumes_receiver);
                 let lowered_receiver = self.lower_expr(receiver, receiver_intent);
                 let lowered_args = self.lower_call_args(args, &span);
                 (
@@ -1209,7 +1208,7 @@ impl LowerCtx<'_> {
                                 name: name.clone(),
                             },
                             span.clone(),
-                            stdlib_catalog::missing_import_hint(module).replace("::", "."),
+                            stdlib_catalog::missing_import_hint(module),
                         ));
                         return (
                             // This source call was rejected by the checker/import

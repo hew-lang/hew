@@ -605,10 +605,6 @@ pub struct TypeCheckOutput {
     /// HIR admits it as the release lifecycle that runs on every implicit
     /// release; normal exits still need an explicit consuming call.
     pub linear_abandon: HashMap<crate::NominalId, crate::DefId>,
-    /// Receiver-identity calls whose result is discarded through a borrowing
-    /// method chain. HIR lowers these receivers as reads, returning the sole
-    /// ownership obligation to the original binding.
-    pub method_call_preserves_receiver_identity: HashSet<SpanKey>,
     /// Qualified closeable opaque lifecycles derived from the single generated
     /// FFI ownership contract and exact source extern provenance.
     pub opaque_resource_candidates: OpaqueResourceCandidateGraph,
@@ -2292,9 +2288,6 @@ pub enum MethodCallRewrite {
         /// an emitted body symbol is not a key for rediscovering this fact.
         requires_mutable_receiver: bool,
         receiver_update: ReceiverUpdate,
-        /// Exact receiver-in/result-out ownership identity, derived from the
-        /// validated method signature rather than the symbol spelling.
-        returns_receiver_identity: bool,
     },
     /// Rewrite a module-qualified stdlib call directly to a runtime function
     /// without injecting the receiver/module identifier as an argument.
@@ -2396,8 +2389,6 @@ pub enum MethodCallRewrite {
         requires_mutable_receiver: bool,
         /// Checker-owned receiver ownership bit from the declaring trait.
         consumes_receiver: bool,
-        /// Exact receiver-in/result-out identity from the declaring trait.
-        returns_receiver_identity: bool,
     },
 }
 
@@ -3346,9 +3337,6 @@ pub struct FnSig {
     ///
     /// Default `false` for every signature without a consuming receiver.
     pub consumes_receiver: bool,
-    /// `true` only for a validated `#[returns_receiver]` consuming-self
-    /// method. Its result is the exact receiver owner, never a fresh owner.
-    pub returns_receiver_identity: bool,
     /// `true` iff this `fn_sig` was registered for a builtin enum variant
     /// (e.g. `LookupError::NotFound`, `SendError::Timeout`).
     ///
@@ -3411,7 +3399,6 @@ impl Default for FnSig {
             associated: false,
             receiver_update: ReceiverUpdate::Replace,
             consumes_receiver: false,
-            returns_receiver_identity: false,
             is_builtin_variant: false,
             variadic: false,
         }
@@ -3773,6 +3760,10 @@ pub struct Checker {
     /// compilation's std roots; published to lowering as
     /// [`TypeCheckOutput::canonical_std_modules`].
     pub(super) canonical_std_graph_modules: HashSet<hew_parser::module::ModulePath>,
+    /// Whether the module currently being registered comes from a canonical
+    /// `std/` source file. Never true for the root module or user modules, even
+    /// if a user module spells itself `std.*`.
+    pub(super) current_module_is_canonical_std: bool,
     /// Source files assembled into each module of this check's graph.
     ///
     /// A directory module owns its primary file plus every peer `.hew` file in
@@ -3840,7 +3831,6 @@ pub struct Checker {
     pub(super) expr_type_source_modules: HashMap<SpanKey, Option<String>>,
     pub(super) method_call_receiver_kinds: HashMap<SpanKey, MethodCallReceiverKind>,
     pub(super) method_call_discharges_receiver: HashSet<SpanKey>,
-    pub(super) method_call_preserves_receiver_identity: HashSet<SpanKey>,
     /// Checker-owned `#[resource]` close authority (`NominalId -> DefId`).
     pub(super) resource_close: HashMap<crate::NominalId, crate::DefId>,
     /// Checker-owned `#[linear]` abandonment authority (`NominalId -> DefId`).
@@ -4895,6 +4885,7 @@ impl Checker {
             registration_origin_module: None,
             canonical_std_module_sources: HashSet::new(),
             canonical_std_graph_modules: HashSet::new(),
+            current_module_is_canonical_std: false,
             module_source_paths: HashMap::new(),
             module_item_sources: HashMap::new(),
             current_item_source: None,
@@ -4917,7 +4908,6 @@ impl Checker {
             expr_type_source_modules: HashMap::new(),
             method_call_receiver_kinds: HashMap::new(),
             method_call_discharges_receiver: HashSet::new(),
-            method_call_preserves_receiver_identity: HashSet::new(),
             resource_close: HashMap::new(),
             linear_abandon: HashMap::new(),
             source_extern_declarations: Vec::new(),

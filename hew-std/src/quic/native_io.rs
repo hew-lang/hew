@@ -16,12 +16,14 @@ use hew_runtime::wake::HewWaker;
 
 use super::{
     bytes_slice_from_triple, clear_constructor_last_error, empty_bytes_triple, event_ptr,
-    get_constructor_last_error, hew_quic_conn_accept_stream, hew_quic_conn_on_event,
-    hew_quic_conn_open_stream, hew_quic_endpoint_accept, hew_quic_endpoint_connect,
-    hew_quic_endpoint_on_event, hew_quic_stream_recv_timeout_hew, send_within,
-    set_constructor_last_error, set_last_wait_status, BytesTriple, HewQuicConn, HewQuicEndpoint,
-    HewQuicEvent, HewQuicStream, EVENT_ERROR, HEW_QUIC_ERR_ABSENT_HANDLE, HEW_QUIC_ERR_CANCELLED,
-    LAST_WAIT_STATUS, REQUEST,
+    get_constructor_last_error, get_last_error_errno, get_last_error_kind,
+    hew_quic_conn_accept_stream, hew_quic_conn_on_event, hew_quic_conn_open_stream,
+    hew_quic_endpoint_accept, hew_quic_endpoint_connect, hew_quic_endpoint_on_event,
+    hew_quic_stream_last_recv_status, hew_quic_stream_recv_timeout_hew, send_within,
+    set_constructor_last_error_typed, set_last_error_meta, set_last_wait_status, BytesTriple,
+    HewQuicConn, HewQuicEndpoint, HewQuicEvent, HewQuicStream, EVENT_ERROR,
+    HEW_QUIC_ERR_ABSENT_HANDLE, HEW_QUIC_ERR_CANCELLED, QUIC_ERR_KIND_CANCELLED,
+    QUIC_ERR_KIND_INVALID_ARGUMENT, QUIC_ERR_KIND_IO, QUIC_ERR_KIND_NONE, REQUEST,
 };
 
 /// A handle the request borrows, or the copied bytes it sends.
@@ -36,6 +38,8 @@ unsafe impl<T> Send for Lent<T> {}
 struct Outcome<T: Answer> {
     value: Option<Lent<T>>,
     status: c_int,
+    error_kind: c_int,
+    errno: i64,
     error: String,
 }
 
@@ -112,7 +116,9 @@ fn answer<T: Answer>(
     REQUEST.with(|request| *request.borrow_mut() = None);
     Outcome {
         value: Some(Lent(value)),
-        status: LAST_WAIT_STATUS.with(std::cell::Cell::get),
+        status: hew_quic_stream_last_recv_status(),
+        error_kind: get_last_error_kind(),
+        errno: get_last_error_errno(),
         error: get_constructor_last_error(),
     }
 }
@@ -130,8 +136,17 @@ unsafe fn take<T: Answer>(operation: *const HewAsyncIo, out: *mut T) -> i32 {
             };
             out.write(value);
             set_last_wait_status(outcome.status);
-            if !outcome.error.is_empty() {
-                set_constructor_last_error(std::mem::take(&mut outcome.error));
+            if outcome.error_kind == QUIC_ERR_KIND_NONE
+                && outcome.error.is_empty()
+                && outcome.errno == 0
+            {
+                clear_constructor_last_error();
+            } else {
+                set_constructor_last_error_typed(
+                    outcome.error_kind,
+                    outcome.errno,
+                    std::mem::take(&mut outcome.error),
+                );
             }
             return 1;
         }
@@ -140,17 +155,15 @@ unsafe fn take<T: Answer>(operation: *const HewAsyncIo, out: *mut T) -> i32 {
             return 0;
         }
         let errno = hew_runtime::stream_error::take_last_errno();
-        if let Some(detail) = hew_runtime::stream_error::take_last_error() {
-            set_constructor_last_error(detail);
-        }
+        let detail = hew_runtime::stream_error::take_last_error().unwrap_or_default();
         out.write(T::failure());
-        set_last_wait_status(
-            if errno == hew_runtime::async_io::library::CANCELLED_ERRNO {
-                HEW_QUIC_ERR_CANCELLED
-            } else {
-                EVENT_ERROR
-            },
-        );
+        let (status, kind) = if errno == hew_runtime::async_io::library::CANCELLED_ERRNO {
+            (HEW_QUIC_ERR_CANCELLED, QUIC_ERR_KIND_CANCELLED)
+        } else {
+            (EVENT_ERROR, QUIC_ERR_KIND_IO)
+        };
+        set_last_wait_status(status);
+        set_constructor_last_error_typed(kind, i64::from(errno), detail);
         1
     }
 }
@@ -293,9 +306,13 @@ pub unsafe extern "C" fn hew_async_quic_send(
     unsafe {
         submit_socket_job(waker, move |cancellation| {
             let stream = stream;
-            answer(cancellation, || match stream.0.as_ref() {
-                Some(stream) => send_within(stream, &data, deadline_ms),
-                None => HEW_QUIC_ERR_ABSENT_HANDLE,
+            answer(cancellation, || {
+                if let Some(stream) = stream.0.as_ref() {
+                    send_within(stream, &data, deadline_ms)
+                } else {
+                    set_last_error_meta(QUIC_ERR_KIND_INVALID_ARGUMENT, 0);
+                    HEW_QUIC_ERR_ABSENT_HANDLE
+                }
             })
         })
     }

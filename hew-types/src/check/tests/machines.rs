@@ -160,8 +160,8 @@ fn checked_machine(body: &str, helper: &str) -> TypeCheckOutput {
 #[test]
 fn machine_normalizes_owning_values_and_checked_staged_calls() {
     let output = checked_machine(
-        "emit Changed { label: upper(state.label) };",
-        "fn upper(value: string) -> string { value.to_upper() }",
+        "emit Changed { label: normalize(state.label) };",
+        "fn normalize(value: string) -> string { value.trim().to_upper().to_lower() }",
     );
     assert!(output.errors.is_empty(), "{:?}", output.errors);
     assert!(output
@@ -179,6 +179,34 @@ fn machine_normalizes_owning_values_and_checked_staged_calls() {
             ..
         }
     )));
+}
+
+#[test]
+fn runtime_call_family_machine_purity_matches_value_authority_and_admits_lowercase() {
+    use crate::runtime_call::{
+        all_runtime_call_families, FileReadOp, RuntimeAuthority, RuntimeCallFamily, TcpOp,
+    };
+
+    assert!(RuntimeCallFamily::StringToLowercase.is_machine_pure());
+    assert!(RuntimeCallFamily::StringToUppercase.is_machine_pure());
+    assert!(RuntimeCallFamily::StringTrim.is_machine_pure());
+    assert!(RuntimeCallFamily::StringContains.is_machine_pure());
+    assert!(RuntimeCallFamily::DurationSecs.is_machine_pure());
+    assert!(!RuntimeCallFamily::RcSet.is_machine_pure());
+    assert!(!RuntimeCallFamily::InstantNow.is_machine_pure());
+    assert!(!RuntimeCallFamily::TimestampNow.is_machine_pure());
+    assert!(!RuntimeCallFamily::FileRead(FileReadOp::ErrnoKind).is_machine_pure());
+    assert!(!RuntimeCallFamily::Tcp(TcpOp::Listen).is_machine_pure());
+
+    for family in all_runtime_call_families() {
+        if family.is_machine_pure() {
+            assert_eq!(
+                family.row().authority,
+                RuntimeAuthority::Value,
+                "machine-pure family `{family:?}` must have Value authority"
+            );
+        }
+    }
 }
 
 #[test]

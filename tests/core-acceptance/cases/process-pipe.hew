@@ -92,7 +92,7 @@ fn main() {
     select_on_silent_stdout();
     signals_and_cached_status();
     match process.start(process.command("hew-missing-process-pipe-command", [])) {
-        .Err(process.ProcessError.LaunchFailed(_)) => println("launch refused"),
-        _ => panic("a missing program must fail to launch"),
+        .Err(process.ProcessError.NotFound(_)) => println("launch refused"),
+        _ => panic("a missing program must fail with NotFound"),
     }
 }

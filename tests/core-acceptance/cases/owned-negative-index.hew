@@ -2,7 +2,8 @@
 fn main() -> i64 {
     let live_owner = "negative-cleanup".to_upper();
     let value = "A".to_bytes();
-    value[-1];
+    let index = -1;
+    value[index];
     println(live_owner);
     0
 }

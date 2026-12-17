@@ -14,6 +14,9 @@ interface WasmExports {
   charToUpper?: (codepoint: number) => number;
   charToLower?: (codepoint: number) => number;
   charToTitle?: (codepoint: number) => number;
+  stringToUpper?: (value: string) => string;
+  stringToLower?: (value: string) => string;
+  stringTrim?: (value: string) => string;
   executeCrypto?: (request: string) => string;
   executeUrl?: (request: string) => string;
   newSandboxProtobuf?: RunOptions["protobufBridge"];
@@ -59,13 +62,19 @@ export function extractUnicodeBridge(
     typeof source?.charProperties === "function" &&
     typeof source?.charToUpper === "function" &&
     typeof source?.charToLower === "function" &&
-    typeof source?.charToTitle === "function"
+    typeof source?.charToTitle === "function" &&
+    typeof source?.stringToUpper === "function" &&
+    typeof source?.stringToLower === "function" &&
+    typeof source?.stringTrim === "function"
   ) {
     return {
       charProperties: source.charProperties,
       charToUpper: source.charToUpper,
       charToLower: source.charToLower,
       charToTitle: source.charToTitle,
+      stringToUpper: source.stringToUpper,
+      stringToLower: source.stringToLower,
+      stringTrim: source.stringTrim,
     };
   }
   return undefined;

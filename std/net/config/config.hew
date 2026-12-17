@@ -11,33 +11,41 @@ import std.os;
 
 import std.path;
 
-/// A configuration could not be read or a field has the wrong form.
-pub type ConfigError {
-    source: string;
-    field: string;
-    message: string;
+/// A configuration could not be read, parsed, or validated.
+pub enum ConfigError {
+    Io { source: string; cause: fs.IoError; }
+    Parse { source: string; detail: string; }
+    UnknownField { source: string; field: string; }
+    InvalidValue { source: string; field: string; expected: string; }
+    MissingRequired { source: string; field: string; }
 }
 
 impl Display for ConfigError {
     fn fmt(self) -> string {
-        if self.field.is_empty() {
-            f"{self.source}: {self.message}"
-        } else {
-            f"{self.source}: {self.field}: {self.message}"
+        match self {
+            ConfigError.Io { source, cause } => f"{source}: {cause}",
+            ConfigError.Parse { source, detail } => f"{source}: {detail}",
+            ConfigError.UnknownField { source, field } => f"{source}: {field}: unknown field",
+            ConfigError.InvalidValue { source, field, expected } => {
+                if field.is_empty() {
+                    f"{source}: expected {expected}"
+                } else {
+                    f"{source}: {field}: expected {expected}"
+                }
+            }
+            ConfigError.MissingRequired { source, field } => {
+                f"{source}: {field}: missing required field"
+            }
         }
     }
 }
 
 impl Error for ConfigError {}
 
-fn problem(source: string, field: string, message: string) -> ConfigError {
-    ConfigError { source: source, field: field, message: message }
-}
-
 fn field(table: toml.Value, name: string, source: string) -> Option<toml.Value> fails ConfigError {
     match table.get_field(name) {
         .Ok(value) => value,
-        .Err(_) => return error problem(source, "cluster", "expected a table"),
+        .Err(_) => return error ConfigError.InvalidValue { source: source, field: "cluster", expected: "a table" },
     }
 }
 
@@ -46,7 +54,7 @@ fn text_field(table: toml.Value, name: string, source: string) -> Option<string>
         .None => .None,
         .Some(value) => match value.get_string() {
             .Ok(text) => .Some(text),
-            .Err(_) => return error problem(source, f"cluster.{name}", "expected a string"),
+            .Err(_) => return error ConfigError.InvalidValue { source: source, field: f"cluster.{name}", expected: "a string" },
         }
     }
 }
@@ -54,14 +62,14 @@ fn text_field(table: toml.Value, name: string, source: string) -> Option<string>
 fn strings(value: toml.Value, source: string, name: string) -> Vec<string> fails ConfigError {
     let count = match value.array_len() {
         .Ok(count) => count,
-        .Err(_) => return error problem(source, name, "expected an array of strings"),
+        .Err(_) => return error ConfigError.InvalidValue { source: source, field: name, expected: "an array of strings" },
     };
     var result: Vec<string> = Vec.new();
     for index in 0..count {
         let item = value.array_get(index).expect("checked array").expect("checked index");
         match item.get_string() {
             .Ok(text) => result.push(text),
-            .Err(_) => return error problem(source, f"{name}[{index}]", "expected a string"),
+            .Err(_) => return error ConfigError.InvalidValue { source: source, field: f"{name}[{index}]", expected: "a string" },
         }
     }
     result
@@ -83,10 +91,10 @@ fn env_list(name: string, fallback: Vec<string>, field_name: string) -> Vec<stri
             }
             let document = match toml.parse(f"values = {text}") {
                 .Ok(value) => value,
-                .Err(error) => return error problem(name, field_name, to_string(error)),
+                .Err(error) => return error ConfigError.Parse { source: name, detail: to_string(error) },
             };
             if document.keys().expect("table").array_len().expect("keys") != 1 {
-                return error problem(name, field_name, "expected one TOML array");
+                return error ConfigError.InvalidValue { source: name, field: field_name, expected: "one TOML array" };
             }
             strings(document.get_field("values").expect("table").expect("values"), name, field_name)?
         }
@@ -96,17 +104,17 @@ fn env_list(name: string, fallback: Vec<string>, field_name: string) -> Vec<stri
 fn read_cluster(file: string, explicit: bool) -> toml.Value fails ConfigError {
     let text = match fs.read(file) {
         .Ok(text) => text,
-        .Err(fs.IoError.NotFound(_)) => {
+        .Err(fs.IoError.NotFound(missing)) => {
             if !explicit {
                 return toml.table();
             }
-            return error problem(file, "", "configuration file not found");
+            return error ConfigError.Io { source: file, cause: fs.IoError.NotFound(missing) };
         }
-        .Err(error) => return error problem(file, "", to_string(error)),
+        .Err(error) => return error ConfigError.Io { source: file, cause: error },
     };
     let document = match toml.parse(text) {
         .Ok(document) => document,
-        .Err(error) => return error problem(file, "", to_string(error)),
+        .Err(error) => return error ConfigError.Parse { source: file, detail: to_string(error) },
     };
     let cluster = match document.get_field("cluster").expect("TOML document is a table") {
         .Some(cluster) => cluster,
@@ -114,13 +122,13 @@ fn read_cluster(file: string, explicit: bool) -> toml.Value fails ConfigError {
     };
     let keys = match cluster.keys() {
         .Ok(keys) => keys,
-        .Err(_) => return error problem(file, "cluster", "expected a table"),
+        .Err(_) => return error ConfigError.InvalidValue { source: file, field: "cluster", expected: "a table" },
     };
     for index in 0..keys.array_len().expect("keys array") {
         let key = keys.array_get(index).expect("array").expect("index").get_string().expect("key");
         match key {
             "listen" | "key" | "cluster" | "seeds" => {}
-            _ => return error problem(file, f"cluster.{key}", "unknown field"),
+            _ => return error ConfigError.UnknownField { source: file, field: f"cluster.{key}" },
         }
     }
     cluster
@@ -136,7 +144,7 @@ impl NodeConfig {
         let selected = os.env("HEW_NODE_CONFIG");
         let file = selected ?? "hew.toml";
         if file.is_empty() {
-            return error problem("HEW_NODE_CONFIG", "", "expected a file path");
+            return error ConfigError.InvalidValue { source: "HEW_NODE_CONFIG", field: "", expected: "a file path" };
         }
         let explicit = match selected {
             .Some(_) => true,
@@ -151,13 +159,13 @@ impl NodeConfig {
         let key = match os.env("HEW_NODE_KEY") {
             .Some(key) => {
                 if key.is_empty() {
-                    return error problem("HEW_NODE_KEY", "cluster.key", "required non-empty path");
+                    return error ConfigError.MissingRequired { source: "HEW_NODE_KEY", field: "cluster.key" };
                 }
                 key
             }
             .None => {
                 if file_key.is_empty() {
-                    return error problem(file, "cluster.key", "required non-empty path");
+                    return error ConfigError.MissingRequired { source: file, field: "cluster.key" };
                 }
                 if file_key == ":ephemeral:" {
                     file_key

@@ -96,20 +96,36 @@ pub(super) fn bind(
     addresses: &[(Kind, CString)],
     allowed: u8,
     auth: &PeerAuthSnapshot,
-) -> Option<*mut HewTransport> {
+) -> Result<*mut HewTransport, String> {
     let mut drivers = Vec::new();
     for &(kind, ref address) in addresses {
+        let scheme = endpoints::scheme(kind);
+        let display = address.to_string_lossy();
         if endpoints::bit(kind) & allowed == 0 {
-            return None;
+            return Err(format!(
+                "transport '{scheme}' is disabled for listener '{scheme}://{display}'"
+            ));
         }
         let child = Driver::new(kind);
         // SAFETY: the child is exclusively owned and its operations are static.
-        let t = unsafe { &*child.open(auth)? };
+        let t = unsafe {
+            &*child.open(auth).ok_or_else(|| {
+                format!(
+                    "failed to initialize '{scheme}' transport driver for '{scheme}://{display}'"
+                )
+            })?
+        };
         // SAFETY: the transport was created by its own factory.
-        let listen = unsafe { (*t.ops).listen }?;
+        let listen = unsafe { (*t.ops).listen }
+            .ok_or_else(|| format!("transport '{scheme}' does not support listening"))?;
+        let _ = crate::stream_error::take_last_error();
         // SAFETY: the caller retains this address throughout startup.
         if unsafe { listen(t.r#impl, address.as_ptr()) } != 0 {
-            return None;
+            let cause = crate::stream_error::take_last_error();
+            return Err(match cause {
+                Some(detail) => format!("failed to bind {scheme} listener '{display}': {detail}"),
+                None => format!("failed to bind {scheme} listener '{display}'"),
+            });
         }
         drivers.push(child);
     }
@@ -119,7 +135,7 @@ pub(super) fn bind(
         }
     }
     if drivers.is_empty() || drivers.len() > DIRECT_SLOTS / MAX_CONNS {
-        return None;
+        return Err("no permitted listener or outbound transport drivers available".into());
     }
     let listeners = Box::new(Listeners {
         drivers,
@@ -127,7 +143,7 @@ pub(super) fn bind(
         cursor: AtomicUsize::new(0),
         auth: auth.clone(),
     });
-    Some(Box::into_raw(Box::new(HewTransport {
+    Ok(Box::into_raw(Box::new(HewTransport {
         ops: &raw const OPS,
         r#impl: Box::into_raw(listeners).cast(),
     })))

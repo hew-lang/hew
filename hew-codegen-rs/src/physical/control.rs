@@ -332,6 +332,29 @@ impl<'a, 'ctx> FunctionEmitter<'a, 'ctx> {
                 .build_store(result_out, value)
                 .llvm_ctx("store physical result-out")?;
         }
+        if self.is_actor_construction() {
+            // Drain any remaining constructor `Rc` survivors before reading
+            // `active_fault` / `active_status`, so a survivor `close` failure
+            // is reflected in both `fault_out` and the published outcome.
+            self.drain_construction_rc_survivors()?;
+            let fault = self
+                .builder
+                .build_load(
+                    self.ctx.ptr_type(AddressSpace::default()),
+                    self.active_fault,
+                    "return.fault",
+                )
+                .llvm_ctx("load construction return fault")?;
+            let status = self
+                .builder
+                .build_load(self.ctx.i32_type(), self.active_status, "return.status")
+                .llvm_ctx("load construction return status")?
+                .into_int_value();
+            self.builder
+                .build_store(self.fault_out, fault)
+                .llvm_ctx("transfer construction return fault")?;
+            return self.emit_finish(status);
+        }
         self.builder
             .build_store(
                 self.fault_out,
@@ -984,7 +1007,7 @@ impl<'a, 'ctx> FunctionEmitter<'a, 'ctx> {
     /// A deferred region in an ordinary function runs to completion: its
     /// polls, and those of the functions it calls, neither park nor cancel.
     fn adjust_poll_suppression(&self, enter: bool) -> CodegenResult<()> {
-        let Some(slots) = super::coro::PollSlots::of(self.ctx, self.llvm)? else {
+        let Some(slots) = super::coro::PollSlots::of(self.ctx, self.target_data, self.llvm)? else {
             return Ok(());
         };
         let i32t = self.ctx.i32_type();
@@ -1150,7 +1173,9 @@ impl<'a, 'ctx> FunctionEmitter<'a, 'ctx> {
             .build_int_compare(
                 inkwell::IntPredicate::EQ,
                 code,
-                self.ctx.i32_type().const_int((-2_i32) as u64, true),
+                self.ctx
+                    .i32_type()
+                    .const_int(hew_runtime::fault::HEW_FAULT_DEADLINE as u64, true),
                 "recovery.deadline",
             )
             .llvm_ctx("classify scope failure")?;
@@ -1448,6 +1473,10 @@ impl<'a, 'ctx> FunctionEmitter<'a, 'ctx> {
     }
 
     pub(super) fn emit_propagate_fault(&self) -> CodegenResult<()> {
+        // Drain `ActorConstruction` `Rc` survivors before snapshotting
+        // `active_fault` / `active_status`, so any fault raised or combined
+        // during survivor cleanup reaches both `fault_out` and `publish_outcome`.
+        self.drain_construction_rc_survivors()?;
         let fault = self
             .builder
             .build_load(

@@ -11,6 +11,7 @@ fn checked_field_rename_edits_only_the_selected_owner() {
         &doc,
         offset,
         &DashMap::new(),
+        &[],
     )
     .expect("checked field should be preparable for rename");
     assert!(matches!(prepared, PrepareRenameResponse::Range(range)
@@ -319,7 +320,7 @@ fn cross_file_prepare_rename_on_named_import_binding_returns_import_range() {
         "prepare_rename should succeed on a named import binding cursor after #1283 fix"
     );
 
-    let response = build_prepare_rename_response(&main_uri, &main_doc, offset, &documents)
+    let response = build_prepare_rename_response(&main_uri, &main_doc, offset, &documents, &[])
         .expect("prepareRename should succeed on a named import binding");
     let PrepareRenameResponse::Range(range) = response else {
         panic!("expected prepareRename to return a range");
@@ -349,7 +350,7 @@ fn cross_file_prepare_rename_on_named_import_usage_returns_usage_range() {
     let main_doc = documents.get(&main_uri).unwrap();
     let offset = main_source.rfind("greet").unwrap();
 
-    let response = build_prepare_rename_response(&main_uri, &main_doc, offset, &documents)
+    let response = build_prepare_rename_response(&main_uri, &main_doc, offset, &documents, &[])
         .expect("prepareRename should succeed on a named import usage");
     let PrepareRenameResponse::Range(range) = response else {
         panic!("expected prepareRename to return a range");

@@ -27,7 +27,7 @@ fn probe(program: string, options: process.SpawnOptions) -> string {
 actor Probe {
     receive fn run(program: string, value: string) -> bool {
         let options = process.SpawnOptions { environment: .Clear([process.EnvVar { name: "HEW_PROCESS_BOUND", value }]), cwd: .None };
-        probe(program, options) == f"absent|{value}|false|false\n{os.cwd().replace("\\", "/")}\n"
+        probe(program, options) == f"absent|{value}|false|false\n{os.cwd().expect("cwd").replace("\\", "/")}\n"
     }
 }
 
@@ -46,7 +46,7 @@ fn main() -> i32 {
                 assert(os.env("EMPTY") == .Some(""));
             }
             println(f"{os.env("HEW_PROCESS_AMBIENT") ?? "absent"}|{os.env("HEW_PROCESS_BOUND") ?? "absent"}|{os.has_env("PATH")}|{os.has_env("HEW_WORKERS")}");
-            println(os.cwd().replace("\\", "/"));
+            println(os.cwd().expect("cwd").replace("\\", "/"));
             return 7;
         }
         if args[1] == "echo" {
@@ -64,7 +64,7 @@ fn main() -> i32 {
         }
     }
     let program = args[0];
-    let parent_cwd = os.cwd();
+    let parent_cwd = os.cwd().expect("cwd");
     let cwd = parent_cwd.replace("\\", "/");
     let path = os.env("PATH");
     assert(os.env("HEW_PROCESS_AMBIENT") == .Some("ambient"));
@@ -86,7 +86,7 @@ fn main() -> i32 {
     let moved = specification(program, ["cwd", marker]).output_with_options(limits(), changed).expect("child cwd");
     assert(moved.status == process.ExitStatus.Exited(0));
     assert(moved.stdout.is_empty() && moved.stderr.is_empty());
-    assert(os.cwd() == parent_cwd);
+    assert(os.cwd().expect("cwd") == parent_cwd);
     println("per-child working directory retained");
     let first = spawn Probe;
     let second = spawn Probe;
@@ -97,7 +97,7 @@ fn main() -> i32 {
     assert(os.env("HEW_PROCESS_AMBIENT") == .Some("ambient"));
     assert(os.env("HEW_PROCESS_BOUND") == .None);
     assert(os.env("PATH") == path);
-    assert(os.cwd() == parent_cwd);
+    assert(os.cwd().expect("cwd") == parent_cwd);
     println("concurrent environments leave parent unchanged");
     for name in ["", "BAD=NAME", "BAD\0NAME"] {
         invalid(program, process.SpawnOptions { environment: .Clear([process.EnvVar { name, value: "private-value" }]), cwd: .None });
@@ -106,15 +106,18 @@ fn main() -> i32 {
     for directory in ["", "bad\0directory"] {
         invalid(program, process.SpawnOptions { environment: .Clear([]), cwd: .Some(directory) });
     }
-    for directory in ["missing-child-options-cwd", f"{directory}/{marker}"] {
-        let bad = process.SpawnOptions { environment: .Clear([]), cwd: .Some(directory) };
-        match process.start_with_options(specification(program, []), bad) {
-            .Err(.LaunchFailed(_)) => {}
-            _ => panic("invalid cwd launched"),
-        }
+    let missing_cwd = process.SpawnOptions { environment: .Clear([]), cwd: .Some("missing-child-options-cwd") };
+    match process.start_with_options(specification(program, []), missing_cwd) {
+        .Err(.NotFound(_)) => {}
+        _ => panic("missing cwd launched"),
+    }
+    let file_cwd = process.SpawnOptions { environment: .Clear([]), cwd: .Some(f"{directory}/{marker}") };
+    match process.start_with_options(specification(program, []), file_cwd) {
+        .Err(.LaunchFailed(_)) => {}
+        _ => panic("file cwd launched"),
     }
     match process.start_with_options(specification("hew-missing-child-options-program", []), empty) {
-        .Err(.LaunchFailed(_)) => {}
+        .Err(.NotFound(_)) => {}
         _ => panic("missing program launched"),
     }
     assert(probe(program, empty) == f"absent|absent|false|false\n{cwd}\n");

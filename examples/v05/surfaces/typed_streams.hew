@@ -36,7 +36,7 @@ actor Drainer {
 fn main() {
     let (sink, input): (stream.Sink<bytes>, stream.Stream<bytes>) = match stream.pipe(8) {
         .Ok(pair) => pair,
-        .Err(error) => panic(error),
+        .Err(error) => panic(to_string(error)),
     };
     // The Stream half moves into the actor's state; the Sink half stays local.
     let d = spawn Drainer { input: input };

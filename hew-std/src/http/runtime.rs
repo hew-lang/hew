@@ -16,6 +16,11 @@ pub(super) unsafe fn record_failure(operation: *const HewAsyncIo, call: &str) ->
     let errno = hew_runtime::stream_error::take_last_errno();
     let detail = hew_runtime::stream_error::take_last_error().unwrap_or_default();
     let detail = format!("{call}: {detail}");
-    super::client::set_http_last_error_with_errno(i64::from(errno), detail.clone());
+    super::client::set_http_last_error_classified(
+        super::client::HTTP_ERR_PROTOCOL,
+        0,
+        i64::from(errno),
+        detail.clone(),
+    );
     Some(detail)
 }

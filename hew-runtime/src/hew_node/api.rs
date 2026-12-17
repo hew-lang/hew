@@ -18,27 +18,67 @@ use std::ptr;
 use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex};
 
-unsafe fn parse_connect_target(node: &HewNode, addr: *const c_char) -> Option<CString> {
+unsafe fn parse_connect_target(
+    node: &HewNode,
+    addr: *const c_char,
+) -> Result<CString, (NodeFailure, String)> {
     // SAFETY: caller validates non-null and C-string.
     let c_addr = unsafe { CStr::from_ptr(addr) };
     // A reconnect re-dials this text, so it must be UTF-8.
-    let addr_text = c_addr.to_str().ok()?;
+    let addr_text = c_addr.to_str().map_err(|_| {
+        (
+            NodeFailure::Config,
+            "Node.connect: target address is not valid UTF-8".to_string(),
+        )
+    })?;
     if node.api_owned {
-        let target = endpoints::resolve(addr_text)?;
-        let (kind, _) = endpoints::parse(&target, false)?;
+        let target = endpoints::resolve(addr_text).ok_or_else(|| {
+            (
+                NodeFailure::Config,
+                format!("Node.connect: invalid or unresolved target '{addr_text}'"),
+            )
+        })?;
+        let (kind, _) = endpoints::parse(&target, false).ok_or_else(|| {
+            (
+                NodeFailure::Config,
+                format!("Node.connect: invalid endpoint URI '{target}'"),
+            )
+        })?;
         // SAFETY: the caller pins the live node and its transport during the dial.
         if !unsafe { super::listeners::supports(node.transport, kind) } {
-            return None;
+            let scheme = endpoints::scheme(kind);
+            return Err((
+                NodeFailure::TransportUnavailable,
+                format!(
+                    "Node.connect: transport '{scheme}' is not enabled on this node (target '{target}')"
+                ),
+            ));
         }
-        return CString::new(target).ok();
+        return CString::new(target).map_err(|_| {
+            (
+                NodeFailure::Config,
+                "Node.connect: resolved target contains a NUL byte".to_string(),
+            )
+        });
     }
     if addr_text.contains('@') && crate::transport::unix_socket_path(addr_text).is_none() {
-        return None;
+        return Err((
+            NodeFailure::Config,
+            format!("hew_node_connect: invalid connect target '{addr_text}'"),
+        ));
     }
     if c_addr.to_bytes().is_empty() {
-        return None;
+        return Err((
+            NodeFailure::Config,
+            "hew_node_connect: connect target is empty".to_string(),
+        ));
     }
-    CString::new(c_addr.to_bytes()).ok()
+    CString::new(c_addr.to_bytes()).map_err(|_| {
+        (
+            NodeFailure::Config,
+            "hew_node_connect: connect target contains a NUL byte".to_string(),
+        )
+    })
 }
 
 /// Connect to a remote node and register routing for its node ID.
@@ -58,21 +98,28 @@ pub unsafe extern "C" fn hew_node_connect(node: *mut HewNode, addr: *const c_cha
 }
 
 unsafe fn node_connect_inner(node: *mut HewNode, addr: *const c_char) -> c_int {
-    if node.is_null() || addr.is_null() {
-        set_last_error("hew_node_connect: node or addr is null");
-        return NodeFailure::Refused as c_int;
+    if node.is_null() {
+        set_last_error("hew_node_connect: node is null");
+        return NodeFailure::NotRunning as c_int;
+    }
+    if addr.is_null() {
+        set_last_error("hew_node_connect: addr is null");
+        return NodeFailure::Config as c_int;
     }
     // SAFETY: caller guarantees node pointer validity.
     let node = unsafe { &*node };
     if node.transport.is_null() || node.conn_mgr.is_null() {
         set_last_error("hew_node_connect: node is not started");
-        return NodeFailure::Refused as c_int;
+        return NodeFailure::NotRunning as c_int;
     }
 
     // SAFETY: addr pointer is non-null and valid by caller contract.
-    let Some(target_addr) = (unsafe { parse_connect_target(node, addr) }) else {
-        set_last_error("hew_node_connect: invalid connect target");
-        return NodeFailure::Config as c_int;
+    let target_addr = match unsafe { parse_connect_target(node, addr) } {
+        Ok(target) => target,
+        Err((kind, message)) => {
+            set_last_error(message);
+            return kind as c_int;
+        }
     };
 
     // SAFETY: transport pointer validated above.
@@ -80,11 +127,11 @@ unsafe fn node_connect_inner(node: *mut HewNode, addr: *const c_char) -> c_int {
     // SAFETY: valid transport vtable pointer from transport object.
     let Some(ops) = (unsafe { t.ops.as_ref() }) else {
         set_last_error("hew_node_connect: transport ops are null");
-        return NodeFailure::Refused as c_int;
+        return NodeFailure::TransportUnavailable as c_int;
     };
     let Some(connect_fn) = ops.connect else {
         set_last_error("hew_node_connect: transport connect op missing");
-        return NodeFailure::Refused as c_int;
+        return NodeFailure::TransportUnavailable as c_int;
     };
 
     // SAFETY: transport impl and C string are valid.
@@ -262,7 +309,6 @@ fn start_error(kind: NodeFailure, message: impl Into<String>) -> c_int {
 
 fn identity_load_error(subject: &str, error: impl std::fmt::Display) -> c_int {
     let message = format!("Node.start: cannot load {subject}: {error}");
-    eprintln!("hew: {message} (fail-closed)");
     start_error(NodeFailure::Key, message)
 }
 
@@ -274,21 +320,26 @@ struct Addresses {
 }
 
 impl ConsumedNodeConfig {
-    fn addresses(&self) -> Option<Addresses> {
-        let allowed = endpoints::allowed();
-        if allowed == 0 {
-            return None;
-        }
+    fn addresses(&self) -> Result<Addresses, (NodeFailure, String)> {
+        let allowed = endpoints::allowed_policy()
+            .map_err(|reason| (NodeFailure::Config, format!("Node.start: {reason}")))?;
         let mut listeners = Vec::new();
         let mut seeds = Vec::new();
         for (listening, vector) in [(true, self.0.listen), (false, self.0.seeds)] {
+            let role = if listening { "listener" } else { "seed" };
             if vector.is_null() {
-                return None;
+                return Err((
+                    NodeFailure::Config,
+                    format!("Node.start: {role} endpoint list is null"),
+                ));
             }
             // SAFETY: the consumed config owns the vector for this entire decode.
             let len = unsafe { crate::vec::hew_vec_len(vector) };
             if len < 0 {
-                return None;
+                return Err((
+                    NodeFailure::Config,
+                    format!("Node.start: invalid {role} endpoint list length"),
+                ));
             }
             for index in 0..len {
                 // SAFETY: index is within the checked string-vector range.
@@ -300,16 +351,43 @@ impl ConsumedNodeConfig {
                 let uri = if listening {
                     value
                 } else {
-                    endpoints::resolve(&value)?
+                    endpoints::resolve(&value).ok_or_else(|| {
+                        (
+                            NodeFailure::Config,
+                            format!("Node.start: invalid or unresolved seed endpoint '{value}'"),
+                        )
+                    })?
                 };
-                let (kind, raw) = endpoints::parse(&uri, listening)?;
+                let (kind, raw) = endpoints::parse(&uri, listening).ok_or_else(|| {
+                    (
+                        NodeFailure::Config,
+                        format!("Node.start: invalid {role} endpoint URI '{uri}'"),
+                    )
+                })?;
                 if allowed & endpoints::bit(kind) == 0 {
-                    return None;
+                    let scheme = endpoints::scheme(kind);
+                    return Err((
+                        NodeFailure::TransportUnavailable,
+                        format!(
+                            "Node.start: transport '{scheme}' is not enabled on this node ({role} '{uri}')"
+                        ),
+                    ));
                 }
-                let address = (kind, CString::new(raw).ok()?);
+                let address = (
+                    kind,
+                    CString::new(raw).map_err(|_| {
+                        (
+                            NodeFailure::Config,
+                            format!("Node.start: {role} endpoint '{uri}' contains a NUL byte"),
+                        )
+                    })?,
+                );
                 if listening {
                     if listeners.contains(&address) {
-                        return None;
+                        return Err((
+                            NodeFailure::Config,
+                            format!("Node.start: duplicate listener endpoint '{uri}'"),
+                        ));
                     }
                     listeners.push(address);
                 } else if !listeners.contains(&address) && !seeds.contains(&uri) {
@@ -317,7 +395,13 @@ impl ConsumedNodeConfig {
                 }
             }
         }
-        Some(Addresses {
+        if allowed == 0 {
+            return Err((
+                NodeFailure::TransportUnavailable,
+                "Node.start: no node transports are enabled".to_string(),
+            ));
+        }
+        Ok(Addresses {
             listeners,
             seeds,
             allowed,
@@ -403,20 +487,17 @@ pub unsafe extern "C" fn hew_node_api_start_config(config: *const HewNodeConfig)
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     if with_current_node_read(|current| *current != 0) {
         return start_error(
-            NodeFailure::Refused,
-            "Node::start: a node is already active",
+            NodeFailure::AlreadyRunning,
+            "Node.start: a node is already active",
         );
     }
-    let Some(Addresses {
+    let Addresses {
         listeners,
         seeds,
         allowed,
-    }) = config.addresses()
-    else {
-        return start_error(
-            NodeFailure::Config,
-            "Node::start: invalid or disabled endpoint",
-        );
+    } = match config.addresses() {
+        Ok(addresses) => addresses,
+        Err((kind, message)) => return start_error(kind, message),
     };
     // SAFETY: the config owner keeps each managed string live, including
     // null handles representing empty strings, until the transaction ends.
@@ -431,7 +512,7 @@ pub unsafe extern "C" fn hew_node_api_start_config(config: *const HewNodeConfig)
     // SAFETY: bind is live and NUL-terminated through the copy.
     let node = unsafe { hew_node_new(0, bind.as_ptr()) };
     if node.is_null() {
-        return NodeFailure::Refused as c_int;
+        return start_error(NodeFailure::Refused, "Node.start: failed to allocate node");
     }
     // SAFETY: this transaction exclusively owns the fresh, stopped node.
     unsafe { (*node).api_owned = true };
@@ -440,17 +521,25 @@ pub unsafe extern "C" fn hew_node_api_start_config(config: *const HewNodeConfig)
     if status == 0 {
         // SAFETY: this transaction owns the node throughout startup.
         status = unsafe { start_node(node, Some((&listeners, allowed))) };
+    } else {
+        status = NodeFailure::Refused as c_int;
     }
     if status == 0 {
         status = with_current_node_read(|current| {
             if *current != node as usize {
                 // A low-level node won publication while we were starting.
-                return start_error(NodeFailure::Refused, "Node::start: another node is active");
+                return start_error(
+                    NodeFailure::AlreadyRunning,
+                    "Node.start: another node is active",
+                );
             }
             for target in seeds {
                 // SAFETY: the read guard pins this node and its connection manager.
                 if !unsafe { connection::start_seed((*node).conn_mgr, target) } {
-                    return NodeFailure::Refused as c_int;
+                    return start_error(
+                        NodeFailure::Refused,
+                        "Node.start: failed to start seed discovery worker",
+                    );
                 }
             }
             0
@@ -495,6 +584,24 @@ pub unsafe extern "C" fn hew_node_api_shutdown() -> c_int {
     0
 }
 
+/// Take the thread-local node lifecycle error detail as an owned Hew string.
+///
+/// Clears the thread-local error so stale messages cannot leak to later calls.
+#[no_mangle]
+pub extern "C" fn hew_node_last_error() -> *mut HewString {
+    let ptr = crate::hew_last_error();
+    let message = if ptr.is_null() {
+        String::new()
+    } else {
+        // SAFETY: `hew_last_error` returns a live NUL-terminated C string on this thread.
+        unsafe { CStr::from_ptr(ptr) }
+            .to_string_lossy()
+            .into_owned()
+    };
+    crate::hew_clear_error();
+    hew_cabi::string::string_from_str(&message)
+}
+
 /// `Node::connect(addr)` — Connect the current node to a peer.
 ///
 /// # Safety
@@ -503,13 +610,14 @@ pub unsafe extern "C" fn hew_node_api_shutdown() -> c_int {
 #[no_mangle]
 pub unsafe extern "C" fn hew_node_api_connect(addr: *const c_char) -> c_int {
     if addr.is_null() {
-        return -1;
+        set_last_error("Node.connect: address pointer is null");
+        return NodeFailure::Config as c_int;
     }
     with_current_node_read(|guard| {
         let node = *guard as *mut HewNode;
         if node.is_null() {
-            set_last_error("Node::connect: no active node");
-            return NodeFailure::Refused as c_int;
+            set_last_error("Node.connect: no active node");
+            return NodeFailure::NotRunning as c_int;
         }
         // SAFETY: node and addr are non-null and validated above.
         unsafe { hew_node_connect(node, addr) }
@@ -525,7 +633,8 @@ pub unsafe extern "C" fn hew_node_api_connect(addr: *const c_char) -> c_int {
 pub unsafe extern "C" fn hew_node_api_connect_string(addr: *const HewString) -> c_int {
     // SAFETY: caller supplies a live managed string for this synchronous copy.
     let Ok(addr) = (unsafe { string_to_cstring(addr) }) else {
-        return -1;
+        set_last_error("Node.connect: address contains an embedded NUL byte");
+        return NodeFailure::Config as c_int;
     };
     // SAFETY: the CString is live and NUL-terminated for the call.
     unsafe { hew_node_api_connect(addr.as_ptr()) }

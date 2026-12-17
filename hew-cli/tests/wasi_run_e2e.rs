@@ -692,7 +692,7 @@ fn main() {
         .Ok(_) => panic("unexpected write handle"),
     }
     match stream.open("input") {
-        .Err(message) => println(message),
+        .Err(error) => denied(error),
         .Ok(_) => panic("unexpected stream"),
     }
 }
@@ -706,10 +706,7 @@ fn main() {
     );
     support::assert_success(&run, "ungranted guest file operations");
     let stdout = String::from_utf8_lossy(&run.stdout);
-    assert!(
-        stdout.starts_with("missing\nmissing\nmissing\nopen file stream: "),
-        "{stdout}"
-    );
+    assert_eq!(stdout, "missing\nmissing\nmissing\nmissing\n");
     assert!(!dir.path().join("output").exists());
 
     let build = support::bounded_hew_command(
@@ -737,7 +734,7 @@ fn main() {
     support::assert_success(&run, "generator file policy");
     assert_eq!(
         String::from_utf8_lossy(&run.stdout),
-        "denied\ndenied\ndenied\nopen file stream: generator filesystem access is unavailable on WASI\n"
+        "denied\ndenied\ndenied\ndenied\n"
     );
     assert!(!dir.path().join("output").exists());
 }
@@ -965,8 +962,14 @@ fn raw_errno_helpers_use_the_wasi_errno_space() {
     support::assert_success(&output, "run WASI errno helpers");
     assert_eq!(
         String::from_utf8_lossy(&output.stdout),
-        "NotFound(44)\nPermissionDenied(2)\nAlreadyExists(20)\nTimedOut(73)\nCancelled(11)\n\
-         Other(17)\nOther(125)\nNotFound(44)\n",
+        "NotFound(44): No such file or directory\n\
+         PermissionDenied(2): Permission denied\n\
+         AlreadyExists(20): File exists\n\
+         TimedOut(73): Operation timed out\n\
+         Cancelled(11): Operation canceled\n\
+         Other(17): Destination address required\n\
+         Other(125): Success\n\
+         NotFound(44): No such file or directory\n",
         "stderr:\n{}",
         String::from_utf8_lossy(&output.stderr)
     );
@@ -1708,7 +1711,7 @@ actor Pulse {
 fn main() {
     let (ready_tx, ready_rx): (stream.Sink<i64>, stream.Stream<i64>) = match stream.pipe(1) {
         .Ok(pair) => pair,
-        .Err(error) => panic(error),
+        .Err(error) => panic(to_string(error)),
     };
     println("starting");
     let _p = spawn Pulse { ready: ready_tx, count: 0 };

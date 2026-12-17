@@ -5,6 +5,34 @@ use argon2::{
     Version,
 };
 
+/// Categorized password error tag shared across native, WASI, and browser hosts.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum PasswordErrorKind {
+    None = 0,
+    MalformedHash = 1,
+    InvalidCost = 2,
+    HashFailed = 3,
+    EntropyUnavailable = 4,
+}
+
+/// Structured password hashing/verification failure carrying a category and diagnostic reason.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct PasswordAuthError {
+    pub kind: PasswordErrorKind,
+    pub detail: String,
+}
+
+impl PasswordAuthError {
+    #[must_use]
+    pub fn new(kind: PasswordErrorKind, detail: impl Into<String>) -> Self {
+        Self {
+            kind,
+            detail: detail.into(),
+        }
+    }
+}
+
 /// Both the custom cost and an incoming PHC string can request expensive work.
 /// The synchronous VM bridge needs a finite budget before Argon2 allocates.
 #[derive(Clone, Copy, Debug)]
@@ -26,10 +54,22 @@ impl WorkLimit {
     }
 
     /// Hash using a fresh, independent 16-byte salt from the host CSPRNG.
-    #[must_use]
-    pub fn hash(self, password: &str, salt: &[u8; 16], cost: Option<i32>) -> Option<String> {
+    ///
+    /// # Errors
+    /// Returns [`PasswordAuthError`] preserving the Argon2 or parameter failure reason.
+    pub fn hash(
+        self,
+        password: &str,
+        salt: &[u8; 16],
+        cost: Option<i32>,
+    ) -> Result<String, PasswordAuthError> {
         let iterations = match cost {
-            Some(value) => u32::try_from(value).ok()?,
+            Some(value) => u32::try_from(value).map_err(|_| {
+                PasswordAuthError::new(
+                    PasswordErrorKind::InvalidCost,
+                    format!("password cost {value} must be a positive integer"),
+                )
+            })?,
             None => Params::DEFAULT_T_COST,
         };
         let params = Params::new(
@@ -38,33 +78,70 @@ impl WorkLimit {
             Params::DEFAULT_P_COST,
             None,
         )
-        .ok()?;
+        .map_err(|err| {
+            let kind = if cost.is_some() && matches!(err, argon2::Error::TimeTooSmall) {
+                PasswordErrorKind::InvalidCost
+            } else {
+                PasswordErrorKind::HashFailed
+            };
+            PasswordAuthError::new(kind, err.to_string())
+        })?;
         if !self.permits(&params) {
-            return None;
+            return Err(PasswordAuthError::new(
+                PasswordErrorKind::HashFailed,
+                "password hashing parameters exceed synchronous work limit",
+            ));
         }
         let hasher = Argon2::new(Algorithm::Argon2id, Version::V0x13, params);
         let hash = hasher
             .hash_password_with_salt(password.as_bytes(), salt)
-            .ok()?;
-        Some(hash.to_string())
+            .map_err(|err| {
+                PasswordAuthError::new(PasswordErrorKind::HashFailed, err.to_string())
+            })?;
+        Ok(hash.to_string())
     }
 
-    /// Return the Hew status for a match (1), mismatch (0) or unreadable hash (-1).
-    #[must_use]
-    pub fn verify(self, password: &str, hash: &str) -> i32 {
-        let Ok(parsed) = PasswordHash::new(hash) else {
-            return -1;
-        };
-        if parsed.salt.is_none()
-            || parsed.hash.is_none()
-            || !Params::try_from(&parsed).is_ok_and(|params| self.permits(&params))
-        {
-            return -1;
+    /// Verify `password` against a PHC-format `hash`.
+    ///
+    /// # Errors
+    /// Returns [`PasswordAuthError`] when the PHC string is malformed, exceeds
+    /// the host work limit, or Argon2 verification fails internally.
+    pub fn verify(self, password: &str, hash: &str) -> Result<bool, PasswordAuthError> {
+        let parsed = PasswordHash::new(hash).map_err(|err| {
+            PasswordAuthError::new(PasswordErrorKind::MalformedHash, err.to_string())
+        })?;
+        if parsed.salt.is_none() {
+            return Err(PasswordAuthError::new(
+                PasswordErrorKind::MalformedHash,
+                "PHC hash is missing salt",
+            ));
+        }
+        if parsed.hash.is_none() {
+            return Err(PasswordAuthError::new(
+                PasswordErrorKind::MalformedHash,
+                "PHC hash is missing output digest",
+            ));
+        }
+        let params = Params::try_from(&parsed).map_err(|err| {
+            PasswordAuthError::new(PasswordErrorKind::MalformedHash, err.to_string())
+        })?;
+        if !self.permits(&params) {
+            return Err(PasswordAuthError::new(
+                PasswordErrorKind::HashFailed,
+                "PHC hash parameters exceed synchronous work limit",
+            ));
         }
         match Argon2::default().verify_password(password.as_bytes(), &parsed) {
-            Ok(()) => 1,
-            Err(password_hash::Error::PasswordInvalid) => 0,
-            Err(_) => -1,
+            Ok(()) => Ok(true),
+            Err(password_hash::Error::PasswordInvalid) => Ok(false),
+            Err(password_hash::Error::Crypto) => Err(PasswordAuthError::new(
+                PasswordErrorKind::HashFailed,
+                "Argon2 cryptographic verification failed",
+            )),
+            Err(err) => Err(PasswordAuthError::new(
+                PasswordErrorKind::MalformedHash,
+                err.to_string(),
+            )),
         }
     }
 }

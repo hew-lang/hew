@@ -30,10 +30,14 @@ struct hew_poll {
     void *state;
 };
 
+#ifndef HEW_SAFEPOINT_BUDGET
+#error "HEW_SAFEPOINT_BUDGET must be supplied by hew-runtime/build.rs"
+#endif
+
 #if defined(_MSC_VER)
-__declspec(thread) struct hew_poll hew_poll = {4000, 0, 0};
+__declspec(thread) struct hew_poll hew_poll = {HEW_SAFEPOINT_BUDGET, 0, 0};
 #else
-__thread struct hew_poll hew_poll = {4000, 0, 0};
+__thread struct hew_poll hew_poll = {HEW_SAFEPOINT_BUDGET, 0, 0};
 #endif
 
 /* The calling thread's poll state. */

@@ -70,6 +70,9 @@ if [[ "$SELF_TEST" == 1 ]]; then
     python3 scripts/tests/test_no_libc_allocator_rule.py "$AST_GREP"
     python3 scripts/tests/test_no_direct_env_temp_dir_rule.py "$AST_GREP"
     python3 scripts/tests/test_no_unsynchronized_env_mutation_rule.py "$AST_GREP"
+    python3 scripts/tests/test_no_new_copy_predicate_rule.py "$AST_GREP"
+    python3 scripts/tests/test_ok_question_in_lowering_rule.py "$AST_GREP"
+    python3 scripts/tests/test_ty_var_constructed_post_inference_rule.py "$AST_GREP"
     exit 0
 fi
 # CI needs every finding and the real severity-derived exit status, but rich

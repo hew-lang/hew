@@ -470,7 +470,6 @@ impl Checker {
                 consumes_receiver,
                 requires_mutable_receiver: sig.requires_mutable_receiver,
                 receiver_update: sig.receiver_update,
-                returns_receiver_identity: sig.returns_receiver_identity,
             },
         );
     }
@@ -497,7 +496,6 @@ impl Checker {
                 consumes_receiver,
                 requires_mutable_receiver: sig.requires_mutable_receiver,
                 receiver_update: sig.receiver_update,
-                returns_receiver_identity: sig.returns_receiver_identity,
             },
         );
     }

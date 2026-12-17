@@ -21,11 +21,11 @@ fn main() {
     let worker = spawn Worker;
     let (release, gate): (stream.Sink<string>, stream.Stream<string>) = match stream.pipe(1) {
         .Ok(pair) => pair,
-        .Err(error) => panic(error),
+        .Err(error) => panic(to_string(error)),
     };
     let (tx, rx): (stream.Sink<string>, stream.Stream<string>) = match stream.pipe(1) {
         .Ok(pair) => pair,
-        .Err(error) => panic(error),
+        .Err(error) => panic(to_string(error)),
     };
     scope {
         let task = fork wait_for_gate(gate);
@@ -48,7 +48,7 @@ fn main() {
     rx.close();
     let (tx2, rx2): (stream.Sink<string>, stream.Stream<string>) = match stream.pipe(1) {
         .Ok(pair) => pair,
-        .Err(error) => panic(error),
+        .Err(error) => panic(to_string(error)),
     };
     tx2.send("prepared receiver").expect("send");
     tx2.close();

@@ -96,15 +96,25 @@ fn digest_bytes<D: Digest>(data: &[u8]) -> Value {
     json!({ "ok": true, "bytes": D::digest(data).to_vec() })
 }
 
-fn jwt_text(result: Result<String, jwt::HewJwtError>) -> Value {
+fn jwt_text(result: Result<String, jwt::JwtErrorDetail>) -> Value {
     match result {
-        Ok(value) => json!({"ok": true, "value": value, "code": 0}),
-        Err(error) => json!({"ok": true, "value": "", "code": error as i32}),
+        Ok(value) => json!({"ok": true, "value": value, "code": 0, "detail": ""}),
+        Err(error) => json!({
+            "ok": true,
+            "value": "",
+            "code": error.code as i32,
+            "detail": error.detail,
+        }),
     }
 }
 
-fn jwt_status((value, error): (i32, jwt::HewJwtError)) -> Value {
-    json!({"ok": true, "value": value, "code": error as i32})
+fn jwt_status((value, error): (i32, jwt::JwtErrorDetail)) -> Value {
+    json!({
+        "ok": true,
+        "value": value,
+        "code": error.code as i32,
+        "detail": error.detail,
+    })
 }
 
 fn authenticate(
@@ -121,10 +131,15 @@ fn authenticate(
             }
             _ => return Err("unexpected salt or password arguments".into()),
         };
-        let value = WorkLimit::Browser
-            .hash(password, salt, cost)
-            .unwrap_or_default();
-        return Ok(json!({"ok": true, "value": value, "code": 0}));
+        return Ok(match WorkLimit::Browser.hash(password, salt, cost) {
+            Ok(value) => json!({"ok": true, "value": value, "code": 0, "detail": ""}),
+            Err(error) => json!({
+                "ok": true,
+                "value": "",
+                "code": error.kind as i32,
+                "detail": error.detail,
+            }),
+        });
     }
 
     Ok(match (operation, params) {
@@ -132,8 +147,16 @@ fn authenticate(
             return Err("password hashing requires a fresh 16-byte salt".into());
         }
         ("hew_password_verify", [Text(password), Text(hash)]) => {
-            let value = WorkLimit::Browser.verify(password, hash);
-            json!({"ok": true, "value": value, "code": 0})
+            match WorkLimit::Browser.verify(password, hash) {
+                Ok(true) => json!({"ok": true, "value": 1, "code": 0, "detail": ""}),
+                Ok(false) => json!({"ok": true, "value": 0, "code": 0, "detail": ""}),
+                Err(error) => json!({
+                    "ok": true,
+                    "value": -1,
+                    "code": error.kind as i32,
+                    "detail": error.detail,
+                }),
+            }
         }
         ("hew_jwt_encode_hew", [Text(payload), Text(key), Integer(algorithm)]) => {
             jwt_text(jwt::encode(payload, key, *algorithm))
@@ -404,22 +427,24 @@ mod tests {
             let params = json!([token, TEST_KEY, algorithm, "issuer", "inventory"]);
             assert_eq!(
                 auth("hew_jwt_decode_with_policy_hew", &params),
-                json!({"ok": true, "value": claims, "code": 0})
+                json!({"ok": true, "value": claims, "code": 0, "detail": ""})
             );
             assert_eq!(
                 auth("hew_jwt_validate_with_policy", &params),
-                json!({"ok": true, "value": 1, "code": 0})
+                json!({"ok": true, "value": 1, "code": 0, "detail": ""})
             );
             for (issuer, audience) in [("other", "inventory"), ("issuer", "other")] {
                 let wrong = json!([token, TEST_KEY, algorithm, issuer, audience]);
-                assert_eq!(
-                    auth("hew_jwt_decode_with_policy_hew", &wrong),
-                    json!({"ok": true, "value": "", "code": 7})
-                );
-                assert_eq!(
-                    auth("hew_jwt_validate_with_policy", &wrong),
-                    json!({"ok": true, "value": 0, "code": 7})
-                );
+                let decoded = auth("hew_jwt_decode_with_policy_hew", &wrong);
+                assert_eq!(decoded["ok"], true);
+                assert_eq!(decoded["value"], "");
+                assert_eq!(decoded["code"], 7);
+                assert!(decoded["detail"].as_str().is_some_and(|s| !s.is_empty()));
+                let validated = auth("hew_jwt_validate_with_policy", &wrong);
+                assert_eq!(validated["ok"], true);
+                assert_eq!(validated["value"], 0);
+                assert_eq!(validated["code"], 7);
+                assert!(validated["detail"].as_str().is_some_and(|s| !s.is_empty()));
             }
             assert_eq!(
                 auth("hew_jwt_decode_hew", &json!([token, TEST_KEY, algorithm]))["code"],
@@ -443,20 +468,21 @@ mod tests {
         let token = &signed["value"];
         assert_eq!(
             auth("hew_jwt_decode_insecure", &json!([token])),
-            json!({"ok": true, "value": claims, "code": 0})
+            json!({"ok": true, "value": claims, "code": 0, "detail": ""})
         );
-        assert_eq!(
-            auth("hew_jwt_decode_hew", &json!([token, TEST_KEY, 0])),
-            json!({"ok": true, "value": "", "code": 5})
-        );
-        assert_eq!(
-            auth("hew_jwt_validate", &json!([token, TEST_KEY, 0])),
-            json!({"ok": true, "value": -1, "code": 5})
-        );
-        assert_eq!(
-            auth("hew_jwt_validate", &json!([token, TEST_KEY, -1])),
-            json!({"ok": true, "value": -2, "code": 1})
-        );
+        let expired = auth("hew_jwt_decode_hew", &json!([token, TEST_KEY, 0]));
+        assert_eq!(expired["ok"], true);
+        assert_eq!(expired["value"], "");
+        assert_eq!(expired["code"], 5);
+        assert!(expired["detail"].as_str().is_some_and(|s| !s.is_empty()));
+        let expired_val = auth("hew_jwt_validate", &json!([token, TEST_KEY, 0]));
+        assert_eq!(expired_val["ok"], true);
+        assert_eq!(expired_val["value"], -1);
+        assert_eq!(expired_val["code"], 5);
+        let bad_algo = auth("hew_jwt_validate", &json!([token, TEST_KEY, -1]));
+        assert_eq!(bad_algo["ok"], true);
+        assert_eq!(bad_algo["value"], -2);
+        assert_eq!(bad_algo["code"], 1);
         assert_eq!(
             auth("hew_jwt_encode_hew", &json!([claims, "short", 0]))["code"],
             2
@@ -491,7 +517,7 @@ mod tests {
         let hash =
             request(&json!({"operation":"hew_password_hash", "params":[password], "salt":salt}));
         let encoded = hash["value"].as_str().unwrap();
-        assert_eq!(WorkLimit::Host.verify(password, encoded), 1);
+        assert_eq!(WorkLimit::Host.verify(password, encoded), Ok(true));
         let custom = request(
             &json!({"operation":"hew_password_hash_custom", "params":[password, 1], "salt":salt}),
         );
@@ -511,7 +537,10 @@ mod tests {
             let rejected = request(
                 &json!({"operation":"hew_password_hash_custom", "params":[password, cost], "salt":salt}),
             );
-            assert_eq!(rejected, json!({"ok":true, "value":"", "code":0}));
+            assert_eq!(rejected["ok"], true);
+            assert_eq!(rejected["value"], "");
+            assert_ne!(rejected["code"], 0);
+            assert!(rejected["detail"].as_str().is_some_and(|s| !s.is_empty()));
         }
     }
 }

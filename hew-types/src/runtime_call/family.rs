@@ -1229,4 +1229,272 @@ impl RuntimeCallFamily {
             _ => None,
         }
     }
+
+    /// Whether this runtime operation is demonstrably pure for `machine`
+    /// transitions, guards, hooks, and transitive helpers.
+    ///
+    /// Derived from `self.row().authority == RuntimeAuthority::Value` plus an
+    /// exhaustive classification of `RuntimeCallFamily` (no wildcard arm), so
+    /// adding any new runtime operation forces its machine purity to be decided
+    /// explicitly rather than drifting out of sync.
+    #[must_use]
+    #[expect(
+        clippy::too_many_lines,
+        reason = "exhaustive per-variant machine purity classification with no wildcard fallback"
+    )]
+    pub const fn is_machine_pure(self) -> bool {
+        if !matches!(self.row().authority, super::RuntimeAuthority::Value) {
+            return false;
+        }
+        match self {
+            // Pure value operations: local collection constructors, shared-handle
+            // read/retain, arithmetic/math/char/string/bytes/duration/formatting
+            // and immutable value accessors.
+            Self::VecNew
+            | Self::HashMapNew
+            | Self::HashMapNewWithLayout
+            | Self::HashSetNew
+            | Self::HashSetNewWithLayout
+            | Self::BytesNew
+            | Self::RcNew
+            | Self::RcClone
+            | Self::RcGet
+            | Self::MathIntrinsic(_)
+            | Self::IntMethod(_, _)
+            | Self::IntArith(_, _)
+            | Self::FloatMethod(_)
+            | Self::DurationAbs
+            | Self::DurationHours
+            | Self::DurationIsZero
+            | Self::DurationMicros
+            | Self::DurationMillis
+            | Self::DurationMins
+            | Self::DurationNanos
+            | Self::DurationSecs
+            | Self::InstantDurationSince
+            | Self::CharIsDigit
+            | Self::CharIsLetter
+            | Self::CharIsAlphanumeric
+            | Self::CharIsWhitespace
+            | Self::CharIsUpper
+            | Self::CharIsLower
+            | Self::CharIsPunctuation
+            | Self::CharIsControl
+            | Self::CharIsAscii
+            | Self::CharToUpper
+            | Self::CharToLower
+            | Self::CharToTitle
+            | Self::CharLenUtf8
+            | Self::CharToDigit
+            | Self::CharFromI64
+            | Self::CharFromU64
+            | Self::StringGet
+            | Self::StringGetRange
+            | Self::StringSliceRange
+            | Self::StringAppend
+            | Self::StringPush
+            | Self::StringClear
+            | Self::StringAppendI64
+            | Self::StringAppendU64
+            | Self::StringAppendF64
+            | Self::StringAppendBool
+            | Self::StringAppendLiteral
+            | Self::StringFindFrom
+            | Self::StringByteLen
+            | Self::StringConcat
+            | Self::StringEquals
+            | Self::StringCompare
+            | Self::StringStartsWith
+            | Self::StringEndsWith
+            | Self::StringContains
+            | Self::StringIsEmpty
+            | Self::StructuralFormat
+            | Self::StringFind
+            | Self::StringIndex
+            | Self::StringCursorStep
+            | Self::StringLen
+            | Self::StringRepeat
+            | Self::StringReplace
+            | Self::StringClone
+            | Self::StringSplit
+            | Self::StringLines
+            | Self::StringSliceCodepoints
+            | Self::StringSliceCodepointsFrom
+            | Self::StringToLowercase
+            | Self::StringToBytes
+            | Self::StringToUppercase
+            | Self::StringTrim
+            | Self::U8ToString
+            | Self::I32ToString
+            | Self::I64ToString
+            | Self::U32ToString
+            | Self::U64ToString
+            | Self::F64ToString
+            | Self::CharToString
+            | Self::BoolToString
+            | Self::BytesAppend
+            | Self::BytesClear
+            | Self::BytesConcat
+            | Self::BytesContains
+            | Self::BytesDecodeUtf8
+            | Self::BytesDecodeUtf8Lossy
+            | Self::BytesEndsWith
+            | Self::BytesGet
+            | Self::BytesIndex
+            | Self::BytesIsEmpty
+            | Self::BytesLen
+            | Self::BytesPop
+            | Self::BytesPush
+            | Self::BytesSet
+            | Self::BytesSlice
+            | Self::BytesSliceFrom
+            | Self::BytesStartsWith
+            | Self::NodeIdDisplay
+            | Self::LocationNodeId
+            | Self::LocationIncarnation
+            | Self::LocationDisplay => true,
+
+            // Shared mutability (`RcSet` writes through every sharer), refcount
+            // inspection, opaque/internal runtime plumbing, collection ABI ops
+            // (admitted separately via `CallTarget::RuntimeCollection`), and
+            // Service/Ambient operations (also gated by `row().authority`).
+            Self::AsyncIo(_)
+            | Self::Semaphore(_)
+            | Self::FileRead(_)
+            | Self::Service(_)
+            | Self::Tcp(_)
+            | Self::Encoding { .. }
+            | Self::ActorDemonitor
+            | Self::ActorLink
+            | Self::ActorMonitor
+            | Self::ActorCaller
+            | Self::ActorRefusalLog
+            | Self::ActorUnlink
+            | Self::AutoMutexAlloc
+            | Self::AutoMutexFree
+            | Self::AutoMutexLock
+            | Self::AutoMutexUnlock
+            | Self::DequePopFront
+            | Self::DequePopBack
+            | Self::CancelTokenIsRequested
+            | Self::CancelTokenRelease
+            | Self::CancelTokenRetain
+            | Self::ContextActorId
+            | Self::ContextSupervisor
+            | Self::ContextTraceSpan
+            | Self::ActorRequestRelease
+            | Self::ActorCallFree
+            | Self::ActorRequestTake
+            | Self::DynBoxAlloc
+            | Self::DynBoxFree
+            | Self::HashMapContainsKeyLayout
+            | Self::HashMapClearLayout
+            | Self::HashMapCloneLayout
+            | Self::HashMapEntriesLayout
+            | Self::HashMapFreeLayout
+            | Self::HashMapGetLayout
+            | Self::HashMapInsertLayout
+            | Self::HashMapKeysLayout
+            | Self::HashMapLenLayout
+            | Self::HashMapRemoveLayout
+            | Self::HashMapValuesLayout
+            | Self::HashSetContainsLayout
+            | Self::HashSetClearLayout
+            | Self::HashSetCloneLayout
+            | Self::HashSetFreeLayout
+            | Self::HashSetInsertLayout
+            | Self::HashSetIsEmptyLayout
+            | Self::HashSetLenLayout
+            | Self::HashSetRemoveLayout
+            | Self::HashSetToVecLayout
+            | Self::InstantElapsed
+            | Self::InstantNow
+            | Self::TimestampNow
+            | Self::NodeConnect
+            | Self::NodeId
+            | Self::NodeIdentityKey
+            | Self::NodeLookup
+            | Self::NodeRegister
+            | Self::NodeUnregister
+            | Self::NodeWhereis
+            | Self::NodeShutdown
+            | Self::NodeStart
+            | Self::MetricCounterRegister
+            | Self::MetricCounterInc
+            | Self::MetricCounterAdd
+            | Self::MetricGaugeRegister
+            | Self::MetricGaugeSet
+            | Self::MetricGaugeInc
+            | Self::MetricGaugeDec
+            | Self::MetricGaugeAdd
+            | Self::MetricHistogramRegister
+            | Self::MetricHistogramRegisterSimple
+            | Self::MetricHistogramRecord
+            | Self::MetricVecRegister
+            | Self::MetricVecWith
+            | Self::ObserveReadU64
+            | Self::ObserveScrape
+            | Self::ObserveSeries
+            | Self::ObserveBarrier
+            | Self::RcDowngrade
+            | Self::RcDrop
+            | Self::RcIsUnique
+            | Self::RcSet
+            | Self::RcStrongCount
+            | Self::RcWeakCount
+            | Self::WeakCloneRc
+            | Self::WeakDropRc
+            | Self::WeakUpgradeRc
+            | Self::RegexCapture
+            | Self::RegexCaptureSpans
+            | Self::RegexGroupPresent
+            | Self::RegexGroupText
+            | Self::RegexCompile
+            | Self::RegexFreeCapture
+            | Self::RegexHandle
+            | Self::RegexMatch
+            | Self::ReplyChannelCancel
+            | Self::ReplyChannelFree
+            | Self::ReplyChannelNew
+            | Self::ReplyPayloadFree
+            | Self::ReplyWait
+            | Self::SelectFirst
+            | Self::SinkClone
+            | Self::SinkClose
+            | Self::StreamClose
+            | Self::StreamPipe
+            | Self::StreamFromGenerator
+            | Self::SinkFromEncoder
+            | Self::StreamNextLayout
+            | Self::StreamPairSink
+            | Self::StreamPairStream
+            | Self::WatchStateReader
+            | Self::StreamSendLayout
+            | Self::StreamTake
+            | Self::StreamTryNextLayout
+            | Self::StreamTrySendLayout
+            | Self::Print { .. }
+            | Self::ProcessExit
+            | Self::ProcessShutdown { .. }
+            | Self::StderrWrite
+            | Self::SupervisorDirectId
+            | Self::SupervisorChildGet
+            | Self::LocalPidSupervisorChildGet
+            | Self::SupervisorNestedGet
+            | Self::SupervisorPoolChildGet
+            | Self::LocalPidSupervisorPoolChildRefGet
+            | Self::SupervisorPoolLen
+            | Self::SupervisorStop
+            | Self::TlsAttachLocal
+            | Self::WebSocketAttachLocal
+            | Self::TaskFree
+            | Self::GeneratorFree
+            | Self::Vector(_)
+            | Self::Array(_)
+            | Self::SupervisorPool(_)
+            | Self::Map(_)
+            | Self::Set(_)
+            | Self::VtableDispatchPanicOnOob => false,
+        }
+    }
 }

@@ -36,6 +36,16 @@ fn main() {
     let _ = fs.delete(path);
     match scanner.from_file(f"{os.temp_dir()}/stdlib-io-scanner-definitely-missing-{os.pid()}.txt") {
         .Ok(_) => println("missing=unexpected-ok"),
-        .Err(e) => println("missing=" + to_string(e)),
+        .Err(e) => {
+            let message = to_string(e);
+            match e {
+                fs.IoError.NotFound(code) => {
+                    let prefix = f"NotFound({code}): ";
+                    assert(code > 0 && message.starts_with(prefix) && message.len() > prefix.len());
+                    println("missing=NotFound with OS description");
+                }
+                _ => panic(message),
+            }
+        }
     }
 }

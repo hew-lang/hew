@@ -361,14 +361,14 @@ impl LowerCtx<'_> {
             _ => unreachable!("direct-call target shape was validated above"),
         };
         self.record_free_fn_call_type_args(&symbol, selected_declaration, span, site);
-        let key = self.mk_key(span);
-        let ret_ty = self
-            .checked_expr_type(&key)
-            .map(Cow::into_owned)
-            .and_then(|ty| ResolvedTy::from_ty(&ty).ok())
-            .map_or(ResolvedTy::Unit, |ty| {
-                self.restore_type_declaration_facts(ty)
-            });
+        let Some(ret_ty) = self.checker_expr_ty(span, &symbol) else {
+            return (
+                HirExprKind::Unsupported(
+                    "module-qualified direct call has no checker return type".to_string(),
+                ),
+                ResolvedTy::Unit,
+            );
+        };
         let resolved_ref = match &target {
             // The checker has already selected this closed executable family.
             // Do not require a synthetic fn-registry spelling (or recover one

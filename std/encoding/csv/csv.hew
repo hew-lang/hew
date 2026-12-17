@@ -82,14 +82,25 @@ impl TableMethods for Table {
 // ── Module-level functions ────────────────────────────────────────────
 /// CSV that is not well formed, or a file that could not be read.
 pub enum CsvError {
-    /// A `"` inside a field that did not open with one.
-    UnescapedQuote;
-    /// Text after a quoted field's closing `"`.
-    TextAfterQuote;
-    /// The input ended inside a quoted field.
-    UnterminatedQuote;
+    /// A `"` inside a field that did not open with one (1-based location).
+    UnescapedQuote { row: i64; column: i64; }
+    /// Text after a quoted field's closing `"` (1-based location).
+    TextAfterQuote { row: i64; column: i64; }
+    /// The input ended inside a quoted field (1-based opening quote location).
+    UnterminatedQuote { row: i64; column: i64; }
     /// The file could not be read.
     Io { path: string; cause: fs.IoError; }
+}
+
+impl Display for CsvError {
+    fn fmt(self) -> string {
+        match self {
+            CsvError.UnescapedQuote { row, column } => f"csv: unescaped quote at line {row}, column {column}",
+            CsvError.TextAfterQuote { row, column } => f"csv: unexpected text after closing quote at line {row}, column {column}",
+            CsvError.UnterminatedQuote { row, column } => f"csv: unterminated quoted field starting at line {row}, column {column}",
+            CsvError.Io { path, cause } => f"csv: failed to read {path}: {cause}",
+        }
+    }
 }
 
 impl Error for CsvError {}
@@ -148,6 +159,10 @@ fn parse_impl(data: string, has_headers: bool) -> Table fails CsvError {
     // state: 0=Outside, 1=InUnquoted, 2=InQuoted, 3=AfterClosingQuote
     var state = 0;
     var pos = 0;
+    var row: i64 = 1;
+    var col: i64 = 1;
+    var quote_row: i64 = 1;
+    var quote_col: i64 = 1;
     while pos < ilen {
         let ch = data[pos .. pos + 1];
         if state == 2 {
@@ -157,30 +172,49 @@ fn parse_impl(data: string, has_headers: bool) -> Table fails CsvError {
                     // Escaped quote: "" → literal '"'
                     cur_field = cur_field + "\"";
                     pos = pos + 2;
+                    col = col + 2;
                 } else {
                     // Closing quote
                     state = 3;
                     pos = pos + 1;
+                    col = col + 1;
                 }
-            } else {
-                // Any other character, including '\n' and '\r', is field data.
+            } else if ch == "\r" && pos + 1 < ilen && data[pos + 1 .. pos + 2] == "\n" {
+                // Embedded CRLF inside quoted field: preserve verbatim and advance line.
+                cur_field = cur_field + "\r\n";
+                pos = pos + 2;
+                row = row + 1;
+                col = 1;
+            } else if ch == "\n" {
+                // Embedded LF inside quoted field: preserve verbatim and advance line.
                 cur_field = cur_field + ch;
                 pos = pos + 1;
+                row = row + 1;
+                col = 1;
+            } else {
+                // Any other character (including bare '\r') is field data.
+                cur_field = cur_field + ch;
+                pos = pos + 1;
+                col = col + 1;
             }
         } else if ch == "\"" && state == 0 {
             // Opening quote — begin quoted field
+            quote_row = row;
+            quote_col = col;
             state = 2;
             pos = pos + 1;
+            col = col + 1;
         } else if ch == "\"" && state == 1 {
             // A quote may only open a field. Inside an unquoted field it is an
             // unescaped delimiter, not data (RFC 4180 §2.5).
-            return error CsvError.UnescapedQuote;
+            return error CsvError.UnescapedQuote { row: row, column: col };
         } else if ch == "," && (state == 0 || state == 1 || state == 3) {
             // Field separator — emit current field, reset for next
             cur_row.push(cur_field);
             cur_field = "";
             state = 0;
             pos = pos + 1;
+            col = col + 1;
         } else if ch == "\r" && (state == 0 || state == 1 || state == 3) {
             // Potential CRLF row terminator outside quotes
             if pos + 1 < ilen && data[pos + 1 .. pos + 2] == "\n" {
@@ -199,11 +233,17 @@ fn parse_impl(data: string, has_headers: bool) -> Table fails CsvError {
                 }
                 state = 0;
                 pos = pos + 2;
+                row = row + 1;
+                col = 1;
+            } else if state == 3 {
+                // Bare '\r' after a closing quote is trailing text, not a row terminator.
+                return error CsvError.TextAfterQuote { row: row, column: col };
             } else {
                 // Bare '\r' — treat as field data (not a standard terminator)
                 cur_field = cur_field + ch;
                 state = 1;
                 pos = pos + 1;
+                col = col + 1;
             }
         } else if ch == "\n" && (state == 0 || state == 1 || state == 3) {
             // LF row terminator outside quotes — flush completed row
@@ -221,22 +261,25 @@ fn parse_impl(data: string, has_headers: bool) -> Table fails CsvError {
             }
             state = 0;
             pos = pos + 1;
+            row = row + 1;
+            col = 1;
         } else if state == 3 {
             // After a closing quote only ',' or a row terminator may follow
             // (RFC 4180 §2.5). Skipping the character would silently discard
             // input and hand back a table that does not describe the source.
-            return error CsvError.TextAfterQuote;
+            return error CsvError.TextAfterQuote { row: row, column: col };
         } else {
             // Regular character in Outside or InUnquoted state
             cur_field = cur_field + ch;
             state = 1;
             pos = pos + 1;
+            col = col + 1;
         }
     }
     if state == 2 {
         // The input ended inside a quoted field. Flushing it would turn a
         // truncated document into a complete-looking table.
-        return error CsvError.UnterminatedQuote;
+        return error CsvError.UnterminatedQuote { row: quote_row, column: quote_col };
     }
     // EOF — flush any pending field/row (handles inputs without trailing newline).
     // A completely empty trailing line (state==0, cur_row empty, cur_field=="")

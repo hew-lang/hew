@@ -44,6 +44,8 @@ strum = { version = "0.28.0", features = ["derive"] }
 # std/text/regex runtime). Checker rejects syntactically invalid patterns
 # before any code generation runs.
 regex = "1"
+# Parse URL literals with the same parser as std.net.url.
+url = "2"
 
 [dev-dependencies]
 toml.workspace = true

@@ -10,6 +10,7 @@ fn test_set_env_rejects_empty_name() {
         .Ok(_) => panic("expected empty environment name rejection"),
         .Err(err) => match err {
             EnvError.InvalidName(name) => assert(name == ""),
+            _ => panic("expected InvalidName"),
         }
     }
 }
@@ -20,6 +21,23 @@ fn test_remove_env_rejects_equals_in_name() {
         .Ok(_) => panic("expected invalid environment name rejection"),
         .Err(err) => match err {
             EnvError.InvalidName(name) => assert(name == "HEW=INVALID"),
+            _ => panic("expected InvalidName"),
+        }
+    }
+}
+
+#[test]
+fn test_set_env_rejects_nul_in_value_as_invalid_value() {
+    match os.set_env("HEW_VALID_NAME", "secret\0tail") {
+        .Ok(_) => panic("expected NUL value rejection"),
+        .Err(err) => match err {
+            EnvError.InvalidValue(name) => {
+                assert(name == "HEW_VALID_NAME");
+                let rendered = to_string(err);
+                assert(rendered.contains("HEW_VALID_NAME"));
+                assert(!rendered.contains("secret"));
+            }
+            _ => panic("expected InvalidValue"),
         }
     }
 }
@@ -28,6 +46,20 @@ fn test_remove_env_rejects_equals_in_name() {
 fn test_env_error_display_names_the_rejected_name() {
     let err = EnvError.InvalidName("HEW=INVALID");
     assert(to_string(err) == "invalid environment variable name: `HEW=INVALID`");
+    let bad_val = EnvError.InvalidValue("API_KEY");
+    assert(to_string(bad_val) == "invalid environment variable value for `API_KEY`: contains NUL");
+}
+
+#[test]
+fn test_cwd_hostname_and_home_dir_surface_typed_results() {
+    let dir = os.cwd().expect("cwd succeeds");
+    assert(!dir.is_empty());
+    let host = os.hostname().expect("hostname succeeds");
+    assert(!host.is_empty());
+    match os.home_dir() {
+        .Some(home) => assert(!home.is_empty()),
+        .None => {}
+    }
 }
 
 #[test]

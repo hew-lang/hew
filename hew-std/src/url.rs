@@ -5,7 +5,21 @@
 //! `hew_string_drop`. Null is the canonical empty string. All returned
 //! [`HewUrl`] pointers are heap-allocated via `Box` and must be freed with
 //! [`hew_url_free`].
+use std::cell::RefCell;
+
 use hew_cabi::string::{string_as_str, string_from_str, HewString};
+
+thread_local! {
+    static LAST_ERROR: RefCell<Option<String>> = const { RefCell::new(None) };
+}
+
+fn set_last_error(message: String) {
+    LAST_ERROR.with(|slot| *slot.borrow_mut() = Some(message));
+}
+
+fn clear_last_error() {
+    LAST_ERROR.with(|slot| *slot.borrow_mut() = None);
+}
 
 /// Opaque wrapper around a [`url::Url`].
 ///
@@ -22,7 +36,8 @@ pub struct HewUrl {
 
 /// Parse a URL string into a [`HewUrl`].
 ///
-/// Returns null on parse error or invalid input.
+/// Returns null on parse error or invalid input, recording the parse failure
+/// reason in the thread-local error slot readable via [`hew_url_last_error`].
 ///
 /// # Safety
 ///
@@ -32,9 +47,28 @@ pub unsafe extern "C" fn hew_url_parse(s: *const HewString) -> *mut HewUrl {
     // SAFETY: s borrows a live managed string or canonical empty, per caller contract.
     let rust_str = unsafe { string_as_str(s) };
     match url::Url::parse(rust_str) {
-        Ok(parsed) => Box::into_raw(Box::new(HewUrl { inner: parsed })),
-        Err(_) => std::ptr::null_mut(),
+        Ok(parsed) => {
+            clear_last_error();
+            Box::into_raw(Box::new(HewUrl { inner: parsed }))
+        }
+        Err(err) => {
+            set_last_error(err.to_string());
+            std::ptr::null_mut()
+        }
     }
+}
+
+/// Return the last URL parse or join error message recorded on this thread.
+///
+/// Returns an owned managed string (release with `hew_string_drop`), or null
+/// when no error is recorded.
+#[no_mangle]
+pub extern "C" fn hew_url_last_error() -> *mut HewString {
+    LAST_ERROR.with(|slot| {
+        slot.borrow()
+            .as_deref()
+            .map_or_else(std::ptr::null_mut, string_from_str)
+    })
 }
 
 /// Return true if `url` is a non-null URL handle.
@@ -202,6 +236,7 @@ pub unsafe extern "C" fn hew_url_join(
     relative: *const HewString,
 ) -> *mut HewUrl {
     if base.is_null() {
+        set_last_error("invalid base URL handle".to_owned());
         return std::ptr::null_mut();
     }
     // SAFETY: base is a valid HewUrl pointer per caller contract.
@@ -209,8 +244,14 @@ pub unsafe extern "C" fn hew_url_join(
     // SAFETY: relative borrows a live managed string or canonical empty.
     let rel_str = unsafe { string_as_str(relative) };
     match b.inner.join(rel_str) {
-        Ok(joined) => Box::into_raw(Box::new(HewUrl { inner: joined })),
-        Err(_) => std::ptr::null_mut(),
+        Ok(joined) => {
+            clear_last_error();
+            Box::into_raw(Box::new(HewUrl { inner: joined }))
+        }
+        Err(err) => {
+            set_last_error(err.to_string());
+            std::ptr::null_mut()
+        }
     }
 }
 
@@ -338,6 +379,39 @@ mod tests {
             // Free null is a no-op.
             hew_url_free(std::ptr::null_mut());
         }
+    }
+
+    #[test]
+    fn parse_and_join_record_and_clear_last_error() {
+        let bad = parse("not a url");
+        assert!(bad.is_null());
+        // SAFETY: hew_url_last_error returns a live owned managed string after an error.
+        let reason = unsafe { read_and_release(hew_url_last_error()) };
+        assert!(
+            reason.contains("relative URL without a base"),
+            "unexpected parse error reason: {reason:?}"
+        );
+
+        let good = parse("https://example.com/a/b");
+        assert!(!good.is_null());
+        assert!(
+            hew_url_last_error().is_null(),
+            "successful parse must clear last error"
+        );
+
+        let bad_rel = ManagedString::new("http://[::1");
+        // SAFETY: good is a valid HewUrl; bad_rel is a live managed string.
+        let joined = unsafe { hew_url_join(good, bad_rel.as_ptr()) };
+        assert!(joined.is_null());
+        // SAFETY: hew_url_last_error returns a live owned managed string after join failure.
+        let join_reason = unsafe { read_and_release(hew_url_last_error()) };
+        assert!(
+            !join_reason.is_empty(),
+            "join failure must record a diagnostic reason"
+        );
+
+        // SAFETY: good is a valid HewUrl.
+        unsafe { hew_url_free(good) };
     }
 
     #[test]

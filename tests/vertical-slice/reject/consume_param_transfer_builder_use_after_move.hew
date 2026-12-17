@@ -6,12 +6,10 @@ type Value {
 }
 
 trait ValueMethods {
-    #[returns_receiver]
     fn absorb(consume self, consume child: Value) -> Self;
 }
 
 impl ValueMethods for Value {
-    #[returns_receiver]
     fn absorb(consume self, consume child: Value) -> Value {
         child.close();
         self

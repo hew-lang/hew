@@ -3,7 +3,7 @@ import std.stream;
 fn main() -> i64 {
     let (tx, rx): (stream.Sink<string>, stream.Stream<string>) = match stream.pipe(1) {
         .Ok(pair) => pair,
-        .Err(error) => panic(error),
+        .Err(error) => panic(to_string(error)),
     };
     var i: i64 = 0;
     var hits: i64 = 0;

@@ -104,7 +104,8 @@ fn test_counter_rejects_builtin_collision() {
     // `heap.live_bytes` is a runtime built-in; a user metric may not shadow it.
     match metrics.counter("heap.live_bytes") {
         .Ok(_) => assert(false),
-        .Err(_) => assert(true),
+        .Err(MetricsError.ReservedName(name)) => assert(name == "heap.live_bytes"),
+        .Err(_) => assert(false),
     }
 }
 
@@ -116,7 +117,23 @@ fn test_counter_rejects_rendered_builtin_collision() {
     // output.
     match metrics.counter("heap_live_bytes") {
         .Ok(_) => assert(false),
-        .Err(_) => assert(true),
+        .Err(MetricsError.ReservedName(name)) => assert(name == "heap_live_bytes"),
+        .Err(_) => assert(false),
+    }
+}
+
+#[test]
+fn test_counter_distinguishes_invalid_name_and_user_collision() {
+    match metrics.counter("9invalid-name") {
+        .Ok(_) => assert(false),
+        .Err(MetricsError.InvalidName(name)) => assert(name == "9invalid-name"),
+        .Err(_) => assert(false),
+    }
+    let _ = metrics.counter("test.distinct_kind").expect("counter registers");
+    match metrics.gauge("test.distinct_kind") {
+        .Ok(_) => assert(false),
+        .Err(MetricsError.Collision(name)) => assert(name == "test.distinct_kind"),
+        .Err(_) => assert(false),
     }
 }
 
@@ -131,6 +148,13 @@ fn test_self_metrics_present_in_scrape() {
 // ── Display ────────────────────────────────────────────────────────────
 #[test]
 fn test_metrics_error_display_prints_the_rejection_reason() {
-    let err = MetricsError.Rejected("name collides with a built-in metric");
-    assert(to_string(err) == "name collides with a built-in metric");
+    let invalid = MetricsError.InvalidName("9bad");
+    assert(to_string(invalid).contains("invalid metric name"));
+    assert(to_string(invalid).contains("9bad"));
+    let reserved = MetricsError.ReservedName("heap.live_bytes");
+    assert(to_string(reserved).contains("reserved runtime built-in"));
+    let collision = MetricsError.Collision("app.dup");
+    assert(to_string(collision).contains("existing user metric"));
+    let cap = MetricsError.CapacityExceeded("app.over");
+    assert(to_string(cap).contains("capacity exceeded"));
 }

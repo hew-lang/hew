@@ -917,7 +917,10 @@ impl<'ctx> FunctionEmitter<'_, 'ctx> {
             .build_int_compare(
                 IntPredicate::EQ,
                 status,
-                self.ctx.i32_type().const_all_ones(),
+                self.ctx.i32_type().const_int(
+                    (hew_cabi::poll::HewActorCallPollStatus::Pending as i32) as u64,
+                    true,
+                ),
                 "submission.waiting",
             )
             .llvm_ctx("inspect admission readiness")?;

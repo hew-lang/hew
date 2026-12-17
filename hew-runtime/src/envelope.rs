@@ -15,7 +15,8 @@
 
 use std::collections::BTreeMap;
 
-use ciborium::value::{Integer, Value};
+use hew_codec::{Format, Member, Sink, Source, Table, Value as CodecValue};
+use serde::de::{self, DeserializeSeed, MapAccess, SeqAccess, Visitor};
 use serde::ser::SerializeMap;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
@@ -233,35 +234,68 @@ pub struct WaitProbe {
 }
 
 impl EnvelopeMessage {
-    fn to_value(&self) -> Value {
+    const SERVICE_MEMBERS: &'static [Member<'static>] = &[
+        Member::new("handler", 1, 0),
+        Member::new("grant_id", 2, 0),
+        Member::new("kind", 3, 0),
+    ];
+
+    fn write(&self, sink: &mut Sink<'_>) {
         match self {
             Self::Service {
                 handler,
                 grant_id,
                 kind,
-            } => Value::Map(vec![
-                (Value::Integer(1.into()), Value::Text(handler.clone())),
-                (Value::Integer(2.into()), Value::Integer((*grant_id).into())),
-                (
-                    Value::Integer(3.into()),
-                    Value::Integer((*kind as u8).into()),
-                ),
+            } => {
+                sink.record_begin(Table::new(Self::SERVICE_MEMBERS, true));
+                sink.field(0);
+                sink.str(handler);
+                sink.field(1);
+                sink.u64(*grant_id);
+                sink.field(2);
+                sink.u64(u64::from(*kind as u8));
+                sink.record_end();
+            }
+            Self::Reply => sink.u64(0),
+            Self::Rejected => sink.u64(1),
+            Self::NotAdmitted => sink.u64(3),
+            Self::Withdraw => sink.u64(2),
+            Self::WaitProbe(probe) => {
+                sink.seq_begin(3);
+                sink.u64(u64::from(WAIT_PROBE_VERSION));
+                sink.u64(probe.probe);
+                sink.u64(u64::from(probe.hops));
+                sink.seq_end();
+            }
+        }
+    }
+
+    fn to_value(&self) -> CodecValue {
+        match self {
+            Self::Service {
+                handler,
+                grant_id,
+                kind,
+            } => CodecValue::Map(vec![
+                (CodecValue::Int(1), CodecValue::Str(handler.clone())),
+                (CodecValue::Int(2), CodecValue::Int(i128::from(*grant_id))),
+                (CodecValue::Int(3), CodecValue::Int(i128::from(*kind as u8))),
             ]),
-            Self::Reply => Value::Integer(0.into()),
-            Self::Rejected => Value::Integer(1.into()),
-            Self::NotAdmitted => Value::Integer(3.into()),
-            Self::Withdraw => Value::Integer(2.into()),
-            Self::WaitProbe(probe) => Value::Array(vec![
-                Value::Integer(WAIT_PROBE_VERSION.into()),
-                Value::Integer(probe.probe.into()),
-                Value::Integer(probe.hops.into()),
+            Self::Reply => CodecValue::Int(0),
+            Self::Rejected => CodecValue::Int(1),
+            Self::NotAdmitted => CodecValue::Int(3),
+            Self::Withdraw => CodecValue::Int(2),
+            Self::WaitProbe(probe) => CodecValue::Seq(vec![
+                CodecValue::Int(i128::from(WAIT_PROBE_VERSION)),
+                CodecValue::Int(i128::from(probe.probe)),
+                CodecValue::Int(i128::from(probe.hops)),
             ]),
         }
     }
 
-    fn from_value(value: &Value) -> Result<Self, DecodeError> {
+    fn from_value(value: &CodecValue) -> Result<Self, DecodeError> {
         match value {
-            Value::Map(_) => {
+            CodecValue::Map(_) => {
                 let map = collect_map(value)?;
                 ensure_exact_keys(&map, &[1, 2, 3])?;
                 let kind = RequestKind::from_wire(value_to_u8(required(&map, 3)?, 3)?).ok_or(
@@ -282,11 +316,11 @@ impl EnvelopeMessage {
                     kind,
                 })
             }
-            Value::Integer(status) if *status == Integer::from(0) => Ok(Self::Reply),
-            Value::Integer(status) if *status == Integer::from(1) => Ok(Self::Rejected),
-            Value::Integer(status) if *status == Integer::from(3) => Ok(Self::NotAdmitted),
-            Value::Integer(status) if *status == Integer::from(2) => Ok(Self::Withdraw),
-            Value::Array(items) => {
+            CodecValue::Int(0) => Ok(Self::Reply),
+            CodecValue::Int(1) => Ok(Self::Rejected),
+            CodecValue::Int(3) => Ok(Self::NotAdmitted),
+            CodecValue::Int(2) => Ok(Self::Withdraw),
+            CodecValue::Seq(items) => {
                 let [version, probe, hops] = items.as_slice() else {
                     return Err(DecodeError::MalformedFrame {
                         reason: "wait probe has three fields",
@@ -546,6 +580,13 @@ pub struct LinkReqPayload {
     pub setup_id: u64,
 }
 
+/// Maximum valid `PartitionPolicy` discriminant carried in
+/// [`LinkReqPayload::policy_tag`] (`0..=4`).
+pub const MAX_LINK_POLICY_TAG: u8 = 4;
+/// Maximum valid reciprocation flag carried in
+/// [`LinkReqPayload::reciprocate`] (`0` or `1`).
+pub const MAX_LINK_RECIPROCATE: u8 = 1;
+
 /// Setup-result status shared by monitor and link acknowledgements.
 pub const SETUP_STATUS_ACCEPTED: u8 = 0;
 /// The exact target actor was already terminal or no longer present.
@@ -616,7 +657,7 @@ impl<'de> Deserialize<'de> for ControlFrame {
     where
         D: Deserializer<'de>,
     {
-        let value = Value::deserialize(deserializer)?;
+        let value = CodecValueSeed { depth: 0 }.deserialize(deserializer)?;
         control_frame_from_value(&value).map_err(serde::de::Error::custom)
     }
 }
@@ -626,7 +667,7 @@ impl<'de> Deserialize<'de> for EnvelopeFrame {
     where
         D: Deserializer<'de>,
     {
-        let value = Value::deserialize(deserializer)?;
+        let value = CodecValueSeed { depth: 0 }.deserialize(deserializer)?;
         envelope_frame_from_value(&value).map_err(serde::de::Error::custom)
     }
 }
@@ -1025,29 +1066,88 @@ impl EnvelopeFrame {
     }
 }
 
+impl ControlFrame {
+    const MEMBERS: &'static [Member<'static>] = &[
+        Member::new("version", 1, 0),
+        Member::new("frame_type", 2, 0),
+        Member::new("ctrl_kind", 3, 0),
+        Member::new("payload", 4, 0),
+    ];
+
+    fn write(&self, sink: &mut Sink<'_>) {
+        sink.record_begin(Table::new(Self::MEMBERS, true));
+        sink.field(0);
+        sink.u64(u64::from(self.version));
+        sink.field(1);
+        sink.u64(u64::from(FRAME_TYPE_CONTROL));
+        sink.field(2);
+        sink.u64(self.ctrl_kind);
+        sink.field(3);
+        sink.bytes(&self.payload);
+        sink.record_end();
+    }
+}
+
+impl EnvelopeFrame {
+    const MEMBERS: &'static [Member<'static>] = &[
+        Member::new("version", 1, 0),
+        Member::new("frame_type", 2, 0),
+        Member::new("target", 3, 0),
+        Member::new("source", 4, 0),
+        Member::new("message", 5, 0),
+        Member::new("payload", 6, 0),
+        Member::new("request_id", 7, 0),
+        Member::new("budget_ns", 8, 0),
+    ];
+
+    fn write(&self, sink: &mut Sink<'_>) {
+        sink.record_begin(Table::new(Self::MEMBERS, true));
+        sink.field(0);
+        sink.u64(u64::from(self.version));
+        sink.field(1);
+        sink.u64(u64::from(FRAME_TYPE_ENVELOPE));
+        sink.field(2);
+        write_optional_location(self.target, sink);
+        sink.field(3);
+        write_optional_location(self.source, sink);
+        sink.field(4);
+        self.message.write(sink);
+        sink.field(5);
+        sink.bytes(&self.payload);
+        sink.field(6);
+        sink.u64(self.request_id);
+        sink.field(7);
+        match self.budget_ns {
+            Some(budget) => sink.u64(budget),
+            None => sink.null(),
+        }
+        sink.record_end();
+    }
+}
+
 /// Encode a CBOR [`ControlFrame`].
 ///
 /// # Errors
 ///
-/// Returns [`EncodeError::Cbor`] when ciborium fails to serialize the frame.
+/// Never fails for valid in-memory frames. Retains [`EncodeError`] for API symmetry.
 pub fn encode_control_frame(frame: &ControlFrame) -> Result<Vec<u8>, EncodeError> {
-    let mut bytes = Vec::new();
-    ciborium::ser::into_writer(frame, &mut bytes)?;
-    Ok(bytes)
+    let mut sink = Sink::new(Format::Cbor);
+    frame.write(&mut sink);
+    Ok(sink.finish())
 }
 
 /// Encode a CBOR [`EnvelopeFrame`].
 ///
 /// # Errors
 ///
-/// Returns [`EncodeError::Cbor`] when ciborium fails to serialize the frame.
+/// Returns [`EncodeError::InvalidEnvelope`] when the envelope violates framing invariants.
 pub fn encode_envelope_frame(frame: &EnvelopeFrame) -> Result<Vec<u8>, EncodeError> {
     frame
         .validate()
         .map_err(|reason| EncodeError::InvalidEnvelope { reason })?;
-    let mut bytes = Vec::new();
-    ciborium::ser::into_writer(frame, &mut bytes)?;
-    Ok(bytes)
+    let mut sink = Sink::new(Format::Cbor);
+    frame.write(&mut sink);
+    Ok(sink.finish())
 }
 
 /// Build and encode an [`EnvelopeFrame`] from a C-ABI payload pointer.
@@ -1300,14 +1400,20 @@ impl From<ciborium::de::Error<std::io::Error>> for DecodeError {
     }
 }
 
+fn parse_cbor_value(bytes: &[u8]) -> Result<CodecValue, DecodeError> {
+    let mut source = Source::new(Format::Cbor, bytes).map_err(DecodeError::Data)?;
+    source.read_any().map_err(DecodeError::Data)
+}
+
 /// Decode any CBOR-encoded wire frame from `bytes`.
 ///
 /// # Errors
 ///
 /// Returns explicit discriminator errors when key 2 is missing, malformed, or
-/// unsupported. Malformed CBOR bytes return [`DecodeError::Cbor`].
+/// unsupported. Malformed, duplicate-keyed, deeply nested, or trailing-byte
+/// CBOR returns [`DecodeError::Data`].
 pub fn decode_wire_frame(bytes: &[u8]) -> Result<WireFrame, DecodeError> {
-    let value: Value = ciborium::de::from_reader(bytes)?;
+    let value = parse_cbor_value(bytes)?;
     let map = collect_map(&value)?;
     match frame_type_from_map(&map)? {
         found if found == i64::from(FRAME_TYPE_CONTROL) => {
@@ -1329,14 +1435,14 @@ pub fn decode_wire_frame(bytes: &[u8]) -> Result<WireFrame, DecodeError> {
 ///
 /// # Errors
 ///
-/// - [`DecodeError::Cbor`] if `bytes` are not valid CBOR.
+/// - [`DecodeError::Data`] if `bytes` are not valid CBOR, carry duplicate keys,
+///   or have trailing bytes.
 /// - [`DecodeError::FrameTypeMissing`], [`DecodeError::FrameTypeMalformed`],
 ///   or [`DecodeError::FrameTypeUnsupported`] for discriminator failures.
-/// - [`DecodeError::DuplicateKey`] for duplicate integer keys.
 /// - [`DecodeError::UnknownVersion`] if decode succeeded but the frame's
 ///   `version` field does not equal [`WIRE_VERSION`].
 pub fn decode_envelope_frame(bytes: &[u8]) -> Result<EnvelopeFrame, DecodeError> {
-    let value: Value = ciborium::de::from_reader(bytes)?;
+    let value = parse_cbor_value(bytes)?;
     let frame = envelope_frame_from_value(&value)?;
     ensure_wire_version(frame.version)?;
     Ok(frame)
@@ -1350,7 +1456,7 @@ pub fn decode_envelope_frame(bytes: &[u8]) -> Result<EnvelopeFrame, DecodeError>
 ///
 /// Mirrors [`decode_envelope_frame`].
 pub fn decode_control_frame(bytes: &[u8]) -> Result<ControlFrame, DecodeError> {
-    let value: Value = ciborium::de::from_reader(bytes)?;
+    let value = parse_cbor_value(bytes)?;
     let frame = control_frame_from_value(&value)?;
     ensure_wire_version(frame.version)?;
     Ok(frame)
@@ -1469,39 +1575,37 @@ pub fn decode_swim_payload(bytes: &[u8]) -> Result<SwimControlPayload, SwimPaylo
     })
 }
 
+const MONITOR_REQ_MEMBERS: &[Member<'static>] = &[
+    Member::new("watcher", 1, 0),
+    Member::new("ref_id", 2, 0),
+    Member::new("target", 3, 0),
+    Member::new("setup_id", 4, 0),
+    Member::new("grant_id", 5, 0),
+];
+
 /// Encode a bounded cross-node monitor REQUEST / DEMONITOR payload.
 ///
 /// # Errors
 ///
-/// Returns [`MonitorPayloadError`] if CBOR serialization fails or the encoded
-/// payload exceeds [`MAX_MONITOR_PAYLOAD_BYTES`].
+/// Returns [`MonitorPayloadError`] if the encoded payload exceeds
+/// [`MAX_MONITOR_PAYLOAD_BYTES`].
 pub fn encode_monitor_req_payload(
     payload: &MonitorReqPayload,
 ) -> Result<Vec<u8>, MonitorPayloadError> {
-    let value = Value::Map(vec![
-        (
-            Value::Integer(Integer::from(1u64)),
-            location_to_value(payload.watcher),
-        ),
-        (
-            Value::Integer(Integer::from(2u64)),
-            Value::Integer(Integer::from(payload.ref_id)),
-        ),
-        (
-            Value::Integer(Integer::from(3u64)),
-            location_to_value(payload.target),
-        ),
-        (
-            Value::Integer(Integer::from(4u64)),
-            Value::Integer(Integer::from(payload.setup_id)),
-        ),
-        (
-            Value::Integer(5u64.into()),
-            Value::Integer(payload.grant_id.into()),
-        ),
-    ]);
-    let mut bytes = Vec::new();
-    ciborium::ser::into_writer(&value, &mut bytes).map_err(MonitorPayloadError::CborEncode)?;
+    let mut sink = Sink::new(Format::Cbor);
+    sink.record_begin(Table::new(MONITOR_REQ_MEMBERS, true));
+    sink.field(0);
+    write_location(payload.watcher, &mut sink);
+    sink.field(1);
+    sink.u64(payload.ref_id);
+    sink.field(2);
+    write_location(payload.target, &mut sink);
+    sink.field(3);
+    sink.u64(payload.setup_id);
+    sink.field(4);
+    sink.u64(payload.grant_id);
+    sink.record_end();
+    let bytes = sink.finish();
     if bytes.len() > MAX_MONITOR_PAYLOAD_BYTES {
         return Err(MonitorPayloadError::PayloadTooLarge {
             len: bytes.len(),
@@ -1515,8 +1619,8 @@ pub fn encode_monitor_req_payload(
 ///
 /// # Errors
 ///
-/// Returns [`MonitorPayloadError`] if the payload is too large, malformed, or
-/// contains unknown / duplicate / missing keys.
+/// Returns [`MonitorPayloadError`] if the payload is too large, malformed,
+/// carries trailing bytes, or contains unknown / duplicate / missing keys.
 pub fn decode_monitor_req_payload(bytes: &[u8]) -> Result<MonitorReqPayload, MonitorPayloadError> {
     if bytes.len() > MAX_MONITOR_PAYLOAD_BYTES {
         return Err(MonitorPayloadError::PayloadTooLarge {
@@ -1524,15 +1628,59 @@ pub fn decode_monitor_req_payload(bytes: &[u8]) -> Result<MonitorReqPayload, Mon
             max: MAX_MONITOR_PAYLOAD_BYTES,
         });
     }
-    let value: Value = ciborium::de::from_reader(bytes).map_err(MonitorPayloadError::CborDecode)?;
-    let map = collect_map(&value)?;
-    ensure_exact_keys(&map, &[1, 2, 3, 4, 5])?;
+    let mut source = Source::new(Format::Cbor, bytes)
+        .map_err(MonitorPayloadError::Data)?
+        .reject_unknown_fields();
+    source
+        .record_begin(Table::new(MONITOR_REQ_MEMBERS, true))
+        .map_err(MonitorPayloadError::Data)?;
+    let mut watcher = None;
+    let mut ref_id = None;
+    let mut target = None;
+    let mut setup_id = None;
+    let mut grant_id = None;
+    while let Some(index) = source.record_next().map_err(MonitorPayloadError::Data)? {
+        match index {
+            0 => {
+                watcher = Some(read_wire_location(&mut source).map_err(MonitorPayloadError::Data)?);
+            }
+            1 => {
+                ref_id = Some(
+                    source
+                        .read_u64(u64::MAX)
+                        .map_err(MonitorPayloadError::Data)?,
+                );
+            }
+            2 => target = Some(read_wire_location(&mut source).map_err(MonitorPayloadError::Data)?),
+            3 => {
+                setup_id = Some(
+                    source
+                        .read_u64(u64::MAX)
+                        .map_err(MonitorPayloadError::Data)?,
+                );
+            }
+            4 => {
+                grant_id = Some(
+                    source
+                        .read_u64(u64::MAX)
+                        .map_err(MonitorPayloadError::Data)?,
+                );
+            }
+            _ => unreachable!("checked record index"),
+        }
+    }
     Ok(MonitorReqPayload {
-        grant_id: value_to_u64(required(&map, 5)?, 5)?,
-        watcher: value_to_location(required(&map, 1)?, 1)?,
-        ref_id: value_to_u64(required(&map, 2)?, 2)?,
-        target: value_to_location(required(&map, 3)?, 3)?,
-        setup_id: value_to_u64(required(&map, 4)?, 4)?,
+        grant_id: grant_id.ok_or(MonitorPayloadError::MissingKey { key: 5 })?,
+        watcher: checked_location(
+            &watcher.ok_or(MonitorPayloadError::MissingKey { key: 1 })?,
+            1,
+        )?,
+        ref_id: ref_id.ok_or(MonitorPayloadError::MissingKey { key: 2 })?,
+        target: checked_location(
+            &target.ok_or(MonitorPayloadError::MissingKey { key: 3 })?,
+            3,
+        )?,
+        setup_id: setup_id.ok_or(MonitorPayloadError::MissingKey { key: 4 })?,
     })
 }
 
@@ -1661,49 +1809,68 @@ fn validate_terminal_fault(end_reason: u8, fault_code: Option<i32>) -> Result<()
     Ok(())
 }
 
+const LINK_REQ_MEMBERS: &[Member<'static>] = &[
+    Member::new("linker", 1, 0),
+    Member::new("ref_id", 2, 0),
+    Member::new("target", 3, 0),
+    Member::new("policy_tag", 4, 0),
+    Member::new("reciprocate", 5, 0),
+    Member::new("setup_id", 6, 0),
+    Member::new("grant_id", 7, 0),
+    Member::new("reciprocal_ref", 8, 0),
+];
+
+const SETUP_RESULT_MEMBERS: &[Member<'static>] = &[
+    Member::new("setup_id", 1, 0),
+    Member::new("ref_id", 2, 0),
+    Member::new("target", 3, 0),
+    Member::new("status", 4, 0),
+];
+
+fn validate_link_req_tags(policy_tag: u8, reciprocate: u8) -> Result<(), MonitorPayloadError> {
+    if policy_tag > MAX_LINK_POLICY_TAG {
+        return Err(MonitorPayloadError::MalformedField {
+            key: 4,
+            expected: "a known partition policy tag (0..=4)",
+        });
+    }
+    if reciprocate > MAX_LINK_RECIPROCATE {
+        return Err(MonitorPayloadError::MalformedField {
+            key: 5,
+            expected: "a reciprocate flag (0 or 1)",
+        });
+    }
+    Ok(())
+}
+
 /// Encode a bounded cross-node link REQUEST / UNLINK payload.
 ///
 /// # Errors
 ///
-/// Returns [`MonitorPayloadError`] if CBOR serialization fails or the encoded
-/// payload exceeds [`MAX_LINK_PAYLOAD_BYTES`].
+/// Returns [`MonitorPayloadError`] if `policy_tag` or `reciprocate` is out of
+/// range or the encoded payload exceeds [`MAX_LINK_PAYLOAD_BYTES`].
 pub fn encode_link_req_payload(payload: &LinkReqPayload) -> Result<Vec<u8>, MonitorPayloadError> {
-    let value = Value::Map(vec![
-        (
-            Value::Integer(Integer::from(1u64)),
-            location_to_value(payload.linker),
-        ),
-        (
-            Value::Integer(Integer::from(2u64)),
-            Value::Integer(Integer::from(payload.ref_id)),
-        ),
-        (
-            Value::Integer(Integer::from(3u64)),
-            location_to_value(payload.target),
-        ),
-        (
-            Value::Integer(Integer::from(4u64)),
-            Value::Integer(Integer::from(payload.policy_tag)),
-        ),
-        (
-            Value::Integer(Integer::from(5u64)),
-            Value::Integer(Integer::from(payload.reciprocate)),
-        ),
-        (
-            Value::Integer(Integer::from(6u64)),
-            Value::Integer(Integer::from(payload.setup_id)),
-        ),
-        (
-            Value::Integer(7u64.into()),
-            Value::Integer(payload.grant_id.into()),
-        ),
-        (
-            Value::Integer(8u64.into()),
-            Value::Integer(payload.reciprocal_ref.into()),
-        ),
-    ]);
-    let mut bytes = Vec::new();
-    ciborium::ser::into_writer(&value, &mut bytes).map_err(MonitorPayloadError::CborEncode)?;
+    validate_link_req_tags(payload.policy_tag, payload.reciprocate)?;
+    let mut sink = Sink::new(Format::Cbor);
+    sink.record_begin(Table::new(LINK_REQ_MEMBERS, true));
+    sink.field(0);
+    write_location(payload.linker, &mut sink);
+    sink.field(1);
+    sink.u64(payload.ref_id);
+    sink.field(2);
+    write_location(payload.target, &mut sink);
+    sink.field(3);
+    sink.u64(u64::from(payload.policy_tag));
+    sink.field(4);
+    sink.u64(u64::from(payload.reciprocate));
+    sink.field(5);
+    sink.u64(payload.setup_id);
+    sink.field(6);
+    sink.u64(payload.grant_id);
+    sink.field(7);
+    sink.u64(payload.reciprocal_ref);
+    sink.record_end();
+    let bytes = sink.finish();
     if bytes.len() > MAX_LINK_PAYLOAD_BYTES {
         return Err(MonitorPayloadError::PayloadTooLarge {
             len: bytes.len(),
@@ -1717,10 +1884,11 @@ pub fn encode_link_req_payload(payload: &LinkReqPayload) -> Result<Vec<u8>, Moni
 ///
 /// # Errors
 ///
-/// Returns [`MonitorPayloadError`] if the payload is too large, malformed, or
-/// contains unknown / duplicate / missing keys. The decode bar is HIGHER-stakes
-/// than monitor: a fabricated link request would register a link that can later
-/// crash a real actor, so the exact-keys / range checks are not optional.
+/// Returns [`MonitorPayloadError`] if the payload is too large, malformed,
+/// carries trailing bytes, has out-of-range tags, or contains unknown /
+/// duplicate / missing keys. The decode bar is HIGHER-stakes than monitor: a
+/// fabricated link request would register a link that can later crash a real
+/// actor, so the exact-keys / range checks are not optional.
 pub fn decode_link_req_payload(bytes: &[u8]) -> Result<LinkReqPayload, MonitorPayloadError> {
     if bytes.len() > MAX_LINK_PAYLOAD_BYTES {
         return Err(MonitorPayloadError::PayloadTooLarge {
@@ -1728,18 +1896,97 @@ pub fn decode_link_req_payload(bytes: &[u8]) -> Result<LinkReqPayload, MonitorPa
             max: MAX_LINK_PAYLOAD_BYTES,
         });
     }
-    let value: Value = ciborium::de::from_reader(bytes).map_err(MonitorPayloadError::CborDecode)?;
-    let map = collect_map(&value)?;
-    ensure_exact_keys(&map, &[1, 2, 3, 4, 5, 6, 7, 8])?;
+    let mut source = Source::new(Format::Cbor, bytes)
+        .map_err(MonitorPayloadError::Data)?
+        .reject_unknown_fields();
+    source
+        .record_begin(Table::new(LINK_REQ_MEMBERS, true))
+        .map_err(MonitorPayloadError::Data)?;
+    let mut linker = None;
+    let mut ref_id = None;
+    let mut target = None;
+    let mut policy_tag = None;
+    let mut reciprocate = None;
+    let mut setup_id = None;
+    let mut grant_id = None;
+    let mut reciprocal_ref = None;
+    while let Some(index) = source.record_next().map_err(MonitorPayloadError::Data)? {
+        match index {
+            0 => linker = Some(read_wire_location(&mut source).map_err(MonitorPayloadError::Data)?),
+            1 => {
+                ref_id = Some(
+                    source
+                        .read_u64(u64::MAX)
+                        .map_err(MonitorPayloadError::Data)?,
+                );
+            }
+            2 => target = Some(read_wire_location(&mut source).map_err(MonitorPayloadError::Data)?),
+            3 => {
+                let raw = source
+                    .read_u64(u64::from(u8::MAX))
+                    .map_err(MonitorPayloadError::Data)?;
+                policy_tag =
+                    Some(
+                        u8::try_from(raw).map_err(|_| MonitorPayloadError::MalformedField {
+                            key: 4,
+                            expected: "a known partition policy tag (0..=4)",
+                        })?,
+                    );
+            }
+            4 => {
+                let raw = source
+                    .read_u64(u64::from(u8::MAX))
+                    .map_err(MonitorPayloadError::Data)?;
+                reciprocate =
+                    Some(
+                        u8::try_from(raw).map_err(|_| MonitorPayloadError::MalformedField {
+                            key: 5,
+                            expected: "a reciprocate flag (0 or 1)",
+                        })?,
+                    );
+            }
+            5 => {
+                setup_id = Some(
+                    source
+                        .read_u64(u64::MAX)
+                        .map_err(MonitorPayloadError::Data)?,
+                );
+            }
+            6 => {
+                grant_id = Some(
+                    source
+                        .read_u64(u64::MAX)
+                        .map_err(MonitorPayloadError::Data)?,
+                );
+            }
+            7 => {
+                reciprocal_ref = Some(
+                    source
+                        .read_u64(u64::MAX)
+                        .map_err(MonitorPayloadError::Data)?,
+                );
+            }
+            _ => unreachable!("checked record index"),
+        }
+    }
+    let policy_tag = policy_tag.ok_or(MonitorPayloadError::MissingKey { key: 4 })?;
+    let reciprocate = reciprocate.ok_or(MonitorPayloadError::MissingKey { key: 5 })?;
+    validate_link_req_tags(policy_tag, reciprocate)?;
     Ok(LinkReqPayload {
-        grant_id: value_to_u64(required(&map, 7)?, 7)?,
-        reciprocal_ref: value_to_u64(required(&map, 8)?, 8)?,
-        linker: value_to_location(required(&map, 1)?, 1)?,
-        ref_id: value_to_u64(required(&map, 2)?, 2)?,
-        target: value_to_location(required(&map, 3)?, 3)?,
-        policy_tag: value_to_u8(required(&map, 4)?, 4)?,
-        reciprocate: value_to_u8(required(&map, 5)?, 5)?,
-        setup_id: value_to_u64(required(&map, 6)?, 6)?,
+        grant_id: grant_id.ok_or(MonitorPayloadError::MissingKey { key: 7 })?,
+        reciprocal_ref: reciprocal_ref.ok_or(MonitorPayloadError::MissingKey { key: 8 })?,
+        linker: checked_location(
+            &linker.ok_or(MonitorPayloadError::MissingKey { key: 1 })?,
+            1,
+        )?,
+        ref_id: ref_id.ok_or(MonitorPayloadError::MissingKey { key: 2 })?,
+        target: checked_location(
+            &target.ok_or(MonitorPayloadError::MissingKey { key: 3 })?,
+            3,
+        )?,
+        policy_tag,
+        reciprocate,
+        setup_id: setup_id.ok_or(MonitorPayloadError::MissingKey { key: 6 })?,
     })
 }
 
@@ -1747,31 +1994,29 @@ pub fn decode_link_req_payload(bytes: &[u8]) -> Result<LinkReqPayload, MonitorPa
 ///
 /// # Errors
 ///
-/// Returns [`MonitorPayloadError`] if CBOR serialization fails or the encoded
+/// Returns [`MonitorPayloadError`] if `status` is unknown or the encoded
 /// payload exceeds [`MAX_LINK_PAYLOAD_BYTES`].
 pub fn encode_setup_result_payload(
     payload: &SetupResultPayload,
 ) -> Result<Vec<u8>, MonitorPayloadError> {
-    let value = Value::Map(vec![
-        (
-            Value::Integer(Integer::from(1u64)),
-            Value::Integer(Integer::from(payload.setup_id)),
-        ),
-        (
-            Value::Integer(Integer::from(2u64)),
-            Value::Integer(Integer::from(payload.ref_id)),
-        ),
-        (
-            Value::Integer(Integer::from(3u64)),
-            location_to_value(payload.target),
-        ),
-        (
-            Value::Integer(Integer::from(4u64)),
-            Value::Integer(Integer::from(payload.status)),
-        ),
-    ]);
-    let mut bytes = Vec::new();
-    ciborium::ser::into_writer(&value, &mut bytes).map_err(MonitorPayloadError::CborEncode)?;
+    if payload.status > SETUP_STATUS_REFUSED {
+        return Err(MonitorPayloadError::MalformedField {
+            key: 4,
+            expected: "a known setup status (0..=3)",
+        });
+    }
+    let mut sink = Sink::new(Format::Cbor);
+    sink.record_begin(Table::new(SETUP_RESULT_MEMBERS, true));
+    sink.field(0);
+    sink.u64(payload.setup_id);
+    sink.field(1);
+    sink.u64(payload.ref_id);
+    sink.field(2);
+    write_location(payload.target, &mut sink);
+    sink.field(3);
+    sink.u64(u64::from(payload.status));
+    sink.record_end();
+    let bytes = sink.finish();
     if bytes.len() > MAX_LINK_PAYLOAD_BYTES {
         return Err(MonitorPayloadError::PayloadTooLarge {
             len: bytes.len(),
@@ -1785,8 +2030,9 @@ pub fn encode_setup_result_payload(
 ///
 /// # Errors
 ///
-/// Returns [`MonitorPayloadError`] if the payload is oversized, malformed, has
-/// unknown keys, or carries an unknown setup status.
+/// Returns [`MonitorPayloadError`] if the payload is oversized, malformed,
+/// carries trailing bytes, has unknown keys, or carries an unknown setup
+/// status.
 pub fn decode_setup_result_payload(
     bytes: &[u8],
 ) -> Result<SetupResultPayload, MonitorPayloadError> {
@@ -1796,10 +2042,49 @@ pub fn decode_setup_result_payload(
             max: MAX_LINK_PAYLOAD_BYTES,
         });
     }
-    let value: Value = ciborium::de::from_reader(bytes).map_err(MonitorPayloadError::CborDecode)?;
-    let map = collect_map(&value)?;
-    ensure_exact_keys(&map, &[1, 2, 3, 4])?;
-    let status = value_to_u8(required(&map, 4)?, 4)?;
+    let mut source = Source::new(Format::Cbor, bytes)
+        .map_err(MonitorPayloadError::Data)?
+        .reject_unknown_fields();
+    source
+        .record_begin(Table::new(SETUP_RESULT_MEMBERS, true))
+        .map_err(MonitorPayloadError::Data)?;
+    let mut setup_id = None;
+    let mut ref_id = None;
+    let mut target = None;
+    let mut status = None;
+    while let Some(index) = source.record_next().map_err(MonitorPayloadError::Data)? {
+        match index {
+            0 => {
+                setup_id = Some(
+                    source
+                        .read_u64(u64::MAX)
+                        .map_err(MonitorPayloadError::Data)?,
+                );
+            }
+            1 => {
+                ref_id = Some(
+                    source
+                        .read_u64(u64::MAX)
+                        .map_err(MonitorPayloadError::Data)?,
+                );
+            }
+            2 => target = Some(read_wire_location(&mut source).map_err(MonitorPayloadError::Data)?),
+            3 => {
+                let raw = source
+                    .read_u64(u64::from(u8::MAX))
+                    .map_err(MonitorPayloadError::Data)?;
+                status =
+                    Some(
+                        u8::try_from(raw).map_err(|_| MonitorPayloadError::MalformedField {
+                            key: 4,
+                            expected: "a known setup status (0..=3)",
+                        })?,
+                    );
+            }
+            _ => unreachable!("checked record index"),
+        }
+    }
+    let status = status.ok_or(MonitorPayloadError::MissingKey { key: 4 })?;
     if status > SETUP_STATUS_REFUSED {
         return Err(MonitorPayloadError::MalformedField {
             key: 4,
@@ -1807,9 +2092,12 @@ pub fn decode_setup_result_payload(
         });
     }
     Ok(SetupResultPayload {
-        setup_id: value_to_u64(required(&map, 1)?, 1)?,
-        ref_id: value_to_u64(required(&map, 2)?, 2)?,
-        target: value_to_location(required(&map, 3)?, 3)?,
+        setup_id: setup_id.ok_or(MonitorPayloadError::MissingKey { key: 1 })?,
+        ref_id: ref_id.ok_or(MonitorPayloadError::MissingKey { key: 2 })?,
+        target: checked_location(
+            &target.ok_or(MonitorPayloadError::MissingKey { key: 3 })?,
+            3,
+        )?,
         status,
     })
 }
@@ -1840,17 +2128,17 @@ pub fn decode_link_down_payload(bytes: &[u8]) -> Result<MonitorDownPayload, Moni
     decode_monitor_down_payload(bytes)
 }
 
-fn control_frame_from_value(value: &Value) -> Result<ControlFrame, DecodeError> {
+fn control_frame_from_value(value: &CodecValue) -> Result<ControlFrame, DecodeError> {
     let map = collect_map(value)?;
     control_frame_from_map(&map)
 }
 
-fn envelope_frame_from_value(value: &Value) -> Result<EnvelopeFrame, DecodeError> {
+fn envelope_frame_from_value(value: &CodecValue) -> Result<EnvelopeFrame, DecodeError> {
     let map = collect_map(value)?;
     envelope_frame_from_map(&map)
 }
 
-fn control_frame_from_map(map: &BTreeMap<u64, &Value>) -> Result<ControlFrame, DecodeError> {
+fn control_frame_from_map(map: &BTreeMap<u64, &CodecValue>) -> Result<ControlFrame, DecodeError> {
     ensure_frame_type(map, FRAME_TYPE_CONTROL)?;
     ensure_exact_keys(map, &[1, 2, 3, 4])?;
     Ok(ControlFrame {
@@ -1860,7 +2148,7 @@ fn control_frame_from_map(map: &BTreeMap<u64, &Value>) -> Result<ControlFrame, D
     })
 }
 
-fn envelope_frame_from_map(map: &BTreeMap<u64, &Value>) -> Result<EnvelopeFrame, DecodeError> {
+fn envelope_frame_from_map(map: &BTreeMap<u64, &CodecValue>) -> Result<EnvelopeFrame, DecodeError> {
     ensure_frame_type(map, FRAME_TYPE_ENVELOPE)?;
     ensure_exact_keys(map, &[1, 2, 3, 4, 5, 6, 7, 8])?;
     let frame = EnvelopeFrame {
@@ -1871,7 +2159,7 @@ fn envelope_frame_from_map(map: &BTreeMap<u64, &Value>) -> Result<EnvelopeFrame,
         payload: value_to_bytes(required(map, 6)?, 6)?,
         request_id: value_to_u64(required(map, 7)?, 7)?,
         budget_ns: match required(map, 8)? {
-            Value::Null => None,
+            CodecValue::Null => None,
             value => Some(value_to_u64(value, 8)?),
         },
     };
@@ -1881,8 +2169,8 @@ fn envelope_frame_from_map(map: &BTreeMap<u64, &Value>) -> Result<EnvelopeFrame,
     Ok(frame)
 }
 
-fn collect_map(value: &Value) -> Result<BTreeMap<u64, &Value>, DecodeError> {
-    let Value::Map(entries) = value else {
+fn collect_map(value: &CodecValue) -> Result<BTreeMap<u64, &CodecValue>, DecodeError> {
+    let CodecValue::Map(entries) = value else {
         return Err(DecodeError::MalformedFrame {
             reason: "top-level CBOR item is not a map",
         });
@@ -1898,16 +2186,15 @@ fn collect_map(value: &Value) -> Result<BTreeMap<u64, &Value>, DecodeError> {
     Ok(map)
 }
 
-fn key_to_u64(value: &Value) -> Result<u64, DecodeError> {
-    let Value::Integer(integer) = value else {
+fn key_to_u64(value: &CodecValue) -> Result<u64, DecodeError> {
+    let CodecValue::Int(raw) = value else {
         return Err(DecodeError::MalformedKey);
     };
-    let raw = integer_to_i128(*integer);
-    u64::try_from(raw).map_err(|_| DecodeError::MalformedKey)
+    u64::try_from(*raw).map_err(|_| DecodeError::MalformedKey)
 }
 
 fn ensure_exact_keys(
-    map: &BTreeMap<u64, &Value>,
+    map: &BTreeMap<u64, &CodecValue>,
     expected_keys: &[u64],
 ) -> Result<(), DecodeError> {
     for key in expected_keys {
@@ -1924,7 +2211,7 @@ fn ensure_exact_keys(
 }
 
 fn ensure_frame_type(
-    map: &BTreeMap<u64, &Value>,
+    map: &BTreeMap<u64, &CodecValue>,
     expected_frame_type: u8,
 ) -> Result<(), DecodeError> {
     let found = frame_type_from_map(map)?;
@@ -1935,21 +2222,24 @@ fn ensure_frame_type(
     }
 }
 
-fn frame_type_from_map(map: &BTreeMap<u64, &Value>) -> Result<i64, DecodeError> {
+fn frame_type_from_map(map: &BTreeMap<u64, &CodecValue>) -> Result<i64, DecodeError> {
     let value = map.get(&2).copied().ok_or(DecodeError::FrameTypeMissing)?;
-    let Value::Integer(integer) = value else {
+    let CodecValue::Int(integer) = value else {
         return Err(DecodeError::FrameTypeMalformed);
     };
-    i64::try_from(integer_to_i128(*integer)).map_err(|_| DecodeError::FrameTypeMalformed)
+    i64::try_from(*integer).map_err(|_| DecodeError::FrameTypeMalformed)
 }
 
-fn required<'a>(map: &'a BTreeMap<u64, &Value>, key: u64) -> Result<&'a Value, DecodeError> {
+fn required<'a>(
+    map: &'a BTreeMap<u64, &CodecValue>,
+    key: u64,
+) -> Result<&'a CodecValue, DecodeError> {
     map.get(&key)
         .copied()
         .ok_or(DecodeError::MissingKey { key })
 }
 
-fn value_to_u8(value: &Value, key: u64) -> Result<u8, DecodeError> {
+fn value_to_u8(value: &CodecValue, key: u64) -> Result<u8, DecodeError> {
     let integer = value_to_integer(value, key, "a u8 integer")?;
     u8::try_from(integer).map_err(|_| DecodeError::MalformedField {
         key,
@@ -1957,7 +2247,7 @@ fn value_to_u8(value: &Value, key: u64) -> Result<u8, DecodeError> {
     })
 }
 
-fn value_to_u64(value: &Value, key: u64) -> Result<u64, DecodeError> {
+fn value_to_u64(value: &CodecValue, key: u64) -> Result<u64, DecodeError> {
     let integer = value_to_integer(value, key, "a u64 integer")?;
     u64::try_from(integer).map_err(|_| DecodeError::MalformedField {
         key,
@@ -1965,16 +2255,20 @@ fn value_to_u64(value: &Value, key: u64) -> Result<u64, DecodeError> {
     })
 }
 
-fn value_to_integer(value: &Value, key: u64, expected: &'static str) -> Result<i128, DecodeError> {
+fn value_to_integer(
+    value: &CodecValue,
+    key: u64,
+    expected: &'static str,
+) -> Result<i128, DecodeError> {
     match value {
-        Value::Integer(integer) => Ok(integer_to_i128(*integer)),
+        CodecValue::Int(integer) => Ok(*integer),
         _ => Err(DecodeError::MalformedField { key, expected }),
     }
 }
 
-fn value_to_bytes(value: &Value, key: u64) -> Result<Vec<u8>, DecodeError> {
+fn value_to_bytes(value: &CodecValue, key: u64) -> Result<Vec<u8>, DecodeError> {
     match value {
-        Value::Bytes(bytes) => Ok(bytes.clone()),
+        CodecValue::Bytes(bytes) => Ok(bytes.clone()),
         _ => Err(DecodeError::MalformedField {
             key,
             expected: "a CBOR byte string",
@@ -1982,9 +2276,9 @@ fn value_to_bytes(value: &Value, key: u64) -> Result<Vec<u8>, DecodeError> {
     }
 }
 
-fn value_to_text(value: &Value, key: u64) -> Result<String, DecodeError> {
+fn value_to_text(value: &CodecValue, key: u64) -> Result<String, DecodeError> {
     match value {
-        Value::Text(text) => Ok(text.clone()),
+        CodecValue::Str(text) => Ok(text.clone()),
         _ => Err(DecodeError::MalformedField {
             key,
             expected: "a CBOR text string",
@@ -1992,18 +2286,66 @@ fn value_to_text(value: &Value, key: u64) -> Result<String, DecodeError> {
     }
 }
 
-fn node_id_to_value(node_id: NodeId) -> Value {
-    Value::Bytes(node_id.to_bytes().to_vec())
+const WIRE_LOCATION_MEMBERS: &[Member<'static>] = &[
+    Member::new("node", 1, 0),
+    Member::new("target_id", 2, 0),
+    Member::new("incarnation", 3, 0),
+    Member::new("target_kind", 4, 0),
+];
+
+fn write_location(location: Location, sink: &mut Sink<'_>) {
+    sink.record_begin(Table::new(WIRE_LOCATION_MEMBERS, true));
+    sink.field(0);
+    sink.bytes(&location.node().to_bytes());
+    sink.field(1);
+    sink.u64(location.target().id());
+    sink.field(2);
+    sink.u64(u64::from(location.incarnation()));
+    sink.field(3);
+    sink.u64(u64::from(location.target().kind()));
+    sink.record_end();
 }
 
-fn value_to_node_id(value: &Value, key: u64) -> Result<NodeId, DecodeError> {
-    let Value::Bytes(bytes) = value else {
-        return Err(DecodeError::MalformedField {
-            key,
-            expected: "a 16-byte node id",
-        });
-    };
-    checked_node_id(bytes, key)
+fn write_optional_location(location: Option<Location>, sink: &mut Sink<'_>) {
+    match location {
+        Some(location) => write_location(location, sink),
+        None => sink.null(),
+    }
+}
+
+fn read_wire_location(
+    source: &mut Source<'_>,
+) -> Result<protocol::WireLocation, hew_codec::DecodeError> {
+    source.record_begin(Table::new(WIRE_LOCATION_MEMBERS, true))?;
+    let mut node = None;
+    let mut target_id = None;
+    let mut incarnation = None;
+    let mut target_kind = None;
+    while let Some(index) = source.record_next()? {
+        match index {
+            0 => node = Some(source.read_bytes()?),
+            1 => target_id = Some(source.read_u64(u64::MAX)?),
+            2 => {
+                incarnation = Some(
+                    u32::try_from(source.read_u64(u64::from(u32::MAX))?)
+                        .expect("checked integer width"),
+                );
+            }
+            3 => {
+                target_kind = Some(
+                    u32::try_from(source.read_u64(u64::from(u32::MAX))?)
+                        .expect("checked integer width"),
+                );
+            }
+            _ => unreachable!("checked record index"),
+        }
+    }
+    Ok(protocol::WireLocation {
+        node: node.expect("checked required field"),
+        target_id: target_id.expect("checked required field"),
+        incarnation: incarnation.expect("checked required field"),
+        target_kind: target_kind.expect("checked required field"),
+    })
 }
 
 fn wire_location(location: Location) -> protocol::WireLocation {
@@ -2058,66 +2400,153 @@ fn validate_cleanup_fault(fault: Option<&(i32, String)>) -> Result<(), MonitorPa
     }
 }
 
-fn location_to_value(location: Location) -> Value {
-    Value::Map(vec![
+fn location_to_value(location: Location) -> CodecValue {
+    CodecValue::Map(vec![
         (
-            Value::Integer(Integer::from(1u64)),
-            node_id_to_value(location.node()),
+            CodecValue::Int(1),
+            CodecValue::Bytes(location.node().to_bytes().to_vec()),
         ),
         (
-            Value::Integer(Integer::from(2u64)),
-            Value::Integer(Integer::from(location.target().id())),
+            CodecValue::Int(2),
+            CodecValue::Int(i128::from(location.target().id())),
         ),
         (
-            Value::Integer(Integer::from(3u64)),
-            Value::Integer(Integer::from(location.incarnation())),
+            CodecValue::Int(3),
+            CodecValue::Int(i128::from(location.incarnation())),
         ),
         (
-            Value::Integer(Integer::from(4u64)),
-            Value::Integer(Integer::from(location.target().kind())),
+            CodecValue::Int(4),
+            CodecValue::Int(i128::from(location.target().kind())),
         ),
     ])
 }
 
-fn location_option_to_value(location: Option<Location>) -> Value {
-    location.map_or(Value::Null, location_to_value)
+fn location_option_to_value(location: Option<Location>) -> CodecValue {
+    location.map_or(CodecValue::Null, location_to_value)
 }
 
-fn value_to_location(value: &Value, key: u64) -> Result<Location, DecodeError> {
-    let map = collect_map(value).map_err(|_| DecodeError::MalformedField {
+fn value_to_location(value: &CodecValue, key: u64) -> Result<Location, DecodeError> {
+    let mut source = Source::from_value(Format::Cbor, value.clone()).reject_unknown_fields();
+    let wire = read_wire_location(&mut source).map_err(|_| DecodeError::MalformedField {
         key,
         expected: "a location map",
     })?;
-    ensure_exact_keys(&map, &[1, 2, 3, 4])?;
-    let node = value_to_node_id(required(&map, 1)?, key)?;
-    let slot = value_to_u64(required(&map, 2)?, key)?;
-    let incarnation_raw = value_to_u64(required(&map, 3)?, key)?;
-    let incarnation = u32::try_from(incarnation_raw).map_err(|_| DecodeError::MalformedField {
-        key,
-        expected: "a location with a u32 session incarnation",
-    })?;
-    let kind = value_to_u64(required(&map, 4)?, key)?;
-    let kind = u32::try_from(kind).map_err(|_| DecodeError::MalformedField {
-        key,
-        expected: "a known location target kind",
-    })?;
-    Location::try_from(crate::node_identity::HewLocation {
-        node: node.into(),
-        target_id: slot,
-        incarnation,
-        target_kind: kind,
-    })
-    .map_err(|_| DecodeError::MalformedField {
-        key,
-        expected: "a location with a known target kind and non-zero identity and session",
-    })
+    checked_location(&wire, key)
 }
 
-fn value_to_location_option(value: &Value, key: u64) -> Result<Option<Location>, DecodeError> {
-    if matches!(value, Value::Null) {
+fn value_to_location_option(value: &CodecValue, key: u64) -> Result<Option<Location>, DecodeError> {
+    if matches!(value, CodecValue::Null) {
         Ok(None)
     } else {
         value_to_location(value, key).map(Some)
+    }
+}
+
+#[derive(Clone, Copy)]
+struct CodecValueSeed {
+    depth: usize,
+}
+
+impl CodecValueSeed {
+    fn enter<E: de::Error>(self) -> Result<Self, E> {
+        if self.depth >= hew_codec::MAX_DEPTH {
+            return Err(E::custom(format_args!(
+                "nesting exceeds the limit of {}",
+                hew_codec::MAX_DEPTH
+            )));
+        }
+        Ok(Self {
+            depth: self.depth + 1,
+        })
+    }
+}
+
+impl<'de> DeserializeSeed<'de> for CodecValueSeed {
+    type Value = CodecValue;
+
+    fn deserialize<D: Deserializer<'de>>(self, deserializer: D) -> Result<CodecValue, D::Error> {
+        deserializer.deserialize_any(self)
+    }
+}
+
+impl<'de> Visitor<'de> for CodecValueSeed {
+    type Value = CodecValue;
+
+    fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str("a CBOR value")
+    }
+
+    fn visit_unit<E>(self) -> Result<CodecValue, E> {
+        Ok(CodecValue::Null)
+    }
+
+    fn visit_none<E>(self) -> Result<CodecValue, E> {
+        Ok(CodecValue::Null)
+    }
+
+    fn visit_some<D: Deserializer<'de>>(self, deserializer: D) -> Result<CodecValue, D::Error> {
+        self.deserialize(deserializer)
+    }
+
+    fn visit_bool<E>(self, value: bool) -> Result<CodecValue, E> {
+        Ok(CodecValue::Bool(value))
+    }
+
+    fn visit_i64<E>(self, value: i64) -> Result<CodecValue, E> {
+        Ok(CodecValue::Int(i128::from(value)))
+    }
+
+    fn visit_u64<E>(self, value: u64) -> Result<CodecValue, E> {
+        Ok(CodecValue::Int(i128::from(value)))
+    }
+
+    fn visit_i128<E>(self, value: i128) -> Result<CodecValue, E> {
+        Ok(CodecValue::Int(value))
+    }
+
+    fn visit_u128<E: de::Error>(self, value: u128) -> Result<CodecValue, E> {
+        i128::try_from(value)
+            .map(CodecValue::Int)
+            .map_err(|_| E::custom("integer exceeds 128 bits"))
+    }
+
+    fn visit_f64<E>(self, value: f64) -> Result<CodecValue, E> {
+        Ok(CodecValue::Float(value))
+    }
+
+    fn visit_str<E>(self, value: &str) -> Result<CodecValue, E> {
+        Ok(CodecValue::Str(value.to_owned()))
+    }
+
+    fn visit_string<E>(self, value: String) -> Result<CodecValue, E> {
+        Ok(CodecValue::Str(value))
+    }
+
+    fn visit_bytes<E>(self, value: &[u8]) -> Result<CodecValue, E> {
+        Ok(CodecValue::Bytes(value.to_vec()))
+    }
+
+    fn visit_byte_buf<E>(self, value: Vec<u8>) -> Result<CodecValue, E> {
+        Ok(CodecValue::Bytes(value))
+    }
+
+    fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<CodecValue, A::Error> {
+        let inner = self.enter()?;
+        let mut items = Vec::new();
+        while let Some(item) = seq.next_element_seed(inner)? {
+            items.push(item);
+        }
+        Ok(CodecValue::Seq(items))
+    }
+
+    fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<CodecValue, A::Error> {
+        let inner = self.enter()?;
+        let mut entries = Vec::new();
+        while let Some(key) = map.next_key_seed(inner)? {
+            let value = map.next_value_seed(inner)?;
+            entries.push((key, value));
+        }
+        Ok(CodecValue::Map(entries))
     }
 }
 
@@ -2167,10 +2596,6 @@ pub(crate) fn validate_registry_gossip_payload(
         });
     }
     Ok(())
-}
-
-fn integer_to_i128(integer: Integer) -> i128 {
-    integer.into()
 }
 
 fn ensure_wire_version(version: u8) -> Result<(), DecodeError> {

@@ -52,22 +52,46 @@
 //! registration is rejected.
 
 /// Why a metric registration was rejected.
+///
+/// The registry counts every rejection in its `hew_metrics_*_dropped_total`
+/// self-metrics, visible in the scrape.
 pub enum MetricsError {
-    /// The name was malformed, exceeded a registry cap, or collided with a
-    /// runtime built-in metric. The registry counts the rejection in its
-    /// `hew_metrics_*_dropped_total` self-metrics, visible in the scrape.
-    Rejected(string);
+    /// The metric name was empty, too long, or contained invalid characters.
+    InvalidName(string);
+    /// The metric name (or its rendered Prometheus series name) collides with
+    /// a reserved runtime built-in metric.
+    ReservedName(string);
+    /// An existing user metric already uses the name with a different kind or
+    /// renders to the same Prometheus series name.
+    Collision(string);
+    /// The bounded metric-name registry reached its capacity limit.
+    CapacityExceeded(string);
 }
 
 impl Display for MetricsError {
     fn fmt(self) -> string {
         match self {
-            MetricsError.Rejected(reason) => reason,
+            MetricsError.InvalidName(name) => f"invalid metric name `{name}`",
+            MetricsError.ReservedName(name) => f"metric name `{name}` collides with a reserved runtime built-in",
+            MetricsError.Collision(name) => f"metric name `{name}` collides with an existing user metric",
+            MetricsError.CapacityExceeded(name) => f"metric registry capacity exceeded registering `{name}`",
         }
     }
 }
 
 impl Error for MetricsError {}
+
+fn registration_error(code: i64, name: string) -> MetricsError {
+    if code == -2 {
+        MetricsError.ReservedName(name)
+    } else if code == -3 {
+        MetricsError.Collision(name)
+    } else if code == -4 {
+        MetricsError.CapacityExceeded(name)
+    } else {
+        MetricsError.InvalidName(name)
+    }
+}
 
 /// A monotonic counter handle.
 ///
@@ -202,7 +226,7 @@ pub fn counter(name: string) -> Result<Counter, MetricsError> {
     let id = unsafe {
         hew_metric_counter_register(name)
     };
-    if id < 0 { .Err(MetricsError.Rejected(name)) } else { .Ok(Counter { id: id }) }
+    if id < 0 { .Err(registration_error(id, name)) } else { .Ok(Counter { id: id }) }
 }
 
 /// Register (or get) a gauge named `name`.
@@ -212,7 +236,7 @@ pub fn gauge(name: string) -> Result<Gauge, MetricsError> {
     let id = unsafe {
         hew_metric_gauge_register(name)
     };
-    if id < 0 { .Err(MetricsError.Rejected(name)) } else { .Ok(Gauge { id: id }) }
+    if id < 0 { .Err(registration_error(id, name)) } else { .Ok(Gauge { id: id }) }
 }
 
 /// Register (or get) a histogram named `name`.
@@ -225,7 +249,7 @@ pub fn histogram(name: string) -> Result<Histogram, MetricsError> {
     let id = unsafe {
         hew_metric_histogram_register_simple(name)
     };
-    if id < 0 { .Err(MetricsError.Rejected(name)) } else { .Ok(Histogram { id: id }) }
+    if id < 0 { .Err(registration_error(id, name)) } else { .Ok(Histogram { id: id }) }
 }
 
 // ── FFI bindings ──────────────────────────────────────────────────────

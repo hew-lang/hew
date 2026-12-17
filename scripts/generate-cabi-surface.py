@@ -1,9 +1,11 @@
 #!/usr/bin/env python3
-"""Generate and verify the census-only C ABI manifest.
+"""Generate and verify the C ABI surface manifest, header, and codegen tables.
 
-The manifest deliberately records source facts without supplying ownership
-contracts. Its rows are an authority boundary: consumers that mint ownership
-behaviour must reject every row until a later measured slice changes it.
+Every live `#[no_mangle]` runtime/stdlib export must appear in
+`scripts/runtime-export-classification.toml` (or its generated declaration
+projection) with no dead or non-exported entries. Measured ownership contracts
+from `[[ownership.contracts]]` are projected directly into `cabi-surface.json`
+and `hew_cabi_surface.h`; rows without a contract remain `"unmeasured"`.
 """
 
 from __future__ import annotations
@@ -371,7 +373,7 @@ def nul_and_extent(raw_signature: str) -> tuple[str, str]:
     return nul, extent
 
 
-def classification() -> dict[str, str]:
+def classification_and_ownership() -> tuple[dict[str, str], dict[str, dict[str, Any]]]:
     document = load_document(
         RUNTIME_EXPORT_CLASSIFICATION, GENERATED_RUNTIME_DECLARATIONS
     )
@@ -390,7 +392,42 @@ def classification() -> dict[str, str]:
                     f"{RUNTIME_EXPORT_CLASSIFICATION}: {symbol} is in both {result[symbol]} and {tier}"
                 )
             result[symbol] = tier
-    return result
+    ownership: dict[str, dict[str, Any]] = {}
+    contracts = document.get("ownership", {}).get("contracts", [])
+    if not isinstance(contracts, list):
+        raise ValueError(
+            f"{RUNTIME_EXPORT_CLASSIFICATION}: ownership.contracts must be a list"
+        )
+    for contract in contracts:
+        if not isinstance(contract, dict) or not isinstance(
+            contract.get("symbol"), str
+        ):
+            raise ValueError(
+                f"{RUNTIME_EXPORT_CLASSIFICATION}: ownership contract missing symbol"
+            )
+        symbol = contract["symbol"]
+        if symbol in ownership:
+            raise ValueError(
+                f"{RUNTIME_EXPORT_CLASSIFICATION}: duplicate ownership contract for {symbol}"
+            )
+        projected: dict[str, Any] = {
+            "result": contract["result"],
+            "params": list(contract["params"]),
+            "release_symbol": contract["release-symbol"],
+            "discharge_depth": contract["discharge-depth"],
+        }
+        if contract.get("result-retention"):
+            projected["result_retention"] = contract["result-retention"]
+        if contract.get("resource-result-type"):
+            projected["resource_result_type"] = contract["resource-result-type"]
+        if contract.get("resource-param-types"):
+            projected["resource_param_types"] = list(contract["resource-param-types"])
+        ownership[symbol] = projected
+    return result, ownership
+
+
+def classification() -> dict[str, str]:
+    return classification_and_ownership()[0]
 
 
 @functools.lru_cache(maxsize=1)
@@ -586,9 +623,23 @@ def static_source() -> dict[str, dict[str, dict[str, str]]]:
 
 
 def expected_manifest() -> dict[str, Any]:
-    classes = classification()
+    classes, ownership_contracts = classification_and_ownership()
     functions = function_source()
     statics = static_source()
+
+    live_functions = set().union(*(set(rows) for rows in functions.values()))
+    unclassified = sorted(live_functions - set(classes))
+    if unclassified:
+        raise ValueError(
+            f"unclassified live exports missing from {RUNTIME_EXPORT_CLASSIFICATION}: "
+            + ", ".join(unclassified)
+        )
+    dead_classified = sorted(set(classes) - live_functions)
+    if dead_classified:
+        raise ValueError(
+            f"dead or non-exported symbols classified in {RUNTIME_EXPORT_CLASSIFICATION}: "
+            + ", ".join(dead_classified)
+        )
 
     def rows_for(
         source: dict[str, dict[str, dict[str, str]]],
@@ -613,9 +664,13 @@ def expected_manifest() -> dict[str, Any]:
                         if static and symbol.startswith("hew_layout_")
                         else "circuit-breaker-constant"
                         if static
-                        else classes.get(symbol, "unclassified-stdlib")
+                        else classes[symbol]
                     ),
-                    "ownership": "unmeasured",
+                    "ownership": (
+                        "unmeasured"
+                        if static
+                        else ownership_contracts.get(symbol, "unmeasured")
+                    ),
                 }
             )
         return rows
@@ -651,7 +706,24 @@ def clang_format(source: str) -> str:
     return result.stdout
 
 
+OWNERSHIP_ENUM = {
+    "none": "HEW_CABI_OWNERSHIP_NONE",
+    "borrowed": "HEW_CABI_OWNERSHIP_BORROWED",
+    "fresh": "HEW_CABI_OWNERSHIP_FRESH",
+    "owned": "HEW_CABI_OWNERSHIP_OWNED",
+    "retained": "HEW_CABI_OWNERSHIP_RETAINED",
+}
+
+
 def header_text(document: dict[str, Any]) -> str:
+    def ownership_fields(row: dict[str, Any]) -> tuple[str, str]:
+        ownership = row["ownership"]
+        if ownership == "unmeasured":
+            return "HEW_CABI_OWNERSHIP_UNMEASURED", "NULL"
+        enum_name = OWNERSHIP_ENUM[ownership["result"]]
+        release = ownership.get("release_symbol", "")
+        return enum_name, (c_string(release) if release else "NULL")
+
     def array(name: str, rows: list[dict[str, Any]]) -> str:
         entries = "".join(
             "    {"
@@ -666,7 +738,7 @@ def header_text(document: dict[str, Any]) -> str:
                     row["extent"],
                 )
             )
-            + ", HEW_CABI_OWNERSHIP_UNMEASURED},\n"
+            + f", {ownership_fields(row)[0]}, {ownership_fields(row)[1]}}},\n"
             for row in rows
         )
         return (
@@ -680,12 +752,18 @@ def header_text(document: dict[str, Any]) -> str:
         "#ifndef HEW_CABI_SURFACE_H\n#define HEW_CABI_SURFACE_H\n\n"
         "#include <stddef.h>\n\n"
         "enum hew_cabi_manifest_ownership {\n"
-        "    HEW_CABI_OWNERSHIP_UNMEASURED = 0\n};\n\n"
+        "    HEW_CABI_OWNERSHIP_UNMEASURED = 0,\n"
+        "    HEW_CABI_OWNERSHIP_NONE = 1,\n"
+        "    HEW_CABI_OWNERSHIP_BORROWED = 2,\n"
+        "    HEW_CABI_OWNERSHIP_FRESH = 3,\n"
+        "    HEW_CABI_OWNERSHIP_OWNED = 4,\n"
+        "    HEW_CABI_OWNERSHIP_RETAINED = 5\n};\n\n"
         "struct hew_cabi_manifest_row {\n"
         "    const char *symbol;\n    const char *signature;\n"
         "    const char *availability;\n    const char *classification;\n"
         "    const char *nul;\n    const char *extent;\n"
-        "    enum hew_cabi_manifest_ownership ownership;\n};\n\n"
+        "    enum hew_cabi_manifest_ownership ownership;\n"
+        "    const char *release_symbol;\n};\n\n"
         f"#define HEW_CABI_MANIFEST_FUNCTION_COUNT {len(document['functions'])}u\n"
         f"#define HEW_CABI_MANIFEST_STATIC_COUNT {len(document['statics'])}u\n\n"
         + array("hew_cabi_manifest_functions", document["functions"])
@@ -736,13 +814,9 @@ def validate_manifest(document: dict[str, Any], expected: dict[str, Any]) -> lis
                 errors.append(f"manifest {kind} `{symbol}` is duplicated")
                 continue
             by_symbol[symbol] = row
-            if row.get("ownership") != "unmeasured":
-                errors.append(
-                    f"manifest {kind} `{symbol}` ownership must be unmeasured"
-                )
             if "release_symbol" in row:
                 errors.append(
-                    f"manifest {kind} `{symbol}` is unmeasured and must not declare release_symbol"
+                    f"manifest {kind} `{symbol}` must not declare top-level release_symbol"
                 )
             unsupported = sorted(set(row) - required_fields)
             if unsupported:
@@ -780,7 +854,6 @@ def validate_manifest(document: dict[str, Any], expected: dict[str, Any]) -> lis
                 "symbol",
                 "signature",
                 "availability",
-                "ownership",
             }:
                 if row.get(field) != expected_by_symbol[symbol][field]:
                     errors.append(

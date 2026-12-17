@@ -418,6 +418,9 @@ impl Checker {
     /// Duplicate keys raise `TypeError::duplicate_definition` against the
     /// trait's span so the registry remains one-binding-per-key.
     pub(in crate::check) fn register_trait_lang_items(&mut self, td: &TraitDecl, span: Span) {
+        if !self.current_module_is_canonical_std {
+            return;
+        }
         let trait_path = self.declaration_identity(td.name);
         let Some(trait_id) = self.require_declaration_path(&trait_path, &span) else {
             return;
@@ -984,15 +987,9 @@ impl Checker {
         // `Self.Bar` projection is active while the signature resolves so
         // `Self.Item` becomes a deferred `Ty::AssocType` carrier instead of an
         // opaque named type.
-        let receiver_identity_is_valid =
-            self.validate_trait_receiver_identity_method(&trait_display, method);
-        let mut attributes = method.attributes.clone();
-        if !receiver_identity_is_valid {
-            attributes.retain(|attribute| attribute.name != "returns_receiver");
-        }
         let decl = FnDecl {
             origin: hew_parser::ast::DeclarationOrigin::Authored,
-            attributes,
+            attributes: method.attributes.clone(),
             is_generator: false,
             visibility: hew_parser::ast::Visibility::Private,
             name: method.name,
@@ -1018,68 +1015,6 @@ impl Checker {
             signature.associated = !method.params.first().is_some_and(|param| param.is_receiver);
         }
         self.current_trait_for_self_projection = prev_trait_self;
-    }
-
-    pub(in crate::check) fn trait_receiver_identity_is_structurally_valid(
-        method: &hew_parser::ast::TraitMethod,
-    ) -> bool {
-        let identity_attributes: Vec<_> = method
-            .attributes
-            .iter()
-            .filter(|attribute| attribute.name == "returns_receiver")
-            .collect();
-        if identity_attributes.is_empty() {
-            return false;
-        }
-
-        let returns_self_type = method.return_type.as_ref().is_some_and(|(ty, _)| {
-            matches!(
-                ty,
-                TypeExpr::Named { path, type_args }
-                    if path.as_single().is_some_and(|name| name.name.as_str() == "Self")
-                        && type_args.as_ref().is_none_or(Vec::is_empty)
-            )
-        });
-        let body_is_exact = method.body.as_ref().is_none_or(|body| {
-            let direct_self_tail = body.trailing_expr.as_deref().is_some_and(
-                |(expr, _)| matches!(expr, Expr::Ident(name) if name.name.as_str() == "self"),
-            );
-            direct_self_tail && !block_has_explicit_return(body)
-        });
-        identity_attributes.len() == 1
-            && identity_attributes[0].args.is_empty()
-            && method.consumes_self
-            && returns_self_type
-            && body_is_exact
-    }
-
-    pub(super) fn validate_trait_receiver_identity_method(
-        &mut self,
-        trait_name: &str,
-        method: &hew_parser::ast::TraitMethod,
-    ) -> bool {
-        let declares_identity = method
-            .attributes
-            .iter()
-            .any(|attribute| attribute.name == "returns_receiver");
-        if !declares_identity {
-            return false;
-        }
-        let valid = Self::trait_receiver_identity_is_structurally_valid(method);
-        if !valid {
-            self.report_error(
-                TypeErrorKind::InvalidOperation,
-                &method.span,
-                format!(
-                    "`#[returns_receiver]` on trait method `{trait_name}.{}` requires \
-                     one zero-argument attribute, a `consume self` receiver, the exact \
-                     `Self` return type, and any default body to have one direct trailing \
-                     `self` with no alternate `return` path",
-                    method.name
-                ),
-            );
-        }
-        valid
     }
 
     /// Substitute trait-side type references into impl-side concrete types.
@@ -1649,26 +1584,6 @@ impl Checker {
                 format!(
                     "impl method `{type_name}.{}` has a different receiver ownership \
                      contract than trait `{trait_name}`; `consume self` must match exactly",
-                    method.name
-                ),
-                &trait_method.span,
-                format!("trait method `{trait_name}.{}` declared here", method.name),
-            );
-            return;
-        }
-
-        if trait_sig.returns_receiver_identity != impl_sig.returns_receiver_identity {
-            self.report_error_with_note(
-                TypeErrorKind::TraitImplSignatureMismatch {
-                    trait_name: trait_name.clone(),
-                    method_name: method.name.to_string(),
-                    detail: "receiver identity",
-                },
-                &report_span,
-                format!(
-                    "impl method `{type_name}.{}` has a different `#[returns_receiver]` \
-                     contract than trait `{trait_name}`; exact receiver/result ownership \
-                     identity must match",
                     method.name
                 ),
                 &trait_method.span,

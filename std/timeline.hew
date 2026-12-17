@@ -27,6 +27,8 @@ impl Display for TimelineError {
     }
 }
 
+impl Error for TimelineError {}
+
 /// Capacity includes the initial value at revision zero.
 pub fn start<T>(initial: T, capacity: i64) -> Result<Timeline<T>, TimelineError> {
     if capacity < 1 {

@@ -38,14 +38,22 @@ pub fn transports(value: &str) -> Option<u8> {
 #[repr(i32)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum NodeFailure {
-    /// The supplied configuration is invalid.
+    /// The supplied configuration or endpoint URI is invalid.
     Config = -1,
-    /// The local identity or its cluster enrolment is invalid.
+    /// The local identity, session journal, cluster enrolment, or workload policy is invalid.
     Key = -2,
-    /// The peer could not be reached.
+    /// The peer could not be reached or has no active authenticated session.
     Unreachable = -3,
     /// The node or peer refused the operation.
     Refused = -4,
+    /// The requested transport carrier is disabled or unavailable on this node.
+    TransportUnavailable = -5,
+    /// A node is already active in this process.
+    AlreadyRunning = -6,
+    /// No node is currently active in this process.
+    NotRunning = -7,
+    /// Binding a configured listener endpoint failed.
+    BindFailed = -8,
 }
 
 #[cfg(test)]

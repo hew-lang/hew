@@ -72,9 +72,6 @@ impl<'checked> LowerCtx<'checked> {
             impl_body_plan: ImplBodyPlan::default(),
             method_call_rewrites: tc_output.method_call_rewrites.clone(),
             method_call_discharges_receiver: tc_output.method_call_discharges_receiver.clone(),
-            method_call_preserves_receiver_identity: tc_output
-                .method_call_preserves_receiver_identity
-                .clone(),
             width_cast_lowerings: tc_output.width_cast_lowerings.clone(),
             try_width_cast_lowerings: tc_output.try_width_cast_lowerings.clone(),
             actor_method_dispatch: tc_output.actor_method_dispatch.clone(),
@@ -382,11 +379,10 @@ impl<'checked> LowerCtx<'checked> {
         &self,
         key: &SpanKey,
         consumes_receiver: bool,
-        preserves_receiver: bool,
     ) -> IntentKind {
         if self.method_call_discharges_receiver.contains(key) {
             IntentKind::Discharge
-        } else if consumes_receiver && !preserves_receiver {
+        } else if consumes_receiver {
             IntentKind::Consume
         } else {
             IntentKind::Read

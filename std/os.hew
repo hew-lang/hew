@@ -14,10 +14,14 @@
 //!         .Some(first) => println(first),
 //!         .None => println("no program argument"),
 //!     }
-//!     let home = os.home_dir();
-//!     println(home);
+//!     match os.home_dir() {
+//!         .Some(home) => println(home),
+//!         .None => println("no home directory"),
+//!     }
 //! }
 //! ```
+
+import std.fs;
 
 import std.stream;
 
@@ -106,15 +110,19 @@ pub fn env(name: string) -> Option<string> {
     }
 }
 
-/// Invalid environment-variable name.
+/// Why an environment-variable mutation failed.
 pub enum EnvError {
+    /// The variable name was empty, contained `=`, or contained an interior NUL.
     InvalidName(string);
+    /// The variable value for this name contained an interior NUL.
+    InvalidValue(string);
 }
 
 impl Display for EnvError {
     fn fmt(self) -> string {
         match self {
             EnvError.InvalidName(name) => f"invalid environment variable name: `{name}`",
+            EnvError.InvalidValue(name) => f"invalid environment variable value for `{name}`: contains NUL",
         }
     }
 }
@@ -123,13 +131,21 @@ impl Error for EnvError {}
 
 /// Set an environment variable for the current process.
 ///
-/// Environment names must be non-empty and cannot contain `=`.
+/// Environment names must be non-empty and cannot contain `=` or NUL. Values
+/// cannot contain NUL.
 pub fn set_env(name: string, value: string) -> Result<(), EnvError> {
     if name == "" || name.contains("=") {
         return .Err(EnvError.InvalidName(name));
     }
-    unsafe {
-        if hew_env_set(name, value) == 0 { .Ok(()) } else { .Err(EnvError.InvalidName(name)) }
+    let rc = unsafe {
+        hew_env_set(name, value)
+    };
+    if rc == 0 {
+        .Ok(())
+    } else if rc == -2 {
+        .Err(EnvError.InvalidValue(name))
+    } else {
+        .Err(EnvError.InvalidName(name))
     }
 }
 
@@ -152,24 +168,48 @@ pub fn has_env(name: string) -> bool {
     }
 }
 
-/// Returns the current working directory.
-pub fn cwd() -> string {
+fn last_io_error() -> fs.IoError {
     unsafe {
-        hew_cwd()
+        let kind = hew_stream_last_error_kind() as i64;
+        let errno = hew_stream_last_errno() as i64;
+        let detail = hew_stream_last_error();
+        fs.io_error_from_detail(kind, errno, detail)
     }
 }
 
-/// Returns the user's home directory.
-pub fn home_dir() -> string {
+/// Returns the current working directory.
+pub fn cwd() -> Result<string, fs.IoError> {
     unsafe {
-        hew_home_dir()
+        let dir = hew_cwd();
+        if hew_stream_has_error() {
+            .Err(last_io_error())
+        } else if dir.is_empty() {
+            .Err(fs.IoError.Message("os.cwd: failed to determine current working directory"))
+        } else {
+            .Ok(dir)
+        }
     }
+}
+
+/// Returns the user's home directory, or `None` when no home directory is set.
+pub fn home_dir() -> Option<string> {
+    let dir = unsafe {
+        hew_home_dir()
+    };
+    if dir.is_empty() { .None } else { .Some(dir) }
 }
 
 /// Returns the system hostname.
-pub fn hostname() -> string {
+pub fn hostname() -> Result<string, fs.IoError> {
     unsafe {
-        hew_hostname()
+        let host = hew_hostname();
+        if hew_stream_has_error() {
+            .Err(last_io_error())
+        } else if host.is_empty() {
+            .Err(fs.IoError.Message("os.hostname: failed to determine system hostname"))
+        } else {
+            .Ok(host)
+        }
     }
 }
 
@@ -269,7 +309,10 @@ extern "C" {
     fn hew_wait_for_shutdown();
     fn hew_shutdown_signal_stream() -> stream.StreamPair;
     fn hew_stream_pair_is_valid(pair: stream.StreamPair) -> bool;
+    fn hew_stream_has_error() -> bool;
     fn hew_stream_last_error() -> string;
+    fn hew_stream_last_errno() -> i32;
+    fn hew_stream_last_error_kind() -> i32;
     fn hew_args_count() -> i32;
     fn hew_args_get(index: i32) -> string;
     fn hew_env_get(name: string) -> string;

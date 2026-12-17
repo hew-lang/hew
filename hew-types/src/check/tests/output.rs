@@ -1430,7 +1430,6 @@ fn checker_output_contract_prunes_orphaned_method_call_metadata() {
             consumes_receiver: false,
             requires_mutable_receiver: false,
             receiver_update: crate::ReceiverUpdate::Replace,
-            returns_receiver_identity: false,
         },
     );
 

@@ -17,11 +17,13 @@ supervisors, periodic handlers, links, monitors, tasks, scopes, deadlines,
 select, race, generators and bounded in-memory pipes. Structural formatting follows the checked nested `Display`
 selections and can suspend or fail through those callbacks.
 
-Typed JSON, CBOR, YAML, TOML and MessagePack use the native Rust codec
+Typed JSON, CBOR, YAML, TOML and MessagePack (plus untyped `json`/`yaml`/`toml`
+parsing/stringifying and `std.encoding.markdown`) use the native Rust codec
 engine through `@hew-lang/wasm`'s `executeCodec` export. The host supplies
 that initialized export as the VM's `codecBridge` option. Codec plans, exact
 integers, bytes and structured decode errors cross the bridge without a
-second format implementation.
+second format implementation. In-process runtime counters and scrapes
+(`std.observe`) also execute directly in the VM.
 
 Authored resource close runs during normal cleanup and fault recovery.
 Task results, generator captures and buffered pipe items retain their owned
@@ -41,8 +43,8 @@ developers; `capability` retains the operation identity for tooling.
 
 | Category | Meaning | Examples |
 | --- | --- | --- |
-| `native_only` | The operation requires a host capability. | Filesystem access, network sockets, remote actor calls. |
-| `not_implemented` | The browser executor has no implementation for the operation. | A library call with no VM implementation. |
+| `native_only` | The operation requires a native host capability. | Network sockets, process spawning, remote actor calls, un-scoped host filesystem I/O. |
+| `not_implemented` | The browser executor lacks an implementation, or the host omitted a required browser capability. | Unimplemented stdlib families (`std.crypto.encrypt`, `std.crypto.sign`, `std.encoding.compress`, `std.log`, `std.metrics`, `std.random.gauss`, `std.bench`, `std.encoding.msgpack` JSON helpers), missing Wasm bridge, missing OPFS `directoryRoots`, or live-only operations under deterministic execution. |
 | `invalid_package` | The package does not satisfy the supported bytecode contract. | Missing entry point, unknown schema or opcode. |
 
 Unimplemented features are refused before the program prints output.
@@ -100,11 +102,56 @@ preserves normalized Unix seconds and nanoseconds. Calendar results and owned
 error messages follow the checked source record descriptors; formatting,
 offset normalization, leap-second rejection and range errors share one engine.
 
-Unicode scalar classification and case-mapping operations (`CharIs*`,
-`CharToUpper`, `CharToLower`, `CharToTitle`) execute through `unicodeBridge`
-(`charProperties`, `charToUpper`, `charToLower`, `charToTitle`) backed by the
-same Rust `char` and pinned `finl_unicode` tables. Cryptographic digests,
-HMAC-SHA256 and constant-time comparison in `std.crypto.hash` execute through
-`cryptoBridge` (`executeCrypto`), while `std.crypto.hash.random_bytes` remains
-refused under deterministic execution. Parsed URL operations in `std.net.url`
-execute through `urlBridge` (`executeUrl`).
+Unicode scalar classification, scalar case mapping, and string case mapping /
+trimming (`CharIs*`, `CharToUpper`, `CharToLower`, `CharToTitle`,
+`StringToUppercase`, `StringToLowercase`, `StringTrim`) execute through
+`unicodeBridge` (`charProperties`, `charToUpper`, `charToLower`, `charToTitle`,
+`stringToUpper`, `stringToLower`, `stringTrim`), backed by the same Rust `char`
+/ `str` implementations and pinned `finl_unicode` tables.
+
+Additional Wasm host bridges supply exact native-parity engines for standard
+library modules:
+
+- `cryptoBridge` (`executeCrypto`) backs deterministic `std.crypto.hash`
+  operations (`sha256`, `sha384`, `sha512`, `hmac_sha256`,
+  `constant_time_eq`), `std.crypto.password.verify`, and
+  `std.crypto.jwt.encode` / `decode_insecure` (using the typed
+  `jwt.Algorithm` enum and structured `JwtError` / `PasswordError` details).
+- `urlBridge` (`executeUrl`) backs `std.net.url` (surfacing structured
+  `UrlError` parse/resolve reasons).
+- `regexBridge` (`compileSandboxRegex`) backs `std.text.regex`.
+- `globBridge` (`compileSandboxGlob`) backs `std.path.glob` (together with an
+  OPFS `directoryRoots.read` handle).
+- `protobufBridge` (`newSandboxProtobuf`) backs `std.encoding.protobuf`.
+- `xmlBridge` (`parseSandboxXml`) backs `std.encoding.xml`.
+
+### Scoped OPFS filesystem and live host capabilities
+
+Scoped browser filesystem operations in `std.fs` and `std.path` (whole-file
+read/write, existence/type queries, `mkdir_all`, `delete`, directory/file
+handle traversal, and `glob` with structured `PathError` classification via
+`hew_glob_error_kind`, plus OS errno formatting via `hew_errno_message`)
+execute through host-supplied Origin Private File System
+(OPFS) `FileSystemDirectoryHandle` roots (`directoryRoots.read` and
+`directoryRoots.write`). Authority comes only from the embedding host, never
+from arbitrary paths or a working directory. If the host omits the required
+read or write root, the loader refuses the package with `not_implemented`
+(`directoryRoots.read` / `directoryRoots.write`); non-OPFS host filesystem
+operations (such as `FileRead` families, `append`, or raw path handles) remain
+`native_only` or `not_implemented`.
+
+Operations requiring real host entropy (`crypto.getRandomValues`) or wall clock
+(`Date.now()`) — `std.crypto.hash.random_bytes`, `std.uuid.v4`, `std.uuid.v7`,
+`std.crypto.password.hash` / `hash_custom`, and clock-checked
+`std.crypto.jwt.decode` / `validate` — are refused under deterministic
+execution (`not_implemented`) and execute when the host opts in with
+`live: true` (alongside `cryptoBridge` for password and JWT operations).
+Live results are not replayable in deterministic playground runs.
+
+### WASI-passing stdlib families unimplemented in the browser VM
+
+Several stdlib families pass the WASI target checker (`wasm32-wasip1`) but are
+refused at browser VM load time as `not_implemented`: `std.crypto.encrypt`,
+`std.crypto.sign`, `std.encoding.compress`, `std.encoding.msgpack` JSON
+conversion helpers (`from_json` / `to_json`), `std.log`, `std.metrics`,
+`std.random.gauss`, and `std.bench`.

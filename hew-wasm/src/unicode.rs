@@ -1,5 +1,5 @@
-//! Narrow scalar-codepoint (`u32`) Unicode classification and case-mapping
-//! bridge matching `hew-runtime`'s pinned Rust `char` + `finl_unicode` tables.
+//! Narrow Unicode scalar (`u32`) and string case-mapping/trim bridge
+//! matching `hew-runtime`'s pinned Rust `char`/`str` + `finl_unicode` tables.
 
 use finl_unicode::categories::CharacterCategories;
 use wasm_bindgen::prelude::*;
@@ -99,6 +99,30 @@ pub fn char_to_title(cp: u32) -> u32 {
     }
 }
 
+/// Convert `value` to Unicode uppercase using Rust's `str::to_uppercase`,
+/// matching `hew_string_to_uppercase` in `hew-runtime`.
+#[wasm_bindgen(js_name = stringToUpper)]
+#[must_use]
+pub fn string_to_upper(value: &str) -> String {
+    value.to_uppercase()
+}
+
+/// Convert `value` to Unicode lowercase using Rust's `str::to_lowercase`,
+/// matching `hew_string_to_lowercase` in `hew-runtime`.
+#[wasm_bindgen(js_name = stringToLower)]
+#[must_use]
+pub fn string_to_lower(value: &str) -> String {
+    value.to_lowercase()
+}
+
+/// Trim leading and trailing Unicode whitespace using Rust's `str::trim`,
+/// matching `hew_string_trim` in `hew-runtime`.
+#[wasm_bindgen(js_name = stringTrim)]
+#[must_use]
+pub fn string_trim(value: &str) -> String {
+    value.trim().to_owned()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -158,5 +182,18 @@ mod tests {
         assert!(char_properties(u32::from('5')) & BIT_DIGIT != 0);
         assert_eq!(char_properties(u32::from('٥')) & BIT_DIGIT, 0);
         assert!(char_properties(u32::from('—')) & BIT_PUNCTUATION != 0);
+    }
+
+    #[test]
+    fn string_case_mapping_and_trim_match_rust_str() {
+        assert_eq!(string_to_upper("straße"), "STRASSE");
+        assert_eq!(string_to_lower("İ"), "i\u{307}");
+        assert_eq!(string_to_lower("ΟΔΟΣ"), "οδος");
+        assert_eq!(
+            string_trim("\u{00a0}\u{2003}\u{3000}hew\u{2009}\u{0085}"),
+            "hew"
+        );
+        // U+FEFF (BOM) is not Unicode White_Space in Rust's `str::trim`.
+        assert_eq!(string_trim("\u{feff}hew\u{feff}"), "\u{feff}hew\u{feff}");
     }
 }

@@ -35,6 +35,10 @@ RECORDS = {
     "managed_frame": ("hew-cabi/src/managed.rs", "HewManagedFrame"),
     "managed_frame_operation": ("hew-cabi/src/managed.rs", "HewManagedFrameOperation"),
     "managed_frame_slot": ("hew-cabi/src/managed.rs", "HewManagedFrameSlot"),
+    "managed_input": (
+        "hew-runtime/src/owned_value_budget/materialize.rs",
+        "HewManagedInput",
+    ),
     "managed_value_descriptor": (
         "hew-cabi/src/managed.rs",
         "HewManagedValueDescriptor",
@@ -54,6 +58,7 @@ RECORDS = {
     ),
     "node_id": ("hew-runtime/src/node_identity.rs", "HewNodeId"),
     "notification_target": ("hew-runtime/src/monitor.rs", "HewNotificationTarget"),
+    "poll": ("hew-cabi/src/lib.rs", "HewPoll"),
     "timestamp": ("hew-cabi/src/time.rs", "HewTimestamp"),
     "trait_object": ("hew-runtime/src/trait_object.rs", "HewTraitObject"),
     "value_layout": ("hew-cabi/src/value.rs", "HewValueLayout"),

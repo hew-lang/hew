@@ -36,3 +36,33 @@ export function charCase(
         : bridge.charToTitle(cp);
   return mapped === cp ? value : String.fromCodePoint(mapped);
 }
+
+export function stringToUpper(
+  bridge: UnicodeBridge | undefined,
+  value: string,
+): string {
+  if (!bridge) {
+    throw new Error("Unicode operations require the hew-wasm unicode bridge");
+  }
+  return bridge.stringToUpper(value);
+}
+
+export function stringToLower(
+  bridge: UnicodeBridge | undefined,
+  value: string,
+): string {
+  if (!bridge) {
+    throw new Error("Unicode operations require the hew-wasm unicode bridge");
+  }
+  return bridge.stringToLower(value);
+}
+
+export function stringTrim(
+  bridge: UnicodeBridge | undefined,
+  value: string,
+): string {
+  if (!bridge) {
+    throw new Error("Unicode operations require the hew-wasm unicode bridge");
+  }
+  return bridge.stringTrim(value);
+}

@@ -464,6 +464,29 @@ pub mod managed_frame_slot {
     pub const INITIALIZED: u32 = 2;
 }
 
+/// Runtime `HewManagedInput` record.
+pub mod managed_input {
+    use super::{FieldKind, Record};
+
+    /// Field names and carriers in C declaration order.
+    #[rustfmt::skip]
+    pub const RECORD: Record = Record::new("HewManagedInput", &[
+        ("layout", FieldKind::Pointer),
+        ("slot", FieldKind::Pointer),
+        ("copies", FieldKind::I64),
+        ("consume", FieldKind::U8),
+    ]);
+
+    /// Index of `layout`.
+    pub const LAYOUT: u32 = 0;
+    /// Index of `slot`.
+    pub const SLOT: u32 = 1;
+    /// Index of `copies`.
+    pub const COPIES: u32 = 2;
+    /// Index of `consume`.
+    pub const CONSUME: u32 = 3;
+}
+
 /// Runtime `HewManagedValueDescriptor` record.
 pub mod managed_value_descriptor {
     use super::{FieldKind, Record};
@@ -658,6 +681,26 @@ pub mod notification_target {
     pub const NODE_LO: u32 = 3;
     /// Index of `slot`.
     pub const SLOT: u32 = 4;
+}
+
+/// Runtime `HewPoll` record.
+pub mod poll {
+    use super::{FieldKind, Record};
+
+    /// Field names and carriers in C declaration order.
+    #[rustfmt::skip]
+    pub const RECORD: Record = Record::new("HewPoll", &[
+        ("budget", FieldKind::I32),
+        ("suppressed", FieldKind::I32),
+        ("state", FieldKind::Pointer),
+    ]);
+
+    /// Index of `budget`.
+    pub const BUDGET: u32 = 0;
+    /// Index of `suppressed`.
+    pub const SUPPRESSED: u32 = 1;
+    /// Index of `state`.
+    pub const STATE: u32 = 2;
 }
 
 /// Runtime `HewLayoutHashSet` record.
@@ -994,6 +1037,7 @@ pub const RECORDS: &[Record] = &[
     managed_frame::RECORD,
     managed_frame_operation::RECORD,
     managed_frame_slot::RECORD,
+    managed_input::RECORD,
     managed_value_descriptor::RECORD,
     map_header::RECORD,
     map_key_layout::RECORD,
@@ -1002,6 +1046,7 @@ pub const RECORDS: &[Record] = &[
     native_periodic_handler::RECORD,
     node_id::RECORD,
     notification_target::RECORD,
+    poll::RECORD,
     set_header::RECORD,
     snapshot_member::RECORD,
     snapshot_registration::RECORD,

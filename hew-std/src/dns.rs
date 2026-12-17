@@ -9,14 +9,58 @@
 //! deadline is a `scope within` around the call.
 use hew_cabi::string::{string_as_str, string_from_str, string_release, HewString};
 use hew_cabi::vec::HewVec;
+use hew_runtime::parse_error_slot::{self, ErrorMetadata, ErrorSlotKind};
+use std::io;
 use std::net::{IpAddr, ToSocketAddrs};
+
+/// No DNS error recorded.
+pub const DNS_ERR_NONE: i32 = 0;
+/// Empty hostname, embedded NUL, or invalid input rejected before/by resolver.
+pub const DNS_ERR_INVALID_INPUT: i32 = 1;
+/// Resolution timed out.
+pub const DNS_ERR_TIMED_OUT: i32 = 2;
+/// Hostname could not be resolved (NXDOMAIN / no records).
+pub const DNS_ERR_NOT_FOUND: i32 = 3;
+/// Underlying OS/system I/O error with a raw errno.
+pub const DNS_ERR_IO: i32 = 4;
+/// Resolution was cancelled.
+pub const DNS_ERR_CANCELLED: i32 = 5;
+
+fn set_dns_error(kind: i32, errno: i32, msg: String) {
+    parse_error_slot::set_error_with_metadata(
+        ErrorSlotKind::Dns,
+        ErrorMetadata {
+            kind,
+            errno: i64::from(errno),
+            limit: 0,
+        },
+        msg,
+    );
+}
+
+fn classify_dns_io_error(host: &str, err: &io::Error) -> (i32, i32, String) {
+    let errno = err.raw_os_error().unwrap_or(0);
+    let kind = match err.kind() {
+        io::ErrorKind::TimedOut | io::ErrorKind::WouldBlock => DNS_ERR_TIMED_OUT,
+        io::ErrorKind::InvalidInput => DNS_ERR_INVALID_INPUT,
+        io::ErrorKind::NotFound => DNS_ERR_NOT_FOUND,
+        _ if errno == hew_runtime::async_io::library::CANCELLED_ERRNO => DNS_ERR_CANCELLED,
+        _ if errno != 0 => DNS_ERR_IO,
+        _ => DNS_ERR_NOT_FOUND,
+    };
+    (
+        kind,
+        errno,
+        format!("dns: failed to resolve `{host}`: {err}"),
+    )
+}
 
 // ---------------------------------------------------------------------------
 // C ABI exports
 // ---------------------------------------------------------------------------
 
-/// Run `getaddrinfo` for `host:0`. An empty host, an embedded NUL or a
-/// resolver error yields no addresses.
+/// Run `getaddrinfo` for `host:0`. Records structured error metadata on failure
+/// and clears it on success.
 ///
 /// # Safety
 ///
@@ -24,13 +68,61 @@ use std::net::{IpAddr, ToSocketAddrs};
 unsafe fn resolve(hostname: *const HewString) -> Vec<IpAddr> {
     // SAFETY: hostname borrows a live managed string or canonical empty.
     let host = unsafe { string_as_str(hostname) };
-    if host.is_empty() || host.contains('\0') {
+    if host.is_empty() {
+        set_dns_error(
+            DNS_ERR_INVALID_INPUT,
+            0,
+            "dns: hostname is empty".to_owned(),
+        );
         return Vec::new();
     }
-    format!("{host}:0")
-        .to_socket_addrs()
-        .map(|addrs| addrs.map(|address| address.ip()).collect())
-        .unwrap_or_default()
+    if host.contains('\0') {
+        set_dns_error(
+            DNS_ERR_INVALID_INPUT,
+            0,
+            "dns: hostname contains embedded NUL".to_owned(),
+        );
+        return Vec::new();
+    }
+    match (host, 0u16).to_socket_addrs() {
+        Ok(addrs) => {
+            let ips: Vec<IpAddr> = addrs.map(|address| address.ip()).collect();
+            if ips.is_empty() {
+                set_dns_error(
+                    DNS_ERR_NOT_FOUND,
+                    0,
+                    format!("dns: no addresses found for `{host}`"),
+                );
+            } else {
+                parse_error_slot::clear_error(ErrorSlotKind::Dns);
+            }
+            ips
+        }
+        Err(err) => {
+            let (kind, errno, message) = classify_dns_io_error(host, &err);
+            set_dns_error(kind, errno, message);
+            Vec::new()
+        }
+    }
+}
+
+/// Return the caller's last DNS diagnostic as an owned managed string.
+#[no_mangle]
+pub extern "C" fn hew_dns_last_error() -> *mut HewString {
+    parse_error_slot::get_error(ErrorSlotKind::Dns)
+        .map_or(std::ptr::null_mut(), |msg| string_from_str(&msg))
+}
+
+/// Return the raw OS errno of the last DNS error, or zero when absent.
+#[no_mangle]
+pub extern "C" fn hew_dns_last_errno() -> i32 {
+    i32::try_from(parse_error_slot::get_errno(ErrorSlotKind::Dns)).unwrap_or_default()
+}
+
+/// Return the structured DNS error kind, or zero after a successful lookup.
+#[no_mangle]
+pub extern "C" fn hew_dns_last_error_kind() -> i32 {
+    parse_error_slot::get_metadata(ErrorSlotKind::Dns).kind
 }
 
 /// Resolve a hostname to all associated IP addresses.
@@ -203,5 +295,109 @@ mod tests {
         // SAFETY: host is a live managed string handle (empty).
         let result = unsafe { hew_dns_lookup_host(host.as_ptr()) };
         assert!(result.is_null());
+        assert_eq!(hew_dns_last_error_kind(), DNS_ERR_INVALID_INPUT);
+        assert_eq!(hew_dns_last_errno(), 0);
+        // SAFETY: hew_dns_last_error returns a live owned managed string.
+        let message = unsafe { read_and_free(hew_dns_last_error()) };
+        assert_eq!(message, "dns: hostname is empty");
+    }
+
+    #[test]
+    fn dns_last_error_distinguishes_invalid_not_found_and_clears_on_success() {
+        // Embedded NUL -> InvalidInput.
+        let nul_host = ManagedString::new("localhost\0bad");
+        // SAFETY: nul_host owns a live managed string.
+        assert!(unsafe { hew_dns_lookup_host(nul_host.as_ptr()) }.is_null());
+        assert_eq!(hew_dns_last_error_kind(), DNS_ERR_INVALID_INPUT);
+        // SAFETY: error string is populated.
+        let nul_msg = unsafe { read_and_free(hew_dns_last_error()) };
+        assert!(nul_msg.contains("embedded NUL"), "got: {nul_msg}");
+
+        // Unresolvable host -> NotFound (or IO if OS reports a raw errno).
+        let missing = ManagedString::new("this-host-does-not-exist.invalid.test");
+        // SAFETY: missing owns a live managed string.
+        assert!(unsafe { hew_dns_lookup_host(missing.as_ptr()) }.is_null());
+        let kind = hew_dns_last_error_kind();
+        assert!(
+            kind == DNS_ERR_NOT_FOUND || kind == DNS_ERR_IO,
+            "expected NotFound or IO, got {kind}"
+        );
+        // SAFETY: error string is populated.
+        let missing_msg = unsafe { read_and_free(hew_dns_last_error()) };
+        assert!(
+            missing_msg.contains("this-host-does-not-exist.invalid.test"),
+            "got: {missing_msg}"
+        );
+
+        // Success clears error state completely.
+        let good = ManagedString::new("127.0.0.1");
+        // SAFETY: good owns a live managed string.
+        let ip = unsafe { hew_dns_lookup_host(good.as_ptr()) };
+        assert!(!ip.is_null());
+        // SAFETY: ip is owned.
+        let ip_text = unsafe { read_and_free(ip) };
+        assert_eq!(ip_text, "127.0.0.1");
+        assert_eq!(hew_dns_last_error_kind(), DNS_ERR_NONE);
+        assert_eq!(hew_dns_last_errno(), 0);
+        assert!(hew_dns_last_error().is_null());
+    }
+
+    #[test]
+    fn dns_queries_leave_unrelated_stream_errors_intact() {
+        use hew_runtime::stream_error;
+        let host = ManagedString::new("127.0.0.1");
+        // SAFETY: host is live and the returned owner is released once.
+        let ip = unsafe { read_and_free(hew_dns_lookup_host(host.as_ptr())) };
+        assert_eq!(ip, "127.0.0.1");
+        stream_error::set_last_error_with_errno_and_kind(
+            "missing file".into(),
+            libc::ENOENT,
+            stream_error::IO_ERROR_KIND_NOT_FOUND,
+        );
+        assert_eq!(hew_dns_last_error_kind(), DNS_ERR_NONE);
+        assert_eq!(hew_dns_last_errno(), 0);
+        assert!(hew_dns_last_error().is_null());
+        assert!(stream_error::hew_stream_has_error());
+        assert_eq!(
+            stream_error::take_last_error_kind_and_errno(),
+            (stream_error::IO_ERROR_KIND_NOT_FOUND, libc::ENOENT)
+        );
+        assert_eq!(
+            stream_error::take_last_error().as_deref(),
+            Some("missing file")
+        );
+    }
+
+    #[test]
+    fn classify_dns_io_error_distinguishes_all_kinds() {
+        let (kind, _, _) = classify_dns_io_error(
+            "example.com",
+            &io::Error::new(io::ErrorKind::TimedOut, "timeout"),
+        );
+        assert_eq!(kind, DNS_ERR_TIMED_OUT);
+
+        let (kind, _, _) = classify_dns_io_error(
+            "example.com",
+            &io::Error::new(io::ErrorKind::InvalidInput, "bad name"),
+        );
+        assert_eq!(kind, DNS_ERR_INVALID_INPUT);
+
+        let (kind, _, _) = classify_dns_io_error(
+            "example.com",
+            &io::Error::new(io::ErrorKind::NotFound, "nxdomain"),
+        );
+        assert_eq!(kind, DNS_ERR_NOT_FOUND);
+
+        let (kind, errno, _) =
+            classify_dns_io_error("example.com", &io::Error::from_raw_os_error(libc::EIO));
+        assert_eq!(kind, DNS_ERR_IO);
+        assert_eq!(errno, libc::EIO);
+
+        let (kind, errno, _) = classify_dns_io_error(
+            "example.com",
+            &io::Error::from_raw_os_error(hew_runtime::async_io::library::CANCELLED_ERRNO),
+        );
+        assert_eq!(kind, DNS_ERR_CANCELLED);
+        assert_eq!(errno, hew_runtime::async_io::library::CANCELLED_ERRNO);
     }
 }

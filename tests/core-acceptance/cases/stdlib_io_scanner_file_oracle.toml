@@ -9,5 +9,5 @@ timeout_seconds = 30
 HEW_WORKERS = "4"
 
 [case.expected]
-stdout = "first=red\nblank=\nthird=blue\neof=<eof>\nmissing=NotFound(2)\n"
+stdout = "first=red\nblank=\nthird=blue\neof=<eof>\nmissing=NotFound with OS description\n"
 exit = 0

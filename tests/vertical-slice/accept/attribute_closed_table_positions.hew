@@ -42,12 +42,10 @@ actor Worker {
 }
 
 trait Ordered {
-    #[returns_receiver]
     fn bump(consume self) -> Self;
 }
 
 impl Ordered for Ticket {
-    #[returns_receiver]
     fn bump(consume self) -> Ticket {
         self
     }

@@ -304,47 +304,45 @@ fn http_error_and_errno_follow_actor_across_worker_threads() {
         "http::server::tests::http_error_and_errno_follow_actor_across_worker_threads",
         &[],
         || {
-            use crate::net_error_slot_test_support::{
-                spawn_error_slot_test_actor, with_actor_context, NetErrorSlotRuntimeGuard,
-            };
+            use crate::http::client;
+            use crate::net_error_slot_test_support::{across_workers, NetErrorSlotRuntimeGuard};
 
             let _runtime = NetErrorSlotRuntimeGuard::new();
             for _ in 0..3 {
-                let actor = spawn_error_slot_test_actor();
-                assert!(!actor.is_null());
-                let actor_addr = actor as usize;
-                let barrier = Arc::new(std::sync::Barrier::new(2));
-                let worker_barrier = Arc::clone(&barrier);
-                let worker = std::thread::spawn(move || {
-                    worker_barrier.wait();
-                    let actor = actor_addr as *mut hew_runtime::actor::HewActor;
-                    with_actor_context(actor, || {
-                        (hew_http_last_listen_errno(), http_last_error_text())
-                    })
-                });
-
-                with_actor_context(actor, || {
-                    // SAFETY: null is the documented invalid-address path.
-                    let server = unsafe { hew_http_server_new(std::ptr::null()) };
-                    assert!(server.is_null());
-                });
-                barrier.wait();
-                assert_eq!(
-                    worker.join().expect("worker should read actor error"),
-                    (-1, "http.listen: address is null".to_owned())
+                across_workers(
+                    || {
+                        client::set_http_last_error_classified(
+                            client::HTTP_ERR_BODY_TOO_LARGE,
+                            8192,
+                            0,
+                            "previous response",
+                        );
+                        // SAFETY: null is the documented invalid-address path.
+                        assert!(unsafe { hew_http_server_new(std::ptr::null()) }.is_null());
+                    },
+                    || {
+                        assert_eq!(client::hew_http_last_error_kind(), client::HTTP_ERR_NONE);
+                        assert_eq!(client::hew_http_last_error_limit(), 0);
+                        // Constructing a NetError must leave the diagnostic readable.
+                        for _ in 0..2 {
+                            assert_eq!(hew_http_last_listen_errno(), -1);
+                            assert_eq!(http_last_error_text(), "http.listen: address is null");
+                        }
+                    },
                 );
-
-                // Reading the classification while building NetError must not
-                // consume the detail observed by a later last_error call.
-                with_actor_context(actor, || {
-                    assert_eq!(hew_http_last_listen_errno(), -1);
-                    assert_eq!(http_last_error_text(), "http.listen: address is null");
-                });
-
-                // SAFETY: actor is live and owned by this test.
-                unsafe { hew_runtime::actor::hew_actor_stop(actor) };
-                // SAFETY: actor was stopped immediately above and is freed once.
-                assert_eq!(unsafe { hew_runtime::actor::hew_actor_free(actor) }, 0);
+                let cancelled = i64::from(hew_runtime::async_io::library::CANCELLED_ERRNO);
+                across_workers(
+                    || set_listen_error(cancelled, "accept cancelled".into()),
+                    || {
+                        assert_eq!(
+                            client::hew_http_last_error_kind(),
+                            client::HTTP_ERR_CANCELLED
+                        );
+                        assert_eq!(client::hew_http_last_error_limit(), 0);
+                        assert_eq!(hew_http_last_listen_errno(), cancelled);
+                        assert_eq!(http_last_error_text(), "accept cancelled");
+                    },
+                );
             }
         },
     );
@@ -388,10 +386,16 @@ fn a_consumed_or_null_request_answers_nothing() {
             assert!(hew_http_request_method(request).is_null());
             assert!(hew_http_request_path(request).is_null());
             assert!(hew_http_request_header(request, name.as_ptr()).is_null());
+            assert_eq!(hew_http_last_listen_errno(), -1);
+            assert!(!http_last_error_text().is_empty());
             assert!(hew_http_request_header(request, std::ptr::null()).is_null());
+            assert_eq!(hew_http_last_listen_errno(), -1);
+            assert!(!http_last_error_text().is_empty());
             assert!(!hew_http_request_has_header(request, name.as_ptr()));
             let headers = hew_http_request_headers(request);
             assert_eq!(hew_cabi::vec::hew_vec_len(headers), 0);
+            assert_eq!(hew_http_last_listen_errno(), -1);
+            assert!(!http_last_error_text().is_empty());
             hew_cabi::vec::hew_vec_free_owned(headers);
             assert!(hew_http_respond_stream(request, 200, name.as_ptr()).is_null());
             hew_cabi::sink::take_last_error().expect("a refused stream says why");
@@ -483,16 +487,86 @@ fn limits_must_be_positive() {
     unsafe {
         for bad in [0, -1] {
             assert_eq!(hew_http_server_set_max_body(server.0, bad), -1);
+            assert_eq!(hew_http_last_listen_errno(), -1);
+            assert!(http_last_error_text().contains("max_bytes"));
             assert_eq!(hew_http_server_set_request_timeout_ms(server.0, bad), -1);
+            assert_eq!(hew_http_last_listen_errno(), -1);
+            assert!(http_last_error_text().contains("set_request_timeout"));
         }
+        assert_eq!(
+            hew_http_server_set_request_timeout_ms(server.0, i64::MAX),
+            -1
+        );
+        assert_eq!(hew_http_last_listen_errno(), -1);
+        assert!(http_last_error_text().contains("representable"));
         assert_eq!(hew_http_server_set_max_body(server.0, 4096), 0);
+        assert_eq!(hew_http_last_listen_errno(), 0);
+        assert_eq!(http_last_error_text(), "");
         assert_eq!(hew_http_server_set_request_timeout_ms(server.0, 250), 0);
+        assert_eq!(hew_http_last_listen_errno(), 0);
+        assert_eq!(http_last_error_text(), "");
         assert_eq!(hew_http_server_set_max_body(std::ptr::null_mut(), 1), -1);
+        assert_eq!(hew_http_last_listen_errno(), -1);
+        assert!(http_last_error_text().contains("invalid server handle"));
         assert_eq!(
             hew_http_server_set_request_timeout_ms(std::ptr::null_mut(), 1),
             -1
         );
+        assert_eq!(hew_http_last_listen_errno(), -1);
+        assert!(http_last_error_text().contains("invalid server handle"));
     }
+}
+
+#[test]
+fn text_headers_rejects_non_utf8_with_header_name() {
+    let mut map = hyper::HeaderMap::new();
+    map.insert(
+        hyper::header::HeaderName::from_static("x-ok"),
+        hyper::header::HeaderValue::from_static("valid"),
+    );
+    map.insert(
+        hyper::header::HeaderName::from_static("x-opaque"),
+        hyper::header::HeaderValue::from_bytes(&[0xff]).unwrap(),
+    );
+    let err = connection::text_headers(&map).unwrap_err();
+    assert!(err.contains("x-opaque"), "{err}");
+    assert!(err.contains("UTF-8"), "{err}");
+}
+
+#[test]
+fn request_header_distinguishes_invalid_name_from_absent() {
+    let server = Server::new();
+    let mut client = server.connect();
+    client
+        .write_all(b"GET / HTTP/1.1\r\nHost: test\r\nX-Present: ok\r\nConnection: close\r\n\r\n")
+        .unwrap();
+    let request = server.accept();
+
+    for (bad_name, expected_fragment) in [
+        ("", "empty"),
+        ("x-bad\0name", "NUL"),
+        ("bad name", "invalid header name"),
+    ] {
+        let name = ManagedString::new(bad_name);
+        // SAFETY: request and name are live.
+        let value = unsafe { hew_http_request_header(request.0, name.as_ptr()) };
+        assert!(value.is_null());
+        assert_eq!(hew_http_last_listen_errno(), -1);
+        let detail = http_last_error_text();
+        assert!(
+            detail.contains(expected_fragment),
+            "bad header `{bad_name}` should report `{expected_fragment}`, got `{detail}`"
+        );
+    }
+
+    let missing = ManagedString::new("x-missing");
+    // SAFETY: request and missing are live.
+    let absent = unsafe { hew_http_request_header(request.0, missing.as_ptr()) };
+    assert!(absent.is_null());
+    assert_eq!(hew_http_last_listen_errno(), 0);
+    assert_eq!(http_last_error_text(), "");
+
+    request.respond(200, "", "ok").unwrap();
 }
 
 // -- Requests -----------------------------------------------------------

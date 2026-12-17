@@ -2,7 +2,7 @@ export class Exit extends Error {
   code: number;
 }
 export class BudgetExceeded extends Error {
-  what: 'time' | 'output';
+  what: "time" | "output";
 }
 export class RuntimeMismatch extends Error {}
 
@@ -35,7 +35,7 @@ export interface RunOptions extends WasiOptions {
 }
 
 export interface RunResult {
-  status: 'exited' | 'trapped' | 'budget' | 'cancelled';
+  status: "exited" | "trapped" | "budget" | "cancelled";
   exitCode: number | null;
   error?: string;
   /** The working directory's files after the run, when files were given. */
@@ -50,9 +50,12 @@ export function run(options: RunOptions): Promise<RunResult>;
 
 /** Run on a worker started from `@hew-lang/wasm-host/worker`, which cancel() terminates. */
 export function runInWorker(
-  worker: Worker | import('node:worker_threads').Worker,
-  options: Omit<RunOptions, 'stdout' | 'stderr'>,
-  sinks?: { stdout?: (bytes: Uint8Array) => void; stderr?: (bytes: Uint8Array) => void },
+  worker: Worker | import("node:worker_threads").Worker,
+  options: Omit<RunOptions, "stdout" | "stderr">,
+  sinks?: {
+    stdout?: (bytes: Uint8Array) => void;
+    stderr?: (bytes: Uint8Array) => void;
+  },
 ): { result: Promise<RunResult>; cancel: () => void };
 
 export function createWasi(options?: WasiOptions & { deadline?: number }): {

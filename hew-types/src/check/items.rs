@@ -2827,7 +2827,7 @@ impl Checker {
         for attr in &rf.attributes {
             let message = if attr.name == "wire" && !attr.args.is_empty() {
                 Some("#[wire] on a receive fn takes no arguments".to_string())
-            } else if !matches!(attr.name.as_str(), "wire" | "every") {
+            } else if !hew_parser::is_valid_receive_attribute(attr.name.as_str()) {
                 Some(format!(
                     "unknown attribute `#[{}]` on receive fn `{}`",
                     attr.name, rf.name

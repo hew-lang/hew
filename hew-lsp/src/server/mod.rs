@@ -231,7 +231,9 @@ impl HewLanguageServer {
             watched_files_supported: RwLock::new(false),
             diagnostic_refresh_supported: RwLock::new(false),
             workspace_roots: RwLock::new(Vec::new()),
-            workspace_index: workspace_index::WorkspaceIndex::new(),
+            workspace_index: workspace_index::WorkspaceIndex::with_pkg_paths(
+                extra_pkg_paths.clone(),
+            ),
             rename_jobs: Arc::new(tokio::sync::Semaphore::new(1)),
             analysis_versions: Arc::new(DashMap::new()),
             pending_analysis: tokio::sync::watch::channel(HashSet::new()).0,

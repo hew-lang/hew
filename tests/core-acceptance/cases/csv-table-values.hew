@@ -14,6 +14,11 @@ fn main() {
     }
     match csv.parse("name\n\"unterminated") {
         .Ok(_) => panic("malformed CSV accepted"),
-        .Err(_) => println("malformed CSV rejected"),
+        .Err(.UnterminatedQuote { row, column }) => {
+            assert(row == 2);
+            assert(column == 1);
+            println("malformed CSV rejected");
+        }
+        .Err(other) => panic(f"unexpected CSV error: {other}"),
     }
 }

@@ -537,7 +537,7 @@ fn cross_file_goto_named_import_resolves_to_open_document() {
     documents.insert(counter_uri.clone(), make_doc(counter_source));
 
     let imports = collect_imports(main_source);
-    let result = find_cross_file_definition(&main_uri, &imports, "Counter", &documents);
+    let result = find_cross_file_definition(&main_uri, &imports, "Counter", &documents, &[]);
 
     assert!(result.is_some(), "should resolve Counter to counter.hew");
     let (uri, _range) = result.unwrap();
@@ -621,7 +621,7 @@ fn cross_file_goto_aliased_import_resolves_by_alias() {
 
     let imports = collect_imports(main_source);
     // The visible name in the current file is `Cnt` (the alias).
-    let result = find_cross_file_definition(&main_uri, &imports, "Cnt", &documents);
+    let result = find_cross_file_definition(&main_uri, &imports, "Cnt", &documents, &[]);
 
     assert!(result.is_some(), "should resolve alias Cnt to counter.hew");
     let (uri, _range) = result.unwrap();
@@ -690,7 +690,7 @@ fn cross_file_goto_absent_name_returns_none() {
     documents.insert(counter_uri.clone(), make_doc(counter_source));
 
     let imports = collect_imports(main_source);
-    let result = find_cross_file_definition(&main_uri, &imports, "NotDefined", &documents);
+    let result = find_cross_file_definition(&main_uri, &imports, "NotDefined", &documents, &[]);
     assert!(result.is_none(), "should return None for unknown name");
 }
 
@@ -708,7 +708,7 @@ fn cross_file_goto_name_not_in_explicit_imports_returns_none() {
     documents.insert(counter_uri.clone(), make_doc(counter_source));
 
     let imports = collect_imports(main_source);
-    let result = find_cross_file_definition(&main_uri, &imports, "Bar", &documents);
+    let result = find_cross_file_definition(&main_uri, &imports, "Bar", &documents, &[]);
     assert!(
         result.is_none(),
         "Bar was not imported, should not be found"
@@ -731,7 +731,7 @@ fn cross_file_goto_transitive_import_resolves_one_hop_deeper() {
     documents.insert(leaf_uri.clone(), make_doc(leaf_source));
 
     let imports = collect_imports(main_source);
-    let result = find_cross_file_definition(&main_uri, &imports, "Counter", &documents);
+    let result = find_cross_file_definition(&main_uri, &imports, "Counter", &documents, &[]);
 
     assert!(
         result.is_some(),
@@ -754,7 +754,7 @@ fn cross_file_goto_transitive_cycle_returns_none() {
     documents.insert(middle_uri, make_doc(middle_source));
 
     let imports = collect_imports(main_source);
-    let result = find_cross_file_definition(&main_uri, &imports, "Counter", &documents);
+    let result = find_cross_file_definition(&main_uri, &imports, "Counter", &documents, &[]);
 
     assert!(
         result.is_none(),
@@ -775,7 +775,7 @@ fn cross_file_goto_multiple_imports_from_same_file_do_not_leak_seen() {
     documents.insert(middle_uri.clone(), make_doc(middle_source));
 
     let imports = collect_imports(main_source);
-    let result = find_cross_file_definition(&main_uri, &imports, "Counter", &documents);
+    let result = find_cross_file_definition(&main_uri, &imports, "Counter", &documents, &[]);
 
     assert!(
         result.is_some(),
@@ -783,6 +783,69 @@ fn cross_file_goto_multiple_imports_from_same_file_do_not_leak_seen() {
     );
     let (uri, _range) = result.unwrap();
     assert_eq!(uri, middle_uri, "should still point to middle.hew");
+}
+
+#[test]
+fn cross_file_navigation_and_document_links_propagate_extra_pkg_path() {
+    let base = std::env::temp_dir().join(format!(
+        "hew-lsp-nav-pkg-path-{}-{:?}",
+        std::process::id(),
+        std::thread::current().id()
+    ));
+    let _ = std::fs::remove_dir_all(&base);
+    let app_dir = base.join("app");
+    let pkg_root = base.join("packages");
+    let pkg_dir = pkg_root.join("my_pkg");
+    std::fs::create_dir_all(&app_dir).expect("create app dir");
+    std::fs::create_dir_all(&pkg_dir).expect("create pkg dir");
+
+    let main_path = app_dir.join("main.hew");
+    let pkg_path = pkg_dir.join("my_pkg.hew");
+    let main_source = "import my_pkg.{ Widget };\nfn main() {}\n";
+    let pkg_source = "pub type Widget {\n    id: i64;\n}\n";
+    std::fs::write(&main_path, main_source).expect("write main.hew");
+    std::fs::write(&pkg_path, pkg_source).expect("write my_pkg.hew");
+
+    let main_uri = url::Url::from_file_path(&main_path)
+        .expect("main file url")
+        .as_str()
+        .parse::<Url>()
+        .expect("lsp url");
+    let expected_uri = url::Url::from_file_path(pkg_path.canonicalize().expect("canon pkg"))
+        .expect("pkg file url")
+        .as_str()
+        .parse::<Url>()
+        .expect("lsp url");
+
+    let documents: DashMap<Url, DocumentState> = DashMap::new();
+    documents.insert(main_uri.clone(), make_doc(main_source));
+    let imports = collect_imports(main_source);
+
+    // Without extra_pkg_paths, navigation cannot resolve the out-of-tree package.
+    assert!(
+        find_cross_file_definition(&main_uri, &imports, "Widget", &documents, &[]).is_none(),
+        "out-of-tree package should not resolve without extra_pkg_paths"
+    );
+
+    // With extra_pkg_paths, both go-to-definition and document links resolve it.
+    let extra_pkg_paths = vec![pkg_root];
+    let (resolved_uri, _) =
+        find_cross_file_definition(&main_uri, &imports, "Widget", &documents, &extra_pkg_paths)
+            .expect("extra_pkg_paths must resolve Widget in my_pkg.hew");
+    assert_eq!(resolved_uri, expected_uri);
+
+    let main_doc = documents.get(&main_uri).expect("main doc");
+    let links = build_document_links(
+        &main_uri,
+        &main_doc.source,
+        &main_doc.line_offsets,
+        &main_doc.parse_result,
+        &extra_pkg_paths,
+    );
+    assert_eq!(links.len(), 1, "expected 1 document link: {links:?}");
+    assert_eq!(links[0].target.as_ref(), Some(&expected_uri));
+
+    let _ = std::fs::remove_dir_all(&base);
 }
 
 #[tokio::test]

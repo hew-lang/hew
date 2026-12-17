@@ -245,8 +245,8 @@ pub(super) fn append_concurrency_snippets(
     for (label, insert_text, detail) in [
         (
             "stream.pipe...",
-            "let (${1:tx}, ${2:rx}): (stream.Sink<${3:string}>, stream.Stream<${3:string}>) = match stream.pipe(${4:capacity}) { .Ok(pair) => pair, .Err(error) => panic(error), };",
-            "let (tx, rx) = match stream.pipe(capacity) { .Ok(pair) => pair, .Err(error) => panic(error), };",
+            "let (${1:tx}, ${2:rx}): (stream.Sink<${3:string}>, stream.Stream<${3:string}>) = match stream.pipe(${4:capacity}) { .Ok(pair) => pair, .Err(error) => panic(to_string(error)), };",
+            "let (tx, rx) = match stream.pipe(capacity) { .Ok(pair) => pair, .Err(error) => panic(to_string(error)), };",
         ),
         (
             "rx.recv...",
@@ -421,7 +421,13 @@ pub(crate) fn document_link(
     let uri = &params.text_document.uri;
     let doc = server.documents.get(uri)?;
 
-    let links = build_document_links(uri, &doc.source, &doc.line_offsets, &doc.parse_result);
+    let links = build_document_links(
+        uri,
+        &doc.source,
+        &doc.line_offsets,
+        &doc.parse_result,
+        &server.extra_pkg_paths,
+    );
     non_empty(links)
 }
 

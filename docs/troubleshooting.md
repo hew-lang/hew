@@ -156,7 +156,7 @@ What to check:
 
 - Start with `hew check <file.hew>`.
 - While iterating on the same file or directory, `hew check --watch
-  <file_or_dir>` reruns the check on every save; see
+<file_or_dir>` reruns the check on every save; see
   [Watch mode](#watch-mode) below.
 - Add explicit types to function parameters, return values, locals flowing into
   generic code, and any `_` placeholders.

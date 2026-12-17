@@ -110,3 +110,20 @@ pub(crate) fn with_actor_context<R>(actor: *mut HewActor, f: impl FnOnce() -> R)
     let _guard = ActorContextGuard::install(actor);
     f()
 }
+
+/// Record the error on one worker and inspect the same actor on another.
+/// The actor is never scheduled, so only one worker can access it at a time.
+pub(crate) fn across_workers(record: impl FnOnce(), check: impl FnOnce() + Send) {
+    let actor = spawn_error_slot_test_actor();
+    assert!(!actor.is_null());
+    with_actor_context(actor, record);
+    let address = actor as usize;
+    std::thread::scope(|scope| {
+        scope.spawn(move || with_actor_context(address as *mut HewActor, check));
+    });
+    // SAFETY: the worker has joined and this test owns the unscheduled actor.
+    unsafe {
+        actor::hew_actor_stop(actor);
+        assert_eq!(actor::hew_actor_free(actor), 0);
+    }
+}

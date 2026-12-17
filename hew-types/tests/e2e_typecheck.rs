@@ -968,7 +968,7 @@ fn for_stream_string_ok() {
         import std.stream;
 
         fn main() {
-            let (tx, rx) = match stream.pipe(4) { .Ok(pair) => pair, .Err(error) => panic(error), };
+            let (tx, rx) = match stream.pipe(4) { .Ok(pair) => pair, .Err(error) => panic(to_string(error)), };
             let _ = tx.send("hello");
             tx.finish();
             for msg in rx {
@@ -992,7 +992,7 @@ fn for_stream_int_ok() {
         import std.stream;
 
         fn main() {
-            let (tx, rx) = match stream.pipe(4) { .Ok(pair) => pair, .Err(error) => panic(error), };
+            let (tx, rx) = match stream.pipe(4) { .Ok(pair) => pair, .Err(error) => panic(to_string(error)), };
             let _ = tx.send(42);
             tx.finish();
             for val in rx {
@@ -1398,7 +1398,7 @@ actor Writer {
 fn main() {
     let (sink, _input) = match stream.pipe(4) {
         .Ok(pair) => pair,
-        .Err(error) => panic(error),
+        .Err(error) => panic(to_string(error)),
     };
     let _writer = spawn Writer { sink: sink };
     sink.send("after-move");
@@ -3675,7 +3675,7 @@ fn deferred_pipe_recv_int_constrained_after_call() {
         import std.stream;
 
         fn take_one() -> Option<i64> {
-            let (tx, rx) = match stream.pipe(4) { .Ok(pair) => pair, .Err(error) => panic(error), };
+            let (tx, rx) = match stream.pipe(4) { .Ok(pair) => pair, .Err(error) => panic(to_string(error)), };
             let v: Option<i64> = rx.recv();
             tx.close();
             v
@@ -3707,7 +3707,7 @@ fn deferred_pipe_recv_string_constrained_after_call() {
         import std.stream;
 
         fn take_one() -> Option<string> {
-            let (tx, rx) = match stream.pipe(4) { .Ok(pair) => pair, .Err(error) => panic(error), };
+            let (tx, rx) = match stream.pipe(4) { .Ok(pair) => pair, .Err(error) => panic(to_string(error)), };
             let v: Option<string> = rx.recv();
             tx.close();
             v
@@ -3739,7 +3739,7 @@ fn deferred_pipe_try_recv_int_constrained_after_call() {
         import std.stream;
 
         fn try_take() -> Option<i64> {
-            let (tx, rx) = match stream.pipe(4) { .Ok(pair) => pair, .Err(error) => panic(error), };
+            let (tx, rx) = match stream.pipe(4) { .Ok(pair) => pair, .Err(error) => panic(to_string(error)), };
             let v: Option<i64> = rx.try_recv();
             tx.close();
             v
@@ -3772,7 +3772,7 @@ fn deferred_pipe_send_int_constrained_after_call() {
         import std.stream;
 
         fn relay() {
-            let (tx, rx) = match stream.pipe(4) { .Ok(pair) => pair, .Err(error) => panic(error), };
+            let (tx, rx) = match stream.pipe(4) { .Ok(pair) => pair, .Err(error) => panic(to_string(error)), };
             if let .Some(v) = rx.recv() {
                 let _ = tx.send(v);
             }
@@ -3806,7 +3806,7 @@ fn deferred_pipe_unresolved_inner_fails_closed() {
         import std.stream;
 
         fn untyped() {
-            let (tx, rx) = match stream.pipe(4) { .Ok(pair) => pair, .Err(error) => panic(error), };
+            let (tx, rx) = match stream.pipe(4) { .Ok(pair) => pair, .Err(error) => panic(to_string(error)), };
             let _ = rx.recv();
             tx.close();
         }
@@ -3972,7 +3972,7 @@ machine Light {
 fn main() {
     let (tx, rx): (stream.Sink<Light>, stream.Stream<Light>) = match stream.pipe(2) {
         .Ok(pair) => pair,
-        .Err(error) => panic(error),
+        .Err(error) => panic(to_string(error)),
     };
     let _ = tx.send(Light.Off);
     tx.close();

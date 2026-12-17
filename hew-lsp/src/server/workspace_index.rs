@@ -182,6 +182,8 @@ struct IndexState {
     /// Canonical keys of every file the editor has opened. Its open, change and
     /// close notifications alone decide what the index holds for them.
     editor_files: HashSet<Url>,
+    /// Extra `--pkg-path` search roots configured on the language server.
+    extra_pkg_paths: Vec<PathBuf>,
     #[cfg(test)]
     stats: WorkspaceIndexStats,
 }
@@ -189,13 +191,31 @@ struct IndexState {
 /// Cached, incrementally updated workspace index stored on `HewLanguageServer`.
 #[derive(Debug, Default)]
 pub(super) struct WorkspaceIndex {
+    extra_pkg_paths: Vec<PathBuf>,
     state: RwLock<IndexState>,
 }
 
 impl WorkspaceIndex {
+    #[cfg(test)]
     #[must_use]
     pub(super) fn new() -> Self {
         Self::default()
+    }
+
+    #[must_use]
+    pub(super) fn with_pkg_paths(extra_pkg_paths: Vec<PathBuf>) -> Self {
+        let state = IndexState {
+            extra_pkg_paths: extra_pkg_paths.clone(),
+            ..IndexState::default()
+        };
+        Self {
+            extra_pkg_paths,
+            state: RwLock::new(state),
+        }
+    }
+
+    pub(super) fn extra_pkg_paths(&self) -> &[PathBuf] {
+        &self.extra_pkg_paths
     }
 
     #[cfg(test)]
@@ -267,6 +287,7 @@ impl WorkspaceIndex {
                 source: Arc::from(source),
             },
             open_uris,
+            &self.extra_pkg_paths,
         );
 
         if let Ok(mut state) = self.state.write() {
@@ -334,6 +355,7 @@ impl WorkspaceIndex {
                     source: Arc::from(doc.source.as_str()),
                 },
                 &open_uris,
+                &self.extra_pkg_paths,
             ));
         }
         if to_insert.is_empty() {
@@ -394,6 +416,7 @@ impl WorkspaceIndex {
                                 },
                             },
                             open_uris,
+                            &self.extra_pkg_paths,
                         );
                         if let Ok(mut state) = self.state.write() {
                             let was_present = state.files.contains_key(&key);
@@ -519,6 +542,7 @@ impl WorkspaceIndex {
                 },
             },
             open_uris,
+            &self.extra_pkg_paths,
         );
         if let Ok(mut state) = self.state.write() {
             if state
@@ -846,8 +870,12 @@ impl IndexState {
             let Some(existing) = self.files.get(&key) else {
                 continue;
             };
-            let (resolved, has_unresolved) =
-                resolve_named_imports(&existing.uri, &existing.raw_imports, open_uris);
+            let (resolved, has_unresolved) = resolve_named_imports(
+                &existing.uri,
+                &existing.raw_imports,
+                open_uris,
+                &self.extra_pkg_paths,
+            );
             if resolved == existing.resolved_imports
                 && has_unresolved == existing.has_unresolved_imports
             {
@@ -883,6 +911,17 @@ impl IndexState {
             },
             None => SyncAction::Missing,
         }
+    }
+
+    fn parse_disk_file(
+        &self,
+        uri: &Url,
+        source: &str,
+        meta: DiskMetadata,
+        hash: u64,
+        open_uris: &[Url],
+    ) -> IndexedFile {
+        parse_disk_indexed_file(uri, source, meta, hash, open_uris, &self.extra_pkg_paths)
     }
 
     /// Lazily populate `root` on first access, or perform lightweight stat/hash
@@ -934,9 +973,7 @@ impl IndexState {
                         }
                         continue;
                     }
-                    to_upsert.push(parse_disk_indexed_file(
-                        &uri, &source, meta, hash, open_uris,
-                    ));
+                    to_upsert.push(self.parse_disk_file(&uri, &source, meta, hash, open_uris));
                 }
                 SyncAction::Missing => {
                     let source = match std::fs::read_to_string(&spelled_path) {
@@ -947,9 +984,7 @@ impl IndexState {
                         Err(_) => continue,
                     };
                     let hash = content_hash(&source);
-                    to_upsert.push(parse_disk_indexed_file(
-                        &uri, &source, meta, hash, open_uris,
-                    ));
+                    to_upsert.push(self.parse_disk_file(&uri, &source, meta, hash, open_uris));
                 }
             }
         }
@@ -1010,6 +1045,7 @@ fn parse_disk_indexed_file(
     meta: DiskMetadata,
     hash: u64,
     open_uris: &[Url],
+    extra_pkg_paths: &[PathBuf],
 ) -> IndexedFile {
     let parse_result = hew_parser::parse(source);
     let line_offsets = compute_line_offsets(source);
@@ -1026,6 +1062,7 @@ fn parse_disk_indexed_file(
             },
         },
         open_uris,
+        extra_pkg_paths,
     )
 }
 
@@ -1123,6 +1160,7 @@ fn build_indexed_file(
     parse_result: &ParseResult,
     origin: FileOrigin,
     open_uris: &[Url],
+    extra_pkg_paths: &[PathBuf],
 ) -> IndexedFile {
     let key = source_file_key(uri);
     let path = uri
@@ -1139,7 +1177,7 @@ fn build_indexed_file(
     let identifiers = extract_identifiers(source, &definitions);
     let raw_imports = collect_raw_named_imports(source, parse_result);
     let (resolved_imports, has_unresolved_imports) =
-        resolve_named_imports(uri, &raw_imports, open_uris);
+        resolve_named_imports(uri, &raw_imports, open_uris, extra_pkg_paths);
 
     IndexedFile {
         key,
@@ -1185,13 +1223,18 @@ fn resolve_named_imports(
     file_uri: &Url,
     raw_imports: &[RawNamedImport],
     open_uris: &[Url],
+    extra_pkg_paths: &[PathBuf],
 ) -> (Vec<IndexedNamedImport>, bool) {
     let mut resolved = Vec::new();
     let mut has_unresolved = false;
 
     for raw in raw_imports {
-        let Some(resolved_uri) = compute_import_uri(file_uri, &raw.decl, open_uris.iter().cloned())
-        else {
+        let Some(resolved_uri) = compute_import_uri(
+            file_uri,
+            &raw.decl,
+            open_uris.iter().cloned(),
+            extra_pkg_paths,
+        ) else {
             has_unresolved = true;
             continue;
         };

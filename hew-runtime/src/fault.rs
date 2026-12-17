@@ -397,6 +397,37 @@ impl HewFault {
         Some(self)
     }
 
+    /// Drop `HEW_FAULT_CANCELLED` markers when a non-cancellation failure also
+    /// occurred during unwind, promoting the first remaining failure to primary
+    /// (HEW-SPEC-2026 §3.7.8.4). Returns `None` when no cancellation marker is
+    /// present or when every diagnostic is `HEW_FAULT_CANCELLED`.
+    fn promote_cancellation_failure(&self) -> Option<Self> {
+        if !self.diagnostics().any(|d| d.code == HEW_FAULT_CANCELLED) {
+            return None;
+        }
+        let mut remaining = std::iter::once(&self.primary)
+            .chain(self.secondary.iter())
+            .filter(|d| d.code != HEW_FAULT_CANCELLED);
+        let primary = Arc::clone(remaining.next()?);
+        let secondary = remaining.map(Arc::clone).collect();
+        Some(Self {
+            primary,
+            secondary,
+            reserve: None,
+        })
+    }
+
+    /// Consume `self`, dropping `HEW_FAULT_CANCELLED` markers and promoting the
+    /// first real failure to primary while retaining the cleanup reserve.
+    fn into_promoted_cancellation_failure(mut self) -> Self {
+        if let Some(mut promoted) = self.promote_cancellation_failure() {
+            promoted.reserve = self.reserve.take();
+            promoted
+        } else {
+            self
+        }
+    }
+
     /// A cancellation edge may observe a trap the runtime already raised.
     /// An ordinary failure with the same number is a distinct diagnostic.
     pub(crate) fn cancellation(code: i32, retained: Option<&Self>) -> Self {
@@ -857,7 +888,7 @@ pub unsafe extern "C" fn hew_fault_into_host_error(
 ) -> *mut hew_cabi::host_error::HewError {
     use hew_cabi::host_error::{HewError, HostErrorCode};
     // SAFETY: the caller transfers a non-null unique fault allocation.
-    let fault = unsafe { Box::from_raw(fault) };
+    let fault = unsafe { Box::from_raw(fault) }.into_promoted_cancellation_failure();
     let mut diagnostic = Vec::new();
     // Writing to Vec cannot return an I/O error; allocation failure is fatal.
     let _ = write_report(&fault, &mut diagnostic);
@@ -1329,7 +1360,13 @@ pub unsafe extern "C" fn hew_fault_report_entry(fault: *const HewFault) -> i32 {
         {
             return 0;
         }
-        note_terminal(fault);
+        let promoted = fault.promote_cancellation_failure();
+        let effective = promoted.as_ref().unwrap_or(fault);
+        note_terminal(effective);
+        // SAFETY: `effective` is a live immutable borrow for this call.
+        let _ = unsafe { hew_fault_report(effective) };
+        crate::program_end::note_root_fault();
+        return 1;
     }
     // SAFETY: forwarded unchanged from the caller.
     let _ = unsafe { hew_fault_report(fault) };
@@ -1369,7 +1406,7 @@ pub unsafe extern "C-unwind" fn hew_fault_trap(code: i32, fault: *mut HewFault) 
         return;
     }
     // SAFETY: the caller transfers one live, unique fault owner.
-    let fault = unsafe { Box::from_raw(fault) };
+    let fault = unsafe { Box::from_raw(fault) }.into_promoted_cancellation_failure();
     let code = fault.code();
     fault.raise();
     if crate::actor::hew_actor_self().is_null() {
@@ -1492,7 +1529,12 @@ mod tests {
             failed.append(HewFault::with_message(code, "cleanup failed".into()));
             // SAFETY: the report borrows this live, immutable fault.
             assert_eq!(unsafe { hew_fault_report_entry(&raw const failed) }, 1);
-            assert!(failed.diagnostics().all(|d| *d.reported.lock_or_recover()));
+            // Cancellation markers are dropped when a real cleanup failure occurs;
+            // only the promoted cleanup failure is reported.
+            for diagnostic in failed.diagnostics() {
+                let reported = *diagnostic.reported.lock_or_recover();
+                assert_eq!(reported, diagnostic.code != HEW_FAULT_CANCELLED);
+            }
         }
         crate::runtime::rt_current()
             .shutdown_phase
@@ -1500,6 +1542,131 @@ mod tests {
         let ordinary = HewFault::new(HEW_FAULT_CANCELLED, None);
         // SAFETY: a cancellation outside shutdown retains its failure outcome.
         assert_eq!(unsafe { hew_fault_report_entry(&raw const ordinary) }, 1);
+    }
+
+    #[test]
+    fn host_error_promotes_cleanup_failure_over_cancellation_marker() {
+        // Pure cancellation retains its Cancelled diagnostic.
+        // SAFETY: consumes one fresh unique fault owner.
+        let pure = unsafe { hew_fault_into_host_error(hew_fault_new(HEW_FAULT_CANCELLED)) };
+        // SAFETY: pure is a live HewError owned by this test.
+        let pure_msg = unsafe {
+            let err = Box::from_raw(pure);
+            err.message().to_owned()
+        };
+        assert_eq!(pure_msg, "hew: failure: Cancelled (-1)\n");
+
+        // Cancellation followed by a failing close strips HEW_FAULT_CANCELLED
+        // and promotes the close failure to primary (HEW-SPEC-2026 §3.7.8.4).
+        // SAFETY: each call consumes distinct unique fault owners.
+        let promoted = unsafe {
+            let combined = hew_fault_combine(
+                hew_fault_new(HEW_FAULT_CANCELLED),
+                panic_fault("close boom"),
+            );
+            let combined = hew_fault_combine(combined, panic_fault("second close"));
+            hew_fault_into_host_error(combined)
+        };
+        // SAFETY: promoted is a live HewError owned by this test.
+        let promoted_msg = unsafe {
+            let err = Box::from_raw(promoted);
+            err.message().to_owned()
+        };
+        assert_eq!(
+            promoted_msg,
+            "hew: failure: UserPanic (212): close boom\n\
+             hew: secondary failure: UserPanic (212): second close\n"
+        );
+    }
+
+    #[test]
+    fn trap_promotion_strips_cancellation_when_cleanup_fails() {
+        // Pure cancellation stays HEW_FAULT_CANCELLED.
+        let pure = HewFault::new(HEW_FAULT_CANCELLED, None).into_promoted_cancellation_failure();
+        assert_eq!(pure.code(), HEW_FAULT_CANCELLED);
+        assert!(pure.secondary.is_empty());
+
+        // Cancelled frame + failing close promotes the real failure's code and
+        // diagnostic to primary and drops every HEW_FAULT_CANCELLED marker.
+        let mut combined = HewFault::new(HEW_FAULT_CANCELLED, None);
+        combined.append(HewFault::new(HEW_FAULT_CANCELLED, None));
+        combined.append(HewFault::with_message(
+            HEW_TRAP_USER_PANIC,
+            "close trap".into(),
+        ));
+        combined.append(HewFault::with_message(
+            HEW_TRAP_USER_PANIC,
+            "second trap".into(),
+        ));
+        let promoted = combined.into_promoted_cancellation_failure();
+        assert_eq!(promoted.code(), HEW_TRAP_USER_PANIC);
+        assert_eq!(promoted.primary.message.as_deref(), Some("close trap"));
+        assert_eq!(promoted.secondary.len(), 1);
+        assert_eq!(
+            promoted.secondary[0].message.as_deref(),
+            Some("second trap")
+        );
+        let mut output = Vec::new();
+        write_report(&promoted, &mut output).unwrap();
+        assert_eq!(
+            output,
+            b"hew: failure: UserPanic (212): close trap\n\
+              hew: secondary failure: UserPanic (212): second trap\n"
+        );
+    }
+
+    #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "spawns a subprocess to observe the trap exit; Miri cannot posix_spawn"
+    )]
+    fn fault_trap_promotes_cleanup_failure_over_cancellation_marker() {
+        let output = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "--nocapture",
+                "fault::tests::_helper_fault_trap_promotes_cleanup_failure_over_cancellation_marker",
+            ])
+            .env("RUST_TEST_THREADS", "1")
+            .env(
+                "HEW_DEATH_TEST",
+                "_helper_fault_trap_promotes_cleanup_failure_over_cancellation_marker",
+            )
+            .output()
+            .unwrap();
+
+        assert_eq!(
+            output.status.code(),
+            Some(1),
+            "hew_fault_trap with failing close must exit 1"
+        );
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(
+            stderr.starts_with("hew: failure: UserPanic (212): close trap\n"),
+            "hew_fault_trap must promote the close failure to primary and strip Cancelled; got:\n{stderr}"
+        );
+        assert!(
+            !stderr.contains("Cancelled"),
+            "hew_fault_trap must drop HEW_FAULT_CANCELLED when a real failure occurred; got:\n{stderr}"
+        );
+    }
+
+    #[test]
+    fn _helper_fault_trap_promotes_cleanup_failure_over_cancellation_marker() {
+        if std::env::var("HEW_DEATH_TEST").map_or(true, |value| {
+            value != "_helper_fault_trap_promotes_cleanup_failure_over_cancellation_marker"
+        }) {
+            return;
+        }
+        // SAFETY: constructs and transfers one unique combined fault owner to
+        // the terminating trap boundary.
+        unsafe {
+            let combined = hew_fault_combine(
+                hew_fault_new(HEW_FAULT_CANCELLED),
+                panic_fault("close trap"),
+            );
+            hew_fault_trap(HEW_FAULT_CANCELLED, combined);
+        }
     }
 
     #[test]

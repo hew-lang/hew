@@ -92,6 +92,12 @@ pub enum NetError {
     Other(i64);
     /// A protocol, verification or transport failure with operation detail.
     Protocol(string);
+    /// The connection, stream or endpoint was closed, reset by the peer,
+    /// hit a broken pipe, or ended unexpectedly mid-stream.
+    Closed(string);
+    /// A network, transport or resolver failure with diagnostic detail when
+    /// no OS errno code applies.
+    Message(string);
 }
 
 /// Map an OS errno integer to a structured `NetError` variant.
@@ -108,42 +114,98 @@ pub enum NetError {
 ///
 /// Covers TCP, QUIC, TLS, HTTP, WebSocket, and DNS failure codes.
 pub fn net_error_from_errno(errno: i64) -> NetError {
-    let tag = if errno < 0 || errno > 2147483647 {
+    let tag: i32 = if errno < 0 || errno > 2147483647 {
         0
     } else {
         unsafe {
-            hew_errno_kind(errno as i32) as i64
+            hew_errno_kind(errno as i32)
         }
     };
     // Tag values mirror the `IO_ERROR_KIND_*` constants in
     // `hew-runtime/src/stream_error.rs`.
-    if tag == 8 {
+    if tag == IO_ERROR_KIND_CONNECTION_REFUSED {
         NetError.ConnectionRefused(errno)
-    } else if tag == 9 {
+    } else if tag == IO_ERROR_KIND_ADDRESS_IN_USE {
         NetError.AddressInUse(errno)
-    } else if tag == 4 {
+    } else if tag == IO_ERROR_KIND_TIMED_OUT {
         NetError.TimedOut(errno)
-    } else if tag == 7 {
+    } else if tag == IO_ERROR_KIND_CANCELLED {
         NetError.Cancelled(errno)
-    } else if tag == 10 {
+    } else if tag == IO_ERROR_KIND_ADDRESS_NOT_AVAILABLE {
         NetError.AddressNotAvailable(errno)
     } else {
         NetError.Other(errno)
     }
 }
 
-/// Print a `NetError`'s variant name and raw OS errno.
+/// Map a canonical error-kind tag, raw OS errno and diagnostic detail to a
+/// structured `NetError` variant.
+///
+/// The canonical tag (from `hew_stream_last_error_kind` or a transport-specific
+/// error-kind accessor) classifies failures consistently across platforms whose
+/// raw errno spaces diverge. When `errno != 0` and the tag is unclassified,
+/// this falls back to `net_error_from_errno(errno)`. When `errno == 0` and a
+/// diagnostic message was recorded, `NetError.Message(detail)` preserves that
+/// message instead of collapsing to `NetError.Other(0)`.
+pub fn net_error_from_parts(kind: i64, errno: i64, detail: string) -> NetError {
+    let tag = kind as i32;
+    if tag == IO_ERROR_KIND_CONNECTION_REFUSED {
+        NetError.ConnectionRefused(errno)
+    } else if tag == IO_ERROR_KIND_ADDRESS_IN_USE {
+        NetError.AddressInUse(errno)
+    } else if tag == IO_ERROR_KIND_TIMED_OUT {
+        NetError.TimedOut(errno)
+    } else if tag == IO_ERROR_KIND_CANCELLED {
+        NetError.Cancelled(errno)
+    } else if tag == IO_ERROR_KIND_ADDRESS_NOT_AVAILABLE {
+        NetError.AddressNotAvailable(errno)
+    } else if tag == IO_ERROR_KIND_CONNECTION_CLOSED {
+        if detail.is_empty() {
+            if errno != 0 {
+                NetError.Closed(f"connection closed (errno {errno})")
+            } else {
+                NetError.Closed("connection closed")
+            }
+        } else {
+            NetError.Closed(detail)
+        }
+    } else if errno != 0 {
+        net_error_from_errno(errno)
+    } else if !detail.is_empty() {
+        NetError.Message(detail)
+    } else {
+        NetError.Other(0)
+    }
+}
+
+/// Format an errno-carrying `NetError` variant with the host OS description
+/// when `code` is a positive C `int`.
+fn format_net_error(label: string, code: i64) -> string {
+    if code > 0 && code <= 2147483647 {
+        let detail = unsafe {
+            hew_errno_message(code as i32)
+        };
+        if !detail.is_empty() {
+            return f"{label}({code}): {detail}";
+        }
+    }
+    f"{label}({code})"
+}
+
+/// Print a `NetError`'s variant name and raw OS errno or diagnostic detail.
 impl Display for NetError {
     fn fmt(self) -> string {
         match self {
-            NetError.ConnectionRefused(code) => f"ConnectionRefused({code})",
-            NetError.AddressInUse(code) => f"AddressInUse({code})",
-            NetError.AddressNotAvailable(code) => f"AddressNotAvailable({code})",
-            NetError.TimedOut(code) => f"TimedOut({code})",
-            NetError.Cancelled(code) => f"Cancelled({code})",
+            NetError.ConnectionRefused(code) => format_net_error("ConnectionRefused", code),
+            NetError.AddressInUse(code) => format_net_error("AddressInUse", code),
+            NetError.AddressNotAvailable(code) => format_net_error("AddressNotAvailable", code),
+            NetError.TimedOut(code) => format_net_error("TimedOut", code),
+            NetError.Cancelled(code) => format_net_error("Cancelled", code),
             NetError.InvalidArgument(detail) => f"InvalidArgument({detail})",
-            NetError.Other(code) => f"Other({code})",
+            NetError.Other(code) => format_net_error("Other", code),
             NetError.Protocol(detail) => f"Protocol({detail})",
+            NetError.Closed(detail) => f"Closed({detail})",
+            NetError.Message(detail) => f"Message({detail})",
         }
     }
 }
@@ -154,6 +216,14 @@ impl Error for NetError {}
 const IO_ERROR_KIND_TIMED_OUT: i32 = 4;
 
 const IO_ERROR_KIND_CONNECTION_CLOSED: i32 = 5;
+
+const IO_ERROR_KIND_CANCELLED: i32 = 7;
+
+const IO_ERROR_KIND_CONNECTION_REFUSED: i32 = 8;
+
+const IO_ERROR_KIND_ADDRESS_IN_USE: i32 = 9;
+
+const IO_ERROR_KIND_ADDRESS_NOT_AVAILABLE: i32 = 10;
 
 // ── Scalar and endpoint validation ────────────────────────────────────
 //
@@ -335,21 +405,23 @@ pub fn net_error_cancelled() -> NetError {
 }
 
 // ── Write error type ──────────────────────────────────────────────────
+fn last_stream_net_error() -> NetError {
+    // Read kind before errno and errno before detail: each read clears the
+    // metadata behind it in the shared thread-local stream-error slot.
+    let kind = unsafe {
+        hew_stream_last_error_kind()
+    } as i64;
+    let errno = unsafe {
+        hew_stream_last_errno()
+    } as i64;
+    let detail = unsafe {
+        hew_stream_last_error()
+    };
+    net_error_from_parts(kind, errno, detail)
+}
+
 fn net_result_from_status(status: i32) -> Result<(), NetError> { // INTERNAL-ABI: status from C ABI is i32; internal helper only
-    if status < 0 {
-        // Read errno before the message: hew_stream_last_error clears errno as a
-        // side-effect (they share a paired thread-local), so errno must be
-        // consumed first.
-        let errno = unsafe {
-            hew_stream_last_errno()
-        };
-        let _ = unsafe {
-            hew_stream_last_error()
-        };
-        .Err(net_error_from_errno(errno as i64))
-    } else {
-        .Ok(())
-    }
+    if status < 0 { .Err(last_stream_net_error()) } else { .Ok(()) }
 }
 
 /// A TCP listener bound to an address, waiting for connections.
@@ -389,9 +461,7 @@ impl ListenerMethods for Listener {
             if hew_connection_is_valid(connection) {
                 .Ok(connection)
             } else {
-                let errno = hew_stream_last_errno();
-                let _ = hew_stream_last_error();
-                .Err(net_error_from_errno(errno as i64))
+                .Err(last_stream_net_error())
             }
         }
     }
@@ -618,13 +688,7 @@ impl Connection {
 pub fn listen(addr: string) -> Result<Listener, NetError> {
     unsafe {
         let ln = hew_tcp_listen(addr);
-        if hew_listener_is_valid(ln) {
-            .Ok(ln)
-        } else {
-            let errno = hew_stream_last_errno();
-            let _ = hew_stream_last_error();
-            .Err(net_error_from_errno(errno as i64))
-        }
+        if hew_listener_is_valid(ln) { .Ok(ln) } else { .Err(last_stream_net_error()) }
     }
 }
 
@@ -648,13 +712,7 @@ pub fn listen(addr: string) -> Result<Listener, NetError> {
 pub fn connect(addr: string) -> Result<Connection, NetError> {
     unsafe {
         let conn = hew_tcp_connect(addr);
-        if hew_connection_is_valid(conn) {
-            .Ok(conn)
-        } else {
-            let errno = hew_stream_last_errno();
-            let _ = hew_stream_last_error();
-            .Err(net_error_from_errno(errno as i64))
-        }
+        if hew_connection_is_valid(conn) { .Ok(conn) } else { .Err(last_stream_net_error()) }
     }
 }
 
@@ -674,9 +732,7 @@ pub fn connect_timeout(addr: string, timeout: duration) -> Connection fails NetE
         if hew_connection_is_valid(conn) {
             conn
         } else {
-            let errno = hew_stream_last_errno();
-            let _ = hew_stream_last_error();
-            return error net_error_from_errno(errno as i64);
+            return error last_stream_net_error();
         }
     }
 }
@@ -693,17 +749,7 @@ pub fn broadcast_except(sender: Connection, message: bytes) -> Result<i64, NetEr
     let n: i32 = unsafe {
         hew_tcp_broadcast_except(sender, message)
     };
-    if n < 0 {
-        let errno = unsafe {
-            hew_stream_last_errno()
-        };
-        unsafe {
-            let _ = hew_stream_last_error();
-        };
-        .Err(net_error_from_errno(errno as i64))
-    } else {
-        .Ok(n as i64)
-    }
+    if n < 0 { .Err(last_stream_net_error()) } else { .Ok(n as i64) }
 }
 
 // ── FFI bindings ──────────────────────────────────────────────────────
@@ -734,6 +780,8 @@ extern "C" {
     fn hew_stream_last_errno() -> i32; // INTERNAL-ABI: OS errno from thread-local; 0 when none recorded
     fn hew_stream_last_error_kind() -> i32; // INTERNAL-ABI: canonical error-kind tag; read before the errno
     fn hew_errno_kind(errno: i32) -> i32; // INTERNAL-ABI: canonical tag for a raw errno in the running target's errno space
+    #[runtime_capability(value)]
+    fn hew_errno_message(errno: i32) -> string; // INTERNAL-ABI: host OS error description for a raw errno; empty when <= 0
     fn hew_stream_last_write_committed() -> i64;
     // TCP-to-Stream/Sink bridge.  Consumes the connection handle on every
     // return path; returns a StreamPair whose halves are extracted with the

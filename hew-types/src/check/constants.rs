@@ -651,12 +651,40 @@ impl Checker {
         expr: &Spanned<Expr>,
         expected: &ResolvedTy,
     ) -> Result<ConstantValue, ConstEvalError> {
-        let facts = crate::TypeFactService::new(self.type_fact_context(), BTreeMap::new());
-        self.eval_checked_const_expr(&facts, expr, expected)
+        self.eval_checked_scalar_const_expr_in_module(expr, expected, self.current_module_idx)
     }
 
-    fn checked_resolved_const_expr_ty(&self, span: &Span) -> Option<ResolvedTy> {
-        let key = SpanKey::in_module(span, self.current_module_idx);
+    pub(super) fn eval_checked_scalar_const_expr_in_module(
+        &self,
+        expr: &Spanned<Expr>,
+        expected: &ResolvedTy,
+        module_idx: u32,
+    ) -> Result<ConstantValue, ConstEvalError> {
+        let facts = crate::TypeFactService::new(self.type_fact_context(), BTreeMap::new());
+        self.eval_checked_const_expr_in_module(&facts, expr, expected, module_idx)
+    }
+
+    pub(super) fn eval_const_int_in_module(
+        &self,
+        expr: &Spanned<Expr>,
+        module_idx: u32,
+    ) -> Option<i128> {
+        let expected = self
+            .checked_resolved_const_expr_ty_in_module(&expr.1, module_idx)
+            .filter(ResolvedTy::is_integer)
+            .unwrap_or(ResolvedTy::I64);
+        match self.eval_checked_scalar_const_expr_in_module(expr, &expected, module_idx) {
+            Ok(ConstantValue::Integer(value)) => Some(value),
+            _ => None,
+        }
+    }
+
+    fn checked_resolved_const_expr_ty_in_module(
+        &self,
+        span: &Span,
+        module_idx: u32,
+    ) -> Option<ResolvedTy> {
+        let key = SpanKey::in_module(span, module_idx);
         let ty = self
             .numeric_operand_coercions
             .get(&key)
@@ -665,14 +693,23 @@ impl Checker {
         ResolvedTy::from_ty(&ty).ok()
     }
 
-    fn checked_const_at(&self, span: &Span, expr: Option<&Expr>) -> Option<ConstantValue> {
-        let key = SpanKey::in_module(span, self.current_module_idx);
+    fn checked_resolved_const_expr_ty(&self, span: &Span) -> Option<ResolvedTy> {
+        self.checked_resolved_const_expr_ty_in_module(span, self.current_module_idx)
+    }
+
+    fn checked_const_at_in_module(
+        &self,
+        span: &Span,
+        expr: Option<&Expr>,
+        module_idx: u32,
+    ) -> Option<ConstantValue> {
+        let key = SpanKey::in_module(span, module_idx);
         if let Some(value) = self.compile_time_values.get(&key) {
             return Some(value.clone());
         }
         let resolution = self.scopes.resolutions().get(&key).or_else(|| {
             if let Some(Expr::FieldAccess { field, .. }) = expr {
-                let field_key = SpanKey::in_module(&field.1, self.current_module_idx);
+                let field_key = SpanKey::in_module(&field.1, module_idx);
                 self.scopes.resolutions().get(&field_key)
             } else {
                 None
@@ -693,7 +730,22 @@ impl Checker {
         expr: &Spanned<Expr>,
         declared_ty: &ResolvedTy,
     ) -> Result<ConstantValue, ConstEvalError> {
-        if let Some(value) = self.checked_const_at(&expr.1, Some(&expr.0)) {
+        self.eval_checked_const_expr_in_module(
+            facts_svc,
+            expr,
+            declared_ty,
+            self.current_module_idx,
+        )
+    }
+
+    fn eval_checked_const_expr_in_module(
+        &self,
+        facts_svc: &crate::TypeFactService,
+        expr: &Spanned<Expr>,
+        declared_ty: &ResolvedTy,
+        module_idx: u32,
+    ) -> Result<ConstantValue, ConstEvalError> {
+        if let Some(value) = self.checked_const_at_in_module(&expr.1, Some(&expr.0), module_idx) {
             return Ok(value);
         }
         if let Some(value) =
@@ -707,20 +759,22 @@ impl Checker {
             declared_ty,
             self.pointer_width(),
             &mut |span, sub_expr| {
-                let ty = self.checked_resolved_const_expr_ty(span);
-                let value = self.checked_const_at(span, sub_expr).or_else(|| {
-                    let expr_ref = sub_expr?;
-                    let ty = ty.as_ref()?;
-                    match self.eval_aggregate_const_expr(facts_svc, expr_ref, ty, span) {
-                        Ok(val) => val,
-                        Err(err) => {
-                            if nested_error.is_none() {
-                                nested_error = Some(err);
+                let ty = self.checked_resolved_const_expr_ty_in_module(span, module_idx);
+                let value = self
+                    .checked_const_at_in_module(span, sub_expr, module_idx)
+                    .or_else(|| {
+                        let expr_ref = sub_expr?;
+                        let ty = ty.as_ref()?;
+                        match self.eval_aggregate_const_expr(facts_svc, expr_ref, ty, span) {
+                            Ok(val) => val,
+                            Err(err) => {
+                                if nested_error.is_none() {
+                                    nested_error = Some(err);
+                                }
+                                None
                             }
-                            None
                         }
-                    }
-                });
+                    });
                 (ty, value)
             },
         );

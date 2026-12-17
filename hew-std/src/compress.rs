@@ -22,22 +22,58 @@ use std::os::raw::c_char;
 /// Conservative starting point for explicit decompression caps.
 pub const DEFAULT_MAX_OUTPUT_LEN: usize = 64 * 1024 * 1024;
 
-std::thread_local! {
-    static LAST_ERROR: std::cell::RefCell<Option<String>> =
-        const { std::cell::RefCell::new(None) };
+/// Last-error classification tags returned by [`hew_compress_last_error_kind`].
+const COMPRESS_ERROR_OK: i32 = 0;
+const COMPRESS_ERROR_INVALID_LIMIT: i32 = 1;
+const COMPRESS_ERROR_OUTPUT_LIMIT_EXCEEDED: i32 = 2;
+const COMPRESS_ERROR_CORRUPT_INPUT: i32 = 3;
+const COMPRESS_ERROR_CODEC_FAILED: i32 = 4;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct LastError {
+    kind: i32,
+    message: Option<String>,
+    limit: i64,
 }
 
-fn set_last_error(msg: impl Into<String>) {
-    LAST_ERROR.with(|error| *error.borrow_mut() = Some(msg.into()));
+impl LastError {
+    const fn empty() -> Self {
+        Self {
+            kind: COMPRESS_ERROR_OK,
+            message: None,
+            limit: 0,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ReadMode {
+    Compress,
+    Decompress,
+}
+
+std::thread_local! {
+    static LAST_ERROR: std::cell::RefCell<LastError> =
+        const { std::cell::RefCell::new(LastError::empty()) };
+}
+
+fn set_last_error(kind: i32, msg: impl Into<String>, limit: i64) {
+    LAST_ERROR.with(|error| {
+        *error.borrow_mut() = LastError {
+            kind,
+            message: Some(msg.into()),
+            limit,
+        };
+    });
 }
 
 fn clear_last_error() {
-    LAST_ERROR.with(|error| *error.borrow_mut() = None);
+    LAST_ERROR.with(|error| *error.borrow_mut() = LastError::empty());
 }
 
 #[cfg(test)]
 fn get_last_error() -> String {
-    LAST_ERROR.with(|error| error.borrow().clone().unwrap_or_else(String::new))
+    LAST_ERROR.with(|error| error.borrow().message.clone().unwrap_or_default())
 }
 
 /// Return and clear the reason the most recent codec call on this thread
@@ -50,18 +86,43 @@ fn get_last_error() -> String {
 /// The returned legacy C string is released with [`hew_cabi::cabi::free_cstring`].
 #[must_use]
 pub extern "C" fn hew_compress_last_error() -> *mut c_char {
-    let message = LAST_ERROR.with(|error| error.borrow_mut().take());
-    str_to_malloc(&message.unwrap_or_default())
+    let previous = LAST_ERROR.with(|error| error.replace(LastError::empty()));
+    str_to_malloc(&previous.message.unwrap_or_default())
 }
 
 /// Return and clear the latest codec error as an owned managed Hew string.
 ///
+/// Returns null (the canonical empty managed string) when no error is recorded.
 /// The C entry point keeps its legacy header-bearing, NUL-terminated contract;
 /// compiled Hew callers use this entry point and release through string glue.
 #[no_mangle]
+#[must_use]
 pub extern "C" fn hew_compress_last_error_hew() -> *mut HewString {
-    let message = LAST_ERROR.with(|error| error.borrow_mut().take());
-    string_from_str(&message.unwrap_or_default())
+    let previous = LAST_ERROR.with(|error| error.replace(LastError::empty()));
+    string_from_str(&previous.message.unwrap_or_default())
+}
+
+/// Return the structured error kind for the most recent codec call on this
+/// thread without clearing the slot.
+///
+/// Discriminants:
+/// - `0`: ok (no error)
+/// - `1`: invalid `max_output_len` (`InvalidLimit`)
+/// - `2`: output exceeded `max_output_len` (`OutputLimitExceeded`)
+/// - `3`: malformed, truncated, or invalid compressed stream (`CorruptInput`)
+/// - `4`: other codec, null-argument, or allocation failure (`CodecFailed`)
+#[no_mangle]
+#[must_use]
+pub extern "C" fn hew_compress_last_error_kind() -> i32 {
+    LAST_ERROR.with(|error| error.borrow().kind)
+}
+
+/// Return the limit value associated with the most recent `InvalidLimit` or
+/// `OutputLimitExceeded` error on this thread, or `0` otherwise.
+#[no_mangle]
+#[must_use]
+pub extern "C" fn hew_compress_last_error_limit() -> i64 {
+    LAST_ERROR.with(|error| error.borrow().limit)
 }
 
 #[derive(Debug)]
@@ -78,8 +139,14 @@ impl std::fmt::Display for CompressError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::InvalidInput(message) => f.write_str(message),
-            Self::InvalidMaxOutputLen(limit) => {
+            Self::InvalidMaxOutputLen(limit) if *limit < 0 => {
                 write!(f, "max output length must be non-negative, got {limit}")
+            }
+            Self::InvalidMaxOutputLen(limit) => {
+                write!(
+                    f,
+                    "max output length exceeds addressable range, got {limit}"
+                )
             }
             Self::OutputLimitExceeded { limit } => {
                 write!(f, "output exceeded {limit} byte limit")
@@ -108,27 +175,43 @@ fn hew_max_output_len(max_output_len: i64) -> Result<usize, CompressError> {
 /// # Safety
 ///
 /// `out_len` must point to a writable `usize`.
-unsafe fn read_to_malloc(reader: impl Read, out_len: *mut usize, max_output_len: usize) -> *mut u8 {
+unsafe fn read_to_malloc(
+    reader: impl Read,
+    out_len: *mut usize,
+    max_output_len: usize,
+    mode: ReadMode,
+) -> *mut u8 {
     let take_limit = (max_output_len as u64).saturating_add(1);
     let mut limited_reader = reader.take(take_limit);
     let mut buf = Vec::new();
     if let Err(err) = limited_reader.read_to_end(&mut buf) {
-        set_last_error(CompressError::Read(err).to_string());
+        let kind = match mode {
+            ReadMode::Decompress => COMPRESS_ERROR_CORRUPT_INPUT,
+            ReadMode::Compress => COMPRESS_ERROR_CODEC_FAILED,
+        };
+        set_last_error(kind, CompressError::Read(err).to_string(), 0);
         return std::ptr::null_mut();
     }
     if buf.len() > max_output_len {
+        let reported_limit = i64::try_from(max_output_len).unwrap_or(i64::MAX);
         set_last_error(
+            COMPRESS_ERROR_OUTPUT_LIMIT_EXCEEDED,
             CompressError::OutputLimitExceeded {
                 limit: max_output_len,
             }
             .to_string(),
+            reported_limit,
         );
         return std::ptr::null_mut();
     }
     let buf_len = buf.len();
     let ptr = malloc_bytes(&buf);
     if ptr.is_null() {
-        set_last_error(CompressError::AllocationFailed.to_string());
+        set_last_error(
+            COMPRESS_ERROR_CODEC_FAILED,
+            CompressError::AllocationFailed.to_string(),
+            0,
+        );
         return std::ptr::null_mut();
     }
     // SAFETY: out_len is a valid writable pointer per caller contract.
@@ -162,7 +245,11 @@ unsafe fn prepare_input<'a>(
     out_len: *mut usize,
 ) -> Result<&'a [u8], *mut u8> {
     if out_len.is_null() {
-        set_last_error("output length pointer was null");
+        set_last_error(
+            COMPRESS_ERROR_CODEC_FAILED,
+            "output length pointer was null",
+            0,
+        );
         return Err(std::ptr::null_mut());
     }
     // SAFETY: out_len is non-null and writable per caller contract.
@@ -170,7 +257,9 @@ unsafe fn prepare_input<'a>(
     // SAFETY: caller guarantees data validity; forwarding contract.
     let Some(slice) = (unsafe { input_slice(data, len) }) else {
         set_last_error(
+            COMPRESS_ERROR_CODEC_FAILED,
             CompressError::InvalidInput("input pointer was null with non-zero length").to_string(),
+            0,
         );
         return Err(std::ptr::null_mut());
     };
@@ -194,6 +283,7 @@ unsafe fn hew_gzip_compress_with_limit(
             GzEncoder::new(slice, Compression::default()),
             out_len,
             max_output_len,
+            ReadMode::Compress,
         )
     }
 }
@@ -210,7 +300,14 @@ unsafe fn hew_gzip_decompress_with_limit(
         Err(ptr) => return ptr,
     };
     // SAFETY: out_len is valid per caller contract; forwarding to read_to_malloc.
-    unsafe { read_to_malloc(GzDecoder::new(slice), out_len, max_output_len) }
+    unsafe {
+        read_to_malloc(
+            GzDecoder::new(slice),
+            out_len,
+            max_output_len,
+            ReadMode::Decompress,
+        )
+    }
 }
 
 unsafe fn hew_deflate_compress_with_limit(
@@ -230,6 +327,7 @@ unsafe fn hew_deflate_compress_with_limit(
             DeflateEncoder::new(slice, Compression::default()),
             out_len,
             max_output_len,
+            ReadMode::Compress,
         )
     }
 }
@@ -246,7 +344,14 @@ unsafe fn hew_deflate_decompress_with_limit(
         Err(ptr) => return ptr,
     };
     // SAFETY: out_len is valid per caller contract; forwarding to read_to_malloc.
-    unsafe { read_to_malloc(DeflateDecoder::new(slice), out_len, max_output_len) }
+    unsafe {
+        read_to_malloc(
+            DeflateDecoder::new(slice),
+            out_len,
+            max_output_len,
+            ReadMode::Decompress,
+        )
+    }
 }
 
 unsafe fn hew_zlib_compress_with_limit(
@@ -266,6 +371,7 @@ unsafe fn hew_zlib_compress_with_limit(
             ZlibEncoder::new(slice, Compression::default()),
             out_len,
             max_output_len,
+            ReadMode::Compress,
         )
     }
 }
@@ -282,7 +388,14 @@ unsafe fn hew_zlib_decompress_with_limit(
         Err(ptr) => return ptr,
     };
     // SAFETY: out_len is valid per caller contract; forwarding to read_to_malloc.
-    unsafe { read_to_malloc(ZlibDecoder::new(slice), out_len, max_output_len) }
+    unsafe {
+        read_to_malloc(
+            ZlibDecoder::new(slice),
+            out_len,
+            max_output_len,
+            ReadMode::Decompress,
+        )
+    }
 }
 
 /// Gzip compress `data`.
@@ -468,7 +581,11 @@ fn bytes_triple_from_slice(data: &[u8]) -> BytesTriple {
     let Ok(len) = u32::try_from(data.len()) else {
         // Saturating here would hand back a silently truncated buffer that
         // reports success, so refuse the conversion instead.
-        set_last_error(CompressError::OutputTooLargeForBytes { len: data.len() }.to_string());
+        set_last_error(
+            COMPRESS_ERROR_CODEC_FAILED,
+            CompressError::OutputTooLargeForBytes { len: data.len() }.to_string(),
+            0,
+        );
         return BytesTriple {
             ptr: std::ptr::null_mut(),
             offset: 0,
@@ -521,7 +638,11 @@ unsafe fn decompress_triple(
     let max_output_len = match hew_max_output_len(max_output_len) {
         Ok(limit) => limit,
         Err(err) => {
-            set_last_error(err.to_string());
+            set_last_error(
+                COMPRESS_ERROR_INVALID_LIMIT,
+                err.to_string(),
+                max_output_len,
+            );
             return BytesTriple {
                 ptr: std::ptr::null_mut(),
                 offset: 0,
@@ -648,16 +769,22 @@ mod tests {
     fn error_readers_preserve_c_and_managed_string_contracts() {
         use hew_cabi::string::{string_as_str, string_release};
 
-        set_last_error("raw codec error");
+        set_last_error(COMPRESS_ERROR_CODEC_FAILED, "raw codec error", 0);
+        assert_eq!(hew_compress_last_error_kind(), COMPRESS_ERROR_CODEC_FAILED);
         let raw = hew_compress_last_error();
+        assert_eq!(hew_compress_last_error_kind(), COMPRESS_ERROR_OK);
         // SAFETY: the C error reader returns a legacy header-bearing C string.
         unsafe {
             assert_eq!(std::ffi::CStr::from_ptr(raw).to_bytes(), b"raw codec error");
             hew_cabi::cabi::free_cstring(raw);
         }
-        set_last_error("managed codec error 雪");
+        set_last_error(COMPRESS_ERROR_CORRUPT_INPUT, "managed codec error 雪", 0);
+        assert_eq!(hew_compress_last_error_kind(), COMPRESS_ERROR_CORRUPT_INPUT);
         let managed = hew_compress_last_error_hew();
+        assert_eq!(hew_compress_last_error_kind(), COMPRESS_ERROR_OK);
+        assert_eq!(hew_compress_last_error_limit(), 0);
         let cleared = hew_compress_last_error_hew();
+        assert!(cleared.is_null(), "cleared slot must return canonical null");
         // SAFETY: the managed reader transfers independent string owners;
         // the empty representation may be null and the shared helpers accept it.
         unsafe {
@@ -666,6 +793,82 @@ mod tests {
             string_release(managed);
             string_release(cleared);
         }
+    }
+
+    #[test]
+    fn structured_error_classification_covers_all_kinds_and_clears_on_success() {
+        use hew_cabi::string::{string_as_str, string_release};
+
+        // 1. InvalidLimit via negative max_output_len on _hew entry point.
+        let empty_triple = BytesTriple {
+            ptr: std::ptr::null_mut(),
+            offset: 0,
+            len: 0,
+        };
+        // SAFETY: empty_triple is a valid zero-length BytesTriple.
+        let _ = unsafe { hew_gzip_decompress_hew(&raw const empty_triple, -42) };
+        assert_eq!(hew_compress_last_error_kind(), COMPRESS_ERROR_INVALID_LIMIT);
+        assert_eq!(hew_compress_last_error_limit(), -42);
+        let msg = hew_compress_last_error_hew();
+        // SAFETY: msg is a live managed string owner.
+        unsafe {
+            assert!(string_as_str(msg).contains("-42"));
+            string_release(msg);
+        }
+        assert_eq!(hew_compress_last_error_kind(), COMPRESS_ERROR_OK);
+        assert_eq!(hew_compress_last_error_limit(), 0);
+
+        // 2. OutputLimitExceeded records kind=2 and exact limit.
+        let payload = [b'A'; 64];
+        let mut compressed_len: usize = 0;
+        // SAFETY: payload is a valid byte slice; compressed_len is writable.
+        let compressed =
+            unsafe { hew_zlib_compress(payload.as_ptr(), payload.len(), &raw mut compressed_len) };
+        assert!(!compressed.is_null());
+        assert_eq!(hew_compress_last_error_kind(), COMPRESS_ERROR_OK);
+        let mut out_len: usize = 0;
+        // SAFETY: compressed is valid for compressed_len bytes.
+        let over = unsafe { hew_zlib_decompress(compressed, compressed_len, &raw mut out_len, 8) };
+        assert!(over.is_null());
+        assert_eq!(
+            hew_compress_last_error_kind(),
+            COMPRESS_ERROR_OUTPUT_LIMIT_EXCEEDED
+        );
+        assert_eq!(hew_compress_last_error_limit(), 8);
+        // SAFETY: compressed was allocated by hew_zlib_compress.
+        unsafe { hew_compress_free(compressed) };
+
+        // 3. CorruptInput records kind=3 and limit=0 for malformed compressed input.
+        let garbage = [1_u8, 2, 3, 4];
+        // SAFETY: garbage is a valid byte slice.
+        let bad = unsafe {
+            hew_gzip_decompress(
+                garbage.as_ptr(),
+                garbage.len(),
+                &raw mut out_len,
+                DEFAULT_MAX_OUTPUT_LEN,
+            )
+        };
+        assert!(bad.is_null());
+        assert_eq!(hew_compress_last_error_kind(), COMPRESS_ERROR_CORRUPT_INPUT);
+        assert_eq!(hew_compress_last_error_limit(), 0);
+
+        // 4. CodecFailed records kind=4 for invalid C pointers.
+        // SAFETY: testing null data with non-zero len.
+        let bad_ptr = unsafe { hew_gzip_compress(std::ptr::null(), 4, &raw mut out_len) };
+        assert!(bad_ptr.is_null());
+        assert_eq!(hew_compress_last_error_kind(), COMPRESS_ERROR_CODEC_FAILED);
+        assert_eq!(hew_compress_last_error_limit(), 0);
+
+        // 5. Subsequent success clears kind, limit, and message.
+        // SAFETY: payload is a valid byte slice.
+        let ok = unsafe { hew_gzip_compress(payload.as_ptr(), payload.len(), &raw mut out_len) };
+        assert!(!ok.is_null());
+        assert_eq!(hew_compress_last_error_kind(), COMPRESS_ERROR_OK);
+        assert_eq!(hew_compress_last_error_limit(), 0);
+        assert!(hew_compress_last_error_hew().is_null());
+        // SAFETY: ok was allocated by hew_gzip_compress.
+        unsafe { hew_compress_free(ok) };
     }
 
     fn copy_and_free(ptr: *mut u8, len: usize) -> Vec<u8> {

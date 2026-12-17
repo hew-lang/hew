@@ -105,10 +105,11 @@ fn test_fixed_width_reports_trailing_partial_record_once_at_eof() {
                 frames = frames + 1;
             }
             .Err(error) => match error {
-                stream.CodecError.Malformed(detail) => {
-                    assert(detail.contains("incomplete frame at end of stream"));
+                stream.CodecError.UnexpectedEof => {
+                    assert(to_string(error).contains("incomplete frame"));
                     errors = errors + 1;
                 }
+                _ => panic(f"expected CodecError.UnexpectedEof, got {error}"),
             }
         }
     }
@@ -120,7 +121,7 @@ fn test_fixed_width_reports_trailing_partial_record_once_at_eof() {
 #[test]
 fn test_fixed_width_constructor_rejects_zero_width() {
     match stream.FixedWidth.new(0) {
-        .Err(stream.CodecError.Malformed(detail)) => assert(detail.contains("must be positive")),
+        .Err(stream.CodecError.InvalidConfig(detail)) => assert(detail.contains("must be positive")),
         _ => panic("a fixed-width codec must reject zero width"),
     }
 }
@@ -129,7 +130,7 @@ fn test_fixed_width_constructor_rejects_zero_width() {
 fn test_fixed_width_decode_rejects_an_invalid_direct_value() {
     let codec = stream.FixedWidth { width: 0 };
     match codec.decode(bytes.new()) {
-        .Err(stream.CodecError.Malformed(detail)) => assert(detail.contains("must be positive")),
+        .Err(stream.CodecError.InvalidConfig(detail)) => assert(detail.contains("must be positive")),
         _ => panic("a directly constructed zero-width codec must be rejected"),
     }
 }
@@ -182,8 +183,11 @@ fn test_length_prefixed_byte_order() {
 fn test_length_prefixed_rejects_length_above_max() {
     let codec = stream.LengthPrefixed { width: 2, order: binary.ByteOrder.Big, max: 4 };
     match codec.decode(of([0, 5, 1, 2, 3, 4, 5])) {
-        .Err(stream.CodecError.Malformed(detail)) => assert(detail.contains("exceeds the maximum 4")),
-        _ => panic("a declared length of max + 1 must be Malformed"),
+        .Err(stream.CodecError.FrameTooLarge { declared, max }) => {
+            assert(declared == 5);
+            assert(max == 4);
+        }
+        _ => panic("a declared length of max + 1 must be FrameTooLarge"),
     }
     // The prefix alone is enough to refuse it: the stream cannot resync.
     assert(codec.decode(of([0, 5])).is_err());
@@ -209,7 +213,23 @@ fn test_length_prefixed_zero_length_and_short_prefix() {
 #[test]
 fn test_length_prefixed_rejects_bad_width() {
     let codec = stream.LengthPrefixed { width: 3, order: binary.ByteOrder.Big, max: 16 };
-    assert(codec.decode(of([0, 0, 1, 7])).is_err());
+    match codec.decode(of([0, 0, 1, 7])) {
+        .Err(stream.CodecError.InvalidConfig(detail)) => assert(detail.contains("not 1, 2 or 4")),
+        _ => panic("invalid length-prefix width must be InvalidConfig"),
+    }
+}
+
+#[test]
+fn test_pipe_negative_capacity_returns_typed_pipe_error() {
+    let res: Result<(stream.Sink<i64>, stream.Stream<i64>), stream.PipeError> = stream.pipe(-3);
+    match res {
+        .Ok(_) => panic("expected negative pipe capacity to fail"),
+        .Err(stream.PipeError.InvalidCapacity(cap)) => {
+            assert(cap == -3);
+            assert(to_string(stream.PipeError.InvalidCapacity(cap)).contains("-3"));
+        }
+        .Err(other) => panic(f"expected InvalidCapacity, got {other}"),
+    }
 }
 
 // ── Slip ─────────────────────────────────────────────────────────────

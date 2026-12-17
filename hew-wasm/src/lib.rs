@@ -45,7 +45,10 @@ pub use crypto::execute_crypto;
 pub use glob_patterns::{compile_sandbox_glob, SandboxGlob};
 pub use protobuf::{new_sandbox_protobuf, SandboxProtoMessage};
 pub use regex_patterns::{compile_sandbox_regex, SandboxRegex};
-pub use unicode::{char_properties, char_to_lower, char_to_title, char_to_upper};
+pub use unicode::{
+    char_properties, char_to_lower, char_to_title, char_to_upper, string_to_lower, string_to_upper,
+    string_trim,
+};
 pub use url::execute_url;
 pub use xml::{parse_sandbox_xml, SandboxXmlNode};
 mod inputs;

@@ -657,11 +657,7 @@ struct LowerCtx<'checked> {
     /// Checker-proven affine close calls. Their receiver release obligation is
     /// discharged, but their closed handle storage remains readable.
     method_call_discharges_receiver: HashSet<SpanKey>,
-    /// Receiver-identity calls whose result is discarded in statement
-    /// position. These call sites borrow the original owner into the exact
-    /// receiver/result alias instead of moving it away.
-    method_call_preserves_receiver_identity: HashSet<SpanKey>,
-    /// Consulted before `method_call_rewrites`.
+    /// Check before method rewrites so width conversions lower to casts.
     width_cast_lowerings: HashMap<SpanKey, hew_types::WidthCastLowering>,
     /// Checker-owned exact numeric conversion decisions keyed by method-call
     /// expression span. HIR emits `TryWidthCast` directly from this table.

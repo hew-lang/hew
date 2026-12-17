@@ -16,14 +16,23 @@ once; each program then loads in milliseconds. Both modules carry a
 different runtime.
 
 ```js
-import { runInWorker } from '@hew-lang/wasm-host';
+import { runInWorker } from "@hew-lang/wasm-host";
 
-const runtime = await WebAssembly.compileStreaming(fetch('/hew_runtime.wasm'));
-const program = await WebAssembly.compileStreaming(fetch('/main.wasm'));
-const worker = new Worker(new URL('@hew-lang/wasm-host/worker', import.meta.url), { type: 'module' });
+const runtime = await WebAssembly.compileStreaming(fetch("/hew_runtime.wasm"));
+const program = await WebAssembly.compileStreaming(fetch("/main.wasm"));
+const worker = new Worker(
+  new URL("@hew-lang/wasm-host/worker", import.meta.url),
+  { type: "module" },
+);
 const { result, cancel } = runInWorker(
   worker,
-  { runtime, program, stdin: 'first line\n', files: { 'data.txt': 'hello' }, timeLimitMs: 5000 },
+  {
+    runtime,
+    program,
+    stdin: "first line\n",
+    files: { "data.txt": "hello" },
+    timeLimitMs: 5000,
+  },
   { stdout: (bytes) => console.log(new TextDecoder().decode(bytes)) },
 );
 const { status, exitCode, files } = await result;

@@ -36,6 +36,7 @@ pub use self::calls::retired_builtin_call;
 pub mod cleanup_effects;
 mod closure_inference;
 mod coerce;
+mod compile_time_checks;
 pub mod const_eval;
 mod constants;
 mod default_arguments;
@@ -94,6 +95,7 @@ mod return_inference;
 pub mod scope;
 mod serializable;
 mod statements;
+mod stdlib_literals;
 #[cfg(test)]
 mod tests;
 mod type_members;
@@ -3124,6 +3126,7 @@ impl Checker {
             registration_origin_module: self.registration_origin_module.clone(),
             canonical_std_module_sources: self.canonical_std_module_sources.clone(),
             canonical_std_graph_modules: self.canonical_std_graph_modules.clone(),
+            current_module_is_canonical_std: self.current_module_is_canonical_std,
             module_source_paths: self.module_source_paths.clone(),
             module_item_sources: self.module_item_sources.clone(),
             current_item_source: self.current_item_source.clone(),
@@ -3148,9 +3151,6 @@ impl Checker {
             expr_type_source_modules: self.expr_type_source_modules.clone(),
             method_call_receiver_kinds: self.method_call_receiver_kinds.clone(),
             method_call_discharges_receiver: self.method_call_discharges_receiver.clone(),
-            method_call_preserves_receiver_identity: self
-                .method_call_preserves_receiver_identity
-                .clone(),
             resource_close: self.resource_close.clone(),
             linear_abandon: self.linear_abandon.clone(),
             source_extern_declarations: self.source_extern_declarations.clone(),
@@ -3450,6 +3450,7 @@ impl Checker {
         // search-path resolver may receive Stream/Sink runtime identity.
         self.canonical_std_module_sources.clear();
         self.canonical_std_graph_modules.clear();
+        self.current_module_is_canonical_std = false;
         self.canonical_std_root_sources.clear();
         self.module_source_paths.clear();
         self.module_item_sources.clear();
@@ -3819,6 +3820,8 @@ impl Checker {
         self.drain_deferred_bound_checks();
         self.check_qualified_projection_obligations();
         self.drain_deferred_wire_codecs();
+        self.check_compile_time_invariants(program);
+        self.check_stdlib_literals(program);
 
         // Semantic lint sweep. Runs after inference + defaulting have settled
         // so each lint can trust fully-resolved expression types. Findings are
@@ -4299,9 +4302,6 @@ impl Checker {
             ),
             resource_close: std::mem::take(&mut self.resource_close),
             linear_abandon: std::mem::take(&mut self.linear_abandon),
-            method_call_preserves_receiver_identity: std::mem::take(
-                &mut self.method_call_preserves_receiver_identity,
-            ),
             opaque_resource_candidates,
             actor_handler_state_guards: std::mem::take(&mut self.actor_handler_state_guards),
             supervisor_child_slots: std::mem::take(&mut self.supervisor_child_slots),

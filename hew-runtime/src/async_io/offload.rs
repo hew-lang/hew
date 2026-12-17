@@ -26,14 +26,14 @@ pub(crate) struct CarriedError {
     message: Option<String>,
     errno: i32,
     kind: i32,
+    slots: crate::parse_error_slot::SlotChanges,
 }
 
 impl CarriedError {
-    fn capture() -> Self {
-        // Each take clears the metadata after it: kind, errno, then message.
-        let kind = crate::stream_error::take_last_error_kind();
-        let errno = crate::stream_error::take_last_errno();
+    fn capture(slots: crate::parse_error_slot::SlotChanges) -> Self {
+        let (kind, errno) = crate::stream_error::take_last_error_kind_and_errno();
         Self {
+            slots,
             message: crate::stream_error::take_last_error(),
             errno,
             kind,
@@ -41,12 +41,15 @@ impl CarriedError {
     }
 
     pub(crate) fn restore(&self) {
+        crate::parse_error_slot::restore_offload(&self.slots);
         match &self.message {
             Some(message) => crate::stream_error::set_last_error_with_errno_and_kind(
                 message.clone(),
                 self.errno,
                 self.kind,
             ),
+            // A named result only clears its own slot on success.
+            None if !self.slots.is_empty() => {}
             None => {
                 let _ = crate::stream_error::take_last_error();
             }
@@ -72,10 +75,14 @@ unsafe impl Send for OffloadEnv {}
 
 impl OffloadEnv {
     pub(crate) fn run(&mut self) {
-        // SAFETY: the compiler generated `run` for this environment's layout.
-        unsafe { (self.run)(self.env) };
+        let previous = crate::stream_error::take_for_park();
+        let slots = crate::parse_error_slot::capture_offload(|| {
+            // SAFETY: the compiler generated this thunk for the environment.
+            unsafe { (self.run)(self.env) };
+        });
         self.result_live = true;
-        self.error = CarriedError::capture();
+        self.error = CarriedError::capture(slots);
+        crate::stream_error::restore_after_park(previous);
     }
 
     /// Move the result into `out` and keep only the arguments to release.

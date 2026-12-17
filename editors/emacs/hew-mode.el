@@ -58,48 +58,39 @@
     st)
   "Syntax table for `hew-mode'.")
 
-;; Keywords
-;; Keywords — sourced from hew-lexer ALL_KEYWORDS (single source of truth).
+;; BEGIN GENERATED SYNTAX TABLES
+;; Generated from docs/syntax-data.json by scripts/gen-emacs-mode.py;
+;; do not edit manually — run `make editor-syntax`.
 (defconst hew-keywords
-  '("if" "else" "is" "match" "loop" "for" "in" "while"
-    "break" "continue" "return"
-    "let" "var" "const" "mut" "fn" "macro" "gen" "type" "indirect" "enum"
-    "trait" "impl" "import" "pub" "where"
-    "actor" "fork" "receive" "init" "spawn" "move" "await"
-    "supervisor" "child" "restart" "strategy"
-    "reserved" "optional" "deprecated"
-    "machine" "state" "event" "on" "when" "entry" "exit"
-    "select" "yield" "after"
-    "scope" "race" "defer"
-    "dyn" "unsafe" "extern" "package"
-    "as")
+  '("if" "else" "match" "loop" "for" "while" "break" "continue"
+    "return" "scope" "await" "in" "select" "race" "after" "yield"
+    "defer" "let" "var" "const" "fn" "macro" "import" "pub"
+    "package" "indirect" "enum" "trait" "impl" "type" "extern" "gen"
+    "where" "as" "mut" "actor" "fork" "spawn" "receive" "init"
+    "move" "supervisor" "child" "restart" "strategy" "reserved" "optional" "deprecated"
+    "machine" "state" "event" "on" "when" "entry" "exit" "dyn"
+    "unsafe" "is")
   "Hew language keywords.")
 
 (defconst hew-builtin-types
   '("i8" "i16" "i32" "i64" "u8" "u16" "u32" "u64"
-    "f32" "f64" "isize" "usize"
-    "bool" "char" "string" "bytes" "duration" "instant" "timestamp"
-    "Result" "Option" "Ok" "Err" "Some" "Vec" "HashMap" "HashSet" "Range"
-    "Box" "Arc" "Rc" "Weak"
-    "Task" "Scope"
-    "Generator" "AsyncGenerator" "Stream" "Sink"
-    "Self")
+    "isize" "usize" "f32" "f64" "bool" "char" "string" "bytes"
+    "duration" "instant" "timestamp" "Option" "Result" "Some" "Ok" "Err"
+    "HashMap" "HashSet" "Vec" "Range" "Rc" "Weak" "Stream" "Sink"
+    "Task" "Generator" "Self")
   "Hew built-in types.")
 
 (defconst hew-builtin-traits
-  '("Send" "Frozen" "Copy" "Drop" "Clone"
-    "Eq" "Ord" "Hash" "Display" "Debug"
-    "Default" "Iterator" "AsyncIterator"
-    "IntoIterator" "Into" "From" "Try" "Allocator")
+  '("Send" "Sync" "Frozen" "Copy" "Clone" "Eq" "PartialOrd" "Ord"
+    "Num" "Hash" "Display" "Debug" "Drop" "Decode" "Encode" "Serializable"
+    "Resource")
   "Hew built-in traits.")
 
 (defconst hew-constants
-  '("true" "false" "None"
-    "one_for_one" "one_for_all" "rest_for_one" "simple_one_for_one"
-    "permanent" "transient" "temporary"
-    "brutal_kill"
-    "block" "drop_new" "drop_old" "fail" "coalesce" "fallback")
+  '("true" "false" "None" "one_for_one" "one_for_all" "rest_for_one" "simple_one_for_one" "permanent"
+    "transient" "temporary" "block" "drop_new" "drop_old" "fail" "coalesce" "fallback")
   "Hew built-in constants.")
+;; END GENERATED SYNTAX TABLES
 
 ;; Font-lock (syntax highlighting)
 (defvar hew-font-lock-keywords

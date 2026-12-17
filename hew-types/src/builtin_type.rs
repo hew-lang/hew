@@ -451,7 +451,6 @@ impl BuiltinType {
             | Self::CrashAction
             | Self::CrashKind
             | Self::SendError
-            | Self::NodeError
             | Self::LookupError
             | Self::RegisterError
             | Self::LinkError

@@ -104,9 +104,9 @@ const HEW_FEATURE_SUPPORTS_GOSSIP: u32 = 1 << 1;
 // bootstrap-based remote-spawn path is implemented.
 // Bit 3 was the v2 ask-rejection capability and is retired, not reused;
 // replies now always carry status.
-// Both ends advertise this bit to settle admission through the responder's
-// commit (`handshake::send_commit`); otherwise each end keeps the newer
-// same-session connection.
+// Required cluster protocol bit: both ends must advertise it to settle
+// admission through the responder's commit (`handshake::send_commit`); peers
+// lacking it are refused with no fallback.
 const HEW_FEATURE_RESPONDER_COMMIT: u32 = 1 << 4;
 // Service offers are acknowledged per peer session and closed grants are
 // retracted with `CTRL_SERVICE_RETRACT`. Both ends must set this bit.

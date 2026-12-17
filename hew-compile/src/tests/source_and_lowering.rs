@@ -759,3 +759,113 @@ fn diamond_module_imports_lower_identically_across_repeated_compiles() {
         );
     }
 }
+
+#[test]
+fn dyn_trait_send_closure_lowers_through_sir_while_non_send_is_rejected() {
+    let dir = tempfile::tempdir().expect("create temp dir");
+
+    // Positive control: a move closure capturing `dyn (Show + Send)` satisfies
+    // a `Send` boundary all the way through typecheck -> HIR -> SIR.
+    let send_ok = write_source(
+        dir.path(),
+        "dyn_send_ok.hew",
+        r"
+trait Show {
+    fn show(self) -> i64;
+}
+type Label {
+    value: i64;
+}
+impl Show for Label {
+    fn show(self) -> i64 { self.value }
+}
+fn require_send<T: Send>(consume value: T) -> T {
+    value
+}
+fn main() -> i64 {
+    let item: dyn (Show + Send) = Label { value: 42 };
+    let task = require_send(move || item.show());
+    task()
+}
+",
+    );
+    let state = run_file_frontend_to_typecheck(&send_ok, &FrontendOptions::default())
+        .expect("dyn (Show + Send) move closure must type-check");
+    let tco = state
+        .typecheck_result
+        .tco
+        .as_ref()
+        .expect("typecheck output");
+    let session = Session::new(SessionTarget::native(), DiagnosticPolicy::default());
+    session
+        .lower_program(&state.program, tco)
+        .expect("dyn (Show + Send) move closure must lower cleanly through HIR and SIR");
+
+    // Negative control 1: `dyn Show` (without `+ Send`) must be rejected.
+    let non_send_dyn = write_source(
+        dir.path(),
+        "dyn_non_send.hew",
+        r"
+trait Show {
+    fn show(self) -> i64;
+}
+type Label {
+    value: i64;
+}
+impl Show for Label {
+    fn show(self) -> i64 { self.value }
+}
+fn require_send<T: Send>(consume value: T) -> T {
+    value
+}
+fn main() -> i64 {
+    let item: dyn Show = Label { value: 42 };
+    let task = require_send(move || item.show());
+    task()
+}
+",
+    );
+    let state = run_file_frontend_to_typecheck(&non_send_dyn, &FrontendOptions::default());
+    let rejected = match state {
+        Err(_) => true,
+        Ok(state) => {
+            let tco = state
+                .typecheck_result
+                .tco
+                .as_ref()
+                .expect("typecheck output");
+            Session::new(SessionTarget::native(), DiagnosticPolicy::default())
+                .lower_program(&state.program, tco)
+                .is_err()
+        }
+    };
+    assert!(
+        rejected,
+        "dyn Show without + Send must be rejected at the Send boundary"
+    );
+
+    // Negative control 2: coercing non-Send (`Rc`) concrete into `dyn (Show + Send)`
+    // must be rejected.
+    let non_send_coercion = write_source(
+        dir.path(),
+        "dyn_rc_reject.hew",
+        r"
+trait Show {
+    fn show(self) -> i64;
+}
+type Local {
+    shared: Rc<i64>;
+}
+impl Show for Local {
+    fn show(self) -> i64 { 1 }
+}
+fn main() {
+    let _item: dyn (Show + Send) = Local { shared: Rc.new(1) };
+}
+",
+    );
+    assert!(
+        crate::check_file(&non_send_coercion, &FrontendOptions::default()).is_err(),
+        "coercing non-Send Rc concrete into dyn (Show + Send) must be rejected"
+    );
+}

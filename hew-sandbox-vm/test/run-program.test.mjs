@@ -1401,7 +1401,12 @@ test("runProgram shares checked UTC calendar semantics with native", async () =>
   );
   const result = await runProgram(source, "");
   assert.equal(result.exit_code, 0, JSON.stringify(result.diagnostics));
-  assert.deepEqual(result.diagnostics, []);
+  // The fixture deliberately exercises an unsupported format directive.
+  assert.equal(result.diagnostics.length, 1);
+  const [warning] = result.diagnostics;
+  assert.equal(warning.severity, "warning");
+  assert.equal(warning.kind, "invalid_stdlib_literal");
+  assert.match(warning.message, /unsupported strftime directive `%Q`/);
   assert.equal(result.stdout, "timestamp calendar ok\n");
 });
 
@@ -1917,6 +1922,25 @@ test("unicode scalar classification and case bridges match native semantics", as
   assert.equal(result.stdout, "222:407\n222:407\nindexed Unicode preserved\n");
 });
 
+test("unicode string case-mapping and trim route through unicodeBridge with Rust str parity", async () => {
+  const source = `
+    fn main() {
+      let sharp = "straße".to_upper();
+      println(sharp);
+      let dotted = "İ".to_lower();
+      println(f"{dotted.len()}:{dotted.byte_len()}");
+      println("ΟΔΟΣ".to_lower());
+      let trimmed = "\u{00a0}\u{2003}\u{3000}hew\u{2009}\u{0085}".trim();
+      println(trimmed);
+      let bom = "\u{feff}hew\u{feff}".trim();
+      println(f"{bom.len()}:{bom.byte_len()}");
+    }
+  `;
+  const result = await runProgram(source, "");
+  assert.equal(result.exit_code, 0, JSON.stringify(result));
+  assert.equal(result.stdout, "STRASSE\n2:3\nοδος\nhew\n5:9\n");
+});
+
 test("std.crypto.hash digests, hmac, and constant_time_eq run via Wasm bridge while random_bytes stays refused", async () => {
   const source = `
     import std.crypto.hash;
@@ -1975,7 +1999,12 @@ test("std.net.url parser, getters, resolve, and close run via Wasm bridge", asyn
       parsed.close();
       match url.parse("not a valid url") {
         .Ok(_) => panic("unexpected parse success"),
-        .Err(_) => println("invalid rejected"),
+        .Err(.Invalid { input, reason }) => {
+          assert(input == "not a valid url");
+          assert(reason.contains("relative URL without a base"));
+          println("invalid rejected");
+        }
+        .Err(_) => panic("expected UrlError.Invalid"),
       }
     }
   `;
@@ -2010,7 +2039,7 @@ test("std.fs and std.net raw errno helpers classify errors inside confined actor
   assert.equal(result.exit_code, 0, JSON.stringify(result));
   assert.equal(
     result.stdout,
-    "NotFound(2) AlreadyExists(183) Cancelled(89) ConnectionRefused(111) AddressInUse(10048)\n",
+    "NotFound(2): no such file or directory AlreadyExists(183): OS error 183 Cancelled(89): OS error 89 ConnectionRefused(111): connection refused AddressInUse(10048): OS error 10048\n",
   );
 });
 

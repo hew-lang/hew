@@ -17,6 +17,7 @@ use hew_cabi::{
 };
 use hew_runtime::async_io::library::{start_operation, take_library_result, OperationKind};
 use hew_runtime::async_io::HewAsyncIo;
+use hew_runtime::parse_error_slot::{self, ErrorMetadata, ErrorSlotKind};
 use hew_runtime::wake::HewWaker;
 use reqwest::Client;
 use std::ffi::{c_void, CStr};
@@ -29,8 +30,20 @@ use tokio::sync::Notify;
 /// Global timeout for all HTTP requests, in milliseconds. Default: 30 000 ms.
 static HTTP_TIMEOUT_MS: AtomicI32 = AtomicI32::new(30_000);
 
+/// Structured error-kind tags for [`hew_http_last_error_kind`].
+///
+/// Mirrors the `HTTP_ERR_*` constants in `std/net/http/client.hew`.
+pub(crate) const HTTP_ERR_NONE: i32 = 0;
+pub(crate) const HTTP_ERR_INVALID_REQUEST: i32 = 1;
+pub(crate) const HTTP_ERR_CONNECT: i32 = 2;
+pub(crate) const HTTP_ERR_TIMED_OUT: i32 = 3;
+pub(crate) const HTTP_ERR_PROTOCOL: i32 = 4;
+pub(crate) const HTTP_ERR_BODY_TOO_LARGE: i32 = 5;
+pub(crate) const HTTP_ERR_INVALID_UTF8: i32 = 6;
+pub(crate) const HTTP_ERR_CANCELLED: i32 = 7;
+
+#[cfg(test)]
 std::thread_local! {
-    #[cfg(test)]
     static FAIL_NEXT_HTTP_ALLOCATIONS: std::cell::Cell<Option<usize>> =
         const { std::cell::Cell::new(None) };
 }
@@ -40,20 +53,33 @@ pub(crate) fn set_http_last_error(msg: impl Into<String>) {
 }
 
 pub(crate) fn set_http_last_error_with_errno(errno: i64, msg: impl Into<String>) {
-    hew_runtime::parse_error_slot::set_error_with_errno(
-        hew_runtime::parse_error_slot::ErrorSlotKind::Http,
-        errno,
+    set_http_last_error_classified(HTTP_ERR_NONE, 0, errno, msg);
+}
+
+pub(crate) fn set_http_last_error_classified(
+    kind: i32,
+    limit: i64,
+    errno: i64,
+    msg: impl Into<String>,
+) {
+    let kind = if errno == i64::from(hew_runtime::async_io::library::CANCELLED_ERRNO) {
+        HTTP_ERR_CANCELLED
+    } else {
+        kind
+    };
+    parse_error_slot::set_error_with_metadata(
+        ErrorSlotKind::Http,
+        ErrorMetadata { kind, limit, errno },
         msg,
     );
 }
 
 pub(crate) fn clear_http_last_error() {
-    hew_runtime::parse_error_slot::clear_error(hew_runtime::parse_error_slot::ErrorSlotKind::Http);
+    parse_error_slot::clear_error(ErrorSlotKind::Http);
 }
 
 fn get_http_last_error() -> String {
-    hew_runtime::parse_error_slot::get_error(hew_runtime::parse_error_slot::ErrorSlotKind::Http)
-        .unwrap_or_default()
+    parse_error_slot::get_error(ErrorSlotKind::Http).unwrap_or_default()
 }
 
 #[cfg(test)]
@@ -84,7 +110,12 @@ fn should_fail_http_allocation() -> bool {
 }
 
 fn http_allocation_failed(api: &str, detail: &str) {
-    set_http_last_error(format!("{api}: allocation failed while {detail}"));
+    set_http_last_error_classified(
+        HTTP_ERR_PROTOCOL,
+        0,
+        0,
+        format!("{api}: allocation failed while {detail}"),
+    );
 }
 
 fn raw_http_str_to_malloc(s: &str) -> *mut c_char {
@@ -100,6 +131,20 @@ fn raw_http_str_to_malloc(s: &str) -> *mut c_char {
 #[no_mangle]
 pub extern "C" fn hew_http_last_error() -> *mut HewString {
     string_from_str(&get_http_last_error())
+}
+
+/// Return the structured error-kind tag for the last HTTP client error, or `0`
+/// (`HTTP_ERR_NONE`) when no classified error is recorded.
+#[no_mangle]
+pub extern "C" fn hew_http_last_error_kind() -> i32 {
+    parse_error_slot::get_metadata(ErrorSlotKind::Http).kind
+}
+
+/// Return the byte limit for the last `BodyTooLarge` HTTP client error, or `0`
+/// when no limit error is recorded.
+#[no_mangle]
+pub extern "C" fn hew_http_last_error_limit() -> i64 {
+    parse_error_slot::get_metadata(ErrorSlotKind::Http).limit
 }
 
 /// Response from an HTTP request.
@@ -123,14 +168,108 @@ pub struct HewHttpResponse {
     pub body_allocation_failed: bool,
 }
 
+/// Structured client failure carried from the async executor to the caller.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct HttpFailure {
+    kind: i32,
+    limit: i64,
+    message: String,
+}
+
+impl HttpFailure {
+    fn invalid_request(msg: impl Into<String>) -> Self {
+        Self {
+            kind: HTTP_ERR_INVALID_REQUEST,
+            limit: 0,
+            message: msg.into(),
+        }
+    }
+
+    fn connect(msg: impl Into<String>) -> Self {
+        Self {
+            kind: HTTP_ERR_CONNECT,
+            limit: 0,
+            message: msg.into(),
+        }
+    }
+
+    fn protocol(msg: impl Into<String>) -> Self {
+        Self {
+            kind: HTTP_ERR_PROTOCOL,
+            limit: 0,
+            message: msg.into(),
+        }
+    }
+
+    fn body_too_large(limit: i64, msg: impl Into<String>) -> Self {
+        Self {
+            kind: HTTP_ERR_BODY_TOO_LARGE,
+            limit,
+            message: msg.into(),
+        }
+    }
+
+    fn invalid_utf8(msg: impl Into<String>) -> Self {
+        Self {
+            kind: HTTP_ERR_INVALID_UTF8,
+            limit: 0,
+            message: msg.into(),
+        }
+    }
+
+    fn from_reqwest(error: &reqwest::Error, message: String) -> Self {
+        Self {
+            kind: classify_reqwest_error(error),
+            limit: 0,
+            message,
+        }
+    }
+}
+
+fn has_connect_source(error: &(dyn std::error::Error + 'static)) -> bool {
+    let mut source = error.source();
+    while let Some(err) = source {
+        if err.downcast_ref::<rustls::Error>().is_some() {
+            return true;
+        }
+        if let Some(io_err) = err.downcast_ref::<std::io::Error>() {
+            if matches!(
+                io_err.kind(),
+                std::io::ErrorKind::ConnectionRefused
+                    | std::io::ErrorKind::AddrNotAvailable
+                    | std::io::ErrorKind::HostUnreachable
+                    | std::io::ErrorKind::NetworkUnreachable
+            ) {
+                return true;
+            }
+        }
+        source = err.source();
+    }
+    false
+}
+
+/// Classify a `reqwest::Error` into one of the `HTTP_ERR_*` constants.
+fn classify_reqwest_error(error: &reqwest::Error) -> i32 {
+    if error.is_timeout() {
+        return HTTP_ERR_TIMED_OUT;
+    }
+    if error.is_builder() {
+        return HTTP_ERR_INVALID_REQUEST;
+    }
+    if error.is_connect() || error.is_dns() || has_connect_source(error) {
+        return HTTP_ERR_CONNECT;
+    }
+    HTTP_ERR_PROTOCOL
+}
+
 /// Collect all response headers without silently dropping non-UTF-8 values.
-fn capture_headers(map: &reqwest::header::HeaderMap) -> Result<Vec<(String, String)>, String> {
+fn capture_headers(map: &reqwest::header::HeaderMap) -> Result<Vec<(String, String)>, HttpFailure> {
     let mut pairs = Vec::with_capacity(map.len());
     for (name, value) in map {
-        let value = value.to_str().map_err(|_| {
-            format!(
+        let value = std::str::from_utf8(value.as_bytes()).map_err(|_| {
+            HttpFailure::invalid_utf8(format!(
                 "response header `{name}` contains bytes that cannot be represented as a Hew string"
-            )
+            ))
         })?;
         pairs.push((name.to_string(), value.to_string()));
     }
@@ -201,7 +340,7 @@ unsafe fn parse_headers_from_c_array(
 /// field contains an embedded NUL. Empty values use the canonical null handle.
 unsafe fn parse_headers_from_hew_tuple_vec(
     headers: *mut HewVec,
-) -> Result<Vec<(String, String)>, String> {
+) -> Result<Vec<(String, String)>, HttpFailure> {
     if headers.is_null() {
         return Ok(Vec::new());
     }
@@ -209,14 +348,16 @@ unsafe fn parse_headers_from_hew_tuple_vec(
     // SAFETY: caller guarantees headers is a valid HewVec pointer.
     let headers_ref = unsafe { &*headers };
     if headers_ref.elem_kind != ElemKind::Plain {
-        return Err("request headers must be Vec<(String, String)>".to_string());
+        return Err(HttpFailure::invalid_request(
+            "request headers must be Vec<(String, String)>",
+        ));
     }
     let expected_elem_size = 2 * std::mem::size_of::<*mut c_char>();
     if headers_ref.elem_size != expected_elem_size {
-        return Err(format!(
+        return Err(HttpFailure::invalid_request(format!(
             "request headers Vec element size mismatch: expected {expected_elem_size}, got {}",
             headers_ref.elem_size
-        ));
+        )));
     }
 
     let mut parsed_headers = Vec::with_capacity(headers_ref.len);
@@ -234,7 +375,9 @@ unsafe fn parse_headers_from_hew_tuple_vec(
         // SAFETY: the value remains owned by the caller's vector.
         let value = unsafe { string_as_str(pair.value) };
         if name.contains('\0') || value.contains('\0') {
-            return Err("request header name or value contains NUL".to_owned());
+            return Err(HttpFailure::invalid_request(
+                "request header name or value contains NUL",
+            ));
         }
         let (name, value) = (name.to_owned(), value.to_owned());
         parsed_headers.push((name, value));
@@ -278,7 +421,20 @@ struct Reply {
     body: String,
 }
 
-async fn execute_request(outbound: Outbound) -> Result<Reply, String> {
+async fn execute_request(outbound: Outbound) -> Result<Reply, HttpFailure> {
+    execute_request_with_options(
+        outbound,
+        MAX_BODY_BYTES,
+        HTTP_TIMEOUT_MS.load(Ordering::Relaxed),
+    )
+    .await
+}
+
+async fn execute_request_with_options(
+    outbound: Outbound,
+    max_body_bytes: usize,
+    timeout_ms: i32,
+) -> Result<Reply, HttpFailure> {
     use reqwest::Method;
 
     let method = match outbound.method.to_ascii_uppercase().as_str() {
@@ -288,35 +444,45 @@ async fn execute_request(outbound: Outbound) -> Result<Reply, String> {
         "POST" => Method::POST,
         "PUT" => Method::PUT,
         "PATCH" => Method::PATCH,
-        _ => return Err(format!("unsupported HTTP method: {}", outbound.method)),
+        _ => {
+            return Err(HttpFailure::invalid_request(format!(
+                "unsupported HTTP method: {}",
+                outbound.method
+            )))
+        }
     };
-    let mut request = http_client()?.request(method.clone(), &outbound.url);
+    let client = http_client().map_err(HttpFailure::connect)?;
+    let mut request = client.request(method.clone(), &outbound.url);
     for (name, value) in &outbound.headers {
         request = request.header(name, value);
     }
     if matches!(method, Method::POST | Method::PUT | Method::PATCH) {
         request = request.body(outbound.body.unwrap_or_default());
     }
-    let timeout = HTTP_TIMEOUT_MS.load(Ordering::Relaxed);
-    if timeout > 0 {
-        request = request.timeout(Duration::from_millis(u64::from(timeout.cast_unsigned())));
+    if timeout_ms > 0 {
+        request = request.timeout(Duration::from_millis(u64::from(timeout_ms.cast_unsigned())));
     }
-    let mut response = request.send().await.map_err(|error| error.to_string())?;
+    let mut response = request
+        .send()
+        .await
+        .map_err(|error| HttpFailure::from_reqwest(&error, error.to_string()))?;
     let status = response.status().as_u16();
     let headers = capture_headers(response.headers())?;
     let mut body = Vec::new();
-    while let Some(chunk) = response
-        .chunk()
-        .await
-        .map_err(|error| format!("failed to read response body: {error}"))?
-    {
+    while let Some(chunk) = response.chunk().await.map_err(|error| {
+        HttpFailure::from_reqwest(&error, format!("failed to read response body: {error}"))
+    })? {
         body.extend_from_slice(&chunk);
-        if body.len() > MAX_BODY_BYTES {
-            return Err("failed to read response body: exceeds the 10 MiB limit".to_string());
+        if body.len() > max_body_bytes {
+            let limit = i64::try_from(max_body_bytes).unwrap_or(i64::MAX);
+            return Err(HttpFailure::body_too_large(
+                limit,
+                "failed to read response body: exceeds the 10 MiB limit",
+            ));
         }
     }
     let body = String::from_utf8(body)
-        .map_err(|_| "failed to read response body: invalid UTF-8".to_string())?;
+        .map_err(|_| HttpFailure::invalid_utf8("failed to read response body: invalid UTF-8"))?;
     Ok(Reply {
         status,
         headers,
@@ -324,14 +490,20 @@ async fn execute_request(outbound: Outbound) -> Result<Reply, String> {
     })
 }
 
-fn response_of(result: Result<Reply, String>) -> *mut HewHttpResponse {
+fn response_of(result: Result<Reply, HttpFailure>) -> *mut HewHttpResponse {
     match result {
-        Ok(reply) => build_response(
-            i32::from(reply.status),
-            &reply.body,
-            Box::into_raw(Box::new(reply.headers)),
-        ),
-        Err(error) => error_response(&error),
+        Ok(reply) => {
+            clear_http_last_error();
+            build_response(
+                i32::from(reply.status),
+                &reply.body,
+                Box::into_raw(Box::new(reply.headers)),
+            )
+        }
+        Err(failure) => {
+            set_http_last_error_classified(failure.kind, failure.limit, 0, &failure.message);
+            error_response(&failure.message)
+        }
     }
 }
 
@@ -350,7 +522,7 @@ fn send_request(
     };
     let runtime = match runtime() {
         Ok(runtime) => runtime,
-        Err(error) => return error_response(&error.to_string()),
+        Err(error) => return response_of(Err(HttpFailure::protocol(error.to_string()))),
     };
     let (answer, answered) = mpsc::channel();
     runtime.spawn(async move {
@@ -359,7 +531,7 @@ fn send_request(
     response_of(
         answered
             .recv()
-            .unwrap_or_else(|_| Err("HTTP request stopped unexpectedly".to_string())),
+            .unwrap_or_else(|_| Err(HttpFailure::protocol("HTTP request stopped unexpectedly"))),
     )
 }
 
@@ -371,17 +543,25 @@ unsafe fn request_from_c_parts(
     headers: &[(String, String)],
 ) -> *mut HewHttpResponse {
     if method.is_null() || url.is_null() {
-        return error_response("invalid argument");
+        return response_of(Err(HttpFailure::invalid_request("invalid argument")));
     }
     // SAFETY: method and url are valid NUL-terminated C strings per caller contract.
     let method_str = match unsafe { CStr::from_ptr(method) }.to_str() {
         Ok(s) => s,
-        Err(e) => return error_response(&format!("invalid UTF-8 in method: {e}")),
+        Err(e) => {
+            return response_of(Err(HttpFailure::invalid_utf8(format!(
+                "invalid UTF-8 in method: {e}"
+            ))));
+        }
     };
     // SAFETY: url is a valid NUL-terminated C string per caller contract.
     let url_str = match unsafe { CStr::from_ptr(url) }.to_str() {
         Ok(s) => s,
-        Err(e) => return error_response(&format!("invalid UTF-8 in URL: {e}")),
+        Err(e) => {
+            return response_of(Err(HttpFailure::invalid_utf8(format!(
+                "invalid UTF-8 in URL: {e}"
+            ))));
+        }
     };
     let body_bytes = if body.is_null() {
         None
@@ -404,12 +584,16 @@ unsafe fn request_from_c_parts(
 #[must_use]
 pub unsafe extern "C" fn hew_http_get(url: *const c_char) -> *mut HewHttpResponse {
     if url.is_null() {
-        return error_response("invalid argument");
+        return response_of(Err(HttpFailure::invalid_request("invalid argument")));
     }
     // SAFETY: url is a valid NUL-terminated C string per caller contract.
     let url_str = match unsafe { CStr::from_ptr(url) }.to_str() {
         Ok(s) => s,
-        Err(e) => return error_response(&format!("invalid UTF-8 in URL: {e}")),
+        Err(e) => {
+            return response_of(Err(HttpFailure::invalid_utf8(format!(
+                "invalid UTF-8 in URL: {e}"
+            ))));
+        }
     };
 
     send_request("GET", url_str, None, &[])
@@ -431,17 +615,25 @@ pub unsafe extern "C" fn hew_http_post(
     body: *const c_char,
 ) -> *mut HewHttpResponse {
     if url.is_null() || content_type.is_null() || body.is_null() {
-        return error_response("invalid argument");
+        return response_of(Err(HttpFailure::invalid_request("invalid argument")));
     }
     // SAFETY: url is a valid NUL-terminated C string per caller contract.
     let url_str = match unsafe { CStr::from_ptr(url) }.to_str() {
         Ok(s) => s,
-        Err(e) => return error_response(&format!("invalid UTF-8 in URL: {e}")),
+        Err(e) => {
+            return response_of(Err(HttpFailure::invalid_utf8(format!(
+                "invalid UTF-8 in URL: {e}"
+            ))));
+        }
     };
     // SAFETY: content_type is a valid NUL-terminated C string per caller contract.
     let content_type_str = match unsafe { CStr::from_ptr(content_type) }.to_str() {
         Ok(s) => s,
-        Err(e) => return error_response(&format!("invalid UTF-8 in content-type: {e}")),
+        Err(e) => {
+            return response_of(Err(HttpFailure::invalid_utf8(format!(
+                "invalid UTF-8 in content-type: {e}"
+            ))));
+        }
     };
     // SAFETY: body is a valid NUL-terminated C string per caller contract.
     let body_bytes = unsafe { CStr::from_ptr(body) }.to_bytes();
@@ -495,7 +687,7 @@ unsafe fn outbound_from_hew(
     url: *const HewString,
     body: *const HewString,
     headers: *mut HewVec,
-) -> Result<Outbound, String> {
+) -> Result<Outbound, HttpFailure> {
     // SAFETY: headers follows this function's documented tuple vector ABI.
     let headers = unsafe { parse_headers_from_hew_tuple_vec(headers) }?;
     // SAFETY: the caller borrows managed strings throughout this call.
@@ -507,7 +699,9 @@ unsafe fn outbound_from_hew(
         )
     };
     if method.contains('\0') || url.contains('\0') {
-        return Err("HTTP method or URL contains NUL".to_owned());
+        return Err(HttpFailure::invalid_request(
+            "HTTP method or URL contains NUL",
+        ));
     }
     Ok(Outbound {
         method: method.to_owned(),
@@ -534,8 +728,12 @@ pub unsafe extern "C" fn hew_async_http_send(
     waker: *const HewWaker,
 ) -> *const HewAsyncIo {
     // SAFETY: the caller lends its values until this copies them.
-    let outbound = unsafe { outbound_from_hew(method, url, body, headers) }
-        .and_then(|outbound| Ok((outbound, runtime().map_err(|error| error.to_string())?)));
+    let outbound = unsafe { outbound_from_hew(method, url, body, headers) }.and_then(|outbound| {
+        Ok((
+            outbound,
+            runtime().map_err(|error| HttpFailure::protocol(error.to_string()))?,
+        ))
+    });
     // SAFETY: the caller lends the descriptor; the operation owns the request.
     unsafe {
         start_operation(waker, OperationKind::Connect, |operation| {
@@ -558,7 +756,7 @@ pub unsafe extern "C" fn hew_async_http_send(
 }
 
 /// Take a request's response. One that failed has no status, and says why in
-/// its body.
+/// its body and the actor's HTTP error slot.
 ///
 /// # Safety
 ///
@@ -571,12 +769,14 @@ pub unsafe extern "C" fn hew_async_http_take_response(
     clear_http_last_error();
     // SAFETY: the caller owns the matching operation and its output storage.
     unsafe {
-        let answer = match take_library_result::<Result<Reply, String>>(operation) {
-            Some(answer) => answer,
-            None => match record_failure(operation, "HTTP request") {
-                Some(detail) => Err(detail),
+        let Some(answer) = take_library_result::<Result<Reply, HttpFailure>>(operation) else {
+            match record_failure(operation, "HTTP request") {
+                Some(detail) => {
+                    *out = error_response(&detail);
+                    return 1;
+                }
                 None => return 0,
-            },
+            }
         };
         *out = response_of(answer);
     }
@@ -638,6 +838,12 @@ pub unsafe extern "C" fn hew_http_response_status(resp: *const HewHttpResponse) 
 pub unsafe extern "C" fn hew_http_response_body(resp: *const HewHttpResponse) -> *mut HewString {
     clear_http_last_error();
     if resp.is_null() {
+        set_http_last_error_classified(
+            HTTP_ERR_INVALID_REQUEST,
+            0,
+            0,
+            "http.response.body: invalid response handle",
+        );
         return std::ptr::null_mut();
     }
     // SAFETY: resp is a live HewHttpResponse borrowed by this call.
@@ -651,7 +857,12 @@ pub unsafe extern "C" fn hew_http_response_body(resp: *const HewHttpResponse) ->
     if let Ok(text) = string_from_utf8(bytes) {
         text
     } else {
-        set_http_last_error("http.response.body: body is not valid UTF-8");
+        set_http_last_error_classified(
+            HTTP_ERR_INVALID_UTF8,
+            0,
+            0,
+            "http.response.body: body is not valid UTF-8",
+        );
         std::ptr::null_mut()
     }
 }
@@ -659,8 +870,9 @@ pub unsafe extern "C" fn hew_http_response_body(resp: *const HewHttpResponse) ->
 /// Look up a response header by name (case-insensitive).
 ///
 /// Returns an owned managed string. If the header is not present the
-/// returned string is empty (canonical null). Returns null if `resp` or `name` is
-/// null.
+/// returned string is empty (canonical null). Records a classified
+/// `InvalidRequest` error if `resp` is null or `name` is empty, contains NUL
+/// or is not a valid HTTP header name.
 ///
 /// # Safety
 ///
@@ -672,10 +884,42 @@ pub unsafe extern "C" fn hew_http_response_header(
     name: *const HewString,
 ) -> *mut HewString {
     clear_http_last_error();
+    if resp.is_null() {
+        set_http_last_error_classified(
+            HTTP_ERR_INVALID_REQUEST,
+            0,
+            0,
+            "http.response.header: invalid response handle",
+        );
+        return std::ptr::null_mut();
+    }
     // SAFETY: name is a borrowed managed string; null means empty.
     let name = unsafe { string_as_str(name) };
     if name.contains('\0') {
-        set_http_last_error("http.response.header: name contains NUL");
+        set_http_last_error_classified(
+            HTTP_ERR_INVALID_REQUEST,
+            0,
+            0,
+            "http.response.header: name contains NUL",
+        );
+        return std::ptr::null_mut();
+    }
+    if name.is_empty() {
+        set_http_last_error_classified(
+            HTTP_ERR_INVALID_REQUEST,
+            0,
+            0,
+            "http.response.header: header name is empty",
+        );
+        return std::ptr::null_mut();
+    }
+    if reqwest::header::HeaderName::from_bytes(name.as_bytes()).is_err() {
+        set_http_last_error_classified(
+            HTTP_ERR_INVALID_REQUEST,
+            0,
+            0,
+            format!("http.response.header: invalid header name `{name}`"),
+        );
         return std::ptr::null_mut();
     }
     // SAFETY: the caller lends a live response or null.
@@ -746,8 +990,9 @@ pub unsafe extern "C" fn hew_http_response_content_type(
 /// `hew_vec_free_owned` when the binding goes out of scope — freeing both
 /// strings in every pair via `string_pair_drop_thunk`.
 ///
-/// Returns an empty vector if `resp` is null or no headers were captured.
-/// Allocation failure follows the canonical managed-value abort contract.
+/// Records a classified `InvalidRequest` error and returns an empty vector if
+/// `resp` is null or represents a failed response (`status_code < 0`).
+/// Allocation failure records an error and returns null.
 ///
 /// # Safety
 ///
@@ -770,10 +1015,25 @@ pub unsafe extern "C" fn hew_http_response_headers(resp: *const HewHttpResponse)
         return std::ptr::null_mut();
     }
     if resp.is_null() {
+        set_http_last_error_classified(
+            HTTP_ERR_INVALID_REQUEST,
+            0,
+            0,
+            "http.response.headers: invalid response handle",
+        );
         return vec;
     }
     // SAFETY: resp is a valid HewHttpResponse per caller contract.
     let r = unsafe { &*resp };
+    if r.status_code < 0 {
+        set_http_last_error_classified(
+            HTTP_ERR_INVALID_REQUEST,
+            0,
+            0,
+            "http.response.headers: response has no headers",
+        );
+        return vec;
+    }
     if r.headers.is_null() {
         return vec;
     }
@@ -816,21 +1076,22 @@ mod tests {
             reqwest::header::HeaderValue::from_bytes(&[0x80]).unwrap(),
         );
         let err = capture_headers(&headers).unwrap_err();
+        assert_eq!(err.kind, HTTP_ERR_INVALID_UTF8);
         assert_eq!(
-            err,
+            err.message,
             "response header `x-opaque` contains bytes that cannot be represented as a Hew string"
         );
     }
 
     #[test]
-    fn capture_headers_preserves_valid_values() {
+    fn capture_headers_preserves_utf8_values() {
         let mut headers = reqwest::header::HeaderMap::new();
         headers.insert(
             reqwest::header::HeaderName::from_static("x-test"),
-            reqwest::header::HeaderValue::from_static("present"),
+            reqwest::header::HeaderValue::from_bytes("café".as_bytes()).unwrap(),
         );
         let pairs = capture_headers(&headers).unwrap();
-        assert_eq!(pairs.as_slice(), &[("x-test".into(), "present".into())]);
+        assert_eq!(pairs.as_slice(), &[("x-test".into(), "café".into())]);
     }
 
     /// Read a response and free it; returns `(status_code, body_string)`.
@@ -1238,15 +1499,32 @@ mod tests {
     // -- Response headers() accessor ----------------------------------
 
     #[test]
-    fn response_headers_null_resp_returns_empty_vec() {
-        // SAFETY: null is explicitly handled; returns a valid empty vec.
+    fn response_headers_null_resp_records_invalid_request_error() {
+        // SAFETY: null is explicitly handled; returns a valid empty vec and records an error.
         let vec = unsafe { hew_http_response_headers(ptr::null()) };
         assert!(!vec.is_null());
+        assert_eq!(hew_http_last_error_kind(), HTTP_ERR_INVALID_REQUEST);
+        assert!(get_http_last_error().contains("invalid response handle"));
         // SAFETY: vec was just allocated by hew_http_response_headers.
         let len = unsafe { hew_cabi::vec::hew_vec_len(vec) };
         assert_eq!(len, 0);
         // SAFETY: vec is a valid HewVec; no string elements to free (ElemKind::Plain, len=0).
         unsafe { hew_cabi::vec::hew_vec_free(vec) };
+    }
+
+    #[test]
+    fn response_headers_error_response_records_invalid_request_error() {
+        let resp = error_response("failed");
+        // SAFETY: resp is a valid failed HewHttpResponse (status_code == -1).
+        let vec = unsafe { hew_http_response_headers(resp) };
+        assert!(!vec.is_null());
+        assert_eq!(hew_http_last_error_kind(), HTTP_ERR_INVALID_REQUEST);
+        assert!(get_http_last_error().contains("no headers"));
+        // SAFETY: vec and resp are owned here.
+        unsafe {
+            hew_cabi::vec::hew_vec_free(vec);
+            hew_http_response_free(resp);
+        }
     }
 
     #[test]
@@ -1845,5 +2123,253 @@ mod tests {
         unsafe { hew_http_response_free(resp) };
         assert_eq!(body, "primitive chain body");
         handle.join().unwrap();
+    }
+
+    #[test]
+    fn client_error_follows_actor_across_worker_threads() {
+        use crate::net_error_slot_test_support::{
+            across_workers, run_in_isolated_test_process, NetErrorSlotRuntimeGuard,
+        };
+        run_in_isolated_test_process(
+            "http::client::tests::client_error_follows_actor_across_worker_threads",
+            &[],
+            || {
+                let _runtime = NetErrorSlotRuntimeGuard::new();
+                for _ in 0..3 {
+                    across_workers(
+                        || {
+                            let response = response_of(Err(HttpFailure::body_too_large(
+                                1_i64 << 34,
+                                "body too large",
+                            )));
+                            // SAFETY: response_of transfers ownership of the response.
+                            unsafe { hew_http_response_free(response) };
+                        },
+                        || {
+                            assert_eq!(hew_http_last_error_kind(), HTTP_ERR_BODY_TOO_LARGE);
+                            assert_eq!(hew_http_last_error_limit(), 1_i64 << 34);
+                            assert_eq!(crate::http::server::hew_http_last_listen_errno(), 0);
+                            assert_eq!(get_http_last_error(), "body too large");
+                        },
+                    );
+                }
+            },
+        );
+    }
+
+    #[test]
+    fn classify_invalid_request_errors() {
+        let method = ManagedString::new("TRACE");
+        let url = ManagedString::new("http://127.0.0.1:1/");
+        // SAFETY: empty tuple vec is valid for this call.
+        let headers = unsafe { make_tuple_vec(&[]) };
+        let resp = send(&method, &url, headers);
+        assert_eq!(hew_http_last_error_kind(), HTTP_ERR_INVALID_REQUEST);
+        assert_eq!(hew_http_last_error_limit(), 0);
+        // SAFETY: resp and headers are owned here.
+        unsafe {
+            let (status, _) = take_response(resp);
+            assert_eq!(status, -1);
+            hew_cabi::vec::hew_vec_free(headers);
+        }
+
+        let get_method = ManagedString::new("GET");
+        let bad_url = ManagedString::new("://not-a-url");
+        // SAFETY: empty tuple vec is valid for this call.
+        let headers = unsafe { make_tuple_vec(&[]) };
+        let resp = send(&get_method, &bad_url, headers);
+        assert_eq!(hew_http_last_error_kind(), HTTP_ERR_INVALID_REQUEST);
+        // SAFETY: resp and headers are owned here.
+        unsafe {
+            let (status, _) = take_response(resp);
+            assert_eq!(status, -1);
+            hew_cabi::vec::hew_vec_free(headers);
+        }
+
+        // SAFETY: header pair tuple vec is valid for this call.
+        let bad_headers = unsafe { make_tuple_vec(&[("Bad Header Name", "value")]) };
+        let valid_url = ManagedString::new("http://127.0.0.1:1/");
+        let resp = send(&get_method, &valid_url, bad_headers);
+        assert_eq!(hew_http_last_error_kind(), HTTP_ERR_INVALID_REQUEST);
+        // SAFETY: resp and bad_headers are owned here.
+        unsafe {
+            let (status, _) = take_response(resp);
+            assert_eq!(status, -1);
+            hew_cabi::vec::hew_vec_free(bad_headers);
+        }
+    }
+
+    #[test]
+    fn classify_connect_error_on_closed_loopback_port() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        drop(listener);
+
+        let method = ManagedString::new("GET");
+        let url = ManagedString::new(format!("http://127.0.0.1:{port}/"));
+        // SAFETY: empty tuple vec is valid for this call.
+        let headers = unsafe { make_tuple_vec(&[]) };
+        let resp = send(&method, &url, headers);
+        assert_eq!(hew_http_last_error_kind(), HTTP_ERR_CONNECT);
+        assert!(!get_http_last_error().is_empty());
+        // SAFETY: resp and headers are owned here.
+        unsafe {
+            let (status, _) = take_response(resp);
+            assert_eq!(status, -1);
+            hew_cabi::vec::hew_vec_free(headers);
+        }
+    }
+
+    #[test]
+    fn classify_timeout_error_without_mutating_global_timeout() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let (done_tx, done_rx) = mpsc::channel();
+        let server = thread::spawn(move || {
+            let (_stream, _) = listener.accept().unwrap();
+            let _ = done_rx.recv();
+        });
+
+        let rt = runtime().unwrap();
+        let result = rt.block_on(execute_request_with_options(
+            Outbound {
+                method: "GET".to_owned(),
+                url: format!("http://{addr}/slow"),
+                body: None,
+                headers: Vec::new(),
+            },
+            MAX_BODY_BYTES,
+            50,
+        ));
+        let _ = done_tx.send(());
+        server.join().unwrap();
+
+        let err = result.err().expect("stalled peer must time out");
+        assert_eq!(err.kind, HTTP_ERR_TIMED_OUT);
+        let resp = response_of(Err(err));
+        assert_eq!(hew_http_last_error_kind(), HTTP_ERR_TIMED_OUT);
+        // SAFETY: resp is owned here.
+        unsafe { hew_http_response_free(resp) };
+    }
+
+    #[test]
+    fn classify_protocol_error_on_malformed_peer_response() {
+        use std::io::Write as _;
+
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let _ = stream.write_all(b"NOT-HTTP GARBAGE\r\n\r\n");
+        });
+
+        let method = ManagedString::new("GET");
+        let url = ManagedString::new(format!("http://{addr}/bad"));
+        // SAFETY: empty tuple vec is valid for this call.
+        let headers = unsafe { make_tuple_vec(&[]) };
+        let resp = send(&method, &url, headers);
+        server.join().unwrap();
+
+        assert_eq!(hew_http_last_error_kind(), HTTP_ERR_PROTOCOL);
+        // SAFETY: resp and headers are owned here.
+        unsafe {
+            let (status, _) = take_response(resp);
+            assert_eq!(status, -1);
+            hew_cabi::vec::hew_vec_free(headers);
+        }
+    }
+
+    #[test]
+    fn classify_body_too_large_preserves_limit() {
+        let (addr, server) = start_echo_server(200, "0123456789abcdef0123456789abcdef");
+        let rt = runtime().unwrap();
+        let result = rt.block_on(execute_request_with_options(
+            Outbound {
+                method: "GET".to_owned(),
+                url: format!("{addr}/big"),
+                body: None,
+                headers: Vec::new(),
+            },
+            16,
+            5_000,
+        ));
+        server.join().unwrap();
+
+        let err = result.err().expect("body over limit must fail");
+        assert_eq!(err.kind, HTTP_ERR_BODY_TOO_LARGE);
+        assert_eq!(err.limit, 16);
+        let resp = response_of(Err(err));
+        assert_eq!(hew_http_last_error_kind(), HTTP_ERR_BODY_TOO_LARGE);
+        assert_eq!(hew_http_last_error_limit(), 16);
+        // SAFETY: resp is owned here.
+        unsafe { hew_http_response_free(resp) };
+    }
+
+    #[test]
+    fn classify_invalid_utf8_body_error() {
+        use std::io::{Read as _, Write as _};
+
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut req_buf = [0u8; 1024];
+            let mut received = Vec::new();
+            while !received.windows(4).any(|w| w == b"\r\n\r\n") {
+                match stream.read(&mut req_buf) {
+                    Ok(0) | Err(_) => break,
+                    Ok(n) => received.extend_from_slice(&req_buf[..n]),
+                }
+            }
+            let _ = stream.write_all(
+                b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\n\xff\xfe",
+            );
+            let _ = stream.flush();
+            let _ = stream.shutdown(std::net::Shutdown::Write);
+        });
+
+        let method = ManagedString::new("GET");
+        let url = ManagedString::new(format!("http://{addr}/utf8"));
+        // SAFETY: empty tuple vec is valid for this call.
+        let headers = unsafe { make_tuple_vec(&[]) };
+        let resp = send(&method, &url, headers);
+        server.join().unwrap();
+
+        assert_eq!(hew_http_last_error_kind(), HTTP_ERR_INVALID_UTF8);
+        assert!(get_http_last_error().contains("invalid UTF-8"));
+        // SAFETY: resp and headers are owned here.
+        unsafe {
+            let (status, _) = take_response(resp);
+            assert_eq!(status, -1);
+            hew_cabi::vec::hew_vec_free(headers);
+        }
+    }
+
+    #[test]
+    fn response_header_validation_classifies_bad_names_and_null_handle() {
+        let resp = build_response(200, "", ptr::null_mut());
+        let bad = ManagedString::new("Bad Header");
+        // SAFETY: resp and bad are valid.
+        assert!(unsafe { hew_http_response_header(resp, bad.as_ptr()) }.is_null());
+        assert_eq!(hew_http_last_error_kind(), HTTP_ERR_INVALID_REQUEST);
+        assert!(get_http_last_error().contains("invalid header name"));
+
+        // SAFETY: resp is valid; null name represents empty string.
+        assert!(unsafe { hew_http_response_header(resp, ptr::null()) }.is_null());
+        assert_eq!(hew_http_last_error_kind(), HTTP_ERR_INVALID_REQUEST);
+        assert!(get_http_last_error().contains("empty"));
+
+        let missing = ManagedString::new("X-Absent");
+        // SAFETY: resp and missing are valid; absent header is not an error.
+        assert!(unsafe { hew_http_response_header(resp, missing.as_ptr()) }.is_null());
+        assert_eq!(hew_http_last_error_kind(), HTTP_ERR_NONE);
+        assert_eq!(get_http_last_error(), "");
+
+        // SAFETY: resp is owned here.
+        unsafe { hew_http_response_free(resp) };
+
+        // SAFETY: null response handle is explicitly rejected with InvalidRequest.
+        assert!(unsafe { hew_http_response_header(ptr::null(), missing.as_ptr()) }.is_null());
+        assert_eq!(hew_http_last_error_kind(), HTTP_ERR_INVALID_REQUEST);
     }
 }

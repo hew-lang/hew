@@ -194,6 +194,34 @@ pub extern "C" fn hew_errno_kind(errno: i32) -> i32 {
     errno_kind_tag(errno)
 }
 
+/// Return a human-readable OS error description for `errno`, or an empty
+/// string when `errno <= 0`.
+///
+/// Strips Rust's trailing `" (os error N)"` suffix so callers formatting
+/// `Variant(errno): <message>` do not duplicate the numeric code.
+#[must_use]
+pub fn errno_message(errno: i32) -> String {
+    if errno <= 0 {
+        return String::new();
+    }
+    let raw = std::io::Error::from_raw_os_error(errno).to_string();
+    let trimmed = raw
+        .rsplit_once(" (os error ")
+        .map_or(raw.as_str(), |(prefix, _)| prefix);
+    trimmed.to_owned()
+}
+
+/// C ABI wrapper over [`errno_message`] for `std.fs`, `std.net`, and
+/// `std.process`.
+///
+/// Returns an owned managed string holding the host OS description for `errno`,
+/// or an empty string when `errno <= 0`. The caller must release the returned
+/// pointer with `hew_string_drop`.
+#[no_mangle]
+pub extern "C" fn hew_errno_message(errno: i32) -> *mut HewString {
+    string_from_str(&errno_message(errno))
+}
+
 // ── In-crate Rust helpers ─────────────────────────────────────────────────────
 //
 // Used directly by the runtime's own fallible call sites (`stream`, `file_io`).
@@ -827,5 +855,35 @@ mod tests {
         for (expected, actual) in tags.into_iter().enumerate() {
             assert_eq!(actual, i32::try_from(expected).unwrap());
         }
+    }
+
+    #[test]
+    fn errno_message_formats_os_codes_and_clears_nonpositive() {
+        assert_eq!(errno_message(0), "");
+        assert_eq!(errno_message(-1), "");
+        let enoent = errno_message(libc::ENOENT);
+        assert!(!enoent.is_empty());
+        assert!(
+            !enoent.contains("(os error "),
+            "unexpected duplicate os error suffix: {enoent}"
+        );
+        let eacces = errno_message(libc::EACCES);
+        assert!(!eacces.is_empty());
+        assert_ne!(enoent, eacces);
+
+        let ptr = hew_errno_message(libc::ENOENT);
+        assert!(!ptr.is_null());
+        // SAFETY: `ptr` is a freshly allocated managed string returned above.
+        let rendered = unsafe { hew_cabi::string::string_as_str(ptr) }.to_owned();
+        assert_eq!(rendered, enoent);
+        // SAFETY: `ptr` is owned by this test and released once.
+        unsafe { hew_cabi::string::string_release(ptr) };
+
+        let zero_ptr = hew_errno_message(0);
+        // SAFETY: null is canonical empty; non-null is a fresh managed string.
+        let empty_message = unsafe { hew_cabi::string::string_as_str(zero_ptr) }.to_owned();
+        assert_eq!(empty_message, "");
+        // SAFETY: `zero_ptr` is owned by this test (release ignores null).
+        unsafe { hew_cabi::string::string_release(zero_ptr) };
     }
 }

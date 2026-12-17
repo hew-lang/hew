@@ -43,9 +43,20 @@ pub type Response {
 
 /// A failed HTTP operation and its transport, protocol or decoding detail.
 pub enum HttpError {
-    Request(string);
-    Body(string);
-    Header(string);
+    /// The request parameters were rejected before sending (e.g. invalid URL,
+    /// unsupported method, NUL byte or invalid header).
+    InvalidRequest(string);
+    /// Establishing a network connection or TLS session failed (e.g. DNS
+    /// lookup, connection refused, unreachable host or TLS handshake).
+    Connect(string);
+    /// The request or response body read exceeded its deadline.
+    TimedOut(string);
+    /// The peer violated HTTP, exceeded redirect limits or broke the stream.
+    Protocol(string);
+    /// The response body exceeded the configured byte limit.
+    BodyTooLarge(i64);
+    /// A response body or header could not be decoded as UTF-8.
+    InvalidUtf8(string);
     /// The program closed admission before the request began.
     Cancelled;
 }
@@ -55,11 +66,51 @@ impl Error for HttpError {}
 impl Display for HttpError {
     fn fmt(self) -> string {
         match self {
-            .Request(detail) => f"HTTP request: {detail}",
-            .Body(detail) => f"HTTP body: {detail}",
-            .Header(detail) => f"HTTP header: {detail}",
+            .InvalidRequest(detail) => f"HTTP invalid request: {detail}",
+            .Connect(detail) => f"HTTP connect failed: {detail}",
+            .TimedOut(detail) => f"HTTP request timed out: {detail}",
+            .Protocol(detail) => f"HTTP protocol error: {detail}",
+            .BodyTooLarge(limit) => f"HTTP response body exceeds {limit} bytes",
+            .InvalidUtf8(detail) => f"HTTP invalid UTF-8: {detail}",
             .Cancelled => "HTTP request: cancelled by a shutdown request",
         }
+    }
+}
+
+// Structured error-kind tags mirrored from `hew-std/src/http/client.rs`.
+const HTTP_ERR_NONE: i32 = 0;
+
+const HTTP_ERR_INVALID_REQUEST: i32 = 1;
+
+const HTTP_ERR_CONNECT: i32 = 2;
+
+const HTTP_ERR_TIMED_OUT: i32 = 3;
+
+const HTTP_ERR_PROTOCOL: i32 = 4;
+
+const HTTP_ERR_BODY_TOO_LARGE: i32 = 5;
+
+const HTTP_ERR_INVALID_UTF8: i32 = 6;
+
+const HTTP_ERR_CANCELLED: i32 = 7;
+
+fn http_error_from_parts(kind: i32, limit: i64, detail: string) -> HttpError {
+    if kind == HTTP_ERR_INVALID_REQUEST {
+        HttpError.InvalidRequest(detail)
+    } else if kind == HTTP_ERR_CONNECT {
+        HttpError.Connect(detail)
+    } else if kind == HTTP_ERR_TIMED_OUT {
+        HttpError.TimedOut(detail)
+    } else if kind == HTTP_ERR_PROTOCOL {
+        HttpError.Protocol(detail)
+    } else if kind == HTTP_ERR_BODY_TOO_LARGE {
+        HttpError.BodyTooLarge(limit)
+    } else if kind == HTTP_ERR_INVALID_UTF8 {
+        HttpError.InvalidUtf8(detail)
+    } else if kind == HTTP_ERR_CANCELLED {
+        HttpError.Cancelled
+    } else {
+        HttpError.Protocol(detail)
     }
 }
 
@@ -85,9 +136,9 @@ trait ResponseMethods {
     /// Return all response headers as a list of `(name, value)` pairs.
     ///
     /// The returned vector is owned by the caller; Hew frees it automatically
-    /// when it goes out of scope. Returns an empty vector if no headers were
-    /// captured or the response is invalid.
-    fn headers(self) -> Vec<(string, string)>;
+    /// when it goes out of scope. Returns an error if the response handle is
+    /// invalid or header capture failed.
+    fn headers(self) -> Vec<(string, string)> fails HttpError;
 }
 
 impl ResponseMethods for Response {
@@ -102,11 +153,18 @@ impl ResponseMethods for Response {
         let body = unsafe {
             hew_http_response_body(self)
         };
+        let kind = unsafe {
+            hew_http_last_error_kind()
+        };
         let detail = unsafe {
             hew_http_last_error()
         };
-        if !detail.is_empty() {
-            return error HttpError.Body(detail);
+        if kind != HTTP_ERR_NONE || !detail.is_empty() {
+            let limit = unsafe {
+                hew_http_last_error_limit()
+            };
+            let message = if !detail.is_empty() { detail } else { "failed to read response body" };
+            return error http_error_from_parts(kind, limit, message);
         }
         body
     }
@@ -115,11 +173,18 @@ impl ResponseMethods for Response {
         let value = unsafe {
             hew_http_response_header(self, name)
         };
+        let kind = unsafe {
+            hew_http_last_error_kind()
+        };
         let detail = unsafe {
             hew_http_last_error()
         };
-        if !detail.is_empty() {
-            return error HttpError.Header(detail);
+        if kind != HTTP_ERR_NONE || !detail.is_empty() {
+            let limit = unsafe {
+                hew_http_last_error_limit()
+            };
+            let message = if !detail.is_empty() { detail } else { "failed to read response header" };
+            return error http_error_from_parts(kind, limit, message);
         }
         if unsafe {
             hew_http_response_has_header(self, name)
@@ -134,10 +199,28 @@ impl ResponseMethods for Response {
         self.header("content-type")?
     }
     /// Return all response headers as a list of `(name, value)` pairs.
-    fn headers(self) -> Vec<(string, string)> {
-        unsafe {
+    fn headers(self) -> Vec<(string, string)> fails HttpError {
+        let pairs = unsafe {
             hew_http_response_headers(self)
+        };
+        let kind = unsafe {
+            hew_http_last_error_kind()
+        };
+        let detail = unsafe {
+            hew_http_last_error()
+        };
+        if kind != HTTP_ERR_NONE || !detail.is_empty() {
+            let limit = unsafe {
+                hew_http_last_error_limit()
+            };
+            let message = if !detail.is_empty() {
+                detail
+            } else {
+                "failed to read response headers"
+            };
+            return error http_error_from_parts(kind, limit, message);
         }
+        pairs
     }
 }
 
@@ -187,22 +270,26 @@ pub fn request(method: string, url: string, body: string, headers: Vec<(string, 
         hew_http_request_hew(method, url, body, headers)
     };
     if response.status() < 0 {
-        match net.net_error_from_errno(unsafe {
-            hew_http_last_listen_errno()
-        }) {
-            .Cancelled(_) => return error HttpError.Cancelled,
-            _ => {}
-        }
-        let reason = unsafe {
-            hew_http_response_body(response)
+        let kind = unsafe {
+            hew_http_last_error_kind()
+        };
+        let limit = unsafe {
+            hew_http_last_error_limit()
         };
         let detail = unsafe {
             hew_http_last_error()
         };
-        if !detail.is_empty() {
-            return error HttpError.Request(detail);
+        if kind == HTTP_ERR_CANCELLED {
+            return error HttpError.Cancelled;
         }
-        return error HttpError.Request(reason);
+        let message = if !detail.is_empty() {
+            detail
+        } else {
+            unsafe {
+                hew_http_response_body(response)
+            }
+        };
+        return error http_error_from_parts(kind, limit, message);
     }
     response
 }
@@ -330,7 +417,8 @@ extern "C" {
     fn hew_http_request_hew(method: string, url: string, body: string, headers: Vec<(string, string)>) -> Response;
     fn hew_http_set_timeout(timeout_ms: i32);
     fn hew_http_last_error() -> string;
-    fn hew_http_last_listen_errno() -> i64;
+    fn hew_http_last_error_kind() -> i32;
+    fn hew_http_last_error_limit() -> i64;
     fn hew_http_response_free(consume resp: Response);
     fn hew_http_response_status(resp: Response) -> i32;
     fn hew_http_response_body(resp: Response) -> string;

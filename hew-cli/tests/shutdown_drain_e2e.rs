@@ -1120,7 +1120,7 @@ actor Consumer {
 fn main() {
     let (tx, rx): (stream.Sink<i64>, stream.Stream<i64>) = match stream.pipe(4) {
         .Ok(pair) => pair,
-        .Err(error) => panic(error),
+        .Err(error) => panic(to_string(error)),
     };
     let producer = spawn Producer { out: tx };
     let consumer = spawn Consumer { input: rx };
@@ -1171,7 +1171,7 @@ actor Consumer {
 fn main() {
     let (tx, rx): (stream.Sink<i64>, stream.Stream<i64>) = match stream.pipe(4) {
         .Ok(pair) => pair,
-        .Err(error) => panic(error),
+        .Err(error) => panic(to_string(error)),
     };
     let producer = spawn Producer;
     let consumer = spawn Consumer { input: rx };

@@ -8,7 +8,7 @@ actor TryRecvStrings {
     receive fn run(unused: i64) {
         let (sink, input) = match stream.pipe(8) {
             .Ok(pair) => pair,
-            .Err(error) => panic(error),
+            .Err(error) => panic(to_string(error)),
         };
         sink.send("frame-0").expect("send");
         sink.send("").expect("send");
@@ -40,7 +40,7 @@ actor AbandonQueued {
     receive fn run(unused: i64) {
         let (sink, input) = match stream.pipe(8) {
             .Ok(pair) => pair,
-            .Err(error) => panic(error),
+            .Err(error) => panic(to_string(error)),
         };
         sink.send(f"kept-{7}").expect("send");
         sink.send(f"dropped-{8}").expect("send");

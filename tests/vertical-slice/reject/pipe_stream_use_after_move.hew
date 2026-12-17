@@ -9,7 +9,7 @@ import std.stream;
 fn after_close() {
     let (tx, rx): (stream.Sink<i64>, stream.Stream<i64>) = match stream.pipe(4) {
         .Ok(pair) => pair,
-        .Err(error) => panic(error),
+        .Err(error) => panic(to_string(error)),
     };
     tx.close();
     rx.close();
@@ -19,11 +19,11 @@ fn after_close() {
 fn after_forward() {
     let (tx, rx): (stream.Sink<i64>, stream.Stream<i64>) = match stream.pipe(4) {
         .Ok(pair) => pair,
-        .Err(error) => panic(error),
+        .Err(error) => panic(to_string(error)),
     };
     let (out, drained): (stream.Sink<i64>, stream.Stream<i64>) = match stream.pipe(4) {
         .Ok(pair) => pair,
-        .Err(error) => panic(error),
+        .Err(error) => panic(to_string(error)),
     };
     tx.close();
     stream.forward(rx, out);

@@ -1271,27 +1271,6 @@ impl Builder<'_, '_> {
                 }
             }
         }
-        // A checker-approved `#[returns_receiver]` call used only for its
-        // effect carries a Read receiver even though the selected parameter
-        // consumes it. Transfer the seat into the call, then publish the exact
-        // returned owner back into that same seat on the normal edge. Calls
-        // that produce a value, or consume a temporary without a storage seat,
-        // leave their result with the enclosing expression instead. The
-        // unwind edge deliberately leaves the seat dead: the callee consumed
-        // the receiver and the caller's ordinary fault cleanup must not release
-        // it a second time.
-        let receiver_writeback = args
-            .first()
-            .zip(signature.params.get(seats))
-            .filter(|(receiver, parameter)| {
-                !value_required
-                    && receiver.intent == IntentKind::Read
-                    && parameter.passing == SemParamPassing::Consume
-                    && self.ty(&receiver.ty) == signature.return_ty
-            })
-            .map(|(receiver, _)| self.expression_projection(receiver))
-            .transpose()?
-            .flatten();
         let mut lowered_args = self.lower_user_arguments_with_receiver(
             args,
             evaluation_order,
@@ -1352,7 +1331,7 @@ impl Builder<'_, '_> {
                 .start_prepared_call(expr, scope, callee, signature, lowered_args, retained_loans)
                 .map(Some);
         }
-        let result = self.finish_user_call(
+        self.finish_user_call(
             callee,
             signature,
             lowered_args,
@@ -1360,24 +1339,7 @@ impl Builder<'_, '_> {
             &intermediates,
             value_required,
             None,
-        )?;
-        if let Some(place) = receiver_writeback {
-            let value = result.ok_or_else(|| {
-                SirLoweringError::from({
-                    "receiver-preserving consume did not return its receiver owner".to_string()
-                })
-            })?;
-            self.emit_place_operation(
-                SemOpKind::StoreInit {
-                    place,
-                    value: Operand { value },
-                },
-                Provenance::Site(expr.site),
-            )?;
-            self.owned_live.remove(&value);
-            return Ok(None);
-        }
-        Ok(result)
+        )
     }
 
     fn start_prepared_call(

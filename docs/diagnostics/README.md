@@ -91,7 +91,7 @@ a terminal with `hew explain <CODE>`, or online at
 | [`E_EXTERN_RT_SYMBOL`](E_EXTERN_RT_SYMBOL.md)                                       | An `extern "rt"` block declares a runtime function that is not part of the runtime's stable interface.                    |
 | [`E_EXTERN_SYMBOL_TEMPLATE`](E_EXTERN_SYMBOL_TEMPLATE.md)                           | An `#[extern_symbol(...)]` attribute has a malformed symbol template.                                                     |
 | [`E_FAILS_UNIT_ARROW`](E_FAILS_UNIT_ARROW.md)                                       | A function that returns nothing but can fail wrote `-> ()` before `fails`.                                                |
-| [`E_FIX_REFUSED`](E_FIX_REFUSED.md)                                                 | `hew check --fix` did not apply a change.                                                                                 |
+| [`E_FIX_REFUSED`](E_FIX_REFUSED.md)                                                 | `hew fix` did not apply a change.                                                                                         |
 | [`E_FMT_FIDELITY`](E_FMT_FIDELITY.md)                                               | The formatter refused to rewrite a file.                                                                                  |
 | [`E_FORBIDDEN_SHADOWING`](E_FORBIDDEN_SHADOWING.md)                                 | A local binding reuses the name of an actor field or a module constant.                                                   |
 | [`E_FORK_BORROW_CAPTURE`](E_FORK_BORROW_CAPTURE.md)                                 | A `fork` body uses a borrowed view that belongs to the function that started it.                                          |

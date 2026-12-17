@@ -98,7 +98,7 @@ fn source_build_preserves_project_imports_and_helper_diagnostics() {
     .unwrap();
     let toolchain = toolchain();
     let installed = std::process::Command::new(&toolchain.compiler)
-        .arg("install")
+        .args(["pkg", "install"])
         .current_dir(&project)
         .env("HEW_HOME", workspace.path().join("package-cache"))
         .output()

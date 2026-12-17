@@ -92,7 +92,7 @@ Run a program under the available native debugger:
 hew debug main.hew -- arg1 arg2
 ```
 
-To attach to a running process, use `hew debug --attach PID`; your operating
+To attach to a running process, use `hew debug attach PID`; your operating
 system's usual debugger-attach permissions apply.
 
 The debugger stops at `hew_fault_raise` when a Hew failure is raised, before
@@ -115,7 +115,7 @@ the current directory; rerun it after changing the program.
 
 A native `hew run` shows Hew stack frames for a failure. Set `HEW_BACKTRACE=0` to
 suppress them, or `HEW_BACKTRACE=full` to include runtime frames. For a
-recorded address, `hew symbolize ./app 0xADDRESS` resolves the function and
+recorded address, `hew debug symbolize ./app 0xADDRESS` resolves the function and
 source position from the executable's symbols. Use `--base` with a runtime
 image base and `--return-addresses` for addresses from a backtrace.
 
@@ -155,9 +155,9 @@ Common signs:
 What to check:
 
 - Start with `hew check <file.hew>`.
-- While iterating on the same file or directory,
-  `hew watch <file_or_dir>` can keep rerunning checks automatically on every
-  save — see [Watch mode](#watch-mode) below.
+- While iterating on the same file or directory, `hew check --watch
+  <file_or_dir>` reruns the check on every save; see
+  [Watch mode](#watch-mode) below.
 - Add explicit types to function parameters, return values, locals flowing into
   generic code, and any `_` placeholders.
 - `type Foo = _;` currently fails closed with `cannot infer type for type alias`
@@ -208,7 +208,7 @@ module, and directory modules belong to a package`: run `hew init` in the
   reinstall so the binary sits in its shipped layout.
 - `hew.toml` does not configure the std root. Use `HEW_STD` when you need a
   different standard library.
-- If the missing module is a package dependency, run `hew install`. If it is
+- If the missing module is a package dependency, run `hew pkg install`. If it is
   undeclared in project metadata, add it with `hew add ...` first.
 - Use the candidate-path list in the module-not-found error to confirm where Hew
   actually looked.
@@ -303,22 +303,18 @@ What to check:
 
 ## Watch mode
 
-`hew watch` re-runs type-checking (and optionally the program) every time a
-watched file changes. It uses the same check pipeline as `hew check`, so
-all diagnostics appear in the same format.
+`hew check`, `hew build`, `hew run` and `hew test` take `--watch`: they run
+once, then run again whenever a `.hew` source under the watched file's
+directory changes. A rerun stops a program that is still running first.
 
 ```sh
-hew watch myapp.hew               # Re-check on every save
-hew watch --run myapp.hew         # Re-check and re-run on each successful check
-hew watch --clear myapp.hew       # Clear terminal before each check
-hew watch --debounce 500 myapp.hew  # Wait 500 ms after last event (default: 300)
+hew check --watch myapp.hew       # Re-check on every save
+hew run --watch myapp.hew         # Rebuild and restart on every save
+hew test --watch                  # Rerun the tests on every save
 ```
 
-This is the recommended inner-loop workflow for type-error hunts and
-refactors. Exit with `Ctrl-C`.
-
-For the full flag reference, see the [Watch mode section of
-`../hew-cli/README.md`](../hew-cli/README.md#watch-mode).
+This is the recommended inner loop for type-error hunts and refactors. Exit
+with `Ctrl-C`.
 
 ## Documentation generation
 

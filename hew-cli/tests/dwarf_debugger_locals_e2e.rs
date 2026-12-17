@@ -1512,7 +1512,7 @@ int main(void) {
         panic!("attach target did not become ready: {read:?}, {ready:?}");
     }
     let mut command = Command::new(hew_binary());
-    command.args(["debug", "--attach", &target.id().to_string()]);
+    command.args(["debug", "attach", &target.id().to_string()]);
     let output = hew_testutil::run_command_bounded_with_stdin(
         &mut command,
         "hew debug attach",

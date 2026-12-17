@@ -21,8 +21,8 @@ Hew home and points the local registry at a separate directory. It then runs
 ```sh
 hew wire emit reference.hew --actor Worker --package contract
 cd contract
-hew key generate
-hew publish --local
+hew pkg key generate
+hew pkg publish --local
 ```
 
 The launcher compares the generated module with [contract.hew](contract.hew)
@@ -31,7 +31,7 @@ any clients. The archive contains the public module, README, operation
 identities in `contract.json` and `hew.toml`.
 
 The first coordinator, A, B and the upgraded and fallible workers declare the
-published version in `hew.toml` and run `hew install --offline` against the
+published version in `hew.toml` and run `hew pkg install --offline` against the
 local registry.
 
 ```toml

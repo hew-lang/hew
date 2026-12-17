@@ -57,6 +57,18 @@ Old spellings and layouts quoted below are history, not current guidance.
   Every command whose output is text or JSON also reads `HEW_FORMAT`, so a
   `HEW_FORMAT` left set to `json` in a shell now switches those commands to
   JSON. `--format text` overrides it.
+- **Package, watch, fix, debug and symbolize commands moved.** The
+  registry and package commands are under `hew pkg`: write
+  `hew pkg install`, `hew pkg publish`, `hew pkg native build`,
+  `hew pkg key generate`, and the same for `outdated`, `search`, `info`,
+  `list`, `yank`, `deprecate`, `index`, `login`, `logout` and `namespace`.
+  `hew add`, `hew remove`, `hew update` and `hew tree` stay where they are.
+  `hew watch FILE` becomes `hew check --watch FILE` (`build`, `run` and
+  `test` take `--watch` too; `hew run --watch` replaces `hew watch --run`).
+  `hew check --fix` becomes `hew fix`, `hew debug --attach PID` becomes
+  `hew debug attach PID` and `hew symbolize` becomes `hew debug symbolize`.
+  The old spellings are refused with the new one in the message. Update CI
+  scripts and Makefiles that call them.
 - The processor example can return HTTP 429 earlier when no connected
   worker offers a job's profile. Once a worker connects, jobs pinned to
   unavailable workers share the same backlog as movable jobs with no

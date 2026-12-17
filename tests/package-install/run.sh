@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # End-to-end package-manager consumer proof: explicit local publish setup ->
-# user-facing `hew install --offline` -> lock/materialization -> compiler
+# user-facing `hew pkg install --offline` -> lock/materialization -> compiler
 # check/run. Locally published packages are cache entries, so consuming them
 # must opt into cache-only resolution rather than treating a registry miss as
 # permission to fall back online.
@@ -154,9 +154,9 @@ expect_install_failure() {
     local needle="$3"
     shift 3
     local output
-    if output="$(cd "${dir}" && "${HEW}" install "$@" 2>&1)"; then
+    if output="$(cd "${dir}" && "${HEW}" pkg install "$@" 2>&1)"; then
         echo "${output}" >&2
-        fail "${name}: hew install unexpectedly succeeded"
+        fail "${name}: hew pkg install unexpectedly succeeded"
     fi
     if ! grep -Fq "${needle}" <<<"${output}"; then
         echo "${output}" >&2
@@ -175,15 +175,15 @@ NATIVE_CARGO_HOME="${CARGO_HOME:-${HOME}/.cargo}"
 export HOME="${TMP}/home"
 mkdir -p "${HOME}"
 
-run_in "${TMP}" keygen "${HEW}" key generate
+run_in "${TMP}" keygen "${HEW}" pkg key generate
 
 adder_pkg="${TMP}/pkgs/adder-0.1.0"
 write_package "${adder_pkg}" "acme.adder" "0.1.0" "42"
-run_in "${adder_pkg}" publish-adder "${HEW}" publish --local
+run_in "${adder_pkg}" publish-adder "${HEW}" pkg publish --local
 
 consumer="${TMP}/consumer"
 write_consumer "${consumer}" "acme.adder" "0.1.0"
-run_in "${consumer}" install-adder "${HEW}" install --offline
+run_in "${consumer}" install-adder "${HEW}" pkg install --offline
 test -f "${consumer}/hew.lock" || fail "hew.lock was not written"
 assert_contains "${consumer}/hew.lock" 'name = "acme.adder"'
 assert_contains "${consumer}/hew.lock" 'version = "0.1.0"'
@@ -196,7 +196,7 @@ assert_output "${consumer}" "42" "run-adder"
 echo "PASS package-install minimal consumer"
 
 # `--local` keeps the dry run offline; a remote dry run queries the registry.
-run_in "${consumer}" publish-dependent "${HEW}" publish --local --dry-run
+run_in "${consumer}" publish-dependent "${HEW}" pkg publish --local --dry-run
 assert_contains "${TMP}/logs/publish-dependent.log" "Would publish consumer@0.1.0"
 printf 'owned input\n' >"${consumer}/.hew/owned.txt"
 cat >"${consumer}/main.hew" <<'EOF_SOURCE'
@@ -206,7 +206,7 @@ fn main() {
     print(include_str!(".hew/owned.txt"));
 }
 EOF_SOURCE
-if (cd "${consumer}" && "${HEW}" publish --local --dry-run) >"${TMP}/logs/publish-excluded-input.log" 2>&1; then
+if (cd "${consumer}" && "${HEW}" pkg publish --local --dry-run) >"${TMP}/logs/publish-excluded-input.log" 2>&1; then
     fail "publishing an excluded owned input unexpectedly succeeded"
 fi
 assert_contains "${TMP}/logs/publish-excluded-input.log" "E_PUBLISH_MISSING_INPUT"
@@ -215,7 +215,7 @@ echo "PASS package-install dependent publication preserves owned-input refusal"
 
 missing_consumer="${TMP}/missing-consumer"
 write_consumer "${missing_consumer}" "acme.missing" "0.1.0"
-expect_check_failure "${missing_consumer}" "missing package" "run \`hew install\`"
+expect_check_failure "${missing_consumer}" "missing package" "run \`hew pkg install\`"
 echo "PASS package-install missing rejection"
 
 traversal_consumer="${TMP}/traversal-consumer"
@@ -259,12 +259,12 @@ versioned_v1="${TMP}/pkgs/versioned-0.1.0"
 versioned_v2="${TMP}/pkgs/versioned-0.2.0"
 write_package "${versioned_v1}" "acme.versioned" "0.1.0" "101"
 write_package "${versioned_v2}" "acme.versioned" "0.2.0" "202"
-run_in "${versioned_v1}" publish-versioned-v1 "${HEW}" publish --local
-run_in "${versioned_v2}" publish-versioned-v2 "${HEW}" publish --local
+run_in "${versioned_v1}" publish-versioned-v1 "${HEW}" pkg publish --local
+run_in "${versioned_v2}" publish-versioned-v2 "${HEW}" pkg publish --local
 
 versioned_consumer="${TMP}/versioned-consumer"
 write_consumer "${versioned_consumer}" "acme.versioned" "0.1.0"
-run_in "${versioned_consumer}" install-versioned-v1 "${HEW}" install --offline
+run_in "${versioned_consumer}" install-versioned-v1 "${HEW}" pkg install --offline
 assert_contains "${versioned_consumer}/hew.lock" 'name = "acme.versioned"'
 assert_contains "${versioned_consumer}/hew.lock" 'version = "0.1.0"'
 run_in "${versioned_consumer}" check-versioned-v1 "${HEW}" check main.hew
@@ -273,7 +273,7 @@ stale_target="${TMP}/installed-versioned-v1"
 cp -RL "${versioned_consumer}/.hew/packages/acme/versioned" "${stale_target}"
 
 write_consumer "${versioned_consumer}" "acme.versioned" "0.2.0"
-run_in "${versioned_consumer}" install-versioned-v2 "${HEW}" install --offline
+run_in "${versioned_consumer}" install-versioned-v2 "${HEW}" pkg install --offline
 assert_contains "${versioned_consumer}/hew.lock" 'name = "acme.versioned"'
 assert_contains "${versioned_consumer}/hew.lock" 'version = "0.2.0"'
 run_in "${versioned_consumer}" check-versioned-v2 "${HEW}" check main.hew
@@ -305,8 +305,8 @@ baz_pkg="${TMP}/pkgs/baz-1.0.0"
 qux_pkg="${TMP}/pkgs/qux-1.0.0"
 write_package "${baz_pkg}" "acme.baz" "1.0.0" "1"
 write_package "${qux_pkg}" "acme.qux" "1.0.0" "2"
-run_in "${baz_pkg}" publish-baz "${HEW}" publish --local
-run_in "${qux_pkg}" publish-qux "${HEW}" publish --local
+run_in "${baz_pkg}" publish-baz "${HEW}" pkg publish --local
+run_in "${qux_pkg}" publish-qux "${HEW}" pkg publish --local
 
 bar_src="${TMP}/pkgs/bar-src"
 mkdir -p "${bar_src}"
@@ -345,7 +345,7 @@ fn main() {
     println(f"{bar.answer()}");
 }
 EOF_SOURCE
-run_in "${transitive_consumer}" install-transitive-1 "${HEW}" install --offline
+run_in "${transitive_consumer}" install-transitive-1 "${HEW}" pkg install --offline
 assert_contains "${transitive_consumer}/hew.lock" 'name = "acme.baz"'
 assert_output "${transitive_consumer}" "1" "run-transitive-1"
 
@@ -361,7 +361,7 @@ edition = "2026"
 "acme.baz" = "1.0.0"
 "acme.qux" = "1.0.0"
 EOF_MANIFEST
-run_in "${transitive_consumer}" install-transitive-2 "${HEW}" install --offline
+run_in "${transitive_consumer}" install-transitive-2 "${HEW}" pkg install --offline
 assert_contains "${transitive_consumer}/hew.lock" 'name = "acme.qux"'
 echo "PASS package-install offline resolves a transitive dependency added under a path package"
 
@@ -371,28 +371,28 @@ echo "PASS package-install offline resolves a transitive dependency added under 
 # the same claim `--locked` makes about reproducing a checked-in graph.
 foo_v1="${TMP}/pkgs/foo-content-v1"
 write_package "${foo_v1}" "acme.foo" "1.0.0" "7"
-run_in "${foo_v1}" publish-foo-v1 "${HEW}" publish --local
+run_in "${foo_v1}" publish-foo-v1 "${HEW}" pkg publish --local
 
 foo_consumer="${TMP}/foo-consumer"
 write_consumer "${foo_consumer}" "acme.foo" "1.0.0"
-run_in "${foo_consumer}" install-foo-1 "${HEW}" install --offline
+run_in "${foo_consumer}" install-foo-1 "${HEW}" pkg install --offline
 assert_output "${foo_consumer}" "7" "run-foo-1"
 
 foo_v1_again="${TMP}/pkgs/foo-content-v1-again"
 write_package "${foo_v1_again}" "acme.foo" "1.0.0" "8"
-run_in "${foo_v1_again}" publish-foo-v1-again "${HEW}" publish --local
-run_in "${foo_consumer}" install-foo-2 "${HEW}" install --offline
+run_in "${foo_v1_again}" publish-foo-v1-again "${HEW}" pkg publish --local
+run_in "${foo_consumer}" install-foo-2 "${HEW}" pkg install --offline
 assert_output "${foo_consumer}" "8" "run-foo-2"
 echo "PASS package-install offline resolves a republished package by content"
 
-# hew-lang/hew#3233: `hew install --offline` must not unconditionally
+# hew-lang/hew#3233: `hew pkg install --offline` must not unconditionally
 # rewrite an already-current hew.lock. Two offline installs in a row with
 # nothing changed leave the lockfile byte-identical.
 noop_consumer="${TMP}/noop-consumer"
 write_consumer "${noop_consumer}" "acme.baz" "1.0.0"
-run_in "${noop_consumer}" install-noop-1 "${HEW}" install --offline
+run_in "${noop_consumer}" install-noop-1 "${HEW}" pkg install --offline
 lock_before="$(cat "${noop_consumer}/hew.lock")"
-run_in "${noop_consumer}" install-noop-2 "${HEW}" install --offline
+run_in "${noop_consumer}" install-noop-2 "${HEW}" pkg install --offline
 lock_after="$(cat "${noop_consumer}/hew.lock")"
 if [[ "${lock_before}" != "${lock_after}" ]]; then
     fail "hew.lock changed on a no-op offline install"
@@ -437,12 +437,12 @@ pub fn answer() -> i64 {
 EOF_NATIVE_HEW
 run_in "${native_pkg}" publish-native env \
     RUSTUP_HOME="${NATIVE_RUSTUP_HOME}" CARGO_HOME="${NATIVE_CARGO_HOME}" \
-    "${HEW}" publish --local
+    "${HEW}" pkg publish --local
 native_consumer="${TMP}/native-consumer"
 write_consumer "${native_consumer}" "acme.localnative" "0.1.0"
-run_in "${native_consumer}" install-native "${HEW}" install --offline
+run_in "${native_consumer}" install-native "${HEW}" pkg install --offline
 assert_contains "${native_consumer}/hew.lock" 'source = "local"'
-run_in "${native_consumer}" install-native-locked "${HEW}" install --locked
+run_in "${native_consumer}" install-native-locked "${HEW}" pkg install --locked
 run_in "${native_consumer}" build-native env \
     RUSTUP_HOME="${NATIVE_RUSTUP_HOME}" CARGO_HOME="${NATIVE_CARGO_HOME}" \
     "${HEW}" build -o "${native_consumer}/native-consumer"

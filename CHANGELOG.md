@@ -33,6 +33,13 @@
   `hew machine diagram` drops `--dot` and the `graphviz` name for
   `--format dot`, and `hew doc` drops `-f` and the `md` name for
   `--format markdown`. See [the migration guide](BREAKING.md#unreleased).
+- `hew --help` lists 28 commands in six groups. Registry and package
+  commands moved under `hew pkg` (`hew pkg install`, `hew pkg publish`, …);
+  `hew watch` became `--watch` on `check`, `build`, `run` and `test`;
+  `hew check --fix` became `hew fix`; `hew debug --attach` and
+  `hew symbolize` became `hew debug attach` and `hew debug symbolize`; the
+  compiler-internal `hew tool` is hidden. See
+  [the migration guide](BREAKING.md#unreleased).
 - The variadic marker of an `extern` function is written `, ...` after the
   last named parameter. The old `..` spelling is refused with a fix. See
   [the migration guide](BREAKING.md#unreleased).

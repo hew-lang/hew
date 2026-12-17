@@ -20,13 +20,13 @@ hew run
 Standard-library modules ship with the compiler. Use `import std.net.http.server as http;`
 in your source to access one; do not add it as a registry dependency.
 
-For third-party packages, first use `hew search <QUERY>` and
-`hew info <PACKAGE>` to confirm that the package and version are published.
+For third-party packages, first use `hew pkg search <QUERY>` and
+`hew pkg info <PACKAGE>` to confirm that the package and version are published.
 Registry requests honour system proxy settings, including `HTTP_PROXY`, `HTTPS_PROXY` and `NO_PROXY`. HTTPS verifies the registry certificate against the platform trust store.
 
 Check that the lookup succeeds against the registry: local-cache fallback does
 not confirm publication.
-Then use `hew add <PACKAGE> --version <VERSION>` and `hew install` in your
+Then use `hew add <PACKAGE> --version <VERSION>` and `hew pkg install` in your
 project. Packages found in a source repository may not yet be in the registry;
 follow that repository's instructions for using a clone or a local path.
 
@@ -60,14 +60,14 @@ the workspace lockfile and builds without the publisher's checkout. The generate
 rules must retain the native crate's `Cargo.toml`.
 
 Published Rust static libraries can also provide signed native prebuilts.
-`hew install` fetches the archive for the host target and `hew build` retains
+`hew pkg install` fetches the archive for the host target and `hew build` retains
 its verified cache generation through linking. Selection requires the exact
 Hew build version, native target and runtime Rust toolchain stamp. The signed
 archive also binds the package name, version and source archive checksum.
 These archives use the ordinary publisher key and SHA-256 checksum signature.
 `hew.lock` pins each selected compatibility identity and native archive checksum
 to its source package. After installation, a cached native archive matching that
-pin can build without Cargo, rustc or registry access. `hew install --locked`
+pin can build without Cargo, rustc or registry access. `hew pkg install --locked`
 refuses changes to these pins; an ordinary install updates them.
 
 Source compilation is used only when the registry has no artifact for that
@@ -80,8 +80,8 @@ Publishers build the native archive before acquiring a short-lived publication
 grant, then submit source and native archives through one publication plan:
 
 ```sh
-hew native build --target x86_64-unknown-linux-gnu --output target/native.tar.zst
-hew publish --native-archive target/native.tar.zst
+hew pkg native build --target x86_64-unknown-linux-gnu --output target/native.tar.zst
+hew pkg publish --native-archive target/native.tar.zst
 ```
 
 Native publication uses the existing registry login and signing key, refuses
@@ -93,49 +93,49 @@ record and archive before reporting success.
 - `hew add <PACKAGE> [--version <VER>] [--registry <NAME>]` — Add a dependency
   - `--registry`, `-r` — Use a named registry from config
 - `hew remove <PACKAGE>` — Remove a dependency
-- `hew install [--locked] [--registry <NAME>]` — Install all dependencies
+- `hew pkg install [--locked] [--registry <NAME>]` — Install all dependencies
   - `--registry`, `-r` — Use a named registry from config
 - `hew update [PACKAGE]` — Update dependency versions
-- `hew outdated` — Show outdated dependencies
+- `hew pkg outdated` — Show outdated dependencies
 
 ### Authentication
 
-- `hew login` — Log in to the registry via GitHub
-- `hew logout` — Log out from the registry
-- `hew key generate` — Generate a new Ed25519 signing keypair
-- `hew key register [--registry <NAME>]` — Register the existing local signing key with the registry (requires `hew login`)
+- `hew pkg login` — Log in to the registry via GitHub
+- `hew pkg logout` — Log out from the registry
+- `hew pkg key generate` — Generate a new Ed25519 signing keypair
+- `hew pkg key register [--registry <NAME>]` — Register the existing local signing key with the registry (requires `hew pkg login`)
   - `--registry`, `-r` — Use a named registry from config
-- `hew key list` — List registered signing keys
-- `hew key info <FINGERPRINT>` — Look up a signing key by fingerprint
+- `hew pkg key list` — List registered signing keys
+- `hew pkg key info <FINGERPRINT>` — Look up a signing key by fingerprint
 
 ### Registry
 
-- `hew publish [--registry <NAME>]` — Publish package to a remote registry (requires `hew login`; fails if the remote publish fails)
+- `hew pkg publish [--registry <NAME>]` — Publish package to a remote registry (requires `hew pkg login`; fails if the remote publish fails)
   - `--registry`, `-r` — Use a named registry from config
   - `--local` — Install into the local package registry only; never contacts a remote registry
   - `--native-archive <PATH>` — Attach a native archive to its selected source package; repeat for multiple targets or workspace members (remote publication only)
-- `hew list` — List installed packages
-- `hew search <QUERY> [--category <CATEGORY>] [--page <N>] [--per-page <N>] [--registry <NAME>]` — Search for packages
+- `hew pkg list` — List installed packages
+- `hew pkg search <QUERY> [--category <CATEGORY>] [--page <N>] [--per-page <N>] [--registry <NAME>]` — Search for packages
   - `--registry`, `-r` — Use a named registry from config
-- `hew info <PACKAGE> [--registry <NAME>]` — Show package details
+- `hew pkg info <PACKAGE> [--registry <NAME>]` — Show package details
   - `--registry`, `-r` — Use a named registry from config
 - `hew tree` — Show dependency tree
-- `hew namespace register <PREFIX>` — Register a custom namespace prefix
-- `hew namespace info <PREFIX>` — Show info about a namespace
-- `hew yank <VERSION> [--reason <TEXT>] [--undo]` — Yank a published version or undo a yank
-- `hew key registry` — Show the registry's public signing key
-- `hew deprecate [PACKAGE] [--message <TEXT>] [--successor <PACKAGE>] [--undo]` — Deprecate a package or undo deprecation
-- `hew index sync` — Sync the local package index from the registry
-- `hew index resolve <PACKAGE> [--version <VER>]` — Resolve a package version from the local index
-- `hew index list <PACKAGE>` — List all versions of a package in the local index
+- `hew pkg namespace register <PREFIX>` — Register a custom namespace prefix
+- `hew pkg namespace info <PREFIX>` — Show info about a namespace
+- `hew pkg yank <VERSION> [--reason <TEXT>] [--undo]` — Yank a published version or undo a yank
+- `hew pkg key registry` — Show the registry's public signing key
+- `hew pkg deprecate [PACKAGE] [--message <TEXT>] [--successor <PACKAGE>] [--undo]` — Deprecate a package or undo deprecation
+- `hew pkg index sync` — Sync the local package index from the registry
+- `hew pkg index resolve <PACKAGE> [--version <VER>]` — Resolve a package version from the local index
+- `hew pkg index list <PACKAGE>` — List all versions of a package in the local index
 
 ### Local publication
 
-For an unpublished package, create a signing key with `hew key generate`, then
-run `hew publish --local` in the package directory. A consumer with an ordinary
-version requirement can select that cache entry using `hew install --offline`.
+For an unpublished package, create a signing key with `hew pkg key generate`, then
+run `hew pkg publish --local` in the package directory. A consumer with an ordinary
+version requirement can select that cache entry using `hew pkg install --offline`.
 The resulting `source = "local"` lock can subsequently be used with
-`hew install --locked`. Normal online installation selects registry-confirmed
+`hew pkg install --locked`. Normal online installation selects registry-confirmed
 packages and ignores local publications.
 
 Local publication retains the exact source archive and a separate local-origin
@@ -173,7 +173,7 @@ local_dep = { version = "0.1.0", path = "../local_dep" }
 ```
 
 This example expects a sibling library created with `hew init --lib local_dep`.
-Use `hew install` to prepare the dependency, then `import local_dep;` in your
+Use `hew pkg install` to prepare the dependency, then `import local_dep;` in your
 source. A registry dependency uses a published package name and version
 requirement instead of `path`.
 
@@ -184,8 +184,8 @@ current edition is assumed, but new manifests should set it explicitly.
 
 ## Lock File (hew.lock)
 
-`hew install` generates a `hew.lock` file pinning exact dependency versions
-for reproducible builds. Use `hew install --locked` to enforce the lock file.
+`hew pkg install` generates a `hew.lock` file pinning exact dependency versions
+for reproducible builds. Use `hew pkg install --locked` to enforce the lock file.
 
 ## Configuration (~/.hew/config.toml)
 
@@ -213,7 +213,7 @@ api = "https://packages.example.com/api/v1"
 wire-names = "slash"
 ```
 
-Select it with `hew info hew.math.stats -r internal` or add a dependency with
+Select it with `hew pkg info hew.math.stats -r internal` or add a dependency with
 `hew add hew.math.stats -r internal`. `wire-names = "dotted"` explicitly selects
 the custom default. Under `[registry]`, `wire-names` selects the encoding for
 the default API, including an API selected by `HEW_REGISTRY`.

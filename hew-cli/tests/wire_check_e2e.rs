@@ -402,11 +402,11 @@ actor Private: Store {
     let package = dir.join("store");
     fs::copy(dir.join("provider.hew"), package.join("private.hew")).unwrap();
     support::assert_success(
-        &contract_command(home, &package, &["key", "generate"]),
+        &contract_command(home, &package, &["pkg", "key", "generate"]),
         "generate a local test key",
     );
     support::assert_success(
-        &contract_command(home, &package, &["publish", "--local"]),
+        &contract_command(home, &package, &["pkg", "publish", "--local"]),
         "publish only to the temporary registry",
     );
 
@@ -465,9 +465,9 @@ fn installed_contract_exposes_only_the_published_interface() {
             "offline install",
         );
     };
-    install(&["install", "--offline"]);
+    install(&["pkg", "install", "--offline"]);
     fs::remove_dir_all(dir.join(".hew")).unwrap();
-    install(&["install", "--locked", "--offline"]);
+    install(&["pkg", "install", "--locked", "--offline"]);
     drop(registry);
 
     let check = |source: &str| {
@@ -974,7 +974,7 @@ fn qualified_wire_owner_survives_offline_package_install_and_reexport() {
         "import acme.queue as active; fn main() { let _ = spawn active.Worker; }",
     )
     .unwrap();
-    run(dir, &["install", "--offline"]);
+    run(dir, &["pkg", "install", "--offline"]);
     run(
         dir,
         &[
@@ -995,8 +995,8 @@ fn qualified_wire_owner_survives_offline_package_install_and_reexport() {
         .as_str()
         .unwrap()
         .starts_with("acme.queue.Worker.compute#1:"));
-    run(&package, &["key", "generate"]);
-    run(&package, &["publish", "--local"]);
+    run(&package, &["pkg", "key", "generate"]);
+    run(&package, &["pkg", "publish", "--local"]);
     let copy = support::tempdir();
     let client = copy.path();
     fs::write(
@@ -1004,7 +1004,7 @@ fn qualified_wire_owner_survives_offline_package_install_and_reexport() {
         "[package]\nname = 'consumer'\nversion = '1.0.0'\n[dependencies]\nworkers = '0.1.0'\n",
     )
     .unwrap();
-    run(client, &["install", "--offline"]);
+    run(client, &["pkg", "install", "--offline"]);
     fs::write(
         client.join("main.hew"),
         "import workers as api;

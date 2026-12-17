@@ -1540,7 +1540,7 @@ test-host-safety: core-safety-build ## Test: instrument compiled Hew, C/C++ clie
 test-pkg-import: hew-native
 	HEW_BIN="$(DEBUG_DIR)/hew" bash tests/pkg-import/run.sh
 
-# Package-manager consumer oracle: publish-like local setup, `hew install`,
+# Package-manager consumer oracle: publish-like local setup, `hew pkg install`,
 # lock/materialization assertions, `hew check`, and exact `hew run`
 # stdout under an isolated HOME.
 test-package-install: hew-native ## Test: prove installed packages import and execute

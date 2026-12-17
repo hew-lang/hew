@@ -1,4 +1,4 @@
-//! `hew symbolize` on real `hew build -g` binaries at O0 and O2: a Hew
+//! `hew debug symbolize` on real `hew build -g` binaries at O0 and O2: a Hew
 //! function's address resolves to its source file and line, an address no
 //! symbols cover prints `??`, and a binary from another build is refused.
 //!
@@ -77,11 +77,11 @@ fn build(dir: &Path, release: bool) -> std::path::PathBuf {
 
 fn symbolize(binary: &Path, args: &[String]) -> std::process::Output {
     Command::new(hew_binary())
-        .arg("symbolize")
+        .args(["debug", "symbolize"])
         .arg(binary)
         .args(args)
         .output()
-        .expect("run hew symbolize")
+        .expect("run hew debug symbolize")
 }
 
 fn names_level2_in_source(release: bool) {

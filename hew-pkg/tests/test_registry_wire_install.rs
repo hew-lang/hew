@@ -1,6 +1,6 @@
 //! Signed, loopback-only command tests for registry wire names.
 //!
-//! The subprocess exercises the same install dispatcher as `hew install` without
+//! The subprocess exercises the same install dispatcher as `hew pkg install` without
 //! mutating the test runner's environment. Set `HEW_BIN` to use a freshly built
 //! compiler instead; `HEW_WIRE_TEST_NATIVE` additionally checks/runs the consumer.
 
@@ -106,7 +106,13 @@ fn native_prebuilt_sqlite_without_cargo() {
     let sqlite = source.path().join("db/sqlite");
     let mut build = Command::new(&compiler);
     build
-        .args(["native", "build", "--output", "target/sqlite.tar.zst"])
+        .args([
+            "pkg",
+            "native",
+            "build",
+            "--output",
+            "target/sqlite.tar.zst",
+        ])
         .current_dir(&sqlite);
     let output = hew_testutil::run_command_bounded(
         &mut build,
@@ -124,7 +130,7 @@ fn native_prebuilt_sqlite_without_cargo() {
     let sqlite_version = manifest_version(&sqlite);
     let sql_version = manifest_version(&source.path().join("db/sql"));
     // Pack as publishing does, which leaves out the package's hew.lock, so the
-    // source checksum matches the one `hew native build` signed.
+    // source checksum matches the one `hew pkg native build` signed.
     let publish_exclude = ["hew.lock".to_string()];
     let package = tarball::pack(&sqlite, &publish_exclude, &[]).unwrap();
     let sql = tarball::pack(&source.path().join("db/sql"), &publish_exclude, &[]).unwrap();
@@ -250,7 +256,7 @@ fn native_prebuilt_sqlite_without_cargo() {
             "fixture",
         ],
     ));
-    assert_success(&run(&profile, &project, &["install"]));
+    assert_success(&run(&profile, &project, &["pkg", "install"]));
     let lock: toml::Value =
         toml::from_str(&fs::read_to_string(project.join("hew.lock")).unwrap()).unwrap();
     let locked = lock["package"]
@@ -264,8 +270,8 @@ fn native_prebuilt_sqlite_without_cargo() {
         locked["native"][0]["checksum"].as_str(),
         Some(checksum.as_str())
     );
-    assert_success(&run(&profile, &project, &["install", "--locked"]));
-    assert_success(&run(&profile, &project, &["install", "--offline"]));
+    assert_success(&run(&profile, &project, &["pkg", "install", "--locked"]));
+    assert_success(&run(&profile, &project, &["pkg", "install", "--offline"]));
     server.clear_requests();
     for level in ["0", "2"] {
         assert_success(&run(
@@ -332,18 +338,21 @@ fn native_prebuilt_sqlite_without_cargo() {
     let corrupt = Profile::new();
     corrupt.configure("", &[("fixture", &server, Some(WireNames::Dotted))]);
     assert_failure(
-        &run(&corrupt, &project, &["install"]),
+        &run(&corrupt, &project, &["pkg", "install"]),
         "native artifact integrity check failed",
     );
     server.reply("/native.tar.zst", 404, b"absent advertised bytes".to_vec());
     assert_failure(
-        &run(&corrupt, &project, &["install"]),
+        &run(&corrupt, &project, &["pkg", "install"]),
         "cannot download advertised native artifact",
     );
     let mut bad_signature = native_record.clone();
     bad_signature["sig"] = json!("ed25519:00");
     server.json(&native, &bad_signature);
-    assert_failure(&run(&profile, &project, &["install"]), "signature invalid");
+    assert_failure(
+        &run(&profile, &project, &["pkg", "install"]),
+        "signature invalid",
+    );
     for (field, value, expected) in [
         ("registry_sig", "", "complete registry countersignature"),
         ("registry_sig", "ed25519:00", "registry signature invalid"),
@@ -361,7 +370,7 @@ fn native_prebuilt_sqlite_without_cargo() {
         let mut invalid = native_record.clone();
         invalid[field] = json!(value);
         server.json(&native, &invalid);
-        assert_failure(&run(&profile, &project, &["install"]), expected);
+        assert_failure(&run(&profile, &project, &["pkg", "install"]), expected);
     }
     let mut wrong_identity = native_record.clone();
     wrong_identity["registry_sig"] = json!(signers.registry.sign(
@@ -371,11 +380,11 @@ fn native_prebuilt_sqlite_without_cargo() {
     ));
     server.json(&native, &wrong_identity);
     assert_failure(
-        &run(&profile, &project, &["install"]),
+        &run(&profile, &project, &["pkg", "install"]),
         "registry signature invalid",
     );
     server.reply(&native, 404, b"no native artifact".to_vec());
-    assert_success(&run(&corrupt, &project, &["install"]));
+    assert_success(&run(&corrupt, &project, &["pkg", "install"]));
     let missing_tools = run(&corrupt, &project, &["build"]);
     assert_failure(&missing_tools, "rustc");
     let mut fallback = Command::new(&compiler);
@@ -708,7 +717,7 @@ impl Profile {
     fn run(&self, project: &Path, arguments: &[&str], primary: Option<&FixtureServer>) -> Output {
         let mut command = if let Some(binary) = std::env::var_os("HEW_BIN") {
             let mut command = Command::new(binary);
-            command.args(arguments);
+            command.arg("pkg").args(arguments);
             command
         } else {
             let mut command = Command::new(std::env::current_exe().unwrap());

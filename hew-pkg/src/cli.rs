@@ -1,5 +1,6 @@
-//! Package-manager command surface, flattened into the `hew` CLI as native
-//! top-level subcommands (`hew add`, `hew install`, `hew publish`, …).
+//! Package-manager command surface: the everyday dependency commands at the
+//! `hew` CLI's top level (`hew add`, `hew remove`, `hew update`, `hew tree`)
+//! and the rest under `hew pkg` (`hew pkg install`, `hew pkg publish`, …).
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::Read as _;
@@ -15,10 +16,10 @@ use crate::{
     registry, resolver, signing, tarball,
 };
 
-/// Package-manager subcommands, flattened into the `hew` CLI's top-level
-/// command enum so `hew add`, `hew install`, … parse (and complete) natively.
+/// The everyday dependency commands, flattened into the `hew` CLI's top
+/// level: `hew add`, `hew remove`, `hew update` and `hew tree`.
 #[derive(Debug, Subcommand)]
-pub enum PkgCommand {
+pub enum DependencyCommand {
     /// Add a dependency to hew.toml
     // `version` here is the dependency requirement; suppress the auto
     // `--version` flag that `propagate_version` on the `hew` CLI would add.
@@ -39,6 +40,23 @@ pub enum PkgCommand {
         #[arg(long)]
         dry_run: bool,
     },
+    /// Show dependency tree
+    Tree,
+    /// Update dependencies
+    Update {
+        /// Package to update (all if omitted)
+        package: Option<String>,
+    },
+    /// Remove a dependency
+    Remove {
+        /// Package name
+        package: String,
+    },
+}
+
+/// Everything else about packages and the registry, under `hew pkg`.
+#[derive(Debug, Subcommand)]
+pub enum PkgCommand {
     /// Install dependencies into .hew/packages/
     Install {
         /// Require an up-to-date lock file
@@ -106,18 +124,6 @@ pub enum PkgCommand {
         #[arg(long, short = 'r')]
         registry: Option<String>,
     },
-    /// Show dependency tree
-    Tree,
-    /// Update dependencies
-    Update {
-        /// Package to update (all if omitted)
-        package: Option<String>,
-    },
-    /// Remove a dependency
-    Remove {
-        /// Package name
-        package: String,
-    },
     /// Show outdated dependencies
     Outdated,
     /// Log in to the registry via GitHub
@@ -169,10 +175,10 @@ pub enum PkgCommand {
     },
 }
 
-/// `hew publish --auth`.
+/// `hew pkg publish --auth`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, clap::ValueEnum)]
 pub enum PublishAuth {
-    /// The token from `hew login` and the key from `hew key generate`.
+    /// The token from `hew pkg login` and the key from `hew pkg key generate`.
     Credentials,
     /// Trusted publishing: exchange the workflow's OIDC token for a grant
     /// bound to a key that exists only in this process.
@@ -266,12 +272,26 @@ pub enum NativeAction {
     },
 }
 
-/// Execute a package-manager subcommand dispatched from the `hew` CLI.
+/// Execute `hew add`, `hew remove`, `hew update` or `hew tree`.
+pub fn dispatch_dependency(cmd: &DependencyCommand) {
+    let cfg = load_config_or_exit();
+    let registry = registry::Registry::with_root(config::registry_path(&cfg));
+    match cmd {
+        DependencyCommand::Add {
+            package,
+            version,
+            registry: reg,
+            path,
+            dry_run,
+        } => cmd_add(package, version, reg.as_deref(), path.as_deref(), *dry_run),
+        DependencyCommand::Tree => cmd_tree(&registry),
+        DependencyCommand::Update { package } => cmd_update(package.as_deref(), &registry),
+        DependencyCommand::Remove { package } => cmd_remove(package),
+    }
+}
+
+/// Execute a `hew pkg` subcommand.
 /// `native_target` is the canonical target selected by the compiler driver.
-#[expect(
-    clippy::too_many_lines,
-    reason = "one match arm per subcommand reads clearest in one place"
-)]
 pub fn dispatch(
     cmd: &PkgCommand,
     native_target: &str,
@@ -283,17 +303,10 @@ pub fn dispatch(
     match cmd {
         PkgCommand::Native { action } => {
             if let Err(error) = cmd_native(action, native_target, &check_generation) {
-                eprintln!("hew native: {error}");
+                eprintln!("hew pkg native: {error}");
                 std::process::exit(1);
             }
         }
-        PkgCommand::Add {
-            package,
-            version,
-            registry: reg,
-            path,
-            dry_run,
-        } => cmd_add(package, version, reg.as_deref(), path.as_deref(), *dry_run),
         PkgCommand::Install {
             locked,
             registry: reg,
@@ -344,9 +357,6 @@ pub fn dispatch(
             package,
             registry: reg,
         } => cmd_info(package, &registry, reg.as_deref()),
-        PkgCommand::Tree => cmd_tree(&registry),
-        PkgCommand::Update { package } => cmd_update(package.as_deref(), &registry),
-        PkgCommand::Remove { package } => cmd_remove(package),
         PkgCommand::Outdated => cmd_outdated(&registry),
         PkgCommand::Login => cmd_login(),
         PkgCommand::Logout => cmd_logout(),
@@ -788,19 +798,19 @@ fn cmd_install(
     let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
     let manifest_path = cwd.join("hew.toml");
     if !manifest_path.exists() {
-        eprintln!("hew install: no hew.toml found in current directory");
+        eprintln!("hew pkg install: no hew.toml found in current directory");
         std::process::exit(1);
     }
     let m = match manifest::parse_manifest(&manifest_path) {
         Ok(m) => m,
         Err(e) => {
-            eprintln!("hew install: {e}");
+            eprintln!("hew pkg install: {e}");
             std::process::exit(1);
         }
     };
     let registry_sources = workspace_sources(registry_sources_or_exit(cfg, registry_name), &cwd)
         .unwrap_or_else(|error| {
-            eprintln!("hew install: {error}");
+            eprintln!("hew pkg install: {error}");
             std::process::exit(1);
         });
     let mode = InstallMode {
@@ -816,7 +826,7 @@ fn cmd_install(
         mode,
         Some(native_target),
     ) {
-        eprintln!("hew install: {error}");
+        eprintln!("hew pkg install: {error}");
         std::process::exit(1);
     }
 }
@@ -880,7 +890,7 @@ pub(crate) fn install_dependencies(
             &registry_sources.workspace_lock_paths(root),
         ) {
             return Err(format!(
-                "{}\nRun `hew install` without --locked to update it.",
+                "{}\nRun `hew pkg install` without --locked to update it.",
                 lockfile::LockError::Stale
             ));
         }
@@ -896,7 +906,7 @@ pub(crate) fn install_dependencies(
         };
         if mode.write_lock {
             if let Err(e) = lockfile::write_lockfile(&lock_path, &lf) {
-                eprintln!("hew install: cannot write hew.lock: {e}");
+                eprintln!("hew pkg install: cannot write hew.lock: {e}");
             }
             println!("Nothing to install.");
         }
@@ -1188,7 +1198,7 @@ pub(crate) fn install_dependencies(
         println!("Used locked dependency graph");
     } else if mode.write_lock {
         // Skip the write when the resolved graph didn't change, so an
-        // up-to-date `hew install` does not rewrite hew.lock. Compare
+        // up-to-date `hew pkg install` does not rewrite hew.lock. Compare
         // structurally (both sides sorted by name, as `write_lockfile`
         // orders them) so formatting alone never forces a write.
         let mut lf = lockfile::LockFile {
@@ -1514,7 +1524,7 @@ fn fetch_missing_packages(
                 eprintln!("failed");
                 let cache_path = registry.source_root(registry_id).join(name);
                 return Err(format!(
-                    "registry request failed for package `{name}` version `{requirement_summary}` at `{}`: {api_err}; cached package path `{}` was not used (rerun with `hew install --offline` to use cached packages)",
+                    "registry request failed for package `{name}` version `{requirement_summary}` at `{}`: {api_err}; cached package path `{}` was not used (rerun with `hew pkg install --offline` to use cached packages)",
                     api_client.package_url(name),
                     cache_path.display()
                 ));
@@ -1886,7 +1896,7 @@ fn cmd_publish(
     check_generation: &impl Fn(&Path) -> Result<(), String>,
 ) {
     let fail = |error: &dyn std::fmt::Display| -> ! {
-        eprintln!("hew publish: {error}");
+        eprintln!("hew pkg publish: {error}");
         std::process::exit(1);
     };
     let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
@@ -1956,8 +1966,8 @@ fn cmd_publish(
             .map_err(|error| {
                 publish::PublishError::Auth(match error {
                     credentials::CredentialError::NotLoggedIn => {
-                        "not logged in; run `hew login` to publish to a remote registry\n\
-                         Use `hew publish --local` to install this package into the local \
+                        "not logged in; run `hew pkg login` to publish to a remote registry\n\
+                         Use `hew pkg publish --local` to install this package into the local \
                          registry only."
                             .to_string()
                     }
@@ -2056,7 +2066,7 @@ fn pack_publish_members(
     Ok(packages)
 }
 
-/// `hew publish` switches that shape the run.
+/// `hew pkg publish` switches that shape the run.
 #[derive(Debug, Clone)]
 struct PublishFlags {
     local: bool,
@@ -2212,7 +2222,7 @@ fn load_publish_keypair() -> Result<signing::KeyPair, publish::PublishError> {
     signing::load_keypair(&signing::default_key_dir()).map_err(|error| {
         publish::PublishError::Auth(match error {
             signing::SignError::NoKey => {
-                "no signing key found\nRun `hew key generate` to create one.".to_string()
+                "no signing key found\nRun `hew pkg key generate` to create one.".to_string()
             }
             error => error.to_string(),
         })
@@ -2305,7 +2315,7 @@ fn print_remote_package_info(
             semver::Version::parse(&right.vers).unwrap_or_else(|_| semver::Version::new(0, 0, 0));
         left_version.cmp(&right_version)
     }) else {
-        eprintln!("hew info: package `{package}` not found in registry");
+        eprintln!("hew pkg info: package `{package}` not found in registry");
         std::process::exit(1);
     };
     println!("{}@{}", latest.name, latest.vers);
@@ -2330,11 +2340,13 @@ fn cmd_info(package: &str, registry: &registry::Registry, registry_name: Option<
                 print_remote_package_info(package, entries, Some(registry_name));
             }
             Ok(_) => {
-                eprintln!("hew info: package `{package}` not found in registry `{registry_name}`");
+                eprintln!(
+                    "hew pkg info: package `{package}` not found in registry `{registry_name}`"
+                );
                 std::process::exit(1);
             }
             Err(e) => {
-                eprintln!("hew info: {e}");
+                eprintln!("hew pkg info: {e}");
                 std::process::exit(1);
             }
         }
@@ -2365,7 +2377,7 @@ fn cmd_info(package: &str, registry: &registry::Registry, registry_name: Option<
     let versions: Vec<_> = packages.iter().filter(|p| p.name == package).collect();
 
     if versions.is_empty() {
-        eprintln!("hew info: package `{package}` not found in registry");
+        eprintln!("hew pkg info: package `{package}` not found in registry");
         std::process::exit(1);
     }
 
@@ -2624,13 +2636,13 @@ fn cmd_outdated(registry: &registry::Registry) {
     let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
     let manifest_path = cwd.join("hew.toml");
     if !manifest_path.exists() {
-        eprintln!("hew outdated: no hew.toml found in current directory");
+        eprintln!("hew pkg outdated: no hew.toml found in current directory");
         std::process::exit(1);
     }
     let m = match manifest::parse_manifest(&manifest_path) {
         Ok(m) => m,
         Err(e) => {
-            eprintln!("hew outdated: {e}");
+            eprintln!("hew pkg outdated: {e}");
             std::process::exit(1);
         }
     };
@@ -2666,7 +2678,7 @@ fn cmd_login() {
     let device = match api_client.login_device() {
         Ok(d) => d,
         Err(e) => {
-            eprintln!("hew login: {e}");
+            eprintln!("hew pkg login: {e}");
             std::process::exit(1);
         }
     };
@@ -2684,7 +2696,7 @@ fn cmd_login() {
     loop {
         std::thread::sleep(interval);
         if std::time::Instant::now() > deadline {
-            eprintln!("hew login: authorization timed out");
+            eprintln!("hew pkg login: authorization timed out");
             std::process::exit(1);
         }
 
@@ -2699,7 +2711,7 @@ fn cmd_login() {
                             github_user: resp.github_user.clone(),
                         },
                     ) {
-                        eprintln!("hew login: {e}");
+                        eprintln!("hew pkg login: {e}");
                         std::process::exit(1);
                     }
                     let user = resp.github_user.as_deref().unwrap_or("unknown");
@@ -2708,14 +2720,14 @@ fn cmd_login() {
                 }
                 if resp.error.as_deref() != Some("authorization_pending") {
                     eprintln!(
-                        "hew login: {}",
+                        "hew pkg login: {}",
                         resp.error.unwrap_or_else(|| "unknown error".to_string())
                     );
                     std::process::exit(1);
                 }
             }
             Err(e) => {
-                eprintln!("hew login: {e}");
+                eprintln!("hew pkg login: {e}");
                 std::process::exit(1);
             }
         }
@@ -2726,7 +2738,7 @@ fn cmd_logout() {
     let cred_path = credentials::credentials_path();
     if cred_path.exists() {
         if let Err(e) = std::fs::remove_file(&cred_path) {
-            eprintln!("hew logout: {e}");
+            eprintln!("hew pkg logout: {e}");
             std::process::exit(1);
         }
         println!("Logged out.");
@@ -2741,17 +2753,17 @@ fn cmd_key_generate() {
 
     if secret_path.exists() {
         eprintln!(
-            "hew key generate: key already exists at {}",
+            "hew pkg key generate: key already exists at {}",
             secret_path.display()
         );
-        eprintln!("Run `hew key register` to register it with the registry,");
+        eprintln!("Run `hew pkg key register` to register it with the registry,");
         eprintln!("or remove it first if you want to regenerate.");
         std::process::exit(1);
     }
 
     let keypair = signing::KeyPair::generate();
     if let Err(e) = signing::save_keypair(&key_dir, &keypair) {
-        eprintln!("hew key generate: {e}");
+        eprintln!("hew pkg key generate: {e}");
         std::process::exit(1);
     }
 
@@ -2762,25 +2774,25 @@ fn cmd_key_generate() {
 
     // Try to register the key with the registry. A generated key is usable
     // for local work without registration, so a failure here is reported and
-    // recovered with `hew key register` rather than losing the new key.
+    // recovered with `hew pkg key register` rather than losing the new key.
     let cred_path = credentials::credentials_path();
     if let Ok(token) = resolve_registry_token(&cred_path, None) {
         match register_signing_key(None, token, &keypair.public_key_base64()) {
             Ok(fp) => println!("Key registered with registry (fingerprint: {fp})"),
             Err(e) => {
                 eprintln!("warning: could not register key with registry: {e}");
-                eprintln!("Run `hew key register` once the registry is reachable.");
+                eprintln!("Run `hew pkg key register` once the registry is reachable.");
             }
         }
     } else {
-        println!("Run `hew login`, then `hew key register`, to register this key.");
+        println!("Run `hew pkg login`, then `hew pkg key register`, to register this key.");
     }
 }
 
 /// Send a public key to a registry's key endpoint.
 ///
-/// The one path by which a signing key becomes known to a registry: `hew key
-/// generate` calls it for a key it just created, `hew key register` calls it
+/// The one path by which a signing key becomes known to a registry: `hew pkg key
+/// generate` calls it for a key it just created, `hew pkg key register` calls it
 /// for a key that already exists on disk.
 fn register_signing_key(
     registry_name: Option<&str>,
@@ -2808,7 +2820,7 @@ fn cmd_key_register(registry_name: Option<&str>) {
     let keypair = match signing::load_keypair(&key_dir) {
         Ok(kp) => kp,
         Err(e) => {
-            eprintln!("hew key register: {e}");
+            eprintln!("hew pkg key register: {e}");
             std::process::exit(1);
         }
     };
@@ -2820,11 +2832,11 @@ fn cmd_key_register(registry_name: Option<&str>) {
     let token = resolve_registry_token(&cred_path, registry_name).unwrap_or_else(|err| {
         match err {
             credentials::CredentialError::NotLoggedIn => {
-                eprintln!("hew key register: not logged in");
-                eprintln!("Run `hew login` first.");
+                eprintln!("hew pkg key register: not logged in");
+                eprintln!("Run `hew pkg login` first.");
             }
             credentials::CredentialError::Parse(_) | credentials::CredentialError::Io(_) => {
-                eprintln!("hew key register: {err}");
+                eprintln!("hew pkg key register: {err}");
             }
         }
         std::process::exit(1);
@@ -2833,7 +2845,7 @@ fn cmd_key_register(registry_name: Option<&str>) {
     match register_signing_key(registry_name, token, &keypair.public_key_base64()) {
         Ok(fp) => println!("Key registered with registry (fingerprint: {fp})"),
         Err(e) => {
-            eprintln!("hew key register: {e}");
+            eprintln!("hew pkg key register: {e}");
             std::process::exit(1);
         }
     }
@@ -2845,7 +2857,7 @@ fn cmd_key_list() {
 
     if !pub_path.exists() {
         println!("No signing keys found.");
-        println!("Run `hew key generate` to create one.");
+        println!("Run `hew pkg key generate` to create one.");
         return;
     }
 
@@ -2857,7 +2869,7 @@ fn cmd_key_list() {
             println!("  Public key:  {}", kp.public_key_base64());
         }
         Err(e) => {
-            eprintln!("hew key list: {e}");
+            eprintln!("hew pkg key list: {e}");
             std::process::exit(1);
         }
     }
@@ -2873,7 +2885,7 @@ fn cmd_registry_key() {
             println!("  Public key: {}", key.public_key);
         }
         Err(e) => {
-            eprintln!("hew key registry: {e}");
+            eprintln!("hew pkg key registry: {e}");
             std::process::exit(1);
         }
     }
@@ -2891,7 +2903,7 @@ fn cmd_key_info(fingerprint: &str) {
             println!("  GitHub ID:    {}", key.github_id);
         }
         Err(e) => {
-            eprintln!("hew key info: {e}");
+            eprintln!("hew pkg key info: {e}");
             std::process::exit(1);
         }
     }
@@ -2906,7 +2918,7 @@ fn cmd_namespace_info(prefix: &str) {
             println!("  Source: {}", info.source);
         }
         Err(e) => {
-            eprintln!("hew namespace info: {e}");
+            eprintln!("hew pkg namespace info: {e}");
             std::process::exit(1);
         }
     }
@@ -2915,8 +2927,8 @@ fn cmd_namespace_info(prefix: &str) {
 fn cmd_namespace_register(prefix: &str) {
     let cred_path = credentials::credentials_path();
     let Ok(token) = credentials::get_token(&cred_path) else {
-        eprintln!("hew namespace register: not logged in");
-        eprintln!("Run `hew login` first.");
+        eprintln!("hew pkg namespace register: not logged in");
+        eprintln!("Run `hew pkg login` first.");
         std::process::exit(1);
     };
 
@@ -2924,7 +2936,7 @@ fn cmd_namespace_register(prefix: &str) {
     match api_client.register_namespace(prefix) {
         Ok(()) => println!("Registered namespace `{prefix}`"),
         Err(e) => {
-            eprintln!("hew namespace register: {e}");
+            eprintln!("hew pkg namespace register: {e}");
             std::process::exit(1);
         }
     }
@@ -2934,20 +2946,20 @@ fn cmd_yank(version: &str, reason: Option<&str>, undo: bool) {
     let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
     let manifest_path = cwd.join("hew.toml");
     if !manifest_path.exists() {
-        eprintln!("hew yank: no hew.toml found in current directory");
+        eprintln!("hew pkg yank: no hew.toml found in current directory");
         std::process::exit(1);
     }
     let m = match manifest::parse_manifest(&manifest_path) {
         Ok(m) => m,
         Err(e) => {
-            eprintln!("hew yank: {e}");
+            eprintln!("hew pkg yank: {e}");
             std::process::exit(1);
         }
     };
 
     let cred_path = credentials::credentials_path();
     let Ok(token) = credentials::get_token(&cred_path) else {
-        eprintln!("hew yank: not logged in");
+        eprintln!("hew pkg yank: not logged in");
         std::process::exit(1);
     };
 
@@ -2962,7 +2974,7 @@ fn cmd_yank(version: &str, reason: Option<&str>, undo: bool) {
             }
         }
         Err(e) => {
-            eprintln!("hew yank: {e}");
+            eprintln!("hew pkg yank: {e}");
             std::process::exit(1);
         }
     }
@@ -2980,13 +2992,13 @@ fn cmd_deprecate(
         let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
         let manifest_path = cwd.join("hew.toml");
         if !manifest_path.exists() {
-            eprintln!("hew deprecate: no hew.toml found and no package specified");
+            eprintln!("hew pkg deprecate: no hew.toml found and no package specified");
             std::process::exit(1);
         }
         match manifest::parse_manifest(&manifest_path) {
             Ok(m) => m.package.name,
             Err(e) => {
-                eprintln!("hew deprecate: {e}");
+                eprintln!("hew pkg deprecate: {e}");
                 std::process::exit(1);
             }
         }
@@ -2994,7 +3006,7 @@ fn cmd_deprecate(
 
     let cred_path = credentials::credentials_path();
     let Ok(token) = credentials::get_token(&cred_path) else {
-        eprintln!("hew deprecate: not logged in");
+        eprintln!("hew pkg deprecate: not logged in");
         std::process::exit(1);
     };
 
@@ -3004,7 +3016,7 @@ fn cmd_deprecate(
         match api_client.set_deprecation(&name, false, None, None) {
             Ok(()) => println!("Undid deprecation of {name}"),
             Err(e) => {
-                eprintln!("hew deprecate: {e}");
+                eprintln!("hew pkg deprecate: {e}");
                 std::process::exit(1);
             }
         }
@@ -3018,7 +3030,7 @@ fn cmd_deprecate(
                 println!();
             }
             Err(e) => {
-                eprintln!("hew deprecate: {e}");
+                eprintln!("hew pkg deprecate: {e}");
                 std::process::exit(1);
             }
         }
@@ -3040,13 +3052,13 @@ fn cmd_index_sync() {
             Ok(s) if s.success() => eprintln!("Index updated."),
             Ok(s) => {
                 eprintln!(
-                    "hew index sync: git pull failed (exit {})",
+                    "hew pkg index sync: git pull failed (exit {})",
                     s.code().unwrap_or(-1)
                 );
                 std::process::exit(1);
             }
             Err(e) => {
-                eprintln!("hew index sync: {e}");
+                eprintln!("hew pkg index sync: {e}");
                 std::process::exit(1);
             }
         }
@@ -3067,20 +3079,20 @@ fn cmd_index_sync() {
             Ok(s) if s.success() => eprintln!("Index cloned to {}", index_dir.display()),
             Ok(s) => {
                 eprintln!(
-                    "hew index sync: git clone failed (exit {})",
+                    "hew pkg index sync: git clone failed (exit {})",
                     s.code().unwrap_or(-1)
                 );
                 std::process::exit(1);
             }
             Err(e) => {
-                eprintln!("hew index sync: {e}");
+                eprintln!("hew pkg index sync: {e}");
                 std::process::exit(1);
             }
         }
     }
 
     if let Err(e) = index::validate_index_root(&index_dir) {
-        eprintln!("hew index sync: {e}");
+        eprintln!("hew pkg index sync: {e}");
         std::process::exit(1);
     }
 }
@@ -3088,8 +3100,8 @@ fn cmd_index_sync() {
 fn cmd_index_resolve(package: &str, version_req: &str) {
     let index_dir = config::local_index_path();
     if !index_dir.exists() {
-        eprintln!("hew index resolve: local index not found");
-        eprintln!("Run `hew index sync` first.");
+        eprintln!("hew pkg index resolve: local index not found");
+        eprintln!("Run `hew pkg index sync` first.");
         std::process::exit(1);
     }
 
@@ -3109,7 +3121,7 @@ fn cmd_index_resolve(package: &str, version_req: &str) {
             std::process::exit(1);
         }
         Err(e) => {
-            eprintln!("hew index resolve: {e}");
+            eprintln!("hew pkg index resolve: {e}");
             std::process::exit(1);
         }
     }
@@ -3118,8 +3130,8 @@ fn cmd_index_resolve(package: &str, version_req: &str) {
 fn cmd_index_list(package: &str) {
     let index_dir = config::local_index_path();
     if !index_dir.exists() {
-        eprintln!("hew index list: local index not found");
-        eprintln!("Run `hew index sync` first.");
+        eprintln!("hew pkg index list: local index not found");
+        eprintln!("Run `hew pkg index sync` first.");
         std::process::exit(1);
     }
 
@@ -3158,7 +3170,7 @@ fn cmd_index_list(package: &str) {
             }
         }
         Err(e) => {
-            eprintln!("hew index list: {e}");
+            eprintln!("hew pkg index list: {e}");
             std::process::exit(1);
         }
     }
@@ -3798,7 +3810,7 @@ mod tests {
         writer.join().unwrap();
     }
 
-    /// `hew publish --local` followed by `hew install --locked` with a fixed
+    /// `hew pkg publish --local` followed by `hew pkg install --locked` with a fixed
     /// (hand-written, checked-in-style) lockfile: the locally published
     /// package must resolve directly from `--locked` verification, with no
     /// registry contact and no lockfile rewrite.
@@ -3808,7 +3820,7 @@ mod tests {
         let registry = registry::Registry::with_root(root.path().join("registry"));
         let registry_id = config::default_registry_identity();
 
-        // `hew publish --local`: pack a tiny package and publish it into the
+        // `hew pkg publish --local`: pack a tiny package and publish it into the
         // local registry only, exactly as `cmd_publish`'s `--local` branch does.
         let pkg_src = tempfile::tempdir().unwrap();
         std::fs::write(
@@ -3830,7 +3842,7 @@ mod tests {
             registry.package_dir_for(&registry_id, "foo", "1.0.0")
         );
 
-        // `hew install --locked`: a fixed lockfile naming the just-published
+        // `hew pkg install --locked`: a fixed lockfile naming the just-published
         // package and its default-registry identity.
         let checksum = checksum::compute_dir_checksum(published.path()).unwrap();
         let lockfile = lockfile::LockFile {
@@ -4164,8 +4176,8 @@ mod tests {
 
     /// A corrupt `credentials.toml` must surface as `CredentialError::Parse`,
     /// not be collapsed into `NotLoggedIn` — the two point a user at
-    /// different remedies (`hew login` cannot fix a parse error, since
-    /// `hew login` also reads through this same file).
+    /// different remedies (`hew pkg login` cannot fix a parse error, since
+    /// `hew pkg login` also reads through this same file).
     #[test]
     fn resolve_registry_token_corrupt_credentials_file_is_parse_error() {
         let dir = tempfile::tempdir().unwrap();

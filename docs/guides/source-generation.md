@@ -13,7 +13,7 @@ outputs = "models"
 ```
 
 `run` names a Hew source in the package, or a declared dev-dependency whose
-`main` is the generator. Install dependency generators with `hew install`.
+`main` is the generator. Install dependency generators with `hew pkg install`.
 Each step owns one output directory. Input globs use package-relative paths;
 steps consuming another step's generated files run after that step. Cycles and
 overlapping output directories are manifest errors.
@@ -28,7 +28,7 @@ explicit.
 
 Use `hew generate --check` in CI. It executes in scratch space, formats the
 result and compares it with the existing tree. A mismatch fails without
-replacing the existing output. `hew publish` performs this check and includes
+replacing the existing output. `hew pkg publish` performs this check and includes
 generated sources in the package. Registry dependencies use their shipped
 sources; installing or importing them never runs their generators. Local path
 dependencies run their own declared steps.

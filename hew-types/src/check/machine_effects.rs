@@ -20,8 +20,36 @@ use super::{MethodCallRewrite, SpanKey, TypeCheckOutput, UserComparisonDispatch}
 use crate::error::{TypeError, TypeErrorKind};
 use crate::{
     CloneKind, DeclarationKind, DeclarationMarker, DeclarationOccurrence, DefId, ResolvedTy,
-    RuntimeCallFamily, TypeFactService,
+    TypeFactService,
 };
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum ReleaseHookKind {
+    ResourceClose,
+    LinearAbandon,
+}
+
+impl ReleaseHookKind {
+    fn unknown_message(self, type_name: &str) -> String {
+        match self {
+            Self::ResourceClose => {
+                format!("releasing `{type_name}` runs a `close` with no inspectable checked body")
+            }
+            Self::LinearAbandon => format!(
+                "releasing `{type_name}` runs an `#[on(abandon)]` hook with no inspectable checked body"
+            ),
+        }
+    }
+
+    fn releasing_message(self, type_name: &str, reason: &str) -> String {
+        match self {
+            Self::ResourceClose => format!("releasing `{type_name}` runs its `close`: {reason}"),
+            Self::LinearAbandon => {
+                format!("releasing `{type_name}` runs its `#[on(abandon)]` hook: {reason}")
+            }
+        }
+    }
+}
 
 struct Body<'a> {
     function: &'a FnDecl,
@@ -32,15 +60,17 @@ struct Body<'a> {
 #[derive(Default)]
 struct Summary {
     calls: Vec<(DefId, Span)>,
-    /// Authored `close` bodies a release of this helper's values can run,
-    /// with the resource they release.
-    releases: Vec<(DefId, crate::NominalId, Span)>,
+    /// Authored release hooks (`close` for `#[resource]`, `#[on(abandon)]` for
+    /// `#[linear]`) a release of this helper's values can run, with the type
+    /// they release.
+    releases: Vec<(DefId, crate::NominalId, ReleaseHookKind, Span)>,
     refusal: Option<(Span, String)>,
 }
 
-/// The declared `#[resource]` types whose authored `close` a release of a
-/// value of each type can run, memoized across helpers.
-type ReleaseCache = HashMap<ResolvedTy, BTreeSet<crate::NominalId>>;
+/// The declared `#[resource]` and `#[linear]` types whose authored release
+/// hooks (`close` or `#[on(abandon)]`) releasing a value of each type can run,
+/// memoized across helpers.
+type ReleaseCache = HashMap<ResolvedTy, BTreeSet<(crate::NominalId, ReleaseHookKind)>>;
 
 /// The surface identity a machine is instantiated through.
 #[derive(Debug, Clone, Default)]
@@ -286,18 +316,25 @@ fn prove_instantiation_releases(
             args.clone(),
         );
         for ty in [machine, &event] {
-            for resource in released_resources(ty, output, cache) {
-                let Some(close) = resource_closes.get(&resource).copied() else {
+            for (nominal, hook_kind) in released_resources(ty, output, cache) {
+                let hook = match hook_kind {
+                    ReleaseHookKind::ResourceClose => resource_closes.get(&nominal).copied(),
+                    ReleaseHookKind::LinearAbandon => output.linear_abandon.get(&nominal).copied(),
+                };
+                let Some(hook) = hook else {
                     return Err((
                         site.clone(),
-                        unknown_close(output.defs.path(resource.declaration())),
+                        hook_kind.unknown_message(output.defs.path(nominal.declaration())),
                     ));
                 };
-                prove(&output.defs, close, summaries, &mut HashSet::new(), proven).map_err(
+                prove(&output.defs, hook, summaries, &mut HashSet::new(), proven).map_err(
                     |(_, reason)| {
                         (
                             site.clone(),
-                            releasing(output.defs.path(resource.declaration()), &reason),
+                            hook_kind.releasing_message(
+                                output.defs.path(nominal.declaration()),
+                                &reason,
+                            ),
                         )
                     },
                 )?;
@@ -307,15 +344,16 @@ fn prove_instantiation_releases(
     Ok(())
 }
 
-/// The declared `#[resource]` types whose authored `close` releasing a value
-/// of `ty` can run: the type itself and everything it holds, through `Rc`,
-/// collections, records and enum payloads. A builtin handle's release is a
-/// closed runtime operation, not an authored body.
+/// The declared `#[resource]` and `#[linear]` types whose authored release
+/// hook (`close` or `#[on(abandon)]`) releasing a value of `ty` can run: the
+/// type itself and everything it holds, through `Rc`, collections, records and
+/// enum payloads. A builtin handle's release is a closed runtime operation, not
+/// an authored body.
 fn released_resources(
     ty: &ResolvedTy,
     output: &TypeCheckOutput,
     cache: &mut ReleaseCache,
-) -> BTreeSet<crate::NominalId> {
+) -> BTreeSet<(crate::NominalId, ReleaseHookKind)> {
     if let Some(found) = cache.get(ty) {
         return found.clone();
     }
@@ -328,7 +366,7 @@ fn released_resources(
 fn collect_released_resources(
     ty: &ResolvedTy,
     output: &TypeCheckOutput,
-    found: &mut BTreeSet<crate::NominalId>,
+    found: &mut BTreeSet<(crate::NominalId, ReleaseHookKind)>,
     seen: &mut HashSet<ResolvedTy>,
 ) {
     if !seen.insert(ty.clone()) {
@@ -350,11 +388,19 @@ fn collect_released_resources(
             let Some(declaration) = declaration else {
                 return;
             };
-            if declaration.builtin.is_none() && declaration.marker == DeclarationMarker::Resource {
-                found.insert(
-                    head.declaration(&output.defs)
-                        .expect("declared resource has nominal identity"),
-                );
+            if declaration.builtin.is_none() {
+                let hook_kind = match declaration.marker {
+                    DeclarationMarker::Resource => Some(ReleaseHookKind::ResourceClose),
+                    DeclarationMarker::Linear => Some(ReleaseHookKind::LinearAbandon),
+                    DeclarationMarker::None => None,
+                };
+                if let Some(hook_kind) = hook_kind {
+                    found.insert((
+                        head.declaration(&output.defs)
+                            .expect("declared resource or linear type has nominal identity"),
+                        hook_kind,
+                    ));
+                }
             }
             for member in &declaration.members {
                 let member = crate::resolved_ty::substitute_type_params(
@@ -375,14 +421,6 @@ fn collect_released_resources(
         }
         _ => {}
     }
-}
-
-fn unknown_close(resource: &str) -> String {
-    format!("releasing `{resource}` runs a `close` with no inspectable checked body")
-}
-
-fn releasing(resource: &str, reason: &str) -> String {
-    format!("releasing `{resource}` runs its `close`: {reason}")
 }
 
 /// The first `(state, field, type)` of a machine whose payload has no
@@ -650,11 +688,11 @@ fn prove(
             ));
         }
     }
-    for (close, resource, span) in &summary.releases {
-        if let Err((_, reason)) = prove(defs, *close, summaries, visiting, proven) {
+    for (hook, nominal, hook_kind, span) in &summary.releases {
+        if let Err((_, reason)) = prove(defs, *hook, summaries, visiting, proven) {
             return Err((
                 span.clone(),
-                releasing(defs.path(resource.declaration()), &reason),
+                hook_kind.releasing_message(defs.path(nominal.declaration()), &reason),
             ));
         }
     }
@@ -679,25 +717,33 @@ impl EffectVisitor<'_> {
         }
     }
     /// A value of the expression's type may be released in this helper,
-    /// running the `close` of every `#[resource]` it can reach.
+    /// running the `close` of every `#[resource]` and the `#[on(abandon)]`
+    /// hook of every `#[linear]` type it can reach.
     fn releases(&mut self, key: &SpanKey, span: &Span) {
         let Some(ty) = self.output.resolved_expr_types.get(key) else {
             return;
         };
-        for resource in released_resources(ty, self.output, self.release_cache) {
+        for (nominal, hook_kind) in released_resources(ty, self.output, self.release_cache) {
             if self
                 .summary
                 .releases
                 .iter()
-                .any(|(_, known, _)| *known == resource)
+                .any(|(_, known, known_kind, _)| *known == nominal && *known_kind == hook_kind)
             {
                 continue;
             }
-            match self.resource_closes.get(&resource).copied() {
-                Some(close) => self.summary.releases.push((close, resource, span.clone())),
+            let hook = match hook_kind {
+                ReleaseHookKind::ResourceClose => self.resource_closes.get(&nominal).copied(),
+                ReleaseHookKind::LinearAbandon => self.output.linear_abandon.get(&nominal).copied(),
+            };
+            match hook {
+                Some(hook) => self
+                    .summary
+                    .releases
+                    .push((hook, nominal, hook_kind, span.clone())),
                 None => self.refuse(
                     span,
-                    unknown_close(self.output.defs.path(resource.declaration())),
+                    hook_kind.unknown_message(self.output.defs.path(nominal.declaration())),
                 ),
             }
         }
@@ -708,7 +754,7 @@ impl EffectVisitor<'_> {
             CallTarget::User(declaration) | CallTarget::ImplMethod(declaration) => {
                 self.summary.calls.push((*declaration, span.clone()));
             }
-            CallTarget::Runtime(family) if pure_runtime(*family) => {}
+            CallTarget::Runtime(family) if family.is_machine_pure() => {}
             CallTarget::RuntimeCollection(MethodTargetFamily::Vec(method))
                 if *method != super::dispatch::VecMethod::Contains => {}
             // A machine may build and grow a local `Vec` or `HashMap` state
@@ -851,91 +897,4 @@ impl NodeVisitor for EffectVisitor<'_> {
             _ => {}
         }
     }
-}
-
-fn pure_runtime(family: RuntimeCallFamily) -> bool {
-    use RuntimeCallFamily as R;
-
-    if family.row().authority != crate::runtime_call::RuntimeAuthority::Value {
-        return false;
-    }
-    matches!(
-        family,
-        // A fresh local collection's own constructor is as pure as
-        // `BytesNew`: no external effect, no reachable prior state. The
-        // methods called on the value it produces (`Vec` methods, `HashMap`
-        // insert) are admitted separately in `EffectVisitor::target` via
-        // `CallTarget::RuntimeCollection`, not through this typed-family
-        // route.
-        R::VecNew
-            // A shared payload is an ordinary owned value: allocating one,
-            // sharing it and reading through it touch nothing outside it.
-            // `set` writes through every sharer and stays refused.
-            | R::RcNew
-            | R::RcClone
-            | R::RcGet
-            | R::HashMapNew
-            | R::HashMapNewWithLayout
-            | R::MathIntrinsic(_)
-            | R::CharIsDigit
-            | R::CharIsLetter
-            | R::CharIsAlphanumeric
-            | R::CharIsWhitespace
-            | R::CharIsUpper
-            | R::CharIsLower
-            | R::CharIsPunctuation
-            | R::CharIsControl
-            | R::CharIsAscii
-            | R::CharToUpper
-            | R::CharToLower
-            | R::CharToTitle
-            | R::CharLenUtf8
-            | R::CharToDigit
-            | R::CharFromI64
-            | R::CharFromU64
-            | R::StringGet
-            | R::StringGetRange
-            | R::StringSliceRange
-            | R::StringAppend
-            | R::StringPush
-            | R::StringClear
-            | R::StringAppendI64
-            | R::StringAppendU64
-            | R::StringAppendF64
-            | R::StringAppendBool
-            | R::StringAppendLiteral
-            | R::StringFindFrom
-            | R::StringByteLen
-            | R::StringConcat
-            | R::StringEquals
-            | R::StringStartsWith
-            | R::StringEndsWith
-            | R::StringIsEmpty
-            | R::StringFind
-            | R::StringIndex
-            | R::StringLen
-            | R::StringSliceCodepoints
-            | R::StringToBytes
-            | R::StringToUppercase
-            | R::StringTrim
-            | R::U8ToString
-            | R::I64ToString
-            | R::BytesAppend
-            | R::BytesClear
-            | R::BytesConcat
-            | R::BytesContains
-            | R::BytesDecodeUtf8
-            | R::BytesDecodeUtf8Lossy
-            | R::BytesEndsWith
-            | R::BytesGet
-            | R::BytesIndex
-            | R::BytesIsEmpty
-            | R::BytesLen
-            | R::BytesPop
-            | R::BytesPush
-            | R::BytesSet
-            | R::BytesSlice
-            | R::BytesStartsWith
-            | R::BytesNew
-    )
 }

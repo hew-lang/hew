@@ -60,9 +60,11 @@
 //! because their types retain no parameter names or defaults.
 //!
 //! Hew has no `async fn` or `for await` syntax. Suspension is inferred from a
-//! named function's body, and ordinary calls wait when needed. A stored
-//! callable must state that possibility as `fn[suspends](T) -> U`; a callable
-//! type without the qualifier promises not to suspend.
+//! named function's body, and ordinary calls wait when needed. A callable
+//! parameter is transparent: a call waits only when the argument passed for it
+//! waits. A stored callable (a field, element, return type or annotated
+//! binding) must state that it may suspend as `fn[suspends](T) -> U`; a stored
+//! callable type without the qualifier promises not to suspend.
 //!
 //! ## Typed failure
 //!

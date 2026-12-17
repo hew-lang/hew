@@ -1,13 +1,3 @@
-// `main` stops a nested supervisor by its role and waits for it, but a child
-// in that tree has a #[resource] close that waits on a pipe nothing feeds.
-// The stall is reported once: it cancels `main`, and the child is left behind
-// while the rest of the nested tree stops. The outer supervisor, stopped at
-// the program's end, goes past the tree left behind: a pool whose closes
-// never return is left behind as well, and its earlier child still stops.
-// The run exits 1.
-//
-// Negative control: waiting for the tree another stop left behind holds the
-// outer supervisor there, and neither the pool nor `outer first` stops.
 import std.stream;
 
 #[resource]
@@ -17,11 +7,15 @@ type Lease {
 }
 
 impl Lease {
-    fn close(consume self) {
-        println("lease close begins");
+    fn finish(self) {
+        println("lease finish begins");
         if let .Some(value) = self.input.recv() {
             println(f"late {value}");
         }
+        println("lease finish ends");
+    }
+
+    fn close(consume self) {
         println("lease closed");
     }
 }
@@ -37,11 +31,17 @@ actor Holder {
     #[on(stop)]
     fn finish() {
         println("holder stop");
+        lease.finish();
     }
 }
 
 actor Member {
     var lease: Lease;
+
+    #[on(stop)]
+    fn finish() {
+        lease.finish();
+    }
 }
 
 actor Svc {

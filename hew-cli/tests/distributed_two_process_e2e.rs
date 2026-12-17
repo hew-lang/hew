@@ -1006,7 +1006,7 @@ fn remote_monitor_down_on_crash() {
     );
 }
 
-/// The target holds state cleanup until the origin sees the remote stopped
+/// The target holds its failing turn until the origin sees the remote stopped
 /// registration. A second call observes the completed actor through the same
 /// authenticated grant. Both return, whether or not cleanup faulted, and the
 /// cleanup fault stays in the target's report beside its original crash.

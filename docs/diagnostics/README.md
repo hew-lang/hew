@@ -247,6 +247,7 @@ a terminal with `hew explain <CODE>`, or online at
 | [`E_RESERVED_TYPE_NAME`](E_RESERVED_TYPE_NAME.md)                                   | A type was declared with a name the language reserves.                                                                    |
 | [`E_RESOURCE_CLOSE_MUST_CONSUME`](E_RESOURCE_CLOSE_MUST_CONSUME.md)                 | A resource type's `close` method does not take `consume self`.                                                            |
 | [`E_RESOURCE_CLOSE_MUST_RETURN_UNIT`](E_RESOURCE_CLOSE_MUST_RETURN_UNIT.md)         | A resource type's `close` method returns a value.                                                                         |
+| [`E_RESOURCE_CLOSE_SUSPENDS`](E_RESOURCE_CLOSE_SUSPENDS.md)                         | A `close` method or `#[on(abandon)]` action may suspend.                                                                  |
 | [`E_RESOURCE_GENERIC_UNSUPPORTED`](E_RESOURCE_GENERIC_UNSUPPORTED.md)               | A generic opaque type is declared `#[resource]` or `#[linear]`.                                                           |
 | [`E_RESOURCE_MISSING_CLOSE`](E_RESOURCE_MISSING_CLOSE.md)                           | A resource type has no `close` method.                                                                                    |
 | [`E_RESULT_DROPPED`](E_RESULT_DROPPED.md)                                           | A `Result` was ignored, so its error would be lost.                                                                       |

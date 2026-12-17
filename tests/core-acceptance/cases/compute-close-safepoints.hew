@@ -10,26 +10,25 @@ fn finish_work() {
 type Ticket {
     label: string;
     ready: stream.Sink<i64>;
-    peer_started: stream.Stream<i64>;
 }
 impl Ticket {
     fn close(consume self) {
-        // Ensure the peer is queued before testing compute-loop fairness.
-        self.peer_started.recv().expect("peer started");
-        self.ready.send(1).expect("ready");
+        self.ready.try_send(1).expect("ready");
         finish_work();
         println("closed " + self.label);
     }
 }
 
 fn explicit_close(consume ready: stream.Sink<i64>, consume peer_started: stream.Stream<i64>) -> i64 {
-    let ticket = Ticket { label: "explicit", ready: ready, peer_started: peer_started };
+    peer_started.recv().expect("peer started");
+    let ticket = Ticket { label: "explicit", ready: ready };
     ticket.close();
     1
 }
 
 fn implicit_close(consume ready: stream.Sink<i64>, consume peer_started: stream.Stream<i64>) -> i64 {
-    let ticket = Ticket { label: "implicit", ready: ready, peer_started: peer_started };
+    peer_started.recv().expect("peer started");
+    let ticket = Ticket { label: "implicit", ready: ready };
     1
 }
 

@@ -18,7 +18,7 @@ type AmbientCleanup {
 
 impl AmbientCleanup {
     fn close(consume self) {
-        let file = fs.open_read("ungranted cleanup");
+        let file = fs.open_read_dir("ungranted cleanup");
     }
 }
 
@@ -77,13 +77,13 @@ fn main() {
     let _ = run_factory(AmbientFactory {});
     discard_pair(ServicePair { first: AmbientCleanup { tag: 5 }, second: SafeService {  } });
     let copier = spawn Copier { service: AmbientService {  }, codec: TextCodec {  } };
-    run_callback(close_later(AmbientService {  }, TextCodec {  }));
-    discard_callback(close_later(AmbientService {  }, TextCodec {  }));
+    run_callback(deliver_later(AmbientService {  }, TextCodec {  }));
+    discard_callbacks((deliver_later(AmbientCleanup { tag: 6 }, TextCodec {  }), callback(SafeService {  })));
     let service: dyn Service = AmbientService {  };
     run_service(service);
     let source = pending(AmbientService {  }, TextCodec {  });
     let _ = first(source);
-    discard_callback(close_later(AmbientCleanup { tag: 1 }, TextCodec {  }));
+    discard_callback(deliver_later(AmbientCleanup { tag: 1 }, TextCodec {  }));
     let cleanup: dyn Service = AmbientCleanup { tag: 2 };
     execute_cleanup_service(cleanup);
     let discarded: dyn Service = AmbientCleanup { tag: 4 };

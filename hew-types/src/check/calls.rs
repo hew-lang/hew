@@ -2836,9 +2836,7 @@ impl Checker {
                 if !self.require_actor_operand(&resolved, operand, span) {
                     return Ty::Error;
                 }
-                if operation.lifecycle_suspends() {
-                    self.record_submission_suspension(span, true);
-                }
+                self.record_submission_suspension(span, operation.lifecycle_suspends());
                 self.actor_delivery_calls
                     .insert(SpanKey::in_module(span, self.current_module_idx), operation);
                 // `stopped` answers how the actor ended; the requests and the
@@ -3793,7 +3791,7 @@ impl Checker {
         }
         self.actor_method_dispatch
             .insert(key, ActorMethodKind::Message { method, policy });
-        self.record_submission_suspension(span, true);
+        self.record_submission_suspension(span, policy.may_suspend());
         crate::actor_delivery::result_type(crate::actor_delivery::message_type(
             target.clone(),
             Ty::Tuple(payload),

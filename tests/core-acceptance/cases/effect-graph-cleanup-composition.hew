@@ -5,7 +5,6 @@ type Ticket {
 
 impl Ticket {
     fn close(consume self) {
-        sleep(1ms);
         println(f"closed {self.id}");
     }
 }
@@ -55,7 +54,7 @@ fn scalar() {
 fn main() {
     let plain: fn() -> () = scalar;
     plain();
-    let cycle: fn[suspends](i64) -> () = second;
+    let cycle: fn(i64) -> () = second;
     cycle(2);
     plain();
     scope {
@@ -64,7 +63,7 @@ fn main() {
         println(reusable() + reusable());
     };
     let ticket = Ticket { id: 3 };
-    let once: fn[once, suspends]() -> Ticket = move || ticket;
+    let once: fn[once]() -> Ticket = move || ticket;
     let result = once();
     result.close();
     swap(Ticket { id: 4 }, 5, 2);

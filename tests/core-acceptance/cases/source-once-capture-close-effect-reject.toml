@@ -1,6 +1,6 @@
 [[case]]
 id = "source-once-capture-close-effect-reject"
-intent = "A once closure that returns its captured resource still owes suspending capture disposal on failure."
+intent = "A once closure that returns a captured stream owner still owes capture disposal on failure."
 source = "cases/source-once-capture-close-effect-reject.hew"
 suites = ["acceptance"]
 timeout_seconds = 30
@@ -8,5 +8,5 @@ kind = "reject"
 
 [[case.expected.diagnostics]]
 code = "InvalidOperation"
-line = 13
+line = 11
 column = 42

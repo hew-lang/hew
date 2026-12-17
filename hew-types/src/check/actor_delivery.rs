@@ -531,9 +531,17 @@ impl Checker {
             self.record_submission_suspension(span, false);
             return delivery::nominal(crate::KnownDecl::Timer, Vec::new());
         }
-        // The call is the send: a `receive fn` without a reply submits at its
-        // call site, under the policy its receiver view carries.
-        self.record_submission_suspension(span, true);
+        // Reject avoids waiting for room. A wire handler may still need
+        // the remote destination's admission acknowledgement (§2.1.1).
+        let local_only = target
+            .actor_handle_identity()
+            .and_then(|(head, _)| {
+                self.actor_protocol_descriptors
+                    .get(self.defs.path(head.id.declaration()))
+            })
+            .and_then(|protocol| protocol.handlers.iter().find(|h| h.declaration == method))
+            .is_some_and(|handler| !handler.wire);
+        self.record_submission_suspension(span, policy.may_suspend() || !local_only);
         delivery::result_type(delivery::message_type(
             target.clone(),
             Ty::Tuple(payload),

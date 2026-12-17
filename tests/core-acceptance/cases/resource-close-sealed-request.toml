@@ -1,6 +1,6 @@
 [[case]]
 id = "resource-close-sealed-request"
-intent = "A rejected sealed request outlives its destination and closes its owned payload by asking a peer on one worker."
+intent = "A rejected sealed request outlives its destination and closes its owned payload on one worker."
 source = "cases/resource-close-sealed-request.hew"
 suites = ["acceptance", "safety"]
 timeout_seconds = 20

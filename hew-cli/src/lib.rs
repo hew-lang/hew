@@ -322,6 +322,13 @@ fn lower_program_to_physical(
 fn lower_session_to_physical(
     output: &hew_compile::SessionOutput,
 ) -> Result<hew_mir::VerifiedPhysicalModule, DiagChannel> {
+    lower_session_for_caller(output, false)
+}
+
+fn lower_session_for_caller(
+    output: &hew_compile::SessionOutput,
+    async_host: bool,
+) -> Result<hew_mir::VerifiedPhysicalModule, DiagChannel> {
     if output.compiled_roots().is_empty() {
         return Err(emit_semantic_error(
             "E_NO_COMPILATION_ROOTS",
@@ -352,7 +359,15 @@ fn lower_session_to_physical(
             DiagChannel::Internal,
         ));
     }
-    plan.lower_for_target(&scalars).map_err(|error| {
+    // An async C caller polls from its own stack. No Hew turn can park
+    // that stack, even if the function has no resumable cleanup of its own.
+    let module = if async_host {
+        hew_mir::physical::realize_target_for_inventory(&scalars, plan.inventory())
+            .and_then(|target| plan.lower(target.with_stackless_polls()))
+    } else {
+        plan.lower_for_target(&scalars)
+    };
+    module.map_err(|error| {
         emit_semantic_error(
             "E_PHYSICAL_LOWERING",
             &error.to_string(),

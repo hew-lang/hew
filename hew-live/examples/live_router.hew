@@ -9,17 +9,17 @@ actor Counter {
 #[resource]
 pub type Router { counter: Counter; }
 impl Router {
-    fn close(consume self) {
-        stop(self.counter);
-        stopped(self.counter);
-    }
+    fn close(consume self) {}
 }
 
 pub fn create(accepted: u64) -> Router {
     Router { counter: spawn Counter { accepted: accepted } }
 }
 pub fn snapshot(router: Router) -> u64 { router.counter.snapshot().expect("snapshot") }
-pub fn dispose(consume router: Router) {}
+pub fn dispose(consume router: Router) {
+    stop(router.counter);
+    stopped(router.counter);
+}
 pub fn route(router: Router, source: string, body: string) -> bool {
     if source == "skip0" { return false; }
     let target = router_services.destination(source).expect("destination").expect("target");

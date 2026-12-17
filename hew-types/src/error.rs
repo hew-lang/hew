@@ -1291,6 +1291,8 @@ pub enum TypeErrorKind {
     ResourceGenericUnsupported,
     /// A lambda actor handle was called with `.send(msg)`.
     LambdaActorSend,
+    /// A `close` method or `#[on(abandon)]` action may suspend.
+    ResourceCloseSuspends,
     /// A `#[linear]` type marks no inherent method `#[on(abandon)]`.
     LinearMissingAbandon,
     /// A `#[linear]` type marks more than one method `#[on(abandon)]`.
@@ -1917,6 +1919,7 @@ impl TypeErrorKind {
             Self::ResourceCloseMustReturnUnit => "E_RESOURCE_CLOSE_MUST_RETURN_UNIT",
             Self::ResourceGenericUnsupported => "E_RESOURCE_GENERIC_UNSUPPORTED",
             Self::LambdaActorSend => "E_LAMBDA_ACTOR_SEND",
+            Self::ResourceCloseSuspends => "E_RESOURCE_CLOSE_SUSPENDS",
             Self::LinearMissingAbandon => "E_LINEAR_MISSING_ABANDON",
             Self::LinearDuplicateAbandon => "E_LINEAR_DUPLICATE_ABANDON",
             Self::AbandonSignature => "E_ABANDON_SIGNATURE",
@@ -2160,6 +2163,7 @@ impl TypeErrorKind {
                 "Generic `#[opaque]` type declares `#[resource]` without a per-instance release ABI."
             }
             Self::LambdaActorSend => "A lambda actor handle was called with `.send(msg)`.",
+            Self::ResourceCloseSuspends => "A `close` method or `#[on(abandon)]` action may suspend.",
             Self::LinearMissingAbandon => {
                 "`#[linear]` type marks no inherent method `#[on(abandon)]`."
             }
@@ -2438,6 +2442,7 @@ impl TypeErrorKind {
             Self::ResourceCloseMustReturnUnit,
             Self::ResourceGenericUnsupported,
             Self::LambdaActorSend,
+            Self::ResourceCloseSuspends,
             Self::LinearMissingAbandon,
             Self::LinearDuplicateAbandon,
             Self::AbandonSignature,
@@ -3029,6 +3034,10 @@ mod tests {
                 "E_RESOURCE_GENERIC_UNSUPPORTED",
             ),
             (TypeErrorKind::LambdaActorSend, "E_LAMBDA_ACTOR_SEND"),
+            (
+                TypeErrorKind::ResourceCloseSuspends,
+                "E_RESOURCE_CLOSE_SUSPENDS",
+            ),
             (
                 TypeErrorKind::LinearMissingAbandon,
                 "E_LINEAR_MISSING_ABANDON",

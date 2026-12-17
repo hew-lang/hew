@@ -1330,8 +1330,8 @@ fn dead_actor_calls_drain_their_consumed_message_before_returning() {
     assert_eq!(trace["final_state"]["exit_code"], 0);
 
     let failure = source.replace(
-        "expect(\"audit\");",
-        "expect(\"audit\"); panic(\"close failed\");",
+        r#"println(f"closed {self.id}");"#,
+        r#"println(f"closed {self.id}"); panic("close failed");"#,
     );
     let trace = execute_expected(&failure, "panic");
     assert_eq!(stdout(&trace), "closed 9\n");
@@ -1762,88 +1762,45 @@ fn a_cancelled_unadmitted_call_closes_its_payload_before_recovery() {
 fn a_late_owned_reply_drains_before_the_next_actor_turn() {
     let source = include_str!("../../tests/core-acceptance/cases/resource-close-late-reply.hew");
     let trace = execute(source);
-    assert_eq!(stdout(&trace), "deadline\nclosed 9\nready\n");
+    assert_eq!(stdout(&trace), "deadline\nclosed 1\nready\n");
     assert_eq!(trace["final_state"]["exit_code"], 0);
-    // Both losing calls must finish their ticket cleanup before the worker
-    // accepts its next turn. Other audit observations are not ordering evidence.
-    let assert_close_before_ready = |trace: &serde_json::Value| {
-        let received: Vec<String> = trace["events"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .filter(|event| event["message"] == "actor.receive")
-            .map(|event| {
-                let text: serde_json::Value =
-                    serde_json::from_str(event["text"].as_str().unwrap()).unwrap();
-                format!(
-                    "{}.{}",
-                    text["actor_id"].as_str().unwrap(),
-                    text["handler"].as_str().unwrap()
-                )
-            })
-            .collect();
-        let closed = received
-            .iter()
-            .position(|event| event == "actor:a1.record")
-            .unwrap();
-        let ready = received
-            .iter()
-            .position(|event| event == "actor:a2.ready")
-            .unwrap();
-        assert!(closed < ready, "{trace:#}");
-    };
-    assert_close_before_ready(&trace);
 
+    // Worker.ready checks the number of closed tickets inside its turn.
     let definitions = &source[..source.find("fn main()").unwrap()];
     let selection = format!(
         r#"{definitions}
 fn main() {{
-    let audit = spawn Audit;
-    let worker = spawn Worker;
+    let worker = spawn Worker {{ closed: semaphore.new(0).expect("audit") }};
     let (release, gate): (stream.Sink<i64>, stream.Stream<i64>) = stream.pipe(1).expect("gate");
     select {{
-        value from worker.create(audit, gate) => println(value.expect("created").id),
+        value from worker.create(gate) => println(value.expect("created").id),
         after 1ms => println("timeout"),
     }}
     let _ = release.send(1);
-    let created = worker.ready().expect("ready");
-    assert(audit.receipt(created).expect("receipt") == 1);
-    let closed = audit.last_closed().expect("last");
-    assert(closed == 9);
+    let closed = worker.ready().expect("ready");
     println(f"closed {{closed}}");
     println("ready");
     stop(worker);
     stopped(worker);
-    stop(audit);
-    stopped(audit);
 }}
 "#
     );
     let trace = execute(&selection);
-    assert_eq!(stdout(&trace), "timeout\nclosed 9\nready\n");
+    assert_eq!(stdout(&trace), "timeout\nclosed 1\nready\n");
     assert_eq!(trace["final_state"]["exit_code"], 0);
-    assert_close_before_ready(&trace);
 }
 
 #[test]
-fn trait_object_release_waits_for_its_resources_peer_call() {
+fn trait_object_release_closes_its_resource_before_continuing() {
     let trace = execute(
-        r#"actor Audit {
-    receive fn record(id: i64) {
-        sleep(1ms);
-        println(f"closed {id}");
-    }
-}
-
-#[resource]
+        r#"#[resource]
 type Ticket {
-    audit: Audit;
     id: i64;
 }
 
 impl Ticket {
     fn close(consume self) {
-        self.audit.record(self.id).expect("close ticket");
+        println(f"closed {self.id}");
     }
 }
 
@@ -1858,9 +1815,9 @@ impl Identified for Ticket {
 }
 
 actor Worker {
-    receive fn run(audit: Audit) {
+    receive fn run() {
         {
-            let ticket: dyn Identified = Ticket { audit: audit, id: 7 };
+            let ticket: dyn Identified = Ticket { id: 7 };
             println(ticket.id());
         };
         println("released");
@@ -1868,13 +1825,10 @@ actor Worker {
 }
 
 fn main() {
-    let audit = spawn Audit;
     let worker = spawn Worker;
-    worker.run(audit).expect("run worker");
+    worker.run().expect("run worker");
     stop(worker);
     stopped(worker);
-    stop(audit);
-    stopped(audit);
 }
 "#,
     );
@@ -2056,23 +2010,15 @@ fn map_removal_owns_its_result_before_retiring_the_query() {
 fn actor_close_drains_active_and_queued_resource_messages_before_its_barrier() {
     let source = r#"import std.stream;
 
-actor Audit {
-    receive fn record(id: i64) {
-        sleep(1ms);
-        println(f"closed {id}");
-    }
-}
-
 #[resource]
 type Ticket {
-    audit: Audit;
     id: i64;
     fail_close: bool;
 }
 
 impl Ticket {
     fn close(consume self) {
-        self.audit.record(self.id).expect("audit");
+        println(f"closed {self.id}");
         if self.fail_close {
             panic("queued close failed");
         }
@@ -2088,19 +2034,16 @@ actor Worker {
 }
 
 fn main() {
-    let audit = spawn Audit;
     let worker = spawn Worker;
     let (output, input): (Sink<i64>, Stream<i64>) = stream.pipe(1).expect("pipe");
-    mailbox(worker).hold(Ticket { audit: audit, id: 1, fail_close: false }, output.clone()).expect("first");
+    mailbox(worker).hold(Ticket { id: 1, fail_close: false }, output.clone()).expect("first");
     input.recv().expect("started");
-    mailbox(worker).hold(Ticket { audit: audit, id: 2, fail_close: FAIL_CLOSE }, output.clone()).expect("queued");
+    mailbox(worker).hold(Ticket { id: 2, fail_close: FAIL_CLOSE }, output.clone()).expect("queued");
     terminate(worker);
     stopped(worker);
     println("barrier");
     output.close();
     input.close();
-    stop(audit);
-    stopped(audit);
 }
 "#;
     for fails in [false, true] {
@@ -4116,13 +4059,12 @@ fn main() {
 fn unrun_answer_captures_ruling_before_replacement_refills_slot() {
     let trace = execute(
         r#"#[resource]
-type SlowClose {
+type QueuedTicket {
     label: string;
 }
 
-impl SlowClose {
+impl QueuedTicket {
     fn close(consume self) {
-        sleep(50ms);
         println(f"closed {self.label}");
     }
 }
@@ -4131,7 +4073,7 @@ actor Worker {
     receive fn hold() {
         sleep(10ms);
     }
-    receive fn queued(_ticket: SlowClose) -> i64 {
+    receive fn queued(_ticket: QueuedTicket) -> i64 {
         42
     }
     receive fn ping() -> i64 {
@@ -4148,7 +4090,7 @@ supervisor Pool {
 fn main() {
     let pool = spawn Pool;
     let _ = mailbox(pool.worker).hold();
-    let second = fork pool.worker.queued(SlowClose { label: "queued" });
+    let second = fork pool.worker.queued(QueuedTicket { label: "queued" });
     stop(pool.worker);
     restarted(pool.worker);
     println(pool.worker.ping().expect("replacement answers"));
@@ -4161,7 +4103,7 @@ fn main() {
     );
     assert_eq!(
         stdout(&trace),
-        "7\nclosed queued\nqueued err Restarting: the supervised destination role is restarting\n"
+        "closed queued\n7\nqueued err Restarting: the supervised destination role is restarting\n"
     );
     assert_eq!(exit_code(&trace), 0);
 }

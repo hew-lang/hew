@@ -1,5 +1,5 @@
 // Defaults and init allocate for the child, while explicit arguments run in
-// the caller. A later cleanup wave owns cycles allocated by a suspending close.
+// the caller. A later cleanup wave owns cycles allocated by an earlier close.
 #[resource]
 type Node {
     id: i64;
@@ -15,7 +15,6 @@ impl Node {
             println(f"close {self.id}");
         }
         if self.again {
-            sleep(1ms);
             let fresh = cycle(4, false);
             let _ = fresh;
         }

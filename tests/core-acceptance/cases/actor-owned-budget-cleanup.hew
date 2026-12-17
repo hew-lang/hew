@@ -6,7 +6,6 @@ type Ticket {
 impl Ticket {
     fn close(consume self) {
         if self.values.len() == 4 {
-            sleep(1ms);
             var scratch: Vec<i64> = Vec.new();
             scratch.push(1);
         }

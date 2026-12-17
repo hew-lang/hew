@@ -1,5 +1,6 @@
 import std.machine.watch;
 
+import std.semaphore;
 import std.stream;
 
 machine Counter {
@@ -75,29 +76,33 @@ fn cancel_pending(feed: watch.Feed<Counter>) {
 
 #[resource]
 type Completion {
-    done: stream.Sink<i64>;
+    done: semaphore.Semaphore;
+    gate: stream.Stream<()>;
 }
 
 impl Completion {
     fn close(consume self) {
-        let _ = self.done.send(1);
+        self.done.release();
     }
 }
 
 fn delayed_owned(consume completion: Completion) -> i64 {
-    sleep(20ms);
-    let _ = completion.done.send(2);
+    completion.gate.recv().expect("released");
+    completion.done.release();
     41
 }
 
 fn prepared_calls() {
-    let (sender, done) = stream.pipe<i64>(1).expect("completion pipe");
+    let done = semaphore.new(0).expect("completion count");
+    let (release, gate): (Sink<()>, Stream<()>) = stream.pipe(1).expect("completion gate");
     let timed_out = select {
-        result from delayed_owned(Completion { done: sender }) => false,
+        result from delayed_owned(Completion { done: done.clone(), gate }) => false,
         after 1ms => true,
     };
     assert(timed_out);
-    assert(done.recv() == .Some(1));
+    // Cancellation closes the owner without completing the call.
+    assert(done.count() == 1);
+    release.close();
     let callback = |value: i64| -> i64 {
         sleep(1ms);
         value + 1
@@ -119,19 +124,18 @@ fn prepared_calls() {
     };
     assert(advanced == 1);
     assert(counter() == 2);
-    let (retained_sender, retained_done) = stream.pipe<i64>(2).expect("retained task pipe");
+    let retained = semaphore.new(0).expect("retained count");
+    let (resume, pending): (Sink<()>, Stream<()>) = stream.pipe(1).expect("retained gate");
     scope {
         select {
-            result from callback(9) => {
-                assert(result == 10);
-            }
-            result from fork delayed_owned(Completion { done: retained_sender }) => {
-                assert(result == 41);
-            }
+            result from callback(9) => assert(result == 10),
+            result from fork delayed_owned(Completion { done: retained.clone(), gate: pending }) => panic("gate still held"),
         };
-        assert(retained_done.recv() == .Some(2));
-        assert(retained_done.recv() == .Some(1));
+        assert(retained.count() == 0);
+        resume.send(()).expect("release retained task");
     };
+    // The fork remains in the scope and both completes and closes.
+    assert(retained.count() == 2);
     let identity = |<T: Send> value: T| -> T {
         sleep(1ms);
         value

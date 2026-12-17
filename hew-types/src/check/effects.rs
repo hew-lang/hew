@@ -275,6 +275,8 @@ struct SuspensionObligation {
 enum ObligationSlot {
     /// A callable type that never suspends, as the user wrote it.
     Callable(String),
+    /// A cleanup method must never call a suspending operation.
+    ResourceClose,
     /// A trait-object slot whose trait method is not `fn[suspends]`:
     /// the trait method and the trait object, as the user wrote them.
     Dyn {
@@ -710,9 +712,6 @@ impl Checker {
         self.effect_graph
             .submission_effects
             .insert(key, may_suspend);
-        if may_suspend {
-            self.mark_body_suspends("actor delivery");
-        }
     }
 
     /// A closure or named function coerced into a written callable type must
@@ -759,6 +758,17 @@ impl Checker {
             }
         }
         self.effect_graph.obligations.extend(obligations);
+    }
+
+    pub(super) fn require_non_suspending_close(&mut self, declaration: crate::DefId, span: &Span) {
+        self.effect_graph.obligations.push(SuspensionObligation {
+            body: EffectBody::Declaration(declaration),
+            owner: None,
+            once: false,
+            key: SpanKey::in_module(span, self.current_module_idx),
+            slot: ObligationSlot::ResourceClose,
+            source_module: self.current_diagnostic_source_module(),
+        });
     }
 
     pub(super) fn record_suspension_obligations(
@@ -1556,6 +1566,9 @@ impl Checker {
                 _ => "closure".to_string(),
             };
             let message = match &obligation.slot {
+                ObligationSlot::ResourceClose => format!(
+                    "{subject} suspends via `{witness}`. Move the wait to an explicit operation before cleanup"
+                ),
                 ObligationSlot::Callable(slot) => format!(
                     "{subject} suspends via `{witness}`; `{slot}` never suspends, write `fn[suspends]`"
                 ),
@@ -1577,7 +1590,12 @@ impl Checker {
                     continue;
                 }
                 let mut error = crate::error::TypeError::new(
-                    crate::error::TypeErrorKind::InvalidOperation,
+                    match obligation.slot {
+                        ObligationSlot::ResourceClose => {
+                            crate::error::TypeErrorKind::ResourceCloseSuspends
+                        }
+                        _ => crate::error::TypeErrorKind::InvalidOperation,
+                    },
                     key.start..key.end,
                     message.clone(),
                 );

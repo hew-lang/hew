@@ -278,10 +278,7 @@ pub type Server {
 }
 
 impl Server {
-    fn close(consume self) {
-        stop(self.control);
-        stopped(self.control);
-    }
+    fn close(consume self) {}
 }
 
 pub fn start() -> Server {
@@ -338,15 +335,7 @@ pub type Grant {
 }
 
 impl Grant {
-    fn close(consume self) {
-        // The observation turn is intentionally live until this owner closes.
-        terminate(self.keeper);
-        stopped(self.keeper);
-        if let .Jobs(processor) = self.offered {
-            stop(processor);
-            stopped(processor);
-        }
-    }
+    fn close(consume self) {}
 }
 
 fn watch_grant(offered: Offered, identity: string) -> Grant {
@@ -371,9 +360,20 @@ pub fn grant_jobs(_server: Server, description: string) -> Grant {
     watch_grant(.Jobs(processor), job.identity)
 }
 
-pub fn revoke(consume grant: Grant) {}
+pub fn revoke(consume grant: Grant) {
+    // The observation turn is intentionally live until revocation.
+    terminate(grant.keeper);
+    stopped(grant.keeper);
+    if let .Jobs(processor) = grant.offered {
+        stop(processor);
+        stopped(processor);
+    }
+}
 
-pub fn close_server(consume server: Server) {}
+pub fn close_server(consume server: Server) {
+    stop(server.control);
+    stopped(server.control);
+}
 
 #[resource]
 pub type Client {

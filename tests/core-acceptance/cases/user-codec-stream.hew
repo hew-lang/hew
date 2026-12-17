@@ -10,7 +10,7 @@ type TaggedCodec {
 
 impl TaggedCodec {
     fn close(consume self) {
-        self.closed.send(1).expect("codec closes once");
+        self.closed.try_send(1).expect("codec closes once");
     }
 }
 
@@ -55,7 +55,7 @@ type FrameItem {
 
 impl FrameItem {
     fn close(consume self) {
-        self.closed.send(1).expect("item closes once");
+        self.closed.try_send(1).expect("item closes once");
     }
 }
 
@@ -80,7 +80,7 @@ type ComputingCodec {
 
 impl ComputingCodec {
     fn close(consume self) {
-        self.closed.send(2).expect("computing codec closes once");
+        self.closed.try_send(2).expect("computing codec closes once");
     }
 }
 

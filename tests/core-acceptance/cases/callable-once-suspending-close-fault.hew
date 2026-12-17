@@ -5,7 +5,6 @@ type Ticket {
 
 impl Ticket {
     fn close(consume self) {
-        sleep(1ms);
         println(f"close {self.id}");
         panic(f"close {self.id} failed");
     }
@@ -14,6 +13,7 @@ impl Ticket {
 fn main() {
     let owner = Rc.new(Ticket { id: 10 });
     let callback: fn[once,suspends]() -> Ticket = move || {
+        sleep(1ms);
         assert(owner.strong_count() == 1);
         Ticket { id: 20 }
     };

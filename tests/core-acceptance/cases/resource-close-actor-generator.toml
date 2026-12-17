@@ -1,6 +1,6 @@
 [[case]]
 id = "resource-close-actor-generator"
-intent = "Lazy, suspended and early-break generators close their captured resource through the owning actor's peer call on one worker."
+intent = "Lazy, suspended and early-break generators close their captured resource on the owning actor before it resumes."
 source = "cases/resource-close-actor-generator.hew"
 suites = ["acceptance", "safety"]
 timeout_seconds = 20

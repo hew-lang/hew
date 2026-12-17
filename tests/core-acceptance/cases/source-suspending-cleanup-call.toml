@@ -1,6 +1,6 @@
 [[case]]
 id = "source-suspending-cleanup-call"
-intent = "An implicit resource close and once capture cleanup enter the suspension contract while their native calls resume through close."
+intent = "A suspending call releases a resource on return. A once closure transfers its captured resource after suspending and the caller closes it."
 source = "cases/source-suspending-cleanup-call.hew"
 suites = ["acceptance"]
 timeout_seconds = 30

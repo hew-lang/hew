@@ -1,6 +1,6 @@
 [[case]]
 id = "actor-timer-construction-overdue"
-intent = "An overdue timer cancels a computing start, cancels pending timers, drains queued payloads through suspending cleanup, and then releases actor state without dispatching unpublished messages."
+intent = "An overdue timer cancels a computing start, cancels pending timers, drains queued payloads and then releases actor state without dispatching unpublished messages."
 source = "cases/actor-timer-construction-overdue.hew"
 suites = ["acceptance", "safety"]
 timeout_seconds = 30

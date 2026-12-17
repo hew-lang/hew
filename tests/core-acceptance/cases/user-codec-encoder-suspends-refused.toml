@@ -1,6 +1,6 @@
 [[case]]
 id = "user-codec-encoder-suspends-refused"
-intent = "Framing through a generic helper refuses an encoder whose implicit resource cleanup suspends."
+intent = "Framing through a generic helper refuses an suspending encoder."
 source = "cases/user-codec-encoder-suspends-refused.hew"
 suites = ["acceptance"]
 timeout_seconds = 30
@@ -8,5 +8,5 @@ kind = "reject"
 
 [[case.expected.diagnostics]]
 code = "InvalidOperation"
-line = 33
+line = 23
 column = 19

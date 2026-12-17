@@ -1,15 +1,5 @@
 import std.stream;
 
-#[resource]
-type SlowClose {
-}
-
-impl SlowClose {
-    fn close(consume self) {
-        sleep(1ms);
-    }
-}
-
 type ByteCodec {
 }
 
@@ -18,7 +8,7 @@ impl stream.Codec<i64> for ByteCodec {
         .Ok(stream.Decoded.Incomplete(buf))
     }
     fn encode(self, item: i64) -> bytes {
-        let temporary = SlowClose {  };
+        sleep(1ms);
         let out: bytes = [item as u8];
         out
     }

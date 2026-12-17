@@ -78,13 +78,11 @@ static void error_contains(const HewError *error, const char *needle) {
   assert(index + size <= len);
 }
 
-static void closed_once(const char *path) {
-  FILE *file = fopen(path, "rb");
-  assert(file);
-  unsigned char bytes[32];
-  size_t len = fread(bytes, 1, sizeof(bytes), file);
-  assert(len == 11 && !memcmp(bytes, "closed once", len));
-  assert(fclose(file) == 0);
+static void check_releases(hew_result_async_observe *counter, int64_t expected) {
+  HewError *error = NULL;
+  int64_t count = -1;
+  assert(async_releases(counter, &count, &error) == HEW_OK && !error);
+  assert(count == expected);
 }
 
 static hew_result_async_marker_new *
@@ -113,12 +111,15 @@ static void pending_calls(HewRuntime *runtime, Wake *readiness,
         marker(runtime, readiness, notify, path, fail_close);
     HewCall_async_wait *call = NULL;
     HewError *error = NULL;
+    hew_result_async_observe *counter = NULL;
+    assert(async_observe(owner, &counter, &error) == HEW_OK && !error);
     assert(async_wait_start(runtime, &owner, notify, &call, &error) == HEW_OK &&
            !owner && call && !error);
     assert(async_wait_poll(call) == HEW_CALL_PENDING);
     HewCall_async_wait *retained = call;
     refused(&error, async_wait_release(&call, &error));
     assert(call == retained);
+    check_releases(counter, 0);
     async_wait_cancel(call);
     async_wait_cancel(call);
     drain(async_wait, call, readiness);
@@ -130,11 +131,14 @@ static void pending_calls(HewRuntime *runtime, Wake *readiness,
     hew_host_error_release(error);
     error = NULL;
     assert(async_wait_release(&call, &error) == HEW_OK && !call && !error);
-    closed_once(path);
+    check_releases(counter, 1);
+    assert(hew_release_result_async_observe(&counter, &error) == HEW_OK);
   }
   HewOwned_Marker *owner = marker(runtime, readiness, notify, path, 1);
   HewCall_async_fail *failed = NULL;
   HewError *error = NULL;
+  hew_result_async_observe *counter = NULL;
+  assert(async_observe(owner, &counter, &error) == HEW_OK && !error);
   assert(async_fail_start(runtime, &owner, notify, &failed, &error) == HEW_OK &&
          !owner && failed && !error);
   drain(async_fail, failed, readiness);
@@ -146,7 +150,8 @@ static void pending_calls(HewRuntime *runtime, Wake *readiness,
   hew_host_error_release(error);
   error = NULL;
   assert(async_fail_release(&failed, &error) == HEW_OK && !failed && !error);
-  closed_once(path);
+  check_releases(counter, 1);
+  assert(hew_release_result_async_observe(&counter, &error) == HEW_OK);
 
   const unsigned char expected[] = {'h', 0, 0xc3, 0xa9};
   HewText *input = NULL;

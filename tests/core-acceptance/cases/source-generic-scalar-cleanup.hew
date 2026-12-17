@@ -3,7 +3,6 @@ type Ticket { id: i64; }
 
 impl Ticket {
     fn close(consume self) {
-        sleep(1ms);
         println(f"closed {self.id}");
     }
 }

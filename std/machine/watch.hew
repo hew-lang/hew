@@ -107,9 +107,12 @@ enum Read<M> {
 }
 
 type Store<M> {
+    // Keep the writer with the state. A reader whose heap cannot accept
+    // the state never owns a writer that could fault the shared pipe.
+    output: Sink<Store<M>>;
     committed: State<M>;
     cursors: Vec<Cursor>;
-    closed: bool;
+    closed: semaphore.Semaphore;
     next_id: i64;
     capacity: i64;
     limit: i64;
@@ -123,7 +126,12 @@ impl<M: Machine + Send> Store<M> {
             let _old = notices.remove(0);
         }
         self.committed = State { current: notice.state, revision: notice.revision, notices: notices };
-        // A reader inspects the committed history after this lease returns.
+        self.wake_readers();
+    }
+
+    // Readers inspect the history and close signal after this lease returns.
+    // One pending notification suffices for any number of changes.
+    fn wake_readers(self) {
         for cursor in self.cursors {
             let _ready = cursor.wake.try_send(());
         }
@@ -137,7 +145,7 @@ impl<M: Machine + Send> Store<M> {
     }
 
     fn subscribe(var self) -> Result<(Snapshot<M>, i64, stream.Stream<()>), SubscribeError> {
-        if self.closed {
+        if self.closed.count() > 0 {
             return .Err(.Closed);
         }
         var i = 0;
@@ -175,7 +183,7 @@ impl<M: Machine + Send> Store<M> {
         if seen < history.revision {
             return .Item(history.notices[seen + 1 - available]);
         }
-        if self.closed { .End } else { .Pending }
+        if self.closed.count() > 0 { .End } else { .Pending }
     }
 
     fn read(var self, id: i64) -> Read<M> {
@@ -200,13 +208,6 @@ impl<M: Machine + Send> Store<M> {
         }
         .End
     }
-
-    fn finish(var self) {
-        self.closed = true;
-        for cursor in self.cursors {
-            cursor.wake.finish();
-        }
-    }
 }
 
 // The registrar retains the only owning read end. A state view can only be
@@ -215,33 +216,19 @@ impl<M: Machine + Send> Store<M> {
 #[intrinsic("machine.watch.state_reader")]
 fn state_reader<T>(source: Stream<T>) -> Stream<T> {}
 
-// A claimant's failure releases its writer without faulting the shared store.
-#[resource]
-type ReturnPort<M> {
-    sink: Sink<Store<M>>;
-}
-
-impl<M> ReturnPort<M> {
-    fn close(consume self) {
-        self.sink.finish();
-    }
-}
-
 type Port<M> {
     view: Stream<Store<M>>;
-    output: ReturnPort<M>;
     gate: semaphore.Semaphore;
     holders: semaphore.Semaphore;
 }
 
 actor Registrar<M: Machine + Send> {
     let source: Stream<Store<M>>;
-    let output: Sink<Store<M>>;
     let gate: semaphore.Semaphore;
     let holders: semaphore.Semaphore;
 
     receive fn register() -> Result<(Snapshot<M>, Registration<M>), SubscribeError> {
-        let port = Port { view: state_reader(source), output: ReturnPort { sink: output.clone() }, gate: gate.clone(), holders: holders.clone() };
+        let port = Port { view: state_reader(source), gate: gate.clone(), holders: holders.clone() };
         var guard = match port.claim() {
             .Some(guard) => guard,
             .None => return .Err(.Closed),
@@ -264,14 +251,18 @@ actor Registrar<M: Machine + Send> {
 #[resource]
 type Guard<M> {
     state: Store<M>;
-    output: ReturnPort<M>;
     permit: semaphore.Lease;
 }
 
 impl<M> Guard<M> {
     fn close(consume self) {
-        let Guard { state, output, permit } = self;
-        let _ = output.sink.send(state);
+        // The permit reserves the slot that this claim emptied.
+        let Guard { state, permit } = self;
+        let output = state.output.clone();
+        // During shutdown the registrar may have already released the reader.
+        if let .Err(.Full) = output.try_send(state) {
+            panic("observation state slot already occupied");
+        }
         permit.close();
     }
 }
@@ -285,11 +276,27 @@ fn release_holder(holders: semaphore.Semaphore) -> bool {
 
 impl<M: Machine + Send> Port<M> {
     fn claim(self) -> Option<Guard<M>> {
-        let output = ReturnPort { sink: self.output.sink.clone() };
         let permit = self.gate.lease();
         match self.view.recv() {
-            .Some(state) => .Some(Guard { state, output, permit }),
+            .Some(state) => .Some(Guard { state, permit }),
             .None => .None,
+        }
+    }
+}
+
+// Closing the owner immediately stops subscriptions. The stop hook
+// waits for an active claim before waking all readers and retiring the
+// owner's permit, even if shutdown already refuses ordinary actor calls.
+actor Closer<M: Machine + Send> {
+    let port: Port<M>;
+    let registrar: Registrar<M>;
+    #[on(stop)]
+    fn finish() {
+        if let .Some(guard) = port.claim() {
+            guard.state.wake_readers();
+        }
+        if release_holder(port.holders.clone()) {
+            stop(registrar);
         }
     }
 }
@@ -297,18 +304,14 @@ impl<M: Machine + Send> Port<M> {
 #[resource]
 type Lifetime<M: Machine + Send> {
     port: Port<M>;
-    registrar: Registrar<M>;
+    closed: semaphore.Semaphore;
+    closer: Closer<M>;
 }
 
 impl<M: Machine + Send> Lifetime<M> {
     fn close(consume self) {
-        if let .Some(held) = self.port.claim() {
-            var guard = held;
-            guard.state.finish();
-        }
-        if release_holder(self.port.holders.clone()) {
-            stop(self.registrar);
-        }
+        self.closed.release();
+        stop(self.closer);
     }
 }
 
@@ -358,10 +361,13 @@ pub fn observe<M: Machine + Send>(initial: M, capacity: i64, subscribers: i64) -
     let (output, source): (Sink<Store<M>>, Stream<Store<M>>) = stream.pipe(1).expect("observation storage");
     let gate = semaphore.new(1).expect("observation lease");
     let holders = semaphore.new(1).expect("observation owner");
-    let port = Port { view: state_reader(source), output: ReturnPort { sink: output.clone() }, gate: gate.clone(), holders: holders.clone() };
-    output.send(Store { committed: State { current: initial, revision: 0, notices: [] }, cursors: [], closed: false, next_id: 0, capacity, limit: subscribers }).expect("initial observation");
-    let registrar = spawn Registrar<M> { source, output, gate, holders };
-    let life = Lifetime { port, registrar };
+    let port = Port { view: state_reader(source), gate: gate.clone(), holders: holders.clone() };
+    let closing = Port { view: state_reader(source), gate: gate.clone(), holders: holders.clone() };
+    let closed = semaphore.new(0).expect("observation close");
+    output.send(Store { output: output.clone(), committed: State { current: initial, revision: 0, notices: [] }, cursors: [], closed: closed.clone(), next_id: 0, capacity, limit: subscribers }).expect("initial observation");
+    let registrar = spawn Registrar<M> { source, gate, holders };
+    let closer = spawn Closer<M> { port: closing, registrar };
+    let life = Lifetime { port, closed, closer };
     var current = initial;
     var revision = 0;
     let drive = move |event: M.Event| -> M.Step {

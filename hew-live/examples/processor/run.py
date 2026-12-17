@@ -38,7 +38,7 @@ def enrol(name, directory, resume):
     bundle = directory / f"{name}.enrollment"
     if resume and not (key.is_file() and bundle.is_file()):
         raise RuntimeError(f"missing identity for {name}")
-    public = json.loads(run(HEW, "node", "identity", "--json", "--key", key))
+    public = json.loads(run(HEW, "node", "identity", "--format", "json", "--key", key))
     if resume:
         return public["node_id"]
     run(

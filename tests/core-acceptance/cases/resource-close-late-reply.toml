@@ -9,5 +9,5 @@ timeout_seconds = 20
 HEW_WORKERS = "1"
 
 [case.expected]
-stdout = "deadline\nclosed 9\nready\n"
+stdout = "deadline\nclosed 1\nready\n"
 exit = 0

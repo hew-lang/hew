@@ -87,6 +87,11 @@ static void compiled_component(const char *source, const char *destination,
          !input && !output);
   assert(hew_release_result_orders_create(&instance, &error) == HEW_OK &&
          !instance && !error);
+  /* Early release requests stop. Runtime shutdown joins the retiring actor. */
+  hew_runtime_shutdown(runtime);
+  hew_runtime_release(runtime);
+  assert(descriptor_count() == retired);
+  runtime = hew_runtime_new();
   assert(descriptor_count() == idle);
   open_directories(source, destination, &input, &output);
   assert(orders_create_failed(&input, &output, &instance, &error) ==
@@ -104,8 +109,7 @@ static void compiled_component(const char *source, const char *destination,
          count == -99 && error);
   HewError *retained = error;
   error = NULL;
-  assert(hew_release_result_orders_create(&instance, &error) == HEW_OK &&
-         !instance && !error);
+  assert(orders_shutdown(&instance, &error) == HEW_OK && !instance && !error);
   assert(orders_add(20, 22, &count, &error) == HEW_OK && count == 42 && !error);
   error_contains(retained, "read orders");
   hew_host_error_release(retained);

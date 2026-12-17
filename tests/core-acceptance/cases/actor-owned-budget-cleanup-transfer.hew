@@ -3,18 +3,11 @@ import std.stream;
 #[resource]
 type Ticket {
     values: Vec<i64>;
-    ready: stream.Sink<i64>;
-    gate: stream.Stream<i64>;
 }
 
 impl Ticket {
     fn close(consume self) {
-        let Ticket { values, ready, gate } = self;
-        ready.send(1).expect("cleanup started");
-        ready.close();
-        gate.recv().expect("cleanup released");
-        gate.close();
-        assert(values.len() == 4);
+        assert(self.values.len() == 4);
         let scratch = [0; 1024];
         println(scratch.len());
     }
@@ -25,12 +18,17 @@ fn finish_in_cleanup(consume ready: stream.Sink<i64>, consume gate: stream.Strea
     for i in 0..4 {
         values.push(i);
     }
-    let ticket = Ticket { values: values, ready: ready, gate: gate };
+    let ticket = Ticket { values: values };
     var sibling: Vec<i64> = Vec.new();
-    for i in 0..4 { sibling.push(i); }
-    // Reverse tuple cleanup reaches Ticket first. The other field remains
-    // owned while Ticket.close parks, and must follow the transferred task.
+    for i in 0..4 {
+        sibling.push(i);
+    }
+    // Both owners must follow the parked task into the receiving actor.
     let _owners = (sibling, ticket);
+    ready.send(1).expect("owners ready");
+    ready.close();
+    gate.recv().expect("cleanup released");
+    gate.close();
     7
 }
 
@@ -60,7 +58,7 @@ fn main() -> i64 {
     let (release, gate): (stream.Sink<i64>, stream.Stream<i64>) = stream.pipe(1).expect("gate pipe");
     let values = producer(ready, gate);
     assert(values.next() == .Some(1));
-    started.recv().expect("child is in cleanup");
+    started.recv().expect("child owns both values");
     started.close();
     let drain = spawn Drain;
     match drain.total(values, release) {

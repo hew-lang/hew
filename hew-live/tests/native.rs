@@ -66,6 +66,7 @@ fn native_values_survive_calls_and_generations_retire_by_reachability() {
             "create=counter_create",
             "read=counter_read",
             "step=counter_step",
+            "finish=counter_finish",
         ],
     );
     let module = modules.join("counter.so");
@@ -129,6 +130,7 @@ fn native_values_survive_calls_and_generations_retire_by_reachability() {
             "create=counter_create",
             "read=counter_read",
             "step=counter_step",
+            "finish=counter_finish",
         ],
     );
     let other_module = directory.path().join("other.so");
@@ -205,6 +207,7 @@ fn exercise_owned_state(host: &NativeHost, generation: &hew_live::native::Genera
         type Read = unsafe extern "C" fn(*const c_void, *mut i64, *mut *mut c_void) -> i32;
         type Step =
             unsafe extern "C" fn(*mut *mut c_void, *mut *mut c_void, *mut *mut c_void) -> i32;
+        type Finish = unsafe extern "C" fn(*const c_void, *mut *mut c_void) -> i32;
         type Release = unsafe extern "C" fn(*mut c_void, *mut *mut c_void) -> i32;
         type RuntimeNew = unsafe extern "C" fn() -> *mut c_void;
         type RuntimeRelease = unsafe extern "C" fn(*mut c_void);
@@ -218,6 +221,7 @@ fn exercise_owned_state(host: &NativeHost, generation: &hew_live::native::Genera
         let create = generation.symbol::<Create>(b"counter_create").unwrap();
         let read = generation.symbol::<Read>(b"counter_read").unwrap();
         let step = generation.symbol::<Step>(b"counter_step").unwrap();
+        let finish = generation.symbol::<Finish>(b"counter_finish").unwrap();
         let release = host
             .runtime_symbol::<Release>(b"hew_host_value_release")
             .unwrap();
@@ -238,6 +242,7 @@ fn exercise_owned_state(host: &NativeHost, generation: &hew_live::native::Genera
             assert_eq!(value, expected);
             assert!(host.collect().unwrap().is_empty());
         }
+        assert_eq!(finish(owner, &raw mut error), 0);
         assert_eq!(release(owner, &raw mut error), 0);
         assert!(error.is_null());
         runtime_release(runtime);

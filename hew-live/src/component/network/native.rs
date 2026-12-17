@@ -14,6 +14,7 @@ type ReadText = unsafe extern "C" fn(*const c_void, *mut usize) -> *const u8;
 type Release = unsafe extern "C" fn(Pointer);
 type NewText = unsafe extern "C" fn(*const u8, usize, *mut Pointer, *mut Pointer) -> i32;
 type ReleaseValue = unsafe extern "C" fn(Pointer, *mut Pointer) -> i32;
+type Dispose = unsafe extern "C" fn(*mut Pointer, *mut Pointer) -> i32;
 
 #[derive(Clone, Copy)]
 pub(super) struct Api {
@@ -223,6 +224,9 @@ pub(super) struct Driver {
     server: Pointer,
     client: Pointer,
     grants: Vec<Pointer>,
+    revoke: Dispose,
+    close_server: Dispose,
+    close_client: Dispose,
     pub context: Option<Arc<super::control::Control>>,
 }
 
@@ -247,6 +251,15 @@ impl Driver {
         };
         // SAFETY: the module has the preparation receipt for that runtime.
         let generation = unsafe { host.load(&module.path, &module.manifest)? };
+        // SAFETY: these generated exports each consume one opaque owner and
+        // return unit. Resolve them before starting any actors they must drain.
+        let (revoke, close_server, close_client) = unsafe {
+            (
+                *generation.symbol::<Dispose>(b"network_revoke")?,
+                *generation.symbol::<Dispose>(b"network_close_server")?,
+                *generation.symbol::<Dispose>(b"network_close_client")?,
+            )
+        };
         // SAFETY: canonical host signatures are fixed by the same build.
         let api = unsafe { Api::load(&host)? };
         // This native host supplies the process entry for the deployment
@@ -275,6 +288,9 @@ impl Driver {
             server: ptr::null_mut(),
             client: ptr::null_mut(),
             grants: Vec::new(),
+            revoke,
+            close_server,
+            close_client,
             context: None,
         })
     }
@@ -645,15 +661,37 @@ impl Driver {
 
     pub fn close(&mut self) -> Result<()> {
         let mut failure = None;
-        for value in self.grants.drain(..).chain([
-            std::mem::replace(&mut self.server, ptr::null_mut()),
-            std::mem::replace(&mut self.client, ptr::null_mut()),
-        ]) {
+        // Stop observers before the server, while callbacks remain installed.
+        // Actor shutdown can wait, so it belongs to the consuming exports.
+        for (dispose, mut value) in self
+            .grants
+            .drain(..)
+            .map(|grant| (self.revoke, grant))
+            .chain([
+                (
+                    self.close_server,
+                    std::mem::replace(&mut self.server, ptr::null_mut()),
+                ),
+                (
+                    self.close_client,
+                    std::mem::replace(&mut self.client, ptr::null_mut()),
+                ),
+            ])
+        {
             if value.is_null() {
                 continue;
             }
-            if let Err(error) = self.api.release_value(value) {
+            let mut error = ptr::null_mut();
+            // SAFETY: each export receives its matching unique owner slot and
+            // an independent error slot. Admission clears the owner slot.
+            let status = unsafe { dispose(&raw mut value, &raw mut error) };
+            if let Err(error) = self.api.check(status, error) {
                 failure.get_or_insert(error);
+            }
+            if !value.is_null() {
+                if let Err(error) = self.api.release_value(value) {
+                    failure.get_or_insert(error);
+                }
             }
         }
         if self.context.is_some() {

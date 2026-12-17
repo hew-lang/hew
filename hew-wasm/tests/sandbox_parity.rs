@@ -1404,7 +1404,7 @@ fn physical_release_order_matches_native() {
 
 #[cfg(unix)]
 #[test]
-fn suspending_aggregate_close_reports_authored_panic() {
+fn aggregate_close_after_suspension_reports_authored_panic() {
     set_test_hewpath();
     ensure_native_toolchain();
     let case = ParityCase {

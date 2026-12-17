@@ -8,11 +8,6 @@ impl Ticket {
     }
 }
 
-fn release_at_exit() {
-    let ticket = Ticket { id: 1 };
-}
-
 fn main() {
-    let callback: fn() -> () = release_at_exit;
-    callback();
+    let _ticket = Ticket { id: 1 };
 }

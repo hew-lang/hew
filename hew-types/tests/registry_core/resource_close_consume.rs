@@ -690,3 +690,43 @@ fn abandonment_action_belongs_to_a_linear_type() {
         vec![TypeErrorKind::AbandonNotLinear]
     );
 }
+
+#[test]
+fn cleanup_rejects_a_wait_through_a_helper_at_the_method() {
+    let output = typecheck_inline(
+        r"#[resource] type File<T> { value: T; }
+impl<T> File<T> { fn close(consume self) { drain(); } }
+#[linear] type Tx {}
+impl Tx { #[on(abandon)] fn close(consume self) { drain(); } }
+#[opaque] type Fd {}
+impl Fd { fn close(consume self) { drain(); } }
+type Plain {}
+impl Plain { fn close(self) { drain(); } }
+fn drain() { sleep(1ms); }
+fn main() {}",
+    );
+    assert_eq!(output.errors.len(), 3, "{:#?}", output.errors);
+    for error in &output.errors {
+        assert_eq!(error.kind, TypeErrorKind::ResourceCloseSuspends);
+        assert!(error.message.contains("drain(...)"), "{error:?}");
+    }
+}
+
+#[test]
+fn abandonment_rejects_a_wait_even_when_the_action_has_another_name() {
+    let output = typecheck_inline(
+        r"#[linear] type Tx {}
+impl Tx {
+    #[on(abandon)]
+    fn rollback(consume self) { drain(); }
+    fn finish(consume self) { drain(); }
+}
+fn drain() { sleep(1ms); }
+fn main() {}",
+    );
+    assert_eq!(output.errors.len(), 1, "{:#?}", output.errors);
+    let error = &output.errors[0];
+    assert_eq!(error.kind, TypeErrorKind::ResourceCloseSuspends);
+    assert!(error.message.contains("rollback"), "{error:?}");
+    assert!(error.message.contains("drain(...)"), "{error:?}");
+}

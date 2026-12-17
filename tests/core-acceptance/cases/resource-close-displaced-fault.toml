@@ -1,6 +1,6 @@
 [[case]]
 id = "resource-close-displaced-fault"
-intent = "A replacement becomes owned before the displaced value's suspending close fails, so cleanup releases the replacement once before recovery."
+intent = "A replacement becomes owned before the displaced value’s close fails, so cleanup releases the replacement once before recovery."
 source = "cases/resource-close-displaced-fault.hew"
 suites = ["acceptance", "safety"]
 timeout_seconds = 20

@@ -1,6 +1,6 @@
 [[case]]
 id = "resource-close-dead-ask"
-intent = "An ask to a closed actor drains its consumed payload through a peer call before reporting the dead destination."
+intent = "An ask to a closed actor drains its consumed payload before reporting the dead destination."
 source = "cases/resource-close-dead-ask.hew"
 suites = ["acceptance", "safety"]
 timeout_seconds = 20

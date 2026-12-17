@@ -12,7 +12,6 @@ pub type CopyInstance {
 impl CopyInstance {
     fn close(consume self) {
         stop(self.copier);
-        stopped(self.copier);
     }
 }
 
@@ -36,7 +35,9 @@ pub fn run(instance: CopyInstance) -> i64 {
 
 #[confined]
 pub fn shutdown(consume instance: CopyInstance) {
-    instance.close();
+    let CopyInstance { copier } = instance;
+    stop(copier);
+    stopped(copier);
 }
 
 #[confined]
@@ -63,8 +64,8 @@ pub type FaultingOwner {
 impl FaultingOwner {
     fn close(consume self) {
         let FaultingOwner { output } = self;
-        output.write("closed once".to_bytes()).expect("write release marker");
         output.close();
+        println("faulting owner closed");
         panic("host close failed");
     }
 }

@@ -1,19 +1,11 @@
-actor Audit {
-    receive fn record(id: i64) {
-        sleep(1ms);
-        println(f"closed {id}");
-    }
-}
-
 #[resource]
 type Ticket {
-    audit: Audit;
     id: i64;
 }
 
 impl Ticket {
     fn close(consume self) {
-        self.audit.record(self.id).expect("generator close");
+        println(f"closed {self.id}");
     }
 }
 
@@ -23,15 +15,15 @@ gen fn numbers(consume held: Ticket) -> i64 {
 }
 
 actor Worker {
-    receive fn run(audit: Audit) {
+    receive fn run() {
         {
-            let _unused = numbers(Ticket { audit: audit, id: 1 });
+            let _unused = numbers(Ticket { id: 1 });
         };
         {
-            let started = numbers(Ticket { audit: audit, id: 2 });
+            let started = numbers(Ticket { id: 2 });
             println(started.next().expect("first yield"));
         };
-        for value in numbers(Ticket { audit: audit, id: 3 }) {
+        for value in numbers(Ticket { id: 3 }) {
             println(value);
             break;
         }
@@ -40,11 +32,8 @@ actor Worker {
 }
 
 fn main() {
-    let audit = spawn Audit;
     let worker = spawn Worker;
-    worker.run(audit).expect("generator cleanup");
+    worker.run().expect("generator cleanup");
     stop(worker);
     stopped(worker);
-    stop(audit);
-    stopped(audit);
 }

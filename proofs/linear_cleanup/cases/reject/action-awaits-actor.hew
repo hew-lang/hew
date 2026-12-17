@@ -1,0 +1,22 @@
+// An abandonment action cannot await an actor, even when unused.
+// Refused: E_RESOURCE_CLOSE_SUSPENDS
+
+actor Clock {
+    receive fn tick() -> i64 {
+        1
+    }
+}
+
+#[linear]
+type Remote {
+    clock: Clock;
+}
+
+impl Remote {
+    #[on(abandon)]
+    fn rollback(consume self) {
+        let _ = self.clock.tick();
+    }
+}
+
+fn main() {}

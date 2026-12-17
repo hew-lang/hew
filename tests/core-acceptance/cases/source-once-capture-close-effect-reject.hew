@@ -1,16 +1,14 @@
-#[resource]
-type Ticket { id: i64; }
+import std.stream;
 
-impl Ticket {
-    fn close(consume self) {
-        sleep(1ms);
-        println(self.id);
-    }
+// A stream endpoint can require suspending cleanup, even in a record.
+type Ticket {
+    id: i64;
+    endpoint: Option<stream.Sink<i64>>;
 }
 
 fn main() {
-    let ticket = Ticket { id: 2 };
+    let ticket = Ticket { id: 2, endpoint: .None };
     let callback: fn[once]() -> Ticket = move || ticket;
     let released = callback();
-    released.close();
+    println(released.id);
 }

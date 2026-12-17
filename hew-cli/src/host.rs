@@ -6,7 +6,7 @@ use hew_codegen_rs::physical::{emit_host_object, HostExport, PhysicalEmitOptions
 use hew_types::error::DiagChannel;
 
 use crate::{
-    compile, diagnostic, emit_semantic_error, lower_session_to_physical, render_session_error,
+    compile, diagnostic, emit_semantic_error, lower_session_for_caller, render_session_error,
     target,
 };
 
@@ -56,7 +56,7 @@ pub(super) fn emit(
     let (semantic, declarations) = session
         .lower_host_program(&state.program, checked, &source_names)
         .map_err(|error| render_session_error(error, &state.typecheck_result.sources))?;
-    let physical = lower_session_to_physical(&semantic)?;
+    let physical = lower_session_for_caller(&semantic, !async_selections.is_empty())?;
     let selected = declarations
         .iter()
         .zip(&selections)

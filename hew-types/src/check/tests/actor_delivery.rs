@@ -9,7 +9,7 @@ use crate::error::TypeErrorKind;
 #[test]
 fn mailbox_calls_submit_and_rejections_can_be_resubmitted() {
     let source = r#"actor Worker {
-    receive fn process(value: string) {}
+    #[wire] receive fn process(value: string) {}
 }
 
 fn main() {
@@ -77,7 +77,7 @@ fn main() {
 /// Both policies can await destination admission over an imported actor handle.
 #[test]
 fn mailbox_policies_record_destination_admission_suspension() {
-    let source = r"actor Worker { receive fn process(value: i64) {} }
+    let source = r"actor Worker { #[wire] receive fn process(value: i64) {} }
         fn main() {
             let worker = spawn Worker;
             let quick = mailbox(worker, on_full: .Reject);
@@ -96,6 +96,31 @@ fn mailbox_policies_record_destination_admission_suspension() {
             .any(|(span, effect)| span.start == start
                 && span.end == start + call.len()
                 && *effect == SuspensionEffect::MaySuspend));
+    }
+}
+
+/// A local rejection never waits for room. A wire handler can also be
+/// addressed through an imported handle, which needs an acknowledgement.
+#[test]
+fn cleanup_can_submit_only_without_an_admission_wait() {
+    let local = r"
+        actor Audit { receive fn closed() {} }
+        #[resource] type Guard { audit: Audit; }
+        impl Guard {
+            fn close(consume self) {
+                let _ = mailbox(self.audit, on_full: .Reject).closed();
+            }
+        }
+        fn main() {}";
+    let output = check_source(local);
+    assert!(output.errors.is_empty(), "{:#?}", output.errors);
+    for program in [
+        local.replace(".Reject", ".Wait"),
+        local.replace("receive fn", "#[wire] receive fn"),
+    ] {
+        let output = check_source(&program);
+        assert_eq!(output.errors.len(), 1, "{:#?}", output.errors);
+        assert_eq!(output.errors[0].kind, TypeErrorKind::ResourceCloseSuspends);
     }
 }
 

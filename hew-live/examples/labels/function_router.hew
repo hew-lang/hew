@@ -21,10 +21,7 @@ pub type Router {
 }
 
 impl Router {
-    fn close(consume self) {
-        stop(self.counter);
-        stopped(self.counter);
-    }
+    fn close(consume self) {}
 }
 
 pub fn create(accepted: u64) -> Router {
@@ -35,7 +32,10 @@ pub fn snapshot(router: Router) -> u64 {
     router.counter.snapshot().expect("snapshot")
 }
 
-pub fn dispose(consume router: Router) {}
+pub fn dispose(consume router: Router) {
+    stop(router.counter);
+    stopped(router.counter);
+}
 
 pub fn route(router: Router, source: string, body: string) -> bool {
     let label = function.normalize(body);

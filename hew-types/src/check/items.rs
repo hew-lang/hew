@@ -3340,6 +3340,9 @@ impl Checker {
                 let declaration = self
                     .impl_method_declaration_id(type_name, method, id.trait_bound.as_ref())
                     .filter(|declaration| self.fn_sigs.contains_key(declaration));
+                if let Some(declaration) = declaration {
+                    self.check_cleanup_contract(declaration, method);
+                }
                 let previous_declaration =
                     std::mem::replace(&mut self.checking_declaration, declaration);
                 let qualified = format!("{type_name}::{}", method.name);
@@ -3360,6 +3363,24 @@ impl Checker {
 }
 
 impl Checker {
+    fn check_cleanup_contract(&mut self, declaration: crate::DefId, method: &FnDecl) {
+        let Some(origin) = self.fn_sigs[&declaration].impl_method.as_ref() else {
+            return;
+        };
+        let Some(receiver) = origin.receiver.map(crate::NominalId::of_declaration) else {
+            return;
+        };
+        let is_close = method.name.name.as_str() == "close"
+            && (self.registry.is_resource(receiver)
+                || self.registry.is_linear(receiver)
+                || self.opaque_type_ids.contains(&receiver));
+        if is_close || self.linear_abandon.get(&receiver) == Some(&declaration) {
+            if origin.is_inherent {
+                self.require_non_suspending_close(declaration, &method.decl_span);
+            }
+        }
+    }
+
     fn resolve_param_binding_ty(&mut self, index: usize, param: &Param) -> (Ty, bool) {
         let is_receiver = index == 0 && param.is_receiver;
         let ty = self.resolve_type_expr(&param.ty);

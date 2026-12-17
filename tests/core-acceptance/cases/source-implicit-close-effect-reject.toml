@@ -1,12 +1,12 @@
 [[case]]
 id = "source-implicit-close-effect-reject"
-intent = "A function with an implicit suspending resource close cannot enter a plain function slot."
+intent = "A resource close that sleeps is refused at the declaration even when the caller has no effect restriction."
 source = "cases/source-implicit-close-effect-reject.hew"
 suites = ["acceptance"]
 timeout_seconds = 30
 kind = "reject"
 
 [[case.expected.diagnostics]]
-code = "InvalidOperation"
-line = 16
-column = 32
+code = "E_RESOURCE_CLOSE_SUSPENDS"
+line = 5
+column = 8

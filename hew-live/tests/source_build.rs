@@ -40,7 +40,7 @@ fn tracked_router_sources_build_with_their_generated_service_context() {
 }
 
 #[test]
-fn disposal_cannot_borrow_a_resource_with_suspending_cleanup() {
+fn disposal_must_consume_the_router_before_waiting_for_its_actors() {
     let directory = tempfile::tempdir().unwrap();
     let source = directory.path().join("router.hew");
     let borrowed =

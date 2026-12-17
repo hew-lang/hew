@@ -1,6 +1,6 @@
 [[case]]
 id = "wait-cycle-nested-waits"
-intent = "On the deterministic driver, a wait cycle is reported through a producer's call, a resource close, a termination wait and a full mailbox."
+intent = "On the deterministic driver, a wait cycle is reported through a producer's call, an explicit consuming method, a termination wait and a full mailbox."
 source = "cases/wait-cycle-nested-waits.hew"
 suites = ["acceptance", "safety"]
 timeout_seconds = 30

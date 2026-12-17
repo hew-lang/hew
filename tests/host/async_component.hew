@@ -1,16 +1,18 @@
 import std.fs;
+import std.semaphore;
 
 #[resource]
 pub type Marker {
     file: fs.WriteFile;
+    closed: semaphore.Semaphore;
     fail_close: bool;
 }
 
 impl Marker {
     fn close(consume self) {
-        let Marker { file, fail_close } = self;
-        file.write("closed once".to_bytes()).expect("write cleanup marker");
+        let Marker { file, closed, fail_close } = self;
         file.close();
+        closed.release();
         if fail_close {
             panic("host cleanup failed");
         }
@@ -18,16 +20,22 @@ impl Marker {
 }
 
 pub fn open_marker(path: string, fail_close: bool) -> Marker {
-    Marker { file: fs.open_write(path).expect("open cleanup marker"), fail_close: fail_close }
+    Marker { file: fs.open_write(path).expect("open cleanup marker"), closed: semaphore.new(0).expect("counter"), fail_close }
+}
+
+// A host keeps this second handle to observe the exact cleanup count
+// without asking a cancelled call to perform a file write.
+pub fn observe(marker: Marker) -> semaphore.Semaphore {
+    marker.closed.clone()
+}
+
+pub fn releases(counter: semaphore.Semaphore) -> i64 {
+    counter.count()
 }
 
 pub fn wait_for_cancel(consume marker: Marker) -> string {
     sleep(1h);
-    if marker.fail_close {
-        "unexpected failed cleanup"
-    } else {
-        "completed"
-    }
+    if marker.fail_close { "unexpected failed cleanup" } else { "completed" }
 }
 
 pub fn body_and_cleanup_fail(consume marker: Marker) -> string {

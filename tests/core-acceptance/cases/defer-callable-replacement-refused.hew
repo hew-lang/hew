@@ -1,13 +1,9 @@
-#[resource]
+import std.stream;
+
+// A stream endpoint can require suspending cleanup, even in a record.
 type Token {
     id: i64;
-}
-
-impl Token {
-    fn close(consume self) {
-        sleep(1ms);
-        println(self.id);
-    }
+    endpoint: Option<stream.Sink<i64>>;
 }
 
 fn plain() -> i64 {
@@ -15,7 +11,7 @@ fn plain() -> i64 {
 }
 
 fn make() -> fn() -> i64 {
-    let token = Token { id: 3 };
+    let token = Token { id: 3, endpoint: .None };
     var f: fn() -> i64 = move || token.id;
     f = plain;
     f
@@ -24,7 +20,7 @@ fn make() -> fn() -> i64 {
 fn replace_after_branch(flag: bool) -> fn() -> i64 {
     var f: fn() -> i64 = plain;
     if flag {
-        let token = Token { id: 4 };
+        let token = Token { id: 4, endpoint: .None };
         f = move || token.id;
     }
     f = plain;

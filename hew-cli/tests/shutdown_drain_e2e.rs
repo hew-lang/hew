@@ -633,15 +633,14 @@ type Upload {
 
 impl Upload {
     fn close(consume self) {
-        sleep(2s);
         println("CLEANED");
     }
 }
 
 actor Worker {
     receive fn work() {
-        println("STARTED");
         let upload = Upload { id: 1 };
+        println("STARTED");
         sleep(30s);
         println(f"FINISHED:{upload.id}");
     }

@@ -14,7 +14,6 @@ type Lease {
 
 impl Lease {
     fn close(consume self) {
-        sleep(1ms);
         println("state released");
     }
 }
@@ -54,7 +53,7 @@ actor Worker {
 supervisor App(grace: duration) {
     strategy: one_for_one;
     intensity: 5 within 60s;
-    child quick: Worker { value: 42, mode: 0 } stop: 100ms;
+    child quick: Worker { value: 42, mode: 0 } stop: none;
     child slow: Worker { value: 42, mode: 1 } stop: grace;
     child failing: Worker { value: 42, mode: 2 };
     child computing: Worker { value: 42, mode: 3 } stop: grace;

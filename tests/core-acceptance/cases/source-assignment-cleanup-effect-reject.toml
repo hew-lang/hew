@@ -8,5 +8,5 @@ kind = "reject"
 
 [[case.expected.diagnostics]]
 code = "InvalidOperation"
-line = 21
+line = 19
 column = 32

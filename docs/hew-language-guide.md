@@ -5504,8 +5504,10 @@ A `#[resource]` type auto-closes through `close(consume self)` returning unit
 unless closed early; a `#[linear]` type has **no** implicit drop on a normal exit —
 leaving one unconsumed there is a compile error. Its one `#[on(abandon)]` method
 runs instead when a fault, a cancellation or an undelivered message releases a
-live value, and `abandon(value)` runs it explicitly. Neither supports a
-user-defined `impl Drop`.
+live value, and `abandon(value)` runs it explicitly. This action cannot
+suspend. If releasing a value requires a wait, put the wait in a separate
+consuming method such as `finish`. Neither type supports a user-defined
+`impl Drop`.
 
 The `close` method (for `#[resource]`) and any `consume self` method (for
 `#[linear]`) must be declared in a sibling `impl` block, never inline in the
@@ -5513,6 +5515,11 @@ type body — an inline declaration is rejected at parse time. A factory
 function that constructs and returns a `#[resource]` or `#[linear]` value
 works the same whether it lives in the current module or an imported one —
 close/consume discipline is enforced on the value, not on where it was built.
+
+On a `#[resource]`, `#[opaque]` or `#[linear]` type, `close` cannot suspend.
+The checker names the call that can wait, even if a helper makes the wait.
+Put work that waits in an explicit operation such as `finish` and call it
+before releasing the value.
 
 A `close` body can fail. When it panics, its owner still finishes releasing
 everything else it holds — the rest of the scope's locals, the other elements

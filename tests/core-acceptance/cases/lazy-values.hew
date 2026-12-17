@@ -7,7 +7,6 @@ type Ticket {
 
 impl Ticket {
     fn close(consume self) {
-        sleep(1ms);
         println(f"close {self.id}");
     }
 }

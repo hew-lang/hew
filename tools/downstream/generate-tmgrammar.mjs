@@ -214,6 +214,16 @@ function escapeRegex(text) {
 
 const longestFirst = (a, b) => b.length - a.length || a.localeCompare(b);
 
+// Hew treats `////` and longer runs as ordinary line comments; only `///`
+// (not followed by `/`) begins an item doc comment.
+const docCommentRule = grammar.repository.comments?.patterns?.find(
+  pattern => pattern.name === 'comment.line.documentation.hew');
+if (docCommentRule) {
+  const docPrefix = syntaxData.comment_styles.doc;
+  const docChar = docPrefix.slice(-1);
+  docCommentRule.match = `${docPrefix}(?!${docChar}).*$`;
+}
+
 // A raw pointer is `*const T` or `*<pointer mutability> T`.
 const pointerRule = grammar.repository.types.patterns.find(
   pattern => pattern.name === 'meta.type.pointer.raw.hew');

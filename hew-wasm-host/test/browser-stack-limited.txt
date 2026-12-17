@@ -1,0 +1,16 @@
+# Cases that recurse past a browser's native stack before the runtime's own
+# check of its 1 MiB linear-memory stack fires. Browsers give wasm about 1 MB
+# of native stack and offer no way to raise it; Node and wasmtime are given
+# enough that these pass there (bin/hew-wasm-run.mjs, hew-cli/src/wasmtime.rs).
+# In a browser each must end as a trap that names the exhausted stack, never
+# as wrong output or a hang.
+linear-abandon-recursion-actor
+linear-abandon-recursion-root
+resource-close-recursion-actor
+resource-close-recursion-root
+stack-depth-floor
+stack-overflow-callback
+stack-overflow-monitor
+stack-overflow-supervised-restart
+stack-overflow-unsupervised-root
+stackful-deep-park

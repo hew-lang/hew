@@ -56,6 +56,7 @@ mod playground;
 mod process;
 mod router;
 mod run_temp;
+mod side_module;
 #[cfg(unix)]
 mod signal;
 mod source_paths;
@@ -889,6 +890,7 @@ fn link_wasm_module_for_target(
     artefacts: &hew_codegen_rs::EmitArtefacts,
     output_path: &Path,
     target: &target::TargetSpec,
+    runtime: link::RuntimeLink,
 ) -> Result<(), DiagChannel> {
     let object = artefacts.wasm_obj_path.as_deref().ok_or_else(|| {
         emit_semantic_error(
@@ -920,7 +922,12 @@ fn link_wasm_module_for_target(
         eprintln!("Error: WASM artefact path is not valid UTF-8");
         return Err(DiagChannel::User);
     };
-    crate::link::link_executable(object, output, target, &[], false).map_err(|error| {
+    let linked = if runtime == link::RuntimeLink::Dynamic {
+        crate::link::link_wasm_side_module(object, output, target.normalized_triple())
+    } else {
+        crate::link::link_executable(object, output, target, &[], false)
+    };
+    linked.map_err(|error| {
         eprintln!("{error}");
         DiagChannel::User
     })
@@ -1003,7 +1010,7 @@ fn compile_build_binary_with_hew_lib(
         emission,
     )?;
     if target.is_wasm() {
-        link_wasm_module_for_target(&artefacts, output_path, target)?;
+        link_wasm_module_for_target(&artefacts, output_path, target, options.link.runtime)?;
         // The object is an intermediate here exactly as on the native path:
         // `hew build` names a module, not an emit directory.
         if let Some(object) = &artefacts.wasm_obj_path {
@@ -1447,7 +1454,12 @@ fn cmd_compile_run(a: &args::CompileArgs) -> i32 {
     }
     let wasm_path = if artefacts.wasm_obj_path.is_some() {
         let module_path = target.executable_path(emit_dir, module_name);
-        if let Err(channel) = link_wasm_module_for_target(&artefacts, &module_path, &target) {
+        if let Err(channel) = link_wasm_module_for_target(
+            &artefacts,
+            &module_path,
+            &target,
+            link::RuntimeLink::Static,
+        ) {
             return channel.exit_code();
         }
         Some(module_path)
@@ -1776,6 +1788,14 @@ fn cmd_run(a: &args::RunArgs) {
         eprintln!(
             "Error: --link-lib is not supported for WASI targets \
              (native archives cannot be linked into a wasm module)"
+        );
+        std::process::exit(2);
+    }
+    if target.is_wasi() && options.link.runtime == link::RuntimeLink::Dynamic {
+        eprintln!(
+            "Error: `hew run` runs a wasm program with its runtime inside it; \
+             --link=dynamic builds a module for a host that supplies the runtime. \
+             Use `hew build --link=dynamic` to produce one."
         );
         std::process::exit(2);
     }

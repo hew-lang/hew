@@ -1144,6 +1144,13 @@ pub(crate) fn validate_link_options(target: &TargetSpec, link: &LinkOptions) -> 
             Err("Error: --rpath applies only with --link=dynamic".into())
         }
         RuntimeLink::Static => Ok(()),
+        RuntimeLink::Dynamic if target.is_wasm() && !target.is_wasm_freestanding() => {
+            if link.rpath.is_some() {
+                Err("Error: --rpath does not apply to wasm modules: the host supplies the runtime module".into())
+            } else {
+                Ok(())
+            }
+        }
         RuntimeLink::Dynamic => refuse_dynamic_runtime(target),
     }
 }
@@ -1155,7 +1162,7 @@ fn refuse_dynamic_runtime(target: &TargetSpec) -> Result<(), String> {
         return Ok(());
     }
     let reason = if target.is_wasm() {
-        "a wasm module carries its runtime inside the module"
+        "a freestanding wasm module imports its runtime from the host already"
     } else if target.os() == TargetOs::Windows {
         "Windows has no shared Hew runtime yet; Windows programs link the runtime statically"
     } else if target.env() == Some("musl") {
@@ -1341,6 +1348,91 @@ fn linux_cross_arch_tuple(target: &TargetSpec) -> Option<&'static str> {
     } else {
         Some(arch_tuple)
     }
+}
+
+/// Link `object_path` as a side module that imports the runtime from this
+/// release's `hew_runtime.wasm`, check that the runtime module provides every
+/// import, and record the runtime build it was checked against.
+///
+/// # Errors
+///
+/// Returns a message when the runtime module or linker is missing, the link
+/// fails, or the program imports something the runtime module lacks.
+pub(crate) fn link_wasm_side_module(
+    object_path: &str,
+    output_path: &str,
+    target: &str,
+) -> Result<(), String> {
+    use crate::side_module::{
+        module_facts, unresolved_imports, with_custom_section, RUNTIME_MODULE, RUNTIME_SECTION,
+    };
+
+    let exe = std::env::current_exe().map_err(|e| format!("cannot find self: {e}"))?;
+    let exe_dir = exe.parent().expect("exe should have a parent directory");
+    let triple = wasm_runtime_target(target);
+    let candidates = hew_wasm_lib_candidates(exe_dir, RUNTIME_MODULE, triple);
+    let runtime_path = candidates
+        .iter()
+        .find(|path| path.is_file())
+        .ok_or_else(|| {
+            format!(
+                "Error: cannot find {RUNTIME_MODULE} for WASM target {triple}, which \
+             --link=dynamic programs run against. Build it with `make wasm-runtime`; tried: {}",
+                candidates
+                    .iter()
+                    .map(|path| path.display().to_string())
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            )
+        })?;
+    let runtime_bytes = std::fs::read(runtime_path)
+        .map_err(|e| format!("Error: cannot read {}: {e}", runtime_path.display()))?;
+    let runtime = module_facts(&runtime_bytes)
+        .map_err(|e| format!("Error: {}: {e}", runtime_path.display()))?;
+    let identity = runtime.identity.clone().ok_or_else(|| {
+        format!(
+            "Error: {} has no {RUNTIME_SECTION} section; rebuild it with `make wasm-runtime`",
+            runtime_path.display()
+        )
+    })?;
+
+    let wasm_ld = find_wasm_ld().map_err(|e| format!("Error: {e}"))?;
+    let output = std::process::Command::new(&wasm_ld)
+        .args([
+            "--experimental-pic",
+            "-shared",
+            "--unresolved-symbols=import-dynamic",
+            object_path,
+            "-o",
+            output_path,
+        ])
+        .output()
+        .map_err(|e| format!("Error: cannot invoke wasm-ld: {e}"))?;
+    let stderr_text = String::from_utf8_lossy(&output.stderr);
+    if !stderr_text.is_empty() {
+        eprint!("{stderr_text}");
+    }
+    if !output.status.success() {
+        return Err("WASM side-module linking failed".into());
+    }
+
+    let side_bytes = std::fs::read(output_path)
+        .map_err(|e| format!("Error: cannot read linked WASM `{output_path}`: {e}"))?;
+    let side = module_facts(&side_bytes).map_err(|e| format!("Error: {output_path}: {e}"))?;
+    let unresolved = unresolved_imports(&side, &runtime);
+    if !unresolved.is_empty() {
+        let _ = std::fs::remove_file(output_path);
+        return Err(format!(
+            "Error: {} does not provide imports this program needs: {}",
+            runtime_path.display(),
+            unresolved.join(", ")
+        ));
+    }
+    std::fs::write(
+        output_path,
+        with_custom_section(side_bytes, RUNTIME_SECTION, identity.as_bytes()),
+    )
+    .map_err(|e| format!("Error: cannot write `{output_path}`: {e}"))
 }
 
 fn link_wasm(object_path: &str, output_path: &str, target: &str) -> Result<(), String> {
@@ -2218,7 +2310,7 @@ mod tests {
         for (triple, reason) in [
             ("x86_64-pc-windows-msvc", "Windows"),
             ("x86_64-unknown-linux-musl", "musl"),
-            ("wasm32-wasip1", "wasm"),
+            ("wasm32-unknown-unknown", "freestanding wasm"),
         ] {
             let error = validate_link_options(&spec(triple), &dynamic).unwrap_err();
             assert!(error.contains("--link=dynamic is not supported"), "{error}");
@@ -2227,6 +2319,21 @@ mod tests {
         }
         assert!(validate_link_options(&spec("x86_64-unknown-linux-gnu"), &dynamic).is_ok());
         assert!(validate_link_options(&spec("aarch64-apple-darwin"), &dynamic).is_ok());
+    }
+
+    #[test]
+    fn dynamic_wasi_link_is_a_side_module_without_rpath() {
+        let dynamic = LinkOptions {
+            runtime: RuntimeLink::Dynamic,
+            ..LinkOptions::default()
+        };
+        assert!(validate_link_options(&spec("wasm32-wasip1"), &dynamic).is_ok());
+        let with_rpath = LinkOptions {
+            rpath: Some(vec!["lib".into()]),
+            ..dynamic
+        };
+        let error = validate_link_options(&spec("wasm32-wasip1"), &with_rpath).unwrap_err();
+        assert!(error.contains("--rpath does not apply to wasm"), "{error}");
     }
 
     #[test]

@@ -309,7 +309,7 @@ class NativePackage(unittest.TestCase):
             )
             self.assertNotEqual(result.returncode, 0)
             (root / "wasi/libhew_std.a").write_bytes(b"standard")
-            for name in ("libwasi_libc.a", "WASI-LIBC-LICENSES"):
+            for name in ("libwasi_libc.a", "WASI-LIBC-LICENSES", "hew_runtime.wasm"):
                 result = subprocess.run(
                     [*args, "--optional-wasi"], capture_output=True, text=True
                 )
@@ -327,7 +327,7 @@ class NativePackage(unittest.TestCase):
                 (root / "with-wasi/lib/wasm32-wasip1/libhew_std.a").read_bytes(),
                 b"standard",
             )
-            for name in ("libwasi_libc.a", "WASI-LIBC-LICENSES"):
+            for name in ("libwasi_libc.a", "WASI-LIBC-LICENSES", "hew_runtime.wasm"):
                 self.assertEqual(
                     (root / "with-wasi/lib/wasm32-wasip1" / name).read_text(), name
                 )

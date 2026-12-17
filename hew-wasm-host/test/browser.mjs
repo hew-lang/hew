@@ -1,0 +1,146 @@
+// Runs side modules in real browsers through the worker host and compares
+// each run with what the case expects.
+//
+//   node test/browser.mjs --runtime hew_runtime.wasm --cases cases.json [--browser chromium|webkit|firefox]
+//
+// cases.json: [{ id, module, args?, env?, stdin?, files?: {name: path},
+//                stdout, exit, timeLimitMs? }]
+// Prints one line per mismatch and a summary; exits non-zero on any mismatch.
+
+import { readFileSync } from 'node:fs';
+import { createServer } from 'node:http';
+import { createRequire } from 'node:module';
+import { extname, resolve } from 'node:path';
+
+const flags = Object.fromEntries(
+  process.argv
+    .slice(2)
+    .join('\0')
+    .split(/\0?--/)
+    .filter(Boolean)
+    .map((pair) => pair.split('\0')),
+);
+const browserName = flags.browser ?? 'chromium';
+const cases = JSON.parse(readFileSync(flags.cases, 'utf8'));
+const root = resolve(new URL('..', import.meta.url).pathname);
+
+// Everything the page fetches: the package sources, the runtime, and the
+// modules and fixture files the cases name.
+const served = new Map([['/runtime.wasm', resolve(flags.runtime)]]);
+const payload = cases.map((c, index) => {
+  served.set(`/m/${index}.wasm`, resolve(c.module));
+  const files = Object.fromEntries(
+    Object.entries(c.files ?? {}).map(([name, path], k) => {
+      served.set(`/f/${index}/${k}`, resolve(path));
+      return [name, `/f/${index}/${k}`];
+    }),
+  );
+  return { ...c, module: `/m/${index}.wasm`, files: c.files ? files : undefined };
+});
+const types = { '.js': 'text/javascript', '.wasm': 'application/wasm', '.html': 'text/html' };
+const server = createServer((req, res) => {
+  const path = req.url === '/' ? null : served.get(req.url) ?? (req.url.startsWith('/src/') ? root + req.url : null);
+  if (req.url === '/') {
+    res.writeHead(200, { 'content-type': 'text/html' }).end('<!doctype html><title>hew host</title>');
+    return;
+  }
+  try {
+    const body = readFileSync(path);
+    res.writeHead(200, { 'content-type': types[extname(path)] ?? 'application/octet-stream' }).end(body);
+  } catch {
+    res.writeHead(404).end();
+  }
+});
+await new Promise((ok) => server.listen(0, '127.0.0.1', ok));
+const origin = `http://127.0.0.1:${server.address().port}`;
+
+const playwright = createRequire(import.meta.url)('playwright');
+const browser = await playwright[browserName].launch();
+const page = await browser.newPage();
+await page.goto(origin);
+
+const results = await page.evaluate(async (cases) => {
+  const { runInWorker } = await import('/src/index.js');
+  const runtime = await WebAssembly.compileStreaming(fetch('/runtime.wasm'));
+  const bytes = async (url) => new Uint8Array(await (await fetch(url)).arrayBuffer());
+  const out = [];
+  for (const c of cases) {
+    const files = c.files
+      ? Object.fromEntries(await Promise.all(Object.entries(c.files).map(async ([n, u]) => [n, await bytes(u)])))
+      : undefined;
+    const program = await WebAssembly.compile(await bytes(c.module));
+    const worker = new Worker('/src/worker.js', { type: 'module' });
+    const decoder = new TextDecoder();
+    let stdout = '';
+    let stderr = '';
+    let firstOutputMs = null;
+    const started = performance.now();
+    const { result } = runInWorker(
+      worker,
+      {
+        runtime,
+        program,
+        args: c.args ?? ['main'],
+        env: c.env ?? {},
+        stdin: c.stdin,
+        files,
+        timeLimitMs: c.timeLimitMs ?? 20000,
+      },
+      {
+        stdout: (b) => {
+          firstOutputMs ??= performance.now() - started;
+          stdout += decoder.decode(b, { stream: true });
+        },
+        stderr: (b) => {
+          stderr += decoder.decode(b, { stream: true });
+        },
+      },
+    );
+    let outcome;
+    try {
+      outcome = await result;
+    } catch (error) {
+      outcome = { status: 'failed', exitCode: null, error: String(error.message ?? error) };
+    }
+    worker.terminate();
+    out.push({ id: c.id, ...outcome, files: undefined, stdout, stderr, firstOutputMs, totalMs: performance.now() - started });
+  }
+  return out;
+}, payload);
+
+await browser.close();
+server.close();
+
+const stackLimited = new Set(
+  readFileSync(new URL('browser-stack-limited.txt', import.meta.url), 'utf8')
+    .split('\n')
+    .filter((line) => line && !line.startsWith('#')),
+);
+let failed = 0;
+const limitedButPassed = [];
+for (const [index, r] of results.entries()) {
+  const want = cases[index];
+  const exit = r.status === 'exited' ? r.exitCode : r.status;
+  const matched = exit === want.exit && r.stdout === want.stdout;
+  if (stackLimited.has(r.id.split(' ')[0])) {
+    if (matched) limitedButPassed.push(r.id);
+    else if (r.status !== 'trapped' || !/call stack|recursion/i.test(r.error)) {
+      failed++;
+      console.log(`${r.id}: expected a stack-exhaustion trap, got ${exit} (${r.error ?? ''})`);
+    }
+    continue;
+  }
+  if (!matched) {
+    failed++;
+    console.log(`${r.id}: ${exit !== want.exit ? `exit ${exit} (${r.error ?? ''}), want ${want.exit}` : 'stdout differs'}`);
+    console.log(`  stdout ${JSON.stringify(r.stdout.slice(-200))}\n  want   ${JSON.stringify(want.stdout.slice(-200))}\n  stderr ${JSON.stringify(r.stderr.slice(-300))}`);
+  }
+}
+const first = results.map((r) => r.firstOutputMs).filter((t) => t !== null).sort((a, b) => a - b);
+const total = results.map((r) => r.totalMs).sort((a, b) => a - b);
+const p = (list, q) => list[Math.min(list.length - 1, Math.floor(list.length * q))]?.toFixed(1);
+console.log(
+  `${browserName}: ${results.length} cases, ${failed} unexpected; first output p50 ${p(first, 0.5)} ms, p90 ${p(first, 0.9)} ms; run p50 ${p(total, 0.5)} ms, max ${p(total, 1)} ms`,
+);
+if (limitedButPassed.length) console.log(`listed as stack-limited but matched here: ${limitedButPassed.join(', ')}`);
+process.exitCode = failed ? 1 : 0;

@@ -5713,10 +5713,16 @@ impl<'a> Formatter<'a> {
                     self.format_pattern(alternative);
                 }
             }
-            Pattern::Regex { pattern, .. } => {
+            Pattern::Regex {
+                pattern, binding, ..
+            } => {
                 self.write("re\"");
                 self.write(&escape_regex_pattern(pattern));
                 self.write("\"");
+                if let Some((name, _)) = binding {
+                    self.write_token(" as ", |t| matches!(t, hew_lexer::Token::As));
+                    self.write(name.name.as_str());
+                }
             }
             Pattern::Range {
                 start,
@@ -7844,6 +7850,18 @@ impl<T> Vec<T> {
             "x\\u{FE0F}\\\"y",
             "VS-16 escaped and quote escaped in regex"
         );
+    }
+
+    #[test]
+    fn regex_arm_object_round_trips_before_a_guard() {
+        let src = r#"fn f(text: string) -> string {
+    match text {
+        re"(?P<x>a*)" as m if m.x != "" => m.x,
+        _ => "",
+    }
+}
+"#;
+        assert_eq!(roundtrip(src), src);
     }
 
     /// A regex literal with an invisible scalar round-trips through parse →

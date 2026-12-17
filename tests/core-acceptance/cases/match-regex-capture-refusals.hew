@@ -3,10 +3,12 @@ fn invalid(input: string) -> string {
     match input {
         re"(?P<if>x)" => "keyword",
         re"(?P<has.dot>x)" => "punctuation",
-        re"(?P<existing>x)" => existing,
+        re"(?P<existing>x)" as m => m.existing + existing,
         re"(?P<once>x)" => once,
-        _ => once,
+        _ => m.once,
     }
 }
 
-fn main() { println(invalid("x")); }
+fn main() {
+    println(invalid("x"));
+}

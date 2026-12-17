@@ -242,8 +242,7 @@ fn pattern_introduces_binding(pat: &Pattern) -> bool {
         Pattern::Or(alternatives) => alternatives
             .iter()
             .any(|alternative| pattern_introduces_binding(&alternative.0)),
-        // Regex captures are named bindings.
-        Pattern::Regex { captures, .. } => !captures.is_empty(),
+        Pattern::Regex { binding, .. } => binding.is_some(),
     }
 }
 

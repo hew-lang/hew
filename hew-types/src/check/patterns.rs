@@ -16,7 +16,7 @@ fn or_branch_bound_names(
     // `bind_pattern` actually defined it (which it does only when the name does
     // not resolve as a constructor of the scrutinee type), so uppercase binders
     // (`FOO | BAR`) are detected and inconsistent constructors (`Red | Green`,
-    // which bind nothing) are not. Regex captures, struct-field shorthands, and
+    // which bind nothing) are not. Regex match objects, struct-field shorthands, and
     // nested payload binders are all captured uniformly, with no duplication of
     // `bind_pattern`'s type recursion.
     //
@@ -2059,8 +2059,12 @@ impl Checker {
                     }
                 }
             },
-            Pattern::Regex { pattern, captures } => {
-                self.bind_regex_pattern(pattern, captures, ty, span);
+            Pattern::Regex {
+                pattern,
+                captures,
+                binding,
+            } => {
+                self.bind_regex_pattern(pattern, captures, binding.as_ref(), ty, span);
             }
             Pattern::Or(alternatives) => {
                 let env_before = self.env.clone();

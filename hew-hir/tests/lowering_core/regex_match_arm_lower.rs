@@ -232,3 +232,33 @@ fn multiple_regex_arms_produce_distinct_predicate_per_arm() {
     // Table has exactly 2 entries (one per distinct pattern).
     assert_eq!(output.module.regex_literals.len(), 2);
 }
+
+#[test]
+fn regex_arm_binds_one_record_only_with_as() {
+    let source = r#"
+        fn classify(s: string) -> string {
+            match s {
+                re"(a)(?P<first>b)(?P<last>c)?" as m if m.first != "" => m.first,
+                re"(?P<first>b)" => "bare",
+                _ => "other",
+            }
+        }
+    "#;
+    let output = lower_checked(source);
+    assert!(output.diagnostics.is_empty(), "{:?}", output.diagnostics);
+    let HirExprKind::Match { arms, .. } = find_match_in_fn(&output, "classify") else {
+        panic!("expected match");
+    };
+    let [binding] = arms[0].bindings.as_slice() else {
+        panic!("expected exactly one match object");
+    };
+    assert_eq!(binding.name, "m");
+    assert_eq!(&source[binding.span.clone()], "m");
+    assert!(arms[1].bindings.is_empty());
+    for (arm, expected) in [(&arms[0], &[2, 3][..]), (&arms[1], &[][..])] {
+        let HirMatchArmPredicate::Regex { group_indices, .. } = &arm.predicate else {
+            panic!("expected a regex predicate");
+        };
+        assert_eq!(group_indices, expected);
+    }
+}

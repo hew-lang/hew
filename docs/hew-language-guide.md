@@ -5634,6 +5634,32 @@ drains one stream into a sink and finishes it. A `Stream<T>` is also a
 `select` source: `item from input.recv() => ...` binds `Option<T>`. Full
 example: [`examples/pipe/`](../examples/pipe).
 
+### Regex patterns in match arms
+
+Use `as` to name a match object. Its fields are available in the guard and
+the arm body. A pattern without `as` only tests the input. A group named
+`name` never introduces or shadows a local variable called `name`.
+
+```hew
+fn greet(line: string) -> string {
+    match line {
+        re"^hello (?P<name>.+)$" as m if m.name != "skip" => f"Hello, {m.name}!",
+        _ => "Hello!",
+    }
+}
+
+fn main() {
+    println(greet("hello Zoë"));
+}
+```
+
+Use a valid Hew field name for each named group. A group that participates
+in every match gives a `string` field. For example, `(?P<x>a*)` can capture
+`""`. A group that an alternative or repetition can skip gives an
+`Option<string>` field. With `(?P<x>a*)?`, a participating empty group
+gives `Some("")` and a skipped group gives `None`. You can return the
+captured strings or pass them to another function.
+
 ### Regex captures — `capture` / `find_all` / `find_all_submatch`
 
 ```hew

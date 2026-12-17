@@ -341,7 +341,16 @@ impl Parser<'_> {
                         self.ident_at(name, &token)
                     });
                 self.advance();
-                Pattern::Regex { pattern, captures }
+                let binding = if self.eat(&Token::As) {
+                    Some(self.expect_ident_spanned()?)
+                } else {
+                    None
+                };
+                Pattern::Regex {
+                    pattern,
+                    captures,
+                    binding,
+                }
             }
             // Contextual keywords used as identifiers in patterns
             Some(tok) if Self::contextual_keyword_name(tok).is_some() => {

@@ -1146,9 +1146,11 @@ fn collect_locals_from_stmt(
         }
         Stmt::Match { arms, .. } if in_stmt_scope => {
             for arm in arms {
-                if span_contains_offset(&arm.body.1, offset) {
-                    collect_pattern_names(&arm.pattern.0, locals);
-                    collect_locals_from_expr(&arm.body.0, offset, locals);
+                for expr in arm.guard.iter().chain(std::iter::once(&arm.body)) {
+                    if span_contains_offset(&expr.1, offset) {
+                        collect_pattern_names(&arm.pattern.0, locals);
+                        collect_locals_from_expr(&expr.0, offset, locals);
+                    }
                 }
             }
         }
@@ -1211,9 +1213,11 @@ fn collect_locals_from_expr_inner(expr: &Expr, offset: usize, locals: &mut Vec<C
         }
         Expr::Match { arms, .. } => {
             for arm in arms {
-                if span_contains_offset(&arm.body.1, offset) {
-                    collect_pattern_names(&arm.pattern.0, locals);
-                    collect_locals_from_expr(&arm.body.0, offset, locals);
+                for expr in arm.guard.iter().chain(std::iter::once(&arm.body)) {
+                    if span_contains_offset(&expr.1, offset) {
+                        collect_pattern_names(&arm.pattern.0, locals);
+                        collect_locals_from_expr(&expr.0, offset, locals);
+                    }
                 }
             }
         }
@@ -1389,9 +1393,9 @@ fn collect_pattern_names(pattern: &Pattern, locals: &mut Vec<CompletionItem>) {
                 collect_pattern_names(&alternative.0, locals);
             }
         }
-        Pattern::Regex { captures, .. } => {
-            for capture in captures {
-                locals.push(local_completion(capture.name.name.as_str()));
+        Pattern::Regex { binding, .. } => {
+            if let Some((name, _)) = binding {
+                locals.push(local_completion(name.name.as_str()));
             }
         }
         Pattern::Literal(_) | Pattern::Range { .. } | Pattern::Wildcard => {}
@@ -2493,6 +2497,24 @@ impl Box {
             labels.iter().any(|l| l == "outer"),
             "outer local must be visible inside tail-promoted if else-branch; got: {labels:?}",
         );
+    }
+
+    #[test]
+    fn regex_completions_distinguish_the_binding_from_its_fields() {
+        let source = r#"fn f(s: string) -> string {
+    match s { re"(?P<first>a)(?P<last>b)?" as m if /*cursor*/m.first == "a" => m.first, _ => "" }
+}"#;
+        let locals = labels_at_cursor(source);
+        assert!(locals.iter().any(|label| label == "m"), "{locals:?}");
+        assert!(!locals
+            .iter()
+            .any(|label| label == "first" || label == "last"));
+        let source = source.replace("/*cursor*/m.", "m./*cursor*/");
+        let tc = type_check(&source.replace(CURSOR, ""));
+        let fields = items_at_cursor(&source, Some(&tc));
+        for name in ["first", "last"] {
+            assert!(fields.iter().any(|field| field.label == name), "{fields:?}");
+        }
     }
 
     #[test]

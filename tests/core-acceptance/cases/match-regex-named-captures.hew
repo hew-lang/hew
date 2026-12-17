@@ -7,28 +7,38 @@ fn describe(value: Option<string>) -> string {
 
 fn greeting(input: string) -> string {
     match input {
-        re"^(hello) (?P<name>.+)$" if name != "skip" => f"Hello, {name}!",
-        re"^hello (?P<fallback>.+)$" => fallback,
+        re"^(hello) (?P<name>.+)$" as m if m.name != "skip" => f"Hello, {m.name}!",
+        re"^hello (?P<fallback>.+)$" as m => m.fallback,
         _ => "no greeting",
     }
 }
 
 fn detail(input: string) -> string {
     match input {
-        re"^(?P<lead>\p{L}+)(?:-(?P<suffix>[a-z]*))?$" => f"{lead}: {describe(suffix)}",
+        re"^(?P<lead>\p{L}+)(?:-(?P<suffix>[a-z]*))?$" as m => f"{m.lead}: {describe(m.suffix)}",
         _ => "no detail",
     }
 }
 
 fn classify(input: string) -> string {
     match input {
-        re"^(?:(?P<word>a)|b)(?P<digit>[0-9])*(?P<empty>x*)$" =>
-            f"{describe(word)} / {describe(digit)} / [{empty}]",
+        re"^(?:(?P<word>a)|b)(?P<digit>[0-9])*(?P<empty>x*)$" as m => f"{describe(m.word)} / {describe(m.digit)} / [{m.empty}]",
         _ => "no class",
     }
 }
 
+fn empty_capture(input: string) -> string {
+    let x = "outer";
+    match input {
+        re"^(?P<x>a*)$" as m if m.x == "" => f"[{m.x}] {x}",
+        re"^(?P<x>a*)$" => x,
+        _ => "unmatched",
+    }
+}
+
 fn main() {
+    println(empty_capture(""));
+    println(empty_capture("a"));
     println(greeting("hello Zoë 🦀"));
     println(greeting("hello skip"));
     println(greeting("hi"));

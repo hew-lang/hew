@@ -590,13 +590,13 @@ fn typecheck_or_pattern_constructor_vs_binder_inconsistent_error() {
 }
 
 #[test]
-fn typecheck_or_pattern_regex_capture_inconsistent_error() {
-    // The env-delta consistency check sees regex capture binders: a capturing
-    // branch (`x`) versus a non-capturing branch is inconsistent and must error.
+fn typecheck_or_pattern_regex_object_inconsistent_error() {
+    // The env-delta consistency check sees the match object on one
+    // branch only.
     let (errors, _) = parse_and_check(concat!(
         "fn f(s: string) -> i64 {\n",
         "    match s {\n",
-        "        re\"(?P<x>a+)\" | re\"b+\" => 1,\n",
+        "        re\"(?P<x>a+)\" as m | re\"b+\" => 1,\n",
         "        _ => 0,\n",
         "    }\n",
         "}\n",
@@ -605,7 +605,7 @@ fn typecheck_or_pattern_regex_capture_inconsistent_error() {
         errors
             .iter()
             .any(|e| matches!(e.kind, TypeErrorKind::OrPatternBindingMismatch)),
-        "regex capture `x` present in only one or-branch must raise \
+        "regex object `m` present in only one or-branch must raise \
          OrPatternBindingMismatch; got: {errors:?}"
     );
 }

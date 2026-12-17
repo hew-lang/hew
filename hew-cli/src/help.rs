@@ -79,6 +79,7 @@ const COMMAND_GROUPS: &[(&str, &[&str])] = &[
             "version",
             "env",
             "node",
+            "agent",
         ],
     ),
 ];
@@ -179,22 +180,16 @@ fn stdout_terminal_width() -> Option<usize> {
     None
 }
 
-/// Build the help template: clap's own layout with the flat `{all-args}`
-/// command list replaced by the grouped listing as literal text.
-///
-/// Literal template text is emitted verbatim, so the two-column alignment
-/// survives; `{before-help}` would be re-wrapped by clap and lose it.
-fn help_template(command: &Command, width: usize) -> String {
-    let styles = command.get_styles();
-    let header = styles.get_header();
-
+/// The visible subcommands of `command`, in their audience groups and in
+/// listing order, with any unfiled command under [`UNFILED_HEADING`].
+pub(crate) fn command_groups(command: &Command) -> Vec<(&'static str, Vec<&Command>)> {
     let mut ungrouped: BTreeMap<&str, &Command> = command
         .get_subcommands()
         .filter(|sub| !sub.is_hide_set())
         .map(|sub| (sub.get_name(), sub))
         .collect();
 
-    let mut groups: Vec<(&str, Vec<&Command>)> = Vec::new();
+    let mut groups: Vec<(&'static str, Vec<&Command>)> = Vec::new();
     for (heading, names) in COMMAND_GROUPS {
         let members: Vec<&Command> = names
             .iter()
@@ -207,6 +202,19 @@ fn help_template(command: &Command, width: usize) -> String {
     if !ungrouped.is_empty() {
         groups.push((UNFILED_HEADING, ungrouped.into_values().collect()));
     }
+    groups
+}
+
+/// Build the help template: clap's own layout with the flat `{all-args}`
+/// command list replaced by the grouped listing as literal text.
+///
+/// Literal template text is emitted verbatim, so the two-column alignment
+/// survives; `{before-help}` would be re-wrapped by clap and lose it.
+fn help_template(command: &Command, width: usize) -> String {
+    let styles = command.get_styles();
+    let header = styles.get_header();
+
+    let groups = command_groups(command);
 
     let name_column = groups
         .iter()

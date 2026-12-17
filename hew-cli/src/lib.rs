@@ -28,6 +28,7 @@
 //! hew lsp [args...]                 # Start the language server
 //! ```
 
+mod agent;
 mod args;
 mod compile;
 mod depfile;

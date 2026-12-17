@@ -112,6 +112,12 @@ pub enum Command {
     Symbolize(crate::symbolize::SymbolizeArgs),
     /// Serve the Language Server Protocol over stdin/stdout.
     Lsp(LspArgs),
+    /// Print every command and flag for a coding agent, in one call.
+    ///
+    /// Without a subcommand, prints a Markdown guide: the work loop, the
+    /// output conventions and every command with its flags. `hew agent
+    /// schema` prints the same tree as JSON.
+    Agent(AgentCommand),
     #[command(flatten)]
     Pkg(hew_pkg::cli::PkgCommand),
 }
@@ -1324,6 +1330,29 @@ pub struct GenerateArgs {
     /// Regenerate in scratch space and refuse changed output.
     #[arg(long)]
     pub check: bool,
+}
+
+// ---------------------------------------------------------------------------
+// Agent
+// ---------------------------------------------------------------------------
+
+#[derive(Debug, Args)]
+pub struct AgentCommand {
+    #[command(subcommand)]
+    pub command: Option<AgentSubcommand>,
+}
+
+#[derive(Debug, Subcommand)]
+pub enum AgentSubcommand {
+    /// Print the command tree, or one command's subtree, as JSON.
+    Schema(AgentSchemaArgs),
+}
+
+#[derive(Debug, Args)]
+pub struct AgentSchemaArgs {
+    /// Command path to describe, such as `wire check`; omit for every command.
+    #[arg(value_name = "COMMAND")]
+    pub command: Vec<String>,
 }
 
 // Command libraries own their options so help and execution share one schema.

@@ -9,6 +9,11 @@
   Arguments after the named parameters take C's default argument
   promotions; values with no C form are refused with
   `E_VARIADIC_ARGUMENT`.
+- `hew agent` prints, in one call, a guide for coding agents: the work loop,
+  output conventions and every command with its flags. `hew agent schema`
+  prints the same command tree as JSON, or one command's subtree with
+  `hew agent schema wire check`. Both are generated from the parser, so they
+  list exactly what `hew` accepts.
 
 ### Fixed
 

@@ -232,6 +232,63 @@ fn invalid_identity_or_enrolment_never_publishes_a_node() {
 }
 
 #[test]
+fn identity_load_failure_returns_key_error_without_stderr_child() {
+    if std::env::var_os("HEW_TEST_IDENTITY_LOAD_SILENT").is_none() {
+        return;
+    }
+    let _guard = crate::runtime_test_guard();
+    let dir = tempfile::tempdir().unwrap();
+    let bad = dir.path().join("corrupt.key");
+    std::fs::write(&bad, b"corrupt").unwrap();
+    let key = dir.path().join("node.key");
+    let _signer = NodeSigner::load_or_create(&key).unwrap();
+
+    assert_eq!(
+        start_config(&[BIND], bad.to_str().unwrap(), "", &[]),
+        NodeFailure::Key as i32
+    );
+    let error = crate::hew_last_error();
+    assert!(!error.is_null());
+    // SAFETY: thread-local error remains live until the next status update.
+    let message = unsafe { CStr::from_ptr(error) }.to_str().unwrap();
+    assert!(message.starts_with("Node.start: cannot load node identity"));
+    assert_no_public_node();
+
+    assert_eq!(
+        start_config(&[BIND], key.to_str().unwrap(), bad.to_str().unwrap(), &[]),
+        NodeFailure::Key as i32
+    );
+    let error = crate::hew_last_error();
+    assert!(!error.is_null());
+    // SAFETY: thread-local error remains live until the next status update.
+    let message = unsafe { CStr::from_ptr(error) }.to_str().unwrap();
+    assert!(message.starts_with("Node.start: cannot load cluster enrolment"));
+    assert_no_public_node();
+}
+
+#[test]
+fn identity_load_failure_returns_key_error_without_stderr() {
+    let output = std::process::Command::new(std::env::current_exe().unwrap())
+        .arg("--exact")
+        .arg("hew_node::tests::api::identity_load_failure_returns_key_error_without_stderr_child")
+        .arg("--nocapture")
+        .env("HEW_TEST_IDENTITY_LOAD_SILENT", "1")
+        .output()
+        .expect("spawn identity load failure child");
+    assert!(
+        output.status.success(),
+        "child failed: stdout={} stderr={}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(
+        output.stderr.is_empty(),
+        "Node.start identity failure must not write to stderr, got: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+}
+
+#[test]
 fn invalid_transport_or_seed_fails_before_key_creation() {
     let _guard = crate::runtime_test_guard();
     let dir = tempfile::tempdir().unwrap();

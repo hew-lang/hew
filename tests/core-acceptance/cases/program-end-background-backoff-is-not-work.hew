@@ -29,7 +29,10 @@ supervisor App {
 
 fn main() {
     let app = spawn App;
-    let _ = mailbox(app.watcher).fail();
-    sleep(10ms);
+    // Complete the call so the crash has happened before main returns.
+    match app.watcher.fail() {
+        .Err(error) => assert(error.outcome() == CallOutcome.Ran),
+        .Ok(_) => panic("watcher did not crash"),
+    }
     println("main done");
 }

@@ -17,14 +17,22 @@ use std::ffi::{c_char, CStr};
 const MAX_MSGPACK_DEPTH: usize = hew_codec::MAX_DEPTH;
 const MALFORMED_MSGPACK_ERROR: &str = "msgpack: malformed input during depth pre-scan";
 
+/// Last-error classification tags returned by [`hew_msgpack_last_error_kind`].
+const MSGPACK_ERROR_OK: i32 = 0;
+const MSGPACK_ERROR_INVALID_JSON: i32 = 1;
+const MSGPACK_ERROR_UNSUPPORTED_VALUE: i32 = 2;
+const MSGPACK_ERROR_INVALID_MSGPACK: i32 = 3;
+const MSGPACK_ERROR_CODEC_FAILED: i32 = 4;
+
 std::thread_local! {
     #[cfg(test)]
     static FAIL_NEXT_MSGPACK_OUTPUT_ALLOC: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
-fn set_msgpack_last_error(msg: impl Into<String>) {
-    hew_runtime::parse_error_slot::set_error(
+fn set_msgpack_last_error(kind: i32, msg: impl Into<String>) {
+    hew_runtime::parse_error_slot::set_error_with_errno(
         hew_runtime::parse_error_slot::ErrorSlotKind::Msgpack,
+        i64::from(kind),
         msg,
     );
 }
@@ -38,6 +46,72 @@ fn clear_msgpack_last_error() {
 fn get_msgpack_last_error() -> String {
     hew_runtime::parse_error_slot::get_error(hew_runtime::parse_error_slot::ErrorSlotKind::Msgpack)
         .unwrap_or_default()
+}
+
+fn get_msgpack_last_error_kind() -> i32 {
+    match hew_runtime::parse_error_slot::get_errno(
+        hew_runtime::parse_error_slot::ErrorSlotKind::Msgpack,
+    ) {
+        1 => MSGPACK_ERROR_INVALID_JSON,
+        2 => MSGPACK_ERROR_UNSUPPORTED_VALUE,
+        3 => MSGPACK_ERROR_INVALID_MSGPACK,
+        0 => {
+            if hew_runtime::parse_error_slot::get_error(
+                hew_runtime::parse_error_slot::ErrorSlotKind::Msgpack,
+            )
+            .is_some()
+            {
+                MSGPACK_ERROR_CODEC_FAILED
+            } else {
+                MSGPACK_ERROR_OK
+            }
+        }
+        _ => MSGPACK_ERROR_CODEC_FAILED,
+    }
+}
+
+fn set_encode_error(err: &rmp_serde::encode::Error) {
+    match err {
+        rmp_serde::encode::Error::DepthLimitExceeded
+        | rmp_serde::encode::Error::InvalidDataModel(_)
+        | rmp_serde::encode::Error::UnknownLength
+        | rmp_serde::encode::Error::Syntax(_) => {
+            set_msgpack_last_error(
+                MSGPACK_ERROR_UNSUPPORTED_VALUE,
+                format!("msgpack: unsupported value for MessagePack: {err}"),
+            );
+        }
+        rmp_serde::encode::Error::InvalidValueWrite(_) => {
+            set_msgpack_last_error(
+                MSGPACK_ERROR_CODEC_FAILED,
+                format!("msgpack: failed to serialize to MessagePack: {err}"),
+            );
+        }
+    }
+}
+
+fn set_decode_error(err: &rmp_serde::decode::Error) {
+    match err {
+        rmp_serde::decode::Error::InvalidMarkerRead(_)
+        | rmp_serde::decode::Error::InvalidDataRead(_)
+        | rmp_serde::decode::Error::Utf8Error(_)
+        | rmp_serde::decode::Error::LengthMismatch(_)
+        | rmp_serde::decode::Error::DepthLimitExceeded => {
+            set_msgpack_last_error(
+                MSGPACK_ERROR_INVALID_MSGPACK,
+                format!("msgpack: invalid MessagePack input: {err}"),
+            );
+        }
+        rmp_serde::decode::Error::TypeMismatch(_)
+        | rmp_serde::decode::Error::OutOfRange
+        | rmp_serde::decode::Error::Syntax(_)
+        | rmp_serde::decode::Error::Uncategorized(_) => {
+            set_msgpack_last_error(
+                MSGPACK_ERROR_UNSUPPORTED_VALUE,
+                format!("msgpack: unsupported value for JSON: {err}"),
+            );
+        }
+    }
 }
 
 #[cfg(test)]
@@ -76,63 +150,85 @@ fn depth_exceeded_error() -> String {
     format!("msgpack: maximum nesting depth ({MAX_MSGPACK_DEPTH}) exceeded")
 }
 
-fn read_u8(slice: &[u8], cursor: &mut usize) -> Result<u8, String> {
-    let value = *slice
-        .get(*cursor)
-        .ok_or_else(|| MALFORMED_MSGPACK_ERROR.to_string())?;
+fn malformed_msgpack_error() -> (i32, String) {
+    (
+        MSGPACK_ERROR_INVALID_MSGPACK,
+        MALFORMED_MSGPACK_ERROR.to_owned(),
+    )
+}
+
+fn read_u8(slice: &[u8], cursor: &mut usize) -> Result<u8, (i32, String)> {
+    let value = *slice.get(*cursor).ok_or_else(malformed_msgpack_error)?;
     *cursor += 1;
     Ok(value)
 }
 
-fn read_u16_be(slice: &[u8], cursor: &mut usize) -> Result<u16, String> {
-    let end = cursor
-        .checked_add(2)
-        .ok_or_else(|| MALFORMED_MSGPACK_ERROR.to_string())?;
+fn read_u16_be(slice: &[u8], cursor: &mut usize) -> Result<u16, (i32, String)> {
+    let end = cursor.checked_add(2).ok_or_else(malformed_msgpack_error)?;
     let bytes = slice
         .get(*cursor..end)
-        .ok_or_else(|| MALFORMED_MSGPACK_ERROR.to_string())?;
+        .ok_or_else(malformed_msgpack_error)?;
     *cursor = end;
     Ok(u16::from_be_bytes([bytes[0], bytes[1]]))
 }
 
-fn read_u32_be(slice: &[u8], cursor: &mut usize) -> Result<u32, String> {
-    let end = cursor
-        .checked_add(4)
-        .ok_or_else(|| MALFORMED_MSGPACK_ERROR.to_string())?;
+fn read_u32_be(slice: &[u8], cursor: &mut usize) -> Result<u32, (i32, String)> {
+    let end = cursor.checked_add(4).ok_or_else(malformed_msgpack_error)?;
     let bytes = slice
         .get(*cursor..end)
-        .ok_or_else(|| MALFORMED_MSGPACK_ERROR.to_string())?;
+        .ok_or_else(malformed_msgpack_error)?;
     *cursor = end;
     Ok(u32::from_be_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]))
 }
 
-fn skip_bytes(slice: &[u8], cursor: &mut usize, len: usize) -> Result<(), String> {
+fn read_f32_be(slice: &[u8], cursor: &mut usize) -> Result<f32, (i32, String)> {
+    let end = cursor.checked_add(4).ok_or_else(malformed_msgpack_error)?;
+    let bytes = slice
+        .get(*cursor..end)
+        .ok_or_else(malformed_msgpack_error)?;
+    *cursor = end;
+    Ok(f32::from_be_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]))
+}
+
+fn read_f64_be(slice: &[u8], cursor: &mut usize) -> Result<f64, (i32, String)> {
+    let end = cursor.checked_add(8).ok_or_else(malformed_msgpack_error)?;
+    let bytes = slice
+        .get(*cursor..end)
+        .ok_or_else(malformed_msgpack_error)?;
+    *cursor = end;
+    Ok(f64::from_be_bytes([
+        bytes[0], bytes[1], bytes[2], bytes[3], bytes[4], bytes[5], bytes[6], bytes[7],
+    ]))
+}
+
+fn skip_bytes(slice: &[u8], cursor: &mut usize, len: usize) -> Result<(), (i32, String)> {
     let end = cursor
         .checked_add(len)
-        .ok_or_else(|| MALFORMED_MSGPACK_ERROR.to_string())?;
+        .ok_or_else(malformed_msgpack_error)?;
     if end > slice.len() {
-        return Err(MALFORMED_MSGPACK_ERROR.to_string());
+        return Err(malformed_msgpack_error());
     }
     *cursor = end;
     Ok(())
 }
 
-fn read_u32_len(slice: &[u8], cursor: &mut usize) -> Result<usize, String> {
+fn read_u32_len(slice: &[u8], cursor: &mut usize) -> Result<usize, (i32, String)> {
     let len = read_u32_be(slice, cursor)?;
-    usize::try_from(len).map_err(|_| MALFORMED_MSGPACK_ERROR.to_string())
+    usize::try_from(len).map_err(|_| malformed_msgpack_error())
 }
 
-fn push_container(stack: &mut Vec<u64>, child_slots: u64) -> Result<(), String> {
+fn push_container(stack: &mut Vec<u64>, child_slots: u64) -> Result<(), (i32, String)> {
     stack.push(child_slots);
     if stack.len() - 1 > MAX_MSGPACK_DEPTH {
-        return Err(depth_exceeded_error());
+        return Err((MSGPACK_ERROR_INVALID_MSGPACK, depth_exceeded_error()));
     }
     Ok(())
 }
 
-fn check_depth(slice: &[u8]) -> Result<(), String> {
+fn check_depth(slice: &[u8]) -> Result<(), (i32, String)> {
     let mut cursor = 0usize;
     let mut stack = vec![1u64];
+    let mut saw_non_finite_float = false;
 
     while let Some(remaining) = stack.last_mut() {
         if *remaining == 0 {
@@ -147,7 +243,7 @@ fn check_depth(slice: &[u8]) -> Result<(), String> {
             0x80..=0x8f => push_container(&mut stack, u64::from(opcode & 0x0f) * 2)?,
             0x90..=0x9f => push_container(&mut stack, u64::from(opcode & 0x0f))?,
             0xa0..=0xbf => skip_bytes(slice, &mut cursor, usize::from(opcode & 0x1f))?,
-            0xc1 => return Err(MALFORMED_MSGPACK_ERROR.to_string()),
+            0xc1 => return Err(malformed_msgpack_error()),
             0xc4 | 0xd9 => {
                 let len = usize::from(read_u8(slice, &mut cursor)?);
                 skip_bytes(slice, &mut cursor, len)?;
@@ -170,14 +266,22 @@ fn check_depth(slice: &[u8]) -> Result<(), String> {
             }
             0xc9 => {
                 let len = usize::try_from(read_u32_be(slice, &mut cursor)?)
-                    .map_err(|_| MALFORMED_MSGPACK_ERROR.to_string())?;
-                let len = len
-                    .checked_add(1)
-                    .ok_or_else(|| MALFORMED_MSGPACK_ERROR.to_string())?;
+                    .map_err(|_| malformed_msgpack_error())?;
+                let len = len.checked_add(1).ok_or_else(malformed_msgpack_error)?;
                 skip_bytes(slice, &mut cursor, len)?;
             }
-            0xca | 0xce | 0xd2 => skip_bytes(slice, &mut cursor, 4)?,
-            0xcb | 0xcf | 0xd3 => skip_bytes(slice, &mut cursor, 8)?,
+            0xca => {
+                if !read_f32_be(slice, &mut cursor)?.is_finite() {
+                    saw_non_finite_float = true;
+                }
+            }
+            0xcb => {
+                if !read_f64_be(slice, &mut cursor)?.is_finite() {
+                    saw_non_finite_float = true;
+                }
+            }
+            0xce | 0xd2 => skip_bytes(slice, &mut cursor, 4)?,
+            0xcf | 0xd3 => skip_bytes(slice, &mut cursor, 8)?,
             0xcc | 0xd0 => skip_bytes(slice, &mut cursor, 1)?,
             0xcd | 0xd1 | 0xd4 => skip_bytes(slice, &mut cursor, 2)?,
             0xd5 => skip_bytes(slice, &mut cursor, 3)?,
@@ -190,13 +294,13 @@ fn check_depth(slice: &[u8]) -> Result<(), String> {
                 &mut stack,
                 u64::from(read_u16_be(slice, &mut cursor)?)
                     .checked_mul(2)
-                    .ok_or_else(|| MALFORMED_MSGPACK_ERROR.to_string())?,
+                    .ok_or_else(malformed_msgpack_error)?,
             )?,
             0xdf => push_container(
                 &mut stack,
                 u64::from(read_u32_be(slice, &mut cursor)?)
                     .checked_mul(2)
-                    .ok_or_else(|| MALFORMED_MSGPACK_ERROR.to_string())?,
+                    .ok_or_else(malformed_msgpack_error)?,
             )?,
         }
 
@@ -206,7 +310,14 @@ fn check_depth(slice: &[u8]) -> Result<(), String> {
     }
 
     if cursor != slice.len() {
-        return Err(MALFORMED_MSGPACK_ERROR.to_string());
+        return Err(malformed_msgpack_error());
+    }
+
+    if saw_non_finite_float {
+        return Err((
+            MSGPACK_ERROR_UNSUPPORTED_VALUE,
+            "msgpack: non-finite float cannot be represented in JSON".to_owned(),
+        ));
     }
 
     Ok(())
@@ -233,28 +344,40 @@ pub unsafe extern "C" fn hew_msgpack_from_json(
     out_len: *mut usize,
 ) -> *mut u8 {
     if json_str.is_null() || out_len.is_null() {
-        set_msgpack_last_error("msgpack: null JSON input");
+        set_msgpack_last_error(MSGPACK_ERROR_CODEC_FAILED, "msgpack: null JSON input");
         return std::ptr::null_mut();
     }
     // SAFETY: json_str is a valid NUL-terminated C string per caller contract.
     let Some(s) = (unsafe { cstr_to_str(json_str) }) else {
-        set_msgpack_last_error("msgpack: JSON input was not valid UTF-8");
+        set_msgpack_last_error(
+            MSGPACK_ERROR_INVALID_JSON,
+            "msgpack: JSON input was not valid UTF-8",
+        );
         return std::ptr::null_mut();
     };
     let value = match serde_json::from_str::<serde_json::Value>(s) {
         Ok(value) => value,
         Err(err) => {
-            set_msgpack_last_error(format!("msgpack: failed to parse JSON input: {err}"));
+            set_msgpack_last_error(
+                MSGPACK_ERROR_INVALID_JSON,
+                format!("msgpack: failed to parse JSON input: {err}"),
+            );
             return std::ptr::null_mut();
         }
     };
-    let Ok(bytes) = rmp_serde::to_vec(&value) else {
-        set_msgpack_last_error("msgpack: failed to serialize to MessagePack");
-        return std::ptr::null_mut();
+    let bytes = match rmp_serde::to_vec(&value) {
+        Ok(bytes) => bytes,
+        Err(err) => {
+            set_encode_error(&err);
+            return std::ptr::null_mut();
+        }
     };
     let ptr = alloc_msgpack_bytes(&bytes);
     if ptr.is_null() {
-        set_msgpack_last_error("msgpack: allocation failed while returning encoded bytes");
+        set_msgpack_last_error(
+            MSGPACK_ERROR_CODEC_FAILED,
+            "msgpack: allocation failed while returning encoded bytes",
+        );
         // SAFETY: out_len is a valid pointer per caller contract.
         unsafe { *out_len = 0 };
         return std::ptr::null_mut();
@@ -279,26 +402,38 @@ pub unsafe extern "C" fn hew_msgpack_from_json(
 #[must_use]
 pub unsafe extern "C" fn hew_msgpack_to_json(data: *const u8, len: usize) -> *mut c_char {
     if data.is_null() || len == 0 {
-        set_msgpack_last_error("msgpack: invalid input buffer");
+        set_msgpack_last_error(MSGPACK_ERROR_CODEC_FAILED, "msgpack: invalid input buffer");
         return std::ptr::null_mut();
     }
     // SAFETY: data is valid for len bytes per caller contract.
     let slice = unsafe { std::slice::from_raw_parts(data, len) };
-    if let Err(err) = check_depth(slice) {
-        set_msgpack_last_error(err);
+    if let Err((kind, err)) = check_depth(slice) {
+        set_msgpack_last_error(kind, err);
         return std::ptr::null_mut();
     }
-    let Ok(value) = rmp_serde::from_slice::<serde_json::Value>(slice) else {
-        set_msgpack_last_error("msgpack: failed to deserialize input");
-        return std::ptr::null_mut();
+    let value = match rmp_serde::from_slice::<serde_json::Value>(slice) {
+        Ok(value) => value,
+        Err(err) => {
+            set_decode_error(&err);
+            return std::ptr::null_mut();
+        }
     };
-    let Ok(json) = serde_json::to_string(&value) else {
-        set_msgpack_last_error("msgpack: failed to serialize JSON output");
-        return std::ptr::null_mut();
+    let json = match serde_json::to_string(&value) {
+        Ok(json) => json,
+        Err(err) => {
+            set_msgpack_last_error(
+                MSGPACK_ERROR_UNSUPPORTED_VALUE,
+                format!("msgpack: failed to serialize JSON output: {err}"),
+            );
+            return std::ptr::null_mut();
+        }
     };
     let ptr = alloc_msgpack_string(&json);
     if ptr.is_null() {
-        set_msgpack_last_error("msgpack: allocation failed while returning JSON");
+        set_msgpack_last_error(
+            MSGPACK_ERROR_CODEC_FAILED,
+            "msgpack: allocation failed while returning JSON",
+        );
         return std::ptr::null_mut();
     }
     clear_msgpack_last_error();
@@ -311,8 +446,23 @@ pub unsafe extern "C" fn hew_msgpack_to_json(data: *const u8, len: usize) -> *mu
 /// Returns canonical empty (null) when the most recent codec call succeeded.
 /// Reading does not consume the detail; a later successful codec call clears it.
 #[no_mangle]
+#[must_use]
 pub extern "C" fn hew_msgpack_last_error() -> *mut HewString {
     string_from_str(&get_msgpack_last_error())
+}
+
+/// Return the structured error kind for this actor's last `MessagePack` error.
+///
+/// Discriminants:
+/// - `0`: ok (no error)
+/// - `1`: invalid JSON input (`InvalidJson`)
+/// - `2`: valid value that cannot be represented in the target format (`UnsupportedValue`)
+/// - `3`: malformed, truncated, or too-deep `MessagePack` input (`InvalidMsgpack`)
+/// - `4`: other codec, empty/null buffer, or allocation failure (`CodecFailed`)
+#[no_mangle]
+#[must_use]
+pub extern "C" fn hew_msgpack_last_error_kind() -> i32 {
+    get_msgpack_last_error_kind()
 }
 
 /// Free a `malloc_bytes` buffer previously returned by a `hew_msgpack_*`
@@ -391,10 +541,13 @@ fn bytes_triple_from_slice(data: &[u8]) -> BytesTriple {
     let Ok(len) = u32::try_from(data.len()) else {
         // Saturating here would hand back a silently truncated buffer that
         // reports success, so refuse the conversion instead.
-        set_msgpack_last_error(format!(
-            "msgpack: encoded output of {} bytes exceeds the maximum a bytes value can hold",
-            data.len()
-        ));
+        set_msgpack_last_error(
+            MSGPACK_ERROR_CODEC_FAILED,
+            format!(
+                "msgpack: encoded output of {} bytes exceeds the maximum a bytes value can hold",
+                data.len()
+            ),
+        );
         return BytesTriple {
             ptr: std::ptr::null_mut(),
             offset: 0,
@@ -419,7 +572,10 @@ pub unsafe extern "C" fn hew_msgpack_from_json_hew(json: *const HewString) -> By
     let value = match serde_json::from_str::<serde_json::Value>(s) {
         Ok(value) => value,
         Err(err) => {
-            set_msgpack_last_error(format!("msgpack: failed to parse JSON input: {err}"));
+            set_msgpack_last_error(
+                MSGPACK_ERROR_INVALID_JSON,
+                format!("msgpack: failed to parse JSON input: {err}"),
+            );
             return BytesTriple {
                 ptr: std::ptr::null_mut(),
                 offset: 0,
@@ -427,13 +583,16 @@ pub unsafe extern "C" fn hew_msgpack_from_json_hew(json: *const HewString) -> By
             };
         }
     };
-    let Ok(bytes) = rmp_serde::to_vec(&value) else {
-        set_msgpack_last_error("msgpack: failed to serialize to MessagePack");
-        return BytesTriple {
-            ptr: std::ptr::null_mut(),
-            offset: 0,
-            len: 0,
-        };
+    let bytes = match rmp_serde::to_vec(&value) {
+        Ok(bytes) => bytes,
+        Err(err) => {
+            set_encode_error(&err);
+            return BytesTriple {
+                ptr: std::ptr::null_mut(),
+                offset: 0,
+                len: 0,
+            };
+        }
     };
     clear_msgpack_last_error();
     bytes_triple_from_slice(&bytes)
@@ -452,7 +611,7 @@ pub unsafe extern "C" fn hew_msgpack_to_json_hew(v: *const BytesTriple) -> *mut 
     // SAFETY: v is null-or-valid per caller contract.
     let bytes = unsafe { bytes_slice_from_triple(v) };
     if bytes.is_empty() {
-        set_msgpack_last_error("msgpack: invalid input buffer");
+        set_msgpack_last_error(MSGPACK_ERROR_CODEC_FAILED, "msgpack: invalid input buffer");
         return std::ptr::null_mut();
     }
     // SAFETY: bytes slice is valid for its length.
@@ -499,6 +658,7 @@ mod tests {
         // SAFETY: encoded is a valid readable MessagePack buffer.
         let ptr = unsafe { hew_msgpack_to_json(encoded.as_ptr(), encoded.len()) };
         assert!(ptr.is_null());
+        assert_eq!(hew_msgpack_last_error_kind(), MSGPACK_ERROR_CODEC_FAILED);
         assert_eq!(
             get_msgpack_last_error(),
             "msgpack: allocation failed while returning JSON"
@@ -533,7 +693,7 @@ mod tests {
                     let wire = rmp_serde::from_slice::<serde_json::Value>(
                         std::slice::from_raw_parts(buf, len)
                     );
-                    set_msgpack_last_error("previous decode failed");
+                    set_msgpack_last_error(MSGPACK_ERROR_INVALID_MSGPACK, "previous decode failed");
                     let output = hew_msgpack_to_json(buf, len);
                     hew_msgpack_free(buf);
                     assert!(!output.is_null());
@@ -541,11 +701,12 @@ mod tests {
                         CStr::from_ptr(output).to_bytes()
                     );
                     hew_cabi::cabi::free_cstring(output); // CSTRING-FREE: str-open (decoded JSON)
+                    prop_assert_eq!(hew_msgpack_last_error_kind(), MSGPACK_ERROR_OK);
                     prop_assert_eq!(read_and_free_managed(hew_msgpack_last_error()), "");
 
                     let encoded = hew_msgpack_from_json_hew(input);
                     string_release(input);
-                    set_msgpack_last_error("previous decode failed");
+                    set_msgpack_last_error(MSGPACK_ERROR_INVALID_MSGPACK, "previous decode failed");
                     let decoded = hew_msgpack_to_json_hew(&raw const encoded);
                     hew_runtime::bytes::hew_bytes_drop(encoded.ptr);
                     assert!(!decoded.is_null());
@@ -555,6 +716,7 @@ mod tests {
                     prop_assert_eq!(&read_json(parsed), &model);
                     prop_assert_eq!(&wire.unwrap(), &model);
                     prop_assert_eq!(raw.unwrap(), model);
+                    prop_assert_eq!(hew_msgpack_last_error_kind(), MSGPACK_ERROR_OK);
                     prop_assert_eq!(read_and_free_managed(hew_msgpack_last_error()), "");
                 }
             }
@@ -719,26 +881,101 @@ mod tests {
 
     #[test]
     fn to_json_never_writes_a_number_json_parse_refuses() {
-        // float64 infinity and NaN have no JSON number form.
+        // float64 infinity and NaN have no JSON number form and are refused as UnsupportedValue.
         for bits in [f64::INFINITY, f64::NEG_INFINITY, f64::NAN] {
             let mut msgpack = vec![0x91, 0xcb];
             msgpack.extend_from_slice(&bits.to_be_bytes());
-            // SAFETY: msgpack is a valid buffer; the result is released once.
+            // SAFETY: msgpack is a valid buffer.
             unsafe {
                 let out = hew_msgpack_to_json(msgpack.as_ptr(), msgpack.len());
-                if out.is_null() {
-                    continue;
-                }
-                let text = CStr::from_ptr(out).to_str().unwrap().to_owned();
-                hew_cabi::cabi::free_cstring(out);
-                let doc = crate::test_string::ManagedString::new(&text);
-                let value = crate::json::hew_json_parse(doc.as_ptr());
-                assert!(
-                    !value.is_null(),
-                    "{bits} became {text}, which json.parse refuses"
+                assert!(out.is_null(), "{bits} must be refused for JSON output");
+                assert_eq!(
+                    hew_msgpack_last_error_kind(),
+                    MSGPACK_ERROR_UNSUPPORTED_VALUE
                 );
-                crate::json::hew_json_free(value);
+                assert!(read_and_free_managed(hew_msgpack_last_error()).contains("non-finite"));
             }
+        }
+        // float32 infinity and NaN are refused the same way.
+        for bits in [f32::INFINITY, f32::NEG_INFINITY, f32::NAN] {
+            let mut msgpack = vec![0x91, 0xca];
+            msgpack.extend_from_slice(&bits.to_be_bytes());
+            // SAFETY: msgpack is a valid buffer.
+            unsafe {
+                let out = hew_msgpack_to_json(msgpack.as_ptr(), msgpack.len());
+                assert!(out.is_null(), "{bits} must be refused for JSON output");
+                assert_eq!(
+                    hew_msgpack_last_error_kind(),
+                    MSGPACK_ERROR_UNSUPPORTED_VALUE
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn error_kind_classifies_json_unsupported_malformed_and_codec_failures() {
+        let mut len: usize = 0;
+
+        // 1. InvalidJson
+        let bad_json = CString::new("{not valid json").unwrap();
+        // SAFETY: bad_json is a valid C string; len is writable.
+        unsafe {
+            assert!(hew_msgpack_from_json(bad_json.as_ptr(), &raw mut len).is_null());
+            assert_eq!(hew_msgpack_last_error_kind(), MSGPACK_ERROR_INVALID_JSON);
+            assert!(read_and_free_managed(hew_msgpack_last_error()).contains("parse JSON"));
+        }
+
+        // 2. UnsupportedValue (MessagePack binary buffer and non-string map key)
+        let bin_payload: &[u8] = &[0xc4, 0x02, 0xde, 0xad];
+        // SAFETY: bin_payload is a valid buffer.
+        unsafe {
+            assert!(hew_msgpack_to_json(bin_payload.as_ptr(), bin_payload.len()).is_null());
+            assert_eq!(
+                hew_msgpack_last_error_kind(),
+                MSGPACK_ERROR_UNSUPPORTED_VALUE
+            );
+        }
+        let int_key_map: &[u8] = &[0x81, 0x01, 0x02];
+        // SAFETY: int_key_map is a valid buffer.
+        unsafe {
+            assert!(hew_msgpack_to_json(int_key_map.as_ptr(), int_key_map.len()).is_null());
+            assert_eq!(
+                hew_msgpack_last_error_kind(),
+                MSGPACK_ERROR_UNSUPPORTED_VALUE
+            );
+        }
+
+        // 3. InvalidMsgpack (reserved 0xc1 and truncated array)
+        let reserved: &[u8] = &[0xc1];
+        let truncated: &[u8] = &[0x92, 0x01];
+        // SAFETY: reserved and truncated are valid buffers.
+        unsafe {
+            assert!(hew_msgpack_to_json(reserved.as_ptr(), reserved.len()).is_null());
+            assert_eq!(hew_msgpack_last_error_kind(), MSGPACK_ERROR_INVALID_MSGPACK);
+            assert!(hew_msgpack_to_json(truncated.as_ptr(), truncated.len()).is_null());
+            assert_eq!(hew_msgpack_last_error_kind(), MSGPACK_ERROR_INVALID_MSGPACK);
+        }
+
+        // 4. CodecFailed (null triple preserves exact message and kind=4)
+        // SAFETY: null triple is an accepted empty input.
+        unsafe {
+            assert!(hew_msgpack_to_json_hew(std::ptr::null()).is_null());
+            assert_eq!(hew_msgpack_last_error_kind(), MSGPACK_ERROR_CODEC_FAILED);
+            assert_eq!(
+                read_and_free_managed(hew_msgpack_last_error()),
+                "msgpack: invalid input buffer"
+            );
+        }
+
+        // 5. Success clears kind back to 0.
+        let valid = [0x90_u8];
+        // SAFETY: valid is a valid buffer.
+        unsafe {
+            let out = hew_msgpack_to_json(valid.as_ptr(), valid.len());
+            assert!(!out.is_null());
+            assert_eq!(hew_msgpack_last_error_kind(), MSGPACK_ERROR_OK);
+            assert_eq!(read_and_free_managed(hew_msgpack_last_error()), "");
+            hew_cabi::cabi::free_cstring(out);
         }
     }
 

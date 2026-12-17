@@ -122,8 +122,8 @@ fn garbage() -> bytes {
 fn test_gzip_decompress_reports_a_malformed_stream_as_a_failure() {
     match compress.gzip_decompress(garbage(), DEFAULT_DECOMPRESS_LIMIT) {
         .Ok(out) => panic(f"expected a malformed gzip stream to fail, got {out.len()} bytes"),
-        .Err(.Decompress(reason)) => assert(reason.len() > 0),
-        .Err(other) => panic(f"expected a decompression failure, got {other}"),
+        .Err(.CorruptInput(reason)) => assert(reason.len() > 0),
+        .Err(other) => panic(f"expected CorruptInput, got {other}"),
     }
 }
 
@@ -131,8 +131,8 @@ fn test_gzip_decompress_reports_a_malformed_stream_as_a_failure() {
 fn test_zlib_decompress_reports_a_malformed_stream_as_a_failure() {
     match compress.zlib_decompress(garbage(), DEFAULT_DECOMPRESS_LIMIT) {
         .Ok(out) => panic(f"expected a malformed zlib stream to fail, got {out.len()} bytes"),
-        .Err(.Decompress(reason)) => assert(reason.len() > 0),
-        .Err(other) => panic(f"expected a decompression failure, got {other}"),
+        .Err(.CorruptInput(reason)) => assert(reason.len() > 0),
+        .Err(other) => panic(f"expected CorruptInput, got {other}"),
     }
 }
 
@@ -173,7 +173,10 @@ fn test_decompress_rejects_a_negative_output_limit() {
     };
     match compress.gzip_decompress(compressed, -1) {
         .Ok(out) => panic(f"expected a negative limit to be rejected, got {out.len()} bytes"),
-        .Err(error) => assert(error == compress.CompressError.Decompress("max output length must be non-negative, got -1")),
+        .Err(error) => {
+            assert(error == compress.CompressError.InvalidLimit(-1));
+            assert(f"{error}".contains("-1"));
+        }
     }
 }
 
@@ -189,7 +192,10 @@ fn test_decompress_rejects_output_over_the_limit() {
     };
     match compress.zlib_decompress(compressed, 8) {
         .Ok(out) => panic(f"expected the output limit to be enforced, got {out.len()} bytes"),
-        .Err(error) => assert(error == compress.CompressError.Decompress("output exceeded 8 byte limit")),
+        .Err(error) => {
+            assert(error == compress.CompressError.OutputLimitExceeded(8));
+            assert(f"{error}".contains("8 byte limit"));
+        }
     }
 }
 
@@ -215,7 +221,28 @@ fn test_codec_failure_does_not_leak_into_the_next_call() {
 fn test_gzip_decompress_returns_err_for_a_malformed_stream() {
     match compress.gzip_decompress(garbage(), DEFAULT_DECOMPRESS_LIMIT) {
         .Ok(_) => panic("malformed gzip unexpectedly succeeded"),
-        .Err(.Decompress(reason)) => assert(reason.len() > 0),
-        .Err(other) => panic(f"expected a decompression failure, got {other}"),
+        .Err(.CorruptInput(reason)) => assert(reason.len() > 0),
+        .Err(other) => panic(f"expected CorruptInput, got {other}"),
     }
+}
+
+#[test]
+fn test_deflate_decompress_reports_a_malformed_stream_as_corrupt_input() {
+    match compress.deflate_decompress(garbage(), DEFAULT_DECOMPRESS_LIMIT) {
+        .Ok(_) => panic("malformed deflate unexpectedly succeeded"),
+        .Err(.CorruptInput(reason)) => assert(reason.len() > 0),
+        .Err(other) => panic(f"expected CorruptInput, got {other}"),
+    }
+}
+
+#[test]
+fn test_compress_error_display_formatting() {
+    let bad_limit = compress.CompressError.InvalidLimit(-5);
+    let over_limit = compress.CompressError.OutputLimitExceeded(16);
+    let corrupt = compress.CompressError.CorruptInput("bad header");
+    let failed = compress.CompressError.CodecFailed("allocation failed");
+    assert(f"{bad_limit}" == "compress: invalid output limit -5");
+    assert(f"{over_limit}" == "compress: output exceeded 16 byte limit");
+    assert(f"{corrupt}" == "compress: corrupt input: bad header");
+    assert(f"{failed}" == "compress: codec failed: allocation failed");
 }

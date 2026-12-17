@@ -20,8 +20,10 @@ fn one_frame() -> i64 {
     };
     let codec_len = match compress.gzip_decompress("not-a-gzip".to_bytes(), 1024) {
         .Ok(data) => data.len(),
-        .Err(.Decompress(reason)) => reason.len(),
-        .Err(.Compress(reason)) => reason.len(),
+        .Err(.CorruptInput(reason)) => reason.len(),
+        .Err(.CodecFailed(reason)) => reason.len(),
+        .Err(.InvalidLimit(_)) => 1,
+        .Err(.OutputLimitExceeded(_)) => 1,
     };
     let process_discard = match process.run("printf discarded") {
         .Ok(_) => 1,

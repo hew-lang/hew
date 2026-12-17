@@ -36,15 +36,18 @@ fn codecs() {
     let compressed = compress.gzip_compress(source) handle error { panic(f"{error}") };
     let expanded = compress.gzip_decompress(compressed, 1024) handle error { panic(f"{error}") };
     assert(expanded == source);
-    // Codec errors must be ordinary managed strings, including after a
-    // successful byte result. A later success must not retain the old error.
+    // Codec errors must classify failures distinctly and format cleanly,
+    // including after a successful byte result. A later success must not retain
+    // the old error.
     match compress.gzip_decompress(source, 1024) {
         .Ok(_) => panic("invalid gzip unexpectedly decoded"),
-        .Err(reason) => assert(f"{reason}".len() > 0),
+        .Err(.CorruptInput(reason)) => assert(!reason.is_empty()),
+        .Err(other) => panic(f"expected CorruptInput, got {other}"),
     }
     match compress.gzip_decompress(compressed, 2) {
         .Ok(_) => panic("gzip output limit was ignored"),
-        .Err(reason) => assert(f"{reason}".len() > 0),
+        .Err(.OutputLimitExceeded(limit)) => assert(limit == 2),
+        .Err(other) => panic(f"expected OutputLimitExceeded, got {other}"),
     }
     let again = compress.gzip_decompress(compressed, 1024) handle error { panic(f"{error}") };
     assert(again == source);

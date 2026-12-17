@@ -42,21 +42,23 @@ fn test_try_from_json_invalid_surfaces_reason() {
     let result = msgpack.from_json("{not valid json!!!");
     match result {
         .Ok(_) => panic("expected invalid JSON to fail"),
-        .Err(msg) => {
-            assert(f"{msg}".contains("msgpack:"));
-            assert(f"{msg}".contains("parse JSON"));
+        .Err(.InvalidJson(reason)) => {
+            assert(reason.contains("msgpack:"));
+            assert(reason.contains("parse JSON"));
         }
+        .Err(other) => panic(f"expected InvalidJson, got {other}"),
     }
 }
 
 #[test]
 fn test_try_to_json_empty_surfaces_reason() {
     // An empty buffer holds no MessagePack value at all; decoding it must
-    // surface the specific reason rather than an empty JSON string.
+    // surface CodecFailed with the specific reason rather than an empty JSON string.
     let result = msgpack.to_json(bytes []);
     match result {
         .Ok(_) => panic("expected empty input to fail"),
-        .Err(msg) => assert(f"{msg}".contains("invalid input buffer")),
+        .Err(.CodecFailed(reason)) => assert(reason.contains("invalid input buffer")),
+        .Err(other) => panic(f"expected CodecFailed, got {other}"),
     }
 }
 
@@ -65,8 +67,43 @@ fn test_try_to_json_rejects_overflowing_ext32_length() {
     let result = msgpack.to_json(bytes [201, 255, 255, 255, 255, 0]);
     match result {
         .Ok(_) => panic("expected overflowing ext32 length to fail"),
-        .Err(msg) => assert(f"{msg}".contains("malformed input")),
+        .Err(.InvalidMsgpack(reason)) => assert(reason.contains("malformed input")),
+        .Err(other) => panic(f"expected InvalidMsgpack, got {other}"),
     }
+}
+
+#[test]
+fn test_try_to_json_rejects_non_finite_float_as_unsupported_value() {
+    // 0xcb followed by IEEE 754 +Infinity (0x7ff0000000000000).
+    let result = msgpack.to_json(bytes [203, 127, 240, 0, 0, 0, 0, 0, 0]);
+    match result {
+        .Ok(json) => panic(f"expected +Inf to fail, got {json}"),
+        .Err(.UnsupportedValue(reason)) => assert(reason.contains("non-finite")),
+        .Err(other) => panic(f"expected UnsupportedValue, got {other}"),
+    }
+}
+
+#[test]
+fn test_try_to_json_rejects_binary_value_as_unsupported_value() {
+    // 0xc4 0x02 0xde 0xad = bin8(2 bytes), which has no direct JSON representation.
+    let result = msgpack.to_json(bytes [196, 2, 222, 173]);
+    match result {
+        .Ok(json) => panic(f"expected bin8 to fail, got {json}"),
+        .Err(.UnsupportedValue(reason)) => assert(reason.contains("msgpack:")),
+        .Err(other) => panic(f"expected UnsupportedValue, got {other}"),
+    }
+}
+
+#[test]
+fn test_msgpack_error_display_formatting() {
+    let invalid_json = msgpack.MsgpackError.InvalidJson("unexpected EOF");
+    let unsupported = msgpack.MsgpackError.UnsupportedValue("NaN");
+    let invalid_mp = msgpack.MsgpackError.InvalidMsgpack("truncated");
+    let codec_failed = msgpack.MsgpackError.CodecFailed("out of memory");
+    assert(f"{invalid_json}" == "msgpack: invalid JSON: unexpected EOF");
+    assert(f"{unsupported}" == "msgpack: unsupported value: NaN");
+    assert(f"{invalid_mp}" == "msgpack: invalid MessagePack: truncated");
+    assert(f"{codec_failed}" == "msgpack: codec failed: out of memory");
 }
 
 #[test]
@@ -303,6 +340,7 @@ fn test_try_to_json_rejects_a_truncated_buffer() {
     truncated.push(146);
     match msgpack.to_json(truncated) {
         .Ok(json) => panic(f"expected a truncated buffer to fail, got {json}"),
-        .Err(reason) => assert(f"{reason}".contains("msgpack:")),
+        .Err(.InvalidMsgpack(reason)) => assert(reason.contains("msgpack:")),
+        .Err(other) => panic(f"expected InvalidMsgpack, got {other}"),
     }
 }

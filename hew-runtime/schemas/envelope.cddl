@@ -45,6 +45,10 @@ wire-frame = control-frame / envelope-frame
 ; ctrl_kind = 10 carries setup-result-payload (link setup acknowledgement).
 ; ctrl_kind = 11 carries service-offer-payload (authenticated service offer).
 ; ctrl_kind = 12 carries setup-result-payload (recipient offer-admission acknowledgement).
+; ctrl_kind = 13 carries relay-open           (open an end-to-end authenticated relay circuit).
+; ctrl_kind = 14 carries relay-chunk          (forward opaque protected bytes on a relay circuit).
+; ctrl_kind = 15 carries relay-close          (close a relay circuit).
+; ctrl_kind = 16 carries service-retract      (retract a closed service grant; requires feature bit 5).
 
 control-frame = {
     1 => wire-version, ; version
@@ -100,8 +104,8 @@ link-req-payload = {
     1 => location, ; linker
     2 => uint, ; ref_id: linker's local link-registration id
     3 => location, ; target
-    4 => uint, ; policy_tag: PartitionPolicy discriminant (0..4)
-    5 => uint, ; reciprocate: 1 = original request, 0 = reverse (bounds the
+    4 => 0..4, ; policy_tag: PartitionPolicy discriminant (0..4)
+    5 => 0..1, ; reciprocate: 1 = original request, 0 = reverse (bounds the
                                    ; bidirectional handshake to one round trip)
     6 => uint, ; setup_id: zero for unlink
     7 => uint, ; grant_id: same export grant as ordinary actor calls

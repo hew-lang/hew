@@ -6810,10 +6810,10 @@ contract supplies an authority summary.
 Distributed delegation requires an authenticated narrowed service reference,
 not a serialized native handle, path or forgeable identifier. Its contract must
 bind issuer, recipient, incarnation and rights, and define whether and how
-rights may be delegated onward or discovered through a registry. Ordinary
-`Node.lookup` returns a `Location`, which provides discovery rather than
-authorization. Authenticated service grants provide ordinary actor handles
-with narrowed rights. Confinement admits invocation through these supplied authenticated actor
+rights may be delegated onward or discovered through a registry.
+`Node.lookup<A>` returns a handle only to a caller that the name's publication
+admits (§11), and session exports grant one session; both provide ordinary
+actor handles with narrowed rights. Confinement admits invocation through these supplied authenticated actor
 handles independently of their placement. Acquiring peers or discovering service
 authority through ambient registries remains unavailable inside confinement.
 
@@ -9602,8 +9602,8 @@ Hew tooling provides:
 
 - `hew wire check --against <schema>` to enforce these rules during builds or CI.
   When the baseline publishes service operations, the check also compares
-  their parameters, replies and declared failure behaviour. Concrete services
-  require exact wire identities (§2.1.1).
+  their parameters, replies and declared failure behaviour, by the same
+  structural rule the runtime applies at admission (below).
 - `hew wire emit file.hew --actor Name` writes the selected public service
   declaration and its wire types as a Hew module. A simple name selects
   an actor in the entry module. A qualified name selects a public actor
@@ -9612,6 +9612,29 @@ Hew tooling provides:
   owner in the interface when the actor exports its own handlers. For an
   actor implementing a named interface, the declared contract governs.
   `hew wire check` can compare the provider entry with that qualified view.
+
+**Structural compatibility at admission (normative).** A remote call, a
+lookup and a session offer are admitted when the two sides' contracts are
+structurally compatible, not when their schemas are identical. Contracts are
+compared operation by operation and payload type by payload type, by field
+and variant number. These changes are compatible, so old and new versions of
+a service can exchange messages during a rolling upgrade:
+
+- adding an `optional` field with a fresh number;
+- removing an `optional` field and reserving its number;
+- adding a receive handler or interface operation;
+- adding a variant to an `#[open]` enum (§3.1).
+
+Every other change to a contract a peer uses is breaking: changing a field's
+type or number, adding a required field, changing a field between required
+and `optional`, removing an operation the peer calls, changing an operation's
+parameters, reply or declared failure, and adding a variant to a closed enum.
+A breaking difference is refused with a typed error before any handler or
+interceptor runs: `LookupError.TypeMismatch` at lookup, and the
+incompatible-offer error at a session offer (HEW-DIST-SPEC §7.1). A handle
+that lookup or an offer produced has passed this check, so its calls are not
+refused for their contract. Compatibility does not establish that the
+implementation keeps its business promises.
 
 ### 7.3 Encoding Formats
 
@@ -9690,6 +9713,13 @@ enum Status {
 // Status.Active    -> CBOR integer: 1
 // Status.Completed -> CBOR integer: 2
 ```
+
+A closed wire enum refuses a tag it does not know. An `#[open]` wire enum
+decodes an unknown tag, with whatever payload it carries, into the enum's
+built-in unknown-variant value instead. That value has no name a program can
+write: only a `_` arm matches it, and it cannot be constructed. A newer peer can
+therefore send a variant an older reader does not know without faulting the
+reader's match.
 
 ##### 7.3.1.4 Optional Field Handling
 
@@ -10460,23 +10490,40 @@ in the type system:
 - `Node.connect(addr) -> Result<(), NodeError>` makes an explicit dial.
   `Node.shutdown()` returns `()`.
 
-**The registry knows the actor's type (normative).**
-`Node.register(name, actor: A) -> Result<(), RegisterError>` records `A`'s
-type identity beside the handle. `whereis<A>(name) -> Result<A, LookupError>`
-compares the two and answers `Err(LookupError.TypeMismatch)` when they
-disagree, so a name never produces a handle of a type it was not registered
-as. Instantiations of one generic actor are different types. `A` must be an
-actor type.
+**Publishing and lookup (normative).** One verb names an actor for others to
+find:
 
-`Node.register` is the one registration verb: it registers locally whether or
-not a node has started, and publishes the actor's `Location` cluster-wide once
-one has; names registered earlier are published when the node starts. It
-answers `RegisterError.InvalidName` for an empty name or one holding a NUL,
-and `RegisterError.Dead` for an actor that has ended. Registering a name again
-repoints it. `Node.unregister(name)` withdraws the name locally and
-cluster-wide. `whereis` reads the local names only, and a name whose actor has
-ended answers `NotFound`. `Node.lookup(name) -> Result<Location, LookupError>`
-returns discovery metadata, never a callable handle.
+```hew,ignore
+let publication = Node.publish("counter", counter, visibility: .Cluster)?;
+// ...
+publication.close();
+```
+
+`Node.publish(name, actor: A, visibility: ...)` returns a `Publication<A>`
+resource. The visibility says who may look the name up: this process only
+(local), every admitted member of the cluster, or the members a peer filter
+admits. Publishing works whether or not a node has started; a name published
+before `Node.start` becomes visible to the cluster when the node starts. It
+fails with `RegisterError.InvalidName` for an empty name or one holding a NUL,
+and `RegisterError.Dead` for an actor that has ended. There is no separate
+registration verb.
+
+`Node.lookup<A>(name) -> Result<A, LookupError>` is the one lookup. It returns
+an ordinary actor value of type `A`, whether the publication is on this node
+or another, and works the same for both. It enforces the publication's
+visibility: a caller outside it gets `LookupError.NotFound`, exactly as for a
+name that does not exist, so lookup never reveals more than the publisher
+chose. The registry records `A`'s contract beside the name; a lookup whose
+`A` is incompatible with it (§7.2) answers `LookupError.TypeMismatch`.
+Instantiations of one generic actor are different types. `A` must be an actor
+type or an interface.
+
+The `Publication` is the publisher's control over what it granted. Closing it,
+or letting it leave scope, withdraws the name and revokes every handle that
+lookups through it produced: their later calls answer `ActorError.Dead`. An
+actor that ends withdraws its publications. `peer.export` remains the grant to
+one authenticated session (HEW-DIST-SPEC §7.1); it is not a second way to
+publish.
 
 **Distributed operations:**
 
@@ -10494,9 +10541,16 @@ returns discovery metadata, never a callable handle.
   proving gate.
 
 Peers prove possession of their node signing keys and satisfy the configured
-admission policy. Actor calls across nodes also need an authenticated service
-grant (HEW-DIST-SPEC.md §3 and §7.1). The transport's own evidence must be
-distinguished from source-language execution evidence.
+admission policy. Actor calls across nodes also need a grant: a publication
+whose visibility admits the caller, or a session export (HEW-DIST-SPEC.md §3,
+§7 and §7.1). The transport's own evidence must be distinguished from
+source-language execution evidence.
+
+**Scale (normative).** The distributed core serves small clusters of
+long-lived services: tens of nodes, with a design bound of about 64. Its
+membership, failure detection and lookup are specified and tested at that
+scale. Larger meshes, service discovery systems and virtual-actor platforms
+are packages built on these primitives (§1.1).
 
 ---
 

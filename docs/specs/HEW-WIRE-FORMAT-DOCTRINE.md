@@ -72,7 +72,11 @@ portable declaration ownership for named types (`Actor.handler<string>`).
 Distinct actor substitutions remain distinct even when their payload layouts
 are identical. The receiver resolves the
 identity within the target actor's registered codecs. Handler reordering and
-local dispatch numbering therefore do not change the protocol.
+local dispatch numbering therefore do not change the protocol. Admission
+compares the two sides' service contracts structurally, not by an exact
+digest of the schema: compatible evolution such as an added optional field,
+an added handler or a reserved number passes, and a breaking change is
+refused with a typed error (language spec §7.2).
 
 Replies use key 5 status `0` for success, `1` for failure after admission or
 unknown admission, and `3` for definitely not admitted, with no target or source
@@ -117,8 +121,10 @@ The body shapes (the `wire-body` rule and its parts):
   "map-of-one"): the value itself for one positional field, an array for
   several, a map keyed by text key for named fields. Each variant has a stable tag, assigned automatically or explicitly
   (`Joined(string) @1;`). The reader accepts exactly these
-  shapes and fails closed on an unknown tag, a multi-entry map, or a payload
-  of the wrong shape.
+  shapes and fails closed on a multi-entry map or a payload of the wrong
+  shape. An unknown tag fails closed for a closed enum; an `#[open]` enum
+  decodes it, with its payload, into the enum's built-in unknown-variant
+  value, which only a `_` arm matches (language spec §7.3.1.3).
 - The **leaf floor** is scalars (CBOR int / uint / bool / float), `string`
   (CBOR text), `bytes` (CBOR byte string), `Option<T>` (`null` for `None`,
   the inner encoding for `Some`), `Vec<T>` (a CBOR array), `HashMap<K, V>`

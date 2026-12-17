@@ -36,7 +36,31 @@ fn test_module_try_send_bad_port_surfaces_reason() {
     let result = smtp.send("localhost", 999999, "u", "p", "a@example.com", "b@example.com", "s", "b");
     match result {
         .Ok(_) => panic("expected an out-of-range port to fail"),
-        .Err(msg) => assert(f"{msg}".contains("out of range")),
+        .Err(err) => {
+            assert(f"{err}".contains("out of range"));
+            match err {
+                smtp.SmtpError.InvalidInput(detail) => assert(detail.contains("out of range")),
+                _ => panic(f"expected InvalidInput, got {err}"),
+            }
+        }
+    }
+}
+
+#[test]
+#[real_time]
+fn test_connect_empty_host_returns_invalid_input() {
+    match smtp.connect("", 587, "u", "p") {
+        .Ok(conn) => {
+            conn.close();
+            panic("expected empty host to fail");
+        }
+        .Err(err) => {
+            assert(f"{err}".contains("host is empty"));
+            match err {
+                smtp.SmtpError.InvalidInput(detail) => assert(detail.contains("host is empty")),
+                _ => panic(f"expected InvalidInput, got {err}"),
+            }
+        }
     }
 }
 
@@ -53,7 +77,13 @@ fn test_connect_to_a_closed_port_is_a_failure_not_a_live_conn() {
             conn.close();
             panic("expected a connect to a closed port to fail");
         }
-        .Err(msg) => assert(f"{msg}".contains("cannot reach")),
+        .Err(err) => {
+            assert(f"{err}".contains("cannot reach"));
+            match err {
+                smtp.SmtpError.Connect(detail) => assert(detail.contains("cannot reach")),
+                _ => panic(f"expected Connect, got {err}"),
+            }
+        }
     }
 }
 
@@ -66,7 +96,13 @@ fn test_connect_tls_to_a_closed_port_is_a_failure_not_a_live_conn() {
             conn.close();
             panic("expected a TLS connect to a closed port to fail");
         }
-        .Err(msg) => assert(f"{msg}".contains("cannot reach")),
+        .Err(err) => {
+            assert(f"{err}".contains("cannot reach"));
+            match err {
+                smtp.SmtpError.Connect(detail) => assert(detail.contains("cannot reach")),
+                _ => panic(f"expected Connect, got {err}"),
+            }
+        }
     }
 }
 
@@ -84,7 +120,13 @@ fn test_module_try_send_oversized_i64_port_does_not_wrap() {
     let result = smtp.send("localhost", 4294967883, "u", "p", "a@example.com", "b@example.com", "s", "b");
     match result {
         .Ok(_) => panic("expected an oversized i64 port to fail, not wrap into a valid port"),
-        .Err(msg) => assert(f"{msg}".contains("out of range")),
+        .Err(err) => {
+            assert(f"{err}".contains("out of range"));
+            match err {
+                smtp.SmtpError.InvalidInput(detail) => assert(detail.contains("out of range")),
+                _ => panic(f"expected InvalidInput, got {err}"),
+            }
+        }
     }
 }
 
@@ -94,7 +136,13 @@ fn test_module_try_send_html_oversized_i64_port_does_not_wrap() {
     let result = smtp.send_html("localhost", 4294967883, "u", "p", "a@example.com", "b@example.com", "s", "<b>b</b>");
     match result {
         .Ok(_) => panic("expected an oversized i64 port to fail, not wrap into a valid port"),
-        .Err(msg) => assert(f"{msg}".contains("out of range")),
+        .Err(err) => {
+            assert(f"{err}".contains("out of range"));
+            match err {
+                smtp.SmtpError.InvalidInput(detail) => assert(detail.contains("out of range")),
+                _ => panic(f"expected InvalidInput, got {err}"),
+            }
+        }
     }
 }
 
@@ -106,7 +154,13 @@ fn test_conn_connect_oversized_i64_port_rejects_before_relay_init() {
             conn.close();
             panic("expected an oversized port to be rejected, not wrapped");
         }
-        .Err(msg) => assert(f"{msg}".contains("out of range")),
+        .Err(err) => {
+            assert(f"{err}".contains("out of range"));
+            match err {
+                smtp.SmtpError.InvalidInput(detail) => assert(detail.contains("out of range")),
+                _ => panic(f"expected InvalidInput, got {err}"),
+            }
+        }
     }
 }
 
@@ -118,6 +172,12 @@ fn test_conn_connect_tls_oversized_i64_port_rejects_before_relay_init() {
             conn.close();
             panic("expected an oversized port to be rejected, not wrapped");
         }
-        .Err(msg) => assert(f"{msg}".contains("out of range")),
+        .Err(err) => {
+            assert(f"{err}".contains("out of range"));
+            match err {
+                smtp.SmtpError.InvalidInput(detail) => assert(detail.contains("out of range")),
+                _ => panic(f"expected InvalidInput, got {err}"),
+            }
+        }
     }
 }

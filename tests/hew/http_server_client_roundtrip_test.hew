@@ -123,3 +123,30 @@ fn test_invalid_limits_never_open_a_listener() {
     let server = http.listen_with("127.0.0.1:0", valid).expect("a positive submillisecond timeout rounds up");
     server.close();
 }
+
+#[test]
+#[real_time]
+fn test_server_request_header_and_timeout_errors_report_invalid_argument() {
+    let server = http.listen("127.0.0.1:0").expect("listen");
+    match server.set_request_timeout(0ns) {
+        .Err(net.NetError.InvalidArgument(detail)) => assert(!detail.is_empty()),
+        _ => panic("non-positive timeout must return InvalidArgument"),
+    }
+    let port = server.port();
+    let client = spawn Client { url: f"http://127.0.0.1:{port}/headers", status: 0, body: "" };
+    let fetching = fork client.fetch(0);
+    let req = server.accept().expect("accept connection");
+    assert(req.header("x-absent").expect("absent header") == .None);
+    match req.header("") {
+        .Err(net.NetError.InvalidArgument(detail)) => assert(detail.contains("empty")),
+        _ => panic("empty request header name must return InvalidArgument"),
+    }
+    match req.header("bad\0header") {
+        .Err(net.NetError.InvalidArgument(detail)) => assert(detail.contains("NUL")),
+        _ => panic("NUL in request header name must return InvalidArgument"),
+    }
+    assert(!req.headers().expect("request headers").is_empty());
+    req.respond_text(200, "ok").expect("respond");
+    server.close();
+    assert((await fetching).is_ok());
+}

@@ -16,10 +16,118 @@ use lettre::message::{header::ContentType, Mailbox};
 use lettre::transport::smtp::authentication::Credentials;
 use lettre::{Message, SmtpTransport, Transport};
 
-fn set_smtp_last_error(msg: impl Into<String>) {
-    hew_runtime::parse_error_slot::set_error(
+/// Structured error-kind tags for [`hew_smtp_last_error_kind`].
+///
+/// Mirrors the `SMTP_ERR_*` constants in `std/net/smtp/smtp.hew`.
+const SMTP_ERR_NONE: i32 = 0;
+const SMTP_ERR_INVALID_INPUT: i32 = 1;
+const SMTP_ERR_CONNECT: i32 = 2;
+const SMTP_ERR_AUTH_FAILED: i32 = 3;
+const SMTP_ERR_TRANSIENT: i32 = 4;
+const SMTP_ERR_PERMANENT: i32 = 5;
+const SMTP_ERR_TIMED_OUT: i32 = 6;
+const SMTP_ERR_CANCELLED: i32 = 7;
+
+/// Pack `(kind, code)` into the actor-scoped `i64` slot on `ErrorSlotKind::Smtp`.
+///
+/// The low 8 bits store the `SMTP_ERR_*` kind tag (`0..=7`), and bits `8..24`
+/// store the 3-digit SMTP reply code (`0..=65535`). Packing into the existing
+/// actor-scoped `errno` slot guarantees that `hew_smtp_last_error`,
+/// `hew_smtp_last_error_kind`, `hew_smtp_last_error_code` and
+/// `hew_smtp_was_cancelled` stay coherent when an actor migrates across worker
+/// threads and are reclaimed automatically on actor cleanup.
+fn pack_smtp_meta(kind: i32, code: i64) -> i64 {
+    let kind_bits = i64::from(kind) & 0xFF;
+    let code_bits = (code & 0xFFFF) << 8;
+    kind_bits | code_bits
+}
+
+fn unpack_smtp_kind(packed: i64) -> i32 {
+    i32::try_from(packed & 0xFF).unwrap_or(SMTP_ERR_NONE)
+}
+
+fn unpack_smtp_code(packed: i64) -> i64 {
+    (packed >> 8) & 0xFFFF
+}
+
+/// Structured SMTP failure preserved from validation or `lettre`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct SmtpFailure {
+    kind: i32,
+    code: i64,
+    message: String,
+}
+
+impl SmtpFailure {
+    fn new(kind: i32, code: i64, message: impl Into<String>) -> Self {
+        Self {
+            kind,
+            code,
+            message: message.into(),
+        }
+    }
+
+    fn invalid_input(message: impl Into<String>) -> Self {
+        Self::new(SMTP_ERR_INVALID_INPUT, 0, message)
+    }
+
+    fn connect(message: impl Into<String>) -> Self {
+        Self::new(SMTP_ERR_CONNECT, 0, message)
+    }
+
+    fn cancelled(message: impl Into<String>) -> Self {
+        Self::new(SMTP_ERR_CANCELLED, 0, message)
+    }
+}
+
+fn has_io_timeout_source(err: &(dyn std::error::Error + 'static)) -> bool {
+    let mut current = err.source();
+    while let Some(source) = current {
+        if let Some(io_err) = source.downcast_ref::<std::io::Error>() {
+            if matches!(
+                io_err.kind(),
+                std::io::ErrorKind::TimedOut | std::io::ErrorKind::WouldBlock
+            ) {
+                return true;
+            }
+        }
+        current = source.source();
+    }
+    false
+}
+
+/// Classify a `lettre::transport::smtp::Error` into `(kind, smtp_status_code)`.
+fn classify_lettre_error(err: &lettre::transport::smtp::Error) -> (i32, i64) {
+    if err.is_timeout() || has_io_timeout_source(err) {
+        return (SMTP_ERR_TIMED_OUT, 0);
+    }
+    if let Some(code) = err.status() {
+        let code_num = i64::from(u16::from(code));
+        // RFC 4954 permanent authentication rejections.
+        if matches!(code_num, 530 | 534 | 535 | 538) {
+            return (SMTP_ERR_AUTH_FAILED, code_num);
+        }
+        if err.is_transient() {
+            return (SMTP_ERR_TRANSIENT, code_num);
+        }
+        if err.is_permanent() {
+            return (SMTP_ERR_PERMANENT, code_num);
+        }
+    }
+    if err.is_client() {
+        let lower = err.to_string().to_ascii_lowercase();
+        if lower.contains("authentication mechanism") || lower.contains("auth challenge") {
+            return (SMTP_ERR_AUTH_FAILED, 0);
+        }
+    }
+    (SMTP_ERR_CONNECT, 0)
+}
+
+fn set_smtp_last_error(failure: &SmtpFailure) {
+    hew_runtime::parse_error_slot::set_error_with_errno(
         hew_runtime::parse_error_slot::ErrorSlotKind::Smtp,
-        msg,
+        pack_smtp_meta(failure.kind, failure.code),
+        failure.message.clone(),
     );
 }
 
@@ -32,8 +140,8 @@ fn get_smtp_last_error() -> String {
         .unwrap_or_default()
 }
 
-fn smtp_error_result(msg: impl Into<String>) -> i32 {
-    set_smtp_last_error(msg);
+fn smtp_error_result(failure: &SmtpFailure) -> i32 {
+    set_smtp_last_error(failure);
     -1
 }
 
@@ -50,6 +158,24 @@ pub struct HewSmtpConn {
 #[no_mangle]
 pub extern "C" fn hew_smtp_last_error() -> *mut HewString {
     string_from_str(&get_smtp_last_error())
+}
+
+/// Return the structured error-kind tag for this actor's last SMTP error, or
+/// `0` (`SMTP_ERR_NONE`) when no classified SMTP error has been recorded.
+#[no_mangle]
+pub extern "C" fn hew_smtp_last_error_kind() -> i32 {
+    unpack_smtp_kind(hew_runtime::parse_error_slot::get_errno(
+        hew_runtime::parse_error_slot::ErrorSlotKind::Smtp,
+    ))
+}
+
+/// Return the SMTP server reply status code (e.g. `421`, `535`, `550`) for
+/// this actor's last SMTP error, or `0` when the failure carried no reply code.
+#[no_mangle]
+pub extern "C" fn hew_smtp_last_error_code() -> i64 {
+    unpack_smtp_code(hew_runtime::parse_error_slot::get_errno(
+        hew_runtime::parse_error_slot::ErrorSlotKind::Smtp,
+    ))
 }
 
 impl std::fmt::Debug for HewSmtpConn {
@@ -87,15 +213,20 @@ fn configure_builder(
 /// unreachable host is indistinguishable from a working one until the first
 /// send. `test_connection` opens the connection and issues a `NOOP`, which is
 /// what makes a connect failure observable at connect time.
-fn probe_transport(transport: &SmtpTransport, host: &str, port: u16) -> Result<(), String> {
+fn probe_transport(transport: &SmtpTransport, host: &str, port: u16) -> Result<(), SmtpFailure> {
     match transport.test_connection() {
         Ok(true) => Ok(()),
-        Ok(false) => Err(format!(
+        Ok(false) => Err(SmtpFailure::connect(format!(
             "SMTP connect failed: server at `{host}:{port}` did not accept the connection probe"
-        )),
-        Err(err) => Err(format!(
-            "SMTP connect failed: cannot reach `{host}:{port}`: {err}"
-        )),
+        ))),
+        Err(err) => {
+            let (kind, code) = classify_lettre_error(&err);
+            Err(SmtpFailure::new(
+                kind,
+                code,
+                format!("SMTP connect failed: cannot reach `{host}:{port}`: {err}"),
+            ))
+        }
     }
 }
 
@@ -165,22 +296,29 @@ impl Account {
     /// Open a connection and prove that the server speaks SMTP. `port` is
     /// `i64` so an out-of-range value is rejected here rather than narrowed by
     /// a lossy cast first.
-    fn connect(&self, security: Security) -> Result<SmtpTransport, String> {
+    fn connect(&self, security: Security) -> Result<SmtpTransport, SmtpFailure> {
         let (host, port) = (self.host.as_str(), self.port);
         let Some(port) = normalize_port(port) else {
-            return Err(format!(
+            return Err(SmtpFailure::invalid_input(format!(
                 "SMTP connect failed: port {port} out of range (must be 0..=65535)"
-            ));
+            )));
         };
         if host.is_empty() {
-            return Err("SMTP connect failed: host is empty".to_owned());
+            return Err(SmtpFailure::invalid_input(
+                "SMTP connect failed: host is empty",
+            ));
         }
         let builder = match security {
             Security::StartTls => SmtpTransport::starttls_relay(host),
             Security::ImplicitTls => SmtpTransport::relay(host),
         };
-        let builder = builder.map_err(|_| {
-            format!("SMTP connect failed: could not initialize relay for host `{host}`")
+        let builder = builder.map_err(|err| {
+            let (kind, code) = classify_lettre_error(&err);
+            SmtpFailure::new(
+                kind,
+                code,
+                format!("SMTP connect failed: could not initialize relay for host `{host}`: {err}"),
+            )
         })?;
         // An empty value means "no credentials" (see `non_empty`).
         let transport =
@@ -223,23 +361,23 @@ impl Mail {
 
     /// The message, unless an address cannot be parsed or subject and body are
     /// both empty.
-    fn build(&self) -> Result<Message, String> {
+    fn build(&self) -> Result<Message, SmtpFailure> {
         let from_mbox: Mailbox = self.from.parse().map_err(|err| {
-            format!(
+            SmtpFailure::invalid_input(format!(
                 "SMTP message build failed: could not parse from address `{}`: {err}",
                 self.from
-            )
+            ))
         })?;
         let to_mbox: Mailbox = self.to.parse().map_err(|err| {
-            format!(
+            SmtpFailure::invalid_input(format!(
                 "SMTP message build failed: could not parse to address `{}`: {err}",
                 self.to
-            )
+            ))
         })?;
         if self.subject.is_empty() && self.body.is_empty() {
-            return Err(
-                "SMTP message build failed: subject and body cannot both be empty".to_string(),
-            );
+            return Err(SmtpFailure::invalid_input(
+                "SMTP message build failed: subject and body cannot both be empty",
+            ));
         }
         let builder = Message::builder()
             .from(from_mbox)
@@ -249,50 +387,56 @@ impl Mail {
             builder
                 .header(ContentType::TEXT_HTML)
                 .body(self.body.clone())
-                .map_err(|err| format!("SMTP HTML message build failed: {err}"))
+                .map_err(|err| {
+                    SmtpFailure::invalid_input(format!("SMTP HTML message build failed: {err}"))
+                })
         } else {
             builder
                 .header(ContentType::TEXT_PLAIN)
                 .body(self.body.clone())
-                .map_err(|err| format!("SMTP plain-text message build failed: {err}"))
+                .map_err(|err| {
+                    SmtpFailure::invalid_input(format!(
+                        "SMTP plain-text message build failed: {err}"
+                    ))
+                })
         }
     }
 
-    fn send(&self, transport: &SmtpTransport) -> Result<(), String> {
+    fn send(&self, transport: &SmtpTransport) -> Result<(), SmtpFailure> {
         let call = if self.html {
             "hew_smtp_send_html"
         } else {
             "hew_smtp_send"
         };
-        transport
-            .send(&self.build()?)
-            .map(|_| ())
-            .map_err(|err| format!("{call}: send failed: {err}"))
+        transport.send(&self.build()?).map(|_| ()).map_err(|err| {
+            let (kind, code) = classify_lettre_error(&err);
+            SmtpFailure::new(kind, code, format!("{call}: send failed: {err}"))
+        })
     }
 }
 
 /// Hand a connection to the program, or null with this actor's error set.
-fn publish_connect(connected: Result<SmtpTransport, String>) -> *mut HewSmtpConn {
+fn publish_connect(connected: Result<SmtpTransport, SmtpFailure>) -> *mut HewSmtpConn {
     match connected {
         Ok(transport) => {
             clear_smtp_last_error();
             Box::into_raw(Box::new(HewSmtpConn { transport }))
         }
-        Err(reason) => {
-            set_smtp_last_error(reason);
+        Err(failure) => {
+            set_smtp_last_error(&failure);
             std::ptr::null_mut()
         }
     }
 }
 
 /// 0, or -1 with this actor's error set.
-fn publish_send(sent: Result<(), String>) -> i32 {
+fn publish_send(sent: Result<(), SmtpFailure>) -> i32 {
     match sent {
         Ok(()) => {
             clear_smtp_last_error();
             0
         }
-        Err(reason) => smtp_error_result(reason),
+        Err(failure) => smtp_error_result(&failure),
     }
 }
 
@@ -300,15 +444,15 @@ fn publish_send(sent: Result<(), String>) -> i32 {
 ///
 /// # Safety
 /// `conn` is null or a live connection.
-unsafe fn transport_of(conn: *const HewSmtpConn) -> Result<SmtpTransport, String> {
+unsafe fn transport_of(conn: *const HewSmtpConn) -> Result<SmtpTransport, SmtpFailure> {
     // SAFETY: the caller lends the connection for this call.
     unsafe { conn.as_ref() }
         .map(|conn| conn.transport.clone())
-        .ok_or_else(|| "SMTP send failed: connection pointer is null".to_owned())
+        .ok_or_else(|| SmtpFailure::invalid_input("SMTP send failed: connection pointer is null"))
 }
 
-type Connected = Result<SmtpTransport, String>;
-type Sent = Result<(), String>;
+type Connected = Result<SmtpTransport, SmtpFailure>;
+type Sent = Result<(), SmtpFailure>;
 
 /// Start a connect that holds no scheduler thread.
 ///
@@ -492,25 +636,25 @@ pub unsafe extern "C" fn hew_async_smtp_send_html_once(
 ///
 /// # Safety
 /// `operation` is a live request.
-unsafe fn operation_failure(operation: *const HewAsyncIo) -> Option<String> {
+unsafe fn operation_failure(operation: *const HewAsyncIo, prefix: &str) -> Option<SmtpFailure> {
     // SAFETY: the caller owns the live request.
     let status = unsafe { hew_runtime::async_io::hew_async_io_restore_error(operation) };
     (status == AsyncIoStatus::Error as i32).then(|| {
         let errno = hew_runtime::stream_error::take_last_errno();
-        SMTP_CANCELLED.with(|cancelled| cancelled.set(errno == CANCELLED_ERRNO));
-        hew_runtime::stream_error::take_last_error().unwrap_or_default()
+        let reason = hew_runtime::stream_error::take_last_error().unwrap_or_default();
+        let message = format!("{prefix}: {reason}");
+        if errno == CANCELLED_ERRNO {
+            SmtpFailure::cancelled(message)
+        } else {
+            SmtpFailure::connect(message)
+        }
     })
 }
 
-std::thread_local! {
-    static SMTP_CANCELLED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
-}
-
-/// Whether a shutdown request refused the operation whose result this
-/// thread took last.
+/// Whether a shutdown request refused this actor's last SMTP operation.
 #[no_mangle]
 pub extern "C" fn hew_smtp_was_cancelled() -> bool {
-    SMTP_CANCELLED.with(std::cell::Cell::get)
+    hew_smtp_last_error_kind() == SMTP_ERR_CANCELLED
 }
 
 /// Take a connection, or null with this actor's error set.
@@ -522,13 +666,12 @@ pub unsafe extern "C" fn hew_async_smtp_take_connect(
     operation: *const HewAsyncIo,
     out: *mut *mut HewSmtpConn,
 ) -> i32 {
-    SMTP_CANCELLED.with(|cancelled| cancelled.set(false));
     // SAFETY: the caller owns the matching request and its output storage.
     unsafe {
         let connected = match take_library_result::<Connected>(operation) {
             Some(connected) => connected,
-            None => match operation_failure(operation) {
-                Some(reason) => Err(format!("SMTP connect failed: {reason}")),
+            None => match operation_failure(operation, "SMTP connect failed") {
+                Some(failure) => Err(failure),
                 None => return 0,
             },
         };
@@ -546,13 +689,12 @@ pub unsafe extern "C" fn hew_async_smtp_take_send(
     operation: *const HewAsyncIo,
     out: *mut i32,
 ) -> i32 {
-    SMTP_CANCELLED.with(|cancelled| cancelled.set(false));
     // SAFETY: the caller owns the matching request and its output storage.
     unsafe {
         let sent = match take_library_result::<Sent>(operation) {
             Some(sent) => sent,
-            None => match operation_failure(operation) {
-                Some(reason) => Err(format!("SMTP send failed: {reason}")),
+            None => match operation_failure(operation, "SMTP send failed") {
+                Some(failure) => Err(failure),
                 None => return 0,
             },
         };
@@ -647,11 +789,47 @@ mod tests {
             .timeout(Some(Duration::from_secs(2)))
             .build();
         let result = probe_transport(&transport, "127.0.0.1", port);
-        assert!(
-            result.is_err(),
-            "NOOP refusal must reject the constructor gate"
-        );
+        let err = result.expect_err("NOOP refusal must reject the constructor gate");
+        // lettre's `SmtpTransport::test_connection()` returns `Ok(false)` on a
+        // negative NOOP reply (discarding the status code), so `probe_transport`
+        // reports a connect probe failure here.
+        assert_eq!(err.kind, SMTP_ERR_CONNECT);
+        assert_eq!(err.code, 0);
         server.join().expect("SMTP oracle thread");
+    }
+
+    #[test]
+    fn classify_permanent_550_ehlo_rejection_as_permanent() {
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind loopback SMTP oracle");
+        let port = listener.local_addr().expect("listener address").port();
+        let server = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().expect("accept probe");
+            stream
+                .set_read_timeout(Some(Duration::from_secs(2)))
+                .expect("set read timeout");
+            stream
+                .set_write_timeout(Some(Duration::from_secs(2)))
+                .expect("set write timeout");
+            stream.write_all(b"220 oracle ESMTP\r\n").expect("greeting");
+
+            let mut reader = BufReader::new(stream.try_clone().expect("clone stream"));
+            let mut line = String::new();
+            reader.read_line(&mut line).expect("read EHLO");
+            stream
+                .write_all(b"550 5.7.1 Command rejected permanently\r\n")
+                .expect("550 EHLO rejection");
+        });
+
+        let transport = SmtpTransport::builder_dangerous("127.0.0.1")
+            .port(port)
+            .tls(Tls::None)
+            .timeout(Some(Duration::from_secs(2)))
+            .build();
+        let err = probe_transport(&transport, "127.0.0.1", port)
+            .expect_err("550 EHLO rejection must fail connect probe");
+        assert_eq!(err.kind, SMTP_ERR_PERMANENT);
+        assert_eq!(err.code, 550);
+        server.join().expect("550 EHLO oracle thread");
     }
 
     #[test]
@@ -693,6 +871,8 @@ mod tests {
             conn.is_null(),
             "the public constructor must reject a reachable non-SMTP endpoint"
         );
+        assert_eq!(hew_smtp_last_error_kind(), SMTP_ERR_CONNECT);
+        assert_eq!(hew_smtp_last_error_code(), 0);
         assert!(!last_error_text().is_empty());
         server.join().expect("non-SMTP oracle thread");
     }
@@ -776,9 +956,11 @@ mod tests {
         };
         for security in [Security::StartTls, Security::ImplicitTls] {
             let error = account("", 587).connect(security).unwrap_err();
-            assert!(error.contains("host is empty"), "{error}");
+            assert_eq!(error.kind, SMTP_ERR_INVALID_INPUT);
+            assert!(error.message.contains("host is empty"), "{}", error.message);
             let error = account("localhost", 1 << 16).connect(security).unwrap_err();
-            assert!(error.contains("out of range"), "{error}");
+            assert_eq!(error.kind, SMTP_ERR_INVALID_INPUT);
+            assert!(error.message.contains("out of range"), "{}", error.message);
         }
         // SAFETY: null is explicitly handled.
         unsafe { hew_smtp_close(ptr::null_mut()) };
@@ -792,8 +974,11 @@ mod tests {
             send(conn, &mail("not-an-email", "Hello", "Body", false)),
             -1
         );
+        assert_eq!(hew_smtp_last_error_kind(), SMTP_ERR_INVALID_INPUT);
+        assert_eq!(hew_smtp_last_error_code(), 0);
         assert!(last_error_text().contains("could not parse from address"));
         assert_eq!(send(conn, &mail("sender@example.com", "", "", false)), -1);
+        assert_eq!(hew_smtp_last_error_kind(), SMTP_ERR_INVALID_INPUT);
         assert!(last_error_text().contains("subject and body cannot both be empty"));
         assert_eq!(
             send(
@@ -802,8 +987,11 @@ mod tests {
             ),
             -1
         );
+        assert_eq!(hew_smtp_last_error_kind(), SMTP_ERR_INVALID_INPUT);
         assert!(last_error_text().contains("connection pointer is null"));
         assert_eq!(publish_send(Ok(())), 0);
+        assert_eq!(hew_smtp_last_error_kind(), SMTP_ERR_NONE);
+        assert_eq!(hew_smtp_last_error_code(), 0);
         assert_eq!(last_error_text(), "");
         // SAFETY: `conn` came from `make_test_conn` and has not been freed yet.
         unsafe { hew_smtp_close(conn) };
@@ -848,6 +1036,8 @@ mod tests {
                     assert_eq!(pending.take(0, hew_async_smtp_take_send), -1);
                 }
                 assert!(!hew_smtp_was_cancelled());
+                assert_eq!(hew_smtp_last_error_kind(), SMTP_ERR_PERMANENT);
+                assert_eq!(hew_smtp_last_error_code(), 554);
                 drop(peer);
             },
         );
@@ -899,7 +1089,13 @@ mod tests {
                         // thread than the one that recorded the error.
                         barrier2.wait();
                         let actor_ptr = actor_addr as *mut hew_runtime::actor::HewActor;
-                        with_actor_context(actor_ptr, last_error_text)
+                        with_actor_context(actor_ptr, || {
+                            (
+                                last_error_text(),
+                                hew_smtp_last_error_kind(),
+                                hew_smtp_last_error_code(),
+                            )
+                        })
                     });
 
                     // Thread A: install the SAME actor as the dispatch context and
@@ -913,11 +1109,13 @@ mod tests {
                     });
                     barrier.wait();
 
-                    let result = handle.join().expect("thread B panicked");
+                    let (result, kind, code) = handle.join().expect("thread B panicked");
                     assert!(
                 result.contains("parse") || result.contains("address"),
                 "run {run}: SMTP error recorded on thread A must be visible on thread B for the same actor, got {result:?}"
             );
+                    assert_eq!(kind, SMTP_ERR_INVALID_INPUT);
+                    assert_eq!(code, 0);
 
                     // SAFETY: `conn` came from `make_test_conn` and has not been freed yet.
                     unsafe { hew_smtp_close(conn) };
@@ -931,5 +1129,124 @@ mod tests {
                 }
             },
         );
+    }
+
+    #[test]
+    fn pack_and_unpack_smtp_meta_roundtrips() {
+        for (kind, code) in [
+            (SMTP_ERR_NONE, 0),
+            (SMTP_ERR_INVALID_INPUT, 0),
+            (SMTP_ERR_CONNECT, 0),
+            (SMTP_ERR_AUTH_FAILED, 535),
+            (SMTP_ERR_TRANSIENT, 421),
+            (SMTP_ERR_TRANSIENT, 450),
+            (SMTP_ERR_PERMANENT, 550),
+            (SMTP_ERR_PERMANENT, 554),
+            (SMTP_ERR_TIMED_OUT, 0),
+            (SMTP_ERR_CANCELLED, 0),
+        ] {
+            let packed = pack_smtp_meta(kind, code);
+            assert_eq!(unpack_smtp_kind(packed), kind);
+            assert_eq!(unpack_smtp_code(packed), code);
+        }
+    }
+
+    #[test]
+    fn classify_transient_4xx_reply_preserves_code() {
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind loopback SMTP oracle");
+        let port = listener.local_addr().expect("listener address").port();
+        let server = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().expect("accept probe");
+            stream
+                .write_all(b"421 4.7.0 Service not available, try again later\r\n")
+                .expect("write 421 greeting");
+        });
+
+        let transport = SmtpTransport::builder_dangerous("127.0.0.1")
+            .port(port)
+            .tls(Tls::None)
+            .timeout(Some(Duration::from_secs(2)))
+            .build();
+        let conn =
+            publish_connect(probe_transport(&transport, "127.0.0.1", port).map(|()| transport));
+        assert!(conn.is_null());
+        assert_eq!(hew_smtp_last_error_kind(), SMTP_ERR_TRANSIENT);
+        assert_eq!(hew_smtp_last_error_code(), 421);
+        assert!(!last_error_text().is_empty());
+        server.join().expect("421 oracle thread");
+    }
+
+    #[test]
+    fn classify_auth_535_reply_as_auth_failed() {
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind loopback SMTP oracle");
+        let port = listener.local_addr().expect("listener address").port();
+        let server = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().expect("accept auth probe");
+            stream
+                .set_read_timeout(Some(Duration::from_secs(2)))
+                .expect("set read timeout");
+            stream
+                .set_write_timeout(Some(Duration::from_secs(2)))
+                .expect("set write timeout");
+            stream.write_all(b"220 oracle ESMTP\r\n").expect("greeting");
+
+            let mut reader = BufReader::new(stream.try_clone().expect("clone stream"));
+            let mut line = String::new();
+            reader.read_line(&mut line).expect("read EHLO");
+            stream
+                .write_all(b"250-oracle\r\n250 AUTH PLAIN\r\n")
+                .expect("EHLO response");
+
+            line.clear();
+            reader.read_line(&mut line).expect("read AUTH");
+            assert!(line.starts_with("AUTH "), "unexpected command: {line:?}");
+            stream
+                .write_all(b"535 5.7.8 Authentication credentials invalid\r\n")
+                .expect("535 rejection");
+
+            line.clear();
+            if reader.read_line(&mut line).unwrap_or(0) > 0 && line == "QUIT\r\n" {
+                let _ = stream.write_all(b"221 bye\r\n");
+            }
+        });
+
+        let transport = SmtpTransport::builder_dangerous("127.0.0.1")
+            .port(port)
+            .tls(Tls::None)
+            .credentials(Credentials::new("user".to_owned(), "wrong".to_owned()))
+            .timeout(Some(Duration::from_secs(2)))
+            .build();
+        let conn =
+            publish_connect(probe_transport(&transport, "127.0.0.1", port).map(|()| transport));
+        assert!(conn.is_null());
+        assert_eq!(hew_smtp_last_error_kind(), SMTP_ERR_AUTH_FAILED);
+        assert_eq!(hew_smtp_last_error_code(), 535);
+        assert!(last_error_text().contains("535"));
+        server.join().expect("535 oracle thread");
+    }
+
+    #[test]
+    fn classify_stalled_peer_as_timed_out() {
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind loopback SMTP oracle");
+        let port = listener.local_addr().expect("listener address").port();
+        let (done_tx, done_rx) = std::sync::mpsc::channel();
+        let server = std::thread::spawn(move || {
+            let (_stream, _) = listener.accept().expect("accept stalled peer");
+            let _ = done_rx.recv();
+        });
+
+        let transport = SmtpTransport::builder_dangerous("127.0.0.1")
+            .port(port)
+            .tls(Tls::None)
+            .timeout(Some(Duration::from_millis(50)))
+            .build();
+        let conn =
+            publish_connect(probe_transport(&transport, "127.0.0.1", port).map(|()| transport));
+        let _ = done_tx.send(());
+        server.join().expect("stalled oracle thread");
+
+        assert!(conn.is_null());
+        assert_eq!(hew_smtp_last_error_kind(), SMTP_ERR_TIMED_OUT);
+        assert_eq!(hew_smtp_last_error_code(), 0);
     }
 }

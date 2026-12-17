@@ -61,7 +61,7 @@ fn http_client_run(url: string) -> i64 {
     assert(response.status() == 201);
     let body = response.body().expect("response body");
     let content_type = response.content_type().expect("content type");
-    let headers = response.headers();
+    let headers = response.headers().expect("response headers");
     response.close();
     assert(body == "reply\0雪");
     assert(content_type == .Some("text/plain"));
@@ -89,7 +89,7 @@ fn http_exchange(executable: string) -> string {
     let method = request.method();
     let path = request.path();
     let header = request.header("x-managed").expect("request header");
-    let headers = request.headers();
+    let headers = request.headers().expect("request headers");
     let body = request.body("utf-8").expect("request body");
     request.respond(201, "text/plain", "reply\0雪").expect("HTTP response succeeds");
     assert(method == "POST");
@@ -135,7 +135,7 @@ fn main() -> i64 {
     check_invalid_address("127.0.0.1:0\0ignored");
     let refused = client.request("GET", "http://127.0.0.1:1/", "", [("X-Managed", "bad\0value")]);
     match refused {
-        .Err(client.HttpError.Request(detail)) => assert(detail.contains("NUL")),
+        .Err(client.HttpError.InvalidRequest(detail)) => assert(detail.contains("NUL")),
         _ => panic("invalid header must return a request error"),
     }
     println("invalid addresses refused");

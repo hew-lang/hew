@@ -311,6 +311,8 @@ fn main() {
     let _m1 = metrics.counter("123bad");
     let _m2 = metrics.gauge("heap.live_bytes");
     let _m3 = metrics.histogram("heap_live_bytes");
+    let _m4 = metrics.counter("swim.alive");
+    let _m5 = metrics.counter("actors.attributed_turns_by_handler_total");
     let _o1 = os.set_env("", "val");
     let _o2 = os.set_env("A=B", "val");
     let _o3 = os.remove_env("");
@@ -329,6 +331,7 @@ fn main() {
     // Valid literals — zero warnings expected.
     let _ok_r = regex.new("[a-z]+");
     let _ok_m = metrics.counter("app.requests.total");
+    let _ok_m2 = metrics.counter("actor_turns_by_handler_total");
     let _ok_o = os.set_env("APP_MODE", "prod");
     let _ok_c1 = cron.parse("*/5 * * * *");
     let _ok_c2 = cron.parse("@daily");
@@ -346,8 +349,8 @@ fn main() {
         .collect();
     assert_eq!(
         stdlib_warnings.len(),
-        19,
-        "expected 19 invalid_stdlib_literal warnings, got {}:\n{:#?}",
+        21,
+        "expected 21 invalid_stdlib_literal warnings, got {}:\n{:#?}",
         stdlib_warnings.len(),
         stdlib_warnings
     );

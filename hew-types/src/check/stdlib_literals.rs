@@ -68,9 +68,18 @@ const RESERVED_RENDERED_METRIC_NAMES: &[&str] = &[
     "pool_saturations_total",
     "node_peers",
     "node_routes",
+    "node_gossip_in_total",
+    "node_gossip_out_total",
+    "node_pending_asks",
+    "swim_alive",
+    "swim_suspect",
+    "swim_dead",
+    "swim_quarantined",
+    "registry_names",
+    "registry_conflicts_total",
     // Per-handler / per-child / mailbox-loss / self-metric series:
-    "actor_turns_by_handler_total",
-    "actor_turn_duration_ns_by_handler_total",
+    "actors_attributed_turns_by_handler_total",
+    "actors_attributed_turn_duration_ns_by_handler_total",
     "supervisor_restarts_by_child_total",
     "mailbox_dropped_new_total",
     "mailbox_dropped_old_total",
@@ -1092,4 +1101,37 @@ fn cron_endpoint(text: &str, field: usize, lower: i64, upper: i64) -> Result<i64
         return Err("cron field value is out of range");
     }
     Ok(value)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::collections::HashSet;
+
+    #[test]
+    fn reserved_metric_names_match_runtime_observe_builtins() {
+        let mut unique = HashSet::new();
+        for &name in RESERVED_RENDERED_METRIC_NAMES {
+            assert!(
+                unique.insert(name),
+                "duplicate entry in RESERVED_RENDERED_METRIC_NAMES: {name}"
+            );
+            assert!(
+                hew_runtime::observe::rendered_name_collides_with_builtin(name),
+                "stale false-positive metric name not reserved by hew-runtime::observe: {name}"
+            );
+        }
+        assert_eq!(RESERVED_RENDERED_METRIC_NAMES.len(), 58);
+        assert!(
+            !hew_runtime::observe::rendered_name_collides_with_builtin(
+                "actor_turns_by_handler_total"
+            ),
+            "unreserved name must not collide"
+        );
+        assert!(validate_metric_name("actor_turns_by_handler_total").is_none());
+        assert!(validate_metric_name("swim.alive").is_some());
+        assert!(validate_metric_name("actors.attributed_turns_by_handler_total").is_some());
+        assert!(validate_metric_name("node.gossip_in_total").is_some());
+        assert!(validate_metric_name("registry.conflicts_total").is_some());
+    }
 }

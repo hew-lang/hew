@@ -130,6 +130,15 @@ fn prefix_storage() {
 }
 
 fn main() -> i64 {
+    let units = [(), ()];
+    var shared = units.iter();
+    assert(shared.next().is_some());
+    assert(shared.next_back().is_some());
+    assert(shared.next().is_none());
+    var unique = units.into_iter();
+    assert(unique.next_back().is_some());
+    assert(unique.next().is_some());
+    assert(unique.next_back().is_none());
     shared_handles();
     shared_to_unique(4);
     shared_to_unique(16);

@@ -483,19 +483,34 @@ pub unsafe extern "C" fn hew_stackful_poll(budget: u32) -> i32 {
     }
     crate::driver::safepoint_tick();
     crate::program_end::reach_safepoint();
-    crate::actor_native::poll_turn_stop();
-    // SAFETY: as above.
-    let code = unsafe { cancellation(state) };
+    // SAFETY: a published invocation is live while its body runs.
+    let code = unsafe { observe_cancellation(state) };
     if code != 0 {
-        if crate::coro_root::current_context_is_process_root() {
-            crate::program_end::main_yielded();
-        }
         return code;
     }
-    if other_work_waits() {
-        park_turn();
+    if other_work_waits() && park_turn() {
+        // Cancellation can arrive while the turn is parked; observe it
+        // immediately on resume (HEW-SPEC-2026 §9), matching coroutine
+        // safepoints.
+        // SAFETY: `park_turn` restores the turn's live invocation.
+        return unsafe { observe_cancellation(state) };
     }
     0
+}
+
+/// Check for a latched actor stop or invocation cancellation, marking the
+/// process root as having yielded when it observes one.
+///
+/// # Safety
+/// A non-null `state` is a live invocation.
+unsafe fn observe_cancellation(state: *mut HewCoroState) -> i32 {
+    crate::actor_native::poll_turn_stop();
+    // SAFETY: forwarded from caller.
+    let code = unsafe { cancellation(state) };
+    if code != 0 && crate::coro_root::current_context_is_process_root() {
+        crate::program_end::main_yielded();
+    }
+    code
 }
 
 /// The fault code of a cancellation the running code observes, or 0.
@@ -627,5 +642,20 @@ mod tests {
             &[elsewhere, idle],
             Some(0)
         ));
+    }
+
+    #[cfg(not(any(target_arch = "wasm32", miri)))]
+    #[test]
+    fn fresh_thread_poll_budget_matches_safepoint_budget() {
+        let initial = std::thread::spawn(|| {
+            // SAFETY: fresh thread's own poll state initialized by `stack_limit.c`.
+            unsafe { (*super::slots()).budget }
+        })
+        .join()
+        .expect("spawn poll budget reader thread");
+        let expected: i32 = env!("HEW_SAFEPOINT_BUDGET")
+            .parse()
+            .expect("HEW_SAFEPOINT_BUDGET fits i32");
+        assert_eq!(initial, expected);
     }
 }

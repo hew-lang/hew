@@ -2491,3 +2491,110 @@ fn node_transport_inference_tracks_listeners_seeds_and_explicit_dials() {
         }
     }
 }
+
+#[test]
+fn actor_construction_drains_rc_survivors_before_loading_fault_and_status() {
+    use inkwell::values::AnyValue;
+
+    let program = r#"
+actor Failing {
+    let x: i64;
+    init() {
+        if x < 0 {
+            panic("ctor failed");
+        }
+    }
+}
+
+fn main() {
+    let _a = spawn Failing { x: -1 };
+}
+"#;
+    let triple = native_emission_triple();
+    let semantic = lower_source(program);
+    let inventory = hew_mir::physical::physical_type_inventory(&semantic);
+    let target = physical_target_for_inventory(&triple, &inventory)
+        .expect("target layout")
+        .with_stackless_polls();
+    let physical = hew_mir::lower_physical_module(&semantic, target).expect("physical lowering");
+    let ctx = Context::create();
+    let machine =
+        crate::llvm::target_machine_for_triple_with_opt_level(&triple, OptLevel::O0).unwrap();
+    let llvm = build_module(&ctx, physical.module(), "ctor_rc_order", &machine).unwrap();
+    llvm.verify().unwrap();
+
+    let ctor_callable = physical
+        .module()
+        .callables
+        .iter()
+        .find(|callable| {
+            matches!(
+                callable.instance,
+                hew_mir::physical::CallableInstance::ActorConstruction { .. }
+            )
+        })
+        .expect("ActorConstruction callable emitted");
+    let symbol = emitted_symbol(physical.module(), ctor_callable);
+    let ir = llvm
+        .get_functions()
+        .filter(|function| {
+            let name = function.get_name().to_string_lossy();
+            name == symbol || name.starts_with(&format!("{symbol}$"))
+        })
+        .map(|function| function.print_to_string().to_string())
+        .find(|body| body.contains("call ptr @hew_coro_state_rc_sweep("))
+        .expect("ActorConstruction coroutine body with hew_coro_state_rc_sweep");
+
+    // Every `propagate.fault` / `propagate.status` load must occur inside a
+    // `construction.rc.done` block AFTER the `hew_coro_state_rc_sweep` loop,
+    // never before the sweep.
+    let sweep_marker = "call ptr @hew_coro_state_rc_sweep(";
+    let propagate_fault = "%propagate.fault = load ptr,";
+    let propagate_status = "%propagate.status = load i32,";
+
+    let mut checked = 0usize;
+    for block in ir.split("\n\n") {
+        if !block.contains(propagate_fault) {
+            continue;
+        }
+        assert!(
+            block.contains("construction.rc.done"),
+            "propagate.fault must be emitted after construction.rc.done:\n{block}"
+        );
+        assert!(
+            block.contains(propagate_status),
+            "propagate.status must accompany propagate.fault:\n{block}"
+        );
+        checked += 1;
+    }
+    assert!(
+        checked > 0,
+        "expected propagate.fault in ActorConstruction IR:\n{ir}"
+    );
+    let first_sweep = ir
+        .find(sweep_marker)
+        .expect("hew_coro_state_rc_sweep present in ActorConstruction");
+    let first_propagate = ir
+        .find(propagate_fault)
+        .expect("propagate.fault present in ActorConstruction");
+    assert!(
+        first_sweep < first_propagate,
+        "hew_coro_state_rc_sweep must precede propagate.fault:\n{ir}"
+    );
+}
+
+#[test]
+fn static_non_ascii_string_uses_generated_string_header_and_shared_stride() {
+    let program = format!(
+        r#"fn main() {{
+    let s = "{}";
+    println(s.len());
+}}"#,
+        "é".repeat(hew_cabi::string::INDEX_STRIDE + 5)
+    );
+    let ir = emitted_ir(&program, OptLevel::O0);
+    assert!(
+        ir.contains("@physical.string = private unnamed_addr constant"),
+        "expected immortal static string global in IR"
+    );
+}

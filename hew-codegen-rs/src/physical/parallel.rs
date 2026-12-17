@@ -166,7 +166,9 @@ fn validate_text_ranges(path: &Path, slots: &[SymbolSlots]) -> CodegenResult<()>
         })
         .map(|symbol| symbol.address())
         .collect();
-    let table = object.symbol_by_name("__hew_symtab").ok_or_else(invalid)?;
+    let table = object
+        .symbol_by_name(hew_debug_abi::SYMTAB_SYMBOL)
+        .ok_or_else(invalid)?;
     let section = object
         .section_by_index(table.section_index().ok_or_else(invalid)?)
         .llvm_ctx("read the split native object's image table section")?;

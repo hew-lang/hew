@@ -269,52 +269,66 @@ impl<'ctx> FunctionEmitter<'_, 'ctx> {
 }
 
 impl<'ctx> FunctionEmitter<'_, 'ctx> {
+    pub(super) fn is_actor_construction(&self) -> bool {
+        matches!(
+            self.module.callables[self.function.callable.0 as usize].instance,
+            hew_mir::physical::CallableInstance::ActorConstruction { .. }
+        )
+    }
+
+    /// Drain any `Rc` survivors left in an `ActorConstruction` frame before the
+    /// caller snapshots `active_fault` / `active_status` for publication.
+    pub(super) fn drain_construction_rc_survivors(&self) -> CodegenResult<()> {
+        let Some(frame) = &self.frame else {
+            return Ok(());
+        };
+        if !self.is_actor_construction() {
+            return Ok(());
+        }
+        let pointer = self.ctx.ptr_type(AddressSpace::default());
+        let sweep = get_or_declare_external(
+            self.llvm,
+            "hew_coro_state_rc_sweep",
+            pointer.fn_type(&[pointer.into()], false),
+        )?;
+        let again = self
+            .ctx
+            .append_basic_block(self.value, "construction.rc.sweep");
+        let release = self
+            .ctx
+            .append_basic_block(self.value, "construction.rc.release");
+        let done = self
+            .ctx
+            .append_basic_block(self.value, "construction.rc.done");
+        self.builder
+            .build_unconditional_branch(again)
+            .llvm_ctx("finish constructor ownership")?;
+        self.builder.position_at_end(again);
+        let cursor = call_value(
+            &self.builder,
+            sweep,
+            &[frame.state.into()],
+            "construction.rc.cursor",
+        )?
+        .into_pointer_value();
+        let present = self
+            .builder
+            .build_is_not_null(cursor, "construction.rc.present")
+            .llvm_ctx("test constructor survivors")?;
+        self.builder
+            .build_conditional_branch(present, release, done)
+            .llvm_ctx("drain constructor survivors")?;
+        self.builder.position_at_end(release);
+        super::release::drain(&self.value_emitter(), Some(frame), cursor)?;
+        self.builder
+            .build_unconditional_branch(again)
+            .llvm_ctx("drain next constructor wave")?;
+        self.builder.position_at_end(done);
+        Ok(())
+    }
+
     pub(super) fn emit_finish(&self, status: IntValue<'ctx>) -> CodegenResult<()> {
         if let Some(frame) = &self.frame {
-            let pointer = self.ctx.ptr_type(AddressSpace::default());
-            if matches!(
-                self.module.callables[self.function.callable.0 as usize].instance,
-                hew_mir::physical::CallableInstance::ActorConstruction { .. }
-            ) {
-                let sweep = get_or_declare_external(
-                    self.llvm,
-                    "hew_coro_state_rc_sweep",
-                    pointer.fn_type(&[pointer.into()], false),
-                )?;
-                let again = self
-                    .ctx
-                    .append_basic_block(self.value, "construction.rc.sweep");
-                let release = self
-                    .ctx
-                    .append_basic_block(self.value, "construction.rc.release");
-                let done = self
-                    .ctx
-                    .append_basic_block(self.value, "construction.rc.done");
-                self.builder
-                    .build_unconditional_branch(again)
-                    .llvm_ctx("finish constructor ownership")?;
-                self.builder.position_at_end(again);
-                let cursor = call_value(
-                    &self.builder,
-                    sweep,
-                    &[frame.state.into()],
-                    "construction.rc.cursor",
-                )?
-                .into_pointer_value();
-                let present = self
-                    .builder
-                    .build_is_not_null(cursor, "construction.rc.present")
-                    .llvm_ctx("test constructor survivors")?;
-                self.builder
-                    .build_conditional_branch(present, release, done)
-                    .llvm_ctx("drain constructor survivors")?;
-                self.builder.position_at_end(release);
-                super::release::drain(&self.value_emitter(), Some(frame), cursor)?;
-                self.builder
-                    .build_unconditional_branch(again)
-                    .llvm_ctx("drain next constructor wave")?;
-                self.builder.position_at_end(done);
-            }
             coro::publish_outcome(
                 self.ctx,
                 self.llvm,
@@ -578,8 +592,19 @@ impl<'ctx> FunctionEmitter<'_, 'ctx> {
                 status,
                 continuing,
                 &[
-                    (self.ctx.i32_type().const_int(1, false), yielding),
-                    (self.ctx.i32_type().const_int(2, false), cancelled),
+                    (
+                        self.ctx
+                            .i32_type()
+                            .const_int(hew_cabi::poll::HewCoroSafepointStatus::Yield as u64, false),
+                        yielding,
+                    ),
+                    (
+                        self.ctx.i32_type().const_int(
+                            hew_cabi::poll::HewCoroSafepointStatus::Cancelled as u64,
+                            false,
+                        ),
+                        cancelled,
+                    ),
                 ],
             )
             .llvm_ctx("select safepoint outcome")?;

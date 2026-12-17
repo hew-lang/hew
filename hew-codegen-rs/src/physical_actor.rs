@@ -2242,7 +2242,17 @@ impl<'ctx> FunctionEmitter<'_, 'ctx> {
             .ok_or_else(|| {
                 CodegenError::FailClosed("observation result lacks its variant recipe".into())
             })?;
-        let error_ty = &glue.variants[1].fields[0].ty;
+        let ok_tag = glue
+            .runtime_tag(hew_mir::RuntimeVariantRole::ResultOk)
+            .ok_or_else(|| {
+                CodegenError::FailClosed("observation result lacks Result.Ok role".into())
+            })?;
+        let err_tag = glue
+            .runtime_tag(hew_mir::RuntimeVariantRole::ResultErr)
+            .ok_or_else(|| {
+                CodegenError::FailClosed("observation result lacks Result.Err role".into())
+            })?;
+        let error_ty = &glue.variants[err_tag as usize].fields[0].ty;
         let success = self
             .ctx
             .append_basic_block(self.value, "observation.success");
@@ -2270,7 +2280,7 @@ impl<'ctx> FunctionEmitter<'_, 'ctx> {
                 .builder
                 .build_load(self.ctx.i64_type(), id, "monitor.identity")
                 .llvm_ctx("take monitor identity")?;
-            vec![self.ask_record(&glue.variants[0].fields[0].ty, &[id])?]
+            vec![self.ask_record(&glue.variants[ok_tag as usize].fields[0].ty, &[id])?]
         } else {
             let layout = self
                 .module
@@ -2281,7 +2291,7 @@ impl<'ctx> FunctionEmitter<'_, 'ctx> {
                 })?;
             vec![llvm_type(self.ctx, &layout.repr)?.const_zero()]
         };
-        self.write_variant_value(self.slots[result.0 as usize], 0, &fields, glue.id)?;
+        self.write_variant_value(self.slots[result.0 as usize], ok_tag, &fields, glue.id)?;
         self.builder
             .build_unconditional_branch(complete)
             .llvm_ctx("complete successful observation")?;
@@ -2297,7 +2307,7 @@ impl<'ctx> FunctionEmitter<'_, 'ctx> {
             })?;
         let tag = self.ctx.i32_type().const_int(u64::from(no_context), false);
         let error = self.actor_unit_variant(error_ty, tag)?;
-        self.write_variant_value(self.slots[result.0 as usize], 1, &[error], glue.id)?;
+        self.write_variant_value(self.slots[result.0 as usize], err_tag, &[error], glue.id)?;
         self.builder
             .build_unconditional_branch(complete)
             .llvm_ctx("complete refused observation")?;
@@ -3333,8 +3343,32 @@ impl<'ctx> FunctionEmitter<'_, 'ctx> {
             .iter()
             .find(|glue| glue.ty == *result_ty)
             .ok_or_else(|| CodegenError::FailClosed("submission lacks its result recipe".into()))?;
-        let delivery_ty = &result.variants[0].fields[0].ty;
-        let error_ty = &result.variants[1].fields[0].ty;
+        let ok_tag = result
+            .runtime_tag(hew_mir::RuntimeVariantRole::ResultOk)
+            .ok_or_else(|| CodegenError::FailClosed("submission lacks Result.Ok role".into()))?;
+        let err_tag = result
+            .runtime_tag(hew_mir::RuntimeVariantRole::ResultErr)
+            .ok_or_else(|| CodegenError::FailClosed("submission lacks Result.Err role".into()))?;
+        let delivery_ty = &result.variants[ok_tag as usize].fields[0].ty;
+        let error_ty = &result.variants[err_tag as usize].fields[0].ty;
+        let delivery_glue = self
+            .module
+            .variant_glue
+            .iter()
+            .find(|glue| glue.ty == *delivery_ty)
+            .ok_or_else(|| {
+                CodegenError::FailClosed("submission lacks its Delivery recipe".into())
+            })?;
+        let accepted_tag = delivery_glue
+            .runtime_tag(hew_mir::RuntimeVariantRole::DeliveryAccepted)
+            .ok_or_else(|| {
+                CodegenError::FailClosed("Delivery lacks its Accepted runtime role".into())
+            })?;
+        let discarded_tag = delivery_glue
+            .runtime_tag(hew_mir::RuntimeVariantRole::DeliveryDiscarded)
+            .ok_or_else(|| {
+                CodegenError::FailClosed("Delivery lacks its Discarded runtime role".into())
+            })?;
         let error = self
             .module
             .variant_glue
@@ -3343,7 +3377,12 @@ impl<'ctx> FunctionEmitter<'_, 'ctx> {
             .ok_or_else(|| {
                 CodegenError::FailClosed("submission lacks its ActorError recipe".into())
             })?;
-        let failure_ty = &error.variants[0].fields[0].ty;
+        let rejected_tag = error
+            .runtime_tag(hew_mir::RuntimeVariantRole::ActorErrorRejected)
+            .ok_or_else(|| {
+                CodegenError::FailClosed("ActorError lacks its Rejected runtime role".into())
+            })?;
+        let failure_ty = &error.variants[rejected_tag as usize].fields[0].ty;
         let failure = self
             .module
             .aggregate_glue
@@ -3379,12 +3418,20 @@ impl<'ctx> FunctionEmitter<'_, 'ctx> {
         self.builder.position_at_end(success);
         let delivery_tag = self
             .builder
-            .build_int_z_extend(discarded, self.ctx.i8_type(), "delivery.tag")
-            .llvm_ctx("select delivery variant")?;
+            .build_select(
+                discarded,
+                self.ctx
+                    .i8_type()
+                    .const_int(u64::from(discarded_tag), false),
+                self.ctx.i8_type().const_int(u64::from(accepted_tag), false),
+                "delivery.tag",
+            )
+            .llvm_ctx("select delivery variant")?
+            .into_int_value();
         let delivery = self.actor_unit_variant(delivery_ty, delivery_tag)?;
         self.write_variant_value(
             self.slots[destination.0 as usize],
-            0,
+            ok_tag,
             &[delivery],
             result.id,
         )?;
@@ -3415,7 +3462,7 @@ impl<'ctx> FunctionEmitter<'_, 'ctx> {
             )?,
             "submission.error",
         )?;
-        self.write_variant_value(slot, 0, &[failure], error.id)?;
+        self.write_variant_value(slot, rejected_tag, &[failure], error.id)?;
         let error_value = self.value_emitter().load_value(
             slot,
             self.module.target.layout(error_ty).unwrap(),
@@ -3423,7 +3470,7 @@ impl<'ctx> FunctionEmitter<'_, 'ctx> {
         )?;
         self.write_variant_value(
             self.slots[destination.0 as usize],
-            1,
+            err_tag,
             &[error_value],
             result.id,
         )?;

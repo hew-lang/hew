@@ -30,6 +30,9 @@ fn safe_div(a: i64, b: i64) -> Option<i64> {
 }
 
 fn main() {
-    println(safe_div(10, 2));
+    match safe_div(10, 2) {
+        .Some(q) => println(q),
+        .None => println("cannot divide by zero"),
+    }
 }
 ```

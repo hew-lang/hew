@@ -245,8 +245,8 @@ pub(super) fn append_concurrency_snippets(
     for (label, insert_text, detail) in [
         (
             "stream.pipe...",
-            "let (${1:tx}, ${2:rx}): (stream.Sink<${3:string}>, stream.Stream<${3:string}>) = match stream.pipe(${4:capacity}) { .Ok(pair) => pair, .Err(error) => panic(error), };",
-            "let (tx, rx) = match stream.pipe(capacity) { .Ok(pair) => pair, .Err(error) => panic(error), };",
+            "let (${1:tx}, ${2:rx}): (stream.Sink<${3:string}>, stream.Stream<${3:string}>) = match stream.pipe(${4:capacity}) { .Ok(pair) => pair, .Err(error) => panic(to_string(error)), };",
+            "let (tx, rx) = match stream.pipe(capacity) { .Ok(pair) => pair, .Err(error) => panic(to_string(error)), };",
         ),
         (
             "rx.recv...",

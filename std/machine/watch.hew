@@ -328,10 +328,32 @@ impl<M: Machine + Send> Registration<M> {
     }
 }
 
+/// Why `watch.observe` rejected its configuration.
+pub enum WatchConfigError {
+    /// The history capacity must be at least 1.
+    InvalidCapacity(i64);
+    /// The subscriber limit must be at least 1.
+    InvalidSubscriberLimit(i64);
+}
+
+impl Display for WatchConfigError {
+    fn fmt(self) -> string {
+        match self {
+            WatchConfigError.InvalidCapacity(capacity) => f"observation capacity must be positive, got {capacity}",
+            WatchConfigError.InvalidSubscriberLimit(limit) => f"observation subscriber limit must be positive, got {limit}",
+        }
+    }
+}
+
+impl Error for WatchConfigError {}
+
 /// Create an independent observed copy, with bounded history and subscribers.
-pub fn observe<M: Machine + Send>(initial: M, capacity: i64, subscribers: i64) -> Result<(Owner<M.Event, M.Step>, Feed<M>), string> where M.Event: Send, M.Step: Send {
-    if capacity <= 0 || subscribers <= 0 {
-        return .Err("observation capacity and subscriber limit must be positive");
+pub fn observe<M: Machine + Send>(initial: M, capacity: i64, subscribers: i64) -> Result<(Owner<M.Event, M.Step>, Feed<M>), WatchConfigError> where M.Event: Send, M.Step: Send {
+    if capacity <= 0 {
+        return .Err(WatchConfigError.InvalidCapacity(capacity));
+    }
+    if subscribers <= 0 {
+        return .Err(WatchConfigError.InvalidSubscriberLimit(subscribers));
     }
     let (output, source): (Sink<Store<M>>, Stream<Store<M>>) = stream.pipe(1).expect("observation storage");
     let gate = semaphore.new(1).expect("observation lease");

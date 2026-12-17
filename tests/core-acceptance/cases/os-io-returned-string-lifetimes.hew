@@ -17,9 +17,9 @@ import std.process;
 fn exercise() {
     let arg = os.args()[0];
     let env = os.env("HEW_RETENTION_VALUE").expect("fixture environment");
-    let cwd = os.cwd();
-    let home = os.home_dir();
-    let host = os.hostname();
+    let cwd = os.cwd().expect("cwd");
+    let home = os.home_dir().expect("home_dir");
+    let host = os.hostname().expect("hostname");
     let temp = os.temp_dir();
     let line = io.read_line().expect("standard I/O");
     let all = io.read_all().expect("standard I/O");

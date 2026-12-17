@@ -6,7 +6,7 @@ type Tick {}
 fn main() {
     let (ticks, input): (stream.Sink<()>, stream.Stream<()>) = match stream.pipe(4) {
         .Ok(pair) => pair,
-        .Err(error) => panic(error),
+        .Err(error) => panic(to_string(error)),
     };
     ticks.send(()).expect("first tick");
     ticks.send(()).expect("second tick");

@@ -21,7 +21,7 @@ fn next_fd() -> i32 {
 fn connection_pipe() -> (stream.Sink<net.Connection>, stream.Stream<net.Connection>) {
     match stream.pipe(4) {
         .Ok(pair) => pair,
-        .Err(error) => panic(error),
+        .Err(error) => panic(to_string(error)),
     }
 }
 

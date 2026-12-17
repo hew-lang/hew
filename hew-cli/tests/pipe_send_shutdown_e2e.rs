@@ -44,7 +44,7 @@ actor Pulse {
 fn main() {
     let (ready_tx, ready_rx): (stream.Sink<i64>, stream.Stream<i64>) = match stream.pipe(1) {
         .Ok(pair) => pair,
-        .Err(error) => panic(error),
+        .Err(error) => panic(to_string(error)),
     };
     let _p = spawn Pulse { ready: ready_tx, count: 0 };
     let _ = ready_rx.recv();
@@ -122,7 +122,7 @@ actor Pump {
 fn main() {
     let (tx, rx): (stream.Sink<i64>, stream.Stream<i64>) = match stream.pipe(1) {
         .Ok(pair) => pair,
-        .Err(error) => panic(error),
+        .Err(error) => panic(to_string(error)),
     };
     let pump = spawn Pump { out: tx };
     let _ = fork pump.go(8);

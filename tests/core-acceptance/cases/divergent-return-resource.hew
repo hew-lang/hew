@@ -8,11 +8,11 @@ type Pipe {
 fn divergent_tuple(c: bool) -> (Sink<string>, Stream<string>) {
     let (s1, r1) = match stream.pipe(8) {
         .Ok(pair) => pair,
-        .Err(error) => panic(error),
+        .Err(error) => panic(to_string(error)),
     };
     let (s2, r2) = match stream.pipe(8) {
         .Ok(pair) => pair,
-        .Err(error) => panic(error),
+        .Err(error) => panic(to_string(error)),
     };
     if c {
         (s1, r1)
@@ -24,11 +24,11 @@ fn divergent_tuple(c: bool) -> (Sink<string>, Stream<string>) {
 fn divergent_record(c: bool) -> Pipe {
     let (s1, r1) = match stream.pipe(8) {
         .Ok(pair) => pair,
-        .Err(error) => panic(error),
+        .Err(error) => panic(to_string(error)),
     };
     let (s2, r2) = match stream.pipe(8) {
         .Ok(pair) => pair,
-        .Err(error) => panic(error),
+        .Err(error) => panic(to_string(error)),
     };
     if c {
         Pipe { sink: s1, input: r1 }
@@ -40,12 +40,12 @@ fn divergent_record(c: bool) -> Pipe {
 fn same_tuple(c: bool) -> (Sink<string>, Stream<string>) {
     let (s1, r1) = match stream.pipe(8) {
         .Ok(pair) => pair,
-        .Err(error) => panic(error),
+        .Err(error) => panic(to_string(error)),
     };
     // Nothing uses the unselected pair, so its element type needs a witness.
     let (s2, r2): (Sink<string>, Stream<string>) = match stream.pipe(8) {
         .Ok(pair) => pair,
-        .Err(error) => panic(error),
+        .Err(error) => panic(to_string(error)),
     };
     if c {
         (s1, r1)
@@ -57,11 +57,11 @@ fn same_tuple(c: bool) -> (Sink<string>, Stream<string>) {
 fn error_before_transfer(bail: bool, c: bool) -> Result<Pipe, string> {
     let (s1, r1) = match stream.pipe(8) {
         .Ok(pair) => pair,
-        .Err(error) => panic(error),
+        .Err(error) => panic(to_string(error)),
     };
     let (s2, r2) = match stream.pipe(8) {
         .Ok(pair) => pair,
-        .Err(error) => panic(error),
+        .Err(error) => panic(to_string(error)),
     };
     if bail {
         return .Err("bailed");
@@ -76,11 +76,11 @@ fn error_before_transfer(bail: bool, c: bool) -> Result<Pipe, string> {
 fn cancel_before_transfer(c: bool) -> (Sink<string>, Stream<string>) {
     let (s1, r1) = match stream.pipe(8) {
         .Ok(pair) => pair,
-        .Err(error) => panic(error),
+        .Err(error) => panic(to_string(error)),
     };
     let (s2, r2) = match stream.pipe(8) {
         .Ok(pair) => pair,
-        .Err(error) => panic(error),
+        .Err(error) => panic(to_string(error)),
     };
     var i = 0;
     while i < 1 {

@@ -35,21 +35,25 @@ pub type GlobResult {
     handle: GlobResultHandle;
 }
 
-/// Errors produced by `std.path` glob expansion and indexing.
+/// Errors produced by `std.path` glob expansion.
 pub enum PathError {
-    /// The glob walk did not complete — an unreadable directory, an
-    /// allocation failure, or a platform with no implementation.
-    GlobFailed(string);
-    /// A match index was negative or at/past the match count.
-    IndexOutOfRange(string);
+    /// The glob pattern is syntactically invalid or contains an illegal byte
+    /// (such as an interior NUL).
+    InvalidPattern(string);
+    /// An I/O error aborted directory traversal while expanding the pattern.
+    Io(string);
+    /// Glob expansion is not supported in the current execution context (for
+    /// example, inside a generator).
+    Unsupported(string);
 }
 
 /// Print the human-readable detail carried by a `PathError`.
 impl Display for PathError {
     fn fmt(self) -> string {
         match self {
-            PathError.GlobFailed(message) => message,
-            PathError.IndexOutOfRange(message) => message,
+            PathError.InvalidPattern(message) => message,
+            PathError.Io(message) => message,
+            PathError.Unsupported(message) => message,
         }
     }
 }
@@ -144,19 +148,37 @@ impl GlobResult {
 ///     }
 /// }
 /// ```
+// Structured glob error-kind tags mirrored from `hew-runtime/src/path.rs`.
+const GLOB_ERR_INVALID_PATTERN: i64 = 1;
+
+const GLOB_ERR_IO: i64 = 2;
+
+const GLOB_ERR_UNSUPPORTED: i64 = 3;
+
 pub fn glob(pattern: string) -> Result<GlobResult, PathError> {
+    if pattern.contains("\0") {
+        return .Err(PathError.InvalidPattern("hew_glob: pattern contains interior NUL"));
+    }
     unsafe {
         let handle = hew_glob(pattern);
         if hew_glob_is_valid(handle) {
             .Ok(GlobResult { handle: handle })
         } else {
-            // Preserve the detail before releasing the invalid handle.  The
-            // success arm transfers that same single owner to `GlobResult`;
-            // the failure arm consumes it here, so neither arm can leak or
-            // double-free it.
+            // Preserve the structured kind and detail before releasing the
+            // invalid handle. Classification uses the runtime's integer tag
+            // directly, never substring-matching user-controlled pattern text.
+            let kind = hew_glob_error_kind(handle) as i64;
             let detail = hew_glob_error(handle);
             hew_glob_free(handle);
-            .Err(PathError.GlobFailed(detail))
+            if kind == GLOB_ERR_INVALID_PATTERN {
+                .Err(PathError.InvalidPattern(detail))
+            } else if kind == GLOB_ERR_UNSUPPORTED {
+                .Err(PathError.Unsupported(detail))
+            } else if kind == GLOB_ERR_IO {
+                .Err(PathError.Io(detail))
+            } else {
+                .Err(PathError.Io(detail))
+            }
         }
     }
 }
@@ -493,6 +515,7 @@ extern "C" {
     fn hew_glob(pattern: string) -> GlobResultHandle;
     fn hew_glob_is_valid(result: GlobResultHandle) -> bool;
     fn hew_glob_error(result: GlobResultHandle) -> string;
+    fn hew_glob_error_kind(result: GlobResultHandle) -> i32;
     fn hew_glob_count(result: GlobResultHandle) -> i32;
     fn hew_glob_get(result: GlobResultHandle, index: i32) -> string;
     fn hew_glob_free(result: GlobResultHandle);

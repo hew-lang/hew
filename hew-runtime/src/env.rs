@@ -60,7 +60,8 @@ pub unsafe extern "C" fn hew_env_get(key: *const HewString) -> *mut HewString {
 
 /// Set an environment variable.
 ///
-/// Returns 0 on success and -1 when the key is invalid.
+/// Returns 0 on success, -1 when the key is invalid, and -2 when the value
+/// contains an interior NUL.
 ///
 /// # Safety
 ///
@@ -72,10 +73,13 @@ pub unsafe extern "C" fn hew_env_set(key: *const HewString, val: *const HewStrin
     }
     // SAFETY: caller guarantees both pointers are live managed strings.
     let key_str = unsafe { string_as_str(key) };
+    if !is_valid_env_key(key_str) {
+        return -1;
+    }
     // SAFETY: caller guarantees val is a live managed string.
     let val_str = unsafe { string_as_str(val) };
-    if !is_valid_env_key(key_str) || val_str.contains('\0') {
-        return -1;
+    if val_str.contains('\0') {
+        return -2;
     }
     // SAFETY: ENV_LOCK synchronizes access to the process-global environ array;
     // set_var is safe when protected by exclusive write access.
@@ -415,19 +419,29 @@ pub unsafe extern "C" fn hew_args_get(index: i32) -> *mut HewString {
 // ---------------------------------------------------------------------------
 
 /// Return the current working directory as an owned managed string.
-/// Returns null on failure.
+/// Returns null on failure and records the error on the stream error channel.
 ///
 /// # Safety
 ///
 /// No preconditions. The returned pointer must be freed with `hew_string_drop`.
 #[no_mangle]
 pub unsafe extern "C" fn hew_cwd() -> *mut HewString {
-    let Ok(cwd) = std::env::current_dir() else {
-        return std::ptr::null_mut();
+    let cwd = match std::env::current_dir() {
+        Ok(cwd) => cwd,
+        Err(error) => {
+            crate::file_io::set_file_io_error("hew_cwd", &error);
+            return std::ptr::null_mut();
+        }
     };
     let Some(s) = cwd.to_str() else {
+        crate::file_io::set_file_io_errno(
+            "hew_cwd",
+            "current working directory is not valid UTF-8",
+            libc::EILSEQ,
+        );
         return std::ptr::null_mut();
     };
+    crate::file_io::clear_file_io_error();
     string_from_str(s)
 }
 
@@ -478,7 +492,7 @@ pub unsafe extern "C" fn hew_home_dir() -> *mut HewString {
 }
 
 /// Return the system hostname as an owned managed string.
-/// Returns null on failure.
+/// Returns null on failure and records the error on the stream error channel.
 ///
 /// # Safety
 ///
@@ -492,6 +506,8 @@ pub unsafe extern "C" fn hew_hostname() -> *mut HewString {
         // SAFETY: gethostname with a valid buffer and size is always safe.
         let rc = unsafe { libc::gethostname(buf.as_mut_ptr().cast::<c_char>(), buf.len()) };
         if rc != 0 {
+            let error = std::io::Error::last_os_error();
+            crate::file_io::set_file_io_error("hew_hostname", &error);
             return std::ptr::null_mut();
         }
         // Ensure NUL-termination.
@@ -499,8 +515,14 @@ pub unsafe extern "C" fn hew_hostname() -> *mut HewString {
         // SAFETY: buf is NUL-terminated after gethostname success.
         let cstr = unsafe { CStr::from_ptr(buf.as_ptr().cast::<c_char>()) };
         let Ok(s) = cstr.to_str() else {
+            crate::file_io::set_file_io_errno(
+                "hew_hostname",
+                "hostname is not valid UTF-8",
+                libc::EILSEQ,
+            );
             return std::ptr::null_mut();
         };
+        crate::file_io::clear_file_io_error();
         string_from_str(s)
     }
     #[cfg(windows)]
@@ -508,12 +530,27 @@ pub unsafe extern "C" fn hew_hostname() -> *mut HewString {
         // Use COMPUTERNAME environment variable (always set on Windows).
         // SAFETY: ENV_LOCK synchronizes access to the process-global environ array.
         ENV_LOCK.read_access(|()| match std::env::var("COMPUTERNAME") {
-            Ok(name) => string_from_str(&name),
-            Err(_) => std::ptr::null_mut(),
+            Ok(name) => {
+                crate::file_io::clear_file_io_error();
+                string_from_str(&name)
+            }
+            Err(_) => {
+                crate::stream_error::set_last_error_with_errno_and_kind(
+                    "hew_hostname: COMPUTERNAME environment variable is not set".to_owned(),
+                    0,
+                    crate::stream_error::IO_ERROR_KIND_NOT_FOUND,
+                );
+                std::ptr::null_mut()
+            }
         })
     }
     #[cfg(not(any(unix, windows)))]
     {
+        crate::stream_error::set_last_error_with_errno_and_kind(
+            "hew_hostname: unsupported on this platform".to_owned(),
+            0,
+            crate::stream_error::IO_ERROR_KIND_UNSUPPORTED,
+        );
         std::ptr::null_mut()
     }
 }
@@ -545,7 +582,7 @@ mod tests {
             assert_eq!(hew_env_set(key.as_ptr(), std::ptr::null()), 0);
             assert_eq!(hew_env_has(key.as_ptr()), 1);
             assert_eq!(read_and_free(hew_env_get(key.as_ptr())), "");
-            assert_eq!(hew_env_set(key.as_ptr(), value.as_ptr()), -1);
+            assert_eq!(hew_env_set(key.as_ptr(), value.as_ptr()), -2);
             assert_eq!(hew_env_set(bad_key.as_ptr(), value.as_ptr()), -1);
             assert_eq!(hew_env_remove(bad_key.as_ptr()), -1);
             assert_eq!(hew_env_has(bad_key.as_ptr()), 0);

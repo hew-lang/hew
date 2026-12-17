@@ -12,7 +12,7 @@ import std.stream;
 fn collected(round: i64) -> string {
     let (sink, input) = match stream.pipe(8) {
         .Ok(pair) => pair,
-        .Err(error) => panic(error),
+        .Err(error) => panic(to_string(error)),
     };
     sink.send(f"round-{round}").expect("send");
     sink.send("|").expect("send");
@@ -25,11 +25,11 @@ fn collected(round: i64) -> string {
 fn forwarded(round: i64) -> i64 {
     let (source_sink, source) = match stream.pipe(8) {
         .Ok(pair) => pair,
-        .Err(error) => panic(error),
+        .Err(error) => panic(to_string(error)),
     };
     let (dest_sink, dest) = match stream.pipe(8) {
         .Ok(pair) => pair,
-        .Err(error) => panic(error),
+        .Err(error) => panic(to_string(error)),
     };
     source_sink.send(f"payload-{round}").expect("send");
     source_sink.close();
@@ -42,7 +42,7 @@ fn forwarded(round: i64) -> i64 {
 fn abandoned(round: i64) -> i64 {
     let (sink, input) = match stream.pipe(8) {
         .Ok(pair) => pair,
-        .Err(error) => panic(error),
+        .Err(error) => panic(to_string(error)),
     };
     sink.send(f"unread-{round}").expect("send");
     sink.close();

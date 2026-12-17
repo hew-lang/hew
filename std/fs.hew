@@ -59,8 +59,11 @@ pub enum IoError {
     /// The platform cannot perform the operation as asked, such as a Unix
     /// permission mode on Windows. The code is 0: there is no OS error.
     Unsupported(i64);
-    /// Any other I/O failure. The raw code is 0 when there is no OS error,
-    /// including invalid UTF-8 file contents.
+    /// The file contents are not valid UTF-8.
+    InvalidUtf8(utf8.Utf8Error);
+    /// A failure with no OS error code and an explicit runtime diagnostic.
+    Message(string);
+    /// Any other I/O failure. The raw code is 0 when there is no OS error.
     Other(i64);
 }
 
@@ -158,6 +161,40 @@ pub fn io_error_from_kind(kind: i64, errno: i64) -> IoError {
     }
 }
 
+/// Map the runtime's canonical error-kind tag, raw OS errno, and runtime
+/// message detail to an `IoError`.
+///
+/// Preserves the runtime message as `IoError.Message(detail)` when no
+/// canonical kind and no OS errno were recorded, instead of collapsing the
+/// failure into an opaque `Other(0)`.
+pub fn io_error_from_detail(kind: i64, errno: i64, detail: string) -> IoError {
+    let classified = io_error_from_kind(kind, errno);
+    match classified {
+        IoError.Other(code) => {
+            if code == 0 && !detail.is_empty() {
+                IoError.Message(detail)
+            } else {
+                IoError.Other(code)
+            }
+        }
+        other => other,
+    }
+}
+
+/// Format an errno-carrying `IoError` variant with the host OS description
+/// when `code` is a positive C `int`.
+fn format_io_error(label: string, code: i64) -> string {
+    if code > 0 && code <= 2147483647 {
+        let detail = unsafe {
+            hew_errno_message(code as i32)
+        };
+        if !detail.is_empty() {
+            return f"{label}({code}): {detail}";
+        }
+    }
+    f"{label}({code})"
+}
+
 /// Print an `IoError`'s variant name and raw OS errno.
 ///
 /// For network errors see `impl Display for net.NetError` in `std.net`.
@@ -176,13 +213,15 @@ pub fn io_error_from_kind(kind: i64, errno: i64) -> IoError {
 impl Display for IoError {
     fn fmt(self) -> string {
         match self {
-            IoError.NotFound(code) => f"NotFound({code})",
-            IoError.PermissionDenied(code) => f"PermissionDenied({code})",
-            IoError.AlreadyExists(code) => f"AlreadyExists({code})",
-            IoError.TimedOut(code) => f"TimedOut({code})",
-            IoError.Cancelled(code) => f"Cancelled({code})",
-            IoError.Unsupported(code) => f"Unsupported({code})",
-            IoError.Other(code) => f"Other({code})",
+            IoError.NotFound(code) => format_io_error("NotFound", code),
+            IoError.PermissionDenied(code) => format_io_error("PermissionDenied", code),
+            IoError.AlreadyExists(code) => format_io_error("AlreadyExists", code),
+            IoError.TimedOut(code) => format_io_error("TimedOut", code),
+            IoError.Cancelled(code) => format_io_error("Cancelled", code),
+            IoError.Unsupported(code) => format_io_error("Unsupported", code),
+            IoError.InvalidUtf8(err) => f"InvalidUtf8: {err}",
+            IoError.Message(detail) => detail,
+            IoError.Other(code) => format_io_error("Other", code),
         }
     }
 }
@@ -210,8 +249,8 @@ fn last_io_error() -> IoError {
         // clears the kind tag as errno metadata, so the order matters.
         let kind = hew_stream_last_error_kind() as i64;
         let errno = hew_stream_last_errno() as i64;
-        let _ = hew_stream_last_error();
-        io_error_from_kind(kind, errno)
+        let detail = hew_stream_last_error();
+        io_error_from_detail(kind, errno, detail)
     }
 }
 
@@ -375,7 +414,7 @@ pub fn open_write_dir(path: string) -> Result<WriteDir, IoError> {
 /// Read the entire contents of a file as a UTF-8 string.
 ///
 /// Returns a structured error if the file does not exist or cannot be read.
-/// Invalid UTF-8 returns `IoError.Other(0)`; an empty file is valid empty text.
+/// Invalid UTF-8 returns `IoError.InvalidUtf8`; an empty file is valid empty text.
 ///
 /// # Examples
 ///
@@ -393,7 +432,7 @@ pub fn read(file_path: string) -> string fails IoError {
     let data = read_bytes(file_path)?;
     match utf8.decode(data) {
         .Ok(text) => text,
-        .Err(_) => return error IoError.Other(0),
+        .Err(err) => return error IoError.InvalidUtf8(err),
     }
 }
 
@@ -854,10 +893,7 @@ pub fn mkdir_all(dir_path: string) -> Result<(), IoError> {
 pub fn list_dir(dir_path: string) -> Result<Vec<string>, IoError> {
     unsafe {
         let entries = hew_fs_list_dir(dir_path);
-        let kind = hew_stream_last_error_kind() as i64;
-        let errno = hew_stream_last_errno();
-        let _ = hew_stream_last_error();
-        if errno == 0 { .Ok(entries) } else { .Err(io_error_from_kind(kind, errno as i64)) }
+        if hew_stream_has_error() { .Err(last_io_error()) } else { .Ok(entries) }
     }
 }
 
@@ -995,6 +1031,7 @@ extern "C" {
     fn hew_stream_last_errno() -> i32; // INTERNAL-ABI: OS errno from thread-local; 0 when none recorded
     fn hew_stream_last_error_kind() -> i32; // INTERNAL-ABI: canonical cross-platform error-kind tag; 0 when none
     fn hew_errno_kind(errno: i32) -> i32; // INTERNAL-ABI: canonical tag for a raw errno in the running target's errno space
+    fn hew_errno_message(errno: i32) -> string; // INTERNAL-ABI: host OS error description for a raw errno; empty when <= 0
     fn hew_file_read_stream_collect_string(consume stream: FileReadStream) -> string;
     fn hew_file_read_stream_close(consume stream: FileReadStream);
 }

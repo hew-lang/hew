@@ -1631,7 +1631,7 @@ mod module_body_diagnostic_envelope {
                 import std.stream;
 
                 fn relay() {
-                    let (tx, rx) = match stream.pipe(1) { .Ok(pair) => pair, .Err(error) => panic(error), };
+                    let (tx, rx) = match stream.pipe(1) { .Ok(pair) => pair, .Err(error) => panic(to_string(error)), };
                     let _value = rx.recv();
                     let _ = tx.send("hello");
                 }

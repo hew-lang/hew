@@ -16,7 +16,7 @@ fn main() -> i64 {
     let slow = spawn SlowReplier { gate: gate };
     let (tx, rx): (stream.Sink<string>, stream.Stream<string>) = match stream.pipe(1) {
         .Ok(pair) => pair,
-        .Err(error) => panic(error),
+        .Err(error) => panic(to_string(error)),
     };
     var timeouts: i64 = 0;
     for _ in 0 .. 50 {

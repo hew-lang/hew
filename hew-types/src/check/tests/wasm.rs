@@ -145,7 +145,7 @@ fn main() {
         let source = concat!(
             "import std.stream;\n",
             "fn main() {\n",
-            "    let (sink, input): (stream.Sink<bytes>, stream.Stream<bytes>) = match stream.pipe(1) { .Ok(pair) => pair, .Err(error) => panic(error), };\n",
+            "    let (sink, input): (stream.Sink<bytes>, stream.Stream<bytes>) = match stream.pipe(1) { .Ok(pair) => pair, .Err(error) => panic(to_string(error)), };\n",
             "    sink.close();\n",
             "    for item in input {\n",
             "        println(item.to_string());\n",
@@ -173,7 +173,7 @@ fn main() {
         let source = concat!(
             "import std.stream;\n",
             "fn main() {\n",
-            "    let (tx, rx) = match stream.pipe(1) { .Ok(pair) => pair, .Err(error) => panic(error), };\n",
+            "    let (tx, rx) = match stream.pipe(1) { .Ok(pair) => pair, .Err(error) => panic(to_string(error)), };\n",
             "    let _ = tx.send(\"hello\");\n",
             "    tx.finish();\n",
             "    for item in rx {\n",

@@ -326,13 +326,59 @@ fn test_glob_try_get_rejects_a_wrapped_index() {
     matches.close();
 }
 
-// ── Display ────────────────────────────────────────────────────────────────
+// ── Display & classification ───────────────────────────────────────────────
 #[test]
 fn test_path_error_display_prints_the_carried_detail() {
-    let glob_failed = PathError.GlobFailed("boom");
-    assert(to_string(glob_failed) == "boom");
-    let out_of_range = PathError.IndexOutOfRange("index 3 out of range");
-    assert(to_string(out_of_range) == "index 3 out of range");
+    let invalid = PathError.InvalidPattern("bad pattern");
+    assert(to_string(invalid) == "bad pattern");
+    let io_err = PathError.Io("unreadable directory");
+    assert(to_string(io_err) == "unreadable directory");
+    let unsupported = PathError.Unsupported("generators cannot expand path patterns");
+    assert(to_string(unsupported) == "generators cannot expand path patterns");
+}
+
+#[test]
+fn test_glob_rejects_interior_nul_as_invalid_pattern() {
+    match path.glob("bad\0pattern") {
+        .Ok(matches) => {
+            matches.close();
+            panic("expected interior NUL glob pattern to fail");
+        }
+        .Err(PathError.InvalidPattern(detail)) => assert(detail.contains("NUL")),
+        .Err(other) => panic(f"expected InvalidPattern, got {other}"),
+    }
+}
+
+#[test]
+#[real_time]
+fn test_glob_unreadable_dir_named_unsupported_classifies_as_io() {
+    // Negative control: an unreadable directory whose path embeds "unsupported"
+    // and "invalid pattern" must classify as PathError.Io via the runtime tag,
+    // never misclassified by substring-matching user-controlled path text.
+    let dir = glob_scratch_dir("adversarial");
+    let locked = f"{dir}/unsupported invalid pattern";
+    fs.mkdir_all(locked).expect("mkdir_all succeeds");
+    fs.write(f"{locked}/present.txt", "x").expect("write succeeds");
+    assert(chmod_dir("000", locked) == 0);
+    let classified = match path.glob(f"{locked}/*") {
+        .Ok(matches) => {
+            matches.close();
+            "ok"
+        }
+        .Err(PathError.Io(detail)) => {
+            if detail.contains("unsupported") && detail.contains("invalid pattern") {
+                "io"
+            } else {
+                f"io-missing-detail: {detail}"
+            }
+        }
+        .Err(PathError.Unsupported(detail)) => f"misclassified-unsupported: {detail}",
+        .Err(PathError.InvalidPattern(detail)) => f"misclassified-invalid-pattern: {detail}",
+    };
+    chmod_dir("755", locked);
+    let _ = fs.delete(f"{locked}/present.txt");
+    process.run_argv("rm", rm_rf_args(dir)).expect("run_argv succeeds");
+    assert(classified == "io");
 }
 
 // ── stem ───────────────────────────────────────────────────────────────────

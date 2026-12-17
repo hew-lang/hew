@@ -151,19 +151,22 @@ fn standard_io_failures_are_recoverable_values() {
     require_codegen();
     let dir = tempfile::tempdir().expect("temp dir");
     let source = r#"
+import std.fs;
 import std.io;
 
 fn main() {
     match io.read_line() {
-        .Err(io.IoError.Read(message)) => assert(!message.is_empty()),
+        .Err(error) => assert(!to_string(error).is_empty()),
         _ => panic("expected a read error"),
     }
     match io.write("cannot write") {
-        .Err(io.IoError.Write(message)) => assert(!message.is_empty()),
+        .Err(fs.IoError.Other(code)) => assert(code > 0),
+        .Err(error) => assert(!to_string(error).is_empty()),
         _ => panic("expected a stdout error"),
     }
     match io.write_err("cannot write") {
-        .Err(io.IoError.Write(message)) => assert(!message.is_empty()),
+        .Err(fs.IoError.Other(code)) => assert(code > 0),
+        .Err(error) => assert(!to_string(error).is_empty()),
         _ => panic("expected a stderr error"),
     }
     io.write("").expect("empty write clears the previous error");

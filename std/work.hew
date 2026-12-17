@@ -91,6 +91,8 @@ impl Display for ServeError {
     }
 }
 
+impl Error for ServeError {}
+
 /// A job as the hub's local workers see it.
 type Job<J> {
     seq: i64;

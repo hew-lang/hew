@@ -803,7 +803,7 @@ fn resource_payload_beside_an_interpolated_string_closes_exactly_once() {
 const RETURNED_CHANNEL_PAIR: &str = r#"import std.stream;
 
 fn main() -> i64 {
-    let (tx, rx): (stream.Sink<string>, stream.Stream<string>) = match stream.pipe(1) { .Ok(pair) => pair, .Err(error) => panic(error), };
+    let (tx, rx): (stream.Sink<string>, stream.Stream<string>) = match stream.pipe(1) { .Ok(pair) => pair, .Err(error) => panic(to_string(error)), };
     tx.send(f"ready-{1}").expect("send");
     match rx.try_recv() {
         .Some(msg) => { println(f"got={msg}"); }

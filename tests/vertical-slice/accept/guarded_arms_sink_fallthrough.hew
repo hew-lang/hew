@@ -6,7 +6,7 @@ import std.stream;
 fn pick(first: bool, second: bool) {
     let (writer, input): (stream.Sink<string>, stream.Stream<string>) = match stream.pipe(4) {
         .Ok(pair) => pair,
-        .Err(e) => panic(e),
+        .Err(e) => panic(to_string(e)),
     };
     let opened: Result<stream.Sink<string>, string> = .Ok(writer);
     match opened {

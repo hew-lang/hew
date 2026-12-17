@@ -1,0 +1,28 @@
+//! Verify `watch.observe` returns structured `WatchConfigError` variants.
+
+import std.machine.watch;
+import std.machines.toggle.{Toggle};
+
+#[test]
+fn test_observe_rejects_nonpositive_capacity() {
+    match watch.observe(Toggle.Off, capacity: 0, subscribers: 1) {
+        .Ok(_) => panic("expected zero capacity to fail"),
+        .Err(watch.WatchConfigError.InvalidCapacity(cap)) => {
+            assert(cap == 0);
+            assert(to_string(watch.WatchConfigError.InvalidCapacity(cap)).contains("capacity"));
+        }
+        .Err(other) => panic(f"expected InvalidCapacity, got {other}"),
+    }
+}
+
+#[test]
+fn test_observe_rejects_nonpositive_subscriber_limit() {
+    match watch.observe(Toggle.Off, capacity: 4, subscribers: -2) {
+        .Ok(_) => panic("expected negative subscriber limit to fail"),
+        .Err(watch.WatchConfigError.InvalidSubscriberLimit(limit)) => {
+            assert(limit == -2);
+            assert(to_string(watch.WatchConfigError.InvalidSubscriberLimit(limit)).contains("-2"));
+        }
+        .Err(other) => panic(f"expected InvalidSubscriberLimit, got {other}"),
+    }
+}

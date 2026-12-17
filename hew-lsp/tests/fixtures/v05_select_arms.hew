@@ -14,7 +14,7 @@ fn select_arms() -> i32 {
     let recipient = spawn Responder;
     let (tx, rx): (stream.Sink<string>, stream.Stream<string>) = match stream.pipe(4) {
         .Ok(pair) => pair,
-        .Err(error) => panic(error),
+        .Err(error) => panic(to_string(error)),
     };
     tx.send("ping").expect("send");
     let result = select {

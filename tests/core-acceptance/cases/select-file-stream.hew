@@ -26,7 +26,7 @@ actor Watcher {
 fn open() -> stream.Stream<bytes> {
     match stream.open("resource-read.bin") {
         .Ok(handle) => handle,
-        .Err(error) => panic(error),
+        .Err(error) => panic(to_string(error)),
     }
 }
 

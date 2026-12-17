@@ -70,7 +70,8 @@ const results = await page.evaluate(async (cases) => {
       : undefined;
     const program = await WebAssembly.compile(await bytes(c.module));
     const worker = new Worker('/src/worker.js', { type: 'module' });
-    const decoder = new TextDecoder();
+    const stdoutDecoder = new TextDecoder();
+    const stderrDecoder = new TextDecoder();
     let stdout = '';
     let stderr = '';
     let firstOutputMs = null;
@@ -89,10 +90,10 @@ const results = await page.evaluate(async (cases) => {
       {
         stdout: (b) => {
           firstOutputMs ??= performance.now() - started;
-          stdout += decoder.decode(b, { stream: true });
+          stdout += stdoutDecoder.decode(b, { stream: true });
         },
         stderr: (b) => {
-          stderr += decoder.decode(b, { stream: true });
+          stderr += stderrDecoder.decode(b, { stream: true });
         },
       },
     );
@@ -102,6 +103,8 @@ const results = await page.evaluate(async (cases) => {
     } catch (error) {
       outcome = { status: 'failed', exitCode: null, error: String(error.message ?? error) };
     }
+    stdout += stdoutDecoder.decode();
+    stderr += stderrDecoder.decode();
     worker.terminate();
     out.push({ id: c.id, ...outcome, files: undefined, stdout, stderr, firstOutputMs, totalMs: performance.now() - started });
   }

@@ -136,6 +136,7 @@ a terminal with `hew explain <CODE>`, or online at
 | [`E_INVALID_TOKEN`](E_INVALID_TOKEN.md)                                             | The source contains text that is not part of the language.                                                                |
 | [`E_IS_VALUE_TYPE`](E_IS_VALUE_TYPE.md)                                             | `is` was used to compare values instead of handles.                                                                       |
 | [`E_JSON_SERIALIZE`](E_JSON_SERIALIZE.md)                                           | The compiler could not write its diagnostics as JSON.                                                                     |
+| [`E_LAMBDA_ACTOR_SEND`](E_LAMBDA_ACTOR_SEND.md)                                     | A lambda actor handle was called with `.send(msg)`.                                                                       |
 | [`E_LAMBDA_RETURN_TYPE_MISMATCH`](E_LAMBDA_RETURN_TYPE_MISMATCH.md)                 | A lambda actor's body returns a different type than its declared reply type.                                              |
 | [`E_LAMBDA_SELF_ESCAPE`](E_LAMBDA_SELF_ESCAPE.md)                                   | A lambda actor's reply type is an actor handle.                                                                           |
 | [`E_LEGACY_TURBOFISH`](E_LEGACY_TURBOFISH.md)                                       | A generic call used the removed `::<...>` spelling.                                                                       |

@@ -1289,6 +1289,8 @@ pub enum TypeErrorKind {
     /// A generic `#[opaque]` type carries `#[resource]`, which has no
     /// per-instance release ABI.
     ResourceGenericUnsupported,
+    /// A lambda actor handle was called with `.send(msg)`.
+    LambdaActorSend,
     /// A `#[linear]` type marks no inherent method `#[on(abandon)]`.
     LinearMissingAbandon,
     /// A `#[linear]` type marks more than one method `#[on(abandon)]`.
@@ -1914,6 +1916,7 @@ impl TypeErrorKind {
             Self::ResourceMissingClose => "E_RESOURCE_MISSING_CLOSE",
             Self::ResourceCloseMustReturnUnit => "E_RESOURCE_CLOSE_MUST_RETURN_UNIT",
             Self::ResourceGenericUnsupported => "E_RESOURCE_GENERIC_UNSUPPORTED",
+            Self::LambdaActorSend => "E_LAMBDA_ACTOR_SEND",
             Self::LinearMissingAbandon => "E_LINEAR_MISSING_ABANDON",
             Self::LinearDuplicateAbandon => "E_LINEAR_DUPLICATE_ABANDON",
             Self::AbandonSignature => "E_ABANDON_SIGNATURE",
@@ -2156,6 +2159,7 @@ impl TypeErrorKind {
             Self::ResourceGenericUnsupported => {
                 "Generic `#[opaque]` type declares `#[resource]` without a per-instance release ABI."
             }
+            Self::LambdaActorSend => "A lambda actor handle was called with `.send(msg)`.",
             Self::LinearMissingAbandon => {
                 "`#[linear]` type marks no inherent method `#[on(abandon)]`."
             }
@@ -2433,6 +2437,7 @@ impl TypeErrorKind {
             Self::ResourceMissingClose,
             Self::ResourceCloseMustReturnUnit,
             Self::ResourceGenericUnsupported,
+            Self::LambdaActorSend,
             Self::LinearMissingAbandon,
             Self::LinearDuplicateAbandon,
             Self::AbandonSignature,
@@ -3023,6 +3028,7 @@ mod tests {
                 TypeErrorKind::ResourceGenericUnsupported,
                 "E_RESOURCE_GENERIC_UNSUPPORTED",
             ),
+            (TypeErrorKind::LambdaActorSend, "E_LAMBDA_ACTOR_SEND"),
             (
                 TypeErrorKind::LinearMissingAbandon,
                 "E_LINEAR_MISSING_ABANDON",

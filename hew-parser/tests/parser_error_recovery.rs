@@ -287,7 +287,7 @@ fn left_arrow_cascade_is_suppressed() {
 /// at `actor |params| { body }`.
 #[test]
 fn legacy_spawn_lambda_syntax_is_rejected() {
-    let source = "fn main() {\n    let w = spawn (x: int) => { println(x); };\n    w.send(1);\n}\n";
+    let source = "fn main() {\n    let w = spawn (x: int) => { println(x); };\n    w(1);\n}\n";
     let result = hew_parser::parse(source);
     assert!(
         !result.errors.is_empty(),
@@ -306,7 +306,8 @@ fn legacy_spawn_lambda_syntax_is_rejected() {
 /// Accept side: `actor |params| { body }` is the new lambda-actor syntax.
 #[test]
 fn actor_lambda_syntax_parses_cleanly() {
-    let source = "fn main() {\n    let w = actor |x: int| {\n        println(x);\n    };\n    w.send(42);\n}\n";
+    let source =
+        "fn main() {\n    let w = actor |x: int| {\n        println(x);\n    };\n    w(42);\n}\n";
     let result = hew_parser::parse(source);
     assert!(
         result.errors.is_empty(),

@@ -1,12 +1,12 @@
 [[case]]
 id = "lambda_method_send_extra_arg"
-intent = "Reject: an anonymous actor's `send` accepts exactly one message argument."
+intent = "A lambda handle has no send method, regardless of arity."
 source = "../vertical-slice/reject/lambda_method_send_extra_arg.hew"
 suites = ["acceptance"]
 timeout_seconds = 30
 kind = "reject"
 
 [[case.expected.diagnostics]]
-code = "E_ARGUMENT_COUNT"
-line = 8
+code = "E_LAMBDA_ACTOR_SEND"
+line = 6
 column = 13

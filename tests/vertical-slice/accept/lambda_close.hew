@@ -3,7 +3,7 @@ fn main() {
     let printer = actor |x: i64| {
         println(x);
     };
-    let _ = printer.send(42);
+    let _ = printer(42);
     stop(printer);
     stopped(printer);
 }

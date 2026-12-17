@@ -85,8 +85,8 @@ fn test_lambda_actor() -> i64 {
     let doubler = actor |x: i64| {
         println(f"  doubled: {x * 2}");
     };
-    let _ = doubler.send(21);
-    let _ = doubler.send(5);
+    let _ = doubler(21);
+    let _ = doubler(5);
     stop(doubler);
     stopped(doubler);
     println("PASS: lambda actor");
@@ -96,8 +96,8 @@ fn test_lambda_actor() -> i64 {
 fn test_actor_factory() -> i64 {
     println("--- test_actor_factory ---");
     let m = make_multiplier(3);
-    let _ = m.send(10);
-    let _ = m.send(7);
+    let _ = m(10);
+    let _ = m(7);
     stop(m);
     stopped(m);
     println("PASS: actor factory");
@@ -119,8 +119,8 @@ fn test_complex_lambda() -> i64 {
             println(f"  small: {n}");
         }
     };
-    let _ = processor.send(5);
-    let _ = processor.send(15);
+    let _ = processor(5);
+    let _ = processor(15);
     stop(processor);
     stopped(processor);
     println("PASS: complex lambda actor");

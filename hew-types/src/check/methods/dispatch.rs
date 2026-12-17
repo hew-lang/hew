@@ -1709,26 +1709,33 @@ impl Checker {
                 );
                 Ty::Error
             }
-            // actor(M) -> R: lambda-actor handle.
-            //
-            // Methods: .send(msg) / .close()
-            //
-            // Call-syntax `handle(msg)` is the canonical lambda-actor surface;
-            // `.send(msg)` is an allowed-secondary tell surface. A lambda actor
-            // is NOT a channel: it has no `.recv()` / `.try_recv()` /
-            // `.send_half()` / `.recv_half()` surface (the caller never reads the
-            // mailbox, and an actor cannot be split in two). The reply (for an
-            // ask-shaped actor) is delivered through the call-site Result, never a
-            // separate `.recv()`.
             (
                 Ty::Named {
                     head: crate::TypeHead::Builtin(BuiltinType::ActorFn),
-                    args: type_args,
-                    ..
+                    args: types,
                 },
                 _,
             ) => {
-                self.check_lambda_pid_method(type_args, &receiver_ty, receiver, method, args, span)
+                for arg in args {
+                    let (expr, sp) = arg.expr();
+                    self.synthesize(expr, sp);
+                }
+                let kind = if method == "send" {
+                    TypeErrorKind::LambdaActorSend
+                } else {
+                    TypeErrorKind::UndefinedMethod
+                };
+                let submission = if matches!(types.as_slice(), [_, Ty::Unit]) {
+                    " or `mailbox(handle)(msg)` for one-way submission"
+                } else {
+                    ""
+                };
+                self.report_error(
+                    kind,
+                    span,
+                    format!("a lambda actor handle has no method `{method}`. Use `handle(msg)` for completion{submission}"),
+                );
+                Ty::Error
             }
             // String methods are declared in `std/string.hew` with
             // monomorphic `#[extern_symbol]` annotations.

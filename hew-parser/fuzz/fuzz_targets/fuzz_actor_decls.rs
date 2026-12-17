@@ -24,9 +24,9 @@ impl ActorInput {
         };
         let dispatch = match (self.ask_shape, self.call_syntax) {
             (true, true) => "    let _reply = worker(5);\n",
-            (true, false) => "    worker.send(5);\n",
+            (true, false) => "    policy(worker)(5);\n",
             (false, true) => "    let _sent = worker(\"hello\");\n",
-            (false, false) => "    worker.send(\"hello\");\n",
+            (false, false) => "    mailbox(worker)(\"hello\");\n",
         };
 
         format!(

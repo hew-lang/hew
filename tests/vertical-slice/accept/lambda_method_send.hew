@@ -1,8 +1,8 @@
-// The lambda actor send method must deliver its argument to the body.
+// A lambda actor call must deliver its argument to the body.
 // The output proves the integer payload arrives intact.
 fn main() {
     let printer = actor |x: i64| {
         println(x);
     };
-    let _ = printer.send(42);
+    let _ = printer(42);
 }

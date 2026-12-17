@@ -1,10 +1,9 @@
-// A lambda actor's `.send(msg)` and direct call both deliver through one
-// completion path. `stop(handle); stopped(handle);` drains and releases it.
+// Direct calls wait for completion, including calls with owned messages.
 fn main() {
     let doubler = actor |x: i64| {
         println(x * 2);
     };
-    match doubler.send(21) {
+    match doubler(21) {
         .Ok(_) => println("sent"),
         .Err(_) => panic("rejected"),
     }
@@ -20,7 +19,7 @@ fn main() {
     let greeter = actor |name: string| {
         println(f"hello {name}");
     };
-    match greeter.send(f"world-{1}") {
+    match greeter(f"world-{1}") {
         .Ok(_) => {}
         .Err(_) => panic("rejected"),
     }
@@ -31,7 +30,7 @@ fn main() {
     let square = actor |x: i64| -> i64 {
         x * x
     };
-    match square.send(6) {
+    match square(6) {
         .Ok(value) => println(f"square {value}"),
         .Err(_) => panic("rejected"),
     }

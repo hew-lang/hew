@@ -26,7 +26,7 @@ facts those checks cannot enforce, and the short path to a working change.
   managed externally).
 - **Conventions:** Use Canadian Press English (`colour`, `behaviour`,
   `neighbour`, `centre`, `-ize`) in commits, PRs, docs, comments, and tests.
-- **References:** `docs/specs/HEW-SPEC-2026.md`, `docs/diagrams.md`,
+- **References:** `docs/specs/HEW-SPEC-2026.md` (§1.1 Tenets, §1.3 Budgets, Appendix A), `docs/diagrams.md`,
   `docs/internal/engineering-invariants.md`.
 
 ## Environment

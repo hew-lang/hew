@@ -135,6 +135,30 @@ budgets are checked on every change.
 | A completion call to a local actor (an ask), end to end | at most 2 heap allocations |
 | Memory held by a turn parked at a wait | at most 8 KB |
 
+**Cost model (normative).** Each operation below has a fixed cost, stated in
+terms of `N`, the number of elements in the collection the operation touches.
+A cost that does not mention `N` does not grow with it. The costs follow from
+the storage rule of §3.4.3: every collection is one reference-counted buffer
+shared by its copies, a write changes a buffer in place when it is the only
+holder, and a shared buffer is detached one level before it is written.
+
+| Operation | Cost |
+| --- | --- |
+| Bind, pass, return, capture or iterate with `for` any value that is not a resource | one retain per buffer the value holds; no element is copied |
+| Read an element, index, take `len` | no copy and no reference-count change |
+| Write through a `var` place whose buffers are unique (`v.push(x)`, `m[k].push(x)`, `m[k] += 1`, `grid[i][j] = x`) | the write alone, in place: amortized O(1) for `push` and `insert`, O(1) for an element store |
+| First write through a place whose buffer is shared | one detach: a new buffer for that level, its elements retained rather than copied, O(N); later writes to the detached copy are unique |
+| `s = s + t` or `s += t` when the old `s` is not used again | O(length of `t`), amortized |
+| Send a value the sender still uses | one retain per buffer; no element is copied |
+| Send a value at its last use | O(1) transfer |
+
+A retain or release is one atomic update of a reference count.
+
+These costs are checked in CI. Each shape in the table runs at `N` and `4N`
+elements with deterministic counters of detaches and copied elements, and the
+check fails when a cost stated as independent of `N` grows, or a cost stated as
+O(N) grows faster than linearly.
+
 ### 1.4 Non-goals
 
 - No reflection-based runtime metaprogramming.
@@ -1391,8 +1415,7 @@ rules. The identifier `private` remains available: for
 example, `private: i64;` declares an ordinary field named `private`.
 
 - **Value types** (copy): integers, floats, bool, char, small fixed aggregates.
-- **Owned heap types**: `string`, `bytes`, `Vec<T>`, `HashMap<K,V>`, user-defined types.
-- **Shared immutable types**: `Frozen` values are the conceptual shared-immutable category. Internal reference-count selection belongs to the compiler and runtime and preserves value semantics and actor isolation.
+- **Owned heap types**: `string`, `bytes`, `Vec<T>`, `HashMap<K,V>`, `HashSet<T>`, user-defined types. Copies share storage until one of them is written (§3.4.3); sharing changes what a copy costs, never what it means, so there is no separate category of shared or immutable types.
 - **Actor references**: an actor handle is sendable.
 - **Pipe halves**: `Stream<T>` (readable) and `Sink<T>` (writable) — move-only handles, `Send` when `T` is (§6.4).
 
@@ -1724,6 +1747,32 @@ The "declared mutable but never reassigned" warning reads "declared `var` but
 never mutated; use `let`" and counts a `var self` call as a mutation, so
 `var v: Vec<i64> = Vec.new(); v.push(1)` warns nothing.
 
+**Writes through places (normative).** A write through a place rooted at a
+`var` binding — a field, an index, a map entry or a path of them, as in
+`grid[i].push(x)`, `rows[i].vals.push(x)`, `m[k].push(x)` and `m[k] += 1` —
+means: build the new value of the place and store it back. No other binding,
+capture, pending message, iterator or loop snapshot observes the write. The
+write happens in place: the compiler takes the value out of the place, writes
+it and puts it back, so the value is not shared merely because the place still
+names it. At each level of the path the write checks the buffer's reference
+count; a buffer with one holder is written directly, and a shared one is
+detached first (§3.4.3). These writes are refused on a `let` binding, as every
+place write is.
+
+`HashMap.update(key, f)` takes `f: fn(consume V) -> V`. It moves the entry's
+value into `f` and stores the result back, so `f` receives a value no one else
+holds and may change it in place:
+
+```hew,ignore
+var index: HashMap<string, Vec<i64>> = HashMap.new();
+index.insert("even", Vec.new());
+let _ = index.update("even", |consume list| {
+    var grown = list;   // takes the only reference; no copy
+    grown.push(2);
+    grown
+});
+```
+
 A vector can own elements that have no copy operation, including generators.
 `push` and `set` copy copyable elements and consume non-copyable elements.
 `pop` transfers an element out. Indexing and `get` copy a cloneable element
@@ -1746,26 +1795,34 @@ A value may cross an actor boundary only if it satisfies **Send**.
 
 - the value is a value type (integers, floats, bool, char), or
 - the value is **owned** and transferred (move) with no remaining aliases, or
-- the value is `Frozen` (deeply immutable), or
+- the value is ordinary data whose parts are all `Send`: copies share its
+  storage, and shared storage is detached before any holder writes it
+  (§3.4.3), so no holder ever sees another's write, or
 - the value is an actor reference
+
+`Send` is the only marker for crossing an actor or task boundary. There is no
+separate marker for deeply immutable types: under value semantics every value
+that is not a resource is safe to share, and what sharing costs is stated in
+the cost model (§1.3), not in the type.
 
 This is the central compile-time guarantee: **no data races without locks**, aligning with capability-based actor safety in Pony. ([tutorial.ponylang.io][1])
 
 #### 3.3.1 Automatic Derivation Rules
 
-The compiler automatically determines `Send` and `Frozen` for user-defined types. Users do NOT manually implement these traits.
+The compiler automatically determines `Send` for user-defined types. Users do NOT manually implement it.
 
 **Send derivation:**
 
 | Type                               | `Send` if...                               |
 | ---------------------------------- | ------------------------------------------ |
 | Value types (i32, f64, bool, char, isize, usize) | Always `Send`                |
-| `string`                           | Always `Send` (immutable-shareable owned type; alias-shared by refcount retain on send — not deep-copied) |
+| `string`, `bytes`                  | Always `Send` (shared by retain on send; no byte is copied) |
 | an actor handle               | Always `Send`                              |
 | `type S { f1: T1; f2: T2; ... }`   | All fields are `Send`                      |
 | `enum E { V1(T1), V2(T2), ... }`   | All variant payloads are `Send`            |
 | `Vec<T>`                           | `T` is `Send`                              |
 | `HashMap<K, V>`                    | `K` and `V` are both `Send`                |
+| `HashSet<T>`                       | `T` is `Send`                              |
 | `Option<T>`                        | `T` is `Send`                              |
 | `Result<T, E>`                     | `T` and `E` are both `Send`                |
 | `(T1, T2, ...)`                    | All elements are `Send`                    |
@@ -1781,18 +1838,6 @@ The compiler automatically determines `Send` and `Frozen` for user-defined types
 > and nested values. The compiler chooses storage; the source type does not
 > promise stack allocation. `[seed; N]` evaluates `seed` once, even when `N` is
 > zero, and requires a cloneable element when `N` exceeds one.
-
-**Frozen derivation:**
-
-| Type                          | `Frozen` if...                            |
-| ----------------------------- | ----------------------------------------- |
-| Value types                   | Always `Frozen`                           |
-| `string`                      | NOT `Frozen` (mutable content)            |
-| an actor handle          | Always `Frozen` (identity reference only) |
-| `type S` where all field types are `Frozen` | `Frozen` (recursive over field types) |
-| `type S` where any field type is not `Frozen` | NOT `Frozen`                        |
-| `enum E`                      | All variant payloads are `Frozen`         |
-| `Vec<T>`, `HashMap<K,V>`      | NOT `Frozen` (mutable containers)         |
 
 > **Soundness requirement:** The compiler MUST reject as non-`Send` any type whose `Send` status cannot be determined (e.g., opaque foreign types). Foreign types are non-`Send` by default. The runtime/ABI has internal escape hatches, but there is currently **no surfaced Hew `#[send]` attribute** for user code.
 
@@ -1990,6 +2035,58 @@ that changes a collection for its caller returns the new value. Copies share
 storage until one side writes, so passing a collection does not copy its
 elements.
 
+**Shared storage and uniqueness (normative).** Every collection — `string`,
+`bytes`, `Vec`, `HashMap` and `HashSet` — keeps its elements in one
+reference-counted buffer; records, tuples and enums hold their fields directly.
+Copying a value, whether by binding, passing, returning, capturing, iterating
+or sending it, retains its buffers and copies no element. Every holder counts:
+a binding, a closure or generator capture, a pending message, an iterator and
+a loop snapshot each hold a reference. A write checks the reference count of
+the buffer it changes. A buffer with one holder is written in place. A shared
+buffer is first detached: the writer gets a new buffer for that one level, with
+the elements retained rather than copied, so a nested collection stays shared
+until it is written in turn. A collection never changes representation behind
+the program's back; a persistent collection that stays cheap while many
+versions of it are alive is an explicit standard-library or package type. The
+cost of each operation is stated in §1.3.
+
+**Parameter passing (normative).** On a direct call of a named function,
+method or receive handler, the compiler infers for each parameter of ordinary
+data whether the callee borrows the argument or receives the caller's
+reference. At the caller's last use of a value, an argument for a parameter
+that the callee changes, stores or returns hands its reference over, so
+`v = add(v, x)` writes in place inside `add` when `v` was unique, exactly as a
+`consume` parameter would. Inference never lends a value that escapes the call:
+a parameter the callee stores, returns, captures or sends receives a reference
+of its own. The inferred convention changes cost only. A parameter's declared
+contract, borrowed or `consume`, is what callers and callable types see, and
+inference never changes it (§3.7.2).
+
+```hew
+fn add(items: Vec<i64>, item: i64) -> Vec<i64> {
+    var grown = items;
+    grown.push(item);
+    grown
+}
+
+fn main() {
+    var v: Vec<i64> = Vec.new();
+    for i in 0..1000 { v = add(v, i); }
+    println(v.len());
+}
+// Output:
+// 1000
+```
+
+**Copies a program asks for.** Some programs keep two versions of a value
+alive and change one of them, so every such write must detach: a loop that
+binds `let before = v;`, writes `v` and then reads `before`, or one that reads
+a value out of a map, changes the copy and inserts it back. The meaning of
+these programs is two values, and the cost model counts the detach on every
+iteration. The compiler warns when a loop repeats such a write, and the
+warning carries a fix a tool can apply where an in-place form exists, such as
+`m[k].push(x)` in place of a read, change and insert.
+
 ```hew
 fn with_item(var items: Vec<i64>, item: i64) -> Vec<i64> {
     items.push(item);
@@ -2133,9 +2230,11 @@ Throughout this specification, sending describes transport across an actor
 boundary. It is not a source keyword. Named actors use receive-method calls;
 lambda actors use handle calls. A `mailbox(...)` view selects submission.
 
-The runtime may copy, retain immutable storage, use copy-on-write, or transfer
-unique storage where those choices preserve the language's value semantics.
-Those optimizations do not change an ordinary argument into a consuming one.
+A send retains the value's buffers, or transfers them when the sender does
+not use the value again; it never copies elements (§1.3). Either side that
+writes afterwards detaches its own copy first, so the receiver never observes
+the sender's later writes. These choices do not change an ordinary argument
+into a consuming one.
 Affine resources and explicitly consumed values follow their transfer contract.
 Foreign views cannot escape in ordinary message payloads.
 
@@ -2682,14 +2781,10 @@ impl PointRenderer for Point {
 - `Send` - Type can safely cross actor boundaries. Satisfied by:
   - Value types (integers, floats, bool, char)
   - Owned types transferred by move
-  - `Frozen` types (deeply immutable)
+  - Ordinary data whose parts are all `Send` (§3.3)
   - an actor handle
 
 - `Sync` - Type is safe to share across concurrent actors without synchronisation. Derived structurally from field types; the compiler determines this automatically. A type is `Sync` if all its fields are `Sync`. Value types are always `Sync`; mutable containers (`Vec<T>`, `HashMap<K,V>`) are not.
-
-- `Frozen` - Type is deeply immutable and thus safely shareable. Implies `Send`. `Frozen ⊇ Send` holds by structural coincidence — every type whose fields are all deeply immutable is also send-admissible — not via an explicit impl chain.
-  - Runtime-internal shared immutable handles
-  - Types where all fields are `Frozen`
 
 - `Copy` - Type is copied on assignment rather than moved.
   - Only value types (integers, floats, bool, char)
@@ -3157,7 +3252,6 @@ trait Send {}  // Marker trait — no methods
 
 - The value is a value type (integers, floats, bool, char)
 - The value is owned and transferred by move with no remaining aliases
-- The value is `Frozen` (deeply immutable)
 - The value is an actor handle
 - The value is a type/enum where all fields/variants satisfy `Send`
 
@@ -3227,7 +3321,9 @@ fn main() {
 ```
 
 **Owning access is declared, never inferred (normative).** The checker never
-changes a parameter's contract because of how its body uses it. Passing an
+changes a parameter's contract because of how its body uses it. Only the
+physical passing convention of ordinary data is inferred (§3.4.3), and it
+changes cost, never what a caller may do with its value. Passing an
 affine value reached through a borrowed (non-`consume`) parameter to an owning
 callee is `E_OWN_CONSUME_BORROWED`; declare the forwarding parameter `consume`
 too. Ordinary values have a copy operation, so borrowed forwarding can acquire
@@ -3444,17 +3540,15 @@ visible there; it is not reclaimed by an actor's terminal sweep.
 `Rc.new_cyclic`, dereference/borrow access to an Rc payload, and cross-actor
 transfer are not supported in edition 2026.
 
-The compiler and runtime select internal reference-count implementations for
-ordinary values. Cross-actor transfer preserves isolation and the checked
-`Frozen` restrictions. Concrete sharing depends on implemented lowering;
-additional aggregate sharing is not implied. Explicit `Rc` retains its
-observable within-actor aliasing contract.
+Ordinary values use the shared-buffer rule of §3.4.3, within an actor and
+across actors alike: a send retains the value's buffers, and a buffer is
+detached before any holder writes it. Explicit `Rc` retains its observable
+within-actor aliasing contract.
 
 **When to use which:**
 | Type | Cross-actor? | Send mechanism | Use case |
 |------|--------------|----------------|----------|
-| Immutable-shareable `T` (`string`, `bytes`) | Yes | Alias-shared by refcount retain | Owned heap types with immutable backing; no byte copy on send |
-| Mutable collection `T` (`Vec`, `HashMap`, `HashSet`) | Yes | Deep-copied | Receiver gets an independent copy; sender mutation cannot corrupt receiver |
+| Ordinary data `T` (`string`, `bytes`, `Vec`, `HashMap`, `HashSet`, records and enums of them) | Yes | Shared by retain; detached before either side writes | Receiver gets an independent value; no element is copied on send |
 | admitted affine/linear `T` | by its transfer contract | ownership move | the sender cannot reuse the consumed owner |
 | `Rc<T>` | No | N/A | Shared within actor only |
 
@@ -3478,7 +3572,7 @@ produces identical results with or without them.
 | ----------------- | -------------------------------------------------------------- |
 | No use-after-free | Ownership + move semantics; compiler rejects use after move    |
 | No double-free    | Single ownership; `drop()` runs exactly once                   |
-| No data races     | No shared mutable state; `Send` requires `Frozen` for sharing  |
+| No data races     | No storage is written while another holder can read it: shared buffers detach before a write, and `Send` admits only sendable parts |
 | No GC pauses      | No tracing GC; deterministic refcounting and scope-based drops |
 | Finite actor cleanup | RAII and actor-terminal Rc survivor reclamation consume owned payloads once |
 
@@ -3953,7 +4047,7 @@ primary over subsequent cleanup failures.
 
 ### 3.8 Generics and Monomorphization
 
-Hew uses **monomorphization** as its primary strategy for generics, generating specialized code for each type instantiation (like Rust). This ensures zero runtime overhead for generic code while enabling compile-time verification of `Send` and `Frozen` constraints.
+Hew uses **monomorphization** as its primary strategy for generics, generating specialized code for each type instantiation (like Rust). This ensures zero runtime overhead for generic code while enabling compile-time verification of `Send` constraints.
 
 #### 3.8.1 Monomorphization Strategy
 
@@ -3996,8 +4090,7 @@ of affine elements moves. The iterator owns its remaining elements, including
 cleanup on early termination. `VecIter` takes ownership of the vector's live
 range in O(1) time without an additional element buffer. Either end advances
 in O(1) time and moves the yielded item without cloning it. Copying a source
-or cursor follows ordinary value semantics: callback-free plain elements can
-share immutable storage, while copying managed elements can take O(n) time.
+or cursor retains its buffer and copies no element (§3.4.3).
 Taking an end element changes only the cursor's header; writing shared storage
 detaches it as needed.
 Untaken elements are released in their original index order. A `Clone` bound
@@ -4187,14 +4280,14 @@ impl Sequence for RangeIter {
 
 Traits with associated types do not participate in structural trait satisfaction checks (the "E1 guard"). A type can only satisfy a trait with associated types through an explicit `impl` block that provides each required associated type. Equality bindings (`where T: Iterator<Item = i64>`) and projection bounds (`where T.Item: Display`) are supported.
 
-#### 3.8.5 Send/Frozen Specialization for Actors
+#### 3.8.5 Send Specialization for Actors
 
-The `Send` and `Frozen` marker traits have special rules for generic types:
+The `Send` marker trait has special rules for generic types:
 
 **Automatic derivation:**
 
 ```hew
-// Compiler derives: Point is Send + Frozen + Copy (all fields are)
+// Compiler derives: Point is Send + Copy (all fields are)
 type Point {
     x: f64;
     y: f64;
@@ -4213,12 +4306,12 @@ type MutableContainer<T> {
 
 **Conditional implementations:**
 
-`Vec<T>` is `Send` when `T` is `Send`, and `Frozen` when `T` is `Frozen`.
+`Vec<T>` is `Send` when `T` is `Send`.
 These implementations belong to the standard library; application code cannot
 redeclare an implementation of a foreign trait for a foreign type.
 
 Internal atomic reference counts do not introduce another source type or relax
-the checked `Send` and `Frozen` rules.
+the checked `Send` rule.
 
 **Actor boundary enforcement:**
 
@@ -5665,7 +5758,7 @@ string, Vec, Box
 
 // Traits
 Clone, Copy
-Send, Frozen
+Send
 Debug, Display, Error
 Iterator, IntoIterator
 Eq, Ord, Hash
@@ -10047,7 +10140,7 @@ parity is complete.
   information. Comments and whitespace stripped.
 - **Typed HIR.** Every name binding has a stable identifier; every
   use site resolves to a binding or to a `NameNotFound` diagnostic.
-  Capabilities (Send, Frozen, Copy) attach here. Module structure is
+  Capabilities (Send, Copy) attach here. Module structure is
   fully resolved.
 - **Ownership SIR.** Semantic SSA: typed values, effects, and the CFG.
   Concrete instances have resolved types. Generic functions are specialized
@@ -12091,9 +12184,14 @@ A row is removed when the toolchain enforces its rule.
 
 | Rule | Section | Current behaviour |
 | --- | --- | --- |
-| Performance budgets checked on every change | [§1.3](#13-performance-budgets) | The budgets are not yet measured or gated in CI. |
+| Performance budgets and the cost model checked on every change | [§1.3](#13-performance-budgets) | Neither the budgets nor the cost model's detach counts are measured or gated in CI. |
 | The toolchain shows the waits, copies and closes it chose for each line | [§1.1](#11-tenets) | No such view exists yet. |
 | Packages on different editions depend on each other | [Editions and release alignment](#editions-and-release-alignment) | Only edition 2026 exists, so no build mixes editions yet. |
+| Writes through a field, index or map path of a `var` binding happen in place when unique; `HashMap.update` takes `fn(consume V) -> V` | [§3.2](#32-mutability) | `grid[i].push(x)`, `rows[i].vals.push(x)` and `m[k].push(x)` copy the element on every write, so a loop of them is quadratic, and `HashMap.update` takes `fn(V) -> V`. |
+| `Send` is the only boundary marker | [§3.3](#33-sendability--isolation-rule) | `Frozen` is still a nameable marker trait, satisfied only by types that hold no heap storage. |
+| Every collection is one shared buffer: a copy retains it, and a write detaches one level only when it is shared | [§3.4.3](#343-binding-vs-ownership), [§3.7.5](#375-reference-counting-rc-and-weak) | Only a `Vec` of plain elements shares its buffer, and each copy still allocates a header; a `Vec` of heap elements, a `HashMap` and a `HashSet` are copied one level on every copy, send, `for` loop and capture, at O(n). |
+| The passing convention of each parameter is inferred on direct calls | [§3.4.3](#343-binding-vs-ownership) | A parameter not declared `consume` is always borrowed, so `v = f(v)` copies `v` on every call, and `s = s + t` copies `s`. |
+| A loop that keeps two versions of a value alive and writes one is warned about, with a fix | [§3.4.3](#343-binding-vs-ownership) | No such warning exists. |
 | Runtime-called hooks (`Hash`, `Eq`, ordering, `Display`, `Clone`, codec encode and decode) never suspend | [§3.6](#36-trait-system), [§6.4.6](#646-codecs) | A suspending body in these impls is accepted; only `framed` requires a non-suspending encoder. |
 | Arithmetic traits `Add`, `Sub`, `Neg`, `Mul`, `Div`, `Rem`, `MulBy<N>`, `DivBy<N>` | [§3.6](#36-trait-system), [§12.2](#122-operator-precedence-highest-to-lowest) | The traits do not exist; `+` on a user type is `E_BINARY_OPERAND_TYPES`. |
 | `#[open]` enums, and the standard library's open and closed enums | [Open enums](#open-enums-normative) | `#[open]` is `E_UNKNOWN_ATTRIBUTE`; every enum is closed, and `IoError` still has an `Other(i64)` variant. |

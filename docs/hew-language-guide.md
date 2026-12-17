@@ -2947,7 +2947,9 @@ runs concurrently with another receive handler on the same actor. It is just a
 separate mailbox dispatch armed by the runtime timer.
 
 Periodic handlers keep ticking after `main` returns for as long as other work
-holds the program open. Once that work finishes, a running tick can finish
+holds the program open. For example, if a worker sleeps or yields while
+handling an ordinary message, a second actor keeps ticking even if the worker
+has a tick queued too. Once that work finishes, a running tick can finish
 and queued ticks cannot keep the program alive. When a shutdown request
 closes admission, every pending periodic entry is cancelled, including an
 entry that is already due but has not yet been claimed. A callback already

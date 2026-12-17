@@ -1,0 +1,13 @@
+[[case]]
+id = "periodic-while-peer-sleeps"
+intent = "After main returns, a queued tick on Busy must not hide its ordinary turn while it sleeps."
+source = "cases/periodic-while-peer-sleeps.hew"
+suites = ["acceptance"]
+timeout_seconds = 30
+engines = ["driver", "wasi", "vm"]
+deterministic = "schedule=fifo"
+
+[case.expected]
+stdout = "main done\ncounter ticks 10 at 20ms\n"
+exit = 0
+reports = ""

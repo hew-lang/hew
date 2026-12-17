@@ -7,7 +7,7 @@
 //! the slot, this file compiles against Loom's primitives for the models.
 
 use super::slot::{PendingNode, WaitSlot};
-use super::sync::{AtomicBool, AtomicPtr, AtomicUsize, Mutex, MutexGuard, Ordering};
+use super::sync::{AtomicBool, AtomicPtr, AtomicU8, AtomicUsize, Mutex, MutexGuard, Ordering};
 use super::{OwnedWaker, TaskRoot};
 use crate::lifetime::live_actors::ActorIncarnation;
 use rustc_hash::FxHashSet;
@@ -45,9 +45,20 @@ struct Members {
     tasks: Vec<Arc<TaskWait>>,
 }
 
+/// A handler can span several activations, including time spent runnable
+/// after a yield. Its origin stays the same until the handler finishes.
+#[derive(Clone, Copy, Debug)]
+#[repr(u8)]
+pub(crate) enum DispatchKind {
+    Idle = 0,
+    Ordinary,
+    Periodic,
+}
+
 /// One actor's turn, stored inside [`crate::actor::HewActor`].
 #[derive(Debug, Default)]
 pub(crate) struct ActorTurn {
+    dispatch: AtomicU8,
     pub(crate) handler: WaitSlot,
     /// Null until a turn of this actor first forks a task.
     tasks: AtomicPtr<TurnTasks>,
@@ -183,6 +194,19 @@ impl TaskWait {
 }
 
 impl ActorTurn {
+    pub(crate) fn set_dispatch(&self, kind: DispatchKind) {
+        self.dispatch.store(kind as u8, Ordering::Release);
+    }
+
+    pub(crate) fn dispatch(&self) -> DispatchKind {
+        match self.dispatch.load(Ordering::Acquire) {
+            kind if kind == DispatchKind::Idle as u8 => DispatchKind::Idle,
+            kind if kind == DispatchKind::Ordinary as u8 => DispatchKind::Ordinary,
+            kind if kind == DispatchKind::Periodic as u8 => DispatchKind::Periodic,
+            _ => unreachable!("invalid actor dispatch kind"),
+        }
+    }
+
     fn tasks(&self) -> Option<&TurnTasks> {
         // SAFETY: a published pointer holds this turn's own reference until
         // the turn is dropped.

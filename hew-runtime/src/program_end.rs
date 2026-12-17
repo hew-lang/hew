@@ -1772,6 +1772,8 @@ pub(crate) fn periodic_work_remains() -> bool {
 }
 
 fn foreground_work(exclude_periodic: bool) -> bool {
+    use crate::actor_native::wait_graph::DispatchKind;
+
     let opening = FOREGROUND_MOVES.load(Ordering::Acquire);
     std::sync::atomic::fence(Ordering::SeqCst);
     let held = crate::exit_status::has_foreground_armed_restarts()
@@ -1789,15 +1791,19 @@ fn foreground_work(exclude_periodic: bool) -> bool {
                     {
                         return true;
                     }
-                    let ticks = crate::timer_periodic::queued_ticks(actor);
-                    if work.queued > ticks {
-                        return true;
+                    // A runnable actor may be resuming an ordinary handler
+                    // even when its mailbox contains nothing but ticks.
+                    match actor.turn().dispatch() {
+                        DispatchKind::Ordinary => return true,
+                        DispatchKind::Idle
+                            if work.queued == 0
+                                || !matches!(work.activity, Some(Activity::Runnable)) =>
+                        {
+                            return true;
+                        }
+                        DispatchKind::Idle | DispatchKind::Periodic => {}
                     }
-                    let periodic = actor
-                        .native
-                        .as_ref()
-                        .is_some_and(|native| native.turn.periodic.load(Ordering::Acquire));
-                    !(periodic || ticks > 0 && matches!(work.activity, Some(Activity::Runnable)))
+                    work.queued > 0 && work.queued != crate::timer_periodic::queued_ticks(actor)
                 })
             });
     // A producer hands its message over before its admission ends, so a read

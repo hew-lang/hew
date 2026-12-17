@@ -21,6 +21,7 @@ use crate::scheduler::{ActivationPreTerminalLockHook, SchedulerQueueHandoffHook}
 use crate::set_last_error;
 
 use crate::actor::{self, HewActor, HEW_MSG_BUDGET};
+use crate::actor_native::wait_graph::DispatchKind;
 use crate::execution_context::HewExecutionContext;
 use crate::internal::types::{HewActorState, HewDispatchFn, HewSysDispatchFn};
 use crate::lifetime::live_actors::ActorIncarnation;
@@ -502,6 +503,19 @@ unsafe fn resume_suspended_activation(actor: *mut HewActor) {
         }
     }
 }
+
+/// The activation owns the dispatch until it parks. A resume inherits
+/// the same kind and retires it on completion, cancellation or failure.
+struct DispatchTurn<'a>(&'a HewActor);
+
+impl Drop for DispatchTurn<'_> {
+    fn drop(&mut self) {
+        if !crate::coro_exec::has_live_parked_cont(self.0) {
+            self.0.turn().set_dispatch(DispatchKind::Idle);
+        }
+    }
+}
+
 /// Activate an actor: CAS state to `Running`, drain messages up to budget,
 /// then transition back to `Idle` or re-enqueue as `Runnable`.
 #[expect(
@@ -583,6 +597,7 @@ pub(crate) fn activate_queued_actor(actor: *mut HewActor) {
     // A live parked continuation means this activation is a resume rather
     // than a fresh dispatch.
     if crate::coro_exec::has_live_parked_cont(a) {
+        let _turn = DispatchTurn(a);
         // Out-of-band stop, checked before the resume so a stopping actor never
         // runs more user code. The loop-top check below is not reached here.
         // SAFETY: mailbox pointer is valid for the lifetime of the actor.
@@ -750,13 +765,11 @@ pub(crate) fn activate_queued_actor(actor: *mut HewActor) {
                 // SAFETY: this worker owns the live envelope. Borrow only the
                 // timer, since the node itself is embedded in the envelope.
                 let timer = unsafe { (*msg_ref.envelope).timer.take() };
-                let periodic = matches!(
-                    timer.as_deref(),
-                    Some(crate::timer_actor::TimerDelivery::Periodic(_))
-                );
-                if let Some(native) = &a.native {
-                    native.turn.periodic.store(periodic, Ordering::Release);
-                }
+                let _turn = DispatchTurn(a);
+                a.turn().set_dispatch(match timer.as_deref() {
+                    Some(crate::timer_actor::TimerDelivery::Periodic(_)) => DispatchKind::Periodic,
+                    _ => DispatchKind::Ordinary,
+                });
                 let start = match timer.map(|token| *token) {
                     Some(crate::timer_actor::TimerDelivery::OneShot(timer)) => timer.start(),
                     Some(crate::timer_actor::TimerDelivery::Periodic(tick)) => {

@@ -1,0 +1,14 @@
+[[case]]
+id = "periodic-while-peer-yields"
+intent = "After main returns, a queued tick on Busy must not hide its ordinary turn while it yields."
+source = "cases/periodic-while-peer-yields.hew"
+suites = ["acceptance"]
+timeout_seconds = 30
+engines = ["driver", "wasi", "vm"]
+deterministic = "schedule=fifo"
+vm_step_budget = 100_000_000
+
+[case.expected]
+stdout = "main done\ncounter ticks 260 at 520ms\n"
+exit = 0
+reports = ""

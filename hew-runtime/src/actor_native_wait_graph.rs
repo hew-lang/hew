@@ -42,9 +42,9 @@ mod turn;
 #[path = "actor_native_wait_graph_remote.rs"]
 pub(crate) mod remote;
 use slot::Wait;
-pub(crate) use turn::ActorTurn;
 pub use turn::TaskWait;
 use turn::{refuted, ClosedSet, Continuation, Report, Turns};
+pub(crate) use turn::{ActorTurn, DispatchKind};
 
 /// Resumes a task's executor, which holds the task's wait record itself.
 pub(crate) type TaskRoot = std::sync::Weak<crate::task_scope::checked::TaskExecution>;

@@ -12,14 +12,15 @@ pub(crate) trait CommandDispatcher {
     fn generate(&mut self, args: &args::GenerateArgs);
     fn run(&mut self, args: &args::RunArgs);
     fn debug(&mut self, args: &args::DebugArgs);
+    fn debug_attach(&mut self, pid: u32);
     fn check(&mut self, args: &args::CheckArgs);
+    fn fix(&mut self, args: &args::FixArgs);
     fn build(&mut self, args: &args::BuildArgs);
     fn doc(&mut self, args: &args::DocArgs);
     fn explain(&mut self, args: &args::ExplainArgs);
     fn eval(&mut self, args: &args::EvalArgs);
     fn test(&mut self, args: &args::TestArgs);
     fn bench(&mut self, args: &args::BenchArgs);
-    fn watch(&mut self, args: &args::WatchArgs);
     fn node(&mut self, args: &args::NodeCommand);
     fn wire(&mut self, args: &args::WireCommand);
     fn machine(&mut self, args: &args::MachineCommand);
@@ -35,6 +36,7 @@ pub(crate) trait CommandDispatcher {
     fn symbolize(&mut self, args: &crate::symbolize::SymbolizeArgs);
     fn lsp(&mut self, args: &args::LspArgs);
     fn agent(&mut self, args: &args::AgentCommand);
+    fn dependency(&mut self, cmd: &hew_pkg::cli::DependencyCommand);
     fn pkg(&mut self, cmd: &hew_pkg::cli::PkgCommand);
 }
 
@@ -67,8 +69,16 @@ impl CommandDispatcher for MainCommandDispatcher {
         crate::cmd_debug(args);
     }
 
+    fn debug_attach(&mut self, pid: u32) {
+        crate::cmd_debug_attach(pid);
+    }
+
     fn check(&mut self, args: &args::CheckArgs) {
         crate::cmd_check(args);
+    }
+
+    fn fix(&mut self, args: &args::FixArgs) {
+        crate::cmd_check(&args.to_check_args());
     }
 
     fn build(&mut self, args: &args::BuildArgs) {
@@ -93,10 +103,6 @@ impl CommandDispatcher for MainCommandDispatcher {
 
     fn bench(&mut self, args: &args::BenchArgs) {
         crate::test_runner::bench::cmd_bench(args);
-    }
-
-    fn watch(&mut self, args: &args::WatchArgs) {
-        crate::watch::cmd_watch(args);
     }
 
     fn node(&mut self, args: &args::NodeCommand) {
@@ -159,7 +165,7 @@ impl CommandDispatcher for MainCommandDispatcher {
         match crate::symbolize::run(args) {
             Ok(text) => print!("{text}"),
             Err(error) => {
-                eprintln!("hew symbolize: {error}");
+                eprintln!("hew debug symbolize: {error}");
                 std::process::exit(1);
             }
         }
@@ -167,6 +173,10 @@ impl CommandDispatcher for MainCommandDispatcher {
 
     fn lsp(&mut self, args: &args::LspArgs) {
         crate::cmd_lsp(args);
+    }
+
+    fn dependency(&mut self, cmd: &hew_pkg::cli::DependencyCommand) {
+        hew_pkg::cli::dispatch_dependency(cmd);
     }
 
     fn pkg(&mut self, cmd: &hew_pkg::cli::PkgCommand) {
@@ -206,8 +216,13 @@ pub(crate) fn parse_cli_or_exit() -> Cli {
 pub(crate) fn dispatch_command(command: Option<&Command>, dispatcher: &mut impl CommandDispatcher) {
     match command {
         Some(Command::Run(args)) => dispatcher.run(args),
-        Some(Command::Debug(args)) => dispatcher.debug(args),
+        Some(Command::Debug(args)) => match &args.action {
+            Some(args::DebugSubcommand::Attach(attach)) => dispatcher.debug_attach(attach.pid),
+            Some(args::DebugSubcommand::Symbolize(symbolize)) => dispatcher.symbolize(symbolize),
+            None => dispatcher.debug(args),
+        },
         Some(Command::Check(args)) => dispatcher.check(args),
+        Some(Command::Fix(args)) => dispatcher.fix(args),
         Some(Command::Build(args)) => dispatcher.build(args),
         Some(Command::Generate(args)) => dispatcher.generate(args),
         Some(Command::Doc(args)) => dispatcher.doc(args),
@@ -215,7 +230,6 @@ pub(crate) fn dispatch_command(command: Option<&Command>, dispatcher: &mut impl 
         Some(Command::Eval(args)) => dispatcher.eval(args),
         Some(Command::Test(args)) => dispatcher.test(args),
         Some(Command::Bench(args)) => dispatcher.bench(args),
-        Some(Command::Watch(args)) => dispatcher.watch(args),
         Some(Command::Wire(args)) => dispatcher.wire(args),
         Some(Command::Node(args)) => dispatcher.node(args),
         Some(Command::Machine(args)) => dispatcher.machine(args),
@@ -232,10 +246,10 @@ pub(crate) fn dispatch_command(command: Option<&Command>, dispatcher: &mut impl 
         Some(Command::Version(args)) => dispatcher.version(*args),
         Some(Command::Env) => dispatcher.env(),
         Some(Command::Observe(args)) => dispatcher.observe(args),
-        Some(Command::Symbolize(args)) => dispatcher.symbolize(args),
         Some(Command::Lsp(args)) => dispatcher.lsp(args),
         Some(Command::Agent(args)) => dispatcher.agent(args),
-        Some(Command::Pkg(cmd)) => dispatcher.pkg(cmd),
+        Some(Command::Dependency(cmd)) => dispatcher.dependency(cmd),
+        Some(Command::Pkg(args)) => dispatcher.pkg(&args.command),
         None => dispatcher.help(),
     }
 }
@@ -263,8 +277,47 @@ where
         raw_args.splice(1..1, [OsString::from("tool"), OsString::from("compile")]);
     }
 
+    if let Some(replacement) = raw_args
+        .get(1)
+        .and_then(|arg| arg.to_str())
+        .and_then(moved_command)
+    {
+        let old = raw_args[1].to_string_lossy();
+        let mut command = crate::help::hew_command();
+        return Err(command.error(
+            clap::error::ErrorKind::InvalidSubcommand,
+            format!("`hew {old}` is now {replacement}"),
+        ));
+    }
+
     let matches = crate::help::hew_command().try_get_matches_from(raw_args)?;
     Cli::from_arg_matches(&matches)
+}
+
+/// Where a command that used to sit at the top level lives now.
+fn moved_command(name: &str) -> Option<String> {
+    const UNDER_PKG: &[&str] = &[
+        "install",
+        "outdated",
+        "search",
+        "info",
+        "list",
+        "publish",
+        "yank",
+        "deprecate",
+        "native",
+        "index",
+        "login",
+        "logout",
+        "key",
+        "namespace",
+    ];
+    match name {
+        "watch" => Some("`--watch` on `hew check`, `build`, `run` and `test`".to_string()),
+        "symbolize" => Some("`hew debug symbolize`".to_string()),
+        _ if UNDER_PKG.contains(&name) => Some(format!("`hew pkg {name}`")),
+        _ => None,
+    }
 }
 
 #[cfg(test)]
@@ -354,6 +407,47 @@ mod tests {
     }
 
     #[test]
+    fn moved_commands_name_their_new_home() {
+        for (old, new) in [
+            ("install", "hew pkg install"),
+            ("publish", "hew pkg publish"),
+            ("symbolize", "hew debug symbolize"),
+            ("watch", "`--watch` on `hew check`"),
+        ] {
+            let error = try_parse_cli(["hew", old].map(OsString::from)).unwrap_err();
+            assert_eq!(error.kind(), clap::error::ErrorKind::InvalidSubcommand);
+            assert!(error.to_string().contains(new), "{old}: {error}");
+        }
+    }
+
+    #[test]
+    fn package_commands_parse_under_pkg_and_dependencies_at_the_top() {
+        for argv in [
+            &["hew", "pkg", "install", "--locked"][..],
+            &["hew", "pkg", "key", "generate"],
+            &["hew", "add", "json", "--version", "1"],
+            &["hew", "tree"],
+        ] {
+            try_parse_cli(argv.iter().map(OsString::from))
+                .unwrap_or_else(|error| panic!("{argv:?}: {error}"));
+        }
+    }
+
+    #[test]
+    fn debug_subcommands_and_fix_parse() {
+        for argv in [
+            &["hew", "debug", "attach", "4242"][..],
+            &["hew", "debug", "symbolize", "app", "0x10"],
+            &["hew", "debug", "main.hew", "--", "x"],
+            &["hew", "fix", "--dry-run", "main.hew"],
+            &["hew", "run", "--watch", "main.hew"],
+        ] {
+            try_parse_cli(argv.iter().map(OsString::from))
+                .unwrap_or_else(|error| panic!("{argv:?}: {error}"));
+        }
+    }
+
+    #[test]
     fn build_release_selects_o2_by_default() {
         let cli = try_parse_cli(
             ["hew", "build", "sample.hew", "--release"]
@@ -397,6 +491,7 @@ mod tests {
     fn dispatch_command_routes_build_to_dispatcher() {
         let command = crate::args::Command::Build(crate::args::BuildArgs {
             input: Some(PathBuf::from("sample.hew")),
+            watch: false,
             output: None,
             target: None,
             emit_obj: false,
@@ -507,6 +602,14 @@ mod tests {
             self.calls.push("debug".to_string());
         }
 
+        fn debug_attach(&mut self, pid: u32) {
+            self.calls.push(format!("debug_attach:{pid}"));
+        }
+
+        fn fix(&mut self, _args: &crate::args::FixArgs) {
+            self.calls.push("fix".to_string());
+        }
+
         fn check(&mut self, _args: &crate::args::CheckArgs) {
             self.calls.push("check".to_string());
         }
@@ -538,10 +641,6 @@ mod tests {
 
         fn bench(&mut self, _args: &crate::args::BenchArgs) {
             self.calls.push("bench".to_string());
-        }
-
-        fn watch(&mut self, _args: &crate::args::WatchArgs) {
-            self.calls.push("watch".to_string());
         }
 
         fn node(&mut self, _args: &crate::args::NodeCommand) {
@@ -614,6 +713,10 @@ mod tests {
 
         fn lsp(&mut self, _args: &crate::args::LspArgs) {
             self.calls.push("lsp".to_string());
+        }
+
+        fn dependency(&mut self, _cmd: &hew_pkg::cli::DependencyCommand) {
+            self.calls.push("dependency".to_string());
         }
 
         fn pkg(&mut self, _cmd: &hew_pkg::cli::PkgCommand) {

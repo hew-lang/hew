@@ -37,50 +37,22 @@ const UNFILED_HEADING: &str = "Other";
 /// has no per-subcommand `help_heading`: `Command::help_heading` groups
 /// arguments only, and subcommands render under a single heading.
 const COMMAND_GROUPS: &[(&str, &[&str])] = &[
+    ("Start a project", &["new", "init"]),
     (
-        "Build and run",
+        "Develop",
         &[
-            "run", "build", "generate", "debug", "watch", "eval", "init", "new",
+            "build", "run", "check", "test", "bench", "fmt", "fix", "eval", "debug", "generate",
         ],
     ),
+    ("Dependencies", &["add", "remove", "update", "tree", "pkg"]),
+    ("Look things up", &["explain", "doc"]),
     (
-        "Code quality",
-        &[
-            "check", "explain", "test", "bench", "fmt", "doc", "wire", "machine",
-        ],
+        "Runtime and services",
+        &["observe", "node", "wire", "machine"],
     ),
     (
-        "Packages",
-        &[
-            "add", "remove", "install", "update", "outdated", "tree", "list", "search", "info",
-            "publish", "native",
-        ],
-    ),
-    (
-        "Registry account",
-        &[
-            "login",
-            "logout",
-            "key",
-            "namespace",
-            "yank",
-            "deprecate",
-            "index",
-        ],
-    ),
-    (
-        "Tooling",
-        &[
-            "tool",
-            "lsp",
-            "observe",
-            "symbolize",
-            "completions",
-            "version",
-            "env",
-            "node",
-            "agent",
-        ],
+        "Toolchain and agents",
+        &["agent", "lsp", "completions", "version", "env"],
     ),
 ];
 
@@ -329,7 +301,7 @@ mod tests {
     /// The generated listing only - clap owns the usage and options sections.
     fn listing_lines(help: &str) -> Vec<&str> {
         let start = help
-            .find("\nBuild and run:\n")
+            .find("\nStart a project:\n")
             .expect("grouped listing should be present");
         let end = start
             + help[start..]
@@ -338,7 +310,7 @@ mod tests {
         help[start..end].lines().collect()
     }
 
-    /// The point of the change: a reader scanning `hew --help` sees five
+    /// The point of the change: a reader scanning `hew --help` sees six
     /// audiences instead of one flat list.
     #[test]
     fn help_lists_commands_under_audience_headings() {

@@ -22,7 +22,7 @@ Hew tracks **two version axes** that move independently:
   standard-library features as well as correctness and performance fixes.
   Packages using an addition declare the compiler versions they support as a
   SemVer range through `hew` in `hew.toml`; compiling, `hew check` and
-  `hew publish` refuse a compiler outside it, and `hew install` skips package
+  `hew pkg publish` refuse a compiler outside it, and `hew pkg install` skips package
   versions whose range excludes the running compiler. The major release is the
   v1.0 stability event.
 - **Spec edition** is a year-shaped identifier declared once per package in
@@ -4862,7 +4862,7 @@ A Rust crate is declared by its directory, `crate = "<dir>"`. Its library name
 and crate type are read from the crate's own `Cargo.toml`, never restated in
 `hew.toml`; the build links the `staticlib`, or else the `cdylib`, that Cargo
 reports building. A crate whose library target builds neither is refused with
-`E_INVALID_NATIVE` by `hew check` and `hew publish` before anything builds,
+`E_INVALID_NATIVE` by `hew check` and `hew pkg publish` before anything builds,
 and a `[native]` section that still names `lib` or `kind` is refused with
 `E_INVALID_NATIVE` and the line to delete.
 

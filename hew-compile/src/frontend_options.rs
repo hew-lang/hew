@@ -98,7 +98,7 @@ pub struct FrontendOptions {
     /// The sole deterministic production peer for a selected `_test.hew`
     /// root. Arbitrary sibling discovery is intentionally not supported.
     pub companion: Option<PathBuf>,
-    /// Resolve imports without the project's `hew.lock`. `hew publish`
+    /// Resolve imports without the project's `hew.lock`. `hew pkg publish`
     /// checks a package against the dependencies it has just installed,
     /// which the package's own lock does not govern and which consumers never
     /// see.

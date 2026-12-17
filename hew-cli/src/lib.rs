@@ -6,7 +6,8 @@
 //! hew debug file.hew [-- args...]  # Build a native program and launch a debugger
 //! hew check [file.hew|DIR]          # Type-check a package or explicit file
 //! hew build [file.hew|DIR]          # Build a package or explicit file
-//! hew watch file_or_dir [options]  # Watch for changes and re-check
+//! hew check --watch [file|DIR]   # Re-check on every save
+//! hew fix [file.hew|DIR]           # Apply the machine-checked fixes
 //! hew eval                         # Interactive eval with the native compiler
 //! hew eval "<expression>"          # Evaluate with the native compiler
 //! hew eval -f file.hew             # Evaluate a file with the native compiler
@@ -19,9 +20,7 @@
 //! hew fmt --stdin < file.hew       # Format source from stdin to stdout
 //! hew fmt --check file.hew         # Check formatting (CI mode)
 //! hew init [name] [--lib|--actor]  # Scaffold a manifest-first project (hew.toml + source)
-//! hew add <pkg> / hew install / …  # Package-manager commands (see hew --help)
-//! hew tool compile file.hew        # Inspect compiler stages or emit native or WebAssembly artefacts
-//! hew tool playground-verify       # Verify runnable playground examples
+//! hew add <pkg> / hew pkg install  # Dependencies and package commands
 //! hew completions <shell>          # Print shell completion script
 //! hew version                      # Print version info
 //! hew observe [args...]             # Launch the TUI actor observer
@@ -1150,6 +1149,10 @@ fn emit_obj_only(
 }
 
 fn cmd_build(a: &args::BuildArgs) {
+    if a.watch {
+        watch::rerun_on_change(a.input.as_deref());
+        return;
+    }
     diagnostic_json::set_output_format(a.format);
     let _path_scope = a.source_path_policy().enter();
     run_with_json_diagnostic_flush(|| cmd_build_run(a));
@@ -1742,6 +1745,10 @@ fn create_run_temp_artifact(
 }
 
 fn cmd_run(a: &args::RunArgs) {
+    if a.watch {
+        watch::rerun_on_change(a.input.as_deref());
+        return;
+    }
     // `--format=json` governs compile-time diagnostics. On a compile failure the
     // collected JSON array is flushed (in `compile_temp_artifact`); on a clean
     // compile the program runs normally and its own stdout is preserved — no
@@ -1978,6 +1985,10 @@ fn check_manifest(root: &Path) -> Result<(), i32> {
 }
 
 fn cmd_check(a: &args::CheckArgs) {
+    if a.watch {
+        watch::rerun_on_change(a.input.as_deref());
+        return;
+    }
     diagnostic_json::set_output_format(a.format);
     // Every diagnostic in the checked file names it as the command line did,
     // including those raised after a loader resolved it to an absolute path.
@@ -2162,19 +2173,20 @@ fn cmd_check_run(a: &args::CheckArgs) -> i32 {
     0
 }
 
+fn cmd_debug_attach(pid: u32) {
+    let (debugger, debugger_args) = resolve_debugger_attach(pid).unwrap_or_else(|message| {
+        eprintln!("{message}");
+        std::process::exit(1);
+    });
+    eprintln!("Attaching {debugger} to process {pid}...");
+    exit_after_debugger_run(&debugger, &debugger_args, None);
+}
+
 fn cmd_debug(a: &args::DebugArgs) {
-    if let Some(pid) = a.attach {
-        let (debugger, debugger_args) = resolve_debugger_attach(pid).unwrap_or_else(|message| {
-            eprintln!("{message}");
-            std::process::exit(1);
-        });
-        eprintln!("Attaching {debugger} to process {pid}...");
-        exit_after_debugger_run(&debugger, &debugger_args, None);
-    }
     let input = a
         .input
         .as_ref()
-        .expect("clap requires an input when not attaching")
+        .expect("clap requires an input without a subcommand")
         .display()
         .to_string();
     let options = a.to_compile_options();

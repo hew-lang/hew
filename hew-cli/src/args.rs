@@ -52,10 +52,12 @@ pub enum Command {
     /// the runner alone can leave the compiled program running and its
     /// temporary directory on disk.
     Run(RunArgs),
-    /// Debug a program or attach to a running process.
+    /// Debug a program, attach to a process or symbolize addresses.
     Debug(DebugArgs),
     /// Parse and typecheck only.
     Check(CheckArgs),
+    /// Apply the compiler's machine-checked fixes to the selected sources.
+    Fix(FixArgs),
     /// Compile a .hew file to a native binary on disk (like `go build`).
     ///
     /// Uses O0 by default; pass `--release` to use the O2 release pipeline.
@@ -76,8 +78,6 @@ pub enum Command {
     Test(TestArgs),
     /// Run benchmarks with calibrated samples and saved baselines.
     Bench(BenchArgs),
-    /// Watch for changes and re-check automatically.
-    Watch(WatchArgs),
     /// Wire schemas and service interfaces.
     Wire(WireCommand),
     /// Manage persistent node identities.
@@ -97,6 +97,7 @@ pub enum Command {
     /// directory in place without touching git.
     New(NewArgs),
     /// Compiler-internal tools.
+    #[command(hide = true)]
     Tool(ToolCommand),
     /// Print shell completion script.
     Completions(CompletionsArgs),
@@ -108,8 +109,6 @@ pub enum Command {
     Env,
     /// Inspect running actors, messages and crashes in the terminal.
     Observe(ObserveArgs),
-    /// Name the function and source line of addresses in a built binary.
-    Symbolize(crate::symbolize::SymbolizeArgs),
     /// Serve the Language Server Protocol over stdin/stdout.
     Lsp(LspArgs),
     /// Print every command and flag for a coding agent, in one call.
@@ -119,7 +118,15 @@ pub enum Command {
     /// schema` prints the same tree as JSON.
     Agent(AgentCommand),
     #[command(flatten)]
-    Pkg(hew_pkg::cli::PkgCommand),
+    Dependency(hew_pkg::cli::DependencyCommand),
+    /// Install, publish and manage packages and registries.
+    Pkg(PkgArgs),
+}
+
+#[derive(Debug, Args)]
+pub struct PkgArgs {
+    #[command(subcommand)]
+    pub command: hew_pkg::cli::PkgCommand,
 }
 
 #[allow(
@@ -467,6 +474,10 @@ pub struct RunArgs {
     /// Input .hew file, or a package directory. Omit it to run the package
     /// enclosing the current directory.
     pub input: Option<PathBuf>,
+    /// Run again whenever a Hew source under the input changes, stopping the
+    /// previous run first.
+    #[arg(long)]
+    pub watch: bool,
     /// Build with debug info (no optimization, no stripping).
     #[arg(long, short = 'g')]
     pub debug: bool,
@@ -560,37 +571,49 @@ impl RunArgs {
 // Debug
 // ---------------------------------------------------------------------------
 
+/// `hew debug FILE` builds and runs a program under the debugger; the
+/// subcommands work on a process or binary that already exists.
 #[derive(Debug, Args)]
+#[command(args_conflicts_with_subcommands = true, subcommand_negates_reqs = true)]
 pub struct DebugArgs {
-    /// Input .hew file, unless attaching to a running process.
-    #[arg(required_unless_present = "attach", conflicts_with = "attach")]
+    #[command(subcommand)]
+    pub action: Option<DebugSubcommand>,
+    /// Input .hew file to build and run under the debugger.
+    #[arg(required = true)]
     pub input: Option<PathBuf>,
-    /// Attach a native debugger to an existing process.
-    #[arg(long, value_name = "PID", value_parser = clap::value_parser!(u32).range(1..))]
-    pub attach: Option<u32>,
     /// Accepted for compatibility (debug info is always enabled).
-    #[arg(long, short = 'g', hide = true, conflicts_with = "attach")]
+    #[arg(long, short = 'g', hide = true)]
     pub debug: bool,
     /// Pass an extra library or linker argument to the native link step.
     /// Values may begin with a dash (e.g. `-lMagickWand-7.Q16`).
-    #[arg(
-        long = "link-lib",
-        value_name = "PATH",
-        allow_hyphen_values = true,
-        conflicts_with = "attach"
-    )]
+    #[arg(long = "link-lib", value_name = "PATH", allow_hyphen_values = true)]
     pub link_libs: Vec<String>,
     /// Target triple.
-    #[arg(long, value_name = "TRIPLE", conflicts_with = "attach")]
+    #[arg(long, value_name = "TRIPLE")]
     pub target: Option<String>,
     /// Build a persistent executable and print an editor launch configuration as JSON.
-    #[arg(long, conflicts_with = "attach")]
+    #[arg(long)]
     pub print_config: bool,
     #[command(flatten)]
     pub common: CommonBuildArgs,
     /// Arguments to pass to the debugger/program (after --).
-    #[arg(last = true, conflicts_with = "attach")]
+    #[arg(last = true)]
     pub program_args: Vec<String>,
+}
+
+#[derive(Debug, Subcommand)]
+pub enum DebugSubcommand {
+    /// Attach a native debugger to a running process.
+    Attach(DebugAttachArgs),
+    /// Name the function and source line of addresses in a built binary.
+    Symbolize(crate::symbolize::SymbolizeArgs),
+}
+
+#[derive(Debug, Args)]
+pub struct DebugAttachArgs {
+    /// Process ID to attach to.
+    #[arg(value_parser = clap::value_parser!(u32).range(1..))]
+    pub pid: u32,
 }
 
 impl DebugArgs {
@@ -612,12 +635,15 @@ impl DebugArgs {
     reason = "clap maps these independent command-line switches directly"
 )]
 pub struct CheckArgs {
-    /// Apply unambiguous machine-applicable diagnostic fixes in selected sources.
-    #[arg(long)]
+    /// Set by `hew fix`: apply machine-checked fixes before reporting.
+    #[arg(skip)]
     pub fix: bool,
-    /// Show files that would be fixed without writing them.
-    #[arg(long, requires = "fix")]
+    /// Set by `hew fix --dry-run`.
+    #[arg(skip)]
     pub dry_run: bool,
+    /// Check again whenever a Hew source under the input changes.
+    #[arg(long)]
+    pub watch: bool,
     /// Input .hew file, or a package directory. Omit it to check the package
     /// enclosing the current directory.
     pub input: Option<PathBuf>,
@@ -645,6 +671,41 @@ pub struct CheckArgs {
     pub format: OutputFormat,
 }
 
+#[derive(Debug, Args)]
+pub struct FixArgs {
+    /// Input .hew file, or a package directory. Omit it to fix the package
+    /// enclosing the current directory.
+    pub input: Option<PathBuf>,
+    /// Show the files that would change without writing them.
+    #[arg(long)]
+    pub dry_run: bool,
+    /// Target triple.
+    #[arg(long, value_name = "TRIPLE")]
+    pub target: Option<String>,
+    #[command(flatten)]
+    pub common: CommonBuildArgs,
+    /// Diagnostic output format: `text` (default) or `json`.
+    #[arg(long, value_enum, env = "HEW_FORMAT", default_value_t = OutputFormat::Text, value_name = "FORMAT")]
+    pub format: OutputFormat,
+}
+
+impl FixArgs {
+    /// The `hew check` run that applies the fixes and reports what remains.
+    pub fn to_check_args(&self) -> CheckArgs {
+        CheckArgs {
+            fix: true,
+            dry_run: self.dry_run,
+            watch: false,
+            input: self.input.clone(),
+            explain_cow: false,
+            target: self.target.clone(),
+            common: self.common.clone(),
+            show_stack_hints: false,
+            format: self.format,
+        }
+    }
+}
+
 impl CheckArgs {
     pub fn to_compile_options(&self) -> crate::compile::CompileOptions {
         crate::compile::CompileOptions {
@@ -667,6 +728,9 @@ pub struct BuildArgs {
     /// Input .hew file, or a package directory. Omit it to build the package
     /// enclosing the current directory.
     pub input: Option<PathBuf>,
+    /// Build again whenever a Hew source under the input changes.
+    #[arg(long)]
+    pub watch: bool,
     /// Output path, for the linked binary or (with `--emit-obj`) the object
     /// file. Default: `<package-root>/target/<debug|release>/<package-name>`
     /// for a package, `./<stem>` for an explicit file (no extension on Unix
@@ -1061,33 +1125,6 @@ fn parse_seed(value: &str) -> Result<u64, String> {
         None => value.parse(),
     };
     parsed.map_err(|_| format!("`{value}` is not a decimal or 0x-prefixed hex seed"))
-}
-
-// ---------------------------------------------------------------------------
-// Watch
-// ---------------------------------------------------------------------------
-
-#[derive(Debug, Args)]
-pub struct WatchArgs {
-    /// File or directory to watch.
-    pub input: PathBuf,
-    /// Build and run on successful check.
-    #[arg(long)]
-    pub run: bool,
-    /// Clear terminal before each re-check.
-    #[arg(long)]
-    pub clear: bool,
-    /// Debounce time in milliseconds.
-    #[arg(long, default_value = "300")]
-    pub debounce: u64,
-    #[command(flatten)]
-    pub common: CommonBuildArgs,
-}
-
-impl WatchArgs {
-    pub fn to_compile_options(&self) -> crate::compile::CompileOptions {
-        self.common.base_compile_options()
-    }
 }
 
 // ---------------------------------------------------------------------------

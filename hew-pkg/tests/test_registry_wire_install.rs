@@ -1,6 +1,6 @@
 //! Signed, loopback-only command tests for registry wire names.
 //!
-//! The subprocess exercises the same install dispatcher as `hew install` without
+//! The subprocess exercises the same install dispatcher as `hew pkg install` without
 //! mutating the test runner's environment. Set `HEW_BIN` to use a freshly built
 //! compiler instead; `HEW_WIRE_TEST_NATIVE` additionally checks/runs the consumer.
 
@@ -124,7 +124,7 @@ fn native_prebuilt_sqlite_without_cargo() {
     let sqlite_version = manifest_version(&sqlite);
     let sql_version = manifest_version(&source.path().join("db/sql"));
     // Pack as publishing does, which leaves out the package's hew.lock, so the
-    // source checksum matches the one `hew native build` signed.
+    // source checksum matches the one `hew pkg native build` signed.
     let publish_exclude = ["hew.lock".to_string()];
     let package = tarball::pack(&sqlite, &publish_exclude, &[]).unwrap();
     let sql = tarball::pack(&source.path().join("db/sql"), &publish_exclude, &[]).unwrap();
@@ -708,7 +708,7 @@ impl Profile {
     fn run(&self, project: &Path, arguments: &[&str], primary: Option<&FixtureServer>) -> Output {
         let mut command = if let Some(binary) = std::env::var_os("HEW_BIN") {
             let mut command = Command::new(binary);
-            command.args(arguments);
+            command.arg("pkg").args(arguments);
             command
         } else {
             let mut command = Command::new(std::env::current_exe().unwrap());

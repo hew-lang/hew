@@ -1,4 +1,4 @@
-//! Publish core behind `hew publish`.
+//! Publish core behind `hew pkg publish`.
 //!
 //! Every phase returns a [`PublishError`] instead of exiting, so the CLI owns
 //! process status and the phases can run in-process from tests. The CLI
@@ -8,7 +8,7 @@
 //! A remote publish is idempotent: a version the registry already holds with
 //! the same content is skipped, and one it holds with different content is
 //! [`PublishError::Drift`]. Every upload is read back and verified with the
-//! signature checks `hew install` uses, and the served archive is hashed.
+//! signature checks `hew pkg install` uses, and the served archive is hashed.
 
 use std::fmt;
 use std::path::Path;
@@ -26,7 +26,7 @@ const READBACK_DOWNLOAD_BACKOFF: [Duration; 3] = [
     Duration::from_secs(4),
 ];
 
-/// A failed publish phase. The CLI prints it after `hew publish: `.
+/// A failed publish phase. The CLI prints it after `hew pkg publish: `.
 #[derive(Debug)]
 pub enum PublishError {
     /// The package or requested publication plan is not publishable.

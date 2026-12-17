@@ -303,17 +303,11 @@ fn module_not_found_suggests_an_exact_leaf_match_at_the_wrong_nesting() {
 }
 
 #[test]
-fn check_fix_dry_run_then_apply_preserves_effects_and_runs_both_profiles() {
+fn fix_dry_run_then_apply_preserves_effects_and_runs_both_profiles() {
     support::require_codegen();
     let source = "// é😀\nfn effect() -> i64 { println(7); 3 } fn main() { let held = effect(); var n = 4; println(n); }";
     let (dir, path) = write_fixture(source);
-    let dry = run(&[
-        "check",
-        "--fix",
-        "--dry-run",
-        "--format=json",
-        path.to_str().unwrap(),
-    ]);
+    let dry = run(&["fix", "--dry-run", "--format=json", path.to_str().unwrap()]);
     assert!(dry.status.success(), "{}", describe_output(&dry));
     let diagnostics = parse_json_array(&dry);
     let unused_mut = diagnostics
@@ -334,7 +328,7 @@ fn check_fix_dry_run_then_apply_preserves_effects_and_runs_both_profiles() {
         &source[end..]
     );
     assert_eq!(fs::read(&path).unwrap(), source.as_bytes());
-    let applied = run(&["check", "--fix", "--format=json", path.to_str().unwrap()]);
+    let applied = run(&["fix", "--format=json", path.to_str().unwrap()]);
     assert!(applied.status.success(), "{}", describe_output(&applied));
     assert!(!parse_json_array(&applied)
         .iter()
@@ -370,7 +364,7 @@ fn check_fix_dry_run_then_apply_preserves_effects_and_runs_both_profiles() {
 }
 
 #[test]
-fn check_fix_routes_imported_owned_source_without_touching_root() {
+fn fix_routes_imported_owned_source_without_touching_root() {
     let dir = support::tempdir();
     fs::write(
         dir.path().join("hew.toml"),
@@ -385,7 +379,7 @@ fn check_fix_routes_imported_owned_source_without_touching_root() {
     fs::write(&imported, helper).unwrap();
     let dry = support::run_hew_in(
         dir.path(),
-        &["check", "--fix", "--dry-run", "--format=json", "main.hew"],
+        &["fix", "--dry-run", "--format=json", "main.hew"],
     );
     assert!(dry.status.success(), "{}", describe_output(&dry));
     let diagnostics = parse_json_array(&dry);
@@ -399,7 +393,7 @@ fn check_fix_routes_imported_owned_source_without_touching_root() {
         hew_analysis::code_actions::source_hash(helper)
     );
     assert_eq!(fs::read(&imported).unwrap(), helper.as_bytes());
-    let applied = support::run_hew_in(dir.path(), &["check", "--fix", "--format=json", "main.hew"]);
+    let applied = support::run_hew_in(dir.path(), &["fix", "--format=json", "main.hew"]);
     assert!(applied.status.success(), "{}", describe_output(&applied));
     assert_eq!(fs::read(&main).unwrap(), root.as_bytes());
     assert_eq!(
@@ -409,7 +403,7 @@ fn check_fix_routes_imported_owned_source_without_touching_root() {
 }
 
 #[test]
-fn check_fix_keeps_path_dependency_diagnostics_informative() {
+fn fix_keeps_path_dependency_diagnostics_informative() {
     let dir = support::tempdir();
     let app = dir.path().join("app");
     let dependency = dir.path().join("library");
@@ -437,13 +431,13 @@ fn check_fix_keeps_path_dependency_diagnostics_informative() {
             .args(args);
         support::run_bounded_command(command, "check selected source ownership")
     };
-    let installed = run_selected(&["install"]);
+    let installed = run_selected(&["pkg", "install"]);
     assert!(
         installed.status.success(),
         "{}",
         describe_output(&installed)
     );
-    let fixed = run_selected(&["check", "--fix", "--format=json", "main.hew"]);
+    let fixed = run_selected(&["fix", "--format=json", "main.hew"]);
     assert!(fixed.status.success(), "{}", describe_output(&fixed));
     let diagnostics = parse_json_array(&fixed);
     assert!(
@@ -460,10 +454,10 @@ fn check_fix_keeps_path_dependency_diagnostics_informative() {
 }
 
 #[test]
-fn check_fix_refuses_overlapping_producer_edits_without_writing() {
+fn fix_refuses_overlapping_producer_edits_without_writing() {
     let source = "fn main() { return; var n = 3; println(n); }";
     let (_dir, path) = write_fixture(source);
-    let output = run(&["check", "--fix", "--format=json", path.to_str().unwrap()]);
+    let output = run(&["fix", "--format=json", path.to_str().unwrap()]);
     assert_eq!(
         output.status.code(),
         Some(1),

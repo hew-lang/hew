@@ -812,7 +812,7 @@ const LINKABLE_CRATE_TYPES: [&str; 2] = ["staticlib", "cdylib"];
 /// Check that the `[native]` Rust crate of the package at `root`, if it
 /// declares one, builds a linkable library: its library target's crate types
 /// include `staticlib` or `cdylib`. Reads `cargo metadata` without building,
-/// so `hew check` and `hew publish` refuse an unlinkable crate up front.
+/// so `hew check` and `hew pkg publish` refuse an unlinkable crate up front.
 ///
 /// # Errors
 ///

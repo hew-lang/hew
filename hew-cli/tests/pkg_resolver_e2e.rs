@@ -57,7 +57,7 @@ fn publish_fixture(home: &Path, package: &Path) {
     let output = run_pkg_bounded(
         home,
         package,
-        &["publish", "--local"],
+        &["pkg", "publish", "--local"],
         "seed verified cache",
     );
     assert!(output.status.success(), "{}", describe_output(&output));
@@ -344,7 +344,7 @@ fn assert_registry_path_dependency_rejected(path: &str, label: &str) {
     let output = run_pkg_bounded(
         &home,
         &project,
-        &["install", "--registry", "mock"],
+        &["pkg", "install", "--registry", "mock"],
         "reject registry path dependency",
     );
     assert!(
@@ -401,7 +401,7 @@ fn pkg_registry_404_refuses_stale_cache() {
     let registry_api = start_404_registry();
     write_config(&home, &cache, Some(&registry_api));
 
-    let output = run_pkg(&home, &project, &["install", "--registry", "mock"]);
+    let output = run_pkg(&home, &project, &["pkg", "install", "--registry", "mock"]);
     assert!(
         !output.status.success(),
         "registry miss must fail closed\n{}",
@@ -433,7 +433,7 @@ fn pkg_offline_uses_cache_and_says_so() {
     let package = write_cached_package(&root.path().join("sources"), "foo", "0.2.1");
     publish_fixture(&home, &package);
 
-    let output = run_pkg(&home, &project, &["install", "--offline"]);
+    let output = run_pkg(&home, &project, &["pkg", "install", "--offline"]);
     assert!(
         output.status.success(),
         "offline install should use cache\n{}",
@@ -467,7 +467,7 @@ fn pkg_online_repairs_incomplete_cache_without_loop() {
 
     let mut command = Command::new(hew_binary());
     command
-        .args(["install", "--registry", "mock"])
+        .args(["pkg", "install", "--registry", "mock"])
         .current_dir(&project)
         .env("HOME", &home)
         .env_remove("USERPROFILE");
@@ -512,7 +512,7 @@ fn pkg_online_repairs_tampered_manifest_present_cache() {
     let first = run_pkg_bounded(
         &home,
         &project,
-        &["install", "--registry", "mock"],
+        &["pkg", "install", "--registry", "mock"],
         "initial verified cache install",
     );
     assert!(
@@ -528,7 +528,7 @@ fn pkg_online_repairs_tampered_manifest_present_cache() {
     let output = run_pkg_bounded(
         &home,
         &project,
-        &["install", "--registry", "mock"],
+        &["pkg", "install", "--registry", "mock"],
         "tampered cache repair",
     );
     assert!(
@@ -578,7 +578,7 @@ fn pkg_malformed_archive_preserves_untrusted_old_cache() {
     let output = run_pkg_bounded(
         &home,
         &project,
-        &["install", "--registry", "mock"],
+        &["pkg", "install", "--registry", "mock"],
         "malformed archive replacement",
     );
     assert!(
@@ -622,7 +622,7 @@ fn pkg_concurrent_repair_downloads_and_publishes_once() {
             barrier.wait();
             let mut command = Command::new(hew_binary());
             command
-                .args(["install", "--registry", "mock"])
+                .args(["pkg", "install", "--registry", "mock"])
                 .current_dir(project)
                 .env("HOME", home)
                 .env_remove("USERPROFILE");
@@ -772,7 +772,7 @@ fn pkg_online_install_keeps_registry_confirmed_generation_after_pointer_swap() {
     let seeded = run_pkg_bounded(
         &home,
         &seed_project,
-        &["install", "--registry", "mock"],
+        &["pkg", "install", "--registry", "mock"],
         "seed adversarial generation B",
     );
     assert!(
@@ -833,7 +833,7 @@ fn pkg_online_install_keeps_registry_confirmed_generation_after_pointer_swap() {
     let output = run_pkg_bounded(
         &home,
         &project,
-        &["install", "--registry", "mock"],
+        &["pkg", "install", "--registry", "mock"],
         "online verified-generation pointer swap",
     );
     assert!(
@@ -873,7 +873,7 @@ fn pkg_locked_rejects_traversal_version_before_cache_lookup() {
     let output = run_pkg_bounded(
         &home,
         &project,
-        &["install", "--locked", "--offline"],
+        &["pkg", "install", "--locked", "--offline"],
         "traversal lock version",
     );
     assert!(
@@ -901,7 +901,7 @@ fn pkg_locked_rejects_missing_registry_checksum() {
     let output = run_pkg_bounded(
         &home,
         &project,
-        &["install", "--locked", "--offline"],
+        &["pkg", "install", "--locked", "--offline"],
         "missing locked checksum",
     );
     assert!(
@@ -935,7 +935,7 @@ fn pkg_locked_rejects_missing_cached_package() {
     let output = run_pkg_bounded(
         &home,
         &project,
-        &["install", "--locked", "--offline"],
+        &["pkg", "install", "--locked", "--offline"],
         "missing locked cache",
     );
     assert!(
@@ -984,7 +984,7 @@ fn pkg_locked_uses_exact_version_and_never_rewrites_lockfile() {
     let initial = run_pkg_bounded(
         &home,
         &project,
-        &["install", "--offline"],
+        &["pkg", "install", "--offline"],
         "create initial lock",
     );
     assert!(initial.status.success(), "{}", describe_output(&initial));
@@ -1027,7 +1027,7 @@ fn pkg_locked_uses_exact_version_and_never_rewrites_lockfile() {
     let output = run_pkg_bounded(
         &home,
         &project,
-        &["install", "--locked", "--offline"],
+        &["pkg", "install", "--locked", "--offline"],
         "locked exact version",
     );
     assert!(
@@ -1085,14 +1085,14 @@ fn pkg_locked_invalid_graphs_never_contact_registry_or_mutate_project_or_cache()
     let initial = run_pkg_bounded(
         &home,
         &project,
-        &["install", "--offline"],
+        &["pkg", "install", "--offline"],
         "create complete lock",
     );
     assert!(initial.status.success(), "{}", describe_output(&initial));
     let seed = run_pkg_bounded(
         &home,
         &seed_project,
-        &["install", "--offline"],
+        &["pkg", "install", "--offline"],
         "create extra package lock entry",
     );
     assert!(seed.status.success(), "{}", describe_output(&seed));
@@ -1164,7 +1164,7 @@ fn pkg_locked_invalid_graphs_never_contact_registry_or_mutate_project_or_cache()
         let output = run_pkg_bounded(
             &home,
             &project,
-            &["install", "--locked"],
+            &["pkg", "install", "--locked"],
             &format!("invalid locked graph: {case}"),
         );
         assert!(

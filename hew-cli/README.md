@@ -11,8 +11,9 @@ hew build --link=dynamic file.hew # Load the shared runtime libhew.so.<version> 
 hew run file.hew --profile        # Compile, run, and enable the built-in profiler
 hew debug file.hew [-- args...]   # Build with debug info + launch gdb/lldb
 hew check file.hew                # Parse + typecheck only
-hew watch file.hew                # Watch for changes and re-check continuously
-hew watch --run file.hew          # Watch and re-run on successful check
+hew check --watch file.hew        # Re-check on every save
+hew run --watch file.hew          # Rebuild and restart on every save
+hew fix file.hew                  # Apply the machine-checked fixes
 hew doc file.hew                  # Generate documentation
 hew eval "expr"                   # Evaluate an expression
 hew eval -f file.hew              # Evaluate a file in REPL context
@@ -179,37 +180,22 @@ Key properties:
   also mirrored to the parent stderr stream.
 - `diagnostics` contains the full rendered compiler diagnostic text,
   including source underlines.
-- `--json` requires `-f <file>` or an inline expression; it is rejected for
+- `--format json` requires `-f <file>` or an inline expression; it is rejected for
   interactive REPL mode.
 
 ## Watch mode
 
-`hew watch` continuously monitors a `.hew` file (or directory) for changes
-and re-runs type-checking automatically. It is the fastest inner-loop
-workflow when iterating on types, signatures, or module structure.
+`hew check`, `hew build`, `hew run` and `hew test` take `--watch`. The command
+runs once, then runs again whenever a `.hew` source changes under the watched
+file's directory (or the watched directory, or the current directory when no
+input is given), skipping `target/`, `.git/` and `.hew/`. A rerun stops a
+program that is still running first. Exit with `Ctrl-C`.
 
 ```sh
-hew watch myapp.hew               # Re-check on every save
-hew watch --run myapp.hew         # Re-check and re-run on each successful check
-hew watch --clear myapp.hew       # Clear terminal before each check
-hew watch --debounce 500 myapp.hew  # Wait 500 ms after last event before re-checking
+hew check --watch myapp.hew       # Re-check on every save
+hew run --watch myapp.hew         # Rebuild and restart on every save
+hew test --watch                  # Rerun the tests on every save
 ```
-
-| Flag              | Default | Description                                                                                                     |
-| ----------------- | ------- | --------------------------------------------------------------------------------------------------------------- |
-| _(none)_          | —       | File or directory to watch (required)                                                                           |
-| `--run`           | off     | Build and run the program after each successful check                                                           |
-| `--clear`         | off     | Clear the terminal before each re-check pass                                                                    |
-| `--debounce <ms>` | `300`   | Milliseconds to wait after the last file-system event before re-checking; increase on slow disks or large trees |
-
-When watching a **directory**, `hew watch` starts by checking one `.hew` file
-directly inside it. After that, it checks whichever `.hew` file changed, in
-that directory or any subdirectory except `target/` and `.git/`. When watching a
-**single file**, only changes to that file trigger a re-check.
-
-`hew watch` runs the same check pipeline as `hew check`, so diagnostics
-appear in the same format. Use `--run` to also execute the program, which
-is useful for quick feedback on output changes. Exit with `Ctrl-C`.
 
 ## Documentation
 
@@ -312,10 +298,10 @@ hew init myactor --actor  # actor scaffold
 ### After scaffolding
 
 ```sh
-hew check main.hew    # parse and typecheck
-hew run   main.hew    # compile and run
-hew add <package>     # add a dependency to hew.toml
-hew install           # install dependencies into .hew/packages/
+hew check main.hew      # parse and typecheck
+hew run   main.hew      # compile and run
+hew add <package>       # add a dependency to hew.toml
+hew pkg install         # install dependencies into .hew/packages/
 ```
 
 ## Multi-file projects

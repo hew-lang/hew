@@ -62,7 +62,7 @@ fn install_checks_the_project_and_the_locked_path_manifest_before_writing() {
         "[package]\nname = \"app\"\nversion = \"1.0.0\"\nhew = \">=9.0\"\n",
     )
     .unwrap();
-    refused(&["install", "--offline"]);
+    refused(&["pkg", "install", "--offline"]);
     assert!(!lock.exists());
 
     write_manifest(root, "calc = { path = \"calc\", version = \"1\" }\n");
@@ -75,12 +75,12 @@ fn install_checks_the_project_and_the_locked_path_manifest_before_writing() {
         "pub fn answer() -> i64 { 42 }\n",
     )
     .unwrap();
-    let result = install(&["install", "--offline"]);
+    let result = install(&["pkg", "install", "--offline"]);
     assert!(result.status.success(), "{}", describe_output(&result));
     let before = std::fs::read(&lock).unwrap();
     std::fs::write(&dependency, format!("{manifest}hew = \">=9.0\"\n")).unwrap();
-    refused(&["install", "--locked"]);
-    refused(&["install", "--offline"]);
+    refused(&["pkg", "install", "--locked"]);
+    refused(&["pkg", "install", "--offline"]);
     assert_eq!(std::fs::read(lock).unwrap(), before);
 }
 
@@ -120,7 +120,7 @@ fn pkg_path_dependency_adds_installs_and_builds() {
         "hew add --path failed\n{}",
         describe_output(&add)
     );
-    let install = run_pkg(&home, &project, &["install"]);
+    let install = run_pkg(&home, &project, &["pkg", "install"]);
     assert!(
         install.status.success(),
         "path install failed\n{}",
@@ -166,7 +166,7 @@ fn pkg_missing_path_refuses_install() {
     std::fs::create_dir_all(&project).unwrap();
     write_manifest(&project, "missing = { path = \"../missing\" }\n");
 
-    let output = run_pkg(&home, &project, &["install"]);
+    let output = run_pkg(&home, &project, &["pkg", "install"]);
     assert!(
         !output.status.success(),
         "missing path must fail\n{}",
@@ -252,7 +252,7 @@ fn assert_init_lib_path_dependency_first_run(package: &str, root_source: &str) {
         )
     );
 
-    let install = run_pkg(&home, &consumer, &["install"]);
+    let install = run_pkg(&home, &consumer, &["pkg", "install"]);
     assert!(install.status.success(), "{}", describe_output(&install));
     let materialized = if cfg!(unix) { "linked" } else { "copied" };
     assert_eq!(
@@ -298,7 +298,11 @@ fn assert_init_lib_path_dependency_first_run(package: &str, root_source: &str) {
         ("[]\n".to_string(), String::new())
     );
 
-    let locked = run_pkg(&home, &consumer, &["install", "--locked", "--offline"]);
+    let locked = run_pkg(
+        &home,
+        &consumer,
+        &["pkg", "install", "--locked", "--offline"],
+    );
     assert!(locked.status.success(), "{}", describe_output(&locked));
     assert_eq!(
         output_text(&locked),
@@ -357,7 +361,7 @@ fn install_invalid_library_root(workspace: &Path, home: &Path) -> std::path::Pat
         &["add", "local_dep", "--path", "../local_dep"],
     );
     assert!(add.status.success(), "{}", describe_output(&add));
-    let install = run_pkg(home, &consumer, &["install"]);
+    let install = run_pkg(home, &consumer, &["pkg", "install"]);
     assert!(install.status.success(), "{}", describe_output(&install));
     consumer
 }
@@ -421,7 +425,7 @@ fn local_and_installed_package_roots_are_ambiguous_in_text_and_json() {
         &["add", "local_dep", "--path", "../local_dep"],
     );
     assert!(add.status.success(), "{}", describe_output(&add));
-    let install = run_pkg(&home, &consumer, &["install"]);
+    let install = run_pkg(&home, &consumer, &["pkg", "install"]);
     assert!(install.status.success(), "{}", describe_output(&install));
 
     let text = run_pkg(&home, &consumer, &["check"]);

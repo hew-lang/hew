@@ -60,7 +60,7 @@ print('loaded spaced LLDB script')
     .unwrap();
     let source = dir.path().join("program.hew");
     std::fs::write(&source, "fn main() { println(42); }\n").unwrap();
-    for arguments in [vec!["--attach", "4242"], vec![source.to_str().unwrap()]] {
+    for arguments in [vec!["attach", "4242"], vec![source.to_str().unwrap()]] {
         let mut command = Command::new(bin.join("hew"));
         command
             .arg("debug")

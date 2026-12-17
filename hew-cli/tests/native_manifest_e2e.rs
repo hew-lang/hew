@@ -475,7 +475,7 @@ fn assert_trimmed_rust_package(root: &Path) {
     assert_trimmed();
     assert_ok(
         &build(
-            &["native", "build", "--output", "target/paths.tar.zst"],
+            &["pkg", "native", "build", "--output", "target/paths.tar.zst"],
             &[],
         ),
         "build trimmed native archive from staged source",
@@ -1140,7 +1140,7 @@ fn a_path_dependency_installs_imports_and_links_its_native_code() {
         "import acme.local;\n\nfn main() {\n    println(local.v());\n}\n",
     );
     let app = dir.path().join("app");
-    assert_ok(&hew(&app, &["install"]), "hew install");
+    assert_ok(&hew(&app, &["pkg", "install"]), "hew pkg install");
     let run = hew(&app, &["run", "main.hew"]);
     assert_ok(&run, "hew run with a path dependency");
     assert_eq!(stdout(&run), "9\n");
@@ -1181,12 +1181,12 @@ fn assembly_path_package_runs_and_rebuilds_included_inputs() {
     );
     let mut install = Command::new(hew_binary());
     install
-        .args(["install", "--offline"])
+        .args(["pkg", "install", "--offline"])
         .current_dir(&app)
         .env("HEW_HOME", dir.path().join("cache"));
     assert_ok(
         &run_bounded_command(install, "install assembly path dependency"),
-        "hew install",
+        "hew pkg install",
     );
     for (profile, extra) in [("o0", &[][..]), ("o2", &["--release"][..])] {
         let out = binary(&app, profile);

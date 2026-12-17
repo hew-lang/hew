@@ -1,8 +1,8 @@
-//! Behaviour of `hew key register`.
+//! Behaviour of `hew pkg key register`.
 //!
 //! Publishing signs with `~/.hew/keys/id_ed25519`, and the registry rejects a
 //! signature from a key it has never seen — its own diagnostic tells the user
-//! to run `hew key register`. Before that subcommand existed the only way to
+//! to run `hew pkg key register`. Before that subcommand existed the only way to
 //! register an existing key was to delete it and generate a replacement,
 //! which invalidates every signature the old key ever made.
 //!
@@ -23,18 +23,19 @@ const REGISTRY_NAME: &str = "testreg";
 
 fn key_command(home: &Path, args: &[&str]) -> Output {
     let mut cmd = Command::new(support::hew_binary());
-    cmd.arg("key")
+    cmd.arg("pkg")
+        .arg("key")
         .args(args)
         .env("HOME", home)
         .env("USERPROFILE", home);
-    support::run_bounded_command(cmd, "hew key")
+    support::run_bounded_command(cmd, "hew pkg key")
 }
 
 fn generate_signing_key(home: &Path) {
     let output = key_command(home, &["generate"]);
     assert!(
         output.status.success(),
-        "hew key generate failed\n{}",
+        "hew pkg key generate failed\n{}",
         support::describe_output(&output)
     );
 }
@@ -124,7 +125,7 @@ fn key_register_without_a_key_exits_one_and_names_generate() {
         "stderr missing missing-key diagnostic:\n{stderr}"
     );
     assert!(
-        stderr.contains("hew key generate"),
+        stderr.contains("hew pkg key generate"),
         "stderr does not name the command that creates a key:\n{stderr}"
     );
 }
@@ -160,7 +161,7 @@ fn key_register_without_credentials_exits_one_and_names_login() {
         "stderr missing not-logged-in diagnostic:\n{stderr}"
     );
     assert!(
-        stderr.contains("hew login"),
+        stderr.contains("hew pkg login"),
         "stderr does not name the command that authenticates:\n{stderr}"
     );
 }
@@ -235,7 +236,7 @@ fn key_generate_over_an_existing_key_directs_the_user_to_register() {
         "stderr missing existing-key diagnostic:\n{stderr}"
     );
     assert!(
-        stderr.contains("hew key register"),
+        stderr.contains("hew pkg key register"),
         "stderr does not name the command that registers the existing key:\n{stderr}"
     );
 }

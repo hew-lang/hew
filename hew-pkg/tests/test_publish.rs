@@ -3,7 +3,7 @@
 //! The registry stores real records: it hashes each uploaded archive,
 //! counter-signs the canonical `registry:v1:` message with its own key and
 //! serves the publisher key it was given, so read-back runs the same
-//! signature checks `hew install` uses. Tamper switches corrupt what it
+//! signature checks `hew pkg install` uses. Tamper switches corrupt what it
 //! serves after an upload. Every test asserts the requests the registry saw,
 //! not internal calls.
 
@@ -1012,7 +1012,7 @@ fn dry_run_reports_drift() {
     assert!(matches!(error, PublishError::Drift { .. }), "{error}");
 }
 
-// ── `hew publish` command ───────────────────────────────────────────────────
+// ── `hew pkg publish` command ───────────────────────────────────────────────────
 
 #[derive(Parser)]
 struct FixtureCommand {
@@ -1100,7 +1100,10 @@ fn command_without_credentials_is_not_logged_in_and_uploads_nothing() {
 
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert_eq!(output.status.code(), Some(1), "{output:?}");
-    assert!(stderr.contains("hew publish: not logged in"), "{stderr}");
+    assert!(
+        stderr.contains("hew pkg publish: not logged in"),
+        "{stderr}"
+    );
     assert_eq!(mock.puts(), 0, "{:?}", mock.log());
 }
 
@@ -1846,7 +1849,7 @@ fn publish_checks_the_archive_membership_of_workspace_dependencies() {
 
 // ── Trusted publishing ──────────────────────────────────────────────────────
 
-/// `hew publish --workspace --auth github-actions` with the runner's OIDC
+/// `hew pkg publish --workspace --auth github-actions` with the runner's OIDC
 /// endpoint on `mock` and an empty `HEW_HOME`.
 fn trusted_publish(mock: &MockRegistry, root: &Path, hew_home: &Path) -> Output {
     trusted_publish_args(

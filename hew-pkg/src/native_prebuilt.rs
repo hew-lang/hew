@@ -509,7 +509,7 @@ mod tests {
         )
         .unwrap();
         // Authoring locks are not publication inputs. Native creation must
-        // bind the exact same packed source membership as `hew publish`.
+        // bind the exact same packed source membership as `hew pkg publish`.
         crate::lockfile::write_lockfile(
             &source.path().join("hew.lock"),
             &crate::lockfile::LockFile {

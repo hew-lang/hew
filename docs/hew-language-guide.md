@@ -5024,8 +5024,8 @@ what the error means, a small program that triggers it, and how to fix it.
 
 ### Applying diagnostic fixes
 
-Preview safe edits with `hew check --fix --dry-run main.hew`, then apply them
-with `hew check --fix main.hew`. The compiler rechecks changed sources. Automatic
+Preview safe edits with `hew fix --dry-run main.hew`, then apply them
+with `hew fix main.hew`. The compiler rechecks changed sources. Automatic
 application selects only a single `machine_applicable` alternative per diagnostic
 and stays within the selected package or loose module. Dependencies, the standard
 library and generated files are left for their owners.
@@ -5898,13 +5898,13 @@ Review `store/hew.toml` before publishing. Set the version, `authors` and
 just as `hew init` does. The generated `include` list limits the archive to
 the manifest, public module, README and operation identities.
 
-To try the handoff locally, run `hew publish --local` from `store/` with
+To try the handoff locally, run `hew pkg publish --local` from `store/` with
 a local signing key. In a separate project using the same local registry,
 add `store = "0.1.0"` under `[dependencies]`, using your chosen version.
-Run `hew install --offline` to create the lock file. You can install the
-locked version again with `hew install --locked --offline` and build without
+Run `hew pkg install --offline` to create the lock file. You can install the
+locked version again with `hew pkg install --locked --offline` and build without
 the provider’s source. For development, you can also use
-`store = { path = "../store" }` and run `hew install`.
+`store = { path = "../store" }` and run `hew pkg install`.
 
 The module is the source of truth for compatibility checks. A generic
 operation receives its wire identity when the compiler knows the concrete

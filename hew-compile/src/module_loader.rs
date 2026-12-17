@@ -1104,7 +1104,7 @@ pub(crate) fn resolve_file_imports_internal(
                         .collect::<Vec<_>>()
                         .join(", ");
                     let hint = if declares_dependency(ctx.manifest_deps, &segments) {
-                        "\n  hint: this dependency is declared in hew.toml — run `hew install`"
+                        "\n  hint: this dependency is declared in hew.toml — run `hew pkg install`"
                             .to_string()
                     } else if is_std_import {
                         misnamed_hew_std_cause()

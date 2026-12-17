@@ -26,12 +26,12 @@ pub fn check(arguments: &[&str]) -> Checked {
     let Some(crate::args::Command::Check(args)) = cli.command else {
         unreachable!("`hew check` parses as the check command");
     };
-    crate::diagnostic_json::set_output_format(args.format.into());
+    crate::diagnostic_json::set_output_format(args.format);
     crate::diagnostic::start_diagnostic_capture();
     let exit_code = crate::cmd_check_run(&args);
     let text = crate::diagnostic::finish_diagnostic_capture();
     let json = crate::diagnostic_json::take_json_diagnostics();
-    crate::diagnostic_json::set_output_format(crate::diagnostic_json::OutputFormat::Text);
+    crate::diagnostic_json::set_output_format(crate::args::OutputFormat::Text);
     Checked {
         exit_code,
         text,

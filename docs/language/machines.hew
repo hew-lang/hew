@@ -189,5 +189,5 @@
 //! [wire data](language.wire.html).
 //!
 //! `hew machine diagram file.hew` validates a machine and renders Mermaid.
-//! Add `--format graphviz` or `--format json`, and use `--machine Name` when a
+//! Add `--format dot` or `--format json`, and use `--machine Name` when a
 //! file contains several declarations.

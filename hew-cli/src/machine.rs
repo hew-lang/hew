@@ -2,10 +2,8 @@
 //!
 //! Usage:
 //!   hew machine diagram <file.hew>                      Mermaid state diagram (with HIR checks)
-//!   hew machine diagram <file.hew> --format graphviz    Graphviz DOT output
-//!   hew machine diagram <file.hew> --format dot         Alias for --format graphviz
+//!   hew machine diagram <file.hew> --format dot         Graphviz DOT output
 //!   hew machine diagram <file.hew> --format json        JSON schema for tooling
-//!   hew machine diagram <file.hew> --dot                Alias for --format graphviz (flag shorthand)
 //!   hew machine diagram <file.hew> --machine `TrafficLight`  Filter to one machine
 //!   hew machine diagram <file.hew> --no-check           Skip HIR static checks
 //!   hew machine list <file.hew>                         List all machines with states/events
@@ -166,13 +164,6 @@ fn cmd_list(path: &str) {
 }
 
 fn cmd_diagram(path: &str, args: &MachineDiagramArgs) {
-    // Determine output format. `--dot` is a shorthand for `--format graphviz`.
-    let format = if args.dot {
-        MachineFormat::Graphviz
-    } else {
-        args.format.clone().unwrap_or(MachineFormat::Mermaid)
-    };
-
     let ast_machines = if args.check {
         check_and_lower(path)
     } else {
@@ -217,9 +208,9 @@ fn cmd_diagram(path: &str, args: &MachineDiagramArgs) {
 
     for source in filtered {
         let chart = diagram::Chart::new(&source.declaration, &source.qualified_name);
-        match format {
+        match args.format {
             MachineFormat::Mermaid => print!("{}", chart.mermaid()),
-            MachineFormat::Graphviz | MachineFormat::Dot => print!("{}", chart.dot()),
+            MachineFormat::Dot => print!("{}", chart.dot()),
             MachineFormat::Json => println!("{}", chart.json()),
         }
     }

@@ -75,7 +75,10 @@ fn macro_inspection_reports_imported_rule_and_expanded_syntax() {
     );
     let source = "import macros.{add};\nfn main() { println(add!(41)); }\n";
     write_file(dir.path(), "main.hew", source);
-    let output = run_hew_in(dir.path(), &["tool", "expand", "main.hew", "--json"]);
+    let output = run_hew_in(
+        dir.path(),
+        &["tool", "expand", "main.hew", "--format", "json"],
+    );
     assert!(
         output.status.success(),
         "{}",

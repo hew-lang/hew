@@ -16,16 +16,14 @@ hew watch --run file.hew          # Watch and re-run on successful check
 hew doc file.hew                  # Generate documentation
 hew eval "expr"                   # Evaluate an expression
 hew eval -f file.hew              # Evaluate a file in REPL context
-hew eval --json "expr"            # Evaluate and emit a machine-readable JSON run contract
+hew eval --format json "expr"     # Evaluate and emit a machine-readable JSON run contract
 hew test file.hew                 # Run tests
 hew wire check file.hew --against baseline.hew
                                   # Validate wire compatibility
 hew machine list file.hew         # List machines with states/events/transition counts
 hew machine diagram file.hew      # Emit Mermaid state diagram to stdout
-hew machine diagram file.hew --dot
-                                  # Emit Graphviz DOT to stdout (alias for --format graphviz)
-hew machine diagram file.hew --format graphviz
-                                  # Emit Graphviz DOT to stdout (same as --dot)
+hew machine diagram file.hew --format dot
+                                  # Emit Graphviz DOT to stdout
 hew fmt file.hew                  # Format source file in-place
 hew fmt --stdin < file.hew       # Format source from stdin to stdout
 hew fmt --check file.hew         # Check formatting (CI mode)
@@ -270,7 +268,7 @@ or running the program.
 ```sh
 hew machine list state_machine.hew         # List each machine, its states/events, and transition count
 hew machine diagram state_machine.hew      # Emit a Mermaid `stateDiagram-v2` diagram to stdout
-hew machine diagram state_machine.hew --dot
+hew machine diagram state_machine.hew --format dot
                                            # Emit Graphviz DOT to stdout instead
 ```
 

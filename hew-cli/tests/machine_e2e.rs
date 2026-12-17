@@ -180,7 +180,7 @@ fn machine_diagram_dot_emits_graphviz_on_stdout() {
         .arg("machine")
         .arg("diagram")
         .arg(&input)
-        .arg("--dot")
+        .args(["--format", "dot"])
         .output()
         .unwrap();
 
@@ -252,7 +252,7 @@ fn machine_diagram_renders_composite_nesting_in_mermaid() {
     let dot = Command::new(hew_binary())
         .args(["machine", "diagram"])
         .arg(&input)
-        .args(["--format", "graphviz"])
+        .args(["--format", "dot"])
         .output()
         .unwrap();
     assert!(
@@ -554,7 +554,7 @@ fn machine_diagram_default_dot_emits_label() {
     let output = Command::new(hew_binary())
         .args(["machine", "diagram"])
         .arg(&input)
-        .args(["--dot", "--no-check"])
+        .args(["--format", "dot", "--no-check"])
         .output()
         .unwrap();
 
@@ -650,7 +650,7 @@ fn machine_diagram_reenter_dot_labels_edge() {
     let output = Command::new(hew_binary())
         .args(["machine", "diagram"])
         .arg(&input)
-        .arg("--dot")
+        .args(["--format", "dot"])
         .output()
         .unwrap();
 
@@ -718,7 +718,7 @@ fn machine_diagram_emits_dot_tooltip() {
     let output = Command::new(hew_binary())
         .args(["machine", "diagram"])
         .arg(&input)
-        .arg("--dot")
+        .args(["--format", "dot"])
         .output()
         .unwrap();
 

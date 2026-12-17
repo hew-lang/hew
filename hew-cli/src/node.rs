@@ -36,7 +36,7 @@ fn finish(command: &str, result: std::io::Result<String>) {
 fn identity(args: &crate::args::NodeIdentityArgs) -> std::io::Result<String> {
     let signer = NodeSigner::load_or_create(&args.key)?;
     let credential = hew_runtime::peer_binding::hex_lower(&signer.public());
-    if args.json {
+    if args.format.is_json() {
         Ok(serde_json::json!({
             "credential": credential,
             "node_id": signer.node_id().to_string(),

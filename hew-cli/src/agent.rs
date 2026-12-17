@@ -28,7 +28,7 @@ agent dialect.
    `notes` and machine-checked `fixes`.
 2. `hew explain <CODE>` prints the reference page for any `error[E_...]`
    code: cause, a failing example and the fix. `hew explain` alone lists
-   every code.
+   every code; both take `--format json`.
 3. `hew check --fix` applies the machine-checked fixes; add `--dry-run` to
    preview them.
 4. `hew test --format json` runs tests; `hew fmt --check` exits 1 when a file
@@ -37,6 +37,8 @@ agent dialect.
 
 ## Conventions
 
+- `--format json` gives JSON on every command that prints text or JSON;
+  `export HEW_FORMAT=json` sets it once for a whole session.
 - Results go to stdout; progress and logs go to stderr.
 - Exit status is 0 on success and non-zero on failure; usage errors exit 2.
 - Commands never need a terminal: pass every input as a flag or argument.

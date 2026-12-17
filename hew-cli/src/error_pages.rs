@@ -176,10 +176,36 @@ pub fn render_listing() -> String {
     out
 }
 
+/// Version of the JSON documents `hew explain --format json` prints.
+const EXPLAIN_SCHEMA: &str = "hew.explain/1";
+
+fn page_json(page: ErrorPage) -> serde_json::Value {
+    serde_json::json!({
+        "schema": EXPLAIN_SCHEMA,
+        "kind": "error",
+        "code": page.code,
+        "summary": page.summary(),
+        "markdown": page.source,
+        "url": page.url(),
+    })
+}
+
+fn listing_json() -> serde_json::Value {
+    let codes: Vec<serde_json::Value> = all()
+        .map(|page| serde_json::json!({ "code": page.code, "summary": page.summary(), "url": page.url() }))
+        .collect();
+    serde_json::json!({ "schema": EXPLAIN_SCHEMA, "kind": "error-list", "codes": codes, "url": REFERENCE_URL })
+}
+
 /// `hew explain [CODE]`.
 pub fn cmd_explain(args: &crate::args::ExplainArgs) {
+    let json = args.format.is_json();
     let Some(query) = args.code.as_deref() else {
-        show(&render_listing());
+        if json {
+            println!("{}", listing_json());
+        } else {
+            show(&render_listing());
+        }
         return;
     };
     let Some(page) = find(query) else {
@@ -191,6 +217,10 @@ pub fn cmd_explain(args: &crate::args::ExplainArgs) {
         eprintln!("  = note: run `hew explain` to list every code");
         std::process::exit(2);
     };
+    if json {
+        println!("{}", page_json(page));
+        return;
+    }
     let colour = std::io::stdout().is_terminal() && std::env::var_os("NO_COLOR").is_none();
     show(&render_for_terminal(page, colour));
 }

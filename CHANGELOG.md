@@ -14,6 +14,9 @@
   prints the same command tree as JSON, or one command's subtree with
   `hew agent schema wire check`. Both are generated from the parser, so they
   list exactly what `hew` accepts.
+- `HEW_FORMAT=json` makes every command whose output is text or JSON print
+  JSON, without passing `--format json` to each one. `hew explain` takes
+  `--format json` for a page or for the list of codes.
 
 ### Fixed
 
@@ -25,6 +28,11 @@
 
 ### Changed (breaking)
 
+- Machine-readable output is always `--format json`: `hew eval`,
+  `hew node identity` and `hew tool expand` drop `--json`,
+  `hew machine diagram` drops `--dot` and the `graphviz` name for
+  `--format dot`, and `hew doc` drops `-f` and the `md` name for
+  `--format markdown`. See [the migration guide](BREAKING.md#unreleased).
 - The variadic marker of an `extern` function is written `, ...` after the
   last named parameter. The old `..` spelling is refused with a fix. See
   [the migration guide](BREAKING.md#unreleased).

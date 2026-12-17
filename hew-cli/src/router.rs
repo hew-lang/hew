@@ -414,7 +414,7 @@ mod tests {
             linking: crate::args::LinkArgs::default(),
             emit_deps: None,
             common: crate::args::CommonBuildArgs::default(),
-            format: crate::args::DiagnosticFormat::Text,
+            format: crate::args::OutputFormat::Text,
         });
         let mut dispatcher = RecordingDispatcher::default();
 
@@ -453,7 +453,7 @@ mod tests {
                 dump_defs: false,
                 target: None,
                 opt_level: "0".to_string(),
-                format: crate::args::DiagnosticFormat::Text,
+                format: crate::args::OutputFormat::Text,
             }),
         });
         let mut dispatcher = RecordingDispatcher::default();

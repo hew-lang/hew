@@ -24,9 +24,9 @@ mod type_tests;
 // JSON run contract
 // ---------------------------------------------------------------------------
 
-/// Machine-readable result of a single `hew eval --json` invocation.
+/// Machine-readable result of a single `hew eval --format json` invocation.
 ///
-/// Emitted as a single JSON object on stdout when `--json` is passed.
+/// Emitted as a single JSON object on stdout with `--format json`.
 /// The schema is stable within the `0.x` series; new optional fields may be
 /// added without bumping the major version.
 ///
@@ -100,7 +100,7 @@ pub fn cmd_eval(args: &crate::args::EvalArgs) {
     let target = eval_target_arg(args.target.as_deref(), target_spec.as_ref());
 
     if args.lines {
-        if args.json {
+        if args.format.is_json() {
             emit_json_result(&capture_json_eval(|| lines::eval(args, timeout, target)));
         } else {
             emit_eval_output(lines::eval(args, timeout, target));
@@ -110,9 +110,9 @@ pub fn cmd_eval(args: &crate::args::EvalArgs) {
 
     let request = EvalRequest::from_args(args);
 
-    validate_eval_request(&request, args.json, target);
+    validate_eval_request(&request, args.format.is_json(), target);
 
-    if args.json {
+    if args.format.is_json() {
         emit_json_eval(&request, timeout, target);
         return;
     }
@@ -159,7 +159,7 @@ fn eval_target_arg<'a>(
 fn validate_eval_request(request: &EvalRequest, json: bool, target: Option<&str>) {
     if json && request.is_repl() {
         eprintln!(
-            "Error: --json requires -f <file> or an inline expression; it cannot be used with the interactive REPL."
+            "Error: --format json (or HEW_FORMAT=json) requires -f <file> or an inline expression; it cannot be used with the interactive REPL."
         );
         std::process::exit(1);
     }

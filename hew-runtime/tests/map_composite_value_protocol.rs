@@ -13,7 +13,7 @@ use hew_cabi::string::{
     string_as_bytes, string_as_str, string_from_str, string_release, HewString,
 };
 use hew_cabi::vec::{HewTypeOwnershipKind, HewValueLayout};
-use hew_runtime::{hashmap, hashset, vec};
+use hew_runtime::{hashmap, hashset, release_walker, vec};
 
 static TEST_LOCK: Mutex<()> = Mutex::new(());
 static LIVE_NUMBERS: AtomicUsize = AtomicUsize::new(0);
@@ -202,7 +202,7 @@ fn aligned_vector_owners_survive_growth_slice_and_refill() {
             }
             // Releasing fewer live values than allocated slots also checks
             // that buffer deallocation retains the original capacity layout.
-            vec::hew_vec_truncate(collection, 2);
+            release_walker::hew_release_sync(vec::hew_vec_truncate_release(collection, 2));
             vec::hew_vec_free_owned(collection);
         }
     }

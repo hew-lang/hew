@@ -6,11 +6,10 @@
 //! plain vectors share their backing until one is written, and vectors of
 //! elements that own a resource never share. Each entry point runs alone.
 //!
-//! Vectors with a value descriptor run the entry points compiled Hew calls, and
-//! the wrappers that check an invocation's quota with no invocation. Their
-//! elements own a resource, are plain records aligned above the word, or have
-//! no size. Vectors of each plain scalar, of records by type layout and of
-//! elements by size alone run the entry points of runtime and library code.
+//! Every vector runs the entry points compiled Hew calls, and the wrappers that
+//! check an invocation's quota with no invocation. Its elements are a plain
+//! scalar of each width, plain records aligned above the word, elements of no
+//! size, or elements that own a resource.
 //!
 //! After each operation both vectors hold exactly their model's elements in
 //! order, and each resource has one reference per element that holds it. Once
@@ -20,7 +19,7 @@
 //! owner gave up is a wrong element.
 //!
 //! An index outside the vector, including one that a narrower word wraps back
-//! inside it, reads, takes and truncates nothing. A missing element is refused
+//! inside it, reads and truncates nothing. A missing element is refused
 //! where the element has bytes or is copied or released.
 //!
 //! The run ends at the first history that breaks a rule, whose vectors may no
@@ -29,14 +28,12 @@
 //! other vector shares.
 
 use hew_cabi::value::{HewTypeOwnershipKind, HewValueLayout};
-use hew_cabi::vec::HewTypeLayout;
 use hew_runtime_protocol_verification::vec::*;
 use hew_runtime_protocol_verification::vector_host::release_walker::hew_release_sync;
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::cell::Cell;
 use std::ffi::c_void;
 use std::fmt::Debug;
-use std::marker::PhantomData;
 use std::ptr;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -173,24 +170,19 @@ enum Op {
     /// Overwrite the last element with a copy of the first.
     SetLastFromFirst(Via),
     Pop,
-    TakeLast,
     RemoveFirst,
     /// Remove the second element, if any, so a later one moves.
     RemoveSecond,
     RemoveLast,
-    /// Remove the first element equal to the last.
-    RemoveValue,
     /// Give the vector a backing of its own.
     Detach,
     SwapEnds,
     /// Swap the second element, if any, with the last.
     SwapSecond,
-    Sort,
-    Reverse,
     TruncateToOne,
     Clear,
-    AppendOther(Via),
-    AppendSelf(Via),
+    AppendOther,
+    AppendSelf,
     /// Replace the vector by a copy of the other.
     CopyOther,
     /// Replace the vector by a copy of the other without its ends, where it
@@ -308,7 +300,6 @@ fn history<S: Subject>(mut subject: S, start: usize, ops: &[(usize, usize)], rep
                 report.check(
                     held.len == model.len()
                         && hew_vec_len(v) == model.len() as i64
-                        && hew_vec_is_empty(v) == model.is_empty()
                         && held.front + held.len <= held.cap,
                     || format!("{} holds {} of {}", at(), held.len, held.cap),
                 );
@@ -376,429 +367,6 @@ fn histories<S: Subject + Default>(report: &mut Report) {
 /// a wrong value.
 fn numbered<const N: usize>(number: u8) -> [u8; N] {
     std::array::from_fn(|byte| number.wrapping_add((byte as u8).wrapping_mul(29)))
-}
-
-/// The entry points for one kind of plain element.
-trait Family {
-    type Element: Copy + PartialEq + Debug;
-    const OPS: &'static [Op];
-    fn numbered(number: u8) -> Self::Element;
-    unsafe fn vector() -> *mut HewVec;
-    unsafe fn push(v: *mut HewVec, value: Self::Element);
-    unsafe fn push_first(v: *mut HewVec) {
-        hew_vec_push_owned(v, hew_vec_get_owned(v, 0));
-    }
-    unsafe fn get(v: *mut HewVec, index: i64) -> Self::Element;
-    unsafe fn set(v: *mut HewVec, index: i64, value: Self::Element);
-    unsafe fn set_from_first(v: *mut HewVec, index: i64) {
-        hew_vec_set_owned(v, index, hew_vec_get_owned(v, 0));
-    }
-    unsafe fn pop(v: *mut HewVec) -> Self::Element;
-    unsafe fn remove_at(v: *mut HewVec, index: i64) -> Self::Element;
-    unsafe fn copy(v: *const HewVec) -> *mut HewVec {
-        hew_vec_clone(v)
-    }
-    unsafe fn slice(_v: *mut HewVec, _start: i64, _end: i64) -> *mut HewVec {
-        unreachable!("no slice entry point")
-    }
-    unsafe fn remove_value(_v: *mut HewVec, _value: Self::Element) {
-        unreachable!("no entry point removes a value")
-    }
-    unsafe fn sort(_v: *mut HewVec, _model: &mut [Self::Element]) {
-        unreachable!("no sort entry point")
-    }
-    unsafe fn reverse(_v: *mut HewVec) {
-        unreachable!("no reverse entry point")
-    }
-}
-
-macro_rules! family_ops {
-    ($($op:expr,)*) => {
-        &[
-            Op::Push(Via::Direct),
-            Op::PushFirst(Via::Direct),
-            Op::SetFirst(Via::Direct),
-            Op::SetLastMoved(Via::Direct),
-            Op::SetLastFromFirst(Via::Direct),
-            Op::Pop,
-            Op::RemoveFirst,
-            Op::RemoveSecond,
-            Op::RemoveLast,
-            Op::SwapEnds,
-            Op::SwapSecond,
-            Op::TruncateToOne,
-            Op::Clear,
-            Op::AppendOther(Via::Direct),
-            Op::AppendSelf(Via::Direct),
-            Op::CopyOther,
-            $($op,)*
-        ]
-    };
-}
-
-macro_rules! scalar {
-    (
-        $ty:ty, $number:ident => $value:expr, $new:ident, $push:ident, $get:ident, $set:ident,
-        $pop:ident, $remove:ident
-        $(, slice $slice:ident)? $(, remove $value_of:ident)? $(, sort $sort:ident $order:path)?
-        $(, reverse $reverse:ident)?
-    ) => {
-        impl Family for $ty {
-            type Element = $ty;
-            const OPS: &'static [Op] = family_ops!(
-                $({ let _ = stringify!($slice); Op::SliceOther },)?
-                $({ let _ = stringify!($value_of); Op::RemoveValue },)?
-                $({ let _ = stringify!($sort); Op::Sort },)?
-                $({ let _ = stringify!($reverse); Op::Reverse },)?
-            );
-            fn numbered($number: u8) -> $ty {
-                $value
-            }
-            unsafe fn vector() -> *mut HewVec {
-                $new()
-            }
-            unsafe fn push(v: *mut HewVec, value: $ty) {
-                $push(v, value);
-            }
-            unsafe fn get(v: *mut HewVec, index: i64) -> $ty {
-                $get(v, index)
-            }
-            unsafe fn set(v: *mut HewVec, index: i64, value: $ty) {
-                $set(v, index, value);
-            }
-            unsafe fn pop(v: *mut HewVec) -> $ty {
-                $pop(v)
-            }
-            unsafe fn remove_at(v: *mut HewVec, index: i64) -> $ty {
-                $remove(v, index)
-            }
-            $(unsafe fn slice(v: *mut HewVec, start: i64, end: i64) -> *mut HewVec {
-                $slice(v, start, end)
-            })?
-            $(unsafe fn remove_value(v: *mut HewVec, value: $ty) {
-                $value_of(v, value);
-            })?
-            $(unsafe fn sort(v: *mut HewVec, model: &mut [$ty]) {
-                $sort(v);
-                model.sort_by($order);
-            })?
-            $(unsafe fn reverse(v: *mut HewVec) {
-                $reverse(v);
-            })?
-        }
-    };
-}
-
-scalar!(
-    bool, number => number % 2 == 1, hew_vec_new_bool, hew_vec_push_bool, hew_vec_get_bool,
-    hew_vec_set_bool, hew_vec_pop_bool, hew_vec_remove_at_bool,
-    slice hew_vec_slice_range_bytesize
-);
-scalar!(
-    i8, number => i8::from_ne_bytes(numbered(number)), hew_vec_new_i8, hew_vec_push_i8,
-    hew_vec_get_i8, hew_vec_set_i8, hew_vec_pop_i8, hew_vec_remove_at_i8,
-    slice hew_vec_slice_range_bytesize
-);
-scalar!(
-    u8, number => number, hew_vec_new_u8, hew_vec_push_u8, hew_vec_get_u8, hew_vec_set_u8,
-    hew_vec_pop_u8, hew_vec_remove_at_u8, slice hew_vec_slice_range_bytesize
-);
-scalar!(
-    i16, number => i16::from_ne_bytes(numbered(number)), hew_vec_new_i16, hew_vec_push_i16,
-    hew_vec_get_i16, hew_vec_set_i16, hew_vec_pop_i16, hew_vec_remove_at_i16
-);
-scalar!(
-    u16, number => u16::from_ne_bytes(numbered(number)), hew_vec_new_u16, hew_vec_push_u16,
-    hew_vec_get_u16, hew_vec_set_u16, hew_vec_pop_u16, hew_vec_remove_at_u16
-);
-scalar!(
-    i32, number => i32::from_ne_bytes(numbered(number)), hew_vec_new, hew_vec_push_i32,
-    hew_vec_get_i32, hew_vec_set_i32, hew_vec_pop_i32, hew_vec_remove_at_i32,
-    slice hew_vec_slice_range_i32, remove hew_vec_remove_i32, sort hew_vec_sort_i32 i32::cmp,
-    reverse hew_vec_reverse_i32
-);
-scalar!(
-    i64, number => i64::from_ne_bytes(numbered(number)), hew_vec_new_i64, hew_vec_push_i64,
-    hew_vec_get_i64, hew_vec_set_i64, hew_vec_pop_i64, hew_vec_remove_at_i64,
-    slice hew_vec_slice_range_i64, remove hew_vec_remove_i64, sort hew_vec_sort_i64 i64::cmp
-);
-scalar!(
-    f32, number => f32::from_ne_bytes(numbered(number)), hew_vec_new_f32, hew_vec_push_f32,
-    hew_vec_get_f32, hew_vec_set_f32, hew_vec_pop_f32, hew_vec_remove_at_f32
-);
-scalar!(
-    f64, number => f64::from_ne_bytes(numbered(number)), hew_vec_new_f64, hew_vec_push_f64,
-    hew_vec_get_f64, hew_vec_set_f64, hew_vec_pop_f64, hew_vec_remove_at_f64,
-    slice hew_vec_slice_range_f64, remove hew_vec_remove_f64, sort hew_vec_sort_f64 f64::total_cmp
-);
-scalar!(
-    *mut c_void, number => usize::from_ne_bytes(numbered(number)) as *mut c_void,
-    hew_vec_new_ptr, hew_vec_push_ptr, hew_vec_get_ptr, hew_vec_set_ptr, hew_vec_pop_ptr,
-    hew_vec_remove_at_ptr, slice hew_vec_slice_range_ptr, remove hew_vec_remove_ptr
-);
-
-/// Bytes of a record whose size is no power of two.
-type Bytes = [u8; 12];
-
-/// What a move out of a vector produced, or zeros, which no element is.
-fn moved_out(status: i32, out: Bytes) -> Bytes {
-    if status == 1 {
-        out
-    } else {
-        [0; _]
-    }
-}
-
-/// Records by type layout.
-struct TypeLayout;
-
-static TYPE_LAYOUT: HewTypeLayout = HewTypeLayout {
-    size: size_of::<Bytes>(),
-    align: 4,
-    ownership_kind: HewTypeOwnershipKind::Plain,
-};
-
-impl Family for TypeLayout {
-    type Element = Bytes;
-    const OPS: &'static [Op] = family_ops!(Op::SliceOther,);
-    fn numbered(number: u8) -> Bytes {
-        numbered(number)
-    }
-    unsafe fn vector() -> *mut HewVec {
-        hew_vec_new_with_layout(&raw const TYPE_LAYOUT)
-    }
-    unsafe fn push(v: *mut HewVec, value: Bytes) {
-        hew_vec_push_layout(v, (&raw const value).cast(), &raw const TYPE_LAYOUT);
-    }
-    unsafe fn push_first(v: *mut HewVec) {
-        let first = hew_vec_get_layout(v, 0, &raw const TYPE_LAYOUT);
-        hew_vec_push_layout(v, first, &raw const TYPE_LAYOUT);
-    }
-    unsafe fn get(v: *mut HewVec, index: i64) -> Bytes {
-        *hew_vec_get_layout(v, index, &raw const TYPE_LAYOUT).cast()
-    }
-    unsafe fn set(v: *mut HewVec, index: i64, value: Bytes) {
-        hew_vec_set_layout(v, index, (&raw const value).cast(), &raw const TYPE_LAYOUT);
-    }
-    unsafe fn set_from_first(v: *mut HewVec, index: i64) {
-        let first = hew_vec_get_layout(v, 0, &raw const TYPE_LAYOUT);
-        hew_vec_set_layout(v, index, first, &raw const TYPE_LAYOUT);
-    }
-    unsafe fn pop(v: *mut HewVec) -> Bytes {
-        let mut out = [0; _];
-        let status = hew_vec_pop_layout(v, (&raw mut out).cast(), &raw const TYPE_LAYOUT);
-        moved_out(status, out)
-    }
-    unsafe fn remove_at(v: *mut HewVec, index: i64) -> Bytes {
-        let mut out = [0; _];
-        let status =
-            hew_vec_remove_at_layout(v, index, (&raw mut out).cast(), &raw const TYPE_LAYOUT);
-        moved_out(status, out)
-    }
-    unsafe fn copy(v: *const HewVec) -> *mut HewVec {
-        hew_vec_clone_layout(v, &raw const TYPE_LAYOUT)
-    }
-    unsafe fn slice(v: *mut HewVec, start: i64, end: i64) -> *mut HewVec {
-        hew_vec_slice_range_layout(v, start, end, &raw const TYPE_LAYOUT)
-    }
-}
-
-/// Elements by size alone.
-struct SizeOnly;
-
-impl Family for SizeOnly {
-    type Element = Bytes;
-    const OPS: &'static [Op] = family_ops!(Op::SliceOther,);
-    fn numbered(number: u8) -> Bytes {
-        numbered(number)
-    }
-    unsafe fn vector() -> *mut HewVec {
-        hew_vec_new_generic(size_of::<Bytes>() as i64, 0)
-    }
-    unsafe fn push(v: *mut HewVec, value: Bytes) {
-        hew_vec_push_generic(v, (&raw const value).cast());
-    }
-    unsafe fn push_first(v: *mut HewVec) {
-        hew_vec_push_generic(v, hew_vec_get_generic(v, 0));
-    }
-    unsafe fn get(v: *mut HewVec, index: i64) -> Bytes {
-        *hew_vec_get_generic(v, index).cast()
-    }
-    unsafe fn set(v: *mut HewVec, index: i64, value: Bytes) {
-        hew_vec_set_generic(v, index, (&raw const value).cast());
-    }
-    unsafe fn set_from_first(v: *mut HewVec, index: i64) {
-        hew_vec_set_generic(v, index, hew_vec_get_generic(v, 0));
-    }
-    unsafe fn pop(v: *mut HewVec) -> Bytes {
-        let mut out = [0; _];
-        let status = hew_vec_pop_generic(v, (&raw mut out).cast());
-        moved_out(status, out)
-    }
-    unsafe fn remove_at(v: *mut HewVec, index: i64) -> Bytes {
-        let mut out = [0; _];
-        let status = hew_vec_remove_at_owned(v, index, (&raw mut out).cast());
-        moved_out(status, out)
-    }
-    unsafe fn slice(v: *mut HewVec, start: i64, end: i64) -> *mut HewVec {
-        hew_vec_slice_range_bytesize(v, start, end)
-    }
-}
-
-/// Vectors of one kind of plain element, through its entry points.
-struct Plain<F> {
-    made: u8,
-    family: PhantomData<F>,
-}
-
-impl<F> Default for Plain<F> {
-    fn default() -> Self {
-        Self {
-            made: 0,
-            family: PhantomData,
-        }
-    }
-}
-
-impl<F: Family> Plain<F> {
-    fn fresh(&mut self) -> F::Element {
-        self.made += 1;
-        F::numbered(self.made)
-    }
-}
-
-impl<F: Family> Subject for Plain<F> {
-    type Element = F::Element;
-    const OPS: &'static [Op] = F::OPS;
-    const SHARES: bool = true;
-
-    fn name() -> &'static str {
-        std::any::type_name::<F>()
-    }
-
-    fn new(&mut self, _start: usize) -> *mut HewVec {
-        unsafe { F::vector() }
-    }
-
-    unsafe fn copy(v: *const HewVec) -> *mut HewVec {
-        F::copy(v)
-    }
-
-    unsafe fn apply(
-        &mut self,
-        op: Op,
-        v: &mut *mut HewVec,
-        model: &mut Vec<F::Element>,
-        (other, other_model): (*mut HewVec, &[F::Element]),
-        report: &mut Report,
-    ) {
-        let last = model.len() as i64 - 1;
-        match op {
-            Op::Push(_) | Op::PushMoved(_) => {
-                let value = self.fresh();
-                F::push(*v, value);
-                model.push(value);
-            }
-            Op::Clear => {
-                hew_vec_clear(*v);
-                model.clear();
-            }
-            Op::AppendOther(_) => {
-                hew_vec_append(*v, other);
-                model.extend_from_slice(other_model);
-            }
-            Op::AppendSelf(_) => {
-                hew_vec_append(*v, *v);
-                model.extend_from_within(..);
-            }
-            Op::CopyOther => {
-                hew_vec_free(*v);
-                *v = F::copy(other);
-                *model = other_model.to_vec();
-                report.check(
-                    shares(&header(*v), &header(other)) || other_model.is_empty(),
-                    || format!("a copied {} vector has its own backing", Self::name()),
-                );
-            }
-            Op::SliceOther => {
-                let range = middle(other_model.len());
-                hew_vec_free(*v);
-                *v = F::slice(other, range.start as i64, range.end as i64);
-                *model = other_model[range].to_vec();
-            }
-            Op::Sort => F::sort(*v, model),
-            Op::Reverse => {
-                F::reverse(*v);
-                model.reverse();
-            }
-            Op::RemoveValue => {
-                let value = model.last().copied().unwrap_or_else(|| self.fresh());
-                F::remove_value(*v, value);
-                if let Some(first) = model.iter().position(|&held| held == value) {
-                    model.remove(first);
-                }
-            }
-            _ if model.is_empty() => {}
-            Op::PushFirst(_) => {
-                F::push_first(*v);
-                model.push(model[0]);
-            }
-            Op::SetFirst(_) => {
-                model[0] = self.fresh();
-                F::set(*v, 0, model[0]);
-            }
-            Op::SetLastMoved(_) => {
-                let value = self.fresh();
-                F::set(*v, last, value);
-                *model.last_mut().unwrap() = value;
-            }
-            Op::SetLastFromFirst(_) => {
-                F::set_from_first(*v, last);
-                *model.last_mut().unwrap() = model[0];
-            }
-            Op::Pop => {
-                let popped = F::pop(*v);
-                let expected = model.pop().unwrap();
-                report.check(popped == expected, || {
-                    format!("popped {popped:?}, not {expected:?}")
-                });
-            }
-            Op::RemoveFirst | Op::RemoveSecond | Op::RemoveLast => {
-                let index = op.removed(last);
-                let removed = F::remove_at(*v, index);
-                let expected = model.remove(index as usize);
-                report.check(removed == expected, || {
-                    format!("removed {removed:?}, not {expected:?}")
-                });
-            }
-            Op::SwapEnds | Op::SwapSecond => {
-                let first = op.swapped(last);
-                hew_vec_swap(*v, first, last);
-                model.swap(first as usize, last as usize);
-            }
-            Op::TruncateToOne => {
-                hew_vec_truncate(*v, 1);
-                model.truncate(1);
-            }
-            Op::TakeLast | Op::Detach => {
-                unreachable!("{op:?} is not a plain operation")
-            }
-        }
-    }
-
-    unsafe fn element(&self, v: *mut HewVec, index: usize) -> Option<F::Element> {
-        let index = index as i64;
-        let element = F::get(v, index);
-        let mut alias = std::mem::zeroed::<F::Element>();
-        let aliased = hew_vec_borrow_owned(v, index, (&raw mut alias).cast());
-        let mut copy = std::mem::zeroed::<F::Element>();
-        let copied = hew_vec_get_clone(v, index, (&raw mut copy).cast());
-        (aliased && copied && alias == element && copy == element).then_some(element)
-    }
-
-    unsafe fn free(&mut self, v: *mut HewVec, _within_walk: bool) {
-        hew_vec_free(v);
-    }
 }
 
 /// One kind of element with a value descriptor.
@@ -1006,6 +574,64 @@ impl Described for Unit {
     fn held(&self, _slot: &()) {}
 }
 
+/// Plain scalars of one width: the elements compiled Hew stores for `bool`,
+/// the integers, the floats and pointers.
+macro_rules! scalar {
+    ($name:ident, $ty:ty, $number:ident => $value:expr) => {
+        #[derive(Default)]
+        struct $name {
+            made: u8,
+        }
+
+        impl Described for $name {
+            type Slot = $ty;
+            /// The element's bytes, widened to a word.
+            type Element = u64;
+            const SHARES: bool = true;
+
+            fn layout() -> &'static HewValueLayout {
+                static LAYOUT: HewValueLayout = HewValueLayout {
+                    size: size_of::<$ty>(),
+                    align: align_of::<$ty>(),
+                    ..UNIT
+                };
+                &LAYOUT
+            }
+
+            fn fresh(&mut self) -> ($ty, u64) {
+                self.made += 1;
+                let $number = self.made;
+                let slot: $ty = $value;
+                (slot, self.held(&slot))
+            }
+
+            fn held(&self, slot: &$ty) -> u64 {
+                let mut bytes = [0; 8];
+                // SAFETY: a scalar slot is at most eight initialized bytes.
+                unsafe {
+                    ptr::copy_nonoverlapping(
+                        ptr::from_ref(slot).cast::<u8>(),
+                        bytes.as_mut_ptr(),
+                        size_of::<$ty>(),
+                    );
+                }
+                u64::from_ne_bytes(bytes)
+            }
+        }
+    };
+}
+
+scalar!(Bool, bool, number => number % 2 == 1);
+scalar!(I8, i8, number => i8::from_ne_bytes(numbered(number)));
+scalar!(I16, i16, number => i16::from_ne_bytes(numbered(number)));
+scalar!(I32, i32, number => i32::from_ne_bytes(numbered(number)));
+scalar!(I64, i64, number => i64::from_ne_bytes(numbered(number)));
+scalar!(F32, f32, number => f32::from_ne_bytes(numbered(number)));
+scalar!(F64, f64, number => f64::from_ne_bytes(numbered(number)));
+scalar!(
+    Pointer, *mut c_void, number => usize::from_ne_bytes(numbered(number)) as *mut c_void
+);
+
 /// Vectors of described elements, through the entry points compiled Hew calls.
 #[derive(Default)]
 struct Compiled<D> {
@@ -1076,14 +702,9 @@ unsafe fn set(
     }
 }
 
-unsafe fn append(v: *mut HewVec, source: *const HewVec, via: Via, report: &mut Report) {
-    match via {
-        Via::Direct => hew_vec_append(v, source),
-        Via::Managed => {
-            let status = hew_vec_append_managed(v, source, ptr::null());
-            report.check(status == 0, || format!("append refused with {status}"));
-        }
-    }
+unsafe fn append(v: *mut HewVec, source: *const HewVec, report: &mut Report) {
+    let status = hew_vec_append_managed(v, source, ptr::null());
+    report.check(status == 0, || format!("append refused with {status}"));
 }
 
 impl<D: Described> Subject for Compiled<D> {
@@ -1100,7 +721,6 @@ impl<D: Described> Subject for Compiled<D> {
         Op::SetLastMoved(Via::Managed),
         Op::SetLastFromFirst(Via::Managed),
         Op::Pop,
-        Op::TakeLast,
         Op::RemoveFirst,
         Op::RemoveSecond,
         Op::RemoveLast,
@@ -1109,8 +729,8 @@ impl<D: Described> Subject for Compiled<D> {
         Op::SwapSecond,
         Op::TruncateToOne,
         Op::Clear,
-        Op::AppendOther(Via::Managed),
-        Op::AppendSelf(Via::Managed),
+        Op::AppendOther,
+        Op::AppendSelf,
         Op::CopyOther,
         Op::SliceOther,
     ];
@@ -1165,12 +785,12 @@ impl<D: Described> Subject for Compiled<D> {
                 hew_vec_clear(*v);
                 model.clear();
             }
-            Op::AppendOther(via) => {
-                append(*v, other, via, report);
+            Op::AppendOther => {
+                append(*v, other, report);
                 model.extend_from_slice(other_model);
             }
-            Op::AppendSelf(via) => {
-                append(*v, *v, via, report);
+            Op::AppendSelf => {
+                append(*v, *v, report);
                 model.extend_from_within(..);
             }
             Op::CopyOther => {
@@ -1218,10 +838,6 @@ impl<D: Described> Subject for Compiled<D> {
                 let expected = model.pop().unwrap();
                 self.moved_out(expected, report, |out| hew_vec_pop_owned(*v, out) == 1);
             }
-            Op::TakeLast => {
-                let expected = std::mem::take(model.last_mut().unwrap());
-                self.moved_out(expected, report, |out| hew_vec_take_owned(*v, last, out));
-            }
             Op::RemoveFirst | Op::RemoveSecond | Op::RemoveLast => {
                 let index = op.removed(last);
                 let expected = model.remove(index as usize);
@@ -1235,11 +851,8 @@ impl<D: Described> Subject for Compiled<D> {
                 model.swap(first as usize, last as usize);
             }
             Op::TruncateToOne => {
-                hew_vec_truncate(*v, 1);
+                hew_release_sync(hew_vec_truncate_release(*v, 1));
                 model.truncate(1);
-            }
-            Op::RemoveValue | Op::Sort | Op::Reverse => {
-                unreachable!("{op:?} is not a described operation")
             }
         }
     }
@@ -1288,24 +901,22 @@ const OUTSIDE: [i64; 7] = [
 
 unsafe fn refused_reads(report: &mut Report) {
     for index in OUTSIDE {
-        for op in 0..5 {
-            let v = hew_vec_new();
-            for value in [11, 22, 33] {
-                hew_vec_push_i32(v, value);
+        for op in 0..3 {
+            let v = hew_vec_new_with_elem_layout(I32::layout());
+            for value in [11i32, 22, 33] {
+                hew_vec_push_owned(v, (&raw const value).cast());
             }
             let mut out = -99i32;
             let mut status = -1;
             let found = match op {
-                0 => hew_vec_get_clone(v, index, (&raw mut out).cast()),
-                1 => hew_vec_borrow_owned(v, index, (&raw mut out).cast()),
-                2 => hew_vec_take_owned(v, index, (&raw mut out).cast()),
-                3 => {
+                0 => hew_vec_borrow_owned(v, index, (&raw mut out).cast()),
+                1 => {
                     let out = (&raw mut out).cast();
                     hew_vec_get_clone_managed(v, index, out, ptr::null(), &raw mut status)
                         || status != 0
                 }
                 _ => {
-                    hew_vec_truncate(v, index);
+                    hew_release_sync(hew_vec_truncate_release(v, index));
                     false
                 }
             };
@@ -1314,12 +925,16 @@ unsafe fn refused_reads(report: &mut Report) {
                 format!("op {op} at {index} found {found}, {out}, length {len}")
             });
             for (i, value) in [11, 22, 33].into_iter().take(len).enumerate() {
-                let kept = hew_vec_get_i32(v, i as i64) == value;
+                let kept = read_i32(v, i) == value;
                 report.check(kept, || format!("op {op} at {index} changed element {i}"));
             }
-            hew_vec_free(v);
+            hew_vec_free_owned(v);
         }
     }
+}
+
+unsafe fn read_i32(v: *mut HewVec, index: usize) -> i32 {
+    hew_vec_get_owned(v, index as i64).cast::<i32>().read()
 }
 
 unsafe extern "C" fn clone_nothing(_: *const c_void, _: *mut c_void) -> i32 {
@@ -1377,7 +992,7 @@ unsafe fn widened_bytes(report: &mut Report) {
                 format!("{len} bytes made {held}")
             });
             for (index, byte) in expected.iter().enumerate() {
-                let found = hew_vec_get_i32(v, index as i64);
+                let found = read_i32(v, index);
                 report.check(found == i32::from(*byte), || {
                     format!("byte {byte} became {found}")
                 });
@@ -1394,19 +1009,15 @@ fn main() {
         missing_elements(&mut report);
         widened_bytes(&mut report);
     }
-    let subjects: [fn(&mut Report); 15] = [
-        histories::<Plain<bool>>,
-        histories::<Plain<i8>>,
-        histories::<Plain<u8>>,
-        histories::<Plain<i16>>,
-        histories::<Plain<u16>>,
-        histories::<Plain<i32>>,
-        histories::<Plain<i64>>,
-        histories::<Plain<f32>>,
-        histories::<Plain<f64>>,
-        histories::<Plain<*mut c_void>>,
-        histories::<Plain<TypeLayout>>,
-        histories::<Plain<SizeOnly>>,
+    let subjects: [fn(&mut Report); 11] = [
+        histories::<Compiled<Bool>>,
+        histories::<Compiled<I8>>,
+        histories::<Compiled<I16>>,
+        histories::<Compiled<I32>>,
+        histories::<Compiled<I64>>,
+        histories::<Compiled<F32>>,
+        histories::<Compiled<F64>>,
+        histories::<Compiled<Pointer>>,
         histories::<Compiled<Unit>>,
         histories::<Compiled<Record>>,
         histories::<Compiled<Owned>>,

@@ -94,10 +94,7 @@ fn vec_slice_over_non_clonable_element_rejected_at_type_check() {
 #[test]
 fn vec_index_supported_element_types_accepted() {
     // Scalar index on bool / char / narrow ints / i32 / i64 / isize / usize /
-    // f32 / f64 / string / tuple / user-defined Named type must NOT fire. Bool dispatches to
-    // hew_vec_get_bool; char reuses hew_vec_get_i32; String routes to the
-    // retained hew_vec_get_str owner (balanced by scope-exit hew_string_drop);
-    // tuples route through hew_vec_get_layout.
+    // f32 / f64 / string / tuple / user-defined Named type must NOT fire.
     let out = lower(
         r"type UserRecord {
     x: i32;

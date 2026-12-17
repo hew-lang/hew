@@ -984,14 +984,26 @@ fn ffi_link_hew_cabi_vector_live_range() {
         r#"use hew_cabi::vec::*;
 
 extern "C" {
-    fn hew_vec_remove_at_i64(value: *mut HewVec, index: i64) -> i64;
+    fn hew_vec_remove_at_owned(value: *mut HewVec, index: i64, out: *mut std::ffi::c_void) -> i32;
+}
+
+unsafe fn remove_front(values: *mut HewVec) -> i64 {
+    let mut out = 0_i64;
+    assert_eq!(hew_vec_remove_at_owned(values, 0, (&raw mut out).cast()), 1);
+    out
+}
+
+unsafe fn pop(values: *mut HewVec) -> i64 {
+    let mut out = 0_i64;
+    assert_eq!(hew_vec_pop_owned(values, (&raw mut out).cast()), 1);
+    out
 }
 
 #[no_mangle]
 pub unsafe extern "C" fn cabivec_probe() -> i64 {
     let values = hew_vec_new_i64();
     for item in [10, 20, 30, 40] { hew_vec_push_i64(values, item); }
-    assert_eq!(hew_vec_remove_at_i64(values, 0), 10);
+    assert_eq!(remove_front(values), 10);
     assert_eq!((*values).len, 3);
     assert_eq!((*values).elem_size, std::mem::size_of::<i64>());
     assert_eq!((*values).data.cast::<i64>().read(), 20);
@@ -999,7 +1011,7 @@ pub unsafe extern "C" fn cabivec_probe() -> i64 {
     hew_vec_push_i64(values, 50);
     assert_eq!((*values).len, 4);
     assert_eq!((*saved).data.cast::<i64>().read(), 20);
-    let result = hew_vec_pop_i64(values) + hew_vec_remove_at_i64(saved, 0);
+    let result = pop(values) + remove_front(saved);
     hew_vec_free(values);
     hew_vec_free(saved);
     result

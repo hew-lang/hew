@@ -480,9 +480,8 @@ pub(super) fn check_vec_index_element_type(
 
     let is_range_slice = matches!(&index.0, Expr::Range { .. });
 
-    // Allowlists track the runtime ABI's Vec index (scalar) and slice
-    // (range) symbols. Keep these in sync with any new `hew_vec_get_T` /
-    // `hew_vec_slice_range_T` symbol added to the runtime.
+    // Allowlists of the element types Vec index (scalar) and slice (range)
+    // lowering supports.
     let is_supported = if is_range_slice {
         matches!(
             elem_ty,
@@ -537,7 +536,7 @@ pub(super) fn check_vec_index_element_type(
                 | ResolvedTy::Array(_, _)
                 | ResolvedTy::TypeParam { .. }
                 // Closure-pair elements: `xs[i]` loads the pair out of the
-                // slot's heap box (`hew_vec_get_ptr` + codegen unbox). The
+                // slot's heap box. The
                 // range-slice form stays unsupported — a sliced vec would
                 // shallow-share the element boxes with the source.
                 | ResolvedTy::Function { .. }

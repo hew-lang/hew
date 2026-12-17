@@ -363,7 +363,7 @@ pub enum HirDiagnosticKind {
         /// Rendered callee type for the diagnostic message.
         callee_ty: String,
     },
-    /// `xs[i]` with an element type the runtime has no `hew_vec_get_*` for.
+    /// `xs[i]` with an element type vector lowering does not support.
     /// Supported: `bool`, `char`, `i32`, `u32`, `i64`, `u64`, `f64`, `String`
     /// and any named type.
     VecIndexElementTypeUnsupported {
@@ -371,9 +371,9 @@ pub enum HirDiagnosticKind {
         /// (e.g. `"i8"`, `"f32"`, `"u16"`).
         element_ty: String,
     },
-    /// A `Vec<T>` range slice with an element type the runtime has no
-    /// `hew_vec_slice_range_*` for. Supported: `i32`, `u32`, `i64`, `u64`,
-    /// `f64`, `String` and any named type.
+    /// A `Vec<T>` range slice with an element type vector lowering does not
+    /// support. Supported: `i32`, `u32`, `i64`, `u64`, `f64`, `String` and
+    /// any named type.
     VecSliceElementTypeUnsupported {
         /// User-facing rendering of the unsupported element type
         /// (e.g. `"bool"`, `"char"`, `"f32"`).

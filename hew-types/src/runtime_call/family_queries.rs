@@ -64,75 +64,19 @@ impl RuntimeCallFamily {
         matches!(
             self,
             Self::BytesNew
-                | Self::VecAppend
-                | Self::VecClear
-                | Self::VecClone
                 | Self::HashMapClearLayout
                 | Self::HashMapCloneLayout
                 | Self::HashSetClearLayout
                 | Self::HashSetCloneLayout
                 | Self::HashSetToVecLayout
-                | Self::VecCloneLayout
-                | Self::VecCloneOwned
-                | Self::VecContainsLayout
-                | Self::VecContainsOwned
-                | Self::VecContainsScalar(_)
                 | Self::VecNew
-                | Self::VecPopBool
-                | Self::VecPopLayout
-                | Self::VecPopOwned
-                | Self::VecPushBool
-                | Self::VecPushLayout
-                | Self::VecPushOwned
-                | Self::VecPushOwnedMove
-                | Self::VecScalar { .. }
-                | Self::VecRemoveAtBool
-                | Self::VecRemoveAtLayout
-                | Self::VecRemoveAtOwned
-                | Self::VecSetBool
-                | Self::VecSetLayout
-                | Self::VecSetOwned
-                | Self::VecSetOwnedMove
-                | Self::VecIsEmpty
-                | Self::VecJoinStr
         )
     }
 
     /// Broad collection family partition used by codegen routing.
     #[must_use]
     pub const fn is_vec_op(self) -> bool {
-        matches!(
-            self,
-            Self::VecAppend
-                | Self::VecClear
-                | Self::VecClone
-                | Self::VecCloneLayout
-                | Self::VecCloneOwned
-                | Self::VecContainsLayout
-                | Self::VecContainsOwned
-                | Self::VecContainsScalar(_)
-                | Self::VecGet(_)
-                | Self::VecIsEmpty
-                | Self::VecJoinStr
-                | Self::VecLen
-                | Self::VecNew
-                | Self::VecPopBool
-                | Self::VecPopLayout
-                | Self::VecPopOwned
-                | Self::VecPushBool
-                | Self::VecPushLayout
-                | Self::VecPushOwned
-                | Self::VecPushOwnedMove
-                | Self::VecScalar { .. }
-                | Self::VecRemoveAtBool
-                | Self::VecRemoveAtLayout
-                | Self::VecRemoveAtOwned
-                | Self::VecSetBool
-                | Self::VecSetLayout
-                | Self::VecSetOwned
-                | Self::VecSetOwnedMove
-                | Self::VecSliceRange(_)
-        )
+        matches!(self, Self::VecNew)
     }
 
     /// Broad `HashMap` operation partition used by codegen routing.
@@ -405,38 +349,9 @@ impl RuntimeCallFamily {
             // Layout insert takes ownership of both heap-owning key/value
             // arguments on its normal return. The receiver stays borrowed;
             // contains/get/remove keys remain borrowed lookup probes.
-            Self::HashMapInsertLayout if matches!(index, 1 | 2) => {
-                ConsumeVerdict::ProvenConsume
-            }
-            // Set insertion likewise adopts its element on success. The
-            // owned-move Vec ABI copies the element bytes into
-            // descriptor-owned storage and adopts every nested allocation on
-            // normal return.  The caller retains cleanup only on the unwind
-            // edge; MIR publishes the Transfer in the call's normal
-            // successor.  Keep this fact here, beside the typed family, so
-            // lowering and balance validation cannot disagree through a
-            // second symbol-name table.
-            Self::HashSetInsertLayout | Self::VecPushOwnedMove if index == 1 => {
-                ConsumeVerdict::ProvenConsume
-            }
-            Self::VecSetOwnedMove if index == 2 => ConsumeVerdict::ProvenConsume,
-            // Scalar values have no ownership transfer. For `Str`, the
-            // runtime reads the input string during push/set and never adopts
-            // it. Pop/remove ownership is a result fact, not an argument fact.
-            Self::VecScalar { .. }
-            // Scalar contains arguments are borrowed, including C-string
-            // comparison for `Vec<string>::contains`.
-            | Self::VecContainsScalar(_)
-            // `append` borrows the source vector, and `join` borrows its
-            // separator string. The remaining plain Vec entries carry no
-            // payload beyond their borrowed receiver, so any accidental extra
-            // argument is still fail-closed as borrowed only within this
-            // closed, audited ABI family.
-            | Self::VecAppend
-            | Self::VecClear
-            | Self::VecClone
-            | Self::VecIsEmpty
-            | Self::VecJoinStr => ConsumeVerdict::ProvenBorrow,
+            Self::HashMapInsertLayout if matches!(index, 1 | 2) => ConsumeVerdict::ProvenConsume,
+            // Set insertion likewise adopts its element on success.
+            Self::HashSetInsertLayout if index == 1 => ConsumeVerdict::ProvenConsume,
             _ => ConsumeVerdict::ConservativeConsume,
         }
     }
@@ -545,12 +460,7 @@ impl RuntimeCallFamily {
             };
         }
         match self {
-            Self::VecScalar {
-                op: VecScalarOp::Pop | VecScalarOp::RemoveAt,
-                elem: VecScalarElem::Str,
-            }
-            | Self::VecJoinStr => RuntimeResultOwnership::FreshOwnedString,
-            Self::VecClone | Self::VecNew => RuntimeResultOwnership::FreshOwnedVec,
+            Self::VecNew => RuntimeResultOwnership::FreshOwnedVec,
             Self::BytesNew => RuntimeResultOwnership::FreshOwnedBytes,
             _ => RuntimeResultOwnership::Untracked,
         }
@@ -580,30 +490,8 @@ impl RuntimeCallFamily {
             };
         }
         match self {
-            Self::VecGet(VecGetElem::Str | VecGetElem::Clone | VecGetElem::Take)
-            | Self::VecClone
-            | Self::VecNew
-            | Self::VecJoinStr
-            | Self::BytesNew
-            | Self::VecScalar {
-                op: VecScalarOp::Pop | VecScalarOp::RemoveAt,
-                ..
-            } => RuntimeResultAuthority::IndependentOwned,
-            Self::VecGet(VecGetElem::Owned | VecGetElem::Ptr) | Self::HashMapGetLayout => {
-                RuntimeResultAuthority::InteriorAliasOfReceiver
-            }
-            Self::VecGet(
-                VecGetElem::Bool
-                | VecGetElem::F32
-                | VecGetElem::F64
-                | VecGetElem::I8
-                | VecGetElem::I16
-                | VecGetElem::I32
-                | VecGetElem::I64
-                | VecGetElem::Layout
-                | VecGetElem::U8
-                | VecGetElem::U16,
-            ) => RuntimeResultAuthority::IndependentBitCopy,
+            Self::VecNew | Self::BytesNew => RuntimeResultAuthority::IndependentOwned,
+            Self::HashMapGetLayout => RuntimeResultAuthority::InteriorAliasOfReceiver,
             _ => RuntimeResultAuthority::FailClosed,
         }
     }
@@ -628,30 +516,7 @@ impl RuntimeCallFamily {
         }
         matches!(
             self,
-            Self::VecAppend
-                | Self::VecClear
-                | Self::VecPopBool
-                | Self::VecPopLayout
-                | Self::VecPopOwned
-                | Self::VecPushBool
-                | Self::VecPushLayout
-                | Self::VecPushOwned
-                | Self::VecPushOwnedMove
-                | Self::VecScalar {
-                    op: VecScalarOp::Push
-                        | VecScalarOp::Pop
-                        | VecScalarOp::Set
-                        | VecScalarOp::RemoveAt,
-                    ..
-                }
-                | Self::VecRemoveAtBool
-                | Self::VecRemoveAtLayout
-                | Self::VecRemoveAtOwned
-                | Self::VecSetBool
-                | Self::VecSetLayout
-                | Self::VecSetOwned
-                | Self::VecSetOwnedMove
-                | Self::HashMapClearLayout
+            Self::HashMapClearLayout
                 | Self::HashMapFreeLayout
                 | Self::HashMapInsertLayout
                 | Self::HashMapRemoveLayout
@@ -933,35 +798,7 @@ impl RuntimeCallFamily {
             | F::WebSocketAttachLocal
             | F::GeneratorFree
             | F::TaskFree
-            | F::VecCloneLayout
-            | F::VecCloneOwned
-            | F::VecAppend
-            | F::VecClear
-            | F::VecClone
-            | F::VecContainsLayout
-            | F::VecContainsOwned
-            | F::VecContainsScalar(_)
-            | F::VecGet(_)
-            | F::VecIsEmpty
-            | F::VecJoinStr
-            | F::VecLen
             | F::VecNew
-            | F::VecPopBool
-            | F::VecPopLayout
-            | F::VecPopOwned
-            | F::VecPushBool
-            | F::VecPushLayout
-            | F::VecPushOwned
-            | F::VecPushOwnedMove
-            | F::VecScalar { .. }
-            | F::VecRemoveAtBool
-            | F::VecRemoveAtLayout
-            | F::VecRemoveAtOwned
-            | F::VecSetBool
-            | F::VecSetLayout
-            | F::VecSetOwned
-            | F::VecSetOwnedMove
-            | F::VecSliceRange(_)
             | F::VtableDispatchPanicOnOob => None,
         }
     }

@@ -12,7 +12,7 @@ machine Work {
         emit Pending { text: state.text + ":pending" };
         Active { text: state.text + ":staged" }
     }
-    always: Active => Done { count: 1 / 0 }
+    always: Active => Done { count: { let zero = 0; 1 / zero } }
     default { state }
 }
 

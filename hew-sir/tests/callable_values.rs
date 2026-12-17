@@ -379,7 +379,7 @@ fn main() -> i64 {
 
 #[test]
 fn declared_consuming_parameters_own_their_normal_and_fault_cleanup() {
-    for argument in ["41", "100 / 0"] {
+    for argument in ["41", "{ let zero = 0; 100 / zero }"] {
         let module = lower_source(&format!(
             r#"
             fn invoke(consume callback: fn[once](i64) -> i64, value: i64) -> i64 {{

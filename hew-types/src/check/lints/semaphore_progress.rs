@@ -58,14 +58,14 @@ fn block(
     }
 }
 
-fn integer(expr: &Expr) -> Option<i128> {
-    match expr {
+fn integer(ctx: &LintCtx, expr: &Spanned<Expr>) -> Option<i128> {
+    match &expr.0 {
         Expr::Literal(Literal::Integer { value, .. }) => Some(*value),
         Expr::Unary {
             op: UnaryOp::Negate,
             operand,
-        } => integer(&operand.0)?.checked_neg(),
-        _ => None,
+        } => integer(ctx, operand)?.checked_neg(),
+        _ => ctx.checker.eval_const_int_in_module(expr, ctx.module_idx),
     }
 }
 
@@ -125,7 +125,7 @@ fn expression_inner(
     let constructor = ctx.checker.defs.lookup_path("std.semaphore.new");
     if constructor.is_some() && ctx.checker.selected_callable_declaration_at(&key) == constructor {
         if let Expr::Call { args, .. } | Expr::MethodCall { args, .. } = expr {
-            if let Some(count) = args.first().and_then(|arg| integer(&arg.expr().0)) {
+            if let Some(count) = args.first().and_then(|arg| integer(ctx, arg.expr())) {
                 if (0..=2_147_483_647).contains(&count) {
                     let id = facts.counts.len();
                     facts.counts.push(count);

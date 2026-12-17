@@ -1111,6 +1111,14 @@ pub enum TypeErrorKind {
     NotIndexable,
     /// A constant index that is outside a fixed-size value.
     IndexOutOfRange,
+    /// Integer or duration division or remainder by a compile-time zero divisor.
+    DivisionByZero,
+    /// Constant shift count is negative or at least the bit width of the left operand.
+    ShiftOverflow,
+    /// Constant duration is invalid for a deadline or timer construct.
+    InvalidDuration,
+    /// Constant argument violates a panicking precondition of a standard-library call.
+    InvalidStdlibArgument,
     /// `for` over a value that cannot be iterated.
     NotIterable,
     /// `break` or `continue` outside a loop.
@@ -1839,6 +1847,10 @@ impl TypeErrorKind {
             Self::NotComparable => "E_NOT_COMPARABLE",
             Self::NotIndexable => "E_NOT_INDEXABLE",
             Self::IndexOutOfRange => "E_INDEX_OUT_OF_RANGE",
+            Self::DivisionByZero => "E_DIVISION_BY_ZERO",
+            Self::ShiftOverflow => "E_SHIFT_OVERFLOW",
+            Self::InvalidDuration => "E_INVALID_DURATION",
+            Self::InvalidStdlibArgument => "E_INVALID_STDLIB_ARG",
             Self::NotIterable => "E_NOT_ITERABLE",
             Self::BreakOutsideLoop => "E_BREAK_OUTSIDE_LOOP",
             Self::UnknownLoopLabel => "E_UNKNOWN_LOOP_LABEL",
@@ -2009,7 +2021,11 @@ impl TypeErrorKind {
             Self::InvalidOperator => "An operator is applied to operand types it does not support.",
             Self::NotComparable => "Equality or ordering comparison on a type with no `Eq` or `PartialOrd` implementation.",
             Self::NotIndexable => "`[]` is used on a value that does not support indexing.",
-            Self::IndexOutOfRange => "A constant index is outside the bounds of a fixed-size value.",
+            Self::IndexOutOfRange => "A constant index is negative or outside the bounds of a fixed-size value.",
+            Self::DivisionByZero => "Integer or duration division or remainder by a compile-time zero divisor.",
+            Self::ShiftOverflow => "Constant shift count is negative or at least the target integer bit width.",
+            Self::InvalidDuration => "Constant duration is invalid for a scope deadline, select timeout or actor timer.",
+            Self::InvalidStdlibArgument => "Constant argument violates an unconditionally-trapping standard-library precondition.",
             Self::NotIterable => "`for` loop over a value that cannot be iterated.",
             Self::BreakOutsideLoop => "`break` or `continue` is used outside a loop.",
             Self::UnknownLoopLabel => "`break` or `continue` names a label that no enclosing loop has.",
@@ -2337,6 +2353,10 @@ impl TypeErrorKind {
             Self::NotComparable,
             Self::NotIndexable,
             Self::IndexOutOfRange,
+            Self::DivisionByZero,
+            Self::ShiftOverflow,
+            Self::InvalidDuration,
+            Self::InvalidStdlibArgument,
             Self::NotIterable,
             Self::BreakOutsideLoop,
             Self::UnknownLoopLabel,

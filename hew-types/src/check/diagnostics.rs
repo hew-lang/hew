@@ -779,7 +779,7 @@ impl Checker {
 
     /// A type with no values: `Never` itself, or any enum declared with no
     /// variants (`std.builtins.Never` is exactly that declaration).
-    fn is_uninhabited(&self, ty: &Ty) -> bool {
+    pub(super) fn is_uninhabited(&self, ty: &Ty) -> bool {
         match self.subst.resolve(ty) {
             Ty::Never => true,
             Ty::Named { head, .. } => self.head_type_def(head).is_some_and(|definition| {

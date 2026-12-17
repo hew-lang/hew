@@ -23,6 +23,7 @@ mod branch_join;
 mod builtins;
 mod callables;
 mod collections;
+mod compile_time_checks;
 mod constants;
 mod control_flow;
 mod encoding_values;

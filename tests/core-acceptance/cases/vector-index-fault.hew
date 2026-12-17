@@ -1,6 +1,7 @@
 fn main() {
     let outer = "outer".to_upper();
     let values = ["element".to_upper()];
-    values[-1];
+    let index = -1;
+    values[index];
     println(outer);
 }

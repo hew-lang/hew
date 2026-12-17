@@ -45,6 +45,8 @@ pub struct NormalizedProgram {
     /// One checked hierarchy per physical machine declaration, shared by imports.
     pub hierarchies: HashMap<ExpansionKey, Hierarchy>,
     pub source_origins: Arc<SourceSpanOrigins>,
+    /// Authored payloads, before inheritance and companion span replacement.
+    pub(super) payloads: Vec<MachinePayloads>,
     /// Each machine's transitions as `(source state, authored body span)`,
     /// keyed by the declaring module (`(root)` or its dotted path) and the
     /// machine name, so a refusal can name the transition it concerns.
@@ -65,6 +67,79 @@ pub struct NormalizedProgram {
     /// Each generated variant of a machine's state, region and event enums,
     /// by its span, with the authored names it carries the identity of.
     pub authored_variants: HashMap<Span, AuthoredVariant>,
+}
+
+#[derive(Debug, Clone)]
+pub(super) struct MachinePayloads {
+    pub state_variant: Span,
+    pub fields: Vec<PayloadField>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct PayloadField {
+    pub variant: Span,
+    pub category: &'static str,
+    pub owner: Ident,
+    pub name: Ident,
+    pub span: Span,
+}
+
+impl MachinePayloads {
+    fn collect(
+        machine: &MachineDecl,
+        states: &TypeDecl,
+        regions: &[TypeDecl],
+        events: &TypeDecl,
+        outputs: &TypeDecl,
+    ) -> Self {
+        // Inherited fields appear in several generated variants. Keep one
+        // checked occurrence and the owner that actually declared the field.
+        let mut owners: HashMap<_, _> = machine
+            .states
+            .iter()
+            .map(|s| (s.name, &s.fields))
+            .chain(machine.composite_groups.iter().map(|s| (s.name, &s.fields)))
+            .flat_map(|(name, fields)| fields.iter().map(move |(_, ty)| (ty.1.clone(), name)))
+            .collect();
+        let mut fields = Vec::new();
+        let enums = std::iter::once(states)
+            .chain(regions)
+            .map(|decl| ("state", decl))
+            .chain([("event", events), ("output", outputs)]);
+        for (category, decl) in enums {
+            for item in &decl.body {
+                let TypeBodyItem::Variant(variant) = item else {
+                    continue;
+                };
+                let VariantKind::Struct(members) = &variant.kind else {
+                    continue;
+                };
+                for (name, (_, span)) in members {
+                    let owner = if category == "state" {
+                        let Some(owner) = owners.remove(span) else {
+                            continue;
+                        };
+                        owner
+                    } else {
+                        variant.name
+                    };
+                    fields.push(PayloadField {
+                        variant: variant.span.clone(),
+                        category,
+                        owner,
+                        name: *name,
+                        span: span.clone(),
+                    });
+                }
+            }
+        }
+        Self {
+            state_variant: variant_spans(states)
+                .next()
+                .expect("checked machine has a state"),
+            fields,
+        }
+    }
 }
 
 /// The authored declaration a generated machine variant stands for and the
@@ -125,6 +200,7 @@ impl NormalizedProgram {
                     .unwrap_or_default(),
                 implied_displays: displays.origins,
             }),
+            payloads: machines.map(|m| m.payloads.clone()).unwrap_or_default(),
             transitions: machines.map(|m| m.transitions.clone()).unwrap_or_default(),
             head_bindings: machines
                 .map(|m| m.head_bindings.clone())
@@ -299,6 +375,7 @@ pub fn normalize(program: &Program) -> Result<Option<Arc<NormalizedProgram>>, Ve
         source_spans: HashMap::new(),
         origin: 0..0,
         expansions: HashMap::new(),
+        payloads: Vec::new(),
         transitions: HashMap::new(),
         hierarchies: HashMap::new(),
         head_bindings: HashMap::new(),
@@ -391,6 +468,7 @@ pub fn normalize(program: &Program) -> Result<Option<Arc<NormalizedProgram>>, Ve
             source_spans: builder.source_spans,
             implied_displays: Vec::new(),
         }),
+        payloads: builder.payloads,
         transitions: builder.transitions,
         head_bindings: builder.head_bindings,
         evaluator_pairs: builder.evaluator_pairs,
@@ -572,6 +650,7 @@ struct Builder {
     origin: Span,
     /// One expansion per physical declaration, shared by import projections.
     expansions: HashMap<ExpansionKey, Vec<Spanned<Item>>>,
+    payloads: Vec<MachinePayloads>,
     transitions: HashMap<(String, String), Vec<(String, Span)>>,
     hierarchies: HashMap<ExpansionKey, Hierarchy>,
     /// See [`NormalizedProgram::head_bindings`].
@@ -993,7 +1072,6 @@ impl Builder {
         super::machine_control::validate(machine)?;
         let mut hierarchy = Hierarchy::check(machine)?;
         let resolved = hierarchy.resolve_relation(machine)?;
-        #[cfg(feature = "verify-machines")]
         let authored = machine;
         let machine = &resolved;
         if let Some(state) = machine
@@ -1118,6 +1196,13 @@ impl Builder {
         );
         output_enum.type_params.clone_from(&params);
         output_enum.where_clause.clone_from(&machine.where_clause);
+        self.payloads.push(MachinePayloads::collect(
+            authored,
+            &state_enum,
+            &region_enums,
+            &event_enum,
+            &output_enum,
+        ));
         let disposition_enum = self.enum_decl(
             machine_companion(machine, "StepDisposition"),
             &[

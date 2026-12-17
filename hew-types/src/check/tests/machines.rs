@@ -677,3 +677,99 @@ fn main() {
         );
     }
 }
+
+#[test]
+fn unused_machine_payloads_reject_nested_resources_at_the_field() {
+    let source = r"
+#[resource]
+type Tag { id: i64; }
+impl Tag { fn close(consume self) {} }
+type Parcel<T> { inner: T; }
+machine Queue {
+    events { Push { item: Option<Rc<Parcel<Tag>>>; } }
+    emits { Saved { data: Vec<Rc<Tag>>; } }
+    state Idle;
+    default { state }
+}
+fn main() {}
+";
+    let output = check_source(source);
+    for (field, annotation) in [
+        ("event `Push` field `item`", "Option<Rc<Parcel<Tag>>>"),
+        ("output `Saved` field `data`", "Vec<Rc<Tag>>"),
+    ] {
+        assert!(
+            output.errors.iter().any(|error| {
+                error.kind == TypeErrorKind::MachineDeclaration
+                    && error.message.contains(field)
+                    && error.message.contains("`Tag`")
+                    && &source[error.span.clone()] == annotation
+            }),
+            "{field}: {:?}",
+            output.errors
+        );
+    }
+}
+
+#[test]
+fn machine_region_payload_names_the_authored_state() {
+    let source = r"
+#[opaque]
+type Handle {}
+machine Pair {
+    events { Advance; }
+    parallel state Running {
+        region left {
+            initial state L0;
+            state L1 { socket: Option<Handle>; }
+        }
+        region right { initial state R0; }
+    }
+    default { state }
+}
+fn main() {}
+";
+    let output = check_source(source);
+    assert!(
+        output.errors.iter().any(|error| {
+            error.kind == TypeErrorKind::MachineDeclaration
+                && error
+                    .message
+                    .contains("machine `Pair` state `L1` field `socket` holds `Handle`")
+                && &source[error.span.clone()] == "Option<Handle>"
+        }),
+        "{:?}",
+        output.errors
+    );
+}
+
+#[test]
+fn machine_payloads_follow_wrapper_and_function_substitutions() {
+    for usage in [
+        "type Container<T> { inner: Slot<T>; } fn inspect(value: Container<Rc<Tag>>) {} fn main() {}",
+        "fn hide<T>(value: T) { let slot: Slot<T> = .Empty; }
+         fn forward<T>(value: T) { hide(value); }
+         fn main() { forward(Rc.new(Tag { id: 2 })); }",
+    ] {
+        let source = format!(r"
+#[resource]
+type Tag {{ id: i64; }}
+impl Tag {{ fn close(consume self) {{}} }}
+machine Slot<T> {{
+    events {{ Put {{ value: T; }} }}
+    state Empty;
+    state Full {{ value: T; }}
+    default {{ state }}
+}}
+{usage}");
+        let output = check_source(&source);
+        assert_eq!(output.errors.len(), 2, "{usage}: {:?}", output.errors);
+        for owner in ["event `Put`", "state `Full`"] {
+            assert!(output.errors.iter().any(|error| {
+                error.kind == TypeErrorKind::MachineDeclaration
+                    && error.message.contains(&format!("machine `Slot<Rc<Tag>>` {owner} field `value` holds `Tag`"))
+                    && &source[error.span.clone()] == "T"
+            }), "{usage}: {:?}", output.errors);
+        }
+    }
+}

@@ -1,5 +1,4 @@
-// A step stages a copy of its machine until it commits, and a direct
-// #[resource] payload has no copy, so the transition that takes it is refused.
+// Machine payloads must be data, even when close has no effects.
 #[resource]
 type Handle {
     fd: i64;

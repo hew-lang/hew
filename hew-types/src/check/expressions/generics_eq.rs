@@ -762,6 +762,9 @@ impl Checker {
         let span = pending.map_or(&requirement.span, |site| &site.report_span);
         let module = pending.map_or(&requirement.source_module, |site| &site.report_module);
         let mut error = match &requirement.kind {
+            GenericRequirementKind::MachinePayload(field) => {
+                return self.machine_payload_error(field, &ResolvedTy::from_ty(concrete).ok()?);
+            }
             GenericRequirementKind::Eq if !Self::selected_eq_available(service, concrete) => {
                 if let Some(pending) = pending {
                     return Some(self.generic_structural_eq_instantiation_error(
@@ -992,9 +995,9 @@ impl Checker {
                                 return false;
                             };
                             match requirement.kind {
-                                GenericRequirementKind::Eq | GenericRequirementKind::Service(_) => {
-                                    true
-                                }
+                                GenericRequirementKind::Eq
+                                | GenericRequirementKind::MachinePayload(_)
+                                | GenericRequirementKind::Service(_) => true,
                                 GenericRequirementKind::CaptureSnapshot { .. } => {
                                     !self.capture_is_cloneable(&concrete)
                                 }

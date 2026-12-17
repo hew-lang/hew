@@ -980,10 +980,6 @@ fn disagreeing_producers_record_conflict_instead_of_selecting_a_release() {
     )));
 }
 
-// ── machine-state resource payload staging: a step stages a copy of its
-// machine until it commits, and a direct `#[resource]` payload has none, so
-// it is refused until a step can take an affine receiver ──────────
-
 #[test]
 fn machine_state_resource_payload_rejects() {
     let (errors, _) = parse_and_check(concat!(
@@ -1003,7 +999,7 @@ fn machine_state_resource_payload_rejects() {
     assert!(
         errors.iter().any(|e| {
             e.kind == crate::error::TypeErrorKind::MachineDeclaration
-                && e.message.contains("no independent value copy")
+                && e.message.contains("holds `Tok`")
         }),
         "a resource in a machine state payload must be rejected: {errors:?}"
     );
@@ -1030,7 +1026,7 @@ fn machine_state_resource_payload_rejects_transitively() {
     assert!(
         errors.iter().any(|e| {
             e.kind == crate::error::TypeErrorKind::MachineDeclaration
-                && e.message.contains("no independent value copy")
+                && e.message.contains("holds `Tok`")
         }),
         "a record-wrapped resource in a machine state must be rejected: {errors:?}"
     );

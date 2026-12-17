@@ -1,12 +1,8 @@
 //! A bounded purity proof for the ordinary machine evaluator.
 //!
-//! Purity restricts what a transition does, not the types its state holds:
-//! every reachable source helper is inspected through its checked
-//! declaration identity, runtime calls use the selected typed family, and
-//! unknown calls, sends, spawns and I/O cannot acquire a purity promise by
-//! spelling. `Rc` and `#[resource]` payloads move through transitions as
-//! ordinary values, but releasing one runs its authored `close`, so every
-//! `#[resource]` a helper's values can reach adds that `close` to the proof.
+//! Every reachable helper, including the release hooks of its local
+//! resources and linear values, must be demonstrably pure. Stored machine
+//! payloads have their own declaration check in `machine_payloads`.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
@@ -81,10 +77,6 @@ struct MachineShape {
 }
 
 /// `resource_closes` names each `#[resource]` type's inherent `close`.
-#[expect(
-    clippy::too_many_lines,
-    reason = "one purity pass constructs helper summaries and reports their machine proofs"
-)]
 pub(super) fn validate(
     output: &TypeCheckOutput,
     resource_closes: &HashMap<crate::NominalId, DefId>,
@@ -153,24 +145,18 @@ pub(super) fn validate(
             .and_then(|body| body.source_module.clone());
         let mut visiting = HashSet::new();
         let mut proven = HashSet::new();
-        let sites = instantiation_sites(&shape, output);
+        let sites = if shape.type_parameter_count == 0 {
+            BTreeMap::new()
+        } else {
+            instantiation_sites(&shape, output)
+        };
         let proof = prove(
             &output.defs,
             declaration,
             &summaries,
             &mut visiting,
             &mut proven,
-        )
-        .and_then(|()| {
-            prove_instantiation_releases(
-                &sites,
-                output,
-                resource_closes,
-                &summaries,
-                &mut release_cache,
-                &mut proven,
-            )
-        });
+        );
         match proof {
             Ok(()) => errors.extend(staging_refusals(
                 &shape,
@@ -196,14 +182,8 @@ pub(super) fn validate(
 
 /// A step evaluates an independent copy of its machine and commits it only
 /// after the whole report is built, so a fault before commit leaves the
-/// caller's machine intact. A state payload with no independent value copy
-/// (a `#[resource]` held directly, not through `Rc`) cannot be staged yet.
-///
-/// WHY: the native step stages its receiver by copy. WHEN obsolete: once a
-/// step can take an affine receiver and hand it back on a pre-commit fault.
-/// WHAT: SIR's staged receiver update (`lower_var_self`) and its type-based
-/// release-fault edges for the step's payload locals.
-///
+/// caller's machine intact. A data-only generic instantiation must still
+/// support this copy.
 /// Every concrete instantiation the checked program produces is judged once,
 /// at the transition that takes the offending state's payload, or else at the
 /// earliest span that names the instantiation.
@@ -249,10 +229,6 @@ fn staging_refusals(
                 field_ty.user_facing()
             ),
         );
-        error = error.with_suggestion(format!(
-            "hold the payload through `Rc<{}>` to share it across the staged copy",
-            field_ty.user_facing()
-        ));
         error.source_module = source_module.map(str::to_string);
         errors.push(error);
     }
@@ -267,9 +243,17 @@ fn instantiation_sites(
 ) -> BTreeMap<ResolvedTy, Span> {
     let mut sites: BTreeMap<ResolvedTy, Span> = BTreeMap::new();
     for (key, ty) in &output.resolved_expr_types {
-        let mut found = Vec::new();
-        collect_instantiations(ty, shape, &mut found);
-        for machine in found {
+        super::machine_payloads::visit_instances(ty, &mut |id, args| {
+            if Some(id) != shape.nominal
+                || args.len() != shape.type_parameter_count
+                || args.iter().any(is_abstract)
+            {
+                return;
+            }
+            let machine = ResolvedTy::named_head(
+                crate::TypeHead::of_declaration(&output.defs, id),
+                args.to_vec(),
+            );
             let span = key.start..key.end;
             sites
                 .entry(machine)
@@ -279,69 +263,9 @@ fn instantiation_sites(
                     }
                 })
                 .or_insert(span);
-        }
+        });
     }
     sites
-}
-
-/// A step releases the states and events it replaces or consumes. A generic
-/// machine's helpers see only its parameters, so each concrete instantiation
-/// proves the authored `close` of every `#[resource]` its states and events
-/// can reach.
-fn prove_instantiation_releases(
-    sites: &BTreeMap<ResolvedTy, Span>,
-    output: &TypeCheckOutput,
-    resource_closes: &HashMap<crate::NominalId, DefId>,
-    summaries: &HashMap<DefId, Summary>,
-    cache: &mut ReleaseCache,
-    proven: &mut HashSet<DefId>,
-) -> Result<(), (Span, String)> {
-    for (machine, site) in sites {
-        let ResolvedTy::Named { head, args, .. } = machine else {
-            continue;
-        };
-        let Some(machine_nominal) = head.nominal() else {
-            continue;
-        };
-        let Some(event_type) = output.defs.member_of_kind(
-            machine_nominal.declaration(),
-            hew_parser::ast::sym::EVENT,
-            crate::DeclarationKind::MachineEventType,
-        ) else {
-            continue;
-        };
-        let event_nominal = crate::NominalId::from_minted_declaration(event_type);
-        let event = ResolvedTy::named_user(
-            crate::NominalHead::new(event_nominal, output.defs.path(event_nominal.declaration())),
-            args.clone(),
-        );
-        for ty in [machine, &event] {
-            for (nominal, hook_kind) in released_resources(ty, output, cache) {
-                let hook = match hook_kind {
-                    ReleaseHookKind::ResourceClose => resource_closes.get(&nominal).copied(),
-                    ReleaseHookKind::LinearAbandon => output.linear_abandon.get(&nominal).copied(),
-                };
-                let Some(hook) = hook else {
-                    return Err((
-                        site.clone(),
-                        hook_kind.unknown_message(output.defs.path(nominal.declaration())),
-                    ));
-                };
-                prove(&output.defs, hook, summaries, &mut HashSet::new(), proven).map_err(
-                    |(_, reason)| {
-                        (
-                            site.clone(),
-                            hook_kind.releasing_message(
-                                output.defs.path(nominal.declaration()),
-                                &reason,
-                            ),
-                        )
-                    },
-                )?;
-            }
-        }
-    }
-    Ok(())
 }
 
 /// The declared `#[resource]` and `#[linear]` types whose authored release
@@ -456,41 +380,7 @@ fn unstageable_field(
     None
 }
 
-/// Every concrete instantiation of `shape`'s own type that `ty` contains.
-fn collect_instantiations(ty: &ResolvedTy, shape: &MachineShape, found: &mut Vec<ResolvedTy>) {
-    match ty {
-        ResolvedTy::Named { head, args, .. } => {
-            if shape.nominal.is_some()
-                && head.nominal() == shape.nominal
-                && args.len() == shape.type_parameter_count
-                && !args.iter().any(is_abstract)
-            {
-                found.push(ty.clone());
-            }
-            for arg in args {
-                collect_instantiations(arg, shape, found);
-            }
-        }
-        ResolvedTy::Tuple(elements) => {
-            for element in elements {
-                collect_instantiations(element, shape, found);
-            }
-        }
-        ResolvedTy::Array(element, _) | ResolvedTy::Slice(element) | ResolvedTy::Task(element) => {
-            collect_instantiations(element, shape, found);
-        }
-        _ => {}
-    }
-}
-
 /// Is any part of `ty` still an abstract type parameter?
-///
-/// A parameter reaches here spelled either as `TypeParam` or, resolved without
-/// a type-parameter scope, as a zero-argument user `Named`. The second spelling
-/// is told apart from a declared type by asking the checker's own tables: a
-/// name it declared is a type, and a name it did not is a parameter. Asking
-/// both the fact context and `type_defs` matters because an actor is a
-/// declared type that carries no value facts.
 fn is_abstract(ty: &ResolvedTy) -> bool {
     match ty {
         ResolvedTy::TypeParam { .. }

@@ -3060,6 +3060,13 @@ A machine holds one state from a closed set and evaluates typed events against
 transition rules. The body contains members: the `events`
 header, the `state` declarations, the `on` rules, and an optional `default`.
 
+States, events and outputs hold only data. A field cannot contain a resource,
+a linear or opaque value, or a handle such as an actor reference. The checker
+follows fields and type arguments through records, enums, collections,
+`Option` and `Rc`. It reports `E_MACHINE_DECLARATION` at the field even if
+the machine never steps. For example, keep a connection in the actor that
+steps the machine and store `connection_id: i64` in the state.
+
 ```hew
 machine Counter {
     events { Inc; Reset; }

@@ -1,7 +1,4 @@
-// D530: purity restricts what a transition does, not the types its state holds.
-// An Rc payload that owns a #[resource] moves through transitions as a value.
-// Its close has no effects, so releasing it inside a step stays pure; the
-// safety suite checks that the label it owns is released exactly once.
+// Machine payloads must be data, even when close has no effects.
 #[resource]
 type Tag {
     id: i64;

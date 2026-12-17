@@ -326,13 +326,27 @@ fn test_glob_try_get_rejects_a_wrapped_index() {
     matches.close();
 }
 
-// ── Display ────────────────────────────────────────────────────────────────
+// ── Display & classification ───────────────────────────────────────────────
 #[test]
 fn test_path_error_display_prints_the_carried_detail() {
-    let glob_failed = PathError.GlobFailed("boom");
-    assert(to_string(glob_failed) == "boom");
-    let out_of_range = PathError.IndexOutOfRange("index 3 out of range");
-    assert(to_string(out_of_range) == "index 3 out of range");
+    let invalid = PathError.InvalidPattern("bad pattern");
+    assert(to_string(invalid) == "bad pattern");
+    let io_err = PathError.Io("unreadable directory");
+    assert(to_string(io_err) == "unreadable directory");
+    let unsupported = PathError.Unsupported("generators cannot expand path patterns");
+    assert(to_string(unsupported) == "generators cannot expand path patterns");
+}
+
+#[test]
+fn test_glob_rejects_interior_nul_as_invalid_pattern() {
+    match path.glob("bad\0pattern") {
+        .Ok(matches) => {
+            matches.close();
+            panic("expected interior NUL glob pattern to fail");
+        }
+        .Err(PathError.InvalidPattern(detail)) => assert(detail.contains("NUL")),
+        .Err(other) => panic(f"expected InvalidPattern, got {other}"),
+    }
 }
 
 // ── stem ───────────────────────────────────────────────────────────────────

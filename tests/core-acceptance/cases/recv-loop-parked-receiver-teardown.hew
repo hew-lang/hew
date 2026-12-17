@@ -13,7 +13,7 @@ actor ParkedReceiver {
     receive fn run(index: i64, ready: Ready) {
         let (tx, rx): (stream.Sink<string>, stream.Stream<string>) = match stream.pipe(1) {
             .Ok(pair) => pair,
-            .Err(error) => panic(error),
+            .Err(error) => panic(to_string(error)),
         };
         let payload = f"parked-direct-receiver-{index}";
         tx.send(payload).expect("send");

@@ -49,6 +49,8 @@ impl Display for CommitError {
     }
 }
 
+impl Error for CommitError {}
+
 pub type Owner<M: Machine> {
     private current: M;
     private owner_id: string;

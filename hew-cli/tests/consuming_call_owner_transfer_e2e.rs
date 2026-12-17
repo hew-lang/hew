@@ -12,7 +12,7 @@ const STREAM_PAIR_SOURCE: &str = r#"import std.stream;
 fn main() {
     let (text_sink, text_input) = match stream.pipe(2) {
         .Ok(pair) => pair,
-        .Err(error) => panic(error),
+        .Err(error) => panic(to_string(error)),
     };
     text_sink.send("text-frame").expect("send");
     text_sink.close();
@@ -26,7 +26,7 @@ fn main() {
     }
     let (bytes_sink, bytes_input) = match stream.pipe(2) {
         .Ok(pair) => pair,
-        .Err(error) => panic(error),
+        .Err(error) => panic(to_string(error)),
     };
     bytes_sink.send(b"ok").expect("send");
     bytes_sink.close();

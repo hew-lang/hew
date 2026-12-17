@@ -117,7 +117,7 @@ fn run_inline_scribbled(label: &str, source: &str, expected_stdout: &str) {
 fn select_record_element_cross_block_arm_runs_clean() {
     run_inline_scribbled(
         "select_record_element",
-        "import std.stream;\n\ntype Transition {\n    from_state: string;\n    to_state: string;\n}\n\nactor Combined {\n    receive fn run() {\n        let (tx, rx): (stream.Sink<Transition>, stream.Stream<Transition>) = match stream.pipe(4) {\n            .Ok(pair) => pair,\n            .Err(error) => panic(error),\n        };\n        tx.send(Transition { from_state: \"Created\", to_state: \"Initialising\" }).expect(\"send\");\n        tx.close();\n        select {\n            t from rx.recv() => {\n                match t {\n                    .Some(tr) => println(f\"{tr.from_state} -> {tr.to_state}\"),\n                    .None => println(\"closed\"),\n                }\n            }\n            after 1s => println(\"timeout\"),\n        };\n        rx.close();\n    }\n}\n\nfn main() {\n    let c = spawn Combined;\n    let _ = c.run();\n    sleep(200ms);\n}\n",
+        "import std.stream;\n\ntype Transition {\n    from_state: string;\n    to_state: string;\n}\n\nactor Combined {\n    receive fn run() {\n        let (tx, rx): (stream.Sink<Transition>, stream.Stream<Transition>) = match stream.pipe(4) {\n            .Ok(pair) => pair,\n            .Err(error) => panic(to_string(error)),\n        };\n        tx.send(Transition { from_state: \"Created\", to_state: \"Initialising\" }).expect(\"send\");\n        tx.close();\n        select {\n            t from rx.recv() => {\n                match t {\n                    .Some(tr) => println(f\"{tr.from_state} -> {tr.to_state}\"),\n                    .None => println(\"closed\"),\n                }\n            }\n            after 1s => println(\"timeout\"),\n        };\n        rx.close();\n    }\n}\n\nfn main() {\n    let c = spawn Combined;\n    let _ = c.run();\n    sleep(200ms);\n}\n",
         "Created -> Initialising\n",
     );
 }
@@ -131,7 +131,7 @@ fn select_record_element_cross_block_arm_runs_clean() {
 fn select_enum_element_thunks_resolve_and_run_clean() {
     run_inline_scribbled(
         "select_enum_element",
-        "import std.stream;\n\nenum Transition {\n    Moved { from_state: string; to_state: string;  }\n}\n\nactor Combined {\n    receive fn run() {\n        let (tx, rx): (stream.Sink<Transition>, stream.Stream<Transition>) = match stream.pipe(4) {\n            .Ok(pair) => pair,\n            .Err(error) => panic(error),\n        };\n        tx.send(Transition.Moved { from_state: \"Created\", to_state: \"Initialising\" }).expect(\"send\");\n        tx.close();\n        select {\n            t from rx.recv() => {\n                match t {\n                    .Some(t2) => {\n                        match t2 {\n                            Transition.Moved { from_state, to_state } => println(f\"{from_state} -> {to_state}\"),\n                        }\n                    }\n                    .None => println(\"closed\"),\n                }\n            }\n            after 1s => println(\"timeout\"),\n        };\n        rx.close();\n    }\n}\n\nfn main() {\n    let c = spawn Combined;\n    let _ = c.run();\n    sleep(200ms);\n}\n",
+        "import std.stream;\n\nenum Transition {\n    Moved { from_state: string; to_state: string;  }\n}\n\nactor Combined {\n    receive fn run() {\n        let (tx, rx): (stream.Sink<Transition>, stream.Stream<Transition>) = match stream.pipe(4) {\n            .Ok(pair) => pair,\n            .Err(error) => panic(to_string(error)),\n        };\n        tx.send(Transition.Moved { from_state: \"Created\", to_state: \"Initialising\" }).expect(\"send\");\n        tx.close();\n        select {\n            t from rx.recv() => {\n                match t {\n                    .Some(t2) => {\n                        match t2 {\n                            Transition.Moved { from_state, to_state } => println(f\"{from_state} -> {to_state}\"),\n                        }\n                    }\n                    .None => println(\"closed\"),\n                }\n            }\n            after 1s => println(\"timeout\"),\n        };\n        rx.close();\n    }\n}\n\nfn main() {\n    let c = spawn Combined;\n    let _ = c.run();\n    sleep(200ms);\n}\n",
         "Created -> Initialising\n",
     );
 }
@@ -152,7 +152,7 @@ fn receiver_param_source() -> &'static str {
      }\n\
      \n\
      fn main() {\n\
-     \x20   let (tx, rx): (stream.Sink<string>, stream.Stream<string>) = match stream.pipe(4) { .Ok(pair) => pair, .Err(error) => panic(error), };\n\
+     \x20   let (tx, rx): (stream.Sink<string>, stream.Stream<string>) = match stream.pipe(4) { .Ok(pair) => pair, .Err(error) => panic(to_string(error)), };\n\
      \x20   tx.send(\"hello\").expect(\"send\");\n\
      \x20   tx.close();\n\
      \x20   let obs = spawn Observer;\n\
@@ -193,7 +193,7 @@ fn pipe_sink_actor_message_arg_transfers_locally() {
          }\n\
          \n\
          fn main() {\n\
-         \x20   let (tx, rx): (stream.Sink<string>, stream.Stream<string>) = match stream.pipe(1) { .Ok(pair) => pair, .Err(error) => panic(error), };\n\
+         \x20   let (tx, rx): (stream.Sink<string>, stream.Stream<string>) = match stream.pipe(1) { .Ok(pair) => pair, .Err(error) => panic(to_string(error)), };\n\
          \x20   let worker = spawn Worker;\n\
          \x20   let _ = worker.notify(tx);\n\
          \x20   match rx.recv() {\n\
@@ -226,7 +226,7 @@ fn pipe_handle_use_after_transfer_refused() {
          }\n\
          \n\
          fn main() {\n\
-         \x20   let (tx, rx): (stream.Sink<string>, stream.Stream<string>) = match stream.pipe(4) { .Ok(pair) => pair, .Err(error) => panic(error), };\n\
+         \x20   let (tx, rx): (stream.Sink<string>, stream.Stream<string>) = match stream.pipe(4) { .Ok(pair) => pair, .Err(error) => panic(to_string(error)), };\n\
          \x20   tx.close();\n\
          \x20   let obs = spawn Observer;\n\
          \x20   let _ = obs.watch(rx, \"watch\");\n\
@@ -266,7 +266,7 @@ fn pipe_handle_use_after_transfer_refused() {
 fn cross_actor_record_transition_watch_runs_clean() {
     run_inline_scribbled(
         "cross_actor_transition_watch",
-        "import std.concurrency.lifecycle;\n\nimport std.stream;\n\ntype Transition {\n    from_state: string;\n    to_state: string;\n}\n\nactor Service {\n    receive fn drive(consume tx: stream.Sink<Transition>) {\n        var lc: lifecycle.Lifecycle<i64> = lifecycle.Lifecycle.Created;\n        let before1 = lc.state_name();\n        lc.step(lifecycle.Lifecycle.Event.Initialise).expect(\"machine step failed\");\n        let after1 = lc.state_name();\n        if before1 != after1 {\n            tx.send(Transition { from_state: before1, to_state: after1 }).expect(\"send\");\n        }\n        let before2 = lc.state_name();\n        lc.step(lifecycle.Lifecycle.Event.Crashed { error: lifecycle.LifecycleError.Crashed(\"disk full\") }).expect(\"machine step failed\");\n        let after2 = lc.state_name();\n        if before2 != after2 {\n            tx.send(Transition { from_state: before2, to_state: after2 }).expect(\"send\");\n        }\n        tx.close();\n    }\n}\n\nactor Observer {\n    receive fn watch(consume rx: stream.Stream<Transition>, consume done: stream.Sink<i64>) {\n        var waiting = true;\n        while waiting {\n            select {\n                t from rx.recv() => {\n                    match t {\n                        .Some(tr) => {\n                            println(f\"{tr.from_state} -> {tr.to_state}\");\n                            if tr.to_state == \"Faulted\" {\n                                println(\"observer: child faulted\");\n                            }\n                        }\n                        .None => {\n                            println(\"watch closed\");\n                            waiting = false;\n                        }\n                    }\n                }\n                after 2s => {\n                    println(\"timeout\");\n                    waiting = false;\n                }\n            };\n        }\n        rx.close();\n        done.send(1).expect(\"send\");\n        done.close();\n    }\n}\n\nfn main() {\n    let (tx, rx): (stream.Sink<Transition>, stream.Stream<Transition>) = match stream.pipe(8) {\n        .Ok(pair) => pair,\n        .Err(error) => panic(error),\n    };\n    let (done_tx, done_rx): (stream.Sink<i64>, stream.Stream<i64>) = match stream.pipe(1) {\n        .Ok(pair) => pair,\n        .Err(error) => panic(error),\n    };\n    let obs = spawn Observer;\n    let _ = fork obs.watch(rx, done_tx);\n    let svc = spawn Service;\n    let _ = svc.drive(tx);\n    let _ = done_rx.recv();\n    done_rx.close();\n}\n",
+        "import std.concurrency.lifecycle;\n\nimport std.stream;\n\ntype Transition {\n    from_state: string;\n    to_state: string;\n}\n\nactor Service {\n    receive fn drive(consume tx: stream.Sink<Transition>) {\n        var lc: lifecycle.Lifecycle<i64> = lifecycle.Lifecycle.Created;\n        let before1 = lc.state_name();\n        lc.step(lifecycle.Lifecycle.Event.Initialise).expect(\"machine step failed\");\n        let after1 = lc.state_name();\n        if before1 != after1 {\n            tx.send(Transition { from_state: before1, to_state: after1 }).expect(\"send\");\n        }\n        let before2 = lc.state_name();\n        lc.step(lifecycle.Lifecycle.Event.Crashed { error: lifecycle.LifecycleError.Crashed(\"disk full\") }).expect(\"machine step failed\");\n        let after2 = lc.state_name();\n        if before2 != after2 {\n            tx.send(Transition { from_state: before2, to_state: after2 }).expect(\"send\");\n        }\n        tx.close();\n    }\n}\n\nactor Observer {\n    receive fn watch(consume rx: stream.Stream<Transition>, consume done: stream.Sink<i64>) {\n        var waiting = true;\n        while waiting {\n            select {\n                t from rx.recv() => {\n                    match t {\n                        .Some(tr) => {\n                            println(f\"{tr.from_state} -> {tr.to_state}\");\n                            if tr.to_state == \"Faulted\" {\n                                println(\"observer: child faulted\");\n                            }\n                        }\n                        .None => {\n                            println(\"watch closed\");\n                            waiting = false;\n                        }\n                    }\n                }\n                after 2s => {\n                    println(\"timeout\");\n                    waiting = false;\n                }\n            };\n        }\n        rx.close();\n        done.send(1).expect(\"send\");\n        done.close();\n    }\n}\n\nfn main() {\n    let (tx, rx): (stream.Sink<Transition>, stream.Stream<Transition>) = match stream.pipe(8) {\n        .Ok(pair) => pair,\n        .Err(error) => panic(to_string(error)),\n    };\n    let (done_tx, done_rx): (stream.Sink<i64>, stream.Stream<i64>) = match stream.pipe(1) {\n        .Ok(pair) => pair,\n        .Err(error) => panic(to_string(error)),\n    };\n    let obs = spawn Observer;\n    let _ = fork obs.watch(rx, done_tx);\n    let svc = spawn Service;\n    let _ = svc.drive(tx);\n    let _ = done_rx.recv();\n    done_rx.close();\n}\n",
         "Created -> Initialising\nInitialising -> Faulted\nobserver: child faulted\nwatch closed\n",
     );
 }
@@ -282,7 +282,7 @@ fn cross_actor_record_transition_watch_runs_clean() {
 fn select_after_genuine_expiry_takes_after_arm() {
     run_inline_scribbled(
         "select_after_genuine_expiry",
-        "import std.stream;\n\nactor Observer {\n    receive fn watch(consume rx: stream.Stream<i64>, consume done: stream.Sink<i64>) {\n        select {\n            v from rx.recv() => {\n                match v {\n                    .Some(_) => println(\"value\"),\n                    .None => println(\"closed\"),\n                }\n            }\n            after 400ms => println(\"timeout\"),\n        };\n        rx.close();\n        done.send(1).expect(\"send\");\n        done.close();\n    }\n}\n\nfn main() {\n    let (tx, rx): (stream.Sink<i64>, stream.Stream<i64>) = match stream.pipe(4) {\n        .Ok(pair) => pair,\n        .Err(error) => panic(error),\n    };\n    let (done_tx, done_rx): (stream.Sink<i64>, stream.Stream<i64>) = match stream.pipe(1) {\n        .Ok(pair) => pair,\n        .Err(error) => panic(error),\n    };\n    let obs = spawn Observer;\n    let _ = obs.watch(rx, done_tx);\n    let _ = done_rx.recv();\n    done_rx.close();\n    tx.close();\n}\n",
+        "import std.stream;\n\nactor Observer {\n    receive fn watch(consume rx: stream.Stream<i64>, consume done: stream.Sink<i64>) {\n        select {\n            v from rx.recv() => {\n                match v {\n                    .Some(_) => println(\"value\"),\n                    .None => println(\"closed\"),\n                }\n            }\n            after 400ms => println(\"timeout\"),\n        };\n        rx.close();\n        done.send(1).expect(\"send\");\n        done.close();\n    }\n}\n\nfn main() {\n    let (tx, rx): (stream.Sink<i64>, stream.Stream<i64>) = match stream.pipe(4) {\n        .Ok(pair) => pair,\n        .Err(error) => panic(to_string(error)),\n    };\n    let (done_tx, done_rx): (stream.Sink<i64>, stream.Stream<i64>) = match stream.pipe(1) {\n        .Ok(pair) => pair,\n        .Err(error) => panic(to_string(error)),\n    };\n    let obs = spawn Observer;\n    let _ = obs.watch(rx, done_tx);\n    let _ = done_rx.recv();\n    done_rx.close();\n    tx.close();\n}\n",
         "timeout\n",
     );
 }
@@ -399,7 +399,7 @@ actor Owner {
     receive fn run() -> i64 {
         let (tx, rx): (stream.Sink<Conn>, stream.Stream<Conn>) = match stream.pipe(4) {
             .Ok(pair) => pair,
-            .Err(error) => panic(error),
+            .Err(error) => panic(to_string(error)),
         };
         var c: Conn = Conn.Idle;
         c.step(Conn.Event.Connect).expect(\"machine step failed\");
@@ -507,7 +507,7 @@ fn nested_pipe_handle_in_tuple_use_after_send_refused() {
          }\n\
          \n\
          fn main() {\n\
-         \x20   let (tx, rx): (stream.Sink<i64>, stream.Stream<i64>) = match stream.pipe(4) { .Ok(pair) => pair, .Err(error) => panic(error), };\n\
+         \x20   let (tx, rx): (stream.Sink<i64>, stream.Stream<i64>) = match stream.pipe(4) { .Ok(pair) => pair, .Err(error) => panic(to_string(error)), };\n\
          \x20   tx.close();\n\
          \x20   let w = spawn Worker;\n\
          \x20   let _ = w.accept((rx, 42));\n\
@@ -549,7 +549,7 @@ fn nested_pipe_handle_in_tuple_transfers_correctly() {
          }\n\
          \n\
          fn main() {\n\
-         \x20   let (tx, rx): (stream.Sink<i64>, stream.Stream<i64>) = match stream.pipe(4) { .Ok(pair) => pair, .Err(error) => panic(error), };\n\
+         \x20   let (tx, rx): (stream.Sink<i64>, stream.Stream<i64>) = match stream.pipe(4) { .Ok(pair) => pair, .Err(error) => panic(to_string(error)), };\n\
          \x20   tx.close();\n\
          \x20   let w = spawn Worker;\n\
          \x20   let _ = w.deliver((rx, 99));\n\
@@ -595,7 +595,7 @@ fn nested_pipe_handle_in_tuple_transfers_correctly() {
 /// stdout — a single corrupted decode anywhere in the batch fails the test.
 #[test]
 fn awaited_ask_select_machine_heap_payload_stays_clean_under_scribble() {
-    const SOURCE: &str = "import std.stream;\n\nmachine Conn {\n    events {\n        Connect;\n        Fail { reason: string; }\n    }\n\n    state Idle;\n    state Open;\n    state Failed { reason: string; }\n    on Connect: Idle => Open;\n    on Fail: Open => Failed { reason: event.reason }\n    on Connect: _ => _ {\n        state\n    }\n    on Fail: _ => _ {\n        state\n    }\n}\n\nactor Owner {\n    receive fn run() -> i64 {\n        let (tx, rx): (stream.Sink<Conn>, stream.Stream<Conn>) = match stream.pipe(4) {\n            .Ok(pair) => pair,\n            .Err(error) => panic(error),\n        };\n        var c: Conn = Conn.Idle;\n        c.step(Conn.Event.Connect).expect(\"machine step failed\");\n        c.step(Conn.Event.Fail { reason: \"peer reset\" }).expect(\"machine step failed\");\n        tx.send(c).expect(\"send\");\n        tx.close();\n        select {\n            snap from rx.recv() => {\n                match snap {\n                    .Some(s) => {\n                        match s {\n                            Conn.Failed { reason } => println(f\"failed: {reason}\"),\n                            Conn.Open => println(\"open\"),\n                            Conn.Idle => println(\"idle\"),\n                        }\n                    }\n                    .None => println(\"watch closed\"),\n                }\n            }\n            after 2s => println(\"timeout\"),\n        };\n        rx.close();\n        42\n    }\n}\n\nfn main() {\n    let o = spawn Owner;\n    match o.run() {\n        .Ok(r) => println(f\"r={r}\"),\n        .Err(_) => println(\"ask failed\"),\n    }\n}\n";
+    const SOURCE: &str = "import std.stream;\n\nmachine Conn {\n    events {\n        Connect;\n        Fail { reason: string; }\n    }\n\n    state Idle;\n    state Open;\n    state Failed { reason: string; }\n    on Connect: Idle => Open;\n    on Fail: Open => Failed { reason: event.reason }\n    on Connect: _ => _ {\n        state\n    }\n    on Fail: _ => _ {\n        state\n    }\n}\n\nactor Owner {\n    receive fn run() -> i64 {\n        let (tx, rx): (stream.Sink<Conn>, stream.Stream<Conn>) = match stream.pipe(4) {\n            .Ok(pair) => pair,\n            .Err(error) => panic(to_string(error)),\n        };\n        var c: Conn = Conn.Idle;\n        c.step(Conn.Event.Connect).expect(\"machine step failed\");\n        c.step(Conn.Event.Fail { reason: \"peer reset\" }).expect(\"machine step failed\");\n        tx.send(c).expect(\"send\");\n        tx.close();\n        select {\n            snap from rx.recv() => {\n                match snap {\n                    .Some(s) => {\n                        match s {\n                            Conn.Failed { reason } => println(f\"failed: {reason}\"),\n                            Conn.Open => println(\"open\"),\n                            Conn.Idle => println(\"idle\"),\n                        }\n                    }\n                    .None => println(\"watch closed\"),\n                }\n            }\n            after 2s => println(\"timeout\"),\n        };\n        rx.close();\n        42\n    }\n}\n\nfn main() {\n    let o = spawn Owner;\n    match o.run() {\n        .Ok(r) => println(f\"r={r}\"),\n        .Err(_) => println(\"ask failed\"),\n    }\n}\n";
 
     require_codegen();
 

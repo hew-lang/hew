@@ -692,7 +692,7 @@ fn main() {
         .Ok(_) => panic("unexpected write handle"),
     }
     match stream.open("input") {
-        .Err(message) => println(message),
+        .Err(error) => denied(error),
         .Ok(_) => panic("unexpected stream"),
     }
 }
@@ -706,10 +706,7 @@ fn main() {
     );
     support::assert_success(&run, "ungranted guest file operations");
     let stdout = String::from_utf8_lossy(&run.stdout);
-    assert!(
-        stdout.starts_with("missing\nmissing\nmissing\nopen file stream: "),
-        "{stdout}"
-    );
+    assert_eq!(stdout, "missing\nmissing\nmissing\nmissing\n");
     assert!(!dir.path().join("output").exists());
 
     let build = support::bounded_hew_command(
@@ -1662,7 +1659,7 @@ actor Pulse {
 fn main() {
     let (ready_tx, ready_rx): (stream.Sink<i64>, stream.Stream<i64>) = match stream.pipe(1) {
         .Ok(pair) => pair,
-        .Err(error) => panic(error),
+        .Err(error) => panic(to_string(error)),
     };
     println("starting");
     let _p = spawn Pulse { ready: ready_tx, count: 0 };

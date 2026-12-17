@@ -5,9 +5,10 @@
 //! # Examples
 //!
 //! ```hew,no_run
+//! import std.fs;
 //! import std.io;
 //!
-//! fn main() fails io.IoError {
+//! fn main() fails fs.IoError {
 //!     io.write("enter your name: ")?;
 //!     let name = io.read_line()? ?? "stranger";
 //!     io.write("hello, ")?;
@@ -18,36 +19,30 @@
 
 import std.encoding.utf8;
 
+import std.fs;
+
 import std.stream;
 
-/// A standard input or output operation failed.
-pub enum IoError {
-    Read(string);
-    Write(string);
-}
-
-impl Display for IoError {
-    fn fmt(self) -> string {
-        match self {
-            .Read(message) => f"Read: {message}",
-            .Write(message) => f"Write: {message}",
-        }
+fn last_io_error() -> fs.IoError {
+    unsafe {
+        let kind = hew_stream_last_error_kind() as i64;
+        let errno = hew_stream_last_errno() as i64;
+        let detail = hew_stream_last_error();
+        fs.io_error_from_detail(kind, errno, detail)
     }
 }
-
-impl Error for IoError {}
 
 /// Read one line from standard input.
 ///
 /// The call waits without holding a scheduler thread, so other tasks keep
 /// running while input is silent. The trailing `\n` or `\r\n` is removed and
 /// invalid UTF-8 becomes U+FFFD. Returns `None` at end of input; a final line
-/// without a newline is still returned first. Read failures return `IoError.Read`.
+/// without a newline is still returned first. Read failures return `fs.IoError`.
 ///
 /// Concurrent reads take lines in the order they started, each line going to
 /// exactly one of them. A read that a deadline or an enclosing scope cancels
 /// consumes nothing: the next read returns the line that was pending.
-pub fn read_line() -> Option<string> fails IoError {
+pub fn read_line() -> Option<string> fails fs.IoError {
     var line = next_line()?;
     if line.is_empty() {
         return .None;
@@ -68,34 +63,30 @@ pub fn read_line() -> Option<string> fails IoError {
 }
 
 /// Write a string to standard output without a trailing newline.
-pub fn write(s: string) fails IoError {
+pub fn write(s: string) fails fs.IoError {
     let status = unsafe {
         hew_io_write(s)
     };
     if status != 0 {
-        return error IoError.Write(unsafe {
-            hew_stream_last_error()
-        });
+        return error last_io_error();
     }
 }
 
 /// Write a string to standard error without a trailing newline.
-pub fn write_err(s: string) fails IoError {
+pub fn write_err(s: string) fails fs.IoError {
     let status = unsafe {
         hew_io_write_err(s)
     };
     if status != 0 {
-        return error IoError.Write(unsafe {
-            hew_stream_last_error()
-        });
+        return error last_io_error();
     }
 }
 
 /// Read standard input to its end.
 ///
-/// Waits like `read_line`, and returns `IoError.Read` on failure. Invalid UTF-8 becomes
+/// Waits like `read_line`, and returns `fs.IoError` on failure. Invalid UTF-8 becomes
 /// U+FFFD.
-pub fn read_all() -> string fails IoError {
+pub fn read_all() -> string fails fs.IoError {
     var all = next_line()?;
     var reading = !all.is_empty();
     while reading {
@@ -107,17 +98,17 @@ pub fn read_all() -> string fails IoError {
 }
 
 /// One raw line with its newline; empty only at end of input. A failed read
-/// leaves its message in the stream error slot, which a success clears.
-fn next_line() -> bytes fails IoError {
+/// leaves its error in the stream error slot, which a success clears.
+fn next_line() -> bytes fails fs.IoError {
     let line = unsafe {
         hew_stdin_read_line()
     };
     if line.is_empty() {
-        let failure = unsafe {
-            hew_stream_last_error()
+        let failed = unsafe {
+            hew_stream_has_error()
         };
-        if failure != "" {
-            return error IoError.Read(failure);
+        if failed {
+            return error last_io_error();
         }
     }
     line
@@ -250,7 +241,9 @@ extern "C" {
     // One line with its newline, or the unterminated last line; empty at
     // end of input. A waiting call: it suspends the task.
     fn hew_stdin_read_line() -> bytes;
+    fn hew_stream_has_error() -> bool;
     fn hew_stream_last_error() -> string;
+    fn hew_stream_last_errno() -> i32;
     #[offload]
     fn hew_io_write(s: string) -> i32;
     #[offload]

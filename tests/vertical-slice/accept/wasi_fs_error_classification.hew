@@ -12,6 +12,8 @@ fn variant(error: IoError) -> string {
         IoError.TimedOut(_) => "TimedOut",
         IoError.Cancelled(_) => "Cancelled",
         IoError.Unsupported(_) => "Unsupported",
+        IoError.InvalidUtf8(_) => "InvalidUtf8",
+        IoError.Message(_) => "Message",
         IoError.Other(_) => "Other",
     }
 }

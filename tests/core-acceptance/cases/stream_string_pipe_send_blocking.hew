@@ -5,7 +5,7 @@ import std.stream;
 fn main() {
     let (sink, input) = match stream.pipe(2) {
         .Ok(pair) => pair,
-        .Err(error) => panic(error),
+        .Err(error) => panic(to_string(error)),
     };
     sink.send("hi").expect("send");
     sink.close();

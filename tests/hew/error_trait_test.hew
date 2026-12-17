@@ -5,6 +5,7 @@ import std.encoding.json;
 import std.encoding.toml;
 import std.encoding.utf8;
 import std.encoding.yaml;
+import std.machine.plan;
 import std.machine.watch;
 import std.metrics;
 import std.net;
@@ -12,13 +13,16 @@ import std.observe;
 import std.os;
 import std.path;
 import std.process;
+import std.stream;
+import std.timeline;
+import std.work;
 
 fn fail_env() -> i64 fails dyn Error {
     return error os.EnvError.InvalidName("BAD=NAME");
 }
 
 fn fail_path() -> i64 fails dyn Error {
-    return error path.PathError.GlobFailed("bad glob");
+    return error path.PathError.InvalidPattern("bad glob");
 }
 
 fn fail_process() -> i64 fails dyn Error {
@@ -69,8 +73,28 @@ fn fail_watch() -> i64 fails dyn Error {
     return error watch.SubscribeError.Closed;
 }
 
+fn fail_watch_config() -> i64 fails dyn Error {
+    return error watch.WatchConfigError.InvalidCapacity(0);
+}
+
+fn fail_pipe() -> i64 fails dyn Error {
+    return error stream.PipeError.InvalidCapacity(-1);
+}
+
+fn fail_plan() -> i64 fails dyn Error {
+    return error plan.CommitError.Stale;
+}
+
+fn fail_timeline() -> i64 fails dyn Error {
+    return error timeline.TimelineError.InvalidCapacity;
+}
+
+fn fail_work() -> i64 fails dyn Error {
+    return error work.ServeError.NotRunning;
+}
+
 fn fail_metrics() -> i64 fails dyn Error {
-    return error metrics.MetricsError.Rejected("invalid metric");
+    return error metrics.MetricsError.InvalidName("9bad");
 }
 
 fn fail_net() -> i64 fails dyn Error {
@@ -104,7 +128,12 @@ fn test_stdlib_errors_coerce_to_dyn_error() {
     assert(format_dyn(fail_utf8()).contains("invalid UTF-8"));
     assert(format_dyn(fail_binary()) == "Overflow");
     assert(format_dyn(fail_watch()).len() > 0);
-    assert(format_dyn(fail_metrics()) == "invalid metric");
+    assert(format_dyn(fail_watch_config()).contains("capacity"));
+    assert(format_dyn(fail_pipe()).contains("-1"));
+    assert(format_dyn(fail_plan()).len() > 0);
+    assert(format_dyn(fail_timeline()).len() > 0);
+    assert(format_dyn(fail_work()).len() > 0);
+    assert(format_dyn(fail_metrics()).contains("9bad"));
     assert(format_dyn(fail_net()) == "TimedOut(110)");
     assert(format_dyn(fail_observe()).len() > 0);
 }

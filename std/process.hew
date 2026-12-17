@@ -168,7 +168,7 @@ impl Command {
             drain_output(child, .Some(limits.max_output_bytes))?
         } handle failure {
             match failure {
-                .Fault { message } => return error ProcessError.LaunchFailed(message),
+                .Fault { message } => return error ProcessError.Fault(message),
                 .Deadline { message } => return error ProcessError.TimedOut(limits.timeout),
             }
         }
@@ -192,8 +192,16 @@ pub type CommandOutput {
 
 /// Structured process failures.
 pub enum ProcessError {
+    /// Invalid arguments were passed to a command or spawn call.
     InvalidArguments(string);
+    /// The executable or working directory was not found.
+    NotFound(string);
+    /// The operating system denied permission to launch the executable.
+    PermissionDenied(string);
+    /// The process could not be launched for another reason.
     LaunchFailed(string);
+    /// A child-output task faulted after the process was launched.
+    Fault(string);
     /// The stream was not `Stdio.Piped` or was already taken.
     NotPiped;
     /// The operating system refused a wait or signal with this error code.
@@ -327,13 +335,28 @@ impl Display for ExitStatus {
     }
 }
 
+fn format_system_error(code: i64) -> string {
+    if code > 0 && code <= 2147483647 {
+        let detail = unsafe {
+            hew_errno_message(code as i32)
+        };
+        if !detail.is_empty() {
+            return f"System({code}): {detail}";
+        }
+    }
+    f"System({code}): the operating system refused the operation"
+}
+
 impl Display for ProcessError {
     fn fmt(self) -> string {
         match self {
             ProcessError.InvalidArguments(message) => message,
+            ProcessError.NotFound(message) => message,
+            ProcessError.PermissionDenied(message) => message,
             ProcessError.LaunchFailed(message) => message,
+            ProcessError.Fault(message) => f"process fault: {message}",
             ProcessError.NotPiped => "NotPiped: the stream was not piped or was already taken",
-            ProcessError.System(code) => f"System({code}): the operating system refused the operation",
+            ProcessError.System(code) => format_system_error(code),
             ProcessError.TimedOut(timeout) => f"process output: timed out after {timeout.nanos()} ns",
             ProcessError.OutputLimitExceeded(limit) => f"process output: exceeded the {limit} byte output limit",
         }
@@ -368,14 +391,20 @@ fn stdio_mode(stdio: Stdio) -> i32 {
 
 fn last_process_error(default_message: string) -> ProcessError {
     unsafe {
+        // Read the canonical error kind before clearing the stream error slot,
+        // so OS-independent NotFound / PermissionDenied classification never
+        // inspects attacker-controlled command text.
+        let kind = hew_stream_last_error_kind() as i64;
+        let _ = hew_stream_last_error();
         let message = hew_process_last_error();
         hew_clear_error();
-        if message == "" {
-            ProcessError.LaunchFailed(default_message)
+        let detail = if message == "" { default_message } else { message };
+        if kind == 1 {
+            ProcessError.NotFound(detail)
+        } else if kind == 2 {
+            ProcessError.PermissionDenied(detail)
         } else {
-            // A runtime execution failure is always a launch failure; never
-            // classify it by searching attacker-controlled command text.
-            ProcessError.LaunchFailed(message)
+            ProcessError.LaunchFailed(detail)
         }
     }
 }
@@ -439,8 +468,8 @@ fn capture(consume child: Child) -> CommandOutput fails ProcessError {
         drain_output(child, .None)?
     } handle failure {
         match failure {
-            .Fault { message } => return error ProcessError.LaunchFailed(message),
-            .Deadline { message } => return error ProcessError.LaunchFailed(message),
+            .Fault { message } => return error ProcessError.Fault(message),
+            .Deadline { message } => return error ProcessError.Fault(message),
         }
     }
 }
@@ -582,6 +611,12 @@ extern "C" {
     fn hew_process_last_error() -> string;
     #[runtime_capability(value)]
     fn hew_clear_error();
+    #[runtime_capability(value)]
+    fn hew_stream_last_error_kind() -> i32;
+    #[runtime_capability(value)]
+    fn hew_stream_last_error() -> string;
+    #[runtime_capability(value)]
+    fn hew_errno_message(errno: i32) -> string;
     #[runtime_capability(resource_operation)]
     fn hew_stream_pair_is_valid(pair: stream.StreamPair) -> bool;
 }

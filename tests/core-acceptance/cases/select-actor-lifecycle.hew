@@ -46,11 +46,11 @@ fn main() {
     // preventing the timer from winning.
     let (release, gate): (stream.Sink<i64>, stream.Stream<i64>) = match stream.pipe(1) {
         .Ok(pair) => pair,
-        .Err(error) => panic(error),
+        .Err(error) => panic(to_string(error)),
     };
     let (entered, waiting): (stream.Sink<i64>, stream.Stream<i64>) = match stream.pipe(1) {
         .Ok(pair) => pair,
-        .Err(error) => panic(error),
+        .Err(error) => panic(to_string(error)),
     };
     let _ = inbox.occupy(gate, entered).expect("occupy actor");
     let _ = started(waiting);
@@ -81,11 +81,11 @@ fn main() {
     // still holds the actor. Losing selection must withdraw before dispatch.
     let (release2, gate2): (stream.Sink<i64>, stream.Stream<i64>) = match stream.pipe(1) {
         .Ok(pair) => pair,
-        .Err(error) => panic(error),
+        .Err(error) => panic(to_string(error)),
     };
     let (entered2, waiting2): (stream.Sink<i64>, stream.Stream<i64>) = match stream.pipe(1) {
         .Ok(pair) => pair,
-        .Err(error) => panic(error),
+        .Err(error) => panic(to_string(error)),
     };
     let _ = inbox.occupy(gate2, entered2).expect("occupy actor");
     let _ = started(waiting2);
@@ -101,11 +101,11 @@ fn main() {
     // then owns a reply sink, while the dispatched handler keeps running.
     let (release3, gate3): (stream.Sink<i64>, stream.Stream<i64>) = match stream.pipe(1) {
         .Ok(pair) => pair,
-        .Err(error) => panic(error),
+        .Err(error) => panic(to_string(error)),
     };
     let (entered3, waiting3): (stream.Sink<i64>, stream.Stream<i64>) = match stream.pipe(1) {
         .Ok(pair) => pair,
-        .Err(error) => panic(error),
+        .Err(error) => panic(to_string(error)),
     };
     select {
         value from worker.delayed("late owned reply", gate3, entered3) => println(value.expect("unexpected reply")),

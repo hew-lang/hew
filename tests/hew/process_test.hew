@@ -73,13 +73,13 @@ fn test_run_argv_preserves_spaced_and_empty_arguments() {
 
 #[test]
 #[real_time]
-fn test_run_argv_missing_command_returns_launch_failed() {
+fn test_run_argv_missing_command_returns_not_found() {
     let args: Vec<string> = Vec.new();
     match process.run_argv("hew-process-command-that-does-not-exist", args) {
         .Ok(_) => panic("expected missing command error"),
         .Err(err) => match err {
-            ProcessError.LaunchFailed(_) => {}
-            _ => panic("expected ProcessError::LaunchFailed"),
+            ProcessError.NotFound(_) => {}
+            _ => panic(f"expected ProcessError::NotFound, got {err}"),
         }
     }
 }
@@ -91,8 +91,8 @@ fn test_launch_classification_does_not_trust_attacker_controlled_command_text() 
     match process.run_argv("hew-missing-arg_count-args[0]-command", args) {
         .Ok(_) => panic("expected missing command error"),
         .Err(err) => match err {
-            ProcessError.LaunchFailed(_) => {}
-            _ => panic("command substrings must not change a launch failure into InvalidArguments"),
+            ProcessError.NotFound(_) => {}
+            _ => panic("command substrings must not change a missing executable into InvalidArguments"),
         }
     }
 }
@@ -110,11 +110,11 @@ fn test_run_argv_missing_command_preserves_real_error() {
     match process.run_argv("hew-process-command-that-does-not-exist-2506", args) {
         .Ok(_) => panic("expected missing command to fail to launch"),
         .Err(err) => match err {
-            ProcessError.LaunchFailed(message) => {
+            ProcessError.NotFound(message) => {
                 assert(!message.contains("execution context not installed"));
                 assert(message.contains("failed to execute"));
             }
-            _ => panic("expected ProcessError::LaunchFailed"),
+            _ => panic(f"expected ProcessError::NotFound, got {err}"),
         }
     }
 }
@@ -145,18 +145,18 @@ fn test_child_drop_reaps_running_process() {
 // #16: a failed launch must never become a `Child` that no process backs.
 #[test]
 #[real_time]
-fn test_start_reports_a_missing_executable_as_launch_failed() {
+fn test_start_reports_a_missing_executable_as_not_found() {
     match process.start(process.command("hew-process-executable-that-does-not-exist", ["--version"])) {
         .Ok(child) => {
             let _ = child.kill();
             panic("expected a missing executable to fail to launch");
         }
         .Err(err) => match err {
-            ProcessError.LaunchFailed(message) => {
+            ProcessError.NotFound(message) => {
                 assert(message.contains("failed to execute"));
                 assert(message.contains("hew-process-executable-that-does-not-exist"));
             }
-            _ => panic("expected ProcessError::LaunchFailed"),
+            _ => panic(f"expected ProcessError::NotFound, got {err}"),
         }
     }
 }
@@ -227,8 +227,17 @@ fn test_run_reports_a_signal_apart_from_an_exit_code() {
 fn test_process_error_display_prints_the_carried_detail() {
     let invalid_arguments = ProcessError.InvalidArguments("boom");
     assert(to_string(invalid_arguments) == "boom");
+    let not_found = ProcessError.NotFound("missing binary");
+    assert(to_string(not_found) == "missing binary");
+    let perm = ProcessError.PermissionDenied("not executable");
+    assert(to_string(perm) == "not executable");
     let launch_failed = ProcessError.LaunchFailed("could not exec");
     assert(to_string(launch_failed) == "could not exec");
+    let fault = ProcessError.Fault("task trapped");
+    assert(to_string(fault) == "process fault: task trapped");
+    let sys13 = to_string(ProcessError.System(13));
+    assert(sys13.starts_with("System(13): "));
+    assert(sys13 != "System(13): the operating system refused the operation");
     assert(to_string(ProcessError.NotPiped) == "NotPiped: the stream was not piped or was already taken");
     assert(to_string(process.ExitStatus.Signalled(15)) == "Signalled(15)");
 }

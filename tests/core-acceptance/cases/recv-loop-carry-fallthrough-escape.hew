@@ -4,7 +4,7 @@ actor CarryFallEscape {
     receive fn run(unused: i64) {
         let (tx, rx): (stream.Sink<string>, stream.Stream<string>) = match stream.pipe(4) {
             .Ok(pair) => pair,
-            .Err(error) => panic(error),
+            .Err(error) => panic(to_string(error)),
         };
         tx.send("escaped").expect("send");
         tx.close();

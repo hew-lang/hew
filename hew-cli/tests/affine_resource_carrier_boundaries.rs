@@ -141,7 +141,7 @@ const CHANNEL_SENDER_CLONE_BODY: &str = r"
 import std.stream;
 
 fn main() -> i64 {
-    let (tx, _rx): (stream.Sink<Token>, stream.Stream<Token>) = match stream.pipe(4) { .Ok(pair) => pair, .Err(error) => panic(error), };
+    let (tx, _rx): (stream.Sink<Token>, stream.Stream<Token>) = match stream.pipe(4) { .Ok(pair) => pair, .Err(error) => panic(to_string(error)), };
     let more = tx.clone();
     more.close();
     tx.close();
@@ -159,7 +159,7 @@ type Holder {
 fn main() -> i64 {
     let (tx, rx): (stream.Sink<Token>, stream.Stream<Token>) = match stream.pipe(4) {
         .Ok(pair) => pair,
-        .Err(error) => panic(error),
+        .Err(error) => panic(to_string(error)),
     };
     let holder = Holder { out: tx };
     let _copy = holder.clone();
@@ -173,7 +173,7 @@ const SINK_VEC_INDEX_CONSUME_BODY: &str = r"
 import std.stream;
 
 fn main() -> i64 {
-    let (tx, rx): (stream.Sink<Token>, stream.Stream<Token>) = match stream.pipe(4) { .Ok(pair) => pair, .Err(error) => panic(error), };
+    let (tx, rx): (stream.Sink<Token>, stream.Stream<Token>) = match stream.pipe(4) { .Ok(pair) => pair, .Err(error) => panic(to_string(error)), };
     let senders: Vec<stream.Sink<Token>> = [tx];
     senders[0].close();
     rx.close();
@@ -185,7 +185,7 @@ const CHANNEL_RECEIVER_CLONE_BODY: &str = r"
 import std.stream;
 
 fn main() -> i64 {
-    let (_tx, rx): (stream.Sink<Token>, stream.Stream<Token>) = match stream.pipe(4) { .Ok(pair) => pair, .Err(error) => panic(error), };
+    let (_tx, rx): (stream.Sink<Token>, stream.Stream<Token>) = match stream.pipe(4) { .Ok(pair) => pair, .Err(error) => panic(to_string(error)), };
     let receivers: Vec<stream.Stream<Token>> = [rx];
     let _receivers_copy = receivers.clone();
     0
@@ -198,7 +198,7 @@ const CHANNEL_RECEIVER_MOVE_BODY: &str = r"
 import std.stream;
 
 fn main() -> i64 {
-    let (_tx, rx): (stream.Sink<Token>, stream.Stream<Token>) = match stream.pipe(4) { .Ok(pair) => pair, .Err(error) => panic(error), };
+    let (_tx, rx): (stream.Sink<Token>, stream.Stream<Token>) = match stream.pipe(4) { .Ok(pair) => pair, .Err(error) => panic(to_string(error)), };
     let receivers: Vec<stream.Stream<Token>> = [rx];
     println(receivers.len());
     0
@@ -209,7 +209,7 @@ const CHANNEL_RECEIVER_GET_BODY: &str = r"
 import std.stream;
 
 fn main() -> i64 {
-    let (_tx, rx): (stream.Sink<Token>, stream.Stream<Token>) = match stream.pipe(4) { .Ok(pair) => pair, .Err(error) => panic(error), };
+    let (_tx, rx): (stream.Sink<Token>, stream.Stream<Token>) = match stream.pipe(4) { .Ok(pair) => pair, .Err(error) => panic(to_string(error)), };
     let receivers: Vec<stream.Stream<Token>> = [rx];
     let _item = receivers.get(0);
     0
@@ -220,7 +220,7 @@ const CHANNEL_RECEIVER_INDEX_CONSUME_BODY: &str = r"
 import std.stream;
 
 fn main() -> i64 {
-    let (_tx, rx): (stream.Sink<Token>, stream.Stream<Token>) = match stream.pipe(4) { .Ok(pair) => pair, .Err(error) => panic(error), };
+    let (_tx, rx): (stream.Sink<Token>, stream.Stream<Token>) = match stream.pipe(4) { .Ok(pair) => pair, .Err(error) => panic(to_string(error)), };
     let receivers: Vec<stream.Stream<Token>> = [rx];
     receivers[0].close();
     0
@@ -231,7 +231,7 @@ const CHANNEL_RECEIVER_SLICE_BODY: &str = r"
 import std.stream;
 
 fn main() -> i64 {
-    let (_tx, rx): (stream.Sink<Token>, stream.Stream<Token>) = match stream.pipe(4) { .Ok(pair) => pair, .Err(error) => panic(error), };
+    let (_tx, rx): (stream.Sink<Token>, stream.Stream<Token>) = match stream.pipe(4) { .Ok(pair) => pair, .Err(error) => panic(to_string(error)), };
     let receivers: Vec<stream.Stream<Token>> = [rx];
     let _slice = receivers[0..1];
     0
@@ -260,7 +260,7 @@ const CHANNEL_RECEIVER_COPY_PUSH_BODY: &str = r"
 import std.stream;
 
 fn main() -> i64 {
-    let (_tx, rx): (stream.Sink<Token>, stream.Stream<Token>) = match stream.pipe(4) { .Ok(pair) => pair, .Err(error) => panic(error), };
+    let (_tx, rx): (stream.Sink<Token>, stream.Stream<Token>) = match stream.pipe(4) { .Ok(pair) => pair, .Err(error) => panic(to_string(error)), };
     var receivers: Vec<stream.Stream<Token>> = Vec.new();
     receivers.push(rx);
     println(receivers.len());
@@ -272,8 +272,8 @@ const CHANNEL_RECEIVER_COPY_SET_BODY: &str = r"
 import std.stream;
 
 fn main() -> i64 {
-    let (_tx1, rx1): (stream.Sink<Token>, stream.Stream<Token>) = match stream.pipe(4) { .Ok(pair) => pair, .Err(error) => panic(error), };
-    let (_tx2, rx2): (stream.Sink<Token>, stream.Stream<Token>) = match stream.pipe(4) { .Ok(pair) => pair, .Err(error) => panic(error), };
+    let (_tx1, rx1): (stream.Sink<Token>, stream.Stream<Token>) = match stream.pipe(4) { .Ok(pair) => pair, .Err(error) => panic(to_string(error)), };
+    let (_tx2, rx2): (stream.Sink<Token>, stream.Stream<Token>) = match stream.pipe(4) { .Ok(pair) => pair, .Err(error) => panic(to_string(error)), };
     var receivers: Vec<stream.Stream<Token>> = [rx1];
     receivers.set(0, rx2);
     println(receivers.len());

@@ -20,11 +20,11 @@ fn main() {
     let worker = spawn Worker;
     let (entered, waiting): (stream.Sink<i64>, stream.Stream<i64>) = match stream.pipe(1) {
         .Ok(pair) => pair,
-        .Err(error) => panic(error),
+        .Err(error) => panic(to_string(error)),
     };
     let (release, gate): (stream.Sink<i64>, stream.Stream<i64>) = match stream.pipe(1) {
         .Ok(pair) => pair,
-        .Err(error) => panic(error),
+        .Err(error) => panic(to_string(error)),
     };
     defer println("caller cleanup");
     // The call starts before evaluating the later source. Its owned request

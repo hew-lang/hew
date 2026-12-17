@@ -2032,7 +2032,7 @@ pub(super) mod tests {
         let source = "import std.stream;\n\
                       actor Worker {\n\
                       \x20   receive fn run(unused: i64) {\n\
-                      \x20       let (tx, rx): (stream.Sink<string>, stream.Stream<string>) = match stream.pipe(4) { .Ok(pair) => pair, .Err(error) => panic(error), };\n\
+                      \x20       let (tx, rx): (stream.Sink<string>, stream.Stream<string>) = match stream.pipe(4) { .Ok(pair) => pair, .Err(error) => panic(to_string(error)), };\n\
                       \x20       tx.send(\"ping\").expect(\"send\");\n\
                       \x20       tx.close();\n\
                       \x20       let item = rx.recv();\n\

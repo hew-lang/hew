@@ -10,9 +10,9 @@ fn main() {
     assert(tail[1] == "two words");
     assert(tail[2] == "");
     assert(all[1] == tail[0]);
-    assert(!os.cwd().is_empty());
+    assert(!os.cwd().expect("cwd").is_empty());
     assert(!os.temp_dir().is_empty());
-    assert(os.home_dir() == "/guest");
+    assert(os.home_dir() == .Some("/guest"));
     let name = "HEW_CONTEXT_TEST";
     let old = os.env(name).expect("initial value");
     assert(old == "entrée");

@@ -13,7 +13,7 @@ fn feed(consume tx: stream.Sink<string>, count: i64) -> i64 {
 fn main() {
     let (tx, rx): (stream.Sink<string>, stream.Stream<string>) = match stream.pipe(2) {
         .Ok(pair) => pair,
-        .Err(error) => panic(error),
+        .Err(error) => panic(to_string(error)),
     };
     let producer = fork feed(tx, 6);
     var drained = 0;
@@ -28,7 +28,7 @@ fn main() {
     // element's own content length, so nothing stops at the terminator.
     let (btx, brx): (stream.Sink<bytes>, stream.Stream<bytes>) = match stream.pipe(2) {
         .Ok(pair) => pair,
-        .Err(error) => panic(error),
+        .Err(error) => panic(to_string(error)),
     };
     btx.send(b"a\x00bc").expect("send");
     btx.close();

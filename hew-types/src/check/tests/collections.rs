@@ -137,7 +137,7 @@ fn pipe_result_preserves_endpoint_type_parameter() {
             import std.stream;
 
             fn main() {{
-                let _result: Result<(stream.Sink<{element_source}>, stream.Stream<{element_source}>), string> =
+                let _result: Result<(stream.Sink<{element_source}>, stream.Stream<{element_source}>), stream.PipeError> =
                     stream.pipe(1);
             }}
             "
@@ -152,6 +152,12 @@ fn pipe_result_preserves_endpoint_type_parameter() {
         let call = "stream.pipe(1)";
         let call_start = source.find(call).expect("pipe constructor call in source");
         let call_span = call_start..call_start + call.len();
+        let pipe_error_id = crate::NominalId::of_declaration(
+            output
+                .defs
+                .lookup_path("std.stream.PipeError")
+                .expect("std.stream.PipeError should be declared in stdlib"),
+        );
         let expected = Ty::result(
             Ty::Tuple(vec![
                 Ty::Named {
@@ -163,7 +169,13 @@ fn pipe_result_preserves_endpoint_type_parameter() {
                     head: crate::TypeHead::Builtin(BuiltinType::Stream),
                 },
             ]),
-            Ty::String,
+            Ty::named_head(
+                crate::TypeHead::Nominal(crate::NominalHead::new(
+                    pipe_error_id,
+                    "std.stream.PipeError",
+                )),
+                vec![],
+            ),
         );
         assert_eq!(
             output.expr_types.get(&SpanKey::from(&call_span)),

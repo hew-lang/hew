@@ -10,9 +10,9 @@ fn one_frame() -> i64 {
         .None => return 91,
     };
     let env = os.env("PATH") ?? "";
-    let cwd = os.cwd();
-    let home = os.home_dir();
-    let host = os.hostname();
+    let cwd = os.cwd().expect("cwd");
+    let home = os.home_dir() ?? "";
+    let host = os.hostname().expect("hostname");
     let temp = os.temp_dir();
     let process_len = match process.run("printf stdout; printf stderr >&2") {
         .Ok(output) => output.stdout.len() + output.stderr.len(),

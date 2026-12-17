@@ -1790,7 +1790,7 @@ fn run_tuple_of_owned_handles_returns_and_drops_exactly_once() {
         "import std.stream.{ Sink, Stream };\n\
          \n\
          fn make_pair() -> (Sink<string>, Stream<string>) {\n\
-         \x20   match stream.pipe(8) { .Ok(pair) => pair, .Err(error) => panic(error), }\n\
+         \x20   match stream.pipe(8) { .Ok(pair) => pair, .Err(error) => panic(to_string(error)), }\n\
          }\n\
          \n\
          fn main() {\n\
@@ -1830,7 +1830,7 @@ fn run_whole_tuple_of_handles_drops_each_member_once() {
         "import std.stream.{ Sink, Stream };\n\
          \n\
          fn main() {\n\
-         \x20   let pair: (Sink<string>, Stream<string>) = match stream.pipe(8) { .Ok(pair) => pair, .Err(error) => panic(error), };\n\
+         \x20   let pair: (Sink<string>, Stream<string>) = match stream.pipe(8) { .Ok(pair) => pair, .Err(error) => panic(to_string(error)), };\n\
          \x20   println(\"whole-ok\");\n\
          }\n",
     )
@@ -1860,7 +1860,7 @@ fn run_let_bound_tuple_return_no_double_free() {
         &hew_src,
         "import std.stream.{ Sink, Stream };\n\
          fn make_pair() -> (Sink<string>, Stream<string>) {\n\
-         \x20   let (s, r) = match stream.pipe(8) { .Ok(pair) => pair, .Err(error) => panic(error), };\n\
+         \x20   let (s, r) = match stream.pipe(8) { .Ok(pair) => pair, .Err(error) => panic(to_string(error)), };\n\
          \x20   let pair = (s, r);\n\
          \x20   pair\n\
          }\n\
@@ -1894,7 +1894,7 @@ fn run_if_tail_tuple_return_no_double_free() {
         &hew_src,
         "import std.stream.{ Sink, Stream };\n\
          fn make_pair(c: bool) -> (Sink<string>, Stream<string>) {\n\
-         \x20   let (s, r) = match stream.pipe(8) { .Ok(pair) => pair, .Err(error) => panic(error), };\n\
+         \x20   let (s, r) = match stream.pipe(8) { .Ok(pair) => pair, .Err(error) => panic(to_string(error)), };\n\
          \x20   if c { (s, r) } else { (s, r) }\n\
          }\n\
          fn main() {\n\
@@ -1928,7 +1928,7 @@ fn run_record_of_handles_return_drops_each_field_once() {
     let hew_src = dir.path().join("record_handle_return.hew");
     std::fs::write(
         &hew_src,
-        "import std.stream.{Sink, Stream};\n\ntype Pipe {\n    sink: Sink<string>;\n    input: Stream<string>;\n}\n\nfn make_pipe() -> Pipe {\n    let (s, r) = match stream.pipe(8) {\n        .Ok(pair) => pair,\n        .Err(error) => panic(error),\n    };\n    let p = Pipe { sink: s, input: r };\n    p\n}\n\nfn main() {\n    let p = make_pipe();\n    p.sink.send(\"alpha\").expect(\"send\");\n    p.sink.close();\n    p.input.close();\n    println(\"record-ok\");\n}\n",
+        "import std.stream.{Sink, Stream};\n\ntype Pipe {\n    sink: Sink<string>;\n    input: Stream<string>;\n}\n\nfn make_pipe() -> Pipe {\n    let (s, r) = match stream.pipe(8) {\n        .Ok(pair) => pair,\n        .Err(error) => panic(to_string(error)),\n    };\n    let p = Pipe { sink: s, input: r };\n    p\n}\n\nfn main() {\n    let p = make_pipe();\n    p.sink.send(\"alpha\").expect(\"send\");\n    p.sink.close();\n    p.input.close();\n    println(\"record-ok\");\n}\n",
     )
     .unwrap();
     let output = run_bounded_hew_run(&hew_src, repo_root());
@@ -1956,7 +1956,7 @@ fn run_record_of_handles_return_without_explicit_close_exits_clean() {
     let hew_src = dir.path().join("record_handle_return_noclose.hew");
     std::fs::write(
         &hew_src,
-        "import std.stream.{Sink, Stream};\n\ntype Pipe {\n    sink: Sink<string>;\n    input: Stream<string>;\n}\n\nfn make_pipe() -> Pipe {\n    let (s, r) = match stream.pipe(8) {\n        .Ok(pair) => pair,\n        .Err(error) => panic(error),\n    };\n    let p = Pipe { sink: s, input: r };\n    p\n}\n\nfn main() {\n    let p = make_pipe();\n    p.sink.send(\"alpha\").expect(\"send\");\n    println(\"record-noclose-ok\");\n}\n",
+        "import std.stream.{Sink, Stream};\n\ntype Pipe {\n    sink: Sink<string>;\n    input: Stream<string>;\n}\n\nfn make_pipe() -> Pipe {\n    let (s, r) = match stream.pipe(8) {\n        .Ok(pair) => pair,\n        .Err(error) => panic(to_string(error)),\n    };\n    let p = Pipe { sink: s, input: r };\n    p\n}\n\nfn main() {\n    let p = make_pipe();\n    p.sink.send(\"alpha\").expect(\"send\");\n    println(\"record-noclose-ok\");\n}\n",
     )
     .unwrap();
     let output = run_bounded_hew_run(&hew_src, repo_root());
@@ -1992,7 +1992,7 @@ fn run_bound_tuple_field_close_drops_each_handle_once() {
         &hew_src,
         "import std.stream.{ Sink, Stream };\n\
          fn make_pipe() -> (Sink<string>, Stream<string>) {\n\
-         \x20   let (s, r) = match stream.pipe(8) { .Ok(pair) => pair, .Err(error) => panic(error), };\n\
+         \x20   let (s, r) = match stream.pipe(8) { .Ok(pair) => pair, .Err(error) => panic(to_string(error)), };\n\
          \x20   (s, r)\n\
          }\n\
          fn main() {\n\

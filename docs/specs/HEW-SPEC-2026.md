@@ -598,12 +598,8 @@ language contracts:
   scope's exit like every fork. Whether Hew needs a true fire-and-forget send
   is an open question: it would make resources, cleanup and control flow less
   deterministic, and nothing in this specification promises it.
-- Native supervision supports declared children and pools of them, with a checked
-  runtime `count:` expression.
 - Captured WASI execution can still expose an internal trap tag as its exit
   status. This does not change the exit-1 rule for unrecovered faults (§5.8).
-- Resource-close checking covers inherent methods; trait-method checking has
-  not yet established the same blanket close rule in every form (§3.7.8).
 
 These limitations do not establish sandbox or cross-platform execution parity.
 
@@ -1609,6 +1605,46 @@ Named call arguments (§12.7) take no shorthand: `f(name)` is a positional
 argument. Keyed lists use braces and parentheses are positional, so a bare
 name binds by name only inside braces.
 
+#### Open enums (normative)
+
+An enum declared `#[open]` may gain variants in later versions of its
+package. Outside the declaring package, a `match` on an open enum must end
+with a `_` arm; without one it is `E_NON_EXHAUSTIVE_MATCH`, with help naming
+the enum as open. Inside the declaring package, matches stay exhaustive and
+need no `_`. Adding a variant to an open enum is not a breaking change.
+Removing or changing a variant still is. An enum without the attribute is
+closed: its variants are fixed, a match may list them all, and adding one is a
+breaking change.
+
+```hew,ignore
+#[open]
+pub enum IoError {
+    NotFound(i64);
+    PermissionDenied(i64);
+    TimedOut(i64);
+}
+
+fn describe(error: IoError) -> string {
+    match error {
+        IoError.NotFound(_) => "not found",
+        IoError.TimedOut(_) => "timed out",
+        _ => "other I/O error",
+    }
+}
+```
+
+An open enum needs no catch-all variant of its own: the `_` arm is the
+catch-all, so an open enum does not declare an `Other` variant that overlaps
+future ones. On the wire, an open `#[wire]` enum decodes a tag it does not know
+into a built-in unknown-variant value that only `_` matches (§7.3.1.3); a
+closed enum refuses an unknown tag.
+
+The standard library's open enums are `TrapKind`, `CrashKind`, `ActorError`,
+`SendError`, `LookupError`, `NodeError`, `IoError` and the transport error
+enums. Its closed enums include `DownReason`, `CrashAction`, `LinkPartition`
+and `CallOutcome`: they are the lifecycle model, and a new variant there is a
+change to the model that every match must see.
+
 ### 3.2 Mutability
 
 - Bindings are immutable by default: `let`.
@@ -2031,7 +2067,7 @@ value closes.
 | Category | Examples | A second binding | Actor boundary | Cleanup |
 | --- | --- | --- | --- | --- |
 | ordinary data | scalars, strings, bytes, cloneable records/enums and collections | an independent logical value | snapshot when sendable | automatic recursive release |
-| affine composite | an aggregate containing a non-copyable owner, or `dyn Trait` without a clone contract | transfers ownership | requires a valid transfer contract | automatic release of owned members |
+| affine composite | an aggregate containing a non-copyable owner, or a plain `dyn Trait` (a `dyn (Trait + Clone)` copies by sharing) | transfers ownership | requires a valid transfer contract | automatic release of owned members |
 | linear value | a type marked `#[linear]` | transfers ownership | transfers ownership when sendable | must be explicitly consumed |
 | actor reference | the actor's own type | names the same actor or role | copies the identity | use `stop` to request actor termination |
 | counted handle | `Rc`, `Weak`, `actor(M) -> R` | retains the same identity | subject to handle-specific sendability rules | releases a reference |
@@ -2703,6 +2739,71 @@ compile time; compare the elements one by one. Every predicate preserves partial
 incomparability; in particular, a NaN member makes `<`, `<=`, `>` and `>=`
 false at the first field where it is encountered.
 
+**Hooks the runtime calls never suspend (normative).** An implementation of
+`Hash`, `Eq`, `Ord`, `PartialOrd`, `Display` or `Clone`, and a codec's
+encode or decode hook, is called by the runtime and the standard library at
+points the caller does not write: a table lookup, an interpolation, a copy
+before a send, a message encode. Such a method may not suspend. An impl whose
+body calls an actor, awaits a task, waits on I/O or calls anything inferred
+as suspending (§4.0) is refused at the impl, with the suspending call named in
+the diagnostic. The same rule holds for the arithmetic traits below.
+
+**Arithmetic traits (normative, experimental).** `+`, binary `-`, unary `-`,
+`*`, `/` and `%` dispatch to the traits `Add`, `Sub`, `Neg`, `Mul`, `Div` and
+`Rem`. This surface is experimental (§1.2) until a real numeric package, such
+as a decimal or money type, depends on it.
+
+```hew,ignore
+trait Add { fn add(self, other: Self) -> Self; }
+trait Sub { fn sub(self, other: Self) -> Self; }
+trait Neg { fn neg(self) -> Self; }
+trait Mul { fn mul(self, other: Self) -> Self; }
+trait Div { fn div(self, other: Self) -> Self; }
+trait Rem { fn rem(self, other: Self) -> Self; }
+trait MulBy<N> { fn mul_by(self, n: N) -> Self; }
+trait DivBy<N> { fn div_by(self, n: N) -> Self; }
+```
+
+- **Closed set.** These are the only operators a user type may give a
+  meaning. Bitwise operators, shifts, `&&`, `||`, `??`, ranges, `is` and the
+  wrapping operators stay built in, and no declaration changes an operator's
+  precedence (§12.2).
+- **Same type in and out.** Each binary trait takes and returns `Self`. The
+  one exception is scaling: `impl MulBy<N> for T` gives `x * n` and `n * x`,
+  and `impl DivBy<N> for T` gives `x / n`, where `N` is a built-in integer or
+  float type and the result is `T`.
+- **Nominal opt-in.** A type gains an operator only through an explicit
+  `impl Add for T` (and likewise for the others). A method named `add` with a
+  matching signature does not satisfy the trait structurally and never grants
+  `+`.
+- **Never suspends.** An arithmetic impl follows the hook rule above. It may
+  allocate and may fault, as built-in `+` traps on overflow.
+- **Compound assignment.** `a += b` evaluates the place `a` once, and may
+  update its storage in place when no other copy shares it; the result is the
+  value `a + b` would give. The same holds for `-=`, `*=`, `/=` and `%=`.
+- **Built-in numbers implement them.** Every built-in integer and float type
+  implements `Add`, `Sub`, `Neg` (signed and float types), `Mul`, `Div` and
+  `Rem`, so `fn total<T: Add>(xs: Vec<T>, zero: T) -> T` works over `i64`,
+  `f64` and a user type alike. `duration` keeps its built-in scaling algebra.
+- **Concatenation is unchanged.** `+` on `string` and `bytes` concatenates,
+  as a built-in rule rather than through `Add`.
+
+```hew,ignore
+type Money { cents: i64; }
+
+impl Add for Money {
+    fn add(self, other: Money) -> Money { Money { cents: self.cents + other.cents } }
+}
+
+impl MulBy<i64> for Money {
+    fn mul_by(self, n: i64) -> Money { Money { cents: self.cents * n } }
+}
+
+fn subtotal(price: Money, qty: i64, shipping: Money) -> Money {
+    price * qty + shipping
+}
+```
+
 **The three receivers (normative):**
 
 A method's receiver is written `self`, and the receiver token set is fixed at
@@ -3309,7 +3410,7 @@ consumes every surviving allocation through the normal release walker. Every
 block in a detached wave is marked dying before any payload is closed. Marking
 and release advance in bounded polls through that same walker. Strong
 backedge releases then do nothing, weak upgrades return `None`, and each payload
-closes exactly once. A suspending close may create new Rc values; subsequent
+closes exactly once. A close may create new Rc values; subsequent
 waves drain them before terminal completion. Cleanup faults are reported through
 the ordinary failure path while remaining payloads still close.
 
@@ -3412,12 +3513,17 @@ Semantics:
 2. **Automatic cleanup.** Scope exit calls close if the owner is still live.
    Normal return, structured cancellation and recoverable fault cleanup use
    the same obligation. Explicit process exit is different (§5.8).
+   Implicit cleanup never waits (§1.1): a resource's `close` may not suspend,
+   and a `close` body that reaches a suspending call is refused at the
+   declaration, naming that call.
 3. **Early close.** `resource.close();` consumes the owner. There is no `?`
    on this unit result, and a later use of the resource is a compile error.
 4. **Fallible completion is separate.** A resource may expose a `finish`,
    `flush` or `commit` operation returning `Result`. Call it explicitly when
    its outcome matters. Cleanup does not manufacture or silently discard a
-   fallible completion result.
+   fallible completion result. A type whose cleanup must flush, wait for a
+   peer or otherwise suspend is not a `#[resource]`: it is `#[linear]`
+   (§3.7.8.2), so the owner closes it explicitly, where the wait is visible.
 
 ```hew
 #[resource]
@@ -3717,8 +3823,11 @@ failure-only actions while preserving the primary fault.
 
 Once a resource's `close` starts, cancellation does not abandon its release
 obligation. Explicit and automatic close use the same protected cleanup
-ancestry. A close may suspend or yield to other work, and its helpers inherit
-that protection; a failure in the close still follows ordinary cleanup rules.
+ancestry. A close never suspends, so it finishes without yielding to other
+work; a failure in the close still follows ordinary cleanup rules. The
+explicit consuming methods of a `#[linear]` type may suspend, because the
+owner calls them where it can wait; its `#[on(abandon)]` action, which runs
+implicitly, may not.
 
 A `close` that fails on a cancellation edge is not discarded. Cancellation
 marks a frame's fault rather than being a failure of its own, so the first real
@@ -3731,7 +3840,7 @@ do not promise deferred actions, consuming methods or actor stop hooks (§5.8).
 
 ##### 3.7.8.5 `#[resource]` close discipline
 
-The resource close contract has three requirements:
+The resource close contract has five requirements:
 
 1. **Inherent-impl-only `close` body.** The body of `close` on a
    `#[resource]` type must be declared in a sibling inherent `impl`
@@ -3762,8 +3871,17 @@ impl Conn {
 
 3. **Consuming receiver.** `close` on a `#[resource]` or `#[opaque]` type
    declares `consume self`. This ends its ownership exactly once; a borrowing
-   `close(self)` is not the cleanup contract. See §2.1.1 for the current
-   trait-method enforcement limitation.
+   `close(self)` is not the cleanup contract.
+
+4. **`close` is the inherent cleanup only.** On a `#[resource]`, `#[opaque]`
+   or `#[linear]` type, a method named `close` is the type's inherent cleanup
+   and nothing else. A trait impl for such a type that supplies a method named
+   `close` is refused, so a call `value.close()` always means the one cleanup
+   the type declared, never a trait method that happens to share its name.
+
+5. **Never suspends.** The compiler calls `close` implicitly at scope exit,
+   and implicit cleanup never waits (§3.7.8.1). A `close` body that reaches a
+   suspending call is refused.
 
 A `#[resource]` declaration with no inherent-impl `close` is rejected at
 HIR with `ResourceMissingClose` — the implicit drop contract has no method
@@ -3923,15 +4041,33 @@ this supported surface.
 `dyn Trait` works as a function parameter and as a `Vec` element. A
 `Vec<dyn Trait>` type-checks, accepts `push` of any concrete implementor
 (including a heterogeneous mix), and dispatches through the runtime vtable
-when the elements are drained with `into_iter()`. Because a trait object has
-no clone path, it cannot use a copying `iter()` snapshot. Borrowed reads and
+when the elements are drained with `into_iter()`. Because a plain trait object
+has no clone path, it cannot use a copying `iter()` snapshot. Borrowed reads and
 plain iteration follow the clone-free element contract (§3.8.1); `into_iter()`
 provides owning extraction. An enum of concrete variants, such as
 `enum Shape { Circle(Circle), Square(Square), }`, is an alternative when the
 program needs an exhaustive set of concrete cases.
 
-Trait satisfaction is structural. A type satisfies a trait when it declares
-every method the trait declares, with the trait's signature, whether those
+**Owned and shared trait objects (normative).** Plain `dyn Trait` is an owned
+box: it has one owner, assigning or passing it transfers that owner, and it
+is never copied implicitly. Any implementor can be boxed this way, including
+generators, tasks and once-callables that have no copy. `dyn (Trait + Clone)`
+is the shared form: copies of it share one reference-counted value, reads
+borrow that value without copying it, and a write through one copy first
+gives that copy its own value through the implementor's `Clone`, exactly as
+other copy-on-write values behave. Only an implementor that is `Clone` can
+become a `dyn (Trait + Clone)`.
+
+```hew,ignore
+fn render_all(shapes: Vec<dyn (Shape + Clone)>) {
+    let snapshot = shapes;         // shares the values; nothing is cloned
+    for shape in snapshot.iter() { println(shape.describe()); }
+}
+```
+
+Trait satisfaction is structural, with one exception: the arithmetic traits
+(§3.6) are satisfied only by an explicit `impl`. Otherwise a type satisfies a
+trait when it declares every method the trait declares, with the trait's signature, whether those
 declarations come from an `impl Trait for T` block or from an inherent
 `impl T` block. A `dyn Trait` slot names the declaration that satisfies it,
 so an inherent method fills the slot exactly as an `impl Trait for T` method
@@ -4663,6 +4799,22 @@ record, enum, tuple or collection, are refused with `E_OFFLOAD_SIGNATURE`. The r
 I/O error slot set by the function travels back to the caller with the result;
 other thread-local state of the C library does not.
 
+**Blocking calls on a borrowed resource (experimental).** `#[offload]` stays
+copy-and-abandon. A C call that must operate on a resource the caller holds,
+such as a database connection, uses a separate, visibly different extern
+attribute rather than `#[offload]`. That form is experimental (§1.2): its
+spelling is fixed only once a database driver depends on it. Its rules are:
+
+- The call borrows the resource exclusively for its duration; no other task
+  can use the resource until the call returns.
+- It runs on its own thread pool, apart from the blocking pool that file
+  system calls and name resolution share, so a slow foreign library cannot
+  starve them.
+- A cancelled caller stays parked until the C call returns, because the
+  resource cannot be released or reused while C still holds it. The
+  declaration may name an interrupt hook that the runtime calls on
+  cancellation to ask the library to return early.
+
 #### 3.9.2 C-Compatible Struct Layout
 
 Mark a non-empty named record with `#[repr(C)]` to use the target C
@@ -5104,18 +5256,18 @@ recovery).
 User-authored functions fail through `fails E` or return `Option<T>`, and use
 `?` to propagate (§2.2.1). Any error type `E` may be a failure type. Each module defines its own structured error enum, as demonstrated by the canonical `std.fs.IoError`:
 
-```hew
+```hew,ignore
+#[open]
 pub enum IoError {
     NotFound(i64);
     PermissionDenied(i64);
     AlreadyExists(i64);
     TimedOut(i64);
     Cancelled(i64);
-    Other(i64);
 }
 ```
 
-Each stdlib module defines its own error type following this shape; there is no single cross-module error enum. A function that composes errors from several modules names `dyn Error` as its error type (§2.2.1) rather than declaring a union enum.
+Each stdlib module defines its own error type following this shape: an `#[open]` enum (§3.1), so the module can report a new kind of failure without breaking its callers, and with no `Other` catch-all variant. There is no single cross-module error enum. A function that composes errors from several modules names `dyn Error` as its error type (§2.2.1) rather than declaring a union enum.
 
 **Fallible means `Result` (normative).** A standard-library function reports
 failure in the type system or not at all. Three rules cover the whole surface:
@@ -5576,11 +5728,12 @@ literal in a module compiles once, in that module's entry prologue, into a
 private compiled-pattern table; a match arm tests the scrutinee — a borrowed
 `string` — against its compiled handle. A module using a regex-literal arm
 must have an entry callable (`main` or an exported entry point) to host that
-prologue. Each named group `(?P<name>...)` binds `name` in its arm, guard
-included. The binding is a `string` when every match fills the group, and
+prologue. An arm written `re"..." as m` binds `m`, the match object, in its
+arm, guard included; each named group `(?P<name>...)` is the field `m.name`.
+The field is a `string` when every match fills the group, and
 `Option<string>` when an enclosing alternative or repetition can skip it; a
-present but empty capture is `""`. A group name must be a Hew identifier that
-does not shadow a binding already in scope.
+present but empty capture is `""`. A group name must be a Hew identifier. An
+arm without `as` binds nothing, and no group name is ever bound on its own.
 
 ```hew
 fn classify(s: string) -> i64 {
@@ -5749,16 +5902,16 @@ initialized.
 Machine evaluation is synchronous and pure: guards, transition bodies, hooks
 and their transitive helpers may compute and mutate local value data, but
 cannot perform I/O, interact with actors, spawn, suspend or access unsafe
-memory. Purity restricts what a transition does, not the types its state
-holds: `Rc`, actor handles and `#[resource]` values move through transitions
-as values. Releasing a `#[resource]` runs its `close`, so the `close` of every
-resource a transition, its helpers or its states and events can reach is judged
-like any other call. An unknown or indirect call has no purity proof and is
-rejected.
-Checked computation faults remain possible. A step stages an independent copy
-of its machine until it commits, so a `#[resource]` held directly in a state
-payload is refused at the transition that takes it, naming the machine, state,
-field and type; `Rc<T>` shares it across the staged copy.
+memory. An unknown or indirect call has no purity proof and is rejected.
+Checked computation faults remain possible.
+
+**A machine holds only data.** The code that steps a machine owns its
+resources; the machine itself does not. A state, event or output type that
+reaches a `#[resource]`, `#[linear]` or `#[opaque]` type — directly, or
+through a field, an `Option`, a collection or an `Rc` — is refused at the
+declaration, naming the machine, the state, event or output, the field and
+the type. A machine that tracks a resource holds an identifier for it, and the
+actor that steps the machine holds the resource.
 
 The native evaluator admits ordinary concrete machines, const parameters and
 nested composite state blocks (§3.11.9). An unclassified generic payload
@@ -7128,7 +7281,9 @@ Hew's supervision is modelled after OTP concepts with first-class language synta
 
 - Supervisor owns children; children fail independently.
 - Restart classification: `permanent`, `transient`, `temporary`. ([Erlang.org][2])
-- Supervisor strategy: `one_for_one`, `one_for_all`, `rest_for_one`, `simple_one_for_one`.
+- Supervisor strategy: `one_for_one`, `one_for_all`, `rest_for_one`.
+- Children are declared one by one (`child`) or as a set of one actor type
+  (`children`), started together or one at a time while the program runs.
 - Crash isolation covers traps raised by the program — `panic`, an arithmetic
   or bounds fault the runtime detects, an exhausted `#[max_heap(N)]` value budget.
   Synchronous hardware faults (SEGV, SIGBUS, SIGFPE, SIGILL) are process-fatal
@@ -7193,8 +7348,8 @@ fn main() {
 
 **Fields:**
 
-- `strategy`: Restart strategy (`one_for_one`, `one_for_all`, `rest_for_one`,
-  `simple_one_for_one`). Default `one_for_one`; the formatter always writes it
+- `strategy`: Restart strategy (`one_for_one`, `one_for_all`, `rest_for_one`).
+  Default `one_for_one`; the formatter always writes it
   explicitly so the restart contract is never silently defaulted.
 - `intensity: N within <duration>`: the restart budget — at most `N` restarts
   within the rolling `<duration>` window. The window is a duration literal
@@ -7212,12 +7367,17 @@ fn main() {
   shorthand, defaults and refusals; a child with no keys is written
   `child <name>: <ActorType>;`. The retired parenthesised list is refused with
   `E_CHILD_PAREN_ARGS` and a fix-it.
-- `pool <name>: <ActorType> { <key>: <expr>, ... } count: <N>;` — a pool of `N`
-  fungible children (only under `simple_one_for_one`). The braces hold the
-  per-spawn template, exactly as for `child`; `count:` is the arity.
+- `children <name>: <ActorType>;` — a children set: a supervised set of
+  members of one actor type, empty when the supervisor starts. Members are
+  started while the program runs with `spawn sup.name { <keys> }` (§5.6).
+- `children <name>: <ActorType> { <key>: <expr>, ... } count: <N>;` — a
+  children set that starts `N` members with the supervisor. The braces hold
+  the key template each of those members is spawned with, exactly as for
+  `child`. This is how a fixed pool of identical workers is declared.
 - Per-child suffix clauses, accepted in any order:
   - `restart: permanent | transient | temporary` (optional, default
-    `permanent`). This is the only restart spelling — bare `T permanent` and
+    `permanent` for a `child` and `temporary` for a `children` set). This is
+    the only restart spelling — bare `T permanent` and
     `with restart:` are not accepted.
   - `backoff: <expression>` (optional) — this child's `std.restart.Backoff`,
     replacing the supervisor's `backoff` for this child alone; refused on a
@@ -7239,9 +7399,14 @@ fn main() {
     Where it names any other declaration, such as a function, the clause
     still sets no limit and the compiler warns; `stop: none()` calls it.
     The order in which children stop is given by §5.9.4.
-  - `count: <N>` — pool arity. Required on a `pool` child, rejected on a
-    `child` declaration; it has no default, because a pool with a guessed size
-    is a guess about capacity.
+  - `count: <N>` — the number of members a `children` set starts with its
+    supervisor. Accepted only on a `children` set with a key template, and
+    required there; it has no default, because a guessed size is a guess
+    about capacity. Rejected on a `child` declaration.
+  - `max: <N>` (optional, `children` sets only) — the most members the set
+    holds at once. A start beyond it is refused with `StartError.Full`.
+    Without the clause the set has no count limit; the supervisor's memory
+    is its bound.
   - `wired_to: { <param>: <sibling>, ... }` (optional) — passes a sibling
     child's handle to this child's init param.
 - Child actor types must be declared before the supervisor.
@@ -7265,13 +7430,51 @@ before the sibling it is wired to and its stop hooks can still call it. Wiring
 adds no ongoing health cascade: a sibling's crash restarts a dependent only
 when the strategy does.
 
-**Pool arity is a clause, not an init field (normative).** `count:` sits
-beside `restart:` and `stop:` in the child's clause namespace, and the
-braces stay the actor's own key namespace. An actor
-that happens to declare a field named `count` is therefore poolable like any
-other, and its `count` field is set the same way every other field is. The
-two namespaces never collide, so no diagnostic about pool arity can land on a
-user's field.
+**Set size is a clause, not an init field (normative).** `count:` and `max:`
+sit beside `restart:` and `stop:` in the child's clause namespace, and the
+braces stay the actor's own key namespace. An actor that happens to declare a
+field named `count` or `max` can be a set member like any other, and that
+field is set the same way every other field is. The two namespaces never
+collide, so no diagnostic about set size can land on a user's field.
+
+**Children sets (normative).** A member's keys are moved into it when it
+starts. A `transient` or `permanent` set replays them on every restart, so
+each key of such a set must be copyable; a set whose actor takes a resource
+or other affine key is refused unless it is `temporary`. A `temporary`
+member's handle is its incarnation. A `transient` or `permanent` member's
+handle is a stable role, like a `child`'s, and a member that is `Gone`
+(§5.10.1) leaves the set. `stop(member)` and `terminate(member)` retire a
+`temporary` or `transient` member for good.
+
+```hew,ignore
+actor Job {
+    let id: i64;
+    receive fn run(n: i64) {
+        if n < 0 { panic("bad input"); }
+        println(f"job {id}: {n * 2}");
+    }
+}
+
+actor Worker {
+    let shard: i64;
+    receive fn work() {}
+}
+
+supervisor Jobs {
+    strategy: one_for_one;
+    intensity: 10 within 1s;
+    children workers: Worker { shard: 0 } count: 4 restart: permanent;
+    children job: Job max: 10000;
+}
+
+fn main() {
+    let jobs = spawn Jobs;
+    let a = spawn jobs.job { id: 1 }.expect("start");
+    a.run(4).expect("run");
+    stop(jobs);
+    stopped(jobs);
+}
+```
 
 ### 5.2 Restart Semantics (normative)
 
@@ -7348,7 +7551,14 @@ fn main() {
 | `one_for_one`         | Only the crashed child is restarted.                                |
 | `one_for_all`         | All children are stopped; each whose kind restarts is started again (§5.2). |
 | `rest_for_one`        | The crashed child and all children declared after it are stopped; each whose kind restarts is started again. |
-| `simple_one_for_one`  | A pool-oriented strategy; only the specific crashed `pool` child instance is restarted. Required for supervisors that use `pool` declarations. |
+
+A `children` set occupies one sibling position, at its declaration, under
+every strategy. A member's crash is answered for that member alone: its kind
+decides whether it restarts, and no group restart follows. A group restart
+caused by another sibling — any sibling's crash under `one_for_all`, an
+earlier one's under `rest_for_one` — stops the whole set with the rest of the
+group; each member then follows its own kind, so `temporary` members stay
+down. Member restarts charge the supervisor's one intensity budget (§5.4).
 
 A group restart stops the siblings it restarts as a supervisor's own stop
 takes them (§5.9.4): in reverse start order, one at a time, each within its
@@ -7426,7 +7636,7 @@ A replacement that faults in its `init` counts against the budget like any
 crash of its role (§5.5).
 
 An optional `backoff` delays crash recovery per stable child role, including
-nested supervisors and individual pool members. Its first delay is `initial`;
+nested supervisors and individual members of a `children` set. Its first delay is `initial`;
 later failures double it up to `maximum` and never decrease, so a `maximum`
 below `initial` holds the delay at `initial`. `restart.exponential` defaults
 `maximum` to 30 seconds; both durations must be positive.
@@ -7438,7 +7648,7 @@ fails supervisor construction before any child starts.
 A child's `backoff:` clause replaces the supervisor's policy for that child; a
 child without one inherits it. The supervisor's expression runs first, then
 each child's in declaration order, each once per construction. Every member of
-a pool carries its declaration's policy. Under `one_for_all` and
+a `children` set carries its declaration's policy. Under `one_for_all` and
 `rest_for_one`, the crashing child's policy delays the group restart. A
 group restart that replaces a role whose own delayed restart is still pending
 recovers that role's fault and cancels the pending restart, so the group is
@@ -7565,16 +7775,22 @@ fn main() {
   resolves the child name to a static slot and returns `Actor`, which
   re-resolves the current incarnation on every ask or tell. The child name must
   match one of the `child` declarations in the supervisor definition.
-- `sup.pool_name` — a `pool` child's members, addressed by index. The members
-  are fungible: identical children in consecutive slots, each restarting on its
-  own. `len()` is the declared `count:`; `[i]` yields the member's
-  `Actor` and traps out of range, matching `Vec[i]`; `get(i)` yields
-  `Option<Actor>` instead. A negative index and one at or past the
-  count are both out of range.
-- `restarted(sup.child_name)` / `restarted(sup.pool_name[i])` — resume
-  once that one slot is live again after a crash, or is permanently gone,
-  returning `()`: the role's ruling is `Live` or `Gone` (§5.10.1). The retained `Actor` keeps its role identity. A whole pool names many slots and has no single
-  restart signal, so it is not an operand. The form resumes when the role holds
+- `sup.set_name` — a `children` set, as a `Children<A>` handle. `len()`
+  reports how many members it holds now. The handle can be passed to a
+  sibling through `wired_to`. It is local to its node and is not a `#[wire]`
+  value.
+- `spawn sup.set_name { <keys> }` — starts one member, moving its keys in, and
+  returns `Result<A, StartError>`. `StartError` is `Full` when the set is at
+  its `max:`, `Stopping` once the supervisor has begun to stop, and
+  `Faulted(CrashInfo)` when the member faults in `init`; a member's `init`
+  fault fails only that start, not the caller's turn. A refused start hands
+  the moved-in keys back in the error, as a rejected call hands back its
+  request (§2.1.1), so no resource is lost to a refusal.
+- `restarted(sup.child_name)` / `restarted(member)` — resume
+  once that one role is live again after a crash, or is permanently gone,
+  returning `()`: the role's ruling is `Live` or `Gone` (§5.10.1). The retained `Actor` keeps its role identity. A whole set names many roles and has no single
+  restart signal, so its handle is not an operand of `restarted`, `stopped`
+  or `link`. The form resumes when the role holds
   a live incarnation with no crash still awaiting a supervisor's ruling, or when
   the role is permanently gone; a role with nothing pending resumes at once. A
   sibling's crash whose restart takes the role with it counts as the role's
@@ -7665,10 +7881,14 @@ A `panic()` outside an actor unwinds the same way. The generated entry runs
 beneath a runtime-owned catch boundary, so the same LLVM cleanup pads discharge
 the same drop obligations - `#[resource]` closes included - before the process
 ends with the panic status and the panic message on stderr. There is no
-main-context carve-out: cleanup is not conditional on where the call sits. The
-one stack with no boundary is a synchronous lifecycle hook, which runs on the
-spawning thread with no recovery frame beneath it; a panic there is
-process-fatal without cleanup, and the OS reclaims what is left.
+main-context carve-out: cleanup is not conditional on where the call sits.
+
+A panic in an actor lifecycle hook — `init`, `#[on(start)]`, `#[on(stop)]` or
+`#[on(crash)]` — is an ordinary crash of that actor. Its owned state is
+cleaned up and its supervisor sees the crash and rules on it like any other
+(§9.1.2); an unsupervised actor's crash is reported as any other actor's is.
+A fault in `init` while the actor is spawned fails that spawn (§5.5). No
+lifecycle hook ends the program: only `main` does.
 
 The `panic()` builtin triggers the recoverable language-panic path for testing.
 
@@ -7796,8 +8016,8 @@ hew:   restarted from actor #2
 
 The actor is written as its type, `#` and its `ActorId` number (§2.1.4). The
 role is the path of supervisors from the outermost inwards, each written the
-same way, then the child's name, which for a pool member carries its place in
-the pool, as `workers[1]`. A supervisor takes its number once its children are
+same way, then the child's name, which for a member of a `children` set is
+the set's name. A supervisor takes its number once its children are
 constructed; until then it is written as its type alone. A third line names
 the incarnation that last failed in the same role, when there was one. Native
 runs add the source location to the failure line when the build carries it,
@@ -8151,7 +8371,9 @@ declaration order adjusted by `wired_to`, reversed. A child therefore stops
 before the dependency it is wired to, and that dependency still answers its
 stop hook. The stops are serial: each child reaches `Ended` or `Left` before
 the next one is stopped. A nested supervisor stops its own children the same
-way before it ends.
+way before it ends. A `children` set stops at its own position in that order,
+and its members stop in reverse start order, the most recently started first,
+each within the set's `stop:` bound.
 
 Each child is bounded by its own `stop:` clause (§5.10.4): `stop: 0s`
 terminates at once, `stop: 10s` allows ten seconds, and a child with
@@ -9171,17 +9393,16 @@ buffers across chunk boundaries and yields every complete frame in order.
 Malformed input, a complete frame that consumes no buffered bytes, or EOF
 with an incomplete frame produces one terminal `Err`, then EOF. Input and
 codec cleanup finishes before that error is delivered. A clean EOF with no
-buffered bytes produces EOF directly. Decode may suspend through ordinary
-inferred effects. Closing or cancelling the adapter drains any active poll
+buffered bytes produces EOF directly. Decode never suspends: `Codec` is a
+runtime-called hook (§3.6), so an impl whose `decode` or `encode` could
+suspend is refused at the impl. Closing or cancelling the adapter drains any active poll
 and releases its input, buffered bytes and codec. `try_recv()` performs one
 nonblocking poll; pending work belongs to the retained stream after the
 calling function returns.
 
 `output.framed(codec)` consumes a `Sink<bytes>` and a `Codec<T> + Send`
-value, returning `Sink<T>` for `T: Send`. Construction requires the concrete
-encoder, including calls and implicit cleanup through generic helpers, to
-be non-suspending. This requirement belongs to `framed`; ordinary `Codec`
-calls retain inferred suspension. Encode is infallible, so send retains the
+value, returning `Sink<T>` for `T: Send`. Encode never suspends (§3.6).
+Encode is infallible, so send retains the
 ordinary `SendError` admission contract. Accepted partial-write remainders
 are flushed before another item is admitted.
 
@@ -10058,7 +10279,7 @@ stops, and the program is asked to shut down (§5.9.2).
      field is still released, the first failure becomes the actor's failure and
      the later ones are secondary diagnostics (§3.7.8.5).
    Hooks therefore run BEFORE `#[resource]` `close()`, so user logic in a hook can still use resources for goodbye flushes.
-10. A panic in `#[on(start)]` aborts actor startup. The supervisor is notified; `#[on(stop)]` does NOT run, because the actor never reached the *started* state.
+10. A panic in any lifecycle hook is an ordinary crash of the actor, with cleanup, visible to its supervisor (§5.7); it never ends the program. A panic in `#[on(start)]` aborts actor startup: the supervisor is notified, and `#[on(stop)]` does NOT run, because the actor never reached the *started* state.
 11. A supervisor shutdown bound belongs to its child specification (§5.1), not an invented hook argument.
 
 **Compilation:** `#[on(start)]` bodies are appended to the synthesized `_init`
@@ -10438,7 +10659,8 @@ an ordinary name is legal everywhere else:
 | --- | --- |
 | `default` | a machine's fallthrough transition arm |
 | `emit` | a machine transition body's emit statement |
-| `pool`, `count`, `backoff`, `stop` | a supervisor body's pool clause and its child clauses (§5.1) |
+| `children`, `count`, `max`, `backoff`, `stop` | a supervisor body's children-set declaration and its child clauses (§5.1) |
+| `pool` | none: the retired supervisor pool clause, replaced by `children` sets (§5.1) |
 | `events`, `emits`, `reenter`, `initial`, `always`, `completion`, `final`, `parallel`, `region`, `history` | machine declaration headers, state modifiers, and transition triggers and modifiers (§3.11) |
 | `interface` | a service interface declaration (§2.1.1) |
 | `mailbox`, `overflow`, `intensity`, `within`, `shutdown`, `infinity` | actor and supervisor configuration clauses, and `within` a scope deadline (§4.11.3) |
@@ -10744,7 +10966,9 @@ The methods `.try_to_i8()`, `.try_to_i16()`, `.try_to_i32()`, `.try_to_i64()`, `
 13. Logical OR: `||`
 14. Range: `..`, `..=`. A range's bounds are integers, which meet at one type as an arithmetic operator's operands do (§12.1, Numeric conversions); a `char`, float, generic type parameter or other bound is an error, so `'a'..='e'` and `1.0..2.5` are not range values, although `'a'..='z'` is a range pattern (§12.12). Bounded integer ranges are ordinary `Range<T>` values that can be stored, passed to functions and iterated. `.rev()` and `.step_by(positive_step)` transform their selected sequence in source order. The `.start` and `.end` properties expose the original bounds and are read-only; construct a new range to change its bounds. Open endpoints are admitted for range selectors, including indexing and string `get(range)`. At the start of a literal item, `..expr` is the spread of §3.1
 15. Coalescing: `??`
-16. Assignment: `=`, `+=`, `-=`, `*=`, `/=`, `%=`, `&=`, `|=`, `^=`, `<<=`, `>>=`. A compound assignment `x op= v` stores `x op v` in `x`: its operands meet as an operator's do (§12.1, Numeric conversions), so `v` may be a narrower integer of `x`'s signedness, or an `f32` where `x` is an `f64`, and the result must have `x`'s type. It applies to these targets: every operator to an integer; `+=`, `-=`, `*=`, `/=` and `%=` to a float; `&=`, `|=` and `^=` to a `bool`; and `+=` alone to a `string` or `bytes`. On a `duration`, `instant` or `timestamp` an operator applies when `x op v` is defined for the two types (§12.3) and gives `x`'s type: `d += 1s`, `d %= 1s`, `d *= 2` and `d /= 2` on a `duration`, and `t += 5ms` and `t -= 5ms` on an `instant` or `timestamp`; `d *= 2s` and `d /= 2s` are refused, since `d * 2s` has no meaning and `d / 2s` is an `i64`. Any other target is refused at compile time
+16. Assignment: `=`, `+=`, `-=`, `*=`, `/=`, `%=`, `&=`, `|=`, `^=`, `<<=`, `>>=`. A compound assignment `x op= v` stores `x op v` in `x`: its operands meet as an operator's do (§12.1, Numeric conversions), so `v` may be a narrower integer of `x`'s signedness, or an `f32` where `x` is an `f64`, and the result must have `x`'s type. It applies to these targets: every operator to an integer; `+=`, `-=`, `*=`, `/=` and `%=` to a float; `&=`, `|=` and `^=` to a `bool`; and `+=` alone to a `string` or `bytes`. On a `duration`, `instant` or `timestamp` an operator applies when `x op v` is defined for the two types (§12.3) and gives `x`'s type: `d += 1s`, `d %= 1s`, `d *= 2` and `d /= 2` on a `duration`, and `t += 5ms` and `t -= 5ms` on an `instant` or `timestamp`; `d *= 2s` and `d /= 2s` are refused, since `d * 2s` has no meaning and `d / 2s` is an `i64`. On a type that implements the arithmetic traits (§3.6), `+=`, `-=`, `*=`, `/=` and `%=` apply when the matching operator does; the target place is evaluated once and may be updated in place. Any other target is refused at compile time
+
+> **User types and operators:** on a type that is not built in, `+`, binary and unary `-`, `*`, `/` and `%` mean what that type's explicit `Add`, `Sub`, `Neg`, `Mul`, `Div`, `Rem`, `MulBy<N>` or `DivBy<N>` impl says (§3.6); `==`, `!=` and the ordering operators dispatch to `Eq`, `Ord` and `PartialOrd`, and `[]` to `Index`. No other operator dispatches to user code, and precedence never changes.
 
 > **Prefix operators and casts:** a prefix operator applies before `as`, so `-x as i64` is `(-x) as i64`, `-1.5 as u32` is `(-1.5) as u32`, and `!flag as i32` is `(!flag) as i32`. Postfix forms still bind first: `-v.len() as i32` is `(-(v.len())) as i32`. A cast applies to the operand next to it, so `a * b as i64` is `a * (b as i64)`. Write `-(x as i64)` to negate after widening: with `x: i8 = -128`, `-x as i64` traps on the `i8` negation while `-(x as i64)` yields `128`.
 
@@ -11195,6 +11419,7 @@ refuses the name it does not know rather than dropping it.
 | `#[opaque]` | type declaration | Opaque handle whose internal representation is not accessible (§3.10.7). |
 | `#[wire]`, `#[wire(...)]` | type declaration, enum, machine, field, actor receive handler, interface | Wire contract and per-field tag/naming metadata (§7.1, §7.3). An interface accepts only `#[wire(owner = "...")]` (§2.1.1). |
 | `#[serial(...)]` | type declaration, field | Text-key case (`case = ".."`) on a type; text key (`key = ".."`) or `skip` on a field (§7.3.2). On a `#[test]` fn, runs it alone. |
+| `#[open]` | enum declaration | The enum may gain variants: a `match` outside its package must end with `_`, and on the wire an unknown tag decodes to the unknown-variant value (§3.1, §7.3.1.3). |
 | `#[deprecated]` | type declaration | Accepted; no phase consumes it today. Wire field deprecation is the `deprecated` field modifier of §7.2, not this attribute. |
 | `#[test]` | free function | Test entry point (the language guide's Testing chapter). Exempt from the dead-code lint. |
 | `#[bench]` | free function | Optimized host-clock benchmark taking one `std.bench.Bencher`; run with `hew bench`. Exempt from the dead-code lint. |
@@ -11216,8 +11441,8 @@ refuses the name it does not know rather than dropping it.
 | `#[repr(C)]` | named record | Uses C field order, alignment and padding (§3.9.2). |
 
 `#[background]` is a property of the actor type, so every instance of the
-type is background: one spawned directly, a supervisor child and a pool member
-alike. An argument produces `E_ATTRIBUTE_ARGUMENT`; any other position, a
+type is background: one spawned directly, a supervisor child and a member of a
+`children` set alike. An argument produces `E_ATTRIBUTE_ARGUMENT`; any other position, a
 supervisor declaration included, is a compile-time error.
 
 Testing attribute arguments are positional. `test`, `bench`, `serial` and `real_time`
@@ -11605,7 +11830,8 @@ fn main() {
   limits below;
 - an or-pattern `p | q`, which matches when either side does; both sides
   bind the same names;
-- a regex literal `re"..."` against a `string`.
+- a regex literal `re"..."` against a `string`, optionally followed by
+  `as name` to bind its match object (§3.10.8).
 
 ```hew
 fn grade(score: u8) -> string {

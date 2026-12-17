@@ -262,7 +262,6 @@ fn start_error(kind: NodeFailure, message: impl Into<String>) -> c_int {
 
 fn identity_load_error(subject: &str, error: impl std::fmt::Display) -> c_int {
     let message = format!("Node.start: cannot load {subject}: {error}");
-    eprintln!("hew: {message} (fail-closed)");
     start_error(NodeFailure::Key, message)
 }
 

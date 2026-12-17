@@ -3,14 +3,14 @@ import std.crypto.jwt;
 import std.crypto.password;
 import std.encoding.hex;
 
-fn check_token(algorithm: string) {
+fn check_token(algorithm: jwt.Algorithm) {
     let key = "Hew cross-target test data only. This fixture uses a long shared key.";
     let claims = "{\"aud\":\"inventory\",\"exp\":4102444800,\"iss\":\"test.example\",\"sub\":\"fixture\"}";
     let token = jwt.encode(claims, key, algorithm).expect("issue the test token");
     assert(jwt.decode_with_policy(token, key, algorithm, "test.example", "inventory").expect("verify the test token") == claims);
     assert(!jwt.validate_with_policy(token, key, algorithm, "test.example", "shipping"));
     match jwt.decode_with_policy(token, key + " other", algorithm, "test.example", "inventory") {
-        .Err(jwt.JwtError.SignatureInvalid) => (),
+        .Err(jwt.JwtError.SignatureInvalid(detail)) => assert(!detail.is_empty()),
         _ => panic("a different key must fail signature validation"),
     }
     assert(jwt.encode(claims, "short", algorithm).is_err());
@@ -19,16 +19,19 @@ fn check_token(algorithm: string) {
 }
 
 fn main() {
-    check_token("HS256");
-    check_token("HS384");
-    check_token("HS512");
+    check_token(jwt.Algorithm.Hs256);
+    check_token(jwt.Algorithm.Hs384);
+    check_token(jwt.Algorithm.Hs512);
     let text = "Hew test input";
     let first = password.hash_custom(text, 1).expect("produce a salted hash");
     let second = password.hash_custom(text, 1).expect("use fresh entropy");
     assert(first != second);
     assert(password.verify(text, first).expect("matching input"));
     assert(!password.verify("another test input", second).expect("different input"));
-    assert(password.verify(text, "invalid").is_err());
+    match password.verify(text, "invalid") {
+        .Err(password.PasswordError.MalformedHash(detail)) => assert(!detail.is_empty()),
+        _ => panic("invalid PHC string must return MalformedHash with detail"),
+    }
     assert(password.verify(text, "$argon2id$v=19$m=19456,t=2,p=1").is_err());
     println("password checks passed");
 }

@@ -7,21 +7,52 @@ use hew_auth::jwt;
 pub use hew_auth::jwt::HewJwtError;
 use hew_cabi::string::{string_as_str, string_from_str, HewString};
 
-/// Store `err` in the per-actor slot by encoding its discriminant as a string.
+/// Store `err` and its diagnostic detail in the per-actor slot as `"<code>:<detail>"`.
 ///
-/// `HewJwtError` has only unit variants 0..=7 with no payload, so the integer
-/// discriminant round-trips losslessly. When `err` is `None` the slot is cleared
-/// (matching the "no entry == None" invariant).
-fn set_last_jwt_error(err: HewJwtError) {
+/// When `err` is `None` the slot is cleared (matching the "no entry == None"
+/// invariant).
+fn set_last_jwt_error_detail(err: HewJwtError, detail: &str) {
     if err == HewJwtError::None {
         hew_runtime::parse_error_slot::clear_error(
             hew_runtime::parse_error_slot::ErrorSlotKind::Jwt,
         );
     } else {
+        let encoded = if detail.is_empty() {
+            (err as i32).to_string()
+        } else {
+            format!("{}:{detail}", err as i32)
+        };
         hew_runtime::parse_error_slot::set_error(
             hew_runtime::parse_error_slot::ErrorSlotKind::Jwt,
-            (err as i32).to_string(),
+            encoded,
         );
+    }
+}
+
+fn decode_jwt_slot(slot: &str) -> (HewJwtError, &str) {
+    let (code_str, detail) = slot.split_once(':').unwrap_or((slot, ""));
+    // The explicit `3 => TokenMalformed` arm documents the real discriminant
+    // for that error; the `_` arm is the distinct fail-closed catch-all for a
+    // poisoned slot. They intentionally share a body — keep both for clarity.
+    #[allow(
+        clippy::match_same_arms,
+        reason = "explicit code-3 mapping and the fail-closed catch-all are intentionally distinct"
+    )]
+    match code_str.parse::<i32>().unwrap_or(-1) {
+        1 => (HewJwtError::AlgorithmUnsupported, detail),
+        2 => (HewJwtError::InvalidKey, detail),
+        3 => (HewJwtError::TokenMalformed, detail),
+        4 => (HewJwtError::SignatureInvalid, detail),
+        5 => (HewJwtError::ClaimsExpired, detail),
+        6 => (HewJwtError::AllocationFailure, detail),
+        7 => (HewJwtError::ClaimsInvalid, detail),
+        // Fail closed: a present slot only ever holds discriminants 1..=7 (the
+        // `None` case clears the slot, so it returns early above). Any other
+        // value here is a poisoned slot — an unparseable string, an out-of-range
+        // code, or a stored `0`. Mapping it to `None` would read a swallowed
+        // crypto error as success; surface `TokenMalformed` instead so a
+        // poisoned slot never silently decodes to Ok.
+        _ => (HewJwtError::TokenMalformed, "corrupted JWT error slot"),
     }
 }
 
@@ -37,39 +68,37 @@ fn last_jwt_error() -> HewJwtError {
     else {
         return HewJwtError::None;
     };
-    // The explicit `3 => TokenMalformed` arm documents the real discriminant
-    // for that error; the `_` arm is the distinct fail-closed catch-all for a
-    // poisoned slot. They intentionally share a body — keep both for clarity.
-    #[allow(
-        clippy::match_same_arms,
-        reason = "explicit code-3 mapping and the fail-closed catch-all are intentionally distinct"
-    )]
-    match s.parse::<i32>().unwrap_or(-1) {
-        1 => HewJwtError::AlgorithmUnsupported,
-        2 => HewJwtError::InvalidKey,
-        3 => HewJwtError::TokenMalformed,
-        4 => HewJwtError::SignatureInvalid,
-        5 => HewJwtError::ClaimsExpired,
-        6 => HewJwtError::AllocationFailure,
-        7 => HewJwtError::ClaimsInvalid,
-        // Fail closed: a present slot only ever holds discriminants 1..=7 (the
-        // `None` case clears the slot, so it returns early above). Any other
-        // value here is a poisoned slot — an unparseable string, an out-of-range
-        // code, or a stored `0`. Mapping it to `None` would read a swallowed
-        // crypto error as success; surface `TokenMalformed` instead so a
-        // poisoned slot never silently decodes to Ok.
-        _ => HewJwtError::TokenMalformed,
-    }
+    decode_jwt_slot(&s).0
 }
 
 // ---------------------------------------------------------------------------
 // C ABI exports
 // ---------------------------------------------------------------------------
 
-/// Return the last JWT error recorded by the entry points below.
+/// Return the last JWT error code recorded by the entry points below.
 #[no_mangle]
 pub extern "C" fn hew_jwt_last_error_code() -> i32 {
     last_jwt_error() as i32
+}
+
+/// Return the diagnostic detail string for the last JWT error recorded by the
+/// entry points below.
+///
+/// Returns an owned managed string (release with `hew_string_drop`), or null
+/// when no error detail is present.
+#[no_mangle]
+pub extern "C" fn hew_jwt_last_error() -> *mut HewString {
+    let Some(s) =
+        hew_runtime::parse_error_slot::get_error(hew_runtime::parse_error_slot::ErrorSlotKind::Jwt)
+    else {
+        return std::ptr::null_mut();
+    };
+    let (_, detail) = decode_jwt_slot(&s);
+    if detail.is_empty() {
+        std::ptr::null_mut()
+    } else {
+        string_from_str(detail)
+    }
 }
 
 /// Encode a JWT, returning the token as a managed string.
@@ -90,11 +119,11 @@ pub unsafe extern "C" fn hew_jwt_encode_hew(
     let secret_str = unsafe { string_as_str(secret) };
     match jwt::encode(payload_str, secret_str, algo) {
         Ok(token) => {
-            set_last_jwt_error(HewJwtError::None);
+            set_last_jwt_error_detail(HewJwtError::None, "");
             string_from_str(&token)
         }
         Err(err) => {
-            set_last_jwt_error(err);
+            set_last_jwt_error_detail(err.code, &err.detail);
             std::ptr::null_mut()
         }
     }
@@ -118,11 +147,11 @@ pub unsafe extern "C" fn hew_jwt_decode_hew(
     let secret_str = unsafe { string_as_str(secret) };
     match jwt::decode(token_str, secret_str, algo, None) {
         Ok(json) => {
-            set_last_jwt_error(HewJwtError::None);
+            set_last_jwt_error_detail(HewJwtError::None, "");
             string_from_str(&json)
         }
         Err(err) => {
-            set_last_jwt_error(err);
+            set_last_jwt_error_detail(err.code, &err.detail);
             std::ptr::null_mut()
         }
     }
@@ -156,11 +185,11 @@ pub unsafe extern "C" fn hew_jwt_decode_with_policy_hew(
     };
     match jwt::decode(token_str, secret_str, algo, Some((issuer, audience))) {
         Ok(json) => {
-            set_last_jwt_error(HewJwtError::None);
+            set_last_jwt_error_detail(HewJwtError::None, "");
             string_from_str(&json)
         }
         Err(err) => {
-            set_last_jwt_error(err);
+            set_last_jwt_error_detail(err.code, &err.detail);
             std::ptr::null_mut()
         }
     }
@@ -181,17 +210,23 @@ pub unsafe extern "C" fn hew_jwt_decode_with_policy_hew(
 pub unsafe extern "C" fn hew_jwt_decode_insecure(token: *const HewString) -> *mut HewString {
     // SAFETY: token is null (canonical empty) or a live managed string.
     let token_str = unsafe { string_as_str(token) };
-    if let Ok(json) = jwt::decode_insecure(token_str) {
-        let result = string_from_str(&json);
-        set_last_jwt_error(if result.is_null() {
-            HewJwtError::AllocationFailure
-        } else {
-            HewJwtError::None
-        });
-        result
-    } else {
-        set_last_jwt_error(HewJwtError::TokenMalformed);
-        std::ptr::null_mut()
+    match jwt::decode_insecure(token_str) {
+        Ok(json) => {
+            let result = string_from_str(&json);
+            if result.is_null() {
+                set_last_jwt_error_detail(
+                    HewJwtError::AllocationFailure,
+                    "failed to allocate managed JWT claims string",
+                );
+            } else {
+                set_last_jwt_error_detail(HewJwtError::None, "");
+            }
+            result
+        }
+        Err(err) => {
+            set_last_jwt_error_detail(err.code, &err.detail);
+            std::ptr::null_mut()
+        }
     }
 }
 
@@ -435,12 +470,19 @@ mod tests {
         ];
 
         for variant in variants {
-            set_last_jwt_error(variant);
+            set_last_jwt_error_detail(variant, "test diagnostic detail");
             let recovered = last_jwt_error();
             assert_eq!(
                 recovered, variant,
                 "error variant {variant:?} did not round-trip through error slot"
             );
+            // SAFETY: hew_jwt_last_error returns null or an owned managed string.
+            let detail = unsafe { take(hew_jwt_last_error()) };
+            if variant == HewJwtError::None {
+                assert!(detail.is_none());
+            } else {
+                assert_eq!(detail.as_deref(), Some("test diagnostic detail"));
+            }
         }
     }
 

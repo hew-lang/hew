@@ -2,7 +2,7 @@
 
 use hew_runtime::async_io::library::{
     submit_blocking_job, submit_connect_job, submit_listener_job, submit_socket_job,
-    take_library_result, OperationKind, SocketCancellation,
+    take_library_result, OperationKind, SocketCancellation, CANCELLED_ERRNO,
 };
 use hew_runtime::async_io::{AsyncIoStatus, HewAsyncIo};
 use hew_runtime::wake::HewWaker;
@@ -330,6 +330,8 @@ pub unsafe extern "C" fn hew_async_ws_take_send(
     }
 }
 
+type Accepted = Result<HewWsConn, ConnectError>;
+
 /// Submit an accept without lending the source server to the blocking worker.
 ///
 /// # Safety
@@ -343,16 +345,36 @@ pub unsafe extern "C" fn hew_async_ws_server_accept(
     let inner = unsafe { server.as_ref() }.map(|server| Arc::clone(&server.inner));
     // SAFETY: the caller lends the descriptor; the job retains its own server.
     unsafe {
-        submit_listener_job(waker, move |cancellation| {
-            let inner = inner?;
-            let _accept_guard = inner.active_accepts.begin(&inner.cancel)?;
+        submit_listener_job(waker, move |cancellation| -> Accepted {
+            let Some(inner) = inner else {
+                return Err((
+                    WS_INVALID_ARGUMENT,
+                    "websocket.accept: null server".to_owned(),
+                ));
+            };
+            let Some(_accept_guard) = inner.active_accepts.begin(&inner.cancel) else {
+                return Err((
+                    i64::from(CANCELLED_ERRNO),
+                    "websocket.accept: server closed".to_owned(),
+                ));
+            };
             match accept_connection(&inner, Some(cancellation)) {
-                HewWsAcceptResult::Accepted(ws) => {
-                    inner.active_accepts.publish_if_open(&inner.cancel, || {
+                HewWsAcceptResult::Accepted(ws) => inner
+                    .active_accepts
+                    .publish_if_open(&inner.cancel, || {
                         HewWsConn::new(*ws, None, Some(inner.runtime))
                     })
-                }
-                HewWsAcceptResult::Cancelled | HewWsAcceptResult::Error => None,
+                    .ok_or_else(|| {
+                        (
+                            i64::from(CANCELLED_ERRNO),
+                            "websocket.accept: server closed".to_owned(),
+                        )
+                    }),
+                HewWsAcceptResult::Cancelled => Err((
+                    i64::from(CANCELLED_ERRNO),
+                    "websocket.accept: cancelled".to_owned(),
+                )),
+                HewWsAcceptResult::Error(errno, detail) => Err((errno, detail)),
             }
         })
     }
@@ -369,8 +391,17 @@ pub unsafe extern "C" fn hew_async_ws_take_accept(
 ) -> i32 {
     // SAFETY: the caller owns the matching request and its output storage.
     unsafe {
-        if let Some(connection) = take_library_result::<Option<HewWsConn>>(operation) {
-            *out = connection.map_or(std::ptr::null_mut(), |conn| Box::into_raw(Box::new(conn)));
+        if let Some(accepted) = take_library_result::<Accepted>(operation) {
+            match accepted {
+                Ok(conn) => {
+                    clear_ws_last_error();
+                    *out = Box::into_raw(Box::new(conn));
+                }
+                Err((errno, detail)) => {
+                    set_ws_last_error(errno, detail);
+                    *out = std::ptr::null_mut();
+                }
+            }
             1
         } else if record_operation_failure(operation, "WebSocket accept failed") {
             *out = std::ptr::null_mut();

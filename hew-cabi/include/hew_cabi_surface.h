@@ -24,10 +24,10 @@ struct hew_cabi_manifest_row {
   const char *release_symbol;
 };
 
-#define HEW_CABI_MANIFEST_FUNCTION_COUNT 1405u
+#define HEW_CABI_MANIFEST_FUNCTION_COUNT 1423u
 #define HEW_CABI_MANIFEST_STATIC_COUNT 25u
 
-static const struct hew_cabi_manifest_row hew_cabi_manifest_functions[1405] = {
+static const struct hew_cabi_manifest_row hew_cabi_manifest_functions[1423] = {
     {"hew_actor_abort_construction",
      "{\"native\": \"fn hew_actor_abort_construction( HewLocalPidId, *mut "
      "HewCoroState, )\", \"wasm32-wasip1\": \"fn hew_actor_abort_construction( "
@@ -1743,6 +1743,16 @@ static const struct hew_cabi_manifest_row hew_cabi_manifest_functions[1405] = {
      "HewString\"}",
      "native,wasm32-wasip1", "stable-stdlib", "not-applicable",
      "no-in-signature-extent", HEW_CABI_OWNERSHIP_FRESH, "hew_string_drop"},
+    {"hew_compress_last_error_kind",
+     "{\"native\": \"fn hew_compress_last_error_kind() -> i32\", "
+     "\"wasm32-wasip1\": \"fn hew_compress_last_error_kind() -> i32\"}",
+     "native,wasm32-wasip1", "stable-stdlib", "not-applicable",
+     "not-applicable", HEW_CABI_OWNERSHIP_NONE, NULL},
+    {"hew_compress_last_error_limit",
+     "{\"native\": \"fn hew_compress_last_error_limit() -> i64\", "
+     "\"wasm32-wasip1\": \"fn hew_compress_last_error_limit() -> i64\"}",
+     "native,wasm32-wasip1", "stable-stdlib", "not-applicable",
+     "not-applicable", HEW_CABI_OWNERSHIP_NONE, NULL},
     {"hew_connection_is_valid",
      "{\"native\": \"fn hew_connection_is_valid( c_int) -> bool\"}", "native",
      "stable", "not-applicable", "not-applicable", HEW_CABI_OWNERSHIP_NONE,
@@ -2273,6 +2283,17 @@ static const struct hew_cabi_manifest_row hew_cabi_manifest_functions[1405] = {
      "{\"native\": \"fn hew_dist_setup_race_kind() -> i64\"}", "native",
      "non-declarable", "not-applicable", "not-applicable",
      HEW_CABI_OWNERSHIP_UNMEASURED, NULL},
+    {"hew_dns_last_errno", "{\"native\": \"fn hew_dns_last_errno() -> i32\"}",
+     "native", "stable-stdlib", "not-applicable", "not-applicable",
+     HEW_CABI_OWNERSHIP_NONE, NULL},
+    {"hew_dns_last_error",
+     "{\"native\": \"fn hew_dns_last_error() -> *mut HewString\"}", "native",
+     "stable-stdlib", "not-applicable", "no-in-signature-extent",
+     HEW_CABI_OWNERSHIP_FRESH, "hew_string_drop"},
+    {"hew_dns_last_error_kind",
+     "{\"native\": \"fn hew_dns_last_error_kind() -> i32\"}", "native",
+     "stable-stdlib", "not-applicable", "not-applicable",
+     HEW_CABI_OWNERSHIP_NONE, NULL},
     {"hew_dns_lookup_host",
      "{\"native\": \"fn hew_dns_lookup_host( *const HewString) -> *mut "
      "HewString\"}",
@@ -3611,6 +3632,14 @@ static const struct hew_cabi_manifest_row hew_cabi_manifest_functions[1405] = {
      "{\"native\": \"fn hew_http_last_error() -> *mut HewString\"}", "native",
      "stable-stdlib", "not-applicable", "no-in-signature-extent",
      HEW_CABI_OWNERSHIP_FRESH, "hew_string_drop"},
+    {"hew_http_last_error_kind",
+     "{\"native\": \"fn hew_http_last_error_kind() -> i32\"}", "native",
+     "stable-stdlib", "not-applicable", "not-applicable",
+     HEW_CABI_OWNERSHIP_NONE, NULL},
+    {"hew_http_last_error_limit",
+     "{\"native\": \"fn hew_http_last_error_limit() -> i64\"}", "native",
+     "stable-stdlib", "not-applicable", "not-applicable",
+     HEW_CABI_OWNERSHIP_NONE, NULL},
     {"hew_http_last_listen_errno",
      "{\"native\": \"fn hew_http_last_listen_errno() -> i64\"}", "native",
      "stable-stdlib", "not-applicable", "not-applicable",
@@ -4107,6 +4136,11 @@ static const struct hew_cabi_manifest_row hew_cabi_manifest_functions[1405] = {
      "HewString\"}",
      "native,wasm32-wasip1", "stable-stdlib", "not-applicable",
      "no-in-signature-extent", HEW_CABI_OWNERSHIP_FRESH, "hew_string_drop"},
+    {"hew_jwt_last_error",
+     "{\"native\": \"fn hew_jwt_last_error() -> *mut HewString\", "
+     "\"wasm32-wasip1\": \"fn hew_jwt_last_error() -> *mut HewString\"}",
+     "native,wasm32-wasip1", "stable-stdlib", "not-applicable",
+     "no-in-signature-extent", HEW_CABI_OWNERSHIP_FRESH, "hew_string_drop"},
     {"hew_jwt_last_error_code",
      "{\"native\": \"fn hew_jwt_last_error_code() -> i32\", \"wasm32-wasip1\": "
      "\"fn hew_jwt_last_error_code() -> i32\"}",
@@ -4530,6 +4564,11 @@ static const struct hew_cabi_manifest_row hew_cabi_manifest_functions[1405] = {
      "\"wasm32-wasip1\": \"fn hew_msgpack_last_error() -> *mut HewString\"}",
      "native,wasm32-wasip1", "stable-stdlib", "not-applicable",
      "no-in-signature-extent", HEW_CABI_OWNERSHIP_FRESH, "hew_string_drop"},
+    {"hew_msgpack_last_error_kind",
+     "{\"native\": \"fn hew_msgpack_last_error_kind() -> i32\", "
+     "\"wasm32-wasip1\": \"fn hew_msgpack_last_error_kind() -> i32\"}",
+     "native,wasm32-wasip1", "stable-stdlib", "not-applicable",
+     "not-applicable", HEW_CABI_OWNERSHIP_NONE, NULL},
     {"hew_msgpack_to_json_hew",
      "{\"native\": \"fn hew_msgpack_to_json_hew( *const BytesTriple) -> *mut "
      "HewString\", \"wasm32-wasip1\": \"fn hew_msgpack_to_json_hew( *const "
@@ -4747,6 +4786,16 @@ static const struct hew_cabi_manifest_row hew_cabi_manifest_functions[1405] = {
      "*const HewString, i32, ) -> *mut HewString\"}",
      "native,wasm32-wasip1", "stable-stdlib", "not-applicable",
      "no-in-signature-extent", HEW_CABI_OWNERSHIP_FRESH, "hew_string_drop"},
+    {"hew_password_last_error",
+     "{\"native\": \"fn hew_password_last_error() -> *mut HewString\", "
+     "\"wasm32-wasip1\": \"fn hew_password_last_error() -> *mut HewString\"}",
+     "native,wasm32-wasip1", "stable-stdlib", "not-applicable",
+     "no-in-signature-extent", HEW_CABI_OWNERSHIP_FRESH, "hew_string_drop"},
+    {"hew_password_last_error_kind",
+     "{\"native\": \"fn hew_password_last_error_kind() -> i32\", "
+     "\"wasm32-wasip1\": \"fn hew_password_last_error_kind() -> i32\"}",
+     "native,wasm32-wasip1", "stable-stdlib", "not-applicable",
+     "not-applicable", HEW_CABI_OWNERSHIP_NONE, NULL},
     {"hew_password_verify",
      "{\"native\": \"fn hew_password_verify( *const HewString, *const "
      "HewString, ) -> i32\", \"wasm32-wasip1\": \"fn hew_password_verify( "
@@ -5012,10 +5061,17 @@ static const struct hew_cabi_manifest_row hew_cabi_manifest_functions[1405] = {
      "{\"native\": \"fn hew_quic_event_kind( *const HewQuicEvent) -> c_int\"}",
      "native", "stable-stdlib", "not-applicable", "no-in-signature-extent",
      HEW_CABI_OWNERSHIP_NONE, NULL},
+    {"hew_quic_last_errno", "{\"native\": \"fn hew_quic_last_errno() -> i64\"}",
+     "native", "stable-stdlib", "not-applicable", "not-applicable",
+     HEW_CABI_OWNERSHIP_NONE, NULL},
     {"hew_quic_last_error",
      "{\"native\": \"fn hew_quic_last_error() -> *mut HewString\"}", "native",
      "stable-stdlib", "not-applicable", "no-in-signature-extent",
      HEW_CABI_OWNERSHIP_FRESH, "hew_string_drop"},
+    {"hew_quic_last_error_kind",
+     "{\"native\": \"fn hew_quic_last_error_kind() -> c_int\"}", "native",
+     "stable-stdlib", "not-applicable", "not-applicable",
+     HEW_CABI_OWNERSHIP_NONE, NULL},
     {"hew_quic_new_client",
      "{\"native\": \"fn hew_quic_new_client() -> *mut HewQuicEndpoint\"}",
      "native", "stable-stdlib", "not-applicable", "no-in-signature-extent",
@@ -5843,6 +5899,14 @@ static const struct hew_cabi_manifest_row hew_cabi_manifest_functions[1405] = {
      "{\"native\": \"fn hew_smtp_last_error() -> *mut HewString\"}", "native",
      "stable-stdlib", "not-applicable", "no-in-signature-extent",
      HEW_CABI_OWNERSHIP_FRESH, "hew_string_drop"},
+    {"hew_smtp_last_error_code",
+     "{\"native\": \"fn hew_smtp_last_error_code() -> i64\"}", "native",
+     "stable-stdlib", "not-applicable", "not-applicable",
+     HEW_CABI_OWNERSHIP_NONE, NULL},
+    {"hew_smtp_last_error_kind",
+     "{\"native\": \"fn hew_smtp_last_error_kind() -> i32\"}", "native",
+     "stable-stdlib", "not-applicable", "not-applicable",
+     HEW_CABI_OWNERSHIP_NONE, NULL},
     {"hew_smtp_was_cancelled",
      "{\"native\": \"fn hew_smtp_was_cancelled() -> bool\"}", "native",
      "stable-stdlib", "not-applicable", "not-applicable",
@@ -6697,10 +6761,17 @@ static const struct hew_cabi_manifest_row hew_cabi_manifest_functions[1405] = {
      "{\"native\": \"fn hew_tls_is_valid( *const HewTlsStream) -> bool\"}",
      "native", "stable-stdlib", "not-applicable", "no-in-signature-extent",
      HEW_CABI_OWNERSHIP_NONE, NULL},
+    {"hew_tls_last_errno", "{\"native\": \"fn hew_tls_last_errno() -> i64\"}",
+     "native", "stable-stdlib", "not-applicable", "not-applicable",
+     HEW_CABI_OWNERSHIP_NONE, NULL},
     {"hew_tls_last_error",
      "{\"native\": \"fn hew_tls_last_error() -> *mut HewString\"}", "native",
      "stable-stdlib", "not-applicable", "no-in-signature-extent",
      HEW_CABI_OWNERSHIP_FRESH, "hew_string_drop"},
+    {"hew_tls_last_error_kind",
+     "{\"native\": \"fn hew_tls_last_error_kind() -> i32\"}", "native",
+     "stable-stdlib", "not-applicable", "not-applicable",
+     HEW_CABI_OWNERSHIP_NONE, NULL},
     {"hew_tls_read_result",
      "{\"native\": \"fn hew_tls_read_result( *mut HewTlsStream, c_int, ) -> "
      "HewTlsReadResult\"}",
@@ -6964,6 +7035,11 @@ static const struct hew_cabi_manifest_row hew_cabi_manifest_functions[1405] = {
      "*const HewString, ) -> *mut HewUrl\"}",
      "native,wasm32-wasip1", "stable-stdlib", "not-applicable",
      "no-in-signature-extent", HEW_CABI_OWNERSHIP_FRESH, "hew_url_free"},
+    {"hew_url_last_error",
+     "{\"native\": \"fn hew_url_last_error() -> *mut HewString\", "
+     "\"wasm32-wasip1\": \"fn hew_url_last_error() -> *mut HewString\"}",
+     "native,wasm32-wasip1", "stable-stdlib", "not-applicable",
+     "no-in-signature-extent", HEW_CABI_OWNERSHIP_FRESH, "hew_string_drop"},
     {"hew_url_parse",
      "{\"native\": \"fn hew_url_parse( *const HewString) -> *mut HewUrl\", "
      "\"wasm32-wasip1\": \"fn hew_url_parse( *const HewString) -> *mut "

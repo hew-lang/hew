@@ -31,101 +31,132 @@
 //! }
 //! ```
 
-/// A codec failure, with the codec's reason.
+/// Why a compression or decompression call failed.
 pub enum CompressError {
-    /// Compressing failed.
-    Compress(string);
-    /// Decompressing failed: corrupt input, or output past `max_output_len`.
-    Decompress(string);
+    /// The caller passed a negative or out-of-range `max_output_len`.
+    InvalidLimit(i64);
+    /// The output exceeded the caller-supplied `max_output_len` cap.
+    OutputLimitExceeded(i64);
+    /// The compressed input stream was malformed, truncated, or failed integrity checks.
+    CorruptInput(string);
+    /// The codec failed for another reason (for example invalid buffer or allocation failure).
+    CodecFailed(string);
+}
+
+impl Display for CompressError {
+    fn fmt(self) -> string {
+        match self {
+            CompressError.InvalidLimit(limit) => f"compress: invalid output limit {limit}",
+            CompressError.OutputLimitExceeded(limit) => f"compress: output exceeded {limit} byte limit",
+            CompressError.CorruptInput(reason) => f"compress: corrupt input: {reason}",
+            CompressError.CodecFailed(reason) => f"compress: codec failed: {reason}",
+        }
+    }
 }
 
 impl Error for CompressError {}
 
+// Structured error-kind tags mirrored from `hew-std/src/compress.rs`.
+const COMPRESS_ERROR_OK: i32 = 0;
+
+const COMPRESS_ERROR_INVALID_LIMIT: i32 = 1;
+
+const COMPRESS_ERROR_OUTPUT_LIMIT_EXCEEDED: i32 = 2;
+
+const COMPRESS_ERROR_CORRUPT_INPUT: i32 = 3;
+
+/// Read and clear the structured error from the most recent codec call, if any.
+fn last_error() -> Option<CompressError> {
+    let kind = unsafe {
+        hew_compress_last_error_kind()
+    };
+    if kind == COMPRESS_ERROR_OK {
+        return .None;
+    }
+    let limit = unsafe {
+        hew_compress_last_error_limit()
+    };
+    let reason = unsafe {
+        hew_compress_last_error_hew()
+    };
+    if kind == COMPRESS_ERROR_INVALID_LIMIT {
+        .Some(CompressError.InvalidLimit(limit))
+    } else if kind == COMPRESS_ERROR_OUTPUT_LIMIT_EXCEEDED {
+        .Some(CompressError.OutputLimitExceeded(limit))
+    } else if kind == COMPRESS_ERROR_CORRUPT_INPUT {
+        .Some(CompressError.CorruptInput(reason))
+    } else {
+        .Some(CompressError.CodecFailed(reason))
+    }
+}
+
 /// Gzip-compress `data` without panicking.
 ///
-/// Fails with `CompressError.Compress` on codec failure. Empty output alone
-/// does not indicate failure.
-pub fn gzip_compress(data: bytes) -> bytes fails CompressError {
+/// Returns `Err(CompressError)` on codec failure. Empty output alone does not
+/// indicate failure.
+pub fn gzip_compress(data: bytes) -> Result<bytes, CompressError> {
     let out = unsafe {
         hew_gzip_compress_hew(data)
     };
-    let reason = unsafe {
-        hew_compress_last_error_hew()
-    };
-    if reason.len() > 0 {
-        return error CompressError.Compress(reason);
+    match last_error() {
+        .Some(err) => .Err(err),
+        .None => .Ok(out),
     }
-    out
 }
 
 /// Gzip-decompress `data` without panicking.
-pub fn gzip_decompress(data: bytes, max_output_len: i64) -> bytes fails CompressError {
+pub fn gzip_decompress(data: bytes, max_output_len: i64) -> Result<bytes, CompressError> {
     let out = unsafe {
         hew_gzip_decompress_hew(data, max_output_len)
     };
-    let reason = unsafe {
-        hew_compress_last_error_hew()
-    };
-    if reason.len() > 0 {
-        return error CompressError.Decompress(reason);
+    match last_error() {
+        .Some(err) => .Err(err),
+        .None => .Ok(out),
     }
-    out
 }
 
 /// Deflate-compress `data` (raw DEFLATE) without panicking.
-pub fn deflate_compress(data: bytes) -> bytes fails CompressError {
+pub fn deflate_compress(data: bytes) -> Result<bytes, CompressError> {
     let out = unsafe {
         hew_deflate_compress_hew(data)
     };
-    let reason = unsafe {
-        hew_compress_last_error_hew()
-    };
-    if reason.len() > 0 {
-        return error CompressError.Compress(reason);
+    match last_error() {
+        .Some(err) => .Err(err),
+        .None => .Ok(out),
     }
-    out
 }
 
 /// Deflate-decompress `data` (raw DEFLATE) without panicking.
-pub fn deflate_decompress(data: bytes, max_output_len: i64) -> bytes fails CompressError {
+pub fn deflate_decompress(data: bytes, max_output_len: i64) -> Result<bytes, CompressError> {
     let out = unsafe {
         hew_deflate_decompress_hew(data, max_output_len)
     };
-    let reason = unsafe {
-        hew_compress_last_error_hew()
-    };
-    if reason.len() > 0 {
-        return error CompressError.Decompress(reason);
+    match last_error() {
+        .Some(err) => .Err(err),
+        .None => .Ok(out),
     }
-    out
 }
 
 /// Zlib-compress `data` without panicking.
-pub fn zlib_compress(data: bytes) -> bytes fails CompressError {
+pub fn zlib_compress(data: bytes) -> Result<bytes, CompressError> {
     let out = unsafe {
         hew_zlib_compress_hew(data)
     };
-    let reason = unsafe {
-        hew_compress_last_error_hew()
-    };
-    if reason.len() > 0 {
-        return error CompressError.Compress(reason);
+    match last_error() {
+        .Some(err) => .Err(err),
+        .None => .Ok(out),
     }
-    out
 }
 
 /// Zlib-decompress `data` without panicking.
-pub fn zlib_decompress(data: bytes, max_output_len: i64) -> bytes fails CompressError {
+pub fn zlib_decompress(data: bytes, max_output_len: i64) -> Result<bytes, CompressError> {
     let out = unsafe {
         hew_zlib_decompress_hew(data, max_output_len)
     };
-    let reason = unsafe {
-        hew_compress_last_error_hew()
-    };
-    if reason.len() > 0 {
-        return error CompressError.Decompress(reason);
+    match last_error() {
+        .Some(err) => .Err(err),
+        .None => .Ok(out),
     }
-    out
 }
 
 // ── FFI bindings ──────────────────────────────────────────────────────
@@ -137,4 +168,6 @@ extern "C" {
     fn hew_zlib_compress_hew(data: bytes) -> bytes;
     fn hew_zlib_decompress_hew(data: bytes, max_output_len: i64) -> bytes;
     fn hew_compress_last_error_hew() -> string;
+    fn hew_compress_last_error_kind() -> i32;
+    fn hew_compress_last_error_limit() -> i64;
 }

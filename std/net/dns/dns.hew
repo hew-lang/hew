@@ -26,41 +26,67 @@
 
 import std.net;
 
+// DNS error-kind tags mirrored from `hew-std/src/dns.rs`.
+const DNS_ERR_INVALID_INPUT: i32 = 1;
+
+const DNS_ERR_TIMED_OUT: i32 = 2;
+
+const DNS_ERR_NOT_FOUND: i32 = 3;
+
+const DNS_ERR_IO: i32 = 4;
+
+const DNS_ERR_CANCELLED: i32 = 5;
+
+fn last_dns_error() -> net.NetError {
+    unsafe {
+        let kind = hew_dns_last_error_kind();
+        let errno = hew_dns_last_errno() as i64;
+        let detail = hew_dns_last_error();
+        if kind == DNS_ERR_INVALID_INPUT {
+            net.NetError.InvalidArgument(detail)
+        } else if kind == DNS_ERR_TIMED_OUT {
+            net.NetError.TimedOut(errno)
+        } else if kind == DNS_ERR_CANCELLED {
+            net.NetError.Cancelled(errno)
+        } else if kind == DNS_ERR_NOT_FOUND {
+            net.NetError.AddressNotAvailable(errno)
+        } else if kind == DNS_ERR_IO {
+            net.net_error_from_parts(0, errno, detail)
+        } else if !detail.is_empty() {
+            net.NetError.Message(detail)
+        } else {
+            net.net_error_from_errno(errno)
+        }
+    }
+}
+
 /// Resolve a hostname to all associated IP addresses.
 ///
-/// Returns `Err(NetError.Other(0))` when the hostname cannot be resolved.
-/// Use this when structured error handling with `?` is preferred over an
-/// empty-vector sentinel.
-///
-/// Note: DNS has no OS errno channel; the errno payload is always 0.
-/// A follow-up issue will wire errno once hew_dns_resolve exposes it.
+/// Returns `Err(net.NetError)` when the hostname is invalid, cannot be
+/// resolved, times out, is cancelled, or hits an OS resolver error.
 pub fn resolve(hostname: string) -> Result<Vec<string>, net.NetError> {
     let addrs = unsafe {
         hew_dns_resolve(hostname)
     };
-    if addrs.len() == 0 { .Err(net.net_error_from_errno(0)) } else { .Ok(addrs) }
+    if addrs.len() == 0 { .Err(last_dns_error()) } else { .Ok(addrs) }
 }
 
 /// Resolve a hostname to its first IP address.
 ///
-/// Returns `Err(NetError.Other(0))` when the hostname cannot be resolved.
-/// Use this when structured error handling with `?` is preferred over an
-/// empty-string sentinel.
-///
-/// Note: DNS has no OS errno channel; the errno payload is always 0.
-/// A follow-up issue will wire errno once hew_dns_lookup_host exposes it.
+/// Returns `Err(net.NetError)` when the hostname is invalid, cannot be
+/// resolved, times out, is cancelled, or hits an OS resolver error.
 pub fn lookup_host(hostname: string) -> Result<string, net.NetError> {
     let ip = unsafe {
         hew_dns_lookup_host(hostname)
     };
-    if ip == "" { .Err(net.net_error_from_errno(0)) } else { .Ok(ip) }
+    if ip == "" { .Err(last_dns_error()) } else { .Ok(ip) }
 }
 
 /// Resolve a hostname to all associated IP addresses with a deadline.
 ///
-/// `timeout <= 0ns` disables the deadline. On deadline expiry or resolution
-/// failure returns an empty vector. The resolver keeps running after the
-/// deadline; its late answer is discarded.
+/// `timeout <= 0ns` disables the deadline. Returns `Err(net.NetError.TimedOut(0))`
+/// when the deadline expires, or the structured `net.NetError` from resolution.
+/// The resolver keeps running after the deadline; its late answer is discarded.
 ///
 /// # Examples
 ///
@@ -68,43 +94,53 @@ pub fn lookup_host(hostname: string) -> Result<string, net.NetError> {
 /// import std.net.dns;
 ///
 /// fn main() {
-///     let addrs = dns.resolve_timed("slow.example.com", 500ms);
+///     let addrs = dns.resolve_timed("slow.example.com", 500ms) handle error {
+///         println(f"resolve failed: {error}");
+///         return;
+///     };
 ///     for addr in addrs {
 ///         println(addr);
 ///     }
 /// }
 /// ```
-pub fn resolve_timed(hostname: string, timeout: duration) -> Vec<string> {
+pub fn resolve_timed(hostname: string, timeout: duration) -> Result<Vec<string>, net.NetError> {
     if timeout <= 0ns {
-        return unsafe {
-            hew_dns_resolve(hostname)
-        };
+        return resolve(hostname);
     }
     scope within timeout {
-        unsafe {
-            hew_dns_resolve(hostname)
-        }
+        resolve(hostname)
     } handle failure {
-        let none: Vec<string> = [];
-        none
+        match failure {
+            .Deadline { message } => .Err(net.net_error_timed_out()),
+            .Fault { message } => if message.is_empty() {
+                .Err(net.net_error_cancelled())
+            } else {
+                .Err(net.NetError.Message(message))
+            }
+        }
     }
 }
 
 /// Resolve a hostname to its first IP address with a deadline.
 ///
-/// `timeout <= 0ns` disables the deadline. On deadline expiry or resolution
-/// failure returns an empty string.
-pub fn lookup_host_timed(hostname: string, timeout: duration) -> string {
+/// `timeout <= 0ns` disables the deadline. Returns `Err(net.NetError.TimedOut(0))`
+/// when the deadline expires, or the structured `net.NetError` from resolution.
+pub fn lookup_host_timed(hostname: string, timeout: duration) -> Result<string, net.NetError> {
     if timeout <= 0ns {
-        return unsafe {
-            hew_dns_lookup_host(hostname)
-        };
+        return lookup_host(hostname);
     }
     scope within timeout {
-        unsafe {
-            hew_dns_lookup_host(hostname)
+        lookup_host(hostname)
+    } handle failure {
+        match failure {
+            .Deadline { message } => .Err(net.net_error_timed_out()),
+            .Fault { message } => if message.is_empty() {
+                .Err(net.net_error_cancelled())
+            } else {
+                .Err(net.NetError.Message(message))
+            }
         }
-    } handle failure { "" }
+    }
 }
 
 // ── FFI bindings ──────────────────────────────────────────────────────
@@ -113,4 +149,7 @@ extern "C" {
     fn hew_dns_resolve(hostname: string) -> Vec<string>;
     #[offload]
     fn hew_dns_lookup_host(hostname: string) -> string;
+    fn hew_dns_last_error() -> string;
+    fn hew_dns_last_errno() -> i32;
+    fn hew_dns_last_error_kind() -> i32;
 }

@@ -84,6 +84,9 @@ trait ServerMethods {
 fn last_error() -> net.NetError {
     unsafe {
         let errno = hew_http_last_listen_errno();
+        if errno == -1 {
+            return net.NetError.InvalidArgument(hew_http_last_error());
+        }
         if errno != 0 {
             return net.net_error_from_errno(errno);
         }
@@ -129,7 +132,7 @@ impl ServerMethods for Server {
             hew_http_server_set_request_timeout_ms(self, timeout.millis_ceil())
         };
         if status < 0 {
-            return error net.NetError.InvalidArgument("HTTP request timeout could not be set");
+            return error last_error();
         }
     }
 }
@@ -158,9 +161,9 @@ trait RequestMethods {
     /// Return all request headers as a list of `(name, value)` pairs.
     ///
     /// The returned vector is owned by the caller; Hew frees it automatically
-    /// when it goes out of scope. Returns an empty vector if no headers were
-    /// present or the request is invalid.
-    fn headers(self) -> Vec<(string, string)>;
+    /// when it goes out of scope. Returns an error if the request handle is
+    /// invalid or has already been responded to.
+    fn headers(self) -> Vec<(string, string)> fails net.NetError;
 
     /// Return the request body, decoded according to `encoding`.
     ///
@@ -250,7 +253,7 @@ impl RequestMethods for Request {
             hew_http_last_error()
         };
         if !detail.is_empty() {
-            return error net.NetError.Protocol(detail);
+            return error last_error();
         }
         if unsafe {
             hew_http_request_has_header(self, name)
@@ -261,10 +264,17 @@ impl RequestMethods for Request {
         }
     }
     /// Return all request headers as a list of `(name, value)` pairs.
-    fn headers(self) -> Vec<(string, string)> {
-        unsafe {
+    fn headers(self) -> Vec<(string, string)> fails net.NetError {
+        let pairs = unsafe {
             hew_http_request_headers(self)
+        };
+        let detail = unsafe {
+            hew_http_last_error()
+        };
+        if !detail.is_empty() {
+            return error last_error();
         }
+        pairs
     }
     /// Return the request body decoded according to `encoding`.
     fn body(self, encoding: string) -> string fails net.NetError {

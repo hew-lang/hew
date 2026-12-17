@@ -231,3 +231,41 @@ fn network_timeouts_require_explicit_duration_units() {
         }
     }
 }
+
+#[test]
+fn dns_resolution_returns_typed_results_and_timed_errors() {
+    run_tcp(
+        r#"
+import std.net;
+import std.net.dns;
+
+fn main() {
+    let direct = dns.lookup_host("127.0.0.1").expect("numeric host");
+    println(direct);
+    let timed = dns.lookup_host_timed("127.0.0.1", 1s).expect("timed numeric host");
+    println(timed);
+    let addrs = dns.resolve_timed("127.0.0.1", 1s).expect("timed resolve");
+    println(addrs.len() > 0);
+    match dns.resolve("") {
+        .Err(net.NetError.InvalidArgument(detail)) => println(!detail.is_empty()),
+        _ => panic("expected InvalidArgument for empty hostname"),
+    }
+    match dns.lookup_host_timed("", 1s) {
+        .Err(net.NetError.InvalidArgument(detail)) => println(!detail.is_empty()),
+        _ => panic("expected InvalidArgument for timed empty hostname"),
+    }
+    match dns.resolve("127.0.0.1\0suffix") {
+        .Err(net.NetError.InvalidArgument(detail)) => println(detail.contains("NUL")),
+        _ => panic("expected InvalidArgument for embedded NUL"),
+    }
+    match dns.resolve("this-host-does-not-exist.invalid.test") {
+        .Err(net.NetError.AddressNotAvailable(_)) => println("not-found"),
+        .Err(net.NetError.Other(_)) => println("not-found"),
+        .Err(net.NetError.Message(_)) => println("not-found"),
+        _ => panic("expected DNS error for unresolvable host"),
+    }
+}
+"#,
+        "127.0.0.1\n127.0.0.1\ntrue\ntrue\ntrue\ntrue\nnot-found\n",
+    );
+}

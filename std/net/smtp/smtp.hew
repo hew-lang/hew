@@ -74,17 +74,55 @@ impl Conn {
 }
 
 // ── Module-level functions ────────────────────────────────────────────
-/// An SMTP exchange that failed, with the client's reason.
+/// An SMTP exchange that failed, with its structured kind and diagnostic detail.
 pub enum SmtpError {
-    /// The server could not be reached, refused the session or is not SMTP.
+    /// Input parameters were rejected before talking to the server (e.g.
+    /// invalid port, empty host, malformed address or empty subject and body).
+    InvalidInput(string);
+    /// The server could not be reached, failed TLS or did not speak SMTP.
     Connect(string);
-    /// The server refused or broke off a message.
-    Send(string);
+    /// The server rejected authentication credentials.
+    AuthFailed(string);
+    /// The server returned a retryable 4xx SMTP reply code.
+    Transient(i64, string);
+    /// The server returned a permanent 5xx SMTP reply code.
+    Permanent(i64, string);
+    /// The SMTP connection or command exceeded its timeout.
+    TimedOut(string);
     /// A shutdown request refused the exchange.
     Cancelled;
 }
 
 impl Error for SmtpError {}
+
+impl Display for SmtpError {
+    fn fmt(self) -> string {
+        match self {
+            .InvalidInput(detail) => f"SMTP invalid input: {detail}",
+            .Connect(detail) => f"SMTP connect failed: {detail}",
+            .AuthFailed(detail) => f"SMTP authentication failed: {detail}",
+            .Transient(code, detail) => f"SMTP transient error ({code}): {detail}",
+            .Permanent(code, detail) => f"SMTP permanent error ({code}): {detail}",
+            .TimedOut(detail) => f"SMTP timed out: {detail}",
+            .Cancelled => "SMTP request: cancelled by a shutdown request",
+        }
+    }
+}
+
+// Structured error-kind tags mirrored from `hew-std/src/smtp.rs` (0 = none).
+const SMTP_ERR_INVALID_INPUT: i32 = 1;
+
+const SMTP_ERR_CONNECT: i32 = 2;
+
+const SMTP_ERR_AUTH_FAILED: i32 = 3;
+
+const SMTP_ERR_TRANSIENT: i32 = 4;
+
+const SMTP_ERR_PERMANENT: i32 = 5;
+
+const SMTP_ERR_TIMED_OUT: i32 = 6;
+
+const SMTP_ERR_CANCELLED: i32 = 7;
 
 /// Capture the runtime failure detail before another operation replaces it.
 fn smtp_err(fallback: string) -> string {
@@ -94,22 +132,44 @@ fn smtp_err(fallback: string) -> string {
     if detail.len() > 0 { detail } else { fallback }
 }
 
-fn connect_error() -> SmtpError {
+fn last_smtp_error(fallback: string) -> SmtpError {
     if unsafe {
         hew_smtp_was_cancelled()
     } {
         return SmtpError.Cancelled;
     }
-    SmtpError.Connect(smtp_err("smtp connect failed"))
+    let kind = unsafe {
+        hew_smtp_last_error_kind()
+    };
+    let code = unsafe {
+        hew_smtp_last_error_code()
+    };
+    let detail = smtp_err(fallback);
+    if kind == SMTP_ERR_INVALID_INPUT {
+        SmtpError.InvalidInput(detail)
+    } else if kind == SMTP_ERR_CONNECT {
+        SmtpError.Connect(detail)
+    } else if kind == SMTP_ERR_AUTH_FAILED {
+        SmtpError.AuthFailed(detail)
+    } else if kind == SMTP_ERR_TRANSIENT {
+        SmtpError.Transient(code, detail)
+    } else if kind == SMTP_ERR_PERMANENT {
+        SmtpError.Permanent(code, detail)
+    } else if kind == SMTP_ERR_TIMED_OUT {
+        SmtpError.TimedOut(detail)
+    } else if kind == SMTP_ERR_CANCELLED {
+        SmtpError.Cancelled
+    } else {
+        SmtpError.Connect(detail)
+    }
+}
+
+fn connect_error() -> SmtpError {
+    last_smtp_error("smtp connect failed")
 }
 
 fn send_error() -> SmtpError {
-    if unsafe {
-        hew_smtp_was_cancelled()
-    } {
-        return SmtpError.Cancelled;
-    }
-    SmtpError.Send(smtp_err("smtp send failed"))
+    last_smtp_error("smtp send failed")
 }
 
 /// Connect to an SMTP server using STARTTLS.
@@ -202,6 +262,8 @@ extern "C" {
     fn hew_smtp_connect_tls(host: string, port: i64, username: string, password: string) -> Conn;
     fn hew_smtp_conn_is_valid(conn: Conn) -> bool;
     fn hew_smtp_last_error() -> string;
+    fn hew_smtp_last_error_kind() -> i32;
+    fn hew_smtp_last_error_code() -> i64;
     fn hew_smtp_was_cancelled() -> bool;
     fn hew_smtp_send(conn: Conn, from: string, to: string, subject: string, body: string) -> i32;
     fn hew_smtp_send_html(conn: Conn, from: string, to: string, subject: string, html: string) -> i32;

@@ -23,9 +23,9 @@ pub fn execute_url(request: &str) -> String {
         .to_string()
 }
 
-fn serialize_parsed(parsed: Option<url::Url>) -> Value {
+fn serialize_parsed(parsed: Result<url::Url, String>) -> Value {
     match parsed {
-        Some(u) => json!({
+        Ok(u) => json!({
             "ok": true,
             "valid": true,
             "href": u.as_str(),
@@ -36,18 +36,20 @@ fn serialize_parsed(parsed: Option<url::Url>) -> Value {
             "query": u.query().unwrap_or(""),
             "fragment": u.fragment().unwrap_or(""),
         }),
-        None => json!({ "ok": true, "valid": false }),
+        Err(error) => json!({ "ok": true, "valid": false, "error": error }),
     }
 }
 
 fn execute(request: &str) -> Result<Value, String> {
     let req: Request = serde_json::from_str(request).map_err(|error| error.to_string())?;
     match req.operation.as_str() {
-        "parse" => Ok(serialize_parsed(url::Url::parse(&req.input).ok())),
+        "parse" => Ok(serialize_parsed(
+            url::Url::parse(&req.input).map_err(|error| error.to_string()),
+        )),
         "join" => Ok(serialize_parsed(
             url::Url::parse(&req.url)
-                .ok()
-                .and_then(|base| base.join(&req.input).ok()),
+                .map_err(|error| error.to_string())
+                .and_then(|base| base.join(&req.input).map_err(|error| error.to_string())),
         )),
         _ => Err("unknown url operation".into()),
     }
@@ -108,6 +110,12 @@ mod tests {
         let invalid = call(&json!({ "operation": "parse", "input": "not a url" }));
         assert_eq!(invalid["ok"], true);
         assert_eq!(invalid["valid"], false);
+        assert!(
+            invalid["error"]
+                .as_str()
+                .is_some_and(|reason| reason.contains("relative URL without a base")),
+            "expected parse error reason, got: {invalid}"
+        );
 
         let joined = call(&json!({
             "operation": "join",
@@ -116,5 +124,13 @@ mod tests {
         }));
         assert_eq!(joined["valid"], true);
         assert_eq!(joined["href"], "https://example.com/c?x=1");
+
+        let bad_join = call(&json!({
+            "operation": "join",
+            "url": "https://example.com/a/b",
+            "input": "http://[::1"
+        }));
+        assert_eq!(bad_join["valid"], false);
+        assert!(bad_join["error"].as_str().is_some_and(|s| !s.is_empty()));
     }
 }

@@ -91,7 +91,13 @@ export interface ShimHost extends WasmBridgeOptions {
   readonly observe: import("./observe.js").RuntimeObservation;
   inActorTurn(): boolean;
   unixTimeMillis(): number;
-  errors(): { jwtError?: number; randomError?: number };
+  errors(): {
+    jwtError?: number;
+    jwtErrorDetail?: string;
+    passwordErrorKind?: number;
+    passwordErrorDetail?: string;
+    randomError?: number;
+  };
   monotonicTimeNanos(): bigint;
   fileError(
     operation: "HasError" | "LastErrorKind" | "LastErrno" | "LastError",
@@ -1955,7 +1961,8 @@ const EXTERN_SHIMS: Record<string, RuntimeShim | Ordinary | undefined> = {
   hew_env_set: (host, args) => {
     const name = text(args, 0);
     const value = text(args, 1);
-    if (!validEnvName(name) || value.includes("\0")) return int(-1n);
+    if (!validEnvName(name)) return int(-1n);
+    if (value.includes("\0")) return int(-2n);
     host.env.set(name, value);
     return int(0n);
   },
@@ -1965,7 +1972,10 @@ const EXTERN_SHIMS: Record<string, RuntimeShim | Ordinary | undefined> = {
     host.env.delete(name);
     return int(0n);
   },
-  hew_cwd: () => str("/"),
+  hew_cwd: (host) => {
+    host.setFileError(null);
+    return str("/");
+  },
   hew_path_absolute: (_, args) => {
     const path = text(args, 0);
     if (!path || path.includes("\0")) return str("");
@@ -2009,6 +2019,34 @@ const EXTERN_SHIMS: Record<string, RuntimeShim | Ordinary | undefined> = {
     return UNIT;
   },
   hew_stream_last_error: (host) => host.fileError("LastError"),
+  hew_errno_message: (_, args) => {
+    const code = Number(integer(args, 0));
+    if (code <= 0) return str("");
+    const messages: Record<number, string> = {
+      1: "operation not permitted",
+      2: "no such file or directory",
+      4: "interrupted system call",
+      5: "input/output error",
+      9: "bad file descriptor",
+      11: "resource temporarily unavailable",
+      12: "cannot allocate memory",
+      13: "permission denied",
+      17: "file exists",
+      20: "not a directory",
+      21: "is a directory",
+      22: "invalid argument",
+      28: "no space left on device",
+      32: "broken pipe",
+      36: "file name too long",
+      39: "directory not empty",
+      98: "address already in use",
+      99: "cannot assign requested address",
+      104: "connection reset by peer",
+      110: "connection timed out",
+      111: "connection refused",
+    };
+    return str(messages[code] ?? `OS error ${code}`);
+  },
   hew_io_write: (host, args) => checkedWrite(host, text(args, 0), false),
   hew_io_write_err: (host, args) => checkedWrite(host, text(args, 0), true),
 
@@ -2106,6 +2144,10 @@ const EXTERN_SHIMS: Record<string, RuntimeShim | Ordinary | undefined> = {
   hew_password_hash: auth("hew_password_hash", "entropy"),
   hew_password_hash_custom: auth("hew_password_hash_custom", "entropy"),
   hew_password_verify: auth("hew_password_verify"),
+  hew_password_last_error_kind: (host) =>
+    int(BigInt(host.errors().passwordErrorKind ?? 0)),
+  hew_password_last_error: (host) =>
+    str(host.errors().passwordErrorDetail ?? ""),
   hew_jwt_encode_hew: auth("hew_jwt_encode_hew"),
   hew_jwt_decode_hew: auth("hew_jwt_decode_hew", "clock"),
   hew_jwt_decode_with_policy_hew: auth(
@@ -2116,6 +2158,7 @@ const EXTERN_SHIMS: Record<string, RuntimeShim | Ordinary | undefined> = {
   hew_jwt_validate: auth("hew_jwt_validate", "clock"),
   hew_jwt_validate_with_policy: auth("hew_jwt_validate_with_policy", "clock"),
   hew_jwt_last_error_code: (host) => int(BigInt(host.errors().jwtError ?? 0)),
+  hew_jwt_last_error: (host) => str(host.errors().jwtErrorDetail ?? ""),
   hew_sha256_hew: bridged("cryptoBridge", (host, args) =>
     executeShaDigest(host.cryptoBridge, "sha256", args),
   ),
@@ -2203,6 +2246,9 @@ const EXTERN_SHIMS: Record<string, RuntimeShim | Ordinary | undefined> = {
   }),
   hew_url_parse: bridged("urlBridge", (host, args) =>
     host.urls!.parse(host.urlBridge, args),
+  ),
+  hew_url_last_error: bridged("urlBridge", (host) =>
+    host.urls!.lastErrorValue(),
   ),
   hew_url_is_valid: bridged("urlBridge", (host, args) =>
     host.urls!.isValid(args),

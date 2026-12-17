@@ -1994,7 +1994,12 @@ test("std.net.url parser, getters, resolve, and close run via Wasm bridge", asyn
       parsed.close();
       match url.parse("not a valid url") {
         .Ok(_) => panic("unexpected parse success"),
-        .Err(_) => println("invalid rejected"),
+        .Err(.Invalid { input, reason }) => {
+          assert(input == "not a valid url");
+          assert(reason.contains("relative URL without a base"));
+          println("invalid rejected");
+        }
+        .Err(_) => panic("expected UrlError.Invalid"),
       }
     }
   `;

@@ -29,7 +29,8 @@ fn test_password_cost_overflow_is_rejected() {
 fn test_malformed_password_hash_is_not_a_mismatch() {
     match password.verify("secret", "not-a-phc-hash") {
         .Ok(_) => panic("expected malformed password hash to fail"),
-        .Err(err) => assert(err == password.PasswordError.MalformedHash),
+        .Err(password.PasswordError.MalformedHash(detail)) => assert(!detail.is_empty()),
+        .Err(err) => panic(f"expected MalformedHash, got {err}"),
     }
 }
 

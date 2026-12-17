@@ -6,10 +6,10 @@ import std.crypto.jwt;
 fn test_try_encode_and_try_decode_round_trip_payload() {
     let payload = "{\"exp\":4102444800,\"sub\":\"user42\"}";
     let secret = "this secret is only for Hew tests and must never be used in production";
-    match jwt.encode(payload, secret, "HS256") {
+    match jwt.encode(payload, secret, jwt.Algorithm.Hs256) {
         .Ok(token) => {
             assert(!token.is_empty());
-            match jwt.decode(token, secret, "HS256") {
+            match jwt.decode(token, secret, jwt.Algorithm.Hs256) {
                 .Ok(decoded) => assert(decoded == payload),
                 .Err(err) => panic(f"{err}"),
             }
@@ -20,26 +20,26 @@ fn test_try_encode_and_try_decode_round_trip_payload() {
 
 #[test]
 fn test_validate_accepts_matching_secret() {
-    let token = match jwt.encode("{\"exp\":4102444800,\"sub\":\"user42\"}", "this secret is only for Hew tests and must never be used in production", "HS256") {
+    let token = match jwt.encode("{\"exp\":4102444800,\"sub\":\"user42\"}", "this secret is only for Hew tests and must never be used in production", jwt.Algorithm.Hs256) {
         .Ok(t) => t,
         .Err(err) => panic(f"{err}"),
     };
-    assert(jwt.validate(token, "this secret is only for Hew tests and must never be used in production", "HS256"));
+    assert(jwt.validate(token, "this secret is only for Hew tests and must never be used in production", jwt.Algorithm.Hs256));
 }
 
 #[test]
 fn test_validate_rejects_wrong_secret() {
-    let token = match jwt.encode("{\"exp\":4102444800,\"sub\":\"user42\"}", "this secret is only for Hew tests and must never be used in production", "HS256") {
+    let token = match jwt.encode("{\"exp\":4102444800,\"sub\":\"user42\"}", "this secret is only for Hew tests and must never be used in production", jwt.Algorithm.Hs256) {
         .Ok(t) => t,
         .Err(err) => panic(f"{err}"),
     };
-    assert(!jwt.validate(token, "this different secret is only for tests and must never be used live", "HS256"));
+    assert(!jwt.validate(token, "this different secret is only for tests and must never be used live", jwt.Algorithm.Hs256));
 }
 
 #[test]
 fn test_decode_insecure_returns_payload_without_verification() {
     let payload = "{\"exp\":4102444800,\"sub\":\"user42\"}";
-    let token = match jwt.encode(payload, "this secret is only for Hew tests and must never be used in production", "HS256") {
+    let token = match jwt.encode(payload, "this secret is only for Hew tests and must never be used in production", jwt.Algorithm.Hs256) {
         .Ok(t) => t,
         .Err(err) => panic(f"{err}"),
     };
@@ -47,16 +47,16 @@ fn test_decode_insecure_returns_payload_without_verification() {
 }
 
 // ── HS384/HS512 coverage (crypto parity gate) ─────────────────────────
-// Every prior round-trip test above used "HS256" literally; these mirror
-// the same round-trip shape for the other two supported HMAC algorithms.
+// Every prior round-trip test above used Hs256; these mirror the same
+// round-trip shape for the other two supported HMAC algorithms.
 #[test]
 fn test_hs384_try_encode_and_try_decode_round_trip_payload() {
     let payload = "{\"exp\":4102444800,\"sub\":\"user42\"}";
     let secret = "this secret is only for Hew tests and must never be used in production";
-    match jwt.encode(payload, secret, "HS384") {
+    match jwt.encode(payload, secret, jwt.Algorithm.Hs384) {
         .Ok(token) => {
             assert(!token.is_empty());
-            match jwt.decode(token, secret, "HS384") {
+            match jwt.decode(token, secret, jwt.Algorithm.Hs384) {
                 .Ok(decoded) => assert(decoded == payload),
                 .Err(err) => panic(f"{err}"),
             }
@@ -67,21 +67,21 @@ fn test_hs384_try_encode_and_try_decode_round_trip_payload() {
 
 #[test]
 fn test_hs384_validate_accepts_matching_secret() {
-    let token = match jwt.encode("{\"exp\":4102444800,\"sub\":\"user42\"}", "this secret is only for Hew tests and must never be used in production", "HS384") {
+    let token = match jwt.encode("{\"exp\":4102444800,\"sub\":\"user42\"}", "this secret is only for Hew tests and must never be used in production", jwt.Algorithm.Hs384) {
         .Ok(t) => t,
         .Err(err) => panic(f"{err}"),
     };
-    assert(jwt.validate(token, "this secret is only for Hew tests and must never be used in production", "HS384"));
+    assert(jwt.validate(token, "this secret is only for Hew tests and must never be used in production", jwt.Algorithm.Hs384));
 }
 
 #[test]
 fn test_hs512_try_encode_and_try_decode_round_trip_payload() {
     let payload = "{\"exp\":4102444800,\"sub\":\"user42\"}";
     let secret = "this secret is only for Hew tests and must never be used in production";
-    match jwt.encode(payload, secret, "HS512") {
+    match jwt.encode(payload, secret, jwt.Algorithm.Hs512) {
         .Ok(token) => {
             assert(!token.is_empty());
-            match jwt.decode(token, secret, "HS512") {
+            match jwt.decode(token, secret, jwt.Algorithm.Hs512) {
                 .Ok(decoded) => assert(decoded == payload),
                 .Err(err) => panic(f"{err}"),
             }
@@ -92,11 +92,11 @@ fn test_hs512_try_encode_and_try_decode_round_trip_payload() {
 
 #[test]
 fn test_hs512_validate_accepts_matching_secret() {
-    let token = match jwt.encode("{\"exp\":4102444800,\"sub\":\"user42\"}", "this secret is only for Hew tests and must never be used in production", "HS512") {
+    let token = match jwt.encode("{\"exp\":4102444800,\"sub\":\"user42\"}", "this secret is only for Hew tests and must never be used in production", jwt.Algorithm.Hs512) {
         .Ok(t) => t,
         .Err(err) => panic(f"{err}"),
     };
-    assert(jwt.validate(token, "this secret is only for Hew tests and must never be used in production", "HS512"));
+    assert(jwt.validate(token, "this secret is only for Hew tests and must never be used in production", jwt.Algorithm.Hs512));
 }
 
 // A token signed with one algorithm must be rejected — not silently
@@ -106,14 +106,14 @@ fn test_hs512_validate_accepts_matching_secret() {
 fn test_try_decode_rejects_token_signed_with_different_algorithm() {
     let payload = "{\"exp\":4102444800,\"sub\":\"user42\"}";
     let secret = "this secret is only for Hew tests and must never be used in production";
-    let token = match jwt.encode(payload, secret, "HS384") {
+    let token = match jwt.encode(payload, secret, jwt.Algorithm.Hs384) {
         .Ok(t) => t,
         .Err(err) => panic(f"{err}"),
     };
-    match jwt.decode(token, secret, "HS256") {
+    match jwt.decode(token, secret, jwt.Algorithm.Hs256) {
         .Ok(_) => panic("cross-algorithm decode must not silently succeed"),
         .Err(err) => match err {
-            JwtError.SignatureInvalid => assert(true),
+            JwtError.SignatureInvalid(detail) => assert(!detail.is_empty()),
             _ => panic(f"expected SignatureInvalid, got: {err}"),
         }
     }
@@ -123,11 +123,11 @@ fn test_try_decode_rejects_token_signed_with_different_algorithm() {
 fn test_validate_rejects_token_signed_with_different_algorithm() {
     let payload = "{\"exp\":4102444800,\"sub\":\"user42\"}";
     let secret = "this secret is only for Hew tests and must never be used in production";
-    let token = match jwt.encode(payload, secret, "HS512") {
+    let token = match jwt.encode(payload, secret, jwt.Algorithm.Hs512) {
         .Ok(t) => t,
         .Err(err) => panic(f"{err}"),
     };
-    assert(!jwt.validate(token, secret, "HS256"));
+    assert(!jwt.validate(token, secret, jwt.Algorithm.Hs256));
 }
 
 // ── Fail-closed error path (finding JWT-3) ────────────────────────────
@@ -136,10 +136,10 @@ fn test_validate_rejects_token_signed_with_different_algorithm() {
 // path: an error never reads as Ok.
 #[test]
 fn test_try_decode_malformed_token_surfaces_token_malformed() {
-    match jwt.decode("not-a-real-jwt", "this secret is only for Hew tests and must never be used in production", "HS256") {
+    match jwt.decode("not-a-real-jwt", "this secret is only for Hew tests and must never be used in production", jwt.Algorithm.Hs256) {
         .Ok(_) => panic("malformed token must not decode as Ok"),
         .Err(err) => match err {
-            JwtError.TokenMalformed => assert(true),
+            JwtError.TokenMalformed(detail) => assert(!detail.is_empty()),
             _ => panic(f"expected TokenMalformed, got: {err}"),
         }
     }
@@ -148,7 +148,7 @@ fn test_try_decode_malformed_token_surfaces_token_malformed() {
 #[test]
 fn test_insecure_decode_rejects_malformed_input() {
     match jwt.decode_insecure("...") {
-        .Err(.TokenMalformed) => {}
+        .Err(.TokenMalformed(detail)) => assert(!detail.is_empty()),
         _ => panic("malformed inspection must return a typed error"),
     }
 }
@@ -156,31 +156,31 @@ fn test_insecure_decode_rejects_malformed_input() {
 #[test]
 fn test_verified_decode_requires_expiration() {
     let secret = "this secret is only for Hew tests and must never be used in production";
-    let token = jwt.encode("{\"sub\":\"user42\"}", secret, "HS256").expect("encode succeeds");
-    match jwt.decode(token, secret, "HS256") {
+    let token = jwt.encode("{\"sub\":\"user42\"}", secret, jwt.Algorithm.Hs256).expect("encode succeeds");
+    match jwt.decode(token, secret, jwt.Algorithm.Hs256) {
         .Ok(_) => panic("verified decode must reject a token without exp"),
-        .Err(JwtError.ClaimsInvalid) => assert(true),
+        .Err(JwtError.ClaimsInvalid(detail)) => assert(detail.contains("exp")),
         .Err(err) => panic(f"expected ClaimsInvalid, got: {err}"),
     }
-    assert(!jwt.validate(token, secret, "HS256"));
+    assert(!jwt.validate(token, secret, jwt.Algorithm.Hs256));
 }
 
 #[test]
 fn test_verified_decode_rejects_expired_claims() {
     let secret = "this secret is only for Hew tests and must never be used in production";
-    let token = jwt.encode("{\"sub\":\"user42\",\"exp\":1}", secret, "HS256").expect("encode succeeds");
-    match jwt.decode(token, secret, "HS256") {
+    let token = jwt.encode("{\"sub\":\"user42\",\"exp\":1}", secret, jwt.Algorithm.Hs256).expect("encode succeeds");
+    match jwt.decode(token, secret, jwt.Algorithm.Hs256) {
         .Ok(_) => panic("verified decode must reject an expired token"),
-        .Err(JwtError.ClaimsExpired) => assert(true),
+        .Err(JwtError.ClaimsExpired(detail)) => assert(!detail.is_empty()),
         .Err(err) => panic(f"expected ClaimsExpired, got: {err}"),
     }
 }
 
 #[test]
 fn test_hmac_keys_must_match_algorithm_strength() {
-    match jwt.encode("{\"exp\":4102444800}", "short secret", "HS256") {
+    match jwt.encode("{\"exp\":4102444800}", "short secret", jwt.Algorithm.Hs256) {
         .Ok(_) => panic("HS256 must reject a key shorter than 32 bytes"),
-        .Err(JwtError.InvalidKey) => assert(true),
+        .Err(JwtError.InvalidKey(detail)) => assert(detail.contains("32")),
         .Err(err) => panic(f"expected InvalidKey, got: {err}"),
     }
 }
@@ -189,23 +189,23 @@ fn test_hmac_keys_must_match_algorithm_strength() {
 fn test_policy_requires_matching_issuer_and_audience() {
     let secret = "this secret is only for Hew tests and must never be used in production";
     let claims = "{\"aud\":\"hew-service\",\"exp\":4102444800,\"iss\":\"https://issuer.example\",\"sub\":\"user42\"}";
-    let token = jwt.encode(claims, secret, "HS256").expect("encode succeeds");
-    assert(jwt.decode_with_policy(token, secret, "HS256", "https://issuer.example", "hew-service").expect("policy decode succeeds") == claims);
-    assert(jwt.validate_with_policy(token, secret, "HS256", "https://issuer.example", "hew-service"));
-    assert(!jwt.validate_with_policy(token, secret, "HS256", "https://other.example", "hew-service"));
-    assert(!jwt.validate_with_policy(token, secret, "HS256", "https://issuer.example", "other-service"));
+    let token = jwt.encode(claims, secret, jwt.Algorithm.Hs256).expect("encode succeeds");
+    assert(jwt.decode_with_policy(token, secret, jwt.Algorithm.Hs256, "https://issuer.example", "hew-service").expect("policy decode succeeds") == claims);
+    assert(jwt.validate_with_policy(token, secret, jwt.Algorithm.Hs256, "https://issuer.example", "hew-service"));
+    assert(!jwt.validate_with_policy(token, secret, jwt.Algorithm.Hs256, "https://other.example", "hew-service"));
+    assert(!jwt.validate_with_policy(token, secret, jwt.Algorithm.Hs256, "https://issuer.example", "other-service"));
     let array_claims = "{\"aud\":[\"hew-service\",\"other-service\"],\"exp\":4102444800,\"iss\":\"https://issuer.example\"}";
-    let array_token = jwt.encode(array_claims, secret, "HS256").expect("encode succeeds");
-    assert(jwt.validate_with_policy(array_token, secret, "HS256", "https://issuer.example", "hew-service"));
+    let array_token = jwt.encode(array_claims, secret, jwt.Algorithm.Hs256).expect("encode succeeds");
+    assert(jwt.validate_with_policy(array_token, secret, jwt.Algorithm.Hs256, "https://issuer.example", "hew-service"));
 }
 
 #[test]
 fn test_verified_decode_rejects_audience_without_policy_even_when_malformed() {
     let secret = "this secret is only for Hew tests and must never be used in production";
-    let token = jwt.encode("{\"aud\":42,\"exp\":4102444800}", secret, "HS256").expect("encode succeeds");
-    match jwt.decode(token, secret, "HS256") {
+    let token = jwt.encode("{\"aud\":42,\"exp\":4102444800}", secret, jwt.Algorithm.Hs256).expect("encode succeeds");
+    match jwt.decode(token, secret, jwt.Algorithm.Hs256) {
         .Ok(_) => panic("verified decode must reject aud without an audience policy"),
-        .Err(JwtError.ClaimsInvalid) => assert(true),
+        .Err(JwtError.ClaimsInvalid(detail)) => assert(detail.contains("aud")),
         .Err(err) => panic(f"expected ClaimsInvalid, got: {err}"),
     }
 }
@@ -214,24 +214,24 @@ fn test_verified_decode_rejects_audience_without_policy_even_when_malformed() {
 fn test_policy_rejects_non_string_issuer() {
     let secret = "this secret is only for Hew tests and must never be used in production";
     let claims = "{\"aud\":\"hew-service\",\"exp\":4102444800,\"iss\":[\"https://issuer.example\"]}";
-    let token = jwt.encode(claims, secret, "HS256").expect("encode succeeds");
-    assert(!jwt.validate_with_policy(token, secret, "HS256", "https://issuer.example", "hew-service"));
+    let token = jwt.encode(claims, secret, jwt.Algorithm.Hs256).expect("encode succeeds");
+    assert(!jwt.validate_with_policy(token, secret, jwt.Algorithm.Hs256, "https://issuer.example", "hew-service"));
 }
 
 #[test]
 fn test_verified_decode_rejects_future_not_before_without_leeway() {
     let secret = "this secret is only for Hew tests and must never be used in production";
-    let token = jwt.encode("{\"exp\":4102444800,\"nbf\":4102444700}", secret, "HS256").expect("encode succeeds");
-    match jwt.decode(token, secret, "HS256") {
+    let token = jwt.encode("{\"exp\":4102444800,\"nbf\":4102444700}", secret, jwt.Algorithm.Hs256).expect("encode succeeds");
+    match jwt.decode(token, secret, jwt.Algorithm.Hs256) {
         .Ok(_) => panic("verified decode must reject a future nbf"),
-        .Err(JwtError.ClaimsInvalid) => assert(true),
+        .Err(JwtError.ClaimsInvalid(detail)) => assert(detail.contains("nbf")),
         .Err(err) => panic(f"expected ClaimsInvalid, got: {err}"),
     }
 }
 
 #[test]
 fn test_jwt_error_display_formats_each_variant() {
-    assert(to_string(JwtError.AlgorithmUnsupported) == "JWT algorithm is not supported");
-    assert(to_string(JwtError.TokenMalformed) == "JWT payload or token is malformed");
-    assert(to_string(JwtError.ClaimsInvalid) == "JWT required claims are missing or invalid");
+    assert(to_string(JwtError.AlgorithmUnsupported("")) == "JWT algorithm is not supported");
+    assert(to_string(JwtError.TokenMalformed("")) == "JWT payload or token is malformed");
+    assert(to_string(JwtError.ClaimsInvalid("missing 'exp'")) == "JWT required claims are missing or invalid: missing 'exp'");
 }

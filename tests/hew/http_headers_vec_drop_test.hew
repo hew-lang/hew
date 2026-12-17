@@ -12,7 +12,7 @@ actor Client {
         assert(response.body().expect("body") == "reply");
         assert(response.content_type().expect("content type") == .Some("text/plain; charset=utf-8"));
         assert(response.header("CONTENT-TYPE").expect("header") == .Some("text/plain; charset=utf-8"));
-        let headers = response.headers();
+        let headers = response.headers().expect("response headers");
         response.close();
         assert(!headers.is_empty());
         assert(headers.iter().any(|header| header.0 == "content-type" && header.1 == "text/plain; charset=utf-8"));
@@ -29,7 +29,7 @@ fn test_owned_headers_survive_request_and_response_handles() {
     let request = server.accept().expect("accept");
     assert(request.header("x-empty").expect("empty header") == .Some(""));
     assert(request.header("x-absent").expect("absent header") == .None);
-    let headers = request.headers();
+    let headers = request.headers().expect("request headers");
     request.respond_text(200, "reply").expect("respond");
     assert(headers.iter().any(|header| header.0.to_lower() == "x-owned" && header.1 == "request value"));
     assert((await fetching).is_ok());

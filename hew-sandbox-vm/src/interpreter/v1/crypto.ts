@@ -15,6 +15,7 @@ type CryptoResult =
       equal?: unknown;
       value?: unknown;
       code?: unknown;
+      detail?: unknown;
     }
   | { ok: false; error?: unknown };
 
@@ -166,7 +167,12 @@ export function authenticate(
   bridge: CryptoBridge | undefined,
   operation: string,
   args: VmValue[],
-  errors: { jwtError?: number },
+  errors: {
+    jwtError?: number;
+    jwtErrorDetail?: string;
+    passwordErrorKind?: number;
+    passwordErrorDetail?: string;
+  },
 ): VmValue {
   const params = args.map((value) => {
     if (value.kind === "string") return value.value;
@@ -180,11 +186,14 @@ export function authenticate(
   if (hashing) {
     try {
       salt = Array.from(entropy(16));
-    } catch {
+    } catch (err) {
+      errors.passwordErrorKind = 4;
+      errors.passwordErrorDetail =
+        err instanceof Error ? err.message : "host CSPRNG unavailable";
       return stringValue("");
     }
   }
-  const { value, code } = invokeCryptoRaw(
+  const { value, code, detail } = invokeCryptoRaw(
     bridge,
     JSON.stringify({ operation, params, salt }),
   );
@@ -194,6 +203,10 @@ export function authenticate(
   ) {
     if (typeof code !== "number") throw new Error("missing JWT status");
     errors.jwtError = code;
+    errors.jwtErrorDetail = typeof detail === "string" ? detail : "";
+  } else if (operation.startsWith("hew_password_")) {
+    errors.passwordErrorKind = typeof code === "number" ? code : 0;
+    errors.passwordErrorDetail = typeof detail === "string" ? detail : "";
   }
   if (typeof value === "number") return { kind: "i64", value: BigInt(value) };
   if (typeof value === "string") return stringValue(value);

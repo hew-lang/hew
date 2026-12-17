@@ -8,10 +8,10 @@ use std::os::raw::c_int;
 use std::sync::Arc;
 
 use super::{
-    bytes_view, clear_tls_last_error, connect_validated, empty_bytes_triple, get_tls_last_error,
-    read_tls_shared, set_tls_last_error, write_tls_shared, BytesTriple, HewString,
-    HewTlsReadResult, HewTlsStream, HewTlsWriteResult, LAST_CONNECT_FAILURE, TLS_CONNECT_OS,
-    TLS_STATUS_IO_ERROR,
+    bytes_view, clear_tls_last_error, connect_validated, empty_bytes_triple, get_tls_last_errno,
+    get_tls_last_error, get_tls_last_error_kind, read_tls_shared, set_tls_last_error,
+    set_tls_last_error_full, write_tls_shared, BytesTriple, HewString, HewTlsReadResult,
+    HewTlsStream, HewTlsWriteResult, LAST_CONNECT_FAILURE, TLS_CONNECT_OS, TLS_STATUS_IO_ERROR,
 };
 use hew_cabi::string::string_as_str;
 
@@ -24,6 +24,8 @@ enum Value {
 struct Completion {
     value: Value,
     error: String,
+    errno: i64,
+    error_kind: i32,
     connect_failure: Option<(c_int, i64)>,
 }
 
@@ -46,15 +48,17 @@ impl Completion {
         Self {
             value,
             error: get_tls_last_error(),
+            errno: get_tls_last_errno(),
+            error_kind: get_tls_last_error_kind(),
             connect_failure: None,
         }
     }
 
     fn restore(&self) {
-        if self.error.is_empty() {
+        if self.error.is_empty() && self.errno == 0 && self.error_kind == 0 {
             clear_tls_last_error();
         } else {
-            set_tls_last_error(&self.error);
+            set_tls_last_error_full(self.errno, self.error_kind, &self.error);
         }
         if let Some(failure) = self.connect_failure {
             LAST_CONNECT_FAILURE.with(|slot| slot.set(failure));
@@ -93,11 +97,15 @@ pub unsafe extern "C" fn hew_async_tls_connect(
                 Ok(stream) => Completion {
                     value: Value::Connect(Some(stream)),
                     error: String::new(),
+                    errno: 0,
+                    error_kind: hew_runtime::stream_error::IO_ERROR_KIND_UNCLASSIFIED,
                     connect_failure: Some((0, 0)),
                 },
                 Err(failure) => Completion {
                     value: Value::Connect(None),
                     error: format!("tls.connect: {}", failure.message),
+                    errno: failure.errno,
+                    error_kind: failure.kind,
                     connect_failure: Some((failure.class, failure.errno)),
                 },
             }
@@ -188,12 +196,11 @@ unsafe fn take(operation: *const HewAsyncIo) -> Result<Completion, Untaken> {
     let failed = status == AsyncIoStatus::Error as i32;
     let mut by_shutdown = false;
     if failed {
-        by_shutdown = hew_runtime::stream_error::take_last_error_kind()
-            == hew_runtime::stream_error::IO_ERROR_KIND_CANCELLED;
-        set_tls_last_error(
-            hew_runtime::stream_error::take_last_error()
-                .unwrap_or_else(|| "TLS operation failed".into()),
-        );
+        let (kind, errno) = hew_runtime::stream_error::take_last_error_kind_and_errno();
+        by_shutdown = kind == hew_runtime::stream_error::IO_ERROR_KIND_CANCELLED;
+        let detail = hew_runtime::stream_error::take_last_error()
+            .unwrap_or_else(|| "TLS operation failed".into());
+        set_tls_last_error_full(i64::from(errno), kind, detail);
     }
     Err(Untaken {
         failed,
@@ -222,12 +229,19 @@ pub unsafe extern "C" fn hew_async_tls_take_connect(
                 });
             }
             Err(untaken) if untaken.failed => {
-                let errno = if untaken.by_shutdown {
-                    hew_runtime::async_io::library::CANCELLED_ERRNO
+                let (errno, kind) = if untaken.by_shutdown {
+                    (
+                        hew_runtime::async_io::library::CANCELLED_ERRNO,
+                        hew_runtime::stream_error::IO_ERROR_KIND_CANCELLED,
+                    )
                 } else {
-                    libc::EIO
+                    (
+                        libc::EIO,
+                        hew_runtime::stream_error::IO_ERROR_KIND_UNCLASSIFIED,
+                    )
                 };
                 LAST_CONNECT_FAILURE.with(|slot| slot.set((TLS_CONNECT_OS, i64::from(errno))));
+                set_tls_last_error_full(i64::from(errno), kind, get_tls_last_error());
                 *out = std::ptr::null_mut();
             }
             Err(_) => return 0,

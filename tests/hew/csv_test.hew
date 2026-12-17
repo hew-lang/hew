@@ -333,7 +333,10 @@ fn test_parse_trailing_crlf_yields_correct_row_count() {
 fn test_parse_rejects_an_unterminated_quoted_field() {
     match csv.parse("name,note\nAlice,\"never closed") {
         .Ok(tbl) => panic(f"expected an unterminated quote to be rejected, got {tbl.rows()} rows"),
-        .Err(.UnterminatedQuote) => {}
+        .Err(.UnterminatedQuote { row, column }) => {
+            assert(row == 2);
+            assert(column == 7);
+        }
         .Err(other) => panic(f"expected UnterminatedQuote, got {other}"),
     }
 }
@@ -342,7 +345,10 @@ fn test_parse_rejects_an_unterminated_quoted_field() {
 fn test_parse_rejects_text_after_a_closing_quote() {
     match csv.parse("a,b\n\"x\"junk,y") {
         .Ok(tbl) => panic(f"expected junk after a closing quote to be rejected, got {tbl.get(0, 0)}"),
-        .Err(.TextAfterQuote) => {}
+        .Err(.TextAfterQuote { row, column }) => {
+            assert(row == 2);
+            assert(column == 4);
+        }
         .Err(other) => panic(f"expected TextAfterQuote, got {other}"),
     }
 }
@@ -351,7 +357,10 @@ fn test_parse_rejects_text_after_a_closing_quote() {
 fn test_parse_rejects_a_quote_inside_an_unquoted_field() {
     match csv.parse("a,b\nx\"y,z") {
         .Ok(tbl) => panic(f"expected a bare quote to be rejected, got {tbl.get(0, 0)}"),
-        .Err(.UnescapedQuote) => {}
+        .Err(.UnescapedQuote { row, column }) => {
+            assert(row == 2);
+            assert(column == 2);
+        }
         .Err(other) => panic(f"expected UnescapedQuote, got {other}"),
     }
 }
@@ -406,7 +415,54 @@ fn test_parse_accepts_an_empty_document_as_an_empty_table() {
 fn test_parse_returns_err_for_an_unterminated_quote() {
     match csv.parse("a,b\n\"never closed") {
         .Ok(tbl) => panic(f"unterminated quote unexpectedly parsed as {tbl.rows()} rows"),
-        .Err(.UnterminatedQuote) => {}
+        .Err(.UnterminatedQuote { row, column }) => {
+            assert(row == 2);
+            assert(column == 1);
+        }
         .Err(other) => panic(f"expected UnterminatedQuote, got {other}"),
     }
+}
+
+#[test]
+fn test_parse_tracks_crlf_and_multiline_error_locations() {
+    // Unescaped quote on row 3 after CRLF terminators: "foo,ba\"r" -> quote at column 7.
+    match csv.parse("a,b\r\n1,2\r\nfoo,ba\"r") {
+        .Ok(_) => panic("expected UnescapedQuote after CRLF"),
+        .Err(.UnescapedQuote { row, column }) => {
+            assert(row == 3);
+            assert(column == 7);
+        }
+        .Err(other) => panic(f"expected UnescapedQuote, got {other}"),
+    }
+    // Text after closing quote following embedded CRLF and escaped quotes:
+    // line 1: a,b\r\n
+    // line 2: "line1\r\n
+    // line 3: ""hi"""bad,z  -> cols 1-2 "", 3 h, 4 i, 5-6 "", 7 closing ", 8 'b'
+    match csv.parse("a,b\r\n\"line1\r\n\"\"hi\"\"\"bad,z") {
+        .Ok(_) => panic("expected TextAfterQuote after multiline quoted field"),
+        .Err(.TextAfterQuote { row, column }) => {
+            assert(row == 3);
+            assert(column == 8);
+        }
+        .Err(other) => panic(f"expected TextAfterQuote, got {other}"),
+    }
+    // Unterminated quote spanning multiple lines reports the opening quote location.
+    match csv.parse("a,b\r\n1,\"open\r\nstill\nopen") {
+        .Ok(_) => panic("expected UnterminatedQuote across CRLF and LF"),
+        .Err(.UnterminatedQuote { row, column }) => {
+            assert(row == 2);
+            assert(column == 3);
+        }
+        .Err(other) => panic(f"expected UnterminatedQuote, got {other}"),
+    }
+}
+
+#[test]
+fn test_csv_error_display_formatting() {
+    let unescaped = csv.CsvError.UnescapedQuote { row: 2, column: 5 };
+    let after = csv.CsvError.TextAfterQuote { row: 3, column: 4 };
+    let unterminated = csv.CsvError.UnterminatedQuote { row: 1, column: 2 };
+    assert(f"{unescaped}" == "csv: unescaped quote at line 2, column 5");
+    assert(f"{after}" == "csv: unexpected text after closing quote at line 3, column 4");
+    assert(f"{unterminated}" == "csv: unterminated quoted field starting at line 1, column 2");
 }

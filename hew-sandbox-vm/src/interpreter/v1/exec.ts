@@ -197,6 +197,9 @@ interface FrameContext {
   retainsTransferableFrame?: boolean;
   fileError?: BrowserIoError | null;
   jwtError?: number;
+  jwtErrorDetail?: string;
+  passwordErrorKind?: number;
+  passwordErrorDetail?: string;
   randomError?: number;
   parked?: boolean;
   waitingOnTasks?: TaskEntry[];

@@ -1,27 +1,12 @@
 //! Wasm side modules: a program linked against the shared Hew runtime module
-//! (`hew_runtime.wasm`) instead of carrying the runtime inside it.
-//!
-//! The runtime module names its exact build in a `hew.runtime` custom
-//! section. A side module is checked against that module's exports when it is
-//! linked and records the same identity, so a loader can refuse a program
-//! paired with a runtime it was not built for.
+//! (`hew_runtime.wasm`) instead of carrying the runtime inside it. A side
+//! module is checked against that module's exports when it is linked and
+//! records the module's identity ([`hew_cabi::wasm_side`]).
 
 use std::collections::BTreeSet;
 
-/// Custom section holding the runtime build a module belongs to.
-pub(crate) const RUNTIME_SECTION: &str = "hew.runtime";
-
-/// The runtime module's file name beside the WASI archives.
-pub(crate) const RUNTIME_MODULE: &str = "hew_runtime.wasm";
-
-/// `env` imports the loader supplies itself rather than the runtime's exports.
-const LOADER_PROVIDED: [&str; 5] = [
-    "memory",
-    "__indirect_function_table",
-    "__memory_base",
-    "__table_base",
-    "__stack_pointer",
-];
+use hew_cabi::wasm_side::LOADER_PROVIDED;
+pub(crate) use hew_cabi::wasm_side::{with_custom_section, RUNTIME_MODULE, RUNTIME_SECTION};
 
 /// What a side module needs from, or records about, the runtime module.
 #[derive(Debug, Default)]
@@ -74,30 +59,6 @@ pub(crate) fn unresolved_imports(side: &ModuleFacts, runtime: &ModuleFacts) -> V
         })
         .map(|(module, name)| format!("{module}.{name}"))
         .collect()
-}
-
-/// `bytes` with a custom section appended.
-pub(crate) fn with_custom_section(mut bytes: Vec<u8>, name: &str, payload: &[u8]) -> Vec<u8> {
-    let mut body = Vec::with_capacity(name.len() + payload.len() + 5);
-    write_leb128(&mut body, name.len());
-    body.extend_from_slice(name.as_bytes());
-    body.extend_from_slice(payload);
-    bytes.push(0);
-    write_leb128(&mut bytes, body.len());
-    bytes.extend_from_slice(&body);
-    bytes
-}
-
-fn write_leb128(out: &mut Vec<u8>, mut value: usize) {
-    loop {
-        let byte = u8::try_from(value & 0x7f).expect("seven bits fit in a byte");
-        value >>= 7;
-        if value == 0 {
-            out.push(byte);
-            return;
-        }
-        out.push(byte | 0x80);
-    }
 }
 
 #[cfg(test)]

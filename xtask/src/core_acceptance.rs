@@ -1850,6 +1850,152 @@ fn summarise(text: &str) -> String {
     }
 }
 
+/// Build every case that names the `wasi` engine as a side module at O0 and
+/// O2, and write the case list `hew-wasm-host/test/browser.mjs` runs.
+pub(crate) fn wasm_host_cases(args: &[String]) -> Result<()> {
+    let [hew_flag, hew, out_flag, out] = args else {
+        return Err("usage: xtask wasm-host-cases --hew HEW --out DIR".into());
+    };
+    if hew_flag != "--hew" || out_flag != "--out" {
+        return Err("usage: xtask wasm-host-cases --hew HEW --out DIR".into());
+    }
+    let root = workspace_root()?;
+    let out = Path::new(out);
+    fs::create_dir_all(out).map_err(|e| format!("create {}: {e}", out.display()))?;
+    let mut manifest = load_manifest(&root, &[])?;
+    resolve_stdout_files(&mut manifest, &root)?;
+    validate_manifest(&manifest, &root)?;
+    let jobs: Vec<(&Case, &str)> = ["0", "2"]
+        .into_iter()
+        .flat_map(|level| {
+            manifest
+                .cases
+                .iter()
+                .filter(|case| case.engines.contains(&Engine::Wasi))
+                .map(move |case| (case, level))
+        })
+        .collect();
+
+    let next = AtomicUsize::new(0);
+    let results: Vec<Result<serde_json::Value>> = thread::scope(|scope| {
+        let workers: Vec<_> = (0..default_jobs())
+            .map(|_| {
+                scope.spawn(|| {
+                    let mut done = Vec::new();
+                    while let Some(&(case, level)) = jobs.get(next.fetch_add(1, Ordering::Relaxed))
+                    {
+                        done.push(host_case(&root, Path::new(hew), out, case, level));
+                    }
+                    done
+                })
+            })
+            .collect();
+        workers
+            .into_iter()
+            .flat_map(|worker| worker.join().expect("case builder panicked"))
+            .collect()
+    });
+    let mut entries = Vec::new();
+    let mut errors = Vec::new();
+    for result in results {
+        match result {
+            Ok(entry) => entries.push(entry),
+            Err(error) => errors.push(error),
+        }
+    }
+    entries.sort_by(|a, b| a["id"].as_str().cmp(&b["id"].as_str()));
+    let list = out.join("cases.json");
+    fs::write(&list, serde_json::Value::Array(entries.clone()).to_string())
+        .map_err(|e| format!("write {}: {e}", list.display()))?;
+    println!("{} side modules in {}", entries.len(), out.display());
+    if errors.is_empty() {
+        Ok(())
+    } else {
+        Err(errors.join("\n"))
+    }
+}
+
+fn host_case(
+    root: &Path,
+    hew: &Path,
+    out: &Path,
+    case: &Case,
+    level: &str,
+) -> Result<serde_json::Value> {
+    let module = out.join(format!("{}-O{level}.wasm", case.id));
+    let built = Command::new(hew)
+        .arg("build")
+        .arg(case_source(root, case))
+        .args([
+            "--opt-level",
+            level,
+            "--target",
+            "wasm32-wasi",
+            "--link=dynamic",
+            "-o",
+        ])
+        .arg(&module)
+        .output()
+        .map_err(|e| format!("run {}: {e}", hew.display()))?;
+    if !built.status.success() {
+        return Err(format!(
+            "{} O{level}: build failed\n{}",
+            case.id,
+            String::from_utf8_lossy(&built.stderr)
+        ));
+    }
+    let (stdout, exit) = case.expected.run_expectation();
+    // A single-threaded engine runs the driver's virtual clock: the schedule
+    // the case names, else first-in first-out.
+    let mut env = serde_json::Map::new();
+    env.insert(
+        DETERMINISTIC_VARIABLE.into(),
+        case.deterministic
+            .as_deref()
+            .unwrap_or("schedule=fifo")
+            .into(),
+    );
+    for (key, value) in &case.env {
+        env.insert(key.clone(), value.clone().into());
+    }
+    let name = module
+        .file_name()
+        .expect("module file name")
+        .to_string_lossy();
+    let mut args = vec![serde_json::Value::from(name.as_ref())];
+    args.extend(
+        case.argv
+            .iter()
+            .map(|arg| serde_json::Value::from(arg.as_str())),
+    );
+    let mut entry = serde_json::json!({
+        "id": format!("{} O{level}", case.id),
+        "module": module,
+        "args": args,
+        "env": env,
+        "stdout": stdout,
+        "exit": exit,
+        "timeLimitMs": case.timeout_seconds * 1000,
+    });
+    if let Some(fixtures) = &case.fixtures {
+        let dir = root.join("tests/core-acceptance").join(fixtures);
+        let mut files = serde_json::Map::new();
+        for item in fs::read_dir(&dir).map_err(|e| format!("read {}: {e}", dir.display()))? {
+            let path = item
+                .map_err(|e| format!("read {}: {e}", dir.display()))?
+                .path();
+            let name = path
+                .file_name()
+                .expect("fixture name")
+                .to_string_lossy()
+                .into_owned();
+            files.insert(name, path.to_string_lossy().into_owned().into());
+        }
+        entry["files"] = files.into();
+    }
+    Ok(entry)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

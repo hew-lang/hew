@@ -775,17 +775,17 @@ define stage_wasi_libc
 endef
 
 .PHONY: wasm-runtime-debug wasm-runtime-release stage-portable-release-libs
-wasm-runtime-debug:
+wasm-runtime-debug: $(XTASK_PREREQ)
 	$(WASM_UNINSTRUMENTED_ENV) cargo build -p hew-runtime -p hew-std --target wasm32-wasip1 --no-default-features
 	$(call stage_wasi_libc,$(WASM_DEBUG_DIR))
-	$(PYTHON) scripts/link-wasm-runtime-module.py --lib-dir $(WASM_DEBUG_DIR) --output $(WASM_DEBUG_DIR)/hew_runtime.wasm
+	$(XTASK) wasm-runtime-module --lib-dir $(WASM_DEBUG_DIR)
 
-wasm-runtime-release:
+wasm-runtime-release: $(XTASK_PREREQ)
 	@# The release profile's line tables serve the native compiler; the
 	@# portable WASI archives have no debugger path and ship without them.
 	$(WASM_UNINSTRUMENTED_ENV) CARGO_PROFILE_RELEASE_DEBUG=0 cargo build -p hew-runtime -p hew-std --target wasm32-wasip1 --no-default-features --release
 	$(call stage_wasi_libc,$(WASM_RELEASE_DIR))
-	$(PYTHON) scripts/link-wasm-runtime-module.py --lib-dir $(WASM_RELEASE_DIR) --output $(WASM_RELEASE_DIR)/hew_runtime.wasm
+	$(XTASK) wasm-runtime-module --lib-dir $(WASM_RELEASE_DIR)
 
 # Stage the platform-independent release libraries for packaging/CI transfer.
 # Make owns product membership; callers choose only the destination.
@@ -998,9 +998,9 @@ WASM_HOST_CASES_DIR := $(BUILD_DIR)/wasm-host-cases
 wasm-host-test: ## Test: unit-test the browser host for compiled programs
 	node --test hew-wasm-host/test/*.test.mjs
 
-wasm-host-browser-test: hew-native wasm-runtime-debug ## Test: run every wasi acceptance case as a side module in browsers
+wasm-host-browser-test: hew-native wasm-runtime-debug $(XTASK_PREREQ) ## Test: run every wasi acceptance case as a side module in browsers
 	npm --prefix hew-wasm-host ci --ignore-scripts
-	$(PYTHON) scripts/wasm-host-cases.py --hew $(DEBUG_HEW) --out $(WASM_HOST_CASES_DIR)
+	$(XTASK) wasm-host-cases --hew $(DEBUG_HEW) --out $(WASM_HOST_CASES_DIR)
 	@set -e; for browser in $(WASM_HOST_BROWSERS); do \
 		node hew-wasm-host/test/browser.mjs --runtime $(WASM_DEBUG_DIR)/hew_runtime.wasm \
 			--cases $(WASM_HOST_CASES_DIR)/cases.json --browser $$browser; \

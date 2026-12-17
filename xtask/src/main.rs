@@ -11,6 +11,7 @@ mod diagnostics_docs;
 mod node_protocol;
 mod ratchet;
 mod syntax_data;
+mod wasm_runtime_module;
 
 const SANDBOX_PROFILE: &str = "sandbox-vm-export";
 
@@ -66,6 +67,8 @@ fn run() -> Result<()> {
         Some("syntax-data") => syntax_data::run(&args[1..]),
         Some("diagnostics-docs") => diagnostics_docs::run(&args[1..]),
         Some("runtime-declarations") => runtime_declarations(&args[1..]),
+        Some("wasm-runtime-module") => wasm_runtime_module::run(&args[1..]),
+        Some("wasm-host-cases") => core_acceptance::wasm_host_cases(&args[1..]),
         Some("--help" | "-h") => {
             print_usage();
             Ok(())
@@ -116,6 +119,8 @@ fn usage() -> String {
         "  syntax-data       write or check checker-owned primitive syntax metadata",
         "  diagnostics-docs  check the error code pages and write docs/diagnostics/README.md",
         "  node-protocol     write or check checked internal node data bindings",
+        "  wasm-runtime-module  link the WASI runtime and std into hew_runtime.wasm",
+        "  wasm-host-cases   build the wasi acceptance cases as side modules for browser runs",
     ]
     .join("\n")
 }

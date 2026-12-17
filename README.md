@@ -252,10 +252,11 @@ fn main() {
 ```
 
 Use `mailbox(target, on_full: ...)` for submission-only delivery and
-`policy(target, on_full: .Wait)` or the `.Reject` policy to choose completion-call admission.
-The intended rejected-call contract returns a sealed request for typed retry
-or redirection. That request recovery remains implementation work; the current
-reason-only rejection is not the final API.
+`policy(target, on_full: .Wait)` or `policy(target, on_full: .Reject)` to choose
+completion-call admission. Rejected calls and mailbox submissions return
+`ActorError.Rejected(SendFailure { reason, message })`, carrying a sealed
+request that can be resubmitted with `.retry()` or redirected with
+`.to(target)`.
 
 Distributed actors share the call contract, with transport and liveness errors
 visible to callers. The native cutover still needs distributed acceptance and
@@ -265,19 +266,19 @@ See the [actor guide](docs/hew-language-guide.md#actors) and
 
 ## Architecture
 
-The compiler is a Rust pipeline: **frontend** → **HIR/MIR** →
+The compiler is a Rust pipeline: **frontend** → **HIR → SIR → MIR** →
 **codegen-rs LLVM emission**. `hew-codegen-rs` is the sole backend and is
 linked into the `hew` binary as a normal Cargo dependency.
 
 ```
-source.hew → Lexer → Parser → Type Checker → HIR → MIR → LLVM IR/object
-               (hew-lexer) (hew-parser) (hew-types) (hew-hir/hew-mir)
-                                                       │
-                                                       ▼
-                               hew-codegen-rs (Rust/Inkwell)
-                                                       │
-                                                       ▼
-                               hew links object + libhew.a → executable
+source.hew → Lexer → Parser → Type Checker → HIR → SIR → MIR → LLVM IR/object
+             (hew-lexer) (hew-parser) (hew-types) (hew-hir) (hew-sir) (hew-mir)
+                                                                       │
+                                                                       ▼
+                                               hew-codegen-rs (Rust/Inkwell)
+                                                                       │
+                                                                       ▼
+                                               hew links object + libhew.a → executable
 ```
 
 > **Detailed diagrams:** See [`docs/diagrams.md`](docs/diagrams.md) for Mermaid diagrams of the compilation pipeline, actor/supervisor state machines, runtime architecture, and wire format.
@@ -290,7 +291,9 @@ source.hew → Lexer → Parser → Type Checker → HIR → MIR → LLVM IR/obj
 - **hew-lexer/** — Tokenizer
 - **hew-parser/** — Recursive-descent + Pratt precedence parser
 - **hew-types/** — Bidirectional type checker with Hindley-Milner inference; warnings carry source-module attribution so diagnostics in multi-module programs identify which module triggered each warning
-- **hew-hir/**, **hew-mir/** — High-level and middle-level intermediate representations of the typed program
+- **hew-hir/** — Resolved high-level intermediate representation
+- **hew-sir/** — Value-oriented semantic SSA IR; fail-closed ownership and resource-effect verifier
+- **hew-mir/** — Verified physical middle-level intermediate representation
 - **hew-codegen-rs/** — LLVM-backed code generation via inkwell (the compiler backend, embedded in the `hew` binary)
 - **hew-runtime/** — Pure Rust actor runtime (`libhew_runtime.a`) with node mesh networking, QUIC transport, SWIM cluster membership, and cross-node actor registry; also compiles for WASM targets
 - **hew-cabi/** — C ABI bridge for stdlib FFI bindings

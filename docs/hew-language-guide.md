@@ -91,7 +91,7 @@ for the documented resolver precedence.
 - Lean on the safe stdlib trio: `std.string`, `std.math`, `std.iter`. Do not import `std.option`/`std.result`.
 - Negate a bool with `!`: `!x` is `true` when `x` is `false`.
 - `break` and `continue` work in both `loop {}` and `while` loops.
-- Iterate all HashMap keys with `.keys()` → `Vec<string>`; all values with `.values()` → `Vec<V>`.
+- Iterate all HashMap keys with `.keys()` → `Vec<K>`; all values with `.values()` → `Vec<V>`.
 - Coming from Rust/Go/TS: there is no `struct` keyword — `type` declares both plain data records and generic containers, so one keyword covers what Rust splits into `struct`/`enum` shapes. Writing `struct` is a parse error with a `write \`type Name { ... }\`` hint.
 
 ## Process input and handle failures
@@ -939,11 +939,13 @@ fn main() {
 }
 ```
 
-Keys can be `string`, any integer type, `f64`, `bool`, or `char`. Value types
-include `i64`, `string`, `bool`, `f64`, user-defined records, and `Vec<T>`.
-Note what indexing returns: `m[k]` yields the bare value `V` and traps with
-`IndexOutOfBounds` when the key is absent, so use `.get(k)` — which returns
-`Option<V>` — whenever the key may be missing.
+Keys can be any type implementing `Hash + Eq` — including `string`, `bytes`,
+any integer type, `f32`/`f64`, `bool`, `char`, `timestamp`, and records or
+enums whose fields are hashable and comparable. Value types include primitives,
+`string`, `bytes`, user-defined records and enums, `Vec<T>`, nested maps/sets,
+and handles. Note what indexing returns: `m[k]` yields the bare value `V` and
+traps with `IndexOutOfBounds` when the key is absent, so use `.get(k)` — which
+returns `Option<V>` — whenever the key may be missing.
 
 ### Mutating a HashMap value (copy-rebuild-reinsert)
 
@@ -967,7 +969,10 @@ fn main() {
 }
 ```
 
-`.get(k)` returns an owned copy of the value (not a reference). Modify the copy and reinsert with `.insert(k, new_value)`. This is the only mutation path — there is no `.get_mut()` or entry API.
+For copyable values, `.get(k)` returns an independent copy; for clone-free
+values it returns a borrowed read that keeps the map immutable while the loan
+is live. There is no `.get_mut()` or entry API — update a copyable value by
+reading it, computing the new value, and reinserting with `.insert(k, new_value)`.
 
 ### Iterating a HashMap
 
@@ -990,7 +995,7 @@ fn main() {
 }
 ```
 
-`.keys()` returns a `Vec<string>` snapshot of every key; `.values()` returns a `Vec<V>` snapshot of the corresponding values. Order is unspecified but both snapshots use the same internal order, so `keys()[i]` maps to `values()[i]`. Both return new Vecs — safe to iterate or pass to other functions.
+`.keys()` returns a `Vec<K>` snapshot of every key; `.values()` returns a `Vec<V>` snapshot of the corresponding values. Order is unspecified but both snapshots use the same internal order, so `keys()[i]` maps to `values()[i]`. Both return new Vecs — safe to iterate or pass to other functions.
 
 Use `for (key, value) in m` to iterate paired entries directly, or
 `m.into_iter()` to obtain a `HashMapIter<K, V>` cursor. Both take an owned
@@ -1374,16 +1379,19 @@ fn main() {
 
 `upgrade()` returns `Some` only while at least one strong owner exists. There
 is no `Weak.new()`; construction starts with `Option<Weak<T>>.None`, then uses
-`downgrade()` and `set()`. Strong `Rc` cycles leak. `Rc.new_cyclic`, direct
-deref/borrow access to the payload, and cross-actor transfer are not supported.
+`downgrade()` and `set()`. `Rc.new_cyclic`, direct deref/borrow access to the
+payload, and cross-actor transfer are not supported.
 
-> **Reference cycles leak silently.** Hew reclaims shared storage with reference
-> counts and has no cycle collector. A stored self-referential structure leaks
-> when a field owns a strong reference back to its own refcounted container:
-> every count in the cycle stays above zero after the outside owners disappear.
-> Hew emits no diagnostic and no runtime warning for this leak. Use `Weak<T>`
-> for local graph back-edges, as above, or redesign the structure as a tree or
-> DAG.
+> **Reference cycles and actor-exit sweeps.** Hew reclaims shared storage with
+> reference counts and has no tracing cycle collector. The compiler warns with
+> `StrongRcCycle` (`E_RC_CYCLE`) when a payload type can reach itself solely
+> through strong `Rc<T>` storage and suggests breaking the cycle with
+> `Weak<T>`. Each actor owns the `Rc` allocations it creates and sweeps every
+> surviving allocation (cycles included) at actor exit, closing each payload
+> once and emitting an `actor.rc_sweep` observation event. Use `Weak<T>` for
+> local graph back-edges so cycles release promptly rather than waiting for
+> actor exit — strong cycles owned outside an actor (at the program root) are
+> not reclaimed by an actor-exit sweep.
 
 ### Record parameters and return values
 
@@ -1774,7 +1782,7 @@ fn main() {
 
 Parameterize an enum with `<T>` for container-like sum types; annotate the binding so the type argument is fixed.
 
-### Struct or enum as a receive fn message parameter
+### Record or enum as a receive fn message parameter
 
 ```hew
 type Record {
@@ -2997,8 +3005,8 @@ from releasing actor state, does not pass to the waiting caller either:
 `stopped` returns, and monitors and links see the actor end as a crash.
 
 `stopped` returns how the actor ended, as a `DownReason`: `Stopped` after a
-stop that finished, `Terminated` after `terminate`, a cut or `stop(self)`, and
-`Crashed(kind)` after a crash. A supervisor that gave up on a child reads
+stop that finished (including `stop(self)`), `Terminated` after `terminate` or
+a cut, and `Crashed(kind)` after a crash. A supervisor that gave up on a child reads
 `Crashed(CrashKind.Fault)`. A statement that only waits ignores the value.
 Name the type by importing it from `std.link_monitor`:
 
@@ -3095,7 +3103,7 @@ a no-op stay.
 > transitions in a machine should be hard errors and others should be
 > silent no-ops, the only current option is to omit `default` and write out
 > every cell explicitly, including the no-op ones (`on Bump: Dead => Dead
-reenter,`), so the compiler forces you to make each one a deliberate
+> reenter;`), so the compiler forces you to make each one a deliberate
 > decision.
 
 ### Transition heads: the source is a pattern, the target is a state name
@@ -3108,7 +3116,7 @@ never evaluated and has no expected type. Write it bare (`Off`) or as the
 wildcard `_`. A leading `.` is rejected there:
 
 ```
-on Toggle: .Off => .On,
+on Toggle: .Off => .On;
            ^ error: a machine transition source state is a pattern and cannot be
              written with a leading `.`
 ```
@@ -3151,7 +3159,7 @@ actor or a method and is not bound here; writing it is refused with
 
 There are three body forms:
 
-- A **unit target takes no body**: `on Reset: NonZero => Zero,`.
+- A **unit target takes no body**: `on Reset: NonZero => Zero;`.
 - A **fielded target takes the field list**, with the target elided:
   `on Inc: Zero => NonZero { value: 1 }`. The braces hold field initializers,
   nothing else.
@@ -3818,16 +3826,12 @@ pub fn square(x: i64) -> i64 { x * x }
 pub fn identity<T>(x: T) -> T { x }
 ```
 
-> **Generic functions are not usable as values.** Capturing a _generic_
-> function as a value fails in both directions. From another module
-> (`let id: fn(i64) -> i64 = math_utils.identity;`) it is rejected with
-> ``E_NOT_YET_IMPLEMENTED: MIR lowering for named function
-`math_utils$identity` used as a value (only non-generic named functions are
-currently supported)``. From the current module it is rejected earlier, as a
-> type mismatch (``expected `fn(i64) -> i64`, found `fn(T) -> T` ``). Calling
-> an imported generic directly (`math_utils.identity(5)`) works normally —
-> only the value position is closed. Write a monomorphic wrapper when you need
-> one as a value.
+> **Generic functions as values.** A generic function (local or imported) can
+> be captured as a function value once its type arguments are known — either
+> inferred from the expected type (`let id: fn(i64) -> i64 = math_utils.identity;`)
+> or supplied explicitly (`let id = math_utils.identity<i64>;`). Each reference
+> instantiates its own specialization and checks type-argument arity and trait
+> bounds at the value site.
 
 ### Generic Display and println
 
@@ -5066,13 +5070,11 @@ fn main() {
 
 `hew check`/`hew build`/`hew test` run a lint sweep after type-checking.
 `dead_code` (an unreachable, never-called function) is the one most projects
-hit first — it fires on **every** unreferenced function, `pub` included.
-This is deliberate, not a bug: Hew has no package/library manifest yet to
-mark a crate's public API surface as "used by design", so until that lands,
-a `pub` function with no caller inside the program you're compiling is
-indistinguishable from genuinely dead code, and the lint stays honest about
-that rather than special-casing `pub` and going quiet on real dead code in
-library-shaped files.
+hit first. In a program unit (a compilation root with `main`), it fires on
+unreferenced root functions, `pub` included, because `main` (along with
+`#[test]`, `#[bench]`, and `#[export]` functions) defines the executable's
+entry points; in a library unit (a root without `main`), `pub` root functions
+and their transitive callees are treated as reachable.
 
 Suppress a finding in-source with `// hew:allow(<lint-name>)` (or
 `// hew:allow(all)`) directly above the flagged item — this wins even under
@@ -5245,24 +5247,26 @@ fn main() {
 Float ordering (`<`, `<=`, `>`, `>=`) is unaffected: it stays IEEE-partial. Only
 equality (`==`/`!=`) and hashing use the bitwise/total form.
 
-### bytes field restriction
+### `bytes` structural equality
 
-Equality is rejected at compile time for any record or enum type that
-contains a `bytes` field. The checker emits a diagnostic rather than
-comparing raw buffer bytes, which would produce unreliable results for
-refcounted heap handles:
+`bytes` is a copy-on-write value type implementing `Eq` and `Hash`. Direct
+comparisons (`a == b`, `a != b`), `HashMap` keys, and records or enums carrying
+`bytes` fields all compare byte contents structurally:
 
-```hew,ignore
+```hew
 type Packet {
     data: bytes;
 }
-// Packet { data: bytes } == Packet { data: bytes }
-// ^^^ rejected: `==` on record type `Packet` is not supported because a
-//     field or payload contains layout-managed/non-Copy data `bytes`
+
+fn main() {
+    let a = Packet { data: "hello".to_bytes() };
+    let b = Packet { data: "hello".to_bytes() };
+    assert(a == b);
+}
 ```
 
-Compare individual eligible fields or use a method that extracts the
-comparable portion instead.
+Note that `Vec.contains` retains a narrower layout-equality gate that currently
+rejects `bytes`-bearing elements; use an explicit loop or equality check there.
 
 ## Shipped surfaces
 
@@ -5511,9 +5515,12 @@ release or actor-admission behaviour.
 One pipe family moves data between actors, sockets and files: `Sink<T>`
 writes, `Stream<T>` reads. `stream.pipe(capacity)` makes an in-memory pair,
 `stream.open(path)` reads a file, and `conn.split()` gives a socket's two
-directions separate owners. Items are data — primitives, `string`, `bytes`
-and value records or enums — never containers or handles; the halves are
-the handles, and they move between actors as messages or state fields.
+directions separate owners. Items can be any sendable value — primitives,
+`string`, `bytes`, records, enums, containers (such as `Vec<T>`), machines,
+actor handles, or transferable resources (such as `net.Connection`); the halves
+are move-only handles themselves, moving between actors as messages or state
+fields, and unread resources still queued when a stream closes are closed
+automatically.
 
 ```hew
 import std.stream;

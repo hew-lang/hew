@@ -57,21 +57,28 @@ diagnostic array and the textual dump goes to stderr.
 
 ## 2. Actor Lifecycle State Machine
 
-Governs the lifecycle of each actor instance within the runtime scheduler. Defined in `hew-runtime/src/actor/mod.rs` as `HewActorState`. This is distinct from the per-task state machine (§4.1 in the spec).
+Governs the lifecycle of each actor instance within the runtime scheduler. Defined in `hew-runtime/src/internal/types.rs` as `HewActorState` (10 states: `Idle(0)`, `Runnable(1)`, `Running(2)`, `Suspended(3)`, `Stopping(4)`, `Crashed(5)`, `Stopped(6)`, `Sleeping(7)`, `Crashing(8)`, `Constructing(9)`). This is distinct from the per-task state machine (§4.1 in the spec).
 
 ```mermaid
 stateDiagram-v2
-    [*] --> Idle: hew_actor_spawn()
+    [*] --> Constructing: hew_actor_spawn()
+    Constructing --> Idle: init / #[on(start)] complete
+    Constructing --> Runnable: messages queued during init
 
     Idle --> Runnable: message arrives / timer fires
     Runnable --> Running: scheduler picks actor<br/>(worker thread)
     Running --> Idle: budget exhausted /<br/>no more messages
-    Running --> Stopping: self.stop() /<br/>supervisor shutdown (SupervisorStop)
+    Running --> Suspended: coro.suspend parked
+    Suspended --> Running: readiness source fires
+    Running --> Sleeping: WASM cooperative sleep
+    Sleeping --> Runnable: sleep timer fires
+    Running --> Stopping: stop(self) /<br/>stop(actor) / supervisor stop
     Stopping --> Stopped: cleanup complete
 
-    Running --> Crashed: unrecoverable trap
-    Idle --> Crashed: unrecoverable trap
-    Stopping --> Crashed: unrecoverable trap
+    Running --> Crashing: unrecoverable trap
+    Idle --> Crashing: unrecoverable trap
+    Stopping --> Crashing: unrecoverable trap
+    Crashing --> Crashed: per-activation cleanup complete
 
     Crashed --> Stopped: crash finalized,<br/>supervisor notified (ChildCrashed)
 
@@ -86,10 +93,11 @@ stateDiagram-v2
 | Compute budget | `SAFEPOINT_BUDGET = 4000` per invocation chain | SIR polls at non-leaf entry and loop headers observe cancellation and yield when other work is runnable |
 | Cooperative yield | Per-continuation                             | LLVM coroutine resumption through `hew_cont_resume`, including `await` of a `fork`-started task |
 
-**Actor dispatch signature** (§9.1.1):
+**Actor dispatch signature** (`HewDispatchFn` in `hew-runtime/src/internal/types.rs`, §9.1.1):
 
 ```c
-void (*dispatch)(void* state, int msg_type, void* data, size_t data_size);
+void* (*dispatch)(HewExecutionContext* ctx, void* state, int32_t msg_type,
+                  void* data, size_t data_size, int32_t borrow_mode);
 ```
 
 ---
@@ -134,9 +142,9 @@ sequenceDiagram
         Worker->>Mailbox: try_recv (system queue first, then user)
         Mailbox->>Worker: HewMsgNode + Origin (or empty)
         alt Origin::Sys(kind)
-            Worker->>Receiver: sys_dispatch(kind, data, data_size)<br/>(#[on(exit)] / #[on(down)])
+            Worker->>Receiver: sys_dispatch(ctx, state, kind, data, data_size)<br/>(#[on(link)] / #[on(down)])
         else Origin::User
-            Worker->>Receiver: dispatch(state, msg_type, data, data_size)
+            Worker->>Receiver: dispatch(ctx, state, msg_type, data, data_size, borrow_mode)
         end
     end
 
@@ -184,9 +192,9 @@ block-beta
 
     block:L3["<b>L3: Actors & Supervision</b>"]
         columns 3
-        actor["actor/mod.rs<br/>HewActor<br/>HewActorState (6 states)"]
+        actor["actor/mod.rs & internal/types.rs<br/>HewActor<br/>HewActorState (10 states)"]
         actor_group["actor_group.rs<br/>Actor Groups"]
-        supervisor["supervisor/mod.rs<br/>HewChildSpec<br/>OneForOne/OneForAll/RestForOne"]
+        supervisor["supervisor/mod.rs<br/>HewChildSpec<br/>OneForOne/OneForAll/RestForOne/SimpleOneForOne"]
     end
 
     block:L2["<b>L2: Scheduling & Messaging</b>"]
@@ -287,7 +295,7 @@ stateDiagram-v2
 
 ## 6. Wire Protocol Frame Format (CBOR)
 
-TCP, QUIC mesh and end-to-end relay connections require TLS 1.3 with
+Unix sockets, TCP, QUIC mesh and end-to-end relay connections require TLS 1.3 with
 `X25519MLKEM768`. The [version 14 handshake](specs/HEW-DIST-SPEC.md#4-protocol-version-14-handshake)
 binds the node's signing proof to the connection. Both peers verify cluster
 enrolment or SPIFFE workload admission before publishing routes.
@@ -349,14 +357,17 @@ length prefix. The envelope does not repeat that length.
 
 The bytes inside `payload` (key 6) are the per-`#[wire]`-type CBOR body:
 
-- **`#[wire]` struct** → CBOR map keyed by unsigned `@N` field tags (1-based
-  positional fallback for layout-less records). Keys in ascending order.
+- **`#[wire]` type** → CBOR map keyed by unsigned `@N` field tags in ascending
+  order. Plain records without `#[wire]` have no wire layout and are refused at
+  remote calls.
 - **`#[wire]` enum** → either a bare unsigned tag `N` (unit variant) or a
-  single-entry map `{ N => [field0, field1, ...] }` (payload variant).
+  single-entry map from `N` to its payload: the value itself for one positional
+  field, a CBOR array for several positional fields, or a text-keyed CBOR map
+  for named fields.
 
-A type outside the supported leaf floor (`int`, `bool`, `float`, `string`,
-`bytes`, `Option<T>`, `Vec<T>`, nested `#[wire]` structs/enums) fails closed
-at codegen and never reaches the wire.
+A type outside the supported leaf floor (scalars, `string`, `bytes`,
+`Option<T>`, `Vec<T>`, `HashMap<K, V>`, `HashSet<T>`, nested `#[wire]`
+types/enums) fails closed at checking/codegen and never reaches the wire.
 
 ---
 
@@ -368,14 +379,13 @@ Supervisors manage child actor lifecycles with configurable restart strategies. 
 stateDiagram-v2
     [*] --> Healthy: supervisor started
 
-    Healthy --> Restarting: ChildExit(child, reason)<br/>if restart_policy ≠ TEMPORARY
+    Healthy --> Restarting: ChildCrashed / ChildStopped<br/>(per restart policy)
 
     Restarting --> Healthy: restart succeeds<br/>(strategy applied)
-    Restarting --> Escalating: RestartBudgetExceeded
+    Restarting --> Escalating: RestartBudgetExceeded /<br/>#[on(crash)] Escalate
 
-    Healthy --> Stopped: all children stopped normally
-    Escalating --> Stopped: no parent supervisor
-    Escalating --> Escalating: escalate to parent<br/>(ChildSupervisorEscalated)
+    Healthy --> Stopped: stop(sup) / all children stopped
+    Escalating --> Stopped: no parent supervisor, or<br/>escalated (ChildSupervisorEscalated)
 
     Stopped --> [*]
 
@@ -384,6 +394,7 @@ stateDiagram-v2
         STRATEGY_ONE_FOR_ONE (0) — restart failed child only
         STRATEGY_ONE_FOR_ALL (1) — restart all children
         STRATEGY_REST_FOR_ONE (2) — restart failed + later children
+        STRATEGY_SIMPLE_ONE_FOR_ONE (3) — dynamic child pool from one template
 
         Backoff: none unless declared (immediate restart)
     end note
@@ -408,15 +419,16 @@ is no `Shutdown` variant and no reserved `msg_type` encoding a stop. None of
 these variants is reachable from Hew source; the runtime is their only
 producer.
 
-| Variant                    | Trigger                                       |
-| -------------------------- | --------------------------------------------- |
-| `ChildStopped`             | Child stopped normally                        |
-| `ChildCrashed`             | Child crashed                                 |
-| `SupervisorStop`           | Supervisor shutdown command                   |
-| `Exit`                     | Exit signal from a linked actor               |
-| `Down`                     | Monitored actor down                          |
-| `DelayedRestart`           | Timer thread → supervisor restart handoff     |
-| `ChildSupervisorEscalated` | Child supervisor exhausted its restart budget |
+| Variant                    | Discriminant | Trigger                                       |
+| -------------------------- | ------------ | --------------------------------------------- |
+| `ChildStopped`             | 1            | Supervised child stopped normally             |
+| `ChildCrashed`             | 2            | Supervised child crashed                      |
+| `Exit`                     | 4            | Exit signal from a linked actor               |
+| `Down`                     | 5            | Monitored actor down                          |
+| `DelayedRestart`           | 6            | Timer thread → supervisor restart handoff     |
+| `ChildSupervisorEscalated` | 7            | Child supervisor exhausted its restart budget |
+| `ChildSupervisorStopped`   | 8            | Child supervisor finished a normal stop       |
+| `GroupRestart`             | 9            | Stopped child finished cleanup during group restart |
 
 ---
 

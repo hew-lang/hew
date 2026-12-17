@@ -34,18 +34,77 @@ FAILURE_TRUNCATED_SUFFIX = " [truncated]"
 CLEANUP_RESERVE_BYTES = 512
 TRAP_BEGIN = "// BEGIN GENERATED TRAP KINDS\n"
 TRAP_END = "// END GENERATED TRAP KINDS\n"
+CRASH_KIND_BEGIN = "// BEGIN GENERATED CRASH KIND\n"
+CRASH_KIND_END = "// END GENERATED CRASH KIND\n"
 EXIT_REASON_BEGIN = "// BEGIN GENERATED EXIT REASON\n"
 EXIT_REASON_END = "// END GENERATED EXIT REASON\n"
 
+# Single ordered source for CrashKind across std/failure.hew,
+# hew-runtime/src/internal/types.rs, and hew-sandbox-vm.
+# Declaration order defines the ABI discriminant (0..N-1).
+# (hew_name, rust_name, ts_role, hew_doc_lines, rust_doc)
+CRASH_KINDS = [
+    (
+        "Fault",
+        "Crashed",
+        "CrashKindFault",
+        (
+            "Generic crash from `panic(...)`, `hew_panic()`, or an",
+            "unclassified trap (SEGV / BUS / FPE / ILL / TRAP).",
+        ),
+        "Generic crash from `panic(...)`, `hew_panic()`, or an unclassified trap.",
+    ),
+    (
+        "HeapExceeded",
+        "HeapExceeded",
+        "CrashKindHeapExceeded",
+        ("The actor's owned managed values exceeded its byte budget.",),
+        "Per-actor `#[max_heap]` owned-value budget exceeded.",
+    ),
+    (
+        "PartitionDetected",
+        "PartitionDetected",
+        "CrashKindPartitionDetected",
+        (
+            "A remote link's peer was ruled unreachable: declared dead, gone, or",
+            "restarted (see `LinkPartition`).",
+        ),
+        "A remote link's peer was ruled unreachable (dead, left, or restarted).",
+    ),
+    (
+        "HandlerFailed",
+        "HandlerFailed",
+        "CrashKindHandlerFailed",
+        ("A mailbox handler returned a declared error without a waiting caller.",),
+        "A mailbox handler returned a declared error without a waiting caller.",
+    ),
+    (
+        "TimerOverdue",
+        "TimerOverdue",
+        "CrashKindTimerOverdue",
+        ("An actor-owned timer was discarded or missed its handler-start deadline.",),
+        "An actor-owned timer missed its handler-start deadline.",
+    ),
+    (
+        "StackOverflow",
+        "StackOverflow",
+        "CrashKindStackOverflow",
+        ("A call exhausted the actor's stack.",),
+        "A call exhausted the actor's stack.",
+    ),
+    (
+        "WaitCycle",
+        "WaitCycle",
+        "CrashKindWaitCycle",
+        ("A turn's wait closed a cycle of actor waits that can never finish.",),
+        "A turn's wait closed a cycle of actor waits.",
+    ),
+]
+
 # Map public CrashKind enum variant name -> runtime CrashKind Rust variant and TS role.
 CRASH_KIND_CLASSES = {
-    "Fault": ("Crashed", "CrashKindFault"),
-    "HeapExceeded": ("HeapExceeded", "CrashKindHeapExceeded"),
-    "PartitionDetected": ("PartitionDetected", "CrashKindPartitionDetected"),
-    "HandlerFailed": ("HandlerFailed", "CrashKindHandlerFailed"),
-    "TimerOverdue": ("TimerOverdue", "CrashKindTimerOverdue"),
-    "StackOverflow": ("StackOverflow", "CrashKindStackOverflow"),
-    "WaitCycle": ("WaitCycle", "CrashKindWaitCycle"),
+    hew_name: (rust_name, ts_role)
+    for hew_name, rust_name, ts_role, _hew_doc, _rust_doc in CRASH_KINDS
 }
 
 # (code, constant suffix, kind name, public CrashKind variant, one-line meaning)
@@ -305,7 +364,7 @@ def render_failure_source(source: str) -> str:
     before, rest = source.split(TRAP_BEGIN, 1)
     _, after = rest.split(TRAP_END, 1)
     variants = "".join(f"    /// {doc}\n    {name};\n" for _, _, name, _, doc in KINDS)
-    return (
+    rendered = (
         before
         + TRAP_BEGIN
         + "/// A known runtime failure.\npub enum TrapKind {\n"
@@ -314,6 +373,21 @@ def render_failure_source(source: str) -> str:
         + TRAP_END
         + after
     )
+    ck_before, ck_rest = rendered.split(CRASH_KIND_BEGIN, 1)
+    _, ck_after = ck_rest.split(CRASH_KIND_END, 1)
+    ck_out = [
+        "/// Class of an actor crash, observed by crash and link hooks.\n",
+        "///\n",
+        "/// These variants are the crash classes exposed at the link boundary; more\n",
+        "/// detailed runtime reasons remain private to the crashed actor and supervisor.\n",
+        "pub enum CrashKind {\n",
+    ]
+    for hew_name, _rust_name, _ts_role, hew_doc_lines, _rust_doc in CRASH_KINDS:
+        for line in hew_doc_lines:
+            ck_out.append(f"    /// {line}\n")
+        ck_out.append(f"    {hew_name};\n")
+    ck_out.append("}\n")
+    return ck_before + CRASH_KIND_BEGIN + "".join(ck_out) + CRASH_KIND_END + ck_after
 
 
 def render_internal_types_source(source: str) -> str:
@@ -412,7 +486,33 @@ def render_internal_types_source(source: str) -> str:
             "}\n",
         ]
     )
-    return before + EXIT_REASON_BEGIN + "".join(out) + EXIT_REASON_END + after
+    rendered = before + EXIT_REASON_BEGIN + "".join(out) + EXIT_REASON_END + after
+    ck_before, ck_rest = rendered.split(CRASH_KIND_BEGIN, 1)
+    _, ck_after = ck_rest.split(CRASH_KIND_END, 1)
+    disc_list = ", ".join(
+        f"`{hew_name} = {idx}`" for idx, (hew_name, *_rest) in enumerate(CRASH_KINDS)
+    )
+    ck_out = [
+        "/// Class of a crash propagated to a linked actor — the runtime mirror of\n",
+        "/// `std/failure.hew::CrashKind`.\n",
+        "///\n",
+        "/// The discriminants match the std enum's DECLARATION ORDER (the tagged-union\n",
+        f"/// tag a Hew `CrashKind` value carries): {disc_list}.\n",
+        "/// M-7 delivers this tag in a typed `CrashNotification { target, kind }` to a\n",
+        "/// linked actor's exit hook; the `as i32` tag is the wire value.\n",
+        "///\n",
+        "/// Generated by `scripts/gen-failure-kinds.py`; edit `CRASH_KINDS` there.\n",
+        "#[repr(i32)]\n",
+        "#[derive(Debug, Clone, Copy, PartialEq, Eq)]\n",
+        "pub enum CrashKind {\n",
+    ]
+    for idx, (_hew_name, rust_name, _ts_role, _hew_doc, rust_doc) in enumerate(
+        CRASH_KINDS
+    ):
+        ck_out.append(f"    /// {rust_doc}\n")
+        ck_out.append(f"    {rust_name} = {idx},\n")
+    ck_out.append("}\n")
+    return ck_before + CRASH_KIND_BEGIN + "".join(ck_out) + CRASH_KIND_END + ck_after
 
 
 def main() -> int:

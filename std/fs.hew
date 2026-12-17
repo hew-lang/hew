@@ -99,22 +99,35 @@ fn errno_kind(errno: i64) -> i64 {
     }
 }
 
+// Canonical error-kind tags mirrored from `hew-runtime/src/stream_error.rs`.
+const IO_ERROR_KIND_NOT_FOUND: i64 = 1;
+
+const IO_ERROR_KIND_PERMISSION_DENIED: i64 = 2;
+
+const IO_ERROR_KIND_ALREADY_EXISTS: i64 = 3;
+
+const IO_ERROR_KIND_TIMED_OUT: i64 = 4;
+
+const IO_ERROR_KIND_UNSUPPORTED: i64 = 6;
+
+const IO_ERROR_KIND_CANCELLED: i64 = 7;
+
 /// Map a canonical tag to its `IoError` variant, keeping the raw errno as the
 /// payload. A tag without an `IoError` variant yields `Other(errno)`. Keep the
 /// tag values in sync with the `IO_ERROR_KIND_*` constants in
 /// `hew-runtime/src/stream_error.rs`.
 fn io_error_from_tag(tag: i64, errno: i64) -> IoError {
-    if tag == 1 {
+    if tag == IO_ERROR_KIND_NOT_FOUND {
         IoError.NotFound(errno)
-    } else if tag == 2 {
+    } else if tag == IO_ERROR_KIND_PERMISSION_DENIED {
         IoError.PermissionDenied(errno)
-    } else if tag == 3 {
+    } else if tag == IO_ERROR_KIND_ALREADY_EXISTS {
         IoError.AlreadyExists(errno)
-    } else if tag == 4 {
+    } else if tag == IO_ERROR_KIND_TIMED_OUT {
         IoError.TimedOut(errno)
-    } else if tag == 6 {
+    } else if tag == IO_ERROR_KIND_UNSUPPORTED {
         IoError.Unsupported(errno)
-    } else if tag == 7 {
+    } else if tag == IO_ERROR_KIND_CANCELLED {
         IoError.Cancelled(errno)
     } else {
         IoError.Other(errno)
@@ -138,7 +151,7 @@ fn io_error_from_tag(tag: i64, errno: i64) -> IoError {
 /// classify failures through
 /// this one authority rather than re-deriving it from the raw errno.
 pub fn io_error_from_kind(kind: i64, errno: i64) -> IoError {
-    if kind == 1 || kind == 2 || kind == 3 || kind == 4 || kind == 6 || kind == 7 {
+    if kind == IO_ERROR_KIND_NOT_FOUND || kind == IO_ERROR_KIND_PERMISSION_DENIED || kind == IO_ERROR_KIND_ALREADY_EXISTS || kind == IO_ERROR_KIND_TIMED_OUT || kind == IO_ERROR_KIND_UNSUPPORTED || kind == IO_ERROR_KIND_CANCELLED {
         io_error_from_tag(kind, errno)
     } else {
         io_error_from_errno(errno)

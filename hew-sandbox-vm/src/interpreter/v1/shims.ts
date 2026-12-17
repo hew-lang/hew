@@ -15,7 +15,13 @@ import {
 } from "./crypto.js";
 import { executeEncoding, type EncodingFormat } from "./encoding-values.js";
 import { UrlHandleTable } from "./url.js";
-import { charProperty, charCase } from "../unicode.js";
+import {
+  charProperty,
+  charCase,
+  stringToUpper,
+  stringToLower,
+  stringTrim,
+} from "../unicode.js";
 import type { Pipes } from "./pipes.js";
 import type { ProtoMessage, WasmOwners } from "./wasm-owners.js";
 import type { CompiledRegex, WasmBridgeOptions } from "../types.js";
@@ -270,9 +276,23 @@ function hasUnicodeBridge(
     typeof bridge?.charProperties === "function" &&
     typeof bridge?.charToUpper === "function" &&
     typeof bridge?.charToLower === "function" &&
-    typeof bridge?.charToTitle === "function"
+    typeof bridge?.charToTitle === "function" &&
+    typeof bridge?.stringToUpper === "function" &&
+    typeof bridge?.stringToLower === "function" &&
+    typeof bridge?.stringTrim === "function"
   );
 }
+
+// VM programs always run on the deterministic scheduler. Its replay
+// seed is independent of the guest's mutable random generator.
+// Attribution is synchronous on the single driver. A turn still
+// cannot wait for its own completion.
+const observeReadU64: RuntimeShim = (host, args) =>
+  int(host.observe.read(text(args, 0)));
+const observeScrape: RuntimeShim = (host) => str(host.observe.scrape());
+const observeSeries: RuntimeShim = (host) => str(host.observe.series());
+const observeBarrier: RuntimeShim = (host) =>
+  int(host.inActorTurn() ? -1n : 0n);
 function refused(capability: string, native = false): Refused {
   return {
     kind: "refused",
@@ -677,8 +697,12 @@ const UNIT_FAMILIES = {
     return UNIT;
   },
   StringToBytes: (_host, args) => bytesValue(indexed(args, 0).encoded()),
-  StringToUppercase: (_host, args) => str(text(args, 0).toUpperCase()),
-  StringToLowercase: (_host, args) => str(text(args, 0).toLowerCase()),
+  StringToUppercase: bridged("unicodeBridge", (host, args) =>
+    str(stringToUpper(host.unicodeBridge, text(args, 0))),
+  ),
+  StringToLowercase: bridged("unicodeBridge", (host, args) =>
+    str(stringToLower(host.unicodeBridge, text(args, 0))),
+  ),
   StreamPipe: (host, args) => {
     const pair = host.newPipe!(Number(integer(args, 0)));
     const fields = [
@@ -714,8 +738,9 @@ const UNIT_FAMILIES = {
   StringEndsWith: (_host, args) => bool(text(args, 0).endsWith(text(args, 1))),
   StringContains: (_host, args) =>
     bool(indexed(args, 0).find(indexed(args, 1)) !== undefined),
-  StringTrim: (_host, args) =>
-    str(text(args, 0).replace(/^\p{White_Space}+|\p{White_Space}+$/gu, "")),
+  StringTrim: bridged("unicodeBridge", (host, args) =>
+    str(stringTrim(host.unicodeBridge, text(args, 0))),
+  ),
   StringLen: (_host, args) => int(BigInt(indexed(args, 0).scalarLength)),
   StringByteLen: (_host, args) => int(BigInt(indexed(args, 0).byteLength)),
   StringCursorStep: (_host, args) => {
@@ -1136,10 +1161,10 @@ const UNIT_FAMILIES = {
   MetricHistogramRecord: refused("MetricHistogramRecord"),
   MetricVecRegister: refused("MetricVecRegister"),
   MetricVecWith: refused("MetricVecWith"),
-  ObserveReadU64: refused("ObserveReadU64"),
-  ObserveScrape: refused("ObserveScrape"),
-  ObserveSeries: refused("ObserveSeries"),
-  ObserveBarrier: refused("ObserveBarrier"),
+  ObserveReadU64: observeReadU64,
+  ObserveScrape: observeScrape,
+  ObserveSeries: observeSeries,
+  ObserveBarrier: observeBarrier,
   RcClone: resumable({ handler: "shared", operation: "RcClone" }),
   RcDowngrade: resumable({ handler: "shared", operation: "RcDowngrade" }),
   RcDrop: refused("RcDrop"),
@@ -2039,14 +2064,10 @@ const EXTERN_SHIMS: Record<string, RuntimeShim | Ordinary | undefined> = {
   hew_regex_replace: bridged("regexBridge", (_host, args) =>
     str(regexHandle(args)?.replace(text(args, 1), text(args, 2)) ?? ""),
   ),
-  // VM programs always run on the deterministic scheduler. Its replay
-  // seed is independent of the guest's mutable random generator.
-  // Attribution is synchronous on the single driver. A turn still
-  // cannot wait for its own completion.
-  hew_observe_read_u64: (host, args) => int(host.observe.read(text(args, 0))),
-  hew_observe_scrape: (host) => str(host.observe.scrape()),
-  hew_observe_series: (host) => str(host.observe.series()),
-  hew_observe_barrier: (host) => int(host.inActorTurn() ? -1n : 0n),
+  hew_observe_read_u64: observeReadU64,
+  hew_observe_scrape: observeScrape,
+  hew_observe_series: observeSeries,
+  hew_observe_barrier: observeBarrier,
   hew_test_driver_active: () => bool(true),
   hew_test_seed: (host) => int(host.driverSeed),
   hew_random_seed: (host, args) => {

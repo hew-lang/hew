@@ -157,9 +157,8 @@ jobs:
         uses: ./.github/actions/setup-ast-grep
 
       - name: Verify build tooling and checker behaviour
-        # Noble ships the LLVM 18 tools in a versioned directory.
         run: >-
-          PATH="$PATH:/usr/lib/llvm-18/bin" make -k
+          make -k
           test-tooling
           compile-determinism-selftest
           o2-differential-selftest
@@ -208,9 +207,11 @@ jobs:
           cache: npm
           cache-dependency-path: hew-sandbox-vm/package-lock.json
 
-      - name: Check sandbox fixtures are current
-        # The committed sandbox fixtures are generated from in-tree sources; a
-        # stale fixture makes the parity gate assert against the wrong baseline.
+      - name: Check sandbox fixture sources compile
+        # Verifies each fixture's main.hew still compiles to sandbox bytecode
+        # and its committed bytecode.json parses as valid JSON; recorded v1
+        # packages remain independent compatibility inputs whose observable
+        # traces are checked against fresh compiler output by the VM suite.
         run: make sandbox-fixtures-check
 
       - name: Check repo-local playground browser/tooling smoke

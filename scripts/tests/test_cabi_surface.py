@@ -64,16 +64,92 @@ def test_corrupted_signature() -> None:
 
 def test_release_on_unmeasured() -> None:
     def mutate(document: dict[str, Any]) -> None:
-        document["functions"][0]["release_symbol"] = "hew_string_drop"
+        target = next(
+            row for row in document["functions"] if row["ownership"] == "unmeasured"
+        )
+        target["release_symbol"] = "hew_string_drop"
 
     mutation("release symbol on unmeasured row fails", mutate)
 
 
-def test_export_attributes_on_either_side_of_no_mangle() -> None:
+def test_corrupted_measured_ownership() -> None:
+    def mutate(document: dict[str, Any]) -> None:
+        target = next(
+            row for row in document["functions"] if isinstance(row["ownership"], dict)
+        )
+        target["ownership"] = "unmeasured"
+
+    mutation("corrupted measured ownership fails", mutate)
+
+
+def _load_generator() -> Any:
     spec = importlib.util.spec_from_file_location("generate_cabi_surface", GENERATOR)
     assert spec is not None and spec.loader is not None
     generator = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(generator)
+    return generator
+
+
+def test_unclassified_export_fails_closed() -> None:
+    generator = _load_generator()
+    classes, ownership = generator.classification_and_ownership()
+    trimmed = dict(classes)
+    removed = next(iter(sorted(trimmed)))
+    trimmed.pop(removed)
+    with patch.object(
+        generator,
+        "classification_and_ownership",
+        return_value=(trimmed, ownership),
+    ):
+        try:
+            generator.expected_manifest()
+        except ValueError as error:
+            assert "unclassified live exports" in str(error), str(error)
+            assert removed in str(error), str(error)
+        else:
+            raise AssertionError("unclassified live export unexpectedly succeeded")
+    print("PASS unclassified live export fails closed")
+
+
+def test_dead_classified_export_fails_closed() -> None:
+    generator = _load_generator()
+    classes, ownership = generator.classification_and_ownership()
+    augmented = dict(classes)
+    augmented["hew_ghost_dead_export_selftest"] = "stable"
+    with patch.object(
+        generator,
+        "classification_and_ownership",
+        return_value=(augmented, ownership),
+    ):
+        try:
+            generator.expected_manifest()
+        except ValueError as error:
+            assert "dead or non-exported symbols" in str(error), str(error)
+            assert "hew_ghost_dead_export_selftest" in str(error), str(error)
+        else:
+            raise AssertionError("dead classified export unexpectedly succeeded")
+    print("PASS dead classified export fails closed")
+
+
+def test_manifest_projects_real_classification_and_ownership() -> None:
+    document = json.loads(MANIFEST.read_text(encoding="utf-8"))
+    unclassified = [
+        row["symbol"]
+        for row in document["functions"]
+        if row["classification"] == "unclassified-stdlib"
+    ]
+    assert not unclassified, f"unexpected unclassified-stdlib rows: {unclassified[:5]}"
+    by_symbol = {row["symbol"]: row for row in document["functions"]}
+    trim_ownership = by_symbol["hew_string_trim"]["ownership"]
+    assert isinstance(trim_ownership, dict), trim_ownership
+    assert trim_ownership["result"] == "fresh", trim_ownership
+    assert trim_ownership["release_symbol"] == "hew_string_drop", trim_ownership
+    assert trim_ownership["result_retention"] == "transferred", trim_ownership
+    print("PASS manifest classifies all live exports and projects ownership contracts")
+
+
+def test_export_attributes_on_either_side_of_no_mangle() -> None:
+    generator = _load_generator()
     source = """
 #[cfg(not(target_arch = "wasm32"))]
 #[no_mangle]
@@ -123,6 +199,10 @@ def main() -> int:
     test_omitted_static()
     test_corrupted_signature()
     test_release_on_unmeasured()
+    test_corrupted_measured_ownership()
+    test_unclassified_export_fails_closed()
+    test_dead_classified_export_fails_closed()
+    test_manifest_projects_real_classification_and_ownership()
     test_export_attributes_on_either_side_of_no_mangle()
     result = run("--check")
     if result.returncode:

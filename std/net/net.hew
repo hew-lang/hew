@@ -108,24 +108,24 @@ pub enum NetError {
 ///
 /// Covers TCP, QUIC, TLS, HTTP, WebSocket, and DNS failure codes.
 pub fn net_error_from_errno(errno: i64) -> NetError {
-    let tag = if errno < 0 || errno > 2147483647 {
+    let tag: i32 = if errno < 0 || errno > 2147483647 {
         0
     } else {
         unsafe {
-            hew_errno_kind(errno as i32) as i64
+            hew_errno_kind(errno as i32)
         }
     };
     // Tag values mirror the `IO_ERROR_KIND_*` constants in
     // `hew-runtime/src/stream_error.rs`.
-    if tag == 8 {
+    if tag == IO_ERROR_KIND_CONNECTION_REFUSED {
         NetError.ConnectionRefused(errno)
-    } else if tag == 9 {
+    } else if tag == IO_ERROR_KIND_ADDRESS_IN_USE {
         NetError.AddressInUse(errno)
-    } else if tag == 4 {
+    } else if tag == IO_ERROR_KIND_TIMED_OUT {
         NetError.TimedOut(errno)
-    } else if tag == 7 {
+    } else if tag == IO_ERROR_KIND_CANCELLED {
         NetError.Cancelled(errno)
-    } else if tag == 10 {
+    } else if tag == IO_ERROR_KIND_ADDRESS_NOT_AVAILABLE {
         NetError.AddressNotAvailable(errno)
     } else {
         NetError.Other(errno)
@@ -154,6 +154,14 @@ impl Error for NetError {}
 const IO_ERROR_KIND_TIMED_OUT: i32 = 4;
 
 const IO_ERROR_KIND_CONNECTION_CLOSED: i32 = 5;
+
+const IO_ERROR_KIND_CANCELLED: i32 = 7;
+
+const IO_ERROR_KIND_CONNECTION_REFUSED: i32 = 8;
+
+const IO_ERROR_KIND_ADDRESS_IN_USE: i32 = 9;
+
+const IO_ERROR_KIND_ADDRESS_NOT_AVAILABLE: i32 = 10;
 
 // ── Scalar and endpoint validation ────────────────────────────────────
 //

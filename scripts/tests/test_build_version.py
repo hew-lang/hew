@@ -365,6 +365,38 @@ class VersionLocks(unittest.TestCase):
             result = subprocess.run(command, cwd=base, text=True, capture_output=True)
             self.assertEqual(result.returncode, 0, result.stderr)
 
+            (base / "hew-sandbox-vm").mkdir()
+            (base / "hew-sandbox-vm/package.json").write_text(
+                '{"name": "@hew-lang/sandbox-vm", "version": "0.10.0"}\n'
+            )
+            (base / "hew-sandbox-vm/package-lock.json").write_text(
+                '{"name": "@hew-lang/sandbox-vm", "version": "0.11.0-rc1", '
+                '"packages": {"": {"version": "0.10.0"}}}\n'
+            )
+            subprocess.run(
+                [
+                    "git",
+                    "add",
+                    "hew-sandbox-vm/package.json",
+                    "hew-sandbox-vm/package-lock.json",
+                ],
+                cwd=base,
+                check=True,
+            )
+            result = subprocess.run(command, cwd=base, text=True, capture_output=True)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn("hew-sandbox-vm/package.json", result.stderr)
+            self.assertIn("hew-sandbox-vm/package-lock.json", result.stderr)
+            (base / "hew-sandbox-vm/package.json").write_text(
+                '{"name": "@hew-lang/sandbox-vm", "version": "0.11.0-rc1"}\n'
+            )
+            (base / "hew-sandbox-vm/package-lock.json").write_text(
+                '{"name": "@hew-lang/sandbox-vm", "version": "0.11.0-rc1", '
+                '"packages": {"": {"version": "0.11.0-rc1"}}}\n'
+            )
+            result = subprocess.run(command, cwd=base, text=True, capture_output=True)
+            self.assertEqual(result.returncode, 0, result.stderr)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -50,6 +50,15 @@ fn identity_key() -> String {
     text
 }
 
+fn take_node_last_error() -> String {
+    let error = hew_node_last_error();
+    // SAFETY: the returned managed string is owned and may be empty.
+    let text = unsafe { hew_cabi::string::string_as_str(error) }.to_owned();
+    // SAFETY: release the sole returned owner.
+    unsafe { crate::string::hew_string_drop(error) };
+    text
+}
+
 fn assert_no_public_node() {
     assert!(identity_key().is_empty());
     let sentinel = HewNodeId { hi: 1, lo: 2 };
@@ -109,7 +118,7 @@ fn public_start_rejects_replacement_and_releases_identity_on_shutdown() {
     assert_ne!(active, 0);
     assert_eq!(
         start_config(&[BIND], other.to_str().unwrap(), "", &[]),
-        NodeFailure::Refused as i32
+        NodeFailure::AlreadyRunning as i32
     );
     assert!(
         !other.exists(),
@@ -137,7 +146,7 @@ fn public_lifecycle_cannot_displace_or_free_a_low_level_node() {
     let key = dir.path().join("other.key");
     assert_eq!(
         start_config(&[BIND], key.to_str().unwrap(), "", &[]),
-        NodeFailure::Refused as i32
+        NodeFailure::AlreadyRunning as i32
     );
     assert!(identity_key().is_empty());
     // SAFETY: the installed runtime owns a slot, but the test owns this node.
@@ -168,7 +177,7 @@ fn concurrent_start_config_keeps_transactions_atomic() {
         .iter()
         .position(|&rc| rc == 0)
         .expect("one start succeeds");
-    assert_eq!(results[1 - winner], NodeFailure::Refused as i32);
+    assert_eq!(results[1 - winner], NodeFailure::AlreadyRunning as i32);
     assert!(!keys[1 - winner].exists());
     assert!(keys[winner].exists());
     let signer = NodeSigner::load_or_create(&keys[winner]).unwrap();
@@ -341,7 +350,10 @@ fn local_listener_failure_rolls_back_the_network_listener_and_preserves_the_file
     let other_uri = unix_uri(&other);
     std::fs::write(&socket, b"occupied").unwrap();
     let listeners = [bind.as_str(), other_uri.as_str(), local.as_str()];
-    assert_ne!(start_config(&listeners, key, "", &[]), 0);
+    assert_eq!(
+        start_config(&listeners, key, "", &[]),
+        NodeFailure::BindFailed as i32
+    );
     assert_no_public_node();
     assert!(other.symlink_metadata().is_err());
     assert_eq!(std::fs::read(&socket).unwrap(), b"occupied");
@@ -430,7 +442,20 @@ fn failed_bind_releases_the_session_for_a_fresh_start() {
     let key = key.to_str().unwrap();
     let occupied = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let bind = format!("tcp://{}", occupied.local_addr().unwrap());
-    assert_ne!(start_config(&[&bind], key, "", &[]), 0);
+    assert_eq!(
+        start_config(&[&bind], key, "", &[]),
+        NodeFailure::BindFailed as i32
+    );
+    let detail = take_node_last_error();
+    assert!(
+        detail.contains("failed to bind tcp listener")
+            && detail.contains(&occupied.local_addr().unwrap().to_string()),
+        "expected bind failure detail, got {detail:?}"
+    );
+    assert!(
+        take_node_last_error().is_empty(),
+        "hew_node_last_error must clear after reading"
+    );
     assert_no_public_node();
     assert_eq!(start_config(&[BIND], key, "", &[]), 0);
     with_current_node_snapshot(|node| {
@@ -448,7 +473,7 @@ fn unsupported_quic_never_falls_back_to_tcp() {
     let key = dir.path().join("node.key");
     assert_eq!(
         start_config(&["quic://127.0.0.1:0"], key.to_str().unwrap(), "", &[]),
-        NodeFailure::Config as i32
+        NodeFailure::TransportUnavailable as i32
     );
     assert!(!key.exists());
     assert_no_public_node();
@@ -636,7 +661,7 @@ fn dial_only_nodes_reach_one_three_transport_listener() {
             if kind != PeerTransport::Tcp {
                 assert_eq!(
                     hew_node_connect(ptr, c"tcp://127.0.0.1:9".as_ptr()),
-                    NodeFailure::Config as i32
+                    NodeFailure::TransportUnavailable as i32
                 );
             }
             connect_with_retry(ptr, &CString::new(uri).unwrap());
@@ -651,4 +676,27 @@ fn dial_only_nodes_reach_one_three_transport_listener() {
         drop(clients);
     }
     assert!(path.symlink_metadata().is_err());
+}
+
+#[test]
+fn node_error_detail_channel_returns_and_clears_typed_messages() {
+    let _guard = crate::runtime_test_guard();
+    let _ = take_node_last_error();
+    assert!(take_node_last_error().is_empty());
+
+    let target = string_from_str("tcp://127.0.0.1:9");
+    // SAFETY: target is a valid borrowed managed string for the call.
+    let rc = unsafe { hew_node_api_connect_string(target) };
+    // SAFETY: release the test-owned managed string.
+    unsafe { crate::string::hew_string_drop(target) };
+    assert_eq!(rc, NodeFailure::NotRunning as i32);
+    let detail = take_node_last_error();
+    assert!(
+        detail.contains("no active node"),
+        "expected NotRunning detail, got {detail:?}"
+    );
+    assert!(
+        take_node_last_error().is_empty(),
+        "hew_node_last_error must clear after reading"
+    );
 }

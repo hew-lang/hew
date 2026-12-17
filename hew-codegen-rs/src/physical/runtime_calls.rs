@@ -588,6 +588,12 @@ impl<'a, 'ctx> FunctionEmitter<'a, 'ctx> {
                     .build_unconditional_branch(complete)
                     .llvm_ctx("finish node success result")?;
                 self.builder.position_at_end(failure_block);
+                let last_error_fn = get_or_declare_external(
+                    self.llvm,
+                    "hew_node_last_error",
+                    ptr.fn_type(&[], false),
+                )?;
+                let detail = self.runtime_call_value(last_error_fn, &[], "node.error.detail")?;
                 let error_layout = self
                     .value_emitter()
                     .variant_layout(&self.value_emitter().variant_glue(error_glue)?.ty)?;
@@ -612,6 +618,26 @@ impl<'a, 'ctx> FunctionEmitter<'a, 'ctx> {
                         3,
                         "node.error.refused",
                     ),
+                    (
+                        hew_cabi::node::NodeFailure::TransportUnavailable,
+                        4,
+                        "node.error.transport_unavailable",
+                    ),
+                    (
+                        hew_cabi::node::NodeFailure::AlreadyRunning,
+                        5,
+                        "node.error.already_running",
+                    ),
+                    (
+                        hew_cabi::node::NodeFailure::NotRunning,
+                        6,
+                        "node.error.not_running",
+                    ),
+                    (
+                        hew_cabi::node::NodeFailure::BindFailed,
+                        7,
+                        "node.error.bind_failed",
+                    ),
                 ] {
                     let block = self.ctx.append_basic_block(self.value, name);
                     cases.push((
@@ -622,7 +648,7 @@ impl<'a, 'ctx> FunctionEmitter<'a, 'ctx> {
                     self.value_emitter().write_variant_value(
                         error_storage,
                         variant,
-                        &[],
+                        &[detail],
                         error_glue,
                     )?;
                     self.builder
@@ -634,8 +660,12 @@ impl<'a, 'ctx> FunctionEmitter<'a, 'ctx> {
                     .build_switch(status, config_failure, &cases)
                     .llvm_ctx("classify node lifecycle failure")?;
                 self.builder.position_at_end(config_failure);
-                self.value_emitter()
-                    .write_variant_value(error_storage, 0, &[], error_glue)?;
+                self.value_emitter().write_variant_value(
+                    error_storage,
+                    0,
+                    &[detail],
+                    error_glue,
+                )?;
                 self.builder
                     .build_unconditional_branch(error_complete)
                     .llvm_ctx("finish node config error")?;

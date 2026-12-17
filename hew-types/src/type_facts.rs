@@ -2717,7 +2717,6 @@ fn main() {}"#,
                 | BuiltinType::CrashAction
                 | BuiltinType::CrashKind
                 | BuiltinType::SendError
-                | BuiltinType::NodeError
                 | BuiltinType::LookupError
                 | BuiltinType::RegisterError
                 | BuiltinType::LinkError
@@ -2751,7 +2750,9 @@ fn main() {}"#,
                 BuiltinType::HashMap | BuiltinType::HashMapIter | BuiltinType::VecIter => {
                     Some((ValueClass::CowValue, CloneKind::FieldWise))
                 }
-                BuiltinType::CrashInfo => Some((ValueClass::CowValue, CloneKind::FieldWise)),
+                BuiltinType::CrashInfo | BuiltinType::NodeError => {
+                    Some((ValueClass::CowValue, CloneKind::FieldWise))
+                }
                 BuiltinType::CrashNotification => Some((ValueClass::BitCopy, CloneKind::Bits)),
                 BuiltinType::Rc | BuiltinType::Weak => {
                     Some((ValueClass::AffineResource, CloneKind::Retain))

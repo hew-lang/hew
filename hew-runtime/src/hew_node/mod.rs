@@ -1826,8 +1826,9 @@ unsafe fn start_node(node: *mut HewNode, plan: Option<(&[(PeerTransport, CString
     let mut created_routing_table = false;
     let mut created_conn_mgr = false;
     let mut joined_cluster = false;
+    let public_start = plan.is_some();
     macro_rules! fail_start {
-        ($msg:expr) => {{
+        ($code:expr, $msg:expr) => {{
             // SAFETY: pointers belong to this node; flags track what was created in this start call.
             unsafe {
                 cleanup_start_failure(
@@ -1842,7 +1843,15 @@ unsafe fn start_node(node: *mut HewNode, plan: Option<(&[(PeerTransport, CString
             // SAFETY: node_ptr remains live until after cleanup completes.
             unsafe { (*node_ptr).state.store(NODE_STATE_STOPPED, Ordering::Release) };
             set_last_error($msg);
-            return -1;
+            return $code;
+        }};
+        ($msg:expr) => {{
+            let code = if public_start {
+                hew_cabi::node::NodeFailure::Refused as c_int
+            } else {
+                -1
+            };
+            fail_start!(code, $msg);
         }};
     }
 
@@ -1876,8 +1885,12 @@ unsafe fn start_node(node: *mut HewNode, plan: Option<(&[(PeerTransport, CString
     // SAFETY: node_ptr and its frozen snapshot remain live through startup.
     let auth = unsafe { &(*node_ptr).auth };
     if let Some((addresses, allowed)) = plan {
-        let Some(transport) = listeners::bind(addresses, allowed, auth) else {
-            fail_start!("hew_node_start: failed to bind endpoint set");
+        let transport = match listeners::bind(addresses, allowed, auth) {
+            Ok(transport) => transport,
+            Err(detail) => fail_start!(
+                hew_cabi::node::NodeFailure::BindFailed as c_int,
+                format!("Node.start: {detail}")
+            ),
         };
         // SAFETY: the API owns a newly allocated node with no previous transport.
         unsafe {

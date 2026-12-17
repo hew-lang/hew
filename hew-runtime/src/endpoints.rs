@@ -36,6 +36,14 @@ pub(crate) fn register_all() {
     hew_node_enable_quic();
 }
 
+pub(crate) const fn scheme(kind: TransportSelection) -> &'static str {
+    match kind {
+        TransportSelection::Unix => "unix",
+        TransportSelection::Tcp => "tcp",
+        TransportSelection::QuicMesh => "quic",
+    }
+}
+
 pub(crate) const fn bit(kind: TransportSelection) -> u8 {
     match kind {
         TransportSelection::Unix => UNIX,
@@ -52,7 +60,7 @@ fn driver(kind: TransportSelection) -> &'static OnceLock<Constructor> {
     }
 }
 
-pub(crate) fn allowed() -> u8 {
+pub(crate) fn allowed_policy() -> Result<u8, &'static str> {
     let compiled = [
         TransportSelection::Unix,
         TransportSelection::Tcp,
@@ -62,12 +70,16 @@ pub(crate) fn allowed() -> u8 {
     .filter(|&kind| driver(kind).get().is_some())
     .fold(0, |mask, kind| mask | bit(kind));
     let policy = crate::env::ENV_LOCK.read_access(|()| std::env::var("HEW_TRANSPORTS"));
-    compiled
-        & match policy.as_deref() {
-            Err(std::env::VarError::NotPresent) => ALL,
-            Ok(list) => hew_cabi::node::transports(list).unwrap_or(0),
-            Err(_) => 0,
-        }
+    let mask = match policy.as_deref() {
+        Err(std::env::VarError::NotPresent) => ALL,
+        Ok(list) => hew_cabi::node::transports(list).ok_or("invalid HEW_TRANSPORTS value")?,
+        Err(_) => return Err("HEW_TRANSPORTS is not valid UTF-8"),
+    };
+    Ok(compiled & mask)
+}
+
+pub(crate) fn allowed() -> u8 {
+    allowed_policy().unwrap_or(0)
 }
 
 /// # Safety

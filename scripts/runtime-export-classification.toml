@@ -1350,6 +1350,7 @@ non-declarable = [
   "hew_node_api_id",
   "hew_node_api_lookup_location_string",
   "hew_node_id_display",
+  "hew_node_last_error",
   "hew_node_peer_new",
   "hew_process_exit_byte",
   "hew_rc_check",
@@ -1831,6 +1832,14 @@ discharge-depth = "none"
 symbol = "hew_node_id_display"
 result = "fresh"
 params = ["borrow"]
+release-symbol = "hew_string_drop"
+discharge-depth = "shallow"
+result-retention = "transferred"
+
+[[ownership.contracts]]
+symbol = "hew_node_last_error"
+result = "fresh"
+params = []
 release-symbol = "hew_string_drop"
 discharge-depth = "shallow"
 result-retention = "transferred"

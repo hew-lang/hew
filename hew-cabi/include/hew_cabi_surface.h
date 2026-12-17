@@ -24,10 +24,10 @@ struct hew_cabi_manifest_row {
   const char *release_symbol;
 };
 
-#define HEW_CABI_MANIFEST_FUNCTION_COUNT 1402u
+#define HEW_CABI_MANIFEST_FUNCTION_COUNT 1403u
 #define HEW_CABI_MANIFEST_STATIC_COUNT 25u
 
-static const struct hew_cabi_manifest_row hew_cabi_manifest_functions[1402] = {
+static const struct hew_cabi_manifest_row hew_cabi_manifest_functions[1403] = {
     {"hew_actor_abort_construction",
      "{\"native\": \"fn hew_actor_abort_construction( HewLocalPidId, *mut "
      "HewCoroState, )\", \"wasm32-wasip1\": \"fn hew_actor_abort_construction( "
@@ -4612,6 +4612,10 @@ static const struct hew_cabi_manifest_row hew_cabi_manifest_functions[1402] = {
      "HewNodeId) -> *mut HewString\"}",
      "native,wasm32-wasip1", "non-declarable", "not-applicable",
      "no-in-signature-extent", HEW_CABI_OWNERSHIP_FRESH, "hew_string_drop"},
+    {"hew_node_last_error",
+     "{\"native\": \"fn hew_node_last_error() -> *mut HewString\"}", "native",
+     "non-declarable", "not-applicable", "no-in-signature-extent",
+     HEW_CABI_OWNERSHIP_FRESH, "hew_string_drop"},
     {"hew_node_name_register",
      "{\"native\": \"fn hew_node_name_register( *const HewString, "
      "HewLocalPidId, u64, ) -> c_int\"}",

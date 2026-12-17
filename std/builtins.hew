@@ -106,22 +106,39 @@ pub type NodeConfig {
     seeds: Vec<string>;
 }
 
-/// A node lifecycle operation could not apply the supplied configuration.
+/// Failure reported by a node lifecycle or peer-acquisition operation.
 pub enum NodeError {
-    Config;
-    Key;
-    Unreachable;
-    Refused;
+    /// Invalid node configuration, endpoint URI syntax, or route mapping.
+    Config(string);
+    /// Invalid node signing key, session journal, cluster enrolment, or workload policy.
+    Key(string);
+    /// Peer could not be reached or has no active authenticated session.
+    Unreachable(string);
+    /// Peer or local admission refused the operation.
+    Refused(string);
+    /// Requested transport carrier is disabled or unavailable on this node.
+    TransportUnavailable(string);
+    /// `Node.start` was called while a node is already active in this process.
+    AlreadyRunning(string);
+    /// Operation requires a running node, but no node is active.
+    NotRunning(string);
+    /// Binding a configured listener endpoint failed.
+    BindFailed(string);
 }
 
 impl Display for NodeError {
     fn fmt(self) -> string {
-        match self {
-            NodeError.Config => "Config: the node could not apply the supplied configuration",
-            NodeError.Key => "Key: the node identity or cluster enrolment is invalid",
-            NodeError.Unreachable => "Unreachable: the node could not reach the peer",
-            NodeError.Refused => "Refused: the node or peer refused the operation",
-        }
+        let (kind, detail, fallback) = match self {
+            NodeError.Config(detail) => ("Config", detail, "the node could not apply the supplied configuration"),
+            NodeError.Key(detail) => ("Key", detail, "the node identity or cluster enrolment is invalid"),
+            NodeError.Unreachable(detail) => ("Unreachable", detail, "the node could not reach the peer"),
+            NodeError.Refused(detail) => ("Refused", detail, "the node or peer refused the operation"),
+            NodeError.TransportUnavailable(detail) => ("TransportUnavailable", detail, "the requested transport is unavailable on this node"),
+            NodeError.AlreadyRunning(detail) => ("AlreadyRunning", detail, "a node is already active in this process"),
+            NodeError.NotRunning(detail) => ("NotRunning", detail, "no active node"),
+            NodeError.BindFailed(detail) => ("BindFailed", detail, "the node could not bind a listener endpoint"),
+        };
+        if detail.is_empty() { f"{kind}: {fallback}" } else { f"{kind}: {detail}" }
     }
 }
 

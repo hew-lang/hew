@@ -125,10 +125,15 @@ pub fn exchange<A>(member: cluster.Member, local: A) -> (net.Export<A>, A) fails
     var retries = 2;
     loop {
         let peer = Node.peer(member.id) handle reason {
-            if reason == NodeError.Unreachable && retries > 0 {
-                retries -= 1;
-                sleep(250ms);
-                continue;
+            if retries > 0 {
+                match reason {
+                    NodeError.Unreachable(_) => {
+                        retries -= 1;
+                        sleep(250ms);
+                        continue;
+                    }
+                    _ => {}
+                }
             }
             return error .Peer(reason);
         };

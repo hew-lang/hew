@@ -550,7 +550,7 @@ fn main() {
 fn main() -> i64 {
     let config = NodeConfig { listen: ["quic://127.0.0.1:0"], key: "other.key", cluster: "node.enrollment", seeds: [] };
     match Node.start(config) {
-        .Err(.Key) => 0,
+        .Err(.Key(_)) => 0,
         _ => 1,
     }
 }
@@ -602,10 +602,13 @@ fn run_node_reports_unreadable_enrolment_and_refuses_start() {
         output.status.success(),
         "typed refusal should complete: {stderr}"
     );
-    assert!(stderr.contains("cannot load cluster enrolment"), "{stderr}");
     assert!(
-        stdout.contains("Key: the node identity or cluster enrolment is invalid"),
-        "invalid cluster enrolments must return their typed reason; stdout: {stdout}"
+        !stderr.contains("fail-closed"),
+        "Node.start must return diagnostics via NodeError, not stderr: {stderr}"
+    );
+    assert!(
+        stdout.contains("Key:") && stdout.contains("cannot load cluster enrolment"),
+        "invalid cluster enrolments must surface their detail in NodeError.Key; stdout: {stdout}"
     );
     assert!(
         stdout.contains("refused") && !stdout.contains("started"),
@@ -626,12 +629,18 @@ fn run_node_reports_unreadable_enrolment_and_refuses_start() {
         std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o640)).unwrap();
         let refused = run_bounded_hew_run(&path, dir.path());
         assert!(refused.status.success(), "{refused:?}");
-        let reason = String::from_utf8_lossy(&refused.stderr);
+        let reason = String::from_utf8_lossy(&refused.stdout);
+        let refused_stderr = String::from_utf8_lossy(&refused.stderr);
         assert!(
-            reason.contains("cluster enrolment") && reason.contains("group or other"),
+            !refused_stderr.contains("fail-closed"),
+            "Node.start must not leak fail-closed lines to stderr: {refused_stderr}"
+        );
+        assert!(
+            reason.contains("Key:")
+                && reason.contains("cluster enrolment")
+                && reason.contains("group or other"),
             "{reason}"
         );
-        assert_eq!(refused.stdout, output.stdout);
 
         std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o600)).unwrap();
         let accepted = run_bounded_hew_run(&path, dir.path());
@@ -664,7 +673,7 @@ fn run_node_start_reports_a_corrupt_signing_key() {
             };
             match Node.start(config) {
                 .Ok(_) => println("started"),
-                .Err(_) => println("refused"),
+                .Err(error) => println(f"refused: {error}"),
             }
         }
         "#,
@@ -676,12 +685,15 @@ fn run_node_start_reports_a_corrupt_signing_key() {
     let stderr = strip_ansi(&String::from_utf8_lossy(&output.stderr));
 
     assert!(
-        stderr.contains("Node.start") && stderr.contains("fail-closed"),
-        "a corrupt keyfile must be surfaced on stderr, fail-closed; stderr: {stderr}"
+        !stderr.contains("fail-closed"),
+        "a corrupt keyfile must be returned in NodeError.Key rather than printed to stderr; stderr: {stderr}"
     );
     assert!(
-        stdout.contains("refused") && !stdout.contains("started"),
-        "Node::start must refuse (fail-closed), never silently succeed; stdout: {stdout}"
+        stdout.contains("refused: Key:")
+            && stdout.contains("cannot load node identity")
+            && stdout.contains("invalid node signing key")
+            && !stdout.contains("started"),
+        "Node::start must return actionable Key detail (fail-closed); stdout: {stdout}"
     );
 }
 
@@ -705,7 +717,7 @@ fn run_node_start_fails_closed_when_identity_cannot_be_established() {
             };
             match Node.start(config) {
                 .Ok(_) => println("started"),
-                .Err(_) => println("refused"),
+                .Err(error) => println(f"refused: {error}"),
             }
         }
         "#,
@@ -717,12 +729,14 @@ fn run_node_start_fails_closed_when_identity_cannot_be_established() {
     let stderr = strip_ansi(&String::from_utf8_lossy(&output.stderr));
 
     assert!(
-        stderr.contains("Node.start") && stderr.contains("fail-closed"),
-        "an unestablishable identity must be surfaced on stderr; stderr: {stderr}"
+        !stderr.contains("fail-closed"),
+        "an unestablishable identity must be returned in NodeError.Key rather than printed to stderr; stderr: {stderr}"
     );
     assert!(
-        stdout.contains("refused") && !stdout.contains("started"),
-        "Node::start must refuse (fail-closed), never silently succeed; stdout: {stdout}"
+        stdout.contains("refused: Key:")
+            && stdout.contains("cannot load node identity")
+            && !stdout.contains("started"),
+        "Node::start must return actionable Key detail (fail-closed); stdout: {stdout}"
     );
 }
 

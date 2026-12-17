@@ -125,10 +125,12 @@ pub unsafe extern "C" fn hew_node_peer_new(
     output: *mut *mut c_void,
 ) -> i32 {
     if output.is_null() {
+        crate::set_last_error("Node.peer: output handle slot is null");
         return hew_cabi::node::NodeFailure::Refused as i32;
     }
     // SAFETY: the source passes a live identity for this synchronous borrow.
     let Some(node) = (unsafe { node.as_ref() }) else {
+        crate::set_last_error("Node.peer: node identity pointer is null");
         return hew_cabi::node::NodeFailure::Refused as i32;
     };
     let identity = NodeId::from(*node);
@@ -147,8 +149,22 @@ pub unsafe extern "C" fn hew_node_peer_new(
             unsafe { output.write(Box::into_raw(Box::new(peer)).cast()) };
             0
         }
-        Err(AskError::Partition) => hew_cabi::node::NodeFailure::Unreachable as i32,
-        Err(_) => hew_cabi::node::NodeFailure::Refused as i32,
+        Err(AskError::NodeNotRunning) => {
+            crate::set_last_error("Node.peer: no active node");
+            hew_cabi::node::NodeFailure::NotRunning as i32
+        }
+        Err(AskError::Partition) => {
+            crate::set_last_error(format!(
+                "Node.peer: peer {identity} has no active authenticated session"
+            ));
+            hew_cabi::node::NodeFailure::Unreachable as i32
+        }
+        Err(_) => {
+            crate::set_last_error(format!(
+                "Node.peer: local node cannot authenticate session for peer {identity}"
+            ));
+            hew_cabi::node::NodeFailure::Refused as i32
+        }
     }
 }
 

@@ -109,7 +109,11 @@ fn main() -> i64 {
     }
     replica.cluster = "";
     match Node.start(replica) {
-        .Err(.Key) => {}
+        .Err(.Key(detail)) => {
+            if detail.is_empty() {
+                return 22;
+            }
+        }
         _ => return 21,
     }
     fs.write(file, "[cluster]\nlisten = ['tcp://127.0.0.1:0']\nkey = 'node.key'\n").expect("valid config");

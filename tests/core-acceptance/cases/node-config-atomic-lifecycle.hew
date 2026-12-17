@@ -15,7 +15,11 @@ fn configured_at(bind: string) -> NodeConfig {
 
 fn main() -> i64 {
     match Node.connect("tcp://127.0.0.1:1") {
-        .Err(.Refused) => {}
+        .Err(.NotRunning(detail)) => {
+            if detail.is_empty() {
+                return 18;
+            }
+        }
         _ => return 8,
     }
     let initial = configured_at("tcp://127.0.0.1:0");
@@ -25,26 +29,42 @@ fn main() -> i64 {
     Node.shutdown();
     let invalid = NodeConfig.at("tcp://127.0.0.1:0");
     match Node.start(invalid) {
-        .Err(.Key) => {}
+        .Err(.Key(detail)) => {
+            if detail.is_empty() {
+                return 12;
+            }
+        }
         _ => return 2,
     }
     // An empty endpoint reaches the first managed-field rejection while later owned
     // strings and vectors are populated; consuming Node.start must release all.
     let empty_endpoint = NodeConfig { listen: [""], key: f"{os.temp_dir()}/hew-node-config-atomic-lifecycle-{os.pid()}.key", cluster: f"{os.temp_dir()}/unread-enrolment-{os.pid()}", seeds: ["tcp://127.0.0.1:1"] };
     match Node.start(empty_endpoint) {
-        .Err(.Config) => {}
+        .Err(.Config(detail)) => {
+            if detail.is_empty() {
+                return 17;
+            }
+        }
         _ => return 7,
     }
     var malformed_seed = configured_at("tcp://127.0.0.1:0");
     malformed_seed.seeds = ["tcp://missing-port"];
     match Node.start(malformed_seed) {
-        .Err(.Config) => {}
+        .Err(.Config(detail)) => {
+            if detail.is_empty() {
+                return 18;
+            }
+        }
         _ => return 8,
     }
     var retired_selector = configured_at("tcp://127.0.0.1:0");
     retired_selector.seeds = ["tcp://1@127.0.0.1:1"];
     match Node.start(retired_selector) {
-        .Err(.Config) => {}
+        .Err(.Config(detail)) => {
+            if detail.is_empty() {
+                return 19;
+            }
+        }
         _ => return 9,
     }
     let absent_seed = NodeConfig { listen: ["tcp://127.0.0.1:0"], key: f"{os.temp_dir()}/hew-node-config-atomic-lifecycle-{os.pid()}.key", cluster: "", seeds: ["tcp://127.0.0.1:1"] };
@@ -59,7 +79,11 @@ fn main() -> i64 {
     }
     let repeated = configured_at("tcp://127.0.0.1:0");
     match Node.start(repeated) {
-        .Err(.Refused) => {}
+        .Err(.AlreadyRunning(detail)) => {
+            if detail.is_empty() {
+                return 15;
+            }
+        }
         _ => return 5,
     }
     Node.shutdown();

@@ -39,6 +39,7 @@ pub struct BuiltinMonomorphicEnumVariant {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum BuiltinEnumPayload {
     I64,
+    String,
 }
 
 impl BuiltinEnumPayload {
@@ -47,6 +48,7 @@ impl BuiltinEnumPayload {
     pub fn resolved_ty(self) -> crate::ResolvedTy {
         match self {
             Self::I64 => crate::ResolvedTy::I64,
+            Self::String => crate::ResolvedTy::String,
         }
     }
 }

@@ -768,6 +768,7 @@ pub(super) const FUNCTIONS: &[(&str, Option<Abi>, Option<Abi>)] = &[
     ("hew_node_enable_tcp", Some(Abi::Scalar("v", "")), None),
     ("hew_node_enable_unix", Some(Abi::Scalar("v", "")), None),
     ("hew_node_id_display", Some(Abi::Scalar("pp", "")), Some(Abi::Scalar("pp", ""))),
+    ("hew_node_last_error", Some(Abi::Scalar("p", "")), None),
     ("hew_node_name_register", Some(Abi::Scalar("pwli", "")), None),
     ("hew_node_name_unregister", Some(Abi::Scalar("pv", "")), None),
     ("hew_node_name_whereis", Some(Abi::Scalar("plpi", "")), None),

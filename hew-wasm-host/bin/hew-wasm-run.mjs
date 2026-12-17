@@ -3,34 +3,41 @@
 // for checking a program outside a browser.
 //
 //   hew-wasm-run --runtime hew_runtime.wasm [--env K=V]... [--dir .]
-//                [--stdin FILE] [--time-limit-ms N] program.wasm [args...]
+//                [--stdin FILE] [--time-limit-ms N] [--] program.wasm [args...]
 //
 // Exit status: the program's own, 134 when it traps, 124 when it runs out of
 // time or output budget.
 
 import { readdirSync, readFileSync, writeSync } from 'node:fs';
-import { basename, join, relative } from 'node:path';
+import { basename, join, relative, sep } from 'node:path';
 import { Worker } from 'node:worker_threads';
 import { runInWorker } from '../src/index.js';
 
-const usage = 'usage: hew-wasm-run --runtime FILE [--env K=V] [--dir .] [--stdin FILE] [--time-limit-ms N] program.wasm [args...]';
+const usage = 'usage: hew-wasm-run --runtime FILE [--env K=V] [--dir .] [--stdin FILE] [--time-limit-ms N] [--] program.wasm [args...]';
 const argv = process.argv.slice(2);
 const options = { env: {} };
 let runtimePath;
 while (argv.length && argv[0].startsWith('--')) {
   const flag = argv.shift();
+  if (flag === '--') break;
   const value = argv.shift();
   if (value === undefined) throw new Error(usage);
   if (flag === '--runtime') runtimePath = value;
   else if (flag === '--env') {
     const at = value.indexOf('=');
+    if (at <= 0) throw new Error(`invalid --env value (expected K=V): ${value}\n${usage}`);
     options.env[value.slice(0, at)] = value.slice(at + 1);
   } else if (flag === '--dir') {
     if (value !== '.') throw new Error('only --dir . is supported');
     options.files = readTree(process.cwd());
   } else if (flag === '--stdin') options.stdin = readFileSync(value);
-  else if (flag === '--time-limit-ms') options.timeLimitMs = Number(value);
-  else throw new Error(`unknown option ${flag}\n${usage}`);
+  else if (flag === '--time-limit-ms') {
+    const limit = Number(value);
+    if (!Number.isFinite(limit) || limit < 0) {
+      throw new Error(`invalid --time-limit-ms value: ${value}\n${usage}`);
+    }
+    options.timeLimitMs = limit;
+  } else throw new Error(`unknown option ${flag}\n${usage}`);
 }
 const programPath = argv.shift();
 if (!runtimePath || !programPath) throw new Error(usage);
@@ -39,27 +46,39 @@ function readTree(root, dir = root, out = {}) {
   for (const entry of readdirSync(dir, { withFileTypes: true })) {
     const path = join(dir, entry.name);
     if (entry.isDirectory()) readTree(root, path, out);
-    else if (entry.isFile()) out[relative(root, path)] = readFileSync(path);
+    else if (entry.isFile()) {
+      const rel = relative(root, path);
+      out[sep === '/' ? rel : rel.split(sep).join('/')] = readFileSync(path);
+    }
   }
   return out;
 }
+
+const [runtime, program] = await Promise.all([
+  WebAssembly.compile(readFileSync(runtimePath)),
+  WebAssembly.compile(readFileSync(programPath)),
+]);
 
 // A worker can be given the deep native stack that wasmtime gets from the
 // hew CLI, so deep recursion reaches the runtime's own StackOverflow check
 // (which guards the 1 MiB linear-memory stack) before the engine's limit.
 const worker = new Worker(new URL('../src/worker.js', import.meta.url), { resourceLimits: { stackSizeMb: 256 } });
-const { result } = runInWorker(
-  worker,
-  {
-    ...options,
-    runtime: await WebAssembly.compile(readFileSync(runtimePath)),
-    program: await WebAssembly.compile(readFileSync(programPath)),
-    args: [basename(programPath), ...argv],
-  },
-  { stdout: (bytes) => writeSync(1, bytes), stderr: (bytes) => writeSync(2, bytes) },
-);
-const outcome = await result;
-await worker.terminate();
+let outcome;
+try {
+  const { result } = runInWorker(
+    worker,
+    {
+      ...options,
+      runtime,
+      program,
+      args: [basename(programPath), ...argv],
+    },
+    { stdout: (bytes) => writeSync(1, bytes), stderr: (bytes) => writeSync(2, bytes) },
+  );
+  outcome = await result;
+} finally {
+  await worker.terminate();
+}
 if (outcome.status === 'trapped') {
   writeSync(2, `error: wasm trap: ${outcome.error}\n`);
   process.exitCode = 134;

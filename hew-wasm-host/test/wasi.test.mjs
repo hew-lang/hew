@@ -1,11 +1,19 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { BudgetExceeded, createWasi, Exit, run, RuntimeMismatch } from '../src/index.js';
+import { Worker } from 'node:worker_threads';
+import { BudgetExceeded, createWasi, Exit, identity, run, runInWorker, RuntimeMismatch } from '../src/index.js';
+
+const ALL_RIGHTS = 0x1fffffffn;
+const RIGHT_FD_READ = 1n << 1n;
+const RIGHT_FD_TELL = 1n << 5n;
+const RIGHT_FD_WRITE = 1n << 6n;
+const RIGHT_PATH_OPEN = 1n << 13n;
+const RIGHT_POLL_FD_READWRITE = 1n << 27n;
 
 // A guest's view of the shim: calls go straight to the imports, with
 // arguments laid out in a memory the test owns.
 function guest(options) {
-  const memory = new WebAssembly.Memory({ initial: 1 });
+  const memory = new WebAssembly.Memory({ initial: 2 });
   const wasi = createWasi(options);
   wasi.bind(memory);
   const view = new DataView(memory.buffer);
@@ -26,9 +34,9 @@ function guest(options) {
     return at;
   };
   const call = (name, ...args) => wasi.imports[name](...args);
-  const open = (path, oflags = 0, fdflags = 0) => {
+  const open = (path, oflags = 0, fdflags = 0, rightsBase = ALL_RIGHTS, rightsInheriting = ALL_RIGHTS) => {
     const [p, n] = put(path);
-    const errno = call('path_open', 3, 0, p, n, oflags, 0n, 0n, fdflags, 0);
+    const errno = call('path_open', 3, 0, p, n, oflags, rightsBase, rightsInheriting, fdflags, 0);
     return [errno, view.getUint32(0, true)];
   };
   const write = (fd, data) => {
@@ -41,7 +49,157 @@ function guest(options) {
     assert.equal(call('fd_read', fd, iov(buf, len), 1, 0), 0);
     return new TextDecoder().decode(bytes.slice(buf, buf + view.getUint32(0, true)));
   };
-  return { wasi, view, call, open, write, read, put };
+  const mkdir = (path) => {
+    const [p, n] = put(path);
+    return call('path_create_directory', 3, p, n);
+  };
+  const unlink = (path) => {
+    const [p, n] = put(path);
+    return call('path_unlink_file', 3, p, n);
+  };
+  const rename = (from, to) => {
+    const [p1, n1] = put(from);
+    const [p2, n2] = put(to);
+    return call('path_rename', 3, p1, n1, 3, p2, n2);
+  };
+  const stat = (path) => {
+    const [p, n] = put(path);
+    const out = top;
+    top += 72;
+    const errno = call('path_filestat_get', 3, 0, p, n, out);
+    return {
+      errno,
+      ino: view.getBigUint64(out + 8, true),
+      type: view.getUint8(out + 16),
+      size: view.getBigUint64(out + 32, true),
+      mtime: view.getBigUint64(out + 48, true),
+    };
+  };
+  return { wasi, view, bytes, call, open, write, read, put, iov, mkdir, unlink, rename, stat };
+}
+
+// Helpers for building tiny valid Wasm binaries for dynamic-linker and worker tests.
+function leb(n) {
+  const out = [];
+  do {
+    let b = n & 0x7f;
+    n >>>= 7;
+    if (n) b |= 0x80;
+    out.push(b);
+  } while (n);
+  return out;
+}
+function sleb(n) {
+  const out = [];
+  while (true) {
+    let b = n & 0x7f;
+    n >>= 7;
+    if ((n === 0 && (b & 0x40) === 0) || (n === -1 && (b & 0x40) !== 0)) {
+      out.push(b);
+      return out;
+    }
+    out.push(b | 0x80);
+  }
+}
+function section(id, body) {
+  return [id, ...leb(body.length), ...body];
+}
+function str(s) {
+  const b = [...new TextEncoder().encode(s)];
+  return [...leb(b.length), ...b];
+}
+function customSection(name, payloadBytes) {
+  return section(0, [...str(name), ...payloadBytes]);
+}
+function identified(id) {
+  return new Uint8Array([0, 0x61, 0x73, 0x6d, 1, 0, 0, 0, ...customSection('hew.runtime', new TextEncoder().encode(id))]);
+}
+function buildFakeRuntime({ id, mallocReturn, dirtyMemory = false }) {
+  // Exports: memory (1 page), __indirect_function_table (0..), __stack_pointer (mut i32),
+  // malloc(i32)->i32, __wasm_call_ctors(), trigger_write() (writes "hi\n" via fd_write).
+  // Imports: wasi_snapshot_preview1.fd_write(i32,i32,i32,i32)->i32
+  const typeSec = section(1, [
+    4,
+    0x60, 4, 0x7f, 0x7f, 0x7f, 0x7f, 1, 0x7f, // 0: fd_write
+    0x60, 1, 0x7f, 1, 0x7f,                   // 1: malloc(i32)->i32
+    0x60, 0, 0,                               // 2: ()->()
+    0x60, 1, 0x7f, 0,                         // 3: say(i32)->()
+  ]);
+  const importSec = section(2, [
+    1,
+    ...str('wasi_snapshot_preview1'), ...str('fd_write'), 0x00, 0,
+  ]);
+  const funcSec = section(3, [3, 1, 2, 3]); // funcs 1=malloc, 2=__wasm_call_ctors, 3=say
+  const tableSec = section(4, [1, 0x70, 0x00, 0]);
+  const memSec = section(5, [1, 0x00, 1]);
+  const globalSec = section(6, [1, 0x7f, 1, 0x41, ...leb(4096), 0x0b]);
+  const exportSec = section(7, [
+    6,
+    ...str('memory'), 0x02, 0,
+    ...str('__indirect_function_table'), 0x01, 0,
+    ...str('__stack_pointer'), 0x03, 0,
+    ...str('malloc'), 0x00, 1,
+    ...str('__wasm_call_ctors'), 0x00, 2,
+    ...str('hew_say'), 0x00, 3,
+  ]);
+  // malloc body: optionally fill 16 bytes at mallocReturn with 0xaa, return mallocReturn
+  const mallocBody = dirtyMemory
+    ? [
+        0,
+        0x41, ...sleb(mallocReturn),
+        0x41, ...sleb(0xaa),
+        0x41, ...sleb(16),
+        0xfc, 11, 0, // memory.fill
+        0x41, ...sleb(mallocReturn),
+        0x0b,
+      ]
+    : [0, 0x41, ...sleb(mallocReturn), 0x0b];
+  // __wasm_call_ctors: nop
+  const ctorsBody = [0, 0x0b];
+  // hew_say(byte): store byte at 0, iov at 8 = (0, 1), call fd_write(1, 8, 1, 16), drop
+  const sayBody = [
+    0,
+    0x41, 0, 0x20, 0, 0x3a, 0, 0,       // i32.store8 addr=0 val=local0
+    0x41, 8, 0x41, 0, 0x36, 2, 0,       // i32.store addr=8 val=0
+    0x41, 12, 0x41, 1, 0x36, 2, 0,      // i32.store addr=12 val=1
+    0x41, 1, 0x41, 8, 0x41, 1, 0x41, 16, 0x10, 0, 0x1a,
+    0x0b,
+  ];
+  const codeSec = section(10, [
+    3,
+    ...leb(mallocBody.length), ...mallocBody,
+    ...leb(ctorsBody.length), ...ctorsBody,
+    ...leb(sayBody.length), ...sayBody,
+  ]);
+  return new Uint8Array([
+    0, 0x61, 0x73, 0x6d, 1, 0, 0, 0,
+    ...typeSec, ...importSec, ...funcSec, ...tableSec, ...memSec, ...globalSec, ...exportSec, ...codeSec,
+    ...customSection('hew.runtime', new TextEncoder().encode(id)),
+  ]);
+}
+function buildSideModule({ id, memSize = 0, memAlign = 0, startBody, importSay = false }) {
+  const types = importSay
+    ? [2, 0x60, 0, 0, 0x60, 1, 0x7f, 0]
+    : [1, 0x60, 0, 0];
+  const typeSec = section(1, types);
+  const imports = [
+    [...str('env'), ...str('memory'), 0x02, 0x00, 1],
+    [...str('env'), ...str('__memory_base'), 0x03, 0x7f, 0],
+  ];
+  if (importSay) imports.push([...str('env'), ...str('hew_say'), 0x00, 1]);
+  const importSec = section(2, [imports.length, ...imports.flat()]);
+  const funcSec = section(3, [1, 0]);
+  const startIdx = importSay ? 1 : 0;
+  const exportSec = section(7, [1, ...str('_start'), 0x00, startIdx]);
+  const codeSec = section(10, [1, ...leb(startBody.length), ...startBody]);
+  const memInfo = [...leb(memSize), ...leb(memAlign), ...leb(0), ...leb(0)];
+  const dylinkPayload = [1, ...leb(memInfo.length), ...memInfo];
+  return new Uint8Array([
+    0, 0x61, 0x73, 0x6d, 1, 0, 0, 0,
+    ...customSection('dylink.0', dylinkPayload),
+    ...typeSec, ...importSec, ...funcSec, ...exportSec, ...codeSec,
+    ...customSection('hew.runtime', new TextEncoder().encode(id)),
+  ]);
 }
 
 test('stdin is read once and then reports end of input', () => {
@@ -84,13 +242,15 @@ test('without files there is no preopened directory', () => {
 
 test('a sleep moves the virtual clock to its deadline at once', () => {
   const g = guest({});
-  g.call('clock_time_get', 1, 0n, 0);
+  assert.equal(g.call('clock_time_get', 1, 0n, 0), 0);
   const before = g.view.getBigUint64(0, true);
   const sub = 2048;
   g.view.setUint8(sub + 8, 0);
+  g.view.setUint32(sub + 16, 1, true);
   g.view.setBigUint64(sub + 24, 5_000_000_000n, true);
   g.view.setUint16(sub + 40, 0, true);
   assert.equal(g.call('poll_oneoff', sub, 4096, 1, 0), 0);
+  assert.equal(g.view.getUint32(0, true), 1);
   g.call('clock_time_get', 1, 0n, 0);
   assert.ok(g.view.getBigUint64(0, true) - before >= 5_000_000_000n);
 });
@@ -98,33 +258,417 @@ test('a sleep moves the virtual clock to its deadline at once', () => {
 test('the same seed gives the same random bytes', () => {
   const draw = (seed) => {
     const g = guest({ seed });
-    g.call('random_get', 0, 16);
+    assert.equal(g.wasi.replayable, true);
+    assert.equal(g.call('random_get', 0, 16), 0);
     return new Uint8Array(g.view.buffer.slice(0, 16));
   };
   assert.deepEqual(draw(7), draw(7));
   assert.notDeepEqual(draw(7), draw(8));
 });
 
-test('budgets stop the program at its next host call', () => {
-  assert.throws(() => guest({ deadline: 0 }).call('sched_yield'), BudgetExceeded);
-  const g = guest({ maxOutputBytes: 4 });
-  assert.throws(() => g.write(1, 'too long'), BudgetExceeded);
-  assert.throws(() => g.call('proc_exit', 3), (e) => e instanceof Exit && e.code === 3);
+test('live: true reads host wall clock, draws chunked Web Crypto CSPRNG, and marks non-replayable', () => {
+  assert.throws(() => createWasi({ live: true, seed: 42 }), TypeError);
+  const g1 = guest({ live: true });
+  const g2 = guest({ live: true });
+  assert.equal(g1.wasi.replayable, false);
+
+  const beforeMs = BigInt(Date.now());
+  assert.equal(g1.call('clock_time_get', 0, 0n, 0), 0);
+  const realtimeNs = g1.view.getBigUint64(0, true);
+  const afterMs = BigInt(Date.now());
+  assert.ok(
+    realtimeNs >= beforeMs * 1_000_000n && realtimeNs <= (afterMs + 1000n) * 1_000_000n,
+    'live CLOCK_REALTIME should reflect host Date.now()',
+  );
+
+  // CLOCK_MONOTONIC stays independent of CLOCK_REALTIME reads.
+  assert.equal(g1.call('clock_time_get', 1, 0n, 0), 0);
+  const mono = g1.view.getBigUint64(0, true);
+  assert.ok(mono < 1_000_000n, 'monotonic clock stays virtual and independent');
+
+  // Invalid clock IDs are refused.
+  assert.equal(g1.call('clock_time_get', 99, 0n, 0), 28);
+  assert.equal(g1.call('clock_res_get', 99, 0), 28);
+
+  // Realtime poll_oneoff absolute timer under live: true advances clock to its deadline.
+  g1.call('clock_time_get', 0, 0n, 0);
+  const rtBefore = g1.view.getBigUint64(0, true);
+  const targetRt = rtBefore + 60_000_000_000n;
+  const sub = 2048;
+  g1.view.setBigUint64(sub, 77n, true);
+  g1.view.setUint8(sub + 8, 0);
+  g1.view.setUint32(sub + 16, 0, true); // CLOCK_REALTIME
+  g1.view.setBigUint64(sub + 24, targetRt, true);
+  g1.view.setUint16(sub + 40, 1, true); // ABSTIME
+  assert.equal(g1.call('poll_oneoff', sub, 4096, 1, 0), 0);
+  assert.equal(g1.view.getUint32(0, true), 1);
+  assert.equal(g1.view.getBigUint64(4096, true), 77n);
+  g1.call('clock_time_get', 0, 0n, 0);
+  assert.ok(g1.view.getBigUint64(0, true) >= targetRt, 'live CLOCK_REALTIME reaches absolute timer deadline');
+
+  // Two fresh live runs get distinct entropy, and >65536 bytes chunks cleanly.
+  assert.equal(g1.call('random_get', 0, 70_000), 0);
+  assert.equal(g2.call('random_get', 0, 70_000), 0);
+  assert.notDeepEqual(g1.bytes.slice(0, 32), g2.bytes.slice(0, 32));
+  assert.ok(g1.bytes.slice(65_536, 70_000).some((b) => b !== 0));
 });
 
-// A module holding only a custom section.
-function identified(identity) {
-  const name = new TextEncoder().encode('hew.runtime');
-  const payload = new TextEncoder().encode(identity);
-  const body = [name.length, ...name, ...payload];
-  return new Uint8Array([0, 0x61, 0x73, 0x6d, 1, 0, 0, 0, 0, body.length, ...body]);
-}
+test('deterministic realtime and monotonic clocks stay independent', () => {
+  const g = guest({});
+  assert.equal(g.call('clock_time_get', 1, 0n, 0), 0);
+  const mono0 = g.view.getBigUint64(0, true);
+  for (let i = 0; i < 10; i++) assert.equal(g.call('clock_time_get', 0, 0n, 0), 0);
+  assert.equal(g.call('clock_time_get', 1, 0n, 0), 0);
+  const mono1 = g.view.getBigUint64(0, true);
+  assert.equal(mono1 - mono0, 1_000n, 'realtime reads must not advance monotonic clock');
+});
+
+test('path_rename rejects ancestor cycles (including cross-fd) and dir-over-file, and allows self-rename', () => {
+  const g = guest({ files: { 'd/sub/keep.txt': 'ok', 'f': 'file' } });
+  assert.equal(g.rename('d', 'd/sub/inside'), 28, 'renaming dir under itself returns EINVAL');
+  // Cross-descriptor cycle check: open d/sub and try renaming d into that fd as nested.
+  const [openErr, subFd] = g.open('d/sub', 2, 0);
+  assert.equal(openErr, 0);
+  const [p1, n1] = g.put('d');
+  const [p2, n2] = g.put('nested');
+  assert.equal(g.call('path_rename', 3, p1, n1, subFd, p2, n2), 28, 'cross-fd ancestor cycle returns EINVAL');
+  assert.equal(g.rename('d/.', 'e'), 28, 'renaming terminal dot returns EINVAL');
+  assert.equal(g.rename('d', 'f'), 54, 'renaming dir over file returns ENOTDIR');
+  assert.equal(g.rename('f', 'd'), 31, 'renaming file over dir returns EISDIR');
+  assert.equal(g.rename('d', 'd'), 0, 'renaming non-empty dir onto itself is a no-op');
+  const files = g.wasi.files();
+  assert.equal(new TextDecoder().decode(files['d/sub/keep.txt']), 'ok');
+  assert.equal(new TextDecoder().decode(files['f']), 'file');
+});
+
+test('O_TRUNC and sparse writes zero-fill intervening bytes instead of leaking stale data', () => {
+  const g = guest({ files: { 'secret.txt': 'SECRET' } });
+  const [errno, fd] = g.open('secret.txt', 8, 0); // O_TRUNC
+  assert.equal(errno, 0);
+  assert.equal(g.call('fd_seek', fd, 3n, 0, 0), 0);
+  assert.equal(g.write(fd, '!'), 0);
+  assert.deepEqual([...g.wasi.files()['secret.txt']], [0, 0, 0, 0x21]);
+});
+
+test('trailing slash, O_CREAT|O_DIRECTORY, fd rights, fd reuse, per-instance inodes, dir mtime and __proto__', () => {
+  const g = guest({ files: JSON.parse('{"f":"keep","__proto__":"proto-data"}') });
+  assert.equal(g.unlink('f/'), 54, 'trailing slash on regular file returns ENOTDIR');
+  assert.equal(g.unlink('missing/'), 44, 'missing trailing-slash path returns ENOENT');
+  assert.equal(g.open('missing/')[0], 44);
+  assert.equal(g.mkdir('missing/.'), 44, 'mkdir with terminal dot under missing dir returns ENOENT');
+  assert.equal(g.stat('missing').errno, 44);
+  assert.equal(g.open('f/')[0], 54);
+  assert.equal(g.open('newdir', 1 | 2)[0], 44, 'O_CREAT|O_DIRECTORY does not create a regular file');
+  assert.equal(g.stat('newdir').errno, 44);
+
+  // Rights enforcement: 0n rights refuses read/write/seek; read-only refuses write & O_TRUNC;
+  // FD_TELL permits fd_seek(0, SEEK_CUR); parent rights govern O_CREAT / O_TRUNC / attenuation.
+  const [e0, fd0] = g.open('f', 0, 0, 0n, 0n);
+  assert.equal(e0, 0);
+  assert.equal(g.write(fd0, 'x'), 76);
+  assert.equal(g.call('fd_read', fd0, g.iov(2048, 4), 1, 0), 76);
+  assert.equal(g.call('fd_seek', fd0, 0n, 0, 0), 76);
+  assert.equal(g.call('fd_close', fd0), 0);
+
+  const [eTell, fdTell] = g.open('f', 0, 0, RIGHT_FD_TELL, 0n);
+  assert.equal(eTell, 0);
+  assert.equal(g.call('fd_seek', fdTell, 0n, 1, 0), 0, 'SEEK_CUR 0 allowed with FD_TELL');
+  assert.equal(g.call('fd_seek', fdTell, 1n, 0, 0), 76, 'SEEK_SET refused without FD_SEEK');
+  assert.equal(g.call('fd_close', fdTell), 0);
+
+  const [eDirRo, dirRo] = g.open('.', 2, 0, RIGHT_PATH_OPEN, RIGHT_FD_READ);
+  assert.equal(eDirRo, 0);
+  const [fp, fn] = g.put('f');
+  assert.equal(g.call('path_open', dirRo, 0, fp, fn, 0, RIGHT_FD_WRITE, 0n, 0, 0), 76, 'cannot request ungranted rights');
+  assert.equal(g.call('path_open', dirRo, 0, fp, fn, 1, RIGHT_FD_READ, 0n, 0, 0), 76, 'O_CREAT needs parent PATH_CREATE_FILE');
+  assert.equal(g.call('path_open', dirRo, 0, fp, fn, 8, RIGHT_FD_READ, 0n, 0, 0), 76, 'O_TRUNC needs parent PATH_FILESTAT_SET_SIZE');
+  assert.equal(g.call('fd_close', dirRo), 0);
+
+  const [eRo, fdRo] = g.open('f', 0, 0, RIGHT_FD_READ, 0n);
+  assert.equal(eRo, 0);
+  assert.equal(g.write(fdRo, 'x'), 76);
+  assert.equal(g.open('f', 8, 0, RIGHT_FD_READ, 0n)[0], 76, 'O_TRUNC requires write right');
+  // poll_oneoff requires POLL_FD_READWRITE right.
+  g.view.setBigUint64(4096, 55n, true);
+  g.view.setUint8(4096 + 8, 1);
+  g.view.setUint32(4096 + 16, fdRo, true);
+  assert.equal(g.call('poll_oneoff', 4096, 4608, 1, 0), 0);
+  assert.equal(g.view.getUint16(4608 + 8, true), 76, 'ENOTCAPABLE without POLL_FD_READWRITE');
+  assert.equal(g.call('fd_close', fdRo), 0);
+
+  // Stdio fdstat keeps SEEK/TELL rights so wasi-libc isatty() returns false.
+  assert.equal(g.call('fd_fdstat_get', 1, 4096), 0);
+  assert.notEqual(g.view.getBigUint64(4096 + 8, true) & RIGHT_FD_TELL, 0n);
+  assert.notEqual(g.view.getBigUint64(4096 + 8, true) & RIGHT_POLL_FD_READWRITE, 0n);
+
+  // Closed descriptors are reused instead of growing unboundedly.
+  const [, firstFd] = g.open('f');
+  assert.equal(g.call('fd_close', firstFd), 0);
+  for (let i = 0; i < 20; i++) {
+    const [, nextFd] = g.open('f');
+    assert.equal(nextFd, firstFd);
+    assert.equal(g.call('fd_close', nextFd), 0);
+  }
+
+  // New directories receive the current virtual time, not fixed EPOCH_NS.
+  const sub = 4096;
+  g.view.setUint8(sub + 8, 0);
+  g.view.setUint32(sub + 16, 1, true);
+  g.view.setBigUint64(sub + 24, 10_000_000_000n, true);
+  g.view.setUint16(sub + 40, 0, true);
+  assert.equal(g.call('poll_oneoff', sub, 4608, 1, 0), 0);
+  assert.equal(g.mkdir('later'), 0);
+  assert.equal(g.stat('later').mtime, 1_700_000_010_000_000_000n);
+
+  // __proto__ is preserved as an own property without corrupting prototypes.
+  const out = g.wasi.files();
+  assert.equal(Object.hasOwn(out, '__proto__'), true);
+  assert.equal(new TextDecoder().decode(out['__proto__']), 'proto-data');
+
+  // Fresh instances start from identical inodes (no module-global counter).
+  const a = guest({ files: { 'a.txt': 'x' } });
+  const b = guest({ files: { 'a.txt': 'x' } });
+  assert.equal(a.stat('a.txt').ino, b.stat('a.txt').ino);
+
+  // Invalid host file keys fail closed.
+  assert.throws(() => createWasi({ files: { '': 'bad' } }), RangeError);
+  assert.throws(() => createWasi({ files: { 'a': '1', 'a/b': '2' } }), RangeError);
+});
+
+test('poll_oneoff emits only ready subscriptions and validates inputs', () => {
+  const g = guest({});
+  assert.equal(g.call('poll_oneoff', 2048, 4096, 0, 0), 28, 'count === 0 returns EINVAL');
+
+  // Two timers: 5s (userdata 11) and 20s (userdata 22) -> only 5s fires.
+  const inPtr = 2048;
+  const outPtr = 4096;
+  g.view.setBigUint64(inPtr, 11n, true);
+  g.view.setUint8(inPtr + 8, 0);
+  g.view.setUint32(inPtr + 16, 1, true);
+  g.view.setBigUint64(inPtr + 24, 5_000_000_000n, true);
+  g.view.setUint16(inPtr + 40, 0, true);
+
+  g.view.setBigUint64(inPtr + 48, 22n, true);
+  g.view.setUint8(inPtr + 48 + 8, 0);
+  g.view.setUint32(inPtr + 48 + 16, 1, true);
+  g.view.setBigUint64(inPtr + 48 + 24, 20_000_000_000n, true);
+  g.view.setUint16(inPtr + 48 + 40, 0, true);
+
+  assert.equal(g.call('poll_oneoff', inPtr, outPtr, 2, 0), 0);
+  assert.equal(g.view.getUint32(0, true), 1);
+  assert.equal(g.view.getBigUint64(outPtr, true), 11n);
+  assert.equal(g.view.getUint16(outPtr + 8, true), 0);
+
+  // Invalid fd subscription reports EBADF immediately without advancing a future timer.
+  g.call('clock_time_get', 1, 0n, 0);
+  const before = g.view.getBigUint64(0, true);
+  g.view.setBigUint64(inPtr, 33n, true);
+  g.view.setUint8(inPtr + 8, 1); // fd_read
+  g.view.setUint32(inPtr + 16, 99, true); // invalid fd
+  g.view.setBigUint64(inPtr + 48, 44n, true);
+  g.view.setUint8(inPtr + 48 + 8, 0);
+  g.view.setUint32(inPtr + 48 + 16, 1, true);
+  g.view.setBigUint64(inPtr + 48 + 24, 10_000_000_000n, true);
+  g.view.setUint16(inPtr + 48 + 40, 0, true);
+
+  assert.equal(g.call('poll_oneoff', inPtr, outPtr, 2, 0), 0);
+  assert.equal(g.view.getUint32(0, true), 1);
+  assert.equal(g.view.getBigUint64(outPtr, true), 33n);
+  assert.equal(g.view.getUint16(outPtr + 8, true), 8, 'EBADF on invalid fd');
+  g.call('clock_time_get', 1, 0n, 0);
+  assert.equal(g.view.getBigUint64(0, true) - before, 1_000n, 'future timer must not fire when fd is ready');
+});
+
+test('budgets stop the program at every WASI host call', () => {
+  const expired = guest({ deadline: 0, files: { 'a.txt': 'x' } });
+  assert.throws(() => expired.call('sched_yield'), BudgetExceeded);
+  assert.throws(() => expired.call('random_get', 0, 16), BudgetExceeded);
+  assert.throws(() => expired.call('args_sizes_get', 0, 4), BudgetExceeded);
+  assert.throws(() => expired.stat('a.txt'), BudgetExceeded);
+  assert.throws(() => expired.mkdir('dir'), BudgetExceeded);
+  assert.throws(() => expired.unlink('a.txt'), BudgetExceeded);
+  assert.throws(() => expired.call('proc_exit', 3), (e) => e instanceof Exit && e.code === 3);
+
+  const g = guest({ maxOutputBytes: 4 });
+  assert.throws(() => g.write(1, 'too long'), BudgetExceeded);
+});
 
 test('a program built for another runtime is refused before it runs', async () => {
   await assert.rejects(
     run({ runtime: identified('hew-runtime 1 aaaa'), program: identified('hew-runtime 1 bbbb') }),
     RuntimeMismatch,
   );
+  // Last identity section wins, matching Rust side_module.rs.
+  const dual = new Uint8Array([
+    0, 0x61, 0x73, 0x6d, 1, 0, 0, 0,
+    ...customSection('hew.runtime', new TextEncoder().encode('first')),
+    ...customSection('hew.runtime', new TextEncoder().encode('second')),
+  ]);
+  assert.equal(identity(await WebAssembly.compile(dual)), 'second');
+});
+
+test('dynamic linker rejects malloc() === 0, zero-initializes static memory, and isolates sink errors', async () => {
+  const id = 'hew-runtime test 01';
+  const oomRuntime = buildFakeRuntime({ id, mallocReturn: 0 });
+  const programNeedingMem = buildSideModule({
+    id,
+    memSize: 16,
+    memAlign: 2,
+    startBody: [0, 0x0b],
+  });
+  await assert.rejects(
+    run({ runtime: oomRuntime, program: programNeedingMem }),
+    /allocation failed/,
+  );
+
+  // Dirty malloc memory must be zeroed before _start reads it.
+  const dirtyRuntime = buildFakeRuntime({ id, mallocReturn: 256, dirtyMemory: true });
+  // _start: load i32 at __memory_base (global 0); if non-zero, trap (unreachable).
+  const checkZeroProgram = buildSideModule({
+    id,
+    memSize: 16,
+    memAlign: 2,
+    startBody: [
+      0,
+      0x23, 0,          // global.get $__memory_base
+      0x28, 2, 0,       // i32.load
+      0x04, 0x40,       // if
+      0x00,             // unreachable
+      0x0b,             // end
+      0x0b,
+    ],
+  });
+  const ok = await run({ runtime: dirtyRuntime, program: checkZeroProgram });
+  assert.equal(ok.status, 'exited');
+  assert.equal(ok.exitCode, 0);
+  assert.equal(ok.replayable, true);
+
+  // Guest unreachable and stack overflow trap cleanly, while a caller stdout RangeError propagates.
+  const trapProgram = buildSideModule({ id, startBody: [0, 0x00, 0x0b] });
+  const trapped = await run({ runtime: dirtyRuntime, program: trapProgram });
+  assert.equal(trapped.status, 'trapped');
+
+  const recurseProgram = buildSideModule({ id, startBody: [0, 0x10, 0, 0x0b] });
+  const overflowed = await run({ runtime: dirtyRuntime, program: recurseProgram });
+  assert.equal(overflowed.status, 'trapped');
+
+  const sayProgram = buildSideModule({
+    id,
+    importSay: true,
+    startBody: [0, 0x41, ...sleb(0x41), 0x10, 0, 0x0b], // hew_say('A')
+  });
+  await assert.rejects(
+    run({
+      runtime: dirtyRuntime,
+      program: sayProgram,
+      stdout: () => {
+        throw new RangeError('caller sink failure');
+      },
+    }),
+    /caller sink failure/,
+  );
+
+  // Live run marks replayable: false on RunResult.
+  const liveRes = await run({
+    runtime: dirtyRuntime,
+    program: sayProgram,
+    stdout: () => {},
+    live: true,
+  });
+  assert.equal(liveRes.status, 'exited');
+  assert.equal(liveRes.replayable, false);
+
+  // Side-module constructor trap returns status: 'trapped' rather than rejecting.
+  const ctorTrapProgram = new Uint8Array([
+    0, 0x61, 0x73, 0x6d, 1, 0, 0, 0,
+    ...customSection('dylink.0', [1, 4, 0, 0, 0, 0]),
+    ...section(1, [1, 0x60, 0, 0]),
+    ...section(3, [2, 0, 0]),
+    ...section(7, [2, ...str('__wasm_call_ctors'), 0x00, 0, ...str('_start'), 0x00, 1]),
+    ...section(10, [2, 3, 0, 0x00, 0x0b, 2, 0, 0x0b]),
+    ...customSection('hew.runtime', new TextEncoder().encode(id)),
+  ]);
+  assert.equal((await run({ runtime: dirtyRuntime, program: ctorTrapProgram })).status, 'trapped');
+
+  // Overflowing 5-byte LEB128 in dylink.0 is refused with RuntimeMismatch.
+  const overflowDylink = new Uint8Array([
+    0, 0x61, 0x73, 0x6d, 1, 0, 0, 0,
+    ...customSection('dylink.0', [1, 8, 0x80, 0x80, 0x80, 0x80, 0x10, 0, 0, 0]),
+    ...section(1, [1, 0x60, 0, 0]),
+    ...section(3, [1, 0]),
+    ...section(7, [1, ...str('_start'), 0x00, 0]),
+    ...section(10, [1, 2, 0, 0x0b]),
+    ...customSection('hew.runtime', new TextEncoder().encode(id)),
+  ]);
+  await assert.rejects(
+    run({ runtime: dirtyRuntime, program: overflowDylink }),
+    RuntimeMismatch,
+  );
+});
+
+test('runInWorker cleans up listeners on reuse, isolates stale cancel(), and preserves RuntimeMismatch', async () => {
+  const id = 'hew-runtime worker 01';
+  const runtime = await WebAssembly.compile(buildFakeRuntime({ id, mallocReturn: 256 }));
+  const makeSay = (ch) =>
+    WebAssembly.compile(
+      buildSideModule({ id, importSay: true, startBody: [0, 0x41, ...sleb(ch.charCodeAt(0)), 0x10, 0, 0x0b] }),
+    );
+  const [progA, progB] = await Promise.all([makeSay('A'), makeSay('B')]);
+
+  const worker = new Worker(new URL('../src/worker.js', import.meta.url));
+  try {
+    const out1 = [];
+    const run1 = runInWorker(worker, { runtime, program: progA }, { stdout: (b) => out1.push(b[0]) });
+    const res1 = await run1.result;
+    assert.equal(res1.status, 'exited');
+    assert.deepEqual(out1, [0x41]);
+    assert.equal(worker.listenerCount('message'), 0);
+    assert.equal(worker.listenerCount('error'), 0);
+    assert.equal(worker.listenerCount('exit'), 0);
+
+    // Calling stale cancel() after run 1 settled must not terminate the worker.
+    run1.cancel();
+
+    const out2 = [];
+    const run2 = runInWorker(worker, { runtime, program: progB }, { stdout: (b) => out2.push(b[0]) });
+    const res2 = await run2.result;
+    assert.equal(res2.status, 'exited');
+    assert.deepEqual(out1, [0x41], 'run 1 sink must not receive run 2 output');
+    assert.deepEqual(out2, [0x42]);
+    assert.equal(worker.listenerCount('message'), 0);
+
+    // Worker-side RuntimeMismatch preserves its error class.
+    const mismatch = runInWorker(worker, {
+      runtime: await WebAssembly.compile(identified('hew-runtime 1 aaaa')),
+      program: await WebAssembly.compile(identified('hew-runtime 1 bbbb')),
+    });
+    await assert.rejects(mismatch.result, RuntimeMismatch);
+    assert.equal(worker.listenerCount('message'), 0);
+
+    // Large valid timeLimitMs (2147483647) does not overflow setTimeout into immediate budget failure.
+    const largeLimit = runInWorker(worker, { runtime, program: progA, timeLimitMs: 2_147_483_647 });
+    assert.equal((await largeLimit.result).status, 'exited');
+
+    // Sink exception rejects the worker result cleanly instead of escaping uncaught.
+    const sinkFail = runInWorker(
+      worker,
+      { runtime, program: progA },
+      {
+        stdout: () => {
+          throw new Error('worker sink boom');
+        },
+      },
+    );
+    await assert.rejects(sinkFail.result, /worker sink boom/);
+
+    // Reusing a terminated worker rejects immediately instead of hanging.
+    await assert.rejects(
+      runInWorker(worker, { runtime, program: progA }).result,
+      /terminated/,
+    );
+  } finally {
+    await worker.terminate();
+  }
 });
 
 test('what a page downloads stays within 10 KB brotli', async () => {

@@ -45,10 +45,14 @@ What a program sees:
 - **stdin**: the bytes given, then end of input.
 - **Files**: `files` becomes the working directory `.`, held in memory.
   The result returns the directory as the program left it.
-- **Time**: virtual. A sleep returns at once with the clock moved to its
-  deadline, so timers order as they would natively without waiting.
-- **Randomness**: seeded by `seed`, so a run repeats exactly.
-- **Budgets**: `timeLimitMs` stops the program at its next host call; on a
+- **Time**: monotonic time is virtual — a sleep returns at once with the clock
+  moved to its deadline, so timers order as they would natively without
+  waiting. Wall-clock (`CLOCKID_REALTIME`) time uses a fixed deterministic epoch
+  by default, or the host wall clock when `live: true`.
+- **Randomness**: seeded by `seed` by default (`replayable: true`), so a run
+  repeats exactly. Pass `live: true` to draw real host entropy from Web Crypto
+  (`crypto.getRandomValues`) and mark the result `replayable: false`.
+- **Budgets**: `timeLimitMs` stops the program at its next WASI host call; on a
   worker, the worker is terminated if no call comes. `maxOutputBytes` limits
   stdout plus stderr.
 

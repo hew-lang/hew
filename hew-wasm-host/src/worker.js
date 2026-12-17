@@ -1,7 +1,7 @@
 // Worker entry: runs one program per message and streams its output back.
 // The page stops a run by terminating the worker; see runInWorker.
 
-import { run } from "./index.js";
+import { run, RuntimeMismatch } from "./index.js";
 
 const port = globalThis.WorkerGlobalScope
   ? globalThis
@@ -11,15 +11,27 @@ const listen = (handler) =>
     ? port.addEventListener("message", (event) => handler(event.data))
     : port.on("message", handler);
 
-listen(async (options) => {
+listen(async (envelope) => {
+  const hasId = envelope && typeof envelope === "object" && "runId" in envelope;
+  const runId = hasId ? envelope.runId : undefined;
+  const options = hasId ? envelope.options : envelope;
+  const tag = (payload) => (hasId ? { runId, ...payload } : payload);
   try {
     const result = await run({
       ...options,
-      stdout: (bytes) => port.postMessage({ stdout: bytes }, [bytes.buffer]),
-      stderr: (bytes) => port.postMessage({ stderr: bytes }, [bytes.buffer]),
+      stdout: (bytes) =>
+        port.postMessage(tag({ stdout: bytes }), [bytes.buffer]),
+      stderr: (bytes) =>
+        port.postMessage(tag({ stderr: bytes }), [bytes.buffer]),
     });
-    port.postMessage({ result });
+    port.postMessage(tag({ result }));
   } catch (error) {
-    port.postMessage({ failure: String(error?.message ?? error) });
+    port.postMessage(
+      tag({
+        failure: String(error?.message ?? error),
+        errorKind:
+          error instanceof RuntimeMismatch ? "RuntimeMismatch" : "Error",
+      }),
+    );
   }
 });

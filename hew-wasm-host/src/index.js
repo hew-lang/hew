@@ -7,31 +7,54 @@ import { BudgetExceeded, createWasi, Exit } from "./wasi.js";
 export { BudgetExceeded, createWasi, Exit };
 
 const IDENTITY_SECTION = "hew.runtime";
+const MAX_TIMEOUT_MS = 0x7fffffff;
+const utf8Fatal = new TextDecoder("utf-8", { fatal: true });
 
 export class RuntimeMismatch extends Error {}
 
 const compile = (source) =>
   source instanceof WebAssembly.Module ? source : WebAssembly.compile(source);
 
+const validateTimeLimit = (ms) => {
+  if (
+    ms !== undefined &&
+    (typeof ms !== "number" || Number.isNaN(ms) || ms < 0)
+  ) {
+    throw new RangeError("timeLimitMs must be a non-negative number");
+  }
+};
+
 /** The `hew.runtime` identity a module carries, or null. */
 export function identity(module) {
-  const [section] = WebAssembly.Module.customSections(module, IDENTITY_SECTION);
-  return section ? new TextDecoder().decode(section) : null;
+  const sections = WebAssembly.Module.customSections(module, IDENTITY_SECTION);
+  const section = sections.at(-1);
+  if (!section) return null;
+  try {
+    return utf8Fatal.decode(section);
+  } catch {
+    return null;
+  }
 }
 
 /** Memory and table the side module asks for, from its `dylink.0` section. */
 function dylinkNeeds(module) {
   const [section] = WebAssembly.Module.customSections(module, "dylink.0");
-  const needs = { memSize: 0, memAlign: 0, tableSize: 0 };
+  const needs = { memSize: 0, memAlign: 0, tableSize: 0, tableAlign: 0 };
   if (!section) return needs;
   const b = new Uint8Array(section);
   let i = 0;
-  const leb = () => {
+  const leb = (limit) => {
     let result = 0;
     let shift = 0;
     let byte;
     do {
+      if (i >= limit || shift >= 35) {
+        throw new RuntimeMismatch("malformed dylink.0 section");
+      }
       byte = b[i++];
+      if (shift === 28 && byte >= 0x10) {
+        throw new RuntimeMismatch("dylink.0 integer overflow");
+      }
       result |= (byte & 0x7f) << shift;
       shift += 7;
     } while (byte & 0x80);
@@ -39,12 +62,14 @@ function dylinkNeeds(module) {
   };
   while (i < b.length) {
     const kind = b[i++];
-    const size = leb();
+    const size = leb(b.length);
     const end = i + size;
+    if (end > b.length) throw new RuntimeMismatch("truncated dylink.0 section");
     if (kind === 1) {
-      needs.memSize = leb();
-      needs.memAlign = leb();
-      needs.tableSize = leb();
+      needs.memSize = leb(end);
+      needs.memAlign = leb(end);
+      needs.tableSize = leb(end);
+      needs.tableAlign = leb(end);
       break;
     }
     i = end;
@@ -52,33 +77,51 @@ function dylinkNeeds(module) {
   return needs;
 }
 
-async function link(runtime, program) {
+async function link(runtime, program, runGuest) {
   const ex = runtime.exports;
   const needs = dylinkNeeds(program);
+  if (needs.memAlign > 30 || needs.tableAlign > 30) {
+    throw new RuntimeMismatch("invalid side-module alignment");
+  }
   const align = 2 ** needs.memAlign;
-  const memoryBase = needs.memSize
-    ? (ex.malloc(needs.memSize + align) + align - 1) & -align
-    : 0;
+  let memoryBase = 0;
+  if (needs.memSize) {
+    const allocBytes = needs.memSize + align;
+    if (allocBytes > 0x7fffffff) {
+      throw new RuntimeMismatch("side-module static memory size overflow");
+    }
+    const raw = ex.malloc(allocBytes) >>> 0;
+    if (raw === 0) throw new Error("side-module memory allocation failed");
+    memoryBase = ((raw + align - 1) & ~(align - 1)) >>> 0;
+    new Uint8Array(ex.memory.buffer, memoryBase, needs.memSize).fill(0);
+  }
   const table = ex.__indirect_function_table;
+  const tAlign = 2 ** needs.tableAlign;
+  const tPad = (tAlign - (table.length % tAlign)) % tAlign;
+  if (tPad) table.grow(tPad);
   const tableBase = table.length;
   if (needs.tableSize) table.grow(needs.tableSize);
 
   const fixed = (value) =>
     new WebAssembly.Global({ value: "i32", mutable: false }, value);
-  const env = {
+  const env = Object.assign(Object.create(null), {
     memory: ex.memory,
     __indirect_function_table: table,
     __memory_base: fixed(memoryBase),
     __table_base: fixed(tableBase),
     __stack_pointer: ex.__stack_pointer,
+  });
+  const got = {
+    "GOT.mem": Object.create(null),
+    "GOT.func": Object.create(null),
   };
-  const got = { "GOT.mem": {}, "GOT.func": {} };
   for (const { module, name, kind } of WebAssembly.Module.imports(program)) {
-    if (module === "env" && !(name in env)) {
-      if (typeof ex[name] !== "function")
+    if (module === "env" && !Object.hasOwn(env, name)) {
+      if (!Object.hasOwn(ex, name) || typeof ex[name] !== "function") {
         throw new RuntimeMismatch(`the runtime does not provide ${name}`);
+      }
       env[name] = ex[name];
-    } else if (module in got && kind === "global") {
+    } else if (Object.hasOwn(got, module) && kind === "global") {
       got[module][name] = new WebAssembly.Global(
         { value: "i32", mutable: true },
         0,
@@ -89,37 +132,51 @@ async function link(runtime, program) {
   const instance = await WebAssembly.instantiate(program, { env, ...got });
   const own = instance.exports;
   for (const [name, slot] of Object.entries(got["GOT.mem"])) {
-    if (own[name] instanceof WebAssembly.Global)
-      slot.value = memoryBase + own[name].value;
-    else if (ex[name] instanceof WebAssembly.Global)
+    if (Object.hasOwn(own, name) && own[name] instanceof WebAssembly.Global) {
+      slot.value = (memoryBase + own[name].value) >>> 0;
+    } else if (
+      Object.hasOwn(ex, name) &&
+      ex[name] instanceof WebAssembly.Global
+    ) {
       slot.value = ex[name].value;
-    else throw new RuntimeMismatch(`no data symbol ${name}`);
+    } else {
+      throw new RuntimeMismatch(`no data symbol ${name}`);
+    }
   }
+  const funcSlots = new Map();
   for (const [name, slot] of Object.entries(got["GOT.func"])) {
-    const fn = typeof own[name] === "function" ? own[name] : ex[name];
-    if (typeof fn !== "function")
+    const fn =
+      Object.hasOwn(own, name) && typeof own[name] === "function"
+        ? own[name]
+        : Object.hasOwn(ex, name)
+          ? ex[name]
+          : undefined;
+    if (typeof fn !== "function") {
       throw new RuntimeMismatch(`no function ${name}`);
-    slot.value = table.grow(1, fn);
+    }
+    let idx = funcSlots.get(fn);
+    if (idx === undefined) {
+      idx = table.grow(1, fn);
+      funcSlots.set(fn, idx);
+    }
+    slot.value = idx;
   }
-  own.__wasm_apply_data_relocs?.();
-  own.__wasm_call_ctors?.();
+  runGuest(() => {
+    own.__wasm_apply_data_relocs?.();
+    own.__wasm_call_ctors?.();
+  });
   return instance;
 }
 
-/**
- * Run one program to completion. The runtime keeps global state, so each run
- * gets a fresh runtime instance; pass compiled modules to pay compilation once.
- *
- * @param {object} options
- * @param {WebAssembly.Module|BufferSource} options.runtime `hew_runtime.wasm`
- * @param {WebAssembly.Module|BufferSource} options.program the side module
- * @param {number} [options.timeLimitMs] stop at the first WASI call after this long
- * @returns {Promise<{status: 'exited'|'trapped'|'budget', exitCode: number|null, error?: string, files: object|null}>}
- *
- * Other options (args, env, stdin, files, seed, stdout, stderr,
- * maxOutputBytes) are passed to createWasi.
- */
+const isGuestTrap = (error) =>
+  error instanceof WebAssembly.RuntimeError ||
+  error instanceof RangeError ||
+  (Boolean(error) &&
+    typeof error === "object" &&
+    error.name === "InternalError");
+
 export async function run(options) {
+  validateTimeLimit(options.timeLimitMs);
   const [runtimeModule, programModule] = await Promise.all([
     compile(options.runtime),
     compile(options.program),
@@ -132,97 +189,194 @@ export async function run(options) {
     );
   }
 
+  let sinkError = null;
+  const wrapSink = (sink) =>
+    sink
+      ? (bytes) => {
+          try {
+            sink(bytes);
+          } catch (error) {
+            sinkError = error;
+            throw error;
+          }
+        }
+      : undefined;
+
   const deadline =
     options.timeLimitMs === undefined
       ? Infinity
       : performance.now() + options.timeLimitMs;
-  const wasi = createWasi({ ...options, deadline });
+  const wasi = createWasi({
+    ...options,
+    stdout: wrapSink(options.stdout),
+    stderr: wrapSink(options.stderr),
+    deadline,
+  });
+  const replayable = wasi.replayable;
   const files = () => wasi.files();
+  let inGuest = false;
+  const runGuest = (fn) => {
+    inGuest = true;
+    fn();
+    inGuest = false;
+  };
   try {
     const runtime = await WebAssembly.instantiate(runtimeModule, {
       wasi_snapshot_preview1: wasi.imports,
     });
     wasi.bind(runtime.exports.memory);
-    runtime.exports.__wasm_call_ctors?.();
-    const program = await link(runtime, programModule);
-    program.exports._start();
-    return { status: "exited", exitCode: 0, files: files() };
+    runGuest(() => runtime.exports.__wasm_call_ctors?.());
+    const program = await link(runtime, programModule, runGuest);
+    if (typeof program.exports._start !== "function") {
+      throw new RuntimeMismatch("side module has no _start export");
+    }
+    runGuest(() => program.exports._start());
+    return { status: "exited", exitCode: 0, files: files(), replayable };
   } catch (error) {
-    if (error instanceof Exit)
-      return { status: "exited", exitCode: error.code, files: files() };
-    if (error instanceof BudgetExceeded)
+    if (error === sinkError) throw error;
+    if (error instanceof Exit) {
+      return {
+        status: "exited",
+        exitCode: error.code,
+        files: files(),
+        replayable,
+      };
+    }
+    if (error instanceof BudgetExceeded) {
       return {
         status: "budget",
         exitCode: null,
         error: error.message,
         files: files(),
+        replayable,
       };
-    if (
-      error instanceof WebAssembly.RuntimeError ||
-      error instanceof RangeError
-    ) {
+    }
+    if (inGuest && isGuestTrap(error)) {
       return {
         status: "trapped",
         exitCode: null,
         error: error.message,
         files: files(),
+        replayable,
       };
     }
     throw error;
   }
 }
 
-/**
- * Run a program on a worker started from `worker.js`, so the caller can stop
- * it at any point, including in a loop that never calls into WASI.
- *
- * @param {Worker|import('node:worker_threads').Worker} worker
- * @param {object} options as for run, without stdout and stderr
- * @param {{stdout?: (bytes: Uint8Array) => void, stderr?: (bytes: Uint8Array) => void}} [sinks]
- * @returns {{result: Promise<object>, cancel: () => void}} result settles with
- * status 'cancelled' after cancel(), and 'budget' when timeLimitMs passes
- */
+let nextRunId = 1;
+const terminatedWorkers = new WeakSet();
+
 export function runInWorker(worker, options, sinks = {}) {
-  const on = worker.on
-    ? (type, handler) => worker.on(type, handler)
-    : (type, handler) =>
-        worker.addEventListener(type, (event) => handler(event.data ?? event));
+  const replayable = options.live !== true;
+  if (terminatedWorkers.has(worker)) {
+    return {
+      result: Promise.reject(new Error("worker has been terminated")),
+      cancel: () => {},
+    };
+  }
+  try {
+    validateTimeLimit(options.timeLimitMs);
+  } catch (error) {
+    return { result: Promise.reject(error), cancel: () => {} };
+  }
+
+  const runId = nextRunId++;
+  const isNode = typeof worker.on === "function";
+  const listeners = [];
+  const add = (type, handler) => {
+    if (isNode) {
+      worker.on(type, handler);
+      listeners.push(() => worker.off(type, handler));
+    } else {
+      const wrapped = (event) => handler(event.data ?? event);
+      worker.addEventListener(type, wrapped);
+      listeners.push(() => worker.removeEventListener(type, wrapped));
+    }
+  };
+  const cleanup = () => {
+    clearTimeout(timer);
+    for (const off of listeners) off();
+    listeners.length = 0;
+  };
+
+  let settled = false;
   let settle;
   let timer;
   const result = new Promise((resolve, reject) => {
     settle = (outcome, failed) => {
-      clearTimeout(timer);
-      settle = () => {};
+      if (settled) return;
+      settled = true;
+      cleanup();
       (failed ? reject : resolve)(outcome);
     };
   });
-  const stop = (status) => {
+  const kill = () => {
+    terminatedWorkers.add(worker);
     worker.terminate();
+  };
+  const stop = (status) => {
+    if (settled) return;
+    kill();
     settle({
       status,
       exitCode: null,
       error: status === "budget" ? "time budget exceeded" : "cancelled",
       files: null,
+      replayable,
     });
   };
-  on("message", (message) => {
-    if (message.stdout) sinks.stdout?.(message.stdout);
-    else if (message.stderr) sinks.stderr?.(message.stderr);
+  const deliver = (sink, bytes) => {
+    if (!sink) return;
+    try {
+      sink(bytes);
+    } catch (error) {
+      kill();
+      settle(error instanceof Error ? error : new Error(String(error)), true);
+    }
+  };
+  add("message", (message) => {
+    if (!message || message.runId !== runId) return;
+    if (message.stdout) deliver(sinks.stdout, message.stdout);
+    else if (message.stderr) deliver(sinks.stderr, message.stderr);
     else if (message.result) settle(message.result);
-    else if (message.failure) settle(new Error(message.failure), true);
+    else if (message.failure) {
+      const err =
+        message.errorKind === "RuntimeMismatch"
+          ? new RuntimeMismatch(message.failure)
+          : new Error(message.failure);
+      settle(err, true);
+    }
   });
-  on("error", (error) =>
+  add("error", (error) =>
     settle(
       error instanceof Error
         ? error
-        : new Error(String(error.message ?? error)),
+        : new Error(String(error?.message ?? error)),
       true,
     ),
   );
-  // The worker checks the budget itself at each host call; this catches a
-  // loop that makes none.
-  if (options.timeLimitMs !== undefined)
+  if (isNode) {
+    add("exit", (code) => {
+      terminatedWorkers.add(worker);
+      settle(new Error(`worker exited unexpectedly (${code})`), true);
+    });
+  } else {
+    add("messageerror", () =>
+      settle(new Error("worker message deserialization failed"), true),
+    );
+  }
+  if (
+    options.timeLimitMs !== undefined &&
+    Number.isFinite(options.timeLimitMs) &&
+    options.timeLimitMs + 50 <= MAX_TIMEOUT_MS
+  ) {
     timer = setTimeout(() => stop("budget"), options.timeLimitMs + 50);
-  worker.postMessage(options);
+  }
+  try {
+    worker.postMessage({ runId, options });
+  } catch (error) {
+    settle(error instanceof Error ? error : new Error(String(error)), true);
+  }
   return { result, cancel: () => stop("cancelled") };
 }

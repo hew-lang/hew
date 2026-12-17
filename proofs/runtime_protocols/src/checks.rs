@@ -235,6 +235,7 @@ fn core_timer_removal_preserves_sibling_links() {
     let payloads = [Cell::new(0usize), Cell::new(0usize), Cell::new(0usize)];
     let mut nodes = [std::ptr::null_mut(); 3];
     let mut head = std::ptr::null_mut();
+    let mut live = Live::default();
     for i in 0..3 {
         let node = Box::into_raw(Box::new(HewTimerEntry {
             fraction_ns: 0,
@@ -243,22 +244,26 @@ fn core_timer_removal_preserves_sibling_links() {
             cb: Some(timer_count),
             data: std::ptr::from_ref(&payloads[i]).cast_mut().cast(),
             cancelled: 0,
-            next: head,
+            bucket: Bucket::Overflow,
+            prev: std::ptr::null_mut(),
+            next: std::ptr::null_mut(),
         }));
         nodes[i] = node;
-        head = node;
+        live.insert(node as usize, node);
+        prepend(&mut head, node, Bucket::Overflow);
     }
     assert!(
-        remove_entry_from_list(&mut head, nodes[target], wrong_generation).is_none(),
+        remove_entry_from_list(|_| &mut head, &mut live, nodes[target], wrong_generation).is_none(),
         "protocol: stale timer generation claimed a live payload"
     );
     assert_eq!(
-        remove_entry_from_list(&mut head, nodes[target], target as u64 + 1),
+        remove_entry_from_list(|_| &mut head, &mut live, nodes[target], target as u64 + 1),
         Some(std::ptr::from_ref(&payloads[target]).cast_mut().cast()),
         "protocol: timer removal transferred the wrong payload"
     );
     assert!(
-        remove_entry_from_list(&mut head, nodes[target], target as u64 + 1).is_none(),
+        remove_entry_from_list(|_| &mut head, &mut live, nodes[target], target as u64 + 1)
+            .is_none(),
         "protocol: timer payload was removed twice"
     );
     for i in (0..3).rev() {
@@ -302,24 +307,29 @@ fn core_timer_removal_and_collection_have_one_payload_owner() {
         cb: Some(timer_count),
         data,
         cancelled: 0,
+        bucket: Bucket::Overflow,
+        prev: std::ptr::null_mut(),
         next: std::ptr::null_mut(),
     }));
+    let mut live = Live::default();
+    live.insert(node as usize, node);
     let mut head = node;
     let mut removed = if remove_first {
-        remove_entry_from_list(&mut head, node, generation)
+        remove_entry_from_list(|_| &mut head, &mut live, node, generation)
     } else {
         None
     };
     let mut collected = Vec::new();
     collect_expired_entries_at(
-        &raw mut head,
+        &mut head,
         crate::timer_deadline::Deadline {
             millis: now,
             fraction_ns: now_fraction,
         },
         &mut collected,
+        &mut live,
     );
-    let after_collection = remove_entry_from_list(&mut head, node, generation);
+    let after_collection = remove_entry_from_list(|_| &mut head, &mut live, node, generation);
     if removed.is_none() {
         removed = after_collection;
     } else {

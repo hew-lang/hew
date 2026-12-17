@@ -4,6 +4,21 @@ use crate::timer_deadline::Deadline;
 use std::ffi::{c_int, c_void};
 use std::ptr;
 
+#[path = "timer_index.rs"]
+mod index;
+pub(crate) use index::Index;
+#[cfg(test)]
+pub(crate) use index::ENTRY_VISITS;
+
+#[derive(Clone, Copy, Debug)]
+pub(super) enum Bucket {
+    Near(usize),
+    Far(usize),
+    Overflow,
+}
+
+pub(super) type Live = Index<*mut HewTimerEntry>;
+
 /// A single timer entry stored inside the wheel.
 #[repr(C)]
 #[derive(Debug)]
@@ -14,6 +29,8 @@ pub struct HewTimerEntry {
     pub(super) data: *mut c_void,
     pub(super) cancelled: c_int,
     pub(super) fraction_ns: u32,
+    pub(super) bucket: Bucket,
+    pub(super) prev: *mut HewTimerEntry,
     pub(super) next: *mut HewTimerEntry,
 }
 
@@ -53,53 +70,62 @@ pub(super) struct ExpiredEntry {
 // collected them, after the lock is released.
 unsafe impl Send for ExpiredEntry {}
 
-/// Unlink all entries whose deadline ≤ `now` from the list rooted at
-/// `*slot_head` and push them onto `expired`.  Entries that are not yet due
-/// remain in the list.
-///
-/// Caller must hold the lock.  Callbacks are **not** invoked here — the
-/// caller fires them after releasing the lock to avoid deadlock.
-#[cfg(any(test, kani))]
-pub(super) fn collect_expired_entries(
-    slot_head: *mut *mut HewTimerEntry,
-    now: u64,
-    expired: &mut Vec<ExpiredEntry>,
-) {
-    collect_expired_entries_at(slot_head, Deadline::from_millis(now), expired);
+/// Link a newly allocated or detached node at the head of its bucket.
+pub(super) fn prepend(head: &mut *mut HewTimerEntry, entry: *mut HewTimerEntry, bucket: Bucket) {
+    // SAFETY: the wheel exclusively owns this node and the bucket under lock.
+    unsafe {
+        (*entry).bucket = bucket;
+        (*entry).prev = ptr::null_mut();
+        (*entry).next = *head;
+        if !head.is_null() {
+            (**head).prev = entry;
+        }
+        *head = entry;
+    }
 }
 
+/// Recover the wheel's live pointer before touching a potentially stale handle.
+pub(super) fn lookup(
+    live: &Live,
+    entry: *mut HewTimerEntry,
+    generation: u64,
+) -> Option<*mut HewTimerEntry> {
+    let cur = *live.get(entry as usize)?;
+    // SAFETY: the index owns this address until collection or removal under lock.
+    (cur == entry && unsafe { (*cur).generation } == generation).then_some(cur)
+}
+
+fn unlink(head: &mut *mut HewTimerEntry, cur: *mut HewTimerEntry) {
+    // SAFETY: cur is linked in this bucket and the wheel lock covers both neighbours.
+    unsafe {
+        let (prev, next) = ((*cur).prev, (*cur).next);
+        if prev.is_null() {
+            *head = next;
+        } else {
+            (*prev).next = next;
+        }
+        if !next.is_null() {
+            (*next).prev = prev;
+        }
+    }
+}
+
+/// Collect only due entries. A collected handle must already be stale when
+/// the lock is released, even if the callback has not run yet.
 pub(super) fn collect_expired_entries_at(
-    slot_head: *mut *mut HewTimerEntry,
+    head: &mut *mut HewTimerEntry,
     now: Deadline,
     expired: &mut Vec<ExpiredEntry>,
+    live: &mut Live,
 ) {
-    let mut prev: *mut HewTimerEntry = ptr::null_mut();
-    // SAFETY: caller holds the lock; slot_head points into the wheel arrays.
-    let mut cur = unsafe { *slot_head };
-
+    let mut cur = *head;
     while !cur.is_null() {
-        // SAFETY: cur is a valid node in the slot list; all fields accessed
-        // under the caller's lock.
-        let next = unsafe { (*cur).next };
-        // SAFETY: cur is a valid node; reading deadline under lock.
-        let cur_deadline = unsafe { (*cur).deadline() };
-
-        if cur_deadline <= now {
-            // Unlink from list.
-            if prev.is_null() {
-                // SAFETY: updating the slot head.
-                unsafe {
-                    *slot_head = next;
-                }
-            } else {
-                // SAFETY: prev is a valid preceding node.
-                unsafe {
-                    (*prev).next = next;
-                }
-            }
-
-            // SAFETY: accessing fields of a valid entry under lock.
-            unsafe {
+        // SAFETY: the bucket belongs to the wheel under its lock.
+        unsafe {
+            let next = (*cur).next;
+            if (*cur).deadline() <= now {
+                unlink(head, cur);
+                live.remove(cur as usize);
                 expired.push(ExpiredEntry {
                     cb: (*cur).cb,
                     data: (*cur).data,
@@ -107,53 +133,24 @@ pub(super) fn collect_expired_entries_at(
                     raw: cur,
                 });
             }
-        } else {
-            prev = cur;
+            cur = next;
         }
-
-        cur = next;
     }
 }
 
-/// Unlink the entry matching `entry`/`generation` from the list rooted at
-/// `*slot_head`, free its node, and return its `data` pointer. Returns `None`
-/// if no matching live entry is present in this list.
-///
-/// Caller must hold the lock.
-pub(super) fn remove_entry_from_list(
-    slot_head: &mut *mut HewTimerEntry,
+/// Only select a bucket after validating the handle under the wheel lock.
+pub(super) fn remove_entry_from_list<'a>(
+    head: impl FnOnce(Bucket) -> &'a mut *mut HewTimerEntry,
+    live: &mut Live,
     entry: *mut HewTimerEntry,
     generation: u64,
 ) -> Option<*mut c_void> {
-    let mut prev: *mut HewTimerEntry = ptr::null_mut();
-    let mut cur = *slot_head;
-    while !cur.is_null() {
-        // SAFETY: `cur` is a live node in this slot list; caller holds the lock.
-        let next = unsafe { (*cur).next };
-        // SAFETY: reading identity fields of a live node under the lock.
-        let matches = cur == entry && unsafe { (*cur).generation } == generation;
-        if matches {
-            if prev.is_null() {
-                *slot_head = next;
-            } else {
-                // SAFETY: `prev` is a live preceding node.
-                unsafe {
-                    (*prev).next = next;
-                }
-            }
-            // SAFETY: `cur` was unlinked and is exclusively owned now; capture
-            // its data before freeing the node.
-            let data = unsafe { (*cur).data };
-            // SAFETY: `cur` was Box-allocated by schedule_handle; reclaim it.
-            unsafe {
-                drop(Box::from_raw(cur));
-            }
-            return Some(data);
-        }
-        prev = cur;
-        cur = next;
-    }
-    None
+    let cur = lookup(live, entry, generation)?;
+    live.remove(cur as usize);
+    // SAFETY: lookup returned the wheel's live pointer under its lock.
+    unlink(head(unsafe { (*cur).bucket }), cur);
+    // SAFETY: the wheel just surrendered its only ownership of this node.
+    Some(unsafe { Box::from_raw(cur) }.data)
 }
 
 /// Order a complete tick by exact deadline, then by the wheel's unique

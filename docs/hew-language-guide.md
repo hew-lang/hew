@@ -2904,6 +2904,10 @@ to milliseconds. The deterministic driver and guest host clock protocol also
 use milliseconds. Actual wake-up lateness depends on the OS and scheduler load;
 a nanosecond deadline does not promise nanosecond wake-up accuracy.
 
+On native targets, arming or cancelling a timer takes constant time regardless
+of how many timers are pending. Stopping an actor cancels its timers in time
+proportional to the number it owns.
+
 ### Periodic receive handlers — `#[every(duration)]`
 
 `#[every(duration)]` marks a zero-argument `receive fn` as periodic. The timer

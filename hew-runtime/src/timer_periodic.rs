@@ -3,7 +3,6 @@
 //! Provides `hew_actor_schedule_periodic` which schedules a repeating
 //! self-send to an actor at a fixed interval using the runtime's timer wheel.
 
-use std::collections::HashMap;
 use std::ffi::c_void;
 use std::ptr;
 use std::sync::atomic::{AtomicBool, AtomicPtr, Ordering};
@@ -12,7 +11,7 @@ use std::sync::{Arc, Mutex, RwLock};
 use crate::lifetime::PoisonSafe;
 
 use crate::actor::HewActor;
-use crate::timer_wheel::{hew_timer_wheel_free, HewTimerWheel};
+use crate::timer_wheel::{hew_timer_wheel_free, HewTimerWheel, Index};
 
 mod entry;
 use entry::{schedule_periodic_ns_on_wheel, PeriodicCtx};
@@ -167,43 +166,66 @@ impl ActorTimer {
     }
 }
 
-type TimerRegistry = HashMap<usize, Vec<ActorTimer>>;
-static ACTOR_TIMERS: PoisonSafe<Option<TimerRegistry>> = PoisonSafe::new(None);
-
-/// Whether a one-shot request is pending: published and not yet started by
-/// its handler or cancelled. A pending one-shot is work the program waits
-/// for; a periodic registration is not.
-pub(crate) fn has_pending_one_shots() -> bool {
-    ACTOR_TIMERS.access(|lock| {
-        lock.as_ref().is_some_and(|actors| {
-            actors
-                .values()
-                .flatten()
-                .any(|timer| matches!(timer, ActorTimer::OneShot(_)))
-        })
-    })
+#[derive(Default)]
+struct ActorTimers {
+    entries: Index<ActorTimer>,
+    one_shots: usize,
 }
 
-/// Whether `actor` has a pending one-shot request.
+struct TimerRegistry {
+    actors: Index<ActorTimers>,
+    periodic_owners: Index<usize>,
+    one_shots: usize,
+}
+
+static ACTOR_TIMERS: PoisonSafe<TimerRegistry> = PoisonSafe::new(TimerRegistry {
+    actors: Index::Empty,
+    periodic_owners: Index::Empty,
+    one_shots: 0,
+});
+
+impl TimerRegistry {
+    fn insert(&mut self, actor: usize, timer: ActorTimer) {
+        if self.actors.get(actor).is_none() {
+            self.actors.insert(actor, ActorTimers::default());
+        }
+        let owner = self.actors.get_mut(actor).expect("registered owner");
+        let addr = timer.address();
+        if matches!(timer, ActorTimer::OneShot(_)) {
+            owner.one_shots += 1;
+            self.one_shots += 1;
+        } else {
+            self.periodic_owners.insert(addr, actor);
+        }
+        owner.entries.insert(addr, timer);
+    }
+
+    fn periodic(&self, addr: usize) -> Option<Arc<PeriodicCtx>> {
+        let actor = *self.periodic_owners.get(addr)?;
+        match self.actors.get(actor)?.entries.get(addr)? {
+            ActorTimer::Periodic(ctx) => Some(Arc::clone(ctx)),
+            ActorTimer::OneShot(_) => None,
+        }
+    }
+}
+
+/// A pending one-shot is work the program waits for. A registration for
+/// periodic ticks is not.
+pub(crate) fn has_pending_one_shots() -> bool {
+    ACTOR_TIMERS.access(|registry| registry.one_shots != 0)
+}
+
 pub(crate) fn has_pending_one_shot_for(actor: *mut HewActor) -> bool {
-    ACTOR_TIMERS.access(|lock| {
-        lock.as_ref()
-            .and_then(|actors| actors.get(&(actor as usize)))
-            .is_some_and(|timers| {
-                timers
-                    .iter()
-                    .any(|timer| matches!(timer, ActorTimer::OneShot(_)))
-            })
+    ACTOR_TIMERS.access(|registry| {
+        registry
+            .actors
+            .get(actor as usize)
+            .is_some_and(|owner| owner.one_shots != 0)
     })
 }
 
 fn register_timer(actor: *mut HewActor, ctx: Arc<PeriodicCtx>) {
-    ACTOR_TIMERS.access(|lock| {
-        lock.get_or_insert_with(HashMap::new)
-            .entry(actor as usize)
-            .or_default()
-            .push(ActorTimer::Periodic(ctx));
-    });
+    ACTOR_TIMERS.access(|registry| registry.insert(actor as usize, ActorTimer::Periodic(ctx)));
 }
 
 /// Publish a one-shot while the shared timer admission gate is held.
@@ -219,10 +241,7 @@ pub(crate) unsafe fn register_one_shot(
         if unsafe { crate::mailbox::mailbox_is_closed((*actor).mailbox.cast()) } {
             return false;
         }
-        lock.get_or_insert_with(HashMap::new)
-            .entry(actor as usize)
-            .or_default()
-            .push(ActorTimer::OneShot(ctx));
+        lock.insert(actor as usize, ActorTimer::OneShot(ctx));
         true
     })
 }
@@ -236,19 +255,27 @@ pub(crate) fn admit_timer<T>(operation: impl FnOnce() -> T) -> Option<T> {
 
 /// Drop the registry's strong reference to the ctx at `ctx_addr` for `actor`.
 pub(crate) fn unregister_timer(actor: *mut HewActor, ctx_addr: usize) {
-    ACTOR_TIMERS.access(|lock| {
-        if let Some(map) = lock.as_mut() {
-            if let Some(timers) = map.get_mut(&(actor as usize)) {
-                timers.retain(|c| c.address() != ctx_addr);
-                if timers.is_empty() {
-                    map.remove(&(actor as usize));
-                }
+    ACTOR_TIMERS.access(|registry| {
+        let Some(owner) = registry.actors.get_mut(actor as usize) else {
+            return;
+        };
+        match owner.entries.remove(ctx_addr) {
+            Some(ActorTimer::OneShot(_)) => {
+                owner.one_shots -= 1;
+                registry.one_shots -= 1;
             }
+            Some(ActorTimer::Periodic(_)) => {
+                registry.periodic_owners.remove(ctx_addr);
+            }
+            None => return,
+        }
+        if matches!(owner.entries, Index::Empty) {
+            registry.actors.remove(actor as usize);
         }
     });
 }
 
-/// Cancel all periodic timers for a given actor. Called from `hew_actor_free`
+/// Cancel all timers for a given actor. Called from `hew_actor_free`
 /// before deallocation to prevent timer callbacks from sending to freed memory.
 ///
 /// Phase 1 marks every ctx cancelled. Phase 2 spin-waits on the in-flight
@@ -259,18 +286,19 @@ pub(crate) fn unregister_timer(actor: *mut HewActor, ctx_addr: usize) {
 /// callback and this function; ctxs are kept alive by the registry references
 /// held in `timers` for the whole duration, so no raw ctx is ever dangling.
 pub(crate) fn cancel_all_timers_for_actor(actor: *mut HewActor) {
-    let timers = ACTOR_TIMERS.access(|lock| {
-        lock.as_mut()
-            .and_then(|map| map.remove(&(actor as usize)))
-            .unwrap_or_default()
+    let timers = ACTOR_TIMERS.access(|registry| {
+        let owner = registry.actors.remove(actor as usize)?;
+        registry.one_shots -= owner.one_shots;
+        owner.entries.visit(&mut |addr, timer| {
+            if matches!(timer, ActorTimer::Periodic(_)) {
+                registry.periodic_owners.remove(addr);
+            }
+        });
+        Some(owner.entries)
     });
-
-    for timer in &timers {
-        timer.cancel();
-    }
-    for timer in &timers {
-        timer.drain();
-    }
+    let Some(timers) = timers else { return };
+    timers.visit(&mut |_, timer| timer.cancel());
+    timers.visit(&mut |_, timer| timer.drain());
 }
 
 /// Close periodic-timer admission and cancel every timer already registered.
@@ -309,25 +337,17 @@ fn close_timers(close_at: Option<crate::timer_deadline::Deadline>) {
             .write()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         PERIODIC_ACCEPTING.store(false, Ordering::Release);
-        ACTOR_TIMERS.access(|lock| {
-            lock.as_ref()
-                .map(|map| {
-                    map.iter()
-                        .flat_map(|(actor, timers)| {
-                            timers
-                                .iter()
-                                .filter(|timer| match timer {
-                                    ActorTimer::OneShot(timer) => {
-                                        close_at.is_none_or(|now| timer.due_at > now)
-                                    }
-                                    ActorTimer::Periodic(_) => true,
-                                })
-                                .cloned()
-                                .map(|timer| (*actor, timer))
-                        })
-                        .collect()
-                })
-                .unwrap_or_default()
+        ACTOR_TIMERS.access(|registry| {
+            let mut all = Vec::new();
+            registry.actors.visit(&mut |actor, owner| {
+                owner.entries.visit(&mut |_, timer| {
+                    if matches!(timer, ActorTimer::OneShot(t) if close_at.is_some_and(|now| t.due_at <= now)) {
+                        return;
+                    }
+                    all.push((actor, timer.clone()));
+                });
+            });
+            all
         })
     };
 
@@ -352,10 +372,12 @@ pub(crate) fn reset_periodic_admission() {
 /// Returns the number of active (registered) periodic timers for an actor.
 #[cfg(test)]
 pub(crate) fn timer_count_for_actor(actor: *mut HewActor) -> usize {
-    ACTOR_TIMERS.access(|lock| {
-        lock.as_ref()
-            .and_then(|map| map.get(&(actor as usize)))
-            .map_or(0, Vec::len)
+    ACTOR_TIMERS.access(|registry| {
+        let mut count = 0;
+        if let Some(owner) = registry.actors.get(actor as usize) {
+            owner.entries.visit(&mut |_, _| count += 1);
+        }
+        count
     })
 }
 
@@ -473,16 +495,7 @@ pub unsafe extern "C" fn hew_actor_cancel_periodic(handle: *mut c_void) {
     // dereferencing the raw handle — if the timer already fired and was freed
     // it simply is not in the registry, so this is a safe no-op.
     let addr = handle as usize;
-    let ctx = ACTOR_TIMERS.access(|lock| {
-        lock.as_ref().and_then(|map| {
-            map.values().flatten().find_map(|timer| match timer {
-                ActorTimer::Periodic(ctx) if Arc::as_ptr(ctx) as usize == addr => {
-                    Some(Arc::clone(ctx))
-                }
-                _ => None,
-            })
-        })
-    });
+    let ctx = ACTOR_TIMERS.access(|registry| registry.periodic(addr));
     let Some(ctx) = ctx else {
         return;
     };
@@ -826,6 +839,43 @@ mod tests {
     }
 
     #[test]
+    fn stopping_an_actor_visits_only_its_own_timers() {
+        use crate::timer_wheel::ENTRY_VISITS;
+
+        fn visits(local: usize, unrelated: usize) -> usize {
+            let mut owner = create_test_actor(50_101);
+            let mut sibling = create_test_actor(50_102);
+            // SAFETY: both actors and the private wheel live through cancellation.
+            // No callback fires during this test.
+            unsafe {
+                let wheel = hew_timer_wheel_new();
+                for (actor, count) in [(&raw mut owner, local), (&raw mut sibling, unrelated)] {
+                    for _ in 0..count {
+                        let handle =
+                            schedule_periodic_ns_on_wheel(actor, 7, 60_000_000_000, wheel, 0);
+                        assert!(!handle.is_null());
+                    }
+                }
+                ENTRY_VISITS.set(0);
+                cancel_all_timers_for_actor(&raw mut owner);
+                let count = ENTRY_VISITS.replace(0);
+                assert_eq!(timer_count_for_actor(&raw mut owner), 0);
+                assert_eq!(timer_count_for_actor(&raw mut sibling), unrelated);
+                cancel_all_timers_for_actor(&raw mut sibling);
+                assert!(crate::timer_wheel::timer_wheel_next_deadline(wheel).is_none());
+                hew_timer_wheel_free(wheel);
+                count
+            }
+        }
+
+        let _runtime = crate::runtime_test_guard();
+        let small = visits(64, 256);
+        assert_eq!(small, visits(64, 1024));
+        // One owner lookup plus a fixed number of visits per timer.
+        assert_eq!(visits(256, 1024) - 1, 4 * (small - 1));
+    }
+
+    #[test]
     fn cancel_all_timers_marks_contexts_cancelled() {
         let _runtime = crate::runtime_test_guard();
         let _guard = TICKER_TEST_MUTEX
@@ -994,17 +1044,7 @@ mod tests {
         let handle = unsafe { hew_actor_schedule_periodic(actor_ptr, 7, 60_000) };
         assert!(!handle.is_null());
 
-        let ctx = ACTOR_TIMERS.access(|lock| {
-            let ActorTimer::Periodic(timer) = lock
-                .as_ref()
-                .and_then(|map| map.get(&(actor_ptr as usize)))
-                .and_then(|timers| timers.first())
-                .expect("scheduled timer must be registered")
-            else {
-                panic!("expected the registered periodic timer");
-            };
-            Arc::clone(timer)
-        });
+        let ctx = ACTOR_TIMERS.access(|registry| registry.periodic(handle as usize).unwrap());
         let wheel = ctx.wheel;
         let first_fire = ctx.next_fire_ns.load(Ordering::SeqCst) / 1_000_000;
         // SAFETY: `wheel` is the live wheel owned by the periodic context.
@@ -1052,17 +1092,7 @@ mod tests {
         // SAFETY: actor_ptr remains live until the quiescer and final cleanup join.
         let handle = unsafe { hew_actor_schedule_periodic(actor_ptr, 7, 60_000) };
         assert!(!handle.is_null());
-        let ctx = ACTOR_TIMERS.access(|lock| {
-            let ActorTimer::Periodic(timer) = lock
-                .as_ref()
-                .and_then(|map| map.get(&(actor_ptr as usize)))
-                .and_then(|timers| timers.first())
-                .expect("scheduled timer must be registered")
-            else {
-                panic!("expected the registered periodic timer");
-            };
-            Arc::clone(timer)
-        });
+        let ctx = ACTOR_TIMERS.access(|registry| registry.periodic(handle as usize).unwrap());
 
         // Model a callback that passed its cancellation check and still owns the
         // actor pointer. Global quiescence must keep the registry entry published
@@ -1274,10 +1304,7 @@ mod tests {
                 };
                 let registration = Registration { wheel, handle };
                 prop_assert!(!handle.is_null());
-                let probe = ACTOR_TIMERS.access(|lock| {
-                    let ActorTimer::Periodic(ctx) = &lock.as_ref().unwrap()[&((&raw mut actor) as usize)][0] else { unreachable!() };
-                    Arc::downgrade(ctx)
-                });
+                let probe = ACTOR_TIMERS.access(|registry| Arc::downgrade(&registry.periodic(handle as usize).unwrap()));
                 let first = start + period;
                 let mut current = start;
                 let mut cancelled = false;

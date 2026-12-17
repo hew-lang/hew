@@ -37,7 +37,7 @@ def test_crate_dag_rejects_reverse_dependency() -> None:
             write(root, f"{crate}/Cargo.toml", f'[package]\nname = "{crate}"\n')
         assert mod.check_crate_dag(root) == []
 
-        # Introduce forbidden reverse edge: hew-codegen-rs -> hew-hir and hew-types -> hew-mir
+        # Introduce forbidden reverse edges across compiler ladder, leaf crates, and wasm
         write(
             root,
             "hew-codegen-rs/Cargo.toml",
@@ -48,10 +48,22 @@ def test_crate_dag_rejects_reverse_dependency() -> None:
             "hew-types/Cargo.toml",
             '[package]\nname = "hew-types"\n[dependencies]\nhew-mir = { path = "../hew-mir" }\n',
         )
+        write(
+            root,
+            "hew-codec/Cargo.toml",
+            '[package]\nname = "hew-codec"\n[dependencies]\nhew-types = { path = "../hew-types" }\n',
+        )
+        write(
+            root,
+            "hew-wasm/Cargo.toml",
+            '[package]\nname = "hew-wasm"\n[dependencies]\nhew-runtime = { path = "../hew-runtime" }\n',
+        )
         errors = mod.check_crate_dag(root)
-        assert len(errors) == 2, errors
+        assert len(errors) == 4, errors
         assert any("hew-codegen-rs" in e and "hew-hir" in e for e in errors), errors
         assert any("hew-types" in e and "hew-mir" in e for e in errors), errors
+        assert any("hew-codec" in e and "hew-types" in e for e in errors), errors
+        assert any("hew-wasm" in e and "hew-runtime" in e for e in errors), errors
 
 
 def test_workspace_versions_rejects_hardcoded_version() -> None:
@@ -71,13 +83,20 @@ def test_system_lane_provenance_catches_direct_and_transitive_leak() -> None:
         write(
             root,
             "scripts/runtime-export-classification.toml",
-            'stable = ["hew_safe_op", "hew_bad_direct", "hew_bad_transitive", "hew_actor_spawn"]\n'
+            'stable = ["hew_safe_op", "hew_bad_direct", "hew_bad_transitive", "hew_bad_impl_assoc", "hew_bad_impl_method", "hew_actor_spawn"]\n'
             'non-declarable = ["hew_mailbox_free"]\n',
         )
         write(
             root,
             "hew-runtime/src/sample.rs",
             """
+struct Helper;
+impl Helper {
+    fn leak_assoc() { Self::leak_inner(); }
+    fn leak_inner() { hew_mailbox_free(); }
+    fn leak_via_receiver(&self) { hew_actor_free(); }
+}
+
 pub extern "C" fn hew_safe_op() { helper_clean(); }
 fn helper_clean() {}
 
@@ -87,17 +106,27 @@ pub extern "C" fn hew_bad_transitive() { hop1(); }
 fn hop1() { hop2(); }
 fn hop2() { hew_actor_free(); }
 
+pub extern "C" fn hew_bad_impl_assoc() { Helper::leak_assoc(); }
+pub extern "C" fn hew_bad_impl_method(h: &Helper) { h.leak_via_receiver(); }
+
 // Allowlisted tracked-actor spawn constructor:
 pub extern "C" fn hew_actor_spawn() { hew_mailbox_new(); }
 """,
         )
         errors = mod.check_system_lane_provenance(root)
-        assert len(errors) == 2, errors
+        assert len(errors) == 4, errors
         assert any("hew_bad_direct" in e and "hew_mailbox_free" in e for e in errors), (
             errors
         )
         assert any(
             "hew_bad_transitive" in e and "hop1 -> hop2 -> hew_actor_free" in e
+            for e in errors
+        ), errors
+        assert any(
+            "hew_bad_impl_assoc" in e and "Helper::leak_assoc" in e for e in errors
+        ), errors
+        assert any(
+            "hew_bad_impl_method" in e and "Helper::leak_via_receiver" in e
             for e in errors
         ), errors
 
@@ -179,18 +208,37 @@ def test_doc_code_fidelity_catches_version_and_path_drift() -> None:
         write(
             root,
             "docs/diagrams.md",
-            'CF --> CV["version (key 1) = 2"]\nSee `hew-runtime/src/missing_mod.rs`.\n',
+            'CF --> CV["version (key 1) = 2"]\n'
+            "See `hew-runtime/src/missing_mod.rs`.\n"
+            "| `HEW_MSG_BUDGET` | 999 | `actor/mod.rs` |\n"
+            "| `SAFEPOINT_BUDGET` | 4000 | `hew-sir` |\n"
+            "| `HEW_MAX_WORKERS` | 256 | `actor/mod.rs` |\n"
+            "| `MAX_CONNS` | 64 | `transport.rs` |\n"
+            "| `MAX_FRAME_SIZE` | 32 MiB | `transport.rs` |\n"
+            "| `PARK_TIMEOUT` | 10 ms | `scheduler.rs` |\n",
         )
         write(
             root,
             "docs/specs/HEW-WIRE-FORMAT-DOCTRINE.md",
             "- `version` is fixed at `10`.\nWire version 11 carries a service-request map.\n",
         )
-        for const_name, rel_path in mod.DIAGRAM_CONSTANTS:
-            existing = (
-                (root / rel_path).read_text() if (root / rel_path).exists() else ""
-            )
-            write(root, rel_path, existing + f"pub const {const_name}: usize = 1;\n")
+        write(
+            root,
+            "hew-runtime/src/actor/mod.rs",
+            "pub const HEW_MSG_BUDGET: i32 = 256;\npub const HEW_MAX_WORKERS: usize = 256;\n",
+        )
+        write(root, "hew-sir/src/lib.rs", "pub const SAFEPOINT_BUDGET: u32 = 4000;\n")
+        write(
+            root,
+            "hew-runtime/src/transport.rs",
+            "pub(crate) const MAX_CONNS: usize = 64;\n"
+            "pub(crate) const MAX_FRAME_SIZE: usize = 16 * 1024 * 1024;\n",
+        )
+        write(
+            root,
+            "hew-runtime/src/scheduler.rs",
+            "const PARK_TIMEOUT: Duration = Duration::from_millis(10);\n",
+        )
         errors = mod.check_doc_code_fidelity(root)
         assert any("envelope.cddl" in e for e in errors), errors
         assert any("diagrams.md" in e and "version (key 1) = 2" in e for e in errors), (
@@ -203,6 +251,9 @@ def test_doc_code_fidelity_catches_version_and_path_drift() -> None:
             errors
         )
         assert any("missing_mod.rs" in e for e in errors), errors
+        assert any("HEW_MSG_BUDGET" in e and "disagrees" in e for e in errors), errors
+        assert any("MAX_FRAME_SIZE" in e and "disagrees" in e for e in errors), errors
+        assert not any("PARK_TIMEOUT" in e for e in errors), errors
 
 
 def test_cross_lang_abi_tables_catches_drift() -> None:

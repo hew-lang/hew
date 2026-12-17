@@ -19,24 +19,44 @@ sys.path.insert(0, str(ROOT / "scripts"))
 
 from lib.runtime_classification import load_document  # noqa: E402
 
-# Non-dev [dependencies] boundary table for the native compiler IR ladder and runtime.
+# Non-dev [dependencies] boundary table across workspace crates.
 # Each entry maps a workspace crate to the set of sibling `hew-*` crates it MUST NOT
 # depend on in production ([dependencies]).
+_COMPILER_AND_ABOVE = {
+    "hew-lexer",
+    "hew-parser",
+    "hew-expand",
+    "hew-types",
+    "hew-hir",
+    "hew-sir",
+    "hew-mir",
+    "hew-codegen-rs",
+    "hew-compile",
+    "hew-runtime",
+    "hew-std",
+    "hew-lib",
+    "hew-cli",
+    "hew-lsp",
+    "hew-analysis",
+    "hew-wasm",
+    "hew-pkg",
+}
+
 FORBIDDEN_CRATE_DEPS: dict[str, set[str]] = {
-    "hew-lexer": {
-        "hew-parser",
-        "hew-types",
-        "hew-hir",
-        "hew-sir",
-        "hew-mir",
-        "hew-codegen-rs",
-        "hew-compile",
-        "hew-runtime",
-        "hew-cli",
-        "hew-lsp",
-        "hew-analysis",
-    },
+    # Zero-internal-dep foundation crates
+    "hew-lexer": _COMPILER_AND_ABOVE - {"hew-lexer"},
+    "hew-cabi": _COMPILER_AND_ABOVE,
+    "hew-codec": _COMPILER_AND_ABOVE,
+    "hew-debug-abi": _COMPILER_AND_ABOVE,
+    "hew-auth": _COMPILER_AND_ABOVE,
+    "hew-calendar": _COMPILER_AND_ABOVE,
+    "hew-observe-protocol": _COMPILER_AND_ABOVE,
+    "hew-capability-gen": _COMPILER_AND_ABOVE,
+    "hew-parity-gen": _COMPILER_AND_ABOVE,
+    "hew-testutil": _COMPILER_AND_ABOVE,
+    # Compiler IR ladder
     "hew-parser": {
+        "hew-expand",
         "hew-types",
         "hew-hir",
         "hew-sir",
@@ -44,19 +64,42 @@ FORBIDDEN_CRATE_DEPS: dict[str, set[str]] = {
         "hew-codegen-rs",
         "hew-compile",
         "hew-runtime",
+        "hew-std",
+        "hew-lib",
         "hew-cli",
         "hew-lsp",
         "hew-analysis",
+        "hew-wasm",
+    },
+    "hew-expand": {
+        "hew-types",
+        "hew-hir",
+        "hew-sir",
+        "hew-mir",
+        "hew-codegen-rs",
+        "hew-compile",
+        "hew-runtime",
+        "hew-std",
+        "hew-lib",
+        "hew-cli",
+        "hew-lsp",
+        "hew-analysis",
+        "hew-wasm",
     },
     "hew-types": {
+        "hew-expand",
         "hew-hir",
         "hew-sir",
         "hew-mir",
         "hew-codegen-rs",
         "hew-compile",
         "hew-runtime",
+        "hew-std",
+        "hew-lib",
         "hew-cli",
         "hew-lsp",
+        "hew-analysis",
+        "hew-wasm",
     },
     "hew-hir": {
         "hew-sir",
@@ -64,48 +107,91 @@ FORBIDDEN_CRATE_DEPS: dict[str, set[str]] = {
         "hew-codegen-rs",
         "hew-compile",
         "hew-runtime",
+        "hew-std",
+        "hew-lib",
         "hew-cli",
         "hew-lsp",
+        "hew-wasm",
     },
     "hew-sir": {
         "hew-mir",
         "hew-codegen-rs",
         "hew-compile",
         "hew-runtime",
+        "hew-std",
+        "hew-lib",
         "hew-cli",
         "hew-lsp",
+        "hew-wasm",
     },
     "hew-mir": {
         "hew-hir",
         "hew-codegen-rs",
         "hew-compile",
         "hew-runtime",
+        "hew-std",
+        "hew-lib",
         "hew-cli",
         "hew-lsp",
+        "hew-wasm",
+    },
+    "hew-compile": {
+        "hew-codegen-rs",
+        "hew-runtime",
+        "hew-std",
+        "hew-lib",
+        "hew-cli",
+        "hew-lsp",
+        "hew-wasm",
     },
     "hew-codegen-rs": {
         "hew-hir",
         "hew-sir",
         "hew-compile",
+        "hew-std",
+        "hew-lib",
         "hew-cli",
         "hew-lsp",
+        "hew-wasm",
     },
-    "hew-cabi": {
-        "hew-lexer",
-        "hew-parser",
-        "hew-types",
-        "hew-hir",
-        "hew-sir",
-        "hew-mir",
-        "hew-codegen-rs",
-        "hew-compile",
-        "hew-runtime",
-        "hew-cli",
-        "hew-lsp",
-    },
+    # Runtime and stdlib boundary
     "hew-runtime": {
         "hew-lexer",
         "hew-parser",
+        "hew-expand",
+        "hew-types",
+        "hew-hir",
+        "hew-sir",
+        "hew-mir",
+        "hew-codegen-rs",
+        "hew-compile",
+        "hew-std",
+        "hew-lib",
+        "hew-cli",
+        "hew-lsp",
+        "hew-analysis",
+        "hew-wasm",
+    },
+    "hew-std": {
+        "hew-lexer",
+        "hew-parser",
+        "hew-expand",
+        "hew-types",
+        "hew-hir",
+        "hew-sir",
+        "hew-mir",
+        "hew-codegen-rs",
+        "hew-compile",
+        "hew-lib",
+        "hew-cli",
+        "hew-lsp",
+        "hew-analysis",
+        "hew-wasm",
+    },
+    "hew-lib": {
+        "hew-lexer",
+        "hew-parser",
+        "hew-expand",
         "hew-types",
         "hew-hir",
         "hew-sir",
@@ -114,7 +200,10 @@ FORBIDDEN_CRATE_DEPS: dict[str, set[str]] = {
         "hew-compile",
         "hew-cli",
         "hew-lsp",
+        "hew-analysis",
+        "hew-wasm",
     },
+    # Editor, browser, tooling and observability crates
     "hew-analysis": {
         "hew-lsp",
         "hew-hir",
@@ -123,7 +212,51 @@ FORBIDDEN_CRATE_DEPS: dict[str, set[str]] = {
         "hew-codegen-rs",
         "hew-compile",
         "hew-runtime",
+        "hew-std",
+        "hew-lib",
         "hew-cli",
+        "hew-wasm",
+    },
+    "hew-lsp": {
+        "hew-sir",
+        "hew-mir",
+        "hew-codegen-rs",
+        "hew-runtime",
+        "hew-std",
+        "hew-lib",
+        "hew-cli",
+        "hew-wasm",
+    },
+    "hew-pkg": {
+        "hew-hir",
+        "hew-sir",
+        "hew-mir",
+        "hew-codegen-rs",
+        "hew-runtime",
+        "hew-std",
+        "hew-lib",
+        "hew-cli",
+        "hew-lsp",
+        "hew-wasm",
+    },
+    "hew-wasm": {
+        "hew-codegen-rs",
+        "hew-runtime",
+        "hew-std",
+        "hew-lib",
+        "hew-cli",
+        "hew-lsp",
+    },
+    "hew-observe": _COMPILER_AND_ABOVE,
+    "hew-live": _COMPILER_AND_ABOVE,
+    "hew-symbolize": _COMPILER_AND_ABOVE,
+    "xtask": {
+        "hew-codegen-rs",
+        "hew-runtime",
+        "hew-std",
+        "hew-lib",
+        "hew-cli",
+        "hew-lsp",
     },
 }
 
@@ -189,13 +322,29 @@ def _strip_rust_comments_and_strings(src: str) -> str:
     return src
 
 
-def _extract_free_fn_calls(runtime_src: Path) -> dict[str, set[str]]:
-    """Build a static call graph of module-level free functions in hew-runtime/src."""
+def _balanced_brace_end(clean: str, open_pos: int) -> int:
+    depth = 0
+    for idx in range(open_pos, len(clean)):
+        if clean[idx] == "{":
+            depth += 1
+        elif clean[idx] == "}":
+            depth -= 1
+            if depth == 0:
+                return idx
+    return open_pos
+
+
+def _extract_fn_calls(runtime_src: Path) -> dict[str, set[str]]:
+    """Build a static call graph over free functions and `impl` methods in hew-runtime/src."""
     fn_bodies: dict[str, set[str]] = {}
+    impl_methods_by_name: dict[str, set[str]] = {}
     fn_re = re.compile(
-        r'^[ \t]*(?:pub(?:\([^)]*\))?\s+)?(?:unsafe\s+)?(?:extern\s+"[^"]*"\s+)?'
+        r'^[ \t]*(?:pub(?:\([^)]*\))?\s+)?(?:const\s+)?(?:unsafe\s+)?(?:extern\s+"[^"]*"\s+)?'
         r"fn\s+([a-zA-Z_][a-zA-Z0-9_]*)\s*(?:<[^>]*>)?\s*\(",
         re.M,
+    )
+    impl_re = re.compile(
+        r"\bimpl(?:\s*<[^>]*>)?\s+(?:[a-zA-Z0-9_:<>,\s]+\s+for\s+)?([A-Z][a-zA-Z0-9_]*)[^{;]*\{"
     )
 
     for path in sorted(runtime_src.rglob("*.rs")):
@@ -211,50 +360,76 @@ def _extract_free_fn_calls(runtime_src: Path) -> dict[str, set[str]]:
         if cfg_test:
             text = text[: cfg_test.start()]
         clean = _strip_rust_comments_and_strings(text)
-        n = len(clean)
 
-        impl_ranges: list[tuple[int, int]] = []
-        for match in re.finditer(r"\bimpl\b[^{;]*\{", clean):
+        impl_blocks: list[tuple[int, int, str]] = []
+        for match in impl_re.finditer(clean):
             start = match.end() - 1
-            depth = 0
-            for idx in range(start, n):
-                if clean[idx] == "{":
-                    depth += 1
-                elif clean[idx] == "}":
-                    depth -= 1
-                    if depth == 0:
-                        impl_ranges.append((start, idx))
-                        break
+            impl_blocks.append(
+                (start, _balanced_brace_end(clean, start), match.group(1))
+            )
 
-        def in_impl(pos: int) -> bool:
-            return any(start <= pos <= end for start, end in impl_ranges)
+        def enclosing_type(pos: int) -> str | None:
+            for start, end, ty in impl_blocks:
+                if start < pos < end:
+                    return ty
+            return None
 
         for match in fn_re.finditer(clean):
-            if in_impl(match.start()):
-                continue
-            name = match.group(1)
+            raw_name = match.group(1)
+            ty = enclosing_type(match.start())
+            key = f"{ty}::{raw_name}" if ty else raw_name
             brace = clean.find("{", match.end())
             semi = clean.find(";", match.end())
             if brace == -1 or (semi != -1 and semi < brace):
                 continue
-            depth = 0
-            end = brace
-            for idx in range(brace, n):
-                if clean[idx] == "{":
-                    depth += 1
-                elif clean[idx] == "}":
-                    depth -= 1
-                    if depth == 0:
-                        end = idx
-                        break
+            end = _balanced_brace_end(clean, brace)
             body = clean[brace : end + 1]
-            calls = set(
-                re.findall(
-                    r"(?<!\.)\b([a-zA-Z_][a-zA-Z0-9_]*)\s*(?:::<[^>]*>)?\s*\(",
-                    body,
-                )
-            )
-            fn_bodies.setdefault(name, set()).update(calls)
+            calls: set[str] = set()
+            # Associated calls: `Type::func(` or `Self::func(`.
+            for m in re.finditer(
+                r"\b([A-Z][a-zA-Z0-9_]*)::([a-zA-Z_][a-zA-Z0-9_]*)\s*(?:::<[^>]*>)?\s*\(",
+                body,
+            ):
+                target_ty, target_fn = m.group(1), m.group(2)
+                if target_ty == "Self" and ty:
+                    target_ty = ty
+                calls.add(f"{target_ty}::{target_fn}")
+            # Free calls not preceded by `.` or `::`.
+            for m in re.finditer(
+                r"(?<![.:])\b([a-z_][a-zA-Z0-9_]*)\s*(?:::<[^>]*>)?\s*\(", body
+            ):
+                calls.add(m.group(1))
+            # Module-qualified free calls: `mod::func(`.
+            for m in re.finditer(
+                r"\b[a-z_][a-zA-Z0-9_]*::([a-z_][a-zA-Z0-9_]*)\s*(?:::<[^>]*>)?\s*\(",
+                body,
+            ):
+                calls.add(m.group(1))
+            # Direct `self.method(` calls inside an `impl` block.
+            if ty:
+                for m in re.finditer(
+                    r"\bself\.([a-z_][a-zA-Z0-9_]*)\s*(?:::<[^>]*>)?\s*\(", body
+                ):
+                    calls.add(f"{ty}::{m.group(1)}")
+            # Receiver `.method(` calls resolved when unambiguously owned.
+            for m in re.finditer(
+                r"\.([a-z_][a-zA-Z0-9_]*)\s*(?:::<[^>]*>)?\s*\(", body
+            ):
+                calls.add(f".{m.group(1)}")
+            fn_bodies.setdefault(key, set()).update(calls)
+            if ty:
+                impl_methods_by_name.setdefault(raw_name, set()).add(key)
+
+    for key, calls in list(fn_bodies.items()):
+        resolved: set[str] = set()
+        for call in calls:
+            if call.startswith("."):
+                owners = impl_methods_by_name.get(call[1:], set())
+                if len(owners) == 1:
+                    resolved.update(owners)
+            else:
+                resolved.add(call)
+        fn_bodies[key] = resolved
 
     return fn_bodies
 
@@ -311,7 +486,7 @@ def check_system_lane_provenance(root: Path) -> list[str]:
     generated = root / "scripts/generated-runtime-declarations.toml"
     doc = load_document(classification, generated if generated.exists() else None)
     stable = set(doc.get("stable", [])) | set(doc.get("stable-stdlib", []))
-    fn_bodies = _extract_free_fn_calls(root / "hew-runtime/src")
+    fn_bodies = _extract_fn_calls(root / "hew-runtime/src")
 
     def shortest_path(start: str) -> list[str] | None:
         if start in SYSTEM_LANE_PRIMITIVES:
@@ -458,6 +633,56 @@ def _read_wire_version(root: Path) -> int | None:
     return int(match.group(1)) if match else None
 
 
+def _parse_rust_constant_value(text: str, const_name: str) -> tuple[str, int] | None:
+    """Return a normalized (unit, value) tuple for a Rust `const NAME: Ty = expr;`."""
+    m = re.search(rf"\bconst\s+{re.escape(const_name)}\s*:\s*[^=]+=\s*([^;]+);", text)
+    if not m:
+        return None
+    expr = m.group(1).strip()
+    dur_ms = re.fullmatch(r"Duration::from_millis\((\d[\d_]*)\)", expr)
+    if dur_ms:
+        return ("ms", int(dur_ms.group(1).replace("_", "")))
+    dur_s = re.fullmatch(r"Duration::from_secs\((\d[\d_]*)\)", expr)
+    if dur_s:
+        return ("ms", int(dur_s.group(1).replace("_", "")) * 1000)
+    parts = [part.strip().replace("_", "") for part in expr.split("*")]
+    if parts and all(re.fullmatch(r"\d+", part) for part in parts):
+        product = 1
+        for part in parts:
+            product *= int(part)
+        return ("int", product)
+    return None
+
+
+def _parse_diagram_constant_value(
+    diagrams_text: str, const_name: str
+) -> tuple[str, int] | None:
+    """Parse a markdown table cell `| `CONST_NAME` | <value> | ... |` from docs/diagrams.md."""
+    m = re.search(
+        rf"^\|\s*`{re.escape(const_name)}`\s*\|\s*([^|]+?)\s*\|",
+        diagrams_text,
+        re.M,
+    )
+    if not m:
+        return None
+    cell = m.group(1).strip()
+    if re.fullmatch(r"\d[\d_]*", cell):
+        return ("int", int(cell.replace("_", "")))
+    byte_m = re.fullmatch(r"(\d+)\s*(KiB|MiB|GiB)", cell)
+    if byte_m:
+        scale = {"KiB": 1024, "MiB": 1024 * 1024, "GiB": 1024 * 1024 * 1024}[
+            byte_m.group(2)
+        ]
+        return ("int", int(byte_m.group(1)) * scale)
+    ms_m = re.fullmatch(r"(\d+)\s*ms", cell)
+    if ms_m:
+        return ("ms", int(ms_m.group(1)))
+    s_m = re.fullmatch(r"(\d+)\s*s", cell)
+    if s_m:
+        return ("ms", int(s_m.group(1)) * 1000)
+    return None
+
+
 def check_doc_code_fidelity(root: Path) -> list[str]:
     """Verify tracked architecture/internal docs stay aligned with live source."""
     errors: list[str] = []
@@ -521,7 +746,13 @@ def check_doc_code_fidelity(root: Path) -> list[str]:
                         f"handshake protocol version {m.group(1)}, expected WIRE_VERSION={wire_version}"
                     )
 
-    # 2. Verify documented constants in docs/diagrams.md still exist at their cited source
+    # 2. Verify documented constants in docs/diagrams.md exist AND match their source values
+    diagrams_path = root / "docs/diagrams.md"
+    diagrams_text = (
+        diagrams_path.read_text(encoding="utf-8", errors="replace")
+        if diagrams_path.exists()
+        else None
+    )
     for const_name, rel_path in DIAGRAM_CONSTANTS:
         src_path = root / rel_path
         if not src_path.exists():
@@ -529,12 +760,23 @@ def check_doc_code_fidelity(root: Path) -> list[str]:
                 f"doc-code-fidelity: cited constant source missing: {rel_path}"
             )
             continue
-        if f"const {const_name}" not in src_path.read_text(
-            encoding="utf-8", errors="replace"
-        ):
+        src_text = src_path.read_text(encoding="utf-8", errors="replace")
+        src_val = _parse_rust_constant_value(src_text, const_name)
+        if src_val is None:
             errors.append(
-                f"doc-code-fidelity: constant `{const_name}` not found in `{rel_path}`"
+                f"doc-code-fidelity: constant `{const_name}` not found or unparseable in `{rel_path}`"
             )
+            continue
+        if diagrams_text is not None:
+            doc_val = _parse_diagram_constant_value(diagrams_text, const_name)
+            if doc_val is None:
+                errors.append(
+                    f"doc-code-fidelity: docs/diagrams.md missing table row or unparseable value for `{const_name}`"
+                )
+            elif doc_val != src_val:
+                errors.append(
+                    f"doc-code-fidelity: docs/diagrams.md `{const_name}` value {doc_val} disagrees with `{rel_path}` value {src_val}"
+                )
 
     # 3. Verify repo-relative links & backticked repo paths in audited tracked docs exist
     link_re = re.compile(r"\]\(([^)#\s]+)")

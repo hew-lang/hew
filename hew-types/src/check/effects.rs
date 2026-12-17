@@ -270,13 +270,19 @@ struct SuspensionObligation {
     source_module: Option<String>,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum MethodContract {
+    ResourceClose,
+    RuntimeHook,
+}
+
 /// The written boundary a body is supplied to.
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum ObligationSlot {
     /// A callable type that never suspends, as the user wrote it.
     Callable(String),
-    /// A cleanup method must never call a suspending operation.
-    ResourceClose,
+    /// A method called by implicit language operations.
+    Method(MethodContract),
     /// A trait-object slot whose trait method is not `fn[suspends]`:
     /// the trait method and the trait object, as the user wrote them.
     Dyn {
@@ -760,13 +766,36 @@ impl Checker {
         self.effect_graph.obligations.extend(obligations);
     }
 
-    pub(super) fn require_non_suspending_close(&mut self, declaration: crate::DefId, span: &Span) {
+    /// Use the resolved trait, since user traits can shadow predicate names.
+    pub(super) fn is_runtime_hook(&self, trait_id: crate::DefId, method: &str) -> bool {
+        use crate::traits::MarkerTrait;
+        match self.trait_marker(trait_id) {
+            Some(MarkerTrait::Hash) => method == "hash",
+            Some(MarkerTrait::Eq) => method == "eq",
+            Some(MarkerTrait::Ord | MarkerTrait::PartialOrd) => {
+                matches!(method, "lt" | "le" | "gt" | "ge")
+            }
+            Some(MarkerTrait::Display) => method == "fmt",
+            Some(MarkerTrait::Clone) => method == "clone",
+            _ => {
+                matches!(method, "encode" | "decode")
+                    && self.defs.lookup_path("std.stream.Codec") == Some(trait_id)
+            }
+        }
+    }
+
+    pub(super) fn require_non_suspending_method(
+        &mut self,
+        declaration: crate::DefId,
+        span: &Span,
+        contract: MethodContract,
+    ) {
         self.effect_graph.obligations.push(SuspensionObligation {
             body: EffectBody::Declaration(declaration),
             owner: None,
             once: false,
             key: SpanKey::in_module(span, self.current_module_idx),
-            slot: ObligationSlot::ResourceClose,
+            slot: ObligationSlot::Method(contract),
             source_module: self.current_diagnostic_source_module(),
         });
     }
@@ -1566,7 +1595,10 @@ impl Checker {
                 _ => "closure".to_string(),
             };
             let message = match &obligation.slot {
-                ObligationSlot::ResourceClose => format!(
+                ObligationSlot::Method(MethodContract::RuntimeHook) => format!(
+                    "{subject} suspends via `{witness}`. A runtime hook cannot wait"
+                ),
+                ObligationSlot::Method(MethodContract::ResourceClose) => format!(
                     "{subject} suspends via `{witness}`. Move the wait to an explicit operation before cleanup"
                 ),
                 ObligationSlot::Callable(slot) => format!(
@@ -1591,7 +1623,10 @@ impl Checker {
                 }
                 let mut error = crate::error::TypeError::new(
                     match obligation.slot {
-                        ObligationSlot::ResourceClose => {
+                        ObligationSlot::Method(MethodContract::RuntimeHook) => {
+                            crate::error::TypeErrorKind::RuntimeHookSuspends
+                        }
+                        ObligationSlot::Method(MethodContract::ResourceClose) => {
                             crate::error::TypeErrorKind::ResourceCloseSuspends
                         }
                         _ => crate::error::TypeErrorKind::InvalidOperation,

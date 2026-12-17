@@ -1,6 +1,6 @@
 [[case]]
 id = "wire-callback-cancel"
-intent = "Cancelling a decoder suspended in selected Hash drains its callback before releasing the partial map, pending key/value and wire reader."
+intent = "Cancelling a decoder computing a custom hash drains the callback before releasing the partial map, pending entry and wire reader."
 source = "cases/wire-callback-cancel.hew"
 suites = ["acceptance", "safety"]
 timeout_seconds = 15

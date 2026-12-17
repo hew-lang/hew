@@ -1295,6 +1295,8 @@ pub enum TypeErrorKind {
     ResourceCloseSuspends,
     /// A trait impl supplies a reserved `close` method.
     ResourceTraitClose,
+    /// A method called by the runtime may suspend.
+    RuntimeHookSuspends,
     /// A `#[linear]` type marks no inherent method `#[on(abandon)]`.
     LinearMissingAbandon,
     /// A `#[linear]` type marks more than one method `#[on(abandon)]`.
@@ -1923,6 +1925,7 @@ impl TypeErrorKind {
             Self::LambdaActorSend => "E_LAMBDA_ACTOR_SEND",
             Self::ResourceCloseSuspends => "E_RESOURCE_CLOSE_SUSPENDS",
             Self::ResourceTraitClose => "E_RESOURCE_TRAIT_CLOSE",
+            Self::RuntimeHookSuspends => "E_RUNTIME_HOOK_SUSPENDS",
             Self::LinearMissingAbandon => "E_LINEAR_MISSING_ABANDON",
             Self::LinearDuplicateAbandon => "E_LINEAR_DUPLICATE_ABANDON",
             Self::AbandonSignature => "E_ABANDON_SIGNATURE",
@@ -2168,6 +2171,7 @@ impl TypeErrorKind {
             Self::LambdaActorSend => "A lambda actor handle was called with `.send(msg)`.",
             Self::ResourceCloseSuspends => "A `close` method or `#[on(abandon)]` action may suspend.",
             Self::ResourceTraitClose => "A trait impl supplies a reserved `close` method.",
+            Self::RuntimeHookSuspends => "A method called by the runtime may suspend.",
             Self::LinearMissingAbandon => {
                 "`#[linear]` type marks no inherent method `#[on(abandon)]`."
             }
@@ -2448,6 +2452,7 @@ impl TypeErrorKind {
             Self::LambdaActorSend,
             Self::ResourceCloseSuspends,
             Self::ResourceTraitClose,
+            Self::RuntimeHookSuspends,
             Self::LinearMissingAbandon,
             Self::LinearDuplicateAbandon,
             Self::AbandonSignature,
@@ -3044,6 +3049,10 @@ mod tests {
                 "E_RESOURCE_CLOSE_SUSPENDS",
             ),
             (TypeErrorKind::ResourceTraitClose, "E_RESOURCE_TRAIT_CLOSE"),
+            (
+                TypeErrorKind::RuntimeHookSuspends,
+                "E_RUNTIME_HOOK_SUSPENDS",
+            ),
             (
                 TypeErrorKind::LinearMissingAbandon,
                 "E_LINEAR_MISSING_ABANDON",

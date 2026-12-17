@@ -16,7 +16,6 @@ impl TaggedCodec {
 
 impl stream.Codec<string> for TaggedCodec {
     fn decode(self, buf: bytes) -> Result<stream.Decoded<string>, stream.CodecError> {
-        sleep(1ms);
         if buf.is_empty() {
             return .Ok(stream.Decoded.Incomplete(buf));
         }

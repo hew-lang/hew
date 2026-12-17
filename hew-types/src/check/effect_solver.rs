@@ -803,7 +803,7 @@ impl<'a> EffectSolver<'a> {
                     .complete_associated_schema_substitutions(&mut actuals);
             }
             let scope = match obligation.slot {
-                super::ObligationSlot::ResourceClose => EffectScope::Calls,
+                super::ObligationSlot::Method(_) => EffectScope::Calls,
                 _ => EffectScope::Full,
             };
             let mut instance = Self::instance(&obligation.body, &actuals, true, scope);
@@ -1203,6 +1203,14 @@ impl<'a> EffectSolver<'a> {
             Some(target) if self.graph.builtin_suspensions.contains(target) => {
                 result.suspends(&invocation.name);
             }
+            // Every impl is checked at its declaration, even when a generic
+            // caller has no concrete receiver yet (e.g. Sink.framed).
+            Some(CallTarget::StaticTraitMethod {
+                declaring_trait,
+                method,
+            }) if self
+                .checker
+                .is_runtime_hook(*declaring_trait, self.checker.defs.name(*method).as_str()) => {}
             Some(CallTarget::IndirectFunctionValue) => {
                 self.callee_dependencies(site, invocation, application, result);
             }

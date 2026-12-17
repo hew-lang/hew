@@ -1,6 +1,6 @@
 [[case]]
 id = "wait-cycle-select-producer"
-intent = "On the deterministic driver, a selection over a stream whose codec asks an actor lets its timer win and reports a real wait cycle without one."
+intent = "On the deterministic driver, a selection over a producer that calls back after decoding a frame lets its timer win and reports a real wait cycle without one."
 source = "cases/wait-cycle-select-producer.hew"
 suites = ["acceptance", "safety"]
 timeout_seconds = 30
@@ -8,5 +8,5 @@ engines = ["driver", "wasi", "vm"]
 deterministic = "schedule=fifo"
 
 [case.expected]
-stdout = "timer\nitem\n"
+stdout = "timer\ncycle\n"
 exit = 1

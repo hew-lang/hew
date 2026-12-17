@@ -1,29 +1,10 @@
-actor Oracle {
-    var capability: i64 = -1;
-    var action: i64 = 0;
-    var old_only: bool = false;
-    var entered: bool = false;
+import std.stream;
 
-    receive fn arm(next_capability: i64, next_action: i64, require_old: bool) {
-        self.capability = next_capability;
-        self.action = next_action;
-        self.old_only = require_old;
-        self.entered = false;
-    }
+actor Signal {
+    let ready: stream.Sink<i64>;
 
-    receive fn inspect(requested: i64, id: i64) -> i64 {
-        if requested == self.capability && (!self.old_only || id == 0) {
-            return self.action;
-        }
-        0
-    }
-
-    receive fn ready() {
-        self.entered = true;
-    }
-
-    receive fn started() -> bool {
-        self.entered
+    receive fn notify() {
+        ready.send(1).expect("callback entered");
     }
 }
 
@@ -41,36 +22,41 @@ impl Payload {
     }
 }
 
-fn probe(oracle: Oracle, id: i64, capability: i64) {
-    let action = oracle.inspect(capability, id).expect("callback policy");
-    if action > 0 {
-        let guard = Payload { id: 0, label: "callback local closed".to_upper() };
-        oracle.ready().expect("callback ready");
-        if action == 1 {
-            sleep(1ms);
-            panic("selected callback failed");
-        }
-        sleep(1h);
-        println(guard.label);
-    }
-}
-
 type Key {
-    oracle: Oracle;
+    armed: Rc<bool>;
+    entered: Signal;
+    phase: i64;
+    fail: bool;
     id: i64;
     label: string;
 }
 
+fn probe(key: Key, equality: bool) {
+    if !key.armed.get() || equality != (key.phase == 1) {
+        return;
+    }
+    // During rehash, interrupt an existing key rather than the incoming key.
+    if key.phase == 2 && key.id != 0 {
+        return;
+    }
+    let _guard = Payload { id: 0, label: "callback local closed".to_upper() };
+    if key.fail {
+        panic("selected callback failed");
+    }
+    mailbox(key.entered, on_full: .Reject).notify().expect("signal callback entry");
+    loop {}
+}
+
 impl Hash for Key {
     fn hash(self) -> i64 {
-        probe(self.oracle, self.id, 0);
+        probe(self, false);
         7
     }
 }
 
 impl Eq for Key {
     fn eq(self, other: Key) -> bool {
-        probe(self.oracle, self.id, 1);
+        probe(self, true);
         self.id == other.id
     }
 }
@@ -100,82 +86,62 @@ impl Eq for Element {
     }
 }
 
-fn key(oracle: Oracle, id: i64) -> Key {
-    Key { oracle: oracle, id: id, label: f"owner {id} closed" }
+fn key(armed: Rc<bool>, entered: Signal, phase: i64, fail: bool, id: i64) -> Key {
+    Key { armed: armed.clone(), entered, phase, fail, id, label: f"owner {id} closed" }
 }
 
 actor Store {
-    receive fn map(oracle: Oracle, phase: i64, action: i64) {
+    receive fn map(entered: Signal, phase: i64, fail: bool) {
+        let armed = Rc.new(false);
         var values: HashMap<Key, Payload> = HashMap.new();
-        let count = if phase == 2 {
-            11
-        } else {
-            1
-        };
-        for id in 0 .. count {
-            values.insert(key(oracle, id), Payload { id: id, label: f"owner {id} closed" });
+        let count = if phase == 2 { 11 } else { 1 };
+        for id in 0..count {
+            values.insert(key(armed, entered, phase, fail, id), Payload { id: id, label: f"owner {id} closed" });
         }
         // The twelfth insertion rehashes existing slots before probing its key.
-        oracle.arm(if phase == 1 {
-            1
-        } else {
-            0
-        }, action, phase == 2).expect("arm callback");
-        values.insert(key(oracle, 99), Payload { id: 99, label: "owner 99 closed".to_lower() });
+        armed.set(true);
+        values.insert(key(armed, entered, phase, fail, 99), Payload { id: 99, label: "owner 99 closed".to_lower() });
         panic("callback did not interrupt insertion");
     }
 
-    receive fn set(oracle: Oracle, phase: i64, action: i64) {
+    receive fn set(entered: Signal, phase: i64, fail: bool) {
+        let armed = Rc.new(false);
         var values: HashSet<Element> = HashSet.new();
-        let count = if phase == 2 {
-            11
-        } else {
-            1
-        };
-        for id in 0 .. count {
-            values.insert(Element { key: key(oracle, id) });
+        let count = if phase == 2 { 11 } else { 1 };
+        for id in 0..count {
+            values.insert(Element { key: key(armed, entered, phase, fail, id) });
         }
-        oracle.arm(if phase == 1 {
-            1
-        } else {
-            0
-        }, action, phase == 2).expect("arm callback");
-        values.insert(Element { key: key(oracle, 99) });
+        armed.set(true);
+        values.insert(Element { key: key(armed, entered, phase, fail, 99) });
         panic("callback did not interrupt insertion");
     }
 }
 
 fn main() {
-    let oracle = spawn Oracle;
-    for phase in 0 .. 3 {
+    let (ready, signal) = stream.pipe<i64>(1).expect("callback entry");
+    let entered = spawn Signal { ready };
+    for phase in 0..3 {
         println(f"cancel map phase {phase}");
         let store = spawn Store;
-        oracle.arm(-1, 0, false).expect("reset callback");
-        mailbox(store).map(oracle, phase, 2).expect("submit map");
-        while !oracle.started().expect("wait for map callback") {
-            sleep(1ms);
-        }
+        mailbox(store).map(entered, phase, false).expect("submit map");
+        signal.recv().expect("callback entered");
         terminate(store);
         stopped(store);
         println("map closed");
         println(f"cancel set phase {phase}");
         let set_store = spawn Store;
-        oracle.arm(-1, 0, false).expect("reset callback");
-        mailbox(set_store).set(oracle, phase, 2).expect("submit set");
-        while !oracle.started().expect("wait for set callback") {
-            sleep(1ms);
-        }
+        mailbox(set_store).set(entered, phase, false).expect("submit set");
+        signal.recv().expect("callback entered");
         terminate(set_store);
         stopped(set_store);
         println("set closed");
     }
     println("fault during rehash");
     let store = spawn Store;
-    oracle.arm(-1, 0, false).expect("reset callback");
-    match store.map(oracle, 2, 1) {
+    match store.map(entered, 2, true) {
         .Err(_) => println("callback fault returned"),
         .Ok(_) => panic("callback fault lost"),
     }
-    stop(oracle);
-    stopped(oracle);
+    stop(entered);
+    stopped(entered);
 }

@@ -1,12 +1,17 @@
 [[case]]
 id = "user-codec-encoder-suspends-refused"
-intent = "Framing through a generic helper refuses an suspending encoder."
+intent = "Both codec hooks must return without waiting, even if no stream uses this impl."
 source = "cases/user-codec-encoder-suspends-refused.hew"
 suites = ["acceptance"]
 timeout_seconds = 30
 kind = "reject"
 
 [[case.expected.diagnostics]]
-code = "InvalidOperation"
-line = 23
-column = 19
+code = "E_RUNTIME_HOOK_SUSPENDS"
+line = 7
+column = 8
+
+[[case.expected.diagnostics]]
+code = "E_RUNTIME_HOOK_SUSPENDS"
+line = 12
+column = 8

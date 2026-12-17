@@ -3309,11 +3309,12 @@ impl Checker {
             // resolved type keeps the receiver's identity (a source `Option<T>`
             // is never rebuilt as the builtin).
             let self_ty = self.resolve_impl_target(id);
-            if let Some(tb) = &id.trait_bound {
-                let trait_id = self.resolve_trait_path(&tb.path);
-                if let Some(trait_id) = trait_id {
-                    self.require_supertrait_impls(type_name, &self_ty, trait_id, span);
-                }
+            let trait_id = id
+                .trait_bound
+                .as_ref()
+                .and_then(|tb| self.resolve_trait_path(&tb.path));
+            if let Some(trait_id) = trait_id {
+                self.require_supertrait_impls(type_name, &self_ty, trait_id, span);
             }
 
             // Bind impl-level type params (e.g. T in `impl<T> Wrapper<T>`)
@@ -3342,6 +3343,15 @@ impl Checker {
                     .filter(|declaration| self.fn_sigs.contains_key(declaration));
                 if let Some(declaration) = declaration {
                     self.check_cleanup_contract(declaration, method);
+                    if trait_id
+                        .is_some_and(|id| self.is_runtime_hook(id, method.name.name.as_str()))
+                    {
+                        self.require_non_suspending_method(
+                            declaration,
+                            &method.decl_span,
+                            super::effects::MethodContract::RuntimeHook,
+                        );
+                    }
                 }
                 let previous_declaration =
                     std::mem::replace(&mut self.checking_declaration, declaration);
@@ -3376,7 +3386,11 @@ impl Checker {
                 || self.opaque_type_ids.contains(&receiver));
         if is_close || self.linear_abandon.get(&receiver) == Some(&declaration) {
             if origin.is_inherent {
-                self.require_non_suspending_close(declaration, &method.decl_span);
+                self.require_non_suspending_method(
+                    declaration,
+                    &method.decl_span,
+                    super::effects::MethodContract::ResourceClose,
+                );
             } else {
                 self.report_error(
                     TypeErrorKind::ResourceTraitClose,

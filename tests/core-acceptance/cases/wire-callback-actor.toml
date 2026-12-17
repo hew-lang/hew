@@ -1,6 +1,6 @@
 [[case]]
 id = "wire-callback-actor"
-intent = "Nested CBOR, JSON and YAML decoders suspend custom Hash and Eq while rebuilding collections on one actor worker and still reject duplicate semantic keys."
+intent = "Nested CBOR, JSON and YAML decoders rebuild collections with custom Hash and Eq on one actor worker. JSON rejects distinct wire keys that compare equal."
 source = "cases/wire-callback-actor.hew"
 suites = ["acceptance", "safety"]
 timeout_seconds = 20

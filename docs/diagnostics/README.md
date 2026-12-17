@@ -253,6 +253,7 @@ a terminal with `hew explain <CODE>`, or online at
 | [`E_RESOURCE_TRAIT_CLOSE`](E_RESOURCE_TRAIT_CLOSE.md)                               | A trait impl supplies a reserved `close` method.                                                                          |
 | [`E_RESULT_DROPPED`](E_RESULT_DROPPED.md)                                           | A `Result` was ignored, so its error would be lost.                                                                       |
 | [`E_RETURN_TYPE_MISMATCH`](E_RETURN_TYPE_MISMATCH.md)                               | A bare `return` leaves a function that must produce a value.                                                              |
+| [`E_RUNTIME_HOOK_SUSPENDS`](E_RUNTIME_HOOK_SUSPENDS.md)                             | A method called by the runtime may suspend.                                                                               |
 | [`E_SEPARATOR_AFTER_BODY`](E_SEPARATOR_AFTER_BODY.md)                               | A `,` or `;` follows a block that already ends its member or arm.                                                         |
 | [`E_SERIAL_KEY_COLLISION`](E_SERIAL_KEY_COLLISION.md)                               | Two fields or variants of a type encode to the same key.                                                                  |
 | [`E_SERIAL_LEGACY_SPELLING`](E_SERIAL_LEGACY_SPELLING.md)                           | A type or field used a retired serialization attribute.                                                                   |

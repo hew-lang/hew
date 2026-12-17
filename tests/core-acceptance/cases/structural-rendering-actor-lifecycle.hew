@@ -7,14 +7,13 @@ actor Source {
 }
 
 type Reading {
-    source: Source;
     label: string;
     mode: i64;
 }
 
 impl Display for Reading {
     fn fmt(self) -> string {
-        let label = self.source.read(self.label).expect("peer read");
+        let label = self.label.clone();
         defer println("finished " + label);
         if self.mode == 1 {
             panic("formatter failed");
@@ -24,29 +23,30 @@ impl Display for Reading {
 }
 
 type Waiting {
-    source: Source;
+    label: string;
     entered: stream.Sink<i64>;
 }
 
 impl Display for Waiting {
     fn fmt(self) -> string {
-        let text = self.source.read("cancelled").expect("peer read");
+        let text = self.label.clone();
         defer println("finished " + text);
-        self.entered.send(1).expect("signal formatter entry");
-        sleep(1h);
-        "unreachable"
+        self.entered.try_send(1).expect("signal formatter entry");
+        loop {}
     }
 }
 
 actor Renderer {
     receive fn render(source: Source, mode: i64) -> string {
         var values: HashMap<string, Vec<Reading>> = HashMap.new();
-        values.insert("west", [Reading { source: source, label: "one", mode: mode }]);
+        let label = source.read("one").expect("peer read");
+        values.insert("west", [Reading { label, mode }]);
         f"{values:?}"
     }
 
     receive fn waiting(source: Source, consume entered: stream.Sink<i64>) {
-        let values = [Waiting { source: source, entered: entered }];
+        let label = source.read("cancelled").expect("peer read");
+        let values = [Waiting { label, entered }];
         println(f"{values:?}");
     }
 

@@ -1684,3 +1684,47 @@ fn irrelevant_growing_generic_with_callable_keeps_finite_origin_environment() {
     let output = check_source(source);
     assert!(output.errors.is_empty(), "{:#?}", output.errors);
 }
+
+#[test]
+fn runtime_hooks_reject_waits_without_a_caller() {
+    let source = r#"
+        type Key { id: i64; }
+        impl Hash for Key { fn hash(self) -> i64 { drain(); self.id } }
+        impl Eq for Key { fn eq(self, other: Key) -> bool { drain(); self.id == other.id } }
+        impl Clone for Key { fn clone(self) -> Key { drain(); self } }
+        impl Display for Key { fn fmt(self) -> string { drain(); "key" } }
+        impl Ord for Key {
+            fn lt(self, other: Key) -> bool { drain(); self.id < other.id }
+            fn le(self, other: Key) -> bool { drain(); self.id <= other.id }
+            fn gt(self, other: Key) -> bool { drain(); self.id > other.id }
+            fn ge(self, other: Key) -> bool { drain(); self.id >= other.id }
+        }
+        fn drain() { sleep(1ms); }
+        fn main() {}
+    "#;
+    for program in [
+        source.to_owned(),
+        source.replace("impl Ord", "impl PartialOrd"),
+    ] {
+        let output = check_source(&program);
+        assert_eq!(output.errors.len(), 8, "{:#?}", output.errors);
+        for error in &output.errors {
+            assert_eq!(error.kind, crate::error::TypeErrorKind::RuntimeHookSuspends);
+            assert!(error.message.contains("drain(...)"), "{error:?}");
+        }
+    }
+}
+
+#[test]
+fn user_trait_names_do_not_acquire_runtime_hook_contracts() {
+    let output = check_source(
+        r"
+        trait Clone { fn clone(self); }
+        trait Codec { fn encode(self); }
+        type Value {}
+        impl Clone for Value { fn clone(self) { sleep(1ms); } }
+        impl Codec for Value { fn encode(self) { sleep(1ms); } }
+        fn main() {}",
+    );
+    assert!(output.errors.is_empty(), "{:#?}", output.errors);
+}

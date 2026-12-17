@@ -10,7 +10,7 @@ impl Hash for Key {
         if self.id == 99 {
             let label = "wire callback local closed".to_upper();
             defer println(label);
-            sleep(1h);
+            loop {}
         }
         7
     }

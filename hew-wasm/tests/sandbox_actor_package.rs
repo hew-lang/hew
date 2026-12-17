@@ -1197,7 +1197,7 @@ fn main() {
 }
 
 #[test]
-fn nested_display_resumes_peer_calls_and_drains_actor_close_cancellation() {
+fn nested_display_uses_prefetched_labels_and_drains_actor_cancellation() {
     let trace = execute(include_str!(
         "../../tests/core-acceptance/cases/structural-rendering-actor-lifecycle.hew"
     ));
@@ -1206,7 +1206,7 @@ fn nested_display_resumes_peer_calls_and_drains_actor_close_cancellation() {
         "start [1, 2]\nfinished ONE\n{west: [ONE]}\nfinished ONE\nfault returned\nstart [1, 2]\nfinished CANCELLED\ncancelled formatter closed\n"
     );
     assert_eq!(trace["final_state"]["exit_code"], 1);
-    assert_eq!(trace["final_state"]["virtual_clock"]["current_ms"], 0);
+    assert_eq!(trace["final_state"]["virtual_clock"]["current_ms"], 1);
 }
 
 #[test]
@@ -1912,7 +1912,7 @@ fn main_return_drains_accepted_work_before_closing_actor_resources() {
 }
 
 #[test]
-fn collection_hash_and_equality_callbacks_resume_actor_calls() {
+fn collection_hash_and_equality_callbacks_use_precomputed_values() {
     let trace = execute(include_str!(
         "../../tests/core-acceptance/cases/collection-callback-actor.hew"
     ));

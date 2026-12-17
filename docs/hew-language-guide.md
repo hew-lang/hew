@@ -4459,6 +4459,13 @@ fn main() {
 The spelling does not grant automatic cloning or sending capabilities.
 Protected prelude declarations such as `Display` cannot be redeclared.
 
+The runtime can call `Hash`, `Eq`, `Ord`, `PartialOrd`, `Display` and `Clone`
+during operations such as lookup, comparison, interpolation and copying.
+These hooks and both `std.stream.Codec` methods (`encode` and `decode`) must
+return without suspending. The checker reports a wait at the impl even
+when the program never calls it. Fetch any data you need before constructing
+the value.
+
 ### Lexical callable names
 
 A local callable shadows a module function. A module function can also shadow

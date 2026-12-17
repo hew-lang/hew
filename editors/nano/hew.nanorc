@@ -83,8 +83,8 @@ color brightblue "\<(HashMap|HashSet|Vec|Option|Result|Some|Ok|Err|Rc|Weak)\>"
 color brightblue "\<(Range|Stream|Sink|Task|Generator)\>"
 
 # Traits
-color brightblue "\<(Send|Sync|Frozen|Copy|Clone|Eq|PartialOrd|Ord|Num|Hash)\>"
-color brightblue "\<(Display|Debug|Drop|Decode|Encode|Serializable|Resource)\>"
+color brightblue "\<(Send|Sync|Copy|Clone|Eq|PartialOrd|Ord|Num|Hash|Display)\>"
+color brightblue "\<(Debug|Drop|Decode|Encode|Serializable|Resource)\>"
 
 # PascalCase type names
 color brightblue "\<[A-Z][a-zA-Z0-9_]*\>"

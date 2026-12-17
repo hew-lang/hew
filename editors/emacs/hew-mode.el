@@ -81,9 +81,8 @@
   "Hew built-in types.")
 
 (defconst hew-builtin-traits
-  '("Send" "Sync" "Frozen" "Copy" "Clone" "Eq" "PartialOrd" "Ord"
-    "Num" "Hash" "Display" "Debug" "Drop" "Decode" "Encode" "Serializable"
-    "Resource")
+  '("Send" "Sync" "Copy" "Clone" "Eq" "PartialOrd" "Ord" "Num"
+    "Hash" "Display" "Debug" "Drop" "Decode" "Encode" "Serializable" "Resource")
   "Hew built-in traits.")
 
 (defconst hew-constants

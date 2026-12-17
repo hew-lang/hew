@@ -61,7 +61,7 @@ impl Checker {
     }
 
     /// Expand type aliases in a member-type list before it is handed to the
-    /// `TraitRegistry` for marker derivation (Send/Frozen/Sync/Copy/Eq/Hash/
+    /// `TraitRegistry` for marker derivation (Send/Sync/Copy/Eq/Hash/
     /// Encode/Decode/…). `TraitRegistry` has no alias table of its own — it
     /// only knows nominal struct/record/enum member sets — so a field typed
     /// `Ty::Named { Label }` where `Label` is a top-level alias reads as an
@@ -1408,7 +1408,7 @@ impl Checker {
         // plainly-Send imported record. Seeding it here resolves the marker
         // through the imported record's actual fields. Enums register their
         // variant-payload member set (an empty `fields` map would derive a
-        // spurious Copy/Frozen); the `Serializable` subset follows the same
+        // spurious Copy); the `Serializable` subset follows the same
         // wire/enum condition as the full registration path.
         let field_types: Vec<_> = if kind == TypeDefKind::Enum {
             Self::structural_member_types_for_type(&type_def)
@@ -1701,7 +1701,7 @@ impl Checker {
             is_indirect: td.is_indirect,
         };
 
-        // Register with trait registry for Send/Frozen/Copy/... derivation.
+        // Register with trait registry for Send/Copy/... derivation.
         //
         // Structural markers (`Copy`, `Send`, `Clone`, …) derive from a Named
         // type's reachable member types. For a struct/record those are its
@@ -1710,7 +1710,7 @@ impl Checker {
         // fields. The marker registry stores member types by name, and its
         // derivation walks them with `all(...)` (vacuously true on an empty
         // list), so an enum registered with only its (empty) `fields` would be
-        // spuriously Copy/Frozen. Register the variant-inclusive member set for
+        // spuriously Copy. Register the variant-inclusive member set for
         // enums; a spurious Copy routes owned-payload enum Vecs down the
         // BitCopy path, which panics at run time on the stride.
         let field_types: Vec<_> = if kind == TypeDefKind::Enum {
@@ -1848,7 +1848,7 @@ impl Checker {
             is_indirect: false,
         };
 
-        // Register all field types for marker derivation (Eq/Hash/Send/Frozen/
+        // Register all field types for marker derivation (Eq/Hash/Send/
         // Clone/Copy). Named-field records use type_def.fields; tuple records
         // use the positional types captured above (type_def.fields is empty for
         // tuple records by design — A-D2).
@@ -2125,7 +2125,7 @@ impl Checker {
             is_indirect: false,
         };
 
-        // Register field types for Send/Frozen derivation
+        // Register field types for Send derivation
         let mut all_field_types = Vec::new();
         for state in &md.states {
             for (_, spanned_te) in &state.fields {
@@ -2175,7 +2175,7 @@ impl Checker {
             is_indirect: false,
         };
         // Register the event companion's variant-payload member types for
-        // Send/Frozen/… derivation — the same call an ordinary `enum`
+        // Send/… derivation — the same call an ordinary `enum`
         // declaration gets in `register_type_decl`. Without this the
         // companion enum has no `type_fields` entry, so `TraitRegistry`
         // treats it as an unknown type and conservatively derives every

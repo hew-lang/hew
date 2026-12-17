@@ -34,7 +34,7 @@ fn register_tuple_record(reg: &mut TraitRegistry, name: &str, positional: Vec<Ty
 
 // ---------------------------------------------------------------------------
 // record Point { x: i64, y: i64 }
-// All fields are i64 (i64). Derives Eq/Hash/Send/Frozen/Clone/Copy/Sync/Ord.
+// All fields are i64 (i64). Derives Eq/Hash/Send/Clone/Copy/Sync/Ord.
 // ---------------------------------------------------------------------------
 
 #[test]
@@ -53,17 +53,13 @@ fn record_point_derives_eq_and_hash() {
 }
 
 #[test]
-fn record_point_derives_send_frozen_clone_copy() {
+fn record_point_derives_send_clone_copy() {
     let mut reg = TraitRegistry::new();
     let point = register_named_record(&mut reg, "Point", vec![Ty::I64, Ty::I64]);
 
     assert!(
         reg.implements_marker(&point, MarkerTrait::Send),
         "Point must derive Send"
-    );
-    assert!(
-        reg.implements_marker(&point, MarkerTrait::Frozen),
-        "Point must derive Frozen"
     );
     assert!(
         reg.implements_marker(&point, MarkerTrait::Clone),
@@ -89,7 +85,7 @@ fn record_point_not_resource() {
 // ---------------------------------------------------------------------------
 // record Measurement { v: float }
 // f64 fields ARE Eq/Hash (bitwise/total) but NOT Ord (ordering stays partial).
-// Derives Send/Frozen/Clone/Copy/Eq/Hash but not Ord.
+// Derives Send/Clone/Copy/Eq/Hash but not Ord.
 // ---------------------------------------------------------------------------
 
 #[test]
@@ -116,9 +112,8 @@ fn record_measurement_float_field_derives_send_clone_copy() {
     let mut reg = TraitRegistry::new();
     let m = register_named_record(&mut reg, "Measurement", vec![Ty::F64]);
 
-    // float is Send/Frozen/Clone/Copy — record inherits these
+    // float is Send/Clone/Copy — record inherits these
     assert!(reg.implements_marker(&m, MarkerTrait::Send));
-    assert!(reg.implements_marker(&m, MarkerTrait::Frozen));
     assert!(reg.implements_marker(&m, MarkerTrait::Clone));
     assert!(reg.implements_marker(&m, MarkerTrait::Copy));
 }

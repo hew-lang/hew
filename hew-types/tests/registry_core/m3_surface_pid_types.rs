@@ -75,7 +75,6 @@ fn actor_handle_is_send_sync_copy() {
         MarkerTrait::Sync,
         MarkerTrait::Copy,
         MarkerTrait::Clone,
-        MarkerTrait::Frozen,
         MarkerTrait::Debug,
     ] {
         assert!(

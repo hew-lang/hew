@@ -179,34 +179,6 @@ fn pointer_is_not_send() {
 }
 
 // ===========================================================================
-// is_frozen
-// ===========================================================================
-
-#[test]
-fn primitives_are_frozen() {
-    let reg = TraitRegistry::new();
-    assert!(reg.is_frozen(&Ty::I32));
-    assert!(reg.is_frozen(&Ty::Bool));
-}
-
-#[test]
-fn string_is_not_frozen() {
-    let reg = TraitRegistry::new();
-    assert!(!reg.is_frozen(&Ty::String));
-}
-
-#[test]
-fn actor_handle_is_frozen() {
-    let reg = TraitRegistry::new();
-    let pid = Ty::actor_for_test("MyActor", vec![]);
-    assert!(reg.is_frozen(&pid));
-}
-
-// ===========================================================================
-// is_sync
-// ===========================================================================
-
-// ===========================================================================
 // Float trait edge cases: Eq + Hash bitwise/total, Ord still partial
 // ===========================================================================
 
@@ -523,7 +495,6 @@ fn drop_type_is_send_clone_debug_drop_not_copy() {
     assert!(reg.implements_marker(&req, MarkerTrait::Debug));
     assert!(reg.implements_marker(&req, MarkerTrait::Drop));
     assert!(!reg.implements_marker(&req, MarkerTrait::Copy));
-    assert!(!reg.implements_marker(&req, MarkerTrait::Frozen));
 }
 
 #[test]
@@ -672,10 +643,10 @@ fn primitives_are_not_resource() {
 // Option<T> and Result<T,E> — structural marker derivation (F-02 fix)
 // ===========================================================================
 
-/// `Option<i64>` derives Send, Copy, and Frozen from `i64` (all three hold).
+/// `Option<i64>` derives Send and Copy from `i64`.
 /// Tests the production path via `Ty::option(Ty::I64)` — no `register_type` scaffolding.
 #[test]
-fn option_i64_is_send_copy_frozen() {
+fn option_i64_is_send_copy() {
     let reg = TraitRegistry::new();
     let opt = Ty::option(Ty::I64);
     assert!(
@@ -686,13 +657,9 @@ fn option_i64_is_send_copy_frozen() {
         reg.implements_marker(&opt, MarkerTrait::Copy),
         "Option<i64> must be Copy (i64 is Copy)"
     );
-    assert!(
-        reg.implements_marker(&opt, MarkerTrait::Frozen),
-        "Option<i64> must be Frozen (i64 is Frozen)"
-    );
 }
 
-/// `Option<string>` is Send (string is Send) but NOT Copy or Frozen (string is heap).
+/// `Option<string>` is Send (string is Send) but NOT Copy (string is heap).
 #[test]
 fn option_string_is_send_not_copy() {
     let reg = TraitRegistry::new();
@@ -704,10 +671,6 @@ fn option_string_is_send_not_copy() {
     assert!(
         !reg.implements_marker(&opt, MarkerTrait::Copy),
         "Option<string> must NOT be Copy (string is not Copy)"
-    );
-    assert!(
-        !reg.implements_marker(&opt, MarkerTrait::Frozen),
-        "Option<string> must NOT be Frozen (string is not Frozen)"
     );
 }
 

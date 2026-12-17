@@ -126,7 +126,7 @@ use environment::bytes;
     not(feature = "executor")
 ))]
 use environment::internal;
-#[cfg(feature = "runtime_loom")]
+#[cfg(any(feature = "runtime_loom", feature = "vector"))]
 use environment::observe;
 #[cfg(feature = "channel")]
 use environment::pid;

@@ -95,7 +95,7 @@ unsafe fn new_string_vec() -> *mut HewVec {
     unsafe { hew_vec_new_str() }
 }
 
-unsafe fn push_string(vec: *mut HewVec, value: &str) {
+unsafe fn push_string(vec: &mut *mut HewVec, value: &str) {
     let string = string_from_str(value);
     // SAFETY: vec is a live Vec<string>; push retains this borrowed owner,
     // including the canonical empty handle, which still occupies one slot.
@@ -104,7 +104,7 @@ unsafe fn push_string(vec: *mut HewVec, value: &str) {
     unsafe { string_release(string) };
 }
 
-unsafe fn push_optional_capture(vec: *mut HewVec, capture: Option<regex::Match<'_>>) {
+unsafe fn push_optional_capture(vec: &mut *mut HewVec, capture: Option<regex::Match<'_>>) {
     // SAFETY: `vec` is a live Vec<string>; missing optional captures use Go-style "".
     unsafe { push_string(vec, capture.map_or("", |m| m.as_str())) };
 }
@@ -132,10 +132,10 @@ pub unsafe extern "C" fn hew_regex_find_all(
     // SAFETY: text is a live managed string handle (null means empty) per caller contract.
     let text_str = unsafe { string_as_str(text) };
     // SAFETY: allocates a new Vec<string> owned by the caller.
-    let out = unsafe { new_string_vec() };
+    let mut out = unsafe { new_string_vec() };
     for m in regex.inner.find_iter(text_str) {
         // SAFETY: `out` is a live Vec<string>.
-        unsafe { push_string(out, m.as_str()) };
+        unsafe { push_string(&mut out, m.as_str()) };
     }
     out
 }
@@ -157,7 +157,7 @@ pub unsafe extern "C" fn hew_regex_capture_index_one(
     group: i64,
 ) -> *mut HewVec {
     // SAFETY: allocates a new Vec<string> owned by the caller.
-    let out = unsafe { new_string_vec() };
+    let mut out = unsafe { new_string_vec() };
     if re.is_null() {
         return out;
     }
@@ -173,7 +173,7 @@ pub unsafe extern "C" fn hew_regex_capture_index_one(
     };
     if let Some(m) = caps.get(idx) {
         // SAFETY: `out` is a live Vec<string>.
-        unsafe { push_string(out, m.as_str()) };
+        unsafe { push_string(&mut out, m.as_str()) };
     }
     out
 }
@@ -194,7 +194,7 @@ pub unsafe extern "C" fn hew_regex_capture_name_one(
     name: *const HewString,
 ) -> *mut HewVec {
     // SAFETY: allocates a new Vec<string> owned by the caller.
-    let out = unsafe { new_string_vec() };
+    let mut out = unsafe { new_string_vec() };
     if re.is_null() {
         return out;
     }
@@ -209,7 +209,7 @@ pub unsafe extern "C" fn hew_regex_capture_name_one(
     };
     if let Some(m) = caps.name(name_str) {
         // SAFETY: `out` is a live Vec<string>.
-        unsafe { push_string(out, m.as_str()) };
+        unsafe { push_string(&mut out, m.as_str()) };
     }
     out
 }
@@ -230,7 +230,7 @@ pub unsafe extern "C" fn hew_regex_captures_flat(
     text: *const HewString,
 ) -> *mut HewVec {
     // SAFETY: allocates a new Vec<string> owned by the caller.
-    let out = unsafe { new_string_vec() };
+    let mut out = unsafe { new_string_vec() };
     if re.is_null() {
         return out;
     }
@@ -243,7 +243,7 @@ pub unsafe extern "C" fn hew_regex_captures_flat(
     };
     for idx in 0..caps.len() {
         // SAFETY: `out` is a live Vec<string>.
-        unsafe { push_optional_capture(out, caps.get(idx)) };
+        unsafe { push_optional_capture(&mut out, caps.get(idx)) };
     }
     out
 }
@@ -263,7 +263,7 @@ pub unsafe extern "C" fn hew_regex_find_all_submatch_flat(
     text: *const HewString,
 ) -> *mut HewVec {
     // SAFETY: allocates a new Vec<string> owned by the caller.
-    let out = unsafe { new_string_vec() };
+    let mut out = unsafe { new_string_vec() };
     if re.is_null() {
         return out;
     }
@@ -274,7 +274,7 @@ pub unsafe extern "C" fn hew_regex_find_all_submatch_flat(
     for caps in regex.inner.captures_iter(text_str) {
         for idx in 0..caps.len() {
             // SAFETY: `out` is a live Vec<string>.
-            unsafe { push_optional_capture(out, caps.get(idx)) };
+            unsafe { push_optional_capture(&mut out, caps.get(idx)) };
         }
     }
     out
@@ -379,7 +379,7 @@ pub unsafe extern "C" fn hew_regex_capture_spans(
     text: *const HewString,
 ) -> *mut HewVec {
     // SAFETY: this vector stores plain i64 elements.
-    let ranges = unsafe { hew_vec_new_i64() };
+    let mut ranges = unsafe { hew_vec_new_i64() };
     // SAFETY: both inputs are borrowed from the caller for this match.
     let Some(regex) = (unsafe { re.as_ref() }) else {
         return ranges;
@@ -398,8 +398,8 @@ pub unsafe extern "C" fn hew_regex_capture_spans(
                 group.map_or((-1, -1), |group| (group.start() as i64, group.end() as i64));
             // SAFETY: ranges owns two more plain i64 values.
             unsafe {
-                hew_vec_push_i64(ranges, start);
-                hew_vec_push_i64(ranges, end);
+                hew_vec_push_i64(&raw mut ranges, start);
+                hew_vec_push_i64(&raw mut ranges, end);
             }
         }
     }
@@ -607,20 +607,20 @@ mod tests {
             );
             hew_vec_free(rows);
 
-            let values = hew_regex_find_all(re, text.as_ptr());
+            let mut values = hew_regex_find_all(re, text.as_ptr());
             assert_eq!(vec_to_strings(values), ["a\u{0}1", "b\u{0}22"]);
             let retained = hew_vec_get_str(values, 0);
             let replacement = ManagedString::new("changed\0雪");
             let prefix = ManagedString::new("changed");
-            hew_vec_set_str(values, 0, replacement.as_ptr());
+            hew_vec_set_str(&raw mut values, 0, replacement.as_ptr());
             assert_eq!(hew_vec_contains_str(values, replacement.as_ptr()), 1);
             assert_eq!(hew_vec_contains_str(values, prefix.as_ptr()), 0);
             drop(replacement);
             let changed = hew_vec_get_str(values, 0);
-            let popped = hew_vec_pop_str(values);
-            hew_vec_set_str(values, 0, std::ptr::null());
+            let popped = hew_vec_pop_str(&raw mut values);
+            hew_vec_set_str(&raw mut values, 0, std::ptr::null());
             assert_eq!(hew_vec_contains_str(values, std::ptr::null()), 1);
-            let empty = hew_vec_pop_str(values);
+            let empty = hew_vec_pop_str(&raw mut values);
             assert!(empty.is_null());
             assert_eq!(hew_vec_len(values), 0);
             hew_vec_free(values);

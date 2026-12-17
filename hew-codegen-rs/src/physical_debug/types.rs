@@ -21,9 +21,7 @@
 
 use super::DebugEmitter;
 
-use hew_mir::physical::c_records::{
-    bytes_triple, map_header, set_header, string_header, vector_header,
-};
+use hew_mir::physical::c_records::{bytes_triple, map_header, string_header, vector_header};
 use hew_mir::physical::{PhysicalDebugField, PhysicalDebugVariant, PhysicalTarget, SemVariantKind};
 use hew_mir::{PhysicalLayout, PhysicalRepr};
 use hew_types::{BuiltinType, ResolvedTy};
@@ -163,30 +161,7 @@ impl<'ctx> DebugEmitter<'ctx> {
                     self.map_header(&header_name(name), name, key, Some(value), layout, target)?
                 }
                 (BuiltinType::HashSet, [element]) => {
-                    let map = self.map_header(
-                        &format!("{name}.Map"),
-                        name,
-                        element,
-                        None,
-                        layout,
-                        target,
-                    )?;
-                    let record = set_header::RECORD
-                        .layout(&self.target_scalars)
-                        .expect("verified target C hash set header layout");
-                    let map = self.pointer(map, layout);
-                    let members = [self.member(
-                        "map",
-                        map,
-                        layout,
-                        record.field_offsets[set_header::MAP as usize],
-                    )];
-                    self.structure(
-                        &header_name(name),
-                        record.layout.size,
-                        record.layout.align,
-                        &members,
-                    )
+                    self.map_header(&header_name(name), name, element, None, layout, target)?
                 }
                 _ => self.opaque_byte(),
             },

@@ -1,13 +1,5 @@
-//! Regression tests for nested-collection `Vec` push ownership (#1722).
-//!
-//! `Vec<Vec<T>>` / `Vec<HashMap<..>>` / `Vec<HashSet<..>>` push must DEEP-COPY
-//! the element (COPY-IN) so the outer `Vec` owns its own storage. Before the
-//! fix the push stored the caller's inner-collection handle verbatim, so a
-//! reused/cleared accumulator aliased every already-pushed row to one backing
-//! store: a later `clear()` silently emptied stored rows and the outer free
-//! double-freed the shared backing. Each test mutates the source AFTER the push
-//! and asserts the stored element is unaffected — the property that fails when
-//! the push aliases instead of copies.
+//! Pushing an inner collection retains its backing. Clearing and reusing
+//! the accumulator must leave every stored row intact.
 
 // ── Vec<Vec<string>>: the canonical CSV row-builder shape ──────────────────
 

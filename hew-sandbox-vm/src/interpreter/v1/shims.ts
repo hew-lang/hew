@@ -34,6 +34,8 @@ import {
   bytesValue,
   clearByteVector,
   mutableVector,
+  writableVectorSlots,
+  vectorStorage,
   vectorItems,
   vectorLength,
   vectorElement,
@@ -1244,6 +1246,10 @@ const UNIT_FAMILIES = {
 >;
 
 const VECTOR_SHIMS = {
+  IsUnique: (_host, args) => ({
+    kind: "bool",
+    value: vectorStorage(vec(args, 0)).owners === 1,
+  }),
   Swap: (_host, args) => {
     const target = vec(args, 0);
     const left = index(args, 1);
@@ -1256,10 +1262,10 @@ const VECTOR_SHIMS = {
     ) {
       throw new ShimFault("vector_bounds", "vector swap index out of bounds");
     }
-    mutableVector(target);
-    [target.items[left], target.items[right]] = [
-      target.items[right]!,
-      target.items[left]!,
+    const { items, front = 0 } = writableVectorSlots(target);
+    [items[front + left], items[front + right]] = [
+      items[front + right]!,
+      items[front + left]!,
     ];
     return target;
   },

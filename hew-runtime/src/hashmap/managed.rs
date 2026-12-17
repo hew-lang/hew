@@ -28,7 +28,7 @@ pub(super) fn backing_bytes(map: &HewLayoutHashMap, cap: usize) -> Result<u64, i
         .ok_or(HEAP_EXCEEDED)
 }
 
-pub(crate) fn copied(layout: *const HewValueLayout, slot: *const c_void) -> HewManagedInput {
+fn copied(layout: *const HewValueLayout, slot: *const c_void) -> HewManagedInput {
     HewManagedInput {
         layout,
         slot,
@@ -109,7 +109,7 @@ pub unsafe extern "C" fn hew_hashmap_new_with_layout_checked(
     }
 }
 
-/// Clone a source map through its canonical typed copy plan.
+/// Check admission of one backing interest before publishing its retain.
 /// # Safety
 /// The map and matching result descriptor remain live through this call.
 #[no_mangle]
@@ -118,20 +118,25 @@ pub unsafe extern "C" fn hew_hashmap_clone_layout_checked(
     layout: *const HewValueLayout,
     status: *mut i32,
 ) -> *mut HewLayoutHashMap {
-    // SAFETY: the source handle slot borrows the map until clone completes.
+    cabi_guard!(status.is_null(), ptr::null_mut());
+    // SAFETY: the caller retains the source until adoption and provides a
+    // writable status. Only a bounded invocation requires a descriptor.
     unsafe {
-        result(
-            layout,
-            status,
-            || {
-                if map.is_null() {
-                    Ok((0, Vec::new()))
-                } else {
-                    Ok((0, vec![copied(layout, (&raw const map).cast())]))
-                }
-            },
-            || hew_hashmap_clone_layout(map),
-        )
+        *status = if layout.is_null() && current_owner().is_some() {
+            UNDESCRIBED
+        } else if map.is_null() {
+            0
+        } else {
+            crate::owned_value_budget::materialize::hew_budget_acquire_alias(
+                ptr::null(),
+                layout,
+                (&raw const map).cast(),
+            )
+        };
+        if *status != 0 {
+            return ptr::null_mut();
+        }
+        hew_hashmap_clone_layout(map)
     }
 }
 
@@ -309,14 +314,15 @@ mod tests {
         }
     }
 
-    unsafe fn insert(map: *mut HewLayoutHashMap, key: i64) {
+    unsafe fn insert(map: &mut *mut HewLayoutHashMap, key: i64) {
         // SAFETY: the caller retains this test map and plain input through commit.
         unsafe {
-            let probe = ready_probe(map, &key);
+            let probe = ready_probe(*map, &key);
             let mut status = -1;
             let mut release = ptr::null_mut();
             assert!(hew_hashmap_probe_insert_clone_checked(
                 probe,
+                map,
                 (&raw const key).cast(),
                 &raw mut release,
                 &raw mut status
@@ -333,7 +339,7 @@ mod tests {
             // SAFETY: exact i64 descriptors match every owned map/vector slot.
             unsafe {
                 let mut status = -1;
-                let map = hew_hashmap_new_with_layout_checked(
+                let mut map = hew_hashmap_new_with_layout_checked(
                     &raw const hew_layout_key_i64,
                     &raw const hew_layout_val_i64,
                     &handle(&MAP),
@@ -341,7 +347,7 @@ mod tests {
                 );
                 assert_eq!(status, 0);
                 assert_eq!(owner.live_bytes(), 256);
-                insert(map, 7);
+                insert(&mut map, 7);
                 let keys = hew_hashmap_keys_layout_checked(map, &handle(&VECTOR), &raw mut status);
                 assert_eq!(status, 0);
                 assert_eq!(crate::vec::hew_vec_len(keys), 1);
@@ -358,12 +364,72 @@ mod tests {
                     hew_hashmap_values_layout_checked(map, &handle(&VECTOR), &raw mut status);
                 assert_eq!(status, 0);
                 crate::vec::hew_vec_free_owned(values);
-                hew_hashmap_clear_layout(map);
+                hew_hashmap_clear_layout(&raw mut map);
                 assert_eq!(owner.live_bytes(), 256);
                 hew_hashmap_free_layout(map);
                 assert_eq!(owner.live_bytes(), 0);
             }
         });
+    }
+
+    #[test]
+    fn retained_alias_costs_one_table_and_resize_detaches_only_after_admission() {
+        // Eleven occupied slots make the next insert require a 32-slot table.
+        for limit in [256, 767, 768] {
+            let owner = ValueOwner::new(Some(limit));
+            with_value_owner(&Some(owner.clone()), || {
+                // SAFETY: these plain i64 slots and checked table descriptors
+                // remain live until both physical interests have been released.
+                unsafe {
+                    let mut status = -1;
+                    let mut map = hew_hashmap_new_with_layout_checked(
+                        &raw const hew_layout_key_i64,
+                        &raw const hew_layout_val_i64,
+                        &handle(&MAP),
+                        &raw mut status,
+                    );
+                    assert_eq!(status, 0);
+                    for key in 0..11 {
+                        insert(&mut map, key);
+                    }
+                    let snapshot =
+                        hew_hashmap_clone_layout_checked(map, &handle(&MAP), &raw mut status);
+                    assert_eq!(status, 0);
+                    assert_eq!(map, snapshot);
+                    assert_eq!(owner.live_bytes(), 256);
+                    let key = 11_i64;
+                    let probe = ready_probe(map, &key);
+                    let mut release = ptr::null_mut();
+                    let inserted = hew_hashmap_probe_insert_clone_checked(
+                        probe,
+                        &raw mut map,
+                        (&raw const key).cast(),
+                        &raw mut release,
+                        &raw mut status,
+                    );
+                    assert_eq!((*snapshot).len, 11);
+                    if limit == 768 {
+                        assert!(inserted);
+                        assert_eq!(status, 0);
+                        assert_ne!(map, snapshot);
+                        assert_eq!(owner.live_bytes(), 768);
+                        assert_eq!((*map).len, 12);
+                        crate::release_walker::hew_release_sync(release);
+                    } else {
+                        assert!(!inserted);
+                        assert_eq!(status, HEAP_EXCEEDED);
+                        assert!(release.is_null());
+                        assert_eq!(map, snapshot);
+                        assert_eq!(owner.live_bytes(), 256);
+                        hew_hashmap_probe_free(probe);
+                    }
+                    hew_hashmap_free_layout(map);
+                    assert_eq!(owner.live_bytes(), 256);
+                    hew_hashmap_free_layout(snapshot);
+                    assert_eq!(owner.live_bytes(), 0);
+                }
+            });
+        }
     }
 
     #[test]
@@ -374,14 +440,14 @@ mod tests {
                 // SAFETY: this test owns the entire map and all plain i64 inputs.
                 unsafe {
                     let mut status = -1;
-                    let map = hew_hashmap_new_with_layout_checked(
+                    let mut map = hew_hashmap_new_with_layout_checked(
                         &raw const hew_layout_key_i64,
                         &raw const hew_layout_val_i64,
                         &handle(&MAP),
                         &raw mut status,
                     );
                     for key in 0..11 {
-                        insert(map, key);
+                        insert(&mut map, key);
                     }
                     let entries = (*map).entries;
                     let key = 11_i64;
@@ -390,6 +456,7 @@ mod tests {
                         let mut release = ptr::null_mut();
                         assert!(!hew_hashmap_probe_insert_clone_checked(
                             probe,
+                            &raw mut map,
                             (&raw const key).cast(),
                             &raw mut release,
                             &raw mut status
@@ -403,7 +470,7 @@ mod tests {
                     assert_eq!((*map).len, 11);
                     assert_eq!(owner.live_bytes(), 256);
                     if limit == 512 {
-                        insert(map, key);
+                        insert(&mut map, key);
                         assert_eq!((*map).cap, 32);
                         assert_eq!((*map).len, 12);
                         assert_eq!(owner.live_bytes(), 512);
@@ -469,6 +536,7 @@ mod tests {
                 ptr::null_mut()
             ));
             assert!(!hew_hashmap_probe_remove_take(
+                ptr::null_mut(),
                 ptr::null_mut(),
                 ptr::null_mut(),
                 ptr::null_mut()

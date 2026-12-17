@@ -487,7 +487,7 @@ fn nested_set_mutations_preserve_the_rebound_owner() {
 }
 
 #[test]
-fn set_iteration_uses_the_semantic_elements_projection() {
+fn set_iteration_retains_the_table_and_advances_a_cursor() {
     let module = lower_source(
         r#"
         fn main() -> i64 {
@@ -500,7 +500,9 @@ fn set_iteration_uses_the_semantic_elements_projection() {
         }
     "#,
     );
-    assert!(operation_families(&module).contains(&RuntimeCallFamily::Set(SetValueOp::Elements)));
+    let families = operation_families(&module);
+    assert!(families.contains(&RuntimeCallFamily::Set(SetValueOp::CursorNext)));
+    assert!(!families.contains(&RuntimeCallFamily::Set(SetValueOp::Elements)));
 }
 
 #[test]

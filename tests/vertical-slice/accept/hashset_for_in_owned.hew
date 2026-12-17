@@ -1,5 +1,5 @@
 // A HashSet<string> produces an owned snapshot through IntoIterator.
-// The VecIter cursor owns the snapshot and each yielded string is dropped at
+// The HashSetIter cursor owns the snapshot and each yielded string is dropped at
 // iteration-scope exit. Elements "aa", "bbb", "cccc" have total length 9.
 pub fn main() -> i64 {
     var s: HashSet<string> = HashSet.new();

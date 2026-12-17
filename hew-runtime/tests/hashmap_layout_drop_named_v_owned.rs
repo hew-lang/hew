@@ -138,14 +138,14 @@ fn named_v_overwrite_remove_free_drops_each_owned_field_exactly_once() {
     V_FIELD_DROP_COUNT.store(0, Ordering::SeqCst);
     let (kl, vl) = make_descriptors();
     unsafe {
-        let m = hew_hashmap_new_with_layout(&raw const kl, &raw const vl);
+        let mut m = hew_hashmap_new_with_layout(&raw const kl, &raw const vl);
 
         // Insert (vacant) K=1 with V having owned string "alpha".
         let k1: i64 = 1;
         let v1 = make_value("alpha", 100);
         map_status::success(|result_out, fault_out| {
             hew_hashmap_insert_layout(
-                m,
+                &raw mut m,
                 (&raw const k1).cast::<c_void>(),
                 (&raw const v1).cast::<c_void>(),
                 result_out,
@@ -159,7 +159,7 @@ fn named_v_overwrite_remove_free_drops_each_owned_field_exactly_once() {
         let v1_new = make_value("beta", 101);
         map_status::success(|result_out, fault_out| {
             hew_hashmap_insert_layout(
-                m,
+                &raw mut m,
                 (&raw const k1).cast::<c_void>(),
                 (&raw const v1_new).cast::<c_void>(),
                 result_out,
@@ -177,7 +177,7 @@ fn named_v_overwrite_remove_free_drops_each_owned_field_exactly_once() {
         let v2 = make_value("gamma", 200);
         map_status::success(|result_out, fault_out| {
             hew_hashmap_insert_layout(
-                m,
+                &raw mut m,
                 (&raw const k2).cast::<c_void>(),
                 (&raw const v2).cast::<c_void>(),
                 result_out,
@@ -188,7 +188,12 @@ fn named_v_overwrite_remove_free_drops_each_owned_field_exactly_once() {
 
         // Remove K=2 → "gamma" dropped exactly once at remove.
         let removed = map_status::success(|result_out, fault_out| {
-            hew_hashmap_remove_layout(m, (&raw const k2).cast::<c_void>(), result_out, fault_out)
+            hew_hashmap_remove_layout(
+                &raw mut m,
+                (&raw const k2).cast::<c_void>(),
+                result_out,
+                fault_out,
+            )
         });
         assert!(removed);
         assert_eq!(

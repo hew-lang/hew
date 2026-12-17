@@ -1324,7 +1324,7 @@ pub unsafe extern "C" fn hew_http_request_headers(req: *const HewHttpRequest) ->
     let layout = string_pair_elem_layout();
     // SAFETY: `layout` is a fully-populated descriptor on the caller's stack;
     // `hew_vec_new_with_elem_layout` copies it into the vec's inline storage.
-    let vec = unsafe { hew_cabi::vec::hew_vec_new_with_elem_layout(&raw const layout) };
+    let mut vec = unsafe { hew_cabi::vec::hew_vec_new_with_elem_layout(&raw const layout) };
     if vec.is_null() {
         set_listen_error(
             0,
@@ -1357,7 +1357,10 @@ pub unsafe extern "C" fn hew_http_request_headers(req: *const HewHttpRequest) ->
         // bumps the refcount on both strings (rc: 1→2).
         // SAFETY: vec is a valid owned-layout HewVec; &pair is a HewStringPair.
         unsafe {
-            hew_cabi::vec::hew_vec_push_owned(vec, std::ptr::addr_of!(pair).cast::<c_void>());
+            hew_cabi::vec::hew_vec_push_owned(
+                &raw mut vec,
+                std::ptr::addr_of!(pair).cast::<c_void>(),
+            );
         }
         // Release the source copy (rc: 2→1).  The vec slot is now the sole owner.
         // SAFETY: pair.name and pair.value are managed strings.

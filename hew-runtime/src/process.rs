@@ -709,10 +709,10 @@ mod tests {
     fn string_vec(items: &[&str]) -> *mut HewVec {
         // SAFETY: each pushed managed value is retained by the vector.
         unsafe {
-            let strings = crate::vec::hew_vec_new_str();
+            let mut strings = crate::vec::hew_vec_new_str();
             for item in items {
                 let value = ManagedString::new(item);
-                crate::vec::hew_vec_push_str(strings, value.as_ptr());
+                crate::vec::hew_vec_push_str(&raw mut strings, value.as_ptr());
             }
             strings
         }
@@ -971,16 +971,16 @@ mod tests {
         // SAFETY: the String descriptor creates managed handle slots, and
         // each pushed value remains live while its vector owner is retained.
         unsafe {
-            let argv = crate::vec::hew_vec_new_with_layout(&raw const layout);
+            let mut argv = crate::vec::hew_vec_new_with_layout(&raw const layout);
             for value in [spaced.as_ptr(), empty.as_ptr()] {
-                crate::vec::hew_vec_push_owned(argv, (&raw const value).cast());
+                crate::vec::hew_vec_push_owned(&raw mut argv, (&raw const value).cast());
             }
             assert_eq!(
                 hewvec_string_args(argv, "test").unwrap(),
                 ["hello world", ""]
             );
             let value = nul.as_ptr();
-            crate::vec::hew_vec_push_owned(argv, (&raw const value).cast());
+            crate::vec::hew_vec_push_owned(&raw mut argv, (&raw const value).cast());
             assert!(hewvec_string_args(argv, "test").is_none());
             assert!(read_last_error().contains("interior NUL"));
             crate::vec::hew_vec_free_owned(argv);
@@ -995,8 +995,8 @@ mod tests {
         let cmd = ManagedString::new("printf");
         // SAFETY: an i32 vector is the wrong element kind on purpose.
         unsafe {
-            let args = crate::vec::hew_vec_new();
-            crate::vec::hew_vec_push_i32(args, 7);
+            let mut args = crate::vec::hew_vec_new();
+            crate::vec::hew_vec_push_i32(&raw mut args, 7);
             assert!(hew_process_start(cmd.as_ptr(), args, 0, 0, 0).is_null());
             assert!(read_last_error().contains("Vec<String>"));
             crate::vec::hew_vec_free(args);

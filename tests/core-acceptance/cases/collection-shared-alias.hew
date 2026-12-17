@@ -1,0 +1,39 @@
+// State and reply handles leave room for one vector backing at both sizes.
+#[max_heap(48)]
+actor Four {
+    var values: Vec<string>;
+    receive fn count() -> i64 {
+        let copy = values;
+        let measure = || copy.len();
+        assert(measure() == copy.len());
+        copy.len() + values.len()
+    }
+}
+
+#[max_heap(144)]
+actor Sixteen {
+    var values: Vec<string>;
+    receive fn count() -> i64 {
+        let copy = values;
+        let measure = || copy.len();
+        assert(measure() == copy.len());
+        copy.len() + values.len()
+    }
+}
+
+fn words(n: i64) -> Vec<string> {
+    var values: Vec<string> = [];
+    for i in 0..n { values.push("shared"); }
+    values
+}
+
+fn main() {
+    let small = spawn Four { values: words(4) };
+    println(small.count().expect("four"));
+    stop(small);
+    stopped(small);
+    let large = spawn Sixteen { values: words(16) };
+    println(large.count().expect("sixteen"));
+    stop(large);
+    stopped(large);
+}

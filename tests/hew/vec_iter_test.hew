@@ -1,11 +1,6 @@
-//! Tests for `Vec<T>::iter()` — the non-consuming iterator surface.
-//!
-//! `v.iter()` yields the same `VecIter<T>` cursor as `v.into_iter()` but
-//! snapshots the receiver via an independent clone (place receivers) instead of
-//! consuming it, so the source stays a live, independent owner after iteration:
-//! later mutations to the source are not observed by the cursor, and the
-//! place-receiver clone is an O(n) deep copy. Covers the count/map/fold pipeline
-//! terminals, `for`-in, source-liveness, and owned (`string`) elements.
+//! A vector cursor retains the source's backing in constant time. Each
+//! cursor keeps independent positions, so iteration can outlive the source
+//! and later writes leave the snapshot intact.
 
 import std.iter;
 

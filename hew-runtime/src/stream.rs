@@ -2998,6 +2998,7 @@ mod tests {
                 HewManagedWalkKind::PrepareTransfer,
             ] {
                 let visitor = HewManagedStorageVisitor {
+                    leaf_edges: None,
                     context: ptr::null_mut(),
                     storage: no_storage,
                     kind,

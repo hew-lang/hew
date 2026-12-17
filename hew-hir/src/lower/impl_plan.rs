@@ -804,6 +804,7 @@ impl BuiltinMethodDemands {
 pub(super) fn injected_builtin_impl_symbol_owner(source_name: &str) -> &str {
     match source_name {
         "VecIter" | "std.builtins.VecIter" => "std.builtins.VecIter",
+        "HashSetIter" | "std.builtins.HashSetIter" => "std.builtins.HashSetIter",
         "StringIter" | "std.builtins.StringIter" => "std.builtins.StringIter",
         "HashMapIter" | "std.builtins.HashMapIter" => "std.builtins.HashMapIter",
         "ActorRequestOwner" | "std.builtins.ActorRequestOwner" => "std.builtins.ActorRequestOwner",

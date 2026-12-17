@@ -1,7 +1,7 @@
 //! Exact owner transfer through the existing typed value visitor. Providers
 //! freeze admission with state flags, never a held mutex across ledger work.
 
-use super::{Acquisition, ValueOwner};
+use super::{walk::LeafEdges, Acquisition, ValueOwner};
 use core::ffi::c_void;
 use hew_cabi::managed::{
     visit_value, HewManagedStorageVisitor, HewManagedWalkKind, DESCEND, SKIP_DESCENDANTS,
@@ -16,6 +16,9 @@ struct TransferWalk {
     binding: Option<DestinationBinding>,
     waker: Option<crate::wake::OwnedWaker>,
     seen: SeenStorage,
+    // Transfer pins the graph from freeze until commit or rollback. The
+    // destination acquisition already holds the exact immutable edges.
+    leaves: LeafEdges,
 }
 
 /// Storage identities already visited in one phase. Most transfers reach a
@@ -221,6 +224,7 @@ impl ValueTransfer {
                 binding: None,
                 waker: None,
                 seen: SeenStorage::default(),
+                leaves: LeafEdges::default(),
             })
         })
     }
@@ -229,6 +233,7 @@ impl ValueTransfer {
         let walk = self.walk_mut();
         walk.seen.clear();
         let visitor = HewManagedStorageVisitor {
+            leaf_edges: None,
             context: (&raw mut *walk).cast(),
             storage: backing,
             kind,
@@ -281,6 +286,7 @@ impl ValueTransfer {
                 destination,
                 waker: None,
                 seen: SeenStorage::default(),
+                leaves: LeafEdges::default(),
             })),
             deferred_destination: None,
             layout,
@@ -361,14 +367,23 @@ impl ValueTransfer {
         if self.ready {
             return Ok(());
         }
-        if let Some(owner) = self
-            .walk
-            .as_ref()
-            .and_then(|walk| walk.destination.as_ref())
-        {
+        if let Some(walk) = self.walk.as_mut() {
+            let Some(owner) = &walk.destination else {
+                self.ready = true;
+                return Ok(());
+            };
             let layout = self.layout.as_ref().ok_or(UNDESCRIBED)?;
+            // Ranges belong to one acquisition. A refused attempt may have
+            // recorded only a prefix, and the recipient may now hold aliases.
+            walk.leaves.clear();
             // SAFETY: providers are now frozen; slots remain sender-owned.
-            self.destination = Some(unsafe { owner.acquire_value(layout, self.slot) }?);
+            self.destination = Some(unsafe {
+                owner.acquire_for_transfer(
+                    layout,
+                    self.slot,
+                    self.source.as_ref().map(|_| &mut walk.leaves),
+                )
+            }?);
         }
         self.ready = true;
         Ok(())
@@ -429,8 +444,13 @@ impl ValueTransfer {
         }
         if let Some(owner) = &self.source {
             let layout = self.layout.as_ref().ok_or(UNDESCRIBED)?;
+            let cached = self
+                .walk
+                .as_ref()
+                .zip(self.destination.as_ref())
+                .map(|(walk, acquisition)| (&walk.leaves, acquisition.storage.as_slice()));
             // SAFETY: provider gates still freeze exactly the source graph.
-            unsafe { owner.release_value(layout, self.slot) }?;
+            unsafe { owner.release_for_transfer(layout, self.slot, cached) }?;
         }
         // SAFETY: destination acquisition and source refund completed atomically
         // with respect to the frozen providers. Commit only rebinds; the whole graph stays frozen.

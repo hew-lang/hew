@@ -132,7 +132,15 @@ impl<'ctx> FunctionEmitter<'_, 'ctx> {
         }] = operations
         {
             let ty = &self.storage(*dest)?.ty;
-            if matches!(action, CloneAction::StringRetain | CloneAction::BytesRetain) {
+            if matches!(
+                action,
+                CloneAction::StringRetain
+                    | CloneAction::BytesRetain
+                    | CloneAction::Vector(_)
+                    | CloneAction::Array(_)
+                    | CloneAction::Map(_)
+                    | CloneAction::Set(_)
+            ) {
                 // The result aliases the exact input backing. Acquire that edge
                 // once before an infallible physical retain.
                 let acquire = get_or_declare_external(

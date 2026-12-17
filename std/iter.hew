@@ -395,6 +395,46 @@ impl<T> VecIter<T> {
     }
 }
 
+// Set cursors keep the same fluent methods after moving to direct slot iteration.
+impl<T: Hash + Eq + Clone> HashSetIter<T> {
+    pub fn rev(consume self) -> Rev<HashSetIter<T>, T> {
+        rev(self)
+    }
+    pub fn map<U>(consume self, consume f: fn(T) -> U) -> Map<HashSetIter<T>, T, U> {
+        map(self, f)
+    }
+    pub fn filter(consume self, consume pred: fn(T) -> bool) -> Filter<HashSetIter<T>, T> {
+        filter(self, pred)
+    }
+    pub fn fold<U>(consume self, init: U, f: fn(U, T) -> U) -> U {
+        fold(self, init, f)
+    }
+    pub fn any(consume self, pred: fn(T) -> bool) -> bool {
+        any(self, pred)
+    }
+    pub fn all(consume self, pred: fn(T) -> bool) -> bool {
+        all(self, pred)
+    }
+    pub fn find(consume self, pred: fn(T) -> bool) -> Option<T> {
+        find(self, pred)
+    }
+    pub fn count(consume self) -> i64 {
+        count(self)
+    }
+    pub fn enumerate(consume self) -> Enumerate<HashSetIter<T>, T> {
+        enumerate(self)
+    }
+    pub fn take(consume self, n: i64) -> Take<HashSetIter<T>, T> {
+        take(self, n)
+    }
+    pub fn skip(consume self, n: i64) -> Skip<HashSetIter<T>, T> {
+        skip(self, n)
+    }
+    pub fn collect(consume self) -> Vec<T> {
+        collect(self)
+    }
+}
+
 impl<I, A, B> Map<I, A, B> where I: DoubleEndedIterator<Item = A> {
     pub fn rev(consume self) -> Rev<Map<I, A, B>, B> {
         rev(self)

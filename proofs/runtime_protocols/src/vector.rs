@@ -41,6 +41,7 @@ fn header(layout: HewValueLayout) -> HewVec {
         elem_kind: ElemKind::Plain,
         layout: ptr::null(),
         layout_storage: layout,
+        owners: AtomicUsize::new(1),
     }
 }
 
@@ -98,7 +99,7 @@ macro_rules! scalar_operations {
                 v.len = 1;
                 v.data = allocate_buffer(&v, 4);
                 v.data.cast::<$ty>().write(first);
-                hew_vec_push_owned(&mut v, (&raw const second).cast());
+                hew_vec_push_owned(&mut &raw mut v, (&raw const second).cast());
                 assert_eq!(v.len, 2, "vector: push length");
                 assert_eq!(
                     v.data.cast::<$ty>().read().bits(),
@@ -115,7 +116,7 @@ macro_rules! scalar_operations {
                     second.bits(),
                     "vector: get used wrong stride/value"
                 );
-                hew_vec_set_owned(&mut v, 0, (&raw const third).cast());
+                hew_vec_set_owned(&mut &raw mut v, 0, (&raw const third).cast());
                 assert_eq!(
                     v.data.cast::<$ty>().read().bits(),
                     third.bits(),
@@ -127,7 +128,10 @@ macro_rules! scalar_operations {
                     "vector: set damaged neighbour"
                 );
                 let mut popped = std::mem::MaybeUninit::<$ty>::uninit();
-                assert_eq!(hew_vec_pop_owned(&mut v, popped.as_mut_ptr().cast()), 1);
+                assert_eq!(
+                    hew_vec_pop_owned(&mut &raw mut v, popped.as_mut_ptr().cast()),
+                    1
+                );
                 assert_eq!(
                     popped.assume_init().bits(),
                     second.bits(),
@@ -186,13 +190,6 @@ unsafe fn same(v: &mut HewVec, expected: &[i32]) {
         );
     }
 }
-unsafe fn share(source: &HewVec, target: &mut HewVec) {
-    target.data = source.data;
-    target.cap = source.cap;
-    target.len = source.len;
-    target.layout = ptr::addr_of!(target.layout_storage);
-    (*buffer_owner(source)).fetch_add(1, Ordering::Relaxed);
-}
 #[kani::proof]
 #[kani::unwind(66)]
 #[kani::stub(core::panicking::panic_fmt, unexpected_panic)]
@@ -230,16 +227,15 @@ fn vector_shared_set_preserves_other_owner() {
     let a: i32 = kani::any();
     let b: i32 = kani::any();
     unsafe {
-        let mut source = header(plain_layout());
-        seed(&mut source, &[a]);
-        let mut target = header(plain_layout());
-        share(&source, &mut target);
+        let source = hew_vec_new_with_elem_layout(&plain_layout());
+        seed(&mut *source, &[a]);
+        let mut target = hew_vec_clone_owned(source);
         hew_vec_set_owned(&mut target, 0, (&raw const b).cast());
-        same(&mut source, &[a]);
-        same(&mut target, &[b]);
-        release_buffer(&source);
-        same(&mut target, &[b]);
-        release_buffer(&target);
+        same(&mut *source, &[a]);
+        same(&mut *target, &[b]);
+        hew_vec_free_owned(source);
+        same(&mut *target, &[b]);
+        hew_vec_free_owned(target);
     }
 }
 
@@ -268,14 +264,12 @@ fn vector_buffer_layout_checks_full_width_extents() {
     descriptor.align = align;
     let mut vector = header(descriptor);
     vector.layout = ptr::addr_of!(vector.layout_storage);
-    let offset = (align as u128).max(size_of::<AtomicUsize>() as u128);
-    let payload = (capacity as u128 * width as u128).max(1);
-    let total = offset + payload;
-    let allocation_align = (align as u128).max(align_of::<AtomicUsize>() as u128);
+    let total = (capacity as u128 * width as u128).max(1);
+    let allocation_align = align as u128;
     let rounded = (total + allocation_align - 1) & !(allocation_align - 1);
     let valid = rounded <= isize::MAX as u128;
     LAYOUT_REJECT.store(!valid, Ordering::Relaxed);
-    let (layout, actual_offset) = unsafe { buffer_allocation(&vector, capacity) };
+    let layout = unsafe { buffer_allocation(&vector, capacity) };
     assert!(valid, "vector: unrepresentable buffer accepted");
     assert_eq!(
         layout.size() as u128,
@@ -283,18 +277,9 @@ fn vector_buffer_layout_checks_full_width_extents() {
         "vector: allocation extent wrapped or lost payload"
     );
     assert_eq!(
-        actual_offset as u128, offset,
-        "vector: reference header overlaps payload"
-    );
-    assert_eq!(
         layout.align() as u128,
         allocation_align,
         "vector: wrong allocation alignment"
-    );
-    assert_eq!(
-        actual_offset & (align - 1),
-        0,
-        "vector: misaligned element region"
     );
     kani::cover!(valid, "vector cover: representable buffer");
 }
@@ -310,10 +295,9 @@ fn vector_cow_mutations_preserve_sequences() {
     let j: usize = kani::any();
     kani::assume(op < 6 && i < 4 && j < 4);
     unsafe {
-        let mut source = header(plain_layout());
-        seed(&mut source, &values);
-        let mut target = header(plain_layout());
-        share(&source, &mut target);
+        let source = hew_vec_new_with_elem_layout(&plain_layout());
+        seed(&mut *source, &values);
+        let mut target = hew_vec_clone_owned(source);
         let mut expected = [values[0], values[1], values[2], values[3], 0];
         let mut len = 4;
         match op {
@@ -354,11 +338,11 @@ fn vector_cow_mutations_preserve_sequences() {
                 len = i;
             }
         }
-        same(&mut source, &values);
-        same(&mut target, &expected[..len]);
-        release_buffer(&source);
-        same(&mut target, &expected[..len]);
-        release_buffer(&target);
+        same(&mut *source, &values);
+        same(&mut *target, &expected[..len]);
+        hew_vec_free_owned(source);
+        same(&mut *target, &expected[..len]);
+        hew_vec_free_owned(target);
         kani::cover!(op == 0, "vector cover: shared growth");
         kani::cover!(op == 5, "vector cover: shared truncate");
     }
@@ -374,25 +358,26 @@ fn vector_interior_inputs_survive_reallocation() {
     let shared: bool = kani::any();
     kani::assume(i < 4 && j < 5);
     unsafe {
-        let mut vector = header(plain_layout());
-        seed(&mut vector, &values);
-        let mut alias = header(plain_layout());
-        if shared {
-            share(&vector, &mut alias);
-        }
-        let source = hew_vec_get_owned(&vector, i as i64);
+        let mut vector = hew_vec_new_with_elem_layout(&plain_layout());
+        seed(&mut *vector, &values);
+        let alias = if shared {
+            hew_vec_clone_owned(vector)
+        } else {
+            ptr::null_mut()
+        };
+        let source = hew_vec_get_owned(vector, i as i64);
         hew_vec_push_owned(&mut vector, source);
         let mut expected = [values[0], values[1], values[2], values[3], values[i]];
-        same(&mut vector, &expected);
-        let source = hew_vec_get_owned(&vector, i as i64);
+        same(&mut *vector, &expected);
+        let source = hew_vec_get_owned(vector, i as i64);
         hew_vec_set_owned(&mut vector, j as i64, source);
         expected[j] = values[i];
-        same(&mut vector, &expected);
+        same(&mut *vector, &expected);
         if shared {
-            same(&mut alias, &values);
-            release_buffer(&alias);
+            same(&mut *alias, &values);
+            hew_vec_free_owned(alias);
         }
-        release_buffer(&vector);
+        hew_vec_free_owned(vector);
         kani::cover!(shared, "vector cover: shared interior source");
         kani::cover!(!shared, "vector cover: relocated interior source");
     }
@@ -407,25 +392,25 @@ fn vector_append_preserves_self_and_shared_sources() {
     let shared: bool = kani::any();
     let same_header: bool = kani::any();
     unsafe {
-        let mut dst = header(plain_layout());
-        seed(&mut dst, &a);
-        let mut src = header(plain_layout());
-        let tail = if same_header || shared { a } else { b };
-        if same_header {
-            hew_vec_append(&raw mut dst, &raw const dst);
+        let mut dst = hew_vec_new_with_elem_layout(&plain_layout());
+        seed(&mut *dst, &a);
+        let src = if same_header {
+            dst
         } else if shared {
-            share(&dst, &mut src);
-            hew_vec_append(&mut dst, &src);
+            hew_vec_clone_owned(dst)
         } else {
-            seed(&mut src, &b);
-            hew_vec_append(&mut dst, &src);
-        }
-        same(&mut dst, &[a[0], a[1], a[2], tail[0], tail[1], tail[2]]);
+            let source = hew_vec_new_with_elem_layout(&plain_layout());
+            seed(&mut *source, &b);
+            source
+        };
+        let tail = if same_header || shared { a } else { b };
+        hew_vec_append(&mut dst, src);
+        same(&mut *dst, &[a[0], a[1], a[2], tail[0], tail[1], tail[2]]);
         if !same_header {
-            same(&mut src, &tail);
-            release_buffer(&src);
+            same(&mut *src, &tail);
+            hew_vec_free_owned(src);
         }
-        release_buffer(&dst);
+        hew_vec_free_owned(dst);
         kani::cover!(same_header, "vector cover: self append");
         kani::cover!(
             !same_header && shared,
@@ -549,8 +534,8 @@ fn vector_truncate_checks_entire_abi_domain_before_releasing() {
         };
         let mut vector = header(element_layout());
         vector.layout = ptr::addr_of!(vector.layout_storage);
-        hew_vec_push_owned_move(&mut vector, (&raw const input).cast());
-        release_walker::hew_release_sync(hew_vec_truncate_release(&mut vector, new_len));
+        hew_vec_push_owned_move(&mut &raw mut vector, (&raw const input).cast());
+        release_walker::hew_release_sync(hew_vec_truncate_release(&mut &raw mut vector, new_len));
         // For a one-element vector, only exactly zero removes its owner.
         let removed = usize::from(new_len == 0);
         assert_eq!(
@@ -583,7 +568,7 @@ fn vector_truncate_checks_entire_abi_domain_before_releasing() {
                 "vector: no-op truncate changed reference count"
             );
         }
-        hew_vec_clear(&mut vector);
+        hew_vec_clear(&mut &raw mut vector);
         release_buffer(&vector);
         assert_eq!(counts.freed, 1, "vector: truncate leaked retained owner");
         kani::cover!(new_len == 0, "vector cover: truncate removes owner");
@@ -619,7 +604,7 @@ fn vector_failed_owned_reads_preserve_outputs_and_owners() {
         };
         let mut vector = header(element_layout());
         vector.layout = ptr::addr_of!(vector.layout_storage);
-        hew_vec_push_owned_move(&mut vector, (&raw const input).cast());
+        hew_vec_push_owned_move(&mut &raw mut vector, (&raw const input).cast());
         let mut out = Element {
             resource: ptr::null_mut(),
             scalar: sentinel,
@@ -667,7 +652,7 @@ fn vector_failed_owned_reads_preserve_outputs_and_owners() {
         );
         assert_eq!(counts.clones, 0, "vector: failed read cloned an owner");
         assert_eq!(counts.drops, 0, "vector: failed read dropped an owner");
-        hew_vec_clear(&mut vector);
+        hew_vec_clear(&mut &raw mut vector);
         release_buffer(&vector);
         assert_eq!(counts.freed, 1, "vector: failed read leaked an owner");
         kani::cover!(operation == 0, "vector cover: failed clone read");
@@ -699,9 +684,9 @@ fn vector_owned_copy_move_get_pop_preserve_ownership() {
         let mut vector = header(element_layout());
         vector.layout = ptr::addr_of!(vector.layout_storage);
         if moved {
-            hew_vec_push_owned_move(&mut vector, (&raw const input).cast());
+            hew_vec_push_owned_move(&mut &raw mut vector, (&raw const input).cast());
         } else {
-            hew_vec_push_owned(&mut vector, (&raw const input).cast());
+            hew_vec_push_owned(&mut &raw mut vector, (&raw const input).cast());
         }
         assert_eq!(
             (*input.resource).refs,
@@ -724,7 +709,7 @@ fn vector_owned_copy_move_get_pop_preserve_ownership() {
         );
         let mut popped = std::mem::MaybeUninit::<Element>::uninit();
         assert_eq!(
-            hew_vec_pop_owned(&mut vector, popped.as_mut_ptr().cast()),
+            hew_vec_pop_owned(&mut &raw mut vector, popped.as_mut_ptr().cast()),
             1
         );
         let mut popped = popped.assume_init();
@@ -734,7 +719,7 @@ fn vector_owned_copy_move_get_pop_preserve_ownership() {
         let mut untouched: [u64; 2] = kani::any();
         let before = untouched;
         assert_eq!(
-            hew_vec_pop_owned(&mut vector, untouched.as_mut_ptr().cast()),
+            hew_vec_pop_owned(&mut &raw mut vector, untouched.as_mut_ptr().cast()),
             0
         );
         assert_eq!(untouched[0], before[0], "vector: empty pop wrote output");
@@ -774,9 +759,9 @@ fn vector_owned_self_overwrite_then_clear_releases_once() {
         };
         let mut vector = header(element_layout());
         vector.layout = ptr::addr_of!(vector.layout_storage);
-        hew_vec_push_owned_move(&mut vector, (&raw const input).cast());
+        hew_vec_push_owned_move(&mut &raw mut vector, (&raw const input).cast());
         let borrowed = hew_vec_get_owned(&vector, 0);
-        hew_vec_set_owned(&mut vector, 0, borrowed);
+        hew_vec_set_owned(&mut &raw mut vector, 0, borrowed);
         assert_eq!(
             (*input.resource).refs,
             1,
@@ -800,9 +785,9 @@ fn vector_owned_self_overwrite_then_clear_releases_once() {
             scalar: replacement_scalar,
         };
         if moved {
-            hew_vec_set_owned_move(&mut vector, 0, (&raw const replacement).cast());
+            hew_vec_set_owned_move(&mut &raw mut vector, 0, (&raw const replacement).cast());
         } else {
-            hew_vec_set_owned(&mut vector, 0, (&raw const replacement).cast());
+            hew_vec_set_owned(&mut &raw mut vector, 0, (&raw const replacement).cast());
         }
         assert_eq!(
             counts.freed, 1,
@@ -822,7 +807,7 @@ fn vector_owned_self_overwrite_then_clear_releases_once() {
             stored.scalar, replacement_scalar,
             "vector: wrong replacement payload"
         );
-        hew_vec_clear(&mut vector);
+        hew_vec_clear(&mut &raw mut vector);
         assert_eq!(vector.len, 0, "vector: clear did not retire live range");
         assert_eq!(
             counts.drops, 3,

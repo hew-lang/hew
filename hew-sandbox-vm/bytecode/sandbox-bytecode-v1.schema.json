@@ -1345,12 +1345,9 @@
             "kind": {
               "const": "vector",
               "type": "string"
-            },
-            "share_on_copy": {
-              "type": "boolean"
             }
           },
-          "required": ["kind", "element", "share_on_copy"],
+          "required": ["kind", "element"],
           "type": "object"
         },
         {
@@ -1367,12 +1364,9 @@
             },
             "length": {
               "type": "string"
-            },
-            "share_on_copy": {
-              "type": "boolean"
             }
           },
-          "required": ["kind", "element", "length", "share_on_copy"],
+          "required": ["kind", "element", "length"],
           "type": "object"
         },
         {
@@ -1386,12 +1380,9 @@
             "kind": {
               "const": "slice",
               "type": "string"
-            },
-            "share_on_copy": {
-              "type": "boolean"
             }
           },
-          "required": ["kind", "element", "share_on_copy"],
+          "required": ["kind", "element"],
           "type": "object"
         },
         {
@@ -1660,6 +1651,7 @@
         {
           "enum": [
             "New",
+            "CursorNext",
             "Len",
             "Index",
             "Get",
@@ -6479,6 +6471,7 @@
       "description": "Ordinary set operations using the same element and receiver type templates.",
       "enum": [
         "New",
+        "CursorNext",
         "Len",
         "Contains",
         "Insert",
@@ -8885,6 +8878,7 @@
           "enum": [
             "Swap",
             "New",
+            "IsUnique",
             "Len",
             "Contains",
             "Index",

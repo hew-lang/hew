@@ -727,24 +727,24 @@ fn selected_vector_hash_and_equality_walk_live_elements_and_active_fields() {
         // SAFETY: each vector owns copied i64 slots described by layout and remains
         // live and unmodified during equality. Every vector is freed once.
         unsafe {
-            let a = hew_runtime::vec::hew_vec_new_with_elem_layout(&raw const layout);
-            let b = hew_runtime::vec::hew_vec_new_with_elem_layout(&raw const layout);
-            let c = hew_runtime::vec::hew_vec_new_with_elem_layout(&raw const layout);
+            let mut a = hew_runtime::vec::hew_vec_new_with_elem_layout(&raw const layout);
+            let mut b = hew_runtime::vec::hew_vec_new_with_elem_layout(&raw const layout);
+            let mut c = hew_runtime::vec::hew_vec_new_with_elem_layout(&raw const layout);
             assert!(equal(&vec_eq, &a, &b));
             assert_eq!(hash(&vec_hash, &a), hash(&vec_hash, &b));
             for value in [1i64, 2, 3] {
-                hew_runtime::vec::hew_vec_push_owned(a, std::ptr::from_ref(&value).cast());
-                hew_runtime::vec::hew_vec_push_owned(b, std::ptr::from_ref(&value).cast());
+                hew_runtime::vec::hew_vec_push_owned(&raw mut a, std::ptr::from_ref(&value).cast());
+                hew_runtime::vec::hew_vec_push_owned(&raw mut b, std::ptr::from_ref(&value).cast());
             }
             for value in [1i64, 2, 4] {
-                hew_runtime::vec::hew_vec_push_owned(c, std::ptr::from_ref(&value).cast());
+                hew_runtime::vec::hew_vec_push_owned(&raw mut c, std::ptr::from_ref(&value).cast());
             }
             assert!(equal(&vec_eq, &a, &b));
             assert_eq!(hash(&vec_hash, &a), hash(&vec_hash, &b));
             assert!(!equal(&vec_eq, &a, &c));
             assert_ne!(hash(&vec_hash, &a), hash(&vec_hash, &c));
             let last = 4i64;
-            hew_runtime::vec::hew_vec_push_owned(b, std::ptr::from_ref(&last).cast());
+            hew_runtime::vec::hew_vec_push_owned(&raw mut b, std::ptr::from_ref(&last).cast());
             assert!(!equal(&vec_eq, &a, &b));
             hew_runtime::vec::hew_vec_free_owned(a);
             hew_runtime::vec::hew_vec_free_owned(b);

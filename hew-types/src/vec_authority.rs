@@ -41,7 +41,9 @@ pub struct VecMethodSpec {
 }
 
 impl VecMethod {
-    pub const ALL: [Self; 13] = [
+    pub const ALL: [Self; 15] = [
+        Self::IsUnique,
+        Self::CursorRead,
         Self::Swap,
         Self::Push,
         Self::Pop,
@@ -60,6 +62,8 @@ impl VecMethod {
     #[must_use]
     pub const fn name(self) -> &'static str {
         match self {
+            Self::IsUnique => "cursor_is_unique",
+            Self::CursorRead => "cursor_read",
             Self::Swap => "swap",
             Self::Push => "push",
             Self::Pop => "pop",
@@ -79,6 +83,8 @@ impl VecMethod {
     #[must_use]
     pub fn from_name(name: &str) -> Option<Self> {
         Some(match name {
+            "cursor_is_unique" => Self::IsUnique,
+            "cursor_read" => Self::CursorRead,
             "swap" => Self::Swap,
             "push" => Self::Push,
             "pop" => Self::Pop,
@@ -106,9 +112,14 @@ impl VecMethod {
             | Self::Remove
             | Self::Clear
             | Self::Append => RuntimeAbi::ByRefMut,
-            Self::Len | Self::Get | Self::Contains | Self::IsEmpty | Self::Clone | Self::Join => {
-                RuntimeAbi::ByRef
-            }
+            Self::IsUnique
+            | Self::CursorRead
+            | Self::Len
+            | Self::Get
+            | Self::Contains
+            | Self::IsEmpty
+            | Self::Clone
+            | Self::Join => RuntimeAbi::ByRef,
         }
     }
 }

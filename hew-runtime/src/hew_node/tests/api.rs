@@ -17,12 +17,12 @@ fn unix_uri(path: &std::path::Path) -> String {
 
 fn addresses(values: &[&str]) -> *mut crate::vec::HewVec {
     // SAFETY: this fresh string vector moves into the consumed configuration.
-    let targets = unsafe { crate::vec::hew_vec_new_str() };
+    let mut targets = unsafe { crate::vec::hew_vec_new_str() };
     for seed in values {
         let text = string_from_str(seed);
         // SAFETY: push retains an independent owner for the vector.
         unsafe {
-            crate::vec::hew_vec_push_str(targets, text);
+            crate::vec::hew_vec_push_str(&raw mut targets, text);
             crate::string::hew_string_drop(text);
         }
     }

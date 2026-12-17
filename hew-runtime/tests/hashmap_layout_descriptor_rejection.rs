@@ -279,7 +279,7 @@ fn kernel_honours_snapshot_after_caller_mutates_descriptors() {
     };
 
     unsafe {
-        let m = hew_hashmap_new_with_layout(&raw const kl, &raw const vl);
+        let mut m = hew_hashmap_new_with_layout(&raw const kl, &raw const vl);
 
         // Mutate the caller's descriptor bytes AFTER construction. A
         // pointer-storing implementation would now silently switch to
@@ -304,7 +304,7 @@ fn kernel_honours_snapshot_after_caller_mutates_descriptors() {
         let v: i64 = 100;
         map_status::success(|result_out, fault_out| {
             hew_hashmap_insert_layout(
-                m,
+                &raw mut m,
                 (&raw const k).cast::<c_void>(),
                 (&raw const v).cast::<c_void>(),
                 result_out,
@@ -316,7 +316,7 @@ fn kernel_honours_snapshot_after_caller_mutates_descriptors() {
         let k2: i64 = 2;
         map_status::success(|result_out, fault_out| {
             hew_hashmap_insert_layout(
-                m,
+                &raw mut m,
                 (&raw const k2).cast::<c_void>(),
                 (&raw const v).cast::<c_void>(),
                 result_out,
@@ -326,7 +326,12 @@ fn kernel_honours_snapshot_after_caller_mutates_descriptors() {
 
         // Remove K=1 → snapshot drop_fn invoked twice (1× K, 1× V).
         let removed = map_status::success(|result_out, fault_out| {
-            hew_hashmap_remove_layout(m, (&raw const k).cast::<c_void>(), result_out, fault_out)
+            hew_hashmap_remove_layout(
+                &raw mut m,
+                (&raw const k).cast::<c_void>(),
+                result_out,
+                fault_out,
+            )
         });
         assert!(removed);
         assert_eq!(

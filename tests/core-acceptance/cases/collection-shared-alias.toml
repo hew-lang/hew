@@ -1,0 +1,12 @@
+[[case]]
+id = "collection-shared-alias"
+intent = "Copies at four and sixteen slots retain one backing until mutation."
+source = "cases/collection-shared-alias.hew"
+suites = ["acceptance", "safety"]
+timeout_seconds = 30
+engines = ["threads", "wasi", "vm"]
+workers = [2]
+
+[case.expected]
+stdout = "8\n32\n"
+exit = 0

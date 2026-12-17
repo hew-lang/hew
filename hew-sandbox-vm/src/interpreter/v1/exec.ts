@@ -42,6 +42,8 @@ import {
   cloneValue,
   compareUtf8,
   releaseVector,
+  releaseMap,
+  occupiedSlots,
   bytesValue,
   vectorStorage,
   vectorItems,
@@ -1422,23 +1424,9 @@ class ExecutorV1 {
             budget.checkStringGrowth(value, capacity, detached)
         : undefined;
     } else if (value.kind === "map") {
-      value.prepareInsert = budget
-        ? (staged, slot, key, item, copyKey) => {
-            const row = this.managed.row(type);
-            if (row.kind !== "map" && row.kind !== "set")
-              throw new Error("map has no canonical entry descriptor");
-            const entries = new Map(staged.entries);
-            entries.set(slot, {
-              key: copyKey
-                ? this.managed.copy(
-                    key,
-                    row.kind === "map" ? row.key : row.element,
-                  )
-                : key,
-              value: item,
-            });
-            budget.checkMutation(value, { ...staged, entries });
-          }
+      value.prepareMutation = budget
+        ? (capacity, detached, copiedKey) =>
+            budget.checkMapMutation(value, type, capacity, detached, copiedKey)
         : undefined;
     } else if (value.kind === "vector") {
       value.prepareMutation = budget
@@ -1474,8 +1462,7 @@ class ExecutorV1 {
                 ...value,
                 items,
                 offset: 0,
-                length: undefined,
-                storage: { ...storage, capacity, items, owners: 1 },
+                storage: { bytes: storage.bytes, capacity, items, owners: 1 },
               },
               detached,
             );
@@ -1953,9 +1940,8 @@ class ExecutorV1 {
       act.finishedReceiver = undefined;
   }
 
-  /// Bind a call or suspension operand according to the decision the boundary
-  /// owns: a copy or snapshot deep-clones, a move transfers and invalidates,
-  /// and a borrow passes the live value.
+  /// A copy or snapshot retains collection storage. A move transfers and
+  /// invalidates the source, and a borrow passes the live value.
   private boundary(act: Activation, operand: BoundaryOperand): VmValue {
     const value = this.read(act, operand.value);
     const budget = act.context.actor?.budget;
@@ -1970,7 +1956,11 @@ class ExecutorV1 {
         if (budget && type != null)
           budget.check([{ value: this.managed.copy(value, type), type }]);
         const copy = cloneValue(value);
-        if (!budget && transferable && type != null)
+        // A new collection handle needs its own admission callback. Its
+        // children already carry the source backing's typed descriptors.
+        if (type != null && (copy.kind === "vector" || copy.kind === "map"))
+          this.stampManaged(copy, type, act.context.actor);
+        else if (!budget && transferable && type != null)
           this.managed.stampGraph({ value: copy, type });
         if (type != null)
           act.managedInputs.push(
@@ -3179,12 +3169,6 @@ class ExecutorV1 {
               term.args[0] && act.managedTypes.get(term.args[0].value);
             const receiverLayout =
               receiverType == null ? undefined : this.managed.row(receiverType);
-            const elementType =
-              receiverLayout &&
-              (receiverLayout.kind === "vector" ||
-                receiverLayout.kind === "array")
-                ? receiverLayout.element
-                : undefined;
             const args = term.args.map((operand) =>
               this.boundary(act, operand),
             );
@@ -3194,7 +3178,7 @@ class ExecutorV1 {
               args,
               term.callbacks ?? [],
               term.result_member_shapes?.[1] ?? term.result_shape,
-              elementType,
+              receiverLayout,
             );
             this.runValueProgram(act, term, args, iterator);
             return;
@@ -3550,7 +3534,6 @@ class ExecutorV1 {
           capacity: count,
           owners: 1,
           bytes: false,
-          shareOnCopy: row.share_on_copy,
         };
         value = { kind: "vector", elementType: "", items: empty, storage };
         budget.check([{ value, type }]);
@@ -3904,9 +3887,11 @@ class ExecutorV1 {
           act.context.retainsTransferableFrame
             ? this.retainCleanup(
                 act,
-                (request.retained ?? [request.value]).map((value) => ({
+                (request.retained ?? [request.value]).map((value, index) => ({
                   value,
-                  type: request.retainedType ?? this.managed.type(value),
+                  type: Array.isArray(request.retainedType)
+                    ? request.retainedType[index % 2]!
+                    : (request.retainedType ?? this.managed.type(value)),
                 })),
               )
             : undefined;
@@ -5877,7 +5862,7 @@ class ExecutorV1 {
             break;
           }
           case "map":
-            for (const entry of [...value.entries.values()].reverse())
+            for (const entry of releaseMap(value).reverse())
               pending.push(entry.value, entry.key);
             break;
           case "generator":
@@ -11419,7 +11404,7 @@ function toComparable(value: VmValue): unknown {
     case "weak":
       return "Weak";
     case "map":
-      return [...value.entries.values()].map((entry) => [
+      return [...occupiedSlots(value.storage)].map((entry) => [
         toComparable(entry.key),
         toComparable(entry.value),
       ]);

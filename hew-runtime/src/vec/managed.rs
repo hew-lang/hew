@@ -2,9 +2,9 @@
 //! implementation remains the authority for allocation and element semantics.
 
 use super::{
-    abort_oob, bounds::checked_index, buffer_owner, buffer_start, capacity_for, hew_vec_append,
+    abort_oob, bounds::checked_index, buffer_start, capacity_for, handle, hew_vec_append,
     hew_vec_get_clone, hew_vec_make_unique, hew_vec_set_owned_move_release,
-    hew_vec_set_owned_release, owned_descriptor, HewValueLayout, HewVec,
+    hew_vec_set_owned_release, owned_descriptor, HewValueLayout, HewVec, OldVector,
 };
 use crate::coro_state::HewCoroState;
 use crate::owned_value_budget::{
@@ -14,23 +14,34 @@ use crate::owned_value_budget::{
 use crate::release_walker::HewReleaseCursor;
 use core::{ffi::c_void, ptr};
 use hew_cabi::managed::HEAP_EXCEEDED;
-use std::sync::atomic::Ordering;
 
+/// Run only after checking every other input. A shared receiver keeps its old
+/// physical reference through the mutation, including reads of borrowed inputs.
 unsafe fn prepare_backing(
     owner: &ValueOwner,
-    vector: *mut HewVec,
+    slot: *mut *mut HewVec,
     needed: usize,
-) -> Result<Option<BackingChange>, i32> {
-    // SAFETY: the caller lends the live vector through the checked mutation.
+) -> Result<(Option<BackingChange>, OldVector), i32> {
+    // SAFETY: caller supplies the validated handle slot and typed live inputs.
     unsafe {
+        let vector = *slot;
         let layout = owned_descriptor(vector);
         let width = crate::owned_value_budget::visit::slot_bytes(layout)?;
         let capacity = capacity_for((*vector).cap, needed).ok_or(HEAP_EXCEEDED)?;
         let bytes = width.checked_mul(capacity as u64).ok_or(HEAP_EXCEEDED)?;
-        let unique =
-            (*vector).data.is_null() || (*buffer_owner(vector)).load(Ordering::Acquire) == 1;
-        if capacity == (*vector).cap && unique {
-            return Ok(None);
+        if !super::hew_vec_is_unique(vector) {
+            let backing = owner
+                .prepare_backing_change(None, bytes, false)
+                .map_err(|_| HEAP_EXCEEDED)?;
+            let children = crate::owned_value_budget::prepare_vector_detach(owner, vector)?;
+            let detached = super::copy_vector(vector, capacity);
+            children.commit_vector(detached);
+            backing.commit(buffer_start(detached) as usize);
+            slot.write(detached);
+            return Ok((None, OldVector(vector)));
+        }
+        if capacity == (*vector).cap {
+            return Ok((None, OldVector(ptr::null_mut())));
         }
         let old = if (*vector).data.is_null() {
             None
@@ -42,10 +53,10 @@ unsafe fn prepare_backing(
                     .ok_or(HEAP_EXCEEDED)?,
             })
         };
-        owner
-            .prepare_backing_change(old, bytes, unique)
-            .map(Some)
-            .map_err(|_| HEAP_EXCEEDED)
+        let growth = owner
+            .prepare_backing_change(old, bytes, true)
+            .map_err(|_| HEAP_EXCEEDED)?;
+        Ok((Some(growth), OldVector(ptr::null_mut())))
     }
 }
 
@@ -70,28 +81,94 @@ unsafe fn element_permit(
     }
 }
 
+/// Push through a checked managed-storage boundary before changing any input.
+/// # Safety
+/// Vector slot, element and invocation are live and match the compiler descriptor.
+#[no_mangle]
+pub unsafe extern "C" fn hew_vec_push_managed(
+    slot: *mut *mut HewVec,
+    data: *const c_void,
+    moved: u32,
+    invocation: *const HewCoroState,
+) -> i32 {
+    // SAFETY: the caller lends the receiver slot and matching source.
+    unsafe {
+        let vector = handle(slot);
+        if vector.is_null() || (data.is_null() && super::vec_needs_slot_data(vector)) {
+            return hew_cabi::managed::UNDESCRIBED;
+        }
+        if let Some(owner) = invocation_owner(invocation) {
+            return push_bounded(slot, data, moved, &owner);
+        }
+        if moved != 0 {
+            super::hew_vec_push_owned_move(slot, data);
+        } else {
+            super::hew_vec_push_owned(slot, data);
+        }
+        0
+    }
+}
+
+#[inline(never)]
+unsafe fn push_bounded(
+    slot: *mut *mut HewVec,
+    data: *const c_void,
+    moved: u32,
+    owner: &ValueOwner,
+) -> i32 {
+    // SAFETY: caller retains all inputs until publication succeeds.
+    unsafe {
+        let vector = *slot;
+        let layout = *owned_descriptor(vector);
+        let index = (*vector).len;
+        let Some(needed) = index.checked_add(1) else {
+            return HEAP_EXCEEDED;
+        };
+        let element = match element_permit(owner.clone(), &layout, data, moved != 0) {
+            Ok(permit) => permit,
+            Err(status) => return status,
+        };
+        let (growth, _old) = match prepare_backing(owner, slot, needed) {
+            Ok(prepared) => prepared,
+            Err(status) => return status,
+        };
+        if moved != 0 {
+            super::hew_vec_push_owned_move(slot, data);
+        } else {
+            super::hew_vec_push_owned(slot, data);
+        }
+        if let Some(growth) = growth {
+            growth.commit(buffer_start(*slot) as usize);
+        }
+        if element
+            .commit(&layout, (**slot).data.add(index * layout.size).cast())
+            .is_err()
+        {
+            std::process::abort();
+        }
+        0
+    }
+}
+
 /// Detach shared vector storage before a checked mutation.
 /// # Safety
 /// The vector and optional invocation remain live through this exclusive call.
 #[no_mangle]
 pub unsafe extern "C" fn hew_vec_make_unique_managed(
-    vector: *mut HewVec,
+    slot: *mut *mut HewVec,
     invocation: *const HewCoroState,
 ) -> i32 {
+    // SAFETY: the caller exclusively lends its owner slot.
+    let vector = unsafe { handle(slot) };
     cabi_guard!(vector.is_null(), hew_cabi::managed::UNDESCRIBED);
     // SAFETY: source ownership is unchanged until exact preflight succeeds.
     unsafe {
         let Some(owner) = invocation_owner(invocation) else {
-            hew_vec_make_unique(vector);
+            hew_vec_make_unique(slot);
             return 0;
         };
-        let backing = match prepare_backing(&owner, vector, (*vector).len) {
-            Ok(backing) => backing,
-            Err(status) => return status,
-        };
-        hew_vec_make_unique(vector);
-        if let Some(backing) = backing {
-            backing.commit(buffer_start(vector) as usize);
+        if let Err(status) = prepare_backing(&owner, slot, (*vector).len) {
+            return status;
         }
         0
     }
@@ -102,13 +179,15 @@ pub unsafe extern "C" fn hew_vec_make_unique_managed(
 /// The checked index is in bounds; source and output cursor are live and typed.
 #[no_mangle]
 pub unsafe extern "C-unwind" fn hew_vec_set_managed(
-    vector: *mut HewVec,
+    slot: *mut *mut HewVec,
     index: i64,
     data: *const c_void,
     moved: u32,
     invocation: *const HewCoroState,
     cleanup: *mut *mut HewReleaseCursor,
 ) -> i32 {
+    // SAFETY: the caller exclusively lends its owner slot.
+    let vector = unsafe { handle(slot) };
     cabi_guard!(cleanup.is_null(), hew_cabi::managed::UNDESCRIBED);
     // SAFETY: caller retains cleanup writable; clear it before checking inputs.
     unsafe { cleanup.write(ptr::null_mut()) };
@@ -124,28 +203,27 @@ pub unsafe extern "C-unwind" fn hew_vec_set_managed(
         };
         let owner = invocation_owner(invocation);
         let layout = *owned_descriptor(vector);
-        let backing = match &owner {
-            Some(owner) => match prepare_backing(owner, vector, (*vector).len) {
-                Ok(backing) => backing,
-                Err(status) => return status,
-            },
-            None => None,
-        };
-        let element = match owner {
-            Some(owner) => match element_permit(owner, &layout, data, moved != 0) {
+        let element = match &owner {
+            Some(owner) => match element_permit(owner.clone(), &layout, data, moved != 0) {
                 Ok(element) => Some(element),
                 Err(status) => return status,
             },
             None => None,
         };
-        let displaced = if moved != 0 {
-            hew_vec_set_owned_move_release(vector, index, data)
+        let _old = if let Some(owner) = owner {
+            match prepare_backing(&owner, slot, (*vector).len) {
+                Ok((_, old)) => Some(old),
+                Err(status) => return status,
+            }
         } else {
-            hew_vec_set_owned_release(vector, index, data)
+            None
         };
-        if let Some(backing) = backing {
-            backing.commit(buffer_start(vector) as usize);
-        }
+        let displaced = if moved != 0 {
+            hew_vec_set_owned_move_release(slot, index, data)
+        } else {
+            hew_vec_set_owned_release(slot, index, data)
+        };
+        let vector = *slot;
         if let Some(element) = element {
             if element
                 .commit(
@@ -167,10 +245,12 @@ pub unsafe extern "C-unwind" fn hew_vec_set_managed(
 /// Both vectors have identical typed element layouts and remain live.
 #[no_mangle]
 pub unsafe extern "C" fn hew_vec_append_managed(
-    destination: *mut HewVec,
+    slot: *mut *mut HewVec,
     source: *const HewVec,
     invocation: *const HewCoroState,
 ) -> i32 {
+    // SAFETY: the caller exclusively lends its owner slot.
+    let destination = unsafe { handle(slot) };
     cabi_guard!(
         destination.is_null() || source.is_null(),
         hew_cabi::managed::UNDESCRIBED
@@ -178,7 +258,7 @@ pub unsafe extern "C" fn hew_vec_append_managed(
     // SAFETY: every source element remains borrowed until all plans succeed.
     unsafe {
         let Some(owner) = invocation_owner(invocation) else {
-            hew_vec_append(destination, source);
+            hew_vec_append(slot, source);
             return 0;
         };
         let count = (*source).len;
@@ -189,10 +269,6 @@ pub unsafe extern "C" fn hew_vec_append_managed(
             return HEAP_EXCEEDED;
         };
         let layout = *owned_descriptor(destination);
-        let backing = match prepare_backing(&owner, destination, needed) {
-            Ok(backing) => backing,
-            Err(status) => return status,
-        };
         let mut elements = Vec::with_capacity(count);
         for index in 0..count {
             let slot = (*source).data.add(index * layout.size).cast();
@@ -202,7 +278,12 @@ pub unsafe extern "C" fn hew_vec_append_managed(
             }
         }
         let first = (*destination).len;
-        hew_vec_append(destination, source);
+        let (backing, _old) = match prepare_backing(&owner, slot, needed) {
+            Ok(backing) => backing,
+            Err(status) => return status,
+        };
+        hew_vec_append(slot, source);
+        let destination = *slot;
         if let Some(backing) = backing {
             backing.commit(buffer_start(destination) as usize);
         }

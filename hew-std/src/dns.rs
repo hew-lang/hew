@@ -136,14 +136,14 @@ pub extern "C" fn hew_dns_last_error_kind() -> i32 {
 #[no_mangle]
 pub unsafe extern "C" fn hew_dns_resolve(hostname: *const HewString) -> *mut HewVec {
     // SAFETY: hew_vec_new_str allocates a valid string-typed HewVec.
-    let vec = unsafe { hew_cabi::vec::hew_vec_new_str() };
+    let mut vec = unsafe { hew_cabi::vec::hew_vec_new_str() };
     // SAFETY: forwarded borrowed hostname.
     for addr in unsafe { resolve(hostname) } {
         let ip = string_from_str(&addr.to_string());
         // SAFETY: vec is a live Vec<string>; push retains the borrowed managed
         // address. Release the producer owner after the vector acquires its own.
         unsafe {
-            hew_cabi::vec::hew_vec_push_str(vec, ip);
+            hew_cabi::vec::hew_vec_push_str(&raw mut vec, ip);
             string_release(ip);
         }
     }

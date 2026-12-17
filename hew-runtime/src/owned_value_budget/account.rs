@@ -209,7 +209,7 @@ impl ValueOwner {
         ledger.live += bytes;
         Ok(Acquisition {
             owner: self.clone(),
-            storage: storage.to_vec(),
+            storage: smallvec::SmallVec::from_slice(storage),
             committed: false,
         })
     }
@@ -524,7 +524,7 @@ impl Drop for BackingChange {
 #[derive(Debug)]
 pub struct Acquisition {
     pub(super) owner: ValueOwner,
-    pub(super) storage: Vec<ManagedStorage>,
+    pub(super) storage: smallvec::SmallVec<[ManagedStorage; 1]>,
     pub(super) committed: bool,
 }
 impl Acquisition {

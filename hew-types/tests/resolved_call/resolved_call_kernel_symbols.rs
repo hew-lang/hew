@@ -53,13 +53,65 @@ fn link_anchor_pull_runtime() {
 // about the *symbol*, not the ABI shape (the latter is covered by the
 // declarative_*_ffi_differential.rs gate family).
 
+extern "C-unwind" {
+    fn hew_hashmap_insert_layout(
+        m: *mut *mut c_void,
+        key: *const c_void,
+        val: *const c_void,
+        present: *mut bool,
+        fault: *mut *mut c_void,
+    ) -> i32;
+    fn hew_hashmap_remove_layout(
+        m: *mut *mut c_void,
+        key: *const c_void,
+        present: *mut bool,
+        fault: *mut *mut c_void,
+    ) -> i32;
+    fn hew_hashmap_remove_take_layout(
+        m: *mut *mut c_void,
+        key: *const c_void,
+        out: *mut c_void,
+        present: *mut bool,
+        fault: *mut *mut c_void,
+    ) -> i32;
+    fn hew_hashmap_clear_layout(m: *mut *mut c_void);
+    fn hew_hashset_insert_layout(
+        s: *mut *mut c_void,
+        elem: *const c_void,
+        present: *mut bool,
+        fault: *mut *mut c_void,
+    ) -> i32;
+    fn hew_hashset_remove_layout(
+        s: *mut *mut c_void,
+        elem: *const c_void,
+        present: *mut bool,
+        fault: *mut *mut c_void,
+    ) -> i32;
+    fn hew_hashset_clear_layout(s: *mut *mut c_void);
+    fn hew_hashset_clone_layout(s: *const c_void) -> *mut c_void;
+}
+
 extern "C" {
-    fn hew_hashmap_insert_layout(m: *mut c_void, key: *const c_void, val: *const c_void) -> bool;
-    fn hew_hashmap_get_layout(m: *const c_void, key: *const c_void) -> *const c_void;
-    fn hew_hashmap_contains_key_layout(m: *const c_void, key: *const c_void) -> bool;
-    fn hew_hashmap_remove_layout(m: *mut c_void, key: *const c_void) -> bool;
-    fn hew_hashmap_remove_take_layout(m: *mut c_void, key: *const c_void, out: *mut c_void)
-        -> bool;
+    fn hew_hashmap_cursor_next_layout(
+        m: *const c_void,
+        position: i64,
+        next: *mut i64,
+        key: *mut c_void,
+        value: *mut c_void,
+        status: *mut i32,
+    ) -> bool;
+    fn hew_hashmap_get_layout(
+        m: *const c_void,
+        key: *const c_void,
+        value: *mut *const c_void,
+        fault: *mut *mut c_void,
+    ) -> i32;
+    fn hew_hashmap_contains_key_layout(
+        m: *const c_void,
+        key: *const c_void,
+        present: *mut bool,
+        fault: *mut *mut c_void,
+    ) -> i32;
     fn hew_hashmap_len_layout(m: *const c_void) -> i64;
     fn hew_hashmap_keys_layout(m: *const c_void) -> *mut c_void;
     fn hew_hashmap_values_layout(m: *const c_void) -> *mut c_void;
@@ -69,15 +121,15 @@ extern "C" {
         v_offset: u64,
     ) -> *mut c_void;
     fn hew_hashmap_clone_layout(m: *const c_void) -> *mut c_void;
-    fn hew_hashmap_clear_layout(m: *mut c_void);
-    fn hew_hashset_insert_layout(s: *mut c_void, elem: *const c_void) -> bool;
-    fn hew_hashset_contains_layout(s: *const c_void, elem: *const c_void) -> bool;
-    fn hew_hashset_remove_layout(s: *mut c_void, elem: *const c_void) -> bool;
+    fn hew_hashset_contains_layout(
+        s: *const c_void,
+        elem: *const c_void,
+        present: *mut bool,
+        fault: *mut *mut c_void,
+    ) -> i32;
     fn hew_hashset_len_layout(s: *const c_void) -> i64;
     fn hew_hashset_is_empty_layout(s: *const c_void) -> bool;
     fn hew_hashset_to_vec_layout(s: *const c_void) -> *mut c_void;
-    fn hew_hashset_clone_layout(s: *const c_void) -> *mut c_void;
-    fn hew_hashset_clear_layout(s: *mut c_void);
 }
 
 /// Statically-known set of kernel symbols this gate has *proved linkable*.
@@ -87,6 +139,10 @@ extern "C" {
 /// necessary — half the wiring is not a green test.
 fn known_linked_kernel_symbols() -> HashMap<&'static str, *const ()> {
     let mut m: HashMap<&'static str, *const ()> = HashMap::new();
+    m.insert(
+        "hew_hashmap_cursor_next_layout",
+        hew_hashmap_cursor_next_layout as *const (),
+    );
     m.insert(
         "hew_hashmap_insert_layout",
         hew_hashmap_insert_layout as *const (),

@@ -178,21 +178,21 @@ fn aligned_vector_owners_survive_growth_slice_and_refill() {
     // SAFETY: callbacks and descriptors match Record; every fresh collection
     // and standalone owner is released once. No interior borrow spans mutation.
     unsafe {
-        let original = vec::hew_vec_new_with_elem_layout(&RECORD_LAYOUT);
+        let mut original = vec::hew_vec_new_with_elem_layout(&RECORD_LAYOUT);
         for number in 0..33 {
             let mut source = record("aligné\0value", number);
-            vec::hew_vec_push_owned(original, (&raw const source).cast());
+            vec::hew_vec_push_owned(&raw mut original, (&raw const source).cast());
             drop_record((&raw mut source).cast());
         }
         let copy = vec::hew_vec_clone_owned(original);
         let slice = vec::hew_vec_slice_range_owned(original, 3, 17);
-        vec::hew_vec_clear(original);
+        vec::hew_vec_clear(&raw mut original);
         assert_eq!((*original).len, 0);
         let mut replacement = record("reused", 99);
-        vec::hew_vec_push_owned(original, (&raw const replacement).cast());
+        vec::hew_vec_push_owned(&raw mut original, (&raw const replacement).cast());
         drop_record((&raw mut replacement).cast());
         vec::hew_vec_free_owned(original);
-        for (collection, first, count) in [(copy, 0, 33), (slice, 3, 14)] {
+        for (mut collection, first, count) in [(copy, 0, 33), (slice, 3, 14)] {
             assert_eq!((*collection).len, count);
             for index in 0..count {
                 let slot = vec::hew_vec_get_owned(collection, i64::try_from(index).unwrap())
@@ -202,7 +202,7 @@ fn aligned_vector_owners_survive_growth_slice_and_refill() {
             }
             // Releasing fewer live values than allocated slots also checks
             // that buffer deallocation retains the original capacity layout.
-            release_walker::hew_release_sync(vec::hew_vec_truncate_release(collection, 2));
+            release_walker::hew_release_sync(vec::hew_vec_truncate_release(&raw mut collection, 2));
             vec::hew_vec_free_owned(collection);
         }
     }
@@ -217,13 +217,13 @@ fn map_composite_copies_and_projections_survive_their_source() {
     // moves each input owner, extraction writes fresh storage, and all resulting
     // maps, vectors and standalone records have one balancing release.
     unsafe {
-        let original = hashmap::hew_hashmap_new_with_layout(&KEY_LAYOUT, &RECORD_LAYOUT);
+        let mut original = hashmap::hew_hashmap_new_with_layout(&KEY_LAYOUT, &RECORD_LAYOUT);
         for number in 0..32 {
             let key = record("clé\0key", number);
             let value = record("雪\0value", number * 10);
             assert!(map_status::success(|result_out, fault_out| {
                 hashmap::hew_hashmap_insert_layout(
-                    original,
+                    &raw mut original,
                     (&raw const key).cast(),
                     (&raw const value).cast(),
                     result_out,
@@ -231,7 +231,7 @@ fn map_composite_copies_and_projections_survive_their_source() {
                 )
             }));
         }
-        let copy = hashmap::hew_hashmap_clone_layout(original);
+        let mut copy = hashmap::hew_hashmap_clone_layout(original);
         let keys = hashmap::hew_hashmap_keys_layout(original);
         let values = hashmap::hew_hashmap_values_layout(original);
         let entries = hashmap::hew_hashmap_entries_layout(
@@ -260,7 +260,7 @@ fn map_composite_copies_and_projections_survive_their_source() {
         let mut removed = MaybeUninit::<Record>::uninit();
         assert!(map_status::success(|result_out, fault_out| {
             hashmap::hew_hashmap_remove_take_layout(
-                copy,
+                &raw mut copy,
                 (&raw const lookup).cast(),
                 removed.as_mut_ptr().cast(),
                 result_out,
@@ -301,12 +301,12 @@ fn set_composite_copy_and_projection_preserve_independent_elements() {
     // SAFETY: Record owners move into the set. The copy and vector each clone
     // them through RECORD_LAYOUT and each container receives one final release.
     unsafe {
-        let original = hashset::hew_hashset_new_with_layout(&KEY_LAYOUT);
+        let mut original = hashset::hew_hashset_new_with_layout(&KEY_LAYOUT);
         for number in 0..4 {
             let value = record("set\0element", number);
             assert!(map_status::success(|result_out, fault_out| {
                 hashset::hew_hashset_insert_layout(
-                    original,
+                    &raw mut original,
                     (&raw const value).cast(),
                     result_out,
                     fault_out,
@@ -317,7 +317,7 @@ fn set_composite_copy_and_projection_preserve_independent_elements() {
         let elements = hashset::hew_hashset_to_vec_layout(original);
         let borrowed = vec::hew_vec_get_owned(elements, 0);
         assert!(map_status::success(|result_out, fault_out| {
-            hashset::hew_hashset_remove_layout(original, borrowed, result_out, fault_out)
+            hashset::hew_hashset_remove_layout(&raw mut original, borrowed, result_out, fault_out)
         }));
         assert!(map_status::success(|result_out, fault_out| {
             hashset::hew_hashset_contains_layout(copy, borrowed, result_out, fault_out)
@@ -343,13 +343,13 @@ fn borrowed_insert_copies_inputs_before_replacement_or_growth() {
     // borrows them. The iterator's borrowed slots stay live until insertion
     // stages its copies, after which the map may resize and replace them.
     unsafe {
-        let map = hashmap::hew_hashmap_new_with_layout(&KEY_LAYOUT, &RECORD_LAYOUT);
+        let mut map = hashmap::hew_hashmap_new_with_layout(&KEY_LAYOUT, &RECORD_LAYOUT);
         for number in 0..11 {
             let mut key = record("copy\0key", number);
             let mut value = record("copy\0value", number * 10);
             assert!(map_status::success(|result_out, fault_out| {
                 hashmap::hew_hashmap_insert_clone_layout(
-                    map,
+                    &raw mut map,
                     (&raw const key).cast(),
                     (&raw const value).cast(),
                     result_out,
@@ -372,7 +372,7 @@ fn borrowed_insert_copies_inputs_before_replacement_or_growth() {
         hashmap::hew_hashmap_iter_free_layout(iterator);
         assert!(!map_status::success(|result_out, fault_out| {
             hashmap::hew_hashmap_insert_clone_layout(
-                map,
+                &raw mut map,
                 borrowed_key,
                 borrowed_value,
                 result_out,
@@ -400,11 +400,11 @@ fn borrowed_set_insert_retains_the_input_on_both_paths() {
     assert_eq!(LIVE_NUMBERS.load(Ordering::SeqCst), 0);
     // SAFETY: both local Records remain owned, and the set owns an independent copy.
     unsafe {
-        let set = hashset::hew_hashset_new_with_layout(&KEY_LAYOUT);
+        let mut set = hashset::hew_hashset_new_with_layout(&KEY_LAYOUT);
         let mut value = record("set\0copy", 1);
         assert!(map_status::success(|result_out, fault_out| {
             hashset::hew_hashset_insert_clone_layout(
-                set,
+                &raw mut set,
                 (&raw const value).cast(),
                 result_out,
                 fault_out,
@@ -412,7 +412,7 @@ fn borrowed_set_insert_retains_the_input_on_both_paths() {
         }));
         assert!(!map_status::success(|result_out, fault_out| {
             hashset::hew_hashset_insert_clone_layout(
-                set,
+                &raw mut set,
                 (&raw const value).cast(),
                 result_out,
                 fault_out,
@@ -470,14 +470,14 @@ fn zero_sized_value_callbacks_follow_logical_owners() {
     // SAFETY: unit slots have no payload bytes. Their callbacks track logical
     // ownership independently of representation size; map keys are plain i64.
     unsafe {
-        let map = hashmap::hew_hashmap_new_with_layout(
+        let mut map = hashmap::hew_hashmap_new_with_layout(
             &raw const hew_cabi::map::hew_layout_key_i64,
             &raw const layout,
         );
         for key in 0_i64..3 {
             assert!(map_status::success(|result_out, fault_out| {
                 hashmap::hew_hashmap_insert_clone_layout(
-                    map,
+                    &raw mut map,
                     (&raw const key).cast(),
                     (&raw const unit).cast(),
                     result_out,
@@ -487,10 +487,10 @@ fn zero_sized_value_callbacks_follow_logical_owners() {
         }
         assert_eq!(ZERO_OWNERS.load(Ordering::SeqCst), 3);
         let copy = hashmap::hew_hashmap_clone_layout(map);
-        assert_eq!(ZERO_OWNERS.load(Ordering::SeqCst), 6);
+        assert_eq!(ZERO_OWNERS.load(Ordering::SeqCst), 3);
         let values = hashmap::hew_hashmap_values_layout(map);
         assert_eq!(vec::hew_vec_len(values), 3);
-        assert_eq!(ZERO_OWNERS.load(Ordering::SeqCst), 9);
+        assert_eq!(ZERO_OWNERS.load(Ordering::SeqCst), 6);
         let key = 1_i64;
         let mut output = ();
         assert!(map_status::success(|result_out, fault_out| {
@@ -502,10 +502,10 @@ fn zero_sized_value_callbacks_follow_logical_owners() {
                 fault_out,
             )
         }));
-        assert_eq!(ZERO_OWNERS.load(Ordering::SeqCst), 10);
+        assert_eq!(ZERO_OWNERS.load(Ordering::SeqCst), 7);
         assert!(!map_status::success(|result_out, fault_out| {
             hashmap::hew_hashmap_insert_clone_layout(
-                map,
+                &raw mut map,
                 (&raw const key).cast(),
                 (&raw const unit).cast(),
                 result_out,
@@ -514,10 +514,15 @@ fn zero_sized_value_callbacks_follow_logical_owners() {
         }));
         assert_eq!(ZERO_OWNERS.load(Ordering::SeqCst), 10);
         assert!(map_status::success(|result_out, fault_out| {
-            hashmap::hew_hashmap_remove_layout(map, (&raw const key).cast(), result_out, fault_out)
+            hashmap::hew_hashmap_remove_layout(
+                &raw mut map,
+                (&raw const key).cast(),
+                result_out,
+                fault_out,
+            )
         }));
         assert_eq!(ZERO_OWNERS.load(Ordering::SeqCst), 9);
-        hashmap::hew_hashmap_clear_layout(map);
+        hashmap::hew_hashmap_clear_layout(&raw mut map);
         hashmap::hew_hashmap_free_layout(map);
         hashmap::hew_hashmap_free_layout(copy);
         vec::hew_vec_free_owned(values);
@@ -557,13 +562,13 @@ fn aligned_zero_sized_vector_preserves_callback_alignment() {
     // SAFETY: the descriptor matches the aligned logical slots and every
     // collection owner is released once.
     unsafe {
-        let vector = vec::hew_vec_new_with_elem_layout(&raw const layout);
+        let mut vector = vec::hew_vec_new_with_elem_layout(&raw const layout);
         for _ in 0..17 {
-            vec::hew_vec_push_owned(vector, (&raw const unit).cast());
+            vec::hew_vec_push_owned(&raw mut vector, (&raw const unit).cast());
         }
         let copy = vec::hew_vec_clone_owned(vector);
         let slice = vec::hew_vec_slice_range_owned(vector, 2, 7);
-        assert_eq!(ZERO_OWNERS.load(Ordering::SeqCst), 39);
+        assert_eq!(ZERO_OWNERS.load(Ordering::SeqCst), 22);
         vec::hew_vec_free_owned(vector);
         vec::hew_vec_free_owned(copy);
         vec::hew_vec_free_owned(slice);

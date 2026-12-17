@@ -140,6 +140,21 @@ pub unsafe extern "C" fn hew_managed_visit_vector(
     unsafe { visit_vector_range(pointer, 0, end, true, visitor) }
 }
 
+// Scalar slots have no graph. Text and bytes contribute capacity at
+// admission, but never contain providers needing freeze or rebind.
+fn needs_visit(layout: &HewValueLayout, kind: HewManagedWalkKind) -> bool {
+    use hew_cabi::value::HewTypeOwnershipKind;
+    // SAFETY: every caller holds the defining layout and its code root.
+    unsafe { layout.managed.as_ref() }.is_none_or(|managed| {
+        managed.visit.is_some()
+            && !(kind.is_transfer()
+                && matches!(
+                    layout.ownership_kind,
+                    HewTypeOwnershipKind::String | HewTypeOwnershipKind::Bytes
+                ))
+    })
+}
+
 /// Visit the cursor's remaining elements and, separately, its retained backing.
 /// # Safety
 /// The release owner pins this range and no destroyed prefix is included.
@@ -165,22 +180,28 @@ pub(crate) unsafe fn visit_vector_range(
             Ok(width) => width,
             Err(status) => return status,
         };
-        let plain = layout.ownership_kind == hew_cabi::value::HewTypeOwnershipKind::Plain
-            && layout.clone_fn.is_none()
-            && layout.drop_fn.is_none()
-            && layout.release_start.is_none();
-        let fresh = (*visitor).kind == HewManagedWalkKind::ClonePlan && !plain;
-        let capacity = if fresh { value.len } else { value.cap };
-        let Some(bytes) = width.checked_mul(capacity as u64) else {
+        let Some(bytes) = width.checked_mul(value.cap as u64) else {
             return HEAP_EXCEEDED;
         };
-        let identity = if fresh {
-            core::ptr::null()
-        } else {
-            crate::vec::buffer_start(pointer).cast_const().cast()
-        };
+        let identity = crate::vec::buffer_start(pointer).cast_const().cast();
         if backing {
             match storage(visitor, identity, bytes) {
+                SKIP_DESCENDANTS => return 0,
+                DESCEND => {}
+                failure => return failure,
+            }
+        }
+        if !needs_visit(layout, (*visitor).kind) {
+            return 0;
+        }
+        let cache = (*visitor).leaf_edges.filter(|_| {
+            backing
+                && start == 0
+                && end == value.len
+                && !needs_visit(layout, HewManagedWalkKind::PrepareTransfer)
+        });
+        if let Some(edges) = cache {
+            match edges((*visitor).context, identity, false) {
                 SKIP_DESCENDANTS => return 0,
                 DESCEND => {}
                 failure => return failure,
@@ -195,6 +216,9 @@ pub(crate) unsafe fn visit_vector_range(
             if status != 0 {
                 return status;
             }
+        }
+        if let Some(edges) = cache {
+            return edges((*visitor).context, identity, true);
         }
         0
     }
@@ -247,14 +271,25 @@ pub(crate) unsafe fn visit_map_range(
         else {
             return HEAP_EXCEEDED;
         };
-        let fresh = (*visitor).kind == HewManagedWalkKind::ClonePlan;
-        let identity = if fresh {
-            core::ptr::null()
-        } else {
-            value.entries.cast_const().cast()
-        };
+        let identity = value.entries.cast_const().cast();
         if backing {
             match storage(visitor, identity, bytes) {
+                SKIP_DESCENDANTS => return 0,
+                DESCEND => {}
+                failure => return failure,
+            }
+        }
+        if !needs_visit(key, (*visitor).kind) && !needs_visit(&value.val_layout, (*visitor).kind) {
+            return 0;
+        }
+        let cache = (*visitor).leaf_edges.filter(|_| {
+            backing
+                && start == 0
+                && !needs_visit(key, HewManagedWalkKind::PrepareTransfer)
+                && !needs_visit(&value.val_layout, HewManagedWalkKind::PrepareTransfer)
+        });
+        if let Some(edges) = cache {
+            match edges((*visitor).context, identity, false) {
                 SKIP_DESCENDANTS => return 0,
                 DESCEND => {}
                 failure => return failure,
@@ -272,6 +307,9 @@ pub(crate) unsafe fn visit_map_range(
                 }
             }
         }
+        if let Some(edges) = cache {
+            return edges((*visitor).context, identity, true);
+        }
         0
     }
 }
@@ -283,19 +321,8 @@ pub unsafe extern "C" fn hew_managed_visit_set(
     slot: *const c_void,
     visitor: *const HewManagedStorageVisitor,
 ) -> i32 {
-    cabi_guard!(visitor.is_null(), UNDESCRIBED);
-    cabi_guard!(slot.is_null(), 0);
-    // SAFETY: a set owns its underlying map; the temporary slot only lends it.
-    unsafe {
-        let set = slot
-            .cast::<*const crate::hashset::HewLayoutHashSet>()
-            .read();
-        if set.is_null() {
-            return 0;
-        }
-        let map = crate::hashset::managed_map(set);
-        hew_managed_visit_map((&raw const map).cast(), visitor)
-    }
+    // SAFETY: a set is a map with a zero-width value.
+    unsafe { hew_managed_visit_map(slot, visitor) }
 }
 
 /// # Safety
@@ -410,6 +437,7 @@ mod tests {
 
     fn visitor(walk: &mut Walk, kind: HewManagedWalkKind) -> HewManagedStorageVisitor {
         HewManagedStorageVisitor {
+            leaf_edges: None,
             context: (&raw mut *walk).cast(),
             storage: collect,
             kind,
@@ -445,19 +473,19 @@ mod tests {
         let sink = visitor(&mut walk, HewManagedWalkKind::Retain);
         // SAFETY: all slots use the canonical i64 element witness.
         unsafe {
-            let value = hew_vec_new_with_elem_layout(
+            let mut value = hew_vec_new_with_elem_layout(
                 &raw const crate::layout_intrinsics::hew_layout_val_i64,
             );
             for i in 0..4_i64 {
-                hew_vec_push_owned(value, (&raw const i).cast());
+                hew_vec_push_owned(&raw mut value, (&raw const i).cast());
             }
             let mut removed = -1_i64;
             assert_eq!(
-                hew_vec_remove_at_owned(value, 0, (&raw mut removed).cast()),
+                hew_vec_remove_at_owned(&raw mut value, 0, (&raw mut removed).cast()),
                 1
             );
             assert_eq!(removed, 0);
-            let alias = hew_vec_clone(value);
+            let mut alias = hew_vec_clone(value);
             assert_eq!(
                 hew_managed_visit_vector((&raw const value).cast(), &raw const sink),
                 0
@@ -468,9 +496,9 @@ mod tests {
             );
             assert_eq!(walk.retained.values().sum::<u64>(), 32);
             let item = 4_i64;
-            hew_vec_push_owned(alias, (&raw const item).cast());
+            hew_vec_push_owned(&raw mut alias, (&raw const item).cast());
             let item = 5_i64;
-            hew_vec_push_owned(alias, (&raw const item).cast());
+            hew_vec_push_owned(&raw mut alias, (&raw const item).cast());
             assert_eq!(
                 hew_managed_visit_vector((&raw const alias).cast(), &raw const sink),
                 0
@@ -482,15 +510,15 @@ mod tests {
     }
 
     #[test]
-    fn managed_vector_clone_plan_uses_live_length_and_retains_string_backing() {
+    fn managed_vector_clone_plan_retains_capacity_and_string_backing() {
         use crate::vec::{hew_vec_free_owned, hew_vec_new_with_elem_layout, hew_vec_push_owned};
         // SAFETY: descriptor, strings and vector remain live during every visit.
         unsafe {
-            let value = hew_vec_new_with_elem_layout(
+            let mut value = hew_vec_new_with_elem_layout(
                 &raw const crate::layout_intrinsics::hew_layout_val_string,
             );
             let text = hew_cabi::string::string_from_str("abc");
-            hew_vec_push_owned(value, (&raw const text).cast());
+            hew_vec_push_owned(&raw mut value, (&raw const text).cast());
             hew_cabi::string::string_release(text);
             let mut walk = Walk::default();
             let sink = visitor(&mut walk, HewManagedWalkKind::ClonePlan);
@@ -498,11 +526,8 @@ mod tests {
                 hew_managed_visit_vector((&raw const value).cast(), &raw const sink),
                 0
             );
-            assert_eq!(
-                walk.fresh, 8,
-                "clone allocates exact live length, not source capacity4"
-            );
-            assert_eq!(walk.retained.values().sum::<u64>(), 3);
+            assert_eq!(walk.fresh, 0);
+            assert_eq!(walk.retained.values().sum::<u64>(), 35);
             hew_vec_free_owned(value);
         }
     }

@@ -1,0 +1,12 @@
+[[case]]
+id = "collection-shared-counts"
+intent = "Copies at four and sixteen slots retain one backing until mutation."
+source = "cases/collection-shared-counts.hew"
+suites = ["acceptance", "safety"]
+timeout_seconds = 30
+engines = ["threads", "wasi", "vm"]
+workers = [2]
+
+[case.expected]
+stdout = "4\n16\n"
+exit = 0

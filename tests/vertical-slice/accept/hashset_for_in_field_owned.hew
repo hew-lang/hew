@@ -1,5 +1,5 @@
 // A HashSet<string> field produces an owned snapshot through IntoIterator.
-// The VecIter cursor owns the snapshot and each yielded string is dropped at
+// The HashSetIter cursor owns the snapshot and each yielded string is dropped at
 // iteration-scope exit. Elements "aa", "bbb", "cccc" have total length 9.
 type SetBox {
     s: HashSet<string>;

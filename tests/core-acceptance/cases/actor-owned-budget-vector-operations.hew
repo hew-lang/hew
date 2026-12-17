@@ -18,10 +18,9 @@ actor SmallDetach {
     }
 }
 
-// Taking either end only changes the independently owned Vec header. A
-// retained scalar source therefore needs no second backing allocation:
-// state8 + shared32 + reply8 =48 canonical managed bytes.
-#[max_heap(48)]
+// Both end removals write the vector. The first detaches the shared
+// four-slot backing and the second reuses it. State8 + old32 + new32.
+#[max_heap(72)]
 actor Ends {
     var values: Vec<i64>;
     receive fn take() -> i64 {
@@ -70,11 +69,9 @@ actor SmallAppend {
     }
 }
 
-// Owned Vec<string> copies allocate exactly len slots and retain the strings.
-// The local outer and inner capacity4 backings cost64. The stored inner
-// copy and get result each allocate one string slot8. The literal lives in
-// the program image and costs nothing: 64 + 8 + 8 =80.
-#[max_heap(80)]
+// Both copies of the inner vector retain its backing. The only heap
+// charges are the two four-slot backings. The literal is immortal.
+#[max_heap(64)]
 actor Copy {
     receive fn read() -> i64 {
         var inner: Vec<string> = Vec.new();
@@ -91,7 +88,7 @@ actor Copy {
     }
 }
 
-#[max_heap(79)]
+#[max_heap(63)]
 actor SmallCopy {
     receive fn read() -> i64 {
         var inner: Vec<string> = Vec.new();

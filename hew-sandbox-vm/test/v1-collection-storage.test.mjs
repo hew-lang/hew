@@ -1,5 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { resolveRuntime } from "../dist/interpreter/v1/shims.js";
+import { collectionOperation } from "../dist/interpreter/v1/value-operations.js";
 import {
   UNIT,
   byteVectorValue,
@@ -8,6 +10,7 @@ import {
   cloneValue,
   mutableVector,
   releaseVector,
+  releaseMap,
   sliceByteVector,
   stringValue,
   takeVectorEnd,
@@ -53,23 +56,35 @@ function elementWork(budget) {
 }
 
 test("mixed-end drains use linear element work for unique and shared storage", (t) => {
-  for (const size of [1024, 2048]) {
+  for (const size of [1024, 4096]) {
     for (const shared of [false, true]) {
       const work = elementWork(4 * size);
       const source = vector(
         work.watch(Array.from({ length: size }, (_, index) => int(index))),
       );
       const storage = vectorStorage(source);
-      storage.shareOnCopy = true;
       const cursor = shared ? cloneValue(source) : source;
+      // Shared cursors read by position. A unique cursor moves its slots.
+      const read = resolveRuntime({
+        family: "Vector",
+        detail: "Index",
+      }).shim;
+      const unique = resolveRuntime({
+        family: "Vector",
+        detail: "IsUnique",
+      }).shim;
+      const take = (reverse) =>
+        unique({}, [cursor]).value
+          ? takeVectorEnd(cursor, reverse)
+          : read({}, [cursor, int(reverse ? back - 1 : front)]);
       let front = 0;
       let back = size;
       while (front < back) {
         cursor.items = work.watch(cursor.items);
-        assert.equal(takeVectorEnd(cursor, false).value, BigInt(front++));
+        assert.equal(take(false).value, BigInt(front++));
         cursor.items = work.watch(cursor.items);
-        assert.equal(takeVectorEnd(cursor, true).value, BigInt(--back));
-        assert.equal(vectorLength(cursor), back - front);
+        assert.equal(take(true).value, BigInt(--back));
+        assert.equal(vectorLength(cursor), shared ? size : back - front);
       }
       t.diagnostic(
         `drain size=${size} shared=${shared} reads=${work.counts.reads} writes=${work.counts.writes}`,
@@ -97,8 +112,9 @@ test("managed end moves clear references and release only the ordered remainder"
     ["one", "two"],
   );
   const copied = cloneValue(value);
-  assert.equal(vectorStorage(copied).capacity, 2);
-  const remainder = releaseVector(value);
+  assert.equal(vectorStorage(copied), storage);
+  assert.deepEqual(releaseVector(value), []);
+  const remainder = releaseVector(copied);
   assert.deepEqual(
     remainder.map((item) => item.value),
     ["one", "two"],
@@ -108,11 +124,10 @@ test("managed end moves clear references and release only the ordered remainder"
   assert.equal(back.value, "back");
   front.release();
   back.release();
-  releaseVector(copied).forEach((item) => item.release());
 });
 
 test("back removal and refill use linear element work while retaining storage", (t) => {
-  for (const size of [1024, 2048]) {
+  for (const size of [1024, 4096]) {
     const steps = size * 2;
     const work = elementWork(4 * steps);
     const value = vector(
@@ -134,14 +149,15 @@ test("back removal and refill use linear element work while retaining storage", 
   }
 });
 
-test("shared plain end removal retains backing until a write detaches", () => {
+test("shared end removal detaches on the first write only", () => {
   const source = vector([int(1), int(2), int(3), int(4)]);
   const backing = vectorStorage(source);
-  backing.shareOnCopy = true;
   const cursor = cloneValue(source);
   assert.equal(takeVectorEnd(cursor, false).value, 1n);
+  const detached = vectorStorage(cursor);
+  assert.notEqual(detached, backing);
   assert.equal(takeVectorEnd(cursor, true).value, 4n);
-  assert.equal(vectorStorage(cursor), backing);
+  assert.equal(vectorStorage(cursor), detached);
   assert.deepEqual(
     source.items.map((item) => item.value),
     [1n, 2n, 3n, 4n],
@@ -163,7 +179,6 @@ test("shared plain end removal retains backing until a write detaches", () => {
 test("plain vectors retain capacity until a copy detaches for mutation", () => {
   const first = vector([int(1), int(2), int(3)]);
   const backing = vectorStorage(first);
-  backing.shareOnCopy = true;
   mutableVector(first, 4).items.push(int(4));
   assert.equal(backing.capacity, 6);
   const copy = cloneValue(first);
@@ -179,12 +194,14 @@ test("plain vectors retain capacity until a copy detaches for mutation", () => {
   assert.equal(copy.items[0].value, 9n);
 });
 
-test("managed vectors copy occupied elements into exact-length storage", () => {
+test("managed vectors retain their capacity and detach before a write", () => {
   const first = vector([stringValue("before")]);
   mutableVector(first, 4);
   const copy = cloneValue(first);
+  assert.equal(vectorStorage(copy), vectorStorage(first));
+  mutableVector(copy);
   assert.notEqual(vectorStorage(copy), vectorStorage(first));
-  assert.equal(vectorStorage(copy).capacity, 1);
+  assert.equal(vectorStorage(copy).capacity, 4);
   copy.items[0].append(stringValue(" after"));
   assert.equal(first.items[0].value, "before");
   assert.equal(copy.items[0].value, "before after");
@@ -245,3 +262,206 @@ test("empty bytes slices release spare capacity while empty clones retain it", (
   assert.equal(vectorStorage(copy).capacity, 16);
   assert.equal(copy.items[0].value, 2n);
 });
+
+function collection(family, operation, args) {
+  const pkg = {
+    value_capabilities: [
+      { capability: "Hash", ty: "i64" },
+      { capability: "Eq", ty: "i64" },
+    ],
+    variants: [
+      {
+        id: 0,
+        name: "Option",
+        runtime_tags: { OptionSome: 0, OptionNone: 1 },
+        cases: [{}, {}],
+      },
+    ],
+  };
+  const iterator = collectionOperation(
+    pkg,
+    { handler: "collection", family, operation },
+    args,
+    [0, 1],
+    0,
+  );
+  const result = iterator.next();
+  assert.ok(result.done);
+  return result.value;
+}
+
+for (const n of [32, 128]) {
+  test(`retaining ${n} plain vector aliases allocates no backing`, () => {
+    const work = elementWork(0);
+    const source = vector(
+      work.watch(Array.from({ length: n }, (_, i) => int(i))),
+    );
+    const storage = vectorStorage(source);
+    const aliases = Array.from({ length: n }, () => cloneValue(source));
+    assert.equal(storage.owners, n + 1);
+    for (const alias of aliases) {
+      assert.equal(vectorStorage(alias), storage);
+      assert.deepEqual(releaseVector(alias), []);
+    }
+    assert.equal(releaseVector(source).length, n);
+  });
+
+  test(`copying ${n} Rc slots retains no child before a write`, () => {
+    const cell = { refs: 2 * n, dying: false };
+    const rc = () => ({ kind: "rc", cell, closed: false });
+    const source = vector(Array.from({ length: n }, rc));
+    const map = collection("Map", "New", []);
+    for (let i = 0; i < n; i++)
+      collection("Map", "Insert", [map, int(i), rc()]);
+    const copy = cloneValue(source);
+    const alias = cloneValue(map);
+    assert.equal(cell.refs, 2 * n);
+    assert.equal(alias.storage, map.storage);
+    mutableVector(copy);
+    assert.equal(cell.refs, 3 * n);
+    mutableVector(copy);
+    assert.equal(cell.refs, 3 * n);
+    collection("Map", "Insert", [alias, int(n), int(1)]);
+    assert.equal(cell.refs, 4 * n);
+    assert.equal(map.storage.entries.size, n);
+    assert.equal(alias.storage.entries.size, n + 1);
+    assert.notEqual(alias.storage, map.storage);
+    assert.equal(releaseMap(map).length, n);
+    assert.equal(releaseMap(alias).length, n + 1);
+  });
+
+  test(`retaining a ${n}-entry set snapshot visits no slot`, () => {
+    const source = collection("Set", "New", []);
+    for (let i = 0; i < n; i++) collection("Set", "Insert", [source, int(i)]);
+    let visited = 0;
+    const entries = source.storage.entries;
+    for (const entry of entries.values()) {
+      const key = entry.key;
+      Object.defineProperty(entry, "key", {
+        get() {
+          visited++;
+          return key;
+        },
+      });
+    }
+    const copy = cloneValue(source);
+    assert.equal(visited, 0);
+    assert.equal(copy.storage, source.storage);
+    let position = int(0);
+    for (let i = 0; i < n; i++) {
+      const row = collection("Set", "CursorNext", [copy, position]);
+      assert.equal(row.tag, 0);
+      const [next, key] = row.payload[0].fields;
+      assert.equal(key.value, BigInt(i));
+      position = next;
+    }
+    assert.equal(collection("Set", "CursorNext", [copy, position]).tag, 1);
+    assert.equal(visited, n);
+    position = int(-1);
+    for (let i = n - 1; i >= 0; i--) {
+      const row = collection("Set", "CursorNext", [copy, position]);
+      const [next, key] = row.payload[0].fields;
+      assert.equal(key.value, BigInt(i));
+      position = next;
+    }
+    assert.equal(collection("Set", "CursorNext", [copy, position]).tag, 1);
+    assert.equal(visited, 2 * n);
+    assert.deepEqual(releaseMap(source), []);
+    assert.equal(releaseMap(copy).length, n);
+  });
+
+  test(`capturing ${n} strings retains only the vector`, () => {
+    const source = vector(
+      Array.from({ length: n }, (_, i) => stringValue(String(i))),
+    );
+    let clones = 0;
+    for (const text of source.items) {
+      const clone = text.clone.bind(text);
+      text.clone = () => {
+        clones++;
+        return clone();
+      };
+    }
+    const capture = cloneValue({
+      kind: "closure",
+      entries: [],
+      specialization: null,
+      environment: source,
+    });
+    assert.equal(clones, 0);
+    assert.equal(vectorStorage(source).owners, 2);
+    assert.equal(vectorStorage(capture.environment), vectorStorage(source));
+  });
+}
+
+test("a partially advanced cursor drains linearly after becoming unique", () => {
+  const swap = resolveRuntime({ family: "Vector", detail: "Swap" }).shim;
+  const read = resolveRuntime({ family: "Vector", detail: "Index" }).shim;
+  for (const n of [32, 128]) {
+    const work = elementWork(7 * n);
+    const values = vector(
+      work.watch(Array.from({ length: n }, (_, i) => int(i))),
+    );
+    const cursor = cloneValue(values);
+    assert.equal(read({}, [cursor, int(0)]).value, 0n);
+    releaseVector(values);
+    for (let i = 1; i < n; i++) {
+      swap({}, [cursor, int(0), int(1)]);
+      assert.equal(takeVectorEnd(cursor, false).value, BigInt(i));
+    }
+    assert.equal(releaseVector(cursor)[0].value, 0n);
+  }
+});
+
+for (const n of [32, 128]) {
+  test(`a shared map of ${n} vectors copies just its table on the first insert`, () => {
+    const table = collection("Map", "New", []);
+    const original = table.storage;
+    for (let i = 0; i < n; i++)
+      collection("Map", "Insert", [table, int(i), vector([int(i)])]);
+    assert.equal(table.storage, original);
+    const first = original.entries.get(0).value;
+    const inner = vectorStorage(first);
+    let visits = 0;
+    const watch = (entries) => {
+      const iterate = entries[Symbol.iterator].bind(entries);
+      entries[Symbol.iterator] = function* () {
+        for (const pair of iterate()) {
+          visits++;
+          yield pair;
+        }
+      };
+    };
+    watch(original.entries);
+    const writer = cloneValue(table);
+    const cursor = cloneValue(table);
+    assert.equal(visits, 0);
+    assert.equal(inner.owners, 1);
+    collection("Map", "Insert", [writer, int(n), vector([])]);
+    assert.equal(visits, n);
+    assert.equal(inner.owners, 2);
+    const detached = writer.storage;
+    assert.notEqual(detached, original);
+    const child = detached.entries.get(0).value;
+    assert.equal(vectorStorage(child), inner);
+    watch(detached.entries);
+    collection("Map", "Insert", [writer, int(n + 1), vector([])]);
+    assert.equal(writer.storage, detached);
+    assert.equal(visits, n);
+    mutableVector(child).items[0] = int(42);
+    assert.equal(inner.owners, 1);
+    const row = collection("Map", "CursorNext", [cursor, int(0)]);
+    const [next, key, read] = row.payload[0].fields;
+    assert.equal(next.value, 1n);
+    assert.equal(key.value, 0n);
+    assert.equal(vectorStorage(read), inner);
+    assert.equal(inner.owners, 2);
+    assert.equal(vectorElement(read, 0).value, 0n);
+    assert.equal(vectorElement(child, 0).value, 42n);
+    assert.deepEqual(releaseMap(cursor), []);
+    releaseVector(read);
+    for (const owner of [table, writer])
+      for (const { value } of releaseMap(owner)) releaseVector(value);
+    assert.equal(inner.owners, 0);
+  });
+}

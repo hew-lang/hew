@@ -8,6 +8,8 @@ import {
 import {
   byteVectorValue,
   cloneValue,
+  mutableVector,
+  releaseVector,
   stringValue,
   vectorStorage,
 } from "../dist/interpreter/values.js";
@@ -17,7 +19,7 @@ const rows = [
   { id: 0, slot_bytes: "8", kind: "scalar" },
   { id: 1, slot_bytes: "8", kind: "string" },
   { id: 2, slot_bytes: "8", kind: "bytes" },
-  { id: 3, slot_bytes: "8", kind: "vector", element: 0, share_on_copy: true },
+  { id: 3, slot_bytes: "8", kind: "vector", element: 0 },
 ];
 const integer = (value) => ({ kind: "i64", value: BigInt(value) });
 
@@ -49,7 +51,6 @@ test("unbounded descriptor propagation does not acquire opaque payloads", () => 
   assert.equal(layouts.measure([{ value, type: 5 }]).live, 8n);
   assert.equal(layouts.type(values), 3);
   assert.equal(layouts.type(values.items[0]), 0);
-  assert.equal(vectorStorage(values).shareOnCopy, true);
   const bounded = new ManagedBudget(layouts, 64n);
   assert.throws(() => bounded.retain({ value, type: 5 }), HeapExceeded);
   assert.equal(bounded.liveBytes, 0n);
@@ -164,7 +165,7 @@ test("zero permits primitive SSA values but refuses a stored scalar slot", () =>
 test("managed capacity multiplication refuses u64 overflow without acquisition", () => {
   const layouts = new ManagedLayouts([
     { id: 0, slot_bytes: "18446744073709551615", kind: "scalar" },
-    { id: 1, slot_bytes: "8", kind: "vector", element: 0, share_on_copy: true },
+    { id: 1, slot_bytes: "8", kind: "vector", element: 0 },
   ]);
   const budget = new ManagedBudget(layouts, 0xffffffffffffffffn);
   const value = {
@@ -294,7 +295,7 @@ test("a refused machine-state claim preserves the queued state and its receipt",
 
 test("a deep shared payload has the same size in a gauge and an actor budget", () => {
   const layouts = new ManagedLayouts([
-    { id: 0, slot_bytes: "8", kind: "vector", element: 0, share_on_copy: true },
+    { id: 0, slot_bytes: "8", kind: "vector", element: 0 },
     { id: 1, slot_bytes: "8", kind: "string" },
   ]);
   let value = { kind: "vector", elementType: "", items: [] };
@@ -349,3 +350,111 @@ test("hot heap counters follow backing identity, growth and final release", () =
     freed: 35n,
   });
 });
+
+for (const n of [32, 128]) {
+  test(`a budget for ${n} string slots admits a second alias only`, () => {
+    const layouts = new ManagedLayouts([
+      ...rows,
+      { id: 4, slot_bytes: "8", kind: "vector", element: 1 },
+    ]);
+    const value = {
+      kind: "vector",
+      elementType: "",
+      items: Array.from({ length: n }, () => stringValue("a")),
+    };
+    const budget = new ManagedBudget(layouts, BigInt(n * 9));
+    const first = budget.retain({ value, type: 4 });
+    budget.check([{ value: layouts.copy(value, 4), type: 4 }]);
+    const copy = cloneValue(value);
+    const second = budget.retain({ value: copy, type: 4 });
+    assert.equal(budget.liveBytes, BigInt(n * 9));
+    assert.throws(
+      () =>
+        budget.checkMutation(
+          copy,
+          { ...copy, storage: { ...vectorStorage(copy), owners: 1 } },
+          true,
+        ),
+      HeapExceeded,
+    );
+    first.release();
+    assert.equal(budget.liveBytes, BigInt(n * 9));
+    second.release();
+    assert.equal(budget.liveBytes, 0n);
+  });
+}
+
+for (const n of [32, 128]) {
+  test(`transfer of ${n} string slots reuses immutable accounting until mutation`, () => {
+    const layouts = new ManagedLayouts([
+      ...rows,
+      { id: 4, slot_bytes: "8", kind: "vector", element: 1 },
+    ]);
+    let reads = 0;
+    const items = new Proxy(
+      Array.from({ length: n }, () => stringValue("x")),
+      {
+        get(array, property, receiver) {
+          if (typeof property === "string" && /^\d+$/.test(property)) reads++;
+          return Reflect.get(array, property, receiver);
+        },
+      },
+    );
+    const source = { kind: "vector", elementType: "", items };
+    const copy = cloneValue(source);
+    const root = { value: copy, type: 4 };
+    const bytes = BigInt(n * 9);
+    const recipient = new ManagedBudget(layouts, bytes);
+    recipient.check([root]);
+    const lease = recipient.retain(root);
+    assert.equal(reads, n);
+    assert.equal(recipient.liveBytes, bytes);
+    lease.release();
+    releaseVector(copy);
+    const slots = mutableVector(source).items;
+    slots[0].release();
+    slots[0] = stringValue("xx");
+    const after = cloneValue(source);
+    assert.throws(
+      () => recipient.retain({ value: after, type: 4 }),
+      HeapExceeded,
+    );
+    assert.equal(recipient.liveBytes, 0n);
+  });
+
+  test(`a map with ${n} occupied slots reserves one level before detaching`, () => {
+    const layouts = new ManagedLayouts([
+      ...rows,
+      { id: 4, slot_bytes: "8", kind: "map", key: 0, value: 1 },
+    ]);
+    const capacity = n * 2;
+    const storage = {
+      owners: 1,
+      capacity,
+      tombstones: new Set(),
+      entries: new Map(
+        Array.from({ length: n }, (_, i) => [
+          i,
+          { key: integer(i), value: stringValue("x") },
+        ]),
+      ),
+    };
+    const source = { kind: "map", storage };
+    const bytes = BigInt(capacity * 16 + n);
+    const budget = new ManagedBudget(layouts, bytes);
+    const first = budget.retain({ value: source, type: 4 });
+    const copy = cloneValue(source);
+    const second = budget.retain({ value: copy, type: 4 });
+    assert.equal(budget.liveBytes, bytes);
+    assert.throws(
+      () => budget.checkMapMutation(copy, 4, capacity, true),
+      HeapExceeded,
+    );
+    assert.equal(copy.storage, storage);
+    assert.equal(storage.owners, 2);
+    assert.equal(budget.liveBytes, bytes);
+    first.release();
+    second.release();
+    assert.equal(budget.liveBytes, 0n);
+  });
+}

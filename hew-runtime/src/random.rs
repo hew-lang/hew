@@ -307,7 +307,9 @@ pub unsafe extern "C" fn hew_random_randint(lo: i64, hi: i64) -> i64 {
     clippy::cast_possible_truncation,
     reason = "shuffle index is bounded by vec length"
 )]
-pub unsafe extern "C" fn hew_random_shuffle_i64(v: *mut HewVec) {
+pub unsafe extern "C" fn hew_random_shuffle_i64(slot: *mut *mut HewVec) {
+    // SAFETY: the non-null slot lends a live handle.
+    let v = unsafe { slot.as_ref().copied().unwrap_or(std::ptr::null_mut()) };
     // SAFETY: caller guarantees `v` is either null or a valid HewVec pointer.
     if unsafe { validate_vec_shape(v, mem::size_of::<i64>(), "hew_random_shuffle_i64") }.is_none() {
         return;
@@ -319,7 +321,8 @@ pub unsafe extern "C" fn hew_random_shuffle_i64(v: *mut HewVec) {
     }
     // SAFETY: `v` is non-null with > 1 elements; uniqueness precedes data read.
     unsafe {
-        crate::vec::hew_vec_make_unique(v);
+        crate::vec::hew_vec_make_unique(slot);
+        let v = *slot;
         let data = (*v).data.cast::<i64>();
         MT_STATE.with(|s| {
             let mut st = s.borrow_mut();
@@ -451,8 +454,8 @@ mod tests {
         crate::hew_clear_error();
         // SAFETY: test creates and frees the vector around the invalid-shape call.
         unsafe {
-            let v = crate::vec::hew_vec_new_str();
-            hew_random_shuffle_i64(v);
+            let mut v = crate::vec::hew_vec_new_str();
+            hew_random_shuffle_i64(&raw mut v);
             let error = crate::hew_last_error();
             assert!(
                 !error.is_null(),
@@ -482,9 +485,9 @@ mod tests {
     fn choices_vec_keeps_a_rounded_draw_inside_the_population() {
         // SAFETY: the vector owns one f64, remains live through the call and is freed once.
         unsafe {
-            let weights = crate::vec::hew_vec_new_f64();
+            let mut weights = crate::vec::hew_vec_new_f64();
             let total = f64::from_bits(1);
-            crate::vec::hew_vec_push_f64(weights, total);
+            crate::vec::hew_vec_push_f64(&raw mut weights, total);
             hew_random_seed(0);
             assert_eq!(hew_random_choices_vec(weights, total, 1), 0);
             crate::vec::hew_vec_free(weights);
@@ -520,16 +523,16 @@ mod tests {
     fn wave4b_random_shuffle_i64_unique_and_short_vecs() {
         // SAFETY: allocates valid i64 vectors, clones for CoW, shuffles, and frees both.
         unsafe {
-            let empty = crate::vec::hew_vec_new_i64();
-            hew_random_shuffle_i64(empty);
+            let mut empty = crate::vec::hew_vec_new_i64();
+            hew_random_shuffle_i64(&raw mut empty);
             crate::vec::hew_vec_free(empty);
 
-            let v = crate::vec::hew_vec_new_i64();
+            let mut v = crate::vec::hew_vec_new_i64();
             for x in [10_i64, 20, 30, 40] {
-                crate::vec::hew_vec_push_i64(v, x);
+                crate::vec::hew_vec_push_i64(&raw mut v, x);
             }
             let clone = crate::vec::hew_vec_clone(v);
-            hew_random_shuffle_i64(v);
+            hew_random_shuffle_i64(&raw mut v);
             assert_eq!(crate::vec::hew_vec_len(clone), 4);
             for (idx, expected) in [10_i64, 20, 30, 40].into_iter().enumerate() {
                 assert_eq!(

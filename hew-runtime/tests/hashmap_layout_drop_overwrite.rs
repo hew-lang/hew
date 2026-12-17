@@ -119,7 +119,7 @@ fn overwrite_drops_old_v_once_and_never_drops_stored_k() {
     };
 
     unsafe {
-        let m = hew_hashmap_new_with_layout(&raw const kl, &raw const vl);
+        let mut m = hew_hashmap_new_with_layout(&raw const kl, &raw const vl);
 
         let key: i64 = 42;
         let v1: i64 = 100;
@@ -128,7 +128,7 @@ fn overwrite_drops_old_v_once_and_never_drops_stored_k() {
         // Insert (vacant): no drops at all.
         let was_new = map_status::success(|result_out, fault_out| {
             hew_hashmap_insert_layout(
-                m,
+                &raw mut m,
                 (&raw const key).cast::<c_void>(),
                 (&raw const v1).cast::<c_void>(),
                 result_out,
@@ -142,7 +142,7 @@ fn overwrite_drops_old_v_once_and_never_drops_stored_k() {
         // Insert (overwrite): old V dropped exactly once; stored K never dropped.
         let was_new = map_status::success(|result_out, fault_out| {
             hew_hashmap_insert_layout(
-                m,
+                &raw mut m,
                 (&raw const key).cast::<c_void>(),
                 (&raw const v2).cast::<c_void>(),
                 result_out,
@@ -202,13 +202,13 @@ fn plain_v_overwrite_does_not_invoke_drop() {
     };
 
     unsafe {
-        let m = hew_hashmap_new_with_layout(&raw const kl, &raw const vl);
+        let mut m = hew_hashmap_new_with_layout(&raw const kl, &raw const vl);
         let key: i64 = 7;
         let v1: i64 = 1;
         let v2: i64 = 2;
         map_status::success(|result_out, fault_out| {
             hew_hashmap_insert_layout(
-                m,
+                &raw mut m,
                 (&raw const key).cast::<c_void>(),
                 (&raw const v1).cast::<c_void>(),
                 result_out,
@@ -217,7 +217,7 @@ fn plain_v_overwrite_does_not_invoke_drop() {
         });
         map_status::success(|result_out, fault_out| {
             hew_hashmap_insert_layout(
-                m,
+                &raw mut m,
                 (&raw const key).cast::<c_void>(),
                 (&raw const v2).cast::<c_void>(),
                 result_out,

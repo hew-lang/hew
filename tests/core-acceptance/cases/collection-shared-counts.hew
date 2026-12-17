@@ -1,0 +1,29 @@
+fn check(n: i64) {
+    let item: Rc<i64> = Rc.new(7);
+    var vector: Vec<Rc<i64>> = [];
+    var table: HashMap<i64, Rc<i64>> = HashMap.new();
+    for i in 0..n {
+        vector.push(item);
+        table.insert(i, item);
+    }
+    let before = item.strong_count();
+    var copy = vector;
+    assert(item.strong_count() == before);
+    var other = table;
+    assert(item.strong_count() == before);
+    var cursor = table.into_iter();
+    assert(item.strong_count() == before);
+    copy.push(item);
+    assert(item.strong_count() == before + n + 1);
+    other.insert(n, item);
+    assert(item.strong_count() == before + 2 * n + 2);
+    assert(other.len() == n + 1 && copy.len() == n + 1);
+    assert(vector.len() == n && table.len() == n);
+    assert(cursor.next().is_some());
+    println(n);
+}
+
+fn main() {
+    check(4);
+    check(16);
+}

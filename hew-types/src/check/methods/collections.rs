@@ -1102,6 +1102,26 @@ impl Checker {
         args: &[CallArg],
         span: &Span,
     ) -> Ty {
+        // The std cursor owns the backing. Only its implementation may
+        // advance the physical slot and acquire a copy of an occupied entry.
+        if method == "cursor_next" && self.current_module.as_deref() == Some("std.builtins") {
+            self.check_arity(args, 1, method, span);
+            if let Some(arg) = args.first() {
+                let (expr, sp) = arg.expr();
+                self.check_against(expr, sp, &Ty::I64);
+            }
+            let fields = match kind {
+                CollectionKind::HashMap => {
+                    self.record_resolved_hashmap_call(method, &cx.key, &cx.val, span);
+                    vec![Ty::I64, cx.key.clone(), cx.val.clone()]
+                }
+                CollectionKind::HashSet => {
+                    self.record_resolved_hashset_call(method, &cx.elem, span);
+                    vec![Ty::I64, cx.elem.clone()]
+                }
+            };
+            return Ty::option(Ty::Tuple(fields));
+        }
         let Some(desc) = collection_method_desc(kind, method) else {
             return self.collection_method_fallback(receiver_expr, kind, cx, method, args, span);
         };
@@ -1360,6 +1380,29 @@ impl Checker {
             .cloned()
             .unwrap_or(Ty::Var(TypeVar::fresh()));
         let _ = self.validate_vec_element_type(&elem_ty, span);
+        // Only the std cursor can establish that the vector is shared.
+        // An affine element never reaches the owning read on that branch.
+        if matches!(method, "cursor_is_unique" | "cursor_read") {
+            if self.current_module.as_deref() != Some("std.builtins") {
+                self.report_error(
+                    TypeErrorKind::UndefinedMethod,
+                    span,
+                    format!("no method `{method}` on Vec"),
+                );
+                return Ty::Error;
+            }
+            self.check_arity(args, usize::from(method == "cursor_read"), method, span);
+            if let Some(arg) = args.first() {
+                let (expr, sp) = arg.expr();
+                self.check_against(expr, sp, &Ty::I64);
+            }
+            self.record_resolved_vec_call(method, &elem_ty, span);
+            return if method == "cursor_read" {
+                elem_ty
+            } else {
+                Ty::Bool
+            };
+        }
         let runtime_method_declared = self
             .lookup_builtin_vec_method_sig(type_args, method)
             .is_some();

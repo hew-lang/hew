@@ -2,6 +2,10 @@ import type { RuntimeContinuation } from "./shims.js";
 import {
   UNIT,
   mutableVector,
+  writableVectorSlots,
+  occupiedSlots,
+  type MapStorage,
+  type VmMap,
   vectorItems,
   vectorLength,
   vectorElement,
@@ -13,6 +17,7 @@ import {
 import {
   runtimeTag,
   type PackageV1,
+  type ManagedType,
   type ValueComponentCapabilities,
 } from "./package.js";
 import { ShimFault } from "./shims.js";
@@ -35,7 +40,8 @@ export type ValueRequest =
       value: VmValue;
       onFault?: VmValue;
       retained?: readonly VmValue[];
-      retainedType?: number;
+      /** Map cleanup alternates key and value slots in release order. */
+      retainedType?: number | [number, number];
     };
 export type ValueProgram = Generator<ValueRequest, VmValue, VmValue>;
 
@@ -279,10 +285,43 @@ export function* selectedValue(
   return boolean(ordering === "LessEqual" || ordering === "GreaterEqual");
 }
 
-type MapValue = Extract<VmValue, { kind: "map" }>;
-type Entry = { key: VmValue; value: VmValue };
-function ordered(entries: Map<string, Entry>): Map<string, Entry> {
-  return new Map([...entries].sort(([a], [b]) => Number(a) - Number(b)));
+function emptyTable(capacity: number): MapStorage {
+  return { owners: 1, entries: new Map(), tombstones: new Set(), capacity };
+}
+
+/** Grow by moving a unique table's slots, or copy just this level of a
+ * shared table. Callbacks and quota admission finish before ownership moves. */
+function publishTable(
+  receiver: VmMap,
+  staged: MapStorage,
+  copiedKey?: VmValue,
+): MapStorage {
+  const old = receiver.storage;
+  const detached = old.owners > 1;
+  receiver.prepareMutation?.(staged.capacity, detached, copiedKey);
+  if (detached) {
+    const result = staged === old ? emptyTable(old.capacity) : staged;
+    if (staged === old) result.tombstones = new Set(old.tombstones);
+    for (const [slot, entry] of staged.entries) {
+      result.entries.set(slot, {
+        key: cloneValue(entry.key),
+        value: cloneValue(entry.value),
+      });
+    }
+    old.owners--;
+    staged = result;
+  }
+  if (detached) {
+    receiver.storage = staged;
+  } else if (old !== staged) {
+    // A resize replaces the table's slots without replacing its unique owner.
+    old.entries = staged.entries;
+    old.capacity = staged.capacity;
+    old.tombstones = staged.tombstones;
+  }
+  receiver.storage.retained = undefined;
+  if (old !== staged) receiver.storageChanged?.();
+  return receiver.storage;
 }
 
 /** Map and set equality, as native runs it: equal lengths, then each entry of
@@ -291,7 +330,7 @@ function ordered(entries: Map<string, Entry>): Map<string, Entry> {
 function* keyedEquality(
   pkg: PackageV1,
   plan: PackageV1["value_capabilities"][number],
-  left: MapValue,
+  left: VmMap,
   right: VmValue | undefined,
 ): ValueProgram {
   if (plan.capability !== "Eq")
@@ -303,15 +342,16 @@ function* keyedEquality(
   const keyHash = components[components.length - 1];
   if (!keyEq || !keyHash || components.length < 2)
     throw new Error("map equality lacks its checked key selections");
-  if (left.entries.size !== right.entries.size) return boolean(false);
-  for (const entry of ordered(left.entries).values()) {
-    const found = yield* probe(pkg, right, entry.key, [
+  if (left.storage.entries.size !== right.storage.entries.size)
+    return boolean(false);
+  for (const entry of occupiedSlots(left.storage)) {
+    const found = yield* probe(pkg, right.storage, entry.key, [
       keyHash.selected,
       keyEq.selected,
     ]);
     if (!found.found) return boolean(false);
     if (!valueEq) continue;
-    const other = right.entries.get(found.slot)!;
+    const other = right.storage.entries.get(found.slot)!;
     const equal = yield* selectedValue(pkg, valueEq.selected, [
       entry.value,
       other.value,
@@ -325,28 +365,28 @@ function* keyedEquality(
 
 function* probe(
   pkg: PackageV1,
-  table: MapValue,
+  table: MapStorage,
   key: VmValue,
   callbacks: number[],
-): Generator<ValueRequest, { slot: string; found: boolean }, VmValue> {
+): Generator<ValueRequest, { slot: number; found: boolean }, VmValue> {
   const hash = yield* selectedValue(pkg, callbacks[0]!, [key]);
   if (hash.kind !== "i64") throw new Error("Hash returned a non-integer value");
-  const capacity = table.capacity ?? INITIAL_CAPACITY;
+  const capacity = table.capacity;
   const start = homeSlot(hash.value, capacity);
   let slot = start;
   let vacant: number | null = null;
   do {
-    const entry = table.entries.get(String(slot));
+    const entry = table.entries.get(slot);
     if (entry) {
       const equal = yield* selectedValue(pkg, callbacks[1]!, [entry.key, key]);
       if (equal.kind !== "bool")
         throw new Error("Eq returned a non-boolean value");
-      if (equal.value) return { slot: String(slot), found: true };
-    } else if (table.tombstones?.has(slot)) vacant ??= slot;
-    else return { slot: String(vacant ?? slot), found: false };
+      if (equal.value) return { slot, found: true };
+    } else if (table.tombstones.has(slot)) vacant ??= slot;
+    else return { slot: vacant ?? slot, found: false };
     slot = nextSlot(slot, capacity);
   } while (slot !== start);
-  if (vacant !== null) return { slot: String(vacant), found: false };
+  if (vacant !== null) return { slot: vacant, found: false };
   throw new Error("collection has no empty slot");
 }
 
@@ -440,10 +480,14 @@ export function* collectionOperation(
   args: VmValue[],
   callbacks: number[],
   shape: number | null | undefined,
-  elementType?: number,
+  layout?: ManagedType,
 ): ValueProgram {
   const { family, operation } = request;
   if (family === "Vector") {
+    const elementType =
+      layout?.kind === "vector" || layout?.kind === "array"
+        ? layout.element
+        : undefined;
     const receiver = args[0];
     if (receiver?.kind !== "vector")
       throw new Error("vector operation has no vector");
@@ -468,9 +512,9 @@ export function* collectionOperation(
           "vector_bounds",
           `vector index ${at} out of bounds for length ${vectorLength(receiver)}`,
         );
-      mutableVector(receiver);
-      const old = receiver.items[at]!;
-      receiver.items[at] = args[2]!;
+      const { items, front = 0 } = writableVectorSlots(receiver);
+      const old = items[front + at]!;
+      items[front + at] = args[2]!;
       yield { kind: "release", value: old, retainedType: elementType };
       return receiver;
     }
@@ -483,28 +527,55 @@ export function* collectionOperation(
     return boolean(false);
   }
   if (operation === "New")
-    return {
-      kind: "map",
-      entries: new Map(),
-      capacity: INITIAL_CAPACITY,
-      tombstones: new Set(),
-    };
+    return { kind: "map", storage: emptyTable(INITIAL_CAPACITY) };
   const receiver = args[0];
   if (receiver?.kind !== "map")
     throw new Error("collection operation has no collection");
-  if (operation === "Len") return integer(BigInt(receiver.entries.size));
+  const table = receiver.storage;
+  const keyType =
+    layout?.kind === "map"
+      ? layout.key
+      : layout?.kind === "set"
+        ? layout.element
+        : undefined;
+  const valueType = layout?.kind === "map" ? layout.value : undefined;
+  if (operation === "Len") return integer(BigInt(table.entries.size));
+  if (operation === "CursorNext") {
+    const position = args[1];
+    if (position?.kind !== "i64")
+      throw new Error("collection cursor has no valid slot position");
+    for (const { slot, key, value } of occupiedSlots(
+      table,
+      Number(position.value),
+    )) {
+      const next = integer(
+        BigInt(position.value < 0n ? slot - table.capacity - 1 : slot + 1),
+      );
+      return option(
+        pkg,
+        shape,
+        family === "Set"
+          ? tuple(next, cloneValue(key))
+          : tuple(next, cloneValue(key), cloneValue(value)),
+      );
+    }
+    return option(pkg, shape);
+  }
   if (operation === "Clear") {
-    const entries = [...receiver.entries.values()];
-    receiver.entries.clear();
-    receiver.tombstones = new Set();
+    const target = publishTable(receiver, table);
+    const entries = [...occupiedSlots(target)];
+    const items =
+      family === "Set"
+        ? entries.map((entry) => entry.key)
+        : entries.flatMap((entry) => [entry.key, entry.value]);
+    target.entries.clear();
+    target.tombstones.clear();
     yield {
       kind: "release",
-      retained: entries.flatMap((entry) => [entry.key, entry.value]),
-      value: {
-        kind: "vector",
-        elementType: "",
-        items: entries.flatMap((entry) => [entry.key, entry.value]),
-      },
+      retained: items,
+      retainedType:
+        layout?.kind === "map" ? [layout.key, layout.value] : keyType,
+      value: { kind: "vector", elementType: "", items },
     };
     return receiver;
   }
@@ -519,7 +590,7 @@ export function* collectionOperation(
       elementType: "",
       items: [],
     };
-    const items = [...receiver.entries.values()].map(({ key, value }) =>
+    const items = [...occupiedSlots(table)].map(({ key, value }) =>
       operation === "Values"
         ? cloneValue(value)
         : operation === "Entries"
@@ -527,31 +598,27 @@ export function* collectionOperation(
           : cloneValue(key),
     );
     // Native snapshots push into an initially empty Vec, retaining its normal
-    // growth capacity. A later semantic clone may use exact live length.
+    // growth capacity.
     mutableVector(result, items.length);
     for (const item of items) result.items.push(item);
     return result;
   }
-  let staged = receiver;
-  const oldCapacity = receiver.capacity ?? INITIAL_CAPACITY;
+  let staged = table;
+  const oldCapacity = table.capacity;
   const capacity =
     operation === "Insert" || operation === "InsertVacant"
-      ? insertionCapacity(oldCapacity, receiver.entries.size)
+      ? insertionCapacity(oldCapacity, table.entries.size)
       : oldCapacity;
   if (capacity !== oldCapacity) {
-    staged = {
-      kind: "map",
-      entries: new Map(),
-      capacity,
-      tombstones: new Set(),
-    };
-    for (const entry of ordered(receiver.entries).values()) {
+    staged = emptyTable(capacity);
+    for (const { key, value } of occupiedSlots(table)) {
+      const entry = { key, value };
       const hash = yield* selectedValue(pkg, callbacks[0]!, [entry.key]);
       if (hash.kind !== "i64")
         throw new Error("Hash returned a non-integer value");
       let slot = homeSlot(hash.value, capacity);
-      while (staged.entries.has(String(slot))) slot = nextSlot(slot, capacity);
-      staged.entries.set(String(slot), entry);
+      while (staged.entries.has(slot)) slot = nextSlot(slot, capacity);
+      staged.entries.set(slot, entry);
     }
   }
   const result = yield* probe(pkg, staged, args[1]!, callbacks);
@@ -573,46 +640,48 @@ export function* collectionOperation(
     return cloneValue(entry.value);
   }
   if (operation === "Insert" || operation === "InsertVacant") {
-    receiver.prepareInsert?.(
+    const target = publishTable(
+      receiver,
       staged,
-      result.slot,
-      entry?.key ?? args[1]!,
-      family === "Set" ? UNIT : args[2]!,
-      family !== "Set" && !entry,
+      family === "Map" && !entry ? args[1]! : undefined,
     );
-    const changed = receiver.entries !== staged.entries;
-    receiver.entries = staged.entries;
-    receiver.capacity = staged.capacity;
-    receiver.tombstones = staged.tombstones;
-    if (changed) receiver.storageChanged?.();
+    // Reload after a detach. The probe referenced the source's children.
+    const prior = target.entries.get(result.slot);
     if (family === "Set") {
-      if (!result.found)
-        receiver.entries.set(result.slot, { key: args[1]!, value: UNIT });
-      else yield { kind: "release", value: args[1]! };
+      if (!prior)
+        target.entries.set(result.slot, { key: args[1]!, value: UNIT });
+      else yield { kind: "release", value: args[1]!, retainedType: keyType };
     } else {
-      receiver.entries.set(result.slot, {
-        key: entry?.key ?? cloneValue(args[1]!),
+      target.entries.set(result.slot, {
+        key: prior?.key ?? cloneValue(args[1]!),
         value: args[2]!,
       });
-      if (entry) yield { kind: "release", value: entry.value };
+      if (prior)
+        yield { kind: "release", value: prior.value, retainedType: valueType };
     }
-    receiver.tombstones?.delete(Number(result.slot));
-    receiver.entries = ordered(receiver.entries);
+    target.tombstones.delete(result.slot);
     return family === "Set"
       ? tuple(receiver, boolean(!result.found))
       : receiver;
   }
   if (operation === "Remove") {
-    if (entry) {
-      receiver.entries.delete(result.slot);
-      (receiver.tombstones ??= new Set()).add(Number(result.slot));
-      yield { kind: "release", value: entry.key, onFault: entry.value };
+    const target = entry ? publishTable(receiver, table) : table;
+    const removed = target.entries.get(result.slot);
+    if (removed) {
+      target.entries.delete(result.slot);
+      target.tombstones.add(result.slot);
+      yield {
+        kind: "release",
+        value: removed.key,
+        onFault: removed.value,
+        retainedType: keyType,
+      };
     }
     return tuple(
       receiver,
       family === "Set"
         ? boolean(result.found)
-        : option(pkg, shape, entry?.value),
+        : option(pkg, shape, removed?.value),
     );
   }
   const exhaustive: never = operation;

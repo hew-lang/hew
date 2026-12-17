@@ -1,20 +1,11 @@
-//! Value-asserting fixture for `clone` on a `Vec<R>` whose element `R` is an
-//! owned (managed) record — the deep-clone path through `hew_vec_clone_owned`,
-//! which clones every element via the element's
-//! `__hew_record_clone_inplace_<R>` thunk.
-//!
-//! No Vec-routing code was added here; this fixture provides the
-//! value-assertion for that mechanism (the routing had no behavioural clone
-//! test — this pins it). The clone must deep-copy each element's owned `string`
-//! field so the clone survives independently of the original.
+//! A vector of records shares its backing until a write detaches the records
+//! and retains their managed fields.
 
 type Item {
     name: string;
     n: i64;
 }
 
-// Clone a Vec of owned records; assert each cloned element holds the
-// correct field values (the owned `string` leaf was deep-copied, not aliased).
 #[test]
 fn test_clone_vec_of_owned_records_copies_fields() {
     var xs: Vec<Item> = Vec.new();

@@ -118,12 +118,12 @@ fn free_drops_every_occupied_kv_exactly_once() {
     let (kl, vl) = make_descriptors();
     const N: i64 = 10;
     unsafe {
-        let m = hew_hashmap_new_with_layout(&raw const kl, &raw const vl);
+        let mut m = hew_hashmap_new_with_layout(&raw const kl, &raw const vl);
         for i in 0..N {
             let v = i.wrapping_mul(2);
             map_status::success(|result_out, fault_out| {
                 hew_hashmap_insert_layout(
-                    m,
+                    &raw mut m,
                     (&raw const i).cast::<c_void>(),
                     (&raw const v).cast::<c_void>(),
                     result_out,
@@ -149,12 +149,12 @@ fn free_skips_tombstoned_slots() {
     const N: i64 = 8;
     const REMOVED: i64 = 3; // remove 3 of the 8 entries
     unsafe {
-        let m = hew_hashmap_new_with_layout(&raw const kl, &raw const vl);
+        let mut m = hew_hashmap_new_with_layout(&raw const kl, &raw const vl);
         for i in 0..N {
             let v = i.wrapping_mul(2);
             map_status::success(|result_out, fault_out| {
                 hew_hashmap_insert_layout(
-                    m,
+                    &raw mut m,
                     (&raw const i).cast::<c_void>(),
                     (&raw const v).cast::<c_void>(),
                     result_out,
@@ -167,7 +167,12 @@ fn free_skips_tombstoned_slots() {
         // the K/V counters should equal REMOVED.
         for i in 0..REMOVED {
             let removed = map_status::success(|result_out, fault_out| {
-                hew_hashmap_remove_layout(m, (&raw const i).cast::<c_void>(), result_out, fault_out)
+                hew_hashmap_remove_layout(
+                    &raw mut m,
+                    (&raw const i).cast::<c_void>(),
+                    result_out,
+                    fault_out,
+                )
             });
             assert!(removed);
         }
@@ -220,12 +225,12 @@ fn free_plain_descriptor_invokes_no_drops() {
         clone_fn: None,
     };
     unsafe {
-        let m = hew_hashmap_new_with_layout(&raw const kl, &raw const vl);
+        let mut m = hew_hashmap_new_with_layout(&raw const kl, &raw const vl);
         for i in 0..4i64 {
             let v = i;
             map_status::success(|result_out, fault_out| {
                 hew_hashmap_insert_layout(
-                    m,
+                    &raw mut m,
                     (&raw const i).cast::<c_void>(),
                     (&raw const v).cast::<c_void>(),
                     result_out,

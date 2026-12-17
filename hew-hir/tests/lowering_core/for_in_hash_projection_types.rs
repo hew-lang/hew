@@ -81,7 +81,19 @@ fn assert_hashset_into_iter(
     };
     assert_eq!(
         iter_init.ty,
-        ResolvedTy::named_builtin(hew_types::BuiltinType::VecIter, vec![elem_ty.clone()])
+        ResolvedTy::named_head(
+            hew_types::TypeHead::of_declaration(
+                &output.module.defs,
+                hew_types::NominalId::of_declaration(
+                    output
+                        .module
+                        .defs
+                        .lookup_path("std.builtins.HashSetIter")
+                        .expect("set cursor")
+                )
+            ),
+            vec![elem_ty.clone()]
+        )
     );
     let [receiver] = args.as_slice() else {
         panic!("HashSet elements must carry exactly its receiver: {args:#?}");

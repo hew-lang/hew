@@ -111,12 +111,12 @@ fn remove_drops_stored_k_and_v_exactly_once_each() {
     };
 
     unsafe {
-        let m = hew_hashmap_new_with_layout(&raw const kl, &raw const vl);
+        let mut m = hew_hashmap_new_with_layout(&raw const kl, &raw const vl);
         let key: i64 = 42;
         let v: i64 = 100;
         map_status::success(|result_out, fault_out| {
             hew_hashmap_insert_layout(
-                m,
+                &raw mut m,
                 (&raw const key).cast::<c_void>(),
                 (&raw const v).cast::<c_void>(),
                 result_out,
@@ -130,7 +130,7 @@ fn remove_drops_stored_k_and_v_exactly_once_each() {
         let lookup_key: i64 = 42;
         let removed = map_status::success(|result_out, fault_out| {
             hew_hashmap_remove_layout(
-                m,
+                &raw mut m,
                 (&raw const lookup_key).cast::<c_void>(),
                 result_out,
                 fault_out,
@@ -185,11 +185,11 @@ fn remove_missing_key_invokes_no_drops() {
         clone_fn: None,
     };
     unsafe {
-        let m = hew_hashmap_new_with_layout(&raw const kl, &raw const vl);
+        let mut m = hew_hashmap_new_with_layout(&raw const kl, &raw const vl);
         let absent: i64 = 999;
         let removed = map_status::success(|result_out, fault_out| {
             hew_hashmap_remove_layout(
-                m,
+                &raw mut m,
                 (&raw const absent).cast::<c_void>(),
                 result_out,
                 fault_out,

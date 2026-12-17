@@ -1,4 +1,5 @@
 import {
+  occupiedSlots,
   bytesValue,
   vectorItems,
   UNIT,
@@ -95,11 +96,11 @@ function toBridge(
   }
   if (value.kind !== "map") throw new Error("codec collection is not a map");
   if ("Set" in node)
-    return [...value.entries.values()].map((entry) => [
+    return [...occupiedSlots(value.storage)].map((entry) => [
       toBridge(pkg, shape, node.Set, entry.key),
       null,
     ]);
-  return [...value.entries.values()].map((entry) => [
+  return [...occupiedSlots(value.storage)].map((entry) => [
     toBridge(pkg, shape, node.Map.key, entry.key),
     toBridge(pkg, shape, node.Map.value, entry.value),
   ]);
@@ -200,7 +201,7 @@ function* fromBridge(
           : UNIT;
       if (map.kind !== "map")
         throw new Error("codec collection has no map storage");
-      const size = map.entries.size;
+      const size = map.storage.entries.size;
       yield* collectionOperation(
         pkg,
         { handler: "collection", family, operation: "Insert" },
@@ -208,7 +209,7 @@ function* fromBridge(
         context.callbacks[id] ?? [],
         null,
       );
-      if (!context.propertyInput && map.entries.size === size)
+      if (!context.propertyInput && map.storage.entries.size === size)
         throw new Duplicate(itemFields["Map" in node ? 2 : 1]!);
     }
     return map;

@@ -240,24 +240,23 @@ Joining a walk, searching and comparing vectors, operations that trap or end
 the process, backings shared between threads, and the element accesses
 generated code performs itself are outside both.
 
-| Check                                                    | Checked property                                                                                                                                                                                                                | Quantification and bounds                                                                                                                                                                                       |
-| -------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Kani harnesses, [`vector.rs`](src/vector.rs)             | Reads, writes, growth, truncation and copy-on-write keep element sequences and owners; buffer extents and growth never wrap                                                                                                     | Up to six elements of arbitrary value on 64-bit words; arbitrary capacity, element width and alignment for the extents                                                                                          |
-| Index bounds, [`vector_bounds.rs`](src/vector_bounds.rs) | A signed 64-bit index or range is accepted exactly when it lies in the vector, and unchanged                                                                                                                                    | Every index, range and length, with the length as a 32- and a 64-bit word                                                                                                                                       |
-| Histories, [`vector_width`](examples/vector_width.rs)    | Both vectors hold exactly their model's elements in order; each resource has one reference per element that holds it; every block is freed once with the layout it was allocated with; an index outside the vector does nothing | Executed, not proved, on 64-bit and on 32-bit (WASI) words: every three operations on two vectors that begin as copies, from lengths 0, 1, 3 and 4, over the fifteen element kinds below; seven outside indices |
+| Check                                                    | Checked property                                                                                                                                                                                                                | Quantification and bounds                                                                                                                                                                                  |
+| -------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Kani harnesses, [`vector.rs`](src/vector.rs)             | Reads, writes, growth, truncation and copy-on-write keep element sequences and owners; buffer extents and growth never wrap                                                                                                     | Up to six elements of arbitrary value on 64-bit words; arbitrary capacity, element width and alignment for the extents                                                                                     |
+| Index bounds, [`vector_bounds.rs`](src/vector_bounds.rs) | A signed 64-bit index or range is accepted exactly when it lies in the vector, and unchanged                                                                                                                                    | Every index, range and length, with the length as a 32- and a 64-bit word                                                                                                                                  |
+| Histories, [`vector_width`](examples/vector_width.rs)    | Both vectors hold exactly their model's elements in order; each resource has one reference per element that holds it; every block is freed once with the layout it was allocated with; an index outside the vector does nothing | Executed, not proved, on 64-bit and on 32-bit (WASI) words: every three operations on two vectors that begin as copies, from lengths 0, 1, 3 and 4, over the 11 element kinds below; seven outside indices |
 
-The histories call each entry point alone, as its callers do:
+The histories drive the descriptor-backed operations used by compiled Hew.
+The two vectors begin as separate owners of the same backing. The model
+checks reference counts once per physical slot, including after a write
+detaches shared storage. Each mutator receives a writable handle slot.
 
-- Vectors with a value descriptor run the entry points compiled Hew calls:
-  `push`, `set`, `append` and `get` through the wrapper that checks an
-  invocation's quota, with no invocation; `push` and `set`, copied and moved;
-  and `pop`, `take`, `remove`, `swap`, `clear`, `clone`, `slice`, the detach
-  before a write and both frees. Their elements own a counted resource, are
-  plain 96-byte records aligned to 32 bytes, or have no size.
-- Vectors of `bool`, `i8`, `u8`, `i16`, `u16`, `i32`, `i64`, `f32`, `f64` and
-  pointers, without a descriptor, run that type's entry points, with the sort,
-  reversal and removal by value it has. Records by type layout and elements by
-  size alone run theirs. These entry points serve runtime and library code.
+- The operations cover copied and moved `push` and `set`, `append`, `get`,
+  `pop`, `remove`, `swap`, `truncate`, `clear`, `clone`, `slice`, explicit
+  detach and both frees. Checked wrappers run without an invocation.
+- The elements are `bool`, `i8`, `i16`, `i32`, `i64`, `f32`, `f64`,
+  pointers, zero-sized values, 96-byte records aligned to 32 bytes and
+  records that own a counted resource.
 
 Each operation runs on a backing the other vector shares, and some history
 grows a backing and reclaims a consumed prefix, or the run fails. The allocator

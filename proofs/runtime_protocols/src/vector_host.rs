@@ -28,6 +28,34 @@ pub mod owned_value_budget {
         pub bytes: u64,
     }
     pub struct BackingChange;
+    pub struct DetachPermit;
+    pub struct SharedRelease;
+    pub fn with_value_owner<R>(owner: &Option<ValueOwner>, run: impl FnOnce() -> R) -> R {
+        assert!(owner.is_none(), "vector: quota path outside proof");
+        run()
+    }
+    pub unsafe fn prepare_vector_detach(
+        _: &ValueOwner,
+        _: *const hew_cabi::vec::HewVec,
+    ) -> Result<DetachPermit, i32> {
+        panic!("vector: quota path outside proof")
+    }
+    pub unsafe fn prepare_shared_vector_release(
+        _: &ValueOwner,
+        _: *const hew_cabi::vec::HewVec,
+    ) -> SharedRelease {
+        panic!("vector: quota path outside proof")
+    }
+    impl SharedRelease {
+        pub fn commit(self) {
+            panic!("vector: quota path outside proof")
+        }
+    }
+    impl DetachPermit {
+        pub unsafe fn commit_vector(self, _: *const hew_cabi::vec::HewVec) {
+            panic!("vector: quota path outside proof")
+        }
+    }
     pub struct ClonePermit;
     pub fn current_owner() -> Option<ValueOwner> {
         None

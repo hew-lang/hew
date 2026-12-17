@@ -69,6 +69,10 @@ pub struct HewManagedStorageVisitor {
     pub context: *mut c_void,
     pub storage: HewManagedStorageVisit,
     pub kind: HewManagedWalkKind,
+    /// Optional transfer-local memoization of a collection's immutable leaf
+    /// edges. Called after the outer backing admits descent, then again at
+    /// the end of a successful traversal. A replay can skip the slots.
+    pub leaf_edges: Option<unsafe extern "C" fn(*mut c_void, *const c_void, bool) -> i32>,
 }
 
 /// Traverse a live concrete value slot. Ordinary retain/release/copy walks only

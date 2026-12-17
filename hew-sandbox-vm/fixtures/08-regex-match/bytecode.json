@@ -11,7 +11,7 @@
   ],
   "bytes": [],
   "closures": [],
-  "compiler_version": "hew-wasm-0.13.1",
+  "compiler_version": "hew-wasm-0.15.0",
   "entry": {
     "exit": "unit",
     "function": 0
@@ -5128,7 +5128,7 @@
       "source_site": 39
     }
   ],
-  "hew_version": "0.13.1",
+  "hew_version": "0.15.0",
   "managed_types": [
     {
       "id": 0,
@@ -5240,7 +5240,6 @@
       "element": 3,
       "id": 10,
       "kind": "vector",
-      "share_on_copy": false,
       "slot_bytes": "8"
     },
     {

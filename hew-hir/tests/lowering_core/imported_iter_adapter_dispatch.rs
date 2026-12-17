@@ -119,6 +119,11 @@ fn compiler_iterator_impls_retain_their_typed_receiver_identities() {
     for (receiver, owner, args) in [
         (vec_iter(), "VecIter", vec![ResolvedTy::I64]),
         (
+            named_receiver(&checked, "std.builtins.HashSetIter", vec![ResolvedTy::I64]),
+            "HashSetIter",
+            vec![ResolvedTy::I64],
+        ),
+        (
             ResolvedTy::named_builtin(
                 BuiltinType::HashMapIter,
                 vec![ResolvedTy::I64, ResolvedTy::Bool],

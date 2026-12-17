@@ -599,14 +599,14 @@ pub unsafe extern "C" fn hew_string_split(
     delim: *const HewString,
 ) -> *mut crate::vec::HewVec {
     // SAFETY: hew_vec_new_str has no preconditions.
-    let v = unsafe { crate::vec::hew_vec_new_str() };
+    let mut v = unsafe { crate::vec::hew_vec_new_str() };
     // SAFETY: both arguments are live managed handles; null is empty.
     let (text, separator) = unsafe { (string_as_str(s), string_as_str(delim)) };
-    let push = |part: &str| {
+    let mut push = |part: &str| {
         let part = string_from_str(part);
         // SAFETY: the vec retains one owner and `part` is then released.
         unsafe {
-            crate::vec::hew_vec_push_str(v, part);
+            crate::vec::hew_vec_push_str(&raw mut v, part);
             string_release(part);
         }
     };
@@ -632,14 +632,14 @@ pub unsafe extern "C" fn hew_string_split(
 #[no_mangle]
 pub unsafe extern "C" fn hew_string_lines(s: *const HewString) -> *mut crate::vec::HewVec {
     // SAFETY: hew_vec_new_str has no preconditions.
-    let v = unsafe { crate::vec::hew_vec_new_str() };
+    let mut v = unsafe { crate::vec::hew_vec_new_str() };
     // SAFETY: `s` is a live managed handle; null is empty.
     for line in unsafe { string_as_str(s) }.split('\n') {
         let line = line.strip_suffix('\r').unwrap_or(line);
         let part = string_from_str(line);
         // SAFETY: the vec retains one owner and `part` is then released.
         unsafe {
-            crate::vec::hew_vec_push_str(v, part);
+            crate::vec::hew_vec_push_str(&raw mut v, part);
             string_release(part);
         }
     }

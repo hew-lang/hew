@@ -27,8 +27,8 @@ pub(crate) struct HewStringPair {
 
 /// Clone thunk for `(string, string)` elements.
 ///
-/// Called by `hew_vec_push_owned` / `hew_vec_set_owned` / `hew_vec_clone_owned`
-/// AFTER the element has been `memcpy`'d into `dst`.  Both `dst.name` and
+/// Called by `hew_vec_push_owned`, `hew_vec_set_owned` and detach
+/// after the element has been `memcpy`'d into `dst`.  Both `dst.name` and
 /// `dst.value` already alias the source strings.  This thunk retains each
 /// (bumps the refcount) so that `dst` and `src` are independent co-owners.
 ///
@@ -115,7 +115,7 @@ mod tests {
     fn drop_without_consume_does_not_abort() {
         let layout = string_pair_elem_layout();
         // SAFETY: layout is valid and lives for the duration of this call.
-        let vec = unsafe { hew_vec_new_with_elem_layout(&raw const layout) };
+        let mut vec = unsafe { hew_vec_new_with_elem_layout(&raw const layout) };
         assert!(!vec.is_null(), "allocation must succeed");
 
         // Allocate two managed strings.
@@ -130,7 +130,7 @@ mod tests {
         // push_owned: memcpy + clone_thunk (retains both strings, rc→2).
         // SAFETY: vec and pair are valid; layout matches HewStringPair.
         unsafe {
-            hew_vec_push_owned(vec, (&raw const pair).cast::<c_void>());
+            hew_vec_push_owned(&raw mut vec, (&raw const pair).cast::<c_void>());
         }
         // Release the source copy (rc 2→1); the vec slot holds the sole owner.
         // SAFETY: name_ptr / value_ptr are managed strings.
@@ -167,7 +167,7 @@ mod tests {
         use hew_cabi::vec::hew_vec_clone_owned;
         let layout = string_pair_elem_layout();
         // SAFETY: layout is valid.
-        let vec = unsafe { hew_vec_new_with_elem_layout(&raw const layout) };
+        let mut vec = unsafe { hew_vec_new_with_elem_layout(&raw const layout) };
 
         let name_ptr = string_from_str("x-request-id");
         let value_ptr = string_from_str("abc-123");
@@ -178,17 +178,17 @@ mod tests {
         // SAFETY: vec is a valid owned-layout HewVec; pair is a valid HewStringPair.
         // string_release releases the source copy after push_owned retained it.
         unsafe {
-            hew_vec_push_owned(vec, (&raw const pair).cast::<c_void>());
+            hew_vec_push_owned(&raw mut vec, (&raw const pair).cast::<c_void>());
             string_release(pair.name);
             string_release(pair.value);
         }
 
-        // Deep-clone: each string's refcount goes to 2.
+        // Cloning retains the table of pairs as a single owner.
         // SAFETY: vec is a valid owned-layout vec.
         let cloned = unsafe { hew_vec_clone_owned(vec) };
-        assert!(!cloned.is_null());
+        assert_eq!(cloned, vec);
 
-        // Free original (rc 2→1) then clone (rc 1→0, heap freed). No double-free.
+        // The last backing release destroys both stored strings.
         // SAFETY: both vecs were allocated by the owned constructor.
         unsafe {
             hew_vec_free_owned(vec);

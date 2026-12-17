@@ -256,13 +256,13 @@ fn bench_insert_string_kv(c: &mut Criterion) {
             b.iter_batched(
                 || make_string_pairs(n),
                 |pairs| unsafe {
-                    let m = hew_hashmap_new_with_layout(&raw const kl, &raw const vl);
+                    let mut m = hew_hashmap_new_with_layout(&raw const kl, &raw const vl);
                     for (k_ptr, v_ptr) in &pairs {
                         let k_slot: *mut c_char = *k_ptr;
                         let v_slot: *mut c_char = *v_ptr;
                         map_status::success(|result_out, fault_out| {
                             hew_hashmap_insert_layout(
-                                m,
+                                &raw mut m,
                                 (&raw const k_slot).cast::<c_void>(),
                                 (&raw const v_slot).cast::<c_void>(),
                                 result_out,
@@ -287,12 +287,12 @@ fn bench_insert_remove_i64(c: &mut Criterion) {
         group.throughput(Throughput::Elements(n as u64));
         group.bench_with_input(BenchmarkId::from_parameter(n), &n, |b, &n| {
             b.iter(|| unsafe {
-                let m = hew_hashmap_new_with_layout(&raw const kl, &raw const vl);
+                let mut m = hew_hashmap_new_with_layout(&raw const kl, &raw const vl);
                 for i in 0..n {
                     let v = i.wrapping_mul(2);
                     map_status::success(|result_out, fault_out| {
                         hew_hashmap_insert_layout(
-                            m,
+                            &raw mut m,
                             (&raw const i).cast::<c_void>(),
                             (&raw const v).cast::<c_void>(),
                             result_out,
@@ -303,7 +303,7 @@ fn bench_insert_remove_i64(c: &mut Criterion) {
                 for i in 0..n {
                     let _ = map_status::success(|result_out, fault_out| {
                         hew_hashmap_remove_layout(
-                            m,
+                            &raw mut m,
                             (&raw const i).cast::<c_void>(),
                             result_out,
                             fault_out,
@@ -326,13 +326,13 @@ fn bench_free_string_kv(c: &mut Criterion) {
             b.iter_batched(
                 || unsafe {
                     // Setup outside the timed region: build a fully populated map.
-                    let m = hew_hashmap_new_with_layout(&raw const kl, &raw const vl);
+                    let mut m = hew_hashmap_new_with_layout(&raw const kl, &raw const vl);
                     for (k_ptr, v_ptr) in make_string_pairs(n) {
                         let k_slot: *mut c_char = k_ptr;
                         let v_slot: *mut c_char = v_ptr;
                         map_status::success(|result_out, fault_out| {
                             hew_hashmap_insert_layout(
-                                m,
+                                &raw mut m,
                                 (&raw const k_slot).cast::<c_void>(),
                                 (&raw const v_slot).cast::<c_void>(),
                                 result_out,
@@ -365,14 +365,14 @@ fn bench_insert_overwrite_string_v(c: &mut Criterion) {
                 // transferred so the overwrite path has a real owned V to drop.
                 // The fresh V_new pointers for the timed region are produced
                 // here too so the hot loop is purely insert + drop_old_v.
-                let m = hew_hashmap_new_with_layout(&raw const kl, &raw const vl);
+                let mut m = hew_hashmap_new_with_layout(&raw const kl, &raw const vl);
                 let mut keys_for_replay: Vec<*mut c_char> = Vec::with_capacity(n);
                 for (k_ptr, v_ptr) in make_string_pairs(n) {
                     let k_slot: *mut c_char = k_ptr;
                     let v_slot: *mut c_char = v_ptr;
                     map_status::success(|result_out, fault_out| {
                         hew_hashmap_insert_layout(
-                            m,
+                            &raw mut m,
                             (&raw const k_slot).cast::<c_void>(),
                             (&raw const v_slot).cast::<c_void>(),
                             result_out,
@@ -396,7 +396,7 @@ fn bench_insert_overwrite_string_v(c: &mut Criterion) {
                     .collect();
                 (m, keys_for_replay, v_new)
             },
-            |(m, keys_for_replay, v_new)| unsafe {
+            |(mut m, keys_for_replay, v_new)| unsafe {
                 // Timed: N overwrite inserts. Every iteration of the inner
                 // loop fires the V drop_fn on the previously-stored V.
                 for (k_replay, v_new_ptr) in keys_for_replay.iter().zip(v_new.iter()) {
@@ -404,7 +404,7 @@ fn bench_insert_overwrite_string_v(c: &mut Criterion) {
                     let v_slot: *mut c_char = *v_new_ptr;
                     let was_new = map_status::success(|result_out, fault_out| {
                         hew_hashmap_insert_layout(
-                            m,
+                            &raw mut m,
                             (&raw const k_slot).cast::<c_void>(),
                             (&raw const v_slot).cast::<c_void>(),
                             result_out,
@@ -438,14 +438,14 @@ fn bench_remove_string_kv(c: &mut Criterion) {
                 // Pre-populate: kernel takes ownership of all K + V strings.
                 // Build a parallel vector of equal-content lookup keys (kernel
                 // does NOT consume lookup K on remove — caller still owns it).
-                let m = hew_hashmap_new_with_layout(&raw const kl, &raw const vl);
+                let mut m = hew_hashmap_new_with_layout(&raw const kl, &raw const vl);
                 let mut lookup_keys: Vec<*mut c_char> = Vec::with_capacity(n);
                 for (k_ptr, v_ptr) in make_string_pairs(n) {
                     let k_slot: *mut c_char = k_ptr;
                     let v_slot: *mut c_char = v_ptr;
                     map_status::success(|result_out, fault_out| {
                         hew_hashmap_insert_layout(
-                            m,
+                            &raw mut m,
                             (&raw const k_slot).cast::<c_void>(),
                             (&raw const v_slot).cast::<c_void>(),
                             result_out,
@@ -459,14 +459,14 @@ fn bench_remove_string_kv(c: &mut Criterion) {
                 }
                 (m, lookup_keys)
             },
-            |(m, lookup_keys)| unsafe {
+            |(mut m, lookup_keys)| unsafe {
                 // Timed: N removes. Each fires both the K and V drop_fn on
                 // the stored slot (per-slot remove drop site).
                 for k_lookup in &lookup_keys {
                     let k_slot: *const c_char = *k_lookup;
                     let removed = map_status::success(|result_out, fault_out| {
                         hew_hashmap_remove_layout(
-                            m,
+                            &raw mut m,
                             (&raw const k_slot).cast::<c_void>(),
                             result_out,
                             fault_out,

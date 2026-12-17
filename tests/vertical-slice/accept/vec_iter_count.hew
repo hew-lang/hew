@@ -1,12 +1,6 @@
-// `iter::count(v.iter())` — explicit pipeline form over a Vec.
-//
-// `v.iter()` resolves to a `VecIter<i64>`, the SAME cursor `v.into_iter()`
-// builds, but WITHOUT consuming the receiver: the cursor takes an INDEPENDENT
-// clone of the buffer it solely owns. A `VecIter` is a first-class value with no
-// lifetime (Hew has none), so it cannot borrow the source's single-owner handle.
-// The source stays a live, independent owner: three elements → count 3, and the
-// source is still usable afterward (`v.len()` == 3). A wrong count or a dead
-// source returns 90+ to flag the miss. Exit 3.
+// Counting a cursor leaves the source vector usable. The two values share
+// their backing and the cursor advances independently.
+
 import std.iter;
 
 pub fn main() -> i64 {

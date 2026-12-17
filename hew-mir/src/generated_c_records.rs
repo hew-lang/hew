@@ -519,6 +519,7 @@ pub mod map_header {
         ("stride", FieldKind::Word),
         ("key_layout", FieldKind::Record(&super::map_key_layout::RECORD)),
         ("val_layout", FieldKind::Record(&super::value_layout::RECORD)),
+        ("owners", FieldKind::Word),
     ]);
 
     /// Index of `entries`.
@@ -537,6 +538,8 @@ pub mod map_header {
     pub const KEY_LAYOUT: u32 = 6;
     /// Index of `val_layout`.
     pub const VAL_LAYOUT: u32 = 7;
+    /// Index of `owners`.
+    pub const OWNERS: u32 = 8;
 }
 
 /// Runtime `HewMapKeyLayout` record.
@@ -701,20 +704,6 @@ pub mod poll {
     pub const SUPPRESSED: u32 = 1;
     /// Index of `state`.
     pub const STATE: u32 = 2;
-}
-
-/// Runtime `HewLayoutHashSet` record.
-pub mod set_header {
-    use super::{FieldKind, Record};
-
-    /// Field names and carriers in C declaration order.
-    #[rustfmt::skip]
-    pub const RECORD: Record = Record::new("HewLayoutHashSet", &[
-        ("map", FieldKind::Pointer),
-    ]);
-
-    /// Index of `map`.
-    pub const MAP: u32 = 0;
 }
 
 /// Runtime `Member` record.
@@ -929,6 +918,7 @@ pub mod vector_header {
         ("elem_kind", FieldKind::U8),
         ("layout", FieldKind::Pointer),
         ("layout_storage", FieldKind::Record(&super::value_layout::RECORD)),
+        ("owners", FieldKind::Word),
     ]);
 
     /// Index of `data`.
@@ -947,6 +937,8 @@ pub mod vector_header {
     pub const LAYOUT: u32 = 6;
     /// Index of `layout_storage`.
     pub const LAYOUT_STORAGE: u32 = 7;
+    /// Index of `owners`.
+    pub const OWNERS: u32 = 8;
 }
 
 /// Runtime `HewVtable` record.
@@ -1047,7 +1039,6 @@ pub const RECORDS: &[Record] = &[
     node_id::RECORD,
     notification_target::RECORD,
     poll::RECORD,
-    set_header::RECORD,
     snapshot_member::RECORD,
     snapshot_registration::RECORD,
     string_cursor_step::RECORD,

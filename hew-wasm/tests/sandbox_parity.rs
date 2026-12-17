@@ -1394,6 +1394,21 @@ fn full_width_supervisor_restart_budgets_match_native() {
 
 #[cfg(unix)]
 #[test]
+fn collection_aliases_match_native() {
+    assert_core_acceptance_trace(
+        "collection-shared-counts",
+        "tests/core-acceptance/cases/collection-shared-counts.hew",
+        include_str!("../../tests/core-acceptance/cases/collection-shared-counts.toml"),
+    );
+    assert_core_acceptance_trace(
+        "collection-shared-alias",
+        "tests/core-acceptance/cases/collection-shared-alias.hew",
+        include_str!("../../tests/core-acceptance/cases/collection-shared-alias.toml"),
+    );
+}
+
+#[cfg(unix)]
+#[test]
 fn physical_release_order_matches_native() {
     assert_core_acceptance_trace(
         "physical-release-order",

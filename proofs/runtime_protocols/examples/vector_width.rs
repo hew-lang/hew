@@ -3,8 +3,7 @@
 //!
 //! Every history of three operations on two vectors runs from each starting
 //! length, on one thread. The second vector begins as a copy of the first:
-//! plain vectors share their backing until one is written, and vectors of
-//! elements that own a resource never share. Each entry point runs alone.
+//! all cloneable vectors share one counted backing until a write. Each entry point runs alone.
 //!
 //! Every vector runs the entry points compiled Hew calls, and the wrappers that
 //! check an invocation's quota with no invocation. Its elements are a plain
@@ -222,8 +221,7 @@ fn middle(len: usize) -> std::ops::Range<usize> {
 trait Subject {
     type Element: Clone + PartialEq + Debug;
     const OPS: &'static [Op];
-    /// Whether a copy shares its source's backing until one is written.
-    const SHARES: bool;
+
     fn name() -> &'static str;
     /// An empty vector for a history that starts with `start` elements.
     fn new(&mut self, start: usize) -> *mut HewVec;
@@ -273,6 +271,12 @@ fn history<S: Subject>(mut subject: S, start: usize, ops: &[(usize, usize)], rep
             format!("{} begins with capacity {cap}", at())
         });
         let mut vectors = [first, S::copy(first)];
+        if first != vectors[1] || (*first).owners.load(Ordering::Relaxed) != 2 {
+            report.check(false, || {
+                format!("{} failed to retain its initial snapshot", at())
+            });
+            return;
+        }
         let mut models = [Vec::new(), Vec::new()];
         let no_other = (ptr::null_mut(), &[][..]);
         for _ in 0..start {
@@ -311,7 +315,18 @@ fn history<S: Subject>(mut subject: S, start: usize, ops: &[(usize, usize)], rep
                     });
                 }
             }
-            subject.check_owners([&models[0], &models[1]], report, &at);
+            subject.check_owners(
+                [
+                    &models[0],
+                    if vectors[0] == vectors[1] {
+                        &[]
+                    } else {
+                        &models[1]
+                    },
+                ],
+                report,
+                &at,
+            );
             if !report.violations.is_empty() {
                 return;
             }
@@ -355,7 +370,7 @@ fn histories<S: Subject + Default>(report: &mut Report) {
         }
     }
     for (number, op) in S::OPS.iter().enumerate() {
-        if S::SHARES && !op.replaces() {
+        if !op.replaces() {
             report.check(report.shared[number] > 0, || {
                 format!("no history ran {op:?} on a shared {} backing", S::name())
             });
@@ -374,7 +389,7 @@ trait Described: Default {
     type Slot: Copy;
     /// The element in the model; a taken slot's is the default.
     type Element: Clone + Default + PartialEq + Debug;
-    const SHARES: bool;
+
     fn layout() -> &'static HewValueLayout;
     /// A slot that owns a new element.
     fn fresh(&mut self) -> (Self::Slot, Self::Element);
@@ -438,7 +453,6 @@ static OWNED: HewValueLayout = HewValueLayout {
 impl Described for Owned {
     type Slot = Slot;
     type Element = Option<(usize, u64)>;
-    const SHARES: bool = false;
 
     fn layout() -> &'static HewValueLayout {
         &OWNED
@@ -525,7 +539,6 @@ impl Default for Number {
 impl Described for Record {
     type Slot = Wide;
     type Element = Number;
-    const SHARES: bool = true;
 
     fn layout() -> &'static HewValueLayout {
         &RECORD
@@ -561,7 +574,6 @@ static UNIT: HewValueLayout = HewValueLayout {
 impl Described for Unit {
     type Slot = ();
     type Element = ();
-    const SHARES: bool = true;
 
     fn layout() -> &'static HewValueLayout {
         &UNIT
@@ -587,7 +599,6 @@ macro_rules! scalar {
             type Slot = $ty;
             /// The element's bytes, widened to a word.
             type Element = u64;
-            const SHARES: bool = true;
 
             fn layout() -> &'static HewValueLayout {
                 static LAYOUT: HewValueLayout = HewValueLayout {
@@ -666,7 +677,13 @@ impl<D: Described> Compiled<D> {
     }
 }
 
-unsafe fn push(v: *mut HewVec, data: *const c_void, moved: bool, via: Via, report: &mut Report) {
+unsafe fn push(
+    v: *mut *mut HewVec,
+    data: *const c_void,
+    moved: bool,
+    via: Via,
+    report: &mut Report,
+) {
     match via {
         Via::Direct if moved => hew_vec_push_owned_move(v, data),
         Via::Direct => hew_vec_push_owned(v, data),
@@ -678,7 +695,7 @@ unsafe fn push(v: *mut HewVec, data: *const c_void, moved: bool, via: Via, repor
 }
 
 unsafe fn set(
-    v: *mut HewVec,
+    v: *mut *mut HewVec,
     index: i64,
     data: *const c_void,
     moved: bool,
@@ -702,7 +719,7 @@ unsafe fn set(
     }
 }
 
-unsafe fn append(v: *mut HewVec, source: *const HewVec, report: &mut Report) {
+unsafe fn append(v: *mut *mut HewVec, source: *const HewVec, report: &mut Report) {
     let status = hew_vec_append_managed(v, source, ptr::null());
     report.check(status == 0, || format!("append refused with {status}"));
 }
@@ -734,7 +751,6 @@ impl<D: Described> Subject for Compiled<D> {
         Op::CopyOther,
         Op::SliceOther,
     ];
-    const SHARES: bool = D::SHARES;
 
     fn name() -> &'static str {
         std::any::type_name::<D>()
@@ -774,35 +790,31 @@ impl<D: Described> Subject for Compiled<D> {
         let last = model.len() as i64 - 1;
         match op {
             Op::Push(via) => {
-                let element = self.give(false, |data| push(*v, data, false, via, report));
+                let element = self.give(false, |data| push(v, data, false, via, report));
                 model.push(element);
             }
             Op::PushMoved(via) => {
-                let element = self.give(true, |data| push(*v, data, true, via, report));
+                let element = self.give(true, |data| push(v, data, true, via, report));
                 model.push(element);
             }
             Op::Clear => {
-                hew_vec_clear(*v);
+                hew_vec_clear(v);
                 model.clear();
             }
             Op::AppendOther => {
-                append(*v, other, report);
+                append(v, other, report);
                 model.extend_from_slice(other_model);
             }
             Op::AppendSelf => {
-                append(*v, *v, report);
+                append(v, *v, report);
                 model.extend_from_within(..);
             }
             Op::CopyOther => {
                 self.free(*v, false);
                 *v = Self::copy(other);
                 *model = other_model.to_vec();
-                let shared = shares(&header(*v), &header(other));
-                report.check(shared == (D::SHARES && !model.is_empty()), || {
-                    format!(
-                        "a copied {} vector shares its backing: {shared}",
-                        Self::name()
-                    )
+                report.check(*v == other, || {
+                    format!("a copied {} vector has a different backing", Self::name())
                 });
             }
             Op::SliceOther => {
@@ -812,46 +824,46 @@ impl<D: Described> Subject for Compiled<D> {
                 *model = other_model[range].to_vec();
             }
             Op::Detach => {
-                let status = hew_vec_make_unique_managed(*v, ptr::null());
-                let shared = shares(&header(*v), &header(other));
+                let status = hew_vec_make_unique_managed(v, ptr::null());
+                let shared = *v == other;
                 report.check(status == 0 && !shared, || {
                     format!("a detach answered {status} and left the backing shared: {shared}")
                 });
             }
             _ if model.is_empty() => {}
             Op::PushFirst(via) => {
-                push(*v, hew_vec_get_owned(*v, 0), false, via, report);
+                push(v, hew_vec_get_owned(*v, 0), false, via, report);
                 model.push(model[0].clone());
             }
             Op::SetFirst(via) => {
-                model[0] = self.give(false, |data| set(*v, 0, data, false, via, report));
+                model[0] = self.give(false, |data| set(v, 0, data, false, via, report));
             }
             Op::SetLastMoved(via) => {
-                let element = self.give(true, |data| set(*v, last, data, true, via, report));
+                let element = self.give(true, |data| set(v, last, data, true, via, report));
                 *model.last_mut().unwrap() = element;
             }
             Op::SetLastFromFirst(via) => {
-                set(*v, last, hew_vec_get_owned(*v, 0), false, via, report);
+                set(v, last, hew_vec_get_owned(*v, 0), false, via, report);
                 *model.last_mut().unwrap() = model[0].clone();
             }
             Op::Pop => {
                 let expected = model.pop().unwrap();
-                self.moved_out(expected, report, |out| hew_vec_pop_owned(*v, out) == 1);
+                self.moved_out(expected, report, |out| hew_vec_pop_owned(v, out) == 1);
             }
             Op::RemoveFirst | Op::RemoveSecond | Op::RemoveLast => {
                 let index = op.removed(last);
                 let expected = model.remove(index as usize);
                 self.moved_out(expected, report, |out| {
-                    hew_vec_remove_at_owned(*v, index, out) == 1
+                    hew_vec_remove_at_owned(v, index, out) == 1
                 });
             }
             Op::SwapEnds | Op::SwapSecond => {
                 let first = op.swapped(last);
-                hew_vec_swap(*v, first, last);
+                hew_vec_swap(v, first, last);
                 model.swap(first as usize, last as usize);
             }
             Op::TruncateToOne => {
-                hew_release_sync(hew_vec_truncate_release(*v, 1));
+                hew_release_sync(hew_vec_truncate_release(v, 1));
                 model.truncate(1);
             }
         }
@@ -902,9 +914,9 @@ const OUTSIDE: [i64; 7] = [
 unsafe fn refused_reads(report: &mut Report) {
     for index in OUTSIDE {
         for op in 0..3 {
-            let v = hew_vec_new_with_elem_layout(I32::layout());
+            let mut v = hew_vec_new_with_elem_layout(I32::layout());
             for value in [11i32, 22, 33] {
-                hew_vec_push_owned(v, (&raw const value).cast());
+                hew_vec_push_owned(&raw mut v, (&raw const value).cast());
             }
             let mut out = -99i32;
             let mut status = -1;
@@ -916,7 +928,7 @@ unsafe fn refused_reads(report: &mut Report) {
                         || status != 0
                 }
                 _ => {
-                    hew_release_sync(hew_vec_truncate_release(v, index));
+                    hew_release_sync(hew_vec_truncate_release(&raw mut v, index));
                     false
                 }
             };
@@ -961,11 +973,11 @@ unsafe fn missing_elements(report: &mut Report) {
             (false, Via::Managed),
             (true, Via::Managed),
         ] {
-            let v = hew_vec_new_with_elem_layout(&raw const layout);
+            let mut v = hew_vec_new_with_elem_layout(&raw const layout);
             let mut refusals = Report::default();
-            push(v, ptr::null(), moved, via, &mut refusals);
+            push(&raw mut v, ptr::null(), moved, via, &mut refusals);
             let pushed = hew_vec_len(v);
-            set(v, 0, ptr::null(), moved, via, &mut refusals);
+            set(&raw mut v, 0, ptr::null(), moved, via, &mut refusals);
             let told = refusals.violations.len();
             let expected = match via {
                 Via::Managed if !accepts => 2,

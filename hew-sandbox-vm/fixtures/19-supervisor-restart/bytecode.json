@@ -72,7 +72,7 @@
   ],
   "bytes": [],
   "closures": [],
-  "compiler_version": "hew-wasm-0.13.1",
+  "compiler_version": "hew-wasm-0.15.0",
   "entry": {
     "exit": "unit",
     "function": 0
@@ -8056,7 +8056,7 @@
       "source_site": 59
     }
   ],
-  "hew_version": "0.13.1",
+  "hew_version": "0.15.0",
   "managed_types": [
     {
       "id": 0,
@@ -8363,7 +8363,6 @@
       "element": 9,
       "id": 18,
       "kind": "vector",
-      "share_on_copy": false,
       "slot_bytes": "8"
     },
     {
@@ -8645,187 +8644,187 @@
     {
       "column": 5,
       "file": "std/builtins.hew",
-      "line": 475
-    },
-    {
-      "column": 9,
-      "file": "std/builtins.hew",
-      "line": 476
-    },
-    {
-      "column": 45,
-      "file": "std/builtins.hew",
-      "line": 477
-    },
-    {
-      "column": 37,
-      "file": "std/builtins.hew",
-      "line": 478
-    },
-    {
-      "column": 35,
-      "file": "std/builtins.hew",
-      "line": 479
-    },
-    {
-      "column": 38,
-      "file": "std/builtins.hew",
-      "line": 480
-    },
-    {
-      "column": 32,
-      "file": "std/builtins.hew",
-      "line": 481
-    },
-    {
-      "column": 36,
-      "file": "std/builtins.hew",
-      "line": 483
-    },
-    {
-      "column": 42,
-      "file": "std/builtins.hew",
       "line": 484
     },
     {
-      "column": 41,
+      "column": 9,
       "file": "std/builtins.hew",
       "line": 485
     },
     {
-      "column": 40,
+      "column": 45,
       "file": "std/builtins.hew",
       "line": 486
     },
     {
-      "column": 45,
-      "file": "std/builtins.hew",
-      "line": 488
-    },
-    {
       "column": 37,
-      "file": "std/builtins.hew",
-      "line": 489
-    },
-    {
-      "column": 43,
       "file": "std/builtins.hew",
       "line": 487
     },
     {
-      "column": 38,
-      "file": "std/builtins.hew",
-      "line": 482
-    },
-    {
-      "column": 58,
-      "file": "std/builtins.hew",
-      "line": 477
-    },
-    {
-      "column": 48,
-      "file": "std/builtins.hew",
-      "line": 478
-    },
-    {
-      "column": 5,
-      "file": "std/builtins.hew",
-      "line": 324
-    },
-    {
-      "column": 15,
-      "file": "std/builtins.hew",
-      "line": 325
-    },
-    {
-      "column": 31,
-      "file": "std/builtins.hew",
-      "line": 330
-    },
-    {
-      "column": 33,
-      "file": "std/builtins.hew",
-      "line": 331
-    },
-    {
-      "column": 36,
-      "file": "std/builtins.hew",
-      "line": 332
-    },
-    {
       "column": 35,
       "file": "std/builtins.hew",
-      "line": 333
+      "line": 488
     },
     {
-      "column": 40,
+      "column": 38,
       "file": "std/builtins.hew",
-      "line": 334
+      "line": 489
+    },
+    {
+      "column": 32,
+      "file": "std/builtins.hew",
+      "line": 490
     },
     {
       "column": 36,
       "file": "std/builtins.hew",
-      "line": 335
+      "line": 492
     },
     {
       "column": 42,
       "file": "std/builtins.hew",
-      "line": 336
-    },
-    {
-      "column": 39,
-      "file": "std/builtins.hew",
-      "line": 337
-    },
-    {
-      "column": 31,
-      "file": "std/builtins.hew",
-      "line": 338
-    },
-    {
-      "column": 51,
-      "file": "std/builtins.hew",
-      "line": 340
-    },
-    {
-      "column": 39,
-      "file": "std/builtins.hew",
-      "line": 326
+      "line": 493
     },
     {
       "column": 41,
       "file": "std/builtins.hew",
-      "line": 327
+      "line": 494
     },
     {
-      "column": 35,
+      "column": 40,
       "file": "std/builtins.hew",
-      "line": 329
+      "line": 495
     },
     {
-      "column": 42,
+      "column": 45,
       "file": "std/builtins.hew",
-      "line": 328
+      "line": 497
     },
     {
       "column": 37,
       "file": "std/builtins.hew",
-      "line": 339
+      "line": 498
     },
     {
-      "column": 9,
+      "column": 43,
       "file": "std/builtins.hew",
-      "line": 325
+      "line": 496
+    },
+    {
+      "column": 38,
+      "file": "std/builtins.hew",
+      "line": 491
+    },
+    {
+      "column": 58,
+      "file": "std/builtins.hew",
+      "line": 486
+    },
+    {
+      "column": 48,
+      "file": "std/builtins.hew",
+      "line": 487
     },
     {
       "column": 5,
       "file": "std/builtins.hew",
-      "line": 414
+      "line": 333
+    },
+    {
+      "column": 15,
+      "file": "std/builtins.hew",
+      "line": 334
+    },
+    {
+      "column": 31,
+      "file": "std/builtins.hew",
+      "line": 339
+    },
+    {
+      "column": 33,
+      "file": "std/builtins.hew",
+      "line": 340
+    },
+    {
+      "column": 36,
+      "file": "std/builtins.hew",
+      "line": 341
+    },
+    {
+      "column": 35,
+      "file": "std/builtins.hew",
+      "line": 342
+    },
+    {
+      "column": 40,
+      "file": "std/builtins.hew",
+      "line": 343
+    },
+    {
+      "column": 36,
+      "file": "std/builtins.hew",
+      "line": 344
+    },
+    {
+      "column": 42,
+      "file": "std/builtins.hew",
+      "line": 345
+    },
+    {
+      "column": 39,
+      "file": "std/builtins.hew",
+      "line": 346
+    },
+    {
+      "column": 31,
+      "file": "std/builtins.hew",
+      "line": 347
+    },
+    {
+      "column": 51,
+      "file": "std/builtins.hew",
+      "line": 349
+    },
+    {
+      "column": 39,
+      "file": "std/builtins.hew",
+      "line": 335
+    },
+    {
+      "column": 41,
+      "file": "std/builtins.hew",
+      "line": 336
+    },
+    {
+      "column": 35,
+      "file": "std/builtins.hew",
+      "line": 338
+    },
+    {
+      "column": 42,
+      "file": "std/builtins.hew",
+      "line": 337
+    },
+    {
+      "column": 37,
+      "file": "std/builtins.hew",
+      "line": 348
     },
     {
       "column": 9,
       "file": "std/builtins.hew",
-      "line": 415
+      "line": 334
+    },
+    {
+      "column": 5,
+      "file": "std/builtins.hew",
+      "line": 423
+    },
+    {
+      "column": 9,
+      "file": "std/builtins.hew",
+      "line": 424
     }
   ],
   "strings": [

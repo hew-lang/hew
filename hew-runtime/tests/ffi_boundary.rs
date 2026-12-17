@@ -768,12 +768,12 @@ mod vec_properties {
 
     impl Drop for Owner {
         fn drop(&mut self) {
-            // SAFETY: each owner holds one independently releasable vector header.
+            // SAFETY: each owner holds one independent backing interest.
             unsafe { hew_vec_free(self.0) }
         }
     }
 
-    unsafe fn push(v: *mut HewVec, s: &str) {
+    unsafe fn push(v: &mut *mut HewVec, s: &str) {
         unsafe { hew_vec_push_str(v, cstr(s).as_ptr()) }
     }
 
@@ -793,17 +793,17 @@ mod vec_properties {
     // The string entry points the standard library calls, against a Rust model.
     fn exercise(values: &[String], initial_len: usize, steps: &[(bool, Op, u8, u8)]) {
         unsafe {
-            let original = Owner::new(hew_vec_new_str());
+            let mut original = Owner::new(hew_vec_new_str());
             check(original.0, &[]);
             let initial: Vec<_> = values.iter().cycle().take(initial_len).cloned().collect();
             for value in &initial {
-                push(original.0, value);
+                push(&mut original.0, value);
             }
             let copy = Owner::new(hew_vec_clone(original.0));
             let mut owners = [original, copy];
             let mut models = [initial.clone(), initial];
             // Always mutate the clone while the original is live, even in a one-step history.
-            hew_vec_set_str(owners[1].0, 0, cstr(&values[1]).as_ptr());
+            hew_vec_set_str(&raw mut owners[1].0, 0, cstr(&values[1]).as_ptr());
             models[1][0].clone_from(&values[1]);
             check(owners[0].0, &models[0]);
             check(owners[1].0, &models[1]);
@@ -811,7 +811,7 @@ mod vec_properties {
             for &(side, op, a, b) in steps {
                 let side = usize::from(side);
                 let other = 1 - side;
-                let v = owners[side].0;
+                let mut v = owners[side].0;
                 let [first, second] = &mut models;
                 let (model, peer) = if side == 0 {
                     (first, second)
@@ -823,15 +823,16 @@ mod vec_properties {
                 let value = &values[usize::from(b) % values.len()];
                 match op {
                     Op::Push => {
-                        push(v, value);
+                        push(&mut v, value);
                         model.push(value.clone());
                     }
                     Op::Set if len > 0 => {
-                        hew_vec_set_str(v, i as i64, cstr(value).as_ptr());
+                        hew_vec_set_str(&raw mut v, i as i64, cstr(value).as_ptr());
                         model[i].clone_from(value);
                     }
                     Op::Pop => {
-                        let popped = (len > 0).then(|| read_str_and_drop(hew_vec_pop_str(v)));
+                        let popped =
+                            (len > 0).then(|| read_str_and_drop(hew_vec_pop_str(&raw mut v)));
                         assert_eq!(popped, model.pop());
                     }
                     Op::Clone => {
@@ -840,16 +841,16 @@ mod vec_properties {
                     }
                     Op::Swap if len > 0 => {
                         let j = usize::from(b) % len;
-                        hew_vec_swap(v, i as i64, j as i64);
+                        hew_vec_swap(&raw mut v, i as i64, j as i64);
                         model.swap(i, j);
                     }
                     Op::Truncate => {
                         let n = usize::from(a) % (len + 2);
-                        hew_release_sync(hew_vec_truncate_release(v, n as i64));
+                        hew_release_sync(hew_vec_truncate_release(&raw mut v, n as i64));
                         model.truncate(n);
                     }
                     Op::Clear => {
-                        hew_vec_clear(v);
+                        hew_vec_clear(&raw mut v);
                         model.clear();
                     }
                     Op::Contains => {
@@ -860,6 +861,7 @@ mod vec_properties {
                     }
                     Op::Set | Op::Swap => {}
                 }
+                owners[side].0 = v;
                 for (owner, expected) in owners.iter().zip(&models) {
                     check(owner.0, expected);
                 }
@@ -1070,8 +1072,12 @@ mod generic_vec_tests {
         let needle = Point { x: 1, y: 2, z: 3 };
         unsafe {
             if case == "layout_managed_push" {
-                let v = hew_vec_new_with_layout(&raw const managed_layout);
-                hew_vec_push_layout(v, (&raw const needle).cast(), &raw const managed_layout);
+                let mut v = hew_vec_new_with_layout(&raw const managed_layout);
+                hew_vec_push_layout(
+                    &raw mut v,
+                    (&raw const needle).cast(),
+                    &raw const managed_layout,
+                );
             }
         }
     }

@@ -3377,6 +3377,12 @@ impl Checker {
         if is_close || self.linear_abandon.get(&receiver) == Some(&declaration) {
             if origin.is_inherent {
                 self.require_non_suspending_close(declaration, &method.decl_span);
+            } else {
+                self.report_error(
+                    TypeErrorKind::ResourceTraitClose,
+                    &method.decl_span,
+                    "a trait impl cannot supply `close` on a `#[resource]`, `#[opaque]` or `#[linear]` type. Declare `close` in an inherent impl".into(),
+                );
             }
         }
     }

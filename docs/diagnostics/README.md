@@ -250,6 +250,7 @@ a terminal with `hew explain <CODE>`, or online at
 | [`E_RESOURCE_CLOSE_SUSPENDS`](E_RESOURCE_CLOSE_SUSPENDS.md)                         | A `close` method or `#[on(abandon)]` action may suspend.                                                                  |
 | [`E_RESOURCE_GENERIC_UNSUPPORTED`](E_RESOURCE_GENERIC_UNSUPPORTED.md)               | A generic opaque type is declared `#[resource]` or `#[linear]`.                                                           |
 | [`E_RESOURCE_MISSING_CLOSE`](E_RESOURCE_MISSING_CLOSE.md)                           | A resource type has no `close` method.                                                                                    |
+| [`E_RESOURCE_TRAIT_CLOSE`](E_RESOURCE_TRAIT_CLOSE.md)                               | A trait impl supplies a reserved `close` method.                                                                          |
 | [`E_RESULT_DROPPED`](E_RESULT_DROPPED.md)                                           | A `Result` was ignored, so its error would be lost.                                                                       |
 | [`E_RETURN_TYPE_MISMATCH`](E_RETURN_TYPE_MISMATCH.md)                               | A bare `return` leaves a function that must produce a value.                                                              |
 | [`E_SEPARATOR_AFTER_BODY`](E_SEPARATOR_AFTER_BODY.md)                               | A `,` or `;` follows a block that already ends its member or arm.                                                         |

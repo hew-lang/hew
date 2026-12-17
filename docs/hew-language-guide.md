@@ -5516,7 +5516,9 @@ function that constructs and returns a `#[resource]` or `#[linear]` value
 works the same whether it lives in the current module or an imported one —
 close/consume discipline is enforced on the value, not on where it was built.
 
-On a `#[resource]`, `#[opaque]` or `#[linear]` type, `close` cannot suspend.
+On a `#[resource]`, `#[opaque]` or `#[linear]` type, only an inherent impl may
+supply `close`. A trait impl cannot define a second `close`, even when
+its signature differs. The inherent `close` cannot suspend.
 The checker names the call that can wait, even if a helper makes the wait.
 Put work that waits in an explicit operation such as `finish` and call it
 before releasing the value.

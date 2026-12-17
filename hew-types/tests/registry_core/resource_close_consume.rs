@@ -713,6 +713,28 @@ fn main() {}",
 }
 
 #[test]
+fn only_an_inherent_impl_can_supply_cleanup() {
+    let output = typecheck_inline(
+        r"trait Shut { fn close(self); }
+#[resource] type File<T> { value: T; }
+impl<T> File<T> { fn close(consume self) {} }
+impl<T> Shut for File<T> { fn close(self) {} }
+#[linear] type Tx {}
+impl Tx { #[on(abandon)] fn discard(consume self) {} }
+impl Shut for Tx { fn close(self) {} }
+#[opaque] type Fd {}
+impl Shut for Fd { fn close(self) {} }
+type Plain {}
+impl Shut for Plain { fn close(self) {} }
+fn main() {}",
+    );
+    assert_eq!(output.errors.len(), 3, "{:#?}", output.errors);
+    for error in &output.errors {
+        assert_eq!(error.kind, TypeErrorKind::ResourceTraitClose);
+    }
+}
+
+#[test]
 fn abandonment_rejects_a_wait_even_when_the_action_has_another_name() {
     let output = typecheck_inline(
         r"#[linear] type Tx {}

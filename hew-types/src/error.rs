@@ -1293,6 +1293,8 @@ pub enum TypeErrorKind {
     LambdaActorSend,
     /// A `close` method or `#[on(abandon)]` action may suspend.
     ResourceCloseSuspends,
+    /// A trait impl supplies a reserved `close` method.
+    ResourceTraitClose,
     /// A `#[linear]` type marks no inherent method `#[on(abandon)]`.
     LinearMissingAbandon,
     /// A `#[linear]` type marks more than one method `#[on(abandon)]`.
@@ -1920,6 +1922,7 @@ impl TypeErrorKind {
             Self::ResourceGenericUnsupported => "E_RESOURCE_GENERIC_UNSUPPORTED",
             Self::LambdaActorSend => "E_LAMBDA_ACTOR_SEND",
             Self::ResourceCloseSuspends => "E_RESOURCE_CLOSE_SUSPENDS",
+            Self::ResourceTraitClose => "E_RESOURCE_TRAIT_CLOSE",
             Self::LinearMissingAbandon => "E_LINEAR_MISSING_ABANDON",
             Self::LinearDuplicateAbandon => "E_LINEAR_DUPLICATE_ABANDON",
             Self::AbandonSignature => "E_ABANDON_SIGNATURE",
@@ -2164,6 +2167,7 @@ impl TypeErrorKind {
             }
             Self::LambdaActorSend => "A lambda actor handle was called with `.send(msg)`.",
             Self::ResourceCloseSuspends => "A `close` method or `#[on(abandon)]` action may suspend.",
+            Self::ResourceTraitClose => "A trait impl supplies a reserved `close` method.",
             Self::LinearMissingAbandon => {
                 "`#[linear]` type marks no inherent method `#[on(abandon)]`."
             }
@@ -2443,6 +2447,7 @@ impl TypeErrorKind {
             Self::ResourceGenericUnsupported,
             Self::LambdaActorSend,
             Self::ResourceCloseSuspends,
+            Self::ResourceTraitClose,
             Self::LinearMissingAbandon,
             Self::LinearDuplicateAbandon,
             Self::AbandonSignature,
@@ -3038,6 +3043,7 @@ mod tests {
                 TypeErrorKind::ResourceCloseSuspends,
                 "E_RESOURCE_CLOSE_SUSPENDS",
             ),
+            (TypeErrorKind::ResourceTraitClose, "E_RESOURCE_TRAIT_CLOSE"),
             (
                 TypeErrorKind::LinearMissingAbandon,
                 "E_LINEAR_MISSING_ABANDON",

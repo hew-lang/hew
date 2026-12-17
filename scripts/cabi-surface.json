@@ -6593,6 +6593,29 @@
         "wasm32-wasip1"
       ],
       "classification": "stable",
+      "extent": "no-in-signature-extent",
+      "nul": "not-applicable",
+      "ownership": {
+        "discharge_depth": "shallow",
+        "params": [
+          "borrow"
+        ],
+        "release_symbol": "hew_string_drop",
+        "result": "fresh",
+        "result_retention": "transferred"
+      },
+      "signature": {
+        "native": "fn hew_errno_message( i32) -> *mut HewString",
+        "wasm32-wasip1": "fn hew_errno_message( i32) -> *mut HewString"
+      },
+      "symbol": "hew_errno_message"
+    },
+    {
+      "availability": [
+        "native",
+        "wasm32-wasip1"
+      ],
+      "classification": "stable",
       "extent": "not-applicable",
       "nul": "not-applicable",
       "ownership": "unmeasured",

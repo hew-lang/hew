@@ -122,8 +122,15 @@ pub struct HewGlobResult {
     error: Option<String>,
 }
 
+/// Classification of a glob expansion failure.
+enum GlobFailure {
+    InvalidPattern(String),
+    Io(String),
+    Unsupported(String),
+}
+
 /// Expand a glob pattern and return the matches, or the failure detail.
-type GlobExpansion = Result<Vec<String>, String>;
+type GlobExpansion = Result<Vec<String>, GlobFailure>;
 
 /// Expand `pattern` using POSIX `glob(3)` and return a `HewGlobResult`.
 ///
@@ -145,27 +152,49 @@ type GlobExpansion = Result<Vec<String>, String>;
 #[no_mangle]
 pub unsafe extern "C" fn hew_glob(pattern: *const HewString) -> *mut HewGlobResult {
     let expansion = if pattern.is_null() {
-        Err("hew_glob: pattern is null".to_owned())
+        Err(GlobFailure::InvalidPattern(
+            "hew_glob: pattern is null".to_owned(),
+        ))
     } else if crate::generator::enabled() {
         // A glob can enumerate names outside a generator's declared inputs.
-        Err("hew_glob: generators cannot expand path patterns".to_owned())
+        Err(GlobFailure::Unsupported(
+            "hew_glob: generators cannot expand path patterns".to_owned(),
+        ))
     } else {
         // SAFETY: the caller guarantees a live managed string.
         unsafe { hew_cabi::string::string_to_cstring(pattern) }
-            .map_err(|_| "hew_glob: pattern contains interior NUL".to_owned())
+            .map_err(|_| {
+                GlobFailure::InvalidPattern("hew_glob: pattern contains interior NUL".to_owned())
+            })
             .and_then(|pattern| glob_expand(&pattern))
     };
 
     match expansion {
         Ok(matches) => {
-            crate::hew_clear_error();
+            crate::file_io::clear_file_io_error();
             Box::into_raw(Box::new(HewGlobResult {
                 matches,
                 error: None,
             }))
         }
-        Err(detail) => {
+        Err(failure) => {
+            let (detail, errno, kind) = match failure {
+                GlobFailure::InvalidPattern(detail) => (
+                    detail,
+                    libc::EINVAL,
+                    crate::stream_error::IO_ERROR_KIND_UNCLASSIFIED,
+                ),
+                GlobFailure::Io(detail) => (
+                    detail,
+                    libc::EIO,
+                    crate::stream_error::IO_ERROR_KIND_UNCLASSIFIED,
+                ),
+                GlobFailure::Unsupported(detail) => {
+                    (detail, 0, crate::stream_error::IO_ERROR_KIND_UNSUPPORTED)
+                }
+            };
             crate::set_last_error(detail.clone());
+            crate::stream_error::set_last_error_with_errno_and_kind(detail.clone(), errno, kind);
             Box::into_raw(Box::new(HewGlobResult {
                 matches: vec![],
                 error: Some(detail),
@@ -215,9 +244,9 @@ fn glob_expand_portable(pattern: &CStr) -> GlobExpansion {
     let paths = match glob::glob(&pattern_text) {
         Ok(paths) => paths,
         Err(err) => {
-            return Err(format!(
+            return Err(GlobFailure::InvalidPattern(format!(
                 "hew_glob: expansion of '{pattern_text}' failed: invalid pattern: {err}"
-            ));
+            )));
         }
     };
 
@@ -227,15 +256,15 @@ fn glob_expand_portable(pattern: &CStr) -> GlobExpansion {
             Ok(path) => match path.to_str() {
                 Some(s) => results.push(s.replace(std::path::MAIN_SEPARATOR, "/")),
                 None => {
-                    return Err(format!(
+                    return Err(GlobFailure::Io(format!(
                         "hew_glob: expansion of '{pattern_text}' matched a non-UTF-8 path"
-                    ));
+                    )));
                 }
             },
             Err(err) => {
-                return Err(format!(
+                return Err(GlobFailure::Io(format!(
                     "hew_glob: expansion of '{pattern_text}' aborted: {err}"
-                ));
+                )));
             }
         }
     }
@@ -294,12 +323,12 @@ fn glob_expand_unix(pattern: &CStr) -> GlobExpansion {
     match rc {
         0 => Ok(results),
         GLOB_NOMATCH => Ok(Vec::new()),
-        GLOB_ABORTED => Err(format!(
+        GLOB_ABORTED => Err(GlobFailure::Io(format!(
             "hew_glob: expansion of '{pattern_text}' aborted: a matching directory could not be read"
-        )),
-        other => Err(format!(
+        ))),
+        other => Err(GlobFailure::Io(format!(
             "hew_glob: expansion of '{pattern_text}' failed with glob(3) status {other}"
-        )),
+        ))),
     }
 }
 

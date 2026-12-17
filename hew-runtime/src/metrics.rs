@@ -213,10 +213,23 @@ fn with_registry_opt<R>(f: impl FnOnce(&RegistryInner) -> R) -> Option<R> {
     state.registry.access(|slot| slot.as_ref().map(f))
 }
 
-/// Sentinel returned by every register entry point when registration fails a
-/// cap, charset, or collision check. Distinguishable from a valid slot index
-/// (which is always `>= 0`).
-pub const REGISTER_FAILED: i64 = -1;
+/// Registration failed because the metric name, label key, or histogram
+/// bucket specification was invalid.
+pub const REGISTER_INVALID_NAME: i64 = -1;
+/// Registration failed because the metric name (or its rendered Prometheus
+/// series name) collides with a reserved runtime built-in metric.
+pub const REGISTER_RESERVED_NAME: i64 = -2;
+/// Registration failed because an existing user metric already uses the same
+/// name with a different kind/labels or renders to the same Prometheus series
+/// name.
+pub const REGISTER_COLLISION: i64 = -3;
+/// Registration failed because the bounded metric-name registry reached
+/// [`MAX_NAMES`].
+pub const REGISTER_CAPACITY_EXCEEDED: i64 = -4;
+/// Sentinel returned by register/series entry points on failure. Negative
+/// registration codes (`-1..-4`) identify the failure reason; any value `>= 0`
+/// is a valid slot index.
+pub const REGISTER_FAILED: i64 = REGISTER_INVALID_NAME;
 
 /// Validate a metric name against the Prometheus-compatible charset
 /// `[a-zA-Z_:][a-zA-Z0-9_:.]*` and the length cap.
@@ -273,14 +286,16 @@ fn rendered_name_collides_with_existing(reg: &RegistryInner, name: &str) -> bool
 /// Register a counter/gauge/histogram name, or return the existing slot if the
 /// same name+kind was already registered (idempotent register-or-get).
 ///
-/// Returns the base slot index, or [`REGISTER_FAILED`] when a cap, charset, or
-/// collision check fails (the matching self-metric is incremented).
+/// Returns the base slot index, or a negative registration error code
+/// ([`REGISTER_INVALID_NAME`], [`REGISTER_RESERVED_NAME`],
+/// [`REGISTER_COLLISION`], or [`REGISTER_CAPACITY_EXCEEDED`]) when a cap,
+/// charset, or collision check fails (the matching self-metric is incremented).
 fn register_named(name: &str, kind: MetricKind, buckets: &[i64]) -> i64 {
     if !name_is_valid(name) {
         metrics_state()
             .names_dropped
             .fetch_add(1, Ordering::Relaxed);
-        return REGISTER_FAILED;
+        return REGISTER_INVALID_NAME;
     }
     if collides_with_builtin(name) {
         metrics_state()
@@ -289,13 +304,13 @@ fn register_named(name: &str, kind: MetricKind, buckets: &[i64]) -> i64 {
         metrics_state()
             .names_dropped
             .fetch_add(1, Ordering::Relaxed);
-        return REGISTER_FAILED;
+        return REGISTER_RESERVED_NAME;
     }
     if kind == MetricKind::Histogram && buckets.len() > MAX_HISTOGRAM_BUCKETS {
         metrics_state()
             .names_dropped
             .fetch_add(1, Ordering::Relaxed);
-        return REGISTER_FAILED;
+        return REGISTER_INVALID_NAME;
     }
 
     with_registry(|reg| {
@@ -311,7 +326,7 @@ fn register_named(name: &str, kind: MetricKind, buckets: &[i64]) -> i64 {
             metrics_state()
                 .names_dropped
                 .fetch_add(1, Ordering::Relaxed);
-            return REGISTER_FAILED;
+            return REGISTER_COLLISION;
         }
         // A distinct canonical name that renders to the same Prometheus series
         // as an existing user metric (`foo.bar` vs `foo_bar`) would emit a
@@ -323,13 +338,13 @@ fn register_named(name: &str, kind: MetricKind, buckets: &[i64]) -> i64 {
             metrics_state()
                 .names_dropped
                 .fetch_add(1, Ordering::Relaxed);
-            return REGISTER_FAILED;
+            return REGISTER_COLLISION;
         }
         if reg.names.len() >= MAX_NAMES {
             metrics_state()
                 .names_dropped
                 .fetch_add(1, Ordering::Relaxed);
-            return REGISTER_FAILED;
+            return REGISTER_CAPACITY_EXCEEDED;
         }
 
         let base_slot = reg.alloc_slot();
@@ -365,7 +380,7 @@ fn register_vec(name: &str, kind: MetricKind, label_keys: &[String]) -> i64 {
         metrics_state()
             .names_dropped
             .fetch_add(1, Ordering::Relaxed);
-        return REGISTER_FAILED;
+        return REGISTER_INVALID_NAME;
     }
     // Labelled histograms are deferred (the bucketed/labelled surface arrives in
     // v0.5.3). `register_vec` reserves only the base slot, but a histogram needs
@@ -376,7 +391,7 @@ fn register_vec(name: &str, kind: MetricKind, label_keys: &[String]) -> i64 {
         metrics_state()
             .names_dropped
             .fetch_add(1, Ordering::Relaxed);
-        return REGISTER_FAILED;
+        return REGISTER_INVALID_NAME;
     }
     if collides_with_builtin(name) {
         metrics_state()
@@ -385,13 +400,13 @@ fn register_vec(name: &str, kind: MetricKind, label_keys: &[String]) -> i64 {
         metrics_state()
             .names_dropped
             .fetch_add(1, Ordering::Relaxed);
-        return REGISTER_FAILED;
+        return REGISTER_RESERVED_NAME;
     }
     if label_keys.len() > MAX_LABEL_KEYS || label_keys.iter().any(|k| !label_key_is_valid(k)) {
         metrics_state()
             .names_dropped
             .fetch_add(1, Ordering::Relaxed);
-        return REGISTER_FAILED;
+        return REGISTER_INVALID_NAME;
     }
 
     with_registry(|reg| {
@@ -405,7 +420,7 @@ fn register_vec(name: &str, kind: MetricKind, label_keys: &[String]) -> i64 {
             metrics_state()
                 .names_dropped
                 .fetch_add(1, Ordering::Relaxed);
-            return REGISTER_FAILED;
+            return REGISTER_COLLISION;
         }
         // A distinct canonical name that renders to the same Prometheus series
         // as an existing user metric (`foo.bar` vs `foo_bar`) would emit a
@@ -417,13 +432,13 @@ fn register_vec(name: &str, kind: MetricKind, label_keys: &[String]) -> i64 {
             metrics_state()
                 .names_dropped
                 .fetch_add(1, Ordering::Relaxed);
-            return REGISTER_FAILED;
+            return REGISTER_COLLISION;
         }
         if reg.names.len() >= MAX_NAMES {
             metrics_state()
                 .names_dropped
                 .fetch_add(1, Ordering::Relaxed);
-            return REGISTER_FAILED;
+            return REGISTER_CAPACITY_EXCEEDED;
         }
         let base_slot = reg.alloc_slot();
         reg.names.insert(
@@ -1258,17 +1273,28 @@ mod tests {
             assert!(ok >= 0);
         }
         let over = register_counter("app.over_cap");
-        assert_eq!(over, REGISTER_FAILED, "name beyond cap must fail");
+        assert_eq!(
+            over, REGISTER_CAPACITY_EXCEEDED,
+            "name beyond cap must fail with capacity error"
+        );
         assert!(self_metrics().names_dropped >= 1);
     }
 
     #[test]
     fn charset_rejection_is_counted() {
         let _g = guard();
-        assert_eq!(register_counter("9bad"), REGISTER_FAILED, "leading digit");
-        assert_eq!(register_counter("has space"), REGISTER_FAILED, "space");
-        assert_eq!(register_counter("has-dash"), REGISTER_FAILED, "dash");
-        assert_eq!(register_counter(""), REGISTER_FAILED, "empty");
+        assert_eq!(
+            register_counter("9bad"),
+            REGISTER_INVALID_NAME,
+            "leading digit"
+        );
+        assert_eq!(
+            register_counter("has space"),
+            REGISTER_INVALID_NAME,
+            "space"
+        );
+        assert_eq!(register_counter("has-dash"), REGISTER_INVALID_NAME, "dash");
+        assert_eq!(register_counter(""), REGISTER_INVALID_NAME, "empty");
         assert!(self_metrics().names_dropped >= 4);
         // A valid name with all legal classes registers.
         assert!(register_counter("_ok:name.v2") >= 0);
@@ -1278,7 +1304,7 @@ mod tests {
     fn collision_with_builtin_is_rejected_and_counted() {
         let _g = guard();
         let h = register_counter("heap.live_bytes");
-        assert_eq!(h, REGISTER_FAILED, "must not shadow a built-in");
+        assert_eq!(h, REGISTER_RESERVED_NAME, "must not shadow a built-in");
         assert_eq!(self_metrics().collision_rejected, 1);
     }
 
@@ -1291,7 +1317,7 @@ mod tests {
         // output, so the rendered-name check must reject it.
         let h = register_counter("heap_live_bytes");
         assert_eq!(
-            h, REGISTER_FAILED,
+            h, REGISTER_RESERVED_NAME,
             "a name that renders to a built-in's series must be rejected"
         );
         assert_eq!(self_metrics().collision_rejected, 1);
@@ -1308,7 +1334,7 @@ mod tests {
         assert!(first >= 0, "first canonical name registers");
         let second = register_counter("foo_bar");
         assert_eq!(
-            second, REGISTER_FAILED,
+            second, REGISTER_COLLISION,
             "a second name rendering to an existing series must be rejected"
         );
         assert_eq!(self_metrics().collision_rejected, 1);
@@ -1327,13 +1353,13 @@ mod tests {
         // (dotted) form renders onto the reserved series, so it is rejected.
         let dotted = register_counter("actors.attributed_turns_by_handler_total");
         assert_eq!(
-            dotted, REGISTER_FAILED,
+            dotted, REGISTER_RESERVED_NAME,
             "must not shadow the attributed-turn series"
         );
         // The already-rendered (underscored) form must be rejected too.
         let rendered = register_counter("actors_attributed_turn_duration_ns_by_handler_total");
         assert_eq!(
-            rendered, REGISTER_FAILED,
+            rendered, REGISTER_RESERVED_NAME,
             "rendered attributed-turn name must also be rejected"
         );
         assert_eq!(self_metrics().collision_rejected, 2);
@@ -1346,7 +1372,10 @@ mod tests {
         // are scrape-owned reserved names; a user metric that shadowed one would
         // mask the very drop/reject counters that signal lost data.
         let h = register_counter("hew_metrics_names_dropped_total");
-        assert_eq!(h, REGISTER_FAILED, "must not shadow a registry self-metric");
+        assert_eq!(
+            h, REGISTER_RESERVED_NAME,
+            "must not shadow a registry self-metric"
+        );
         assert_eq!(self_metrics().collision_rejected, 1);
     }
 
@@ -1357,14 +1386,17 @@ mod tests {
         // base slot, not the sum slot the histogram path assumes, so accepting
         // one would alias the sum into the next metric's slot. It is rejected.
         let h = register_labelled("app.lhist", MetricKind::Histogram, &["route".to_string()]);
-        assert_eq!(h, REGISTER_FAILED, "labelled histogram must be rejected");
+        assert_eq!(
+            h, REGISTER_INVALID_NAME,
+            "labelled histogram must be rejected"
+        );
         assert!(self_metrics().names_dropped >= 1);
         // The FFI vec-register path (kind 2 = histogram) must reject too.
         let name = CString::new("app.lhist.ffi").unwrap();
         // SAFETY: valid name, null key array with zero keys.
         let ffi = unsafe { hew_metric_vec_register(name.as_ptr(), 2, std::ptr::null(), 0) };
         assert_eq!(
-            ffi, REGISTER_FAILED,
+            ffi, REGISTER_INVALID_NAME,
             "FFI labelled histogram must be rejected"
         );
     }
@@ -1376,7 +1408,7 @@ mod tests {
         assert!(c >= 0);
         let g = register_gauge("app.dual");
         assert_eq!(
-            g, REGISTER_FAILED,
+            g, REGISTER_COLLISION,
             "re-register as a different kind is a collision"
         );
         assert_eq!(self_metrics().collision_rejected, 1);

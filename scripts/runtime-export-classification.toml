@@ -271,6 +271,7 @@ stable = [
   "hew_env_remove",
   "hew_env_set",
   "hew_errno_kind",
+  "hew_errno_message",
   "hew_exit",
   "hew_file_append",
   "hew_file_delete",
@@ -2705,6 +2706,14 @@ result = "none"
 params = ["borrow"]
 release-symbol = ""
 discharge-depth = "none"
+
+[[ownership.contracts]]
+symbol = "hew_errno_message"
+result = "fresh"
+params = ["borrow"]
+release-symbol = "hew_string_drop"
+discharge-depth = "shallow"
+result-retention = "transferred"
 
 # streams and sinks — hew-runtime/src/stream.rs. hew_stream_channel and
 # hew_tcp_stream_from_conn hand back a Box'd HewStreamPair whose free also

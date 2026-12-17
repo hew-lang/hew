@@ -219,6 +219,7 @@ pub unsafe extern "C" fn hew_process_start(
     stderr: i32,
 ) -> *mut HewProcess {
     const CONTEXT: &str = "hew_process_start";
+    crate::file_io::clear_file_io_error();
     if refused_for_shutdown(CONTEXT) {
         return std::ptr::null_mut();
     }
@@ -264,6 +265,7 @@ pub unsafe extern "C" fn hew_process_start_with_options(
     cwd: *const HewString,
 ) -> *mut HewProcess {
     const CONTEXT: &str = "hew_process_start_with_options";
+    crate::file_io::clear_file_io_error();
     if refused_for_shutdown(CONTEXT) {
         return std::ptr::null_mut();
     }
@@ -320,6 +322,7 @@ pub unsafe extern "C" fn hew_process_start_with_options(
 #[no_mangle]
 pub unsafe extern "C" fn hew_process_start_shell(command: *const HewString) -> *mut HewProcess {
     const CONTEXT: &str = "hew_process_run";
+    crate::file_io::clear_file_io_error();
     if refused_for_shutdown(CONTEXT) {
         return std::ptr::null_mut();
     }
@@ -384,7 +387,7 @@ fn spawn_child(
     };
     match spawned {
         Ok(child) => {
-            crate::hew_clear_error();
+            crate::file_io::clear_file_io_error();
             Box::into_raw(Box::new(HewProcess {
                 state: std::sync::Mutex::new(ChildState {
                     child,
@@ -396,7 +399,10 @@ fn spawn_child(
             }))
         }
         Err(error) => {
-            crate::set_last_error(format!("{context}: failed to execute '{program}': {error}"));
+            crate::file_io::set_file_io_error(
+                &format!("{context}: failed to execute '{program}'"),
+                &error,
+            );
             std::ptr::null_mut()
         }
     }

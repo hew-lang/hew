@@ -218,15 +218,7 @@ impl<'ctx> FunctionEmitter<'_, 'ctx> {
         self.builder
             .build_store(permit, pointer.const_null())
             .llvm_ctx("clear managed permit")?;
-        let input_ty = self.ctx.struct_type(
-            &[
-                pointer.into(),
-                pointer.into(),
-                i64_ty.into(),
-                self.ctx.i8_type().into(),
-            ],
-            false,
-        );
+        let input_ty = runtime_abi::managed_input::RECORD.llvm_type(self.ctx, self.target_data);
         let count = u32::try_from(plan.inputs.len())
             .map_err(|_| CodegenError::FailClosed("too many managed inputs".into()))?;
         let array_ty = input_ty.array_type(count);
@@ -250,24 +242,25 @@ impl<'ctx> FunctionEmitter<'_, 'ctx> {
             .llvm_ctx("address the checked input table")?;
             let layout = self.managed_value_layout(&input.ty)?;
             let slot = self.managed_input_slot(input)?;
-            let values: [BasicValueEnum<'ctx>; 4] = [
-                layout.into(),
-                slot.into(),
-                i64_ty.const_int(input.copies, false).into(),
-                self.ctx
-                    .i8_type()
-                    .const_int(u64::from(input.consume), false)
-                    .into(),
+            let fields: [(u32, BasicValueEnum<'ctx>); 4] = [
+                (runtime_abi::managed_input::LAYOUT, layout.into()),
+                (runtime_abi::managed_input::SLOT, slot.into()),
+                (
+                    runtime_abi::managed_input::COPIES,
+                    i64_ty.const_int(input.copies, false).into(),
+                ),
+                (
+                    runtime_abi::managed_input::CONSUME,
+                    self.ctx
+                        .i8_type()
+                        .const_int(u64::from(input.consume), false)
+                        .into(),
+                ),
             ];
-            for (field, value) in values.into_iter().enumerate() {
+            for (field_index, value) in fields {
                 let field = self
                     .builder
-                    .build_struct_gep(
-                        input_ty,
-                        row,
-                        u32::try_from(field).expect("four input fields"),
-                        "budget.input.field",
-                    )
+                    .build_struct_gep(input_ty, row, field_index, "budget.input.field")
                     .llvm_ctx("address managed input metadata")?;
                 self.builder
                     .build_store(field, value)

@@ -1006,7 +1006,7 @@ impl<'a, 'ctx> FunctionEmitter<'a, 'ctx> {
     /// A deferred region in an ordinary function runs to completion: its
     /// polls, and those of the functions it calls, neither park nor cancel.
     fn adjust_poll_suppression(&self, enter: bool) -> CodegenResult<()> {
-        let Some(slots) = super::coro::PollSlots::of(self.ctx, self.llvm)? else {
+        let Some(slots) = super::coro::PollSlots::of(self.ctx, self.target_data, self.llvm)? else {
             return Ok(());
         };
         let i32t = self.ctx.i32_type();

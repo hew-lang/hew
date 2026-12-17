@@ -8,7 +8,9 @@ use inkwell::intrinsics::Intrinsic;
 use inkwell::llvm_sys::{core::LLVMBuildCall2, prelude::LLVMValueRef};
 use inkwell::types::AsTypeRef;
 use inkwell::values::{AsValueRef, BasicValue, CallSiteValue};
-use runtime_abi::{coro_invocation, managed_frame, managed_frame_operation, managed_frame_slot};
+use runtime_abi::{
+    coro_invocation, managed_frame, managed_frame_operation, managed_frame_slot, poll,
+};
 use std::cell::Cell;
 
 /// What a turn parked at a suspension waits on, as the reports name it.
@@ -93,22 +95,23 @@ pub(super) struct PollSlots<'ctx> {
     address: FunctionValue<'ctx>,
 }
 
-pub(super) const POLL_BUDGET: u32 = 0;
-pub(super) const POLL_SUPPRESSED: u32 = 1;
-pub(super) const POLL_STATE: u32 = 2;
+pub(super) const POLL_BUDGET: u32 = poll::BUDGET;
+pub(super) const POLL_SUPPRESSED: u32 = poll::SUPPRESSED;
+pub(super) const POLL_STATE: u32 = poll::STATE;
 
 impl<'ctx> PollSlots<'ctx> {
     /// The slots, where the module's target parks turns at polls.
-    pub(super) fn of(ctx: &'ctx Context, module: &Module<'ctx>) -> CodegenResult<Option<Self>> {
+    pub(super) fn of(
+        ctx: &'ctx Context,
+        target_data: &TargetData,
+        module: &Module<'ctx>,
+    ) -> CodegenResult<Option<Self>> {
         let triple = module.get_triple();
         if !hew_mir::physical::stackful_polls(&triple.as_str().to_string_lossy()) {
             return Ok(None);
         }
         let pointer = ctx.ptr_type(AddressSpace::default());
-        let record = ctx.struct_type(
-            &[ctx.i32_type().into(), ctx.i32_type().into(), pointer.into()],
-            false,
-        );
+        let record = poll::RECORD.llvm_type(ctx, target_data);
         let global = module.get_global(hew_cabi::POLL_SYMBOL).unwrap_or_else(|| {
             let global = module.add_global(record, None, hew_cabi::POLL_SYMBOL);
             global.set_thread_local(true);
@@ -535,7 +538,7 @@ pub(super) fn begin<'ctx>(
     builder
         .build_store(destroying, ctx.bool_type().const_zero())
         .llvm_ctx("initialize destruction entry")?;
-    let published = match PollSlots::of(ctx, module)? {
+    let published = match PollSlots::of(ctx, target_data, module)? {
         Some(slots) => Some((
             slots,
             entry_storage(ctx, entry, pointer.into(), "poll.saved")?,

@@ -455,11 +455,12 @@ impl<'ctx> FunctionEmitter<'_, 'ctx> {
         normal: &PhysicalEdge,
         cancel: Option<&PhysicalEdge>,
     ) -> CodegenResult<()> {
-        let slots = coro::PollSlots::of(self.ctx, self.llvm)?.ok_or_else(|| {
-            CodegenError::FailClosed(
-                "a poll outside a resumable body needs a target that parks turns".into(),
-            )
-        })?;
+        let slots =
+            coro::PollSlots::of(self.ctx, self.target_data, self.llvm)?.ok_or_else(|| {
+                CodegenError::FailClosed(
+                    "a poll outside a resumable body needs a target that parks turns".into(),
+                )
+            })?;
         let i32t = self.ctx.i32_type();
         let continuing = self.ctx.append_basic_block(self.value, "poll.continue");
         let slow = self.ctx.append_basic_block(self.value, "poll.slow");

@@ -9,7 +9,7 @@
 //! deadline is a `scope within` around the call.
 use hew_cabi::string::{string_as_str, string_from_str, string_release, HewString};
 use hew_cabi::vec::HewVec;
-use std::cell::RefCell;
+use hew_runtime::parse_error_slot::{self, ErrorMetadata, ErrorSlotKind};
 use std::io;
 use std::net::{IpAddr, ToSocketAddrs};
 
@@ -26,71 +26,16 @@ pub const DNS_ERR_IO: i32 = 4;
 /// Resolution was cancelled.
 pub const DNS_ERR_CANCELLED: i32 = 5;
 
-struct LastDnsError {
-    message: Option<String>,
-    errno: i32,
-    kind: i32,
-}
-
-impl LastDnsError {
-    const fn empty() -> Self {
-        Self {
-            message: None,
-            errno: 0,
-            kind: DNS_ERR_NONE,
-        }
-    }
-}
-
-thread_local! {
-    static LAST_DNS_ERROR: RefCell<LastDnsError> = const { RefCell::new(LastDnsError::empty()) };
-}
-
 fn set_dns_error(kind: i32, errno: i32, msg: String) {
-    // Mirror into the runtime stream-error channel so `#[offload]` carries
-    // the classification, errno and detail back from the blocking pool thread
-    // onto the calling actor's worker thread.
-    hew_runtime::stream_error::set_last_error_with_errno_and_kind(msg.clone(), errno, kind);
-    LAST_DNS_ERROR.with(|slot| {
-        *slot.borrow_mut() = LastDnsError {
-            message: Some(msg),
-            errno,
+    parse_error_slot::set_error_with_metadata(
+        ErrorSlotKind::Dns,
+        ErrorMetadata {
             kind,
-        };
-    });
-}
-
-fn clear_dns_error() {
-    let _ = hew_runtime::stream_error::take_last_error();
-    LAST_DNS_ERROR.with(|slot| {
-        *slot.borrow_mut() = LastDnsError::empty();
-    });
-}
-
-/// Pull an error carried back across an `#[offload]` boundary (when present)
-/// into this thread's module-private DNS error slot.
-fn sync_from_offload_error() {
-    if !hew_runtime::stream_error::hew_stream_has_error() {
-        return;
-    }
-    let (raw_kind, errno) = hew_runtime::stream_error::take_last_error_kind_and_errno();
-    let message = hew_runtime::stream_error::take_last_error();
-    let kind = if raw_kind == hew_runtime::stream_error::IO_ERROR_KIND_CANCELLED
-        || errno == hew_runtime::async_io::library::CANCELLED_ERRNO
-    {
-        DNS_ERR_CANCELLED
-    } else if (DNS_ERR_INVALID_INPUT..=DNS_ERR_CANCELLED).contains(&raw_kind) {
-        raw_kind
-    } else {
-        DNS_ERR_IO
-    };
-    LAST_DNS_ERROR.with(|slot| {
-        *slot.borrow_mut() = LastDnsError {
-            message,
-            errno,
-            kind,
-        };
-    });
+            errno: i64::from(errno),
+            limit: 0,
+        },
+        msg,
+    );
 }
 
 fn classify_dns_io_error(host: &str, err: &io::Error) -> (i32, i32, String) {
@@ -149,7 +94,7 @@ unsafe fn resolve(hostname: *const HewString) -> Vec<IpAddr> {
                     format!("dns: no addresses found for `{host}`"),
                 );
             } else {
-                clear_dns_error();
+                parse_error_slot::clear_error(ErrorSlotKind::Dns);
             }
             ips
         }
@@ -161,32 +106,23 @@ unsafe fn resolve(hostname: *const HewString) -> Vec<IpAddr> {
     }
 }
 
-/// Return this thread's last DNS resolution error as an owned managed UTF-8
-/// string, or null (canonical empty) when no error is recorded.
+/// Return the caller's last DNS diagnostic as an owned managed string.
 #[no_mangle]
 pub extern "C" fn hew_dns_last_error() -> *mut HewString {
-    sync_from_offload_error();
-    LAST_DNS_ERROR.with(|slot| match &slot.borrow().message {
-        Some(msg) => string_from_str(msg),
-        None => std::ptr::null_mut(),
-    })
+    parse_error_slot::get_error(ErrorSlotKind::Dns)
+        .map_or(std::ptr::null_mut(), |msg| string_from_str(&msg))
 }
 
-/// Return the raw OS errno of this thread's last DNS resolution error, or `0`
-/// when none applies.
+/// Return the raw OS errno of the last DNS error, or zero when absent.
 #[no_mangle]
 pub extern "C" fn hew_dns_last_errno() -> i32 {
-    sync_from_offload_error();
-    LAST_DNS_ERROR.with(|slot| slot.borrow().errno)
+    i32::try_from(parse_error_slot::get_errno(ErrorSlotKind::Dns)).unwrap_or_default()
 }
 
-/// Return the structured error-kind tag of this thread's last DNS resolution
-/// error (`0` none, `1` invalid input, `2` timed out, `3` not found, `4` I/O,
-/// `5` cancelled).
+/// Return the structured DNS error kind, or zero after a successful lookup.
 #[no_mangle]
 pub extern "C" fn hew_dns_last_error_kind() -> i32 {
-    sync_from_offload_error();
-    LAST_DNS_ERROR.with(|slot| slot.borrow().kind)
+    parse_error_slot::get_metadata(ErrorSlotKind::Dns).kind
 }
 
 /// Resolve a hostname to all associated IP addresses.
@@ -404,6 +340,32 @@ mod tests {
         assert_eq!(hew_dns_last_error_kind(), DNS_ERR_NONE);
         assert_eq!(hew_dns_last_errno(), 0);
         assert!(hew_dns_last_error().is_null());
+    }
+
+    #[test]
+    fn dns_queries_leave_unrelated_stream_errors_intact() {
+        use hew_runtime::stream_error;
+        let host = ManagedString::new("127.0.0.1");
+        // SAFETY: host is live and the returned owner is released once.
+        let ip = unsafe { read_and_free(hew_dns_lookup_host(host.as_ptr())) };
+        assert_eq!(ip, "127.0.0.1");
+        stream_error::set_last_error_with_errno_and_kind(
+            "missing file".into(),
+            libc::ENOENT,
+            stream_error::IO_ERROR_KIND_NOT_FOUND,
+        );
+        assert_eq!(hew_dns_last_error_kind(), DNS_ERR_NONE);
+        assert_eq!(hew_dns_last_errno(), 0);
+        assert!(hew_dns_last_error().is_null());
+        assert!(stream_error::hew_stream_has_error());
+        assert_eq!(
+            stream_error::take_last_error_kind_and_errno(),
+            (stream_error::IO_ERROR_KIND_NOT_FOUND, libc::ENOENT)
+        );
+        assert_eq!(
+            stream_error::take_last_error().as_deref(),
+            Some("missing file")
+        );
     }
 
     #[test]

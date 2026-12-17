@@ -1170,6 +1170,7 @@ struct OffloadProbe {
 struct OffloadCounts {
     entered: bool,
     open: bool,
+    dns_success: Option<bool>,
     ran: usize,
     arguments_released: usize,
     results_released: usize,
@@ -1201,6 +1202,9 @@ impl OffloadProbe {
     reason = "the environment is allocated with OffloadTestEnv's own layout"
 )]
 unsafe extern "C" fn offload_test_run(env: *mut u8) {
+    use crate::parse_error_slot::{
+        clear_error, set_error_with_metadata, ErrorMetadata, ErrorSlotKind,
+    };
     // SAFETY: the environment owns a probe reference until release.
     let env = unsafe { &mut *env.cast::<OffloadTestEnv>() };
     // SAFETY: as above.
@@ -1209,11 +1213,23 @@ unsafe extern "C" fn offload_test_run(env: *mut u8) {
     probe.wait_for(|state| state.open);
     // SAFETY: the job owns its input string.
     let input = unsafe { string_as_str(env.input) }.to_string();
-    crate::stream_error::set_last_error_with_errno_and_kind(
-        format!("offloaded {input}"),
-        libc::ENOENT,
-        crate::stream_error::IO_ERROR_KIND_NOT_FOUND,
-    );
+    match probe.state.lock().unwrap().dns_success {
+        Some(true) => clear_error(ErrorSlotKind::Dns),
+        Some(false) => set_error_with_metadata(
+            ErrorSlotKind::Dns,
+            ErrorMetadata {
+                kind: 4,
+                errno: 17,
+                limit: 0,
+            },
+            "lookup failed",
+        ),
+        None => crate::stream_error::set_last_error_with_errno_and_kind(
+            format!("offloaded {input}"),
+            libc::ENOENT,
+            crate::stream_error::IO_ERROR_KIND_NOT_FOUND,
+        ),
+    }
     env.result = string_from_str(&format!("ran {input}"));
     probe.update(|state| state.ran += 1);
 }
@@ -1309,6 +1325,52 @@ fn offload_result_and_error_slot_reach_the_caller_and_arguments_release_once() {
     }
     let counts = probe.wait_for(|state| state.arguments_released == 1);
     assert_eq!((counts.ran, counts.results_released), (1, 0));
+}
+
+#[test]
+fn offload_restores_only_the_named_slot_on_failure_and_success() {
+    use crate::parse_error_slot::{get_error, get_metadata, ErrorMetadata, ErrorSlotKind};
+    let _runtime = crate::runtime_test_guard();
+    crate::stream_error::set_last_error("missing file".into());
+    for success in [false, true] {
+        let probe = Arc::new(OffloadProbe::default());
+        probe.update(|state| {
+            state.open = true;
+            state.dns_success = Some(success);
+        });
+        let signal = Arc::new(ReadySignal::default());
+        let operation = submit_offload(&probe, &descriptor(&signal));
+        await_ready(&signal);
+        // SAFETY: the ready operation is live and released exactly once.
+        unsafe {
+            assert_eq!(
+                hew_async_io_restore_error(operation),
+                AsyncIoStatus::Success as i32
+            );
+            hew_async_io_free(operation);
+        }
+        if success {
+            assert_eq!(get_metadata(ErrorSlotKind::Dns), ErrorMetadata::default());
+            assert_eq!(get_error(ErrorSlotKind::Dns), None);
+        } else {
+            assert_eq!(
+                get_metadata(ErrorSlotKind::Dns),
+                ErrorMetadata {
+                    kind: 4,
+                    errno: 17,
+                    limit: 0
+                }
+            );
+            assert_eq!(
+                get_error(ErrorSlotKind::Dns).as_deref(),
+                Some("lookup failed")
+            );
+        }
+    }
+    assert_eq!(
+        crate::stream_error::take_last_error().as_deref(),
+        Some("missing file")
+    );
 }
 
 #[test]

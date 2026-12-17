@@ -17,6 +17,7 @@ use std::time::{Duration, Instant};
 
 use hew_cabi::string::{string_as_str, string_from_str, HewString};
 use hew_runtime::bytes::{hew_bytes_from_static, BytesTriple};
+use hew_runtime::parse_error_slot::{self, ErrorMetadata, ErrorSlotKind};
 use hew_runtime::transport::{AttachCallback, NativeActorToken, NativeAttachment};
 use rustls::pki_types::ServerName;
 use rustls::RootCertStore;
@@ -240,17 +241,22 @@ impl ConnectFailure {
     }
 }
 
-std::thread_local! {
-    /// Class and errno of this thread's last failed `hew_tls_connect`; the
-    /// detail rides the TLS error slot.
-    static LAST_CONNECT_FAILURE: std::cell::Cell<(c_int, i64)> = const {
-        std::cell::Cell::new((0, 0))
-    };
-    /// Canonical `IO_ERROR_KIND_*` tag of this thread's last TLS I/O error,
-    /// paired with the actor-scoped `ErrorSlotKind::Tls` errno and detail.
-    static LAST_IO_ERROR_KIND: std::cell::Cell<i32> = const {
-        std::cell::Cell::new(hew_runtime::stream_error::IO_ERROR_KIND_UNCLASSIFIED)
-    };
+// A later read or write replaces the I/O error but leaves the most recent
+// connect outcome available to the connect accessors.
+fn set_connect_failure(kind: i32, errno: i64) {
+    if kind == 0 {
+        parse_error_slot::clear_error(ErrorSlotKind::TlsConnect);
+    } else {
+        parse_error_slot::set_error_with_metadata(
+            ErrorSlotKind::TlsConnect,
+            ErrorMetadata {
+                kind,
+                errno,
+                limit: 0,
+            },
+            "",
+        );
+    }
 }
 
 /// Build the verified client configuration for raw TLS and secure WebSocket.
@@ -417,18 +423,17 @@ fn tls_io_error_kind(err: &io::Error) -> i32 {
 }
 
 fn set_tls_last_error(msg: impl Into<String>) {
-    LAST_IO_ERROR_KIND.with(|slot| slot.set(hew_runtime::stream_error::IO_ERROR_KIND_UNCLASSIFIED));
-    hew_runtime::parse_error_slot::set_error(
-        hew_runtime::parse_error_slot::ErrorSlotKind::Tls,
-        msg,
-    );
+    parse_error_slot::set_error(ErrorSlotKind::Tls, msg);
 }
 
 fn set_tls_last_error_full(errno: i64, kind: i32, msg: impl Into<String>) {
-    LAST_IO_ERROR_KIND.with(|slot| slot.set(kind));
-    hew_runtime::parse_error_slot::set_error_with_errno(
-        hew_runtime::parse_error_slot::ErrorSlotKind::Tls,
-        errno,
+    parse_error_slot::set_error_with_metadata(
+        ErrorSlotKind::Tls,
+        ErrorMetadata {
+            kind,
+            errno,
+            limit: 0,
+        },
         msg,
     );
 }
@@ -440,21 +445,19 @@ fn set_tls_last_error_from_io(err: &io::Error, msg: impl Into<String>) {
 }
 
 fn clear_tls_last_error() {
-    LAST_IO_ERROR_KIND.with(|slot| slot.set(hew_runtime::stream_error::IO_ERROR_KIND_UNCLASSIFIED));
-    hew_runtime::parse_error_slot::clear_error(hew_runtime::parse_error_slot::ErrorSlotKind::Tls);
+    parse_error_slot::clear_error(ErrorSlotKind::Tls);
 }
 
 fn get_tls_last_error() -> String {
-    hew_runtime::parse_error_slot::get_error(hew_runtime::parse_error_slot::ErrorSlotKind::Tls)
-        .unwrap_or_default()
+    parse_error_slot::get_error(ErrorSlotKind::Tls).unwrap_or_default()
 }
 
 fn get_tls_last_errno() -> i64 {
-    hew_runtime::parse_error_slot::get_errno(hew_runtime::parse_error_slot::ErrorSlotKind::Tls)
+    parse_error_slot::get_errno(ErrorSlotKind::Tls)
 }
 
 fn get_tls_last_error_kind() -> i32 {
-    LAST_IO_ERROR_KIND.with(std::cell::Cell::get)
+    parse_error_slot::get_metadata(ErrorSlotKind::Tls).kind
 }
 
 /// An empty, non-owning `BytesTriple` — the TLS read EOF/error sentinel.
@@ -582,7 +585,7 @@ fn write_tls_bytes<W: Write>(writer: &mut W, buf: &[u8]) -> HewTlsWriteResult {
 // ── FFI exports ───────────────────────────────────────────────────────────────
 
 fn record_connect_failure(failure: &ConnectFailure) {
-    LAST_CONNECT_FAILURE.with(|slot| slot.set((failure.class, failure.errno)));
+    set_connect_failure(failure.class, failure.errno);
     set_tls_last_error_full(
         failure.errno,
         failure.kind,
@@ -618,7 +621,7 @@ pub unsafe extern "C" fn hew_tls_connect(
     let attempt = connect_validated(host_str, port, trust, pem_bytes, handshake_ms, io_ms, None);
     match attempt {
         Ok(stream) => {
-            LAST_CONNECT_FAILURE.with(|slot| slot.set((0, 0)));
+            set_connect_failure(0, 0);
             clear_tls_last_error();
             Box::into_raw(Box::new(stream))
         }
@@ -652,17 +655,17 @@ fn connect_validated(
     }
 }
 
-/// The failure class of this thread's last failed connect: `1` invalid
+/// The failure class of the caller's last failed connect: `1` invalid
 /// argument, `2` timed out, `3` OS error, `4` TLS (verification or protocol).
 #[no_mangle]
 pub extern "C" fn hew_tls_connect_failure() -> c_int {
-    LAST_CONNECT_FAILURE.with(|slot| slot.get().0)
+    parse_error_slot::get_metadata(ErrorSlotKind::TlsConnect).kind
 }
 
-/// The OS errno of this thread's last failed connect, or `0`.
+/// The OS errno of the caller's last failed connect, or `0`.
 #[no_mangle]
 pub extern "C" fn hew_tls_connect_errno() -> i64 {
-    LAST_CONNECT_FAILURE.with(|slot| slot.get().1)
+    parse_error_slot::get_errno(ErrorSlotKind::TlsConnect)
 }
 
 /// Whether `stream` is a live connection rather than a failed connect.
@@ -708,7 +711,7 @@ pub extern "C" fn hew_tls_last_errno() -> i64 {
     get_tls_last_errno()
 }
 
-/// Return the canonical `IO_ERROR_KIND_*` tag of this thread's last TLS error,
+/// Return the canonical `IO_ERROR_KIND_*` tag of the caller's last TLS error,
 /// or `0` (`IO_ERROR_KIND_UNCLASSIFIED`) when none applies.
 #[no_mangle]
 pub extern "C" fn hew_tls_last_error_kind() -> i32 {
@@ -2640,79 +2643,51 @@ pub(crate) mod tests {
         }
     }
 
-    /// A TLS error recorded by the REAL `hew_tls_connect` failure path —
-    /// while a given actor is the installed dispatch context on OS thread A —
-    /// must be readable through the REAL public `hew_tls_last_error`
-    /// accessor when that SAME actor is the installed dispatch context on a
-    /// DIFFERENT OS thread B.
-    ///
-    /// This is the actual #2659 regression: an actor parked mid-connect and
-    /// resumed on another scheduler worker must not lose its recorded error.
-    /// Driving the module's own producer (`hew_tls_connect`) and public
-    /// accessor (`hew_tls_last_error`) — rather than poking the shared
-    /// `parse_error_slot` map directly — means this test is RED against the
-    /// predecessor `thread_local!` implementation: a plain `thread_local!`
-    /// slot is intrinsically per-OS-thread storage, so thread B's slot would
-    /// stay empty no matter which actor either thread believes is
-    /// dispatching. It is GREEN only because `set_/get_tls_last_error` now
-    /// key on actor identity via `parse_error_slot`.
-    ///
-    /// Run 3× to satisfy the flake gate.
     #[test]
-    fn tls_error_visible_across_worker_threads_regression_2659() {
-        crate::net_error_slot_test_support::run_in_isolated_test_process(
-            "tls::tests::tls_error_visible_across_worker_threads_regression_2659",
+    fn tls_error_visible_across_worker_threads() {
+        use crate::net_error_slot_test_support::{
+            across_workers, run_in_isolated_test_process, NetErrorSlotRuntimeGuard,
+        };
+        run_in_isolated_test_process(
+            "tls::tests::tls_error_visible_across_worker_threads",
             &[],
             || {
-                use crate::net_error_slot_test_support::{
-                    spawn_error_slot_test_actor, with_actor_context,
-                };
-
-                // hew_actor_spawn requires an installed runtime authority.
                 let _runtime = NetErrorSlotRuntimeGuard::new();
-
-                for run in 0..3_u32 {
-                    let test_actor = spawn_error_slot_test_actor();
-                    assert!(!test_actor.is_null(), "test actor should spawn");
-                    let actor_addr = test_actor as usize;
-
-                    let barrier = std::sync::Arc::new(std::sync::Barrier::new(2));
-                    let barrier2 = barrier.clone();
-
-                    let handle = thread::spawn(move || {
-                        // Simulate: the actor resumes on thread B, a different OS
-                        // thread than the one that recorded the error.
-                        barrier2.wait();
-                        let actor_ptr = actor_addr as *mut hew_runtime::actor::HewActor;
-                        with_actor_context(actor_ptr, last_error_string)
-                    });
-
-                    // Thread A: install the SAME actor as the dispatch context and
-                    // drive the real hew_tls_connect failure path — the actual
-                    // producer, not a direct slot poke.
-                    with_actor_context(test_actor, || {
-                        // SAFETY: null is the canonical empty managed string; the
-                        // documented failure path.
-                        let ptr = unsafe {
-                            hew_tls_connect(std::ptr::null(), 443, 0, std::ptr::null(), 0, 0)
-                        };
-                        assert!(ptr.is_null());
-                    });
-                    barrier.wait();
-
-                    let result = handle.join().expect("thread B panicked");
-                    assert_eq!(
-                result, "tls.connect: host is empty",
-                "run {run}: TLS error recorded on thread A must be visible on thread B for the same actor"
-            );
-
-                    // SAFETY: test_actor was spawned above and not yet stopped/freed.
-                    unsafe { actor::hew_actor_stop(test_actor) };
-                    // hew_actor_free reaps every actor-owned parse_errors slot via
-                    // prepare_quiescent_actor_for_cleanup — no manual clear needed.
-                    // SAFETY: test_actor is stopped immediately above; free reclaims
-                    // it exactly once.
-                    assert_eq!(unsafe { actor::hew_actor_free(test_actor) }, 0);
+                for _ in 0..3 {
+                    across_workers(
+                        || {
+                            // SAFETY: null denotes an empty hostname and no PEM input.
+                            assert!(unsafe {
+                                hew_tls_connect(std::ptr::null(), 443, 0, std::ptr::null(), 0, 0)
+                            }
+                            .is_null());
+                        },
+                        || {
+                            assert_eq!(hew_tls_connect_failure(), TLS_CONNECT_INVALID_ARGUMENT);
+                            assert_eq!(hew_tls_connect_errno(), 0);
+                            assert_eq!(last_error_string(), "tls.connect: host is empty");
+                        },
+                    );
+                    across_workers(
+                        || {
+                            record_connect_failure(&ConnectFailure {
+                                class: TLS_CONNECT_OS,
+                                kind: hew_runtime::stream_error::IO_ERROR_KIND_CONNECTION_REFUSED,
+                                errno: 111,
+                                message: "refused".into(),
+                            });
+                        },
+                        || {
+                            assert_eq!(hew_tls_connect_failure(), TLS_CONNECT_OS);
+                            assert_eq!(hew_tls_connect_errno(), 111);
+                            assert_eq!(
+                                hew_tls_last_error_kind(),
+                                hew_runtime::stream_error::IO_ERROR_KIND_CONNECTION_REFUSED
+                            );
+                            assert_eq!(hew_tls_last_errno(), 111);
+                            assert_eq!(last_error_string(), "tls.connect: refused");
+                        },
+                    );
                 }
             },
         );

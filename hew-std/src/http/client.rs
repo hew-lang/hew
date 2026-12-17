@@ -17,6 +17,7 @@ use hew_cabi::{
 };
 use hew_runtime::async_io::library::{start_operation, take_library_result, OperationKind};
 use hew_runtime::async_io::HewAsyncIo;
+use hew_runtime::parse_error_slot::{self, ErrorMetadata, ErrorSlotKind};
 use hew_runtime::wake::HewWaker;
 use reqwest::Client;
 use std::ffi::{c_void, CStr};
@@ -41,12 +42,10 @@ pub(crate) const HTTP_ERR_BODY_TOO_LARGE: i32 = 5;
 pub(crate) const HTTP_ERR_INVALID_UTF8: i32 = 6;
 pub(crate) const HTTP_ERR_CANCELLED: i32 = 7;
 
+#[cfg(test)]
 std::thread_local! {
-    #[cfg(test)]
     static FAIL_NEXT_HTTP_ALLOCATIONS: std::cell::Cell<Option<usize>> =
         const { std::cell::Cell::new(None) };
-    static HTTP_LAST_ERROR_KIND: std::cell::Cell<i32> = const { std::cell::Cell::new(HTTP_ERR_NONE) };
-    static HTTP_LAST_ERROR_LIMIT: std::cell::Cell<i64> = const { std::cell::Cell::new(0) };
 }
 
 pub(crate) fn set_http_last_error(msg: impl Into<String>) {
@@ -54,12 +53,7 @@ pub(crate) fn set_http_last_error(msg: impl Into<String>) {
 }
 
 pub(crate) fn set_http_last_error_with_errno(errno: i64, msg: impl Into<String>) {
-    let kind = if errno == i64::from(hew_runtime::async_io::library::CANCELLED_ERRNO) {
-        HTTP_ERR_CANCELLED
-    } else {
-        HTTP_ERR_NONE
-    };
-    set_http_last_error_classified(kind, 0, errno, msg);
+    set_http_last_error_classified(HTTP_ERR_NONE, 0, errno, msg);
 }
 
 pub(crate) fn set_http_last_error_classified(
@@ -68,24 +62,24 @@ pub(crate) fn set_http_last_error_classified(
     errno: i64,
     msg: impl Into<String>,
 ) {
-    HTTP_LAST_ERROR_KIND.with(|slot| slot.set(kind));
-    HTTP_LAST_ERROR_LIMIT.with(|slot| slot.set(limit));
-    hew_runtime::parse_error_slot::set_error_with_errno(
-        hew_runtime::parse_error_slot::ErrorSlotKind::Http,
-        errno,
+    let kind = if errno == i64::from(hew_runtime::async_io::library::CANCELLED_ERRNO) {
+        HTTP_ERR_CANCELLED
+    } else {
+        kind
+    };
+    parse_error_slot::set_error_with_metadata(
+        ErrorSlotKind::Http,
+        ErrorMetadata { kind, limit, errno },
         msg,
     );
 }
 
 pub(crate) fn clear_http_last_error() {
-    HTTP_LAST_ERROR_KIND.with(|slot| slot.set(HTTP_ERR_NONE));
-    HTTP_LAST_ERROR_LIMIT.with(|slot| slot.set(0));
-    hew_runtime::parse_error_slot::clear_error(hew_runtime::parse_error_slot::ErrorSlotKind::Http);
+    parse_error_slot::clear_error(ErrorSlotKind::Http);
 }
 
 fn get_http_last_error() -> String {
-    hew_runtime::parse_error_slot::get_error(hew_runtime::parse_error_slot::ErrorSlotKind::Http)
-        .unwrap_or_default()
+    parse_error_slot::get_error(ErrorSlotKind::Http).unwrap_or_default()
 }
 
 #[cfg(test)]
@@ -143,19 +137,14 @@ pub extern "C" fn hew_http_last_error() -> *mut HewString {
 /// (`HTTP_ERR_NONE`) when no classified error is recorded.
 #[no_mangle]
 pub extern "C" fn hew_http_last_error_kind() -> i32 {
-    if hew_runtime::parse_error_slot::get_errno(hew_runtime::parse_error_slot::ErrorSlotKind::Http)
-        == i64::from(hew_runtime::async_io::library::CANCELLED_ERRNO)
-    {
-        return HTTP_ERR_CANCELLED;
-    }
-    HTTP_LAST_ERROR_KIND.with(std::cell::Cell::get)
+    parse_error_slot::get_metadata(ErrorSlotKind::Http).kind
 }
 
 /// Return the byte limit for the last `BodyTooLarge` HTTP client error, or `0`
 /// when no limit error is recorded.
 #[no_mangle]
 pub extern "C" fn hew_http_last_error_limit() -> i64 {
-    HTTP_LAST_ERROR_LIMIT.with(std::cell::Cell::get)
+    parse_error_slot::get_metadata(ErrorSlotKind::Http).limit
 }
 
 /// Response from an HTTP request.
@@ -277,7 +266,7 @@ fn classify_reqwest_error(error: &reqwest::Error) -> i32 {
 fn capture_headers(map: &reqwest::header::HeaderMap) -> Result<Vec<(String, String)>, HttpFailure> {
     let mut pairs = Vec::with_capacity(map.len());
     for (name, value) in map {
-        let value = value.to_str().map_err(|_| {
+        let value = std::str::from_utf8(value.as_bytes()).map_err(|_| {
             HttpFailure::invalid_utf8(format!(
                 "response header `{name}` contains bytes that cannot be represented as a Hew string"
             ))
@@ -783,9 +772,6 @@ pub unsafe extern "C" fn hew_async_http_take_response(
         let Some(answer) = take_library_result::<Result<Reply, HttpFailure>>(operation) else {
             match record_failure(operation, "HTTP request") {
                 Some(detail) => {
-                    if HTTP_LAST_ERROR_KIND.with(std::cell::Cell::get) == HTTP_ERR_NONE {
-                        HTTP_LAST_ERROR_KIND.with(|slot| slot.set(HTTP_ERR_PROTOCOL));
-                    }
                     *out = error_response(&detail);
                     return 1;
                 }
@@ -1098,14 +1084,14 @@ mod tests {
     }
 
     #[test]
-    fn capture_headers_preserves_valid_values() {
+    fn capture_headers_preserves_utf8_values() {
         let mut headers = reqwest::header::HeaderMap::new();
         headers.insert(
             reqwest::header::HeaderName::from_static("x-test"),
-            reqwest::header::HeaderValue::from_static("present"),
+            reqwest::header::HeaderValue::from_bytes("café".as_bytes()).unwrap(),
         );
         let pairs = capture_headers(&headers).unwrap();
-        assert_eq!(pairs.as_slice(), &[("x-test".into(), "present".into())]);
+        assert_eq!(pairs.as_slice(), &[("x-test".into(), "café".into())]);
     }
 
     /// Read a response and free it; returns `(status_code, body_string)`.
@@ -2139,7 +2125,37 @@ mod tests {
         handle.join().unwrap();
     }
 
-    // -- Error classification tests (E-02) ----------------------------
+    #[test]
+    fn client_error_follows_actor_across_worker_threads() {
+        use crate::net_error_slot_test_support::{
+            across_workers, run_in_isolated_test_process, NetErrorSlotRuntimeGuard,
+        };
+        run_in_isolated_test_process(
+            "http::client::tests::client_error_follows_actor_across_worker_threads",
+            &[],
+            || {
+                let _runtime = NetErrorSlotRuntimeGuard::new();
+                for _ in 0..3 {
+                    across_workers(
+                        || {
+                            let response = response_of(Err(HttpFailure::body_too_large(
+                                1_i64 << 34,
+                                "body too large",
+                            )));
+                            // SAFETY: response_of transfers ownership of the response.
+                            unsafe { hew_http_response_free(response) };
+                        },
+                        || {
+                            assert_eq!(hew_http_last_error_kind(), HTTP_ERR_BODY_TOO_LARGE);
+                            assert_eq!(hew_http_last_error_limit(), 1_i64 << 34);
+                            assert_eq!(crate::http::server::hew_http_last_listen_errno(), 0);
+                            assert_eq!(get_http_last_error(), "body too large");
+                        },
+                    );
+                }
+            },
+        );
+    }
 
     #[test]
     fn classify_invalid_request_errors() {

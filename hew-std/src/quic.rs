@@ -16,6 +16,7 @@ use std::sync::{Arc, Condvar, Mutex};
 
 use hew_cabi::string::{string_as_str, string_from_str, HewString};
 use hew_runtime::async_io::library::{self, SocketCancellation};
+use hew_runtime::parse_error_slot::{self, ErrorMetadata, ErrorSlotKind};
 use quinn::{ClientConfig, Connection, Endpoint, RecvStream, SendStream, ServerConfig};
 
 type BytesTriple = hew_runtime::bytes::BytesTriple;
@@ -46,30 +47,24 @@ const QUIC_ERR_KIND_CLOSED: c_int = 4;
 const QUIC_ERR_KIND_PROTOCOL: c_int = 5;
 const QUIC_ERR_KIND_IO: c_int = 6;
 
-fn set_constructor_last_error(msg: impl Into<String>) {
-    hew_runtime::parse_error_slot::set_error(
-        hew_runtime::parse_error_slot::ErrorSlotKind::Quic,
-        msg,
-    );
-}
-
 fn set_constructor_last_error_typed(kind: c_int, errno: i64, msg: impl Into<String>) {
-    set_last_error_meta(kind, errno);
-    hew_runtime::parse_error_slot::set_error_with_errno(
-        hew_runtime::parse_error_slot::ErrorSlotKind::Quic,
-        errno,
+    parse_error_slot::set_error_with_metadata(
+        ErrorSlotKind::Quic,
+        ErrorMetadata {
+            kind,
+            errno,
+            limit: 0,
+        },
         msg,
     );
 }
 
 fn clear_constructor_last_error() {
-    clear_last_error_meta();
-    hew_runtime::parse_error_slot::clear_error(hew_runtime::parse_error_slot::ErrorSlotKind::Quic);
+    parse_error_slot::clear_error(ErrorSlotKind::Quic);
 }
 
 fn get_constructor_last_error() -> String {
-    hew_runtime::parse_error_slot::get_error(hew_runtime::parse_error_slot::ErrorSlotKind::Quic)
-        .unwrap_or_default()
+    parse_error_slot::get_error(ErrorSlotKind::Quic).unwrap_or_default()
 }
 
 fn classify_io_error(err: &io::Error) -> (c_int, i64) {
@@ -839,14 +834,14 @@ pub extern "C" fn hew_quic_last_error() -> *mut HewString {
 }
 
 #[no_mangle]
-/// Return the structured error-kind tag of this thread's last QUIC failure,
+/// Return the structured error-kind tag of the caller's last QUIC failure,
 /// or `0` (`QUIC_ERR_KIND_NONE`) after a successful operation.
 pub extern "C" fn hew_quic_last_error_kind() -> c_int {
     get_last_error_kind()
 }
 
 #[no_mangle]
-/// Return the raw OS errno of this thread's last QUIC I/O failure, or `0`
+/// Return the raw OS errno of the caller's last QUIC I/O failure, or `0`
 /// when none applies.
 pub extern "C" fn hew_quic_last_errno() -> i64 {
     get_last_error_errno()
@@ -910,7 +905,7 @@ pub unsafe extern "C" fn hew_quic_endpoint_connect(
     };
 
     set_last_wait_status(0);
-    clear_last_error_meta();
+    clear_constructor_last_error();
     let Some(conn_result) = wait_for(&endpoint.rt, async {
         let connecting = endpoint
             .endpoint
@@ -937,7 +932,7 @@ pub unsafe extern "C" fn hew_quic_endpoint_connect(
         }
     };
 
-    clear_last_error_meta();
+    clear_constructor_last_error();
     update_endpoint(endpoint, |state| state.last_error.clear());
     let _ = endpoint.events.push(EVENT_CONNECTED);
     new_conn_handle(
@@ -967,7 +962,7 @@ pub unsafe extern "C" fn hew_quic_endpoint_accept(ep: *mut HewQuicEndpoint) -> *
     let endpoint = unsafe { &*ep };
 
     set_last_wait_status(0);
-    clear_last_error_meta();
+    clear_constructor_last_error();
     let closed = Arc::new(tokio::sync::Notify::new());
     let wake = Arc::clone(&closed);
     let _admission = library::CloseObserver::new(move || wake.notify_one());
@@ -1006,7 +1001,7 @@ pub unsafe extern "C" fn hew_quic_endpoint_accept(ep: *mut HewQuicEndpoint) -> *
         }
     };
 
-    clear_last_error_meta();
+    clear_constructor_last_error();
     update_endpoint(endpoint, |state| {
         state.accepted_connections += 1;
         state.last_error.clear();
@@ -1143,7 +1138,7 @@ pub unsafe extern "C" fn hew_quic_conn_open_stream(conn: *mut HewQuicConn) -> *m
     let conn = unsafe { &*conn };
 
     set_last_wait_status(0);
-    clear_last_error_meta();
+    clear_constructor_last_error();
     let Some(result) = wait_for(&conn.rt, async {
         conn.conn
             .open_bi()
@@ -1165,7 +1160,7 @@ pub unsafe extern "C" fn hew_quic_conn_open_stream(conn: *mut HewQuicConn) -> *m
         }
     };
 
-    clear_last_error_meta();
+    clear_constructor_last_error();
     update_connection(conn, |state| {
         state.opened_streams += 1;
         state.last_error.clear();
@@ -1194,7 +1189,7 @@ pub unsafe extern "C" fn hew_quic_conn_accept_stream(conn: *mut HewQuicConn) -> 
     let conn = unsafe { &*conn };
 
     set_last_wait_status(0);
-    clear_last_error_meta();
+    clear_constructor_last_error();
     let Some(result) = wait_for(&conn.rt, async {
         conn.conn
             .accept_bi()
@@ -1216,7 +1211,7 @@ pub unsafe extern "C" fn hew_quic_conn_accept_stream(conn: *mut HewQuicConn) -> 
         }
     };
 
-    clear_last_error_meta();
+    clear_constructor_last_error();
     update_connection(conn, |state| {
         state.accepted_streams += 1;
         state.last_error.clear();
@@ -1494,7 +1489,7 @@ fn send_within(stream: &HewQuicStream, bytes: &[u8], deadline_ms: i32) -> c_int 
 
     match send_outcome {
         Ok(()) => {
-            clear_last_error_meta();
+            clear_constructor_last_error();
             update_stream(stream, |state| {
                 state.bytes_sent = state.bytes_sent.saturating_add(to_i64_count(bytes.len()));
                 state.last_error.clear();
@@ -1586,7 +1581,7 @@ pub unsafe extern "C" fn hew_quic_stream_recv_timeout(
 
     match recv_outcome {
         Ok(Some(n)) => {
-            clear_last_error_meta();
+            clear_constructor_last_error();
             update_stream(stream, |state| {
                 state.bytes_received = state.bytes_received.saturating_add(to_i64_count(n));
                 state.last_error.clear();
@@ -1597,7 +1592,7 @@ pub unsafe extern "C" fn hew_quic_stream_recv_timeout(
             0
         }
         Ok(None) => {
-            clear_last_error_meta();
+            clear_constructor_last_error();
             update_stream(stream, |state| {
                 state.recv_closed = true;
                 state.last_error.clear();
@@ -1623,36 +1618,33 @@ pub unsafe extern "C" fn hew_quic_stream_recv_timeout(
     }
 }
 
-// Status and error-kind sentinels for the Hew-friendly QUIC calls.
-//
-// Communicated via thread-locals because Hew's FFI binds one return value
-// per function. Cleared at the start of every call and carried across
-// async park/resume in `quic/native_io.rs`.
-std::thread_local! {
-    static LAST_WAIT_STATUS: std::cell::Cell<c_int> = const { std::cell::Cell::new(0) };
-    static LAST_ERROR_KIND: std::cell::Cell<c_int> = const { std::cell::Cell::new(QUIC_ERR_KIND_NONE) };
-    static LAST_ERROR_ERRNO: std::cell::Cell<i64> = const { std::cell::Cell::new(0) };
-}
-
+// Wait status has a separate lifetime from the constructor diagnostic.
 fn set_last_wait_status(status: c_int) {
-    LAST_WAIT_STATUS.with(|cell| cell.set(status));
+    if status == 0 {
+        parse_error_slot::clear_error(ErrorSlotKind::QuicWait);
+    } else {
+        parse_error_slot::set_error_with_metadata(
+            ErrorSlotKind::QuicWait,
+            ErrorMetadata {
+                kind: status,
+                ..ErrorMetadata::default()
+            },
+            "",
+        );
+    }
 }
 
 fn set_last_error_meta(kind: c_int, errno: i64) {
-    LAST_ERROR_KIND.with(|cell| cell.set(kind));
-    LAST_ERROR_ERRNO.with(|cell| cell.set(errno));
-}
-
-fn clear_last_error_meta() {
-    set_last_error_meta(QUIC_ERR_KIND_NONE, 0);
+    // Stream and endpoint operations store their detail on the handle.
+    set_constructor_last_error_typed(kind, errno, "");
 }
 
 fn get_last_error_kind() -> c_int {
-    LAST_ERROR_KIND.with(std::cell::Cell::get)
+    parse_error_slot::get_metadata(ErrorSlotKind::Quic).kind
 }
 
 fn get_last_error_errno() -> i64 {
-    LAST_ERROR_ERRNO.with(std::cell::Cell::get)
+    parse_error_slot::get_errno(ErrorSlotKind::Quic)
 }
 
 #[no_mangle]
@@ -1678,21 +1670,20 @@ pub unsafe extern "C" fn hew_quic_stream_recv_timeout_hew(
 
 #[no_mangle]
 /// Returns 1 if the most recent `hew_quic_stream_recv_timeout_hew` or
-/// `hew_quic_stream_send_timeout_hew` call on this thread observed a
+/// `hew_quic_stream_send_timeout_hew` call by this caller observed a
 /// deadline expiry. The value is reset at the start of every `_hew` call.
 pub extern "C" fn hew_quic_stream_last_recv_timed_out() -> i32 {
-    i32::from(LAST_WAIT_STATUS.with(std::cell::Cell::get) == -2)
+    i32::from(hew_quic_stream_last_recv_status() == -2)
 }
 
-/// Return the status of the last accept or Hew-friendly timed receive on this
-/// thread.
+/// Return the status of the last accept or Hew-friendly timed receive by this caller.
 ///
 /// `0` means data or EOF, `-1` means transport failure, `-2` means timeout,
 /// `-3` means the stream was never opened. `-4` records caller cancellation
 /// or the refusal of a connect or accept after admission closed.
 #[no_mangle]
 pub extern "C" fn hew_quic_stream_last_recv_status() -> c_int {
-    LAST_WAIT_STATUS.with(std::cell::Cell::get)
+    parse_error_slot::get_metadata(ErrorSlotKind::QuicWait).kind
 }
 
 #[no_mangle]
@@ -1731,7 +1722,7 @@ pub unsafe extern "C" fn hew_quic_stream_finish(stream: *mut HewQuicStream) -> c
     let mut send = stream.send.blocking_lock();
     match stream.rt.block_on(async { send.finish() }) {
         Ok(()) => {
-            clear_last_error_meta();
+            clear_constructor_last_error();
             update_stream(stream, |state| {
                 state.send_closed = true;
                 state.last_error.clear();
@@ -1776,7 +1767,7 @@ pub unsafe extern "C" fn hew_quic_stream_stop(
     };
     match send.reset(code) {
         Ok(()) => {
-            clear_last_error_meta();
+            clear_constructor_last_error();
             update_stream(stream, |state| {
                 state.send_closed = true;
                 state.last_error.clear();
@@ -2583,84 +2574,44 @@ mod tests {
         unsafe { hew_quic_endpoint_close(ep) };
     }
 
-    /// A QUIC constructor error recorded by the REAL `hew_quic_new_server`
-    /// failure path — while a given actor is the installed dispatch context
-    /// on OS thread A — must be readable through the REAL public
-    /// `hew_quic_last_error` accessor when that SAME actor is the installed
-    /// dispatch context on a DIFFERENT OS thread B.
-    ///
-    /// This is the actual #2659 regression: an actor parked mid-construct
-    /// and resumed on another scheduler worker must not lose its recorded
-    /// error. Driving the module's own producer (`hew_quic_new_server`) and
-    /// public accessor (`hew_quic_last_error`) — rather than poking the
-    /// shared `parse_error_slot` map directly — means this test is RED
-    /// against the predecessor `thread_local!` implementation: a plain
-    /// `thread_local!` slot is intrinsically per-OS-thread storage, so thread
-    /// B's slot would stay empty no matter which actor either thread
-    /// believes is dispatching. It is GREEN only because
-    /// `set_/get_constructor_last_error` now key on actor identity via
-    /// `parse_error_slot`.
-    ///
-    /// Scoped to the constructor slot only — the per-endpoint
-    /// `state.last_error` mechanism is untouched and out of scope for this
-    /// lane.
-    ///
-    /// Run 3× to satisfy the flake gate.
     #[test]
-    fn quic_constructor_error_visible_across_worker_threads_regression_2659() {
-        crate::net_error_slot_test_support::run_in_isolated_test_process(
-            "quic::tests::quic_constructor_error_visible_across_worker_threads_regression_2659",
+    fn quic_constructor_error_visible_across_worker_threads() {
+        use crate::net_error_slot_test_support::{
+            across_workers, run_in_isolated_test_process, NetErrorSlotRuntimeGuard,
+        };
+        run_in_isolated_test_process(
+            "quic::tests::quic_constructor_error_visible_across_worker_threads",
             &[],
             || {
-                use crate::net_error_slot_test_support::{
-                    spawn_error_slot_test_actor, with_actor_context, NetErrorSlotRuntimeGuard,
-                };
-
-                // hew_actor_spawn requires an installed runtime authority.
                 let _runtime = NetErrorSlotRuntimeGuard::new();
-
-                for run in 0..3_u32 {
-                    let test_actor = spawn_error_slot_test_actor();
-                    assert!(!test_actor.is_null(), "test actor should spawn");
-                    let actor_addr = test_actor as usize;
-
-                    let barrier = std::sync::Arc::new(std::sync::Barrier::new(2));
-                    let barrier2 = barrier.clone();
-
-                    let handle = thread::spawn(move || {
-                        // Simulate: the actor resumes on thread B, a different OS
-                        // thread than the one that recorded the error.
-                        barrier2.wait();
-                        let actor_ptr = actor_addr as *mut hew_runtime::actor::HewActor;
-                        // SAFETY: the getter returns an owned malloc string.
-                        with_actor_context(actor_ptr, || unsafe {
-                            take_string(hew_quic_last_error())
-                        })
-                    });
-
-                    // Thread A: install the SAME actor as the dispatch context and
-                    // drive the real hew_quic_new_server failure path — the actual
-                    // producer, not a direct slot poke.
-                    with_actor_context(test_actor, || {
-                        // SAFETY: null is explicitly handled.
-                        let ep = unsafe { hew_quic_new_server(std::ptr::null()) };
-                        assert!(ep.is_null());
-                    });
-                    barrier.wait();
-
-                    let result = handle.join().expect("thread B panicked");
-                    assert_eq!(
-                result, EMPTY_BIND_ADDRESS_ERROR,
-                "run {run}: QUIC constructor error recorded on thread A must be visible on thread B for the same actor"
-            );
-
-                    // SAFETY: test_actor was spawned above and not yet stopped/freed.
-                    unsafe { hew_runtime::actor::hew_actor_stop(test_actor) };
-                    // hew_actor_free reaps every actor-owned parse_errors slot via
-                    // prepare_quiescent_actor_for_cleanup — no manual clear needed.
-                    // SAFETY: test_actor is stopped immediately above; free reclaims
-                    // it exactly once.
-                    assert_eq!(unsafe { hew_runtime::actor::hew_actor_free(test_actor) }, 0);
+                for _ in 0..3 {
+                    across_workers(
+                        || {
+                            // SAFETY: null denotes an empty address.
+                            assert!(unsafe { hew_quic_new_server(std::ptr::null()) }.is_null());
+                        },
+                        || {
+                            assert_eq!(hew_quic_last_error_kind(), QUIC_ERR_KIND_INVALID_ARGUMENT);
+                            assert_eq!(hew_quic_last_errno(), 0);
+                            // SAFETY: the getter transfers one managed string owner.
+                            let detail = unsafe { take_string(hew_quic_last_error()) };
+                            assert_eq!(detail, EMPTY_BIND_ADDRESS_ERROR);
+                        },
+                    );
+                    across_workers(
+                        || {
+                            set_constructor_last_error_typed(QUIC_ERR_KIND_IO, 98, "bind failed");
+                            set_last_wait_status(EVENT_ERROR);
+                        },
+                        || {
+                            assert_eq!(hew_quic_stream_last_recv_status(), EVENT_ERROR);
+                            assert_eq!(hew_quic_last_error_kind(), QUIC_ERR_KIND_IO);
+                            assert_eq!(hew_quic_last_errno(), 98);
+                            // SAFETY: the getter transfers one managed string owner.
+                            let detail = unsafe { take_string(hew_quic_last_error()) };
+                            assert_eq!(detail, "bind failed");
+                        },
+                    );
                 }
             },
         );

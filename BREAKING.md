@@ -137,6 +137,13 @@ Old spellings and layouts quoted below are history, not current guidance.
 
 ### Behaviour changes
 
+- `Request.header(name)` and `Response.header(name)` reject empty or
+  malformed HTTP header names. Pass a valid field name such as
+  `"Content-Type"`. Only a valid name absent from the message returns
+  `None`.
+- `msgpack.to_json` returns `MsgpackError.UnsupportedValue` for NaN and
+  positive or negative infinity. Encode finite numbers or choose an explicit
+  JSON representation for non-finite values before conversion.
 - Two warnings are on by default. `invalid_stdlib_literal` flags constant
   arguments guaranteed to fail a fallible standard-library call.
   `dead_error_handler` flags `handle` or `?` on a result whose error type
@@ -162,6 +169,8 @@ Old spellings and layouts quoted below are history, not current guidance.
 
 ### Native, ABI and wire changes
 
+- Rust code that matches `hew_runtime::parse_error_slot::ErrorSlotKind`
+  exhaustively must handle `Dns`, `TlsConnect` and `QuicWait`.
 - **Distributed peers** must send one complete CBOR value per frame or
   setup payload. Remove trailing bytes and duplicate keys. Use integer
   field keys, link policy tags 0 through 4, reciprocity flags 0 or 1 and

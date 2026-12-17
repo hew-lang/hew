@@ -120,7 +120,7 @@ library modules:
 - `urlBridge` (`executeUrl`) backs `std.net.url` (surfacing structured
   `UrlError` parse/resolve reasons).
 - `regexBridge` (`compileSandboxRegex`) backs `std.text.regex`.
-- `globBridge` (`compileSandboxGlob`) backs `std.fs.glob` (together with an
+- `globBridge` (`compileSandboxGlob`) backs `std.path.glob` (together with an
   OPFS `directoryRoots.read` handle).
 - `protobufBridge` (`newSandboxProtobuf`) backs `std.encoding.protobuf`.
 - `xmlBridge` (`parseSandboxXml`) backs `std.encoding.xml`.

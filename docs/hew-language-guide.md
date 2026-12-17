@@ -5565,7 +5565,7 @@ actor Producer {
 fn main() {
     let (orders, input): (stream.Sink<Order>, stream.Stream<Order>) = match stream.pipe(4) {
         .Ok(pair) => pair,
-        .Err(error) => panic(error),
+        .Err(error) => panic(to_string(error)),
     };
     let producer = spawn Producer { out: orders };
     let _ = producer.emit(1, "first");

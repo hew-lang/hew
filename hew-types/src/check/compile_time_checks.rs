@@ -3,13 +3,13 @@
 //! Runs after literal inference and constant evaluation have settled so every
 //! expression carries its final resolved type and every `const` declaration
 //! has its evaluated [`ConstantValue`]:
-//! - **E-17** (`E_DIVISION_BY_ZERO`, `E_SHIFT_OVERFLOW`): constant zero
+//! - `E_DIVISION_BY_ZERO`, `E_SHIFT_OVERFLOW`: constant zero
 //!   divisors on integer/duration `/` and `%` (and `/=`, `%=`) and constant
 //!   out-of-range shift counts on `<<` and `>>` (and `<<=`, `>>=`).
-//! - **E-18** (`E_INVALID_DURATION`): non-positive constant durations in
+//! - `E_INVALID_DURATION`: non-positive constant durations in
 //!   `scope within` and negative constant durations in `select { after }` and
 //!   `mailbox(self, after:, overdue:)`.
-//! - **E-19** (`E_INDEX_OUT_OF_RANGE`): constant negative indices across
+//! - `E_INDEX_OUT_OF_RANGE`: constant negative indices across
 //!   `Vec`, `string`, `bytes`, `Slice` and `Array`, plus `const`-resolved
 //!   bounds checking on fixed-size `Array`s.
 
@@ -191,7 +191,7 @@ impl Checker {
         walk_item_bodies(item, &mut visitor);
     }
 
-    // ── E-17: Division/modulo by zero and out-of-range shifts ────────────
+    // ── Division/modulo by zero and out-of-range shifts ────────────
 
     fn check_ct_binary(
         &mut self,
@@ -311,7 +311,7 @@ impl Checker {
         }
     }
 
-    // ── E-18: Invalid constant durations ─────────────────────────────────
+    // ── Invalid constant durations ─────────────────────────────────
 
     fn check_ct_duration_operand(&mut self, expr: &Spanned<Expr>, allow_zero: bool, message: &str) {
         let Some(ns) = self.eval_const_duration(expr) else {
@@ -323,7 +323,7 @@ impl Checker {
         }
     }
 
-    // ── E-19: Constant negative index and const-resolved Array OOB ───────
+    // ── Constant negative index and const-resolved Array OOB ───────
 
     fn check_ct_index(&mut self, object: &Spanned<Expr>, index: &Spanned<Expr>) {
         let Some(obj_ty) = self.settled_ty_at(&object.1) else {

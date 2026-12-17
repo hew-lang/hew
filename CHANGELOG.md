@@ -47,6 +47,9 @@
 
 ### Changed (breaking)
 
+- HTTP request and response header lookups reject empty or malformed names.
+  `msgpack.to_json` rejects non-finite floats with `MsgpackError.UnsupportedValue`.
+- The Rust runtime adds `Dns`, `TlsConnect` and `QuicWait` to `ErrorSlotKind`.
 - Replace `#[returns_receiver]` with `var self` or assign the returned
   value explicitly. Compiler-only attributes outside `std/` and invalid
   arguments to `#[resource]`, `#[linear]`, `#[opaque]`, `#[intercept]`,

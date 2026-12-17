@@ -447,6 +447,7 @@ fn failed_bind_releases_the_session_for_a_fresh_start() {
         NodeFailure::BindFailed as i32
     );
     let detail = take_node_last_error();
+    assert!(crate::hew_last_error().is_null());
     assert!(
         detail.contains("failed to bind tcp listener")
             && detail.contains(&occupied.local_addr().unwrap().to_string()),
@@ -691,6 +692,7 @@ fn node_error_detail_channel_returns_and_clears_typed_messages() {
     unsafe { crate::string::hew_string_drop(target) };
     assert_eq!(rc, NodeFailure::NotRunning as i32);
     let detail = take_node_last_error();
+    assert!(crate::hew_last_error().is_null());
     assert!(
         detail.contains("no active node"),
         "expected NotRunning detail, got {detail:?}"

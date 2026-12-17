@@ -9,9 +9,9 @@ use std::sync::Arc;
 
 use super::{
     bytes_view, clear_tls_last_error, connect_validated, empty_bytes_triple, get_tls_last_errno,
-    get_tls_last_error, get_tls_last_error_kind, read_tls_shared, set_tls_last_error,
-    set_tls_last_error_full, write_tls_shared, BytesTriple, HewString, HewTlsReadResult,
-    HewTlsStream, HewTlsWriteResult, LAST_CONNECT_FAILURE, TLS_CONNECT_OS, TLS_STATUS_IO_ERROR,
+    get_tls_last_error, get_tls_last_error_kind, read_tls_shared, set_connect_failure,
+    set_tls_last_error, set_tls_last_error_full, write_tls_shared, BytesTriple, HewString,
+    HewTlsReadResult, HewTlsStream, HewTlsWriteResult, TLS_CONNECT_OS, TLS_STATUS_IO_ERROR,
 };
 use hew_cabi::string::string_as_str;
 
@@ -60,8 +60,8 @@ impl Completion {
         } else {
             set_tls_last_error_full(self.errno, self.error_kind, &self.error);
         }
-        if let Some(failure) = self.connect_failure {
-            LAST_CONNECT_FAILURE.with(|slot| slot.set(failure));
+        if let Some((class, errno)) = self.connect_failure {
+            set_connect_failure(class, errno);
         }
     }
 }
@@ -240,7 +240,7 @@ pub unsafe extern "C" fn hew_async_tls_take_connect(
                         hew_runtime::stream_error::IO_ERROR_KIND_UNCLASSIFIED,
                     )
                 };
-                LAST_CONNECT_FAILURE.with(|slot| slot.set((TLS_CONNECT_OS, i64::from(errno))));
+                set_connect_failure(TLS_CONNECT_OS, i64::from(errno));
                 set_tls_last_error_full(i64::from(errno), kind, get_tls_last_error());
                 *out = std::ptr::null_mut();
             }

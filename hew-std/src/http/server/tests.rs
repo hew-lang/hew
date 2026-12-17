@@ -304,47 +304,45 @@ fn http_error_and_errno_follow_actor_across_worker_threads() {
         "http::server::tests::http_error_and_errno_follow_actor_across_worker_threads",
         &[],
         || {
-            use crate::net_error_slot_test_support::{
-                spawn_error_slot_test_actor, with_actor_context, NetErrorSlotRuntimeGuard,
-            };
+            use crate::http::client;
+            use crate::net_error_slot_test_support::{across_workers, NetErrorSlotRuntimeGuard};
 
             let _runtime = NetErrorSlotRuntimeGuard::new();
             for _ in 0..3 {
-                let actor = spawn_error_slot_test_actor();
-                assert!(!actor.is_null());
-                let actor_addr = actor as usize;
-                let barrier = Arc::new(std::sync::Barrier::new(2));
-                let worker_barrier = Arc::clone(&barrier);
-                let worker = std::thread::spawn(move || {
-                    worker_barrier.wait();
-                    let actor = actor_addr as *mut hew_runtime::actor::HewActor;
-                    with_actor_context(actor, || {
-                        (hew_http_last_listen_errno(), http_last_error_text())
-                    })
-                });
-
-                with_actor_context(actor, || {
-                    // SAFETY: null is the documented invalid-address path.
-                    let server = unsafe { hew_http_server_new(std::ptr::null()) };
-                    assert!(server.is_null());
-                });
-                barrier.wait();
-                assert_eq!(
-                    worker.join().expect("worker should read actor error"),
-                    (-1, "http.listen: address is null".to_owned())
+                across_workers(
+                    || {
+                        client::set_http_last_error_classified(
+                            client::HTTP_ERR_BODY_TOO_LARGE,
+                            8192,
+                            0,
+                            "previous response",
+                        );
+                        // SAFETY: null is the documented invalid-address path.
+                        assert!(unsafe { hew_http_server_new(std::ptr::null()) }.is_null());
+                    },
+                    || {
+                        assert_eq!(client::hew_http_last_error_kind(), client::HTTP_ERR_NONE);
+                        assert_eq!(client::hew_http_last_error_limit(), 0);
+                        // Constructing a NetError must leave the diagnostic readable.
+                        for _ in 0..2 {
+                            assert_eq!(hew_http_last_listen_errno(), -1);
+                            assert_eq!(http_last_error_text(), "http.listen: address is null");
+                        }
+                    },
                 );
-
-                // Reading the classification while building NetError must not
-                // consume the detail observed by a later last_error call.
-                with_actor_context(actor, || {
-                    assert_eq!(hew_http_last_listen_errno(), -1);
-                    assert_eq!(http_last_error_text(), "http.listen: address is null");
-                });
-
-                // SAFETY: actor is live and owned by this test.
-                unsafe { hew_runtime::actor::hew_actor_stop(actor) };
-                // SAFETY: actor was stopped immediately above and is freed once.
-                assert_eq!(unsafe { hew_runtime::actor::hew_actor_free(actor) }, 0);
+                let cancelled = i64::from(hew_runtime::async_io::library::CANCELLED_ERRNO);
+                across_workers(
+                    || set_listen_error(cancelled, "accept cancelled".into()),
+                    || {
+                        assert_eq!(
+                            client::hew_http_last_error_kind(),
+                            client::HTTP_ERR_CANCELLED
+                        );
+                        assert_eq!(client::hew_http_last_error_limit(), 0);
+                        assert_eq!(hew_http_last_listen_errno(), cancelled);
+                        assert_eq!(http_last_error_text(), "accept cancelled");
+                    },
+                );
             }
         },
     );

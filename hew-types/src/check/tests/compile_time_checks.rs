@@ -1,5 +1,5 @@
 //! Comprehensive positive and negative-control tests for compile-time
-//! provable failure diagnostics (`E-17` through `E-22`).
+//! provable failure diagnostics.
 
 #[allow(
     clippy::wildcard_imports,
@@ -11,10 +11,10 @@ fn check_with_stdlib_full(source: &str) -> (Vec<TypeError>, Vec<TypeError>) {
     parse_and_check_with_stdlib(source)
 }
 
-// ── E-17: Constant division/modulo by zero and out-of-range shifts ───────────
+// ── Constant division/modulo by zero and out-of-range shifts ───────────
 
 #[test]
-fn e17_rejects_constant_integer_div_and_mod_by_zero() {
+fn rejects_constant_integer_div_and_mod_by_zero() {
     let output = check_source(
         "const ZERO: i64 = 0;
         fn main() {
@@ -45,7 +45,7 @@ fn e17_rejects_constant_integer_div_and_mod_by_zero() {
 }
 
 #[test]
-fn e17_rejects_duration_div_and_mod_by_zero() {
+fn rejects_duration_div_and_mod_by_zero() {
     let output = check_source(
         "const ZERO_DUR: duration = 0s;
         fn main() {
@@ -69,7 +69,7 @@ fn e17_rejects_duration_div_and_mod_by_zero() {
 }
 
 #[test]
-fn e17_allows_float_div_by_zero_and_runtime_int_divisors() {
+fn allows_float_div_by_zero_and_runtime_int_divisors() {
     let output = check_source(
         "fn main() {
             let _nan = 0.0 / 0.0;
@@ -91,7 +91,7 @@ fn e17_allows_float_div_by_zero_and_runtime_int_divisors() {
 }
 
 #[test]
-fn e17_rejects_constant_shift_out_of_range() {
+fn rejects_constant_shift_out_of_range() {
     let output = check_source(
         "const TOO_BIG: i64 = 64;
         fn main() {
@@ -125,7 +125,7 @@ fn e17_rejects_constant_shift_out_of_range() {
 }
 
 #[test]
-fn e17_allows_valid_boundary_shifts_and_runtime_shift_counts() {
+fn allows_valid_boundary_shifts_and_runtime_shift_counts() {
     let output = check_source(
         "fn main() {
             let a: i64 = 1;
@@ -146,10 +146,10 @@ fn e17_allows_valid_boundary_shifts_and_runtime_shift_counts() {
     );
 }
 
-// ── E-18: Invalid constant Duration in scope within, select after, mailbox ───
+// ── Invalid constant Duration in scope within, select after, mailbox ───
 
 #[test]
-fn e18_rejects_non_positive_scope_within_and_negative_select_or_timer_durations() {
+fn rejects_non_positive_scope_within_and_negative_select_or_timer_durations() {
     let output = check_source(
         "const ZERO: duration = 0ms;
         const NEG: duration = -5ms;
@@ -197,7 +197,7 @@ fn e18_rejects_non_positive_scope_within_and_negative_select_or_timer_durations(
 }
 
 #[test]
-fn e18_allows_valid_positive_and_zero_poll_durations() {
+fn allows_valid_positive_and_zero_poll_durations() {
     let output = check_source(
         "const POS: duration = 10ms;
         actor Ticker {
@@ -228,10 +228,10 @@ fn e18_allows_valid_positive_and_zero_poll_durations() {
     );
 }
 
-// ── E-19: Constant negative index and const-bound OOB on Array ───────────────
+// ── Constant negative index and const-bound OOB on Array ───────────────
 
 #[test]
-fn e19_rejects_negative_constant_index_across_builtins_and_const_array_oob() {
+fn rejects_negative_constant_index_across_builtins_and_const_array_oob() {
     let output = check_source(
         r#"const NEG: i64 = -1;
         const OOB: i64 = 3;
@@ -267,7 +267,7 @@ fn e19_rejects_negative_constant_index_across_builtins_and_const_array_oob() {
 }
 
 #[test]
-fn e19_allows_valid_const_array_index_runtime_negative_and_hashmap_negative_key() {
+fn allows_valid_const_array_index_runtime_negative_and_hashmap_negative_key() {
     let output = check_source(
         r#"const VALID: i64 = 2;
         fn main() {
@@ -288,10 +288,10 @@ fn e19_allows_valid_const_array_index_runtime_negative_and_hashmap_negative_key(
     );
 }
 
-// ── E-20 & E-21: Stdlib literal/constant argument validation ─────────────────
+// ── Stdlib literal/constant argument validation ─────────────────
 
 #[test]
-fn e20_warns_on_invalid_stdlib_string_literals_and_accepts_valid_ones() {
+fn warns_on_invalid_stdlib_string_literals_and_accepts_valid_ones() {
     let source = r#"
 import std.text.regex;
 import std.metrics;
@@ -357,7 +357,29 @@ fn main() {
 }
 
 #[test]
-fn e21_checks_numeric_bounds_and_errors_on_panicking_protobuf_field() {
+fn accepts_leading_zero_cidr_prefixes_and_ignored_url_whitespace() {
+    let (errors, warnings) = check_with_stdlib_full(
+        r#"
+import std.net.ipnet;
+import std.net.url;
+
+fn main() {
+    let _network = ipnet.cidr_contains("10.0.0.0/08", "10.1.2.3");
+    let _url = url.parse("ht\ttp\ns://example.com:8\r080/path");
+}
+"#,
+    );
+    assert!(errors.is_empty(), "{errors:#?}");
+    assert!(
+        warnings
+            .iter()
+            .all(|warning| warning.kind != TypeErrorKind::Lint(LintId::InvalidStdlibLiteral)),
+        "{warnings:#?}"
+    );
+}
+
+#[test]
+fn checks_numeric_bounds_and_errors_on_panicking_protobuf_field() {
     let source = r#"
 import std.encoding.protobuf;
 import std.stream;
@@ -445,10 +467,10 @@ fn main() {
     );
 }
 
-// ── E-22: Dead recovery on infallible Result<T, Never> ───────────────────────
+// ── Dead recovery on infallible Result<T, Never> ───────────────────────
 
 #[test]
-fn e22_warns_on_handle_and_try_over_infallible_result_never() {
+fn warns_on_handle_and_try_over_infallible_result_never() {
     let source = "
 fn infallible() -> Result<i64, Never> {
     .Ok(42)
@@ -497,7 +519,7 @@ fn main() {
 }
 
 #[test]
-fn e22_respects_hew_allow_suppression() {
+fn respects_hew_allow_suppression() {
     let source = "
 fn infallible() -> Result<i64, Never> {
     .Ok(42)

@@ -1,5 +1,4 @@
-//! Compile-time validation of constant arguments to standard-library APIs
-//! (E-20 and E-21).
+//! Compile-time validation of constant arguments to standard-library APIs.
 //!
 //! Runs after type inference and constant evaluation have settled so every
 //! call site carries its resolved declaration (`selected_callable_declaration_at`)
@@ -231,7 +230,7 @@ impl Checker {
             owner_name.as_deref(),
             fn_name.as_str(),
         ) {
-            // ── E-20: String-literal patterns, formats and identifiers ───
+            // ── String-literal patterns, formats and identifiers ───
             ("std.text.regex", None, "new") => {
                 if let Some(arg) = arg_by_pos_or_name(args, 0, "pattern") {
                     if let Some(pattern) = self.eval_const_string(arg) {
@@ -321,7 +320,7 @@ impl Checker {
             ("std.net.url", None, "parse") => {
                 if let Some(arg) = arg_by_pos_or_name(args, 0, "s") {
                     if let Some(url_text) = self.eval_const_string(arg) {
-                        if let Some(reason) = validate_url(&url_text) {
+                        if let Err(reason) = url::Url::parse(&url_text) {
                             self.emit_stdlib_warning(
                                 &arg.1,
                                 format!("invalid URL `{url_text}` in `url.parse`: {reason}"),
@@ -394,7 +393,7 @@ impl Checker {
                 }
             }
 
-            // ── E-21: Constant numeric / duration bounds ─────────────────
+            // ── Constant numeric / duration bounds ─────────────────
             ("std.stream", None, "pipe") => {
                 if let Some(arg) = arg_by_pos_or_name(args, 0, "capacity") {
                     if let Some(cap) = self.eval_const_int(arg) {
@@ -678,61 +677,6 @@ fn validate_env_name(name: &str) -> Option<&'static str> {
     None
 }
 
-fn validate_url(input: &str) -> Option<&'static str> {
-    let trimmed = input.trim();
-    if trimmed.is_empty() {
-        return Some("URL must not be empty");
-    }
-    let Some((scheme, rest)) = trimmed.split_once(':') else {
-        return Some("relative URL without a scheme");
-    };
-    let mut scheme_chars = scheme.chars();
-    let Some(first) = scheme_chars.next() else {
-        return Some("URL scheme must not be empty");
-    };
-    if !first.is_ascii_alphabetic()
-        || !scheme_chars.all(|c| c.is_ascii_alphanumeric() || matches!(c, '+' | '-' | '.'))
-    {
-        return Some("invalid URL scheme syntax");
-    }
-    let lower_scheme = scheme.to_ascii_lowercase();
-    let is_special = matches!(
-        lower_scheme.as_str(),
-        "http" | "https" | "ws" | "wss" | "ftp"
-    );
-    if is_special {
-        let after_slashes = rest.trim_start_matches(['/', '\\']);
-        let authority = after_slashes
-            .split(['/', '?', '#'])
-            .next()
-            .unwrap_or_default();
-        let hostport = authority.rsplit_once('@').map_or(authority, |(_, hp)| hp);
-        if hostport.is_empty() {
-            return Some("missing host in URL");
-        }
-        if let Some(after_bracket) = hostport.strip_prefix('[') {
-            let Some((_, tail)) = after_bracket.split_once(']') else {
-                return Some("unclosed IPv6 host bracket");
-            };
-            if let Some(port_str) = tail.strip_prefix(':') {
-                if !port_str.is_empty() && port_str.parse::<u16>().is_err() {
-                    return Some("invalid port number in URL");
-                }
-            } else if !tail.is_empty() {
-                return Some("unexpected characters after IPv6 host");
-            }
-        } else if let Some((host, port_str)) = hostport.rsplit_once(':') {
-            if host.is_empty() {
-                return Some("missing host before port");
-            }
-            if !port_str.is_empty() && port_str.parse::<u16>().is_err() {
-                return Some("invalid port number in URL");
-            }
-        }
-    }
-    None
-}
-
 fn validate_cidr(cidr: &str) -> Option<&'static str> {
     let Some((addr_str, prefix_str)) = cidr.split_once('/') else {
         return Some("CIDR must contain `/` separating address and prefix length");
@@ -740,10 +684,7 @@ fn validate_cidr(cidr: &str) -> Option<&'static str> {
     let Ok(addr) = addr_str.parse::<IpAddr>() else {
         return Some("invalid IP address in CIDR");
     };
-    if prefix_str.is_empty()
-        || !prefix_str.bytes().all(|b| b.is_ascii_digit())
-        || (prefix_str.len() > 1 && prefix_str.starts_with('0'))
-    {
+    if prefix_str.is_empty() || !prefix_str.bytes().all(|b| b.is_ascii_digit()) {
         return Some("invalid CIDR prefix length");
     }
     let Ok(prefix) = prefix_str.parse::<u8>() else {

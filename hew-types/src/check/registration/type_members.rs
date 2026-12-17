@@ -109,7 +109,7 @@ impl Checker {
                 name: name.to_string(),
             },
             span,
-            format!("unrecognised attribute `#[{name}]` in this position [E_UNKNOWN_ATTRIBUTE]"),
+            format!("unrecognized attribute `#[{name}]` in this position [E_UNKNOWN_ATTRIBUTE]"),
         ));
     }
 

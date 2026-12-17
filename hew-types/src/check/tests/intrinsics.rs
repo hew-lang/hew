@@ -60,7 +60,7 @@ fn intrinsic_in_non_floor_module_is_rejected() {
 
 #[test]
 fn intrinsic_in_canonical_non_floor_std_module_is_rejected_as_outside_floor() {
-    // Inside canonical `std/`, substrate attributes are recognised, but a
+    // Inside canonical `std/`, substrate attributes are recognized, but a
     // non-floor stdlib module (`std.io`) still triggers `E_INTRINSIC_OUTSIDE_FLOOR`.
     let output = check_source_in_canonical_std_module(
         r#"#[intrinsic("math.sqrt")] pub fn sqrt(x: f64) -> f64;"#,

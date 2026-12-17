@@ -1401,7 +1401,12 @@ test("runProgram shares checked UTC calendar semantics with native", async () =>
   );
   const result = await runProgram(source, "");
   assert.equal(result.exit_code, 0, JSON.stringify(result.diagnostics));
-  assert.deepEqual(result.diagnostics, []);
+  // The fixture deliberately exercises an unsupported format directive.
+  assert.equal(result.diagnostics.length, 1);
+  const [warning] = result.diagnostics;
+  assert.equal(warning.severity, "warning");
+  assert.equal(warning.kind, "invalid_stdlib_literal");
+  assert.match(warning.message, /unsupported strftime directive `%Q`/);
   assert.equal(result.stdout, "timestamp calendar ok\n");
 });
 
@@ -2034,7 +2039,7 @@ test("std.fs and std.net raw errno helpers classify errors inside confined actor
   assert.equal(result.exit_code, 0, JSON.stringify(result));
   assert.equal(
     result.stdout,
-    "NotFound(2) AlreadyExists(183) Cancelled(89) ConnectionRefused(111) AddressInUse(10048)\n",
+    "NotFound(2): no such file or directory AlreadyExists(183): OS error 183 Cancelled(89): OS error 89 ConnectionRefused(111): connection refused AddressInUse(10048): OS error 10048\n",
   );
 });
 

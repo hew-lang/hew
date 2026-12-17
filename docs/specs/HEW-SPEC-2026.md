@@ -8906,8 +8906,8 @@ one is not cloneable.
 #### 6.4.1 Constructors (`std.stream`)
 
 ```
-stream.pipe<T>(capacity: i64) -> Result<(Sink<T>, Stream<T>), string>
-stream.open(path: string)     -> Result<Stream<bytes>, string>
+stream.pipe<T>(capacity: i64) -> Result<(Sink<T>, Stream<T>), PipeError>
+stream.open(path: string)     -> Result<Stream<bytes>, fs.IoError>
 stream.forward<T>(consume from: Stream<T>, consume to: Sink<T>)
 conn.split()                  -> (Stream<bytes>, Sink<bytes>)   // std.net
 ```
@@ -8953,7 +8953,7 @@ type Order {
 fn main() {
     let (orders, input): (stream.Sink<Order>, stream.Stream<Order>) = match stream.pipe(4) {
         .Ok(pair) => pair,
-        .Err(error) => panic(error),
+        .Err(error) => panic(to_string(error)),
     };
     let more = orders.clone();
     orders.send(Order { id: 1, note: "first" }).expect("send");

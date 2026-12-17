@@ -598,7 +598,7 @@ pub extern "C" fn hew_node_last_error() -> *mut HewString {
             .to_string_lossy()
             .into_owned()
     };
-    set_last_error("");
+    crate::hew_clear_error();
     hew_cabi::string::string_from_str(&message)
 }
 

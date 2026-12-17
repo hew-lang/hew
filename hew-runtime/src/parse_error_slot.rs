@@ -12,7 +12,7 @@
 //! - When a Hew actor is currently dispatched
 //!   (`!actor::current_actor_silent().is_null()`), the slot is stored in
 //!   [`ActorParseErrors`] embedded directly on [`crate::actor::HewActor`].
-//!   Each value keeps an errno and detail together so consumers cannot observe
+//!   Each value keeps metadata and detail together so consumers cannot observe
 //!   mismatched halves, and each error kind has its own entry so a YAML error
 //!   cannot clear an XML error and vice versa.  The inner map is allocated
 //!   lazily (`None` until an actor records an error), so actors that never hit
@@ -68,14 +68,24 @@ pub enum ErrorSlotKind {
     Http,
     Websocket,
     Jwt,
+    Dns,
+    TlsConnect,
+    QuicWait,
 }
 
 // ── Per-actor error storage ─────────────────────────────────────────────────
 
-/// Last coherent error pair (`errno` + human-readable detail).
+/// Classification and numeric context belonging to one diagnostic.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct ErrorMetadata {
+    pub kind: i32,
+    pub errno: i64,
+    pub limit: i64,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct ErrorSlotValue {
-    errno: i64,
+    metadata: ErrorMetadata,
     detail: String,
 }
 
@@ -97,26 +107,19 @@ impl ActorParseErrors {
         }
     }
 
-    fn set_with_errno(&self, kind: ErrorSlotKind, errno: i64, detail: String) {
+    fn set(&self, kind: ErrorSlotKind, value: ErrorSlotValue) {
         self.slots.access(|guard| {
-            guard
-                .get_or_insert_with(HashMap::new)
-                .insert(kind, ErrorSlotValue { errno, detail });
+            guard.get_or_insert_with(HashMap::new).insert(kind, value);
         });
     }
 
-    fn get(&self, kind: ErrorSlotKind) -> Option<String> {
+    fn read<T>(
+        &self,
+        kind: ErrorSlotKind,
+        project: impl FnOnce(&ErrorSlotValue) -> T,
+    ) -> Option<T> {
         self.slots
-            .access(|guard| guard.as_ref()?.get(&kind).map(|value| value.detail.clone()))
-    }
-
-    fn get_errno(&self, kind: ErrorSlotKind) -> i64 {
-        self.slots.access(|guard| {
-            guard
-                .as_ref()
-                .and_then(|map| map.get(&kind))
-                .map_or(0, |value| value.errno)
-        })
+            .access(|slots| slots.as_ref()?.get(&kind).map(project))
     }
 
     fn clear(&self, kind: ErrorSlotKind) {
@@ -146,7 +149,27 @@ thread_local! {
         std::cell::RefCell::new(HashMap::new());
 }
 
-// ── Public interface ─────────────────────────────────────────────────────────
+// An offloaded call may set or clear a named slot. Neither action may
+// affect the pool worker or other slots on the caller. An absent key means
+// untouched, while an explicit None clears a previous error on success.
+pub(crate) type SlotChanges = Vec<(ErrorSlotKind, Option<ErrorSlotValue>)>;
+
+thread_local! {
+    static OFFLOAD_CHANGES: std::cell::RefCell<Option<SlotChanges>> = const { std::cell::RefCell::new(None) };
+}
+
+/// Isolate the synchronous extern thunk, including the inline fallback.
+pub(crate) fn capture_offload(run: impl FnOnce()) -> SlotChanges {
+    let previous = OFFLOAD_CHANGES.replace(Some(Vec::new()));
+    run();
+    OFFLOAD_CHANGES.replace(previous).unwrap_or_default()
+}
+
+pub(crate) fn restore_offload(changes: &SlotChanges) {
+    for (kind, value) in changes {
+        store(*kind, value.clone());
+    }
+}
 
 /// Record `msg` as the most recent error for `kind` in the current
 /// logical context (actor or thread).
@@ -159,68 +182,96 @@ pub fn set_error(kind: ErrorSlotKind, msg: impl Into<String>) {
 /// Both values share one actor-aware authority so a scheduler migration cannot
 /// pair an errno from one actor with the detail from another.
 pub fn set_error_with_errno(kind: ErrorSlotKind, errno: i64, msg: impl Into<String>) {
-    let actor = crate::actor::current_actor_silent();
-    if actor.is_null() {
-        THREAD_PARSE_ERROR.with(|slot| {
-            slot.borrow_mut().insert(
-                kind,
-                ErrorSlotValue {
-                    errno,
-                    detail: msg.into(),
-                },
-            );
-        });
-    } else {
-        // SAFETY: `current_actor_silent` reads the installed canonical context's
-        // live actor pointer, valid for the duration of this dispatch boundary.
-        unsafe { &*actor }
-            .parse_errors
-            .set_with_errno(kind, errno, msg.into());
-    }
+    set_error_with_metadata(
+        kind,
+        ErrorMetadata {
+            errno,
+            ..ErrorMetadata::default()
+        },
+        msg,
+    );
 }
 
-/// Clear the error for `kind` in the current logical context.
+/// Publish the diagnostic and its full classification in one write.
+pub fn set_error_with_metadata(
+    kind: ErrorSlotKind,
+    metadata: ErrorMetadata,
+    msg: impl Into<String>,
+) {
+    store(
+        kind,
+        Some(ErrorSlotValue {
+            metadata,
+            detail: msg.into(),
+        }),
+    );
+}
+
+/// Clear the error for the current logical context.
 pub fn clear_error(kind: ErrorSlotKind) {
-    let actor = crate::actor::current_actor_silent();
-    if actor.is_null() {
-        THREAD_PARSE_ERROR.with(|slot| {
-            slot.borrow_mut().remove(&kind);
-        });
-    } else {
-        // SAFETY: `current_actor_silent` reads the installed canonical context's
-        // live actor pointer, valid for the duration of this dispatch boundary.
-        unsafe { &*actor }.parse_errors.clear(kind);
-    }
+    store(kind, None);
 }
 
-/// Return (and clone) the last error for `kind` in the current logical
-/// context, or `None` if no error has been set.
+fn store(kind: ErrorSlotKind, value: Option<ErrorSlotValue>) {
+    OFFLOAD_CHANGES.with_borrow_mut(|changes| {
+        if let Some(changes) = changes {
+            if let Some((_, previous)) = changes.iter_mut().find(|(slot, _)| *slot == kind) {
+                *previous = value;
+            } else {
+                changes.push((kind, value));
+            }
+            return;
+        }
+        let actor = crate::actor::current_actor_silent();
+        if actor.is_null() {
+            THREAD_PARSE_ERROR.with_borrow_mut(|slots| match value {
+                Some(value) => slots.insert(kind, value),
+                None => slots.remove(&kind),
+            });
+        } else {
+            // SAFETY: the installed context keeps the actor live for this dispatch.
+            let slots = unsafe { &(*actor).parse_errors };
+            match value {
+                Some(value) => slots.set(kind, value),
+                None => slots.clear(kind),
+            }
+        }
+    });
+}
+
+fn read<T>(kind: ErrorSlotKind, project: impl FnOnce(&ErrorSlotValue) -> T) -> Option<T> {
+    OFFLOAD_CHANGES.with_borrow(|changes| {
+        if let Some(changes) = changes {
+            let (_, value) = changes.iter().find(|(slot, _)| *slot == kind)?;
+            return value.as_ref().map(project);
+        }
+        let actor = crate::actor::current_actor_silent();
+        if actor.is_null() {
+            THREAD_PARSE_ERROR.with_borrow(|slots| slots.get(&kind).map(project))
+        } else {
+            // SAFETY: the installed context keeps the actor live for this dispatch.
+            unsafe { &*actor }.parse_errors.read(kind, project)
+        }
+    })
+}
+
+/// Return an owned copy of the last diagnostic in the current logical context.
 #[must_use]
 pub fn get_error(kind: ErrorSlotKind) -> Option<String> {
-    let actor = crate::actor::current_actor_silent();
-    if actor.is_null() {
-        THREAD_PARSE_ERROR.with(|slot| slot.borrow().get(&kind).map(|value| value.detail.clone()))
-    } else {
-        // SAFETY: `current_actor_silent` reads the installed canonical context's
-        // live actor pointer, valid for the duration of this dispatch boundary.
-        unsafe { &*actor }.parse_errors.get(kind)
-    }
+    read(kind, |value| value.detail.clone())
 }
 
 /// Return the errno paired with the last error for `kind`, or 0 when absent.
 #[must_use]
 pub fn get_errno(kind: ErrorSlotKind) -> i64 {
-    let actor = crate::actor::current_actor_silent();
-    if actor.is_null() {
-        THREAD_PARSE_ERROR.with(|slot| slot.borrow().get(&kind).map_or(0, |value| value.errno))
-    } else {
-        // SAFETY: `current_actor_silent` reads the installed canonical context's
-        // live actor pointer, valid for the duration of this dispatch boundary.
-        unsafe { &*actor }.parse_errors.get_errno(kind)
-    }
+    get_metadata(kind).errno
 }
 
-// ── Tests ─────────────────────────────────────────────────────────────────────
+/// Read the numeric fields without copying the diagnostic text.
+#[must_use]
+pub fn get_metadata(kind: ErrorSlotKind) -> ErrorMetadata {
+    read(kind, |value| value.metadata).unwrap_or_default()
+}
 
 /// Take this thread's parse errors, for a turn about to park.
 pub(crate) fn take_for_park() -> HashMap<ErrorSlotKind, ErrorSlotValue> {
@@ -533,10 +584,23 @@ mod tests {
 
         target.parse_errors.clear_all();
 
-        assert_eq!(target.parse_errors.get(ErrorSlotKind::Xml), None);
-        assert_eq!(target.parse_errors.get(ErrorSlotKind::Json), None);
         assert_eq!(
-            other.parse_errors.get(ErrorSlotKind::Toml).as_deref(),
+            target
+                .parse_errors
+                .read(ErrorSlotKind::Xml, |value| value.detail.clone()),
+            None
+        );
+        assert_eq!(
+            target
+                .parse_errors
+                .read(ErrorSlotKind::Json, |value| value.detail.clone()),
+            None
+        );
+        assert_eq!(
+            other
+                .parse_errors
+                .read(ErrorSlotKind::Toml, |value| value.detail.clone())
+                .as_deref(),
             Some("other toml"),
             "unrelated actor entry must survive"
         );

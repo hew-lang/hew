@@ -734,7 +734,7 @@ fn main() {
     support::assert_success(&run, "generator file policy");
     assert_eq!(
         String::from_utf8_lossy(&run.stdout),
-        "denied\ndenied\ndenied\nopen file stream: generator filesystem access is unavailable on WASI\n"
+        "denied\ndenied\ndenied\ndenied\n"
     );
     assert!(!dir.path().join("output").exists());
 }
@@ -962,8 +962,14 @@ fn raw_errno_helpers_use_the_wasi_errno_space() {
     support::assert_success(&output, "run WASI errno helpers");
     assert_eq!(
         String::from_utf8_lossy(&output.stdout),
-        "NotFound(44)\nPermissionDenied(2)\nAlreadyExists(20)\nTimedOut(73)\nCancelled(11)\n\
-         Other(17)\nOther(125)\nNotFound(44)\n",
+        "NotFound(44): No such file or directory\n\
+         PermissionDenied(2): Permission denied\n\
+         AlreadyExists(20): File exists\n\
+         TimedOut(73): Operation timed out\n\
+         Cancelled(11): Operation canceled\n\
+         Other(17): Destination address required\n\
+         Other(125): Success\n\
+         NotFound(44): No such file or directory\n",
         "stderr:\n{}",
         String::from_utf8_lossy(&output.stderr)
     );

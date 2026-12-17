@@ -99,9 +99,10 @@ of them, and a proposed rule that breaks one is a defect in the proposal.
    how a coroutine is laid out and how far code is optimized. Each of those
    choices may change what a program costs; none may change what it means.
    The toolchain shows the waits, copies and closes it chose for each line.
-   Implicit cleanup never waits: the cleanup a scope runs on exit without
-   being asked never suspends, and a type that must flush or wait to clean up
-   is `#[linear]` and is closed explicitly (§3.7.8).
+   Implicit cleanup never waits: neither a resource's `close` nor a
+   `#[linear]` type's `#[on(abandon)]` action may suspend, and a type that
+   must flush or wait to clean up is `#[linear]` and finishes through an
+   explicit consuming call (§3.7.8).
 8. **Guarantees come with a stated cost.** Hew promises data-race freedom
    with a stated, predictable cost model rather than no cost. Values are
    immutable by default and share storage until a copy changes; a resource
@@ -127,9 +128,11 @@ splits the package ecosystem.
 
 ### 1.3 Performance budgets
 
-The runtime commits to the following figures on its native targets. They are
-part of the contract: a change that exceeds one is a regression, and the
-budgets are checked on every change.
+The runtime commits to the following deterministic, structural figures on its
+native targets (allocations, frame bytes, detaches, copies and timer
+operations — never wall-clock timings). They are part of the contract: a
+change that exceeds one is a regression, and the budgets are checked on every
+change.
 
 | Operation | Budget |
 | --- | --- |
@@ -3820,8 +3823,10 @@ Semantics:
    `#[on(abandon)]` anywhere else (a trait method, a method of a type that is
    not `#[linear]`, an actor member) is `E_ABANDON_NOT_LINEAR`, as is any
    other `#[on(..)]` kind on an impl method. Only a record can be linear: an
-   enum or an `#[opaque]` type is `E_LINEAR_NOT_RECORD`. The action is an
-   ordinary method, so code may also call it to consume the value.
+   enum or an `#[opaque]` type is `E_LINEAR_NOT_RECORD`. Because abandonment
+   runs implicitly on fault or cancellation unwind, an `#[on(abandon)]` body
+   may not suspend (§1.1, §3.7.8.5). The action is an ordinary method, so code
+   may also call it to consume the value.
 2. **`Call` and `Outcome` abandon in the runtime.** The built-in interceptor
    tokens (§2.1.4) declare no action. A fault that releases a live `Call`
    abandons its delivery: the handler does not run, the delivery's owned
@@ -9555,11 +9560,15 @@ stops. The program's end then cancels `Cache` quietly, stops `loose`, and then
 ## 6. Backpressure and bounded queues
 
 Every mailbox is bounded unless its actor says otherwise. An actor with no
-`mailbox` declaration has a mailbox of the default capacity with
-`overflow block`. `mailbox N` sets the capacity, and `mailbox unbounded`
-removes the bound; an unbounded mailbox is never implied. Callers parked
-waiting for admission count toward the bound, so the work pending on an
-actor, queued or waiting to be queued, is limited by its declaration.
+`mailbox` declaration has a bounded mailbox of the default capacity with
+`overflow block`. `mailbox N` sets the queued capacity, and
+`mailbox unbounded` removes the bound; an unbounded mailbox is never implied.
+Both queued messages and callers parked waiting for admission are bounded so
+backpressure under `overflow block` cannot accumulate unbounded waiters — a
+full queue parks callers up to the waiter bound rather than collapsing into
+`overflow fail`, and callers beyond that waiter bound are rejected. Queued
+and waiter bounds may be set explicitly by the actor (or configured at run
+time) while remaining bounded unless `mailbox unbounded` is declared.
 
 Capacity and the overflow policy belong to the receiving actor. A sender
 view may only tighten admission for that sender's own request: it can refuse
@@ -12563,7 +12572,7 @@ A row is removed when the toolchain enforces its rule.
 | Arithmetic traits `Add`, `Sub`, `Neg`, `Mul`, `Div`, `Rem`, `MulBy<N>`, `DivBy<N>` | [§3.6](#36-trait-system), [§12.2](#122-operator-precedence-highest-to-lowest) | The traits do not exist; `+` on a user type is `E_BINARY_OPERAND_TYPES`. |
 | `#[open]` enums, and the standard library's open and closed enums | [Open enums](#open-enums-normative) | `#[open]` is `E_UNKNOWN_ATTRIBUTE`; every enum is closed, and `IoError` still has an `Other(i64)` variant. |
 | An open `#[wire]` enum decodes an unknown tag to the unknown-variant value | [§7.3.1.3](#7313-wire-enum-encoding) | Every wire enum refuses an unknown tag. |
-| A resource's `close` never suspends | [§3.7.8.1](#3781-resource--single-owner-with-drop-side-effect), [§3.7.8.5](#3785-resource-close-discipline) | A suspending `close` body is accepted. |
+| A resource's `close` and a `#[linear]` type's `#[on(abandon)]` never suspend | [§3.7.8.1](#3781-resource--single-owner-with-drop-side-effect), [§3.7.8.2](#3782-linear--single-owner-with-an-abandonment-action), [§3.7.8.5](#3785-resource-close-discipline) | A suspending `close` or `#[on(abandon)]` body is accepted. |
 | A trait impl may not supply `close` on a `#[resource]`, `#[opaque]` or `#[linear]` type | [§3.7.8.5](#3785-resource-close-discipline) | Such an impl is accepted. |
 | Plain `dyn Trait` is an owned box; `dyn (Trait + Clone)` is the shared copy-on-write form | [§3.8.2](#382-type-erased-dispatch-with-dyn-trait) | `Clone` in a `dyn` bound is `E_UNDEFINED_TYPE`. |
 | A borrowed-resource blocking call has its own attribute, exclusive borrow and thread pool | [§3.9.1](#391-extern-function-declaration) | No such form exists; `#[offload]` refuses `#[opaque]` handles. |
@@ -12574,7 +12583,7 @@ A row is removed when the toolchain enforces its rule.
 | Ambient deadlines for standard-library I/O; per-call `timeout:` only shortens; `deadline_remaining()` | [§4.5.1](#451-deadlines) | I/O does not draw on the caller's deadline, standard I/O calls take no `timeout:` argument, `deadline_remaining` is undefined, and the HTTP client's `set_timeout` sets one process-wide timeout. |
 | `race` is retired; the standard library provides `first_ok` | [§4.11.2](#4112-first-success-first_ok) | `race [...]` is accepted, and `first_ok` does not exist. |
 | Children sets replace `pool` and `simple_one_for_one` | [§5.1](#51-supervisor-declaration), [§5.3](#53-restart-strategies), [§5.6](#56-spawning-and-accessing-supervised-children) | `children` is a parse error. Fixed pools are `pool` declarations under `simple_one_for_one`, which they require, and no supervised set can be started while the program runs. |
-| Mailboxes are bounded by default; `mailbox unbounded` is written; parked callers count toward the bound | [§6](#6-backpressure-and-bounded-queues), [§6.1](#61-mailbox-declaration) | An actor without a `mailbox` clause has an unbounded mailbox, `mailbox unbounded` is a parse error, and parked callers are not counted. |
+| Mailboxes are bounded by default; `mailbox unbounded` is written; queued messages and parked callers are both bounded | [§6](#6-backpressure-and-bounded-queues), [§6.1](#61-mailbox-declaration) | An actor without a `mailbox` clause has an unbounded mailbox, `mailbox unbounded` is a parse error, and parked callers are unbounded. |
 | A sender may only tighten admission; `.Reject` is the one sender policy; the standard library provides `shed` | [§6.2](#62-admission-and-overflow-policies) | `on_full: .Wait` and `on_full: .DropNewest` are accepted, `.Wait` overrides a declared `overflow fail`, and `shed` does not exist. |
 | A transport read failure is a typed error | [§6.4.4](#644-failure-disclosure-normative), [§6.4.7](#647-sockets) | A socket or file read failure traps the reading actor. |
 | Wire admission compares contracts structurally | [§7.2](#72-compatibility-rules-normative), HEW-DIST-SPEC §7.1 | Operations are admitted by an exact SHA-256 digest of their schemas, so any schema change, an added optional field included, fails admission. |

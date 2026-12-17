@@ -1,11 +1,18 @@
 # Hew Language Specification — Edition 2026
 
-Hew is a **high-performance, network-native, machine-code compiled** language for building long-lived services. Its design is anchored in four proven pillars:
+Hew is a compiled language for long-lived networked services. A service is
+built from actors that exchange typed messages, under supervisors that restart
+the actors that crash. Its design rests on five pillars:
 
-- **Actor isolation + compile-time data-race freedom** (Pony-style capability discipline) ([tutorial.ponylang.io][1])
-- **Fault tolerance via supervision trees** (Erlang/OTP restart semantics) ([Erlang.org][2])
-- **Structured concurrency with cooperative cancellation** (Swift-style model) ([docs.swift.org][3])
-- **Wire contracts with enforced schema evolution rules** (Protobuf best practices) ([protobuf.dev][4])
+- **Actor isolation** with compile-time data-race freedom.
+- **Supervision**: restart policy is part of the language, not a framework.
+- **Structured concurrency** with cooperative cancellation inside an actor.
+- **Wire contracts** whose evolution the compiler checks.
+- **One clear way**: code reads correctly with little context, for the people
+  and the AI agents who write it.
+
+Section 1 states the tenets these pillars commit to; the rest of the
+specification is held to them.
 
 This document is the **normative specification for edition 2026**. It
 covers goals, core semantics, type/effects model, module and trait systems,
@@ -39,25 +46,102 @@ Each surface change updates this specification. An older compiler need not
 support features introduced by a newer compiler in the same edition.
 
 The edition stamp is package-level; Hew does not use per-file edition pragmas.
-Cross-edition dependencies are not supported.
+An edition changes the source rules of the package that declares it and
+nothing else: it does not change the ABI, the wire format, the meaning of a
+compiled interface or the standard library's types. A package may therefore
+depend on packages written for a different edition, and a program may combine
+packages of several editions. Each package is checked under its own edition's
+source rules; the interfaces they share are checked once, the same way for
+every edition. Adopting a new edition never waits for a dependency to adopt
+it.
 
 ---
 
 ## 1. Design goals
 
-### 1.1 Non-goals
+The tenets below are normative. Every rule in this specification serves one
+of them, and a proposed rule that breaks one is a defect in the proposal.
+
+### 1.1 Tenets
+
+1. **Actors own their state.** How an actor's state can change is readable
+   from that actor's code. Each actor owns its state and handles one message
+   at a time. Actors share no mutable state, so the compiler rules out data
+   races between them (§2.1, §3.3).
+2. **Failures leave a clear record.** After any failure, code can tell what
+   may have happened, what it still owns, what can still run and what is safe
+   to retry. Where the honest answer is that the outcome is unknown, Hew says
+   so: a call that timed out may still have run (§2.1.1, §2.2). Actors are the
+   unit of consistency and of failure; a supervisor restarts them (§5).
+3. **Concurrent work finishes inside its scope.** A scope returns only after
+   its tasks and their cleanup have finished (§4.2). Inside an actor turn,
+   cancellation is cooperative. Cancellation crosses an actor boundary only as
+   data: a callee receives the caller's deadline as its incoming expiry, and
+   its later waits and I/O fail with a visible deadline error. A handler that
+   has claimed a message is never unwound by its caller (§4.5).
+4. **Services upgrade one node at a time.** Old and new versions of a service
+   exchange messages during a rolling upgrade. A change to a message type is
+   checked against the contract in use; a compatible change, such as adding an
+   optional field with a fresh field number, is admitted, and a breaking one
+   is refused with a typed error (§7.2).
+5. **The receiver sets the limit.** Every mailbox has a limit, and the actor
+   that does the work decides what happens when it fills. A sender may give up
+   sooner; it cannot override the receiver's policy to force a message into
+   the queue (§6).
+6. **Code reads correctly with little context.** There is one clear way to
+   express each operation, and methods have explicit names that say what they
+   do: `+` between numbers means addition. Diagnostics are precise and carry
+   fixes a tool can apply without a person, because people and AI agents both
+   read and change Hew code.
+7. **Inference changes cost, never meaning.** The compiler decides where a
+   task suspends, when a value moves or is copied, when a resource closes,
+   how a coroutine is laid out and how far code is optimized. Each of those
+   choices may change what a program costs; none may change what it means.
+   The toolchain shows the waits, copies and closes it chose for each line.
+   Implicit cleanup never waits: the cleanup a scope runs on exit without
+   being asked never suspends, and a type that must flush or wait to clean up
+   is `#[linear]` and is closed explicitly (§3.7.8).
+8. **Guarantees come with a stated cost.** Hew promises data-race freedom
+   with a stated, predictable cost model rather than no cost. Values are
+   immutable by default and share storage until a copy changes; a resource
+   closes exactly once. The cost of these guarantees is published as the
+   performance budgets of §1.3 and checked on every change.
+9. **A small distributed core.** The core language and runtime provide
+   nodes, typed lookup, links and monitors, and failure detection for small
+   clusters of long-lived services: tens of nodes, with a design bound of
+   about 64. Larger meshes, service discovery and virtual-actor platforms are
+   packages built on those primitives (§11).
+10. **Learn by running code.** Every lesson and example runs in a browser. A
+    program starts as soon as it is run, and one such as hello world shows its
+    output within milliseconds.
+
+### 1.2 How Hew grows
+
+A surface may land as **experimental**: it is specified, marked experimental
+where it is specified, and may change or be withdrawn within the edition. It
+becomes a stable part of the edition only once a real program — an example,
+a package or an application — depends on it. Packages on different editions
+interoperate (see *Editions and release alignment*), so a new edition never
+splits the package ecosystem.
+
+### 1.3 Performance budgets
+
+The runtime commits to the following figures on its native targets. They are
+part of the contract: a change that exceeds one is a regression, and the
+budgets are checked on every change.
+
+| Operation | Budget |
+| --- | --- |
+| A completion call to a local actor (an ask), end to end | at most 2 heap allocations |
+| Memory held by a turn parked at a wait | at most 8 KB |
+
+### 1.4 Non-goals
 
 - No reflection-based runtime metaprogramming.
 - No global shared mutable state.
 - No “ambient” threads; all concurrency is via actors and structured tasks.
-- No user-defined operator overloading (keeps parsing/tooling simple).
-
-### 1.2 Primary goals
-
-1. **Safety without performance tax**: prevent data races by construction; compile to efficient native code.
-2. **Resilience as a language feature**: supervision/restart is standard, not a framework. ([Erlang.org][2])
-3. **Network-native by default**: wire types, compatibility checks, and backpressure are first-class. ([protobuf.dev][5])
-4. **Operational correctness**: bounded queues, explicit overflow policy, cooperative cancellation. ([docs.swift.org][3])
+- No operator overloading beyond the arithmetic traits a type implements by
+  name (§3.6); the other operators keep their built-in meaning.
 
 ---
 

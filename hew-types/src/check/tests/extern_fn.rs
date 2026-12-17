@@ -1163,3 +1163,172 @@ fn boundary_resource_params_must_consume_at_check() {
         assert!(message.contains(function), "{message}");
     }
 }
+
+const VARIADIC_PRINTF: &str = r#"
+extern "C" {
+    fn printf(fmt: *const u8, ...) -> i32;
+}
+"#;
+
+/// The checker's numeric conversion of the call argument written `text`.
+fn coercion_at(output: &TypeCheckOutput, src: &str, text: &str) -> Option<Ty> {
+    let call = src.find("printf(fmt,").expect("the call is in the source");
+    let start = call
+        + src[call..]
+            .find(text)
+            .expect("argument text is in the call");
+    output
+        .numeric_operand_coercions
+        .iter()
+        .find(|(key, _)| key.start == start && key.end == start + text.len())
+        .map(|(_, ty)| ty.clone())
+}
+
+#[test]
+fn variadic_extern_accepts_extra_c_scalar_and_pointer_arguments() {
+    let src = format!(
+        "{VARIADIC_PRINTF}
+#[opaque]
+type Db {{}}
+
+fn report(fmt: *const u8, small: i8, unit: u16, ratio: f32, big: f64, wide: i64, word: u32, db: Db, flag: bool) -> i32 {{
+    unsafe {{ printf(fmt, small, unit, ratio, big, wide, word, fmt, db, flag, 7) }}
+}}
+"
+    );
+    let output = check_source(&src);
+    assert!(output.errors.is_empty(), "errors: {:#?}", output.errors);
+    let sig = output
+        .sigs()
+        .test_entry("printf")
+        .expect("extern signature");
+    assert!(sig.variadic);
+    assert_eq!(sig.params.len(), 1);
+    // C's default argument promotions: narrow integers become `int`, a
+    // `float` becomes `double`; everything else passes as written.
+    assert_eq!(coercion_at(&output, &src, "small"), Some(Ty::I32));
+    assert_eq!(coercion_at(&output, &src, "unit"), Some(Ty::I32));
+    assert_eq!(coercion_at(&output, &src, "ratio"), Some(Ty::F64));
+    assert_eq!(coercion_at(&output, &src, "flag"), Some(Ty::I32));
+    for unpromoted in ["big", "wide", "word"] {
+        assert_eq!(coercion_at(&output, &src, unpromoted), None, "{unpromoted}");
+    }
+}
+
+#[test]
+fn variadic_extern_accepts_only_its_fixed_arguments() {
+    let src = format!(
+        "{VARIADIC_PRINTF}
+fn report(fmt: *const u8) -> i32 {{
+    unsafe {{ printf(fmt) }}
+}}
+"
+    );
+    let output = check_source(&src);
+    assert!(output.errors.is_empty(), "errors: {:#?}", output.errors);
+}
+
+#[test]
+fn variadic_extern_refuses_values_without_a_c_variadic_representation() {
+    let src = format!(
+        "{VARIADIC_PRINTF}
+type Point {{ x: i64; y: i64; }}
+
+fn report(fmt: *const u8, name: string, letter: char, point: Point, items: Vec<i64>) {{
+    unsafe {{ printf(fmt, name, letter, point, items) }};
+}}
+"
+    );
+    let output = check_source(&src);
+    let refused: Vec<_> = output
+        .errors
+        .iter()
+        .filter(|error| error.kind == TypeErrorKind::VariadicArgument)
+        .collect();
+    assert_eq!(refused.len(), 4, "errors: {:#?}", output.errors);
+    assert_eq!(
+        refused.len(),
+        output.errors.len(),
+        "errors: {:#?}",
+        output.errors
+    );
+    for (error, written) in refused.iter().zip(["string", "char", "Point", "Vec<i64>"]) {
+        assert!(
+            error
+                .message
+                .contains(&format!("`{written}` through `...`")),
+            "message: {}",
+            error.message
+        );
+    }
+}
+
+#[test]
+fn variadic_extern_refuses_missing_fixed_arguments() {
+    let src = format!(
+        "{VARIADIC_PRINTF}
+fn report() {{
+    unsafe {{ printf() }};
+}}
+"
+    );
+    let output = check_source(&src);
+    assert_eq!(output.errors.len(), 1, "errors: {:#?}", output.errors);
+    assert_eq!(output.errors[0].kind, TypeErrorKind::ArityMismatch);
+    assert!(
+        output.errors[0]
+            .message
+            .contains("takes at least 1 argument but 0 were supplied"),
+        "message: {}",
+        output.errors[0].message
+    );
+}
+
+#[test]
+fn variadic_extern_checks_fixed_arguments_and_requires_unsafe() {
+    let src = format!(
+        "{VARIADIC_PRINTF}
+fn report(count: i64) {{
+    unsafe {{ printf(count, count) }};
+    printf(count);
+}}
+"
+    );
+    let output = check_source(&src);
+    assert!(
+        output
+            .errors
+            .iter()
+            .any(|error| error.message.contains("*const u8")),
+        "the fixed parameter keeps its declared type: {:#?}",
+        output.errors
+    );
+    assert!(
+        output
+            .errors
+            .iter()
+            .any(|error| error.message.contains("requires `unsafe")),
+        "a variadic extern call still requires unsafe: {:#?}",
+        output.errors
+    );
+}
+
+#[test]
+fn variadic_extern_cannot_be_used_as_a_value() {
+    let src = format!(
+        "{VARIADIC_PRINTF}
+fn report() {{
+    let f = unsafe {{ printf }};
+}}
+"
+    );
+    let output = check_source(&src);
+    assert!(
+        output
+            .errors
+            .iter()
+            .any(|error| error.message.contains("cannot be used as a value")),
+        "errors: {:#?}",
+        output.errors
+    );
+}

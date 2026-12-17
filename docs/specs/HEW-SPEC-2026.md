@@ -4499,6 +4499,27 @@ extern "C" {
 - `extern "C"` specifies the C calling convention (default)
 - Future: `extern "stdcall"`, `extern "fastcall"` for platform-specific conventions
 
+**Variadic functions:** a C function that takes a variable argument list is
+declared with C's `...` as the last entry of its parameter list, after a comma
+and at least one named parameter: `fn printf(fmt: *const u8, ...) -> i32;`.
+The marker is legal only in an `extern` block. A declaration without a named
+parameter before `...`, a `...` without its comma, and the retired `..` marker
+are parse errors whose fix writes `, ...`.
+
+A call supplies every named parameter positionally, then zero or more further
+arguments; supplying fewer than the named parameters is `E_ARGUMENT_COUNT`, and
+a variadic call takes no named arguments. Each further argument must be an
+integer, a floating-point number, a `bool`, a raw pointer or an `#[opaque]`
+handle, and is passed with C's default argument promotions: `bool`, `i8`,
+`i16`, `u8` and `u16` widen to `i32` (C `int`) and `f32` widens to `f64` (C
+`double`); other admitted types pass as written. Any other type, including
+`char`, `string`, `bytes`, records and collections, is refused with
+`E_VARIADIC_ARGUMENT`. An integer literal with no other context has its
+ordinary type `i64`, which matches a `%lld` conversion; write `5 as i32` for
+`%d`. A variadic call requires `unsafe` like any other `extern` call. A
+variadic function cannot be used as a function value or declared
+`#[offload]`.
+
 **Symbol uniqueness:** an `extern "C"` symbol name is one C symbol program-wide,
 across every module and file that declares it. The linker binds every call
 site to the one implementation behind that symbol, so a second declaration of
@@ -4700,13 +4721,11 @@ fn safe_read(fd: i32, buf: *mut u8, count: usize) -> Result<usize, string> {
 }
 ```
 
-**Unsafe operations include:**
-
-- Calling foreign functions
-- Dereferencing raw pointers
-- Casting between incompatible pointer types
-- Accessing mutable statics
-- Implementing unsafe traits
+**The only unsafe operation is calling a foreign function.** Raw pointers
+are opaque values in Hew code: they pass to and return from foreign functions,
+but a dereference is refused with `E_RAW_POINTER_OP` and a cast to another
+pointer or integer type is refused with `E_TYPE_MISMATCH`. Read and write the
+memory they point to through `extern` functions.
 
 **Safe wrapper pattern:**
 

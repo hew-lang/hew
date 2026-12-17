@@ -3292,6 +3292,7 @@ impl Checker {
             error_conversions: self.error_conversions.clone(),
             from_impls: self.from_impls.clone(),
             deferred_literal_conversions: self.deferred_literal_conversions.clone(),
+            deferred_variadic_arguments: self.deferred_variadic_arguments.clone(),
             dyn_trait_method_calls: self.dyn_trait_method_calls.clone(),
             closure_capture_facts: self.closure_capture_facts.clone(),
             generator_capture_facts: self.generator_capture_facts.clone(),
@@ -3747,6 +3748,7 @@ impl Checker {
 
         self.prepare_associated_schema_parameters();
         self.finish_literal_conversions();
+        self.finish_variadic_arguments();
         self.finish_deferred_constants();
         self.finish_supervisor_pool_counts();
         self.check_supervisor_child_cycles();

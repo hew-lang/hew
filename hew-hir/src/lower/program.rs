@@ -1494,6 +1494,7 @@ pub fn lower_program(
                         provenance,
                         runtime_capability,
                         offload: type_check_output.extern_contracts.is_offload(declaration),
+                        is_variadic: func.is_variadic,
                         span: func.span.clone(),
                     }));
                 }
@@ -1680,6 +1681,7 @@ pub fn lower_program(
                                     offload: type_check_output
                                         .extern_contracts
                                         .is_offload(declaration),
+                                    is_variadic: func.is_variadic,
                                     span: func.span.clone(),
                                 }));
                             }
@@ -1882,6 +1884,7 @@ pub fn lower_program(
                         ),
                         provenance,
                         offload: false,
+                        is_variadic: function.is_variadic,
                         span: function.span.clone(),
                     }));
                 }
@@ -1989,6 +1992,7 @@ pub fn lower_program(
             provenance,
             runtime_capability,
             offload: false,
+            is_variadic: false,
             span: hew_parser::ast::Span::default(),
         }));
     }

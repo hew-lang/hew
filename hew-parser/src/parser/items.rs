@@ -1662,7 +1662,7 @@ impl Parser<'_> {
                 self.expect(&Token::LeftParen)?;
                 let params = self.parse_params_with_context(TypeParseContext::ExternSignature);
 
-                let is_variadic = self.eat(&Token::DotDot);
+                let is_variadic = self.parse_extern_variadic_marker(params.is_empty());
                 self.expect(&Token::RightParen)?;
 
                 let return_type =
@@ -1708,6 +1708,92 @@ impl Parser<'_> {
         self.expect(&Token::RightBrace)?;
 
         Some(ExternBlock { abi, functions })
+    }
+
+    /// Read the C variadic marker that may close an extern parameter list.
+    ///
+    /// The marker is C's `...`, written after a comma that follows at least
+    /// one named parameter: `fn printf(fmt: *const u8, ...) -> i32;`. The
+    /// lexer has no `...` token, so the marker is `..` immediately followed
+    /// by `.`. The retired bare `..` spelling, a missing comma and a marker
+    /// with no named parameter before it are refused with the canonical form.
+    fn parse_extern_variadic_marker(&mut self, no_params: bool) -> bool {
+        use crate::diagnostic::{Applicability, DiagnosticFix};
+        if self.peek() != Some(&Token::DotDot) {
+            return false;
+        }
+        let start = self.peek_span();
+        let ellipsis = matches!(
+            self.tokens.get(self.pos + 1),
+            Some((Token::Dot, dot)) if dot.start == start.end
+        );
+        let marker = if ellipsis {
+            start.start..self.tokens[self.pos + 1].1.end
+        } else {
+            start.clone()
+        };
+        let previous = self
+            .pos
+            .checked_sub(1)
+            .and_then(|index| self.tokens.get(index));
+        let after_comma = previous.is_some_and(|(token, _)| *token == Token::Comma);
+        // A missing comma is inserted directly after the last parameter.
+        let fix_span = match previous {
+            Some((_, span)) if !after_comma && !no_params => span.end..marker.end,
+            _ => marker.clone(),
+        };
+        self.advance();
+        if ellipsis {
+            self.advance();
+        }
+        let (message, hint, replacement) = if !ellipsis {
+            (
+                "the variadic marker of an extern function is written `...`".to_string(),
+                "write the C form: `fn printf(fmt: *const u8, ...) -> i32;`",
+                if after_comma {
+                    "..."
+                } else if no_params {
+                    // `...` alone still lacks its named parameter.
+                    ""
+                } else {
+                    ", ..."
+                },
+            )
+        } else if no_params {
+            (
+                "a variadic extern function needs a named parameter before `...`".to_string(),
+                "C reads variadic arguments after the last named parameter, as in \
+                 `fn printf(fmt: *const u8, ...) -> i32;`",
+                "",
+            )
+        } else if !after_comma {
+            (
+                "expected `,` before `...` in an extern parameter list".to_string(),
+                "separate the variadic marker from the last parameter: `fmt: *const u8, ...`",
+                ", ...",
+            )
+        } else {
+            return true;
+        };
+        let fixes = if replacement.is_empty() {
+            Vec::new()
+        } else {
+            vec![DiagnosticFix::replace(
+                "Write the variadic marker as `, ...`",
+                fix_span,
+                replacement,
+                Applicability::MachineApplicable,
+            )]
+        };
+        self.push_error(ParseError {
+            fixes,
+            message,
+            span: marker,
+            hint: Some(hint.to_string()),
+            severity: Severity::Error,
+            kind: ParseDiagnosticKind::Other,
+        });
+        true
     }
 
     #[expect(

@@ -1376,6 +1376,9 @@ pub enum TypeErrorKind {
     },
     /// An immutable foreign boundary view appeared outside an extern signature.
     BorrowTypeOutsideExternSignature,
+    /// A value passed through the `...` of a C variadic extern has no C
+    /// variadic representation.
+    VariadicArgument,
     /// Branches of an or-pattern bind different names.
     OrPatternBindingMismatch,
     /// User wrote `Task<T>` in a source type position (annotation, return type,
@@ -1919,6 +1922,7 @@ impl TypeErrorKind {
             Self::UnresolvedImport => "E_UNRESOLVED_IMPORT",
             Self::ForkBorrowCapture { .. } => "E_FORK_BORROW_CAPTURE",
             Self::BorrowTypeOutsideExternSignature => "E_BORROW_OUTSIDE_EXTERN",
+            Self::VariadicArgument => "E_VARIADIC_ARGUMENT",
             Self::OrPatternBindingMismatch => "E_OR_PATTERN_BINDINGS",
             Self::TaskNotNameable => "E_TASK_TYPE",
             Self::ActorHandleTypeNotNameable => "E_ACTOR_HANDLE_TYPE",
@@ -2193,6 +2197,9 @@ impl TypeErrorKind {
             Self::BorrowTypeOutsideExternSignature => {
                 "Immutable foreign borrow view `&T` appeared outside an `extern` signature."
             }
+            Self::VariadicArgument => {
+                "A value passed through `...` of a variadic `extern` function is not a C scalar or pointer."
+            }
             Self::OrPatternBindingMismatch => {
                 "Alternatives in an or-pattern do not bind the same set of variable names."
             }
@@ -2429,6 +2436,7 @@ impl TypeErrorKind {
                 binding: "x".into(),
             },
             Self::BorrowTypeOutsideExternSignature,
+            Self::VariadicArgument,
             Self::OrPatternBindingMismatch,
             Self::TaskNotNameable,
             Self::ActorHandleTypeNotNameable,

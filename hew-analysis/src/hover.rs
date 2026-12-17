@@ -1501,7 +1501,12 @@ pub fn format_fn_sig_line(name: &str, params: &[String], sig: &FnSig) -> String 
     } else {
         format!(" -> {}", sig.return_type.user_facing())
     };
-    format!("fn {name}({}){ret}", params.join(", "))
+    let variadic = match (sig.variadic, params.is_empty()) {
+        (false, _) => "",
+        (true, true) => "...",
+        (true, false) => ", ...",
+    };
+    format!("fn {name}({}{variadic}){ret}", params.join(", "))
 }
 
 /// Format a function signature in a markdown code block for hover display.
@@ -1757,6 +1762,14 @@ mod tests {
         let text = format_fn_signature("factorial", &sig);
         assert!(text.contains("```hew"));
         assert!(text.contains("fn factorial(n: i32)"));
+    }
+
+    #[test]
+    fn format_fn_signature_shows_the_variadic_marker() {
+        let mut sig = make_fn_sig(vec!["fmt"], vec![Ty::I64], Ty::I32);
+        sig.variadic = true;
+        let text = format_fn_signature("printf", &sig);
+        assert!(text.contains("fn printf(fmt: i64, ...) -> i32"), "{text}");
     }
 
     #[test]

@@ -20,6 +20,16 @@ pub fn retired_builtin_call(name: &str) -> Option<&'static str> {
     }
 }
 
+/// An argument passed through the `...` of a C variadic extern, waiting for
+/// numeric inference to settle its type.
+#[derive(Debug, Clone)]
+pub(super) struct DeferredVariadicArgument {
+    ty: Ty,
+    span: Span,
+    callee: String,
+    scope: super::types::ElaborationScope,
+}
+
 pub(super) enum SignatureArgApplication<'a> {
     PositionalOnly {
         arity_context: String,
@@ -765,6 +775,118 @@ impl Checker {
         }
     }
 
+    /// Check the arguments of a call to a C variadic extern.
+    ///
+    /// The declared parameters take their arguments positionally, as C does;
+    /// every further argument passes through `...`. Its type is settled only
+    /// after numeric inference, so its C representation and default
+    /// argument promotion are decided in [`Self::finish_variadic_arguments`].
+    fn apply_variadic_call_arguments(
+        &mut self,
+        sig: &FnSig,
+        params: &[Ty],
+        args: &[CallArg],
+        arity_context: &str,
+        span: &Span,
+    ) {
+        if self.refuse_named_arguments(args, arity_context, span) {
+            self.synthesize_call_arguments(args);
+            return;
+        }
+        if args.len() < params.len() {
+            self.report_error(
+                TypeErrorKind::ArityMismatch,
+                span,
+                format!(
+                    "{arity_context} takes at least {} but {} {} supplied",
+                    crate::error::count_of(params.len(), "argument"),
+                    args.len(),
+                    crate::error::was_were(args.len())
+                ),
+            );
+        }
+        for (i, arg) in args.iter().enumerate() {
+            let (expr, sp) = arg.expr();
+            if let Some(param_ty) = params.get(i) {
+                self.check_positional_argument(sig, i, (expr, sp), param_ty);
+                self.record_declared_argument_consumption(sig, i, expr, sp);
+                continue;
+            }
+            let ty = self.synthesize(expr, sp);
+            self.deferred_variadic_arguments.insert(
+                SpanKey::in_module(sp, self.current_module_idx),
+                DeferredVariadicArgument {
+                    ty,
+                    span: sp.clone(),
+                    callee: arity_context.to_string(),
+                    scope: super::types::ElaborationScope::capture(self),
+                },
+            );
+        }
+    }
+
+    /// Give each argument passed through `...` its C representation.
+    ///
+    /// Only C scalars and pointers have one: integers, floating-point
+    /// numbers, `bool`, raw pointers and `#[opaque]` handles. C's default
+    /// argument promotions apply, so a `bool` or an integer narrower than
+    /// `int` widens to `i32` and an `f32` to `f64`; the widening is published
+    /// as an ordinary numeric conversion of the argument.
+    pub(super) fn finish_variadic_arguments(&mut self) {
+        for (key, pending) in std::mem::take(&mut self.deferred_variadic_arguments) {
+            let DeferredVariadicArgument {
+                ty,
+                span,
+                callee,
+                scope,
+            } = pending;
+            scope.with_checker(self, |checker| {
+                let ty = checker
+                    .normalize_for_use(&ty)
+                    .materialize_literal_defaults();
+                let promoted =
+                    match &ty {
+                        Ty::Bool | Ty::I8 | Ty::I16 | Ty::U8 | Ty::U16 => Some(Ty::I32),
+                        Ty::F32 => Some(Ty::F64),
+                        Ty::I32
+                        | Ty::I64
+                        | Ty::U32
+                        | Ty::U64
+                        | Ty::Isize
+                        | Ty::Usize
+                        | Ty::F64
+                        | Ty::Pointer { .. }
+                        | Ty::Error => None,
+                        Ty::Named { head, .. } if checker.is_user_opaque_type(*head) => None,
+                        other => {
+                            let hint = match other {
+                            Ty::Char => "pass the character's code point, converted with `as u32`",
+                            Ty::String => {
+                                "a `string` is not a C string; pass a NUL-terminated `*const u8`"
+                            }
+                            _ => "pass an integer, a floating-point number, a raw pointer or an \
+                                  `#[opaque]` handle",
+                        };
+                            checker.report_error_with_suggestions(
+                                TypeErrorKind::VariadicArgument,
+                                &span,
+                                format!(
+                                    "{callee} cannot take `{}` through `...`: only C scalars and \
+                                 pointers can be passed as variadic arguments",
+                                    other.user_facing()
+                                ),
+                                vec![hint.to_string()],
+                            );
+                            None
+                        }
+                    };
+                if let Some(promoted) = promoted {
+                    checker.numeric_operand_coercions.insert(key, promoted);
+                }
+            });
+        }
+    }
+
     /// Find inference variables in the inputs of any remaining projection.
     fn collect_projection_inputs(ty: &Ty, vars: &mut HashSet<TypeVar>) {
         if matches!(ty, Ty::AssocType { .. }) {
@@ -868,6 +990,18 @@ impl Checker {
 
         let enclosing_projections = self.deferred_argument_projections.replace(Vec::new());
         match arg_application {
+            SignatureArgApplication::PositionalOnly { arity_context }
+            | SignatureArgApplication::FunctionLike { arity_context, .. }
+                if sig.variadic =>
+            {
+                self.apply_variadic_call_arguments(
+                    sig,
+                    &freshened_params,
+                    args,
+                    &arity_context,
+                    span,
+                );
+            }
             SignatureArgApplication::PositionalOnly { arity_context } => {
                 if self.refuse_named_arguments(args, &arity_context, span) {
                     self.synthesize_call_arguments(args);

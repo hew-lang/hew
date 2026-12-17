@@ -1549,6 +1549,10 @@ pub enum PhysicalTerminator {
         args: PhysicalArguments,
         result: Option<StorageId>,
         result_abi: PhysicalExternResultAbi,
+        /// `Some(n)` for a C variadic callee: the first `n` arguments match
+        /// its declared parameters and the rest pass through `...`, already
+        /// carrying C's default argument promotions.
+        c_variadic: Option<usize>,
         normal: PhysicalEdge,
     },
     /// A closed no-unwind runtime operation. Logical failures are explicit

@@ -7,10 +7,10 @@ use super::{
     storage, variant_glue, vector_glue, verify_map_call, verify_set_call, verify_value_recipe,
     verify_vector_call, wire, ArgumentTransfer, BTreeSet, BlockId, BorrowDependents, BuiltinType,
     CloneAction, FaultState, FlowState, InitState, OwnKind, PhysicalBlock, PhysicalEdge,
-    PhysicalError, PhysicalFunction, PhysicalModule, PhysicalRuntimeCarrier, PhysicalSelectSource,
-    PhysicalTerminator, PhysicalValueRecipe, ResolvedTy, ReturnTransfer, RuntimeArgumentEffect,
-    RuntimeCallFamily, RuntimeResultEffect, SemParamPassing, StorageId, StorageOrigin,
-    ValueCapability,
+    PhysicalError, PhysicalFunction, PhysicalModule, PhysicalRepr, PhysicalRuntimeCarrier,
+    PhysicalSelectSource, PhysicalTerminator, PhysicalValueRecipe, ResolvedTy, ReturnTransfer,
+    RuntimeArgumentEffect, RuntimeCallFamily, RuntimeResultEffect, SemParamPassing, StorageId,
+    StorageOrigin, ValueCapability,
 };
 
 #[allow(
@@ -2010,6 +2010,7 @@ pub(crate) fn verify_terminator(
             args,
             result,
             result_abi,
+            c_variadic,
             normal,
             ..
         } => {
@@ -2017,6 +2018,45 @@ pub(crate) fn verify_terminator(
                 return Err(PhysicalError::new(
                     "foreign calls cannot propagate Hew faults or host unwinds",
                 ));
+            }
+            if let Some(fixed) = c_variadic {
+                let variadic = args.get(*fixed..).ok_or_else(|| {
+                    PhysicalError::new("variadic extern call omits a declared parameter")
+                })?;
+                // `...` carries only promoted C scalars and pointers: nothing
+                // narrower than `int`, no `float`, no aggregate and no owner.
+                for argument in variadic {
+                    let (ArgumentTransfer::Borrow(id) | ArgumentTransfer::Clone { source: id, .. }) =
+                        argument
+                    else {
+                        return Err(PhysicalError::new(
+                            "variadic extern argument must be copied into the call",
+                        ));
+                    };
+                    let ty = &slot(*id)?.ty;
+                    let promoted = match ty {
+                        ResolvedTy::I32
+                        | ResolvedTy::I64
+                        | ResolvedTy::U32
+                        | ResolvedTy::U64
+                        | ResolvedTy::Isize
+                        | ResolvedTy::Usize
+                        | ResolvedTy::F64
+                        | ResolvedTy::Pointer { .. } => true,
+                        // An `#[opaque]` handle is one pointer.
+                        ResolvedTy::Named { .. } => module
+                            .target
+                            .layout(ty)
+                            .is_some_and(|layout| layout.repr == PhysicalRepr::Pointer),
+                        _ => false,
+                    };
+                    if !promoted {
+                        return Err(PhysicalError::new(format!(
+                            "variadic extern argument `{}` is not a promoted C scalar or pointer",
+                            ty.user_facing()
+                        )));
+                    }
+                }
             }
             // SIR proved types and ownership against the declaration. Verify
             // the transfer/edge structure and the target's C result carrier.

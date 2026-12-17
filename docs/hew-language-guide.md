@@ -6563,6 +6563,28 @@ Ordinary function signatures, fields, aliases, and other Hew declarations use
 `&T`. Mutable FFI access uses the raw-pointer spelling `*mut T`; Hew does not
 provide `&mut T` or `&var T`.
 
+### Variadic C functions
+
+A C function with a variable argument list is declared with C's `...` after
+its named parameters, and called with any number of further arguments:
+
+```hew,no_run
+extern "C" {
+    fn printf(fmt: *const u8, ...) -> i32;
+}
+
+fn report(fmt: *const u8, small: i8, ratio: f32, total: i64) -> i32 {
+    unsafe { printf(fmt, small, ratio, total) }
+}
+```
+
+The further arguments take C's default argument promotions: `bool`, `i8`,
+`i16`, `u8` and `u16` arrive as `int` (`i32`), and `f32` as `double` (`f64`).
+Only integers, floating-point numbers, `bool`, raw pointers and `#[opaque]`
+handles can be passed this way; anything else, such as a `string`, is
+`E_VARIADIC_ARGUMENT`. An integer literal with no other context is an `i64`,
+so match it with `%lld` or write `5 as i32` for `%d`.
+
 ### Blocking foreign calls — `#[offload]`
 
 A C function that blocks in the operating system takes `#[offload]`. The call
